@@ -1,5 +1,7 @@
 #[cfg(all(feature = "pulse-server", any(test, target_os = "android")))]
 mod activity;
+#[cfg(target_os = "android")]
+mod callback_slot;
 #[cfg(all(feature = "pulse-server", any(test, target_os = "android")))]
 mod capture_ring;
 #[cfg(all(target_os = "android", feature = "pulse-server"))]

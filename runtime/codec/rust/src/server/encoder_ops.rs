@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asl_dbus::{Errno, ErrnoError, errno_to_dbus};
+use asl_foundation::sync::MutexUnpoisonExt;
 use tokio::sync::mpsc;
 
 use crate::encoder::instance::{EncoderInstance, EncoderRuntimeDeps};
 use crate::protocol::{EncCreateParams, EncQueueInputParams, NativeVideoCodec};
 use crate::server::CodecSignal;
-use crate::util::MutexUnpoisonExt;
 
 use super::conn::ServerShared;
 

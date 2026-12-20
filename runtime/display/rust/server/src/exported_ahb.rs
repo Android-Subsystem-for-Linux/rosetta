@@ -10,10 +10,8 @@ use std::sync::{Arc, Mutex};
 use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender, AhbTransport};
 
 use crate::bridge::{ADATASPACE_SRGB, ExportedColorBufferAhb};
-use crate::imported_ahb::{ahb_format_to_drm_fourcc, is_external_ahb_handle};
+use crate::imported_ahb::{NATIVE_2D_ID_BASE, ahb_format_to_drm_fourcc, is_external_ahb_handle};
 use crate::util::MutexUnpoisonExt;
-
-const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
 
 type LeaseKey = (u64, u64, u64); // (pool_id, buf_id, generation)
 type OpenAcquireCbFn<H> = Arc<dyn Fn(u32) -> Option<H> + Send + Sync>;
@@ -233,68 +231,17 @@ pub use android_impl::AndroidColorBufferAhbExporter;
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::os::fd::RawFd;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolReceiver, AhbTransport};
+    use asl_media::ahb_pool::AhbPoolReceiver;
     use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 
     use crate::pixel::DRM_FORMAT_ABGR8888;
+    use crate::test_ahb_transport::{MockHandle, MockTransport};
 
     use super::ColorBufferAhbExporter;
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct MockHandle(u32);
-
-    struct MockTransport;
-
-    impl AhbTransport for MockTransport {
-        type Handle = MockHandle;
-
-        fn describe(&self, _handle: &Self::Handle) -> AhbBufferMeta {
-            AhbBufferMeta {
-                width: 1080,
-                height: 2400,
-                format: 1,
-                usage: 0,
-            }
-        }
-
-        fn send_handle(&self, side_fd: RawFd, handle: &Self::Handle) -> io::Result<()> {
-            let bytes = handle.0.to_le_bytes();
-            // SAFETY: `side_fd` is a connected Unix stream socket.
-            let rc = unsafe { libc::send(side_fd, bytes.as_ptr().cast(), bytes.len(), 0) };
-            if rc == bytes.len() as isize {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        }
-
-        fn recv_handle(&self, side_fd: RawFd) -> io::Result<Self::Handle> {
-            let mut bytes = [0u8; 4];
-            let mut off = 0usize;
-            while off < bytes.len() {
-                // SAFETY: `side_fd` is a connected Unix stream socket.
-                let rc = unsafe {
-                    libc::recv(
-                        side_fd,
-                        bytes[off..].as_mut_ptr().cast(),
-                        bytes.len() - off,
-                        0,
-                    )
-                };
-                if rc <= 0 {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"));
-                }
-                off += rc as usize;
-            }
-            Ok(MockHandle(u32::from_le_bytes(bytes)))
-        }
-    }
 
     #[test]
     fn export_and_unregister_color_buffer_roundtrip() {
@@ -303,10 +250,10 @@ mod tests {
         let open_dec = Arc::clone(&open_refs);
 
         let exporter = ColorBufferAhbExporter::with_transport(
-            Arc::new(MockTransport),
+            Arc::new(MockTransport::new(1080, 2400, 1)),
             move |cb| {
                 open_inc.fetch_add(1, Ordering::SeqCst);
-                Some(MockHandle(cb))
+                Some(MockHandle(u64::from(cb)))
             },
             move |_| {
                 open_dec.fetch_sub(1, Ordering::SeqCst);
@@ -316,7 +263,7 @@ mod tests {
         let (frame_tx, frame_rx) = mpsc::channel();
         let (evict_tx, evict_rx) = mpsc::channel();
         let receiver = AhbPoolReceiver::new(
-            Arc::new(MockTransport),
+            Arc::new(MockTransport::new(1080, 2400, 1)),
             move |f| {
                 let _ = frame_tx.send(f);
             },

@@ -133,9 +133,7 @@ impl CodedBuffer {
         *seg = zeroed();
         seg.size = desc.size;
         seg.bit_offset = desc.bit_offset;
-        seg.status = if desc.bad_bitstream {
-            sys::VA_CODED_BUF_STATUS_BAD_BITSTREAM
-        } else if desc.single_nalu {
+        seg.status = if desc.single_nalu {
             sys::VA_CODED_BUF_STATUS_SINGLE_NALU
         } else {
             0

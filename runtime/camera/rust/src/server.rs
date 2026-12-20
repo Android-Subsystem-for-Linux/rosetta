@@ -29,7 +29,7 @@ use crate::dbus_service::CameraClientHandler;
 use crate::hw_pool::{HwFrameRef, HwLeaseTracker, LeasedFrameInfo};
 use crate::protocol::{
     CameraError, CameraHost, MAX_CLIENT_SLOTS, NativeCameraDeviceInfo, NativeCpuFrameMeta,
-    StreamKey, expected_frame_bytes, pixfmt_to_libyuv,
+    StreamKey, pixfmt_to_libyuv,
 };
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -129,7 +129,10 @@ impl<T: AhbTransport> ServerShared<T> {
         let device = self.validate_start_params(params)?;
         let output_format =
             pixfmt_to_libyuv(params.pixfmt).ok_or_else(|| errno_to_dbus(Errno::EINVAL))?;
-        let expected_bytes = expected_frame_bytes(params.pixfmt, params.width, params.height)?;
+        let expected_bytes = output_format
+            .layout(params.width as usize, params.height as usize)
+            .map_err(|_| errno_to_dbus(Errno::EINVAL))?
+            .bytes_written;
         let max_slots = params.num_slots.clamp(1, MAX_CLIENT_SLOTS);
         let key: StreamKey = (params.camera_index, params.mode);
 

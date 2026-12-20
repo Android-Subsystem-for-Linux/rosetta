@@ -128,39 +128,36 @@ pub fn sync_merge(name: &str, fd_a: BorrowedFd<'_>, fd_b: BorrowedFd<'_>) -> io:
     }
 }
 
-/// Polls a fence FD for readiness (`POLLIN | POLLERR | POLLHUP`).
+/// Polls `fd` for `events`, retrying across `EINTR`.
 ///
-/// - `timeout_ms == 0`: non-blocking readiness check.
-/// - `timeout_ms > 0`: bounded wait up to `timeout_ms` milliseconds, retrying across `EINTR`.
-/// - `timeout_ms < 0`: wait indefinitely, retrying across `EINTR`.
-///
-/// Returns `Ok(true)` if signaled, `Ok(false)` on timeout, or `Err` on `POLLNVAL` / OS error.
-pub fn poll_fence(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
+/// When `deadline` is `Some`, waits up to `deadline`; when `None`, passes `no_deadline_timeout_ms`
+/// directly to `poll(2)` (`0` for non-blocking, `< 0` for indefinite). Returns `Ok(Some(revents))`
+/// when `poll` reports readiness, `Ok(None)` on timeout, or `Err(EBADF)` on `POLLNVAL`.
+pub(crate) fn poll_fd_revents(
+    fd: BorrowedFd<'_>,
+    events: libc::c_short,
+    deadline: Option<Instant>,
+    no_deadline_timeout_ms: c_int,
+) -> io::Result<Option<libc::c_short>> {
     let raw = fd.as_raw_fd();
-    let deadline = if timeout_ms > 0 {
-        Some(Instant::now() + Duration::from_millis(timeout_ms as u64))
-    } else {
-        None
-    };
-
     loop {
         let wait_ms: c_int = match deadline {
             Some(dl) => match dl.checked_duration_since(Instant::now()) {
                 Some(rem) => rem.as_millis().clamp(1, i32::MAX as u128) as c_int,
-                None => return Ok(false),
+                None => return Ok(None),
             },
-            None => timeout_ms,
+            None => no_deadline_timeout_ms,
         };
         let mut pfd = libc::pollfd {
             fd: raw,
-            events: libc::POLLIN,
+            events,
             revents: 0,
         };
         // SAFETY: `pfd` is valid stack storage for 1 descriptor.
         let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
         if rc == 0 {
-            if timeout_ms <= 0 {
-                return Ok(false);
+            if deadline.is_none() {
+                return Ok(None);
             }
             continue;
         }
@@ -174,8 +171,36 @@ pub fn poll_fence(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
         if (pfd.revents & libc::POLLNVAL) != 0 {
             return Err(io::Error::from_raw_os_error(libc::EBADF));
         }
-        return Ok((pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0);
+        return Ok(Some(pfd.revents));
     }
+}
+
+/// Polls `fd` for `events` until `deadline`, returning `ErrorKind::TimedOut` with `timeout_msg`
+/// once `deadline` elapses.
+pub(crate) fn poll_fd_deadline(
+    fd: BorrowedFd<'_>,
+    events: libc::c_short,
+    deadline: Instant,
+    timeout_msg: &str,
+) -> io::Result<()> {
+    match poll_fd_revents(fd, events, Some(deadline), 0)? {
+        Some(_) => Ok(()),
+        None => Err(io::Error::new(io::ErrorKind::TimedOut, timeout_msg)),
+    }
+}
+
+/// Polls a fence FD for readiness (`POLLIN | POLLERR | POLLHUP`).
+///
+/// - `timeout_ms == 0`: non-blocking readiness check.
+/// - `timeout_ms > 0`: bounded wait up to `timeout_ms` milliseconds, retrying across `EINTR`.
+/// - `timeout_ms < 0`: wait indefinitely, retrying across `EINTR`.
+///
+/// Returns `Ok(true)` if signaled, `Ok(false)` on timeout, or `Err` on `POLLNVAL` / OS error.
+pub fn poll_fence(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
+    let deadline =
+        (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+    Ok(poll_fd_revents(fd, libc::POLLIN, deadline, timeout_ms)?
+        .is_some_and(|revents| (revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0))
 }
 
 /// Merges a collection of fence FDs into a single `OwnedFd` via `SYNC_IOC_MERGE`, short-circuiting

@@ -301,7 +301,6 @@ pub(crate) struct CodedSegmentDescriptor {
     pub size: u32,
     pub bit_offset: u32,
     pub single_nalu: bool,
-    pub bad_bitstream: bool,
 }
 
 impl CodedSegmentDescriptor {
@@ -311,7 +310,6 @@ impl CodedSegmentDescriptor {
             size: u32::try_from(data.len()).unwrap_or(u32::MAX),
             bit_offset: 0,
             single_nalu: nalu_count == 1,
-            bad_bitstream: false,
         }
     }
 }
@@ -319,59 +317,6 @@ impl CodedSegmentDescriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{ffi::c_void, mem, ptr};
-
-    /// Mirrors `VACodedBufferSegment` from `<va/va.h>` on 64-bit targets to verify ABI layout
-    /// invariants in host tests (Linux builds statically assert exact equality with `sys`).
-    #[repr(C)]
-    struct TestCodedBufferSegment {
-        size: u32,
-        bit_offset: u32,
-        status: u32,
-        reserved: u32,
-        buf: *mut c_void,
-        next: *mut c_void,
-        va_reserved: [u32; 4],
-    }
-
-    #[test]
-    fn coded_buffer_segment_layout_and_status_invariants() {
-        assert_eq!(mem::offset_of!(TestCodedBufferSegment, size), 0);
-        assert_eq!(mem::offset_of!(TestCodedBufferSegment, bit_offset), 4);
-        assert_eq!(mem::offset_of!(TestCodedBufferSegment, status), 8);
-        assert_eq!(mem::offset_of!(TestCodedBufferSegment, reserved), 12);
-        assert_eq!(mem::offset_of!(TestCodedBufferSegment, buf), 16);
-        assert_eq!(mem::offset_of!(TestCodedBufferSegment, next), 24);
-        assert_eq!(mem::size_of::<TestCodedBufferSegment>(), 48);
-
-        let mut payload = vec![
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88,
-        ];
-        let desc = CodedSegmentDescriptor::from_bitstream(Codec::H264, &payload);
-        assert_eq!(desc.size, payload.len() as u32);
-        assert_eq!(desc.bit_offset, 0);
-        assert!(!desc.single_nalu);
-        assert!(!desc.bad_bitstream);
-
-        let seg = TestCodedBufferSegment {
-            size: desc.size,
-            bit_offset: desc.bit_offset,
-            status: 0,
-            reserved: 0,
-            buf: payload.as_mut_ptr().cast::<c_void>(),
-            next: ptr::null_mut(),
-            va_reserved: [0; 4],
-        };
-        assert_eq!(seg.size, 12);
-        assert_eq!(seg.bit_offset, 0);
-        assert_eq!(seg.status & 0x200, 0);
-        assert!(seg.next.is_null());
-        assert_eq!(seg.buf, payload.as_mut_ptr().cast::<c_void>());
-
-        let single_idr = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84];
-        let single = CodedSegmentDescriptor::from_bitstream(Codec::H264, &single_idr);
-        assert!(single.single_nalu);
-    }
 
     #[test]
     fn h264_sequence_rate_control_and_framerate_translation() {
@@ -465,5 +410,21 @@ mod tests {
         assert_eq!(scan_annexb_nalus(Codec::Hevc, &hevc_cfg), (3, false));
         let hevc_idr = [0, 0, 0, 1, 19 << 1, 1, 0xaf];
         assert_eq!(scan_annexb_nalus(Codec::Hevc, &hevc_idr), (1, true));
+        assert_eq!(
+            CodedSegmentDescriptor::from_bitstream(Codec::H264, &h264_idr),
+            CodedSegmentDescriptor {
+                size: h264_idr.len() as u32,
+                bit_offset: 0,
+                single_nalu: false,
+            }
+        );
+        assert_eq!(
+            CodedSegmentDescriptor::from_bitstream(Codec::Hevc, &hevc_idr),
+            CodedSegmentDescriptor {
+                size: hevc_idr.len() as u32,
+                bit_offset: 0,
+                single_nalu: true,
+            }
+        );
     }
 }

@@ -58,3 +58,11 @@ pub(crate) fn pread_exact_uninit<'a>(
     // SAFETY: Loop exits only when `pos == dst.len()`, so every byte in `dst` is initialized.
     Ok(unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), dst.len()) })
 }
+
+/// Returns current `CLOCK_MONOTONIC` timestamp in nanoseconds.
+pub(crate) fn monotonic_time_ns() -> u64 {
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
+}

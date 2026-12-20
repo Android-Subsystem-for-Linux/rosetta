@@ -44,7 +44,7 @@ pub enum CodecSignal {
 #[cfg(target_os = "android")]
 mod android_server {
     use std::collections::HashMap;
-    use std::os::fd::AsFd;
+    use std::os::fd::{AsFd, BorrowedFd};
     use std::path::PathBuf;
     use std::sync::atomic::AtomicU64;
     use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -52,14 +52,17 @@ mod android_server {
 
     use asl_dbus::{AuthMode, Errno, ErrnoError, P2pDbusServer};
     use asl_dbus_contracts::codec::CODEC_OBJECT_PATH;
+    use asl_foundation::sync::MutexUnpoisonExt;
     use asl_media::ahb_pool::{AhbPoolReceiver, AndroidAhbTransport};
+    use asl_media::command_bridge::CommandBridge;
     use asl_media::egl_blitter::AhbCacheKey;
     use asl_ndk_compat::ahb::OwnedAhb;
     use log::{info, warn};
+    use rustix::io::{Errno as RustixErrno, pread};
     use tokio::sync::mpsc;
 
     use crate::ahb_inbox::AhbFrameInbox;
-    use crate::decoder::bridge::{NativeVideoCommand, VideoCommandBridge};
+    use crate::decoder::bridge::NativeVideoCommand;
     use crate::decoder::instance::{DecoderInstance, QueuedCapture, ReadyOutput};
     use crate::encoder::instance::EncoderInstance;
     use crate::protocol::{
@@ -69,7 +72,6 @@ mod android_server {
     };
     use crate::quota::{InstanceQuota, MAX_INSTANCES_PER_OWNER};
     use crate::store::{AhbLeaseBroker, LocalFrameStore};
-    use crate::util::{MutexUnpoisonExt, pread_all_or_eof};
 
     use super::CodecSignal;
     use super::conn::{CodecClientHandler, ServerShared};
@@ -90,7 +92,7 @@ mod android_server {
             socket_path: PathBuf,
             decoder_caps: Vec<NativeVideoCodecCap>,
             encoder_caps: Vec<NativeVideoEncoderCap>,
-            bridge: Arc<VideoCommandBridge>,
+            bridge: Arc<CommandBridge<NativeVideoCommand, Result<(), String>>>,
             events_tx: mpsc::UnboundedSender<NativeCodecEvent>,
         ) -> Result<Self, String> {
             let transport = Arc::new(AndroidAhbTransport);
@@ -478,6 +480,25 @@ mod android_server {
             self.shared.bridge.close();
             self.shared.quota.close_events();
         }
+    }
+
+    /// Reads up to `dst.len()` bytes from `fd` starting at `offset`, retrying on `EINTR` and
+    /// stopping cleanly on short EOF.
+    fn pread_all_or_eof(
+        fd: BorrowedFd<'_>,
+        dst: &mut [u8],
+        offset: u64,
+    ) -> Result<usize, RustixErrno> {
+        let mut filled = 0usize;
+        while filled < dst.len() {
+            match pread(fd, &mut dst[filled..], offset + filled as u64) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(RustixErrno::INTR) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(filled)
     }
 
     type AhbCacheKeyMap = Arc<Mutex<HashMap<(u64, u64, u64), AhbCacheKey>>>;

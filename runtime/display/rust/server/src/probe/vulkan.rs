@@ -133,8 +133,8 @@ fn open_custom_vulkan_loader(
 }
 
 fn verify_custom_driver_mapped(driver_path: &str, dev_id: u64, ino: u64) -> Result<(), String> {
-    let dev_major = ((dev_id >> 8) & 0xfff) | ((dev_id >> 32) & !0xfff);
-    let dev_minor = (dev_id & 0xff) | ((dev_id >> 12) & 0xffff_ff00);
+    let dev_major = u64::from(rustix::fs::major(dev_id));
+    let dev_minor = u64::from(rustix::fs::minor(dev_id));
     let maps = std::fs::read_to_string("/proc/self/maps")
         .map_err(|e| format!("read /proc/self/maps to verify custom driver: {e}"))?;
     if !proc_maps_contains_file(&maps, dev_major, dev_minor, ino) {

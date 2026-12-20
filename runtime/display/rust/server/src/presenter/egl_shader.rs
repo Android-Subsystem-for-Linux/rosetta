@@ -1,20 +1,17 @@
 //! EGL config/context bootstrap, `EGLImageKHR` import helper, and single-pass GLSL ES 1.00
 //! external-OES composition shader for `NativeEglPresenter`.
 
-use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_uint};
 use std::os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ndk::hardware_buffer::{HardwareBufferDesc, HardwareBufferUsage};
-use ndk::hardware_buffer_format::HardwareBufferFormat;
+use asl_ndk_compat::ahb::OwnedAhb;
+use asl_ndk_compat::egl::*;
+use ndk_sys::{AHardwareBuffer_Format, AHardwareBuffer_UsageFlags};
 
 use crate::kms::fence::wait_fd_bounded;
 use crate::util::MutexUnpoisonExt;
-
-use super::ahb_2d::OwnedAhb;
-use asl_ndk_compat::egl::*;
 
 const OFFSCREEN_RING_LEN: usize = 3;
 
@@ -23,7 +20,6 @@ pub type ReleaseFenceSlot = Arc<Mutex<Option<OwnedFd>>>;
 pub struct ComposedAhbFrame {
     pub ahb: OwnedAhb,
     pub acquire_fence: Option<OwnedFd>,
-    pub release_fences: HashMap<u32, OwnedFd>,
     pub target_release_slot: ReleaseFenceSlot,
 }
 
@@ -57,22 +53,14 @@ fn create_offscreen_target(
     width: i32,
     height: i32,
 ) -> Result<OffscreenTarget, String> {
-    let mut desc = HardwareBufferDesc {
-        width: width as u32,
-        height: height as u32,
-        layers: 1,
-        format: HardwareBufferFormat::R8G8B8A8_UNORM,
-        usage: HardwareBufferUsage::GPU_FRAMEBUFFER
-            | HardwareBufferUsage::GPU_SAMPLED_IMAGE
-            | HardwareBufferUsage::COMPOSER_OVERLAY,
-        stride: 0,
-    };
-    let ahb = OwnedAhb::allocate(desc)
-        .or_else(|| {
-            desc.usage.remove(HardwareBufferUsage::COMPOSER_OVERLAY);
-            OwnedAhb::allocate(desc)
-        })
-        .ok_or_else(|| format!("allocate offscreen compose AHB {width}x{height} failed"))?;
+    let format = AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM.0;
+    let base_usage = AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER.0
+        | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0;
+    let overlay_usage =
+        base_usage | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY.0;
+    let ahb = OwnedAhb::allocate(width as u32, height as u32, format, overlay_usage)
+        .or_else(|_| OwnedAhb::allocate(width as u32, height as u32, format, base_usage))
+        .map_err(|err| format!("allocate offscreen compose AHB {width}x{height} failed: {err}"))?;
     let egl_image = create_egl_image_for_ahb(api, display, &ahb)?;
     let mut gl_tex: c_uint = 0;
     let mut fbo: c_uint = 0;
@@ -186,7 +174,7 @@ impl OffscreenRing {
         }
         Ok((
             target.fbo,
-            target.ahb.clone_ref(),
+            target.ahb.clone(),
             Arc::clone(&target.release_fence),
         ))
     }
@@ -232,24 +220,13 @@ pub struct ShaderProgram {
     pub u_alpha: c_int,
 }
 
-pub fn has_egl_extension(display: EglDisplay, ext: &str) -> bool {
-    // SAFETY: `display` is initialized.
-    let ptr = unsafe { eglQueryString(display, EGL_EXTENSIONS) };
-    if ptr.is_null() {
-        return false;
-    }
-    // SAFETY: `eglQueryString` returns a static NUL-terminated string.
-    let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy();
-    s.split_whitespace().any(|tok| tok == ext)
-}
-
 pub fn create_egl_image_for_ahb(
     api: &EglApi,
     display: EglDisplay,
     ahb: &OwnedAhb,
 ) -> Result<EglImageKhr, String> {
     // SAFETY: `ahb` is a live `AHardwareBuffer*`.
-    let client_buf = unsafe { (api.egl_get_native_client_buffer)(ahb.as_ptr()) };
+    let client_buf = unsafe { (api.egl_get_native_client_buffer)(ahb.as_ptr().cast()) };
     if client_buf.is_null() {
         return Err("eglGetNativeClientBufferANDROID returned null".into());
     }

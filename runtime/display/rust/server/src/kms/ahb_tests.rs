@@ -1,16 +1,12 @@
 //! End-to-end host tests for `KmsServer` cross-process AHB import/export RPCs.
 
-use std::collections::HashMap;
-use std::io;
-use std::os::fd::{AsFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use asl_media::ahb_pool::{
-    AhbBufferMeta, AhbFrameMeta, AhbLeaseRequest, AhbPoolReceiver, AhbPoolSender, AhbTransport,
-};
+use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolReceiver, AhbPoolSender};
 use asl_media::seqpacket::{
     connect_seqpacket as connect_client, create_seqpacket_pair, create_stream_pair,
     recv_seqpacket_with_fds,
@@ -25,66 +21,13 @@ use crate::bridge::{
 use crate::exported_ahb::ColorBufferAhbExporter;
 use crate::imported_ahb::{EXTERNAL_AHB_ID_BASE, ImportedAhbStore, is_external_ahb_handle};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_NV12, DmabufFormatSet, PixelRect};
+use crate::test_ahb_transport::{MockHandle, MockTransport};
 
 use super::protocol::*;
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
 use super::tests::{
     RecordedEvents, TestDir, make_single_plane_commit, send_rpc_and_recv as send_rpc,
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MockHandle(u32);
-
-struct MockTransport {
-    width: u32,
-    height: u32,
-    format: u32,
-}
-
-impl AhbTransport for MockTransport {
-    type Handle = MockHandle;
-
-    fn describe(&self, _handle: &Self::Handle) -> AhbBufferMeta {
-        AhbBufferMeta {
-            width: self.width,
-            height: self.height,
-            format: self.format,
-            usage: 0,
-        }
-    }
-
-    fn send_handle(&self, side_fd: RawFd, handle: &Self::Handle) -> io::Result<()> {
-        let bytes = handle.0.to_le_bytes();
-        // SAFETY: `side_fd` is an open connected Unix stream socket.
-        let rc = unsafe { libc::send(side_fd, bytes.as_ptr().cast(), bytes.len(), 0) };
-        if rc == bytes.len() as isize {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-
-    fn recv_handle(&self, side_fd: RawFd) -> io::Result<Self::Handle> {
-        let mut bytes = [0u8; 4];
-        let mut off = 0usize;
-        while off < bytes.len() {
-            // SAFETY: `side_fd` is an open connected Unix stream socket.
-            let rc = unsafe {
-                libc::recv(
-                    side_fd,
-                    bytes[off..].as_mut_ptr().cast(),
-                    bytes.len() - off,
-                    0,
-                )
-            };
-            if rc <= 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"));
-            }
-            off += rc as usize;
-        }
-        Ok(MockHandle(u32::from_le_bytes(bytes)))
-    }
-}
 
 struct AhbMockBackend {
     imported: Arc<ImportedAhbStore<MockTransport>>,
@@ -131,7 +74,6 @@ impl DisplayBackend for AhbMockBackend {
                 seq,
                 vsync_time_ns: 1_000_000,
                 present_fence: None,
-                release_fences: HashMap::new(),
             });
         }
     }
@@ -182,23 +124,15 @@ fn start_ahb_kms_server(
     let inc = Arc::clone(open_3d_refs);
     let dec = Arc::clone(open_3d_refs);
     let imported = Arc::new(ImportedAhbStore::with_config(
-        Arc::new(MockTransport {
-            width: 1280,
-            height: 720,
-            format: 0x23,
-        }),
+        Arc::new(MockTransport::new(1280, 720, 0x23)),
         Duration::from_millis(500),
         |_| {},
     ));
     let exporter = Arc::new(ColorBufferAhbExporter::with_transport(
-        Arc::new(MockTransport {
-            width: 1080,
-            height: 2400,
-            format: 1,
-        }),
+        Arc::new(MockTransport::new(1080, 2400, 1)),
         move |cb| {
             inc.fetch_add(1, Ordering::SeqCst);
-            Some(MockHandle(cb))
+            Some(MockHandle(u64::from(cb)))
         },
         move |_| {
             dec.fetch_sub(1, Ordering::SeqCst);
@@ -239,7 +173,7 @@ fn lease_frame(sender: &AhbPoolSender<MockTransport>, peer_id: u64, buf_id: u64,
                 pool_id: 99,
                 buf_id,
                 generation,
-                handle: MockHandle(buf_id as u32),
+                handle: MockHandle(buf_id),
                 meta: AhbFrameMeta {
                     crop: [0, 0, 1280, 720],
                     dataspace: 0,
@@ -411,11 +345,7 @@ async fn kms_ahb_producer_import_update_scanout_and_disconnect_cleanup() {
 
     let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64)>();
     let producer = AhbPoolSender::new(
-        Arc::new(MockTransport {
-            width: 1280,
-            height: 720,
-            format: 0x23,
-        }),
+        Arc::new(MockTransport::new(1280, 720, 0x23)),
         move |p, b, g, _| {
             let _ = rel_tx.send((p, b, g));
         },
@@ -566,11 +496,7 @@ async fn kms_ahb_consumer_export_color_buffer_and_validation() {
 
     let (frame_tx, frame_rx) = mpsc::channel();
     let consumer = AhbPoolReceiver::new(
-        Arc::new(MockTransport {
-            width: 1080,
-            height: 2400,
-            format: 1,
-        }),
+        Arc::new(MockTransport::new(1080, 2400, 1)),
         move |f| {
             let _ = frame_tx.send(f);
         },

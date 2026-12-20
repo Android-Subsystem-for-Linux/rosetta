@@ -364,9 +364,6 @@ pub(crate) fn pack_frame(
     let vps = build_vps(c.profile, &inputs.pic);
     let sps = build_sps(c.profile, &inputs.pic, c.width, c.height);
     let pps = build_pps(&inputs.pic, pps_id);
-    if vps.is_empty() || sps.is_empty() || pps.is_empty() {
-        return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
-    }
 
     c.staging.clear();
     let emit_vsps = vps != c.last_vps || sps != c.last_sps || keyframe;

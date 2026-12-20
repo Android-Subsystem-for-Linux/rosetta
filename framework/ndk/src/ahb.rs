@@ -174,6 +174,18 @@ mod android_ahb {
             ptr
         }
 
+        /// Unlocks a previously CPU-locked `AHardwareBuffer`.
+        pub fn unlock(&self) -> io::Result<()> {
+            // SAFETY: `self.ptr` is a live owned `AHardwareBuffer*` and a null fence pointer is
+            // permitted by NDK `AHardwareBuffer_unlock`.
+            let rc =
+                unsafe { ndk_sys::AHardwareBuffer_unlock(self.ptr.as_ptr(), std::ptr::null_mut()) };
+            if rc != 0 {
+                return Err(status_to_io_error(rc, "AHardwareBuffer_unlock"));
+            }
+            Ok(())
+        }
+
         /// Returns the immutable `AHardwareBuffer_Desc` metadata for this buffer.
         pub fn describe(&self) -> ndk_sys::AHardwareBuffer_Desc {
             let mut desc = MaybeUninit::<ndk_sys::AHardwareBuffer_Desc>::uninit();

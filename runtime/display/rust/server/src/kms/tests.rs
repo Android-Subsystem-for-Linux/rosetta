@@ -173,7 +173,6 @@ impl DisplayBackend for MockBackend {
                 seq,
                 vsync_time_ns: 123_456_789,
                 present_fence: None,
-                release_fences: HashMap::new(),
             });
         }
     }

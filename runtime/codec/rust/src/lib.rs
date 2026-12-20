@@ -15,7 +15,6 @@ pub mod server;
 #[cfg(target_os = "android")]
 mod session;
 pub mod store;
-pub(crate) mod util;
 
 #[cfg(target_os = "android")]
 pub use decoder::bridge::NativeVideoCommand;

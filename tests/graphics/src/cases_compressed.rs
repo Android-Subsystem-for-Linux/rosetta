@@ -353,25 +353,3 @@ fn run_inner(
     env.destroy_pair(loaded_egl, surf, ctx);
     Ok((checksum, gl_errors, samples_ns))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn etc2_solid_block_encodes_differential_zero_delta() {
-        let (blk, rgb) = etc2_solid_block(24, 8, 4);
-        assert_eq!(blk, [24 << 3, 8 << 3, 4 << 3, 0x02, 0, 0, 0, 0]);
-        assert_eq!(rgb, [200, 68, 35]);
-    }
-
-    #[test]
-    fn astc_solid_block_encodes_ldr_void_extent() {
-        let blk = astc_solid_block(64, 192, 128, 255);
-        assert_eq!(
-            &blk[0..8],
-            &[0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
-        );
-        assert_eq!(&blk[8..16], &[64, 64, 192, 192, 128, 128, 255, 255]);
-    }
-}

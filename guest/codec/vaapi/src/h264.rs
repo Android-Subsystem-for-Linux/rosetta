@@ -335,9 +335,6 @@ pub(crate) fn pack_frame(
         c.last_def_l0,
         c.last_def_l1,
     );
-    if sps.is_empty() || pps.is_empty() {
-        return Err(sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus);
-    }
 
     c.staging.clear();
     let emit_sps = sps != c.last_sps || keyframe;

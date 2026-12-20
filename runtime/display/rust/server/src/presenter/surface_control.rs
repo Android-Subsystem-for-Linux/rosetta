@@ -7,12 +7,13 @@ use std::os::fd::IntoRawFd;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use asl_ndk_compat::ahb::OwnedAhb;
 use log::{error, warn};
 
 use crate::bridge::{ADATASPACE_SRGB, AslComposeLayer, FrameResult};
 use crate::imported_ahb::{ExternalLeasePin, is_external_ahb_handle};
 
-use super::ahb_2d::{ARect, Native2dStore, OwnedAhb, acquire_layer_ahb, is_native_2d_handle};
+use super::ahb_2d::{ARect, Native2dStore, acquire_layer_ahb, is_native_2d_handle};
 use super::egl_shader::ReleaseFenceSlot;
 use super::native_egl::NativeEglPresenter;
 use super::surface_control_api::*;
@@ -100,7 +101,7 @@ impl SurfaceControlPresenter {
                 return None;
             };
             return Some(ResolvedLayerAhb {
-                ahb: cached.ahb.clone_ref(),
+                ahb: cached.ahb.clone(),
                 width: cached.width,
                 height: cached.height,
                 generation: 0,
@@ -149,7 +150,7 @@ impl SurfaceControlPresenter {
         }
 
         let mut held_ahbs: Vec<OwnedAhb> = Vec::with_capacity(layers.len());
-        let mut replaced_by_sc: HashMap<usize, ReplacedSlot> = HashMap::new();
+        let mut replaced_by_sc: HashMap<usize, ExternalLeasePin> = HashMap::new();
         let mut used_buf_slots = [false; MAX_HW_OVERLAY_LAYERS];
 
         for (z_order, mut layer) in layers.into_iter().enumerate() {
@@ -200,8 +201,9 @@ impl SurfaceControlPresenter {
             let prev_lease = std::mem::replace(&mut slot.current_lease, lease_pin);
             if let Some(prev) = prev_cb
                 && prev != next_key
+                && let Some(pin) = prev_lease
             {
-                replaced_by_sc.insert(sc as usize, (prev.0, prev_lease));
+                replaced_by_sc.insert(sc as usize, pin);
             }
             let geom = (src_rect, dst_rect);
             let can_partial_damage = was_in_tree
@@ -223,16 +225,11 @@ impl SurfaceControlPresenter {
 
         let fallback_release =
             self.detach_unused_slots(tx, &used_buf_slots, false, &mut replaced_by_sc);
-        let extra_release_fences = self
-            .fallback_egl
-            .as_mut()
-            .map_or_default(NativeEglPresenter::drain_release_fences);
         apply_transaction(
             tx,
             seq,
             vsync_time_ns,
             replaced_by_sc,
-            extra_release_fences,
             fallback_release,
             on_frame_result,
         );
@@ -267,7 +264,6 @@ impl SurfaceControlPresenter {
         let super::native_egl::ComposedAhbFrame {
             ahb,
             acquire_fence: acq_fence,
-            release_fences: egl_release_fences,
             target_release_slot,
         } = match composed {
             Ok(res) => res,
@@ -312,7 +308,7 @@ impl SurfaceControlPresenter {
         let acq_fd = acq_fence.map_or(-1, IntoRawFd::into_raw_fd);
         // SAFETY: Submitting composed AHB and its GPU completion fence on `fallback_slot`.
         unsafe {
-            ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ndk_ptr(), acq_fd);
+            ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
             ASurfaceTransaction_setGeometry(tx, sc, &full, &full, 0);
             ASurfaceTransaction_setZOrder(tx, sc, 0);
             ASurfaceTransaction_setBufferAlpha(tx, sc, 1.0);
@@ -331,7 +327,6 @@ impl SurfaceControlPresenter {
             seq,
             vsync_time_ns,
             replaced_by_sc,
-            egl_release_fences,
             prev_fallback_release,
             on_frame_result,
         );

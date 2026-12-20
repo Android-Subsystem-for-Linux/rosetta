@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use asl_foundation::sync::MutexUnpoisonExt;
 use tokio::sync::mpsc;
 
 use crate::protocol::NativeCodecEvent;
-use crate::util::MutexUnpoisonExt;
 
 /// Maximum simultaneous hardware decoder + encoder instances permitted per peer/connection owner.
 pub const MAX_INSTANCES_PER_OWNER: usize = 4;

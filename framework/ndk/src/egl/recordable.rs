@@ -2,7 +2,7 @@
 //! (`EGL_KHR_surfaceless_context`), MediaCodec input `EGLSurface` support, `AHardwareBuffer`
 //! `EGLImageKHR` import, and Android native fence sync helpers.
 
-use std::ffi::c_int;
+use std::ffi::{c_int, c_uint};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
@@ -16,12 +16,20 @@ use super::{
     EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NO_SURFACE, EGL_NO_SYNC_KHR, EGL_NONE, EGL_OPENGL_ES3_BIT,
     EGL_PBUFFER_BIT, EGL_RECORDABLE_ANDROID, EGL_RED_SIZE, EGL_RENDERABLE_TYPE, EGL_SURFACE_TYPE,
     EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, EGL_SYNC_NATIVE_FENCE_ANDROID,
-    EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_TRUE, EGL_WIDTH, EGL_WINDOW_BIT, EglApi, EglConfig,
-    EglContext, EglDisplay, EglImageKhr, EglInt, EglSurface, egl_err, eglChooseConfig,
-    eglCreateContext, eglCreatePbufferSurface, eglCreateWindowSurface, eglDestroyContext,
-    eglDestroySurface, eglGetDisplay, eglInitialize, eglMakeCurrent, eglSwapBuffers, glFlush,
-    has_egl_extension,
+    EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_TRUE, EGL_WIDTH, EGL_WINDOW_BIT, EglApi, EglBoolean,
+    EglConfig, EglContext, EglDisplay, EglImageKhr, EglInt, EglSurface, EglSyncKhr, egl_err,
+    eglChooseConfig, eglCreateContext, eglCreatePbufferSurface, eglCreateWindowSurface,
+    eglDestroyContext, eglDestroySurface, eglGetDisplay, eglInitialize, eglMakeCurrent,
+    eglSwapBuffers, glFlush, has_egl_extension,
 };
+
+#[derive(Clone, Copy)]
+struct NativeFenceFns {
+    create_sync: unsafe extern "C" fn(EglDisplay, c_uint, *const EglInt) -> EglSyncKhr,
+    destroy_sync: unsafe extern "C" fn(EglDisplay, EglSyncKhr) -> EglBoolean,
+    wait_sync: unsafe extern "C" fn(EglDisplay, EglSyncKhr, EglInt) -> EglInt,
+    dup_native_fence_fd: unsafe extern "C" fn(EglDisplay, EglSyncKhr) -> c_int,
+}
 
 const FENCE_FALLBACK_TIMEOUT: Duration = Duration::from_millis(2_000);
 
@@ -37,7 +45,7 @@ pub struct EglRecordableContext {
     context: EglContext,
     fallback_pbuffer: EglSurface,
     api: &'static EglApi,
-    has_native_fence: bool,
+    native_fence: Option<NativeFenceFns>,
     surfaceless: bool,
 }
 
@@ -69,12 +77,27 @@ impl EglRecordableContext {
         };
 
         // SAFETY: `display` was initialized via `eglInitialize` above.
-        let has_native_fence =
-            unsafe { has_egl_extension(display, "EGL_ANDROID_native_fence_sync") }
-                && api.egl_create_sync_khr.is_some()
-                && api.egl_destroy_sync_khr.is_some()
-                && api.egl_wait_sync_khr.is_some()
-                && api.egl_dup_native_fence_fd.is_some();
+        let native_fence = if unsafe { has_egl_extension(display, "EGL_ANDROID_native_fence_sync") }
+            && let (
+                Some(create_sync),
+                Some(destroy_sync),
+                Some(wait_sync),
+                Some(dup_native_fence_fd),
+            ) = (
+                api.egl_create_sync_khr,
+                api.egl_destroy_sync_khr,
+                api.egl_wait_sync_khr,
+                api.egl_dup_native_fence_fd,
+            ) {
+            Some(NativeFenceFns {
+                create_sync,
+                destroy_sync,
+                wait_sync,
+                dup_native_fence_fd,
+            })
+        } else {
+            None
+        };
 
         Ok(Self {
             display,
@@ -82,7 +105,7 @@ impl EglRecordableContext {
             context,
             fallback_pbuffer,
             api,
-            has_native_fence,
+            native_fence,
             surfaceless,
         })
     }
@@ -104,7 +127,7 @@ impl EglRecordableContext {
     }
 
     pub fn has_native_fence(&self) -> bool {
-        self.has_native_fence
+        self.native_fence.is_some()
     }
 
     pub fn is_surfaceless(&self) -> bool {
@@ -229,23 +252,16 @@ impl EglRecordableContext {
     /// Inserts an `EGL_SYNC_NATIVE_FENCE_ANDROID` into the current GLES command stream, flushes,
     /// and exports a kernel `sync_file` FD that signals when all prior GPU commands complete.
     pub fn create_native_fence_fd(&self) -> Result<OwnedFd, String> {
-        if !self.has_native_fence {
+        let Some(f) = self.native_fence else {
             // SAFETY: Context is current; flush submitted commands before reporting unavailability.
             unsafe { glFlush() };
             return Err("EGL_ANDROID_native_fence_sync is unavailable".into());
-        }
-        let (Some(create_sync), Some(dup_fd), Some(destroy_sync)) = (
-            self.api.egl_create_sync_khr,
-            self.api.egl_dup_native_fence_fd,
-            self.api.egl_destroy_sync_khr,
-        ) else {
-            return Err("native fence EGL extension pointers missing".into());
         };
 
         let attrs = [EGL_NONE];
         // SAFETY: Context is current; `attrs` is `EGL_NONE`-terminated.
         let sync =
-            unsafe { create_sync(self.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()) };
+            unsafe { (f.create_sync)(self.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()) };
         if sync == EGL_NO_SYNC_KHR {
             // SAFETY: Context is current.
             unsafe { glFlush() };
@@ -257,9 +273,9 @@ impl EglRecordableContext {
         // SAFETY: `EGL_ANDROID_native_fence_sync` requires flushing before duping the fence FD.
         unsafe { glFlush() };
         // SAFETY: `sync` is a live native fence sync on `self.display`.
-        let raw_fd = unsafe { dup_fd(self.display, sync) };
+        let raw_fd = unsafe { (f.dup_native_fence_fd)(self.display, sync) };
         // SAFETY: Client sync object can be destroyed immediately after duping its FD.
-        unsafe { destroy_sync(self.display, sync) };
+        unsafe { (f.destroy_sync)(self.display, sync) };
         if raw_fd == EGL_NO_NATIVE_FENCE_FD_ANDROID || raw_fd < 0 {
             return Err(format!(
                 "eglDupNativeFenceFDANDROID failed (fd={raw_fd}, eglError=0x{:x})",
@@ -273,14 +289,7 @@ impl EglRecordableContext {
     /// Orders subsequent GPU work after `fd` using `eglWaitSyncKHR` (falling back to bounded CPU
     /// `poll` if `EGL_ANDROID_native_fence_sync` is unavailable or rejects `fd`).
     pub fn wait_native_fence_fd(&self, fd: OwnedFd) -> Result<(), String> {
-        if !self.has_native_fence {
-            return poll_fd_cpu(fd.as_fd(), FENCE_FALLBACK_TIMEOUT);
-        }
-        let (Some(create_sync), Some(wait_sync), Some(destroy_sync)) = (
-            self.api.egl_create_sync_khr,
-            self.api.egl_wait_sync_khr,
-            self.api.egl_destroy_sync_khr,
-        ) else {
+        let Some(f) = self.native_fence else {
             return poll_fd_cpu(fd.as_fd(), FENCE_FALLBACK_TIMEOUT);
         };
 
@@ -288,7 +297,7 @@ impl EglRecordableContext {
         let attrs = [EGL_SYNC_NATIVE_FENCE_FD_ANDROID, raw_fd, EGL_NONE];
         // SAFETY: `raw_fd` is an open FD; EGL takes ownership iff `create_sync` succeeds.
         let sync =
-            unsafe { create_sync(self.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()) };
+            unsafe { (f.create_sync)(self.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs.as_ptr()) };
         if sync == EGL_NO_SYNC_KHR {
             // SAFETY: EGL did not consume `raw_fd` on failure; reclaim ownership and CPU-wait.
             let reclaimed = unsafe { OwnedFd::from_raw_fd(raw_fd) };
@@ -296,7 +305,7 @@ impl EglRecordableContext {
         }
 
         // SAFETY: `sync` is valid on `self.display`; enqueue server-side wait then destroy handle.
-        let waited = unsafe { wait_sync(self.display, sync, 0) };
+        let waited = unsafe { (f.wait_sync)(self.display, sync, 0) };
         if waited == EGL_FALSE as EglInt
             && let Some(client_wait) = self.api.egl_client_wait_sync_khr
         {
@@ -311,7 +320,7 @@ impl EglRecordableContext {
             };
         }
         // SAFETY: Releasing client sync handle; GPU stream retains its wait dependency.
-        unsafe { destroy_sync(self.display, sync) };
+        unsafe { (f.destroy_sync)(self.display, sync) };
         Ok(())
     }
 

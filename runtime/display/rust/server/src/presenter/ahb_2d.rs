@@ -5,28 +5,23 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ndk::hardware_buffer::{
-    HardwareBuffer, HardwareBufferDesc, HardwareBufferRef, HardwareBufferUsage, Rect,
-};
-use ndk::hardware_buffer_format::HardwareBufferFormat;
+use asl_libyuv::copy_swizzle_bgra_to_rgba_row;
+use asl_ndk_compat::ahb::OwnedAhb;
+use ndk_sys::{AHardwareBuffer_Format, AHardwareBuffer_UsageFlags};
 
 use crate::bridge::{self, ShmFdSource, ShmUploadError};
 use crate::imported_ahb::{
-    AndroidImportedAhbStore, EXTERNAL_AHB_ID_BASE, ExternalLeasePin, is_external_ahb_handle,
+    AndroidImportedAhbStore, EXTERNAL_AHB_ID_BASE, ExternalLeasePin, NATIVE_2D_ID_BASE,
+    is_external_ahb_handle,
 };
 use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888, PixelRect,
     is_opaque_fourcc,
 };
 use crate::util::{MutexUnpoisonExt, PreadError, pread_exact_bytes, pread_exact_uninit};
-use asl_libyuv::copy_swizzle_bgra_to_rgba_row;
-
-/// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7fff_ffff`).
-pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
 
 /// Deprecated non-NDK Android `HAL_PIXEL_FORMAT_BGRA_8888` (`system/graphics.h`).
 /// Vendor HWCs (e.g. Kirin/Mali) can misinterpret format 5 as RGBA on `DEVICE` overlays while GPU
@@ -34,70 +29,9 @@ pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
 /// `SurfaceControlPresenter` never hands format-5 AHBs directly to HWC.
 pub const HAL_PIXEL_FORMAT_BGRA_8888: i32 = 5;
 
-pub type ARect = Rect;
+pub type ARect = ndk_sys::ARect;
 
 const UNSEALED_STRIP_BYTES: usize = 64 * 1024;
-
-/// Thread-safe RAII wrapper around `ndk::hardware_buffer::HardwareBufferRef`.
-pub struct OwnedAhb(HardwareBufferRef);
-
-// SAFETY: Android `AHardwareBuffer` refcounting and immutable descriptor metadata are thread-safe.
-unsafe impl Send for OwnedAhb {}
-// SAFETY: Shared references only inspect metadata or pass the raw pointer to thread-safe NDK APIs.
-unsafe impl Sync for OwnedAhb {}
-
-impl OwnedAhb {
-    /// Wraps an already-acquired non-null `AHardwareBuffer*`.
-    ///
-    /// # Safety
-    /// Caller transfers ownership of one `AHardwareBuffer` reference to `OwnedAhb`.
-    pub unsafe fn from_raw(ptr: NonNull<c_void>) -> Self {
-        // SAFETY: Caller guarantees `ptr` is a valid +1 acquired `AHardwareBuffer*`.
-        Self(unsafe { HardwareBufferRef::from_ptr(ptr.cast()) })
-    }
-
-    pub fn from_ref(ahb: HardwareBufferRef) -> Self {
-        Self(ahb)
-    }
-
-    /// Adopts an owned `asl_ndk_compat::ahb::OwnedAhb` without an extra refcount round-trip.
-    pub fn from_compat(ahb: asl_ndk_compat::ahb::OwnedAhb) -> Self {
-        let ptr = NonNull::new(ahb.into_raw().cast::<c_void>()).expect("OwnedAhb is non-null");
-        // SAFETY: `into_raw()` transfers ownership of one `+1` `AHardwareBuffer` reference.
-        unsafe { Self::from_raw(ptr) }
-    }
-
-    pub fn allocate(desc: HardwareBufferDesc) -> Option<Self> {
-        HardwareBuffer::allocate(desc).ok().map(Self)
-    }
-
-    pub fn as_ptr(&self) -> *mut c_void {
-        self.0.as_ptr().cast()
-    }
-
-    pub fn as_ndk_ptr(&self) -> *mut ndk_sys::AHardwareBuffer {
-        self.0.as_ptr()
-    }
-
-    /// Consumes this wrapper and transfers ownership of its `+1` `AHardwareBuffer*` ref to C/C++.
-    pub fn into_raw(self) -> *mut c_void {
-        let ptr = self.0.as_ptr().cast();
-        std::mem::forget(self);
-        ptr
-    }
-
-    pub fn clone_ref(&self) -> Self {
-        Self(self.0.clone())
-    }
-
-    pub fn describe(&self) -> HardwareBufferDesc {
-        self.0.describe()
-    }
-
-    pub fn inner(&self) -> &HardwareBufferRef {
-        &self.0
-    }
-}
 
 pub fn is_native_2d_handle(cb_handle: u32) -> bool {
     (NATIVE_2D_ID_BASE..EXTERNAL_AHB_ID_BASE).contains(&cb_handle)
@@ -184,27 +118,20 @@ impl Native2dStore {
             _ => return None,
         };
         let format = if is_opaque_fourcc(drm_fourcc) {
-            HardwareBufferFormat::R8G8B8X8_UNORM
+            AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM.0
         } else {
-            HardwareBufferFormat::R8G8B8A8_UNORM
+            AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM.0
         };
         let gpu_swizzle_rb = bgra && self.allow_gpu_swizzle.load(Ordering::Acquire);
         let cpu_swizzle_rb = bgra && !gpu_swizzle_rb;
 
-        let mut desc = HardwareBufferDesc {
-            width: width as u32,
-            height: height as u32,
-            layers: 1,
-            format,
-            usage: HardwareBufferUsage::CPU_WRITE_OFTEN
-                | HardwareBufferUsage::GPU_SAMPLED_IMAGE
-                | HardwareBufferUsage::COMPOSER_OVERLAY,
-            stride: 0,
-        };
-        let ahb = OwnedAhb::allocate(desc).or_else(|| {
-            desc.usage.remove(HardwareBufferUsage::COMPOSER_OVERLAY);
-            OwnedAhb::allocate(desc)
-        })?;
+        let base_usage = AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0
+            | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0;
+        let overlay_usage =
+            base_usage | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY.0;
+        let ahb = OwnedAhb::allocate(width as u32, height as u32, format, overlay_usage)
+            .or_else(|_| OwnedAhb::allocate(width as u32, height as u32, format, base_usage))
+            .ok()?;
         let actual = ahb.describe();
         let stride_px = (actual.stride as usize).max(width as usize);
 
@@ -260,7 +187,7 @@ impl Native2dStore {
                     rect.x, rect.y, rect.width, rect.height, entry.width, entry.height
                 )));
             }
-            (entry.ahb.clone_ref(), entry.stride_px, entry.cpu_swizzle_rb)
+            (entry.ahb.clone(), entry.stride_px, entry.cpu_swizzle_rb)
         };
 
         let lock_rect = ARect {
@@ -269,15 +196,13 @@ impl Native2dStore {
             right: (rect.x + rect.width) as i32,
             bottom: (rect.y + rect.height) as i32,
         };
-        // ndk 0.9 `HardwareBuffer::lock(.., Some(rect))` passes a pointer to a match-arm local
-        // that is already dead at the FFI call, so the locked region goes through ndk-sys directly.
         let mut vaddr: *mut c_void = std::ptr::null_mut();
         // SAFETY: `ahb` is a live owned `AHardwareBuffer` allocated with `CPU_WRITE_OFTEN`;
         // `lock_rect` and `vaddr` outlive the call.
         let rc = unsafe {
             ndk_sys::AHardwareBuffer_lock(
-                ahb.as_ndk_ptr(),
-                HardwareBufferUsage::CPU_WRITE_OFTEN.bits(),
+                ahb.as_ptr(),
+                AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0,
                 -1,
                 &lock_rect,
                 &mut vaddr,
@@ -290,7 +215,7 @@ impl Native2dStore {
             )));
         }
         if vaddr.is_null() {
-            let _ = ahb.inner().unlock();
+            let _ = ahb.unlock();
             return Err(ShmUploadError::Backend(format!(
                 "AHardwareBuffer_lock(handle={handle}) returned null pointer"
             )));
@@ -310,7 +235,7 @@ impl Native2dStore {
             )
         };
 
-        let unlock_res = ahb.inner().unlock();
+        let unlock_res = ahb.unlock();
         write_res?;
         if let Err(err) = unlock_res {
             return Err(ShmUploadError::Backend(format!(
@@ -322,7 +247,7 @@ impl Native2dStore {
 
     pub fn acquire_ahb(&self, handle: u32) -> Option<OwnedAhb> {
         let guard = self.inner.lock_unpoison();
-        guard.entries.get(&handle).map(|e| e.ahb.clone_ref())
+        guard.entries.get(&handle).map(|e| e.ahb.clone())
     }
 
     pub fn destroy(&self, handle: u32) {
@@ -495,7 +420,7 @@ pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<Acquir
     } else {
         let ptr = bridge::acquire_ahb(cb_handle)?;
         // SAFETY: `bridge::acquire_ahb` returns a freshly `AHardwareBuffer_acquire`'d pointer.
-        unsafe { OwnedAhb::from_raw(ptr) }
+        unsafe { OwnedAhb::from_raw(ptr.cast()) }
     };
     Some(AcquiredLayerAhb {
         ahb,

@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::ptr::NonNull;
 
-use ndk::hardware_buffer_format::HardwareBufferFormat;
+use asl_ndk_compat::ahb::OwnedAhb;
 
 use crate::bridge;
 use crate::imported_ahb::ExternalLeasePin;
 
 use super::MAX_HW_OVERLAY_LAYERS;
-use super::ahb_2d::{ARect, HAL_PIXEL_FORMAT_BGRA_8888, OwnedAhb};
+use super::ahb_2d::{ARect, HAL_PIXEL_FORMAT_BGRA_8888};
 use super::egl_shader::ReleaseFenceSlot;
 use super::surface_control::SurfaceControlPresenter;
 use super::surface_control_api::*;
@@ -45,9 +45,8 @@ impl SurfaceControlPresenter {
         }
         let ptr = bridge::acquire_ahb(cb_handle)?;
         // SAFETY: `bridge::acquire_ahb` returns one newly acquired `AHardwareBuffer*`.
-        let ahb = unsafe { OwnedAhb::from_raw(ptr) };
+        let ahb = unsafe { OwnedAhb::from_raw(ptr.cast()) };
         let desc = ahb.describe();
-        let non_ndk_bgra = HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888);
         if self.ahb_cache.len() >= MAX_3D_AHB_CACHE
             && let Some(oldest_key) = self
                 .ahb_cache
@@ -63,7 +62,7 @@ impl SurfaceControlPresenter {
                 ahb,
                 width: (desc.width as i32).max(1),
                 height: (desc.height as i32).max(1),
-                is_non_ndk_bgra: desc.format == non_ndk_bgra,
+                is_non_ndk_bgra: desc.format == HAL_PIXEL_FORMAT_BGRA_8888 as u32,
                 last_seq: seq,
             },
         );
@@ -122,7 +121,7 @@ impl SurfaceControlPresenter {
         tx: *mut ASurfaceTransaction,
         used_buf_slots: &[bool; MAX_HW_OVERLAY_LAYERS],
         keep_fallback: bool,
-        replaced_by_sc: &mut HashMap<usize, ReplacedSlot>,
+        replaced_by_sc: &mut HashMap<usize, ExternalLeasePin>,
     ) -> Option<(usize, ReleaseFenceSlot)> {
         for (idx, slot) in self.buffer_slots.iter_mut().enumerate() {
             if !used_buf_slots.get(idx).copied().unwrap_or(false) && slot.in_tree {
@@ -135,8 +134,10 @@ impl SurfaceControlPresenter {
                 slot.in_tree = false;
                 slot.last_geometry = None;
                 let prev_lease = slot.current_lease.take();
-                if let Some((prev_cb, _prev_gen)) = slot.current_cb.take() {
-                    replaced_by_sc.insert(slot.sc.as_ptr() as usize, (prev_cb, prev_lease));
+                if slot.current_cb.take().is_some()
+                    && let Some(pin) = prev_lease
+                {
+                    replaced_by_sc.insert(slot.sc.as_ptr() as usize, pin);
                 }
             }
         }

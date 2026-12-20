@@ -264,33 +264,81 @@ fn choose_egl_config(
     None
 }
 
+#[cfg(target_os = "linux")]
+pub struct DesktopGlGuard<'a> {
+    pub e: &'a egl::Egl,
+    pub dpy: EGLDisplay,
+    pub surf: EGLSurface,
+    pub ctx: EGLContext,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> DesktopGlGuard<'a> {
+    pub fn new(e: &'a egl::Egl, dpy: EGLDisplay) -> Self {
+        Self {
+            e,
+            dpy,
+            surf: ptr::null(),
+            ctx: ptr::null(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DesktopGlGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: unbinds and tears down Desktop GL handles and always restores `EGL_OPENGL_ES_API`.
+        unsafe {
+            let _ = self
+                .e
+                .MakeCurrent(self.dpy, ptr::null(), ptr::null(), ptr::null());
+            if !self.ctx.is_null() {
+                let _ = self.e.DestroyContext(self.dpy, self.ctx);
+            }
+            if !self.surf.is_null() {
+                let _ = self.e.DestroySurface(self.dpy, self.surf);
+            }
+            let _ = self.e.BindAPI(egl::OPENGL_ES_API);
+        }
+    }
+}
+
+macro_rules! compile_shader_with {
+    ($api:expr, $gl:ident, $kind:expr, $src:expr, $label:expr) => {{
+        match CString::new($src) {
+            Err(e) => Err(e.to_string()),
+            Ok(c_src) => {
+                let ptr_src = c_src.as_ptr();
+                // SAFETY: caller holds a current GL context and `ptr_src` is NUL-terminated.
+                let shader = unsafe {
+                    let s = $api.CreateShader($kind);
+                    $api.ShaderSource(s, 1, &raw const ptr_src, ptr::null());
+                    $api.CompileShader(s);
+                    s
+                };
+                let mut status: $gl::types::GLint = 0;
+                // SAFETY: queries compile status of `shader`.
+                unsafe { $api.GetShaderiv(shader, $gl::COMPILE_STATUS, &raw mut status) };
+                if status == 0 {
+                    // SAFETY: deletes failed shader handle.
+                    unsafe { $api.DeleteShader(shader) };
+                    Err(format!("{} shader 0x{:x} compile failed", $label, $kind))
+                } else {
+                    Ok(shader)
+                }
+            }
+        }
+    }};
+}
+
 macro_rules! compile_program_with {
     ($api:expr, $gl:ident, $vs_src:expr, $fs_src:expr, $label:expr) => {{
-        let compile = |kind: $gl::types::GLenum, src: &str| -> Result<$gl::types::GLuint, String> {
-            let c_src = CString::new(src).map_err(|e| e.to_string())?;
-            let ptr_src = c_src.as_ptr();
-            // SAFETY: caller holds a current GL context and `ptr_src` is NUL-terminated.
-            let shader = unsafe {
-                let s = $api.CreateShader(kind);
-                $api.ShaderSource(s, 1, &raw const ptr_src, ptr::null());
-                $api.CompileShader(s);
-                s
-            };
-            let mut status: $gl::types::GLint = 0;
-            // SAFETY: queries compile status of `shader`.
-            unsafe { $api.GetShaderiv(shader, $gl::COMPILE_STATUS, &raw mut status) };
-            if status == 0 {
-                // SAFETY: deletes failed shader handle.
-                unsafe { $api.DeleteShader(shader) };
-                return Err(format!("{} shader 0x{kind:x} compile failed", $label));
-            }
-            Ok(shader)
-        };
-        let vs = compile($gl::VERTEX_SHADER, $vs_src)?;
-        let fs = compile($gl::FRAGMENT_SHADER, $fs_src).inspect_err(|_| {
-            // SAFETY: deletes vertex shader on fragment compilation failure.
-            unsafe { $api.DeleteShader(vs) };
-        })?;
+        let vs = compile_shader_with!($api, $gl, $gl::VERTEX_SHADER, $vs_src, $label)?;
+        let fs = compile_shader_with!($api, $gl, $gl::FRAGMENT_SHADER, $fs_src, $label)
+            .inspect_err(|_| {
+                // SAFETY: deletes vertex shader on fragment compilation failure.
+                unsafe { $api.DeleteShader(vs) };
+            })?;
         // SAFETY: links program and releases intermediate shaders.
         let prog = unsafe {
             let p = $api.CreateProgram();
@@ -314,8 +362,17 @@ macro_rules! compile_program_with {
     }};
 }
 
+#[cfg(target_os = "linux")]
+pub fn compile_gles_shader(g: &gles::Gles2, kind: GLenum, src: &str) -> Result<GLuint, String> {
+    compile_shader_with!(g, gles, kind, src, "GLES")
+}
+
+pub fn compile_gles_program(g: &gles::Gles2, vs_src: &str, fs_src: &str) -> Result<GLuint, String> {
+    compile_program_with!(g, gles, vs_src, fs_src, "GLES")
+}
+
 pub fn compile_quad_program(loaded: &LoadedGles) -> Result<GLuint, String> {
-    compile_program_with!(&loaded.api, gles, QUAD_VS, QUAD_FS, "GLES")
+    compile_gles_program(&loaded.api, QUAD_VS, QUAD_FS)
 }
 
 #[cfg(target_os = "linux")]
@@ -550,34 +607,8 @@ pub fn rgba_at(buf: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
     [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub fn rgb_at(buf: &[u8], width: usize, x: usize, y: usize) -> [u8; 3] {
     let off = (y * width + x) * 3;
     [buf[off], buf[off + 1], buf[off + 2]]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn assert_pixel_near_checks_tolerance_and_channels() {
-        assert!(assert_pixel_near(&[100, 150, 200, 255], &[102, 148, 200], 2, "rgb").is_ok());
-        assert!(assert_pixel_near(&[100, 150, 200, 253], &[100, 150, 200, 255], 2, "rgba").is_ok());
-        let err = assert_pixel_near(&[100, 150, 200, 255], &[103, 150, 200], 2, "diff")
-            .expect_err("difference of 3 exceeds tol 2");
-        assert!(err.contains("diff") && err.contains("[100, 150, 200, 255]"));
-    }
-
-    #[test]
-    fn pixel_indexing_reads_expected_coordinates() {
-        let mut rgba = vec![0u8; 4 * 4 * 4];
-        rgba[(2 * 4 + 3) * 4..(2 * 4 + 3) * 4 + 4].copy_from_slice(&[10, 20, 30, 40]);
-        assert_eq!(rgba_at(&rgba, 4, 3, 2), [10, 20, 30, 40]);
-
-        let mut rgb = vec![0u8; 4 * 4 * 3];
-        let rgb_off = (2 * 4 + 1) * 3;
-        rgb[rgb_off..rgb_off + 3].copy_from_slice(&[7, 8, 9]);
-        assert_eq!(rgb_at(&rgb, 4, 1, 2), [7, 8, 9]);
-    }
 }

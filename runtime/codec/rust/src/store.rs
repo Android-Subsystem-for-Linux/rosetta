@@ -24,7 +24,7 @@ use asl_ndk_compat::ahb::OwnedAhb;
 #[cfg(target_os = "android")]
 use std::os::fd::{AsFd, BorrowedFd};
 
-use crate::util::MutexUnpoisonExt;
+use asl_foundation::sync::MutexUnpoisonExt;
 
 /// Disjoint handle base matching Sentry's video dma-buf handle space.
 pub const VIDEO_FRAME_ID_BASE: u32 = 0xC000_0000;
@@ -177,14 +177,9 @@ impl Drop for StoredFrame {
     }
 }
 
-struct FrameEntry {
-    frame: Arc<StoredFrame>,
-    refs: usize,
-}
-
 struct StoreInner {
     next_id: u32,
-    entries: HashMap<u32, FrameEntry>,
+    entries: HashMap<u32, Arc<StoredFrame>>,
 }
 
 /// Process-local handle table (`0xC000_0000..=0xFFFF_FFFF`) shared by decoder, encoder, and AHB
@@ -212,35 +207,16 @@ impl LocalFrameStore {
     pub fn insert(&self, frame: Arc<StoredFrame>) -> u32 {
         let mut guard = self.inner.lock_unpoison();
         let id = alloc_frame_handle(&mut guard);
-        guard.entries.insert(id, FrameEntry { frame, refs: 1 });
+        guard.entries.insert(id, frame);
         id
     }
 
     pub fn get(&self, handle: u32) -> Option<Arc<StoredFrame>> {
-        let guard = self.inner.lock_unpoison();
-        guard
-            .entries
-            .get(&handle)
-            .filter(|e| e.refs > 0)
-            .map(|e| Arc::clone(&e.frame))
+        self.inner.lock_unpoison().entries.get(&handle).cloned()
     }
 
-    pub fn release(&self, handle: u32, mut release_fence: Option<OwnedFd>) {
-        let dropped = {
-            let mut guard = self.inner.lock_unpoison();
-            let Some(entry) = guard.entries.get_mut(&handle) else {
-                return;
-            };
-            if entry.refs > 1 {
-                entry.refs -= 1;
-                if let Some(fence) = release_fence.take() {
-                    entry.frame.record_release_fence(fence);
-                }
-                None
-            } else {
-                guard.entries.remove(&handle).map(|e| e.frame)
-            }
-        };
+    pub fn release(&self, handle: u32, release_fence: Option<OwnedFd>) {
+        let dropped = self.inner.lock_unpoison().entries.remove(&handle);
         if let Some(frame) = dropped {
             if let Some(fence) = release_fence {
                 frame.record_release_fence(fence);

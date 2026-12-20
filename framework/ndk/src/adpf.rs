@@ -47,13 +47,23 @@ mod android {
 
     const _: () = assert!(std::mem::size_of::<libc::pid_t>() == std::mem::size_of::<i32>());
 
+    trait UnwrapOption {
+        type Inner;
+    }
+
+    impl<T> UnwrapOption for Option<T> {
+        type Inner = T;
+    }
+
+    type RequiredFn<T> = <T as UnwrapOption>::Inner;
+
     struct AdpfApi {
-        get_manager: sys::AslAdpfGetManagerFn,
-        create_session: sys::AslAdpfCreateSessionFn,
-        get_preferred_update_rate_nanos: sys::AslAdpfGetPreferredRateFn,
-        update_target_work_duration: sys::AslAdpfUpdateTargetFn,
-        report_actual_work_duration: sys::AslAdpfReportActualFn,
-        close_session: sys::AslAdpfCloseSessionFn,
+        get_manager: RequiredFn<sys::AslAdpfGetManagerFn>,
+        create_session: RequiredFn<sys::AslAdpfCreateSessionFn>,
+        get_preferred_update_rate_nanos: RequiredFn<sys::AslAdpfGetPreferredRateFn>,
+        update_target_work_duration: RequiredFn<sys::AslAdpfUpdateTargetFn>,
+        report_actual_work_duration: RequiredFn<sys::AslAdpfReportActualFn>,
+        close_session: RequiredFn<sys::AslAdpfCloseSessionFn>,
         set_threads: sys::AslAdpfSetThreadsFn,
         notify_workload_increase: sys::AslAdpfNotifyWorkloadIncreaseFn,
     }
@@ -68,52 +78,54 @@ mod android {
         API.get_or_init(|| {
             let lib = libandroid();
             // SAFETY: Function pointer typedefs are generated directly from NDK `<android/performance_hint.h>`.
-            let api = unsafe {
-                AdpfApi {
-                    get_manager: load_bindgen_fn(lib, c"APerformanceHint_getManager"),
-                    create_session: load_bindgen_fn(lib, c"APerformanceHint_createSession"),
-                    get_preferred_update_rate_nanos: load_bindgen_fn(
+            unsafe {
+                Some(AdpfApi {
+                    get_manager: load_bindgen_fn::<sys::AslAdpfGetManagerFn>(
+                        lib,
+                        c"APerformanceHint_getManager",
+                    )?,
+                    create_session: load_bindgen_fn::<sys::AslAdpfCreateSessionFn>(
+                        lib,
+                        c"APerformanceHint_createSession",
+                    )?,
+                    get_preferred_update_rate_nanos: load_bindgen_fn::<
+                        sys::AslAdpfGetPreferredRateFn,
+                    >(
                         lib,
                         c"APerformanceHint_getPreferredUpdateRateNanos",
-                    ),
-                    update_target_work_duration: load_bindgen_fn(
+                    )?,
+                    update_target_work_duration: load_bindgen_fn::<sys::AslAdpfUpdateTargetFn>(
                         lib,
                         c"APerformanceHint_updateTargetWorkDuration",
-                    ),
-                    report_actual_work_duration: load_bindgen_fn(
+                    )?,
+                    report_actual_work_duration: load_bindgen_fn::<sys::AslAdpfReportActualFn>(
                         lib,
                         c"APerformanceHint_reportActualWorkDuration",
-                    ),
-                    close_session: load_bindgen_fn(lib, c"APerformanceHint_closeSession"),
+                    )?,
+                    close_session: load_bindgen_fn::<sys::AslAdpfCloseSessionFn>(
+                        lib,
+                        c"APerformanceHint_closeSession",
+                    )?,
                     set_threads: load_bindgen_fn(lib, c"APerformanceHint_setThreads"),
                     notify_workload_increase: load_bindgen_fn(
                         lib,
                         c"APerformanceHint_notifyWorkloadIncrease",
                     ),
-                }
-            };
-            (api.get_manager.is_some()
-                && api.create_session.is_some()
-                && api.get_preferred_update_rate_nanos.is_some()
-                && api.update_target_work_duration.is_some()
-                && api.report_actual_work_duration.is_some()
-                && api.close_session.is_some())
-            .then_some(api)
+                })
+            }
         })
         .as_ref()
     }
 
     fn resolve_manager(api: &AdpfApi) -> Option<(NonNull<APerformanceHintManager>, u64)> {
-        let get_manager = api.get_manager?;
-        let get_preferred = api.get_preferred_update_rate_nanos?;
         // SAFETY: `APerformanceHint_getManager` returns a process-global singleton or null.
-        let mgr = NonNull::new(unsafe { get_manager() });
+        let mgr = NonNull::new(unsafe { (api.get_manager)() });
         let Some(mgr) = mgr else {
             debug!("ADPF unavailable: APerformanceHint_getManager returned null");
             return None;
         };
         // SAFETY: `mgr` is a live non-null `APerformanceHintManager*`.
-        let preferred_rate = unsafe { get_preferred(mgr.as_ptr()) };
+        let preferred_rate = unsafe { (api.get_preferred_update_rate_nanos)(mgr.as_ptr()) };
         if preferred_rate <= 0 {
             debug!(
                 "ADPF hint session unsupported by device PowerHAL (preferred_rate={preferred_rate})"
@@ -151,10 +163,9 @@ mod android {
             }
             let api = adpf_api()?;
             let (manager, preferred_update_rate_ns) = resolve_manager(api)?;
-            let create_session = api.create_session?;
             // SAFETY: `manager` is valid and `normalized` holds non-empty live in-process TIDs.
             let raw = unsafe {
-                create_session(
+                (api.create_session)(
                     manager.as_ptr(),
                     normalized.as_ptr(),
                     normalized.len(),
@@ -194,10 +205,10 @@ mod android {
                 return;
             }
             self.target_duration_ns = target_duration_ns;
-            if let Some(update_target) = self.api.update_target_work_duration {
-                // SAFETY: `self.session` is owned and live until `Drop`.
-                let _ = unsafe { update_target(self.session.as_ptr(), target_duration_ns) };
-            }
+            // SAFETY: `self.session` is owned and live until `Drop`.
+            let _ = unsafe {
+                (self.api.update_target_work_duration)(self.session.as_ptr(), target_duration_ns)
+            };
         }
 
         /// Replaces the in-process thread list tracked by this ADPF session.
@@ -237,12 +248,10 @@ mod android {
                 }
             } else {
                 // API 33 lacks `APerformanceHint_setThreads`; recreate session with the new TID set.
-                let create_session = self.api.create_session.expect("validated in adpf_api");
-                let close_session = self.api.close_session.expect("validated in adpf_api");
                 // SAFETY: `self.manager` is the process-global manager singleton and `normalized`
                 // holds valid in-process TIDs.
                 let raw = unsafe {
-                    create_session(
+                    (self.api.create_session)(
                         self.manager.as_ptr(),
                         normalized.as_ptr(),
                         normalized.len(),
@@ -252,7 +261,7 @@ mod android {
                 if let Some(new_session) = NonNull::new(raw) {
                     // SAFETY: Closing the previously owned session handle exactly once.
                     unsafe {
-                        close_session(self.session.as_ptr());
+                        (self.api.close_session)(self.session.as_ptr());
                     }
                     self.session = new_session;
                     self.tids = normalized;
@@ -302,20 +311,17 @@ mod android {
                 return;
             }
             self.last_report_ns = now_ns;
-            if let Some(report_actual) = self.api.report_actual_work_duration {
-                // SAFETY: `self.session` is owned and live until `Drop`.
-                let _ = unsafe { report_actual(self.session.as_ptr(), work_ns) };
-            }
+            // SAFETY: `self.session` is owned and live until `Drop`.
+            let _ =
+                unsafe { (self.api.report_actual_work_duration)(self.session.as_ptr(), work_ns) };
         }
     }
 
     impl Drop for AdpfSession {
         fn drop(&mut self) {
-            if let Some(close_session) = self.api.close_session {
-                // SAFETY: Closing the owned `APerformanceHintSession` exactly once.
-                unsafe {
-                    close_session(self.session.as_ptr());
-                }
+            // SAFETY: Closing the owned `APerformanceHintSession` exactly once.
+            unsafe {
+                (self.api.close_session)(self.session.as_ptr());
             }
         }
     }

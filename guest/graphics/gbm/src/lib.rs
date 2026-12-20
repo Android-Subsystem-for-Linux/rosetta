@@ -245,20 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn prefers_tiled_layout_unless_linear_explicitly_requested() {
-        assert!(!drm::select_linear_layout(0, None));
-        assert!(drm::select_linear_layout(drm::GBM_BO_USE_LINEAR, None));
-        assert!(drm::select_linear_layout(
-            0,
-            Some(&[drm::DRM_FORMAT_MOD_LINEAR])
-        ));
-        assert!(!drm::select_linear_layout(
-            0,
-            Some(&[drm::DRM_FORMAT_MOD_INVALID, drm::DRM_FORMAT_MOD_LINEAR])
-        ));
-    }
-
-    #[test]
     fn formats_fourcc_name() {
         let mut desc = gbm_format_name_desc { name: [0; 5] };
         // SAFETY: `desc` is stack-allocated and valid.

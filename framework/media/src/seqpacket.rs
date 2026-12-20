@@ -2,12 +2,13 @@
 //! Linux/Android, length-prefixed `SOCK_STREAM` fallback on macOS host tests) with `SCM_RIGHTS`
 //! FD passing, `MSG_CMSG_CLOEXEC`, and `MSG_NOSIGNAL`.
 
-use std::ffi::c_int;
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use crate::sync_fence::poll_fd_deadline;
 
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -313,7 +314,12 @@ pub fn recv_seqpacket_timeout(
     max_fds: usize,
     timeout: Duration,
 ) -> io::Result<(usize, Vec<OwnedFd>)> {
-    wait_poll_ready(fd, libc::POLLIN, timeout, "seqpacket recv timed out")?;
+    poll_fd_deadline(
+        fd,
+        libc::POLLIN,
+        Instant::now() + timeout,
+        "seqpacket recv timed out",
+    )?;
     recv_seqpacket_with_fds(fd, buf, max_fds)
 }
 
@@ -325,45 +331,13 @@ pub fn send_seqpacket_timeout(
     fds: &[BorrowedFd<'_>],
     timeout: Duration,
 ) -> io::Result<usize> {
-    wait_poll_ready(fd, libc::POLLOUT, timeout, "seqpacket send timed out")?;
+    poll_fd_deadline(
+        fd,
+        libc::POLLOUT,
+        Instant::now() + timeout,
+        "seqpacket send timed out",
+    )?;
     send_seqpacket_with_fds(fd, payload, fds)
-}
-
-fn wait_poll_ready(
-    fd: BorrowedFd<'_>,
-    events: libc::c_short,
-    timeout: Duration,
-    timeout_msg: &str,
-) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    let raw = fd.as_raw_fd();
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_msg));
-        };
-        let wait_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as c_int;
-        let mut pfd = libc::pollfd {
-            fd: raw,
-            events,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is a valid stack `pollfd` with count 1.
-        let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-        if rc > 0 {
-            if (pfd.revents & libc::POLLNVAL) != 0 {
-                return Err(io::Error::from_raw_os_error(libc::EBADF));
-            }
-            return Ok(());
-        }
-        if rc == 0 {
-            continue;
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        return Err(err);
-    }
 }
 
 pub(crate) fn sendmsg_eintr(

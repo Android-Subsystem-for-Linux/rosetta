@@ -3,9 +3,13 @@
 
 #![cfg(target_os = "linux")]
 
+use crate::gl_helpers::{
+    DesktopGlGuard, EglEnv, EglTarget, compile_desktop_program, compile_gles_program,
+    compile_gles_shader,
+};
 use crate::gl_sys::{LoadedDesktopGl, LoadedEgl, LoadedGles, egl, gl, gles};
 use crate::stats::{BenchRecord, FNV1A_INIT, TimingStats, fnv1a64_extend};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::io::Write;
 use std::ptr;
 use std::sync::atomic::{Ordering, fence};
@@ -129,41 +133,6 @@ fn query_desktop_extensions(dgl: &gl::Gl) -> String {
     out
 }
 
-fn compile_gles_program(
-    g: &gles::Gles2,
-    vs_src: &str,
-    fs_src: &str,
-) -> Result<gles::types::GLuint, String> {
-    let vs = compile_gles_shader(g, gles::VERTEX_SHADER, vs_src)?;
-    let fs = match compile_gles_shader(g, gles::FRAGMENT_SHADER, fs_src) {
-        Ok(s) => s,
-        Err(e) => {
-            // SAFETY: cleans up vertex shader on fragment compile error.
-            unsafe { g.DeleteShader(vs) };
-            return Err(e);
-        }
-    };
-    // SAFETY: links GLES program from compiled shaders and frees intermediates.
-    let prog = unsafe {
-        let p = g.CreateProgram();
-        g.AttachShader(p, vs);
-        g.AttachShader(p, fs);
-        g.LinkProgram(p);
-        g.DeleteShader(vs);
-        g.DeleteShader(fs);
-        p
-    };
-    let mut ok = 0i32;
-    // SAFETY: queries link status of `prog`.
-    unsafe { g.GetProgramiv(prog, gles::LINK_STATUS, &raw mut ok) };
-    if ok == 0 {
-        // SAFETY: deletes unlinked program.
-        unsafe { g.DeleteProgram(prog) };
-        return Err("GLES graphics program link failed".to_string());
-    }
-    Ok(prog)
-}
-
 fn compile_gles_compute(g: &gles::Gles2, cs_src: &str) -> Result<gles::types::GLuint, String> {
     let cs = compile_gles_shader(g, gles::COMPUTE_SHADER, cs_src)?;
     // SAFETY: links GLES compute program and deletes shader object.
@@ -183,120 +152,6 @@ fn compile_gles_compute(g: &gles::Gles2, cs_src: &str) -> Result<gles::types::GL
         return Err("GLES compute program link failed".to_string());
     }
     Ok(prog)
-}
-
-fn compile_gles_shader(
-    g: &gles::Gles2,
-    kind: gles::types::GLenum,
-    src: &str,
-) -> Result<gles::types::GLuint, String> {
-    let c_src = CString::new(src).map_err(|e| e.to_string())?;
-    let ptr_src = c_src.as_ptr();
-    // SAFETY: current GLES context is bound and `ptr_src` is NUL-terminated.
-    let s = unsafe {
-        let shader = g.CreateShader(kind);
-        g.ShaderSource(shader, 1, &raw const ptr_src, ptr::null());
-        g.CompileShader(shader);
-        shader
-    };
-    let mut ok = 0i32;
-    // SAFETY: queries compile status of `s`.
-    unsafe { g.GetShaderiv(s, gles::COMPILE_STATUS, &raw mut ok) };
-    if ok == 0 {
-        // SAFETY: deletes failed shader.
-        unsafe { g.DeleteShader(s) };
-        return Err(format!("GLES shader 0x{kind:x} compile failed"));
-    }
-    Ok(s)
-}
-
-fn compile_desktop_program(
-    dgl: &gl::Gl,
-    vs_src: &str,
-    fs_src: &str,
-) -> Result<gl::types::GLuint, String> {
-    let compile = |kind: gl::types::GLenum, src: &str| -> Result<gl::types::GLuint, String> {
-        let c_src = CString::new(src).map_err(|e| e.to_string())?;
-        let p = c_src.as_ptr();
-        // SAFETY: current Desktop GL context is bound and `p` is NUL-terminated.
-        let s = unsafe {
-            let shader = dgl.CreateShader(kind);
-            dgl.ShaderSource(shader, 1, &raw const p, ptr::null());
-            dgl.CompileShader(shader);
-            shader
-        };
-        let mut ok = 0i32;
-        // SAFETY: queries compile status of `s`.
-        unsafe { dgl.GetShaderiv(s, gl::COMPILE_STATUS, &raw mut ok) };
-        if ok == 0 {
-            // SAFETY: deletes failed shader.
-            unsafe { dgl.DeleteShader(s) };
-            return Err(format!("Desktop GL shader 0x{kind:x} compile failed"));
-        }
-        Ok(s)
-    };
-    let vs = compile(gl::VERTEX_SHADER, vs_src)?;
-    let fs = match compile(gl::FRAGMENT_SHADER, fs_src) {
-        Ok(s) => s,
-        Err(err) => {
-            // SAFETY: deletes vertex shader on fragment compile error.
-            unsafe { dgl.DeleteShader(vs) };
-            return Err(err);
-        }
-    };
-    // SAFETY: links Desktop GL program and deletes intermediates.
-    let prog = unsafe {
-        let p = dgl.CreateProgram();
-        dgl.AttachShader(p, vs);
-        dgl.AttachShader(p, fs);
-        dgl.LinkProgram(p);
-        dgl.DeleteShader(vs);
-        dgl.DeleteShader(fs);
-        p
-    };
-    let mut ok = 0i32;
-    // SAFETY: queries link status of `prog`.
-    unsafe { dgl.GetProgramiv(prog, gl::LINK_STATUS, &raw mut ok) };
-    if ok == 0 {
-        // SAFETY: deletes unlinked Desktop GL program.
-        unsafe { dgl.DeleteProgram(prog) };
-        return Err("Desktop GL program link failed".to_string());
-    }
-    Ok(prog)
-}
-
-fn choose_pbuffer_config(
-    e: &egl::Egl,
-    dpy: egl::types::EGLDisplay,
-    renderable_bit: egl::types::EGLint,
-) -> Result<egl::types::EGLConfig, String> {
-    let attribs = [
-        egl::SURFACE_TYPE as egl::types::EGLint,
-        egl::PBUFFER_BIT as egl::types::EGLint,
-        egl::RENDERABLE_TYPE as egl::types::EGLint,
-        renderable_bit,
-        egl::RED_SIZE as egl::types::EGLint,
-        8,
-        egl::GREEN_SIZE as egl::types::EGLint,
-        8,
-        egl::BLUE_SIZE as egl::types::EGLint,
-        8,
-        egl::ALPHA_SIZE as egl::types::EGLint,
-        8,
-        egl::NONE as egl::types::EGLint,
-    ];
-    let mut cfg: egl::types::EGLConfig = ptr::null();
-    let mut num = 0;
-    // SAFETY: chooses an EGL PBuffer config matching `renderable_bit`.
-    if unsafe { e.ChooseConfig(dpy, attribs.as_ptr(), &raw mut cfg, 1, &raw mut num) } == egl::FALSE
-        || num == 0
-        || cfg.is_null()
-    {
-        return Err(format!(
-            "eglChooseConfig(renderable=0x{renderable_bit:x}) failed"
-        ));
-    }
-    Ok(cfg)
 }
 
 fn verify_no_error_context(
@@ -712,31 +567,6 @@ fn verify_gles_buffer_storage(
     Ok((true, loaded_gles.drain_errors()))
 }
 
-struct RestoreGlesApiGuard<'a> {
-    e: &'a egl::Egl,
-    dpy: egl::types::EGLDisplay,
-    surf: egl::types::EGLSurface,
-    ctx: egl::types::EGLContext,
-}
-
-impl Drop for RestoreGlesApiGuard<'_> {
-    fn drop(&mut self) {
-        // SAFETY: unbinds and tears down Desktop GL handles and always restores `EGL_OPENGL_ES_API`.
-        unsafe {
-            let _ = self
-                .e
-                .MakeCurrent(self.dpy, ptr::null(), ptr::null(), ptr::null());
-            if !self.ctx.is_null() {
-                let _ = self.e.DestroyContext(self.dpy, self.ctx);
-            }
-            if !self.surf.is_null() {
-                let _ = self.e.DestroySurface(self.dpy, self.surf);
-            }
-            let _ = self.e.BindAPI(egl::OPENGL_ES_API);
-        }
-    }
-}
-
 struct DesktopGlCleanup<'a> {
     dgl: &'a gl::Gl,
     mapped: bool,
@@ -768,34 +598,13 @@ impl Drop for DesktopGlCleanup<'_> {
 
 fn verify_desktop_arb_buffer_storage(
     loaded_egl: &LoadedEgl,
-    dpy: egl::types::EGLDisplay,
     expect_arb: bool,
     checksum: &mut u64,
 ) -> Result<(bool, u32), String> {
+    let env = EglEnv::init(loaded_egl, EglTarget::DefaultDesktopGl)?;
     let e = &loaded_egl.api;
-    // SAFETY: binds Desktop OpenGL API (MobileGlues).
-    if unsafe { e.BindAPI(egl::OPENGL_API) } == egl::FALSE {
-        return Err("eglBindAPI(EGL_OPENGL_API) failed".to_string());
-    }
-    let mut egl_guard = RestoreGlesApiGuard {
-        e,
-        dpy,
-        surf: ptr::null(),
-        ctx: ptr::null(),
-    };
-    let cfg = choose_pbuffer_config(e, dpy, egl::OPENGL_BIT as egl::types::EGLint)?;
-    let pbuf_attribs = [
-        egl::WIDTH as egl::types::EGLint,
-        64,
-        egl::HEIGHT as egl::types::EGLint,
-        64,
-        egl::NONE as egl::types::EGLint,
-    ];
-    // SAFETY: creates Desktop GL 64x64 PBuffer.
-    egl_guard.surf = unsafe { e.CreatePbufferSurface(dpy, cfg, pbuf_attribs.as_ptr()) };
-    if egl_guard.surf.is_null() {
-        return Err("Desktop GL eglCreatePbufferSurface failed".to_string());
-    }
+    let mut egl_guard = DesktopGlGuard::new(e, env.dpy);
+    egl_guard.surf = env.create_pbuffer(loaded_egl, 64, 64)?;
     let ctx_attribs = [
         egl::CONTEXT_MAJOR_VERSION as egl::types::EGLint,
         3,
@@ -804,14 +613,16 @@ fn verify_desktop_arb_buffer_storage(
         egl::NONE as egl::types::EGLint,
     ];
     // SAFETY: creates Desktop GL 3.3 context.
-    egl_guard.ctx = unsafe { e.CreateContext(dpy, cfg, ptr::null(), ctx_attribs.as_ptr()) };
+    egl_guard.ctx = unsafe { e.CreateContext(env.dpy, env.cfg, ptr::null(), ctx_attribs.as_ptr()) };
     if egl_guard.ctx.is_null() {
         return Err("Desktop GL eglCreateContext failed".to_string());
     }
-    // SAFETY: binds Desktop GL context.
-    if unsafe { e.MakeCurrent(dpy, egl_guard.surf, egl_guard.surf, egl_guard.ctx) } == egl::FALSE {
-        return Err("Desktop GL eglMakeCurrent failed".to_string());
-    }
+    env.make_current(
+        loaded_egl,
+        egl_guard.surf,
+        egl_guard.ctx,
+        "Desktop GL eglMakeCurrent",
+    )?;
 
     let loaded_gl = LoadedDesktopGl::load(loaded_egl)?;
     let dgl = &loaded_gl.api;
@@ -928,41 +739,20 @@ fn run_inner(
     loaded_gles: &LoadedGles,
     frames: u32,
 ) -> Result<BenchRecord, String> {
+    let env = EglEnv::init(loaded_egl, EglTarget::DefaultGles)?;
+    if !env.es3 {
+        return Err("persistent_buffer_storage requires GLES 3.0+".to_string());
+    }
     let e = &loaded_egl.api;
     let g = &loaded_gles.api;
-    // SAFETY: acquires and initializes default EGL display.
-    let dpy = unsafe { e.GetDisplay(ptr::null_mut()) };
-    if dpy.is_null() {
-        return Err("eglGetDisplay returned NO_DISPLAY".to_string());
-    }
-    let (mut maj, mut min) = (0, 0);
-    // SAFETY: initializes EGL display and selects OpenGL ES API.
-    if unsafe { e.Initialize(dpy, &raw mut maj, &raw mut min) } == egl::FALSE {
-        return Err("eglInitialize failed".to_string());
-    }
-    // SAFETY: binds GLES API before ES config/context creation.
-    let _ = unsafe { e.BindAPI(egl::OPENGL_ES_API) };
+    let surf = env.create_pbuffer(loaded_egl, 64, 64)?;
 
-    let cfg = choose_pbuffer_config(e, dpy, egl::OPENGL_ES3_BIT as egl::types::EGLint)?;
-    let pbuf_attribs = [
-        egl::WIDTH as egl::types::EGLint,
-        64,
-        egl::HEIGHT as egl::types::EGLint,
-        64,
-        egl::NONE as egl::types::EGLint,
-    ];
-    // SAFETY: creates 64x64 PBuffer for GLES persistent buffer probe.
-    let surf = unsafe { e.CreatePbufferSurface(dpy, cfg, pbuf_attribs.as_ptr()) };
-    if surf.is_null() {
-        return Err("eglCreatePbufferSurface(GLES) failed".to_string());
-    }
-
-    let no_error_ok = match verify_no_error_context(e, g, dpy, cfg, surf) {
+    let no_error_ok = match verify_no_error_context(e, g, env.dpy, env.cfg, surf) {
         Ok(v) => v,
         Err(err) => {
             // SAFETY: destroys PBuffer on error.
             unsafe {
-                let _ = e.DestroySurface(dpy, surf);
+                let _ = e.DestroySurface(env.dpy, surf);
             }
             return Err(err);
         }
@@ -983,26 +773,21 @@ fn run_inner(
         egl::NONE as egl::types::EGLint,
     ];
     // SAFETY: creates ES 3.2 (or ES 3.1 fallback) context.
-    let mut ctx = unsafe { e.CreateContext(dpy, cfg, ptr::null(), ctx_attribs32.as_ptr()) };
+    let mut ctx = unsafe { e.CreateContext(env.dpy, env.cfg, ptr::null(), ctx_attribs32.as_ptr()) };
     if ctx.is_null() {
         // SAFETY: fallback to ES 3.1 context.
-        ctx = unsafe { e.CreateContext(dpy, cfg, ptr::null(), ctx_attribs31.as_ptr()) };
+        ctx = unsafe { e.CreateContext(env.dpy, env.cfg, ptr::null(), ctx_attribs31.as_ptr()) };
     }
     if ctx.is_null() {
         // SAFETY: cleans up PBuffer on context creation failure.
         unsafe {
-            let _ = e.DestroySurface(dpy, surf);
+            let _ = e.DestroySurface(env.dpy, surf);
         }
         return Err("eglCreateContext(GLES 3.1/3.2) failed".to_string());
     }
-    // SAFETY: binds GLES context.
-    if unsafe { e.MakeCurrent(dpy, surf, surf, ctx) } == egl::FALSE {
-        // SAFETY: cleans up context and PBuffer.
-        unsafe {
-            let _ = e.DestroyContext(dpy, ctx);
-            let _ = e.DestroySurface(dpy, surf);
-        }
-        return Err("eglMakeCurrent(GLES 3.1/3.2) failed".to_string());
+    if let Err(err) = env.make_current(loaded_egl, surf, ctx, "eglMakeCurrent(GLES 3.1/3.2)") {
+        env.destroy_pair(loaded_egl, surf, ctx);
+        return Err(err);
     }
 
     let mut samples_ns = Vec::with_capacity(frames.max(4) as usize);
@@ -1016,16 +801,12 @@ fn run_inner(
         &mut checksum,
     );
 
-    // SAFETY: unbinds and destroys GLES context and surface before Desktop GL test.
-    unsafe {
-        let _ = e.MakeCurrent(dpy, ptr::null(), ptr::null(), ptr::null());
-        let _ = e.DestroyContext(dpy, ctx);
-        let _ = e.DestroySurface(dpy, surf);
-    }
+    env.unbind(loaded_egl);
+    env.destroy_pair(loaded_egl, surf, ctx);
 
     let (gles_ext_ok, gles_errors) = gles_res?;
     let (desktop_arb_ok, desktop_errors) =
-        verify_desktop_arb_buffer_storage(loaded_egl, dpy, gles_ext_ok, &mut checksum)?;
+        verify_desktop_arb_buffer_storage(loaded_egl, gles_ext_ok, &mut checksum)?;
     let gl_errors = gles_errors + desktop_errors;
 
     let _ = writeln!(

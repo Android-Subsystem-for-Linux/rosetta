@@ -1,11 +1,11 @@
 use crate::{
+    callback_slot::CallbackSlot,
     policy::{BurstGeometry, WatermarkState, filter_hardware_latency, frames_to_usec},
     ring,
     wake::WakeEvent,
 };
 use asl_oboe::{self as oboe, CallbackHandler, HardwareFormat, SampleFormat, Stream};
 use std::{
-    cell::UnsafeCell,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
@@ -19,48 +19,8 @@ const LATENCY_INTERVAL: Duration = Duration::from_millis(50);
 const XRUN_WARMUP_CALLBACKS: u64 = 8;
 const LATENCY_WARMUP_LIMIT_CALLBACKS: u64 = 32;
 
-/// Encapsulates Oboe's single-thread, non-reentrant data callback ownership of `ring::Consumer`.
-struct CallbackConsumer {
-    consumer: UnsafeCell<Option<ring::Consumer>>,
-    initialized: AtomicBool,
-}
-
-// SAFETY: `init` runs once on the opening thread before `stream.start()` begins callbacks,
-// published via `initialized` (`Release`/`Acquire`). Thereafter only Oboe's serialized data
-// callback thread calls `with_mut`, and `Device` closes `stream` before `CallbackState` drops.
-unsafe impl Sync for CallbackConsumer {}
-
-impl CallbackConsumer {
-    fn new() -> Self {
-        Self {
-            consumer: UnsafeCell::new(None),
-            initialized: AtomicBool::new(false),
-        }
-    }
-
-    /// # Safety
-    /// Must be called at most once before the Oboe stream starts and while no callback can run.
-    unsafe fn init(&self, consumer: ring::Consumer) {
-        // SAFETY: Caller guarantees exclusive access prior to starting Oboe callbacks.
-        unsafe {
-            *self.consumer.get() = Some(consumer);
-        }
-        self.initialized.store(true, Ordering::Release);
-    }
-
-    /// # Safety
-    /// Must only be called from Oboe's serialized, non-reentrant `on_audio_ready` callback.
-    unsafe fn with_mut<R>(&self, f: impl FnOnce(&mut ring::Consumer) -> R) -> Option<R> {
-        if !self.initialized.load(Ordering::Acquire) {
-            return None;
-        }
-        // SAFETY: `Acquire` pairs with `init`'s `Release`, and Oboe serializes data callbacks.
-        unsafe { (*self.consumer.get()).as_mut().map(f) }
-    }
-}
-
 pub(super) struct CallbackState {
-    consumer: CallbackConsumer,
+    consumer: CallbackSlot<ring::Consumer>,
     wake: Arc<WakeEvent>,
     low_water: AtomicUsize,
     pub(super) draining: AtomicBool,
@@ -212,7 +172,7 @@ impl Device {
         wake: Arc<WakeEvent>,
     ) -> Result<Self, String> {
         let state = Arc::new(CallbackState {
-            consumer: CallbackConsumer::new(),
+            consumer: CallbackSlot::new(),
             wake,
             low_water: AtomicUsize::new(0),
             draining: AtomicBool::new(false),
@@ -228,12 +188,12 @@ impl Device {
                 state: Arc::clone(&state),
             },
         )?;
+        #[cfg(test)]
         let mmap = stream.is_mmap_used();
 
         let exclusive = stream.is_exclusive();
         let device_id = stream.get_device_id();
         let hardware_format = stream.get_hardware_format();
-        let _ = mmap;
 
         stream.set_performance_hint_enabled(true);
         let actual_rate = stream.get_sample_rate();

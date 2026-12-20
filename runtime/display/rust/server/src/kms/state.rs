@@ -9,6 +9,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::time::{Instant, Sleep};
 
 use crate::bridge::{DisplayBackend, FrameResult};
+use crate::util::monotonic_time_ns;
 use asl_media::async_seqpacket::send_packet_async;
 
 use super::fb::{KmsFb, OwnedBackendBuffer, PreparedCommit, SavedPlaneSpec};
@@ -378,7 +379,6 @@ impl ServerState {
                 seq,
                 vsync_time_ns,
                 present_fence,
-                ..
             } => {
                 self.maybe_mark_surface_presented(seq);
                 if seq != 0 {
@@ -555,11 +555,4 @@ impl ServerState {
             self.resubmit_for_redraw();
         }
     }
-}
-
-fn monotonic_time_ns() -> u64 {
-    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    (ts.tv_sec as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(ts.tv_nsec as u64)
 }

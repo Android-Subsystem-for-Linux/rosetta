@@ -14,6 +14,8 @@ pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]
 pub mod syncobj_registry;
+#[cfg(all(test, unix))]
+pub(crate) mod test_ahb_transport;
 #[cfg(unix)]
 pub(crate) mod util;
 pub mod viewport;

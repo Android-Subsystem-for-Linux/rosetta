@@ -6,17 +6,18 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use asl_foundation::sync::MutexUnpoisonExt;
 use asl_media::ahb_pool::AndroidAhbTransport;
+use asl_media::command_bridge::CommandBridge;
 use log::{debug, warn};
 use tokio::sync::mpsc;
 
-use crate::decoder::bridge::{NativeVideoCommand, VideoCommandBridge};
+use crate::decoder::bridge::NativeVideoCommand;
 use crate::decoder::reader::DecoderImageReader;
 use crate::protocol::{ColorMeta, OutputReadyPayload};
 use crate::quota::InstancePermit;
 use crate::server::CodecSignal;
 use crate::store::{AhbLeaseBroker, LocalFrameStore, StoredFrame, StoredFrameMeta};
-use crate::util::MutexUnpoisonExt;
 
 pub struct PendingInput {
     pub buf_index: Option<u32>,
@@ -102,7 +103,7 @@ pub struct DecoderInstance {
     pub in_flight_images: Arc<AtomicUsize>,
     pub signal_tx: mpsc::UnboundedSender<CodecSignal>,
     pub state: Mutex<DecoderState>,
-    pub bridge: Arc<VideoCommandBridge>,
+    pub bridge: Arc<CommandBridge<NativeVideoCommand, Result<(), String>>>,
     pub frame_store: Arc<LocalFrameStore>,
     pub _permit: InstancePermit,
 }
@@ -398,6 +399,7 @@ impl DecoderInstance {
                 generation: new_gen,
             })
             .await
+            .unwrap_or_else(|| Err("video host closed before completing command".to_owned()))
         {
             warn!("video decoder {} flush command failed: {err}", self.id);
         }

@@ -5,9 +5,9 @@
 
 use crate::drm_kms::{gbm, load_gbm, sys as drm};
 use crate::gl_helpers::{
-    EglEnv, EglTarget, assert_pixel_near, compile_desktop_program, compile_quad_program,
-    create_fence_and_flush, create_rgba_fbo, rgb_at, rgba_at, sample_image_to_fbo,
-    wait_and_destroy_fence,
+    DesktopGlGuard, EglEnv, EglTarget, assert_pixel_near, compile_desktop_program,
+    compile_quad_program, create_fence_and_flush, create_rgba_fbo, rgb_at, rgba_at,
+    sample_image_to_fbo, wait_and_destroy_fence,
 };
 use crate::gl_sys::{LoadedDesktopGl, LoadedEgl, LoadedGles, egl, gl, gles};
 use crate::stats::{BenchRecord, TimingStats, fnv1a64};
@@ -359,31 +359,6 @@ const MG_FS: &str = concat!(
     "void main() { fragColor = clamp(_14.color + _23.bias, 0.0, 1.0); }\n",
 );
 
-struct DesktopGlGuard<'a> {
-    e: &'a egl::Egl,
-    dpy: egl::types::EGLDisplay,
-    surf: egl::types::EGLSurface,
-    ctx: egl::types::EGLContext,
-}
-
-impl Drop for DesktopGlGuard<'_> {
-    fn drop(&mut self) {
-        // SAFETY: tears down Desktop GL handles and restores `EGL_OPENGL_ES_API` on this thread.
-        unsafe {
-            if !self.ctx.is_null() {
-                let _ = self
-                    .e
-                    .MakeCurrent(self.dpy, ptr::null(), ptr::null(), ptr::null());
-                let _ = self.e.DestroyContext(self.dpy, self.ctx);
-            }
-            if !self.surf.is_null() {
-                let _ = self.e.DestroySurface(self.dpy, self.surf);
-            }
-            let _ = self.e.BindAPI(egl::OPENGL_ES_API);
-        }
-    }
-}
-
 fn setup_desktop_gl_pipeline(dgl: &gl::Gl, prog: gl::types::GLuint) -> (u32, u32, u32) {
     let (mut vao, mut ubo0, mut ubo1) = (0u32, 0u32, 0u32);
     let color_data: [f32; 4] = [0.75, 0.25, 0.10, 1.0];
@@ -490,12 +465,7 @@ pub fn run_desktop_gl_mobileglues(loaded_egl: &LoadedEgl, frames: u32) -> BenchR
         Ok(env) => env,
         Err(err) => return BenchRecord::failure(case, err),
     };
-    let mut guard = DesktopGlGuard {
-        e: &loaded_egl.api,
-        dpy: env.dpy,
-        surf: ptr::null(),
-        ctx: ptr::null(),
-    };
+    let mut guard = DesktopGlGuard::new(&loaded_egl.api, env.dpy);
     guard.surf = match env.create_pbuffer(loaded_egl, 128, 128) {
         Ok(s) => s,
         Err(err) => return BenchRecord::failure(case, err),

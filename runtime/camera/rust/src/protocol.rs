@@ -1,6 +1,6 @@
 //! Shared camera domain descriptors, UniFFI async host callback trait, and `libyuv` helpers.
 
-use asl_dbus::{Errno, ErrnoError, errno_to_dbus, errno_with_msg};
+use asl_dbus::{Errno, ErrnoError, errno_with_msg};
 use asl_dbus_contracts::camera::{
     CAM_CAP_FLAG_HW_ZERO_COPY, CAM_PIXFMT_NV12, CAM_PIXFMT_YU12, CAM_PIXFMT_YUYV, CameraDeviceWire,
     CameraSizeWire,
@@ -111,15 +111,6 @@ pub fn pixfmt_to_libyuv(pixfmt: u32) -> Option<OutputPixelFormat> {
         CAM_PIXFMT_YUYV => Some(OutputPixelFormat::Yuyv),
         _ => None,
     }
-}
-
-/// Computes the minimum tightly-packed output byte length for `(pixfmt, width, height)`.
-pub fn expected_frame_bytes(pixfmt: u32, width: u32, height: u32) -> asl_dbus::Result<usize> {
-    let fmt = pixfmt_to_libyuv(pixfmt).ok_or_else(|| errno_to_dbus(Errno::EINVAL))?;
-    let layout = fmt
-        .layout(width as usize, height as usize)
-        .map_err(|_| errno_to_dbus(Errno::EINVAL))?;
-    Ok(layout.bytes_written)
 }
 
 /// Converts discovered camera metadata into the `dev.asl.Camera1.ListCameras` wire tuple slice.

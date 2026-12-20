@@ -7,16 +7,16 @@ use std::ffi::c_void;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
+use asl_ndk_compat::ahb::OwnedAhb;
+
 use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
 use crate::imported_ahb::ExternalLeasePin;
 use crate::util::MutexUnpoisonExt;
 use crate::viewport::{LayerGeometry, clip_layer_to_bounds};
 
 use super::FrameResultFn;
-use super::ahb_2d::{ARect, OwnedAhb};
+use super::ahb_2d::ARect;
 use super::egl_shader::ReleaseFenceSlot;
-
-pub(super) type ReplacedSlot = (u32, Option<ExternalLeasePin>);
 
 pub(super) use asl_ndk_compat::surface_control::sys::{
     ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT,
@@ -73,19 +73,16 @@ pub(super) unsafe extern "C" fn on_surface_tx_commit(
 pub(super) struct OnCompleteContext {
     pub(super) seq: u64,
     pub(super) fallback_time_ns: u64,
-    pub(super) replaced_by_sc: HashMap<usize, ReplacedSlot>,
-    pub(super) extra_release_fences: HashMap<u32, OwnedFd>,
+    pub(super) replaced_by_sc: HashMap<usize, ExternalLeasePin>,
     pub(super) fallback_release: Option<(usize, ReleaseFenceSlot)>,
     pub(super) on_frame_result: FrameResultFn,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_transaction(
     tx: *mut ASurfaceTransaction,
     seq: u64,
     fallback_time_ns: u64,
-    replaced_by_sc: HashMap<usize, ReplacedSlot>,
-    extra_release_fences: HashMap<u32, OwnedFd>,
+    replaced_by_sc: HashMap<usize, ExternalLeasePin>,
     fallback_release: Option<(usize, ReleaseFenceSlot)>,
     on_frame_result: &FrameResultFn,
 ) {
@@ -93,7 +90,6 @@ pub(super) fn apply_transaction(
         seq,
         fallback_time_ns,
         replaced_by_sc,
-        extra_release_fences,
         fallback_release,
         on_frame_result: Arc::clone(on_frame_result),
     });
@@ -134,7 +130,6 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
     // SAFETY: `context` was allocated by `Box::into_raw` and is invoked once by SurfaceFlinger.
     let mut ctx = unsafe { Box::from_raw(context.cast::<OnCompleteContext>()) };
 
-    let mut release_fences = std::mem::take(&mut ctx.extra_release_fences);
     let mut present_fence: Option<OwnedFd> = None;
     let vsync_time_ns = if !stats.is_null() {
         // SAFETY: `stats` is valid for the duration of this OnComplete callback.
@@ -164,12 +159,8 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
                     // SAFETY: `rel_fd` is a newly owned kernel `sync_file` FD.
                     let owned = unsafe { OwnedFd::from_raw_fd(rel_fd) };
                     let sc_key = sc as usize;
-                    if let Some((old_cb, old_pin)) = ctx.replaced_by_sc.remove(&sc_key) {
-                        if let Some(pin) = old_pin {
-                            pin.record_release_fence(owned);
-                        } else {
-                            release_fences.insert(old_cb, owned);
-                        }
+                    if let Some(old_pin) = ctx.replaced_by_sc.remove(&sc_key) {
+                        old_pin.record_release_fence(owned);
                     } else if let Some((fb_sc, ref slot)) = ctx.fallback_release
                         && fb_sc == sc_key
                     {
@@ -199,7 +190,6 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
         seq: ctx.seq,
         vsync_time_ns,
         present_fence,
-        release_fences,
     });
 }
 
@@ -302,7 +292,7 @@ pub(super) unsafe fn apply_buffer_layer_tx(
     });
     // SAFETY: Caller guarantees `tx`, `sc`, and `ahb` are valid; `setBuffer` takes ownership of `acq_fd`.
     unsafe {
-        ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ndk_ptr(), acq_fd);
+        ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
         ASurfaceTransaction_setGeometry(tx, sc, src_rect, dst_rect, 0);
         ASurfaceTransaction_setZOrder(tx, sc, z_order);
         ASurfaceTransaction_setBufferAlpha(tx, sc, layer.alpha.clamp(0.0, 1.0));

@@ -24,7 +24,6 @@ kt_android_module(
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
-    proguard_specs = ["consumer-rules.pro"],
     deps = [
         ":codec_uniffi",
         "//contracts/parcel/process",
@@ -47,8 +46,6 @@ kt_jvm_library(
     deps = [
         ":codec_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//contracts/parcel/process",
-        "//framework/process/runtime",
         "@android_maven//:junit_junit",
     ],
 )

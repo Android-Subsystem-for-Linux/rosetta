@@ -1,4 +1,5 @@
 use crate::{
+    callback_slot::CallbackSlot,
     capture_ring,
     policy::{
         BurstGeometry, capture_max_buffered_frames, capture_wake_frames, filter_hardware_latency,
@@ -7,10 +8,9 @@ use crate::{
 };
 use asl_oboe::{self as oboe, InputCallbackHandler, SampleFormat, Stream};
 use std::{
-    cell::UnsafeCell,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,49 +21,8 @@ const LATENCY_INTERVAL: Duration = Duration::from_millis(50);
 const LATENCY_WARMUP_START_CALLBACKS: u64 = 8;
 const LATENCY_WARMUP_LIMIT_CALLBACKS: u64 = 32;
 
-/// Encapsulates Oboe's single-thread, non-reentrant input callback ownership of
-/// `capture_ring::Producer`.
-struct CallbackProducer {
-    producer: UnsafeCell<Option<capture_ring::Producer>>,
-    initialized: AtomicBool,
-}
-
-// SAFETY: `init` runs once on the opening thread before `stream.start()` begins callbacks,
-// published via `initialized` (`Release`/`Acquire`). Thereafter only Oboe's serialized data
-// callback thread calls `with_mut`, and `InputDevice` closes `stream` before `CallbackState` drops.
-unsafe impl Sync for CallbackProducer {}
-
-impl CallbackProducer {
-    fn new() -> Self {
-        Self {
-            producer: UnsafeCell::new(None),
-            initialized: AtomicBool::new(false),
-        }
-    }
-
-    /// # Safety
-    /// Must be called at most once before the Oboe stream starts and while no callback can run.
-    unsafe fn init(&self, producer: capture_ring::Producer) {
-        // SAFETY: Caller guarantees exclusive access prior to starting Oboe callbacks.
-        unsafe {
-            *self.producer.get() = Some(producer);
-        }
-        self.initialized.store(true, Ordering::Release);
-    }
-
-    /// # Safety
-    /// Must only be called from Oboe's serialized, non-reentrant `on_audio_ready` callback.
-    unsafe fn with_mut<R>(&self, f: impl FnOnce(&mut capture_ring::Producer) -> R) -> Option<R> {
-        if !self.initialized.load(Ordering::Acquire) {
-            return None;
-        }
-        // SAFETY: `Acquire` pairs with `init`'s `Release`, and Oboe serializes data callbacks.
-        unsafe { (*self.producer.get()).as_mut().map(f) }
-    }
-}
-
 struct CallbackState {
-    producer: CallbackProducer,
+    producer: CallbackSlot<capture_ring::Producer>,
     wake: Arc<WakeEvent>,
     wake_frames: AtomicUsize,
     callbacks: AtomicU64,
@@ -153,7 +112,7 @@ pub(super) struct InputDevice {
 impl InputDevice {
     pub(super) fn open<T: SampleFormat>(rate: u32, wake: Arc<WakeEvent>) -> Result<Self, String> {
         let state = Arc::new(CallbackState {
-            producer: CallbackProducer::new(),
+            producer: CallbackSlot::new(),
             wake,
             wake_frames: AtomicUsize::new(1),
             callbacks: AtomicU64::new(0),

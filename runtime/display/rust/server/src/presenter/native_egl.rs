@@ -7,20 +7,21 @@ use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use asl_ndk_compat::ahb::OwnedAhb;
+use asl_ndk_compat::egl::*;
 use log::{error, warn};
 
-use crate::bridge::{ADATASPACE_SRGB, ASL_BLEND_NONE, AslComposeLayer, FrameResult};
+use crate::bridge::{ASL_BLEND_NONE, AslComposeLayer, FrameResult};
 use crate::imported_ahb::ExternalLeasePin;
 use crate::pixel::is_opaque_fourcc;
 
-use super::ahb_2d::{Native2dStore, OwnedAhb, acquire_layer_ahb};
+use super::ahb_2d::{Native2dStore, acquire_layer_ahb};
 pub use super::egl_shader::ComposedAhbFrame;
 use super::egl_shader::{
     OffscreenRing, ShaderProgram, compile_program, create_draw_done_fence,
-    create_egl_image_for_ahb, has_egl_extension, wait_acquire_fence_on_gpu,
+    create_egl_image_for_ahb, wait_acquire_fence_on_gpu,
 };
 use super::{FramePresenter, FrameResultFn, PresentOutcome, PresenterTier};
-use asl_ndk_compat::egl::*;
 
 const MAX_IMAGE_CACHE: usize = 64;
 
@@ -41,8 +42,6 @@ pub struct NativeEglPresenter {
     shader: ShaderProgram,
     has_native_fence: bool,
     image_cache: HashMap<u32, CachedImage>,
-    last_read_fences: HashMap<u32, Arc<OwnedFd>>,
-    displayed_cbs: Vec<u32>,
     offscreen: OffscreenRing,
 }
 
@@ -52,11 +51,13 @@ impl NativeEglPresenter {
         let egl = EglPbufferContext::new(EGL_WINDOW_BIT | EGL_PBUFFER_BIT)?;
         let shader = compile_program()?;
 
-        let has_native_fence = has_egl_extension(egl.display(), "EGL_ANDROID_native_fence_sync")
-            && api.egl_create_sync_khr.is_some()
-            && api.egl_destroy_sync_khr.is_some()
-            && api.egl_wait_sync_khr.is_some()
-            && api.egl_dup_native_fence_fd.is_some();
+        // SAFETY: `egl.display()` was initialized by `EglPbufferContext::new`.
+        let has_native_fence =
+            unsafe { has_egl_extension(egl.display(), "EGL_ANDROID_native_fence_sync") }
+                && api.egl_create_sync_khr.is_some()
+                && api.egl_destroy_sync_khr.is_some()
+                && api.egl_wait_sync_khr.is_some()
+                && api.egl_dup_native_fence_fd.is_some();
 
         Ok(Self {
             api,
@@ -66,8 +67,6 @@ impl NativeEglPresenter {
             shader,
             has_native_fence,
             image_cache: HashMap::new(),
-            last_read_fences: HashMap::new(),
-            displayed_cbs: Vec::new(),
             offscreen: OffscreenRing::default(),
         })
     }
@@ -169,10 +168,8 @@ impl NativeEglPresenter {
         seq: u64,
         layer: &AslComposeLayer,
         ahb: &OwnedAhb,
-        used_cbs: &mut Vec<u32>,
     ) -> Option<(f32, f32, f32, f32)> {
         let (gl_tex, buf_w, buf_h) = self.get_or_import_texture(layer.cb_handle, ahb, seq)?;
-        used_cbs.push(layer.cb_handle);
         let bw = buf_w as f32;
         let bh = buf_h as f32;
         let u0 = (layer.src_left / bw).clamp(0.0, 1.0);
@@ -198,7 +195,6 @@ impl NativeEglPresenter {
         mut layer: AslComposeLayer,
         fb_size: (f32, f32),
         flip_output_y: bool,
-        used_cbs: &mut Vec<u32>,
         used_pins: &mut Vec<ExternalLeasePin>,
     ) {
         if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
@@ -209,13 +205,6 @@ impl NativeEglPresenter {
         };
         if layer.acquire_fence.is_none() {
             layer.acquire_fence = acquired.default_acquire_fence;
-        }
-        if let Some(ext_ds) = acquired.default_dataspace
-            && (layer.dataspace == 0 || layer.dataspace == ADATASPACE_SRGB)
-        {
-            // Align dataspace resolution with Tier 1; GLES `samplerExternalOES`
-            // uses the AHB's gralloc dataspace metadata when sampling into sRGB.
-            layer.dataspace = ext_ds;
         }
         if let Some(fence) = layer.acquire_fence.take() {
             wait_acquire_fence_on_gpu(self.api, self.egl.display(), self.has_native_fence, fence);
@@ -235,8 +224,7 @@ impl NativeEglPresenter {
             glUniform1f(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
         }
 
-        let Some((u0, v0, u1, v1)) = self.bind_layer_source(seq, &layer, &acquired.ahb, used_cbs)
-        else {
+        let Some((u0, v0, u1, v1)) = self.bind_layer_source(seq, &layer, &acquired.ahb) else {
             return;
         };
 
@@ -276,8 +264,7 @@ impl NativeEglPresenter {
         fb_w: i32,
         fb_h: i32,
         flip_output_y: bool,
-    ) -> (Option<OwnedFd>, Vec<u32>) {
-        let mut used_cbs = Vec::with_capacity(layers.len());
+    ) -> Option<OwnedFd> {
         let mut used_pins = Vec::new();
         // SAFETY: Context and target framebuffer are bound on the VSYNC thread.
         unsafe {
@@ -292,14 +279,7 @@ impl NativeEglPresenter {
 
         let fb_size = (fb_w as f32, fb_h as f32);
         for layer in layers {
-            self.draw_layer(
-                seq,
-                layer,
-                fb_size,
-                flip_output_y,
-                &mut used_cbs,
-                &mut used_pins,
-            );
+            self.draw_layer(seq, layer, fb_size, flip_output_y, &mut used_pins);
         }
 
         // SAFETY: Restoring clean vertex attrib and texture state before creating release fence.
@@ -324,41 +304,7 @@ impl NativeEglPresenter {
                 drop(used_pins);
             }
         }
-        (fence, used_cbs)
-    }
-
-    /// Drains any pending per-ColorBuffer read release fences accumulated by fallback EGL
-    /// composition when `SurfaceControlPresenter` transitions back to direct scanout.
-    pub fn drain_release_fences(&mut self) -> HashMap<u32, OwnedFd> {
-        self.collect_replaced_fences(&[], None)
-    }
-
-    fn collect_replaced_fences(
-        &mut self,
-        used_cbs: &[u32],
-        draw_fence: Option<OwnedFd>,
-    ) -> HashMap<u32, OwnedFd> {
-        let mut release_fences = HashMap::new();
-        for prev_cb in std::mem::take(&mut self.displayed_cbs) {
-            if !used_cbs.contains(&prev_cb)
-                && let Some(prev_fence) = self.last_read_fences.remove(&prev_cb)
-                && let Ok(dup) = prev_fence.try_clone()
-            {
-                release_fences.insert(prev_cb, dup);
-            }
-        }
-        if let Some(fence) = draw_fence {
-            let shared = Arc::new(fence);
-            for &cb in used_cbs {
-                self.last_read_fences.insert(cb, Arc::clone(&shared));
-            }
-        } else {
-            for &cb in used_cbs {
-                self.last_read_fences.remove(&cb);
-            }
-        }
-        self.displayed_cbs = used_cbs.to_vec();
-        release_fences
+        fence
     }
 
     /// Composes `layers` in a single GLES pass into a ring-buffered scanout `AHardwareBuffer`.
@@ -381,16 +327,13 @@ impl NativeEglPresenter {
 
         // SAFETY: Binding our offscreen FBO on current context.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, fbo) };
-        let (draw_fence, used_cbs) = self.draw_layers(seq, layers, width, height, true);
+        let acquire_fence = self.draw_layers(seq, layers, width, height, true);
         // SAFETY: Unbinding offscreen FBO.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
 
-        let acquire_fence = draw_fence.as_ref().and_then(|f| f.try_clone().ok());
-        let release_fences = self.collect_replaced_fences(&used_cbs, draw_fence);
         Ok(ComposedAhbFrame {
             ahb: out_ahb,
             acquire_fence,
-            release_fences,
             target_release_slot,
         })
     }
@@ -438,8 +381,6 @@ impl FramePresenter for NativeEglPresenter {
             unsafe { eglDestroySurface(self.egl.display(), self.window_surface) };
             self.window_surface = EGL_NO_SURFACE;
         }
-        self.displayed_cbs.clear();
-        self.last_read_fences.clear();
         self.clear_image_cache();
         self.clear_offscreen_ring();
     }
@@ -462,7 +403,7 @@ impl FramePresenter for NativeEglPresenter {
         }
         // SAFETY: Rendering to default window FBO 0.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
-        let (draw_fence, used_cbs) = self.draw_layers(seq, layers, width, height, false);
+        let present_fence = self.draw_layers(seq, layers, width, height, false);
 
         let swap_ok = if let Some(swap_dmg) = self.api.egl_swap_buffers_with_damage_khr {
             let full = [0, 0, width, height];
@@ -483,13 +424,10 @@ impl FramePresenter for NativeEglPresenter {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
 
-        let present_fence = draw_fence.as_ref().and_then(|f| f.try_clone().ok());
-        let release_fences = self.collect_replaced_fences(&used_cbs, draw_fence);
         PresentOutcome::Immediate(FrameResult::Presented {
             seq,
             vsync_time_ns,
             present_fence,
-            release_fences,
         })
     }
 
@@ -499,7 +437,6 @@ impl FramePresenter for NativeEglPresenter {
         }
         let mut to_destroy = Vec::new();
         for &h in handles {
-            self.last_read_fences.remove(&h);
             if let Some(img) = self.image_cache.remove(&h) {
                 to_destroy.push(img);
             }

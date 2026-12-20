@@ -1,11 +1,7 @@
 package com.github.asl.sys.codec
 
 import android.media.MediaFormat
-import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
-import com.github.asl.process.TradeLaunchPolicy
 import com.github.asl.sys.codec.bindings.NativeVideoCodec
-import kotlin.time.Duration.Companion.seconds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -91,15 +87,5 @@ class CodecDiscoveryTest {
         assertFalse(cap.cbrSupported)
         assertTrue(cap.vbrSupported)
         assertTrue(cap.lowLatency)
-    }
-
-    @Test
-    fun declaresOnDemandSharedSingletonPolicyWithIdleTimeout() {
-        val factory = CodecTrade.Factory()
-        assertEquals(TradeKey("codec"), factory.key)
-        assertEquals(
-            TradeLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds),
-            factory.launchPolicy,
-        )
     }
 }

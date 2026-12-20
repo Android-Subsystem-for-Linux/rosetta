@@ -5,14 +5,12 @@ use crate::{
     bridge::sys,
     wayland_client::{Listener, WaylandClient, WlArgument},
 };
+use asl_drm_uapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR};
 use std::{
     ffi::{CStr, c_char, c_void},
     ptr,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
-
-pub(super) const DRM_FORMAT_MOD_LINEAR: u64 = 0;
-pub(super) const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 pub(super) struct DmabufCaps {
     pub supports_invalid_rgba: AtomicBool,

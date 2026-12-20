@@ -177,11 +177,13 @@ pub unsafe extern "C" fn gbm_bo_import(
     if gbm.is_null() || buffer.is_null() || (flags & GBM_BO_USE_PROTECTED) != 0 {
         return ptr::null_mut();
     }
-    let (prime_fd, width, height, stride, format, modifier, planes, strides, offsets) = match type_
-    {
+    let (prime_fd, width, height, stride, fmt, modifier, planes, strides, offsets) = match type_ {
         GBM_BO_IMPORT_FD => {
             // SAFETY: caller specifies `GBM_BO_IMPORT_FD` with `gbm_import_fd_data*`.
             let data = unsafe { &*(buffer as *const gbm_import_fd_data) };
+            let Some(fmt) = drm::format_info(data.format) else {
+                return ptr::null_mut();
+            };
             let mut strides = [0u32; 4];
             strides[0] = data.stride;
             (
@@ -189,7 +191,7 @@ pub unsafe extern "C" fn gbm_bo_import(
                 data.width,
                 data.height,
                 data.stride,
-                data.format,
+                fmt,
                 drm::DRM_FORMAT_MOD_INVALID,
                 1u32,
                 strides,
@@ -206,11 +208,7 @@ pub unsafe extern "C" fn gbm_bo_import(
                 set_errno(libc::ENOTSUP);
                 return ptr::null_mut();
             }
-            if data.num_fds == 0
-                || data.num_fds > fmt.planes.min(4)
-                || data.strides[0] <= 0
-                || data.offsets[0] < 0
-            {
+            if data.num_fds == 0 || data.num_fds > fmt.planes.min(4) {
                 return ptr::null_mut();
             }
             let mut strides = [0u32; 4];
@@ -246,8 +244,8 @@ pub unsafe extern "C" fn gbm_bo_import(
                 data.fds[0],
                 data.width,
                 data.height,
-                data.strides[0] as u32,
-                data.format,
+                strides[0],
+                fmt,
                 data.modifier,
                 data.num_fds,
                 strides,
@@ -255,9 +253,6 @@ pub unsafe extern "C" fn gbm_bo_import(
             )
         }
         _ => return ptr::null_mut(),
-    };
-    let Some(fmt) = drm::format_info(format) else {
-        return ptr::null_mut();
     };
     let Some((min_stride, _)) = fmt.stride_and_size(width, height) else {
         return ptr::null_mut();

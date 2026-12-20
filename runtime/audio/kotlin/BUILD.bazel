@@ -23,7 +23,6 @@ kt_android_module(
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
-    proguard_specs = ["consumer-rules.pro"],
     service_fgs_types = {
         "com.github.asl.process.BossService": ["microphone"],
     },
@@ -48,8 +47,6 @@ kt_jvm_library(
     deps = [
         ":audio_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//contracts/parcel/process",
-        "//framework/process/runtime",
         "@android_maven//:junit_junit",
     ],
 )
@@ -57,12 +54,6 @@ kt_jvm_library(
 java_test(
     name = "focus_state_machine_test",
     test_class = "com.github.asl.sys.audio.FocusStateMachineTest",
-    runtime_deps = [":unit_tests_lib"],
-)
-
-java_test(
-    name = "audio_trade_policy_test",
-    test_class = "com.github.asl.sys.audio.AudioTradePolicyTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

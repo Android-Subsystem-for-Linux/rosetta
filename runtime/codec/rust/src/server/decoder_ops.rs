@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use asl_dbus::{Errno, ErrnoError, errno_to_dbus, errno_with_msg};
+use asl_foundation::sync::MutexUnpoisonExt;
 use log::warn;
 use tokio::sync::mpsc;
 
@@ -19,7 +20,6 @@ use crate::protocol::{
 use crate::quota::InstancePermit;
 use crate::server::CodecSignal;
 use crate::store::LocalFrameStore;
-use crate::util::MutexUnpoisonExt;
 
 use super::conn::ServerShared;
 
@@ -111,6 +111,7 @@ pub(super) async fn create_decoder(
             surface_window,
         })
         .await
+        .unwrap_or_else(|| Err("video host closed before completing command".to_owned()))
     {
         warn!("MediaCodec decode create failed for codec={codec:?} {w}x{h}: {err}");
         shared.decoders.lock_unpoison().remove(&decoder_id);

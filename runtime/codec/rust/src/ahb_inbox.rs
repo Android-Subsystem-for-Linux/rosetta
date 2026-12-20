@@ -10,10 +10,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
 use asl_media::ahb_pool::ReceivedAhbFrame;
-
-use crate::util::CondvarUnpoisonExt;
-use crate::util::MutexUnpoisonExt;
 
 const MAX_BUFFERED_FRAMES: usize = 256;
 

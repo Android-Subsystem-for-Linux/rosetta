@@ -24,6 +24,9 @@ pub(crate) use self::lease::ahb_format_to_drm_fourcc;
 pub use self::lease::{AcquiredLease, LeasePin};
 use self::lease::{LeaseInner, LeaseKey, merge_optional_fences};
 
+/// Disjoint handle space above Kumquat 3D resource IDs (`0x4000_0000..0x7FFF_FFFF`).
+pub const NATIVE_2D_ID_BASE: u32 = 0x8000_0000;
+
 /// Disjoint handle space above `NATIVE_2D_ID_BASE` (`0x8000_0000..0xBFFF_FFFF`).
 pub const EXTERNAL_AHB_ID_BASE: u32 = 0xC000_0000;
 
@@ -505,9 +508,10 @@ mod android_impl {
     use std::sync::Arc;
 
     use asl_media::ahb_pool::AndroidAhbTransport;
+    use asl_ndk_compat::ahb::OwnedAhb;
 
     use crate::bridge;
-    use crate::presenter::ahb_2d::{ARect, OwnedAhb};
+    use crate::presenter::ahb_2d::ARect;
 
     use super::{ImportedAhbStore, LeasePin};
 
@@ -528,20 +532,6 @@ mod android_impl {
             Self::with_transport(Arc::new(AndroidAhbTransport), bridge::close_color_buffer)
         }
 
-        pub fn acquire_ahb_meta(
-            &self,
-            handle: u32,
-        ) -> Option<(OwnedAhb, Option<OwnedFd>, i32, ARect, u64)> {
-            let acq = self.acquire_ahb_meta_pinned(handle)?;
-            Some((
-                acq.ahb,
-                acq.acquire_fence,
-                acq.dataspace,
-                acq.crop,
-                acq.generation,
-            ))
-        }
-
         pub fn acquire_ahb_meta_pinned(&self, handle: u32) -> Option<AcquiredAndroidAhb> {
             let acquired = self.acquire_lease_meta(handle)?;
             let crop = ARect {
@@ -551,7 +541,7 @@ mod android_impl {
                 bottom: acquired.crop[3],
             };
             Some(AcquiredAndroidAhb {
-                ahb: OwnedAhb::from_compat(acquired.handle),
+                ahb: acquired.handle,
                 acquire_fence: acquired.acquire_fence,
                 dataspace: acquired.dataspace,
                 crop,

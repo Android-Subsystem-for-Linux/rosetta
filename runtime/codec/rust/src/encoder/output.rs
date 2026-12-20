@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use asl_dbus::{Errno, ErrnoError};
+use asl_foundation::sync::MutexUnpoisonExt;
 use asl_media::mmap::RawMmap;
 use log::{debug, warn};
 use ndk_sys::{
@@ -18,8 +20,6 @@ use crate::protocol::{
     ENC_OUTPUT_FLAG_CODEC_CONFIG, ENC_OUTPUT_FLAG_EOS, ENC_OUTPUT_FLAG_KEYFRAME,
 };
 use crate::server::CodecSignal;
-use crate::util::MutexUnpoisonExt;
-use asl_dbus::{Errno, ErrnoError};
 
 /// Pre-registered writable `V4L2_MEMORY_MMAP` encoder bitstream capture slot.
 pub struct RegisteredCaptureSlot {

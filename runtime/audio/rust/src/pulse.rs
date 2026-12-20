@@ -166,29 +166,11 @@ struct Protocol {
     options: NativeOptions,
 }
 
-struct PinnedProtocol(NonNull<Protocol>);
-
-impl PinnedProtocol {
-    fn new(core: &Core) -> Result<Self, i32> {
+impl Protocol {
+    fn new(core: &Core) -> Result<Pinned<Self>, i32> {
         let native = NativeProtocol::get(core)?;
         let options = NativeOptions::new()?;
-        let raw = Box::into_raw(Box::new(Protocol { native, options }));
-        // SAFETY: `Box::into_raw` always returns a non-null pointer.
-        Ok(Self(unsafe { NonNull::new_unchecked(raw) }))
-    }
-
-    fn as_ptr(&self) -> *mut Protocol {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for PinnedProtocol {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` came from `Box::into_raw`; `SocketServer` is dropped before this field
-        // so no `accept` callback can dereference it again.
-        unsafe {
-            drop(Box::from_raw(self.0.as_ptr()));
-        }
+        Ok(Pinned::new(Self { native, options }))
     }
 }
 
@@ -200,7 +182,7 @@ impl SocketServer {
     unsafe fn new_unix(
         api: NonNull<pa_mainloop_api>,
         path: &CStr,
-        protocol: &PinnedProtocol,
+        protocol: &Pinned<Protocol>,
     ) -> Result<Self, i32> {
         // SAFETY: `api` and `path` are valid for the call; `protocol` has a stable heap address.
         let ptr = unsafe { NonNull::new(pa_socket_server_new_unix(api.as_ptr(), path.as_ptr())) }
@@ -210,7 +192,7 @@ impl SocketServer {
                 .filter(|errno| *errno > 0)
                 .unwrap_or(libc::EIO)
         })?;
-        // SAFETY: `SocketServer` is dropped before `PinnedProtocol`, so `accept` only observes
+        // SAFETY: `SocketServer` is dropped before `Pinned<Protocol>`, so `accept` only observes
         // a live `Protocol`.
         unsafe {
             pa_socket_server_set_callback(ptr.as_ptr(), Some(accept), protocol.as_ptr().cast());
@@ -335,7 +317,7 @@ pub(crate) struct Server {
     // listener -> client_hooks -> protocol -> source -> sink -> core -> mainloop.
     _listener: SocketServer,
     _client_hooks: ClientHooks,
-    _protocol: PinnedProtocol,
+    _protocol: Pinned<Protocol>,
     _source: Source,
     _sink: Sink,
     _core: Core,
@@ -377,7 +359,7 @@ impl Server {
                 callbacks,
             )?
         };
-        let protocol = PinnedProtocol::new(&core)?;
+        let protocol = Protocol::new(&core)?;
         // SAFETY: Startup holds exclusive access to `core` before the mainloop starts;
         // `client_hooks` drops before `protocol` and `core` so teardown emits no callbacks.
         let client_hooks = unsafe { ClientHooks::connect(core.ptr(), server_activity)? };

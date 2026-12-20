@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use rustix::pipe::pipe;
 
+use crate::sync_fence::poll_fd_deadline;
+
 /// Magic header tag (`"AHBP"` = `0x41484250`) framing every side-channel AHB registration.
 pub const AHB_SIDE_MAGIC: u32 = 0x4148_4250;
 
@@ -317,7 +319,7 @@ pub(crate) fn write_all_timeout(
     let raw = fd.as_raw_fd();
     let mut off = 0usize;
     while off < buf.len() {
-        poll_one_deadline(raw, libc::POLLOUT, deadline, "side-channel write timed out")?;
+        poll_fd_deadline(fd, libc::POLLOUT, deadline, "side-channel write timed out")?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: `raw` is a valid socket and `&buf[off..]` is readable.
         let rc = unsafe {
@@ -378,7 +380,7 @@ pub(crate) fn read_side_header_with_timeout(
     let deadline = Instant::now() + timeout;
     let mut off = first;
     while off < buf.len() {
-        poll_one_deadline(raw, libc::POLLIN, deadline, "side-channel header timed out")?;
+        poll_fd_deadline(fd, libc::POLLIN, deadline, "side-channel header timed out")?;
         // SAFETY: `raw` is a valid open socket and `&mut buf[off..]` is writable.
         let rc = unsafe { libc::recv(raw, buf[off..].as_mut_ptr().cast(), buf.len() - off, 0) };
         match rc.cmp(&0) {
@@ -398,39 +400,4 @@ pub(crate) fn read_side_header_with_timeout(
         }
     }
     Ok(Some(buf))
-}
-
-fn poll_one_deadline(
-    raw: RawFd,
-    events: libc::c_short,
-    deadline: Instant,
-    timeout_msg: &str,
-) -> io::Result<()> {
-    loop {
-        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_msg));
-        };
-        let wait_ms = rem.as_millis().clamp(1, i32::MAX as u128) as c_int;
-        let mut pfd = libc::pollfd {
-            fd: raw,
-            events,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is a valid 1-element stack `pollfd`.
-        let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-        if rc > 0 {
-            if (pfd.revents & libc::POLLNVAL) != 0 {
-                return Err(io::Error::from_raw_os_error(libc::EBADF));
-            }
-            return Ok(());
-        }
-        if rc == 0 {
-            continue;
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        return Err(err);
-    }
 }

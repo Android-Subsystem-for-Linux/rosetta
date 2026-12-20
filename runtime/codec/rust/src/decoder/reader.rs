@@ -12,7 +12,7 @@ use asl_ndk_compat::ahb::OwnedAhb;
 use ndk::hardware_buffer::HardwareBufferUsage;
 use ndk::media::image_reader::ImageFormat;
 
-use crate::util::MutexUnpoisonExt;
+use asl_foundation::sync::MutexUnpoisonExt;
 
 type AhbIdentityKey = (usize, Option<u64>, u32, u32, u32);
 
@@ -159,34 +159,33 @@ fn create_with_fallback(
         )
     };
 
-    if let Ok(reader) = try_open(primary_fmt, primary_usage, pool_size) {
-        return Ok((reader, primary_fmt, pool_size));
-    }
-
     let capped_pool = pool_size.min(16);
-    if capped_pool < pool_size
-        && let Ok(reader) = try_open(primary_fmt, primary_usage, capped_pool)
-    {
-        return Ok((reader, primary_fmt, capped_pool));
+    let primary_err = match try_open(primary_fmt, primary_usage, pool_size) {
+        Ok(reader) => return Ok((reader, primary_fmt, pool_size)),
+        Err(_) if capped_pool < pool_size => {
+            match try_open(primary_fmt, primary_usage, capped_pool) {
+                Ok(reader) => return Ok((reader, primary_fmt, capped_pool)),
+                Err(err) => err,
+            }
+        }
+        Err(err) => err,
+    };
+
+    if ten_bit {
+        return Err(primary_err);
     }
 
-    if !ten_bit {
-        let (fb_fmt, fb_usage) = if cpu_readable {
-            (
-                i32::from(ImageFormat::YUV_420_888),
-                (HardwareBufferUsage::CPU_READ_OFTEN | HardwareBufferUsage::GPU_SAMPLED_IMAGE)
-                    .bits(),
-            )
-        } else {
-            (
-                i32::from(ImageFormat::PRIVATE),
-                (HardwareBufferUsage::GPU_SAMPLED_IMAGE | HardwareBufferUsage::COMPOSER_OVERLAY)
-                    .bits(),
-            )
-        };
-        let reader = try_open(fb_fmt, fb_usage, capped_pool)?;
-        return Ok((reader, fb_fmt, capped_pool));
-    }
-
-    try_open(primary_fmt, primary_usage, capped_pool).map(|r| (r, primary_fmt, capped_pool))
+    let (fb_fmt, fb_usage) = if cpu_readable {
+        (
+            i32::from(ImageFormat::YUV_420_888),
+            (HardwareBufferUsage::CPU_READ_OFTEN | HardwareBufferUsage::GPU_SAMPLED_IMAGE).bits(),
+        )
+    } else {
+        (
+            i32::from(ImageFormat::PRIVATE),
+            (HardwareBufferUsage::GPU_SAMPLED_IMAGE | HardwareBufferUsage::COMPOSER_OVERLAY).bits(),
+        )
+    };
+    let reader = try_open(fb_fmt, fb_usage, capped_pool)?;
+    Ok((reader, fb_fmt, capped_pool))
 }

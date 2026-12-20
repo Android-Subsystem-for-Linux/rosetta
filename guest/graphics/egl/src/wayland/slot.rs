@@ -1,14 +1,12 @@
 //! Wayland swapchain `Slot` allocation, destruction, and syncobj/wl_buffer release polling.
 
-use super::{
-    Display, Result,
-    listeners::{BUFFER_LISTENER, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR},
-};
+use super::{Display, Result, listeners::BUFFER_LISTENER};
 use crate::{
     native::Buffer,
     syncobj::{SlotSync, SurfaceSync, timeline_wait},
     wayland_client::WlArgument,
 };
+use asl_drm_uapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR};
 use std::{
     ffi::c_void,
     os::fd::{AsRawFd, BorrowedFd},

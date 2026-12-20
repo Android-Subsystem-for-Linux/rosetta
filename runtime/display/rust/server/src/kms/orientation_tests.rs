@@ -424,7 +424,6 @@ async fn kms_server_pipelined_commit_pins_displaced_buffer_until_presented() {
         seq: seq2,
         vsync_time_ns: 2500,
         present_fence: None,
-        release_fences: HashMap::new(),
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!backend.open_cbs.lock().unwrap().contains_key(&0x1001));

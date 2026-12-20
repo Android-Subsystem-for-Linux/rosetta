@@ -4,14 +4,15 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use asl_foundation::sync::RwLockUnpoisonExt;
+use asl_media::command_bridge::CommandBridge;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use crate::decoder::bridge::{NativeVideoCommand, VideoCommandBridge};
+use crate::decoder::bridge::NativeVideoCommand;
 use crate::protocol::{
     NativeCodecEvent, NativeVideoCodecCap, NativeVideoEncoderCap, NativeVideoInputMeta,
 };
 use crate::server::CodecServer;
-use crate::util::RwLockUnpoisonExt;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CodecError {
@@ -30,7 +31,7 @@ impl CodecError {
 #[derive(uniffi::Object)]
 pub struct NativeCodecSession {
     server: RwLock<Option<Arc<CodecServer>>>,
-    video_bridge: Arc<VideoCommandBridge>,
+    video_bridge: Arc<CommandBridge<NativeVideoCommand, Result<(), String>>>,
     codec_events: AsyncMutex<mpsc::UnboundedReceiver<NativeCodecEvent>>,
 }
 
@@ -56,7 +57,7 @@ impl NativeCodecSession {
     ) -> Result<Arc<Self>, CodecError> {
         crate::init_android_logger();
 
-        let video_bridge = Arc::new(VideoCommandBridge::new());
+        let video_bridge = Arc::new(CommandBridge::new());
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let server = CodecServer::start(
             PathBuf::from(socket_path),
@@ -92,7 +93,8 @@ impl NativeCodecSession {
 
     /// Completes a synchronous `Create` / `Flush` / `Destroy` command from `next_video_command()`.
     pub fn video_complete_command(&self, request_id: u64, error: Option<String>) {
-        self.video_bridge.complete(request_id, error);
+        self.video_bridge
+            .complete(request_id, error.map_or(Ok(()), Err));
     }
 
     /// Signals that the Kotlin `VideoDecoderHost` coroutine exited, unblocking pending commands.

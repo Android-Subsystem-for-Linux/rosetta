@@ -1,8 +1,6 @@
 //! Shared scene composition types and headless `libgfxstream_backend.so` C ABI wrappers
 //! (`bridge/android_window_bridge.h`).
 
-#[cfg(unix)]
-use std::collections::HashMap;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 use std::ffi::{CStr, CString, c_char, c_void};
 #[cfg(unix)]
@@ -66,9 +64,6 @@ pub enum FrameResult {
         /// Hardware display present fence (`ASurfaceTransactionStats_getPresentFenceFd` or GLES draw fence).
         #[cfg(unix)]
         present_fence: Option<OwnedFd>,
-        /// Per-`cb_handle` hardware `sync_file` release fences for buffers replaced in this frame.
-        #[cfg(unix)]
-        release_fences: HashMap<u32, OwnedFd>,
     },
     Discarded {
         seq: u64,

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
+use asl_foundation::sync::MutexUnpoisonExt;
 use asl_media::ahb_pool::{AhbPoolReceiver, AndroidAhbTransport};
 use asl_media::egl_blitter::{AhbCacheKey, ColorMatrix};
 use asl_media::mmap::RawMmap;
@@ -35,7 +36,6 @@ use crate::protocol::{
 use crate::quota::InstancePermit;
 use crate::server::CodecSignal;
 use crate::store::LocalFrameStore;
-use crate::util::MutexUnpoisonExt;
 
 /// Shared server dependencies injected into each encoder instance at creation time.
 pub struct EncoderRuntimeDeps {

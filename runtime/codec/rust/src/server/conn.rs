@@ -16,6 +16,7 @@ use asl_dbus_contracts::codec::{
     EncRateCtrlWire, EncoderCapWire,
 };
 use asl_media::ahb_pool::{AhbPoolReceiver, AndroidAhbTransport};
+use asl_media::command_bridge::CommandBridge;
 use asl_ndk_compat::ahb::OwnedAhb;
 use log::warn;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
@@ -23,7 +24,7 @@ use tokio::task::JoinHandle;
 use zbus::{Connection, OwnedFd as ZbusOwnedFd, object_server::SignalEmitter};
 
 use crate::ahb_inbox::AhbFrameInbox;
-use crate::decoder::bridge::VideoCommandBridge;
+use crate::decoder::bridge::NativeVideoCommand;
 use crate::decoder::instance::DecoderInstance;
 use crate::encoder::instance::EncoderInstance;
 use crate::protocol::{
@@ -50,7 +51,7 @@ pub(super) struct ServerShared {
     pub ahb_broker: Arc<AhbLeaseBroker<AndroidAhbTransport>>,
     pub ahb_receiver: Arc<AhbPoolReceiver<AndroidAhbTransport>>,
     pub ahb_inbox: Arc<AhbFrameInbox<OwnedAhb>>,
-    pub bridge: Arc<VideoCommandBridge>,
+    pub bridge: Arc<CommandBridge<NativeVideoCommand, Result<(), String>>>,
     pub quota: Arc<InstanceQuota>,
 }
 

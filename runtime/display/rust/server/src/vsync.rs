@@ -24,7 +24,7 @@ use crate::presenter::ahb_2d::Native2dStore;
 use crate::presenter::{
     FramePresenter, FrameResultFn, PresentOutcome, PresenterTier, create_presenter,
 };
-use crate::util::MutexUnpoisonExt;
+use crate::util::{MutexUnpoisonExt, monotonic_time_ns};
 use crate::viewport::{DisplayViewport, apply_viewport_layers};
 
 pub struct PendingScene {
@@ -643,11 +643,4 @@ fn record_presented_pacing(state: &mut ThreadState, frame_start_ns: u64, frame_e
     {
         adpf.report_work_duration(work_ns, frame_end_ns);
     }
-}
-
-fn monotonic_time_ns() -> u64 {
-    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    (ts.tv_sec as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(ts.tv_nsec as u64)
 }

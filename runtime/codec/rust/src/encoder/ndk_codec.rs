@@ -10,6 +10,7 @@ use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use asl_foundation::sync::MutexUnpoisonExt;
 use log::warn;
 use ndk_sys::{
     AMEDIACODEC_CONFIGURE_FLAG_ENCODE, AMediaCodec, AMediaCodec_configure,
@@ -24,7 +25,6 @@ use tokio::sync::mpsc;
 
 use crate::encoder::format::{COLOR_FORMAT_SURFACE, map_profile_level, tuned_operating_rate};
 use crate::protocol::NativeVideoCodec;
-use crate::util::MutexUnpoisonExt;
 
 /// Asynchronous notification pushed from `libmediandk`'s internal callback thread without blocking.
 #[derive(Debug)]

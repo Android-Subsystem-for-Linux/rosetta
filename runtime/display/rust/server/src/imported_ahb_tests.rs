@@ -1,70 +1,18 @@
-use std::io;
-use std::os::fd::{OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use asl_abi_kms::KmsImportExternalAhbReq;
-use asl_media::ahb_pool::{
-    AhbBufferMeta, AhbFrameMeta, AhbLeaseRequest, AhbPoolSender, AhbTransport,
-};
+use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender};
 use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 use rustix::pipe::pipe;
 
 use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
+use crate::test_ahb_transport::{MockHandle, MockTransport};
 
 use super::{EXTERNAL_AHB_ID_BASE, ImportedAhbStore, is_external_ahb_handle};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MockHandle(u64);
-
-struct MockTransport;
-
-impl AhbTransport for MockTransport {
-    type Handle = MockHandle;
-
-    fn describe(&self, _handle: &Self::Handle) -> AhbBufferMeta {
-        AhbBufferMeta {
-            width: 1280,
-            height: 720,
-            format: 0x23,
-            usage: 0,
-        }
-    }
-
-    fn send_handle(&self, side_fd: RawFd, handle: &Self::Handle) -> io::Result<()> {
-        let bytes = handle.0.to_le_bytes();
-        // SAFETY: `side_fd` is an open connected Unix stream socket.
-        let rc = unsafe { libc::send(side_fd, bytes.as_ptr().cast(), bytes.len(), 0) };
-        if rc == bytes.len() as isize {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-
-    fn recv_handle(&self, side_fd: RawFd) -> io::Result<Self::Handle> {
-        let mut bytes = [0u8; 8];
-        let mut off = 0usize;
-        while off < bytes.len() {
-            // SAFETY: `side_fd` is an open connected Unix stream socket.
-            let rc = unsafe {
-                libc::recv(
-                    side_fd,
-                    bytes[off..].as_mut_ptr().cast(),
-                    bytes.len() - off,
-                    0,
-                )
-            };
-            if rc <= 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof"));
-            }
-            off += rc as usize;
-        }
-        Ok(MockHandle(u64::from_le_bytes(bytes)))
-    }
-}
 
 fn make_pair() -> ((OwnedFd, OwnedFd), (OwnedFd, OwnedFd)) {
     let (ctrl_a, ctrl_b) = create_seqpacket_pair().expect("ctrl pair");
@@ -95,9 +43,12 @@ fn make_import_req(
 #[test]
 fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
     let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64, bool)>();
-    let sender = AhbPoolSender::new(Arc::new(MockTransport), move |p, b, g, fence| {
-        let _ = rel_tx.send((p, b, g, fence.is_some()));
-    });
+    let sender = AhbPoolSender::new(
+        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        move |p, b, g, fence| {
+            let _ = rel_tx.send((p, b, g, fence.is_some()));
+        },
+    );
 
     let gl_closed = Arc::new(AtomicUsize::new(0));
     let gl_closed_cb = Arc::clone(&gl_closed);
@@ -106,7 +57,7 @@ fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
     let store_for_cb = Arc::clone(&store_slot);
 
     let store = Arc::new(ImportedAhbStore::with_config(
-        Arc::new(MockTransport),
+        Arc::new(MockTransport::new(1280, 720, 0x23)),
         Duration::from_millis(500),
         move |handle| {
             gl_closed_cb.fetch_add(1, Ordering::SeqCst);
@@ -170,11 +121,17 @@ fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
 #[test]
 fn mutable_slot_update_bumps_generation_and_defers_old_release_until_pin_drops() {
     let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64, bool)>();
-    let sender = AhbPoolSender::new(Arc::new(MockTransport), move |p, b, g, fence| {
-        let _ = rel_tx.send((p, b, g, fence.is_some()));
-    });
-    let store =
-        ImportedAhbStore::with_config(Arc::new(MockTransport), Duration::from_millis(500), |_| {});
+    let sender = AhbPoolSender::new(
+        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        move |p, b, g, fence| {
+            let _ = rel_tx.send((p, b, g, fence.is_some()));
+        },
+    );
+    let store = ImportedAhbStore::with_config(
+        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        Duration::from_millis(500),
+        |_| {},
+    );
     let ((s_ctrl, s_side), (r_ctrl, r_side)) = make_pair();
     let peer_id = sender.add_peer(s_ctrl, s_side).expect("sender add_peer");
     let chan_id = store

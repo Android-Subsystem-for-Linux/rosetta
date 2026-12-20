@@ -3,7 +3,7 @@
 #[cfg(target_os = "android")]
 mod android {
     use cxx::UniquePtr;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
 
     mod bridge {
         use super::{InputCallback, OutputCallback};
@@ -218,9 +218,7 @@ mod android {
             } else {
                 ffi::SampleFormat::I16
             };
-            let _opening = OPEN_LOCK
-                .lock()
-                .map_err(|_| "Oboe stream-open mutex poisoned".to_owned())?;
+            let _opening = OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
             let outcome = ffi::open_output_stream(sample_rate, format, prefer_exclusive, callback);
             if !outcome.ok || outcome.stream.is_null() {
                 return Err(outcome.error);
@@ -242,9 +240,7 @@ mod android {
             } else {
                 ffi::SampleFormat::I16
             };
-            let _opening = OPEN_LOCK
-                .lock()
-                .map_err(|_| "Oboe stream-open mutex poisoned".to_owned())?;
+            let _opening = OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
             let outcome = ffi::open_input_stream(sample_rate, format, callback);
             if !outcome.ok || outcome.stream.is_null() {
                 return Err(outcome.error);
