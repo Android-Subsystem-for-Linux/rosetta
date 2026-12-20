@@ -34,7 +34,6 @@ require (
 	github.com/sirupsen/logrus v1.10.2
 	github.com/tonistiigi/dchapes-mode v0.0.0-20250318174251-73d941a28323
 	github.com/tonistiigi/fsutil v0.0.0-20261211084129-5fbfb202d4e0
-	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.86.0

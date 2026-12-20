@@ -40,8 +40,8 @@ flowchart TB
 | `pid` | `int32` | Executor PID |
 | `syscall_tid` | `int32` | syscall 辅助线程 TID |
 
-- **连接与 FD 交接**：Go 经 `SentryHostProxy.SpawnExecutorAsync` 取得并保留 `EmployeeRef` 重要绑定，经 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，并挂接 `AIBinder_linkToDeath`（进程级单例 `DeathRecipient` + 64 位整数令牌表，避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 传回 Sentry（回包析构即释放本地副本）；Sentry 接管后立即执行同步初始采样，任何失败路径均确定性关闭全部 FD。
-- **失败收尾**：`attach` 完成前（终止 pipe 尚未武装）走 `AbortAsync` 先调 `EmployeeHost.stop` 再等原 `EmployeeControl` Binder 死亡；`attach` 成功后若解析、校验或初始采样失败，关闭终止 pipe 与 procfs FD 并经 `DetachAsync` 等待原 Binder 死亡。跨语言结构取舍见[原生绑定边界](native-bindings.md)。
+- **连接与 FD 交接**：Go 经 `SentryHostProxy.SpawnExecutor` 取得并保留 `EmployeeRef` 重要绑定，经 `SpawnedExecutor.TakeBinder` 一次性接管 `+1` `AIBinder*` 构造 `BpExecutor`，并挂接 `AIBinder_linkToDeath`（进程级单例 `DeathRecipient` + 64 位整数令牌表，避免 API 29 缺 `setOnUnlinked` 的回调悬垂）。`IExecutor.attach` 借用 `memory`/`kill` FD（调用侧零 `dup`），服务端 `BnExecutor` 经 `cxx.rs` 以 `dup_borrowed`（`F_DUPFD_CLOEXEC`）复制独立 `OwnedFd` 后初始化地址空间与 `a64-syscall` 线程，并打开 `/proc/self/{fd,limits}` 经 `ExecutorAttachResult` 传回 Sentry（回包析构即释放本地副本）；Sentry 接管后立即执行同步初始采样，任何失败路径均确定性关闭全部 FD。
+- **失败收尾**：`attach` 完成前（终止 pipe 尚未武装）走 `Abort` 先调 `EmployeeHost.stop` 再等原 `EmployeeControl` Binder 死亡；`attach` 成功后若解析、校验或初始采样失败，关闭终止 pipe 与 procfs FD 并经 `Detach` 等待原 Binder 死亡。跨语言结构取舍见[原生绑定边界](native-bindings.md)。
 
 | 关键实现文件 | 职责 |
 |---|---|

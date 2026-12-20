@@ -69,7 +69,7 @@ sequenceDiagram
     else 调用方协程取消
         C->>R: invokeOnCancellation
         R-->>S: FLAG_ONEWAY TX_CANCEL(callId)（同目标 FIFO 顺序送达）
-        S->>S: job.cancel() 穿透至 Room / ServiceBinding / goasync
+        S->>S: job.cancel() 穿透至 Room / ServiceBinding / gobind
     else 客户端或服务端进程崩溃
         S--xR: DeathRecipient 触发
         R-->>C: 所有在途调用立即以 DeadObjectException 唤醒（或服务端取消在途 job）

@@ -152,7 +152,6 @@ golangci_lint_test(
     targets = [
         "//tests/devtools:devtools_integration_test",
         "//tools/erofs-packer:erofs-packer",
-        "//tools/gobind-bazel:gobind-bazel",
         "//tools/gobind/extract:extract",
         "//tools/goexport:goexport",
         "//tools/golangci-driver:golangci-driver",

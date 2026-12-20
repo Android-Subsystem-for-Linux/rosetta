@@ -16,7 +16,8 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
    - 禁止 Bzlmod 模块：`toolchains_llvm`、`llvm-project`、`rules_foreign_cc`、`rules_android_ndk`、`rules_rust_bindgen`、`vulkan_headers`、`aspect_rules_js`、`aspect_rules_esbuild`、`aspect_rules_ts`、`rules_oci`、`meson`、`pkgconf`；
    - 限制 `rules_python` `python.toolchain(...)` 全仓只允许声明**唯一一个**宿主 CPython 版本（当前 `3.14.10`），禁止多版本并存；
    - 禁止 `Cargo.lock` 引入 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一 `@protobuf//:protoc`）；
-   - 审计根 `uv.lock`：`cosmo-python` 分发闭包成员（`asl-devtools-common`、`devtools-cli`）与 `test` 组传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`（宿主 CPython 工具如 `tools/device` 及 `dev` 组 `mypy` 可按平台拉取原生 wheel），且全锁文件禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`。
+   - 审计根 `uv.lock`：`cosmo-python` 分发闭包成员（`asl-devtools-common`、`devtools-cli`）与 `test` 组传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`（宿主 CPython 工具如 `tools/device` 及 `dev` 组 `mypy` 可按平台拉取原生 wheel），且全锁文件禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`；
+   - 校验 `bazel/toolchains/android_versions.bzl` ↔ `MODULE.bazel` 单源版本一致：强制 Kotlin、KSP、Hilt、AGP、gRPC、ktlint 与跨 `@android_maven` / `@build_tools_maven` 双仓统一的 JNA（`JNA_VERSION = "5.19.1"`）零漂移。
 2. **仓库架构约定**（依赖评审把关，不重复引入外包构建层）：
    - 不引入 `rules_pkg`、`vcpkg`、`corrosion` 与 Zig；
    - 跨仓库复用唯一 `@crates//:bindgen`（由 `rules_rust` 与 NDK `libclang` 提供），不引入重复版本的 `bindgen`。
@@ -39,6 +40,8 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `no.nordicsemi.android:ble{,-ktx}` | `2.11.0` | Nordic Semiconductor Android BLE 库（BSD-3-Clause，固定于 `android_maven_install.json`），为 `runtime/bluetooth/android` 的 `GattClientManager` 提供串行 GATT 请求队列、API 29–37 兼容层与 Kotlin 协程挂起扩展 |
 | `androidx.lifecycle:lifecycle-service` | `2.11.1` | AndroidX 官方 `LifecycleService`（Apache-2.0，固定于 `android_maven_install.json`），为 `BossService` 与 `EmployeeService` 提供标准 `LifecycleOwner` 与 `lifecycleScope` |
 | `androidx.camera:camera-{core,camera2,lifecycle}` | `1.7.0` | AndroidX CameraX（Apache-2.0，固定于 `android_maven_install.json`），为 `runtime/camera/android` 的 `CameraTrade` 提供相机生命周期管理、`ImageAnalysis`（CPU）与 `Preview`（HW AHB）通路，完整保留其 16 KB 对齐原生库 `libimage_processing_util_jni.so` 与 `libsurface_util_jni.so` |
+| `net.java.dev.jna:jna{,-platform}` | `5.19.1`（`JNA_VERSION`） | Java Native Access（Apache-2.0 / LGPL-2.1），由 `android_versions.bzl` 与 `no_duplicate_deps` 跨 `@android_maven`（Android AAR）与 `@build_tools_maven`（桌面 JVM，含 Linux 与 Apple Silicon `darwin-aarch64` 原生 `libjnidispatch`）统一锁定，同时支撑 `//framework/gobind`（Kotlin ↔ Go Direct Mapping + 5-callback）、UniFFI 0.33（Kotlin ↔ Rust）、`//framework/compat/jna`（NDK 系统库调用）与 RBE/macOS 宿主集成测试 |
+| `com.squareup:kotlinpoet{,-ksp}` | `2.5.0` | Square KotlinPoet（Apache-2.0，固定于 `android_maven_install.json`），供 `//tools/gobind/codegen` 生成 100% 纯 Kotlin JNA 绑定与共享运行时，以及 KSP2 处理器（`framework/{binder,process,startup}/ksp`）生成 Kotlin 源码 |
 | `rules_python` 宿主 CPython | `3.14.10`（`python.toolchain`） | 全仓唯一的宿主构建、脚本、`tools/device` 与 `mypy`/`pytest` 封闭 CPython 运行时（macOS / Linux / RBE / Windows 同版本同 ABI），与 `devtools` 的 `cosmo-python` 分发底座按职责解耦 |
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | 专供 `devtools/cli` 跨平台双架构（`x86_64` + `aarch64`）单文件 Fat APE 打包与 APE 宿主验证的 Cosmopolitan Python 分发底座，经 `remote_deps.file` 固定 |
 | `@py_deps` | 见根 `uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 按角色离线解析：`devtools/common`（`h2`）、`devtools/cli`（`protobuf`、`grpclib`、`click`、`prometheus-client`）与 `test` 组（`pytest`）强制纯 Python `py3-none-any.whl` 以适配 `cosmo-python`；宿主 CPython 工具（`tools/device` 及 `dev` 组 `mypy 2.5.0`/`librt`/`ast-serialize`/`types-*`）按平台与 ABI 惰性拉取原生 wheel |

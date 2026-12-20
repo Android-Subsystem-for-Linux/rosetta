@@ -829,13 +829,6 @@ go_deps.module_override(
     patches = ["//bazel/patches:godbus_unix_fd_array.patch"],
     path = "github.com/godbus/dbus/v5",
 )
-go_deps.module_override(
-    patch_cmds = [
-        "printf '\\nexports_files([\"seq.go.support\"])\\n' >> bind/BUILD.bazel",
-        "printf '\\nexports_files([\"Seq.java\", \"seq_android.c.support\", \"seq_android.go.support\", \"seq_android.h\"])\\n' >> bind/java/BUILD.bazel",
-    ],
-    path = "golang.org/x/mobile",
-)
 use_repo(
     go_deps,
     "com_github_amenzhinsky_dbus_codegen_go",
@@ -873,7 +866,6 @@ use_repo(
     "dev_gvisor_gvisor",
     "org_golang_google_grpc",
     "org_golang_google_protobuf",
-    "org_golang_x_mobile",
     "org_golang_x_net",
     "org_golang_x_sys",
 )

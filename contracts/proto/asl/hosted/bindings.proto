@@ -157,7 +157,7 @@ enum ExecutorPhase {
   RETIRING = 4;
 }
 
-// Sentry 报告的容器状态,经 gomobile 以枚举数值传递。proto3 的枚举值在
+// Sentry 报告的容器状态,经 gobind 以枚举数值传递。proto3 的枚举值在
 // 包内共享命名空间,因此带 CONTAINER_ 前缀。
 enum ContainerStatus {
   CONTAINER_STATUS_UNSPECIFIED = 0;

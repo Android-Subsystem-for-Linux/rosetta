@@ -44,6 +44,9 @@ bazelIde.configure {
         "//runtime/display/android:android_test_lib",
         "//runtime/display/client/android:unit_tests_lib",
         "//runtime/tpm/android:unit_tests_lib",
+        "//tools/gobind/codegen:gobind_codegen",
+        "//tools/gobind/codegen:codegen_test_lib",
+        "//tools/gobind/tests:tests_lib",
     )
     apkTargets = mapOf(
         "debug" to "//app:rosetta_debug",

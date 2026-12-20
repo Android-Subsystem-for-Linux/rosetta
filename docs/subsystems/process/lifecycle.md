@@ -26,7 +26,7 @@ flowchart TB
 ## 启动
 
 - **前台服务确认与动态租约**：Boss 在每次 `onStartCommand` 中同步调用 `BossFgsController.ensureForeground()` 再返回 `START_STICKY`，保证已有绑定实例收到新的前台启动请求时不会把活跃动态 FGS 类型（如 `microphone` / `camera`）覆盖回纯 `specialUse`。初始化由原就绪门协调，不新增状态接口。
-- **可转储状态（`PR_SET_DUMPABLE`）**：`EmployeeService` 在 `onCreate` 中、工种加载各自 Go 原生库（`libasl.core.engine.so` 或 `libasl.core.sentry.so`，由包门面 `<clinit>` 经 `framework/gobind` `Seq.load` 触发）之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
+- **可转储状态（`PR_SET_DUMPABLE`）**：`EmployeeService` 在 `onCreate` 中、工种加载各自 Go 原生库（`libasl.core.engine.so` 或 `libasl.core.sentry.so`，由模块 `GobindModule` 经 `framework/gobind` `GoRuntime.load` 懒加载触发）之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
 - **重要绑定与交付顺序**：新建使用 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES`（API 29+ 经后台 `Executor` 回调，不阻塞主线程）；Sentry 对 `executor` 的保活连接同样使用 `BIND_IMPORTANT` 并核对原 `EmployeeControl`/工种 Binder。连接建立后 Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（`EmployeeService` 内部由 `EmployeeHostBridge` 托管并在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再把记录提交为 `READY` 并返回 endpoint；工种的首次业务初始化（`SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后进行。
 - **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`sentry`、`display`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定；关停时先完成 `Trade.close()` 并自动释放所有残留 `ForegroundLease`，最后才释放自身保活，防止无其他客户端时 AMS 在关停途中销毁 Service。
 
@@ -81,7 +81,7 @@ flowchart TB
 
 ### 错误、engine 重启与设备重启
 
-- **错误边界**：普通业务错误经 Binder 返回，不终止 Employee；调用超时或取消才请求停止。`framework/gobind` 的 `go.GoException` 与 gobind checked exception 经 `BinderRpc` 转为可序列化的 `IllegalStateException`。不同出生参数的重复绑定返回空绑定，不令原实例崩溃。
+- **错误边界**：普通业务错误经 Binder 返回，不终止 Employee；调用超时或取消才请求停止。`framework/gobind` 的 `GoException` 经 `BinderRpc` 转为可序列化的 `IllegalStateException`。不同出生参数的重复绑定返回空绑定，不令原实例崩溃。
 - **engine 重启**：`engine` 意外死亡时其全部 Sentry 级联停止；Boss 按退避重启 `engine`，`dockerd` 启动后按无 live-restore 语义将容器记为退出并执行重启策略，宿主文件与数据目录不受影响。
 - **设备重启**：Boss 通过公开 SDK [`Settings.Global.BOOT_COUNT`](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内重连。值变化时在同一 Room 事务中清空 `employees` 表（保留宿主文件元数据），登记新 `BOOT_COUNT` 并启动常驻工种；读取失败直接报错。
 - **停止后的 runsc 容器**：容器 init 退出时 Sentry 经 `EmployeeHost.exited` 上报退出码、通知 `SentryListener`，待 executor 停止后自终止；runsc 容器保留命名 `DEAD` 记录供 `state`/`list`/`wait` 查询（未上报前死亡记 `137`），`runsc delete` 删除记录（不清除共享宿主文件属性）。memfd 在最后 FD/映射释放后由内核回收。
@@ -122,7 +122,7 @@ stateDiagram-v2
 空闲借出/归还沿上游引用计数与 `available` 列表；关闭、组件压力、超目标/超时或清理失败才进入最终退役：
 
 1. **终止对端**：最后一个 Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-channel.md#执行端信号-pipe) 的最后写端触发内核向绑定进程发 `SIGKILL`，关闭持有的执行端 procfs 只读 FD，同时取消在途观察并释放持有的 NDK `AIBinder*`（`IExecutor`）。
-2. **确认原 Binder 死亡**：`SpawnedExecutor.DetachAsync` 复用 Sentry 持有的 `ServiceBinding` 等待原 `EmployeeControl` Binder 死亡（若 `attach` 完成前失败、终止 pipe 尚未武装，则走 `AbortAsync` 先调 `EmployeeHost.stop` 再等死亡）。控制连接断开、发 `SIGKILL`、关闭 FD、解绑或超时均不能代替 Binder 死亡确认；确认失败时 Sentry 自行终止，禁止复用共享分配。
+2. **确认原 Binder 死亡**：`SpawnedExecutor.Detach` 复用 Sentry 持有的 `ServiceBinding` 等待原 `EmployeeControl` Binder 死亡（若 `attach` 完成前失败、终止 pipe 尚未武装，则走 `Abort` 先调 `EmployeeHost.stop` 再等死亡）。控制连接断开、发 `SIGKILL`、关闭 FD、解绑或超时均不能代替 Binder 死亡确认；确认失败时 Sentry 自行终止，禁止复用共享分配。
 3. **释放共享页**：Binder 死亡确认后，Go 等待控制观察者与文件回收协程退出，再释放映射文件引用与单一连续 `ProtocolBytes` 共享协议区的 MemoryFile 分配。`executor` 整进程退出不等待执行线程 join，持久缓存仅发布完整事务。
 4. **不确定引导保护**：若 `Spawn` 结果不确定、未取得可确认死亡的原 Binder，Sentry 将已可能交付的协议区分配保留至自身进程终结，且不提前销毁仍有未确认持有者的私有 MemoryFile。
 

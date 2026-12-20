@@ -31,8 +31,8 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | Go 模块 `runtime/core/engine` 独立绑定为 `libasl.core.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,gobind/goasync,logcat,proctitle,netstack}` 与 `runtime/core/assets`；Kotlin `EngineTrade` 声明 `TradeLaunchPolicy.Persistent(EmptyArgument)`（key 为 `engine`），消费 `:engine_gobind` 与 `//framework/gobind`，`:boss` 不加载 Go |
-| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.StartAsync`（Kotlin `suspend fun start(...)`，包门面自动 `Seq.load("asl.core.engine")`，见[原生绑定](../ipc/native-bindings.md#enginestartasync)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
+| 模块位置 | Go 模块 `runtime/core/engine` 独立绑定为 `libasl.core.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,logcat,proctitle,netstack}`（经 `init_deps` 注入 `//framework/logcat/stdioinit`）与 `runtime/core/assets`；Kotlin `EngineTrade` 声明 `TradeLaunchPolicy.Persistent(EmptyArgument)`（key 为 `engine`），消费 `:engine_gobind` 与 `//framework/gobind`，`:boss` 不加载 Go |
+| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start`（Kotlin 顶层 `suspend fun start(...)`，`GobindModule` 首次调用时惰性 `GoRuntime.load("asl.core.engine", this)`，见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `framework/logcat` 写 logcat（标签 `dockerd`），进程显示名经 `framework/proctitle` 设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |
 

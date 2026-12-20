@@ -1258,11 +1258,6 @@
           "version": "v0.0.0-20261211084129-5fbfb202d4e0"
         },
         {
-          "importpath": "golang.org/x/mobile",
-          "sha256": "806b6159240d88b0ca3a24cf267537fc3ecf94fb8e5a52a9d13a36a34bc9403b",
-          "version": "v0.0.0-20261210021432-8278c22f72ca"
-        },
-        {
           "importpath": "golang.org/x/net",
           "sha256": "37a1bbb96716ed4d2710d97e0b0009c1811a5fd00ac732bf3adb737840383e74",
           "version": "v0.65.0"

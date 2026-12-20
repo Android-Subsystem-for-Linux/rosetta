@@ -70,7 +70,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [Binder RPC 与共享字节通道](subsystems/ipc/binder.md) | `framework/binder`（`@BinderService` + `BinderReplyRouter`）、全量控制接口与零拷贝 `SharedReadableChannel`/`SharedWritableChannel` |
-| [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（`gobind` + `goasync`）、Kotlin ↔ Rust（UniFFI 0.33 全部 8 库 + NDK Binder）与 `contracts/{proto,abi}/` 同源生成 |
+| [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（双 Action `gobind` + JNA + KotlinPoet）、Kotlin ↔ Rust（UniFFI 0.33 全部 9 库 + NDK Binder）与 `contracts/{proto,dbus,abi}/` 同源生成 |
 | [Executor 通道与映射文件](subsystems/ipc/executor-channel.md) | `IExecutor` NDK Binder 控制面、信号 pipe、Sentry procfs FD 压力采样与映射 FD 交付/自适应闲置缓存 |
 
 ### B. 核心容器与指令执行（16 篇）
@@ -153,7 +153,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [构建指南](development/building.md) | 全仓库单一 Bazel 构建、BuildBuddy RBE、Android Studio 桥接、27+2 原生库 16 KB 对齐与发布包 |
+| [构建指南](development/building.md) | 全仓库单一 Bazel 构建、BuildBuddy RBE、Android Studio 桥接、30+2 原生库 16 KB 对齐与发布包 |
 | [质量门禁与审计](development/quality.md) | 全语言 Lint/单测、Detekt 类型解析与线程门禁、手写 C FFI 门禁、ELF API 29/16 KB 与 APK/AAB 审计 |
 | [第三方依赖管理](development/third-party.md) | `MODULE.bazel` 固定版本叠加层、预编译工具链与 Python 职责解耦、只读子模块与单一来源门禁 |
 | [上游子模块分支与补丁维护](development/forks.md) | 9 个只读子模块（gVisor、moby/buildkit/platforms/sys、Arcane、MobileGlues、gfxstream、Mesa）的基线与补丁清单 |
