@@ -23,7 +23,7 @@ def run_shim(
     tests = (
         ctx.path(binary)
         if binary
-        else bazel_build_single(ctx, cfg, "//runtime/core/shim:shim_unit_test")
+        else bazel_build_single(ctx, cfg, "//runtime/core/rust:shim_unit_test")
     )
     push_and_run_native(
         ctx,

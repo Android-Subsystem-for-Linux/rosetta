@@ -248,9 +248,17 @@ internal object BazelIdeSync {
             byPkg.computeIfAbsent(t.pkg) { mutableListOf() }.add(t)
         }
         val includedPkgs = byPkg.keys.toSet()
-        return byPkg.map { (pkg, group) ->
+        val models = byPkg.map { (pkg, group) ->
             buildModuleModel(pkg, group, includedPkgs, globalJarToCoord, appPackage)
         }
+        val seenPaths = HashMap<String, String>()
+        for (model in models) {
+            val prev = seenPaths.put(model.gradlePath, model.pkg)
+            require(prev == null) {
+                "Duplicate Gradle path ${model.gradlePath} for Bazel packages '$prev' and '${model.pkg}'"
+            }
+        }
+        return models
     }
 
     private class SourceBucket {
@@ -455,7 +463,10 @@ internal object BazelIdeSync {
         }
     }
 
-    private fun toGradlePath(pkg: String): String = ":" + pkg.replace('/', ':')
+    private fun toGradlePath(pkg: String): String {
+        val segments = pkg.split('/').filter { it.isNotEmpty() && it != "kotlin" }
+        return ":" + segments.joinToString(":")
+    }
 
     private fun packageOfLabel(label: String): String? {
         val after = label.substringAfter("//", "")

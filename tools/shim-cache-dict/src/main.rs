@@ -1,5 +1,5 @@
 //! 离线宿主工具：从真实 A64 与 x64 ELF 二进制采集代表性 `CachedPackage` 样本并训练
-//! 单一 64 KiB 统一 Zstd 字典，输出 `runtime/core/shim/src/runtime/cache/dict.zstd`。
+//! 单一 64 KiB 统一 Zstd 字典，输出 `runtime/core/rust/src/runtime/cache/dict.zstd`。
 #![forbid(unsafe_code)]
 
 use std::{

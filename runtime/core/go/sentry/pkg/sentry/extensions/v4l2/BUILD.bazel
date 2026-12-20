@@ -1,0 +1,110 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
+load("//bazel/rules:go_stateify.bzl", "go_stateify")
+
+dbus_go_bindings(
+    name = "v4l2_dbus_generated",
+    out = "v4l2_dbus_generated.go",
+    interfaces = [
+        "camera",
+        "codec",
+    ],
+    introspector = "//contracts/dbus:dbus_introspect",
+    pkg = "v4l2",
+    strip_prefix = "dev.asl.",
+)
+
+_V4L2_SRCS = [
+    "camera.go",
+    "camera_client.go",
+    "camera_ioctl.go",
+    "camera_stream.go",
+    "client.go",
+    "decoder.go",
+    "decoder_ioctl.go",
+    "decoder_queue.go",
+    "dmabuf.go",
+    "encoder.go",
+    "encoder_client.go",
+    "encoder_ctrl.go",
+    "encoder_dmabuf.go",
+    "encoder_ioctl.go",
+    "encoder_queue.go",
+    "mmap.go",
+    "sysfs.go",
+    "uapi.go",
+    "uapi_io.go",
+]
+
+go_stateify(
+    name = "v4l2_state_autogen",
+    srcs = _V4L2_SRCS,
+    out = "v4l2_state_autogen.go",
+    fullpkg = "runtime/core/go/sentry/pkg/sentry/extensions/v4l2",
+)
+
+go_library(
+    name = "v4l2",
+    srcs = _V4L2_SRCS + [
+        ":v4l2_dbus_generated",
+        ":v4l2_state_autogen",  # keep
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/v4l2",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev",
+        "@com_github_godbus_dbus_v5//:dbus",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/state",  # keep
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@dev_gvisor_gvisor//pkg/waiter",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "v4l2_test",
+    srcs = [
+        "camera_test.go",
+        "device_test.go",
+        "encoder_test.go",
+    ],
+    data = select({
+        "@platforms//os:linux": ["//runtime/camera/rust:camera_interop_server"],
+        "//conditions:default": [],
+    }),
+    embed = [":v4l2"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev",
+        "//runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
+        "@com_github_godbus_dbus_v5//:dbus",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@dev_gvisor_gvisor//pkg/waiter",
+        "@org_golang_x_sys//unix",
+    ],
+)

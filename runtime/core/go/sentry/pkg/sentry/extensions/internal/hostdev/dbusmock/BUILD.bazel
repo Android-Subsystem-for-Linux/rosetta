@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "dbusmock",
+    testonly = True,
+    srcs = ["server.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//runtime/core/go/sentry/pkg/sentry:__subpackages__"],
+    deps = [
+        "//runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev",
+        "@com_github_godbus_dbus_v5//:dbus",
+        "@org_golang_x_sys//unix",
+    ],
+)

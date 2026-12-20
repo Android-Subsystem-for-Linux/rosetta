@@ -93,7 +93,7 @@ build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --//bazel/platforms:bazel_config=rbe
 build:rbe --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_linux_x86_64//:core-for-system-modules-jar
 
-# Cross-build host-runnable tools (`//tools/device`, `//devtools/cli:devtools`)
+# Cross-build host-runnable tools (`//tools/device`, `//devtools/python/cli:devtools`)
 # on RBE and download top-level outputs so `bazel run --config=rbe_run ...` avoids local recompilation.
 build:rbe_run --config=rbe
 build:rbe_run --platforms=@platforms//host

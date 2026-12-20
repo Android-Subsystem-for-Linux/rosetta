@@ -19,8 +19,8 @@ package = false
 
 [tool.uv.workspace]
 members = [
-    "devtools/common",
-    "devtools/cli",
+    "devtools/python/common",
+    "devtools/python/cli",
     "tools/device",
 ]
 

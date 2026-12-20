@@ -262,7 +262,7 @@ def main() -> int:
             "guest/graphics",
             "guest/xta64/interop",
             "runtime/core",
-            "runtime/display/native/bridge",
+            "runtime/display/rust/server/bridge",
             "tests/bench",
             "tests/graphics",
             "tests/ntsync",

@@ -60,14 +60,14 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/gbm:rust_srcs",
     "//guest/xta64:rust_srcs",
-    "//runtime/audio/native:rust_srcs",
-    "//runtime/bluetooth/native:rust_srcs",
-    "//runtime/camera/native:rust_srcs",
-    "//runtime/codec/native:rust_srcs",
-    "//runtime/core/shim:rust_srcs",
-    "//runtime/display/client/native:rust_srcs",
-    "//runtime/display/native:rust_srcs",
-    "//runtime/tpm/native:rust_srcs",
+    "//runtime/audio/rust:rust_srcs",
+    "//runtime/bluetooth/rust:rust_srcs",
+    "//runtime/camera/rust:rust_srcs",
+    "//runtime/codec/rust:rust_srcs",
+    "//runtime/core/rust:rust_srcs",
+    "//runtime/display/rust/client:rust_srcs",
+    "//runtime/display/rust/server:rust_srcs",
+    "//runtime/tpm/rust:rust_srcs",
     "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",
     "//tools/rust-build-support:rust_srcs",
@@ -106,7 +106,7 @@ py_test(
         for t in _RUST_2024_TARGETS
     ],
     data = _RUST_2024_TARGETS + [
-        "//runtime/core/shim:asm_srcs",
+        "//runtime/core/rust:asm_srcs",
     ],
     main = "no_handwritten_c_ffi.py",
 )
@@ -126,9 +126,9 @@ _CPP_FORMAT_TARGETS = [
     "//guest/graphics/drm-uapi:cpp_srcs",
     "//guest/graphics/egl:cpp_srcs",
     "//guest/xta64:cpp_srcs",
-    "//runtime/core/sentry/pkg/hosted/host:cpp_srcs",
-    "//runtime/core/shim:cpp_srcs",
-    "//runtime/display/native:cpp_srcs",
+    "//runtime/core/go/sentry/pkg/hosted/host:cpp_srcs",
+    "//runtime/core/rust:cpp_srcs",
+    "//runtime/display/rust/server:cpp_srcs",
     "//tests/bench/gpu:cpp_srcs",
     "//tests/graphics:cpp_srcs",
     "//tests/ntsync:cpp_srcs",
@@ -182,8 +182,8 @@ _PY_SCRIPT_TARGETS = [
 ]
 
 _PY_LINT_TARGETS = _PY_SCRIPT_TARGETS + [
-    "//devtools/cli:py_srcs",
-    "//devtools/common:py_srcs",
+    "//devtools/python/cli:py_srcs",
+    "//devtools/python/common:py_srcs",
     "//tools/device:py_srcs",
 ]
 

@@ -19,7 +19,7 @@ def run_audio_oboe(
         ctx.path(binary)
         if binary
         else bazel_build_single(
-            ctx, "android_release", "//runtime/audio/native:audio_oboe_device_test"
+            ctx, "android_release", "//runtime/audio/rust:audio_oboe_device_test"
         )
     )
     push_and_run_native(

@@ -1,5 +1,5 @@
 //! Canonical `dev.asl.DisplayAgent1` P2P D-Bus contract between host `AgentBridge`
-//! (`runtime/display/native`) and guest `asl-guest-agent` (`guest/graphics/agent`).
+//! (`runtime/display/rust/server`) and guest `asl-guest-agent` (`guest/graphics/agent`).
 
 #![expect(
     clippy::too_many_arguments,

@@ -1,5 +1,5 @@
 //! 从 `contracts/abi/{shim,kms,input}` 的单源 Rust 定义生成 Go 协议常量与布局偏移，
-//! 供 `runtime/core/sentry` 的设备驱动在编译期直接消费，消除跨语言手写重复与偏移漂移。
+//! 供 `runtime/core/go/sentry` 的设备驱动在编译期直接消费，消除跨语言手写重复与偏移漂移。
 
 mod kms;
 

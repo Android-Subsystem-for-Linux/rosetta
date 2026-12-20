@@ -22,7 +22,7 @@ py_cosmo_library(
     site_package_roots = ["@py_deps//:asl_device_runtime_roots"],
     site_packages = ["@py_deps//:asl_device_runtime"],
     src_strip_prefix = "src",
-    deps = ["//devtools/common"],
+    deps = ["//devtools/python/common"],
 )
 
 py_cosmo_library(
@@ -95,7 +95,7 @@ py_host_launcher(
         "@ndk_tools//:llvm_runtime_libs",
     ],
     data_paths = {
-        "//devtools/cli:devtools": "devtools",
+        "//devtools/python/cli:devtools": "devtools",
         "@guest_busybox//:busybox-aarch64": "busybox",
         "@guest_glibc//:lib/libc.so.6": "guest_libc",
         "@ndk_tools//:llvm_objcopy": "llvm_objcopy",
@@ -134,5 +134,5 @@ mypy_test(
         ":x64_lib",
     ],
     src_strip_prefix = "tests",
-    deps = ["//devtools/common"],
+    deps = ["//devtools/python/common"],
 )

@@ -19,5 +19,5 @@ target/
 # Python 与 Node.js 本地缓存与依赖目录不入库。
 __pycache__/
 *.pyc
-devtools/cli/.venv/
+devtools/python/cli/.venv/
 node_modules/

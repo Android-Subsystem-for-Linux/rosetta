@@ -1,0 +1,53 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "layer",
+    srcs = [
+        "apply.go",
+        "archive.go",
+        "changes.go",
+        "copy.go",
+        "export.go",
+        "extract.go",
+        "ops.go",
+        "view.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/go/internal/layer",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//runtime/engine/go:__subpackages__"],
+    deps = [
+        "//framework/decorfs",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_containerd_log//:log",
+        "@com_github_moby_go_archive//:go-archive",
+        "@com_github_moby_go_archive//compression",
+        "@com_github_moby_patternmatcher//:patternmatcher",
+        "@com_github_tonistiigi_dchapes_mode//:dchapes-mode",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "layer_test",
+    srcs = [
+        "export_test.go",
+        "ops_test.go",
+        "view_test.go",
+    ],
+    embed = [":layer"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//framework/decorfs",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_go_archive//:go-archive",
+        "@org_golang_x_sys//unix",
+    ],
+)

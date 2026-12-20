@@ -1,0 +1,90 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
+
+package(default_visibility = ["//visibility:public"])
+
+uniffi_android_library(
+    name = "camera_uniffi",
+    custom_package = "com.github.asl.sys.camera.bindings",
+    src_dir = "//runtime/camera/rust:uniffi_kotlin",
+)
+
+# Keep enable_hilt = False so CameraX 1.7.0's 16 KB aligned JNI libraries
+# (libimage_processing_util_jni.so, libsurface_util_jni.so) are never stripped.
+kt_android_module(
+    name = "camera",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.sys.camera",
+    enable_hilt = False,
+    ksp_plugins = [
+        "//framework/binder/ksp",
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
+    ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = "src/main/AndroidManifest.xml",
+    proguard_specs = ["consumer-rules.pro"],
+    service_fgs_types = {
+        "com.github.asl.process.BossService": ["camera"],
+    },
+    deps = [
+        ":camera_uniffi",
+        "//contracts/parcel/process",
+        "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
+        "//framework/process/runtime",
+        "@android_maven//:androidx_annotation_annotation",
+        "@android_maven//:androidx_annotation_annotation_experimental",
+        "@android_maven//:androidx_camera_camera_camera2",
+        "@android_maven//:androidx_camera_camera_core",
+        "@android_maven//:androidx_camera_camera_lifecycle",
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:androidx_lifecycle_lifecycle_common",
+        "@android_maven//:com_google_auto_service_auto_service_annotations",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":camera"],
+    deps = [
+        ":camera_uniffi",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+[
+    java_test(
+        name = test_name,
+        test_class = "com.github.asl.sys.camera." + cls,
+        runtime_deps = [":unit_tests_lib"],
+    )
+    for test_name, cls in [
+        ("camera_discovery_test", "CameraDiscoveryTest"),
+        ("camera_rotation_test", "CameraRotationTest"),
+    ]
+]
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
+)
+
+alias(
+    name = "kotlin",
+    actual = ":camera",
+)

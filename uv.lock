@@ -36,7 +36,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "asl-devtools-common", virtual = "devtools/common" },
+    { name = "asl-devtools-common", virtual = "devtools/python/common" },
     { name = "click", specifier = ">=8.5.1,<9" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "tabulate", specifier = ">=0.9,<1" },
@@ -45,7 +45,7 @@ requires-dist = [
 [[package]]
 name = "asl-devtools-common"
 version = "0.1.0"
-source = { virtual = "devtools/common" }
+source = { virtual = "devtools/python/common" }
 dependencies = [
     { name = "h2" },
 ]
@@ -173,7 +173,7 @@ wheels = [
 [[package]]
 name = "devtools-cli"
 version = "0.1.0"
-source = { virtual = "devtools/cli" }
+source = { virtual = "devtools/python/cli" }
 dependencies = [
     { name = "asl-devtools-common" },
     { name = "click" },
@@ -184,7 +184,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "asl-devtools-common", virtual = "devtools/common" },
+    { name = "asl-devtools-common", virtual = "devtools/python/common" },
     { name = "click", specifier = ">=8.5.1,<9" },
     { name = "grpclib", specifier = ">=0.4.9,<0.5" },
     { name = "prometheus-client", specifier = ">=0.26.0,<1" },

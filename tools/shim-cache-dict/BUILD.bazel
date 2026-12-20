@@ -15,7 +15,7 @@ rust_binary(
     edition = "2024",
     deps = [
         "//bindings/zstd:asl_zstd_dict",
-        "//runtime/core/shim",
+        "//runtime/core/rust:shim",
         "@crates//:clap",
         "@crates//:goblin",
     ],

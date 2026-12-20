@@ -170,7 +170,7 @@ class DeviceContext:
         resolved = self.launcher.data_paths.get("devtools", "")
         if resolved and os.path.isfile(resolved):
             return resolved
-        return os.path.join(self.root, "bazel-bin", "devtools", "cli", "devtools")
+        return os.path.join(self.root, "bazel-bin", "devtools", "python", "cli", "devtools")
 
     def taskset(self, argv: Sequence[str]) -> list[str]:
         if not self.mask:

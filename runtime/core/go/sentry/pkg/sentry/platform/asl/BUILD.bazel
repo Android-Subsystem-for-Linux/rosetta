@@ -1,0 +1,72 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+_ASL_SRCS = [
+    "adaptive_spin.go",
+    "address_space.go",
+    "context.go",
+    "dispatch_queue.go",
+    "mapping.go",
+    "platform.go",
+    "pool.go",
+    "process_name.go",
+    "process_priority.go",
+    "slot.go",
+    "ticks_arm64.s",
+    "waiters.go",
+]
+
+filegroup(
+    name = "asl_srcs",
+    srcs = _ASL_SRCS,
+    visibility = ["//tests/shim-device:__subpackages__"],
+)
+
+go_library(
+    name = "asl",
+    srcs = _ASL_SRCS,
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/platform/asl",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//contracts/abi/go/hosted",
+        "//contracts/proto:hosted_go",
+        "//runtime/core/go/sentry/pkg/hosted/files",
+        "//runtime/core/go/sentry/pkg/hosted/host",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/cpuid",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/log",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/hostmm",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/pgalloc",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@dev_gvisor_gvisor//pkg/sentry/platform/interrupt",
+        "@dev_gvisor_gvisor//pkg/sentry/usage",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "asl_test",
+    srcs = [
+        "asl_test.go",
+    ],
+    embed = [":asl"],
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    deps = [
+        "//contracts/abi/go/hosted",
+        "//contracts/proto:hosted_go",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@org_golang_x_sys//unix",
+    ],
+)

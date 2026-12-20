@@ -1,0 +1,553 @@
+//go:build linux || android
+
+// Package boot 在sentry 进程 中装配单个 gVisor 内核。
+package boot
+
+import (
+	stdcontext "context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync"
+	"sync/atomic"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/bluetooth"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/v4l2"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vinput"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/virtgpu"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vtpm"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/cpuid"
+	"gvisor.dev/gvisor/pkg/hostos"
+	"gvisor.dev/gvisor/pkg/memutil"
+	"gvisor.dev/gvisor/pkg/metric"
+	"gvisor.dev/gvisor/pkg/rand"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/loader"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+	"gvisor.dev/gvisor/pkg/sentry/platform"
+	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
+	"gvisor.dev/gvisor/pkg/sentry/usage"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/runsc/specutils"
+
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/hostinet"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/route"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/uevent"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/unix"
+	_ "gvisor.dev/gvisor/pkg/sentry/syscalls/linux"
+)
+
+// MultiContainerAnnotation enables isolated per-container child PID namespaces
+// with ReserveInitTID on the root PID namespace, so subcontainers can join this
+// Sentry and survive the root container's exit.
+const MultiContainerAnnotation = "dev.asl.sandbox.multi-container"
+
+// Singleton trade keys passed to RuntimeOptions.EnsureSingleton.
+const (
+	SingletonTradeCodec     = "codec"
+	SingletonTradeCamera    = "camera"
+	SingletonTradeBluetooth = "bluetooth"
+)
+
+// RuntimeOptions configures optional host callbacks for a Sentry Runtime.
+type RuntimeOptions struct {
+	// EnsureSingleton wakes or restarts an on-demand host singleton Trade
+	// (such as SingletonTradeCodec, SingletonTradeCamera, or
+	// SingletonTradeBluetooth) when dialing its Unix socket fails with ENOENT
+	// or ECONNREFUSED.
+	EnsureSingleton func(ctx stdcontext.Context, tradeKey string) error
+}
+
+var initGlobal struct {
+	once sync.Once
+	err  error
+}
+
+func initProcessGlobals() error {
+	initGlobal.once.Do(func() {
+		if err := rand.Init(); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 随机源: %w", err)
+			return
+		}
+		if err := usage.Init(); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 内存记账: %w", err)
+			return
+		}
+		if err := metric.Initialize(); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 指标注册: %w", err)
+		}
+	})
+	return initGlobal.err
+}
+
+// configureTotalMemory mirrors runsc's boot memory setup: /proc/meminfo,
+// sysinfo(2), and tmpfs default limits derive total RAM from host RAM capped
+// by the container's OCI memory limit when set.
+func configureTotalMemory(spec *specs.Spec) error {
+	totalHostMem, err := hostos.TotalSystemMemory()
+	if err != nil {
+		return fmt.Errorf("boot: 宿主机总内存: %w", err)
+	}
+	totalMem := totalHostMem
+	if spec.Linux != nil && spec.Linux.Resources != nil && spec.Linux.Resources.Memory != nil &&
+		spec.Linux.Resources.Memory.Limit != nil && *spec.Linux.Resources.Memory.Limit > 0 {
+		if limit := uint64(*spec.Linux.Resources.Memory.Limit); limit < totalMem {
+			totalMem = limit
+		}
+	}
+	usage.MinimumTotalMemoryBytes = totalMem
+	usage.MaximumTotalMemoryBytes = totalMem
+	return nil
+}
+
+type Runtime struct {
+	containerState
+	Kernel          *kernel.Kernel
+	RootCreds       *auth.Credentials
+	UserNS          *auth.UserNamespace
+	multiContainer  bool
+	virtgpuEnabled  bool
+	codecActive     bool
+	codecRequested  bool
+	cameraRequested bool
+	graphicsCaps    virtgpu.HostCaps
+	v4l2Nodes       []v4l2.SysfsNode
+	ahbBroker       *hostdev.AhbBroker
+	closed          atomic.Bool
+	closeMu         sync.Mutex
+	mu              sync.Mutex
+	staged          bool
+	restored        bool
+	paused          bool
+	virtgpuDev      *virtgpu.Device
+	vinputHub       *vinput.Hub
+	vtpmDev         *vtpm.Device
+	btStack         *bluetooth.Stack
+	subs            map[string]*containerState // protected by mu
+	kernelIO        kernelIO
+	blockProfile    sync.Mutex
+	mutexProfile    sync.Mutex
+	fdTable         *kernel.FDTable
+	sources         Sources
+	dataDir         string
+	resourceMount   *vfs.Mount
+	decorfs         *decorfs.FilesystemType
+	gateway         *gateway.Gateway
+	localDNS        *gateway.LocalDNS
+	links           map[string]hostLink               // protected by mu
+	redirects       map[redirectKey]*gateway.Redirect // protected by mu
+}
+
+func newMemoryFile() (*pgalloc.MemoryFile, error) {
+	fd, err := memutil.CreateMemFD("asl-sentry-memory", 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "asl-sentry-memory")
+	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{})
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return memory, nil
+}
+
+// containerCredentials derives the OCI process credentials inside userNS: a
+// new root namespace when booting, or the restored kernel's root namespace.
+func containerCredentials(spec *specs.Spec, userNS *auth.UserNamespace) (root, task *auth.Credentials, err error) {
+	if spec.Linux != nil {
+		if len(spec.Linux.UIDMappings) != 0 || len(spec.Linux.GIDMappings) != 0 {
+			return nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 UID/GID 映射")
+		}
+		for _, ns := range spec.Linux.Namespaces {
+			if ns.Type == specs.UserNamespace {
+				return nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 user namespace")
+			}
+		}
+	}
+	task, err = processCredentials(spec.Process, userNS)
+	if err != nil {
+		return nil, nil, err
+	}
+	return auth.NewRootCredentials(userNS), task, nil
+}
+
+func processCredentials(process *specs.Process, userNS *auth.UserNamespace) (*auth.Credentials, error) {
+	user := process.User
+	kuid := userNS.MapToKUID(auth.UID(user.UID))
+	kgid := userNS.MapToKGID(auth.GID(user.GID))
+	if !kuid.Ok() || !kgid.Ok() {
+		return nil, fmt.Errorf("boot: OCI UID/GID 无效")
+	}
+	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
+	for _, id := range user.AdditionalGids {
+		mapped := userNS.MapToKGID(auth.GID(id))
+		if !mapped.Ok() {
+			return nil, fmt.Errorf("boot: OCI 附加组无效: %d", id)
+		}
+		extra = append(extra, mapped)
+	}
+	caps, err := specutils.Capabilities(true, process.Capabilities)
+	if err != nil {
+		return nil, fmt.Errorf("boot: OCI 能力: %w", err)
+	}
+	return auth.NewUserCredentials(kuid, kgid, extra, caps, userNS), nil
+}
+
+// kernelOptions are the OCI annotations that configure kernel objects.
+type kernelOptions struct {
+	allowPacketWrite bool
+	allowSUID        bool
+	multiContainer   bool
+	virtgpuSocket    string
+	codecSocket      string
+	cameraSocket     string
+	tpmSocket        string
+	bluetoothSocket  string
+	network          networkConfig
+}
+
+func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
+	opts := kernelOptions{network: networkConfig{loopbackUp: true, mode: gateway.NetworkSandbox}}
+	var err error
+	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
+		if opts.allowPacketWrite, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: allow-packet-socket-write annotation: %w", err)
+		}
+	}
+	if raw, ok := spec.Annotations[gateway.NetworkAnnotation]; ok {
+		if opts.network.mode, err = gateway.ParseNetwork(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.NetworkAnnotation, err)
+		}
+	}
+	if raw, ok := spec.Annotations[gateway.PortsAnnotation]; ok {
+		if opts.network.mode != gateway.NetworkSandbox {
+			return opts, fmt.Errorf("boot: %s 需要 sandbox 网络", gateway.PortsAnnotation)
+		}
+		if opts.network.ports, err = gateway.ParsePorts(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.PortsAnnotation, err)
+		}
+	}
+	if raw, ok := spec.Annotations["dev.asl.network.extra-nics"]; ok {
+		opts.network.extraNICs, err = strconv.Atoi(raw)
+		if err != nil || opts.network.extraNICs < 0 {
+			return opts, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
+		}
+		// 额外网卡从 eth0 起编号，与网关的 eth0 同名，也不适用于 host 模式。
+		if opts.network.extraNICs > 0 && opts.network.mode != gateway.NetworkNone {
+			return opts, fmt.Errorf("boot: extra-nics 需要 none 网络")
+		}
+	}
+	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
+		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: allow-suid annotation: %w", err)
+		}
+	}
+	if raw, ok := spec.Annotations["dev.asl.allow-suid"]; ok {
+		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: dev.asl.allow-suid annotation: %w", err)
+		}
+	}
+	if raw, ok := spec.Annotations[MultiContainerAnnotation]; ok {
+		if opts.multiContainer, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", MultiContainerAnnotation, err)
+		}
+	}
+	if raw, ok := spec.Annotations["dev.asl.virtgpu.socket"]; ok {
+		opts.virtgpuSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.codec.socket"]; ok {
+		opts.codecSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.camera.socket"]; ok {
+		opts.cameraSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.tpm.socket"]; ok {
+		opts.tpmSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.bluetooth.socket"]; ok {
+		opts.bluetoothSocket = raw
+	}
+	return opts, nil
+}
+
+// New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources) (*Runtime, error) {
+	return NewWithOptions(plat, spec, numCPU, memory, resources, dataDir, sources, RuntimeOptions{})
+}
+
+// NewWithOptions is like New with optional host callbacks such as singleton
+// Trade self-healing.
+func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, runtimeOpts RuntimeOptions) (result *Runtime, resultErr error) {
+	defer func() {
+		if resultErr != nil && memory != nil {
+			memory.Destroy()
+		}
+	}()
+	if resources == nil || plat == nil || spec == nil || spec.Process == nil || spec.Root == nil {
+		return nil, fmt.Errorf("boot: 缺少平台或 OCI 配置")
+	}
+	if err := initProcessGlobals(); err != nil {
+		return nil, err
+	}
+	if err := configureTotalMemory(spec); err != nil {
+		return nil, err
+	}
+	if numCPU <= 0 {
+		numCPU = runtime.NumCPU()
+	}
+	opts, err := parseKernelOptions(spec)
+	if err != nil {
+		return nil, err
+	}
+	userNS := auth.NewRootUserNamespace()
+	rootCreds, taskCreds, err := containerCredentials(spec, userNS)
+	if err != nil {
+		return nil, err
+	}
+	stack, err := opts.network.newRootNamespace(userNS, opts.allowPacketWrite)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
+	}
+	// 创建 Runtime 之前失败时在这里关闭网关或本地 DNS；之后由 Runtime.Close 关闭。
+	var r *Runtime
+	defer func() {
+		if resultErr != nil && r == nil {
+			if opts.network.gateway != nil {
+				opts.network.gateway.Close()
+			}
+			if opts.network.localDNS != nil {
+				opts.network.localDNS.Close()
+			}
+		}
+	}()
+	k := &kernel.Kernel{Platform: plat, AllowSUID: opts.allowSUID}
+	if memory == nil {
+		memory, err = newMemoryFile()
+		if err != nil {
+			return nil, fmt.Errorf("boot: 内存文件: %w", err)
+		}
+	}
+	k.SetMemoryFile(memory)
+	vdso, err := loader.PrepareVDSO(memory)
+	if err != nil {
+		return nil, fmt.Errorf("boot: vDSO: %w", err)
+	}
+	timekeeper := kernel.NewTimekeeper()
+	params := kernel.NewVDSOParamPage(memory, vdso.ParamPage.FileRange())
+	timekeeper.SetClocks(sentrytime.NewCalibratedClocks(false), params)
+	domainname := spec.Domainname
+	if domainname == "" {
+		// OCI 未指定时沿用 Linux 初始 UTS 域名，避免 uname 返回空值。
+		domainname = "(none)"
+	}
+	if err := k.Init(kernel.InitKernelArgs{
+		FeatureSet:           cpuid.HostFeatureSet().Fixed(),
+		Timekeeper:           timekeeper,
+		RootUserNamespace:    rootCreds.UserNamespace,
+		RootNetworkNamespace: stack,
+		ApplicationCores:     uint(numCPU),
+		Vdso:                 vdso,
+		VdsoParams:           params,
+		RootUTSNamespace:     kernel.NewUTSNamespace(spec.Hostname, domainname, userNS),
+		RootIPCNamespace:     kernel.NewIPCNamespace(userNS),
+		RootPIDNamespace:     kernel.NewRootPIDNamespace(userNS),
+		MaxFDLimit:           kernel.MaxFdLimit,
+		Cgroup2FSInit:        cgroup2fs.NewFilesystem,
+	}); err != nil {
+		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
+	}
+	if opts.multiContainer {
+		k.RootPIDNamespace().ReserveInitTID()
+	}
+	decorfsType, err := decorfs.NewFilesystemType(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
+	}
+	var hostCaps virtgpu.HostCaps
+	kmsSocket := ""
+	inputSocket := ""
+	if opts.virtgpuSocket != "" {
+		dir := filepath.Dir(opts.virtgpuSocket)
+		kmsSocket = filepath.Join(dir, "kms")
+		inputSocket = filepath.Join(dir, "input")
+		hostCaps = virtgpu.QueryHostCaps(opts.virtgpuSocket)
+	}
+	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
+	var ensureBluetooth bluetooth.EnsureHostFunc
+	if runtimeOpts.EnsureSingleton != nil {
+		ensureCodec = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCodec)
+		}
+		ensureCamera = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCamera)
+		}
+		ensureBluetooth = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeBluetooth)
+		}
+	}
+	ahbBroker := hostdev.NewAhbBroker()
+	var btStack *bluetooth.Stack
+	if opts.bluetoothSocket != "" {
+		btStack, err = bluetooth.Install(k, opts.bluetoothSocket, ensureBluetooth)
+		if err != nil {
+			decorfsType.Release(k.SupervisorContext())
+			return nil, fmt.Errorf("boot: 初始化虚拟蓝牙控制器: %w", err)
+		}
+	}
+	reg, err := registerFilesystems(k, taskCreds, decorfsType, registerDeviceConfig{
+		virtgpuSocket: opts.virtgpuSocket,
+		kmsSocket:     kmsSocket,
+		inputSocket:   inputSocket,
+		codecSocket:   opts.codecSocket,
+		cameraSocket:  opts.cameraSocket,
+		tpmSocket:     opts.tpmSocket,
+		ensureCodec:   ensureCodec,
+		ensureCamera:  ensureCamera,
+		ahbBroker:     ahbBroker,
+	})
+	if err != nil {
+		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
+		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
+		bluetooth.Remove(k, btStack)
+		decorfsType.Release(k.SupervisorContext())
+		return nil, err
+	}
+	ctx := k.SupervisorContext()
+	var pidNS *kernel.PIDNamespace
+	if opts.multiContainer {
+		pidNS = k.RootPIDNamespace().NewChild(ctx, k, userNS)
+	} else {
+		pidNS = k.RootPIDNamespace()
+		pidNS.IncRef()
+	}
+	utsNS := k.RootUTSNamespace()
+	utsNS.IncRef()
+	ipcNS := k.RootIPCNamespace()
+	ipcNS.IncRef()
+	r = &Runtime{
+		containerState: containerState{
+			Spec: spec, TaskCreds: taskCreds,
+			pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
+		},
+		Kernel: k, RootCreds: rootCreds,
+		UserNS: userNS, multiContainer: opts.multiContainer,
+		virtgpuEnabled:  opts.virtgpuSocket != "",
+		codecActive:     reg.codecActive,
+		codecRequested:  opts.codecSocket != "",
+		cameraRequested: opts.cameraSocket != "",
+		graphicsCaps:    hostCaps,
+		v4l2Nodes:       reg.v4l2Nodes,
+		ahbBroker:       ahbBroker,
+		virtgpuDev:      reg.gpuDev,
+		vinputHub:       reg.inputHub,
+		vtpmDev:         reg.tpmDev,
+		btStack:         btStack,
+		dataDir:         dataDir,
+		decorfs:         decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
+	}
+	defer func() {
+		if resultErr != nil {
+			r.Close()
+			memory = nil // Close releases the Kernel's MemoryFile.
+		}
+	}()
+	resourceMount, err := mountResourceImage(k, rootCreds, resources)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", mountspec.ImageName, err)
+	}
+	r.resourceMount = resourceMount
+	installSystemFormats(reg.formats)
+	if hasCgroupMount(spec) {
+		if err := r.initCgroups(spec); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// Close 先终止全部 task 并等待退出,再释放内核和导入的文件引用。
+// 同步返回表示清理已完成,并发调用者也等待同一次关闭完成。
+func (r *Runtime) Close() {
+	if r == nil {
+		return
+	}
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	if r.closed.CompareAndSwap(false, true) {
+		// 等待在途 Stage/Start/Exec/Signal 完成。closed 阻止后来的
+		// 控制调用访问释放中的 Kernel,但不持 r.mu 等待 task 退出,
+		// 让 Runtime.Wait 可以及时收取终态。
+		r.mu.Lock()
+		r.kernelIO.cancelLocked()
+		started := r.started
+		if started {
+			r.Kernel.Kill(linux.WaitStatusTerminationSignal(linux.SIGKILL))
+			if r.paused {
+				r.Kernel.Unpause()
+				r.paused = false
+			}
+		}
+		r.mu.Unlock()
+		r.kernelIO.wait()
+		if started {
+			r.Kernel.WaitExited()
+			// Task 的终态和异步 I/O goroutine 的回收是两件事。
+			// 最后一次暂停等待全部 I/O 停止,随后内核不再恢复。
+			r.Kernel.Pause()
+		}
+		if r.gateway != nil {
+			r.gateway.Close()
+		}
+		if r.localDNS != nil {
+			r.localDNS.Close()
+		}
+		r.mu.Lock()
+		r.removeRedirectsLocked()
+		r.removeLinksLocked()
+		subs := r.subs
+		r.subs = nil
+		r.mu.Unlock()
+		ctx := r.Kernel.SupervisorContext()
+		for _, sub := range subs {
+			sub.release(ctx)
+		}
+		if r.fdTable != nil {
+			r.fdTable.DecRef(ctx)
+		}
+		if r.vinputHub != nil {
+			r.vinputHub.Close()
+			r.vinputHub = nil
+		}
+		if r.virtgpuDev != nil {
+			r.virtgpuDev.Close()
+			r.virtgpuDev = nil
+		}
+		if r.vtpmDev != nil {
+			r.vtpmDev.Close()
+			r.vtpmDev = nil
+		}
+		if r.btStack != nil {
+			bluetooth.Remove(r.Kernel, r.btStack)
+			r.btStack = nil
+		}
+		if r.resourceMount != nil {
+			r.resourceMount.DecRef(ctx)
+			r.resourceMount = nil
+		}
+		r.release(ctx)
+		r.Kernel.Release()
+	}
+}

@@ -41,6 +41,15 @@ func main() {
 	}
 }
 
+func isAllDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "stateify:", err)
 	os.Exit(1)
@@ -161,8 +170,10 @@ func pruneAndFormatImports(filename string, src []byte) ([]byte, error) {
 			local := path.Base(impPath)
 			if imp.Name != nil {
 				local = imp.Name.Name
+			} else if len(local) >= 2 && local[0] == 'v' && isAllDigits(local[1:]) {
+				local = path.Base(path.Dir(impPath))
 			}
-			if local == "_" || local == "." || used[local] {
+			if local == "_" || local == "." || !token.IsIdentifier(local) || token.IsKeyword(local) || used[local] {
 				if local == "context" {
 					hasContext = true
 				}

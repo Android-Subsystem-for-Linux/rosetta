@@ -271,7 +271,7 @@ class UpstreamRun:
             cli_digest = file_digest(self.cli)
         except OSError as exc:
             raise RuntimeError(
-                f"cli: {exc}; build it with bazel build //devtools/cli:devtools"
+                f"cli: {exc}; build it with bazel build //devtools/python/cli:devtools"
             ) from exc
         apk_digest = ws.adb.installed_sha256(APP_PACKAGE)
         dexopt_status = self._dexopt(ws)

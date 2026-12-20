@@ -1,0 +1,36 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "devtools",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.devtools",
+    enable_serialization = True,
+    ksp_plugins = [
+        "//framework/binder/ksp",
+    ],
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = glob(["src/main/res/**"]),
+    exports = [
+        "//contracts/proto:proto_jvm",
+    ],
+    deps = [
+        "//contracts/parcel/hosted",
+        "//contracts/parcel/process",
+        "//contracts/proto:proto_jvm",
+        "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
+        "//framework/process/runtime",
+        "//runtime/core/kotlin",
+        "@android_maven//:io_grpc_grpc_okhttp",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+alias(
+    name = "kotlin",
+    actual = ":devtools",
+)

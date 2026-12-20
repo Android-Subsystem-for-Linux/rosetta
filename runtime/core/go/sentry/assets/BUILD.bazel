@@ -1,0 +1,83 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:erofs_image.bzl", "erofs_image")
+
+package(default_visibility = ["//visibility:public"])
+
+config_setting(
+    name = "mobile_assets",
+    flag_values = {
+        "@io_bazel_rules_go//go/config:tags": "asl_mobile_assets",
+    },
+)
+
+erofs_image(
+    name = "mnt_erofs",
+    out = "mnt.erofs",
+    block_size = 16384,
+    empty_dirs = [
+        "run/display",
+        "run/pulse",
+        "run/xdg",
+    ],
+    layers = {
+        "//guest/glibc:payload": "opt/glibc",
+        "//guest/init:payload": "opt/init",
+        "//guest/xta64:payload": "opt/xta64",
+    },
+)
+
+go_library(
+    name = "assets",
+    srcs = [
+        "resources.go",
+        "resources_embed.go",
+        "resources_embed_linux.go",
+        "resources_mobile_android.go",  # keep
+        "resources_other.go",
+    ],
+    embedsrcs = select({
+        ":mobile_assets": [],
+        "//conditions:default": [":mnt_erofs"],
+    }),
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/core/go/sentry/pkg/hosted/proxy",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "//runtime/core/go/mountspec",
+            "@dev_gvisor_gvisor//pkg/fd",
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "//runtime/core/go/mountspec",
+            "@dev_gvisor_gvisor//pkg/fd",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "assets_test",
+    srcs = [
+        "resource_fd_linux_test.go",
+        "resources_test.go",
+    ],
+    embed = [":assets"],
+    deps = [
+        "@com_github_erofs_go_erofs//:go-erofs",
+    ] + select({
+        "@io_bazel_rules_go//go/platform:android": [
+            "//runtime/core/go/mountspec",
+            "@dev_gvisor_gvisor//pkg/erofs",
+            "@org_golang_x_sys//unix",
+        ],
+        "@io_bazel_rules_go//go/platform:linux": [
+            "//runtime/core/go/mountspec",
+            "@dev_gvisor_gvisor//pkg/erofs",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
