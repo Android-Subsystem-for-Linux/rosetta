@@ -52,17 +52,17 @@ class GoRuntimeTest {
 
     @Test
     fun wrapNativeAndPointerBuffersShortCircuitEmptyOrNull() {
-        assertSame(GoRuntime.EMPTY_NATIVE_BUFFER, GoRuntime.wrapNativeBuffer(0L, 0))
-        assertSame(GoRuntime.EMPTY_NATIVE_BUFFER, GoRuntime.wrapNativeBuffer(0L, 16))
-        assertSame(GoRuntime.EMPTY_NATIVE_BUFFER, GoRuntime.wrapNativeBuffer(1024L, 0))
-        assertSame(GoRuntime.EMPTY_NATIVE_BUFFER, GoRuntime.wrapNativeBuffer(1024L, -4))
-        assertSame(GoRuntime.EMPTY_NATIVE_BUFFER, GoRuntime.wrapPointerBuffer(null, 16))
-        assertSame(GoRuntime.EMPTY_NATIVE_BUFFER, GoRuntime.wrapPointerBuffer(Pointer.NULL, 16))
-        assertTrue(GoRuntime.EMPTY_NATIVE_BUFFER.isReadOnly)
-        assertEquals(0, GoRuntime.EMPTY_NATIVE_BUFFER.remaining())
-        assertEquals(ByteOrder.nativeOrder(), GoRuntime.EMPTY_NATIVE_BUFFER.order())
-        assertArrayEquals(ByteArray(0), GoRuntime.readRawBytes(GoRuntime.EMPTY_NATIVE_BUFFER))
-        assertEquals("", GoRuntime.readUtf8(GoRuntime.EMPTY_NATIVE_BUFFER))
+        assertSame(GoCallFrame.EMPTY_BUFFER, GoCallFrame.wrapNativeBuffer(0L, 0))
+        assertSame(GoCallFrame.EMPTY_BUFFER, GoCallFrame.wrapNativeBuffer(0L, 16))
+        assertSame(GoCallFrame.EMPTY_BUFFER, GoCallFrame.wrapNativeBuffer(1024L, 0))
+        assertSame(GoCallFrame.EMPTY_BUFFER, GoCallFrame.wrapNativeBuffer(1024L, -4))
+        assertSame(GoCallFrame.EMPTY_BUFFER, GoCallFrame.wrapPointerBuffer(null, 16))
+        assertSame(GoCallFrame.EMPTY_BUFFER, GoCallFrame.wrapPointerBuffer(Pointer.NULL, 16))
+        assertTrue(GoCallFrame.EMPTY_BUFFER.isReadOnly)
+        assertEquals(0, GoCallFrame.EMPTY_BUFFER.remaining())
+        assertEquals(ByteOrder.nativeOrder(), GoCallFrame.EMPTY_BUFFER.order())
+        assertArrayEquals(ByteArray(0), GoRuntime.readRawBytes(GoCallFrame.EMPTY_BUFFER))
+        assertEquals("", GoRuntime.readUtf8(GoCallFrame.EMPTY_BUFFER))
         GoRuntime.checkAsyncStartError(0L)
     }
 

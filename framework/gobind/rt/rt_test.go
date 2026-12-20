@@ -293,18 +293,6 @@ func TestSliceAndAllocHelpers(t *testing.T) {
 	if s := DirectSlice(p, 0); s == nil || len(s) != 0 {
 		t.Fatalf("DirectSlice(p, 0)=%#v, want non-nil empty", s)
 	}
-
-	copied := CopyBytesFromC(p, 4)
-	if !bytes.Equal(copied, []byte{1, 2, 3, 4}) {
-		t.Fatalf("CopyBytesFromC=%x", copied)
-	}
-	unsafe.Slice((*byte)(p), 4)[0] = 99
-	if copied[0] != 1 {
-		t.Fatal("CopyBytesFromC aliased C memory")
-	}
-	if empty := CopyBytesFromC(nil, 4); empty == nil || len(empty) != 0 {
-		t.Fatalf("CopyBytesFromC(nil, 4)=%#v, want non-nil empty", empty)
-	}
 	if empty := NonNilBytes(nil); empty == nil || len(empty) != 0 {
 		t.Fatalf("NonNilBytes(nil)=%#v, want non-nil empty", empty)
 	}

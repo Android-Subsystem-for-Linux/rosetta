@@ -165,7 +165,6 @@ func Free(ptr unsafe.Pointer) {}
 func Alloc(size int32) unsafe.Pointer { return nil }
 func SliceFromC(ptr unsafe.Pointer, n int32) []byte { return nil }
 func DirectSlice(ptr unsafe.Pointer, n int32) []byte { return nil }
-func CopyBytesFromC(ptr unsafe.Pointer, n int32) []byte { return nil }
 func NonNilBytes(b []byte) []byte { return b }
 func WriteFrameScalar(frame unsafe.Pointer, val int64) int32 { return 0 }
 func WriteFrameBytes(frame unsafe.Pointer, status int32, data []byte) int32 { return status }

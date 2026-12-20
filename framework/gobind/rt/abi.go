@@ -80,16 +80,6 @@ func DirectSlice(ptr unsafe.Pointer, n int32) []byte {
 	return unsafe.Slice((*byte)(ptr), int(n))
 }
 
-// CopyBytesFromC copies a C buffer into a newly allocated non-nil Go byte slice.
-func CopyBytesFromC(ptr unsafe.Pointer, n int32) []byte {
-	if n <= 0 || ptr == nil {
-		return []byte{}
-	}
-	out := make([]byte, int(n))
-	copy(out, unsafe.Slice((*byte)(ptr), int(n)))
-	return out
-}
-
 // NonNilBytes normalizes a nil or empty byte slice to a non-nil empty slice.
 func NonNilBytes(b []byte) []byte {
 	if len(b) == 0 {

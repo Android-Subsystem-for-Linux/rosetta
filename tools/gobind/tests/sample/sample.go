@@ -70,7 +70,6 @@ type Host interface {
 //gobind:object
 type Box struct {
 	sync.Mutex
-	label string
 	value int64
 }
 
@@ -96,9 +95,9 @@ func FinallyCompletedBeforeGoReturned() bool {
 }
 
 //gobind:export
-func NewBox(label string, value int64) *Box {
+func NewBox(_ string, value int64) *Box {
 	liveBoxes.Add(1)
-	b := &Box{label: label, value: value}
+	b := &Box{value: value}
 	runtime.AddCleanup(b, func(_ struct{}) {
 		liveBoxes.Add(-1)
 	}, struct{}{})
@@ -114,11 +113,6 @@ func ForceGoGC() {
 //gobind:export
 func NewNilBox() (*Box, error) {
 	return nil, nil
-}
-
-//gobind:export
-func ReleaseBoxCounter() {
-	// Used by Box.Close test helper via ResetBoxCount.
 }
 
 //gobind:export
@@ -140,12 +134,6 @@ func (b *Box) Value() int64 {
 	b.Lock()
 	defer b.Unlock()
 	return b.value
-}
-
-func (b *Box) Label() string {
-	b.Lock()
-	defer b.Unlock()
-	return b.label
 }
 
 func (b *Box) AddAsync(ctx context.Context, delta int64) (int64, error) {
@@ -290,16 +278,6 @@ func AwaitCancelFromKotlin(ctx context.Context) (int64, error) {
 	preCancelEntries.Add(1)
 	<-ctx.Done()
 	return 0, ctx.Err()
-}
-
-//gobind:export
-func ReturnBoxAfterDelay(ctx context.Context, delayMs int64) (*Box, error) {
-	select {
-	case <-time.After(time.Duration(delayMs) * time.Millisecond):
-		return NewBox("delayed", delayMs), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 type goListener struct {

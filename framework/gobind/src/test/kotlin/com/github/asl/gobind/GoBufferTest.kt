@@ -249,7 +249,7 @@ class GoBufferTest {
                     assertNotEquals(frame.inlineAddr(), inAddr)
                 }
             }
-            GoRuntime.readRawBytes(GoRuntime.wrapNativeBuffer(inAddr, inLen))
+            GoRuntime.readRawBytes(GoCallFrame.wrapNativeBuffer(inAddr, inLen))
         }
         assertEquals(size > 0, writeCalled)
         assertArrayEquals(payload, readBack)

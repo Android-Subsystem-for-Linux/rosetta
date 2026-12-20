@@ -36,8 +36,6 @@ object GoRuntime {
     const val STATUS_ERROR: Int = 1
     const val STATUS_CANCELED: Int = 2
 
-    val EMPTY_NATIVE_BUFFER: ByteBuffer = GoCallFrame.EMPTY_BUFFER
-
     interface CallbackDispatcher {
         fun invokeSync(
             methodId: Int,
@@ -231,7 +229,7 @@ object GoRuntime {
             dataLen: Int,
         ) = runCallbackGuarded {
             inFlightGoCalls.remove(callId)
-                ?.complete(status, scalar, wrapPointerBuffer(dataPtr, dataLen))
+                ?.complete(status, scalar, GoCallFrame.wrapPointerBuffer(dataPtr, dataLen))
         }
     }
 
@@ -328,11 +326,6 @@ object GoRuntime {
     }
 
     fun loadedLibraryName(): String? = loadedLibrary
-
-    fun wrapNativeBuffer(addr: Long, len: Int): ByteBuffer = GoCallFrame.wrapNativeBuffer(addr, len)
-
-    fun wrapPointerBuffer(ptr: Pointer?, len: Int): ByteBuffer =
-        GoCallFrame.wrapPointerBuffer(ptr, len)
 
     fun readRawBytes(buf: ByteBuffer): ByteArray = GoCallFrame.readRawBytes(buf)
 
@@ -522,7 +515,7 @@ object GoRuntime {
         if (dispatcher == null) {
             writeOutErrorSafe(outFrame, STATUS_ERROR, "No CallbackDispatcher registered")
         } else {
-            call(dispatcher, wrapPointerBuffer(argsPtr, argsLen))
+            call(dispatcher, GoCallFrame.wrapPointerBuffer(argsPtr, argsLen))
         }
     } catch (e: CancellationException) {
         writeOutErrorSafe(outFrame, STATUS_CANCELED, e.message ?: "canceled")

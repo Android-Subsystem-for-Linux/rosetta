@@ -59,7 +59,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             return reader(inlinePayloadBuffer(len))
         }
         return try {
-            reader(GoRuntime.wrapNativeBuffer(heapPtr, len))
+            reader(wrapNativeBuffer(heapPtr, len))
         } finally {
             freeOverflow(heapPtr)
         }
@@ -87,7 +87,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
         private const val POOL_SIZE: Int = 8
         private val pool = AtomicReferenceArray<GoCallFrame?>(POOL_SIZE)
 
-        internal val EMPTY_BUFFER: ByteBuffer = ByteBuffer.allocate(0)
+        val EMPTY_BUFFER: ByteBuffer = ByteBuffer.allocate(0)
             .asReadOnlyBuffer()
             .order(ByteOrder.nativeOrder())
 
@@ -128,7 +128,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             }
             val mem = allocNative(size)
             return try {
-                write(GoBufferWriter(GoRuntime.wrapNativeBuffer(mem, size)))
+                write(GoBufferWriter(wrapNativeBuffer(mem, size)))
                 call(mem, size)
             } finally {
                 freeNative(mem)
@@ -179,7 +179,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             }
             val ptr = allocOverflow(size)
             try {
-                write(GoBufferWriter(GoRuntime.wrapNativeBuffer(ptr, size)))
+                write(GoBufferWriter(wrapNativeBuffer(ptr, size)))
             } catch (t: Throwable) {
                 freeOverflow(ptr)
                 throw t
@@ -224,12 +224,12 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             return if (len > 0) readUtf8(wrapNativeBuffer(addr + 4L, len)) else ""
         }
 
-        internal fun wrapNativeBuffer(addr: Long, len: Int): ByteBuffer {
+        fun wrapNativeBuffer(addr: Long, len: Int): ByteBuffer {
             if (addr == 0L || len <= 0) return EMPTY_BUFFER
             return Pointer(addr).getByteBuffer(0L, len.toLong()).order(ByteOrder.nativeOrder())
         }
 
-        internal fun wrapPointerBuffer(ptr: Pointer?, len: Int): ByteBuffer {
+        fun wrapPointerBuffer(ptr: Pointer?, len: Int): ByteBuffer {
             if (ptr == null || Pointer.nativeValue(ptr) == 0L || len <= 0) return EMPTY_BUFFER
             return ptr.getByteBuffer(0L, len.toLong()).order(ByteOrder.nativeOrder())
         }
