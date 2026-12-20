@@ -15,9 +15,9 @@ rust_library(
     crate_name = "asl_dbus",
     edition = "2024",
     deps = [
+        "//contracts/dbus:asl_dbus_contracts",
         "//framework/foundation/rs:asl_foundation",
         "@crates//:log",
-        "@crates//:syscalls",
         "@crates//:tokio",
         "@crates//:zbus",
     ],

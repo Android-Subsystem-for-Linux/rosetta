@@ -9,7 +9,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"

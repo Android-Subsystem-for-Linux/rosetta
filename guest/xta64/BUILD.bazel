@@ -190,7 +190,7 @@ rust_static_library(
     tags = ["manual"],
     deps = [
         ":xta64_build_script",
-        "//contracts/abi/shim:asl_abi_shim",
+        "//contracts/abi/rust/shim:asl_abi_shim",
         "@crates//:libc",
     ],
 )
@@ -282,7 +282,7 @@ rust_library(
     tags = ["manual"],
     deps = [
         ":xta64_build_script",
-        "//contracts/abi/shim:asl_abi_shim",
+        "//contracts/abi/rust/shim:asl_abi_shim",
         "@crates//:libc",
     ],
 )
@@ -295,7 +295,7 @@ rust_binary(
     tags = ["manual"],
     deps = [
         ":xta64_lib",
-        "//contracts/abi/shim:asl_abi_shim",
+        "//contracts/abi/rust/shim:asl_abi_shim",
     ],
 )
 

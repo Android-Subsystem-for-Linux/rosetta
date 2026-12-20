@@ -1,0 +1,13 @@
+load("//bazel/rules:erofs_image.bzl", "erofs_layer")
+
+package(default_visibility = ["//visibility:public"])
+
+_GUEST_ASSETS = glob(["assets/**"])
+
+erofs_layer(
+    name = "payload",
+    files = {
+        src: src.removeprefix("assets/")
+        for src in _GUEST_ASSETS
+    },
+)

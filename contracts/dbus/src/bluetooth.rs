@@ -16,8 +16,8 @@ pub const BLUETOOTH_INTERFACE_NAME: &str = "dev.asl.Bluetooth1";
 pub trait BluetoothService: Send + Sync + 'static {
     async fn get_adapter_info(&self) -> (Vec<u8>, u16, u16);
     async fn get_conn_list(&self) -> Vec<(Vec<u8>, u8, u8)>;
-    async fn hci_dev_ctl(&self, ctl: u8) -> asl_dbus::Result<()>;
-    async fn open_mgmt(&self) -> asl_dbus::Result<ZbusOwnedFd>;
+    async fn hci_dev_ctl(&self, ctl: u8) -> crate::Result<()>;
+    async fn open_mgmt(&self) -> crate::Result<ZbusOwnedFd>;
     async fn connect(
         &self,
         proto: u16,
@@ -27,7 +27,7 @@ pub trait BluetoothService: Send + Sync + 'static {
         cid: u16,
         channel: u8,
         sec_level: u8,
-    ) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)>;
+    ) -> crate::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)>;
     async fn listen(
         &self,
         proto: u16,
@@ -35,9 +35,9 @@ pub trait BluetoothService: Send + Sync + 'static {
         cid: u16,
         channel: u8,
         sec_level: u8,
-    ) -> asl_dbus::Result<(u64, u16)>;
-    async fn close_listener(&self, listener_id: u64) -> asl_dbus::Result<()>;
-    async fn accept(&self, token: u64) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)>;
+    ) -> crate::Result<(u64, u16)>;
+    async fn close_listener(&self, listener_id: u64) -> crate::Result<()>;
+    async fn accept(&self, token: u64) -> crate::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)>;
 }
 
 /// Thin `zbus` interface adapter delegating to [`BluetoothService`].
@@ -79,12 +79,12 @@ impl BluetoothInterface {
         self.svc().get_conn_list().await
     }
 
-    async fn hci_dev_ctl(&self, ctl: u8) -> asl_dbus::Result<()> {
+    async fn hci_dev_ctl(&self, ctl: u8) -> crate::Result<()> {
         self.svc().hci_dev_ctl(ctl).await
     }
 
     #[zbus(out_args("fd"))]
-    async fn open_mgmt(&self) -> asl_dbus::Result<ZbusOwnedFd> {
+    async fn open_mgmt(&self) -> crate::Result<ZbusOwnedFd> {
         self.svc().open_mgmt().await
     }
 
@@ -98,7 +98,7 @@ impl BluetoothInterface {
         cid: u16,
         channel: u8,
         sec_level: u8,
-    ) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    ) -> crate::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         self.svc()
             .connect(proto, bdaddr, bdaddr_type, psm, cid, channel, sec_level)
             .await
@@ -112,16 +112,16 @@ impl BluetoothInterface {
         cid: u16,
         channel: u8,
         sec_level: u8,
-    ) -> asl_dbus::Result<(u64, u16)> {
+    ) -> crate::Result<(u64, u16)> {
         self.svc().listen(proto, psm, cid, channel, sec_level).await
     }
 
-    async fn close_listener(&self, listener_id: u64) -> asl_dbus::Result<()> {
+    async fn close_listener(&self, listener_id: u64) -> crate::Result<()> {
         self.svc().close_listener(listener_id).await
     }
 
     #[zbus(out_args("fd", "mtu", "peer_bdaddr", "peer_addr_type"))]
-    async fn accept(&self, token: u64) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
+    async fn accept(&self, token: u64) -> crate::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
         self.svc().accept(token).await
     }
 

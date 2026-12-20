@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"

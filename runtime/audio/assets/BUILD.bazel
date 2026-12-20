@@ -1,0 +1,21 @@
+load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
+
+package(default_visibility = ["//visibility:public"])
+
+_LICENSE_ASSETS = glob(["licenses/**"])
+
+bundle_tree(
+    name = "licenses_tree",
+    files = {
+        src: src
+        for src in _LICENSE_ASSETS
+    } | {
+        "//:LICENSE": "licenses/audio/Rosetta-GPL-3.0.txt",
+        "@oboe//:LICENSE": "licenses/audio/Oboe-LICENSE.txt",
+        "@libsndfile//:COPYING": "licenses/audio/libsndfile-copyright.txt",
+        "@pulseaudio//:LGPL": "licenses/audio/PulseAudio-LGPL.txt",
+        "@pulseaudio//:LICENSE": "licenses/audio/PulseAudio-LICENSE.txt",
+        "@pulseaudio//:src/pulsecore/filter/LICENSE.WEBKIT": "licenses/audio/PulseAudio-WebKit.txt",
+        "@speexdsp//:COPYING": "licenses/audio/speexdsp-copyright.txt",
+    },
+)

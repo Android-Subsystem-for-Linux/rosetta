@@ -33,8 +33,8 @@ _ANDROID_ARM64 = [
 ]
 
 _KMS_DEPS = [
-    "//contracts/abi/input:asl_abi_input",
-    "//contracts/abi/kms:asl_abi_kms",
+    "//contracts/abi/rust/input:asl_abi_input",
+    "//contracts/abi/rust/kms:asl_abi_kms",
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
     "//framework/foundation/rs:asl_foundation",

@@ -14,7 +14,7 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",
     deps = [
-        "//contracts/abi/shim:asl_abi_shim",
+        "//contracts/abi/rust/shim:asl_abi_shim",
         "@crates//:anyhow",
         "@crates//:cbindgen",
     ],

@@ -1,6 +1,6 @@
 //! `platform/asl` 共享内存协议的 Rust 执行端实现：
 //! 单段连续协议区（MappingChannel + DispatchQueue + ContextSlot[4096]），
-//! 全部偏移与常量由 `//tools/hosted-abi` 自 Go `contracts/abi/hosted` 生成。
+//! 全部偏移与常量由 `//tools/hosted-abi` 自 Go `contracts/abi/go/hosted` 生成。
 
 mod mapping;
 mod payload;

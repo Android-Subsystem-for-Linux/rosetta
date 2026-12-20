@@ -21,7 +21,7 @@ rust_library(
     edition = "2024",
     proc_macro_deps = ["@crates//:async-trait"],
     deps = [
-        "//framework/dbus:asl_dbus",
+        "@crates//:syscalls",
         "@crates//:zbus",
     ],
 )

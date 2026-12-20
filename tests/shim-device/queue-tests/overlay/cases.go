@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	"golang.org/x/sys/unix"
 )
 

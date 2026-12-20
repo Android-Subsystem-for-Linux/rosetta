@@ -9,9 +9,9 @@ publish = false
 name = "asl_dbus"
 
 [dependencies]
+asl-dbus-contracts = { path = "../../contracts/dbus" }
 asl-foundation = { path = "../foundation/rs" }
 log = "0.4"
-syscalls = { version = "0.8.1", default-features = false }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }
 

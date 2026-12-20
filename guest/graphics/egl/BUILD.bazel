@@ -68,7 +68,7 @@ rust_shared_library(
     tags = ["manual"],
     deps = [
         ":build_script",
-        "//contracts/abi/kms:asl_abi_kms",
+        "//contracts/abi/rust/kms:asl_abi_kms",
         "//framework/foundation/rs:asl_foundation",
         "//guest/graphics/drm-uapi:asl_drm_uapi",
         "@crates//:cxx",
@@ -83,7 +83,7 @@ rust_test(
     srcs = ["src/logic.rs"],
     crate_name = "asl_egl_logic",
     edition = "2024",
-    deps = ["//contracts/abi/kms:asl_abi_kms"],
+    deps = ["//contracts/abi/rust/kms:asl_abi_kms"],
 )
 
 rust_clippy_test(

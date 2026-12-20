@@ -58,14 +58,14 @@ _SHIM_FINGERPRINT_SRCS = glob(
 hosted_abi_rs(
     name = "hosted_arm64_rs",
     out = "hosted_arm64.rs",
-    wire = "//contracts/abi/hosted",
+    wire = "//contracts/abi/go/hosted",
 )
 
 cargo_build_script(
     name = "shim_build_script",
     srcs = ["build.rs"],
     build_script_env = {
-        "EXECUTOR_AIDL_INCLUDE_DIR": "$(execpath //contracts/abi/executor:executor_ndk_aidl_include_dir)",
+        "EXECUTOR_AIDL_INCLUDE_DIR": "$(execpath //contracts/aidl/executor:executor_ndk_aidl_include_dir)",
         "HOSTED_ABI_RS": "$(execpath :hosted_arm64_rs)",
         "PROTOC": "$(execpath //bazel/rules:protoc)",
         "ASL_EXECUTOR_PROTO": "$(execpath //contracts/proto:asl/hosted/executor.proto)",
@@ -80,9 +80,9 @@ cargo_build_script(
         "src/runtime/hosted/executor_binder.hpp",
         ":hosted_arm64_rs",
         "//:Cargo.lock",
-        "//contracts/abi/executor:executor_ndk_aidl_include_dir",
-        "//contracts/abi/shim:Cargo.toml",
-        "//contracts/abi/shim:sources",
+        "//contracts/abi/rust/shim:Cargo.toml",
+        "//contracts/abi/rust/shim:sources",
+        "//contracts/aidl/executor:executor_ndk_aidl_include_dir",
         "//contracts/proto:asl/hosted/executor.proto",
     ] + _SHIM_FINGERPRINT_SRCS,
     edition = "2024",
@@ -99,7 +99,7 @@ cargo_build_script(
 
 _COMMON_DEPS = [
     ":shim_build_script",
-    "//contracts/abi/shim:asl_abi_shim",
+    "//contracts/abi/rust/shim:asl_abi_shim",
     "//framework/mimalloc:asl_mimalloc",
     "//framework/zstd:asl_zstd",
     "@crates//:dynasmrt",
@@ -130,7 +130,7 @@ _ANDROID_ONLY_DEPS = [
 ]
 
 _ANDROID_ONLY_LINK_DEPS = [
-    "//contracts/abi/executor:executor_ndk_aidl",
+    "//contracts/aidl/executor:executor_ndk_aidl",
 ]
 
 _PLATFORM_DEPS = select({
@@ -222,7 +222,7 @@ _INTEGRATION_TEST_SUPPORT = glob(["tests/*/**/*.rs"])
         edition = "2024",
         deps = [
             ":shim",
-            "//contracts/abi/shim:asl_abi_shim",
+            "//contracts/abi/rust/shim:asl_abi_shim",
         ],
     )
     for src in glob(["tests/*.rs"])
@@ -320,9 +320,9 @@ rust_binary(
 # Static ARM64 musl guest probe for `/dev/shim` execution entry (replaces Zig).
 genrule(
     name = "shim_execution_h",
-    srcs = ["//contracts/abi/shim:src/lib.rs"],
+    srcs = ["//contracts/abi/rust/shim:src/lib.rs"],
     outs = ["include/shim_execution.h"],
-    cmd = "$(execpath //tools/xta64-bindings:xta64-bindings) header $@ $(execpath //contracts/abi/shim:src/lib.rs)",
+    cmd = "$(execpath //tools/xta64-bindings:xta64-bindings) header $@ $(execpath //contracts/abi/rust/shim:src/lib.rs)",
     tools = ["//tools/xta64-bindings"],
 )
 

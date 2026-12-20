@@ -54,7 +54,7 @@ rust_library(
     tags = ["manual"],
     deps = [
         ":build_script",
-        "//contracts/abi/kms:asl_abi_kms",
+        "//contracts/abi/rust/kms:asl_abi_kms",
         "@crates//:libc",
         "@crates//:rustix",
     ],
@@ -66,7 +66,7 @@ rust_library(
     crate_name = "asl_drm_uapi",
     edition = "2024",
     deps = [
-        "//contracts/abi/kms:asl_abi_kms",
+        "//contracts/abi/rust/kms:asl_abi_kms",
     ] + select({
         "@platforms//os:linux": [
             "@crates//:libc",

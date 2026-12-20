@@ -7,6 +7,6 @@ publish = false
 
 [dependencies]
 anyhow = "1.0"
-asl-abi-input = { path = "../../contracts/abi/input" }
-asl-abi-kms = { path = "../../contracts/abi/kms" }
-asl-abi-shim = { path = "../../contracts/abi/shim" }
+asl-abi-input = { path = "../../contracts/abi/rust/input" }
+asl-abi-kms = { path = "../../contracts/abi/rust/kms" }
+asl-abi-shim = { path = "../../contracts/abi/rust/shim" }

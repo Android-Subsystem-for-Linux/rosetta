@@ -19,7 +19,7 @@ android-client-runtime = [
 ]
 
 [dependencies]
-asl-abi-input = { path = "../../../../contracts/abi/input" }
+asl-abi-input = { path = "../../../../contracts/abi/rust/input" }
 log = "0.4"
 zerocopy = "0.8"
 

@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"sync/atomic"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"golang.org/x/sys/unix"

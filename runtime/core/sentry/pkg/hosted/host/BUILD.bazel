@@ -16,7 +16,7 @@ go_library(
     ],
     cdeps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
-            "//contracts/abi/executor:executor_ndk_aidl",
+            "//contracts/aidl/executor:executor_ndk_aidl",
         ],
         "//conditions:default": [],
     }),

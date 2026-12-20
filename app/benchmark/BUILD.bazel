@@ -7,7 +7,7 @@ load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARG
 
 package(default_visibility = ["//visibility:public"])
 
-_SRCS = glob(["src/main/java/**/*.kt"])
+_SRCS = glob(["src/main/kotlin/**/*.kt"])
 
 _DEPS = [
     "@android_maven//:androidx_benchmark_benchmark_macro_junit4",

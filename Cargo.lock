@@ -255,9 +255,9 @@ dependencies = [
 name = "asl-dbus"
 version = "0.1.0"
 dependencies = [
+ "asl-dbus-contracts",
  "asl-foundation",
  "log",
- "syscalls",
  "tokio",
  "zbus",
 ]
@@ -266,8 +266,8 @@ dependencies = [
 name = "asl-dbus-contracts"
 version = "0.1.0"
 dependencies = [
- "asl-dbus",
  "async-trait",
+ "syscalls",
  "zbus",
 ]
 

@@ -97,7 +97,7 @@ pub type AhbRefWire = (u64, u64, u64);
 #[async_trait::async_trait]
 pub trait CodecService: Send + Sync + 'static {
     // Decoder methods
-    async fn query_caps(&self) -> asl_dbus::Result<Vec<DecoderCapWire>>;
+    async fn query_caps(&self) -> crate::Result<Vec<DecoderCapWire>>;
     async fn create(
         &self,
         codec_id: u32,
@@ -105,7 +105,7 @@ pub trait CodecService: Send + Sync + 'static {
         height: u32,
         pool_size: u32,
         flags: u32,
-    ) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
     async fn queue_input(
         &self,
         buf_index: u32,
@@ -114,37 +114,30 @@ pub trait CodecService: Send + Sync + 'static {
         flags: u32,
         pts_us: i64,
         memfd: Vec<ZbusOwnedFd>,
-    ) -> asl_dbus::Result<()>;
-    async fn queue_capture(
-        &self,
-        cap_index: u32,
-        cpu_memfd: Vec<ZbusOwnedFd>,
-    ) -> asl_dbus::Result<()>;
-    async fn release_capture(&self, cap_index: u32) -> asl_dbus::Result<()>;
-    async fn flush(&self) -> asl_dbus::Result<()>;
-    async fn drain(&self) -> asl_dbus::Result<()>;
-    async fn read_frame(&self, frame_handle: u32, dst_fd: ZbusOwnedFd) -> asl_dbus::Result<()>;
-    async fn destroy(&self) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
+    async fn queue_capture(&self, cap_index: u32, cpu_memfd: Vec<ZbusOwnedFd>)
+    -> crate::Result<()>;
+    async fn release_capture(&self, cap_index: u32) -> crate::Result<()>;
+    async fn flush(&self) -> crate::Result<()>;
+    async fn drain(&self) -> crate::Result<()>;
+    async fn read_frame(&self, frame_handle: u32, dst_fd: ZbusOwnedFd) -> crate::Result<()>;
+    async fn destroy(&self) -> crate::Result<()>;
 
     // Cross-process AHB pool brokering
     async fn attach_ahb_consumer(
         &self,
         ctrl_fd: ZbusOwnedFd,
         side_fd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<u64>;
+    ) -> crate::Result<u64>;
     async fn attach_ahb_producer(
         &self,
         ctrl_fd: ZbusOwnedFd,
         side_fd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<u64>;
-    async fn lease_frame(
-        &self,
-        frame_handle: u32,
-        peer_id: u64,
-    ) -> asl_dbus::Result<(u64, u64, u64)>;
+    ) -> crate::Result<u64>;
+    async fn lease_frame(&self, frame_handle: u32, peer_id: u64) -> crate::Result<(u64, u64, u64)>;
 
     // Encoder methods
-    async fn enc_query_caps(&self) -> asl_dbus::Result<Vec<EncoderCapWire>>;
+    async fn enc_query_caps(&self) -> crate::Result<Vec<EncoderCapWire>>;
     async fn enc_create(
         &self,
         codec_id: u32,
@@ -152,19 +145,19 @@ pub trait CodecService: Send + Sync + 'static {
         geometry: EncGeometryWire,
         rate_ctrl: EncRateCtrlWire,
         color: ColorWire,
-    ) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
     async fn enc_register_output_slot(
         &self,
         slot_index: u32,
         size: u32,
         memfd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
     async fn enc_register_capture_slot(
         &self,
         slot_index: u32,
         size: u32,
         memfd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
     async fn enc_queue_input(
         &self,
         buf_index: u32,
@@ -182,8 +175,8 @@ pub trait CodecService: Send + Sync + 'static {
         buf_id: u64,
         generation: u64,
         fds: Vec<ZbusOwnedFd>,
-    ) -> asl_dbus::Result<()>;
-    async fn enc_queue_capture(&self, cap_index: u32) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
+    async fn enc_queue_capture(&self, cap_index: u32) -> crate::Result<()>;
     async fn enc_set_params(
         &self,
         mask: u32,
@@ -191,10 +184,10 @@ pub trait CodecService: Send + Sync + 'static {
         force_keyframe: u32,
         fps_num: u32,
         fps_den: u32,
-    ) -> asl_dbus::Result<()>;
-    async fn enc_drain(&self) -> asl_dbus::Result<()>;
-    async fn enc_flush(&self) -> asl_dbus::Result<()>;
-    async fn enc_destroy(&self) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
+    async fn enc_drain(&self) -> crate::Result<()>;
+    async fn enc_flush(&self) -> crate::Result<()>;
+    async fn enc_destroy(&self) -> crate::Result<()>;
 }
 
 /// Thin `zbus` interface adapter delegating to [`CodecService`].
@@ -227,7 +220,7 @@ impl CodecInterface {
 )]
 impl CodecInterface {
     #[zbus(out_args("caps"))]
-    async fn query_caps(&self) -> asl_dbus::Result<Vec<DecoderCapWire>> {
+    async fn query_caps(&self) -> crate::Result<Vec<DecoderCapWire>> {
         self.svc().query_caps().await
     }
 
@@ -238,7 +231,7 @@ impl CodecInterface {
         height: u32,
         pool_size: u32,
         flags: u32,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .create(codec_id, width, height, pool_size, flags)
             .await
@@ -252,7 +245,7 @@ impl CodecInterface {
         flags: u32,
         pts_us: i64,
         memfd: Vec<ZbusOwnedFd>,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .queue_input(buf_index, offset, length, flags, pts_us, memfd)
             .await
@@ -262,27 +255,27 @@ impl CodecInterface {
         &self,
         cap_index: u32,
         cpu_memfd: Vec<ZbusOwnedFd>,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc().queue_capture(cap_index, cpu_memfd).await
     }
 
-    async fn release_capture(&self, cap_index: u32) -> asl_dbus::Result<()> {
+    async fn release_capture(&self, cap_index: u32) -> crate::Result<()> {
         self.svc().release_capture(cap_index).await
     }
 
-    async fn flush(&self) -> asl_dbus::Result<()> {
+    async fn flush(&self) -> crate::Result<()> {
         self.svc().flush().await
     }
 
-    async fn drain(&self) -> asl_dbus::Result<()> {
+    async fn drain(&self) -> crate::Result<()> {
         self.svc().drain().await
     }
 
-    async fn read_frame(&self, frame_handle: u32, dst_fd: ZbusOwnedFd) -> asl_dbus::Result<()> {
+    async fn read_frame(&self, frame_handle: u32, dst_fd: ZbusOwnedFd) -> crate::Result<()> {
         self.svc().read_frame(frame_handle, dst_fd).await
     }
 
-    async fn destroy(&self) -> asl_dbus::Result<()> {
+    async fn destroy(&self) -> crate::Result<()> {
         self.svc().destroy().await
     }
 
@@ -291,7 +284,7 @@ impl CodecInterface {
         &self,
         ctrl_fd: ZbusOwnedFd,
         side_fd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<u64> {
+    ) -> crate::Result<u64> {
         self.svc().attach_ahb_consumer(ctrl_fd, side_fd).await
     }
 
@@ -300,21 +293,17 @@ impl CodecInterface {
         &self,
         ctrl_fd: ZbusOwnedFd,
         side_fd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<u64> {
+    ) -> crate::Result<u64> {
         self.svc().attach_ahb_producer(ctrl_fd, side_fd).await
     }
 
     #[zbus(out_args("pool_id", "buf_id", "generation"))]
-    async fn lease_frame(
-        &self,
-        frame_handle: u32,
-        peer_id: u64,
-    ) -> asl_dbus::Result<(u64, u64, u64)> {
+    async fn lease_frame(&self, frame_handle: u32, peer_id: u64) -> crate::Result<(u64, u64, u64)> {
         self.svc().lease_frame(frame_handle, peer_id).await
     }
 
     #[zbus(out_args("caps"))]
-    async fn enc_query_caps(&self) -> asl_dbus::Result<Vec<EncoderCapWire>> {
+    async fn enc_query_caps(&self) -> crate::Result<Vec<EncoderCapWire>> {
         self.svc().enc_query_caps().await
     }
 
@@ -325,7 +314,7 @@ impl CodecInterface {
         geometry: EncGeometryWire,
         rate_ctrl: EncRateCtrlWire,
         color: ColorWire,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .enc_create(codec_id, pixfmt, geometry, rate_ctrl, color)
             .await
@@ -336,7 +325,7 @@ impl CodecInterface {
         slot_index: u32,
         size: u32,
         memfd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .enc_register_output_slot(slot_index, size, memfd)
             .await
@@ -347,7 +336,7 @@ impl CodecInterface {
         slot_index: u32,
         size: u32,
         memfd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .enc_register_capture_slot(slot_index, size, memfd)
             .await
@@ -370,7 +359,7 @@ impl CodecInterface {
         buf_id: u64,
         generation: u64,
         fds: Vec<ZbusOwnedFd>,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .enc_queue_input(
                 buf_index,
@@ -392,7 +381,7 @@ impl CodecInterface {
             .await
     }
 
-    async fn enc_queue_capture(&self, cap_index: u32) -> asl_dbus::Result<()> {
+    async fn enc_queue_capture(&self, cap_index: u32) -> crate::Result<()> {
         self.svc().enc_queue_capture(cap_index).await
     }
 
@@ -403,21 +392,21 @@ impl CodecInterface {
         force_keyframe: u32,
         fps_num: u32,
         fps_den: u32,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .enc_set_params(mask, bitrate, force_keyframe, fps_num, fps_den)
             .await
     }
 
-    async fn enc_drain(&self) -> asl_dbus::Result<()> {
+    async fn enc_drain(&self) -> crate::Result<()> {
         self.svc().enc_drain().await
     }
 
-    async fn enc_flush(&self) -> asl_dbus::Result<()> {
+    async fn enc_flush(&self) -> crate::Result<()> {
         self.svc().enc_flush().await
     }
 
-    async fn enc_destroy(&self) -> asl_dbus::Result<()> {
+    async fn enc_destroy(&self) -> crate::Result<()> {
         self.svc().enc_destroy().await
     }
 

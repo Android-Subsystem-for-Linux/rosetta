@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
 	"gvisor.dev/gvisor/pkg/tcpip"

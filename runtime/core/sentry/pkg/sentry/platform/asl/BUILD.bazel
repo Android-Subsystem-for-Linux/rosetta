@@ -31,7 +31,7 @@ go_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
-        "//contracts/abi/hosted",
+        "//contracts/abi/go/hosted",
         "//contracts/proto:hosted_go",
         "//runtime/core/sentry/pkg/hosted/files",
         "//runtime/core/sentry/pkg/hosted/host",
@@ -62,7 +62,7 @@ go_test(
         "@platforms//cpu:aarch64",
     ],
     deps = [
-        "//contracts/abi/hosted",
+        "//contracts/abi/go/hosted",
         "//contracts/proto:hosted_go",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/sentry/arch",

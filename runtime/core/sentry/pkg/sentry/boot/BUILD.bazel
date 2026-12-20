@@ -311,7 +311,7 @@ go_test(
     ],
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
-            "//contracts/abi/netring",
+            "//contracts/abi/go/netring",
             "//framework/netstack/gateway",
             "//framework/netstack/netring",
             "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
@@ -345,7 +345,7 @@ go_test(
             "@dev_gvisor_gvisor//pkg/waiter",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
-            "//contracts/abi/netring",
+            "//contracts/abi/go/netring",
             "//framework/netstack/gateway",
             "//framework/netstack/netring",
             "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",

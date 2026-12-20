@@ -25,8 +25,8 @@ android-display = [
 ]
 
 [dependencies]
-asl-abi-input = { path = "../../../contracts/abi/input" }
-asl-abi-kms = { path = "../../../contracts/abi/kms" }
+asl-abi-input = { path = "../../../contracts/abi/rust/input" }
+asl-abi-kms = { path = "../../../contracts/abi/rust/kms" }
 asl-dbus = { path = "../../../framework/dbus" }
 asl-dbus-contracts = { path = "../../../contracts/dbus" }
 asl-foundation = { path = "../../../framework/foundation/rs" }

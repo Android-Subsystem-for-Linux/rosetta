@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"testing"
 
-	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"

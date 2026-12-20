@@ -1,7 +1,7 @@
 //! Wire protocol shared between Sentry's virtual DRM/KMS driver (`/dev/dri/card0`)
 //! and host `DisplayTrade`'s `KmsServer` (`<socketDir>/kms`, `AF_UNIX` + `SOCK_SEQPACKET`).
 //!
-//! All opcodes, flags, limits, and struct layouts are single-sourced from `//contracts/abi/kms`.
+//! All opcodes, flags, limits, and struct layouts are single-sourced from `//contracts/abi/rust/kms`.
 
 use zerocopy::{FromBytes, IntoBytes};
 

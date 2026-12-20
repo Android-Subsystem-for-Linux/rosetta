@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 )
 
 const maxFastWaiters = 64

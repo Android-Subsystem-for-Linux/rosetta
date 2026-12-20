@@ -1,5 +1,5 @@
 //! 既定 hosted 引导消息；静态协议布局由 `tools/hosted-abi` 在编译期从
-//! `contracts/abi/hosted` 生成，IPC 只传运行时参数。
+//! `contracts/abi/go/hosted` 生成，IPC 只传运行时参数。
 #![forbid(unsafe_code)]
 
 use crate::abi::*;

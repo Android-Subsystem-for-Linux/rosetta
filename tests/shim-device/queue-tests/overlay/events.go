@@ -5,7 +5,7 @@ package asl
 import (
 	"fmt"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostarch"
 )

@@ -10,7 +10,7 @@ description = "Wayland EGL platform and zero-copy gfxstream window presentation 
 crate-type = ["cdylib"]
 
 [dependencies]
-asl-abi-kms = { path = "../../../contracts/abi/kms" }
+asl-abi-kms = { path = "../../../contracts/abi/rust/kms" }
 asl-foundation = { path = "../../../framework/foundation/rs" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

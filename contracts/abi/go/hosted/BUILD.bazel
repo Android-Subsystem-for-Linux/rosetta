@@ -4,7 +4,7 @@ load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 go_library(
     name = "hosted",
     srcs = ["wire.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted",
     target_compatible_with = ["@platforms//cpu:aarch64"],
     visibility = ["//visibility:public"],
     deps = [

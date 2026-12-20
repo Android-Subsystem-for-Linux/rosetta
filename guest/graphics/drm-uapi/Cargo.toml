@@ -13,7 +13,7 @@ default = []
 linux-uapi = ["dep:bindgen", "dep:rust-build-support"]
 
 [dependencies]
-asl-abi-kms = { path = "../../../contracts/abi/kms" }
+asl-abi-kms = { path = "../../../contracts/abi/rust/kms" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

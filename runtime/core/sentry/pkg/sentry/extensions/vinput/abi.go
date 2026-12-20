@@ -12,7 +12,7 @@ import (
 const (
 	// CharMajor and base minor for Linux evdev (/dev/input/event0..3).
 	// Wire device indices, packet framing sizes, absCoordMax, and mtMaxSlots are
-	// generated into `input_abi_generated.go` from `contracts/abi/input/src/lib.rs`.
+	// generated into `input_abi_generated.go` from `contracts/abi/rust/input/src/lib.rs`.
 	CharMajor = 13
 	MinorBase = 64
 

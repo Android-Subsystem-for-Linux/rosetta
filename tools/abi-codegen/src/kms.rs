@@ -293,7 +293,7 @@ pub(crate) fn emit_kms_go(output: &Path) -> Result<()> {
         ),
     ];
     emit_go_constants(
-        "contracts/abi/kms/src/lib.rs",
+        "contracts/abi/rust/kms/src/lib.rs",
         "virtgpu",
         &constants,
         output,

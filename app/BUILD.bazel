@@ -16,11 +16,11 @@ load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARG
 
 package(default_visibility = ["//visibility:private"])
 
-_MAIN_SRCS = glob(["src/main/java/**/*.kt"])
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
 
-_UNIT_TEST_SRCS = glob(["src/test/java/**/*.kt"])
+_UNIT_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
 
-_ANDROID_TEST_SRCS = glob(["src/androidTest/java/**/*.kt"])
+_ANDROID_TEST_SRCS = glob(["src/androidTest/kotlin/**/*.kt"])
 
 _STATIC_RES = glob(["src/main/res/**"])
 
@@ -157,7 +157,7 @@ _APP_DEPS = [":boss_fgs_manifest"] + _APP_FEATURE_DEPS
 splash_portraits_res(
     name = "splash_portraits",
     drawable_name = "mascot_splash_still.png",
-    portrait = "//docs/design:mascot-splash-still.png",
+    portrait = "//app/artwork:mascot-splash-still.png",
 )
 
 android_library(
@@ -339,19 +339,19 @@ erofs_image(
         "run/xdg",
     ],
     layers = {
+        "//guest/audio:payload": "opt/audio",
         "//guest/codec:payload": "opt/codec",
         "//guest/glibc:payload": "opt/glibc",
         "//guest/graphics:payload": "opt/graphics",
         "//guest/init:payload": "opt/init",
         "//guest/xta64:payload": "opt/xta64",
-        "//runtime/audio/native:guest_payload": "opt/audio",
     },
 )
 
 _STORED_ASSET_FILES = {
     ":mnt_erofs": "mnt.erofs",
-    "//guest/arcane:ui_image_json": "ui-image.json",
-    "//guest/arcane:ui_image_tar": "ui-image.tar",
+    "//app/arcane:ui_image_json": "ui-image.json",
+    "//app/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/cli:devtools": "host/devtools",
 }
 
@@ -376,7 +376,7 @@ _COMPRESSED_ASSET_FILES = {
 }
 
 _STORED_ASSET_DIRS = {
-    "//runtime/audio/native:licenses_tree": "",
+    "//runtime/audio/assets:licenses_tree": "",
 }
 
 # Debug APK: preserves rules_android per-JAR distributed D8 DEX + injects native .so & assets.

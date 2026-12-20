@@ -1,16 +1,16 @@
-//! 从 `contracts/abi/shim/src/lib.rs` 生成 C 头文件，以及 Box64 ↔ xta64 C FFI 签名校验。
+//! 从 `contracts/abi/rust/shim/src/lib.rs` 生成 C 头文件，以及 Box64 ↔ xta64 C FFI 签名校验。
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 
 pub(super) fn header(output: &Path, src: Option<&Path>) -> Result<()> {
     let default_src =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/abi/shim/src/lib.rs");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/abi/rust/shim/src/lib.rs");
     let source = src.unwrap_or(&default_src);
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
         include_guard: Some("SHIM_EXECUTION_H".into()),
         autogen_warning: Some(
-            "/* 由 tools/xta64-bindings 从 contracts/abi/shim/src/lib.rs 生成，不要手改。 */"
+            "/* 由 tools/xta64-bindings 从 contracts/abi/rust/shim/src/lib.rs 生成，不要手改。 */"
                 .into(),
         ),
         no_includes: true,

@@ -6,7 +6,13 @@ pub mod agent;
 pub mod bluetooth;
 pub mod camera;
 pub mod codec;
+pub mod errno;
 pub mod tpm;
+
+pub use errno::{
+    ERROR_PREFIX, Errno, ErrnoError, Result, dbus_err_to_errno, errno_to_dbus, errno_with_msg,
+    io_err_to_dbus, opt_fd_to_vec, vec_to_opt_fd,
+};
 
 use zbus::object_server::Interface;
 
@@ -24,7 +30,7 @@ pub fn render_introspection_node(interfaces: &[&dyn Interface]) -> String {
 }
 
 /// Resolves canonical interface names into their introspection `<node>` XML document.
-pub fn introspect_by_names(names: &[String]) -> Result<String, String> {
+pub fn introspect_by_names(names: &[String]) -> std::result::Result<String, String> {
     let ag = agent::DisplayAgentInterface::introspect_stub();
     let bt = bluetooth::BluetoothInterface::introspect_stub();
     let cam = camera::CameraInterface::introspect_stub();

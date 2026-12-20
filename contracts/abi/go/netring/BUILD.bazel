@@ -4,7 +4,7 @@ load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 go_library(
     name = "netring",
     srcs = ["wire.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring",
     visibility = ["//visibility:public"],
 )
 

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"

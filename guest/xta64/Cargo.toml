@@ -18,7 +18,7 @@ path = "tests/device/floating_test.rs"
 loader = []
 
 [dependencies]
-asl-abi-shim = { path = "../../contracts/abi/shim" }
+asl-abi-shim = { path = "../../contracts/abi/rust/shim" }
 libc = "0.2"
 
 [build-dependencies]

@@ -18,7 +18,7 @@ go_library(
     ],
     visibility = ["//runtime/engine/native:__subpackages__"],
     deps = [
-        "//contracts/abi/netring",
+        "//contracts/abi/go/netring",
         "//contracts/proto:hosted_go",
         "//framework/netstack/gateway",
         "//framework/netstack/netring",
@@ -59,7 +59,7 @@ go_test(
         "@platforms//cpu:aarch64",
     ],
     deps = [
-        "//contracts/abi/netring",
+        "//contracts/abi/go/netring",
         "//framework/netstack/gateway",
         "//framework/netstack/netring",
         "@com_github_moby_moby_v2//daemon/libnetwork/portmapperapi",

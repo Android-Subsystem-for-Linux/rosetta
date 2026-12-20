@@ -9,7 +9,7 @@ import (
 )
 
 // Wire opcodes, flags, limits, sizes, and field offsets are generated into
-// `kms_abi_generated.go` from `contracts/abi/kms/src/lib.rs` by //tools/abi-codegen.
+// `kms_abi_generated.go` from `contracts/abi/rust/kms/src/lib.rs` by //tools/abi-codegen.
 
 // kmsDisplayInfo is the host display geometry and supported format list.
 type kmsDisplayInfo struct {

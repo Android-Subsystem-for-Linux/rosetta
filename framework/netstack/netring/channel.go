@@ -11,7 +11,7 @@ import (
 	"time"
 	"unsafe"
 
-	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
+	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip/link/sharedmem/pipe"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"

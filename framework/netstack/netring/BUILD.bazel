@@ -11,7 +11,7 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring",
     visibility = ["//visibility:public"],
     deps = [
-        "//contracts/abi/netring",
+        "//contracts/abi/go/netring",
         "@dev_gvisor_gvisor//pkg/buffer",
         "@dev_gvisor_gvisor//pkg/tcpip",
         "@dev_gvisor_gvisor//pkg/tcpip/header",
@@ -31,7 +31,7 @@ go_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
-        "//contracts/abi/netring",
+        "//contracts/abi/go/netring",
         "@dev_gvisor_gvisor//pkg/tcpip",
         "@dev_gvisor_gvisor//pkg/tcpip/adapters/gonet",
         "@dev_gvisor_gvisor//pkg/tcpip/network/arp",

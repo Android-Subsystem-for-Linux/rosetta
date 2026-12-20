@@ -18,9 +18,9 @@ fn main() {
         .map(PathBuf::from)
         .map(resolve_path)
         .unwrap_or_else(|| {
-            root.parent()
-                .and_then(Path::parent)
-                .expect("workspace root")
+            root.ancestors()
+                .find(|dir| dir.join("Cargo.lock").is_file())
+                .expect("workspace root containing Cargo.lock")
                 .to_path_buf()
         });
     let schemas = resolve_path(
@@ -59,10 +59,10 @@ fn main() {
     let mut paths = vec![
         root.join("Cargo.toml"),
         workspace.join("Cargo.lock"),
-        workspace.join("contracts/abi/shim/Cargo.toml"),
+        workspace.join("contracts/abi/rust/shim/Cargo.toml"),
         root.join("build.rs"),
     ];
-    collect_sources(&workspace.join("contracts/abi/shim/src"), &mut paths);
+    collect_sources(&workspace.join("contracts/abi/rust/shim/src"), &mut paths);
     collect_sources(&root.join("src"), &mut paths);
     paths.sort();
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();

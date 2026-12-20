@@ -48,13 +48,13 @@ pub type CameraLeaseWire = (u64, u64, u64, u32, u32);
 
 #[async_trait::async_trait]
 pub trait CameraService: Send + Sync + 'static {
-    async fn list_cameras(&self) -> asl_dbus::Result<Vec<CameraDeviceWire>>;
+    async fn list_cameras(&self) -> crate::Result<Vec<CameraDeviceWire>>;
 
     async fn attach_ahb_consumer(
         &self,
         ctrl_fd: ZbusOwnedFd,
         side_fd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<u64>;
+    ) -> crate::Result<u64>;
 
     async fn start_stream(
         &self,
@@ -65,20 +65,20 @@ pub trait CameraService: Send + Sync + 'static {
         height: u32,
         fps: u32,
         num_slots: u32,
-    ) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
 
     async fn register_slot(
         &self,
         slot_index: u32,
         size: u32,
         memfd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<()>;
+    ) -> crate::Result<()>;
 
-    async fn queue_slot(&self, slot_index: u32) -> asl_dbus::Result<()>;
+    async fn queue_slot(&self, slot_index: u32) -> crate::Result<()>;
 
-    async fn lease_slot(&self, slot_index: u32, peer_id: u64) -> asl_dbus::Result<CameraLeaseWire>;
+    async fn lease_slot(&self, slot_index: u32, peer_id: u64) -> crate::Result<CameraLeaseWire>;
 
-    async fn stop_stream(&self) -> asl_dbus::Result<()>;
+    async fn stop_stream(&self) -> crate::Result<()>;
 }
 
 /// Thin `zbus` interface adapter delegating to [`CameraService`].
@@ -111,7 +111,7 @@ impl CameraInterface {
 )]
 impl CameraInterface {
     #[zbus(out_args("devices"))]
-    async fn list_cameras(&self) -> asl_dbus::Result<Vec<CameraDeviceWire>> {
+    async fn list_cameras(&self) -> crate::Result<Vec<CameraDeviceWire>> {
         self.svc().list_cameras().await
     }
 
@@ -120,7 +120,7 @@ impl CameraInterface {
         &self,
         ctrl_fd: ZbusOwnedFd,
         side_fd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<u64> {
+    ) -> crate::Result<u64> {
         self.svc().attach_ahb_consumer(ctrl_fd, side_fd).await
     }
 
@@ -133,7 +133,7 @@ impl CameraInterface {
         height: u32,
         fps: u32,
         num_slots: u32,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc()
             .start_stream(camera_index, mode, pixfmt, width, height, fps, num_slots)
             .await
@@ -144,11 +144,11 @@ impl CameraInterface {
         slot_index: u32,
         size: u32,
         memfd: ZbusOwnedFd,
-    ) -> asl_dbus::Result<()> {
+    ) -> crate::Result<()> {
         self.svc().register_slot(slot_index, size, memfd).await
     }
 
-    async fn queue_slot(&self, slot_index: u32) -> asl_dbus::Result<()> {
+    async fn queue_slot(&self, slot_index: u32) -> crate::Result<()> {
         self.svc().queue_slot(slot_index).await
     }
 
@@ -157,11 +157,11 @@ impl CameraInterface {
         &self,
         slot_index: u32,
         peer_id: u64,
-    ) -> asl_dbus::Result<(u64, u64, u64, u32, u32)> {
+    ) -> crate::Result<(u64, u64, u64, u32, u32)> {
         self.svc().lease_slot(slot_index, peer_id).await
     }
 
-    async fn stop_stream(&self) -> asl_dbus::Result<()> {
+    async fn stop_stream(&self) -> crate::Result<()> {
         self.svc().stop_stream().await
     }
 

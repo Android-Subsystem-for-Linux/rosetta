@@ -60,7 +60,12 @@ fn emit_shim_go(output: &Path) -> Result<()> {
         ("ImageSize", EXECUTION_IMAGE_SIZE as u64),
         ("ImageConfig", EXECUTION_CONFIG as u64),
     ];
-    emit_go_constants("contracts/abi/shim/src/lib.rs", "shim", &constants, output)
+    emit_go_constants(
+        "contracts/abi/rust/shim/src/lib.rs",
+        "shim",
+        &constants,
+        output,
+    )
 }
 
 fn emit_input_go(output: &Path) -> Result<()> {
@@ -96,7 +101,7 @@ fn emit_input_go(output: &Path) -> Result<()> {
         ("inputEvtOffValue", offset_of!(InputEventWire, value) as u64),
     ];
     emit_go_constants(
-        "contracts/abi/input/src/lib.rs",
+        "contracts/abi/rust/input/src/lib.rs",
         "vinput",
         &constants,
         output,
