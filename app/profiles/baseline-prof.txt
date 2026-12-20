@@ -14380,7 +14380,6 @@ HSLgo/Seq;->getRef(I)Lgo/Seq$Ref;
 HSLgo/Seq;->incGoObjectRef(Lgo/Seq$GoObject;)I
 HSLgo/Seq;->incRef(Ljava/lang/Object;)I
 HSLgo/Seq;->incRefnum(I)V
-HSLgo/Seq;->setContext(Landroid/content/Context;)V
 HSLgo/Seq;->touch()V
 HSLgo/Seq;->trackGoRef(ILgo/Seq$GoObject;)V
 Lgo/Seq$GoObject;

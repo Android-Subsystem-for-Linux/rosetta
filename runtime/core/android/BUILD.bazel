@@ -1,13 +1,15 @@
+load("//bazel/rules:gobind.bzl", "gobind_android_library")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
-load("//bazel/rules:srcjar.bzl", "dir_to_srcjar")
-load("//bazel/rules:transitions.bzl", "android_arm64_artifact")
 load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 
 package(default_visibility = ["//visibility:public"])
 
-dir_to_srcjar(
-    name = "gobind_srcjar",
-    src_dir = "//runtime/core/sentry:gobind_java",
+gobind_android_library(
+    name = "core_gobind",
+    custom_package = "com.github.asl.sys.core.gobind",
+    proguard_spec = "//runtime/core/sentry:libgojni_proguard",
+    runtime_dep = "//framework/gobind",
+    src_dir = "//runtime/core/sentry:libgojni_java",
 )
 
 uniffi_android_library(
@@ -16,25 +18,16 @@ uniffi_android_library(
     src_dir = "//runtime/core/shim:uniffi_kotlin",
 )
 
-android_arm64_artifact(
-    name = "gobind_proguard",
-    src = "//runtime/core/sentry:gobind_proguard",
-)
-
 kt_android_module(
     name = "core",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.core",
     enable_serialization = True,
-    extra_srcjars = [":gobind_srcjar"],
     ksp_plugins = [
         "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     manifest = "src/main/AndroidManifest.xml",
-    proguard_specs = [
-        ":gobind_proguard",
-    ],
     exports = [
         "//contracts/parcel/hosted",
         "//contracts/proto:proto_jvm",
@@ -43,6 +36,7 @@ kt_android_module(
         "//framework/process/runtime",
     ],
     deps = [
+        ":core_gobind",
         ":shim_uniffi",
         "//contracts/parcel/display",
         "//contracts/parcel/hosted",

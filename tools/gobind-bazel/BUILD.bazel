@@ -8,6 +8,7 @@ go_library(
         "kotlin_async.go",
         "kotlin_types.go",
         "main.go",
+        "runtime.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/gobind-bazel",
     visibility = ["//visibility:private"],
@@ -24,8 +25,15 @@ go_binary(
 
 go_test(
     name = "gobind_bazel_test",
-    srcs = ["kotlin_async_test.go"],
+    srcs = [
+        "kotlin_async_test.go",
+        "runtime_test.go",
+    ],
+    data = ["@org_golang_x_mobile//bind/java:Seq.java"],
     embed = [":gobind-bazel_lib"],
+    env = {
+        "SEQ_JAVA_RLOCATION": "$(rlocationpath @org_golang_x_mobile//bind/java:Seq.java)",
+    },
 )
 
 go_reset_target(

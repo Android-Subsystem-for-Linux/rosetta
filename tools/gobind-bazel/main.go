@@ -23,38 +23,131 @@ import (
 	"golang.org/x/mobile/bind"
 )
 
+type cliConfig struct {
+	runtimeOnly  bool
+	srcjarOut    string
+	libName      string
+	javaPkg      string
+	goDir        string
+	javaDir      string
+	proguardOut  string
+	stdlibPkgDir string
+	seqGoSupport string
+	seqJava      string
+	seqAndroidC  string
+	seqAndroidGo string
+	seqAndroidH  string
+	exportFlags  goexport.StringList
+	pkgFlags     goexport.StringList
+	tagFlags     goexport.StringList
+}
+
 func main() {
-	javaPkg := flag.String("javapkg", "", "Java package prefix for generated classes")
-	goDir := flag.String("go-dir", "", "output directory for generated Go/C/H bridge sources")
-	javaDir := flag.String("java-dir", "", "output directory for generated Java sources")
-	proguardOut := flag.String("proguard", "", "output file path for consumer ProGuard rules")
-	stdlibPkgDir := flag.String("stdlib-pkg-dir", "", "rules_go GoStdLib pkg directory")
-	seqGoSupport := flag.String("seq-go-support", "", "path to x/mobile/bind/seq.go.support")
-	seqJava := flag.String("seq-java", "", "path to x/mobile/bind/java/Seq.java")
-	seqAndroidC := flag.String("seq-android-c", "", "path to x/mobile/bind/java/seq_android.c.support")
-	seqAndroidGo := flag.String("seq-android-go", "", "path to x/mobile/bind/java/seq_android.go.support")
-	seqAndroidH := flag.String("seq-android-h", "", "path to x/mobile/bind/java/seq_android.h")
-	var exportFlags goexport.StringList
-	var pkgFlags goexport.StringList
-	var tagFlags goexport.StringList
-	flag.Var(&exportFlags, "export", "importpath=path.x mapping from rules_go GoArchive")
-	flag.Var(&pkgFlags, "pkg", "importpath=src1.go,src2.go,... package to bind (in order)")
-	flag.Var(&tagFlags, "tag", "Go build tag to enable when matching package sources")
+	var cfg cliConfig
+	flag.BoolVar(&cfg.runtimeOnly, "runtime-only", false, "emit only the shared go.* runtime srcjar and ProGuard rules")
+	flag.StringVar(&cfg.srcjarOut, "srcjar", "", "output .srcjar path (used with -runtime-only)")
+	flag.StringVar(&cfg.libName, "libname", "", "native shared library name passed to Seq.load")
+	flag.StringVar(&cfg.javaPkg, "javapkg", "", "Java package prefix for generated classes")
+	flag.StringVar(&cfg.goDir, "go-dir", "", "output directory for generated Go/C/H bridge sources")
+	flag.StringVar(&cfg.javaDir, "java-dir", "", "output directory for generated Java sources")
+	flag.StringVar(&cfg.proguardOut, "proguard", "", "output file path for consumer ProGuard rules")
+	flag.StringVar(&cfg.stdlibPkgDir, "stdlib-pkg-dir", "", "rules_go GoStdLib pkg directory")
+	flag.StringVar(&cfg.seqGoSupport, "seq-go-support", "", "path to x/mobile/bind/seq.go.support")
+	flag.StringVar(&cfg.seqJava, "seq-java", "", "path to x/mobile/bind/java/Seq.java")
+	flag.StringVar(&cfg.seqAndroidC, "seq-android-c", "", "path to x/mobile/bind/java/seq_android.c.support")
+	flag.StringVar(&cfg.seqAndroidGo, "seq-android-go", "", "path to x/mobile/bind/java/seq_android.go.support")
+	flag.StringVar(&cfg.seqAndroidH, "seq-android-h", "", "path to x/mobile/bind/java/seq_android.h")
+	flag.Var(&cfg.exportFlags, "export", "importpath=path.x mapping from rules_go GoArchive")
+	flag.Var(&cfg.pkgFlags, "pkg", "importpath=src1.go,src2.go,... package to bind (in order)")
+	flag.Var(&cfg.tagFlags, "tag", "Go build tag to enable when matching package sources")
 	flag.Parse()
 
-	if *javaPkg == "" || *goDir == "" || *javaDir == "" || *proguardOut == "" || *stdlibPkgDir == "" {
-		fail(fmt.Errorf("missing required output or stdlib flags"))
+	if cfg.runtimeOnly {
+		if err := runRuntimeOnly(&cfg); err != nil {
+			fail(err)
+		}
+		return
 	}
-	if len(pkgFlags) == 0 {
-		fail(fmt.Errorf("at least one -pkg must be specified"))
+	if err := runBind(&cfg); err != nil {
+		fail(err)
+	}
+}
+
+func runRuntimeOnly(cfg *cliConfig) error {
+	if cfg.seqJava == "" || cfg.srcjarOut == "" || cfg.proguardOut == "" {
+		return fmt.Errorf("-runtime-only requires -seq-java, -srcjar, and -proguard")
+	}
+	if cfg.javaPkg != "" || cfg.goDir != "" || cfg.javaDir != "" || cfg.libName != "" ||
+		cfg.stdlibPkgDir != "" || cfg.seqGoSupport != "" || cfg.seqAndroidC != "" ||
+		cfg.seqAndroidGo != "" || cfg.seqAndroidH != "" ||
+		len(cfg.exportFlags) > 0 || len(cfg.pkgFlags) > 0 || len(cfg.tagFlags) > 0 {
+		return fmt.Errorf("-runtime-only does not accept binding flags")
+	}
+	return emitRuntimeOnly(cfg.seqJava, cfg.srcjarOut, cfg.proguardOut)
+}
+
+func runBind(cfg *cliConfig) error {
+	if cfg.seqJava != "" || cfg.srcjarOut != "" {
+		return fmt.Errorf("-seq-java and -srcjar are only valid with -runtime-only")
+	}
+	if cfg.libName == "" || cfg.javaPkg == "" || cfg.goDir == "" || cfg.javaDir == "" ||
+		cfg.proguardOut == "" || cfg.stdlibPkgDir == "" || cfg.seqGoSupport == "" ||
+		cfg.seqAndroidC == "" || cfg.seqAndroidGo == "" || cfg.seqAndroidH == "" {
+		return fmt.Errorf("missing required binding, output, stdlib, or seq support flags")
+	}
+	if len(cfg.pkgFlags) == 0 {
+		return fmt.Errorf("at least one -pkg must be specified")
 	}
 
 	fset := token.NewFileSet()
-	imp, err := goexport.NewImporter(fset, exportFlags, *stdlibPkgDir)
+	imp, err := goexport.NewImporter(fset, cfg.exportFlags, cfg.stdlibPkgDir)
 	if err != nil {
-		fail(err)
+		return err
 	}
 
+	typePkgs, astPkgs, err := loadBoundPackages(fset, imp, cfg.pkgFlags, cfg.tagFlags)
+	if err != nil {
+		return err
+	}
+
+	for i, pkg := range typePkgs {
+		if err := emitPackage(fset, cfg.javaPkg, cfg.libName, cfg.goDir, cfg.javaDir, pkg, astPkgs[i], typePkgs); err != nil {
+			return err
+		}
+	}
+	if err := emitPackage(fset, cfg.javaPkg, cfg.libName, cfg.goDir, cfg.javaDir, nil, nil, typePkgs); err != nil {
+		return err
+	}
+	if err := emitKotlinAsync(cfg.javaPkg, cfg.javaDir, typePkgs); err != nil {
+		return err
+	}
+
+	if err := writeFile(filepath.Join(cfg.goDir, "seq.h"), func(w io.Writer) error {
+		return genPkgH(w, "seq")
+	}); err != nil {
+		return err
+	}
+	copies := [][2]string{
+		{cfg.seqGoSupport, filepath.Join(cfg.goDir, "seq.go")},
+		{cfg.seqAndroidC, filepath.Join(cfg.goDir, "seq_android.c")},
+		{cfg.seqAndroidGo, filepath.Join(cfg.goDir, "seq_android.go")},
+		{cfg.seqAndroidH, filepath.Join(cfg.goDir, "seq_android.h")},
+	}
+	for _, pair := range copies {
+		if err := copyFile(pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+
+	proguard := fmt.Sprintf("-keep class %s.** { *; }\n", cfg.javaPkg)
+	return writeBytes(cfg.proguardOut, []byte(proguard))
+}
+
+func loadBoundPackages(
+	fset *token.FileSet,
+	imp types.Importer,
+	pkgFlags, tagFlags []string,
+) ([]*types.Package, [][]*ast.File, error) {
 	buildCtx := build.Default
 	buildCtx.GOOS = "android"
 	buildCtx.GOARCH = "arm64"
@@ -66,11 +159,11 @@ func main() {
 	for _, entry := range pkgFlags {
 		impPath, rawSrcs, ok := strings.Cut(entry, "=")
 		if !ok || impPath == "" {
-			fail(fmt.Errorf("invalid -pkg %q", entry))
+			return nil, nil, fmt.Errorf("invalid -pkg %q", entry)
 		}
 		pkg, err := imp.Import(impPath)
 		if err != nil {
-			fail(fmt.Errorf("import %s: %w", impPath, err))
+			return nil, nil, fmt.Errorf("import %s: %w", impPath, err)
 		}
 		var astFiles []*ast.File
 		if rawSrcs != "" {
@@ -80,14 +173,14 @@ func main() {
 				}
 				matched, err := buildCtx.MatchFile(filepath.Dir(src), filepath.Base(src))
 				if err != nil {
-					fail(fmt.Errorf("match %s: %w", src, err))
+					return nil, nil, fmt.Errorf("match %s: %w", src, err)
 				}
 				if !matched {
 					continue
 				}
 				f, err := parser.ParseFile(fset, src, nil, parser.ParseComments)
 				if err != nil {
-					fail(fmt.Errorf("parse %s: %w", src, err))
+					return nil, nil, fmt.Errorf("parse %s: %w", src, err)
 				}
 				astFiles = append(astFiles, f)
 			}
@@ -95,44 +188,7 @@ func main() {
 		typePkgs = append(typePkgs, pkg)
 		astPkgs = append(astPkgs, astFiles)
 	}
-
-	for i, pkg := range typePkgs {
-		if err := emitPackage(fset, *javaPkg, *goDir, *javaDir, pkg, astPkgs[i], typePkgs); err != nil {
-			fail(err)
-		}
-	}
-	if err := emitPackage(fset, *javaPkg, *goDir, *javaDir, nil, nil, typePkgs); err != nil {
-		fail(err)
-	}
-	if err := emitKotlinAsync(*javaPkg, *javaDir, typePkgs); err != nil {
-		fail(err)
-	}
-
-	if err := writeFile(filepath.Join(*goDir, "seq.h"), func(w io.Writer) error {
-		return genPkgH(w, "seq")
-	}); err != nil {
-		fail(err)
-	}
-	copies := [][2]string{
-		{*seqGoSupport, filepath.Join(*goDir, "seq.go")},
-		{*seqAndroidC, filepath.Join(*goDir, "seq_android.c")},
-		{*seqAndroidGo, filepath.Join(*goDir, "seq_android.go")},
-		{*seqAndroidH, filepath.Join(*goDir, "seq_android.h")},
-		{*seqJava, filepath.Join(*javaDir, "go", "Seq.java")},
-	}
-	for _, pair := range copies {
-		if err := copyFile(pair[0], pair[1]); err != nil {
-			fail(err)
-		}
-	}
-
-	proguard := fmt.Sprintf("-keep class go.** { *; }\n-keep class %s.** { *; }\n", *javaPkg)
-	if err := os.MkdirAll(filepath.Dir(*proguardOut), 0o755); err != nil {
-		fail(err)
-	}
-	if err := os.WriteFile(*proguardOut, []byte(proguard), 0o644); err != nil {
-		fail(err)
-	}
+	return typePkgs, astPkgs, nil
 }
 
 func fail(err error) {
@@ -142,14 +198,14 @@ func fail(err error) {
 
 func emitPackage(
 	fset *token.FileSet,
-	javaPkg, goDir, javaDir string,
+	javaPkg, libName, goDir, javaDir string,
 	p *types.Package,
 	astFiles []*ast.File,
 	allPkg []*types.Package,
 ) error {
 	pname := "universe"
 	goFile := "go_main.go"
-	javaFile := "Universe.java"
+	javaFile := ""
 	if p != nil {
 		pname = p.Name()
 		goFile = "go_" + pname + "main.go"
@@ -187,21 +243,27 @@ func emitPackage(
 	}
 	g.Init(nil)
 
-	pkgDir := strings.ReplaceAll(bind.JavaPkgName(javaPkg, p), ".", string(filepath.Separator))
-	buf.Reset()
-	if err := g.GenJava(); err != nil {
-		return fmt.Errorf("GenJava %s: %w", pname, err)
-	}
-	if err := writeBytes(filepath.Join(javaDir, pkgDir, javaFile), buf.Bytes()); err != nil {
-		return err
-	}
-	for i, name := range g.ClassNames() {
+	if p != nil {
+		pkgDir := strings.ReplaceAll(bind.JavaPkgName(javaPkg, p), ".", string(filepath.Separator))
 		buf.Reset()
-		if err := g.GenClass(i); err != nil {
-			return fmt.Errorf("GenClass %s.%s: %w", pname, name, err)
+		if err := g.GenJava(); err != nil {
+			return fmt.Errorf("GenJava %s: %w", pname, err)
 		}
-		if err := writeBytes(filepath.Join(javaDir, pkgDir, name+".java"), buf.Bytes()); err != nil {
+		rewritten, err := rewriteFacadeJava(buf.String(), libName)
+		if err != nil {
+			return fmt.Errorf("rewrite %s: %w", javaFile, err)
+		}
+		if err := writeBytes(filepath.Join(javaDir, pkgDir, javaFile), []byte(rewritten)); err != nil {
 			return err
+		}
+		for i, name := range g.ClassNames() {
+			buf.Reset()
+			if err := g.GenClass(i); err != nil {
+				return fmt.Errorf("GenClass %s.%s: %w", pname, name, err)
+			}
+			if err := writeBytes(filepath.Join(javaDir, pkgDir, name+".java"), buf.Bytes()); err != nil {
+				return err
+			}
 		}
 	}
 

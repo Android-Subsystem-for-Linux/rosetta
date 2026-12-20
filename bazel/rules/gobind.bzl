@@ -1,6 +1,15 @@
-"""Starlark rule driving //tools/gobind-bazel over compiled rules_go GoArchive exports."""
+"""Starlark rules and macros driving //tools/gobind-bazel for Android Go bindings."""
 
-load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule")
+load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_binary", "go_context", "go_rule")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load(":elf_audit.bzl", "android_elf_audit")
+load(":srcjar.bzl", "dir_to_srcjar")
+load(":transitions.bzl", "android_arm64_artifact")
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
 
 def _gobind_transition_impl(_settings, attr):
     return {
@@ -19,11 +28,56 @@ _gobind_transition = transition(
     ],
 )
 
+def _gobind_runtime_java_impl(ctx):
+    srcjar = ctx.actions.declare_file(ctx.label.name + ".srcjar")
+    proguard = ctx.actions.declare_file(ctx.label.name + "-consumer.pro")
+
+    args = ctx.actions.args()
+    args.add("-runtime-only")
+    args.add("-seq-java", ctx.file._seq_java.path)
+    args.add("-srcjar", srcjar.path)
+    args.add("-proguard", proguard.path)
+
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = [args],
+        inputs = [ctx.file._seq_java],
+        outputs = [srcjar, proguard],
+        mnemonic = "GobindRuntimeJava",
+        progress_message = "Generating shared gobind runtime sources",
+    )
+
+    return [
+        DefaultInfo(files = depset([srcjar])),
+        OutputGroupInfo(
+            srcjar = depset([srcjar]),
+            proguard = depset([proguard]),
+        ),
+    ]
+
+gobind_runtime_java = rule(
+    implementation = _gobind_runtime_java_impl,
+    attrs = {
+        "_tool": attr.label(
+            default = Label("//tools/gobind-bazel:gobind_tool"),
+            executable = True,
+            cfg = "exec",
+        ),
+        "_seq_java": attr.label(
+            default = Label("@org_golang_x_mobile//bind/java:Seq.java"),
+            allow_single_file = True,
+        ),
+    },
+)
+
 def _gobind_generate_impl(ctx):
     go = go_context(ctx)
     stdlib_pkg = go.stdlib.root_file
 
-    go_dir_name = ctx.attr.go_dir
+    go_dir_name = ctx.attr.go_dir or (ctx.label.name + "_gobind_cgo")
+    java_dir_name = ctx.attr.java_dir or (ctx.label.name + "_gobind_java")
+    proguard_name = ctx.attr.proguard_out or (ctx.label.name + "-gobind-consumer.pro")
+
     go_outs = [
         ctx.actions.declare_file(go_dir_name + "/go_main.go"),
         ctx.actions.declare_file(go_dir_name + "/seq.go"),
@@ -44,17 +98,17 @@ def _gobind_generate_impl(ctx):
         ])
 
     go_dir_path = go_outs[0].dirname
-    java_dir = ctx.actions.declare_directory(ctx.attr.java_dir)
-    proguard = ctx.actions.declare_file(ctx.attr.proguard_out)
+    java_dir = ctx.actions.declare_directory(java_dir_name)
+    proguard = ctx.actions.declare_file(proguard_name)
 
     args = ctx.actions.args()
+    args.add("-libname", ctx.attr.lib_name)
     args.add("-javapkg", ctx.attr.java_pkg)
     args.add("-go-dir", go_dir_path)
     args.add("-java-dir", java_dir.path)
     args.add("-proguard", proguard.path)
     args.add("-stdlib-pkg-dir", stdlib_pkg.path)
     args.add("-seq-go-support", ctx.file._seq_go_support.path)
-    args.add("-seq-java", ctx.file._seq_java.path)
     args.add("-seq-android-c", ctx.file._seq_android_c.path)
     args.add("-seq-android-go", ctx.file._seq_android_go.path)
     args.add("-seq-android-h", ctx.file._seq_android_h.path)
@@ -86,7 +140,6 @@ def _gobind_generate_impl(ctx):
         inputs = depset(
             direct = export_files + pkg_srcs + [
                 ctx.file._seq_go_support,
-                ctx.file._seq_java,
                 ctx.file._seq_android_c,
                 ctx.file._seq_android_go,
                 ctx.file._seq_android_h,
@@ -114,10 +167,11 @@ gobind_generate = go_rule(
         "deps": attr.label_list(mandatory = True, providers = [GoArchive]),
         "package_names": attr.string_list(mandatory = True),
         "java_pkg": attr.string(mandatory = True),
+        "lib_name": attr.string(mandatory = True),
         "gotags": attr.string_list(default = []),
-        "go_dir": attr.string(default = "gobind_cgo"),
-        "java_dir": attr.string(default = "gobind_java"),
-        "proguard_out": attr.string(default = "gobind-consumer.pro"),
+        "go_dir": attr.string(default = ""),
+        "java_dir": attr.string(default = ""),
+        "proguard_out": attr.string(default = ""),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
@@ -131,10 +185,6 @@ gobind_generate = go_rule(
         ),
         "_seq_go_support": attr.label(
             default = Label("@org_golang_x_mobile//bind:seq.go.support"),
-            allow_single_file = True,
-        ),
-        "_seq_java": attr.label(
-            default = Label("@org_golang_x_mobile//bind/java:Seq.java"),
             allow_single_file = True,
         ),
         "_seq_android_c": attr.label(
@@ -151,3 +201,110 @@ gobind_generate = go_rule(
         ),
     },
 )
+
+def gobind_native_library(
+        name,
+        lib_name,
+        java_pkg,
+        package_names,
+        deps,
+        gotags = [],
+        clinkopts = [],
+        extra_providers = [],
+        x_defs = {},
+        visibility = None):
+    """Builds an audited Android arm64 c-shared gobind library and its Java/Kotlin bindings."""
+    gobind_generate(
+        name = name + "_gobind",
+        go_dir = name + "_gobind_cgo",
+        gotags = gotags,
+        java_dir = name + "_gobind_java",
+        java_pkg = java_pkg,
+        lib_name = lib_name,
+        package_names = package_names,
+        proguard_out = name + "-gobind-consumer.pro",
+        target_compatible_with = _ANDROID_ARM64,
+        visibility = ["//visibility:private"],
+        deps = deps,
+    )
+    native.filegroup(
+        name = name + "_java",
+        srcs = [":" + name + "_gobind"],
+        output_group = "java",
+        target_compatible_with = _ANDROID_ARM64,
+        visibility = visibility,
+    )
+    native.filegroup(
+        name = name + "_proguard",
+        srcs = [":" + name + "_gobind"],
+        output_group = "proguard",
+        target_compatible_with = _ANDROID_ARM64,
+        visibility = visibility,
+    )
+    go_binary(
+        name = name + "_raw",
+        srcs = [":" + name + "_gobind"],
+        out = name + "_raw.so",
+        cgo = True,
+        clinkopts = ["-llog", "-lm", "-ldl"] + list(clinkopts),
+        copts = ["-D__GOBIND_ANDROID__"],
+        gc_linkopts = [
+            "-extldflags",
+            "-Wl,-soname,lib" + lib_name + ".so",
+        ] + select({
+            "//bazel/rules:is_opt": [
+                "-s",
+                "-w",
+            ],
+            "//conditions:default": [],
+        }),
+        gotags = gotags,
+        linkmode = "c-shared",
+        target_compatible_with = _ANDROID_ARM64,
+        visibility = ["//visibility:private"],
+        x_defs = x_defs,
+        deps = list(deps) + [
+            "@org_golang_x_mobile//bind/java",
+            "@org_golang_x_mobile//bind/seq",
+        ],
+    )
+    android_elf_audit(
+        name = name + "_so",
+        elf = ":" + name + "_raw",
+        extra_providers = extra_providers,
+        out = "lib" + lib_name + ".so",
+        target_compatible_with = _ANDROID_ARM64,
+        visibility = visibility,
+    )
+
+def gobind_android_library(
+        name,
+        custom_package,
+        src_dir,
+        proguard_spec,
+        runtime_dep,
+        visibility = None):
+    """Compiles generated gobind Java/Kotlin bindings against a shared gobind runtime library."""
+    dir_to_srcjar(
+        name = name + "_srcjar",
+        src_dir = src_dir,
+        visibility = ["//visibility:private"],
+    )
+    android_arm64_artifact(
+        name = name + "_proguard",
+        src = proguard_spec,
+        visibility = ["//visibility:private"],
+    )
+    kt_android_library(
+        name = name,
+        srcs = [":" + name + "_srcjar"],
+        custom_package = custom_package,
+        exports = [runtime_dep],
+        kotlinc_opts = "//bazel/toolchains/kotlin:generated_kotlinc_options",
+        proguard_specs = [":" + name + "_proguard"],
+        visibility = visibility,
+        deps = [
+            runtime_dep,
+            "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        ],
+    )

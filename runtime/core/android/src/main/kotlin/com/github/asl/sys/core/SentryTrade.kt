@@ -29,7 +29,6 @@ import com.github.asl.sys.core.gobind.sentry.stop
 import com.github.asl.sys.core.gobind.sentry.trimIdleExecutors
 import com.github.asl.sys.core.gobind.sentry.waitDone
 import com.google.auto.service.AutoService
-import go.Seq
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -153,7 +152,6 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
             ensureAuxiliaryTrades(bossHost, spawnedAuxiliaryIds)
-            Seq.setContext(applicationContext)
             val runtime = sentryBoot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,

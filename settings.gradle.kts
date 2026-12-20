@@ -30,6 +30,7 @@ bazelIde.configure {
         "//app/benchmark:benchmark_lib",
         "//framework/binder/ksp:ksp",
         "//framework/android:android_test_lib",
+        "//framework/gobind:unit_tests_lib",
         "//framework/startup/ksp:ksp",
         "//framework/startup/ksp:startup_task_processor_test",
         "//framework/process/ksp:ksp",

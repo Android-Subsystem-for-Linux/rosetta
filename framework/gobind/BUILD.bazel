@@ -1,0 +1,64 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:gobind.bzl", "gobind_runtime_java")
+
+package(default_visibility = ["//visibility:public"])
+
+gobind_runtime_java(
+    name = "runtime_gen",
+    visibility = ["//visibility:private"],
+)
+
+filegroup(
+    name = "runtime_srcjar",
+    srcs = [":runtime_gen"],
+    output_group = "srcjar",
+    visibility = ["//visibility:private"],
+)
+
+filegroup(
+    name = "runtime_proguard",
+    srcs = [":runtime_gen"],
+    output_group = "proguard",
+    visibility = ["//visibility:private"],
+)
+
+kt_android_library(
+    name = "gobind",
+    srcs = [":runtime_srcjar"],
+    custom_package = "com.github.asl.gobind",
+    kotlinc_opts = "//bazel/toolchains/kotlin:generated_kotlinc_options",
+    proguard_specs = [":runtime_proguard"],
+    deps = [
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    deps = [
+        ":gobind",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "seq_load_test",
+    test_class = "com.github.asl.gobind.SeqLoadTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
+)

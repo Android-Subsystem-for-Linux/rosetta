@@ -93,22 +93,10 @@ type Host interface {
 		return string(raw)
 	}
 
-	runtimeKt := read("com/example/gobind/GoAsync.kt")
-	for _, want := range []string{
-		"package com.example.gobind",
-		"class GoException",
-		"internal suspend fun <T, H : Any> awaitGobind",
-		"internal fun <T, H> launchGobindProxy",
-		"CoroutineStart.UNDISPATCHED",
-	} {
-		if !strings.Contains(runtimeKt, want) {
-			t.Fatalf("GoAsync.kt missing %q:\n%s", want, runtimeKt)
-		}
-	}
-
 	clientKt := read("com/example/gobind/demo/DemoAsync.kt")
 	for _, want := range []string{
 		"package com.example.gobind.demo",
+		"import go.awaitGobind",
 		"suspend fun boot(id: String, data: ByteArray): Demo_ = awaitGobind<Demo_, com.example.gobind.goasync.CancelHandle>",
 		"Demo.bootAsync(id, data, _completion)",
 		"suspend fun Demo_.fetch(`in`: String): ByteArray = awaitGobind<ByteArray, com.example.gobind.goasync.CancelHandle>",
@@ -127,6 +115,7 @@ type Host interface {
 
 	proxyKt := read("com/example/gobind/demo/SuspendHost.kt")
 	for _, want := range []string{
+		"import go.launchGobindProxy",
 		"interface SuspendHost {",
 		"suspend fun create(id: String, config: ByteArray): Long",
 		"suspend fun close()",
@@ -144,14 +133,44 @@ type Host interface {
 		}
 	}
 
-	// Non-async interfaces (BaseHost, CancelHandle, Completions) must not emit Suspend*.kt.
+	// Regular mode must not emit GoAsync.kt or Suspend*.kt for non-async interfaces.
 	for _, absent := range []string{
+		"com/example/gobind/GoAsync.kt",
+		"go/GoAsync.kt",
 		"com/example/gobind/demo/SuspendBaseHost.kt",
 		"com/example/gobind/goasync/SuspendCancelHandle.kt",
 		"com/example/gobind/goasync/GoasyncAsync.kt",
 	} {
 		if _, err := os.Stat(filepath.Join(outDir, absent)); !os.IsNotExist(err) {
 			t.Fatalf("unexpected generated file %s", absent)
+		}
+	}
+}
+
+func TestRenderGoAsyncRuntime(t *testing.T) {
+	runtimeKt := renderGoAsyncRuntime()
+	for _, want := range []string{
+		"package go\n",
+		"class GoException(",
+		"class GobindCallback<T>(",
+		"suspend fun <T, H : Any> awaitGobind(",
+		"fun <T, H> launchGobindProxy(",
+		"CoroutineStart.UNDISPATCHED",
+	} {
+		if !strings.Contains(runtimeKt, want) {
+			t.Fatalf("renderGoAsyncRuntime() missing %q:\n%s", want, runtimeKt)
+		}
+	}
+	for _, forbidden := range []string{
+		"internal class",
+		"internal suspend fun",
+		"internal fun",
+		"public class",
+		"public suspend fun",
+		"public fun",
+	} {
+		if strings.Contains(runtimeKt, forbidden) {
+			t.Fatalf("renderGoAsyncRuntime() unexpectedly contains %q:\n%s", forbidden, runtimeKt)
 		}
 	}
 }

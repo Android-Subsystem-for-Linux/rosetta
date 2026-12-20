@@ -17,7 +17,6 @@ import com.github.asl.sys.core.gobind.engine.stop
 import com.github.asl.sys.core.gobind.engine.toGobind
 import com.github.asl.sys.core.gobind.engine.updateConfig
 import com.google.auto.service.AutoService
-import go.Seq
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
@@ -75,7 +74,6 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     override suspend fun attachHost(host: EmployeeHost) {
         containers.attachHost(host)
         if (daemonReady.isCancelled || !started.compareAndSet(false, true)) return
-        Seq.setContext(applicationContext)
         val daemon = try {
             engineStart(
                 File(applicationContext.dataDir, "engine").path,

@@ -1,14 +1,7 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_binary")
-load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
-load("//bazel/rules:gobind.bzl", "gobind_generate")
+load("//bazel/rules:gobind.bzl", "gobind_native_library")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
-
-_ANDROID_ARM64 = [
-    "@platforms//os:android",
-    "@platforms//cpu:aarch64",
-]
 
 # The excluded graphdrivers mount on the host, which an Android app cannot do.
 _LIBGOJNI_TAGS = [
@@ -19,10 +12,15 @@ _LIBGOJNI_TAGS = [
     "exclude_graphdriver_zfs",
 ]
 
-gobind_generate(
-    name = "gobind",
+gobind_native_library(
+    name = "libgojni",
+    clinkopts = ["-lbinder_ndk"],
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
     gotags = _LIBGOJNI_TAGS,
     java_pkg = "com.github.asl.sys.core.gobind",
+    lib_name = "gojni",
     package_names = [
         "bind",
         "goasync",
@@ -30,56 +28,6 @@ gobind_generate(
         "sentry",
         "engine",
     ],
-    target_compatible_with = _ANDROID_ARM64,
-    deps = [
-        "//runtime/core/sentry/bind",
-        "//runtime/core/sentry/pkg/engine",
-        "//runtime/core/sentry/pkg/hosted/goasync",
-        "//runtime/core/sentry/pkg/hosted/proxy",
-        "//runtime/core/sentry/pkg/trades/sentry",
-    ],
-)
-
-filegroup(
-    name = "gobind_java",
-    srcs = [":gobind"],
-    output_group = "java",
-    target_compatible_with = _ANDROID_ARM64,
-    visibility = ["//runtime/core/android:__pkg__"],
-)
-
-filegroup(
-    name = "gobind_proguard",
-    srcs = [":gobind"],
-    output_group = "proguard",
-    target_compatible_with = _ANDROID_ARM64,
-    visibility = ["//runtime/core/android:__pkg__"],
-)
-
-go_binary(
-    name = "libgojni_raw",
-    srcs = [":gobind"],
-    out = "libgojni.so",
-    cgo = True,
-    clinkopts = [
-        "-lbinder_ndk",
-        "-llog",
-        "-lm",
-        "-ldl",
-    ],
-    copts = [
-        "-D__GOBIND_ANDROID__",
-    ],
-    gc_linkopts = select({
-        "//bazel/rules:is_opt": [
-            "-s",
-            "-w",
-        ],
-        "//conditions:default": [],
-    }),
-    gotags = _LIBGOJNI_TAGS,
-    linkmode = "c-shared",
-    target_compatible_with = _ANDROID_ARM64,
     x_defs = {
         "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",
         "github.com/moby/moby/v2/dockerversion.GitCommit": "{STABLE_MOBY_COMMIT}",
@@ -89,21 +37,9 @@ go_binary(
         "//runtime/core/sentry/bind",
         "//runtime/core/sentry/pkg/engine",
         "//runtime/core/sentry/pkg/hosted/goasync",
-        "//runtime/core/sentry/pkg/hosted/host",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/trades/sentry",
-        "@org_golang_x_mobile//bind/java",
-        "@org_golang_x_mobile//bind/seq",
     ],
-)
-
-android_elf_audit(
-    name = "libgojni_so",
-    elf = ":libgojni_raw",
-    extra_providers = [
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
-    target_compatible_with = _ANDROID_ARM64,
 )
 
 _LINT_TARGETS = [
