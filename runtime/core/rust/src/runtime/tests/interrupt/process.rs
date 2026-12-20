@@ -5,7 +5,6 @@ use std::{
 };
 
 mod cleanup;
-mod spawn;
 
 pub(super) struct Process {
     child: Child,
@@ -21,6 +20,28 @@ pub(super) struct Process {
 }
 
 impl Process {
+    pub fn spawn(case: Case) -> io::Result<Self> {
+        let spawned = crate::runtime::tests::tracee_spawn::spawn(
+            HELPER,
+            (CHILD, &case.key()),
+            "SHIM_NATIVE_INTERRUPT_PARENT",
+            CONTROL,
+            METADATA,
+        )?;
+        Ok(Self {
+            child: spawned.child,
+            control: spawned.control,
+            metadata: spawned.metadata,
+            tid: None,
+            tid_reaped: false,
+            attached: false,
+            main_status: None,
+            deadline: Instant::now() + Duration::from_secs(15),
+            log: format!("case={case:?}\n"),
+            case,
+        })
+    }
+
     pub fn id(&self) -> i32 {
         i32::try_from(self.child.id()).unwrap()
     }

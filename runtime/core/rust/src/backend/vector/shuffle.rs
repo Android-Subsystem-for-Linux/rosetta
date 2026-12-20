@@ -11,31 +11,15 @@ impl Compiler {
         source: VectorSource,
         control: u8,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported(
-                "vector shuffle requires x64 scratch bank",
-            ));
-        }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         if matches!(
             kind,
             VectorShuffle::PackedSingles | VectorShuffle::PackedDoubles
         ) {
             return self.packed_shuffle(instruction, kind, destination, left, source, control);
         }
-        let source = match source {
-            VectorSource::Register(source) => {
-                self.vector_index(source)?;
-                source
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(source) = self.load_vector_source(instruction, source, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         if control == 0xe4 {
             return self.vector_move(destination, source, SimdWidth::Quad);
@@ -58,19 +42,11 @@ impl Compiler {
         control: u8,
     ) -> Result<(), CompileError> {
         self.vector_move(17, left, SimdWidth::Quad)?;
-        let source = match source {
-            VectorSource::Register(source) => {
-                self.vector_index(source)?;
-                if source == left { 17 } else { source }
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(source) = self.load_vector_source(instruction, source, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
+        let source = if source == left { 17 } else { source };
         let (lanes, bits, size) = if kind == VectorShuffle::PackedSingles {
             (4, 2, 2)
         } else {

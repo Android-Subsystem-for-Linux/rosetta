@@ -16,21 +16,9 @@ impl Compiler {
         mask: u8,
         width: Width,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        self.vector_index(mask)?;
-        let right = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(right) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         let shift = match width {
             Width::Byte => 0x4f09_0400,
@@ -96,21 +84,11 @@ impl Compiler {
         right: VectorSource,
         control: u8,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                self.vector_move(19, register, SimdWidth::Quad)?;
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                self.vector_move(19, 16, SimdWidth::Quad)?;
-            }
-        }
+        let Some(right) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
+        };
+        self.vector_move(19, right, SimdWidth::Quad)?;
         if control & 0xf0 == 0 {
             self.vector_zero(u32::from(destination));
             return Ok(());
@@ -214,28 +192,17 @@ impl Compiler {
         if from.bits() >= to.bits() {
             return Err(CompileError::Unsupported("SSE4.1 widening direction"));
         }
-        self.vector_index(destination)?;
         let source_bytes = (16 * u16::from(from.bits()) / u16::from(to.bits())) as u8;
+        let load_width = match source_bytes {
+            2 => SimdWidth::Half,
+            4 => SimdWidth::Word,
+            8 => SimdWidth::Double,
+            _ => return Err(CompileError::Unsupported("SSE4.1 widening load")),
+        };
         let memory = matches!(source, VectorSource::Memory { .. });
-        let mut source = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, .. } => {
-                let width = match source_bytes {
-                    2 => SimdWidth::Half,
-                    4 => SimdWidth::Word,
-                    8 => SimdWidth::Double,
-                    _ => return Err(CompileError::Unsupported("SSE4.1 widening load")),
-                };
-                let Some(access) = self.vector_access(instruction, address, source_bytes, false)?
-                else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        let Some(mut source) = self.load_vector_source(instruction, source, load_width, false)?
+        else {
+            return Ok(());
         };
         if self.vector_state.upper_pass && !memory {
             self.vector_ext(17, source, source, source_bytes);
@@ -270,19 +237,9 @@ impl Compiler {
         left: u8,
         right: VectorSource,
     ) -> Result<(), CompileError> {
-        self.vector_index(left)?;
-        let right = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(right) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         self.vector_three_registers(0x4e20_1c00, 17, left, right);
         self.vector_three_registers(0x4e60_1c00, 18, right, left);

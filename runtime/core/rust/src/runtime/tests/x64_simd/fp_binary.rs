@@ -101,20 +101,14 @@ fn encoding_for(kind: VectorFpBinary, width: Width, scalar: bool) -> (Option<u8>
     (prefix, opcode)
 }
 
-/// 同 Box64 默认（fastnan）：全部 packed/scalar FP 二元运算直接执行原生指令，
-/// 不提交 MXCSR 标志、不交付未屏蔽异常，无效算术产生 A64 默认 NaN（正号）。
-fn native(_kind: VectorFpBinary) -> bool {
-    true
-}
-
 /// x86 的默认 QNaN 带负号；原生路径产生 A64 默认 NaN。
-fn native_nan(kind: VectorFpBinary, value: u64, width: Width) -> u64 {
+fn native_nan(value: u64, width: Width) -> u64 {
     let negative = if width == Width::Word {
         0xffc0_0000
     } else {
         0xfff8_0000_0000_0000
     };
-    if native(kind) && value == negative {
+    if value == negative {
         value & !(1 << (width.bits() - 1))
     } else {
         value
@@ -152,11 +146,11 @@ fn check_raw_with(
             fixture.write_bytes(SLOT as usize, &before.q[7]);
         }
         let mut expected_frame = finish(&before, instruction.len());
-        if !fast_nan || !native(kind) {
+        if !fast_nan {
             expected_frame.mxcsr |= status;
         }
         let expected = if fast_nan {
-            native_nan(kind, expected, width)
+            native_nan(expected, width)
         } else {
             expected
         };

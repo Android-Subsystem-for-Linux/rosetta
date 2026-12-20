@@ -11,10 +11,7 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         match destination {
             Operand::Value(Value::Register(destination)) => {
-                let preserve = self.layout(Layout {
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
+                let preserve = self.preserve_deferred_layout();
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 let old_destination = self.read(Value::Register(destination), 25)?;
                 if old_destination != 25 {
@@ -65,10 +62,7 @@ impl Compiler {
         source: Register,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let source_value = self.read(Value::Register(source), 24)?;
         if source_value != 24 {

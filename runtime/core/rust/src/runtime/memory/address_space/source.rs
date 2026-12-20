@@ -36,12 +36,11 @@ impl AddressSpace {
         let Some(end) = start.checked_add(length) else {
             return true;
         };
-        self.capacity().map_or(true, |capacity| end > capacity)
-            || self
-                .ledger
-                .as_ref()
-                .expect("live ledger")
-                .executable_overlaps(start..end)
+        let Ok((guest, ledger)) = self.live_parts() else {
+            return true;
+        };
+        end > guest.capacity() as u64
+            || ledger.executable_overlaps(start..end)
             || self.watches(start..end)
             || self.has_folded_readonly(start..end)
     }
@@ -52,8 +51,7 @@ impl AddressSpace {
         &self,
         range: Range<u64>,
     ) -> io::Result<Vec<Range<u64>>> {
-        self.live()?;
-        let ledger = self.ledger.as_ref().expect("live ledger");
+        let (_, ledger) = self.live_parts()?;
         let mut aliases = Vec::new();
         for (origin_start, origin) in ledger.overlapping(range.clone()) {
             let Some(resource) = origin.resource.as_ref() else {
@@ -113,35 +111,15 @@ impl AddressSpace {
     ) -> io::Result<usize> {
         let (address, length) =
             self.source_range(start, dst.len(), libc::PROT_READ | libc::PROT_EXEC)?;
-        if crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
-            // `source_range` 保证了 `address..address + length` 位于活 guest 窗口内，
-            // `dst[..length]` 为已初始化可写切片，转成 `MaybeUninit<u8>` 写入完全安全。
-            let uninit = unsafe {
-                std::slice::from_raw_parts_mut(
-                    dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
-                    length,
-                )
-            };
-            // SAFETY: 同上；`source_copy_uninit` 仅写入 `uninit` 并在信号故障时精确返回 Err。
-            if unsafe { crate::runtime::asm::source_copy_uninit(uninit, address) }.is_ok() {
-                return Ok(length);
-            }
-        }
-        let local = libc::iovec {
-            iov_base: dst.as_mut_ptr().cast(),
-            iov_len: length,
+        // SAFETY: `dst[..length]` 为已初始化可写切片，转成 `MaybeUninit<u8>` 写入完全安全。
+        let uninit = unsafe {
+            std::slice::from_raw_parts_mut(
+                dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
+                length,
+            )
         };
-        let remote = libc::iovec {
-            iov_base: address as *mut libc::c_void,
-            iov_len: length,
-        };
-        // SAFETY: `local` 指向 `dst` 的前 `length` 字节，`self.pid` 为当前进程。
-        let copied = unsafe { libc::process_vm_readv(self.pid, &local, 1, &remote, 1, 0) };
-        if copied < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(copied as usize)
+        // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
+        unsafe { self.read_range_uninit(address, uninit, true) }
     }
 
     /// 冷 cache 维护允许合法 RW 阶段核对字节，不能把暂时无 EXEC 当作变化。
@@ -222,7 +200,10 @@ impl AddressSpace {
             unsafe { self.matches_data(start, expected) }
         } else {
             self.source_range(start, expected.len(), libc::PROT_READ)
-                .and_then(|(address, length)| self.read_source_kernel(address, length))
+                .and_then(|(address, length)| {
+                    // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
+                    unsafe { self.read_range_vec(address, length, false) }
+                })
                 .is_ok_and(|bytes| bytes.as_slice() == expected)
         }
     }
@@ -251,25 +232,25 @@ impl AddressSpace {
                 .ok()
                 .filter(|&(_, length)| length == 4)
                 .is_some_and(|(address, _)| {
-                    self.read_source_kernel(address, 4)
-                        .is_ok_and(|bytes| bytes.len() == 4)
+                    let mut bytes = [std::mem::MaybeUninit::<u8>::uninit(); 4];
+                    // SAFETY: `source_range` 保证了 `address..address + 4` 位于活 guest 窗口内。
+                    unsafe { self.read_range_uninit(address, &mut bytes, false) }
+                        .is_ok_and(|copied| copied == 4)
                 })
         }
     }
 
     fn source_range(&self, start: u64, maximum: usize, required: i32) -> io::Result<(u64, usize)> {
-        self.live()?;
+        let (guest, ledger) = self.live_parts()?;
         if maximum == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         let requested_end = start
             .checked_add(maximum as u64)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        let guest = self.guest.as_ref().expect("live guest");
         if start >= guest.capacity() as u64 {
             return Err(io::Error::from_raw_os_error(libc::EFAULT));
         }
-        let ledger = self.ledger.as_ref().expect("live ledger");
         let (_, first) = ledger
             .get(start)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EFAULT))?;
@@ -299,45 +280,67 @@ impl AddressSpace {
 
     fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
         let (address, length) = self.source_range(start, maximum, required)?;
-        if crate::runtime::signal::Registration::has_source_fixup() {
-            let mut bytes = Vec::<u8>::with_capacity(length);
-            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
-            // `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
-            if unsafe {
-                crate::runtime::asm::source_copy_uninit(
-                    &mut bytes.spare_capacity_mut()[..length],
-                    address,
-                )
-            }
-            .is_ok()
-            {
-                // SAFETY: `source_copy_uninit` 返回 `Ok(())` 表示前 `length` 字节均已写入。
-                unsafe { bytes.set_len(length) };
-                return Ok(bytes);
-            }
-        }
-        self.read_source_kernel(address, length)
+        // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
+        unsafe { self.read_range_vec(address, length, true) }
     }
 
-    fn read_source_kernel(&self, address: u64, length: usize) -> io::Result<Vec<u8>> {
+    /// 分配恰好 `length` 字节缓冲并读入 `address..address + length`。
+    ///
+    /// # Safety
+    /// `address..address + length` 必须来自 `source_range` 且在调用期间位于活 guest 窗口内。
+    unsafe fn read_range_vec(
+        &self,
+        address: u64,
+        length: usize,
+        try_fixup: bool,
+    ) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::<u8>::with_capacity(length);
+        // SAFETY: 遵循本方法的调用方前提。
+        let copied = unsafe {
+            self.read_range_uninit(
+                address,
+                &mut bytes.spare_capacity_mut()[..length],
+                try_fixup,
+            )?
+        };
+        // SAFETY: `read_range_uninit` 保证返回的 `copied <= length` 字节均已初始化。
+        unsafe { bytes.set_len(copied) };
+        Ok(bytes)
+    }
+
+    /// 将活 guest 窗口内 `address..address + dst.len()` 读取到 `dst`，返回实际写入的字节数。
+    ///
+    /// # Safety
+    /// `address..address + dst.len()` 必须来自 `source_range` 且在调用期间位于活 guest 窗口内。
+    unsafe fn read_range_uninit(
+        &self,
+        address: u64,
+        dst: &mut [std::mem::MaybeUninit<u8>],
+        try_fixup: bool,
+    ) -> io::Result<usize> {
+        if try_fixup && crate::runtime::signal::Registration::has_source_fixup() {
+            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
+            // 调用方已保证 `address..address + dst.len()` 位于活 guest 窗口内，
+            // `source_copy_uninit` 仅写入 `dst` 并在信号故障时精确返回 Err。
+            if unsafe { crate::runtime::asm::source_copy_uninit(dst, address) }.is_ok() {
+                return Ok(dst.len());
+            }
+        }
         let local = libc::iovec {
-            iov_base: bytes.as_mut_ptr().cast(),
-            iov_len: length,
+            iov_base: dst.as_mut_ptr().cast(),
+            iov_len: dst.len(),
         };
         let remote = libc::iovec {
             iov_base: address as *mut libc::c_void,
-            iov_len: length,
+            iov_len: dst.len(),
         };
         // 唯一远端是当前进程；内核读取实际页，包括 Private COW 和 EOF 尾页，
         // 并把读取故障作为 errno/短读返回，不在 Rust 中解引用可能故障的源码。
-        // SAFETY: `local` 指向容量至少为 `length` 的有效缓冲，`self.pid` 为当前进程。
+        // SAFETY: `local` 指向 `dst` 的有效可写缓冲，`self.pid` 为当前进程。
         let copied = unsafe { libc::process_vm_readv(self.pid, &local, 1, &remote, 1, 0) };
         if copied < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: 内核只初始化返回的 `copied` 字节，且不会超过本地 `iov_len`。
-        unsafe { bytes.set_len(copied as usize) };
-        Ok(bytes)
+        Ok(copied as usize)
     }
 }

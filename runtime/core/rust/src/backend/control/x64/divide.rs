@@ -18,10 +18,7 @@ impl Compiler {
         source: Operand,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         if !self.x64_divide_source(instruction, source, kind, width, preserve)? {
             return Ok(());
@@ -69,12 +66,7 @@ impl Compiler {
                     return Ok(false);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w24, [x16]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w24, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w24, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x24, [x16]),
-                }
+                self.emit_load(width, 24, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }

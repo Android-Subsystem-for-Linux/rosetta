@@ -24,10 +24,7 @@ impl Compiler {
         source_segment: Option<Tls>,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let done = self.code.new_dynamic_label();
         let body = self.code.new_dynamic_label();
@@ -151,7 +148,7 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.pc), layout, false);
                 self.x64_string_advance(kind, repeat, address32);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-                self.x64_string_store(width);
+                self.emit_store(width, 23, 16);
                 self.x64_string_iterated(instruction, repeat);
             }
             StringKind::Load => {
@@ -163,12 +160,7 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.pc), layout, false);
                 self.x64_string_advance(kind, repeat, address32);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w23, [x16]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                }
+                self.emit_load(width, 23, 16);
                 self.write(Register::Gpr(0), 23, width)?;
                 self.x64_string_iterated(instruction, repeat);
             }
@@ -213,23 +205,9 @@ impl Compiler {
             return Ok(false);
         }
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(destination), [x16]),
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(destination), [x16]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr W(destination), [x16]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr X(destination), [x16]),
-        }
+        self.emit_load(width, destination, 16);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         Ok(true)
-    }
-
-    fn x64_string_store(&mut self, width: Width) {
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; strb w23, [x16]),
-            Width::Half => dynasm!(self.code; .arch aarch64; strh w23, [x16]),
-            Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x16]),
-            Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
-        }
     }
 
     fn x64_string_saved_pairs(kind: StringKind) -> &'static [(u8, u8)] {

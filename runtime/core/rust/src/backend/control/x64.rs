@@ -209,6 +209,39 @@ impl Compiler {
         Ok(())
     }
 
+    fn preserve_deferred_layout(&mut self) -> u32 {
+        self.layout(Layout {
+            preserve_deferred: true,
+            ..Layout::default()
+        })
+    }
+
+    #[expect(
+        clippy::useless_conversion,
+        reason = "dynasm dynamic register operands generate conversions"
+    )]
+    fn emit_load(&mut self, width: Width, dst: u8, base: u8) {
+        match width {
+            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(dst), [X(base)]),
+            Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(dst), [X(base)]),
+            Width::Word => dynasm!(self.code; .arch aarch64; ldr W(dst), [X(base)]),
+            Width::Double => dynasm!(self.code; .arch aarch64; ldr X(dst), [X(base)]),
+        }
+    }
+
+    #[expect(
+        clippy::useless_conversion,
+        reason = "dynasm dynamic register operands generate conversions"
+    )]
+    fn emit_store(&mut self, width: Width, src: u8, base: u8) {
+        match width {
+            Width::Byte => dynasm!(self.code; .arch aarch64; strb W(src), [X(base)]),
+            Width::Half => dynasm!(self.code; .arch aarch64; strh W(src), [X(base)]),
+            Width::Word => dynasm!(self.code; .arch aarch64; str W(src), [X(base)]),
+            Width::Double => dynasm!(self.code; .arch aarch64; str X(src), [X(base)]),
+        }
+    }
+
     pub(in crate::backend) fn x64_fault_label(
         &mut self,
         instruction: &Instruction,

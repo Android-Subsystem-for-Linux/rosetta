@@ -17,10 +17,7 @@ impl Compiler {
         if width == Width::Byte {
             return Err(CompileError::Unsupported("x64 bit count width"));
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         if !self.x64_bit_count_source(instruction, source, width, preserve)? {
             return Ok(());
@@ -58,12 +55,7 @@ impl Compiler {
                     return Ok(false);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w19, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w19, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x19, [x16]),
-                    Width::Byte => unreachable!("validated bit count width"),
-                }
+                self.emit_load(width, 19, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }

@@ -136,12 +136,7 @@ impl Compiler {
             return Ok(false);
         }
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        match width {
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-            Width::Byte => unreachable!("validated CMOV width"),
-        }
+        self.emit_load(width, 23, 16);
         self.memory_checkpoint(
             instruction,
             &[Binding {

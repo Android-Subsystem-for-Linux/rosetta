@@ -6,7 +6,6 @@ use std::{
 };
 
 mod completion;
-mod spawn;
 mod wait;
 
 pub(super) struct Process {
@@ -23,6 +22,28 @@ pub(super) struct Process {
 }
 
 impl Process {
+    pub fn spawn(case: Case) -> io::Result<Self> {
+        let spawned = crate::runtime::tests::tracee_spawn::spawn(
+            HELPER,
+            (CHILD, &case.key()),
+            PARENT,
+            CONTROL,
+            METADATA,
+        )?;
+        Ok(Self {
+            child: spawned.child,
+            control: spawned.control,
+            metadata: spawned.metadata,
+            tid: None,
+            reaped: false,
+            attached: false,
+            status: None,
+            deadline: Instant::now() + Duration::from_secs(20),
+            log: format!("case={case:?}\n"),
+            case,
+        })
+    }
+
     pub fn id(&self) -> i32 {
         self.child.id().try_into().unwrap()
     }

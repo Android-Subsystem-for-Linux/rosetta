@@ -36,25 +36,19 @@ impl Compiler {
         }
         match (destination, source) {
             (Operand::Value(Value::Register(destination)), Operand::Memory(address)) => {
-                let preserve = self.layout(Layout {
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
+                let preserve = self.preserve_deferred_layout();
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(());
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.x64_movbe_load(width);
+                self.emit_load(width, 23, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 self.x64_reverse(width);
                 self.x64_commit(instruction, &[(destination, 23, width)])?;
             }
             (Operand::Memory(address), Operand::Value(Value::Register(source))) => {
-                let preserve = self.layout(Layout {
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
+                let preserve = self.preserve_deferred_layout();
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 let source = self.read(Value::Register(source), 23)?;
                 if source != 23 {
@@ -66,7 +60,7 @@ impl Compiler {
                 }
                 dynasm!(self.code; .arch aarch64; mov x24, x16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.x64_movbe_store(width);
+                self.emit_store(width, 23, 24);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             _ => return Err(CompileError::Unsupported("x64 MOVBE operands")),
@@ -81,24 +75,6 @@ impl Compiler {
             Width::Word => dynasm!(self.code; .arch aarch64; rev w23, w23),
             Width::Double => dynasm!(self.code; .arch aarch64; rev x23, x23),
             Width::Byte => unreachable!("validated byte reversal width"),
-        }
-    }
-
-    fn x64_movbe_load(&mut self, width: Width) {
-        match width {
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-            Width::Byte => unreachable!("validated MOVBE width"),
-        }
-    }
-
-    fn x64_movbe_store(&mut self, width: Width) {
-        match width {
-            Width::Half => dynasm!(self.code; .arch aarch64; strh w23, [x24]),
-            Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x24]),
-            Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x24]),
-            Width::Byte => unreachable!("validated MOVBE width"),
         }
     }
 }

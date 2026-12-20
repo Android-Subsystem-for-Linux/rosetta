@@ -18,10 +18,7 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("x64 BMI2 shift width"));
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         if !self.x64_shiftx_source(instruction, source, width, preserve)? {
             return Ok(());
@@ -80,11 +77,7 @@ impl Compiler {
                     return Ok(false);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                    _ => unreachable!("validated BMI2 shift width"),
-                }
+                self.emit_load(width, 23, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }

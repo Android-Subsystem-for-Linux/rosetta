@@ -3,10 +3,7 @@ use super::*;
 
 impl Compiler {
     pub(in crate::backend) fn x64_direction_flag(&mut self, instruction: &Instruction, set: bool) {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.load64(16, Frame::FLAGS);
         self.constant(17, 0x400);

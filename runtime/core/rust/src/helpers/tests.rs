@@ -131,9 +131,12 @@ fn hash_helpers_match_sha1_and_sha256_reference_vectors() {
     ctx.q[2] = to_bytes(a);
     ctx.q[3] = to_bytes(b);
     ctx.scratch[0] = hash::encode_args(VectorHash::Sha256Rounds2, 2, 2, 3, 0);
-    hash::helper_hash(&mut frame, &mut ctx);
-    let direct = hash::evaluate(9, to_bytes(a), to_bytes(b), to_bytes(msg));
-    assert_eq!(ctx.q[2], direct);
+    assert_eq!(hash::helper_hash(&mut frame, &mut ctx), 0);
+    // FIPS 180-4 SHA-256 2-round compression on [H,G,D,C]=a, [F,E,B,A]=b, wk=msg[0..2].
+    assert_eq!(
+        ctx.q[2],
+        to_bytes([0x20fa_ddfb, 0x2fac_4f24, 0x314d_4274, 0xf362_3659])
+    );
 }
 
 #[test]

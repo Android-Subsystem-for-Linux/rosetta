@@ -17,33 +17,23 @@ impl Compiler {
         width: Width,
         scalar: bool,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        let right = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                // 精确 MIN/MAX 会就地 quiet 第二源，需要私有副本；快速路径与其余算术只读。
-                if !self.x64_fast_nan && matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max) {
-                    self.vector_move(16, register, SimdWidth::Quad)?;
-                    16
-                } else {
-                    register
-                }
-            }
-            VectorSource::Memory { address, aligned } => {
-                let bytes = if scalar { width.bits() / 8 } else { 16 };
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(());
-                };
-                let width = match width {
-                    Width::Word if scalar => SimdWidth::Word,
-                    Width::Double if scalar => SimdWidth::Double,
-                    _ => SimdWidth::Quad,
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        let is_register = matches!(right, VectorSource::Register(_));
+        let load_width = match width {
+            Width::Word if scalar => SimdWidth::Word,
+            Width::Double if scalar => SimdWidth::Double,
+            _ => SimdWidth::Quad,
         };
+        let Some(mut right) = self.load_vector_source(instruction, right, load_width, true)? else {
+            return Ok(());
+        };
+        // 精确 MIN/MAX 会就地 quiet 第二源，需要私有副本；快速路径与其余算术只读。
+        if is_register
+            && !self.x64_fast_nan
+            && matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max)
+        {
+            self.vector_move(16, right, SimdWidth::Quad)?;
+            right = 16;
+        }
         if self.x64_fast_nan {
             return match kind {
                 VectorFpBinary::Min | VectorFpBinary::Max => self.vector_fp_minmax_native(
@@ -377,30 +367,14 @@ impl Compiler {
         left: u8,
         source: VectorSource,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         let scalar = matches!(kind, VectorFpUnary::ScalarSquareRoot(_));
-        let source = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let bytes = match kind {
-                    VectorFpUnary::ScalarSquareRoot(width) => width.bits() / 8,
-                    _ => 16,
-                };
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(());
-                };
-                let width = match kind {
-                    VectorFpUnary::ScalarSquareRoot(Width::Word) => SimdWidth::Word,
-                    VectorFpUnary::ScalarSquareRoot(Width::Double) => SimdWidth::Double,
-                    _ => SimdWidth::Quad,
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        let load_width = match kind {
+            VectorFpUnary::ScalarSquareRoot(Width::Word) => SimdWidth::Word,
+            VectorFpUnary::ScalarSquareRoot(Width::Double) => SimdWidth::Double,
+            _ => SimdWidth::Quad,
+        };
+        let Some(source) = self.load_vector_source(instruction, source, load_width, true)? else {
+            return Ok(());
         };
         if kind == VectorFpUnary::Reciprocal {
             return self.vector_reciprocal(instruction, destination, source);

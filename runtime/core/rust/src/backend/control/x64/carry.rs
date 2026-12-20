@@ -11,20 +11,13 @@ impl Compiler {
         instruction: &Instruction,
         kind: CarryBinaryKind,
         destination: Operand,
-        left: Operand,
         right: Operand,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match destination {
             Operand::Value(Value::Register(register)) => {
-                if left != Operand::Value(Value::Register(register)) {
-                    return Err(CompileError::Register);
-                }
                 self.x64_capture_carry()?;
                 let source = self.read(Value::Register(register), 19)?;
                 if source != 19 {
@@ -43,7 +36,7 @@ impl Compiler {
                         }
                         dynasm!(self.code; .arch aarch64; mov x23, x16);
                         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                        self.x64_carry_load(width, 20);
+                        self.emit_load(width, 20, 23);
                         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                     }
                 }
@@ -51,9 +44,6 @@ impl Compiler {
                 self.x64_commit(instruction, &[(register, 21, width)])?;
             }
             Operand::Memory(address) => {
-                if left != Operand::Memory(address) {
-                    return Err(CompileError::Register);
-                }
                 let Operand::Value(value) = right else {
                     return Err(CompileError::Unsupported("x64 ADC/SBB two memory operands"));
                 };
@@ -67,32 +57,18 @@ impl Compiler {
                 }
                 dynasm!(self.code; .arch aarch64; mov x23, x16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.x64_carry_load(width, 19);
+                self.emit_load(width, 19, 23);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 self.x64_carry_value(kind, width);
                 dynasm!(self.code; .arch aarch64; mov x16, x23);
                 self.x64_write_probe(instruction, width.bits() / 8, true);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; strb w21, [x23]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; strh w21, [x23]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; str w21, [x23]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; str x21, [x23]),
-                }
+                self.emit_store(width, 21, 23);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             _ => return Err(CompileError::Register),
         }
         Ok(())
-    }
-
-    fn x64_carry_load(&mut self, width: Width, destination: u8) {
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(destination), [x23]),
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(destination), [x23]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr W(destination), [x23]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr X(destination), [x23]),
-        }
     }
 
     fn x64_carry_value(&mut self, kind: CarryBinaryKind, width: Width) {

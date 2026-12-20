@@ -4,7 +4,7 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::*;
-use crate::{recovery::Location, state::Frame};
+use crate::recovery::Location;
 use dynasmrt::DynasmLabelApi;
 
 impl Compiler {
@@ -22,8 +22,6 @@ impl Compiler {
         {
             return Err(CompileError::Unsupported("integer to FP width"));
         }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         let native = match source {
             Operand::Value(value) => self.read(value, 25)?,
             Operand::Memory(address) => {
@@ -88,29 +86,17 @@ impl Compiler {
         source: VectorSource,
         kind: VectorPackedConvert,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
         let memory = matches!(source, VectorSource::Memory { .. });
-        let wide_source = matches!(
+        let load_width = if matches!(
             kind,
             VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DoublesToSingles
-        );
-        let native = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let (bytes, width) = if wide_source {
-                    (16, SimdWidth::Quad)
-                } else {
-                    (8, SimdWidth::Double)
-                };
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        ) {
+            SimdWidth::Quad
+        } else {
+            SimdWidth::Double
+        };
+        let Some(native) = self.load_vector_source(instruction, source, load_width, true)? else {
+            return Ok(());
         };
         let fast = match kind {
             VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DwordsToDoubles => {
@@ -248,19 +234,11 @@ impl Compiler {
                 "scalar integer destination width",
             ));
         }
-        match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                self.vector_move(16, register, scalar)?;
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) =
-                    self.vector_access(instruction, address, from.bits() / 8, aligned)?
-                else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, scalar, access);
-            }
+        let Some(native) = self.load_vector_source(instruction, source, scalar, true)? else {
+            return Ok(());
+        };
+        if native != 16 {
+            self.vector_move(16, native, scalar)?;
         }
         let fast = self.x64_fast_round.float_to_integer();
         if fast {
@@ -335,20 +313,10 @@ impl Compiler {
         if !matches!(from, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("packed integer source width"));
         }
-        self.vector_index(destination)?;
         let fast = self.x64_fast_round.float_to_integer();
-        let input = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(input) = self.load_vector_source(instruction, source, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         if fast {
             return self.vector_to_packed_integer_native(
@@ -501,27 +469,7 @@ impl Compiler {
             self.vector_integer_round_word(from, 3);
             return;
         }
-        self.load64(23, Frame::MXCSR);
-        let nearest = self.code.new_dynamic_label();
-        let down = self.code.new_dynamic_label();
-        let up = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64;
-            ubfx x17, x23, 13, 2;
-            cbz x17, =>nearest;
-            cmp x17, 1;
-            b.eq =>down;
-            cmp x17, 2;
-            b.eq =>up
-        );
-        self.vector_integer_round_word(from, 3);
-        dynasm!(self.code; .arch aarch64; b =>done; =>nearest);
-        self.vector_integer_round_word(from, 0);
-        dynasm!(self.code; .arch aarch64; b =>done; =>down);
-        self.vector_integer_round_word(from, 1);
-        dynasm!(self.code; .arch aarch64; b =>done; =>up);
-        self.vector_integer_round_word(from, 2);
-        self.code.dynamic_label(done);
+        self.vector_mxcsr_round(|compiler, mode| compiler.vector_integer_round_word(from, mode));
     }
 
     fn vector_integer_round_word(&mut self, from: Width, mode: u8) {

@@ -138,7 +138,7 @@ impl Compiler {
 
     fn xsave_restore_ymm(&mut self, instruction: &Instruction) {
         for index in 0..16u8 {
-            self.fx_read_vector(instruction, 576 + u32::from(index) * 16, 16, 1 << 16);
+            self.fx_read_vector(instruction, 576 + u32::from(index) * 16, 16, 0);
             self.vector_frame_access(16, 16 + index, false);
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }

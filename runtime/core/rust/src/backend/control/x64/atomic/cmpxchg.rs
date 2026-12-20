@@ -28,10 +28,7 @@ impl Compiler {
         source: Register,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let expected = self.read(Value::Register(Register::Gpr(0)), 26)?;
         if expected != 26 {
@@ -104,10 +101,7 @@ impl Compiler {
         width: Width,
         locked: bool,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let expected = self.read(Value::Register(Register::Gpr(0)), 26)?;
         if expected != 26 {

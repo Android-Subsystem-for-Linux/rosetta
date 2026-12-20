@@ -19,21 +19,14 @@ impl Compiler {
         } else if !self.native_aes {
             return Err(CompileError::Unsupported("x64 AES requires native AES"));
         }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        let (left, key) = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                (left, register)
-            }
-            VectorSource::Memory { address, aligned } => {
-                self.vector_move(17, left, SimdWidth::Quad)?;
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                (17, 16)
-            }
+        let left = if matches!(right, VectorSource::Memory { .. }) {
+            self.vector_move(17, left, SimdWidth::Quad)?;
+            17
+        } else {
+            left
+        };
+        let Some(key) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)? else {
+            return Ok(());
         };
         self.vector_crypto_binary_emit(kind, left, key)?;
         self.vector_move(destination, 18, SimdWidth::Quad)
@@ -49,19 +42,9 @@ impl Compiler {
         if !self.native_aes {
             return Err(CompileError::Unsupported("x64 AES requires native AES"));
         }
-        self.vector_index(destination)?;
-        let source = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(source) = self.load_vector_source(instruction, source, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         match kind {
             VectorCryptoUnary::InverseMixColumns => {

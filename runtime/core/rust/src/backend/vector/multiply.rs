@@ -9,11 +9,6 @@ impl Compiler {
         left: u8,
         right: u8,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported(
-                "vector multiply requires x64 scratch bank",
-            ));
-        }
         match kind {
             VectorMultiply::Low16 => {
                 self.vector_three_registers(0x4e60_9c00, destination, left, right)

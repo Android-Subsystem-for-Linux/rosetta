@@ -24,10 +24,7 @@ impl Compiler {
         }
         match destination {
             Operand::Value(Value::Register(destination)) => {
-                let preserve = self.layout(Layout {
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
+                let preserve = self.preserve_deferred_layout();
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 let old = self.read(Value::Register(destination), 25)?;
                 if old != 25 {
@@ -57,10 +54,7 @@ impl Compiler {
         width: Width,
         locked: bool,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.x64_bit_test_address(address, offset, width)?;
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -204,10 +198,7 @@ impl Compiler {
         offset: Value,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match destination {
             Operand::Value(Value::Register(destination)) => {
@@ -220,12 +211,7 @@ impl Compiler {
             Operand::Memory(address) => {
                 self.x64_bit_test_address(address, offset, width)?;
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w25, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w25, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x25, [x16]),
-                    Width::Byte => unreachable!("rejected x64 bit test width"),
-                }
+                self.emit_load(width, 25, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
             _ => return Err(CompileError::Register),

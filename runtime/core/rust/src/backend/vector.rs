@@ -36,6 +36,20 @@ impl Compiler {
         instruction: &Instruction,
         operation: VectorOp,
     ) -> Result<(), CompileError> {
+        if self.isa != Isa::X64 {
+            return Err(CompileError::Unsupported(
+                "vector operation requires x64 source",
+            ));
+        }
+        let used = operation.used_registers().ok_or(CompileError::Register)?;
+        let valid_mask = if self.mmx_pc.is_some() {
+            0xffff_00ff
+        } else {
+            0x0000_ffff
+        };
+        if used & !valid_mask != 0 {
+            return Err(CompileError::Register);
+        }
         match operation {
             VectorOp::Shift {
                 kind,
@@ -47,11 +61,7 @@ impl Compiler {
                 destination,
                 source,
                 width,
-            } => {
-                self.vector_index(destination)?;
-                self.vector_index(source)?;
-                self.vector_move(destination, source, width)?;
-            }
+            } => self.vector_move(destination, source, width)?,
             VectorOp::PackedConvert {
                 destination,
                 source,
@@ -83,9 +93,6 @@ impl Compiler {
                 source,
                 width,
             } => {
-                self.vector_index(destination)?;
-                self.vector_index(left)?;
-                self.vector_index(source)?;
                 let size = match width {
                     Width::Word => 2,
                     Width::Double => 3,
@@ -238,9 +245,6 @@ impl Compiler {
                 destination_high,
                 source_high,
             } => {
-                self.vector_index(destination)?;
-                self.vector_index(left)?;
-                self.vector_index(source)?;
                 if left == destination {
                     self.vector_insert_lane(destination, source, destination_high, source_high);
                 } else {
@@ -343,6 +347,31 @@ impl Compiler {
         Ok(())
     }
 
+    pub(super) fn load_vector_source(
+        &mut self,
+        instruction: &Instruction,
+        source: VectorSource,
+        width: SimdWidth,
+        check_aligned: bool,
+    ) -> Result<Option<u8>, CompileError> {
+        match source {
+            VectorSource::Register(register) => Ok(Some(register)),
+            VectorSource::Memory { address, aligned } => {
+                let Some(access) = self.vector_access(
+                    instruction,
+                    address,
+                    width.bytes(),
+                    aligned && check_aligned,
+                )?
+                else {
+                    return Ok(None);
+                };
+                self.vector_load(instruction, width, access);
+                Ok(Some(16))
+            }
+        }
+    }
+
     fn vector_binary(
         &mut self,
         instruction: &Instruction,
@@ -351,20 +380,9 @@ impl Compiler {
         left: u8,
         right: VectorSource,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        let right = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(right) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         self.vector_binary_word(kind, destination, left, right)?;
         Ok(())

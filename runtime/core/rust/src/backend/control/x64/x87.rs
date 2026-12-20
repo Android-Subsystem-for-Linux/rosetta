@@ -125,12 +125,7 @@ impl Compiler {
                     return Ok(None);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                match width {
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                    _ => unreachable!("validated x87 integer load width"),
-                }
+                self.emit_load(width, 23, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 Ok(Some(x87::encode_load_integer(width)))
             }
@@ -237,12 +232,7 @@ impl Compiler {
         self.emit_x87_helper_call(instruction, HelperId::X87StoreInteger);
         dynasm!(self.code; .arch aarch64; fmov x16, d16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        match width {
-            Width::Half => dynasm!(self.code; .arch aarch64; strh w23, [x16]),
-            Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x16]),
-            Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
-            _ => unreachable!("validated x87 integer store width"),
-        }
+        self.emit_store(width, 23, 16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.store64(25, Frame::X87_STATUS);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

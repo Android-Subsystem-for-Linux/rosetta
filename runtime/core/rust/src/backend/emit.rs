@@ -24,10 +24,10 @@ impl Compiler {
             Operation::X64CarryBinary {
                 kind,
                 destination,
-                left,
+                left: _,
                 right,
                 width,
-            } => self.x64_carry_binary(instruction, kind, destination, left, right, width)?,
+            } => self.x64_carry_binary(instruction, kind, destination, right, width)?,
             Operation::X64DoubleShift {
                 kind,
                 destination,

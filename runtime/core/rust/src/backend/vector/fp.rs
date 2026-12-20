@@ -37,8 +37,6 @@ impl Compiler {
         ) {
             return Err(CompileError::Unsupported("scalar FP conversion width"));
         }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         let fast =
             self.x64_fast_nan && (to == Width::Double || self.x64_fast_round.float_to_integer());
         let width = if from == Width::Word {
@@ -46,26 +44,12 @@ impl Compiler {
         } else {
             SimdWidth::Double
         };
-        let input = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                if fast {
-                    register
-                } else {
-                    self.vector_move(16, register, width)?;
-                    16
-                }
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) =
-                    self.vector_access(instruction, address, from.bits() / 8, aligned)?
-                else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        let Some(input) = self.load_vector_source(instruction, source, width, true)? else {
+            return Ok(());
         };
+        if !fast && input != 16 {
+            self.vector_move(16, input, width)?;
+        }
         if fast {
             return self.vector_convert_native(instruction, destination, left, input, to);
         }
@@ -142,30 +126,17 @@ impl Compiler {
         right: VectorSource,
         width: Width,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported("x64 MIN/MAX in non-x64 source"));
-        }
         let scalar = match width {
             Width::Word => SimdWidth::Word,
             Width::Double => SimdWidth::Double,
             _ => return Err(CompileError::Unsupported("scalar MIN/MAX width")),
         };
-        match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                self.vector_move(16, register, scalar)?;
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) =
-                    self.vector_access(instruction, address, width.bits() / 8, aligned)?
-                else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, scalar, access);
-            }
+        let Some(right) = self.load_vector_source(instruction, right, scalar, true)? else {
+            return Ok(());
+        };
+        if right != 16 {
+            self.vector_move(16, right, scalar)?;
         }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         self.vector_move(17, left, scalar)?;
         // 两个输入都有序时 FCMP/FCSEL 就是 x86 的选择，也不产生异常，IE 为零。NaN 的
         // 分类、未屏蔽 IE 与 SNaN 静默在产物末尾的冷路径里完成后回到 join。
@@ -509,5 +480,30 @@ impl Compiler {
         self.load64(23, Frame::MXCSR);
         dynasm!(self.code; .arch aarch64; orr x23, x23, x16);
         self.store64(23, Frame::MXCSR);
+    }
+
+    /// 按 `Frame::MXCSR` 的 RC 位（bits 14:13）四路分派到对应舍入模式（0..=3）。
+    pub(super) fn vector_mxcsr_round(&mut self, mut emit: impl FnMut(&mut Self, u8)) {
+        self.load64(23, Frame::MXCSR);
+        let nearest = self.code.new_dynamic_label();
+        let down = self.code.new_dynamic_label();
+        let up = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64;
+            ubfx x17, x23, 13, 2;
+            cbz x17, =>nearest;
+            cmp x17, 1;
+            b.eq =>down;
+            cmp x17, 2;
+            b.eq =>up
+        );
+        emit(self, 3);
+        dynasm!(self.code; .arch aarch64; b =>done; =>nearest);
+        emit(self, 0);
+        dynasm!(self.code; .arch aarch64; b =>done; =>down);
+        emit(self, 1);
+        dynasm!(self.code; .arch aarch64; b =>done; =>up);
+        emit(self, 2);
+        self.code.dynamic_label(done);
     }
 }

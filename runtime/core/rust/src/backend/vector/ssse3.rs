@@ -96,19 +96,9 @@ impl Compiler {
         destination: u8,
         source: VectorSource,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        let source = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(source) = self.load_vector_source(instruction, source, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         match kind {
             VectorUnary::Abs(width) => {

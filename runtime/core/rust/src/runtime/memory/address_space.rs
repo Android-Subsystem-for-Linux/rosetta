@@ -160,31 +160,25 @@ impl AddressSpace {
     }
 
     pub fn window_base(&self) -> io::Result<u64> {
-        self.live()?;
-        Ok(self.guest.as_ref().expect("live guest").base())
+        Ok(self.live_parts()?.0.base())
     }
 
     pub fn capacity(&self) -> io::Result<u64> {
-        self.live()?;
-        Ok(self.guest.as_ref().expect("live guest").capacity() as u64)
+        Ok(self.live_parts()?.0.capacity() as u64)
     }
 
     pub fn mapping(&self, address: u64) -> io::Result<Option<Mapping<'_>>> {
-        self.live()?;
         Ok(self
-            .ledger
-            .as_ref()
-            .expect("live ledger")
+            .live_parts()?
+            .1
             .get(address)
             .map(|(start, entry)| Mapping::from_entry(start, entry)))
     }
 
     pub fn mappings(&self) -> io::Result<impl Iterator<Item = Mapping<'_>>> {
-        self.live()?;
         Ok(self
-            .ledger
-            .as_ref()
-            .expect("live ledger")
+            .live_parts()?
+            .1
             .iter()
             .map(|(start, entry)| Mapping::from_entry(start, entry)))
     }
@@ -198,13 +192,16 @@ impl AddressSpace {
     }
 
     fn live(&self) -> io::Result<()> {
-        if self.guest.is_none() || self.stub.is_none() || self.ledger.is_none() {
-            Err(io::Error::new(
+        self.live_parts().map(|_| ())
+    }
+
+    fn live_parts(&self) -> io::Result<(&Reservation, &Ledger)> {
+        match (&self.guest, &self.stub, &self.ledger) {
+            (Some(guest), Some(_), Some(ledger)) => Ok((guest, ledger)),
+            _ => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "address space is no longer usable",
-            ))
-        } else {
-            Ok(())
+            )),
         }
     }
 

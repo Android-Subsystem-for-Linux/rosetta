@@ -15,13 +15,6 @@ impl Compiler {
         left: u8,
         count: VectorCount,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported(
-                "vector shift requires x64 scratch bank",
-            ));
-        }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         match count {
             VectorCount::Immediate(count) => {
                 self.vector_shift_immediate(kind, destination, left, count)?;
@@ -36,19 +29,10 @@ impl Compiler {
                         "byte shift requires an immediate",
                     ));
                 };
-                let count = match count {
-                    VectorSource::Register(index) => {
-                        self.vector_index(index)?;
-                        index
-                    }
-                    VectorSource::Memory { address, aligned } => {
-                        let Some(access) = self.vector_access(instruction, address, 16, aligned)?
-                        else {
-                            return Ok(());
-                        };
-                        self.vector_load(instruction, SimdWidth::Quad, access);
-                        16
-                    }
+                let Some(count) =
+                    self.load_vector_source(instruction, count, SimdWidth::Quad, true)?
+                else {
+                    return Ok(());
                 };
                 self.vector_shift_register(direction, width, left, destination, count);
             }
@@ -79,18 +63,9 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("per-lane vector shift width"));
         }
-        let count = match count {
-            VectorSource::Register(index) => {
-                self.vector_index(index)?;
-                index
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(count) = self.load_vector_source(instruction, count, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
         self.vector_move(17, count, SimdWidth::Quad)?;
         let limit = u32::from(if direction == ShiftKind::Arithmetic {

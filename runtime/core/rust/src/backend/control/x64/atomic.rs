@@ -72,7 +72,7 @@ impl Compiler {
         self.x64_atomic_read(op.instruction, op.width, op.preserve, 25);
         compute(self);
         self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
-        self.x64_atomic_store(op.width, store_reg, 23);
+        self.emit_store(op.width, store_reg, 23);
         self.x64_atomic_completion(op.instruction, kind, X64AtomicOutcome::Always, op.width);
         self.x64_atomic_fence(op.locked);
 
@@ -154,15 +154,6 @@ impl Compiler {
         Ok(())
     }
 
-    pub(super) fn x64_atomic_store(&mut self, width: Width, source: u8, base: u8) {
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; strb W(source), [X(base)]),
-            Width::Half => dynasm!(self.code; .arch aarch64; strh W(source), [X(base)]),
-            Width::Word => dynasm!(self.code; .arch aarch64; str W(source), [X(base)]),
-            Width::Double => dynasm!(self.code; .arch aarch64; str X(source), [X(base)]),
-        }
-    }
-
     pub(super) fn x64_atomic_fence(&mut self, locked: bool) {
         if locked {
             dynasm!(self.code; .arch aarch64; dmb ish);
@@ -214,12 +205,7 @@ impl Compiler {
     ) {
         dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(destination), [x23]),
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(destination), [x23]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr W(destination), [x23]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr X(destination), [x23]),
-        }
+        self.emit_load(width, destination, 23);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         dynasm!(self.code; .arch aarch64; dmb ish);
     }

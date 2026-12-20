@@ -19,10 +19,7 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("x64 bit permute width"));
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let source = self.read(Value::Register(source), 23)?;
         if source != 23 {
@@ -58,11 +55,7 @@ impl Compiler {
                     return Ok(false);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w24, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x24, [x16]),
-                    _ => unreachable!("validated bit permute width"),
-                }
+                self.emit_load(width, 24, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }

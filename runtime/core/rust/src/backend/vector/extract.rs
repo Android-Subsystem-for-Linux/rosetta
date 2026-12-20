@@ -10,7 +10,6 @@ impl Compiler {
         width: Width,
         lane: u8,
     ) -> Result<(), CompileError> {
-        self.vector_index(source)?;
         let (base, shift) = match width {
             Width::Byte => (0x4e01_0400, 17),
             Width::Half => (0x4e02_0400, 18),

@@ -15,8 +15,6 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("masked vector element width"));
         }
-        self.vector_index(register)?;
-        self.vector_index(mask)?;
         let used = (1 << register) | (1 << mask);
         self.recovery_base.saved_vectors |= used;
         self.recovery_base_id = self.raw_layout(self.recovery_base.clone());

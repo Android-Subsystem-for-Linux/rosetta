@@ -20,31 +20,14 @@ impl Compiler {
         right: VectorSource,
         width: Width,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported(
-                "x64 scalar comparison in non-x64 source",
-            ));
-        }
+        let simd_width = match width {
+            Width::Word => SimdWidth::Word,
+            Width::Double => SimdWidth::Double,
+            _ => return Err(CompileError::Unsupported("scalar comparison width")),
+        };
         self.known_flags = None;
-        self.vector_index(left)?;
-        let right = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let bytes = width.bits() / 8;
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(());
-                };
-                let width = match width {
-                    Width::Word => SimdWidth::Word,
-                    Width::Double => SimdWidth::Double,
-                    _ => return Err(CompileError::Unsupported("scalar comparison width")),
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        let Some(right) = self.load_vector_source(instruction, right, simd_width, true)? else {
+            return Ok(());
         };
         if self.x64_fast_nan {
             // 同 Box64 默认（FASTNAN=1）：UCOMI 与 COMI 都只用 FCMP，不逐条检测
@@ -81,24 +64,16 @@ impl Compiler {
         };
         self.known_flags = None;
         self.vector_index(left)?;
-        let right = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let bytes = width.bits() / 8;
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(false);
-                };
-                let simd_width = match width {
-                    Width::Word => SimdWidth::Word,
-                    Width::Double => SimdWidth::Double,
-                    _ => return Err(CompileError::Unsupported("scalar comparison width")),
-                };
-                self.vector_load(instruction, simd_width, access);
-                16
-            }
+        if let VectorSource::Register(register) = right {
+            self.vector_index(register)?;
+        }
+        let simd_width = match width {
+            Width::Word => SimdWidth::Word,
+            Width::Double => SimdWidth::Double,
+            _ => return Err(CompileError::Unsupported("scalar comparison width")),
+        };
+        let Some(right) = self.load_vector_source(instruction, right, simd_width, true)? else {
+            return Ok(false);
         };
         match width {
             Width::Word => dynasm!(self.code; .arch aarch64; fcmp S(left), S(right)),
@@ -119,50 +94,25 @@ impl Compiler {
         width: Width,
         scalar: bool,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported(
-                "x64 scalar predicate in non-x64 source",
-            ));
-        }
         let scalar_width = match width {
             Width::Word => SimdWidth::Word,
             Width::Double => SimdWidth::Double,
             _ => return Err(CompileError::Unsupported("scalar predicate width")),
         };
-        let right_reg = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                if self.x64_fast_nan {
-                    register
-                } else {
-                    self.vector_move(19, register, SimdWidth::Quad)?;
-                    19
-                }
-            }
-            VectorSource::Memory { address, aligned } => {
-                let bytes = if scalar { width.bits() / 8 } else { 16 };
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(
-                    instruction,
-                    if scalar {
-                        scalar_width
-                    } else {
-                        SimdWidth::Quad
-                    },
-                    access,
-                );
-                if self.x64_fast_nan {
-                    16
-                } else {
-                    self.vector_move(19, 16, SimdWidth::Quad)?;
-                    19
-                }
-            }
+        let load_width = if scalar {
+            scalar_width
+        } else {
+            SimdWidth::Quad
         };
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
+        let Some(right_reg) = self.load_vector_source(instruction, right, load_width, true)? else {
+            return Ok(());
+        };
+        let right_reg = if self.x64_fast_nan {
+            right_reg
+        } else {
+            self.vector_move(19, right_reg, SimdWidth::Quad)?;
+            19
+        };
         if self.x64_fast_nan {
             return self.vector_predicate_native(
                 instruction,

@@ -84,8 +84,6 @@ impl Compiler {
         address: Address,
         high: bool,
     ) -> Result<(), CompileError> {
-        self.vector_index(register)?;
-        self.vector_index(left)?;
         let Some(access) = self.vector_access(instruction, address, 8, false)? else {
             return Ok(());
         };

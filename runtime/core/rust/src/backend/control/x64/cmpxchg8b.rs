@@ -14,10 +14,7 @@ impl Compiler {
         address: Address,
         locked: bool,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.x64_cmpxchg8b_pair(Register::Gpr(0), Register::Gpr(2), 26)?;
         self.x64_cmpxchg8b_pair(Register::Gpr(3), Register::Gpr(1), 24)?;

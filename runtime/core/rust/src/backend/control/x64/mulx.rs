@@ -17,10 +17,7 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("x64 MULX width"));
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let multiplicand = self.read(Value::Register(Register::Gpr(2)), 23)?;
         if multiplicand != 23 {
@@ -61,11 +58,7 @@ impl Compiler {
                     return Ok(false);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w24, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x24, [x16]),
-                    _ => unreachable!("validated MULX width"),
-                }
+                self.emit_load(width, 24, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }

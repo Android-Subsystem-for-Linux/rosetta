@@ -8,8 +8,7 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::*;
-use crate::{recovery::Location, state::Frame};
-use dynasmrt::DynasmLabelApi;
+use crate::recovery::Location;
 
 impl Compiler {
     pub(super) fn vector_round(
@@ -25,41 +24,18 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("FP round width"));
         }
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        let scalar_width = if width == Width::Word {
+        let load_width = if !scalar {
+            SimdWidth::Quad
+        } else if width == Width::Word {
             SimdWidth::Word
         } else {
             SimdWidth::Double
         };
-        match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                self.vector_move(
-                    16,
-                    register,
-                    if scalar {
-                        scalar_width
-                    } else {
-                        SimdWidth::Quad
-                    },
-                )?;
-            }
-            VectorSource::Memory { address, aligned } => {
-                let bytes = if scalar { width.bits() / 8 } else { 16 };
-                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(
-                    instruction,
-                    if scalar {
-                        scalar_width
-                    } else {
-                        SimdWidth::Quad
-                    },
-                    access,
-                );
-            }
+        let Some(native) = self.load_vector_source(instruction, source, load_width, true)? else {
+            return Ok(());
+        };
+        if native != 16 {
+            self.vector_move(16, native, load_width)?;
         }
         let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
         let fast = self.x64_fast_round.float_to_integer();
@@ -137,27 +113,7 @@ impl Compiler {
             self.vector_round_word(control & 3, scalar, width);
             return;
         }
-        self.load64(23, Frame::MXCSR);
-        let nearest = self.code.new_dynamic_label();
-        let down = self.code.new_dynamic_label();
-        let up = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64;
-            ubfx x17, x23, 13, 2;
-            cbz x17, =>nearest;
-            cmp x17, 1;
-            b.eq =>down;
-            cmp x17, 2;
-            b.eq =>up
-        );
-        self.vector_round_word(3, scalar, width);
-        dynasm!(self.code; .arch aarch64; b =>done; =>nearest);
-        self.vector_round_word(0, scalar, width);
-        dynasm!(self.code; .arch aarch64; b =>done; =>down);
-        self.vector_round_word(1, scalar, width);
-        dynasm!(self.code; .arch aarch64; b =>done; =>up);
-        self.vector_round_word(2, scalar, width);
-        self.code.dynamic_label(done);
+        self.vector_mxcsr_round(|compiler, mode| compiler.vector_round_word(mode, scalar, width));
     }
 
     fn vector_round_word(&mut self, mode: u8, scalar: bool, width: Width) {

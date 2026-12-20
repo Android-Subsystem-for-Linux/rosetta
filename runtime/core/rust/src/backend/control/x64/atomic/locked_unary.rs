@@ -9,10 +9,7 @@ impl Compiler {
         address: Address,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         if matches!(kind, UnaryKind::Inc | UnaryKind::Dec) {
             self.x64_capture_carry()?;

@@ -24,12 +24,7 @@ impl Compiler {
                     return Ok(());
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w23, [x16]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                }
+                self.emit_load(width, 23, 16);
                 23
             }
         };

@@ -34,8 +34,6 @@ impl Compiler {
         width: Width,
         lane: u8,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
         let bytes = width.bits() / 8;
         if lane >= 16 / bytes {
             return Err(CompileError::Unsupported("vector general insert lane"));
@@ -124,11 +122,6 @@ impl Compiler {
         source: u8,
         width: Width,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported(
-                "vector mask requires x64 scratch bank",
-            ));
-        }
         let Register::Gpr(destination @ 0..=15) = destination else {
             return Err(CompileError::Register);
         };
@@ -167,31 +160,12 @@ impl Compiler {
         source: VectorSource,
         kind: VectorDuplicate,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        let bytes = match kind {
-            VectorDuplicate::LowDoubles => 8,
-            VectorDuplicate::EvenWords | VectorDuplicate::OddWords => 16,
+        let load_width = match kind {
+            VectorDuplicate::LowDoubles => SimdWidth::Double,
+            VectorDuplicate::EvenWords | VectorDuplicate::OddWords => SimdWidth::Quad,
         };
-        let native = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, .. } => {
-                let Some(access) = self.vector_access(instruction, address, bytes, false)? else {
-                    return Ok(());
-                };
-                self.vector_load(
-                    instruction,
-                    if bytes == 8 {
-                        SimdWidth::Double
-                    } else {
-                        SimdWidth::Quad
-                    },
-                    access,
-                );
-                16
-            }
+        let Some(native) = self.load_vector_source(instruction, source, load_width, false)? else {
+            return Ok(());
         };
         match kind {
             VectorDuplicate::LowDoubles => {
@@ -215,21 +189,8 @@ impl Compiler {
         source: VectorSource,
         width: SimdWidth,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        let source = match source {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, .. } => {
-                let Some(access) =
-                    self.vector_access(instruction, address, width.bytes(), false)?
-                else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, width, access);
-                16
-            }
+        let Some(source) = self.load_vector_source(instruction, source, width, false)? else {
+            return Ok(());
         };
         if width == SimdWidth::Quad {
             self.vector_move(destination, source, width)

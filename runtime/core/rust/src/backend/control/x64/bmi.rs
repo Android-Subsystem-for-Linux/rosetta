@@ -20,10 +20,7 @@ impl Compiler {
         {
             return Err(CompileError::Unsupported("x64 BMI operands"));
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         if kind == BmiKind::Andn {
             let first = self.read(Value::Register(first.unwrap()), 23)?;
@@ -81,11 +78,7 @@ impl Compiler {
                     return Ok(false);
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr W(scratch), [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr X(scratch), [x16]),
-                    _ => unreachable!("validated BMI width"),
-                }
+                self.emit_load(width, scratch, 16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }

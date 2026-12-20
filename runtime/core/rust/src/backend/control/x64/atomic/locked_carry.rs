@@ -10,10 +10,7 @@ impl Compiler {
         right: Value,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.x64_capture_carry()?;
         dynasm!(self.code; .arch aarch64; mov x22, x26);

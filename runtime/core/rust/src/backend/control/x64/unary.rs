@@ -17,10 +17,7 @@ impl Compiler {
         if self.x64_flags_dead {
             return self.x64_unary_dead(kind, destination, width);
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match destination {
             Operand::Value(Value::Register(register)) => {
@@ -42,24 +39,14 @@ impl Compiler {
                 }
                 dynasm!(self.code; .arch aarch64; mov x24, x16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w23, [x24]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x24]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x24]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x24]),
-                }
+                self.emit_load(width, 23, 24);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 self.x64_unary_value(kind, width)?;
                 dynasm!(self.code; .arch aarch64; mov x16, x24);
                 self.x64_write_probe(instruction, width.bits() / 8, true);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 let source = if kind == UnaryKind::Not { 23 } else { 21 };
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; strb W(source), [x24]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; strh W(source), [x24]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; str W(source), [x24]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; str X(source), [x24]),
-                }
+                self.emit_store(width, source, 24);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             _ => return Err(CompileError::Register),

@@ -48,6 +48,7 @@ mod sp_alignment;
 mod structure;
 mod syscall;
 mod target;
+mod tracee_spawn;
 mod undefined;
 mod x64_atomic;
 mod x64_atomic_interop;

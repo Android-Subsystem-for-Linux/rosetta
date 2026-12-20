@@ -14,10 +14,7 @@ impl Compiler {
         self.conditional_branch(ConditionalBranch::Flags(8), fallback);
         let kind = Self::x64_wide_effects(instruction)?;
         let previous = self.x64_wide_borrow();
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         // 原操作数上的同值字节写探针保留真实故障地址；容器不越出该页。
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);

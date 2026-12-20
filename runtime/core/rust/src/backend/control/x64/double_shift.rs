@@ -19,10 +19,7 @@ impl Compiler {
         if width == Width::Byte {
             return Err(CompileError::Unsupported("x64 SHLD/SHRD byte width"));
         }
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match destination {
             Operand::Value(Value::Register(register)) => {
@@ -54,12 +51,7 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; mov x23, x16);
                 let done = self.code.new_dynamic_label();
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w17, [x23]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w17, [x23]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x17, [x23]),
-                    Width::Byte => unreachable!("validated double shift width"),
-                }
+                self.emit_load(width, 17, 23);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 self.zero_condition(24, false, false, done);
                 dynasm!(self.code; .arch aarch64; mov x19, x17);
@@ -68,12 +60,7 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; mov x16, x23);
                 self.x64_write_probe(instruction, width.bits() / 8, true);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                match width {
-                    Width::Half => dynasm!(self.code; .arch aarch64; strh w21, [x23]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; str w21, [x23]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; str x21, [x23]),
-                    Width::Byte => unreachable!("validated double shift width"),
-                }
+                self.emit_store(width, 21, 23);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 self.code.dynamic_label(done);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

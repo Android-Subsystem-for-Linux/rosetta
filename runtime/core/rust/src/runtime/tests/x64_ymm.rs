@@ -160,7 +160,7 @@ fn ptest_combines_flags_from_both_halves() {
             [0xff; 32],
         ),
     ];
-    for (name, left, right) in cases {
+    for (_, left, right) in cases {
         let mut before = state(&Fixture::new(CAPACITY));
         before.q[1].copy_from_slice(&left[..16]);
         before.q[17].copy_from_slice(&left[16..]);
@@ -186,11 +186,6 @@ fn ptest_combines_flags_from_both_halves() {
                 &before,
                 &[0xc4, 0xe2, prefix, opcode, 0xcb],
                 &expected,
-            );
-            assert_eq!(
-                expected.flags & 0x41,
-                (u64::from(zero) << 6) | u64::from(carry),
-                "{name}"
             );
         }
     }

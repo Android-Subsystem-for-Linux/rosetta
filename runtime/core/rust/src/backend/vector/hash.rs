@@ -12,28 +12,12 @@ impl Compiler {
         right: VectorSource,
         third: Option<u8>,
     ) -> Result<(), CompileError> {
-        self.vector_index(destination)?;
-        self.vector_index(left)?;
-        let right_index = match right {
-            VectorSource::Register(register) => {
-                self.vector_index(register)?;
-                register
-            }
-            VectorSource::Memory { address, aligned } => {
-                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
-                    return Ok(());
-                };
-                self.vector_load(instruction, SimdWidth::Quad, access);
-                16
-            }
+        let Some(right_index) =
+            self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
+        else {
+            return Ok(());
         };
-        let third_index = match third {
-            Some(third) => {
-                self.vector_index(third)?;
-                third
-            }
-            None => 0,
-        };
+        let third_index = third.unwrap_or(0);
         self.constant(
             23,
             hash::encode_args(kind, destination, left, right_index, third_index),

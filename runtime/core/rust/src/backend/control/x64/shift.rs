@@ -18,10 +18,7 @@ impl Compiler {
         count: Value,
         width: Width,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match destination {
             Operand::Value(Value::Register(register)) => {
@@ -93,12 +90,7 @@ impl Compiler {
         let mask = if width == Width::Double { 63 } else { 31 };
         dynasm!(self.code; .arch aarch64; and w16, W(count), mask);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w17, [x23]),
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh w17, [x23]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr w17, [x23]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr x17, [x23]),
-        }
+        self.emit_load(width, 17, 23);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.zero_condition(16, false, false, done);
         dynasm!(self.code; .arch aarch64; mov w20, w16; mov x19, x17);
@@ -106,12 +98,7 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.x64_write_probe(instruction, width.bits() / 8, true);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; strb w21, [x23]),
-            Width::Half => dynasm!(self.code; .arch aarch64; strh w21, [x23]),
-            Width::Word => dynasm!(self.code; .arch aarch64; str w21, [x23]),
-            Width::Double => dynasm!(self.code; .arch aarch64; str x21, [x23]),
-        }
+        self.emit_store(width, 21, 23);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         // 零计数仍已完成地址检查和读取，但不写回，也保留旧延迟记录。
         self.code.dynamic_label(done);
@@ -229,10 +216,7 @@ impl Compiler {
         self.x64_zero_extend_word(destination, width)?;
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         dynasm!(self.code; .arch aarch64; b =>done; =>work);
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         Ok(())
     }

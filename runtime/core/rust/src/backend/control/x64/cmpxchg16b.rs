@@ -14,10 +14,7 @@ impl Compiler {
         address: Address,
         locked: bool,
     ) -> Result<(), CompileError> {
-        let preserve = self.layout(Layout {
-            preserve_deferred: true,
-            ..Layout::default()
-        });
+        let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         if !self.x64_memory_address(instruction, address, 16)? {
             return Ok(());
