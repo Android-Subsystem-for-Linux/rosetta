@@ -32,10 +32,4 @@ data class StartupStats(
 
     /** Formats a human-readable summary table suitable for Logcat inspection. */
     fun toSummaryString(): String = StartupReportFormatter.formatSummary(this)
-
-    /** Exports the executed task DAG in Mermaid `graph LR` syntax. */
-    fun toMermaid(): String = StartupReportFormatter.formatMermaid(this)
-
-    /** Exports a Chrome Trace Event Format JSON timeline viewable in Perfetto UI. */
-    fun toChromeTraceJson(): String = StartupReportFormatter.formatChromeTraceJson(this)
 }

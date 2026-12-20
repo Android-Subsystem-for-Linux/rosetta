@@ -1,19 +1,9 @@
 package com.github.asl.startup.diagnostics
 
 import com.github.asl.startup.StartupStats
-import com.github.asl.startup.TaskStatus
 import java.util.Locale
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
-/**
- * Formats [StartupStats] into Logcat summary tables, Mermaid DAG diagrams, and Chrome Trace
- * Event Format JSON (compatible with Perfetto UI and `chrome://tracing`).
- */
+/** Formats [StartupStats] into a human-readable Logcat summary table. */
 object StartupReportFormatter {
     fun formatSummary(stats: StartupStats): String {
         val criticalPath = stats.criticalPath()
@@ -75,136 +65,11 @@ object StartupReportFormatter {
         }
     }
 
-    fun formatMermaid(stats: StartupStats): String {
-        val criticalNames = stats.criticalPath().mapTo(HashSet()) { it.name }
-        val recordsByName = stats.tasks.associateBy { it.name }
-        val nodeIds = HashMap<String, String>()
-
-        fun nodeId(name: String): String = nodeIds.getOrPut(name) { "t${nodeIds.size}" }
-
-        return buildString {
-            appendLine("graph LR")
-            for (record in stats.tasks) {
-                val id = nodeId(record.name)
-                val selfMs = formatMs(record.selfDuration.inWholeNanoseconds)
-                val label = "${record.name}\\n$selfMs [${record.status.name}]"
-                appendLine("    $id[\"${escapeMermaid(label)}\"]")
-            }
-            for (record in stats.tasks) {
-                val targetId = nodeId(record.name)
-                for (dep in record.dependencies) {
-                    if (dep in recordsByName) {
-                        val depId = nodeId(dep)
-                        val arrow = if (dep in criticalNames && record.name in criticalNames) {
-                            "==>"
-                        } else {
-                            "-->"
-                        }
-                        appendLine("    $depId $arrow $targetId")
-                    }
-                }
-            }
-
-            val criticalIds = stats.tasks
-                .filter { it.name in criticalNames && it.status == TaskStatus.SUCCEEDED }
-                .map { nodeId(it.name) }
-            val failedIds = stats.failedTasks.map { nodeId(it.name) }
-            val cachedIds = stats.tasks
-                .filter { it.status == TaskStatus.CACHED }
-                .map { nodeId(it.name) }
-
-            appendMermaidClass(
-                criticalIds,
-                "critical",
-                "fill:#fff3cd,stroke:#f59f00,stroke-width:2px",
-            )
-            appendMermaidClass(
-                failedIds,
-                "failed",
-                "fill:#ffe3e3,stroke:#e03131,stroke-width:2px",
-            )
-            appendMermaidClass(
-                cachedIds,
-                "cached",
-                "fill:#e9ecef,stroke:#868e96,stroke-dasharray:4 4",
-            )
-        }
-    }
-
-    fun formatChromeTraceJson(stats: StartupStats): String {
-        val criticalNames = stats.criticalPath().mapTo(HashSet()) { it.name }
-        val seenThreads = LinkedHashMap<Long, String>()
-        for (record in stats.tasks) {
-            seenThreads.putIfAbsent(record.threadId, record.threadName)
-        }
-
-        return buildJsonObject {
-            put("displayTimeUnit", "ms")
-            putJsonArray("traceEvents") {
-                for ((tid, tName) in seenThreads) {
-                    addJsonObject {
-                        put("name", "thread_name")
-                        put("ph", "M")
-                        put("pid", 1)
-                        put("tid", tid)
-                        putJsonObject("args") { put("name", tName) }
-                    }
-                }
-                addJsonObject {
-                    put("name", "process_name")
-                    put("ph", "M")
-                    put("pid", 1)
-                    put("tid", 0)
-                    putJsonObject("args") { put("name", stats.processName) }
-                }
-                for (record in stats.tasks) {
-                    val isCritical = record.name in criticalNames
-                    val cat = if (isCritical) "startup,critical" else "startup"
-                    val tsMicros = record.execStartMarkNanos / 1_000L
-                    val durMicros = record.selfDuration.inWholeMicroseconds.coerceAtLeast(1L)
-                    addJsonObject {
-                        put("name", record.name)
-                        put("cat", cat)
-                        put("ph", "X")
-                        put("ts", tsMicros)
-                        put("dur", durMicros)
-                        put("pid", 1)
-                        put("tid", record.threadId)
-                        putJsonObject("args") {
-                            put("trigger", stats.trigger)
-                            put("status", record.status.name)
-                            put("waitMs", roundMs(record.waitDuration.inWholeNanoseconds))
-                            put("selfMs", roundMs(record.selfDuration.inWholeNanoseconds))
-                            put("totalMs", roundMs(record.totalDuration.inWholeNanoseconds))
-                            put("critical", isCritical)
-                            putJsonArray("dependencies") {
-                                for (dep in record.dependencies) add(dep)
-                            }
-                            if (record.error != null) {
-                                put("error", formatError(record.error))
-                            }
-                        }
-                    }
-                }
-            }
-        }.toString()
-    }
-
-    private fun StringBuilder.appendMermaidClass(ids: List<String>, name: String, style: String) {
-        if (ids.isEmpty()) return
-        appendLine("    classDef $name $style;")
-        appendLine("    class ${ids.joinToString(",")} $name;")
-    }
-
     private fun formatError(error: Throwable): String =
         "${error::class.java.simpleName}: ${error.message}"
 
     private fun formatMs(nanos: Long): String =
         String.format(Locale.US, "%.2fms", nanos / 1_000_000.0)
-
-    private fun roundMs(nanos: Long): Double = (nanos / 1_000L) / 1_000.0
-
-    private fun escapeMermaid(value: String): String = value.replace("\"", "\\\"")
 
     private const val ROW_FORMAT = "%-1s %-24s %-10s %10s %10s %10s  %s"
     private const val DIVIDER =

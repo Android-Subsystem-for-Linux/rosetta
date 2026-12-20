@@ -2,9 +2,8 @@ package com.github.asl.foundation
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.system.Os
-import android.system.OsConstants
 import androidx.core.util.AtomicFile
+import com.github.asl.foundation.io.writeAtomic0600
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.GeneralSecurityException
@@ -106,16 +105,7 @@ class KeyStoreEnvelope(private val keyProvider: KeyProvider = AndroidKeyStorePro
             }
         }
         val envelope = seal(alias, plaintext, aad)
-        val atomicFile = AtomicFile(file)
-        val stream = atomicFile.startWrite()
-        try {
-            Os.fchmod(stream.fd, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
-            stream.write(envelope)
-            atomicFile.finishWrite(stream)
-        } catch (error: Throwable) {
-            atomicFile.failWrite(stream)
-            throw error
-        }
+        writeAtomic0600(file, envelope)
     }
 
     /** Reads and decrypts [file], returning `null` if the file does not exist. */

@@ -251,10 +251,11 @@ def _linux_rbe_android_sdk_impl(rctx):
     bt = rctx.attr.build_tools_version
 
     # Fast path on Linux x86_64 hosts that already have matching local SDK installed.
-    sdk_dir = resolve_sdk_dir(rctx, ws_root)
     on_linux_x64 = rctx.os.name.lower().startswith("linux") and rctx.os.arch in ("amd64", "x86_64")
-    if on_linux_x64 and sdk_dir and _symlink_local_sdk(rctx, sdk_dir, api, bt, required = False):
-        return
+    if on_linux_x64:
+        sdk_dir = resolve_sdk_dir(rctx, ws_root)
+        if sdk_dir and _symlink_local_sdk(rctx, sdk_dir, api, bt, required = False):
+            return
 
     rctx.report_progress("Downloading Android platform {} and Linux build-tools {} for RBE".format(api, bt))
     rctx.download(url = rctx.attr.platform_url, output = "_platform.zip")

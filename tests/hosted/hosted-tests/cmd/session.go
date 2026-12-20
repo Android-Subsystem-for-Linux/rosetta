@@ -12,7 +12,6 @@ import (
 type session struct {
 	ctx      context.Context
 	peer     string
-	logPath  string
 	exited   chan int64
 	mu       sync.Mutex
 	children []*spawnedPeer

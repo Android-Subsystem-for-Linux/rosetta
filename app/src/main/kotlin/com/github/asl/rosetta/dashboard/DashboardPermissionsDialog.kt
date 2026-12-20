@@ -35,12 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathBuilder
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +50,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
+import com.github.asl.rosetta.display.controls.DisplayIcons.strokeIcon
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import kotlin.time.Duration.Companion.seconds
@@ -287,22 +283,6 @@ internal object DashboardPermissionsDialog {
             Log.w(TAG, "Unable to open Android application settings", error)
         }
     }
-
-    private fun strokeIcon(
-        name: String,
-        size: Dp = 24.dp,
-        strokeWidth: Float = 1.9f,
-        block: PathBuilder.() -> Unit,
-    ): ImageVector = ImageVector.Builder(name, size, size, 24f, 24f).apply {
-        path(
-            fill = null,
-            stroke = SolidColor(Color.Black),
-            strokeLineWidth = strokeWidth,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            pathBuilder = block,
-        )
-    }.build()
 
     @Composable
     private fun Content(

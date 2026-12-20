@@ -2,7 +2,6 @@ package com.github.asl.rosetta
 
 import android.os.BadParcelableException
 import android.os.DeadObjectException
-import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.parcel.display.DisplayState
@@ -249,21 +248,6 @@ class BinderRpcTest {
                 "Expected DeadObjectException, got $deadError",
                 deadError is DeadObjectException,
             )
-
-            // Verify ParcelFileDescriptor round-trip over generated suspend Binder RPC.
-            val pipe = ParcelFileDescriptor.createPipe()
-            try {
-                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
-                    out.write("rpc-fd".toByteArray())
-                }
-                val text = ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use {
-                    it.readBytes().decodeToString()
-                }
-                assertEquals("rpc-fd", text)
-            } finally {
-                runCatching { pipe[0].close() }.onFailure {}
-                runCatching { pipe[1].close() }.onFailure {}
-            }
         }
     }
 

@@ -88,6 +88,7 @@ exports_files([
     "srcjar.bzl",
     "stage_bundle.py",
     "staging.bzl",
+    "starlark_utils.bzl",
     "submodules.bzl",
     "transitions.bzl",
     "uniffi.bzl",

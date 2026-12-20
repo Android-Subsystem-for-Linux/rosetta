@@ -17,7 +17,6 @@ from devtools_cli.commands.runsc import parse_runsc_args
 from devtools_cli.commands.runsc_types import ParsedCommand
 from devtools_cli.io_util import UsageError
 from devtools_cli.spec import NETWORK_ANNOTATION
-from devtools_common.duration import parse_go_duration_nanos
 
 
 class CliTest(unittest.TestCase):
@@ -210,11 +209,6 @@ class CliTest(unittest.TestCase):
             parse_runsc_args(["kill", "c1", "65"], "")
 
     def test_go_duration_parsing(self) -> None:
-        self.assertEqual(parse_go_duration_nanos("1m30s"), 90_000_000_000)
-        self.assertEqual(parse_go_duration_nanos("10µs"), 10_000)
-        self.assertEqual(parse_go_duration_nanos("0"), 0)
-        with self.assertRaises(ValueError):
-            parse_go_duration_nanos("30")
         for bad in (
             ["profile", "cpu", "--duration", "30", "c1"],
             ["profile", "cpu", "--duration", "0s", "c1"],

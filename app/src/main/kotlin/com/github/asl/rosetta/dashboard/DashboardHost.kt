@@ -265,10 +265,6 @@ class DashboardHost @Inject constructor(
         }
     }
 
-    fun goBack() {
-        browser?.goBack()
-    }
-
     fun updateViewport(
         insets: Map<String, String>,
         hinge: Map<String, String>,

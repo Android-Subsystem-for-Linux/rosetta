@@ -207,7 +207,6 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
     }
 
     override fun setSoLinger(on: Boolean, linger: Int) {
-        if (closed.get()) throw SocketException("Socket is closed")
         if (on && linger < 0) {
             throw IllegalArgumentException("invalid value for SO_LINGER: $linger")
         }

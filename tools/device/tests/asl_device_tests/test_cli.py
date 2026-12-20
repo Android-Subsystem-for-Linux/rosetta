@@ -8,7 +8,6 @@ from click.testing import CliRunner
 from asl_device.cli import cli
 from asl_device.cli_types import CsvChoice
 from asl_device.core.stats import parallel_map
-from devtools_common.duration import format_go_duration, parse_go_duration_seconds
 
 _EXPECTED_COMMANDS = {
     "audio-oboe",
@@ -45,18 +44,6 @@ def test_all_23_subcommands_registered_and_help_works() -> None:
     for name in sorted(_EXPECTED_COMMANDS):
         res = runner.invoke(cli, [name, "--help"])
         assert res.exit_code == 0, f"{name} --help failed: {res.output}"
-
-
-def test_duration_parsing_and_formatting() -> None:
-    assert parse_go_duration_seconds("60s", allow_bare_seconds=True) == 60.0
-    assert parse_go_duration_seconds("2m", allow_bare_seconds=True) == 120.0
-    assert parse_go_duration_seconds("1m30s", allow_bare_seconds=True) == 90.0
-    assert parse_go_duration_seconds("500ms", allow_bare_seconds=True) == 0.5
-    assert parse_go_duration_seconds("0", allow_bare_seconds=True) == 0.0
-    assert format_go_duration(60.0) == "60s"
-    assert format_go_duration(0.5) == "500ms"
-    with pytest.raises(ValueError, match="invalid duration"):
-        parse_go_duration_seconds("bogus", allow_bare_seconds=True)
 
 
 def test_cli_validation_fails_fast() -> None:

@@ -2,6 +2,8 @@ package com.github.asl.process
 
 import android.os.IBinder
 import android.os.RemoteException
+import com.github.asl.binder.DeathHandle
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +22,7 @@ class BossFgsController(
     private val applyForeground: (typeMask: Int) -> Boolean,
     private val graceDuration: Duration = DEFAULT_GRACE_DURATION,
 ) : AutoCloseable {
-    private class Entry(var mask: Int, val recipient: IBinder.DeathRecipient)
+    private class Entry(var mask: Int, val deathHandle: DeathHandle)
 
     private val lock = Any()
     private val leases = HashMap<IBinder, Entry>()
@@ -67,13 +69,12 @@ class BossFgsController(
             if (existing != null) {
                 existing.mask = existing.mask or typeMask
             } else {
-                val recipient = IBinder.DeathRecipient { release(token) }
-                try {
-                    token.linkToDeath(recipient, 0)
+                val deathHandle = try {
+                    token.linkDeathHandle { release(token) }
                 } catch (_: RemoteException) {
                     return false
                 }
-                leases[token] = Entry(typeMask, recipient)
+                leases[token] = Entry(typeMask, deathHandle)
             }
 
             val active = activeMaskLocked()
@@ -95,7 +96,7 @@ class BossFgsController(
     fun release(token: IBinder) {
         synchronized(lock) {
             val removed = leases.remove(token) ?: return
-            unlinkQuietly(token, removed.recipient)
+            removed.deathHandle.close()
             if (closed) return
             val active = activeMaskLocked()
             val dropped = appliedMask and active.inv()
@@ -110,8 +111,8 @@ class BossFgsController(
         synchronized(lock) {
             closed = true
             cancelGraceLocked()
-            for ((token, entry) in leases) {
-                unlinkQuietly(token, entry.recipient)
+            for (entry in leases.values) {
+                entry.deathHandle.close()
             }
             leases.clear()
         }
@@ -142,7 +143,7 @@ class BossFgsController(
             leases[token]?.mask = previousMask
         } else {
             val added = leases.remove(token) ?: return
-            unlinkQuietly(token, added.recipient)
+            added.deathHandle.close()
         }
     }
 
@@ -178,14 +179,6 @@ class BossFgsController(
             mask = mask or entry.mask
         }
         return mask
-    }
-
-    private fun unlinkQuietly(token: IBinder, recipient: IBinder.DeathRecipient) {
-        try {
-            token.unlinkToDeath(recipient, 0)
-        } catch (_: NoSuchElementException) {
-            // Already unlinked.
-        }
     }
 
     companion object {

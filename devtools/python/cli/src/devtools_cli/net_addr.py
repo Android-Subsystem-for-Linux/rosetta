@@ -22,11 +22,6 @@ def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None
         return None
 
 
-def is_ip(host: str) -> int:
-    addr = _parse_ip(host)
-    return addr.version if addr is not None else 0
-
-
 def is_loopback_ip(host: str) -> bool:
     """Check whether literal IP is 127.0.0.0/8 or ::1; rejects hostnames."""
     addr = _parse_ip(host)

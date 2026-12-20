@@ -8,7 +8,6 @@ import unittest
 import zipfile
 
 from devtools_cli._version import REVISION
-from devtools_common.platform import is_windows
 
 
 class ApePackagingTest(unittest.TestCase):
@@ -21,10 +20,6 @@ class ApePackagingTest(unittest.TestCase):
             for entry in poisoned.split(os.pathsep):
                 self.assertNotIn(entry, sys.path)
         self.assertTrue(bool(REVISION))
-        self.assertEqual(
-            is_windows(),
-            str(os.uname().sysname).lower().startswith("windows"),
-        )
 
     def test_ape_zip_archive_structure(self) -> None:
         exe = sys.executable

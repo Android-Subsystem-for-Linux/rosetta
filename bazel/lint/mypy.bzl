@@ -2,7 +2,8 @@
 
 load("//bazel/rules:cosmo_python.bzl", "PyCosmoInfo")
 load("//bazel/rules:py_toolchain.bzl", "resolve_py3")
-load(":common.bzl", "dedupe", "to_runfiles_path", "write_runfiles_python_wrapper")
+load("//bazel/rules:starlark_utils.bzl", "dedupe", "to_runfiles_path")
+load(":common.bzl", "write_runfiles_python_wrapper")
 
 def _mypy_test_impl(ctx):
     py3 = resolve_py3(ctx)

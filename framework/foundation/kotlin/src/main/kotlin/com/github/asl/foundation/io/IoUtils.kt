@@ -11,7 +11,9 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
+import androidx.core.util.AtomicFile
 import com.github.asl.foundation.QueuedWork
+import java.io.File
 import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -85,6 +87,20 @@ fun openPipe(scope: CoroutineScope, source: InputStream): ParcelFileDescriptor {
         }
     }
     return read
+}
+
+/** Atomically writes [bytes] to [file] with mode `0600`. */
+fun writeAtomic0600(file: File, bytes: ByteArray) {
+    val atomicFile = AtomicFile(file)
+    val stream = atomicFile.startWrite()
+    try {
+        Os.fchmod(stream.fd, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+        stream.write(bytes)
+        atomicFile.finishWrite(stream)
+    } catch (error: Throwable) {
+        atomicFile.failWrite(stream)
+        throw error
+    }
 }
 
 // Android can hide this streaming API at runtime.

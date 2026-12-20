@@ -20,10 +20,8 @@ kt_android_module(
     ],
     deps = [
         "//framework/startup/annotations",
-        "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -46,7 +44,6 @@ kt_jvm_library(
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [
-        ("anti_deadlock_coroutine_test", "AntiDeadlockCoroutineTest"),
         ("diagnostics_test", "DiagnosticsTest"),
         ("startup_engine_test", "StartupEngineTest"),
     ]

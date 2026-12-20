@@ -5,8 +5,8 @@ import android.net.Uri
 import android.system.Os
 import android.system.OsConstants
 import android.webkit.CookieManager
-import androidx.core.util.AtomicFile
 import com.github.asl.binder.BinderRpc
+import com.github.asl.foundation.io.writeAtomic0600
 import com.github.asl.process.Boss
 import com.github.asl.process.BossClient
 import com.github.asl.rosetta.R
@@ -361,21 +361,14 @@ class ArcaneBootstrap @Inject constructor(
     }
 
     private fun stageSecretFiles(dir: File, secrets: ArcaneCredentials.Secrets) {
-        writeSecretFile(File(dir, SECRET_FILE_ENCRYPTION_KEY), secrets.encryptionKey)
-        writeSecretFile(File(dir, SECRET_FILE_ADMIN_PASSWORD), secrets.password)
-    }
-
-    private fun writeSecretFile(file: File, value: String) {
-        val atomicFile = AtomicFile(file)
-        val stream = atomicFile.startWrite()
-        try {
-            Os.fchmod(stream.fd, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
-            stream.write(value.toByteArray(Charsets.UTF_8))
-            atomicFile.finishWrite(stream)
-        } catch (error: Throwable) {
-            atomicFile.failWrite(stream)
-            throw error
-        }
+        writeAtomic0600(
+            File(dir, SECRET_FILE_ENCRYPTION_KEY),
+            secrets.encryptionKey.toByteArray(Charsets.UTF_8),
+        )
+        writeAtomic0600(
+            File(dir, SECRET_FILE_ADMIN_PASSWORD),
+            secrets.password.toByteArray(Charsets.UTF_8),
+        )
     }
 
     private fun wipeSecretFiles(dir: File) {

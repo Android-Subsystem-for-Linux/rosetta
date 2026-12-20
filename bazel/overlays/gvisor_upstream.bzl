@@ -46,6 +46,7 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:defs.bzl", _cc_binary = "cc_binary", _cc_library = "cc_library", _cc_test = "cc_test")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@@//bazel/rules:starlark_utils.bzl", "dedupe")
 load("//:_upstream_meta.bzl", "MORE_SHARDS", "MOST_SHARDS")
 
 more_shards = MORE_SHARDS
@@ -101,17 +102,6 @@ def coreutil():
 def default_net_util():
     return []
 
-def _dedupe_list(items):
-    if type(items) != "list":
-        return items
-    seen = {}
-    out = []
-    for item in items:
-        if item not in seen:
-            seen[item] = True
-            out.append(item)
-    return out
-
 def _prepend_copts(kwargs):
     existing = kwargs.get("copts")
     if existing == None:
@@ -124,7 +114,7 @@ def _add_compat_dep(kwargs):
     if deps == None:
         kwargs["deps"] = ["//tools:compat_headers"]
     elif type(deps) == "list":
-        kwargs["deps"] = _dedupe_list(deps + ["//tools:compat_headers"])
+        kwargs["deps"] = dedupe(deps + ["//tools:compat_headers"])
     else:
         kwargs["deps"] = deps + ["//tools:compat_headers"]
 
@@ -158,8 +148,8 @@ def cc_binary(name, static = False, tcmalloc = False, **kwargs):
     _cc_binary(name = name, **kwargs)
 
 def cc_test(**kwargs):
-    if "deps" in kwargs:
-        kwargs["deps"] = _dedupe_list(kwargs["deps"])
+    if "deps" in kwargs and type(kwargs["deps"]) == "list":
+        kwargs["deps"] = dedupe(kwargs["deps"])
     _prepend_copts(kwargs)
     existing_link = kwargs.get("linkopts")
     if existing_link == None:

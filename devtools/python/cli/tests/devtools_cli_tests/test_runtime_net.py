@@ -13,10 +13,6 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from h2.config import H2Configuration
-from h2.connection import H2Connection
-from h2.events import DataReceived, RequestReceived, StreamEnded
-
 from devtools_cli.net_addr import listen_tcp_socket, listen_unix_socket, remove_unix_socket
 from devtools_cli.npipe_win import (
     OVERLAPPED,
@@ -26,7 +22,7 @@ from devtools_cli.npipe_win import (
     NamedPipeServer,
     _utf16z,
 )
-from devtools_common.h2_connect import H2ConnectPool, H2ConnectStream, HeaderList, header_value
+from devtools_common.h2_connect import H2ConnectPool, H2ConnectStream, header_value
 from devtools_common.platform import (
     CancelToken,
     install_cancel_signals,
@@ -34,6 +30,8 @@ from devtools_common.platform import (
     run_poll,
 )
 from devtools_common.subprocess_util import exec_file
+
+from .test_h2_docker import _ProgrammableH2Server
 
 
 async def _read_all_stream(stream: H2ConnectStream, cancel: CancelToken) -> bytes:
@@ -43,70 +41,6 @@ async def _read_all_stream(stream: H2ConnectStream, cancel: CancelToken) -> byte
         if not chunk:
             return b"".join(chunks)
         chunks.append(chunk)
-
-
-class _MiniH2ConnectEchoServer:
-    """Minimal asyncio h2 server verifying RFC 9113 §8.5 CONNECT headers and half-close echo."""
-
-    def __init__(self) -> None:
-        self.seen_headers: list[HeaderList] = []
-        self._server: asyncio.Server | None = None
-
-    async def start(self) -> int:
-        sock, _, port = listen_tcp_socket("127.0.0.1", 0)
-        self._server = await asyncio.start_server(self._handle, sock=sock)
-        return port
-
-    async def stop(self) -> None:
-        if self._server is not None:
-            self._server.close()
-            close_clients = getattr(self._server, "close_clients", None)
-            if callable(close_clients):
-                close_clients()
-            try:
-                await asyncio.wait_for(self._server.wait_closed(), timeout=0.5)
-            except TimeoutError:
-                pass
-
-    async def _handle(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        conn = H2Connection(config=H2Configuration(client_side=False, header_encoding="utf-8"))
-        conn.initiate_connection()
-        writer.write(conn.data_to_send())
-        await writer.drain()
-        try:
-            while True:
-                data = await reader.read(65536)
-                if not data:
-                    return
-                for ev in conn.receive_data(data):
-                    if isinstance(ev, RequestReceived):
-                        hdrs: HeaderList = [(str(k), str(v)) for k, v in ev.headers]
-                        self.seen_headers.append(hdrs)
-                        auth = header_value(hdrs, ":authority")
-                        if auth == "deny":
-                            conn.send_headers(ev.stream_id, [(":status", "503")], end_stream=False)
-                            conn.send_data(ev.stream_id, b"dockerd unavailable", end_stream=True)
-                        else:
-                            conn.send_headers(ev.stream_id, [(":status", "200")], end_stream=False)
-                    elif isinstance(ev, DataReceived):
-                        conn.acknowledge_received_data(ev.flow_controlled_length, ev.stream_id)
-                        if ev.data:
-                            conn.send_data(ev.stream_id, ev.data, end_stream=False)
-                    elif isinstance(ev, StreamEnded):
-                        conn.send_data(ev.stream_id, b"", end_stream=True)
-                out = conn.data_to_send()
-                if out:
-                    writer.write(out)
-                    await writer.drain()
-        except OSError:
-            pass
-        finally:
-            if not writer.is_closing():
-                writer.close()
 
 
 class RuntimeNetTest(unittest.TestCase):
@@ -246,7 +180,7 @@ class RuntimeNetTest(unittest.TestCase):
 
     def test_h2_connect_pool_multiplex_half_close_and_non_200(self) -> None:
         async def _scenario() -> None:
-            server = _MiniH2ConnectEchoServer()
+            server = _ProgrammableH2Server()
             port = await server.start()
             pool = H2ConnectPool("127.0.0.1", port)
             cancel = CancelToken()
@@ -280,7 +214,7 @@ class RuntimeNetTest(unittest.TestCase):
                 self.assertEqual(denied.status, 503)
                 self.assertEqual(
                     await _read_all_stream(denied.stream, cancel),
-                    b"dockerd unavailable",
+                    b"denied",
                 )
             finally:
                 pool.close_all()

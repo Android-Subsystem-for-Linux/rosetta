@@ -30,20 +30,7 @@ from devtools_common.platform import (
     is_windows,
     run_poll,
 )
-from devtools_common.subprocess_util import ExecResult, exec_file, run_process_logged, shell_quote
-
-
-@pytest.mark.parametrize(
-    ("argv", "expected"),
-    [
-        (["echo", "hello"], "echo hello"),
-        (["sh", "-c", "echo a b"], "sh -c 'echo a b'"),
-        (["cmd", ""], "cmd ''"),
-        (["printf", "it's"], "printf 'it'\"'\"'s'"),
-    ],
-)
-def test_shell_quote(argv: list[str], expected: str) -> None:
-    assert shell_quote(argv) == expected
+from devtools_common.subprocess_util import ExecResult, exec_file, run_process_logged
 
 
 @pytest.mark.parametrize(

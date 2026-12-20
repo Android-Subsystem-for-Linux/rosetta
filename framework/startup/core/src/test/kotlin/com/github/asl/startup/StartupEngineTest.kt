@@ -137,7 +137,6 @@ class StartupEngineTest {
             }
         }
 
-        assertEquals(listOf("consumer"), engine.tasksForTrigger("boot"))
         assertEquals(0, onDemandCount.get())
 
         val stats = engine.trigger("boot")

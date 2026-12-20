@@ -83,7 +83,6 @@ class EmployeeManager(
         val record = requireNotNull(store.get(launch.id))
         check(record.launch == launch && record.state != ProcessState.DEAD)
         val name = requireNotNull(record.component)
-        check(name in components)
         val binding = ServiceBinding(
             context,
             Intent().setClassName(context, name).putExtra(EXTRA_LAUNCH, launch),

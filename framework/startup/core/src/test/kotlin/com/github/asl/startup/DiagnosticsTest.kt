@@ -100,23 +100,4 @@ class DiagnosticsTest {
         assertTrue(summary.contains("optional_fail"))
         assertTrue(summary.contains("IllegalStateException"))
     }
-
-    @Test
-    fun toMermaidOutputsValidDagWithCriticalArrowsAndFailureClasses() {
-        val mermaid = sampleStats().toMermaid()
-        assertTrue(mermaid.startsWith("graph LR"))
-        assertTrue(mermaid.contains("==>"))
-        assertTrue(mermaid.contains("classDef critical"))
-        assertTrue(mermaid.contains("classDef failed"))
-    }
-
-    @Test
-    fun toChromeTraceJsonOutputsValidPerfettoTraceEventsWithEscapedStrings() {
-        val json = sampleStats().toChromeTraceJson()
-        assertTrue(json.contains("\"traceEvents\""))
-        assertTrue(json.contains("\"ph\":\"M\""))
-        assertTrue(json.contains("\"name\":\"thread_name\""))
-        assertTrue(json.contains("\"cat\":\"startup,critical\""))
-        assertTrue(json.contains("\\\"error\\\"\\nline2"))
-    }
 }

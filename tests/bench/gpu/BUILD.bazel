@@ -15,9 +15,20 @@ filegroup(
     srcs = [
         "gfxbench/gfxbench4_runner.cpp",
         "gfxbench/gfxbench5_runner.cpp",
+        "gfxbench/gfxbench_runner_common.h",
         "vkmark/android_vk_stub.c",
         "vkmark/offscreen_window_system_plugin.cpp",
     ] + glob(["gfxbench/poco_shim/Poco/*.h"]),
+)
+
+cc_library(
+    name = "gfxbench_runner_common",
+    hdrs = ["gfxbench/gfxbench_runner_common.h"],
+    tags = ["manual"],
+    deps = [
+        "@kishonti_gfxbench//:ngrtl_core",
+        "@kishonti_gfxbench//:tfw_schemas",
+    ],
 )
 
 cc_library(
@@ -83,6 +94,7 @@ cc_binary(
     }),
     tags = ["manual"],
     deps = [
+        ":gfxbench_runner_common",
         "@kishonti_gfxbench//:gfxbench40_gl",
         "@kishonti_gfxbench//:ngrtl_core",
         "@kishonti_gfxbench//:tfw_egl",
@@ -115,6 +127,7 @@ cc_binary(
     }),
     tags = ["manual"],
     deps = [
+        ":gfxbench_runner_common",
         "@kishonti_gfxbench//:gfxbench50_lib",
         "@kishonti_gfxbench//:ngrtl_core",
         "@kishonti_gfxbench//:tfw_egl",

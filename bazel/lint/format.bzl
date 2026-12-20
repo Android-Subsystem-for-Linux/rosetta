@@ -1,7 +1,8 @@
 """Workspace-wide formatter runnable (`bazel run //bazel/lint:format`) and format/lint test rules."""
 
 load("//bazel/rules:py_toolchain.bzl", "resolve_py3")
-load(":common.bzl", "to_runfiles_path", "write_runfiles_python_wrapper")
+load("//bazel/rules:starlark_utils.bzl", "to_runfiles_path")
+load(":common.bzl", "write_runfiles_python_wrapper")
 
 def _workspace_formatter_impl(ctx):
     go_sdk = ctx.toolchains["@io_bazel_rules_go//go:toolchain"].sdk

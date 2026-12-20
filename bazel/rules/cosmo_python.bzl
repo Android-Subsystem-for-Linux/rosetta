@@ -2,6 +2,7 @@
 
 load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3", "resolve_py3")
 load(":staging.bzl", "expect_single_file")
+load(":starlark_utils.bzl", "dedupe", "to_runfiles_path")
 
 PyCosmoInfo = provider(
     doc = "Transitive Python sources, import roots, and pure-Python wheel closures.",
@@ -14,11 +15,6 @@ PyCosmoInfo = provider(
         "generated_dirs": "depset[File]: transitive generated Python package directories",
     },
 )
-
-def _to_rf(short_path):
-    if short_path.startswith("../"):
-        return short_path[3:]
-    return "_main/" + short_path
 
 def _strip_prefix(path, prefix):
     if not prefix:
@@ -122,15 +118,6 @@ def _dedupe_mapped_srcs(mapped_list):
         out.append([item.file.path, item.rel])
     return out
 
-def _dedupe_strs(items):
-    seen = {}
-    out = []
-    for item in items:
-        if item not in seen:
-            seen[item] = True
-            out.append(item)
-    return out
-
 def _cosmo_python_binary_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
     manifest = ctx.actions.declare_file(ctx.attr.name + ".pack_manifest.json")
@@ -150,8 +137,8 @@ def _cosmo_python_binary_impl(ctx):
     )
 
     mapped_srcs = _dedupe_mapped_srcs(closure.mapped_srcs.to_list())
-    site_root_dirs = _dedupe_strs([f.dirname for f in closure.site_package_roots.to_list()])
-    gen_dir_paths = _dedupe_strs([f.path for f in closure.generated_dirs.to_list()])
+    site_root_dirs = dedupe([f.dirname for f in closure.site_package_roots.to_list()])
+    gen_dir_paths = dedupe([f.path for f in closure.generated_dirs.to_list()])
 
     spec = {
         "base": ctx.file.base.path,
@@ -236,13 +223,13 @@ def _write_launcher_wrapper(ctx, config_file, is_test, use_host_py, py3):
     is_windows = ctx.target_platform_has_constraint(
         ctx.attr._windows_constraint[platform_common.ConstraintValueInfo],
     )
-    bootstrap_rf = _to_rf(ctx.file._bootstrap.short_path)
-    config_rf = _to_rf(config_file.short_path)
+    bootstrap_rf = to_runfiles_path(ctx.file._bootstrap.short_path)
+    config_rf = to_runfiles_path(config_file.short_path)
     if use_host_py:
-        interp_rf = _to_rf(py3.interpreter.short_path) if py3.is_hermetic else ""
+        interp_rf = to_runfiles_path(py3.interpreter.short_path) if py3.is_hermetic else ""
         interp_abs = "" if py3.is_hermetic else py3.executable
     else:
-        interp_rf = _to_rf(ctx.file.base.short_path)
+        interp_rf = to_runfiles_path(ctx.file.base.short_path)
         interp_abs = ""
 
     if is_windows:
@@ -344,22 +331,22 @@ def _build_launcher(ctx, *, is_test, mode, use_host_py):
     data_runfiles = [d[DefaultInfo].default_runfiles for d in ctx.attr.data]
     for target, key in ctx.attr.data_paths.items():
         f = expect_single_file(target, "data_paths for key '{}'".format(key))
-        data_map[key] = _to_rf(f.short_path)
+        data_map[key] = to_runfiles_path(f.short_path)
         data_files.append(f)
         data_runfiles.append(target[DefaultInfo].default_runfiles)
 
     spec = {
         "mode": mode,
         "entry_module": ctx.attr.entry_module if mode == "module" else "",
-        "import_roots": _dedupe_strs(closure.import_roots.to_list()),
-        "site_package_root_markers": _dedupe_strs([_to_rf(f.short_path) for f in closure.site_package_roots.to_list()]),
-        "generated_dirs": _dedupe_strs([_to_rf(f.short_path) for f in closure.generated_dirs.to_list()]),
+        "import_roots": dedupe(closure.import_roots.to_list()),
+        "site_package_root_markers": dedupe([to_runfiles_path(f.short_path) for f in closure.site_package_roots.to_list()]),
+        "generated_dirs": dedupe([to_runfiles_path(f.short_path) for f in closure.generated_dirs.to_list()]),
         "data_paths": data_map,
         "config": dict(ctx.attr.env_config),
     }
     if mode == "pytest":
         spec["test_files"] = [
-            _to_rf(f.short_path)
+            to_runfiles_path(f.short_path)
             for f in ctx.files.srcs
             if f.basename not in ("__init__.py", "conftest.py")
         ]

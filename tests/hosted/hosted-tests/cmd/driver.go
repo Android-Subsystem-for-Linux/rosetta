@@ -41,8 +41,7 @@ func run(options options) (report result, runErr error) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), options.timeout)
 	defer cancel()
-	host := &session{ctx: ctx, peer: options.peer,
-		logPath: options.logPath, exited: make(chan int64, 1)}
+	host := &session{ctx: ctx, peer: options.peer, exited: make(chan int64, 1)}
 	defer func() { report.Children = host.close() }()
 	spec := specs.Spec{
 		Version: "1.0.2", Root: &specs.Root{Path: options.rootfs},

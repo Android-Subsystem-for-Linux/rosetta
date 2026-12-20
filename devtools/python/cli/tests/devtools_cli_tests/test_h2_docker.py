@@ -38,6 +38,7 @@ class _ProgrammableH2Server:
     """Test H2 CONNECT server supporting padded frames, stream resets, and reset/window tracking."""
 
     def __init__(self) -> None:
+        self.seen_headers: list[HeaderList] = []
         self.seen_resets: list[tuple[int, int]] = []
         self.release_delayed = asyncio.Event()
         self.padded_frames_sent = 0
@@ -117,6 +118,7 @@ class _ProgrammableH2Server:
                 for ev in conn.receive_data(data):
                     if isinstance(ev, RequestReceived):
                         hdrs: HeaderList = [(str(k), str(v)) for k, v in ev.headers]
+                        self.seen_headers.append(hdrs)
                         auth = header_value(hdrs, ":authority") or ""
                         stream_auth[ev.stream_id] = auth
                         stream_bufs[ev.stream_id] = bytearray()

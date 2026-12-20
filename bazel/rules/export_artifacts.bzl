@@ -1,6 +1,7 @@
 """Generic `bazel run` rule exporting built artifacts into a fixed workspace directory."""
 
 load(":staging.bzl", "expect_single_file")
+load(":starlark_utils.bzl", "to_runfiles_path")
 load(":transitions.bzl", "strip_external_repo_prefix")
 
 def _shell_quote(value):
@@ -32,7 +33,7 @@ def _export_artifacts_impl(ctx):
     for target, rel_dest in ctx.attr.artifacts.items():
         f = expect_single_file(target, "export_artifacts")
         runfile_inputs.append(f)
-        rf_rel = f.short_path[3:] if f.short_path.startswith("../") else "_main/" + f.short_path
+        rf_rel = to_runfiles_path(f.short_path)
         clean_dest = rel_dest.lstrip("/")
         if not clean_dest or ".." in clean_dest.split("/"):
             fail("artifact dest path must be safe and relative, got: %s" % rel_dest)

@@ -11,11 +11,6 @@ internal class TestEngineFixture(
 ) {
     private val registrations = LinkedHashMap<String, TaskRegistration>()
     private val listeners = LinkedHashSet<StartupListener>()
-    private var mainThreadChecker: () -> Boolean = { true }
-
-    fun mainThreadChecker(checker: () -> Boolean) {
-        this.mainThreadChecker = checker
-    }
 
     fun addListener(listener: StartupListener) {
         listeners.add(listener)
@@ -62,7 +57,6 @@ internal class TestEngineFixture(
         currentProcess = currentProcess,
         packageName = packageName,
         listeners = listeners.toSet(),
-        mainThreadChecker = mainThreadChecker,
     )
 
     companion object {

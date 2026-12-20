@@ -1,20 +1,6 @@
 """Shared Starlark helpers for lint and formatting test/runnable rules."""
 
-def to_runfiles_path(short_path):
-    """Converts a Bazel `File.short_path` to its runfiles-root-relative path."""
-    if short_path.startswith("../"):
-        return short_path[3:]
-    return "_main/" + short_path
-
-def dedupe(items):
-    """Returns `items` with duplicates removed while preserving first-seen order."""
-    seen = {}
-    out = []
-    for item in items:
-        if item not in seen:
-            seen[item] = True
-            out.append(item)
-    return out
+load("//bazel/rules:starlark_utils.bzl", "to_runfiles_path")
 
 def write_runfiles_python_wrapper(ctx, py3, script, arg_lines, pass_through = False):
     """Declares and writes a bash wrapper that resolves `RUNFILES_DIR` and execs a Python script."""

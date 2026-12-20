@@ -13,6 +13,7 @@ import com.github.asl.sys.display.DisplayMetrics
 import com.github.asl.sys.display.client.TouchMode
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.enums.enumEntries
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -118,32 +119,28 @@ class DisplayPreferences @Inject constructor(
 
     private fun toSnapshot(prefs: Preferences): Snapshot = Snapshot(
         scaleChoice = prefs[KEY_SCALE] ?: SCALE_AUTO,
-        touchMode = when (prefs[KEY_TOUCH_MODE]) {
-            TouchMode.TOUCHPAD.name -> TouchMode.TOUCHPAD
-            TouchMode.TOUCH_POINTER.name -> TouchMode.TOUCH_POINTER
-            else -> TouchMode.MULTITOUCH
-        },
+        touchMode = prefs.enumOrDefault(KEY_TOUCH_MODE, TouchMode.MULTITOUCH),
         sensitivity = (prefs[KEY_SENSITIVITY] ?: 1.0f).coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY),
         naturalScroll = prefs[KEY_NATURAL_SCROLL] ?: true,
         showVirtualMouse = prefs[KEY_VIRTUAL_MOUSE] ?: false,
         autoShowKeyboard = prefs[KEY_AUTO_KEYBOARD] ?: true,
         edgePeekHandle = prefs[KEY_EDGE_PEEK] ?: true,
         multitouchLongPress = prefs[KEY_MT_LONG_PRESS] ?: false,
-        backKeyAction = when (prefs[KEY_BACK_ACTION]) {
-            BackKeyAction.ALT_LEFT.name -> BackKeyAction.ALT_LEFT
-            BackKeyAction.SUPER.name -> BackKeyAction.SUPER
-            else -> BackKeyAction.ESC
-        },
-        orientation = when (prefs[KEY_ORIENTATION]) {
-            OrientationMode.LANDSCAPE.name -> OrientationMode.LANDSCAPE
-            OrientationMode.PORTRAIT.name -> OrientationMode.PORTRAIT
-            else -> OrientationMode.AUTO
-        },
+        backKeyAction = prefs.enumOrDefault(KEY_BACK_ACTION, BackKeyAction.ESC),
+        orientation = prefs.enumOrDefault(KEY_ORIENTATION, OrientationMode.AUTO),
         orbOnRight = prefs[KEY_ORB_RIGHT] ?: true,
         orbYFraction = (prefs[KEY_ORB_Y] ?: DEFAULT_ORB_Y).coerceIn(0f, 1f),
         mousePodXFraction = (prefs[KEY_MOUSE_POD_X] ?: DEFAULT_MOUSE_POD_X).coerceIn(0f, 1f),
         mousePodYFraction = (prefs[KEY_MOUSE_POD_Y] ?: DEFAULT_MOUSE_POD_Y).coerceIn(0f, 1f),
     )
+
+    private inline fun <reified T : Enum<T>> Preferences.enumOrDefault(
+        key: Preferences.Key<String>,
+        default: T,
+    ): T {
+        val stored = this[key] ?: return default
+        return enumEntries<T>().firstOrNull { it.name == stored } ?: default
+    }
 
     companion object {
         const val SCALE_AUTO = 0f

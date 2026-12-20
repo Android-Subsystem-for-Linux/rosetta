@@ -1,30 +1,23 @@
 package com.github.asl.startup
 
-import android.os.Looper
-import androidx.annotation.MainThread
-import com.github.asl.startup.coroutines.MainDispatcherInterceptor
 import com.github.asl.startup.coroutines.RootContext
 import com.github.asl.startup.process.ProcessMatcher
 import com.github.asl.startup.task.TaskCompute
 import com.github.asl.startup.task.TaskRegistration
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.ContinuationInterceptor
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
  * Core DI-agnostic startup orchestration engine.
  *
- * Manages multi-process filtering, synchronous blocking triggers with main-thread anti-deadlock
- * interception ([triggerBlocking]), asynchronous suspending triggers ([trigger] / [triggerAsync]),
+ * Manages multi-process filtering, asynchronous suspending triggers ([trigger] / [triggerAsync]),
  * on-demand task awaiting ([awaitTask]), transitive cache invalidation ([invalidate]), and full
  * execution telemetry ([StartupStats]).
  */
@@ -33,7 +26,6 @@ class StartupEngine(
     val currentProcess: String,
     val packageName: String,
     private val listeners: Set<StartupListener> = emptySet(),
-    private val mainThreadChecker: () -> Boolean = DEFAULT_MAIN_THREAD_CHECKER,
 ) {
     private val runIdGenerator = AtomicLong(0L)
     private val tasksByTrigger: Map<String, List<TaskRegistration>> = buildTriggerIndex()
@@ -65,49 +57,10 @@ class StartupEngine(
     }
 
     /**
-     * Synchronously executes all tasks registered for [key] (eligible in [currentProcess]) on the
-     * main thread, installing [MainDispatcherInterceptor] to prevent `runBlocking` + `Main`
-     * deadlocks.
-     */
-    @MainThread
-    fun triggerBlocking(key: String = Triggers.STARTUP): StartupStats {
-        require(mainThreadChecker()) {
-            "triggerBlocking('$key') must be called on the main thread, was " +
-                "'${Thread.currentThread().name}'"
-        }
-        return executeTrigger(key) { runId, session, rootContext ->
-            runBlocking(context = rootContext) {
-                val eventLoopDispatcher = checkNotNull(
-                    coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher,
-                ) {
-                    "Blocking event loop CoroutineDispatcher missing from runBlocking context"
-                }
-                val interceptor = MainDispatcherInterceptor(
-                    mainEventLoopDispatcher = eventLoopDispatcher,
-                    isMainThread = mainThreadChecker,
-                )
-                withContext(interceptor + interceptor.main.immediate) {
-                    executeBatch(key = key, runId = runId, session = session)
-                }
-            }
-        }
-    }
-
-    /**
      * Non-blocking suspending trigger sharing the singleton [com.github.asl.startup.task.TaskCompute]
-     * cache with [triggerBlocking] and [awaitTask].
+     * cache with [awaitTask].
      */
-    suspend fun trigger(key: String = Triggers.STARTUP): StartupStats =
-        executeTrigger(key) { runId, session, rootContext ->
-            withContext(rootContext) {
-                executeBatch(key = key, runId = runId, session = session)
-            }
-        }
-
-    private inline fun executeTrigger(
-        key: String,
-        body: (runId: Long, session: RunSession, rootContext: RootContext) -> Unit,
-    ): StartupStats {
+    suspend fun trigger(key: String = Triggers.STARTUP): StartupStats {
         val runId = runIdGenerator.incrementAndGet()
         val startNanos = System.nanoTime()
         val session = RunSession(
@@ -116,7 +69,9 @@ class StartupEngine(
             listeners = listeners,
         )
         val rootContext = RootContext(trigger = key, runId = runId, session = session)
-        body(runId, session, rootContext)
+        withContext(rootContext) {
+            executeBatch(key = key, runId = runId, session = session)
+        }
         val totalNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
         return StartupStats(
             trigger = key,
@@ -213,12 +168,6 @@ class StartupEngine(
         return null
     }
 
-    /** Returns the names of tasks eligible for [key] in [currentProcess]. */
-    fun tasksForTrigger(key: String): List<String> = tasksByTrigger[key]?.map { it.name }.orEmpty()
-
-    /** Returns all task names registered in this engine across all triggers and processes. */
-    fun allRegisteredTasks(): Set<String> = registrations.keys
-
     private suspend fun executeBatch(key: String, runId: Long, session: RunSession) {
         val batch = tasksByTrigger[key].orEmpty()
         session.notifyTriggerStart(batch.map { it.name })
@@ -261,12 +210,6 @@ class StartupEngine(
                 FailurePolicy.FAIL_FAST -> throw t
                 FailurePolicy.ISOLATE -> Unit
             }
-        }
-    }
-
-    companion object {
-        private val DEFAULT_MAIN_THREAD_CHECKER: () -> Boolean = {
-            Looper.myLooper() === Looper.getMainLooper()
         }
     }
 }
