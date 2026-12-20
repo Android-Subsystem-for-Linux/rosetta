@@ -2,21 +2,14 @@
 
 load("//bazel/rules:py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
-_PNPM = Label(":pnpm_toolchain_type")
-_PKG_PREFIX = "framework/compat/webview/"
-
-def _rel_path(f):
-    p = f.short_path
-    if p.startswith(_PKG_PREFIX):
-        return p[len(_PKG_PREFIX):]
-    return f.basename
+_PNPM = Label("//bazel/toolchains/pnpm:toolchain_type")
 
 def _webview_compat_dist_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.label.name)
     manifest = ctx.actions.declare_file(ctx.label.name + ".manifest.tsv")
 
-    tool_srcs = ctx.files._tool_srcs
-    lines = ["{}\t{}".format(f.path, _rel_path(f)) for f in tool_srcs]
+    tool_srcs = ctx.files._workspace_srcs + ctx.files._tool_srcs
+    lines = ["{}\t{}".format(f.path, f.short_path) for f in tool_srcs]
     ctx.actions.write(output = manifest, content = "\n".join(lines) + "\n")
 
     py3 = resolve_exec_py3(ctx)
@@ -70,6 +63,14 @@ webview_compat_dist = rule(
         ),
         _tool_srcs = attr.label(
             default = Label(":srcs"),
+        ),
+        _workspace_srcs = attr.label_list(
+            default = [
+                Label("//:package.json"),
+                Label("//:pnpm-workspace.yaml"),
+                Label("//:pnpm-lock.yaml"),
+            ],
+            allow_files = True,
         ),
     ),
     toolchains = [

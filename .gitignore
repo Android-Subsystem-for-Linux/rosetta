@@ -16,7 +16,8 @@ build/
 target/
 /bazel-*
 
-# Python 本地缓存与虚拟环境不入库。
+# Python 与 Node.js 本地缓存与依赖目录不入库。
 __pycache__/
 *.pyc
 devtools/cli/.venv/
+node_modules/

@@ -73,7 +73,20 @@ def _pnpm_store_repo_impl(rctx):
     rctx.file("_work/package.json", rctx.read(pkg_src), executable = False)
     rctx.file("_work/pnpm-lock.yaml", rctx.read(lock_src), executable = False)
 
-    workspace_lines = ["ignoreScripts: true"]
+    for pkg_label in rctx.attr.workspace_packages:
+        wp_src = rctx.path(pkg_label)
+        rctx.watch(wp_src)
+        rel = (pkg_label.package + "/" if pkg_label.package else "") + pkg_label.name
+        rctx.file("_work/" + rel, rctx.read(wp_src), executable = False)
+
+    workspace_content = ""
+    if rctx.attr.workspace:
+        ws_src = rctx.path(rctx.attr.workspace)
+        rctx.watch(ws_src)
+        workspace_content = rctx.read(ws_src).rstrip("\n")
+    workspace_lines = [workspace_content] if workspace_content else []
+    if "ignoreScripts:" not in workspace_content:
+        workspace_lines.append("ignoreScripts: true")
     if platform != host:
         workspace_lines.extend([
             "supportedArchitectures:",
@@ -133,6 +146,8 @@ _pnpm_store_repo = repository_rule(
         "integrities": attr.string_dict(mandatory = True),
         "package_json": attr.label(mandatory = True),
         "lockfile": attr.label(mandatory = True),
+        "workspace": attr.label(default = None),
+        "workspace_packages": attr.label_list(default = []),
         "_pack_tar_script": attr.label(default = Label("//bazel/rules:pack_tar.py")),
     },
 )
@@ -173,6 +188,8 @@ def _pnpm_impl(mctx):
                     integrities = integrities,
                     package_json = tag.package_json,
                     lockfile = tag.lockfile,
+                    workspace = tag.workspace,
+                    workspace_packages = tag.workspace_packages,
                 )
     return mctx.extension_metadata(reproducible = True, facts = facts)
 
@@ -183,6 +200,8 @@ pnpm = module_extension(
             "name": attr.string(mandatory = True),
             "package_json": attr.label(mandatory = True),
             "lockfile": attr.label(mandatory = True),
+            "workspace": attr.label(default = None),
+            "workspace_packages": attr.label_list(default = []),
         }),
     },
 )

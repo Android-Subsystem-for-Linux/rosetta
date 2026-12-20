@@ -37,8 +37,16 @@ def main() -> None:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src_path, dst)
 
-        with open(os.path.join(work, "pnpm-workspace.yaml"), "w", encoding="utf-8") as f:
-            f.write("ignoreScripts: true\n")
+        ws_file = os.path.join(work, "pnpm-workspace.yaml")
+        ws_content = ""
+        if os.path.exists(ws_file):
+            with open(ws_file, encoding="utf-8") as f:
+                ws_content = f.read()
+        if "ignoreScripts:" not in ws_content:
+            with open(ws_file, "a", encoding="utf-8") as f:
+                if ws_content and not ws_content.endswith("\n"):
+                    f.write("\n")
+                f.write("ignoreScripts: true\n")
 
         env = dict(os.environ)
         base_path = env.get("PATH") or os.defpath
@@ -55,6 +63,8 @@ def main() -> None:
                 "--offline",
                 "--frozen-lockfile",
                 "--trust-lockfile",
+                "--filter",
+                "webview-compat",
                 "--store-dir",
                 store,
             ],
@@ -70,10 +80,11 @@ def main() -> None:
                 os.chmod(os.path.join(root, name), 0o755)
             for name in files:
                 os.chmod(os.path.join(root, name), 0o644)
-        cmd = [node_abs, os.path.join(work, "cli.mjs"), staged_dist]
+        pkg_dir = os.path.join(work, "framework", "compat", "webview")
+        cmd = [node_abs, os.path.join(pkg_dir, "cli.mjs"), staged_dist]
         if theme_style_id:
             cmd.append("--theme-style-id=" + theme_style_id)
-        subprocess.run(cmd, cwd=work, env=env, check=True)
+        subprocess.run(cmd, cwd=pkg_dir, env=env, check=True)
 
         if os.path.exists(out_abs):
             shutil.rmtree(out_abs)

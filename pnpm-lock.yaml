@@ -183,7 +183,9 @@ settings:
 
 importers:
 
-  .:
+  .: {}
+
+  framework/compat/webview:
     dependencies:
       '@csstools/postcss-is-pseudo-class':
         specifier: ^6.0.3
