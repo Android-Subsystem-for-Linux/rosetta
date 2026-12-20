@@ -189,9 +189,9 @@
 
     ["javax.inject:javax.inject:1","91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff",-1067416066],
 
-    ["net.java.dev.jna:jna-platform:5.6.0","9ecea8bf2b1b39963939d18b70464eef60c508fed8820f9dcaba0c35518eabf7",891607979],
+    ["net.java.dev.jna:jna-platform:5.19.1","3b3864f5b449e9c3c24b16861524b622b086563f44e0cd8384c8efc5a6052f82",1147574937,{"requests":[{}]}],
 
-    ["net.java.dev.jna:jna:5.6.0","5557e235a8aa2f9766d5dc609d67948f2a8832c2d796cea9ef1d6cbe0b3b7eaf",-1779713755],
+    ["net.java.dev.jna:jna:5.19.1","4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae",-83283598,{"requests":[{}]}],
 
     ["net.ltgt.gradle.incap:incap:0.2","b625b9806b0f1e4bc7a2e3457119488de3cd57ea20feedd513db070a573a4ffd",269842931],
 

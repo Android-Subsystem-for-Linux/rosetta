@@ -1,0 +1,110 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_library(
+    name = "codegen_lib",
+    srcs = [
+        "CallbackModuleEmitter.kt",
+        "KotlinEmitterHelpers.kt",
+        "KotlinPoetEmitter.kt",
+        "NativeCallEmitter.kt",
+        "RuntimeBufferEmitter.kt",
+        "RuntimeCallbacksEmitter.kt",
+        "RuntimeEmitter.kt",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//contracts/proto:gobind_ir_java",
+        "//tools/bridge-common:bridge_common",
+        "@android_maven//:com_squareup_kotlinpoet_jvm",
+    ],
+)
+
+kt_jvm_binary(
+    name = "gobind_codegen",
+    srcs = ["GobindCodegenMain.kt"],
+    main_class = "buildtools.gobind.codegen.GobindCodegenMain",
+    deps = [
+        ":codegen_lib",
+        "//contracts/proto:gobind_ir_java",
+        "//tools/bridge-common:bridge_common",
+    ],
+)
+
+genrule(
+    name = "test_runtime_gen",
+    testonly = True,
+    outs = [
+        "test_runtime.srcjar",
+        "test_runtime.pro",
+    ],
+    cmd = "$(execpath :gobind_codegen) --runtime-only " +
+          "--runtime-pkg buildtools.gobind.testrt " +
+          "--srcjar $(execpath test_runtime.srcjar) " +
+          "--proguard $(execpath test_runtime.pro)",
+    tools = [":gobind_codegen"],
+)
+
+kt_jvm_library(
+    name = "test_runtime_compiled",
+    testonly = True,
+    srcs = ["test_runtime.srcjar"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@build_tools_maven//:net_java_dev_jna_jna",
+    ],
+)
+
+kt_jvm_library(
+    name = "codegen_test_lib",
+    testonly = True,
+    srcs = ["KotlinPoetEmitterTest.kt"],
+    associates = [":codegen_lib"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":test_runtime_compiled",
+        "//contracts/proto:gobind_ir_java",
+        "//tools/bridge-common:bridge_common",
+        "@android_maven//:junit_junit",
+        "@build_tools_maven//:net_java_dev_jna_jna",
+    ],
+)
+
+java_test(
+    name = "kotlin_poet_emitter_test",
+    test_class = "buildtools.gobind.codegen.KotlinPoetEmitterTest",
+    runtime_deps = [":codegen_test_lib"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = [
+        "CallbackModuleEmitter.kt",
+        "GobindCodegenMain.kt",
+        "KotlinEmitterHelpers.kt",
+        "KotlinPoetEmitter.kt",
+        "KotlinPoetEmitterTest.kt",
+        "NativeCallEmitter.kt",
+        "RuntimeBufferEmitter.kt",
+        "RuntimeCallbacksEmitter.kt",
+        "RuntimeEmitter.kt",
+    ],
+)
+
+detekt_test(
+    name = "codegen_detekt_test",
+    targets = [
+        ":codegen_lib",
+        ":gobind_codegen",
+    ],
+)
+
+detekt_test(
+    name = "codegen_test_detekt_test",
+    targets = [":codegen_test_lib"],
+)

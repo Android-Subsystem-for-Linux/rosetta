@@ -1,6 +1,6 @@
 // Command extract analyzes Go packages annotated with //gobind:* directives
 // from compiled rules_go .x export archives and emits a deterministic Protobuf
-// IR (and in Commit 2+, Go/C JNI bridge sources).
+// IR and Go/C JNA ABI bridge sources.
 package main
 
 import (
@@ -92,7 +92,9 @@ func run(cfg *cliConfig) error {
 		return err
 	}
 	if cfg.goDir != "" {
-		return fmt.Errorf("-go-dir emission is not yet wired in this step")
+		if err := emitGoBridge(cfg.goDir, mod, cfg.initPkgs); err != nil {
+			return fmt.Errorf("emit Go bridge: %w", err)
+		}
 	}
 	return nil
 }

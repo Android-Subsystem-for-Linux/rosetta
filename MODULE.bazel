@@ -1279,6 +1279,8 @@ maven.install(
         "com.google.devtools.ksp:symbol-processing-common-deps:2.3.16",
         "com.squareup:javapoet:1.13.0",
         "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+        "net.java.dev.jna:jna:5.19.1",
+        "net.java.dev.jna:jna-platform:5.19.1",
         "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.5.0",
         "org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0",
         "org.jetbrains.kotlin:kotlin-reflect:2.5.0",

@@ -1,0 +1,395 @@
+package buildtools.gobind.tests
+
+import buildtools.gobind.sample.sample.Box
+import buildtools.gobind.sample.sample.ExecSession
+import buildtools.gobind.sample.sample.ExecSessionListener
+import buildtools.gobind.sample.sample.Host
+import buildtools.gobind.sample.sample.RichRecord
+import buildtools.gobind.sample.sample.StreamDescriptors
+import buildtools.gobind.sample.sample.asyncFailUTF8
+import buildtools.gobind.sample.sample.asyncInternalTimeout
+import buildtools.gobind.sample.sample.asyncPanic
+import buildtools.gobind.sample.sample.awaitCancelFromKotlin
+import buildtools.gobind.sample.sample.driveCancelRacePreservesSuccess
+import buildtools.gobind.sample.sample.driveCancelWaitsForFinally
+import buildtools.gobind.sample.sample.driveConcurrentCallbacks
+import buildtools.gobind.sample.sample.driveHostExec
+import buildtools.gobind.sample.sample.driveHostRecordAndBox
+import buildtools.gobind.sample.sample.driveThrowBeforeSuspend
+import buildtools.gobind.sample.sample.echoBytes
+import buildtools.gobind.sample.sample.echoBytesAsync
+import buildtools.gobind.sample.sample.finallyCompletedBeforeGoReturned
+import buildtools.gobind.sample.sample.forceGoGC
+import buildtools.gobind.sample.sample.liveBoxCount
+import buildtools.gobind.sample.sample.makeStreamDescriptors
+import buildtools.gobind.sample.sample.newBox
+import buildtools.gobind.sample.sample.newNilBox
+import buildtools.gobind.sample.sample.preCancelEntryCount
+import buildtools.gobind.sample.sample.primitivesEcho
+import buildtools.gobind.sample.sample.resetCounters
+import buildtools.gobind.sample.sample.roundTripRecord
+import buildtools.gobind.sample.sample.roundTripRecordAsync
+import buildtools.gobind.sample.sample.syncPanic
+import buildtools.gobind.sample.sample.transformDirect
+import buildtools.gobind.sample.samplebase.CombinedHost
+import buildtools.gobind.sample.samplebase.MetaRecord
+import buildtools.gobind.testrt.GoException
+import buildtools.gobind.testrt.GoRuntime
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** End-to-end JVM <-> Go c-shared JNA integration test covering all 13 gobind v2 scenarios. */
+class GobindJnaIntegrationTest {
+    @Before
+    fun setUp() {
+        resetCounters()
+    }
+
+    @Test
+    fun primitivesAndLosslessUtf8Strings() {
+        val text = "hello\u0000🚀日本語"
+        val out = primitivesEcho(
+            b = true,
+            i32 = -42,
+            i64 = -9_000_000_000L,
+            u32 = 3_000_000_000u,
+            u64 = 18_000_000_000_000_000_000uL,
+            f32 = 3.25f,
+            f64 = 2.125,
+            s = text,
+        )
+        assertEquals(
+            "true|-42|-9000000000|3000000000|18000000000000000000|3.25|2.125|$text",
+            out,
+        )
+        val empty = primitivesEcho(false, 0, 0L, 0u, 0uL, 0f, 0.0, "")
+        assertEquals("false|0|0|0|0|0.00|0.000|", empty)
+    }
+
+    @Test
+    fun byteArraysNonNullEmptyAndLargeAsyncRoundTrip() = runBlocking {
+        // Go nil []byte strictly maps to non-null ByteArray(0).
+        val emptySync = echoBytes(ByteArray(0))
+        assertEquals(0, emptySync.size)
+        val emptyAsync = echoBytesAsync(ByteArray(0))
+        assertEquals(0, emptyAsync.size)
+
+        val large = ByteArray(256 * 1024) { i -> (i and 0xFF).toByte() }
+        val expected = ByteArray(large.size) { i -> ((i and 0xFF) xor 0x5A).toByte() }
+        assertArrayEquals(expected, echoBytes(large))
+        assertArrayEquals(expected, echoBytesAsync(large))
+    }
+
+    @Test
+    fun directByteBufferZeroCopyAndValidation() {
+        // Non-zero position/limit slice mutated in-place by Go unsafe.Slice.
+        val buf = ByteBuffer.allocateDirect(16)
+        for (i in 0 until 16) {
+            buf.put(i, i.toByte())
+        }
+        buf.position(4)
+        buf.limit(10)
+        val n = transformDirect(buf, 0xFFu, "ok")
+        assertEquals(6, n)
+        buf.clear()
+        for (i in 0 until 16) {
+            val expected = if (i in 4 until 10) (i xor 0xFF).toByte() else i.toByte()
+            assertEquals("byte at $i", expected, buf.get(i))
+        }
+
+        // Zero-capacity DirectByteBuffer (allocateDirect(0)) succeeds cleanly.
+        val zeroCap = ByteBuffer.allocateDirect(0)
+        assertEquals(0, transformDirect(zeroCap, 0xAAu, "ok"))
+
+        // Error path with UTF-8 message.
+        val err = assertThrows(GoException::class.java) {
+            transformDirect(buf, 0x01u, "fail")
+        }
+        assertEquals("direct failed 🚀", err.message)
+
+        // Reject heap ByteBuffer and read-only DirectByteBuffer.
+        assertThrows(IllegalArgumentException::class.java) {
+            transformDirect(ByteBuffer.allocate(8), 1u, "ok")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            transformDirect(ByteBuffer.allocateDirect(8).asReadOnlyBuffer(), 1u, "ok")
+        }
+    }
+
+    @Test
+    fun podRecordsBidirectionalSyncAndAsync() = runBlocking {
+        val sd = makeStreamDescriptors(11, 12, 64, 4096)
+        assertEquals(StreamDescriptors(11, 12, 64, 4096), sd)
+        assertEquals(11, sd.memoryFD)
+        assertEquals(12, sd.controlFD)
+
+        val input = RichRecord(
+            meta = MetaRecord(label = "meta-🚀\u0000x", version = 7u),
+            payload = byteArrayOf(1, 2, 3, 4),
+            flags = 0x8000_0001u,
+            seq = 12_000_000_000_000uL,
+        )
+        val want = RichRecord(
+            meta = MetaRecord(label = "meta-🚀\u0000x", version = 8u),
+            payload = byteArrayOf(1, 2, 3, 4),
+            flags = 0x8000_0002u,
+            seq = 12_000_000_000_010uL,
+        )
+        assertEquals(want, roundTripRecord(input))
+        assertEquals(want, roundTripRecordAsync(input))
+        assertEquals(want.hashCode(), roundTripRecord(input).hashCode())
+    }
+
+    // Required to verify Cleaner releases Go handles on GC.
+    @Test
+    @Suppress("ExplicitGarbageCollectionCall")
+    fun handleLifecycleCloseNilAndGcCleanup() = runBlocking {
+        newBox("alpha", 10L).use { box ->
+            assertEquals("gobind-v2-jna", box.cpuFeatures())
+            assertEquals("linux/arm64", box.syscallCompatibility("linux", "arm64"))
+            assertEquals(10L, box.value())
+            assertEquals(15L, box.addAsync(5L))
+            box.close()
+            box.close() // Idempotent close.
+            assertThrows(GoException::class.java) { box.value() }
+        }
+
+        // Nil handle return maps cleanly to GoException.
+        val nilErr = assertThrows(GoException::class.java) { newNilBox() }
+        assertTrue(nilErr.message.orEmpty().contains("nil handle"))
+
+        // Unclosed handle released by JVM Cleaner -> Go handleTable delete -> Go GC AddCleanup.
+        val before = liveBoxCount()
+        allocateUnclosedBox()
+        var reclaimed = false
+        repeat(40) {
+            System.gc()
+            forceGoGC()
+            if (liveBoxCount() <= before) {
+                reclaimed = true
+                return@repeat
+            }
+            delay(25)
+        }
+        assertTrue("expected GC Cleaner to release unclosed Box handle", reclaimed)
+    }
+
+    private fun allocateUnclosedBox() {
+        val box = newBox("leaked-for-gc", 99L)
+        assertEquals(99L, box.value())
+    }
+
+    @Test
+    fun panicsErrorsAndInternalTimeoutClassification() = runBlocking {
+        val syncErr = assertThrows(GoException::class.java) { syncPanic() }
+        assertTrue(syncErr.message.orEmpty().contains("sync boom 💥"))
+
+        val asyncErr = runCatching { asyncPanic() }.exceptionOrNull()
+        assertTrue("expected GoException, got $asyncErr", asyncErr is GoException)
+        assertTrue(asyncErr?.message.orEmpty().contains("async boom 💥"))
+
+        val utf8Err = runCatching { asyncFailUTF8() }.exceptionOrNull()
+        assertTrue(utf8Err is GoException)
+        assertEquals("broken pipe 🚀\u0000tail", utf8Err?.message)
+
+        // Internal Go context.DeadlineExceeded must remain GoException, NOT CancellationException.
+        val timeoutErr = runCatching { asyncInternalTimeout() }.exceptionOrNull()
+        assertTrue("expected GoException, got $timeoutErr", timeoutErr is GoException)
+    }
+
+    @Test
+    fun kotlinCancellationPropagatesAndEntersUnconditionally() = runBlocking {
+        // Active cancellation.
+        val job = launch {
+            awaitCancelFromKotlin()
+        }
+        repeat(40) {
+            if (preCancelEntryCount() >= 1L) return@repeat
+            delay(10)
+        }
+        assertTrue(preCancelEntryCount() >= 1L)
+        job.cancel()
+        job.join()
+
+        // Pre-canceled coroutine still enters Go unconditionally (FD ownership invariant).
+        val beforeEntries = preCancelEntryCount()
+        val preCanceled = CompletableDeferred<Throwable?>()
+        val parent = launch {
+            cancel("pre-canceled")
+            val caught = runCatching { awaitCancelFromKotlin() }.exceptionOrNull()
+            preCanceled.complete(caught)
+        }
+        parent.join()
+        assertTrue(preCanceled.await() is CancellationException)
+        assertTrue("pre-canceled call must still enter Go", preCancelEntryCount() > beforeEntries)
+    }
+
+    @Test
+    fun bidirectionalInterfacesAndHandleCallbacks() = runBlocking {
+        val signaled = AtomicLong(0L)
+        val listenerDesc = AtomicBoolean(false)
+        val host = StubHost(
+            onExec = { cmd, listener ->
+                assertEquals("echo hi", cmd)
+                if (listener.describe() == "go-listener-🚀") {
+                    listenerDesc.set(true)
+                }
+                object : ExecSession {
+                    override fun signal(sig: Long) {
+                        signaled.set(sig)
+                    }
+
+                    override suspend fun waitExit(): Long {
+                        delay(10)
+                        listener.onExit(7L)
+                        return 42L
+                    }
+                }
+            },
+            onRecord = { rec ->
+                rec.copy(flags = rec.flags + 5u, payload = rec.payload.reversedArray())
+            },
+            onBox = { box -> box },
+        )
+
+        val combined = driveHostExec(host, "echo hi")
+        assertEquals(4207L, combined)
+        assertEquals(15L, signaled.get())
+        assertTrue(listenerDesc.get())
+
+        val box = newBox("cb-box", 33L)
+        val rec = RichRecord(
+            meta = MetaRecord("cb", 1u),
+            payload = byteArrayOf(10, 20, 30),
+            flags = 10u,
+            seq = 100uL,
+        )
+        val out = driveHostRecordAndBox(host, rec, box)
+        assertEquals(15u, out.flags)
+        assertArrayEquals(byteArrayOf(30, 20, 10), out.payload)
+        assertEquals(133uL, out.seq)
+        box.close()
+    }
+
+    @Test
+    fun goCancelWaitsForFinallyAndPreservesCancelRaceSuccess() = runBlocking {
+        val undispatchedRan = AtomicBoolean(false)
+        val host = StubHost(
+            onHold = { token ->
+                // Runs synchronously before first suspension point via CoroutineStart.UNDISPATCHED.
+                undispatchedRan.set(token == "fd-token")
+                try {
+                    delay(10_000)
+                    1L
+                } finally {
+                    withContext(NonCancellable) {
+                        delay(40)
+                        buildtools.gobind.sample.sample.markFinallyDone()
+                    }
+                }
+            },
+            onRaceSuccess = {
+                // Ignores cancellation delay briefly and still returns a live value during cancel race.
+                withContext(NonCancellable) {
+                    delay(50)
+                    777L
+                }
+            },
+            onThrowBeforeSuspend = {
+                throw IllegalStateException("sync prelude boom")
+            },
+        )
+
+        val cancelErr = runCatching { driveCancelWaitsForFinally(host, 20L) }.exceptionOrNull()
+        assertTrue("expected GoException/deadline error, got $cancelErr", cancelErr != null)
+        assertTrue("UNDISPATCHED prelude must execute", undispatchedRan.get())
+        assertTrue(
+            "Go must wait for Kotlin finally to complete before returning",
+            finallyCompletedBeforeGoReturned(),
+        )
+
+        val raced = driveCancelRacePreservesSuccess(host)
+        assertEquals(777L, raced)
+
+        val preludeErr = runCatching { driveThrowBeforeSuspend(host) }.exceptionOrNull()
+        assertTrue(preludeErr is GoException)
+        assertTrue(preludeErr?.message.orEmpty().contains("sync prelude boom"))
+    }
+
+    @Test
+    fun embeddedCrossPackageInterfacesAndHighConcurrency() = runBlocking {
+        val writes = AtomicInteger(0)
+        val combined = object : CombinedHost {
+            override suspend fun readLabel(key: String): String {
+                delay(1)
+                return "label:$key"
+            }
+
+            override fun writeTag(tag: String) {
+                if (tag.isNotEmpty()) {
+                    writes.incrementAndGet()
+                }
+            }
+        }
+
+        val completed = driveConcurrentCallbacks(combined, workers = 16, iters = 50)
+        assertEquals(800L, completed)
+        assertEquals(800, writes.get())
+    }
+
+    @Test
+    fun loadingSecondDifferentLibraryInSameProcessIsRejected() {
+        assertEquals("gobind_sample", GoRuntime.loadedLibraryName())
+        assertThrows(IllegalStateException::class.java) {
+            GoRuntime.load("another_go_library")
+        }
+    }
+
+    private class StubHost(
+        private val onExec: suspend (String, ExecSessionListener) -> ExecSession = { _, _ ->
+            error("unexpected exec")
+        },
+        private val onRecord: suspend (RichRecord) -> RichRecord = { it },
+        private val onBox: (Box) -> Box = { it },
+        private val onHold: suspend (String) -> Long = { 0L },
+        private val onRaceSuccess: suspend () -> Long = { 0L },
+        private val onThrowBeforeSuspend: suspend () -> Long = { 0L },
+    ) : Host {
+        override suspend fun exec(cmd: String, listener: ExecSessionListener): ExecSession =
+            onExec(cmd, listener)
+
+        override suspend fun roundTripRecord(rec: RichRecord): RichRecord = onRecord(rec)
+
+        override suspend fun echoBox(box: Box): Box = onBox(box)
+
+        override fun syncEchoBox(box: Box): Box = onBox(box)
+
+        override fun syncVoidNotice(msg: String) {
+            if (msg == "ignored-throw-check") {
+                throw IllegalStateException("sync void throw must not crash Go")
+            }
+        }
+
+        override suspend fun holdUntilCancel(token: String): Long = onHold(token)
+
+        override suspend fun raceSuccessOnCancel(): Long = onRaceSuccess()
+
+        override suspend fun throwBeforeSuspend(): Long = onThrowBeforeSuspend()
+    }
+}

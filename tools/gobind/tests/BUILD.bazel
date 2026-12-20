@@ -1,0 +1,61 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:gobind.bzl", "gobind_jvm_test_bindings")
+
+package(default_visibility = ["//visibility:private"])
+
+gobind_jvm_test_bindings(
+    name = "sample_bindings",
+    kotlin_package = "buildtools.gobind.sample",
+    lib_name = "gobind_sample",
+    runtime_package = "buildtools.gobind.testrt",
+    deps = [
+        "//tools/gobind/tests/sample",
+        "//tools/gobind/tests/samplebase",
+    ],
+)
+
+kt_jvm_library(
+    name = "tests_lib",
+    testonly = True,
+    srcs = [
+        "GoRuntimeUnloadedTest.kt",
+        "GobindJnaIntegrationTest.kt",
+    ],
+    deps = [
+        ":sample_bindings",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+java_test(
+    name = "go_runtime_unloaded_test",
+    test_class = "buildtools.gobind.tests.GoRuntimeUnloadedTest",
+    runtime_deps = [":tests_lib"],
+)
+
+java_test(
+    name = "gobind_jna_integration_test",
+    data = [":sample_bindings_lib"],
+    jvm_flags = [
+        "-Djna.library.path=tools/gobind/tests",
+    ],
+    test_class = "buildtools.gobind.tests.GobindJnaIntegrationTest",
+    runtime_deps = [":tests_lib"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = [
+        "GoRuntimeUnloadedTest.kt",
+        "GobindJnaIntegrationTest.kt",
+    ],
+)
+
+detekt_test(
+    name = "tests_detekt_test",
+    targets = [":tests_lib"],
+)

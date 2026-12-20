@@ -288,6 +288,8 @@ def _check_android_versions_sync(
         "io.grpc:grpc-okhttp": "GRPC_VERSION",
         "io.grpc:grpc-protobuf": "GRPC_VERSION",
         "io.grpc:grpc-stub": "GRPC_VERSION",
+        "net.java.dev.jna:jna": "JNA_VERSION",
+        "net.java.dev.jna:jna-platform": "JNA_VERSION",
         "org.jetbrains.kotlin:kotlin-bom": "KOTLIN_VERSION",
         "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable": "KOTLIN_VERSION",
         "org.jetbrains.kotlin:kotlin-metadata-jvm": "KOTLIN_VERSION",
@@ -313,6 +315,12 @@ def _check_android_versions_sync(
                         "maven.artifact(io.grpc:protoc-gen-grpc-kotlin)",
                         _str_arg(node, -1, "version"),
                         "GRPC_KOTLIN_VERSION",
+                    )
+                elif group == "net.java.dev.jna" and artifact == "jna":
+                    require_eq(
+                        "maven.artifact(net.java.dev.jna:jna)",
+                        _str_arg(node, -1, "version"),
+                        "JNA_VERSION",
                     )
             elif node.func.attr == "install":
                 for kw in node.keywords:

@@ -6,7 +6,11 @@ go_library(
     name = "extract_lib",
     srcs = [
         "analyze.go",
+        "analyze_types.go",
         "directives.go",
+        "emit_bridge.go",
+        "emit_proxy.go",
+        "emit_runtime.go",
         "main.go",
         "naming.go",
     ],
@@ -28,6 +32,8 @@ go_test(
     name = "extract_test",
     srcs = [
         "analyze_test.go",
+        "emit_test.go",
+        "emit_typecheck_test.go",
     ],
     embed = [":extract_lib"],
     deps = [

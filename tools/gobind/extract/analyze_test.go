@@ -38,6 +38,10 @@ type Context interface {
 	Done() <-chan struct{}
 	Err() error
 }
+type CancelFunc func()
+var Canceled error
+func Background() Context { return nil }
+func WithCancel(parent Context) (Context, CancelFunc) { return parent, func() {} }
 `,
 		"sync": `package sync
 type Mutex struct{}
@@ -62,6 +66,12 @@ func (*Mutex) Unlock() {}
 
 func typeCheckPackages(t *testing.T, specs []testPkgSpec) (*token.FileSet, []packageInput) {
 	t.Helper()
+	fset, inputs, _ := typeCheckPackagesWithImporter(t, specs)
+	return fset, inputs
+}
+
+func typeCheckPackagesWithImporter(t *testing.T, specs []testPkgSpec) (*token.FileSet, []packageInput, *mapImporter) {
+	t.Helper()
 	fset := token.NewFileSet()
 	imp := &mapImporter{
 		pkgs: syntheticStdlibPkgs(t, fset),
@@ -84,7 +94,7 @@ func typeCheckPackages(t *testing.T, specs []testPkgSpec) (*token.FileSet, []pac
 		imp.pkgs[spec.importPath] = pkg
 		inputs = append(inputs, packageInput{pkg: pkg, files: files})
 	}
-	return fset, inputs
+	return fset, inputs, imp
 }
 
 func TestGoToKotlinIdent(t *testing.T) {
