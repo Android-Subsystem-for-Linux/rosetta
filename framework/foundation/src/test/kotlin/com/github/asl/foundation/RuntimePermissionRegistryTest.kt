@@ -65,18 +65,6 @@ class RuntimePermissionRegistryTest {
             ),
         )
 
-        assertEquals(
-            listOf(
-                "unavailable",
-                "empty_perms",
-                "notifications",
-                "audio",
-                "bluetooth",
-                "camera",
-            ),
-            registry.all().map { it.id },
-        )
-
         val context = FakePermissionContext(
             granted = setOf(
                 "android.permission.POST_NOTIFICATIONS",

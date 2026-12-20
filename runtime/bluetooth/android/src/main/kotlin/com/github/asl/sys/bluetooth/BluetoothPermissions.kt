@@ -30,9 +30,6 @@ object BluetoothPermissions {
             granted(context, Manifest.permission.BLUETOOTH_ADMIN)
         }
 
-    fun hasAllRuntimePermissions(context: Context): Boolean =
-        requiredRuntimePermissions().all { granted(context, it) }
-
     fun requiredRuntimePermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(

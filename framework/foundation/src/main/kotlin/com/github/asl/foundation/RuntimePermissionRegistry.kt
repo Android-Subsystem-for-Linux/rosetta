@@ -31,12 +31,6 @@ class RuntimePermissionRegistry(permissions: Iterable<RuntimePermission>) {
         sortWith(compareBy<RuntimePermission>({ it.order }, { it.id }))
     }
 
-    private val byId: Map<String, RuntimePermission> = ordered.associateBy { it.id }
-
-    fun all(): List<RuntimePermission> = ordered
-
-    fun find(id: String): RuntimePermission? = byId[id]
-
     /**
      * Evaluates live Android grant state for every applicable permission on the current device and
      * API level, preserving deterministic `(order, id)` ordering.
