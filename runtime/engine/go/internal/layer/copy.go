@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -72,7 +71,7 @@ func (v *View) CopyFrom(ctx context.Context, src *View, srcPath, destPath string
 			return err
 		}
 	}
-	return cp.finishDirs()
+	return cp.dst.finishDirs(cp.dirs, false)
 }
 
 func (v *View) checkCopyDestParent(cleanDest, rawDest string, createDestPath bool) error {
@@ -193,12 +192,6 @@ func newViewCopier(ctx context.Context, src, dst *View, opts CopyOptions) (*view
 	}, nil
 }
 
-type deferredCopyDir struct {
-	targetPath string
-	perm       uint16
-	mtime      time.Time
-}
-
 type viewCopier struct {
 	ctx    context.Context
 	src    *View
@@ -206,7 +199,7 @@ type viewCopier struct {
 	opts   CopyOptions
 	filter *PathFilter
 	links  map[inodeID]string
-	dirs   []deferredCopyDir
+	dirs   []deferredDir
 }
 
 func (c *viewCopier) tryUnpack(srcPath, destPath string) (bool, error) {
@@ -393,7 +386,7 @@ func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) e
 		if err := copyXattrs(srcNode.file, dir); err != nil {
 			return err
 		}
-		c.dirs = append(c.dirs, deferredCopyDir{targetPath: fullPath, perm: perm, mtime: mtime})
+		c.dirs = append(c.dirs, deferredDir{path: fullPath, perm: perm, atime: mtime, mtime: mtime})
 		return nil
 	}
 
@@ -402,28 +395,15 @@ func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) e
 			return mapHostErr(err)
 		}
 	}
-	needOpaque := existed && !existingIsDir
-	if parentMount == nil {
-		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err == nil {
-			needOpaque = true
-		} else if !errors.Is(err, unix.ENOENT) {
-			return mapHostErr(err)
-		}
-	}
-	dir, err := parentDir.Mkdir(base, 0o700, uid, gid)
+	dir, err := mkdirInUpper(parentDir, parentMount, base, 0o700, uid, gid, existed && !existingIsDir)
 	if err != nil {
-		return mapHostErr(err)
+		return err
 	}
 	defer dir.Close()
-	if needOpaque {
-		if err := dir.SetXattr(OpaqueXattr, "y", 0); err != nil {
-			return err
-		}
-	}
 	if err := copyXattrs(srcNode.file, dir); err != nil {
 		return err
 	}
-	c.dirs = append(c.dirs, deferredCopyDir{targetPath: fullPath, perm: perm, mtime: mtime})
+	c.dirs = append(c.dirs, deferredDir{path: fullPath, perm: perm, atime: mtime, mtime: mtime})
 	return nil
 }
 
@@ -440,10 +420,8 @@ func (c *viewCopier) copyNode(srcNode *resolvedNode, dstPath string) error {
 	if err := parentDir.RemoveAll(base); err != nil {
 		return mapHostErr(err)
 	}
-	if parentMount == nil {
-		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-			return mapHostErr(err)
-		}
+	if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {
+		return err
 	}
 
 	fileType := uint32(srcNode.stat.Mode) & unix.S_IFMT
@@ -535,21 +513,6 @@ func createCopiedNode(
 	default:
 		return nil, fmt.Errorf("copying unsupported file mode %#o at %s", srcNode.stat.Mode, srcNode.path)
 	}
-}
-
-func (c *viewCopier) finishDirs() error {
-	for _, d := range slices.Backward(c.dirs) {
-		dir, _, err := c.dst.openOrCopyUpDir(d.targetPath, false)
-		if err != nil {
-			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
-		}
-		err = applyModeAndMtime(dir, d.perm, false, &d.mtime)
-		dir.Close()
-		if err != nil {
-			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
-		}
-	}
-	return nil
 }
 
 func (c *viewCopier) entryOwner(srcNode *resolvedNode) (uint32, uint32) {

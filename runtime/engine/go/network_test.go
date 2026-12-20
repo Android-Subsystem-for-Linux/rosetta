@@ -88,18 +88,11 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 
 func TestSentrySpecAudioAnnotation(t *testing.T) {
 	dataDir := t.TempDir()
-	raw, err := json.Marshal(specs.Spec{
+	spec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
 		Annotations: map[string]string{audioAnnotation: "true"},
 		Process:     &specs.Process{Env: []string{"PATH=/usr/bin"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec, _, err := sentrySpec(raw, dataDir, "moby:audio")
-	if err != nil {
-		t.Fatalf("audio enabled spec: %v", err)
-	}
+	}, dataDir, "moby:audio")
 	if !hasMountDestination(spec.Mounts, mountspec.PulseRunMount) {
 		t.Fatalf("expected %s mount in %+v", mountspec.PulseRunMount, spec.Mounts)
 	}
@@ -134,27 +127,20 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	dataDir := t.TempDir()
 	container := "moby:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	raw, err := json.Marshal(specs.Spec{
+	spec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
 		Annotations: map[string]string{displayAnnotation: "true"},
 		Process: &specs.Process{
 			User: specs.User{UID: 1000, GID: 1000},
 			Env:  []string{"PATH=/usr/bin", "LD_LIBRARY_PATH=/opt/custom/lib"},
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec, _, err := sentrySpec(raw, dataDir, container)
-	if err != nil {
-		t.Fatalf("display enabled spec: %v", err)
-	}
+	}, dataDir, container)
 	if !hasMountDestination(spec.Mounts, mountspec.DisplayRunMount) {
 		t.Fatalf("expected %s mount in %+v", mountspec.DisplayRunMount, spec.Mounts)
 	}
-	wantDisplayDir := displaySocketDir(dataDir, container)
+	wantDisplayDir := containerSocketDir(dataDir, "display", container)
 	if !strings.HasPrefix(wantDisplayDir, filepath.Join(dataDir, "run", "display")+string(filepath.Separator)) {
-		t.Fatalf("displaySocketDir = %q, want under <dataDir>/run/display", wantDisplayDir)
+		t.Fatalf("containerSocketDir(display) = %q, want under <dataDir>/run/display", wantDisplayDir)
 	}
 	wantDisplaySrc := filepath.Join(wantDisplayDir, "s")
 	if !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool {
@@ -168,41 +154,17 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	if got, want := spec.Annotations[virtgpuSocketAnnotation], filepath.Join(wantDisplayDir, "gpu"); got != want {
 		t.Fatalf("%s = %q, want %q", virtgpuSocketAnnotation, got, want)
 	}
-	for _, key := range []string{"XDG_RUNTIME_DIR", "LD_LIBRARY_PATH"} {
-		if !hasEnvKey(spec.Process.Env, key) {
-			t.Fatalf("expected %s in %v", key, spec.Process.Env)
-		}
+	wantEnv := []string{
+		"PATH=/usr/bin",
+		"LD_LIBRARY_PATH=/opt/custom/lib:" + guestGraphicsLibraryDir,
+		guestXdgRuntimeDirEnv,
 	}
-	if hasEnvKey(spec.Process.Env, "WAYLAND_DISPLAY") {
-		t.Fatalf("WAYLAND_DISPLAY must not be pre-injected in KMS mode: %v", spec.Process.Env)
-	}
-	for _, forbidden := range []string{"GFXSTREAM_TRANSPORT", "GFXSTREAM_TESTDATA_PATH", "MG_DIR_PATH"} {
-		if hasEnvKey(spec.Process.Env, forbidden) {
-			t.Fatalf("private env %s must not be injected into %v", forbidden, spec.Process.Env)
-		}
-	}
-	var gotLD string
-	for _, entry := range spec.Process.Env {
-		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") {
-			gotLD = entry
-		}
-	}
-	if gotLD != "LD_LIBRARY_PATH=/opt/custom/lib:/mnt/asl/opt/graphics/lib" {
-		t.Fatalf("LD_LIBRARY_PATH = %q, want appended path", gotLD)
+	if !slices.Equal(spec.Process.Env, wantEnv) {
+		t.Fatalf("display env = %v, want %v", spec.Process.Env, wantEnv)
 	}
 
 	// Subcontainers sharing a sandbox network cannot enable an independent display.
-	subRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{displayAnnotation: "true"},
-		Linux:       &specs.Linux{Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
-		t.Fatalf("subcontainer display err = %v, want ErrNotImplemented", err)
-	}
+	assertSubcontainerRejected(t, displayAnnotation, dataDir)
 
 	// Unknown display values are rejected.
 	badRaw, err := json.Marshal(specs.Spec{
@@ -217,20 +179,13 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 	}
 
 	// Valid custom Vulkan driver annotation is accepted when display is enabled.
-	driverSpecRaw, err := json.Marshal(specs.Spec{
+	driverSpec := mustSentrySpec(t, specs.Spec{
 		Version: "1.0.2",
 		Annotations: map[string]string{
 			displayAnnotation:             "true",
 			displayVulkanDriverAnnotation: "/data/user/0/app/files/drivers/vulkan.ad07xx.so",
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	driverSpec, _, err := sentrySpec(driverSpecRaw, dataDir, "moby:vk-driver")
-	if err != nil {
-		t.Fatalf("valid custom vulkan driver spec: %v", err)
-	}
+	}, dataDir, "moby:vk-driver")
 	if got := driverSpec.Annotations[displayVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/vulkan.ad07xx.so" {
 		t.Fatalf("driver annotation = %q", got)
 	}

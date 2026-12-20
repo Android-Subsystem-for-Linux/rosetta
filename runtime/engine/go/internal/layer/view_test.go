@@ -16,10 +16,12 @@ import (
 	"github.com/moby/go-archive"
 )
 
-func buildTar(t *testing.T, entries []struct {
+type tarEntry struct {
 	hdr  tar.Header
 	body string
-}) []byte {
+}
+
+func buildTar(t *testing.T, entries []tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -94,10 +96,7 @@ func TestViewOverlayReadExportChangesAndCopyDir(t *testing.T) {
 		}
 	}
 
-	lowerTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	lowerTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "etc/passwd", Typeflag: tar.TypeReg, Mode: 0o644}, "root:x:0:0::/root:/bin/sh\nnobody:x:65534:65534::/:/sbin/nologin\n"},
 		{tar.Header{Name: "etc/motd", Typeflag: tar.TypeReg, Mode: 0o644}, "welcome\n"},
@@ -110,10 +109,7 @@ func TestViewOverlayReadExportChangesAndCopyDir(t *testing.T) {
 		t.Fatalf("Apply lower: %v", err)
 	}
 
-	upperTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	upperTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "etc/.wh.motd", Typeflag: tar.TypeReg, Mode: 0}, ""},
 		{tar.Header{Name: "etc/added.txt", Typeflag: tar.TypeReg, Mode: 0o600, Uid: 50, Gid: 60}, "upper-added"},
@@ -223,10 +219,7 @@ func TestViewArchiveAndExtractWithMountsAndOverwriteRules(t *testing.T) {
 		t.Fatalf("WriteFile ro.txt: %v", err)
 	}
 
-	lowerTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	lowerTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "sub/", Typeflag: tar.TypeDir, Mode: 0o750, Uid: 10, Gid: 20}, ""},
 		{tar.Header{Name: "sub/base.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "base"},
 		{tar.Header{Name: "sub/broken", Typeflag: tar.TypeSymlink, Linkname: "../missing/target"}, ""},
@@ -256,10 +249,7 @@ func TestViewArchiveAndExtractWithMountsAndOverwriteRules(t *testing.T) {
 
 	// Extract into lower-only dir copies up parent and applies ChownUID/GID.
 	uid, gid := 1000, 1001
-	inTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	inTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "copied.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "from-host"},
 	})
 	if err := view.ExtractToDir("/sub", false, ExtractOptions{ChownUID: &uid, ChownGID: &gid}, bytes.NewReader(inTar)); err != nil {
@@ -296,10 +286,7 @@ func TestViewArchiveAndExtractWithMountsAndOverwriteRules(t *testing.T) {
 	}
 
 	// Replacing a directory with a file fails unless AllowOverwriteDirWithFile is set.
-	dirAsFile := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	dirAsFile := buildTar(t, []tarEntry{
 		{tar.Header{Name: "sub", Typeflag: tar.TypeReg, Mode: 0o644}, "now-a-file"},
 	})
 	if err := view.ExtractToDir("/", false, ExtractOptions{AllowOverwriteDirWithFile: false}, bytes.NewReader(dirAsFile)); !errors.Is(err, errdefs.ErrInvalidArgument) {

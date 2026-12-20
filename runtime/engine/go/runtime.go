@@ -220,13 +220,13 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 	if err := configureCodec(&spec, dataDir, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := configureCamera(&spec, dataDir, shared.netPID != 0); err != nil {
+	if err := configureSingletonSocket(&spec, dataDir, shared.netPID != 0, cameraAnnotation, cameraSocketAnnotation, "camera", "camera"); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureTpm(&spec, dataDir, container, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := configureBluetooth(&spec, dataDir, shared.netPID != 0); err != nil {
+	if err := configureSingletonSocket(&spec, dataDir, shared.netPID != 0, bluetoothAnnotation, bluetoothSocketAnnotation, "bluetooth", "bt.sock"); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	return &spec, shared, nil
@@ -305,13 +305,12 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 	})
 }
 
-// displaySocketDir derives the deterministic short host directory matching
-// sys.display.DisplaySockets.socketDirectory so `<dir>/s/agent`, `<dir>/gpu`,
-// `<dir>/kms`, and `<dir>/input` stay well below Linux's 108-byte sun_path
-// limit.
-func displaySocketDir(dataDir, container string) string {
+// containerSocketDir derives the deterministic short host directory matching
+// sys.display.DisplaySockets.socketDirectory and sys.tpm.TpmPaths.socketDirectory
+// so socket paths stay well below Linux's 108-byte sun_path limit.
+func containerSocketDir(dataDir, kind, container string) string {
 	sum := sha256.Sum256([]byte(container))
-	return filepath.Join(dataDir, "run", "display", hex.EncodeToString(sum[:8]))
+	return filepath.Join(dataDir, "run", kind, hex.EncodeToString(sum[:8]))
 }
 
 func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
@@ -341,7 +340,7 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return fmt.Errorf("creating display parent directory %s: %w", parentDir, err)
 	}
-	dir := displaySocketDir(dataDir, container)
+	dir := containerSocketDir(dataDir, "display", container)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating display directory %s: %w", dir, err)
 	}
@@ -390,14 +389,6 @@ func validateVulkanDriverPath(path string) error {
 	return nil
 }
 
-// tpmSocketDir derives the deterministic short host directory matching
-// sys.tpm.TpmPaths.socketDirectory so `<dir>/tpm` stays well below Linux's
-// 108-byte sun_path limit.
-func tpmSocketDir(dataDir, container string) string {
-	sum := sha256.Sum256([]byte(container))
-	return filepath.Join(dataDir, "run", "tpm", hex.EncodeToString(sum[:8]))
-}
-
 func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
 	stateName, hasName := spec.Annotations[tpmNameAnnotation]
 	value, ok := spec.Annotations[tpmAnnotation]
@@ -425,7 +416,7 @@ func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bo
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return fmt.Errorf("creating tpm parent directory %s: %w", parentDir, err)
 	}
-	dir := tpmSocketDir(dataDir, container)
+	dir := containerSocketDir(dataDir, "tpm", container)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating tpm directory %s: %w", dir, err)
 	}
@@ -435,26 +426,31 @@ func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bo
 	return nil
 }
 
-func configureBluetooth(spec *specs.Spec, dataDir string, isSubcontainer bool) error {
-	value, ok := spec.Annotations[bluetoothAnnotation]
+func configureSingletonSocket(
+	spec *specs.Spec,
+	dataDir string,
+	isSubcontainer bool,
+	annotation, socketAnnotation, dirName, socketName string,
+) error {
+	value, ok := spec.Annotations[annotation]
 	if !ok || value == "false" {
 		return nil
 	}
 	if value != "true" {
-		return fmt.Errorf("invalid %s annotation %q", bluetoothAnnotation, value)
+		return fmt.Errorf("invalid %s annotation %q", annotation, value)
 	}
 	if isSubcontainer {
-		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", bluetoothAnnotation, errdefs.ErrNotImplemented)
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", annotation, errdefs.ErrNotImplemented)
 	}
 	if dataDir == "" {
-		return fmt.Errorf("%s requested without host data directory", bluetoothAnnotation)
+		return fmt.Errorf("%s requested without host data directory", annotation)
 	}
-	btDir := filepath.Join(dataDir, "run", "bluetooth")
-	if err := os.MkdirAll(btDir, 0o700); err != nil {
-		return fmt.Errorf("creating bluetooth directory %s: %w", btDir, err)
+	dir := filepath.Join(dataDir, "run", dirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating %s directory %s: %w", dirName, dir, err)
 	}
-	if _, ok := spec.Annotations[bluetoothSocketAnnotation]; !ok {
-		spec.Annotations[bluetoothSocketAnnotation] = filepath.Join(btDir, "bt.sock")
+	if _, ok := spec.Annotations[socketAnnotation]; !ok {
+		spec.Annotations[socketAnnotation] = filepath.Join(dir, socketName)
 	}
 	return nil
 }
@@ -605,8 +601,8 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	t.closePTY()
 	t.cleanupCheckpoint()
 	if rt.dataDir != "" {
-		_ = os.RemoveAll(displaySocketDir(rt.dataDir, t.container))
-		_ = os.RemoveAll(tpmSocketDir(rt.dataDir, t.container))
+		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "display", t.container))
+		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "tpm", t.container))
 	}
 	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
 		ContainerID: taskID,

@@ -112,13 +112,16 @@ object GoRuntime {
 
                 STATUS_CANCELED -> {
                     if (cont.isActive) {
-                        resumeFailure(CancellationException(readUtf8(data)), needsDispatch)
+                        resumeFailure(
+                            CancellationException(GoCallFrame.readUtf8(data)),
+                            needsDispatch,
+                        )
                     }
                 }
 
                 else -> {
                     if (cont.isActive) {
-                        resumeFailure(GoException(readUtf8(data)), needsDispatch)
+                        resumeFailure(GoException(GoCallFrame.readUtf8(data)), needsDispatch)
                     }
                 }
             }
@@ -212,7 +215,6 @@ object GoRuntime {
     @Volatile
     private var activeDispatcher: CallbackDispatcher? = null
 
-    private var loadingThread: Thread? = null
     private val nextCallId = AtomicLong(0L)
     private val inFlightGoCalls = ConcurrentHashMap<Long, PendingGoCall<*>>()
     private val inFlightKotlinCalls = ConcurrentHashMap<Long, CallbackSlot>()
@@ -288,10 +290,6 @@ object GoRuntime {
                         "cannot load \"$libraryName\" in the same process",
                 )
             }
-            if (loadingThread === Thread.currentThread()) {
-                throw IllegalStateException("Recursive GoRuntime.load during initialization")
-            }
-            loadingThread = Thread.currentThread()
             try {
                 val lib = NativeLibrary.getInstance(libraryName)
                 Native.register(NativeBridge::class.java, lib)
@@ -315,8 +313,6 @@ object GoRuntime {
             } catch (t: Throwable) {
                 activeDispatcher = null
                 throw t
-            } finally {
-                loadingThread = null
             }
         }
     }
@@ -326,13 +322,6 @@ object GoRuntime {
     }
 
     fun loadedLibraryName(): String? = loadedLibrary
-
-    fun readRawBytes(buf: ByteBuffer): ByteArray = GoCallFrame.readRawBytes(buf)
-
-    fun readUtf8(buf: ByteBuffer): String = GoCallFrame.readUtf8(buf)
-
-    fun directBufferAddr(buf: ByteBuffer, paramName: String): Long =
-        GoCallFrame.directBufferAddr(buf, paramName)
 
     fun registerHandle(target: Any, handleRef: AtomicLong): Runnable {
         val action = Runnable {
@@ -363,26 +352,26 @@ object GoRuntime {
         if (!cls.isInstance(obj)) {
             throw GoException("Kotlin handle $id is ${obj.javaClass.name}, expected ${cls.name}")
         }
-        return cls.cast(obj) ?: throw GoException("Unknown Kotlin handle: $id")
+        return checkNotNull(cls.cast(obj))
     }
 
     fun activeKotlinHandleCount(): Int = kotlinHandles.size
 
     fun checkSyncStatus(status: Int, frame: GoCallFrame) {
         if (status == STATUS_OK) return
-        val msg = readFramePayload(frame, ::readUtf8)
+        val msg = readFramePayload(frame, GoCallFrame::readUtf8)
         if (status == STATUS_CANCELED) throw CancellationException(msg)
         throw GoException(msg)
     }
 
     fun takeSyncBytes(status: Int, frame: GoCallFrame): ByteArray {
         checkSyncStatus(status, frame)
-        return readFramePayload(frame, ::readRawBytes)
+        return readFramePayload(frame, GoCallFrame::readRawBytes)
     }
 
     fun takeSyncString(status: Int, frame: GoCallFrame): String {
         checkSyncStatus(status, frame)
-        return readFramePayload(frame, ::readUtf8)
+        return readFramePayload(frame, GoCallFrame::readUtf8)
     }
 
     inline fun <T> takeSyncRecord(

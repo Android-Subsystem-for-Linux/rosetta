@@ -265,12 +265,12 @@ internal object NativeCallEmitter {
             TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
                 Primitive.STRING -> CodeBlock.of(
                     "{ _, __gobind_buf -> %T.readUtf8(__gobind_buf) }",
-                    index.goRuntime,
+                    index.goCallFrame,
                 )
 
                 Primitive.BYTES -> CodeBlock.of(
                     "{ _, __gobind_buf -> %T.readRawBytes(__gobind_buf) }",
-                    index.goRuntime,
+                    index.goCallFrame,
                 )
 
                 else -> throw IllegalArgumentException(
@@ -298,7 +298,7 @@ internal object NativeCallEmitter {
                 body.addStatement(
                     "val __gobind_ptr_%L = %T.directBufferAddr(%N, %S)",
                     idx,
-                    index.goRuntime,
+                    index.goCallFrame,
                     param.kotlinName,
                     param.kotlinName,
                 )
@@ -371,8 +371,6 @@ internal object NativeCallEmitter {
                         writerName = "__gobind_w",
                         valueCode = CodeBlock.of("%N", param.kotlinName),
                         ref = param.type,
-                        index = index,
-                        cloneHandle = false,
                     ),
                 )
             }

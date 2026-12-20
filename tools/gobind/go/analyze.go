@@ -35,7 +35,6 @@ type analyzer struct {
 	anns      map[string]*pkgAnnotations
 	typeKinds map[typeKey]symbolKind
 	ifaces    map[typeKey]*irpb.Interface
-	records   map[typeKey]*irpb.Record
 }
 
 func analyzeModule(fset *token.FileSet, cfg analyzeConfig, rawInputs []packageInput) (*irpb.Module, error) {
@@ -69,7 +68,6 @@ func analyzeModule(fset *token.FileSet, cfg analyzeConfig, rawInputs []packageIn
 		anns:      map[string]*pkgAnnotations{},
 		typeKinds: map[typeKey]symbolKind{},
 		ifaces:    map[typeKey]*irpb.Interface{},
-		records:   map[typeKey]*irpb.Record{},
 	}
 	return a.run()
 }
@@ -98,9 +96,6 @@ func (a *analyzer) run() (*irpb.Module, error) {
 		mod.Packages = append(mod.Packages, irPkg)
 	}
 
-	if err := a.checkRecordCycles(); err != nil {
-		return nil, err
-	}
 	a.propagateInterfaceDirections(mod)
 	assignMethodIDs(mod)
 	return mod, nil
@@ -180,7 +175,6 @@ func (a *analyzer) buildPackage(in packageInput) (*irpb.Package, error) {
 	for _, name := range sortedKeys(ann.types) {
 		meta := ann.types[name]
 		named := in.pkg.Scope().Lookup(name).(*types.TypeName).Type().(*types.Named)
-		key := typeKey{importPath: in.pkg.Path(), name: name}
 
 		switch meta.kind {
 		case kindRecord:
@@ -189,7 +183,6 @@ func (a *analyzer) buildPackage(in packageInput) (*irpb.Package, error) {
 				return nil, err
 			}
 			irPkg.Records = append(irPkg.Records, rec)
-			a.records[key] = rec
 		case kindObject:
 			handle, err := a.buildHandle(in.pkg.Path(), name, meta, named, ann)
 			if err != nil {
@@ -202,7 +195,7 @@ func (a *analyzer) buildPackage(in packageInput) (*irpb.Package, error) {
 				return nil, err
 			}
 			irPkg.Interfaces = append(irPkg.Interfaces, iface)
-			a.ifaces[key] = iface
+			a.ifaces[typeKey{importPath: in.pkg.Path(), name: name}] = iface
 		}
 	}
 

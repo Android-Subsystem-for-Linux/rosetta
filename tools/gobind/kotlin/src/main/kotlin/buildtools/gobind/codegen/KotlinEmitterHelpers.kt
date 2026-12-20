@@ -423,69 +423,47 @@ object KotlinEmitterHelpers {
                 throw IllegalArgumentException("Not a scalar type: ${ref.kindCase}")
         }
 
-    fun encodeBufferValue(
-        writerName: String,
-        valueCode: CodeBlock,
-        ref: TypeRef,
-        index: ModuleIndex,
-        cloneHandle: Boolean,
-    ): CodeBlock = when (ref.kindCase) {
-        TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
-            Primitive.BOOL -> CodeBlock.of("%N.writeBool(%L)\n", writerName, valueCode)
+    fun encodeBufferValue(writerName: String, valueCode: CodeBlock, ref: TypeRef): CodeBlock =
+        when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.BOOL -> CodeBlock.of("%N.writeBool(%L)\n", writerName, valueCode)
 
-            Primitive.INT32 -> CodeBlock.of("%N.writeInt32(%L)\n", writerName, valueCode)
+                Primitive.INT32 -> CodeBlock.of("%N.writeInt32(%L)\n", writerName, valueCode)
 
-            Primitive.UINT32 -> CodeBlock.of("%N.writeInt32((%L).toInt())\n", writerName, valueCode)
-
-            Primitive.INT64 -> CodeBlock.of("%N.writeInt64(%L)\n", writerName, valueCode)
-
-            Primitive.UINT64 -> CodeBlock.of(
-                "%N.writeInt64((%L).toLong())\n",
-                writerName,
-                valueCode,
-            )
-
-            Primitive.FLOAT32 -> CodeBlock.of("%N.writeFloat32(%L)\n", writerName, valueCode)
-
-            Primitive.FLOAT64 -> CodeBlock.of("%N.writeFloat64(%L)\n", writerName, valueCode)
-
-            Primitive.STRING -> CodeBlock.of("%N.writeString(%L)\n", writerName, valueCode)
-
-            Primitive.BYTES -> CodeBlock.of("%N.writeBytes(%L)\n", writerName, valueCode)
-
-            Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null ->
-                throw IllegalArgumentException("Unsupported primitive: ${ref.primitive}")
-        }
-
-        TypeRef.KindCase.RECORD -> CodeBlock.of("(%L).encodeTo(%N)\n", valueCode, writerName)
-
-        TypeRef.KindCase.HANDLE -> if (cloneHandle) {
-            CodeBlock.builder()
-                .beginControlFlow("try")
-                .addStatement(
-                    "%N.writeInt64(%T.cloneHandle((%L).borrowHandle()))",
+                Primitive.UINT32 -> CodeBlock.of(
+                    "%N.writeInt32((%L).toInt())\n",
                     writerName,
-                    index.goRuntime,
                     valueCode,
                 )
-                .nextControlFlow("finally")
-                .addStatement("%T.reachabilityFence(%L)", REFERENCE, valueCode)
-                .endControlFlow()
-                .build()
-        } else {
-            CodeBlock.of("%N.writeInt64((%L).borrowHandle())\n", writerName, valueCode)
+
+                Primitive.INT64 -> CodeBlock.of("%N.writeInt64(%L)\n", writerName, valueCode)
+
+                Primitive.UINT64 -> CodeBlock.of(
+                    "%N.writeInt64((%L).toLong())\n",
+                    writerName,
+                    valueCode,
+                )
+
+                Primitive.FLOAT32 -> CodeBlock.of("%N.writeFloat32(%L)\n", writerName, valueCode)
+
+                Primitive.FLOAT64 -> CodeBlock.of("%N.writeFloat64(%L)\n", writerName, valueCode)
+
+                Primitive.STRING -> CodeBlock.of("%N.writeString(%L)\n", writerName, valueCode)
+
+                Primitive.BYTES -> CodeBlock.of("%N.writeBytes(%L)\n", writerName, valueCode)
+
+                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null ->
+                    throw IllegalArgumentException("Unsupported primitive: ${ref.primitive}")
+            }
+
+            TypeRef.KindCase.RECORD -> CodeBlock.of("(%L).encodeTo(%N)\n", valueCode, writerName)
+
+            TypeRef.KindCase.HANDLE,
+            TypeRef.KindCase.IFACE,
+            TypeRef.KindCase.KIND_NOT_SET,
+            null,
+            -> throw IllegalArgumentException("Not a wire buffer kind: ${ref.kindCase}")
         }
-
-        TypeRef.KindCase.IFACE -> CodeBlock.of(
-            "%N.writeInt64(%T.insertKotlinHandle(%L))\n",
-            writerName,
-            index.goRuntime,
-            valueCode,
-        )
-
-        TypeRef.KindCase.KIND_NOT_SET, null ->
-            throw IllegalArgumentException("Unset TypeRef kind")
-    }
 
     fun decodeBufferExpr(readerExpr: CodeBlock, ref: TypeRef, index: ModuleIndex): CodeBlock =
         when (ref.kindCase) {

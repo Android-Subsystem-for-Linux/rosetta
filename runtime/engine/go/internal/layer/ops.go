@@ -279,26 +279,13 @@ func (v *View) Mkdir(containerPath string, mode os.FileMode, makeParents bool, o
 		return err
 	}
 
-	var hadWhiteout bool
-	if parentMount == nil {
-		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err == nil {
-			hadWhiteout = true
-		} else if !errors.Is(err, unix.ENOENT) {
-			return mapHostErr(err)
-		}
-	}
 	uid, gid := ownerIDs(owner)
 	perm := fileModeToUnixPerm(mode)
-	created, err := parentDir.Mkdir(base, uint32(perm), uid, gid)
+	created, err := mkdirInUpper(parentDir, parentMount, base, uint32(perm), uid, gid, false)
 	if err != nil {
-		return mapHostErr(err)
+		return err
 	}
 	defer created.Close()
-	if hadWhiteout {
-		if err := created.SetXattr(OpaqueXattr, "y", 0); err != nil {
-			return err
-		}
-	}
 	return applyModeAndMtime(created, perm, false, mtime)
 }
 
@@ -329,10 +316,8 @@ func (v *View) Mkfile(containerPath string, data []byte, mode os.FileMode, owner
 	if err := parentDir.RemoveAll(base); err != nil {
 		return mapHostErr(err)
 	}
-	if parentMount == nil {
-		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-			return mapHostErr(err)
-		}
+	if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {
+		return err
 	}
 	uid, gid := ownerIDs(owner)
 	file, fd, err := parentDir.Create(base, unix.O_WRONLY, 0o600, uid, gid)
@@ -380,10 +365,8 @@ func (v *View) Symlink(oldpath, newpath string, owner *Owner, mtime *time.Time) 
 	defer parentDir.Close()
 
 	base := path.Base(cleanPath)
-	if parentMount == nil {
-		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-			return mapHostErr(err)
-		}
+	if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {
+		return err
 	}
 	uid, gid := ownerIDs(owner)
 	link, err := parentDir.Symlink(base, oldpath, uid, gid)

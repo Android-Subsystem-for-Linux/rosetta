@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +61,7 @@ func (v *View) ExtractToDir(containerDir string, readonlyRootfs bool, opts Extra
 			return fmt.Errorf("extracting %q: %w", hdr.Name, err)
 		}
 	}
-	return ex.finishDirs()
+	return ex.v.finishDirs(ex.dirs, ex.readonlyRootfs)
 }
 
 func (v *View) checkWritable(m *Mount, readonlyRootfs bool) error {
@@ -76,11 +75,6 @@ func (v *View) checkWritable(m *Mount, readonlyRootfs bool) error {
 		return fmt.Errorf("container rootfs is marked read-only: %w", errdefs.ErrInvalidArgument)
 	}
 	return nil
-}
-
-type deferredDir struct {
-	targetPath string
-	hdr        *tar.Header
 }
 
 type viewExtractor struct {
@@ -171,8 +165,7 @@ func (e *viewExtractor) mergeExistingDir(parentDir *decorfs.HostFile, parentMoun
 	if err := setXattrs(dir, hdr); err != nil {
 		return err
 	}
-	h := *hdr
-	e.dirs = append(e.dirs, deferredDir{targetPath: fullTarget, hdr: &h})
+	e.dirs = append(e.dirs, deferredDirFromHeader(fullTarget, hdr))
 	return nil
 }
 
@@ -181,42 +174,25 @@ func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mo
 		return mapHostErr(err)
 	}
 	if existingIsDir && hdr.Typeflag != tar.TypeDir {
-		prefix := fullTarget + "/"
-		e.dirs = slices.DeleteFunc(e.dirs, func(d deferredDir) bool {
-			return d.targetPath == fullTarget || strings.HasPrefix(d.targetPath, prefix)
-		})
-	}
-	var needOpaque bool
-	if parentMount == nil {
-		if err := parentDir.Unlink(whiteoutPrefix+base, 0); err == nil {
-			needOpaque = true
-		} else if !errors.Is(err, unix.ENOENT) {
-			return mapHostErr(err)
-		}
-		if hdr.Typeflag == tar.TypeDir && existed && !existingIsDir {
-			needOpaque = true
-		}
+		e.dirs = pruneDeferredDirs(e.dirs, fullTarget)
 	}
 
 	switch hdr.Typeflag {
 	case tar.TypeDir:
-		file, err := parentDir.Mkdir(base, 0o700, uid, gid)
+		file, err := mkdirInUpper(parentDir, parentMount, base, 0o700, uid, gid, existed && !existingIsDir)
 		if err != nil {
-			return mapHostErr(err)
+			return err
 		}
 		defer file.Close()
-		if needOpaque {
-			if err := file.SetXattr(OpaqueXattr, "y", 0); err != nil {
-				return err
-			}
-		}
 		if err := setXattrs(file, hdr); err != nil {
 			return err
 		}
-		h := *hdr
-		e.dirs = append(e.dirs, deferredDir{targetPath: fullTarget, hdr: &h})
+		e.dirs = append(e.dirs, deferredDirFromHeader(fullTarget, hdr))
 		return nil
 	case tar.TypeLink:
+		if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {
+			return err
+		}
 		linkTargetPath := path.Join(e.destPath, clean(hdr.Linkname))
 		targetFile, linkErr := e.openWritableFile(linkTargetPath)
 		if linkErr != nil {
@@ -230,6 +206,9 @@ func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mo
 		file.Close()
 		return nil
 	default:
+		if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {
+			return err
+		}
 		return createNonDirEntry(parentDir, base, fullTarget, hdr, uid, gid, r, mapHostErr)
 	}
 }
@@ -285,8 +264,8 @@ func (e *viewExtractor) copyUpFile(node *resolvedNode) (*decorfs.HostFile, error
 		return nil, fmt.Errorf("cannot copy up %s across mount boundary: %w", node.path, errdefs.ErrInvalidArgument)
 	}
 	targetBase := path.Base(node.path)
-	if err := targetParent.Unlink(whiteoutPrefix+targetBase, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-		return nil, mapHostErr(err)
+	if _, err := removeWhiteout(targetParent, nil, targetBase); err != nil {
+		return nil, err
 	}
 	fileType := uint32(node.stat.Mode) & unix.S_IFMT
 	perm := node.stat.Mode & 0o7777
@@ -359,29 +338,14 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 		if err != nil {
 			return nil, nil, "", err
 		}
-		var hadWhiteout bool
-		if parentMount == nil {
-			if unlinkErr := parent.Unlink(whiteoutPrefix+seg, 0); unlinkErr == nil {
-				hadWhiteout = true
-			} else if !errors.Is(unlinkErr, unix.ENOENT) {
-				parent.Close()
-				return nil, nil, "", mapHostErr(unlinkErr)
-			}
-		}
 		var uid, gid uint32
 		if owner != nil {
 			uid, gid = owner.UID, owner.GID
 		}
-		created, err := parent.Mkdir(seg, 0o755, uid, gid)
+		created, err := mkdirInUpper(parent, parentMount, seg, 0o755, uid, gid, false)
 		parent.Close()
 		if err != nil {
-			return nil, nil, "", mapHostErr(err)
-		}
-		if hadWhiteout {
-			if xerr := created.SetXattr(OpaqueXattr, "y", 0); xerr != nil {
-				created.Close()
-				return nil, nil, "", xerr
-			}
+			return nil, nil, "", err
 		}
 		if mtime != nil {
 			ts := timestamp(*mtime)
@@ -439,14 +403,7 @@ func (v *View) openOrCopyUpDir(cleanPath string, readonlyRootfs bool) (*decorfs.
 				uid, gid = lower.stat.Uid, lower.stat.Gid
 				lower.close()
 			}
-			var hadWhiteout bool
-			if uerr := cur.Unlink(whiteoutPrefix+seg, 0); uerr == nil {
-				hadWhiteout = true
-			}
-			next, err = cur.Mkdir(seg, mode, uid, gid)
-			if err == nil && hadWhiteout {
-				err = next.SetXattr(OpaqueXattr, "y", 0)
-			}
+			next, err = mkdirInUpper(cur, nil, seg, mode, uid, gid, false)
 		}
 		cur.Close()
 		if err != nil {
@@ -457,17 +414,51 @@ func (v *View) openOrCopyUpDir(cleanPath string, readonlyRootfs bool) (*decorfs.
 	return cur, nil, nil
 }
 
-func (e *viewExtractor) finishDirs() error {
-	for _, d := range slices.Backward(e.dirs) {
-		dir, _, err := e.v.openOrCopyUpDir(d.targetPath, e.readonlyRootfs)
-		if err != nil {
-			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
-		}
-		err = setModeAndTimes(dir, d.hdr)
-		dir.Close()
-		if err != nil {
-			return fmt.Errorf("finalizing directory %s: %w", d.targetPath, err)
+// removeWhiteout unlinks any OCI whiteout for name in parent when writing into
+// the overlay upper layer (mount == nil) and reports whether one was removed.
+func removeWhiteout(parent *decorfs.HostFile, mount *Mount, name string) (bool, error) {
+	if mount != nil {
+		return false, nil
+	}
+	err := parent.Unlink(whiteoutPrefix+name, 0)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	return false, mapHostErr(err)
+}
+
+// mkdirInUpper removes any overlay whiteout for name, creates the directory,
+// and marks it opaque when replacing a whiteout or an existing non-directory.
+func mkdirInUpper(
+	parent *decorfs.HostFile,
+	mount *Mount,
+	name string,
+	mode, uid, gid uint32,
+	forceOpaque bool,
+) (*decorfs.HostFile, error) {
+	hadWhiteout, err := removeWhiteout(parent, mount, name)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := parent.Mkdir(name, mode, uid, gid)
+	if err != nil {
+		return nil, mapHostErr(err)
+	}
+	if hadWhiteout || (mount == nil && forceOpaque) {
+		if err := dir.SetXattr(OpaqueXattr, "y", 0); err != nil {
+			dir.Close()
+			return nil, err
 		}
 	}
-	return nil
+	return dir, nil
+}
+
+func (v *View) finishDirs(dirs []deferredDir, readonlyRootfs bool) error {
+	return finishDeferredDirs(dirs, func(p string) (*decorfs.HostFile, bool, error) {
+		dir, _, err := v.openOrCopyUpDir(p, readonlyRootfs)
+		return dir, true, err
+	})
 }

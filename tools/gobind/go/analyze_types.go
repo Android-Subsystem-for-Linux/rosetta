@@ -314,48 +314,6 @@ func (a *analyzer) resolveTypeRef(desc string, t types.Type) (*irpb.TypeRef, err
 	return nil, fmt.Errorf("%s: unsupported type %s", desc, t)
 }
 
-func (a *analyzer) checkRecordCycles() error {
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := map[typeKey]int{}
-	var visit func(key typeKey) error
-	visit = func(key typeKey) error {
-		switch state[key] {
-		case visiting:
-			return fmt.Errorf("cyclic //gobind:record definition involving %s.%s", key.importPath, key.name)
-		case visited:
-			return nil
-		}
-		state[key] = visiting
-		rec := a.records[key]
-		for _, f := range rec.Fields {
-			if sub, ok := f.Type.Kind.(*irpb.TypeRef_Record); ok {
-				next := typeKey{importPath: sub.Record.GoImportPath, name: sub.Record.GoName}
-				if err := visit(next); err != nil {
-					return err
-				}
-			}
-		}
-		state[key] = visited
-		return nil
-	}
-
-	keys := make([]typeKey, 0, len(a.records))
-	for k := range a.records {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, compareTypeKey)
-	for _, k := range keys {
-		if err := visit(k); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func isContextType(t types.Type) bool {
 	named, ok := t.(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
@@ -405,11 +363,4 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	slices.Sort(keys)
 	return keys
-}
-
-func compareTypeKey(a, b typeKey) int {
-	if c := cmp.Compare(a.importPath, b.importPath); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.name, b.name)
 }

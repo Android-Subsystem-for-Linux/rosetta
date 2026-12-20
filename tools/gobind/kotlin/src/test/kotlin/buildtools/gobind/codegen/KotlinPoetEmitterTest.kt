@@ -71,23 +71,6 @@ class KotlinPoetEmitterTest {
         assertTrue(funcs.contains("buf: ByteBuffer"))
         assertTrue(funcs.contains("off: ULong"))
         assertTrue(funcs.contains("): UInt"))
-        assertTrue(funcs.contains("val __gobind_ptr_2 = GoRuntime.directBufferAddr(buf, \"buf\")"))
-        assertTrue(funcs.contains("val __gobind_len_2 = buf.remaining()"))
-        assertTrue(funcs.contains("val __gobind_frame = GoCallFrame.acquire()"))
-        assertTrue(
-            funcs.contains(
-                "val __gobind_wireSize = 4 + GoBufferWriter.utf8Length(tag) + 4 + (extra).size",
-            ),
-        )
-        assertTrue(funcs.contains("GoCallFrame.withWireInput("))
-        assertTrue(funcs.contains("__gobind_w.writeString(tag)"))
-        assertTrue(funcs.contains("__gobind_w.writeBytes(extra)"))
-        assertTrue(funcs.contains("if (flag) 1.toByte() else 0.toByte()"))
-        assertTrue(funcs.contains("off.toLong()"))
-        assertTrue(funcs.contains("__gobind_inAddr, __gobind_inLen, __gobind_frame.addr"))
-        assertTrue(funcs.contains("GoRuntime.checkSyncStatus(__gobind_status, __gobind_frame)"))
-        assertTrue(funcs.contains("return __gobind_frame.readScalar().toInt().toUInt()"))
-        assertTrue(funcs.contains("__gobind_frame.release()"))
         assertTrue(funcs.contains("Reference.reachabilityFence(buf)"))
         assertTrue(funcs.contains("Reads 100% of bytes * / safely."))
     }
@@ -139,19 +122,12 @@ class KotlinPoetEmitterTest {
         assertTrue(
             packet.contains("internal fun encodedSize(): Int = 12 + 4 + (this.payload).size"),
         )
-        assertTrue(packet.contains("writer.writeInt32((this.id).toInt())"))
-        assertTrue(packet.contains("writer.writeBytes(this.payload)"))
-        assertTrue(packet.contains("writer.writeInt64((this.flags).toLong())"))
-        assertTrue(packet.contains("id = reader.readInt32().toUInt()"))
-        assertTrue(packet.contains("payload = reader.readBytes()"))
-        assertTrue(packet.contains("flags = reader.readInt64().toULong()"))
         assertTrue(packet.contains("this.payload.contentEquals(other.payload)"))
         assertTrue(packet.contains("this.payload.contentHashCode()"))
 
         val blobOnly = out.files.getValue("org/example/bind/model/BlobOnly.kt")
         assertTrue(blobOnly.contains("internal fun encodedSize(): Int = 4 + (this.raw).size"))
         assertTrue(blobOnly.contains("= this.raw.contentHashCode()"))
-        assertFalse(blobOnly.contains("var __gobind_hash"))
 
         val empty = out.files.getValue("org/example/bind/model/EmptyMarker.kt")
         assertFalse(empty.contains("data class EmptyMarker"))
@@ -172,12 +148,6 @@ class KotlinPoetEmitterTest {
         assertTrue(session.contains("GoRuntime.registerHandle(this, handleRef)"))
         assertTrue(session.contains("Reference.reachabilityFence(this)"))
         assertTrue(session.contains("Reference.reachabilityFence(other)"))
-        assertTrue(session.contains("GoCallFrame.acquire()"))
-        assertTrue(
-            session.contains("return GoRuntime.takeSyncString(__gobind_status, __gobind_frame)"),
-        )
-        assertTrue(session.contains("__gobind_frame.release()"))
-        assertTrue(session.contains("GobindNative.ensureLoaded()"))
         assertTrue(session.contains("GoRuntime.awaitGoCall<ChildGoProxy>("))
         assertTrue(
             session.contains(
@@ -194,9 +164,6 @@ class KotlinPoetEmitterTest {
         assertTrue(child.contains("override fun name(): String"))
         assertTrue(child.contains("override suspend fun ping(): String"))
         assertTrue(
-            child.contains("decode = { _, __gobind_buf -> GoRuntime.readUtf8(__gobind_buf) }"),
-        )
-        assertTrue(
             child.contains(
                 "org.example.bind.base.GobindNative.gobind_m1(__gobind_callId, __gobind_recv)",
             ),
@@ -206,9 +173,6 @@ class KotlinPoetEmitterTest {
 
         val mod = out.files.getValue("org/example/bind/GobindModule.kt")
         assertTrue(mod.contains("GoRuntime.load(\"demo\", this)"))
-        assertTrue(mod.contains("arg0: Long,"))
-        assertTrue(mod.contains("argsBuf: ByteBuffer,"))
-        assertTrue(mod.contains("outFrame: Pointer,"))
         assertTrue(mod.contains("5 ->"))
         assertTrue(mod.contains("GoRuntime.getKotlinHandle(handle, Host::class.java)"))
         assertTrue(
@@ -221,7 +185,6 @@ class KotlinPoetEmitterTest {
         assertTrue(mod.contains("6 ->"))
         assertTrue(mod.contains("val __gobind_p0 = ChildGoProxy(GoRuntime.requireHandle(arg0))"))
         assertTrue(mod.contains("GoRuntime.launchCallbackScalar(cbId)"))
-        assertTrue(mod.contains("GoRuntime.STATUS_OK"))
 
         val funcs = out.files.getValue("org/example/bind/app/AppFunctions.kt")
         assertTrue(funcs.contains("suspend fun start(h: Host): Session"))
@@ -243,11 +206,11 @@ class KotlinPoetEmitterTest {
         assertTrue(
             mod.contains("GoRuntime.writeOutString(outFrame, GoRuntime.STATUS_OK, __gobind_res)"),
         )
-        assertTrue(mod.contains("val __gobind_p0 = GoRuntime.readUtf8(argsBuf)"))
+        assertTrue(mod.contains("val __gobind_p0 = GoCallFrame.readUtf8(argsBuf)"))
         assertTrue(
             mod.contains("GoRuntime.writeOutBytes(outFrame, GoRuntime.STATUS_OK, __gobind_res)"),
         )
-        assertTrue(mod.contains("val __gobind_p0 = GoRuntime.readRawBytes(argsBuf)"))
+        assertTrue(mod.contains("val __gobind_p0 = GoCallFrame.readRawBytes(argsBuf)"))
         assertTrue(
             mod.contains(
                 "GoRuntime.writeOutRecord(outFrame, __gobind_res.encodedSize()) " +

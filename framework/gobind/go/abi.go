@@ -23,6 +23,8 @@ const (
 	FrameSize       int   = 4096
 	FrameHeaderSize int   = 16
 	FrameInlineCap  int   = FrameSize - FrameHeaderSize // 4080
+
+	callbacksUninitializedMsg = "gobind: callbacks not initialized"
 )
 
 var (
@@ -96,6 +98,15 @@ func WriteFrameScalar(frame unsafe.Pointer, val int64) int32 {
 
 // WriteFrameBytes writes data inline when len(data) <= FrameInlineCap or via C.malloc otherwise.
 func WriteFrameBytes(frame unsafe.Pointer, status int32, data []byte) int32 {
+	return writeFrame(frame, status, data)
+}
+
+// WriteFrameString writes s into frame without allocating an intermediate []byte.
+func WriteFrameString(frame unsafe.Pointer, status int32, s string) int32 {
+	return writeFrame(frame, status, s)
+}
+
+func writeFrame[T ~[]byte | ~string](frame unsafe.Pointer, status int32, data T) int32 {
 	n := len(data)
 	if n == 0 {
 		writeFrameHeader(frame, 0, nil)
@@ -108,24 +119,6 @@ func WriteFrameBytes(frame unsafe.Pointer, status int32, data []byte) int32 {
 	}
 	cPtr := mallocOrPanic(n)
 	copy(unsafe.Slice((*byte)(cPtr), n), data)
-	writeFrameHeader(frame, int64(n), cPtr)
-	return status
-}
-
-// WriteFrameString writes s into frame without allocating an intermediate []byte.
-func WriteFrameString(frame unsafe.Pointer, status int32, s string) int32 {
-	n := len(s)
-	if n == 0 {
-		writeFrameHeader(frame, 0, nil)
-		return status
-	}
-	if n <= FrameInlineCap {
-		copy(unsafe.Slice((*byte)(unsafe.Add(frame, FrameHeaderSize)), n), s)
-		writeFrameHeader(frame, int64(n), nil)
-		return status
-	}
-	cPtr := mallocOrPanic(n)
-	copy(unsafe.Slice((*byte)(cPtr), n), s)
 	writeFrameHeader(frame, int64(n), cPtr)
 	return status
 }
@@ -223,20 +216,18 @@ func DropKotlinHandle(handle int64) {
 	C.gobind_call_drop_kt(C.uintptr_t(fn), C.int64_t(handle))
 }
 
-// InvokeKotlinSyncScalar calls a synchronous Kotlin callback expecting a 64-bit scalar or void result.
-func InvokeKotlinSyncScalar(
+func invokeKotlinSyncFrame(
 	methodID int32,
 	handle int64,
 	arg0 int64,
 	argsPtr unsafe.Pointer,
 	argsLen int32,
-) (int32, int64, string) {
+) (int32, *[FrameSize]byte) {
 	fn := invokeKtSyncFn.Load()
 	if fn == 0 {
-		return StatusError, 0, "gobind: callbacks not initialized"
+		return StatusError, nil
 	}
 	frame := acquireFrame()
-	defer releaseFrame(frame)
 	rc := int32(C.gobind_call_invoke_kt_sync(
 		C.uintptr_t(fn),
 		C.int32_t(methodID),
@@ -246,6 +237,22 @@ func InvokeKotlinSyncScalar(
 		C.int32_t(argsLen),
 		unsafe.Pointer(&frame[0]),
 	))
+	return rc, frame
+}
+
+// InvokeKotlinSyncScalar calls a synchronous Kotlin callback expecting a 64-bit scalar or void result.
+func InvokeKotlinSyncScalar(
+	methodID int32,
+	handle int64,
+	arg0 int64,
+	argsPtr unsafe.Pointer,
+	argsLen int32,
+) (int32, int64, string) {
+	rc, frame := invokeKotlinSyncFrame(methodID, handle, arg0, argsPtr, argsLen)
+	if frame == nil {
+		return StatusError, 0, callbacksUninitializedMsg
+	}
+	defer releaseFrame(frame)
 	if rc == StatusOK {
 		return StatusOK, int64(binary.NativeEndian.Uint64(frame[:8])), ""
 	}
@@ -260,21 +267,11 @@ func InvokeKotlinSyncBytes(
 	argsPtr unsafe.Pointer,
 	argsLen int32,
 ) (int32, []byte) {
-	fn := invokeKtSyncFn.Load()
-	if fn == 0 {
-		return StatusError, []byte("gobind: callbacks not initialized")
+	rc, frame := invokeKotlinSyncFrame(methodID, handle, arg0, argsPtr, argsLen)
+	if frame == nil {
+		return StatusError, []byte(callbacksUninitializedMsg)
 	}
-	frame := acquireFrame()
 	defer releaseFrame(frame)
-	rc := int32(C.gobind_call_invoke_kt_sync(
-		C.uintptr_t(fn),
-		C.int32_t(methodID),
-		C.int64_t(handle),
-		C.int64_t(arg0),
-		argsPtr,
-		C.int32_t(argsLen),
-		unsafe.Pointer(&frame[0]),
-	))
 	return rc, takeFrameBytes(frame)
 }
 
@@ -286,21 +283,11 @@ func InvokeKotlinSyncString(
 	argsPtr unsafe.Pointer,
 	argsLen int32,
 ) (int32, string) {
-	fn := invokeKtSyncFn.Load()
-	if fn == 0 {
-		return StatusError, "gobind: callbacks not initialized"
+	rc, frame := invokeKotlinSyncFrame(methodID, handle, arg0, argsPtr, argsLen)
+	if frame == nil {
+		return StatusError, callbacksUninitializedMsg
 	}
-	frame := acquireFrame()
 	defer releaseFrame(frame)
-	rc := int32(C.gobind_call_invoke_kt_sync(
-		C.uintptr_t(fn),
-		C.int32_t(methodID),
-		C.int64_t(handle),
-		C.int64_t(arg0),
-		argsPtr,
-		C.int32_t(argsLen),
-		unsafe.Pointer(&frame[0]),
-	))
 	return rc, takeFrameString(frame)
 }
 
@@ -315,7 +302,7 @@ func InvokeKotlinAsync(
 ) error {
 	fn := invokeKtAsyncFn.Load()
 	if fn == 0 {
-		return errors.New("gobind: callbacks not initialized")
+		return errors.New(callbacksUninitializedMsg)
 	}
 	frame := acquireFrame()
 	defer releaseFrame(frame)
@@ -368,37 +355,34 @@ func readFrameHeader(frame unsafe.Pointer) (int64, unsafe.Pointer) {
 	return valOrLen, heapPtr
 }
 
-func takeFrameBytes(frame *[FrameSize]byte) []byte {
+func takeFramePayload(frame *[FrameSize]byte) (payload []byte, heapPtr unsafe.Pointer) {
 	n, heapPtr := readFrameHeader(unsafe.Pointer(frame))
-	if heapPtr != nil {
-		var out []byte
-		if n > 0 {
-			out = make([]byte, int(n))
-			copy(out, unsafe.Slice((*byte)(heapPtr), int(n)))
-		}
-		C.free(heapPtr)
-		return out
-	}
 	if n <= 0 {
-		return nil
+		return nil, heapPtr
 	}
-	out := make([]byte, int(n))
-	copy(out, frame[FrameHeaderSize:FrameHeaderSize+int(n)])
+	if heapPtr != nil {
+		return unsafe.Slice((*byte)(heapPtr), int(n)), heapPtr
+	}
+	return frame[FrameHeaderSize : FrameHeaderSize+int(n)], nil
+}
+
+func takeFrameBytes(frame *[FrameSize]byte) []byte {
+	src, heapPtr := takeFramePayload(frame)
+	var out []byte
+	if len(src) > 0 {
+		out = make([]byte, len(src))
+		copy(out, src)
+	}
+	Free(heapPtr)
 	return out
 }
 
 func takeFrameString(frame *[FrameSize]byte) string {
-	n, heapPtr := readFrameHeader(unsafe.Pointer(frame))
-	if heapPtr != nil {
-		var s string
-		if n > 0 {
-			s = string(unsafe.Slice((*byte)(heapPtr), int(n)))
-		}
-		C.free(heapPtr)
-		return s
+	src, heapPtr := takeFramePayload(frame)
+	var s string
+	if len(src) > 0 {
+		s = string(src)
 	}
-	if n <= 0 {
-		return ""
-	}
-	return string(frame[FrameHeaderSize : FrameHeaderSize+int(n)])
+	Free(heapPtr)
+	return s
 }

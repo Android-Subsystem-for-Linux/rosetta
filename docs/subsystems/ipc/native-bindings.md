@@ -65,7 +65,7 @@ flowchart LR
 | `//gobind:export` | 顶层函数、`interface` | Kotlin 顶层函数（带 `ctx context.Context` 则为 `suspend fun`）；Kotlin `interface`（按方向分析决定 Go 代理或 Kotlin 回调分派） |
 | `//gobind:object` | 有状态 `struct`（须 `*T` 传/返） | `class Foo : AutoCloseable`（`AtomicLong` 单调句柄、`Reference.reachabilityFence` 防并发回收、`close()` 同步释放） |
 | `//gobind:record` | 纯值 `struct`（须值 `T` 传/返） | 纯 Kotlin `data class`（含 `encodedSize()`，经原生字节序 `GoCallFrame` 一次按值传递，含 `ByteArray` 字段自动生成 `equals`/`hashCode`） |
-| `//gobind:direct <param>` | 仅同步顶层函数或 `object` 方法的 `[]byte` 入参（禁用于异步 `ctx`、返回值、`record` 与 `interface`） | 映射为 `java.nio.ByteBuffer`；校验 `isDirect && !isReadOnly` 后经 `GoRuntime.directBufferAddr` 传裸 `Long` 地址 → Go `unsafe.Slice` 零拷贝传递（`remaining() == 0` 传 `0L` 安全放行 `allocateDirect(0)`） |
+| `//gobind:direct <param>` | 仅同步顶层函数或 `object` 方法的 `[]byte` 入参（禁用于异步 `ctx`、返回值、`record` 与 `interface`） | 映射为 `java.nio.ByteBuffer`；校验 `isDirect && !isReadOnly` 后经 `GoCallFrame.directBufferAddr` 传裸 `Long` 地址 → Go `unsafe.Slice` 零拷贝传递（`remaining() == 0` 传 `0L` 安全放行 `allocateDirect(0)`） |
 
 ### 共享运行时、多 Go 工种拆分与 `SystemCleaner`
 
@@ -87,7 +87,7 @@ flowchart LR
 | Kotlin → Go 异步调用（`ctx`） | 入口直接返回 `void*`（`0L` 表示成功，极罕见同步校验错误返回长度前缀错误块保 `\u0000`，**零 `LongArray(3)`**）；wire 入参借帧严控在 `start` 同步闭包内，挂起前 100% 归还池槽；完成回调 `onGoCallDone` 经 `scalar: Long` 寄存器直返标量/句柄，`String`/`[]byte` 零拷贝直传裸指针，`Record` 经 `sync.Pool` 池化缓冲编码并由 Kotlin `wrapNativeBuffer` 原地解码 |
 | Go → Kotlin 同步/异步回调 | 0 参/单标量参直走 `arg0: Long` 寄存器，单 `string`/`[]byte` 直传 `unsafe.StringData`/`unsafe.SliceData` 裸指针，多参/Record 借用 Go `sync.Pool` `*[4096]byte` 帧；同步回调输出借用 `sync.Pool` 帧（≤ 4080 B Kotlin 原地写回，**0 反向 `gobind_alloc`**，> 4080 B 走 `gobind_alloc` + Go `C.free`）；异步完成 `gobind_complete_kotlin_call` 标量/句柄直走 `scalar` 寄存器 |
 
-双向 `context.Context` ↔ `suspend` 协程与传输层遵守七条安全不变量（由 `//tests/gobind/kotlin:gobind_jna_integration_test` 15 项真实 JVM ↔ Go `.so`/`.dylib` 宿主集成测试、`go_runtime_unloaded_test`、`//framework/gobind/kotlin:{go_buffer_test,go_runtime_test}` 与 `//framework/gobind/go:gobindrt_test` 回归守护）：
+双向 `context.Context` ↔ `suspend` 协程与传输层遵守七条安全不变量（由 `//tests/gobind/kotlin:gobind_jna_integration_test` 15 项真实 JVM ↔ Go `.so`/`.dylib` 宿主集成测试、`//framework/gobind/kotlin:{go_buffer_test,go_runtime_test}` 与 `//framework/gobind/go:gobindrt_test` 回归守护）：
 
 1. **双向无条件入场（FD 零泄漏）**：Kotlin → Go `awaitGoCall` 与 Go → Kotlin `suspend` 回调均不在入场前因预取消短路；Go 业务侧（`task.go`/`exec.go`/`containerfs.go`）在调用前显式检查 `ctx.Err()`，一旦调用即保证 Kotlin 以 `CoroutineStart.UNDISPATCHED` 执行同步前段（完成 `ParcelFileDescriptor.adoptFd` 与 `try/finally` 关闭 FD）。
 2. **Kotlin → Go 同步登记、线程隔离与超时区分**：先登记 `inFlightGoCalls[callId]` → 调 Go 同步入场 → 返回后再挂 `invokeOnCancellation` 取消 Go `ctx`；返回 `Handle`/`Interface` 使用 3 参 `cont.resume(v) { _, leaked, _ -> leaked.close() }` 兜底释放；`onGoCallDone` 先在回调栈帧内同步完成解码，若调用方为 `Dispatchers.Unconfined` 或无拦截器则切至 `Dispatchers.IO` 恢复（绝不在 Go cgo 线程同步跑业务协程）；仅 `context.Canceled` 映射为 `CancellationException`，内部 `context.DeadlineExceeded` 保持为 `GoException`。

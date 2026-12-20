@@ -25,13 +25,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         pidTargetId: String,
         ipcTargetId: String,
     ) {
-        require(SentryTrade.resolveDisplayArgument(containerId, specJson) == null) {
-            "Subcontainers cannot enable ${SentryTrade.DISPLAY_ANNOTATION}"
-        }
-        require(SentryTrade.resolveTpmArgument(containerId, specJson) == null) {
-            "Subcontainers cannot enable ${SentryTrade.TPM_ANNOTATION}"
-        }
-        trade.ensureAudioIfEnabled(specJson)
+        trade.prepareSubcontainer(containerId, specJson)
         trade.requireNative().createSubcontainer(
             containerId,
             specJson,

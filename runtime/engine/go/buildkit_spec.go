@@ -61,9 +61,6 @@ func buildResolvConf(cfg *oci.DNSConfig) []byte {
 	if len(cfg.Options) > 0 {
 		fmt.Fprintf(&buf, "options %s\n", strings.Join(cfg.Options, " "))
 	}
-	if buf.Len() == 0 {
-		return gateway.ResolvConf()
-	}
 	return buf.Bytes()
 }
 

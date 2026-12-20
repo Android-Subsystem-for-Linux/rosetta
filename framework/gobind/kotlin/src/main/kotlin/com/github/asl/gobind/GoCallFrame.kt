@@ -234,7 +234,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             return ptr.getByteBuffer(0L, len.toLong()).order(ByteOrder.nativeOrder())
         }
 
-        internal fun readRawBytes(buf: ByteBuffer): ByteArray {
+        fun readRawBytes(buf: ByteBuffer): ByteArray {
             val len = buf.remaining()
             if (len == 0) return ByteArray(0)
             val out = ByteArray(len)
@@ -242,7 +242,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             return out
         }
 
-        internal fun readUtf8(buf: ByteBuffer): String {
+        fun readUtf8(buf: ByteBuffer): String {
             val len = buf.remaining()
             if (len == 0) return ""
             val out = ByteArray(len)
@@ -250,7 +250,7 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             return String(out, Charsets.UTF_8)
         }
 
-        internal fun directBufferAddr(buf: ByteBuffer, paramName: String): Long {
+        fun directBufferAddr(buf: ByteBuffer, paramName: String): Long {
             require(buf.isDirect) { "Parameter $paramName must be a direct ByteBuffer" }
             require(!buf.isReadOnly) { "Parameter $paramName must be a writable direct ByteBuffer" }
             if (buf.remaining() == 0) return 0L

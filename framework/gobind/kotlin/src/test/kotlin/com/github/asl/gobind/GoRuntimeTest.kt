@@ -61,32 +61,32 @@ class GoRuntimeTest {
         assertTrue(GoCallFrame.EMPTY_BUFFER.isReadOnly)
         assertEquals(0, GoCallFrame.EMPTY_BUFFER.remaining())
         assertEquals(ByteOrder.nativeOrder(), GoCallFrame.EMPTY_BUFFER.order())
-        assertArrayEquals(ByteArray(0), GoRuntime.readRawBytes(GoCallFrame.EMPTY_BUFFER))
-        assertEquals("", GoRuntime.readUtf8(GoCallFrame.EMPTY_BUFFER))
+        assertArrayEquals(ByteArray(0), GoCallFrame.readRawBytes(GoCallFrame.EMPTY_BUFFER))
+        assertEquals("", GoCallFrame.readUtf8(GoCallFrame.EMPTY_BUFFER))
         GoRuntime.checkAsyncStartError(0L)
     }
 
     @Test
     fun directBufferAddrValidatesAndOffsetsPosition() {
         val emptyDirect = ByteBuffer.allocateDirect(0)
-        assertEquals(0L, GoRuntime.directBufferAddr(emptyDirect, "empty"))
+        assertEquals(0L, GoCallFrame.directBufferAddr(emptyDirect, "empty"))
 
         val direct = ByteBuffer.allocateDirect(16)
-        val baseAddr = GoRuntime.directBufferAddr(direct, "buf")
+        val baseAddr = GoCallFrame.directBufferAddr(direct, "buf")
         assertNotEquals(0L, baseAddr)
 
         direct.position(4)
         direct.limit(10)
-        assertEquals(baseAddr + 4L, GoRuntime.directBufferAddr(direct, "buf"))
+        assertEquals(baseAddr + 4L, GoCallFrame.directBufferAddr(direct, "buf"))
 
         direct.position(10)
-        assertEquals(0L, GoRuntime.directBufferAddr(direct, "exhausted"))
+        assertEquals(0L, GoCallFrame.directBufferAddr(direct, "exhausted"))
 
         assertThrows(IllegalArgumentException::class.java) {
-            GoRuntime.directBufferAddr(ByteBuffer.allocate(8), "heap")
+            GoCallFrame.directBufferAddr(ByteBuffer.allocate(8), "heap")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            GoRuntime.directBufferAddr(ByteBuffer.allocateDirect(8).asReadOnlyBuffer(), "ro")
+            GoCallFrame.directBufferAddr(ByteBuffer.allocateDirect(8).asReadOnlyBuffer(), "ro")
         }
     }
 

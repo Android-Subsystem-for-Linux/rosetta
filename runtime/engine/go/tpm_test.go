@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/containerd/errdefs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -20,23 +18,16 @@ func TestSentrySpecTpmAnnotation(t *testing.T) {
 	dataDir := t.TempDir()
 	container := "moby:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	raw, err := json.Marshal(specs.Spec{
+	spec := mustSentrySpec(t, specs.Spec{
 		Version: "1.0.2",
 		Annotations: map[string]string{
 			tpmAnnotation:     "true",
 			tpmNameAnnotation: "win11-key_01.main",
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec, _, err := sentrySpec(raw, dataDir, container)
-	if err != nil {
-		t.Fatalf("tpm enabled spec: %v", err)
-	}
-	wantDir := tpmSocketDir(dataDir, container)
+	}, dataDir, container)
+	wantDir := containerSocketDir(dataDir, "tpm", container)
 	if !strings.HasPrefix(wantDir, filepath.Join(dataDir, "run", "tpm")+string(filepath.Separator)) {
-		t.Fatalf("tpmSocketDir = %q, want under <dataDir>/run/tpm", wantDir)
+		t.Fatalf("containerSocketDir(tpm) = %q, want under <dataDir>/run/tpm", wantDir)
 	}
 	if _, err := os.Stat(wantDir); err != nil {
 		t.Fatalf("tpm socket directory not created: %v", err)
@@ -68,19 +59,7 @@ func TestSentrySpecTpmAnnotation(t *testing.T) {
 	}
 
 	// Subcontainers sharing a network namespace cannot enable dev.asl.tpm.
-	subRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{tpmAnnotation: "true"},
-		Linux: &specs.Linux{
-			Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
-		t.Fatalf("subcontainer TPM err = %v, want ErrNotImplemented", err)
-	}
+	assertSubcontainerRejected(t, tpmAnnotation, dataDir)
 }
 
 func TestWatchContainerDestroys(t *testing.T) {

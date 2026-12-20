@@ -3,11 +3,9 @@ package layer
 import (
 	"archive/tar"
 	"bytes"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
@@ -29,40 +27,19 @@ func TestApplyExportRoundTrip(t *testing.T) {
 		}
 	}
 
-	fixedTime := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
-	var input bytes.Buffer
-	tw := tar.NewWriter(&input)
-	writeEntry := func(hdr *tar.Header, body string) {
-		t.Helper()
-		hdr.ModTime = fixedTime
-		hdr.AccessTime = fixedTime
-		hdr.Format = tar.FormatPAX
-		if hdr.Typeflag == tar.TypeReg {
-			hdr.Size = int64(len(body))
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("WriteHeader %s: %v", hdr.Name, err)
-		}
-		if body != "" {
-			if _, err := tw.Write([]byte(body)); err != nil {
-				t.Fatalf("Write %s: %v", hdr.Name, err)
-			}
-		}
-	}
-	writeEntry(&tar.Header{Name: "dir/", Typeflag: tar.TypeDir, Mode: 0o750, Uid: 1000, Gid: 2000}, "")
-	writeEntry(&tar.Header{Name: "dir/.wh..wh..opq", Typeflag: tar.TypeReg, Mode: 0}, "")
-	writeEntry(&tar.Header{Name: "dir/.wh.deleted", Typeflag: tar.TypeReg, Mode: 0}, "")
-	writeEntry(&tar.Header{
-		Name: "dir/file.txt", Typeflag: tar.TypeReg, Mode: 0o400, Uid: 123, Gid: 456,
-		PAXRecords: map[string]string{xattrRecord + "user.tag": "hello"},
-	}, "payload")
-	writeEntry(&tar.Header{Name: "dir/hard.txt", Typeflag: tar.TypeLink, Linkname: "dir/file.txt"}, "")
-	writeEntry(&tar.Header{Name: "dir/sym", Typeflag: tar.TypeSymlink, Linkname: "file.txt", Uid: 10, Gid: 20}, "")
-	if err := tw.Close(); err != nil {
-		t.Fatalf("tw.Close: %v", err)
-	}
+	input := buildTar(t, []tarEntry{
+		{tar.Header{Name: "dir/", Typeflag: tar.TypeDir, Mode: 0o750, Uid: 1000, Gid: 2000}, ""},
+		{tar.Header{Name: "dir/.wh..wh..opq", Typeflag: tar.TypeReg, Mode: 0}, ""},
+		{tar.Header{Name: "dir/.wh.deleted", Typeflag: tar.TypeReg, Mode: 0}, ""},
+		{tar.Header{
+			Name: "dir/file.txt", Typeflag: tar.TypeReg, Mode: 0o400, Uid: 123, Gid: 456,
+			PAXRecords: map[string]string{xattrRecord + "user.tag": "hello"},
+		}, "payload"},
+		{tar.Header{Name: "dir/hard.txt", Typeflag: tar.TypeLink, Linkname: "dir/file.txt"}, ""},
+		{tar.Header{Name: "dir/sym", Typeflag: tar.TypeSymlink, Linkname: "file.txt", Uid: 10, Gid: 20}, ""},
+	})
 
-	if err := Apply(host, srcDir, bytes.NewReader(input.Bytes())); err != nil {
+	if err := Apply(host, srcDir, bytes.NewReader(input)); err != nil {
 		t.Fatalf("Apply src: %v", err)
 	}
 
@@ -72,27 +49,7 @@ func TestApplyExportRoundTrip(t *testing.T) {
 	}
 
 	// Verify exported tar entries directly.
-	tr := tar.NewReader(bytes.NewReader(exported.Bytes()))
-	seen := make(map[string]*tar.Header)
-	bodies := make(map[string]string)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("tr.Next: %v", err)
-		}
-		h := *hdr
-		seen[hdr.Name] = &h
-		if hdr.Typeflag == tar.TypeReg {
-			b, err := io.ReadAll(tr)
-			if err != nil {
-				t.Fatalf("read %s: %v", hdr.Name, err)
-			}
-			bodies[hdr.Name] = string(b)
-		}
-	}
+	seen, bodies := readTarMap(t, exported.Bytes())
 
 	if _, ok := seen["dir/.wh..wh..opq"]; !ok {
 		t.Fatalf("missing opaque marker in export: %v", seen)

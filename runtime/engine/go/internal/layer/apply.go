@@ -53,15 +53,17 @@ func Apply(host *decorfs.Host, dir string, r io.Reader) error {
 			return fmt.Errorf("layer entry %q: %w", hdr.Name, err)
 		}
 	}
-	return a.finishDirectories()
+	return finishDeferredDirs(a.deferred, func(p string) (*decorfs.HostFile, bool, error) {
+		dir, err := a.dir(p)
+		return dir, false, err
+	})
 }
 
 type applier struct {
 	// dirs holds the directories created or opened so far by layer path.
 	dirs map[string]*decorfs.HostFile
-	// headers holds the directory entries of the layer, whose mode and times
-	// are applied after their contents.
-	headers []*tar.Header
+	// deferred holds the directory metadata applied deepest-first after contents.
+	deferred []deferredDir
 }
 
 func (a *applier) close() {
@@ -108,7 +110,7 @@ func (a *applier) entry(hdr *tar.Header, r io.Reader) error {
 			return err
 		}
 		a.dirs[name] = file
-		a.headers = append(a.headers, hdr)
+		a.deferred = append(a.deferred, deferredDirFromHeader(name, hdr))
 		return setXattrs(file, hdr)
 	case tar.TypeLink:
 		target, err := a.lookup(clean(hdr.Linkname))
@@ -197,7 +199,7 @@ func (a *applier) replace(parent *decorfs.HostFile, name string, hdr *tar.Header
 		if _, err := existing.SetStat(&decorfs.SetStatOptions{Mask: decorfs.SetStatUID | decorfs.SetStatGID, UID: uint32(hdr.Uid), GID: uint32(hdr.Gid)}, false); err != nil {
 			return false, err
 		}
-		a.headers = append(a.headers, hdr)
+		a.deferred = append(a.deferred, deferredDirFromHeader(name, hdr))
 		return true, setXattrs(existing, hdr)
 	}
 	prefix := name + "/"
@@ -208,10 +210,7 @@ func (a *applier) replace(parent *decorfs.HostFile, name string, hdr *tar.Header
 		}
 	}
 	if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
-		a.headers = slices.DeleteFunc(a.headers, func(h *tar.Header) bool {
-			hName := clean(h.Name)
-			return hName == name || strings.HasPrefix(hName, prefix)
-		})
+		a.deferred = pruneDeferredDirs(a.deferred, name)
 	}
 	return false, parent.RemoveAll(path.Base(name))
 }
@@ -250,17 +249,59 @@ func (a *applier) lookup(name string) (*decorfs.HostFile, error) {
 	return parent.Lookup(path.Base(name))
 }
 
-// finishDirectories applies the mode and times of the layer's directories,
-// deepest first, so that creating their contents neither needs the final
-// permissions nor changes the final times.
-func (a *applier) finishDirectories() error {
-	for _, hdr := range slices.Backward(a.headers) {
-		dir, err := a.dir(clean(hdr.Name))
+// deferredDir records directory mode and timestamps to apply deepest-first
+// after contents have been created.
+type deferredDir struct {
+	path  string
+	perm  uint16
+	atime time.Time
+	mtime time.Time
+}
+
+func deferredDirFromHeader(p string, hdr *tar.Header) deferredDir {
+	atime := hdr.AccessTime
+	if atime.IsZero() {
+		atime = hdr.ModTime
+	}
+	return deferredDir{
+		path:  p,
+		perm:  uint16(hdr.Mode & 0o7777),
+		atime: atime,
+		mtime: hdr.ModTime,
+	}
+}
+
+func (d deferredDir) apply(dir *decorfs.HostFile) error {
+	_, err := dir.SetStat(&decorfs.SetStatOptions{
+		Mask:  decorfs.SetStatMode | decorfs.SetStatAtime | decorfs.SetStatMtime,
+		Mode:  uint32(d.perm & 0o7777),
+		Atime: timestamp(d.atime),
+		Mtime: timestamp(d.mtime),
+	}, false)
+	return err
+}
+
+func pruneDeferredDirs(dirs []deferredDir, target string) []deferredDir {
+	prefix := target + "/"
+	return slices.DeleteFunc(dirs, func(d deferredDir) bool {
+		return d.path == target || strings.HasPrefix(d.path, prefix)
+	})
+}
+
+// finishDeferredDirs applies mode and times deepest-first so creating contents
+// neither needs final permissions nor clobbers final timestamps.
+func finishDeferredDirs(dirs []deferredDir, open func(string) (*decorfs.HostFile, bool, error)) error {
+	for _, d := range slices.Backward(dirs) {
+		dir, shouldClose, err := open(d.path)
 		if err != nil {
-			return err
+			return fmt.Errorf("finalizing directory %q: %w", d.path, err)
 		}
-		if err := setModeAndTimes(dir, hdr); err != nil {
-			return fmt.Errorf("layer directory %q: %w", hdr.Name, err)
+		err = d.apply(dir)
+		if shouldClose {
+			dir.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("finalizing directory %q: %w", d.path, err)
 		}
 	}
 	return nil

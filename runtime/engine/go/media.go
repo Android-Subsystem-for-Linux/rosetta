@@ -44,27 +44,3 @@ func configureCodec(spec *specs.Spec, dataDir string, isSubcontainer bool) error
 	}
 	return nil
 }
-
-func configureCamera(spec *specs.Spec, dataDir string, isSubcontainer bool) error {
-	value, ok := spec.Annotations[cameraAnnotation]
-	if !ok || value == "false" {
-		return nil
-	}
-	if value != "true" {
-		return fmt.Errorf("invalid %s annotation %q", cameraAnnotation, value)
-	}
-	if isSubcontainer {
-		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", cameraAnnotation, errdefs.ErrNotImplemented)
-	}
-	if dataDir == "" {
-		return fmt.Errorf("%s requested without host data directory", cameraAnnotation)
-	}
-	cameraDir := filepath.Join(dataDir, "run", "camera")
-	if err := os.MkdirAll(cameraDir, 0o700); err != nil {
-		return fmt.Errorf("creating camera directory %s: %w", cameraDir, err)
-	}
-	if _, ok := spec.Annotations[cameraSocketAnnotation]; !ok {
-		spec.Annotations[cameraSocketAnnotation] = filepath.Join(cameraDir, "camera")
-	}
-	return nil
-}

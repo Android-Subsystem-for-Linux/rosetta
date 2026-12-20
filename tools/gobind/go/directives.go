@@ -29,24 +29,22 @@ type declMeta struct {
 }
 
 type pkgAnnotations struct {
-	funcs       map[string]*declMeta
-	types       map[string]*declMeta
-	methods     map[methodKey]*declMeta
-	ifaceDocs   map[methodKey]string
-	fieldDocs   map[methodKey]string
-	allDirects  map[methodKey]token.Pos
-	typeDeclPos map[string]token.Pos
+	funcs      map[string]*declMeta
+	types      map[string]*declMeta
+	methods    map[methodKey]*declMeta
+	ifaceDocs  map[methodKey]string
+	fieldDocs  map[methodKey]string
+	allDirects map[methodKey]token.Pos
 }
 
 func parsePackageAnnotations(fset *token.FileSet, files []*ast.File) (*pkgAnnotations, error) {
 	ann := &pkgAnnotations{
-		funcs:       map[string]*declMeta{},
-		types:       map[string]*declMeta{},
-		methods:     map[methodKey]*declMeta{},
-		ifaceDocs:   map[methodKey]string{},
-		fieldDocs:   map[methodKey]string{},
-		allDirects:  map[methodKey]token.Pos{},
-		typeDeclPos: map[string]token.Pos{},
+		funcs:      map[string]*declMeta{},
+		types:      map[string]*declMeta{},
+		methods:    map[methodKey]*declMeta{},
+		ifaceDocs:  map[methodKey]string{},
+		fieldDocs:  map[methodKey]string{},
+		allDirects: map[methodKey]token.Pos{},
 	}
 
 	for _, file := range files {
@@ -207,7 +205,6 @@ func scanTypeGenDecl(
 				doc:  parsed.doc,
 				pos:  spec.Pos(),
 			}
-			ann.typeDeclPos[spec.Name.Name] = spec.Pos()
 		}
 
 		if err := scanTypeBodyDocs(fset, spec, consumed, ann); err != nil {

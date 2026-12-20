@@ -310,21 +310,11 @@ func transferGatewayTCP(t *testing.T, dst *guest, lanIP string, total int) time.
 	return time.Since(t0)
 }
 
-func (h *Host) portTxPackets(name string) uint64 {
-	h.mu.Lock()
-	p := h.ports[name]
-	h.mu.Unlock()
-	if p == nil {
-		return 0
-	}
-	return p.txPackets.Load()
-}
-
 func TestBridgeTCPUnicastAndNoBurstDrops(t *testing.T) {
 	h := newHost(t)
 	addBridge(t, h, "br0", "172.20.0.1/16", false)
 	a := join(t, h, "br0", "veth-a", "172.20.0.2/16", "172.20.0.1")
-	_ = join(t, h, "br0", "veth-b", "172.20.0.3/16", "172.20.0.1")
+	b := join(t, h, "br0", "veth-b", "172.20.0.3/16", "172.20.0.1")
 
 	const total = 8 * 1024 * 1024
 	dtDirect, retrans := transferDirectTCP(t, h, a, total)
@@ -338,16 +328,16 @@ func TestBridgeTCPUnicastAndNoBurstDrops(t *testing.T) {
 		t.Logf("gateway 8MiB (%s): %v (%.2f MB/s)", lanIP, dtGW, float64(total)/1048576/dtGW.Seconds())
 	}
 
-	activeTX := h.portTxPackets("veth-a-host")
-	idleTX := h.portTxPackets("veth-b-host")
-	t.Logf("port tx packets: active(veth-a-host)=%d idle(veth-b-host)=%d", activeTX, idleTX)
-	if activeTX == 0 {
-		t.Fatal("expected traffic on active port veth-a-host")
+	activeRX := a.stack.NICInfo()[1].Stats.Rx.Packets.Value()
+	idleRX := b.stack.NICInfo()[1].Stats.Rx.Packets.Value()
+	t.Logf("guest rx packets: active(veth-a)=%d idle(veth-b)=%d", activeRX, idleRX)
+	if activeRX == 0 {
+		t.Fatal("expected traffic on active port veth-a")
 	}
 	// Only initial ARP broadcasts before FDB learning may reach the idle port;
 	// unicast traffic for veth-a or br0 must not flood veth-b.
-	if idleTX > 8 {
-		t.Fatalf("idle port veth-b-host flooded with %d packets (active=%d)", idleTX, activeTX)
+	if idleRX > 8 {
+		t.Fatalf("idle port veth-b flooded with %d packets (active=%d)", idleRX, activeRX)
 	}
 }
 

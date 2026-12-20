@@ -199,13 +199,8 @@ class AssetFileProvider : ContentProvider() {
             throw ErrnoException("mkdirs $directory", OsConstants.EIO)
         }
         val target = File(directory, "${sha256Hex(name)}.asset")
-        val expectedLength = expectedAssetLength(name)
-        val cached = target.isFile && if (expectedLength != null) {
-            target.length() == expectedLength
-        } else {
-            target.length() > 0L
-        }
-        if (!cached) {
+        val expectedLength = appContext.assets.openFd(name).use { it.length }
+        if (!target.isFile || target.length() != expectedLength) {
             val atomic = AtomicFile(target)
             val output = atomic.startWrite()
             var finished = false
@@ -219,12 +214,6 @@ class AssetFileProvider : ContentProvider() {
         }
         pruneStaleStaging(root, keep = apkTag)
         return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
-    }
-
-    private fun expectedAssetLength(name: String): Long? = try {
-        appContext.assets.openFd(name).use { it.length }
-    } catch (_: FileNotFoundException) {
-        null
     }
 
     private fun apkFingerprint(): String {

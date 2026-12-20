@@ -209,12 +209,12 @@ internal object CallbackModuleEmitter {
 
             CallbackArgsMode.SINGLE_STRING -> body.addStatement(
                 "val __gobind_p0 = %T.readUtf8(argsBuf)",
-                index.goRuntime,
+                index.goCallFrame,
             )
 
             CallbackArgsMode.SINGLE_BYTES -> body.addStatement(
                 "val __gobind_p0 = %T.readRawBytes(argsBuf)",
-                index.goRuntime,
+                index.goCallFrame,
             )
 
             CallbackArgsMode.WIRE_BUFFER -> {

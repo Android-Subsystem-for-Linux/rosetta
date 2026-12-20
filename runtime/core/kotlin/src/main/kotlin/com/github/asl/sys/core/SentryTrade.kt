@@ -180,7 +180,8 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         bossHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>,
     ) {
-        val displayArg = resolveDisplayArgument(arguments.containerId, arguments.specJson)
+        val spec = parseSpecAnnotations(arguments.specJson)
+        val displayArg = spec.displayArgument(arguments.containerId)
         if (displayArg != null) {
             val displayFactory = checkNotNull(
                 environment.trades.find(DISPLAY_TRADE),
@@ -195,7 +196,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             spawnedAuxiliaryIds += spawned.id
             children.retainAuxiliary(spawned.employee)
         }
-        val tpmArg = resolveTpmArgument(arguments.containerId, arguments.specJson)
+        val tpmArg = spec.tpmArgument(arguments.containerId)
         if (tpmArg != null) {
             val tpmFactory = checkNotNull(
                 environment.trades.find(TPM_TRADE),
@@ -210,16 +211,16 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             spawnedAuxiliaryIds += spawned.id
             children.retainAuxiliary(spawned.employee)
         }
-        if (resolveAudioEnabled(arguments.specJson)) {
+        if (spec.audioEnabled()) {
             ensureAudioSingleton(bossHost)
         }
-        if (resolveBluetoothEnabled(arguments.specJson)) {
+        if (spec.bluetoothEnabled()) {
             val bluetoothFactory = checkNotNull(
                 environment.trades.find(BLUETOOTH_TRADE),
             ) { "Bluetooth trade unavailable for dev.asl.bluetooth=true" }
             bossHost.ensureSingleton(bluetoothFactory.key)
         }
-        when (resolveCodecMode(arguments.specJson, displayEnabled = displayArg != null)) {
+        when (spec.codecMode(displayEnabled = displayArg != null)) {
             CodecMode.EXPLICIT -> {
                 val codecFactory = checkNotNull(
                     environment.trades.find(CODEC_TRADE),
@@ -233,7 +234,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
             CodecMode.DISABLED -> Unit
         }
-        if (resolveCameraEnabled(arguments.specJson)) {
+        if (spec.cameraEnabled()) {
             val cameraFactory = checkNotNull(
                 environment.trades.find(CAMERA_TRADE),
             ) { "Camera trade unavailable for dev.asl.camera=true" }
@@ -241,8 +242,15 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         }
     }
 
-    internal suspend fun ensureAudioIfEnabled(specJson: String) {
-        if (!resolveAudioEnabled(specJson)) return
+    internal suspend fun prepareSubcontainer(containerId: String, specJson: String) {
+        val spec = parseSpecAnnotations(specJson)
+        require(spec.displayArgument(containerId) == null) {
+            "Subcontainers cannot enable $DISPLAY_ANNOTATION"
+        }
+        require(spec.tpmArgument(containerId) == null) {
+            "Subcontainers cannot enable $TPM_ANNOTATION"
+        }
+        if (!spec.audioEnabled()) return
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         ensureAudioSingleton(bossHost)
     }
@@ -309,36 +317,11 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     }
 
     @Serializable
-    private data class SpecAnnotations(val annotations: Map<String, String>? = null)
-
-    internal enum class CodecMode { DISABLED, AUTO, EXPLICIT }
-
-    companion object {
-        private const val TAG = "AslSentry"
-        internal const val DISPLAY_ANNOTATION = "dev.asl.display"
-        internal const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.asl.display.vulkan-driver"
-        internal const val TPM_ANNOTATION = "dev.asl.tpm"
-        internal const val TPM_NAME_ANNOTATION = "dev.asl.tpm.name"
-        internal const val AUDIO_ANNOTATION = "dev.asl.audio"
-        internal const val BLUETOOTH_ANNOTATION = "dev.asl.bluetooth"
-        internal const val CODEC_ANNOTATION = "dev.asl.codec"
-        internal const val CAMERA_ANNOTATION = "dev.asl.camera"
-        private val DISPLAY_TRADE = TradeKey("display")
-        private val TPM_TRADE = TradeKey("tpm")
-        private val AUDIO_TRADE = TradeKey("audio")
-        private val BLUETOOTH_TRADE = TradeKey("bluetooth")
-        private val CODEC_TRADE = TradeKey("codec")
-        private val CAMERA_TRADE = TradeKey("camera")
-        private val specJsonFormat = Json { ignoreUnknownKeys = true }
-
-        internal fun resolveDisplayArgument(
-            containerId: String,
-            specJson: String,
-        ): DisplayArguments? {
-            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
-            val annotations = spec.annotations ?: return null
-            val driverPath = annotations[DISPLAY_VULKAN_DRIVER_ANNOTATION]
-            val enabled = annotations[DISPLAY_ANNOTATION] == "true"
+    private data class SpecAnnotations(val annotations: Map<String, String>? = null) {
+        fun displayArgument(containerId: String): DisplayArguments? {
+            val entries = annotations ?: return null
+            val driverPath = entries[DISPLAY_VULKAN_DRIVER_ANNOTATION]
+            val enabled = entries[DISPLAY_ANNOTATION] == "true"
             if (!enabled) {
                 require(driverPath == null) {
                     "$DISPLAY_VULKAN_DRIVER_ANNOTATION requires $DISPLAY_ANNOTATION=true"
@@ -348,11 +331,10 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             return DisplayArguments(containerId, driverPath)
         }
 
-        internal fun resolveTpmArgument(containerId: String, specJson: String): TpmArguments? {
-            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
-            val annotations = spec.annotations ?: return null
-            val stateName = annotations[TPM_NAME_ANNOTATION]
-            val enabled = annotations[TPM_ANNOTATION] == "true"
+        fun tpmArgument(containerId: String): TpmArguments? {
+            val entries = annotations ?: return null
+            val stateName = entries[TPM_NAME_ANNOTATION]
+            val enabled = entries[TPM_ANNOTATION] == "true"
             if (!enabled) {
                 require(stateName == null) {
                     "$TPM_NAME_ANNOTATION requires $TPM_ANNOTATION=true"
@@ -362,34 +344,46 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             return TpmArguments(containerId, stateName)
         }
 
-        internal fun resolveAudioEnabled(specJson: String): Boolean {
-            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
-            return when (val raw = spec.annotations?.get(AUDIO_ANNOTATION)) {
-                "true" -> true
-                "false", null -> false
-                else -> error("Invalid $AUDIO_ANNOTATION value: $raw")
-            }
+        fun audioEnabled(): Boolean = when (val raw = annotations?.get(AUDIO_ANNOTATION)) {
+            "true" -> true
+            "false", null -> false
+            else -> error("Invalid $AUDIO_ANNOTATION value: $raw")
         }
 
-        internal fun resolveBluetoothEnabled(specJson: String): Boolean {
-            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
-            return spec.annotations?.get(BLUETOOTH_ANNOTATION) == "true"
-        }
+        fun bluetoothEnabled(): Boolean = annotations?.get(BLUETOOTH_ANNOTATION) == "true"
 
-        internal fun resolveCodecMode(specJson: String, displayEnabled: Boolean): CodecMode {
-            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
-            val raw = spec.annotations?.get(CODEC_ANNOTATION)
-            return when (raw) {
+        fun codecMode(displayEnabled: Boolean): CodecMode =
+            when (val raw = annotations?.get(CODEC_ANNOTATION)) {
                 "true" -> CodecMode.EXPLICIT
                 "false" -> CodecMode.DISABLED
                 null -> if (displayEnabled) CodecMode.AUTO else CodecMode.DISABLED
                 else -> error("Invalid $CODEC_ANNOTATION value: $raw")
             }
-        }
 
-        internal fun resolveCameraEnabled(specJson: String): Boolean {
-            val spec = specJsonFormat.decodeFromString<SpecAnnotations>(specJson)
-            return spec.annotations?.get(CAMERA_ANNOTATION) == "true"
-        }
+        fun cameraEnabled(): Boolean = annotations?.get(CAMERA_ANNOTATION) == "true"
+    }
+
+    private enum class CodecMode { DISABLED, AUTO, EXPLICIT }
+
+    companion object {
+        private const val TAG = "AslSentry"
+        private const val DISPLAY_ANNOTATION = "dev.asl.display"
+        private const val DISPLAY_VULKAN_DRIVER_ANNOTATION = "dev.asl.display.vulkan-driver"
+        private const val TPM_ANNOTATION = "dev.asl.tpm"
+        private const val TPM_NAME_ANNOTATION = "dev.asl.tpm.name"
+        private const val AUDIO_ANNOTATION = "dev.asl.audio"
+        private const val BLUETOOTH_ANNOTATION = "dev.asl.bluetooth"
+        private const val CODEC_ANNOTATION = "dev.asl.codec"
+        private const val CAMERA_ANNOTATION = "dev.asl.camera"
+        private val DISPLAY_TRADE = TradeKey("display")
+        private val TPM_TRADE = TradeKey("tpm")
+        private val AUDIO_TRADE = TradeKey("audio")
+        private val BLUETOOTH_TRADE = TradeKey("bluetooth")
+        private val CODEC_TRADE = TradeKey("codec")
+        private val CAMERA_TRADE = TradeKey("camera")
+        private val specJsonFormat = Json { ignoreUnknownKeys = true }
+
+        private fun parseSpecAnnotations(specJson: String): SpecAnnotations =
+            specJsonFormat.decodeFromString(specJson)
     }
 }

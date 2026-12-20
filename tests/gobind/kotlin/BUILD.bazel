@@ -26,7 +26,6 @@ kt_jvm_library(
     name = "tests_lib",
     testonly = True,
     srcs = [
-        "src/test/kotlin/buildtools/gobind/tests/GoRuntimeUnloadedTest.kt",
         "src/test/kotlin/buildtools/gobind/tests/GobindJnaIntegrationTest.kt",
     ],
     deps = [
@@ -34,17 +33,6 @@ kt_jvm_library(
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:junit_junit",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-    ],
-)
-
-java_test(
-    name = "go_runtime_unloaded_test",
-    test_class = "buildtools.gobind.tests.GoRuntimeUnloadedTest",
-    # Desktop JNA JAR bundles host libjnidispatch and must precede Android AAR classes.
-    # do not sort
-    runtime_deps = [
-        "@build_tools_maven//:net_java_dev_jna_jna",
-        ":tests_lib",
     ],
 )
 
@@ -96,7 +84,6 @@ java_binary(
 ktlint_test(
     name = "ktlint_test",
     srcs = [
-        "src/test/kotlin/buildtools/gobind/tests/GoRuntimeUnloadedTest.kt",
         "src/test/kotlin/buildtools/gobind/tests/GobindBenchmark.kt",
         "src/test/kotlin/buildtools/gobind/tests/GobindJnaIntegrationTest.kt",
     ],

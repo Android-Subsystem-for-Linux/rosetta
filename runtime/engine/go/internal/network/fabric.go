@@ -137,7 +137,7 @@ func (b *virtualBridge) handlePortFrame(src *fabricPort, hdr abi.FrameHeader, fr
 	if dstMAC[0]&1 == 0 {
 		if target := b.lookupFDB(dstMAC); target != nil {
 			if target != src {
-				target.sendFrameWait(hdr, frame)
+				target.ch.SendFrameWait(hdr, frame)
 			}
 			return
 		}
@@ -151,7 +151,7 @@ func (b *virtualBridge) handlePortFrame(src *fabricPort, hdr abi.FrameHeader, fr
 		b.gate.deliverFrame(hdr, frame)
 	}
 	for _, other := range b.snapshotPorts(src) {
-		other.sendFrame(hdr, frame)
+		other.ch.SendFrame(hdr, frame)
 	}
 }
 
@@ -199,7 +199,6 @@ type fabricPort struct {
 	mtu        uint32
 	ch         *netring.Channel
 	peerFDs    netring.RingFDs
-	txPackets  atomic.Uint64
 	wg         sync.WaitGroup
 }
 
@@ -216,30 +215,6 @@ func (p *fabricPort) start() {
 			}
 		}
 	}()
-}
-
-func (p *fabricPort) sendFrame(hdr abi.FrameHeader, frame []byte) {
-	if p.ch.SendFrame(hdr, frame) {
-		p.txPackets.Add(1)
-	}
-}
-
-func (p *fabricPort) sendFrameWait(hdr abi.FrameHeader, frame []byte) {
-	if p.ch.SendFrameWait(hdr, frame) {
-		p.txPackets.Add(1)
-	}
-}
-
-func (p *fabricPort) sendPacket(pkt *stack.PacketBuffer) {
-	if p.ch.SendPacket(pkt) {
-		p.txPackets.Add(1)
-	}
-}
-
-func (p *fabricPort) sendPacketWait(pkt *stack.PacketBuffer) {
-	if p.ch.SendPacketWait(pkt) {
-		p.txPackets.Add(1)
-	}
 }
 
 func (p *fabricPort) stop() {
@@ -303,13 +278,13 @@ func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.E
 		dstMAC := macAddr(linkHdr[0:header.EthernetAddressSize])
 		if dstMAC[0]&1 == 0 {
 			if target := g.bridge.lookupFDB(dstMAC); target != nil {
-				target.sendPacketWait(pkt)
+				target.ch.SendPacketWait(pkt)
 				n++
 				continue
 			}
 		}
 		for _, port := range g.bridge.snapshotPorts(nil) {
-			port.sendPacket(pkt)
+			port.ch.SendPacket(pkt)
 		}
 		n++
 	}

@@ -178,8 +178,6 @@ object KotlinPoetEmitter {
                     writerName = "writer",
                     valueCode = fieldRef,
                     ref = field.type,
-                    index = index,
-                    cloneHandle = false,
                 ),
             )
             decodeArgs += CodeBlock.of(
@@ -235,29 +233,7 @@ object KotlinPoetEmitter {
 
     private fun emitHandle(index: ModuleIndex, pkg: Package, handle: Handle): FileSpec {
         val typeBuilder = TypeSpec.classBuilder(handle.goName)
-            .addSuperinterface(AUTO_CLOSEABLE)
-            .primaryConstructor(
-                FunSpec.constructorBuilder()
-                    .addModifiers(KModifier.INTERNAL)
-                    .addParameter("handle", LONG)
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("handleRef", ATOMIC_LONG, KModifier.PRIVATE)
-                    .initializer("%T(handle)", ATOMIC_LONG)
-                    .build(),
-            )
-            .addProperty(
-                PropertySpec.builder("cleanable", RUNNABLE, KModifier.PRIVATE)
-                    .initializer("%T.registerHandle(this, handleRef)", index.goRuntime)
-                    .build(),
-            )
-            .addFunction(
-                FunSpec.builder("close")
-                    .addModifiers(KModifier.OVERRIDE)
-                    .addStatement("cleanable.run()")
-                    .build(),
-            )
+            .addManagedHandleScaffold(index)
             .addFunction(buildBorrowHandleFun(handle.goName, KModifier.INTERNAL, index.goException))
 
         if (handle.doc.isNotBlank()) {
@@ -319,7 +295,30 @@ object KotlinPoetEmitter {
         val proxyBuilder = TypeSpec.classBuilder("${iface.goName}GoProxy")
             .addModifiers(KModifier.INTERNAL)
             .addSuperinterface(ifaceClass)
-            .addSuperinterface(AUTO_CLOSEABLE)
+            .addManagedHandleScaffold(index)
+
+        val methods = index.collectTransitiveInterfaceMethods(pkg, iface)
+        if (methods.isNotEmpty()) {
+            proxyBuilder.addFunction(
+                buildBorrowHandleFun(iface.goName, KModifier.PRIVATE, index.goException),
+            )
+            for (owned in methods) {
+                proxyBuilder.addFunction(
+                    NativeCallEmitter.buildNativeCallableFun(
+                        index = index,
+                        fn = owned.method,
+                        nativeClass = gobindNativeClass(owned.ownerPkg),
+                        hasReceiver = true,
+                        isOverride = true,
+                    ),
+                )
+            }
+        }
+        return proxyBuilder.build()
+    }
+
+    private fun TypeSpec.Builder.addManagedHandleScaffold(index: ModuleIndex): TypeSpec.Builder =
+        addSuperinterface(AUTO_CLOSEABLE)
             .primaryConstructor(
                 FunSpec.constructorBuilder()
                     .addModifiers(KModifier.INTERNAL)
@@ -342,26 +341,6 @@ object KotlinPoetEmitter {
                     .addStatement("cleanable.run()")
                     .build(),
             )
-
-        val methods = index.collectTransitiveInterfaceMethods(pkg, iface)
-        if (methods.isNotEmpty()) {
-            proxyBuilder.addFunction(
-                buildBorrowHandleFun(iface.goName, KModifier.PRIVATE, index.goException),
-            )
-            for (owned in methods) {
-                proxyBuilder.addFunction(
-                    NativeCallEmitter.buildNativeCallableFun(
-                        index = index,
-                        fn = owned.method,
-                        nativeClass = gobindNativeClass(owned.ownerPkg),
-                        hasReceiver = true,
-                        isOverride = true,
-                    ),
-                )
-            }
-        }
-        return proxyBuilder.build()
-    }
 
     private fun buildBorrowHandleFun(
         typeName: String,

@@ -46,10 +46,7 @@ func TestViewFileOpsAndWhiteout(t *testing.T) {
 	dirs := makeLayerDirs(t, dataDir, "lower", "upper")
 	lowerDir, upperDir := dirs[0], dirs[1]
 
-	lowerTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	lowerTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "app/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "app/old.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "old"},
 		{tar.Header{Name: "app/keep.txt", Typeflag: tar.TypeReg, Mode: 0o640, Uid: 100, Gid: 200}, "keep"},
@@ -157,10 +154,7 @@ func TestViewCopyFromOverlay(t *testing.T) {
 	srcLower, srcUpper, dstLower, dstUpper := dirs[0], dirs[1], dirs[2], dirs[3]
 
 	// Build an inner .tar.gz for ADD auto-unpack testing.
-	innerTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	innerTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "pkg/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "pkg/data.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "unpacked-payload"},
 	})
@@ -173,10 +167,7 @@ func TestViewCopyFromOverlay(t *testing.T) {
 		t.Fatalf("gzip close: %v", err)
 	}
 
-	srcLowerTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	srcLowerTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "src/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "src/run.sh", Typeflag: tar.TypeReg, Mode: 0o644}, "#!/bin/sh\necho hi\n"},
 		{tar.Header{Name: "src/hard1.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "shared-inode"},
@@ -189,10 +180,7 @@ func TestViewCopyFromOverlay(t *testing.T) {
 	if err := Apply(host, srcLower, bytes.NewReader(srcLowerTar)); err != nil {
 		t.Fatalf("Apply srcLower: %v", err)
 	}
-	srcUpperTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	srcUpperTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "src/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "src/nested/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
 		{tar.Header{Name: "src/nested/keep.go", Typeflag: tar.TypeReg, Mode: 0o644}, "package nested\n"},
@@ -201,10 +189,7 @@ func TestViewCopyFromOverlay(t *testing.T) {
 		t.Fatalf("Apply srcUpper: %v", err)
 	}
 
-	dstLowerTar := buildTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
+	dstLowerTar := buildTar(t, []tarEntry{
 		{tar.Header{Name: "replace_me", Typeflag: tar.TypeReg, Mode: 0o644}, "was-a-file"},
 	})
 	if err := Apply(host, dstLower, bytes.NewReader(dstLowerTar)); err != nil {

@@ -76,19 +76,7 @@ func TestSentrySpecCodecAnnotation(t *testing.T) {
 	}
 
 	// Shared-network subcontainers cannot declare dev.asl.codec=true.
-	subRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{codecAnnotation: "true"},
-		Linux: &specs.Linux{
-			Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
-		t.Fatalf("subcontainer codec err = %v, want ErrNotImplemented", err)
-	}
+	assertSubcontainerRejected(t, codecAnnotation, dataDir)
 }
 
 func TestSentrySpecCameraAnnotation(t *testing.T) {
@@ -132,19 +120,7 @@ func TestSentrySpecCameraAnnotation(t *testing.T) {
 	}
 
 	// Shared-network subcontainers cannot declare dev.asl.camera=true.
-	subRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{cameraAnnotation: "true"},
-		Linux: &specs.Linux{
-			Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
-		t.Fatalf("subcontainer camera err = %v, want ErrNotImplemented", err)
-	}
+	assertSubcontainerRejected(t, cameraAnnotation, dataDir)
 }
 
 func mustSentrySpec(t *testing.T, in specs.Spec, dataDir, container string) *specs.Spec {
@@ -158,4 +134,21 @@ func mustSentrySpec(t *testing.T, in specs.Spec, dataDir, container string) *spe
 		t.Fatalf("sentrySpec(%v): %v", in.Annotations, err)
 	}
 	return out
+}
+
+func assertSubcontainerRejected(t *testing.T, annotation, dataDir string) {
+	t.Helper()
+	raw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{annotation: "true"},
+		Linux: &specs.Linux{
+			Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sentrySpec(raw, dataDir, "moby:sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
+		t.Fatalf("subcontainer %s err = %v, want ErrNotImplemented", annotation, err)
+	}
 }
