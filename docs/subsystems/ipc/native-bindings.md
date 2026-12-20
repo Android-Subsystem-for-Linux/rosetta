@@ -2,7 +2,9 @@
 
 [文档目录](../../README.md) · [Binder 协议](binder.md) · [Executor 通道](executor-channel.md) · [术语表](../../guide/glossary.md)
 
-**ASL 在 Android 进程内按职责使用三套跨语言原生边界：`gobind`（Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0，共享 `//framework/gobind` 纯 Kotlin 运行时，承载 Kotlin ↔ Go）、`UniFFI 0.33`（Kotlin ↔ Rust，按库选择同步或 Tokio 异步）与 `AIDL NDK Binder`（Sentry Go ↔ Executor Rust 直连），跨语言复合消息由 `contracts/proto/` 单源生成，二进制线协议由 `contracts/abi/` 单源维护。**
+> 对应代码：`framework/gobind/` · `tools/gobind/` · `contracts/proto/` · `contracts/dbus/` · `contracts/abi/`
+
+**ASL 在 Android 进程内按职责使用三套跨语言原生边界：`gobind`（Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0，共享 `//framework/gobind/kotlin` 纯 Kotlin 运行时，承载 Kotlin ↔ Go）、`UniFFI 0.33`（Kotlin ↔ Rust，按库选择同步或 Tokio 异步）与 `AIDL NDK Binder`（Sentry Go ↔ Executor Rust 直连），跨语言复合消息由 `contracts/proto/` 单源生成，二进制线协议由 `contracts/abi/` 与 `contracts/aidl/` 单源维护。**
 
 共同边界原则：
 - 普通标量与固定小对象直接传强类型（纯值 Go 结构体标注 `//gobind:record` 生成纯 Kotlin `data class` 按线性字节缓冲一次值传递）；
@@ -12,8 +14,8 @@
 
 | 边界方案 | 服务工种 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
-| `gobind`（JNA + KotlinPoet）与 `//framework/gobind{,/rt}` | `EngineTrade`（`libasl.engine.so`）、`SentryTrade`（`libasl.core.sentry.so`）及任意外挂 Go 工种（Kotlin ↔ Go） | 全 APK 唯一 `//framework/gobind` Kotlin 运行时与 `//framework/gobind/rt` Go 运行时（`GobindModule` 懒加载 `GoRuntime.load`，GC 句柄回收委托 `//framework/foundation/jvm` `SystemCleaner`，异步回调默认运行于 `Dispatchers.IO`）；Go 原生 `ctx context.Context` 自动映射双向 `suspend`，取消双端穿透 | 标量/句柄直走寄存器；`//gobind:record` 按宿主原生字节序经 8 槽 4 KB 有界无锁池 `GoCallFrame` 原地编解码（≤ 4080 B 零 `C.malloc` / 零二次 `gobind_free`）；`[]byte` 入口同步拷贝进 Go 堆，空切片严格映为 `ByteArray(0)`；同步热路径支持 `//gobind:direct` `DirectByteBuffer` 零拷贝；集合走 `contracts/proto/` `[]byte`；FD 经 `int64` + `adoptFd`/`detachFd` 显式移交 |
-| `UniFFI 0.33`（同步 / Tokio 异步） | `foundation/jvm`、`ExecutorTrade`、`display/client`、`TpmTrade`（同步，零 Tokio）；`AudioTrade`、`BluetoothTrade`、`CameraTrade`、`CodecTrade`、`DisplayTrade`（Tokio 异步） | 同步零拷贝直调或 `#[uniffi::export(async_runtime = "tokio")]` 暴露 `suspend` 与 `mpsc` 事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorTrade` 经 `createExecutorBinder` 取 `+1` `AIBinder*`，再经 `//framework/foundation/jvm` 的 `com.github.asl.foundation.sys.LibBinderNdk` 转为 `IBinder` |
+| `gobind`（JNA + KotlinPoet）与 `//framework/gobind/{go,kotlin}` | `EngineTrade`（`libasl.engine.so`）、`SentryTrade`（`libasl.core.sentry.so`）及任意外挂 Go 工种（Kotlin ↔ Go） | 全 APK 唯一 `//framework/gobind/kotlin` Kotlin 运行时与 `//framework/gobind/go` Go 运行时（`GobindModule` 懒加载 `GoRuntime.load`，GC 句柄回收委托 `//framework/foundation/kotlin` `SystemCleaner`，异步回调默认运行于 `Dispatchers.IO`）；Go 原生 `ctx context.Context` 自动映射双向 `suspend`，取消双端穿透 | 标量/句柄直走寄存器；`//gobind:record` 按宿主原生字节序经 8 槽 4 KB 有界无锁池 `GoCallFrame` 原地编解码（≤ 4080 B 零 `C.malloc` / 零二次 `gobind_free`）；`[]byte` 入口同步拷贝进 Go 堆，空切片严格映为 `ByteArray(0)`；同步热路径支持 `//gobind:direct` `DirectByteBuffer` 零拷贝；集合走 `contracts/proto/` `[]byte`；FD 经 `int64` + `adoptFd`/`detachFd` 显式移交 |
+| `UniFFI 0.33`（同步 / Tokio 异步） | `foundation/rust/jvm`、`ExecutorTrade`、`display/rust/client`、`TpmTrade`（同步，零 Tokio）；`AudioTrade`、`BluetoothTrade`、`CameraTrade`、`CodecTrade`、`DisplayTrade`（Tokio 异步） | 同步零拷贝直调或 `#[uniffi::export(async_runtime = "tokio")]` 暴露 `suspend` 与 `mpsc` 事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorTrade` 经 `createExecutorBinder` 取 `+1` `AIBinder*`，再经 `//framework/foundation/kotlin` 的 `com.github.asl.foundation.sys.LibBinderNdk` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步 NDK 事务承载 `attach` / `createThread` / `filesUpdated`，`oneway` 承载 `setProcessName` / `setProcessPriority`，不经 Kotlin/JVM | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 生成 C++ `Bp`/`Bn` 绑定；`ExecutorBootstrap` / `ExecutorReady` / `FilesUpdate` 走 PB bytes，入参 FD 经 `BorrowedScopedFd`/`BorrowedScopedFdVector` + `dup_borrowed` 交接，`attach` 返回的 `/proc/self/{fd,limits}` FD 由 `ScopedFileDescriptor` 移交后自动关闭本地副本 |
 
 ```mermaid
@@ -23,40 +25,40 @@ flowchart TB
     Call --> RustAsync["Kotlin ↔ Rust（Tokio 异步 UniFFI 0.33）<br/>audio · bluetooth · camera · codec · display"]
     Call --> NdkB["Go ↔ Rust 直连（AIDL NDK Binder）<br/>BpExecutor ↔ BnExecutor（IExecutor）"]
     Proto["contracts/proto/asl/"] --> Go & RustSync & RustAsync
-    Abi["contracts/abi/{shim,hosted,netring,executor,kms,input}/"] --> Go & RustSync & RustAsync & NdkB
+    Abi["contracts/aidl/executor · contracts/abi/{go,rust}/*/"] --> Go & RustSync & RustAsync & NdkB
 ```
 
 ---
 
 ## Kotlin ↔ Go（`gobind` + JNA）
 
-Go ↔ Kotlin 绑定采用与 Rust `UniFFI 0.33` 同构的双 Action 代码生成管线（`tools/gobind/{extract,codegen}` + `//bazel/rules:gobind.bzl`），直接复用全仓统一锁定的 **JNA `5.19.1`** 传输层（零 `<jni.h>`，零中间 Java 代码）：
+Go ↔ Kotlin 绑定采用与 Rust `UniFFI 0.33` 同构的双 Action 代码生成管线（`tools/gobind/{go,kotlin}` + `//bazel/rules:gobind.bzl`），直接复用全仓统一锁定的 **JNA `5.19.1`** 传输层（零 `<jni.h>`，零中间 Java 代码）：
 
 ```mermaid
 flowchart LR
     IRProto["contracts/proto/gobind/ir.proto<br/>:gobind_ir_go · :gobind_ir_java"] --> Extract & Codegen
     subgraph A1["Bazel Action 1 · Go（gobind_extract）"]
-        Extract["//tools/gobind/extract + //tools/goexport<br/>解析 rules_go .x 与 AST 导出指令"]
+        Extract["//tools/gobind/go + //tools/goexport<br/>解析 rules_go .x 与 AST 导出指令"]
         GoC["固定 2 文件纯 C ABI 桥<br/>gobind_main.go（7 转发桩）· gobind_bridge.go"]
         IR["确定性 ir.pb"]
         Extract --> GoC & IR
     end
     subgraph A2["Bazel Action 2 · JVM（gobind_kotlin_codegen）"]
-        Codegen["//tools/gobind/codegen<br/>KotlinPoet 2.5.0"]
+        Codegen["//tools/gobind/kotlin<br/>KotlinPoet 2.5.0"]
         KtSrc["纯 Kotlin .srcjar + consumer.pro"]
         Codegen --> KtSrc
     end
     IR --> Codegen
-    GoRt["//framework/gobind/rt（手写 Go）<br/>abi.h · sync.Pool 帧 · 原生字节序编解码"] --> So
+    GoRt["//framework/gobind/go（手写 Go）<br/>abi.h · sync.Pool 帧 · 原生字节序编解码"] --> So
     GoC --> So["go_binary(c-shared) + android_elf_audit<br/>libasl.engine.so · libasl.core.sentry.so"]
     KtSrc --> KtLib["kt_android_library（strict_kotlinc_options）<br/>:engine_gobind · :sentry_gobind"]
-    Rt["//framework/gobind（手写 Kotlin）<br/>GoRuntime · GoCallFrame · GoBuffer · SystemCleaner"] --> KtLib
+    Rt["//framework/gobind/kotlin（手写 Kotlin）<br/>GoRuntime · GoCallFrame · GoBuffer · SystemCleaner"] --> KtLib
 ```
 
 ### 双 Action 管线与显式导出指令
 
-- **Action 1（`//tools/gobind/extract`，Go）**：解析 `rules_go` `.x` 导出归档与 `arc.data.srcs` AST 注释，执行逆变/协变接口方向不动点分析，输出确定性 Protobuf `ir.pb` 与固定 2 文件纯 C ABI Go 桥（`gobind_main.go` 的 7 个 1 行 `//export` 转发桩与 `gobind_bridge.go`），静态运行时由手写 `//framework/gobind/rt` 包提供（经 `runtime_go_dep` 显式注入）。只修改 Go 函数体而不改变导出签名时，`ir.pb` 字节完全不变，Action 2 与下游 Kotlin 编译全量命中缓存。
-- **Action 2（`//tools/gobind/codegen`，JVM + KotlinPoet 2.5.0）**：读取 `ir.pb` 生成 100% 纯 Kotlin `.srcjar`（直接通过 `strict_kotlinc_options` `-Wextra -Werror` 编译）与 `consumer.pro`：UniFFI 风格顶层函数、包级 JNA Direct Mapping `GobindNative`（裸 `Long` 原生地址零 `Pointer` 包装）、模块级 `GobindModule` 5-callback 分派器、POD `data class`（含精确 `encodedSize()`）、`Handle : AutoCloseable` 与原生 `interface`。
+- **Action 1（`//tools/gobind/go`，Go）**：解析 `rules_go` `.x` 导出归档与 `arc.data.srcs` AST 注释，执行逆变/协变接口方向不动点分析，输出确定性 Protobuf `ir.pb` 与固定 2 文件纯 C ABI Go 桥（`gobind_main.go` 的 7 个 1 行 `//export` 转发桩与 `gobind_bridge.go`），静态运行时由手写 `//framework/gobind/go` 包提供（经 `runtime_go_dep` 显式注入）。只修改 Go 函数体而不改变导出签名时，`ir.pb` 字节完全不变，Action 2 与下游 Kotlin 编译全量命中缓存。
+- **Action 2（`//tools/gobind/kotlin`，JVM + KotlinPoet 2.5.0）**：读取 `ir.pb` 生成 100% 纯 Kotlin `.srcjar`（直接通过 `strict_kotlinc_options` `-Wextra -Werror` 编译）与 `consumer.pro`：UniFFI 风格顶层函数、包级 JNA Direct Mapping `GobindNative`（裸 `Long` 原生地址零 `Pointer` 包装）、模块级 `GobindModule` 5-callback 分派器、POD `data class`（含精确 `encodedSize()`）、`Handle : AutoCloseable` 与原生 `interface`。
 
 | 导出指令 | 作用对象与约束 | 生成的 Kotlin 表面 |
 |---|---|---|
@@ -67,15 +69,15 @@ flowchart LR
 
 ### 共享运行时、多 Go 工种拆分与 `SystemCleaner`
 
-受 Go `c-shared` 单进程单运行时约束，结合 Employee 单进程终生承载单一工种的架构，全仓通过 `//framework/gobind`（Kotlin）、`//framework/gobind/rt`（Go）与 `//bazel/rules:gobind.bzl` 支持任意数量的独立 Go 工种 `.so`：
+受 Go `c-shared` 单进程单运行时约束，结合 Employee 单进程终生承载单一工种的架构，全仓通过 `//framework/gobind/kotlin`（Kotlin）、`//framework/gobind/go`（Go）与 `//bazel/rules:gobind.bzl` 支持任意数量的独立 Go 工种 `.so`：
 
-- **全 APK 唯一共享双端运行时（`//framework/gobind` + `//framework/gobind/rt`）**：Kotlin 侧作为手写 `kt_android_module` 提供 `GoRuntime`、8 槽有界无锁池 `GoCallFrame`（纯 `Native.malloc(4096)` ↔ `Native.free` 严格配对，16 B 帧头 + 4080 B 内联区，全进程常驻 native 内存封顶 32 KB）、原生字节序 `GoBufferWriter`/`GoBufferReader`（零 `ByteArrayOutputStream`，孤立代理项按 3 字节 `U+FFFD` 编码）与 `GoException`，直接复用全仓统一锁定的 **JNA `5.19.1`**；Go 侧手写 `//framework/gobind/rt` 提供 LP64 `_Static_assert`、5 个静态回调原子槽、`sync.Pool` 池化 `*[4096]byte` 帧缓冲（`noscan`）、原生字节序 `Writer`/`Reader` 与句柄/取消/回调表。Go 侧仅导出 7 个共享运行时 C ABI 符号（`gobind_init_callbacks`、`gobind_free`、`gobind_alloc`、`gobind_release_handle`、`gobind_clone_handle`、`gobind_cancel_go_call`、`gobind_complete_kotlin_call`），Kotlin 侧全局只向 JNA 注册 5 个静态 `Callback`（`onGoCallDone`、`onCancelKotlinCall`、`onDropKotlinHandle`、`onInvokeKotlinSync`、`onInvokeKotlinAsync`，统一配置 `CallbackThreadInitializer(daemon = true, detach = false)` 并在外层捕获 `Throwable` 防异常穿透 `libffi`）。
+- **全 APK 唯一共享双端运行时（`//framework/gobind/kotlin` + `//framework/gobind/go`）**：Kotlin 侧作为手写 `kt_android_module` 提供 `GoRuntime`、8 槽有界无锁池 `GoCallFrame`（纯 `Native.malloc(4096)` ↔ `Native.free` 严格配对，16 B 帧头 + 4080 B 内联区，全进程常驻 native 内存封顶 32 KB）、原生字节序 `GoBufferWriter`/`GoBufferReader`（零 `ByteArrayOutputStream`，孤立代理项按 3 字节 `U+FFFD` 编码）与 `GoException`，直接复用全仓统一锁定的 **JNA `5.19.1`**；Go 侧手写 `//framework/gobind/go` 提供 LP64 `_Static_assert`、5 个静态回调原子槽、`sync.Pool` 池化 `*[4096]byte` 帧缓冲（`noscan`）、原生字节序 `Writer`/`Reader` 与句柄/取消/回调表。Go 侧仅导出 7 个共享运行时 C ABI 符号（`gobind_init_callbacks`、`gobind_free`、`gobind_alloc`、`gobind_release_handle`、`gobind_clone_handle`、`gobind_cancel_go_call`、`gobind_complete_kotlin_call`），Kotlin 侧全局只向 JNA 注册 5 个静态 `Callback`（`onGoCallDone`、`onCancelKotlinCall`、`onDropKotlinHandle`、`onInvokeKotlinSync`、`onInvokeKotlinAsync`，统一配置 `CallbackThreadInitializer(daemon = true, detach = false)` 并在外层捕获 `Throwable` 防异常穿透 `libffi`）。
 - **单进程单 Go 库守卫与懒加载**：`GoRuntime.load(libName, dispatcher)` 不依赖 Android `Context`，严格维护 `loadedLibrary` 状态机（同库幂等、同进程跨库抛 `IllegalStateException`、未加载拦截）；各工种模块的 `GobindModule` 在首次调用时惰性触发加载，多包模块（如 `sentry` + `proxy`）共享唯一的模块级 `GobindModule` 回调分派器：
-  - `//runtime/engine/native` → `libasl.engine.so`（`:engine_gobind`，包 `com.github.asl.sys.engine.gobind`；零 gVisor 内核、`libbinder_ndk` 与 `libc++_shared.so` 依赖）；
-  - `//runtime/core/sentry` → `libasl.core.sentry.so`（`:sentry_gobind`，包 `com.github.asl.sys.core.sentry.gobind`；零 Moby/BuildKit/Containerd 依赖）。
-- **GC 句柄回收与 `//framework/foundation/jvm` `SystemCleaner`**：
+  - `//runtime/engine/go` → `libasl.engine.so`（`:engine_gobind`，包 `com.github.asl.sys.engine.gobind`；零 gVisor 内核、`libbinder_ndk` 与 `libc++_shared.so` 依赖）；
+  - `//runtime/core/go/sentry` → `libasl.core.sentry.so`（`:sentry_gobind`，包 `com.github.asl.sys.core.sentry.gobind`；零 Moby/BuildKit/Containerd 依赖）。
+- **GC 句柄回收与 `//framework/foundation/kotlin` `SystemCleaner`**：
   - Go 持有 Kotlin 代理时挂 `runtime.AddCleanup` 释放 `HandleMap` ID，并在每次回调返回后调 `runtime.KeepAlive` 防提前回收；
-  - Kotlin `Handle` / `GoProxy` 直接通过 `//framework/foundation/jvm` `SystemCleaner` 兜底释放 Go 句柄（`//tools/gobind/tests` 宿主集成测试亦直接消费真实 `//framework/gobind` 与 `SystemCleaner`）：API 33+ 经 `@RequiresApi(33)` 隔离类委托系统 `android.system.SystemCleaner.cleaner()`（零额外线程）；API 29–32 采用 `ReferenceQueue` + `PhantomReference` + 非内联 `GcSentinel.finalize()` 唤醒 `CoroutineScope(SupervisorJob() + Dispatchers.IO)` 排空队列（零常驻阻塞线程、活跃表空时自动撤防、`yield()` 规避 `FinalizerDaemon`/`ReferenceQueueDaemon` 竞态，并由 `framework/foundation/jvm/consumer-rules.pro` 保留 `GcSentinel.finalize()`，经 `//framework/foundation/jvm:system_cleaner_test` 回归守护）。
+  - Kotlin `Handle` / `GoProxy` 直接通过 `//framework/foundation/kotlin` `SystemCleaner` 兜底释放 Go 句柄（`//tests/gobind/kotlin` 宿主集成测试亦直接消费真实 `//framework/gobind/kotlin` 与 `SystemCleaner`）：API 33+ 经 `@RequiresApi(33)` 隔离类委托系统 `android.system.SystemCleaner.cleaner()`（零额外线程）；API 29–32 采用 `ReferenceQueue` + `PhantomReference` + 非内联 `GcSentinel.finalize()` 唤醒 `CoroutineScope(SupervisorJob() + Dispatchers.IO)` 排空队列（零常驻阻塞线程、活跃表空时自动撤防、`yield()` 规避 `FinalizerDaemon`/`ReferenceQueueDaemon` 竞态，并由 `framework/foundation/kotlin/consumer-rules.pro` 保留 `GcSentinel.finalize()`，经 `//framework/foundation/kotlin:system_cleaner_test` 回归守护）。
 
 ### 传输分配策略与双向协程不变量
 
@@ -85,7 +87,7 @@ flowchart LR
 | Kotlin → Go 异步调用（`ctx`） | 入口直接返回 `void*`（`0L` 表示成功，极罕见同步校验错误返回长度前缀错误块保 `\u0000`，**零 `LongArray(3)`**）；wire 入参借帧严控在 `start` 同步闭包内，挂起前 100% 归还池槽；完成回调 `onGoCallDone` 经 `scalar: Long` 寄存器直返标量/句柄，`String`/`[]byte` 零拷贝直传裸指针，`Record` 经 `sync.Pool` 池化缓冲编码并由 Kotlin `wrapNativeBuffer` 原地解码 |
 | Go → Kotlin 同步/异步回调 | 0 参/单标量参直走 `arg0: Long` 寄存器，单 `string`/`[]byte` 直传 `unsafe.StringData`/`unsafe.SliceData` 裸指针，多参/Record 借用 Go `sync.Pool` `*[4096]byte` 帧；同步回调输出借用 `sync.Pool` 帧（≤ 4080 B Kotlin 原地写回，**0 反向 `gobind_alloc`**，> 4080 B 走 `gobind_alloc` + Go `C.free`）；异步完成 `gobind_complete_kotlin_call` 标量/句柄直走 `scalar` 寄存器 |
 
-双向 `context.Context` ↔ `suspend` 协程与传输层遵守七条安全不变量（由 `//tools/gobind/tests:gobind_jna_integration_test` 15 项真实 JVM ↔ Go `.so`/`.dylib` 宿主集成测试、`go_runtime_unloaded_test`、`//framework/gobind:{go_buffer_test,go_runtime_test}` 与 `//framework/gobind/rt:rt_test` 回归守护）：
+双向 `context.Context` ↔ `suspend` 协程与传输层遵守七条安全不变量（由 `//tests/gobind/kotlin:gobind_jna_integration_test` 15 项真实 JVM ↔ Go `.so`/`.dylib` 宿主集成测试、`go_runtime_unloaded_test`、`//framework/gobind/kotlin:{go_buffer_test,go_runtime_test}` 与 `//framework/gobind/go:gobindrt_test` 回归守护）：
 
 1. **双向无条件入场（FD 零泄漏）**：Kotlin → Go `awaitGoCall` 与 Go → Kotlin `suspend` 回调均不在入场前因预取消短路；Go 业务侧（`task.go`/`exec.go`/`containerfs.go`）在调用前显式检查 `ctx.Err()`，一旦调用即保证 Kotlin 以 `CoroutineStart.UNDISPATCHED` 执行同步前段（完成 `ParcelFileDescriptor.adoptFd` 与 `try/finally` 关闭 FD）。
 2. **Kotlin → Go 同步登记、线程隔离与超时区分**：先登记 `inFlightGoCalls[callId]` → 调 Go 同步入场 → 返回后再挂 `invokeOnCancellation` 取消 Go `ctx`；返回 `Handle`/`Interface` 使用 3 参 `cont.resume(v) { _, leaked, _ -> leaked.close() }` 兜底释放；`onGoCallDone` 先在回调栈帧内同步完成解码，若调用方为 `Dispatchers.Unconfined` 或无拦截器则切至 `Dispatchers.IO` 恢复（绝不在 Go cgo 线程同步跑业务协程）；仅 `context.Canceled` 映射为 `CancellationException`，内部 `context.DeadlineExceeded` 保持为 `GoException`。
@@ -99,7 +101,7 @@ flowchart LR
 
 #### `sentry.Boot` 与 `Sentry`
 
-`sentry.Boot`（位于 `runtime/core/sentry/pkg/trades/sentry`，Kotlin 顶层 `suspend fun boot(...)`）一次传入 `ctx`、`containerID`、`dataDir`（decorfs 在其下定位 `decorfs/`）、原始 OCI `specJSON`、编码后的 `Rootfs` bytes 与 `SentryHostProxy`（直接实现生成的 Kotlin 接口，包装本 Employee 的 `EmployeeHost`：`SpawnExecutor`、`EnsureSingleton` 与 `OpenAssetFD` 为 `suspend fun`，`ContainerExited` 同步；`SpawnedExecutor` 的 `ID`/`TakeBinder` 同步、`Detach`/`Abort` 为 `suspend`；Boss 重启认养后经 `SwapHost` 换新 host）。OCI root/bind 在 Sentry 内部直接转为 decorfs `MountOptions` 与 `PreparedMount`，不经跨语言挂载 FD 批次，见 [decorfs](../storage/overview.md)。
+`sentry.Boot`（位于 `runtime/core/go/sentry/pkg/trades/sentry`，Kotlin 顶层 `suspend fun boot(...)`）一次传入 `ctx`、`containerID`、`dataDir`（decorfs 在其下定位 `decorfs/`）、原始 OCI `specJSON`、编码后的 `Rootfs` bytes 与 `SentryHostProxy`（直接实现生成的 Kotlin 接口，包装本 Employee 的 `EmployeeHost`：`SpawnExecutor`、`EnsureSingleton` 与 `OpenAssetFD` 为 `suspend fun`，`ContainerExited` 同步；`SpawnedExecutor` 的 `ID`/`TakeBinder` 同步、`Detach`/`Abort` 为 `suspend`；Boss 重启认养后经 `SwapHost` 换新 host）。OCI root/bind 在 Sentry 内部直接转为 decorfs `MountOptions` 与 `PreparedMount`，不经跨语言挂载 FD 批次，见 [decorfs](../decorfs/overview.md)。
 
 | 方法分组 | 典型方法与调用模式 | 参数与返回契约 |
 |---|---|---|
@@ -113,7 +115,7 @@ flowchart LR
 
 #### `engine.Start`
 
-`engine.Start`（位于 `runtime/engine/native`，Kotlin 顶层 `suspend fun start(...)`）在 engine Employee 进程启动 dockerd，见[容器引擎](../engine/overview.md)：传入 `ctx`、`root`（`<dataDir>/engine`）、`dataDir`、`apiSocket`（抽象 socket 名）、逗号分隔的 `platformList`（如 `linux/arm64,linux/amd64`）与 `Host`（`EngineContainerHost` 直接实现生成的 Kotlin 接口，把 containerd task 映射到子 Sentry 的 `SentryControl`），返回 `*engine.Daemon`（`Stop`、`ReadConfig`、`UpdateConfig` 与 `ProbeRegistry` 为 `suspend`；`ContainerExited` 与 `SocketPath` 为同步）。
+`engine.Start`（位于 `runtime/engine/go`，Kotlin 顶层 `suspend fun start(...)`）在 engine Employee 进程启动 dockerd，见[容器引擎](../engine/overview.md)：传入 `ctx`、`root`（`<dataDir>/engine`）、`dataDir`、`apiSocket`（抽象 socket 名）、逗号分隔的 `platformList`（如 `linux/arm64,linux/amd64`）与 `Host`（`EngineContainerHost` 直接实现生成的 Kotlin 接口，把 containerd task 映射到子 Sentry 的 `SentryControl`），返回 `*engine.Daemon`（`Stop`、`ReadConfig`、`UpdateConfig` 与 `ProbeRegistry` 为 `suspend`；`ContainerExited` 与 `SocketPath` 为同步）。
 
 `engine.Host` 中除 `Signal`、`SignalForeground`、`DestroyContainer` 保持同步外，其余跨进程 Binder RPC（`Create`、`Start`、`Restore`、`Pause`、`Resume`、`Checkpoint`、`Delete`、`WriteCgroupControl`、`Add/RemoveNetworkInterface`、`Add/RemoveRoute`、`Connect`、`Redirect`、`Exec`、`Processes`、`Stats`、`StatPath`、`ArchivePath`、`ExtractToDir`）均为带 `ctx` 的 `suspend` 回调，直接接入 containerd task `ctx`。Kotlin 侧在挂起前以 `CoroutineStart.UNDISPATCHED` 同步 `adoptFd` 接管所有传入 FD；Go ↔ Go 共享的 PB 载荷（`Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions`、`FileOpResult`）经 `SentryControl` 以 `ByteArray` 零解包透传。
 
@@ -127,26 +129,26 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 
 ## Kotlin ↔ Rust（`UniFFI 0.33` 与 `AIDL NDK Binder`）
 
-全部 **9 个**宿主原生 Rust 库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成私有 Kotlin 绑定（`uniffi_android_library` 默认可见性为 `//visibility:private`，由同域 Kotlin 模块封装或受控转出）；直接调用 Android NDK 系统库的 JNA 绑定统一收口于 `//framework/foundation/jvm` 的 `com.github.asl.foundation.sys` 子包（按 `.so` 命名：`LibBinderNdk` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`）。Go 与 Rust 两侧均零 `<jni.h>`、不导出自定义 JNI 符号，共同复用统一锁定的 JNA `5.19.1` 运行时。
+全部 **9 个**宿主原生 Rust 库统一由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成私有 Kotlin 绑定（`uniffi_android_library` 默认可见性为 `//visibility:private`，由同域 Kotlin 模块封装或受控转出）；直接调用 Android NDK 系统库的 JNA 绑定统一收口于 `//framework/foundation/kotlin` 的 `com.github.asl.foundation.sys` 子包（按 `.so` 命名：`LibBinderNdk` 调用 `libbinder_ndk.so` 的 `AIBinder_toJavaBinder`/`AIBinder_fromJavaBinder`/`AIBinder_decStrong`；`LibAndroid` 调用 `libandroid.so` 的 `ANativeWindow_*`）。Go 与 Rust 两侧均零 `<jni.h>`、不导出自定义 JNI 符号，共同复用统一锁定的 JNA `5.19.1` 运行时。
 
 ### 同步零 Tokio 导出（4 个库）
 
 | 原生库与所属域 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|
-| `framework/foundation/jvm/native`（`libasl.foundation.jvm.so`） | `NativeSharedReader` / `NativeSharedWriter` / `openSharedByteStreamPair`；`NativeUnixSocket` / `NativeUnixServerSocket` | 供 `framework/foundation/jvm`（`.io` / `.uds`）懒加载；`&[u8]`/`&mut [u8]` 零拷贝、`MmapGuard`、`OwnedFd` 与进程本地 `eventfd` 协同 `poll` 阻塞等待 |
-| `runtime/core/shim`（`libasl.core.shim.so`，`ExecutorTrade`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `filesUpdated` / `oneway setProcessName` / `oneway setProcessPriority` | `ExecutorTrade` 经 `LibBinderNdk.toJavaBinder` 转为 `IBinder`；Sentry 经 `fromJavaBinder` 交 Go `BpExecutor` 独占接管并挂 `AIBinder_linkToDeath`。入参 FD 经 `dup_borrowed` 接管独立 `OwnedFd` |
-| `runtime/display/client/native`（`libasl.display.client.so`，前台显示客户端） | 同步 UniFFI + `DisplayActivity` `android_main`：直接生成 `com.github.asl.sys.display.client.DisplayInputClient`（含 `shutdown()`）与结构化值类型（`ImeViewport` / `CursorSpan` / `SafeInsets` / `TouchMode` / `TouchVisual` / `GestureFeedback` / `DisplayInputEvent`），由 `runtime/display/client/android` 以 `DisplayActivity` 与 `DisplayClient` 闭环宿主表面、连接、剪贴板与事件流 | 独立 `ALooper` 线程处理原生触控/按键/`GameTextInput`，经 `SOCK_SEQPACKET` 直发至 `DisplayTrade` 的 `InputHub` |
-| `runtime/tpm/native`（`libasl.tpm.so`，`TpmTrade`） | `NativeTpmSession`：`open`、`shutdown`；同步回调接口 `TpmStateStore`（`load`/`store`/`delete`/`sealCheckpoint`/`unsealCheckpoint`） | 单容器独占进程（因 `libtpms` 进程全局 C 状态），单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus 服务，经同步 UniFFI 回调 Kotlin `EncryptedTpmStateStore` 完成 AndroidKeyStore 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
+| `framework/foundation/rust/jvm`（`libasl.foundation.jvm.so`） | `NativeSharedReader` / `NativeSharedWriter` / `openSharedByteStreamPair`；`NativeUnixSocket` / `NativeUnixServerSocket` | 供 `framework/foundation/kotlin`（`.io` / `.uds`）懒加载；`&[u8]`/`&mut [u8]` 零拷贝、`MmapGuard`、`OwnedFd` 与进程本地 `eventfd` 协同 `poll` 阻塞等待 |
+| `runtime/core/rust`（`libasl.core.shim.so`，`ExecutorTrade`） | UniFFI `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`；`IExecutor` `BnExecutor` 承载 `attach` / `createThread` / `filesUpdated` / `oneway setProcessName` / `oneway setProcessPriority` | `ExecutorTrade` 经 `LibBinderNdk.toJavaBinder` 转为 `IBinder`；Sentry 经 `fromJavaBinder` 交 Go `BpExecutor` 独占接管并挂 `AIBinder_linkToDeath`。入参 FD 经 `dup_borrowed` 接管独立 `OwnedFd` |
+| `runtime/display/rust/client`（`libasl.display.client.so`，前台显示客户端） | 同步 UniFFI + `DisplayActivity` `android_main`：直接生成 `com.github.asl.sys.display.client.DisplayInputClient`（含 `shutdown()`）与结构化值类型（`ImeViewport` / `CursorSpan` / `SafeInsets` / `TouchMode` / `TouchVisual` / `GestureFeedback` / `DisplayInputEvent`），由 `runtime/display/kotlin/client` 以 `DisplayActivity` 与 `DisplayClient` 闭环宿主表面、连接、剪贴板与事件流 | 独立 `ALooper` 线程处理原生触控/按键/`GameTextInput`，经 `SOCK_SEQPACKET` 直发至 `DisplayTrade` 的 `InputHub` |
+| `runtime/tpm/rust`（`libasl.tpm.so`，`TpmTrade`） | `NativeTpmSession`：`open`、`shutdown`；同步回调接口 `TpmStateStore`（`load`/`store`/`delete`/`sealCheckpoint`/`unsealCheckpoint`） | 单容器独占进程（因 `libtpms` 进程全局 C 状态），单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus 服务，经同步 UniFFI 回调 Kotlin `EncryptedTpmStateStore` 完成 AndroidKeyStore 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
 
 ### Tokio 异步导出（5 个库，`async_runtime = "tokio"`）
 
 | 原生库与所属工种 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|
-| `runtime/audio/native`（`libasl.audio.so`，`AudioTrade`） | `AudioServer`：`open`、`isIdle`、`nextActivity`、`setFocus`、`setCaptureAuthorized`、`shutdown`；回调 `AudioCallbacks`（`hasRecordAudioPermission`、`onCaptureDemand`） | `open`/`shutdown` 经 `spawn_blocking` 与互斥锁进入 PulseAudio 主循环；`isIdle`、`setFocus` 与 `setCaptureAuthorized` 无锁原子读写并唤醒播放/采集 `WakeEvent`，见[音频子系统](../media/audio.md) |
-| `runtime/bluetooth/native`（`libasl.bluetooth.so`，`BluetoothTrade`） | `NativeBluetoothSession`（`open`/`push*`/`activeSessionCount`/`shutdown`）、`NativeStreamHandle`（`recv`/`send`/`closeStream`）与异步回调接口 `BluetoothHost` | `bt.sock` P2P D-Bus（`dev.asl.Bluetooth1`，`zbus 6.7.0` + `SCM_RIGHTS` `SOCK_SEQPACKET`）与 MGMT/SDP/BLE AD/流中继运行在 Tokio；全部 BlueZ 5.88 LGPL 对象（`libbluez_shared.so`）严格运行在唯一 `asl-bt-reactor` 线程，原生 Unix FD 不越界至 Kotlin，见[虚拟蓝牙](../devices/bluetooth.md) |
-| `runtime/display/native`（`libasl.display.so`，`DisplayTrade`） | `NativeDisplaySession`：`open`、`gpuInfo`、`openInputChannel`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`updateSafeInsets`、`setViewport`、`setImeOcclusion`、`setClipboard`、`nextDisplayEvent`、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传 Kotlin，见[显示架构](../display/architecture.md) |
-| `runtime/codec/native`（`libasl.codec.so`，`CodecTrade`） | `NativeCodecSession`：`open`、`isIdle`、`nextCodecEvent`、`nextVideoCommand`、`videoFillInputBuffer`、`videoCompleteCommand`、`videoOn{Input,Output,FormatChanged,Error}`、`videoHostClosed`、`shutdown` | 异步解码命令与回调复用 `CodecTrade` 独占进程 `QueuedWork`，`videoFillInputBuffer` 经 `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；编码由每实例独立 Rust NDK `AMediaCodec` GL 线程执行，见[硬件视频编解码](../media/video.md) |
-| `runtime/camera/native`（`libasl.camera.so`，`CameraTrade`） | `NativeCameraSession`：`open`、`onCpuFrame`、`updateStreamTransform`、`reportStreamError`、`activeStreamCount`、`shutdown`；异步回调接口 `CameraHost`（`onActiveStreamsChanged`、`startStream`、`stopStream`） | P2P D-Bus（`dev.asl.Camera1`）与多路扇出运行在 Tokio，经 UniFFI 0.33 异步 foreign trait `CameraHost` 直调 Kotlin 启停流；CPU 通路零拷贝传入回卷 `DirectByteBuffer` 经 `asl_libyuv` 写入预映射 `memfd`；HW 通路仅在活跃流期间维护 `MediaImageReader` + `asl-cam-gl-*` 线程，见[摄像头子系统](../media/camera.md) |
+| `runtime/audio/rust`（`libasl.audio.so`，`AudioTrade`） | `AudioServer`：`open`、`isIdle`、`nextActivity`、`setFocus`、`setCaptureAuthorized`、`shutdown`；回调 `AudioCallbacks`（`hasRecordAudioPermission`、`onCaptureDemand`） | `open`/`shutdown` 经 `spawn_blocking` 与互斥锁进入 PulseAudio 主循环；`isIdle`、`setFocus` 与 `setCaptureAuthorized` 无锁原子读写并唤醒播放/采集 `WakeEvent`，见[音频子系统](../media/audio.md) |
+| `runtime/bluetooth/rust`（`libasl.bluetooth.so`，`BluetoothTrade`） | `NativeBluetoothSession`（`open`/`push*`/`activeSessionCount`/`shutdown`）、`NativeStreamHandle`（`recv`/`send`/`closeStream`）与异步回调接口 `BluetoothHost` | `bt.sock` P2P D-Bus（`dev.asl.Bluetooth1`，`zbus 6.7.0` + `SCM_RIGHTS` `SOCK_SEQPACKET`）与 MGMT/SDP/BLE AD/流中继运行在 Tokio；全部 BlueZ 5.88 LGPL 对象（`libbluez_shared.so`）严格运行在唯一 `asl-bt-reactor` 线程，原生 Unix FD 不越界至 Kotlin，见[虚拟蓝牙](../devices/bluetooth.md) |
+| `runtime/display/rust/server`（`libasl.display.so`，`DisplayTrade`） | `NativeDisplaySession`：`open`、`gpuInfo`、`openInputChannel`、`attachWindow`、`detachWindow`、`updateScale`、`updateDisplayMetrics`、`updateSafeInsets`、`setViewport`、`setImeOcclusion`、`setClipboard`、`nextDisplayEvent`、`shutdown` | 窗口附着/分离异步投递到 `asl-vsync` 线程并等 `oneshot` 回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传 Kotlin，见[显示架构](../display/architecture.md) |
+| `runtime/codec/rust`（`libasl.codec.so`，`CodecTrade`） | `NativeCodecSession`：`open`、`isIdle`、`nextCodecEvent`、`nextVideoCommand`、`videoFillInputBuffer`、`videoCompleteCommand`、`videoOn{Input,Output,FormatChanged,Error}`、`videoHostClosed`、`shutdown` | 异步解码命令与回调复用 `CodecTrade` 独占进程 `QueuedWork`，`videoFillInputBuffer` 经 `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；编码由每实例独立 Rust NDK `AMediaCodec` GL 线程执行，见[硬件视频编解码](../media/codec.md) |
+| `runtime/camera/rust`（`libasl.camera.so`，`CameraTrade`） | `NativeCameraSession`：`open`、`onCpuFrame`、`updateStreamTransform`、`reportStreamError`、`activeStreamCount`、`shutdown`；异步回调接口 `CameraHost`（`onActiveStreamsChanged`、`startStream`、`stopStream`） | P2P D-Bus（`dev.asl.Camera1`）与多路扇出运行在 Tokio，经 UniFFI 0.33 异步 foreign trait `CameraHost` 直调 Kotlin 启停流；CPU 通路零拷贝传入回卷 `DirectByteBuffer` 经 `asl_libyuv` 写入预映射 `memfd`；HW 通路仅在活跃流期间维护 `MediaImageReader` + `asl-cam-gl-*` 线程，见[摄像头子系统](../media/camera.md) |
 
 除轻量的 `libasl.foundation.jvm.so`（不引入 `android_logger`，全部错误经强类型 UniFFI 异常上抛）外，其余业务 Rust 原生库在加载时均初始化 Android logcat 后端，不经回调回传日志。UniFFI 错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 通过 `ndk::ScopedAStatus`（`EX_SECURITY`/`EX_ILLEGAL_ARGUMENT`/`EX_ILLEGAL_STATE`）回传明确状态。
 
@@ -167,21 +169,21 @@ JSON 仅保留在五处文本/配置边界：OCI `config.json` / `SentryArgument
 | `dev.asl.Camera1`（`/dev/asl/Camera`） | Sentry `extensions/v4l2` ↔ `CameraTrade` | 虚拟摄像头列表、流启停、帧就绪与错误信号、跨进程 AHB 池注册 |
 | `dev.asl.Codec1`（`/dev/asl/Codec`） | Sentry `extensions/v4l2` ↔ `CodecTrade` | `/dev/video32` 解码与 `/dev/video33` 编码控制、码流/帧队列与 AHB 池化交付 |
 
-60/120 Hz 实时显示与渲染数据面（`KmsServer` 逐帧扫描输出、`InputHub` `evdev` 直投、`Kumquat` 3D 渲染环、`AhbPool` 侧通道）保留二进制 `SOCK_SEQPACKET`：真机 A-B-A 对照实测显示，将 `KmsServer` 迁至 D-Bus 会引入 `+0.35–1.10 ms` 逐帧回退（超过 0.3 ms 性能门禁），因此 `KmsServer` 保持 `contracts/abi/kms`。
+60/120 Hz 实时显示与渲染数据面（`KmsServer` 逐帧扫描输出、`InputHub` `evdev` 直投、`Kumquat` 3D 渲染环、`AhbPool` 侧通道）保留二进制 `SOCK_SEQPACKET`：真机 A-B-A 对照实测显示，将 `KmsServer` 迁至 D-Bus 会引入 `+0.35–1.10 ms` 逐帧回退（超过 0.3 ms 性能门禁），因此 `KmsServer` 保持 `contracts/abi/rust/kms`。
 
 ---
 
 ## Protobuf 与二进制 ABI 契约
 
-所有跨语言运行期 Protobuf schema 统一放在 `contracts/proto/asl/`，通用 `gobind` IR schema 放在 `contracts/proto/gobind/ir.proto`（独立于 `//contracts/proto:all_protos`，不混入 `devtools/cli`）；Go、JVM、Python（`devtools/cli`）与 Rust 全部由 Bazel 从同一来源在输出树中生成，源码树零落盘，仓库亦无 `.pb.cc` 生成物。
+所有跨语言运行期 Protobuf schema 统一放在 `contracts/proto/asl/`，通用 `gobind` IR schema 放在 `contracts/proto/gobind/ir.proto`（独立于 `//contracts/proto:all_protos`，不混入 `devtools/python/cli`）；Go、JVM、Python（`devtools/python/cli`）与 Rust 全部由 Bazel 从同一来源在输出树中生成，源码树零落盘，仓库亦无 `.pb.cc` 生成物。
 
 ### 二进制 ABI 契约与代码生成工具
 
-跨组件二进制/线协议 ABI 统一维护在 `contracts/abi/{shim,hosted,netring,executor,kms,input}/`（共 **6 套**），由专用代码生成工具在构建期单向同步：
+跨组件二进制/线协议 ABI 统一维护在 `contracts/aidl/executor/`、`contracts/abi/go/{hosted,netring}/` 与 `contracts/abi/rust/{input,kms,shim}/`（共 **6 套**），由专用代码生成工具在构建期单向同步：
 
-- **Go ↔ Kotlin**：`contracts/proto/gobind/ir.proto`（`:gobind_ir_go` / `:gobind_ir_java`）+ `tools/gobind/{extract,codegen}`（Go 提 IR 与固定 2 文件纯 C ABI 桥 + KotlinPoet 2.5.0 纯 Kotlin 生成器）+ `framework/gobind{,/rt}` + `tools/goexport` 与 `//bazel/rules:gobind.bzl`（`gobind_extract`、`gobind_kotlin_codegen`、`gobind_native_library`、`gobind_android_library`、`gobind_jvm_test_bindings`）；
+- **Go ↔ Kotlin**：`contracts/proto/gobind/ir.proto`（`:gobind_ir_go` / `:gobind_ir_java`）+ `tools/gobind/{go,kotlin}`（Go 提 IR 与固定 2 文件纯 C ABI 桥 + KotlinPoet 2.5.0 纯 Kotlin 生成器）+ `framework/gobind/{go,kotlin}` + `tools/goexport` 与 `//bazel/rules:gobind.bzl`（`gobind_extract`、`gobind_kotlin_codegen`、`gobind_native_library`、`gobind_android_library`、`gobind_jvm_test_bindings`）；
 - **Rust ↔ Kotlin**：`tools/uniffi-bindgen` 驱动 9 个宿主原生 Rust 库生成私有 Kotlin 绑定；
-- **Go ↔ Rust 二进制 ABI**：`tools/hosted-abi` 从 `contracts/abi/hosted`（Go 源）生成 Rust 常量与偏移核对；`tools/abi-codegen` 从 `contracts/abi/{shim,kms,input}`（Rust 源）生成 Go 常量与结构体。
+- **Go ↔ Rust 二进制 ABI**：`tools/hosted-abi` 从 `contracts/abi/go/hosted`（Go 源）生成 Rust 常量与偏移核对；`tools/abi-codegen` 从 `contracts/abi/rust/{shim,kms,input}`（Rust 源）生成 Go 常量与结构体。
 
 ```mermaid
 flowchart TB
@@ -190,25 +192,25 @@ flowchart TB
     Proto --> BazelJvm["JVM：protoc + grpc-java/kotlin"]
     Proto --> BazelPy["Python：protoc + pyi + grpclib"]
     Proto --> Prost["Rust：prost-build + 唯一 protoc"]
-    BazelGo --> Core["//contracts/proto:hosted_go<br/>runtime/core/{engine,sentry}"]
-    BazelJvm --> AndroidConsumers["runtime/core/android<br/>devtools/android"]
-    BazelPy --> DevTools["devtools/cli<br/>Cosmo Python Fat APE"]
-    Prost --> Rust["foundation/jvm/native · core/shim"]
+    BazelGo --> Core["//contracts/proto:hosted_go<br/>runtime/engine/go · runtime/core/go/sentry"]
+    BazelJvm --> AndroidConsumers["runtime/core/kotlin<br/>devtools/kotlin"]
+    BazelPy --> DevTools["devtools/python/cli<br/>Cosmo Python Fat APE"]
+    Prost --> Rust["foundation/rust/jvm · core/rust"]
 ```
 
-- **Go（`//contracts/proto:hosted_go`）**：Bazel 通过 `//bazel/rules:go_proto.bzl` 直接调用固定版本 `protoc` 与 `protoc-gen-go` 生成 `contracts/proto/asl/hosted` Go 代码喂给 `rules_go`，由 `runtime/engine/native` 与 `runtime/core/sentry` 共用。
-- **JVM / Kotlin（`//contracts/proto:proto_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件生成 `JavaInfo` 绑定，供 `//runtime/core/android` 与 `//devtools/android` 消费。
-- **Python（`devtools/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
-- **Rust**：`framework/foundation/jvm/native` 与 `runtime/core/shim` 的 `build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。
+- **Go（`//contracts/proto:hosted_go`）**：Bazel 通过 `//bazel/rules:go_proto.bzl` 直接调用固定版本 `protoc` 与 `protoc-gen-go` 生成 `contracts/proto/asl/hosted` Go 代码喂给 `rules_go`，由 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用。
+- **JVM / Kotlin（`//contracts/proto:proto_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件生成 `JavaInfo` 绑定，供 `//runtime/core/kotlin` 与 `//devtools/kotlin` 消费。
+- **Python（`devtools/python/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
+- **Rust**：`framework/foundation/rust/jvm` 与 `runtime/core/rust` 的 `build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。
 
 工具版本分别由 [MODULE.bazel](../../../MODULE.bazel)、[bazel/toolchains/android_versions.bzl](../../../bazel/toolchains/android_versions.bzl)、[Cargo.lock](../../../Cargo.lock) 与 [uv.lock](../../../uv.lock) 固定。
 
 | schema（位于 `contracts/proto/asl/`） | 消费端与职责 |
 |---|---|
-| `devtools/edge.proto` | Python（`devtools/cli`）/ JVM（`devtools/android`）；`DevToolsEdge` 双向流与 `runsc`/`display` 命令帧，见[启动握手与流协议](../devtools/protocol.md) |
+| `devtools/edge.proto` | Python（`devtools/python/cli`）/ JVM（`devtools/kotlin`）；`DevToolsEdge` 双向流与 `runsc`/`display` 命令帧，见[启动握手与流协议](../devtools/protocol.md) |
 | `hosted/bindings.proto` | Go / JVM / Python；`ExecRequest`、`ProcessList`、`MemoryUsage`（[容器内存用量](../kernel/capabilities.md#内存文件与用量)）、`ContainerStats`、`NetworkInterface`、`Route`、`ExecutorUsageSnapshot` 等共享结构 |
-| `hosted/stream.proto` | Go / Rust（`framework/foundation/jvm/native`）；[`SharedReadableChannel`/`SharedWritableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) 的 `SOCK_SEQPACKET` 控制帧 |
+| `hosted/stream.proto` | Go / Rust（`framework/foundation/rust/jvm`）；[`SharedReadableChannel`/`SharedWritableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) 的 `SOCK_SEQPACKET` 控制帧 |
 | `hosted/trace.proto` | Go / JVM / Python；gVisor seccheck 事件会话配置 |
-| `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/shim`）；[Executor 引导、就绪与映射批次协议](executor-channel.md#引导消息与就绪握手) |
-| `gobind/ir.proto`（位于 `contracts/proto/gobind/`） | Go（`:gobind_ir_go` → `tools/gobind/extract`）/ JVM（`:gobind_ir_java` → `tools/gobind/codegen`）；双 Action `gobind` 中间表示契约，独立于 `asl/**` 与 `:all_protos` |
-| `sandboxexec/proto/sandbox_options.proto`（`3rdparty/gvisor` 只读描述符） | Python（`devtools/cli`）；`devtools runsc sandboxexec --options` 的 textproto / 二进制解析 |
+| `hosted/executor.proto` | Go / JVM / Rust（`runtime/core/rust`）；[Executor 引导、就绪与映射批次协议](executor-channel.md#引导消息与就绪握手) |
+| `gobind/ir.proto`（位于 `contracts/proto/gobind/`） | Go（`:gobind_ir_go` → `tools/gobind/go`）/ JVM（`:gobind_ir_java` → `tools/gobind/kotlin`）；双 Action `gobind` 中间表示契约，独立于 `asl/**` 与 `:all_protos` |
+| `sandboxexec/proto/sandbox_options.proto`（`3rdparty/gvisor` 只读描述符） | Python（`devtools/python/cli`）；`devtools runsc sandboxexec --options` 的 textproto / 二进制解析 |

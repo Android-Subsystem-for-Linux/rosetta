@@ -1,6 +1,6 @@
 # 图形、桌面渲染与硬件视频解码实测
 
-[文档目录](../README.md) · [显示与图形架构](../subsystems/display/architecture.md) · [原生桌面与输入法接入](../subsystems/display/desktop.md) · [渲染栈](../subsystems/display/rendering.md) · [硬件视频编解码](../subsystems/media/video.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [显示与图形架构](../subsystems/display/architecture.md) · [原生桌面与输入法接入](../subsystems/display/desktop.md) · [渲染栈](../subsystems/display/rendering.md) · [硬件视频编解码](../subsystems/media/codec.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
 **本页汇总现行独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
 

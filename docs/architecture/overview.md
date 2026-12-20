@@ -25,7 +25,7 @@ flowchart TB
     S -->|"EmployeeHost.spawn"| E["executor（按地址空间）<br/>shim（A64 / x64 DBT）"]
     S -.->|"可选具名子进程"| Child["display:&lt;id&gt; · tpm:&lt;id&gt;<br/>虚拟显示与 vTPM 2.0"]
     S <-->|"platform/asl 共享协议区"| E
-    UI -.->|"DisplayControl（runtime/display/client）"| Child
+    UI -.->|"DisplayControl（runtime/display/{kotlin,rust}/client）"| Child
 ```
 
 ### 控制面与 9 类工种分工
@@ -39,7 +39,7 @@ flowchart TB
 | **核心执行** | `executor` | `OnDemand`（`sentry` 子进程，`retainSelf=false`） | 承载一个 guest 地址空间的 `platform/asl` 执行端 `shim`；空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 | **显示与媒体** | `display` | `OnDemand`（`sentry` 具名子进程 `display:<id>`，`retainSelf=true`） | 独占虚拟 DRM/KMS、`evdev` 输入、`AgentBridge`、多线程 Kumquat GPU、`ImportedAhbStore` 与 Tier 1/2 呈现，见[显示架构](../subsystems/display/architecture.md) |
 | **显示与媒体** | `audio` | `SharedSingleton`（零活跃可回收，`retainSelf=true`） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放（`asl_output`）与麦克风采集（`asl_input`），见[音频系统](../subsystems/media/audio.md) |
-| **显示与媒体** | `codec` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 独立硬件视频编解码：Java `MediaCodec` 硬解（`/dev/video32`）+ Rust NDK `AMediaCodec` 硬编（`/dev/video33`），见[硬件视频编解码](../subsystems/media/video.md) |
+| **显示与媒体** | `codec` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 独立硬件视频编解码：Java `MediaCodec` 硬解（`/dev/video32`）+ Rust NDK `AMediaCodec` 硬编（`/dev/video33`），见[硬件视频编解码](../subsystems/media/codec.md) |
 | **显示与媒体** | `camera` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | CameraX 1.7.0 虚拟摄像头 `/dev/video0..N`（CPU `memfd` + 硬件 AHB 零拷贝与多路扇出），见[摄像头子系统](../subsystems/media/camera.md) |
 | **硬件外设** | `bluetooth` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 基于公开 Android SDK + BlueZ 5.88 LGPL 与 `libasl.bluetooth.so` 的多容器蓝牙桥接（P2P D-Bus + `SCM_RIGHTS` `SOCK_SEQPACKET` + UniFFI `BluetoothHost`），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | **硬件外设** | `tpm` | `OnDemand`（`sentry` 具名子进程 `tpm:<id>`，`retainSelf=true`） | 每容器独立软件 TPM 2.0（`libtpms` + AndroidKeyStore 静态加密与热快照），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
@@ -89,11 +89,11 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块数据走 `SharedReadableChannel`/`SharedWritableChannel` | [Binder RPC 与共享字节通道](../subsystems/ipc/binder.md) |
-| Kotlin ↔ Go | 双 Action `gobind`（`tools/gobind/{extract,codegen}` + Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0）与全 APK 唯一 `framework/gobind` 纯 Kotlin 运行时（`GoRuntime` 懒加载并委托 `SystemCleaner` 回收）；原生 `context.Context` ↔ `suspend` 双向协程与 `//gobind:record` 值类型；`engine`（`libasl.engine.so`）与 `sentry`（`libasl.core.sentry.so`）独立构建加载；跨语言集合结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
-| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **9 个**宿主 Rust 库：4 个零 Tokio 同步导出（`foundation/jvm`、`shim`、`display/client`、`tpm`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
-| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 采样压力）、线程创建、映射 FD 交付、进程名与优先级正向降权统一走 `contracts/abi/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
+| Kotlin ↔ Go | 双 Action `gobind`（`tools/gobind/{go,kotlin}` + Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0）与全 APK 唯一 `framework/gobind` 纯 Kotlin 运行时（`GoRuntime` 懒加载并委托 `SystemCleaner` 回收）；原生 `context.Context` ↔ `suspend` 双向协程与 `//gobind:record` 值类型；`engine`（`libasl.engine.so`）与 `sentry`（`libasl.core.sentry.so`）独立构建加载；跨语言集合结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
+| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **9 个**宿主 Rust 库：4 个零 Tokio 同步导出（`foundation/rust/jvm`、`core/rust`、`display/rust/client`、`tpm/rust`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
+| sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 采样压力）、线程创建、映射 FD 交付、进程名与优先级正向降权统一走 `contracts/aidl/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/go/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
-Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协议在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`），Go、JVM、Python（`devtools/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约)。
+Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协议在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`），Go、JVM、Python（`devtools/python/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约)。
 
 ---
 
@@ -105,7 +105,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协�
 | 命名边界 | `ASL`（组织与内部子系统/框架/契约/guest 表面）与 `Rosetta`（对外旗舰 App 产品名与内置控制台）严格分离，见下文[内部与对外命名边界](#内部与对外命名边界) |
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
 | Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定、级联回收与插件化动态 FGS 租约；生产 Kotlin 代码统一收口至 `QueuedWork` 与 `Dispatchers.IO`（Detekt `ForbiddenImport` 门禁） |
-| gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 协作，协议单源定义于 `contracts/abi/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
+| gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 协作，协议单源定义于 `contracts/abi/go/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象打包为 6 层 16 KiB `mnt.erofs` 并经上游 `fsimpl/erofs` 只读挂载至 `/mnt/asl/`，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全与隐私 | 所有 Employee 共用应用 UID，仅对执行线程安装轻量 seccomp；摄像头、麦克风与蓝牙按权限/FGS 租约门禁管理，静态密钥经 AndroidKeyStore 保护，见[安全模型](security.md) |
 | 升级 | 卸载重装、从空数据部署，不提供跨版本数据迁移与向后兼容层 |

@@ -1,6 +1,8 @@
 # hostcompat：Android / Linux 宿主兼容
 
-[文档目录](../../README.md) · [gVisor 分支](../../development/forks.md#gvisor-补丁系列) · [decorfs](../storage/internals.md#原生-vfs-实现与-exclusive-缓存) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [gVisor 分支](../../development/forks.md#gvisor-补丁系列) · [decorfs](../decorfs/internals.md#原生-vfs-实现与-exclusive-缓存) · [术语表](../../guide/glossary.md)
+
+> 对应代码：`3rdparty/gvisor/` · `framework/decorfs/`
 
 **gVisor 树内用 `pkg/hostcompat` 统一处理宿主 syscall 的兼容。调用处只把包前缀换成 hostcompat，参数、结果和错误形式不变；平台许可、内核能力和参数范围的判断留在包内，Android 与 Linux 共用经过确认的回退实现。**
 

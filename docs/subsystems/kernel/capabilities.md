@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [容器网络](network.md) · [运行期资产与 rootfs](assets-and-rootfs.md) · [checkpoint](checkpoint.md) · [上游测试接入](../../testing/upstream-tests.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/core/go/sentry/pkg/sentry/boot/` · `runtime/core/go/sentry/pkg/sentry/extensions/`
+
 **Sentry 使用上游 VFS、cgroupfs、netstack、host TTY 与 memfd 装配容器内核，并按需注册扩展字符设备。本页说明根挂载、宿主 UDS 身份、虚拟 cgroup、PTY、多容器沙箱、扩展设备（含 `/dev/ntsync`）以及内存文件与用量统计；网络栈、网卡接入与端口转发见[容器网络](network.md)。**
 
 ```mermaid
@@ -44,7 +46,7 @@ flowchart TB
     DecorFS --> Host["按真实 App 身份 connect / bind / accept<br/>原样保留真实宿主 errno"]
 ```
 
-在[宿主文件系统](../storage/overview.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。`HostUDS=all` 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
+在[宿主文件系统](../decorfs/overview.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。`HostUDS=all` 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
 
 ## 虚拟 cgroup v1
 
@@ -99,7 +101,7 @@ OCI annotation `dev.asl.sandbox.multi-container=true` 为单个 Sentry 启用多
 
 ## 虚拟设备节点
 
-Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备与协议族（位于 `runtime/core/sentry/pkg/sentry/extensions/`；公共层 `extensions/internal/hostdev/` 承载共享 P2P D-Bus 拨号与错误/FD 辅助、`SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出）：
+Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备与协议族（位于 `runtime/core/go/sentry/pkg/sentry/extensions/`；公共层 `extensions/internal/hostdev/` 承载共享 P2P D-Bus 拨号与错误/FD 辅助、`SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出）：
 
 | 节点 / 接口 | 用途与开启条件 | 详细文档 |
 |---|---|---|
@@ -108,7 +110,7 @@ Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核
 | `/dev/dri/card0` 与 `/dev/dri/renderD128` | VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`，配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/{card0,card0-DSI-1,renderD128}` 与 `/sys/dev/char/{226:0,226:128}`，支持 KMS master、page-flip、EDID 与 uevent 热插拔；按 `dev.asl.virtgpu.socket` 启用） | [显示架构](../display/architecture.md) |
 | `/dev/input/event0..3` | 4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对鼠标、绝对鼠标，连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` 与 `/sys/dev/char/13:{64..67}`；随 `dev.asl.virtgpu.socket` 启用） | [原生桌面与输入法接入](../display/desktop.md) |
 | `/dev/video0..N` | V4L2 Capture 虚拟摄像头设备（`81:0..N`，后摄 `video0`、前摄 `video1`、外接递增，暴露 `/sys/class/video4linux/video*`；按 `dev.asl.camera.socket` 启用，连接 `CameraTrade`） | [摄像头子系统](../media/camera.md) |
-| `/dev/video32` 与 `/dev/video33` | V4L2 M2M 硬件视频解码（`81:32`）与硬件视频编码（`81:33`）设备（暴露 `/sys/class/video4linux/video{32,33}`；按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecTrade`） | [硬件视频编解码](../media/video.md) |
+| `/dev/video32` 与 `/dev/video33` | V4L2 M2M 硬件视频解码（`81:32`）与硬件视频编码（`81:33`）设备（暴露 `/sys/class/video4linux/video{32,33}`；按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecTrade`） | [硬件视频编解码](../media/codec.md) |
 | `/dev/tpm0` 与 `/dev/tpmrm0` | 虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`）设备（暴露 `/sys/class/{tpm,tpmrm}/*`；按 `dev.asl.tpm.socket` 启用，连接 `TpmTrade`） | [虚拟 TPM 2.0](../devices/tpm.md) |
 | `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 虚拟蓝牙控制器与 `BTPROTO_{HCI,L2CAP,RFCOMM}` 协议族（按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothTrade`；未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT`） | [虚拟蓝牙](../devices/bluetooth.md) |
 
@@ -116,7 +118,7 @@ Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核
 
 ## NT 同步设备
 
-**无需 Android 宿主内核模块，Sentry 内置提供标准 `/dev/ntsync` 字符设备（`runtime/core/sentry/pkg/sentry/extensions/ntsync`），供 Wine/Proton 等程序以原版 Linux ioctl 实现 Windows NT 信号量、递归互斥量和事件同步原语。** 测试与验证见[测试与复现](../../testing/ntsync-validation.md)。
+**无需 Android 宿主内核模块，Sentry 内置提供标准 `/dev/ntsync` 字符设备（`runtime/core/go/sentry/pkg/sentry/extensions/ntsync`），供 Wine/Proton 等程序以原版 Linux ioctl 实现 Windows NT 信号量、递归互斥量和事件同步原语。** 测试与验证见[测试与复现](../../testing/ntsync-validation.md)。
 
 ### 接入与生命周期
 

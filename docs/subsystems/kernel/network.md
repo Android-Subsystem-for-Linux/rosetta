@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [内核装配](capabilities.md) · [checkpoint](checkpoint.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`framework/netstack/` · `contracts/abi/go/netring/` · `runtime/engine/go/` · `runtime/core/go/sentry/pkg/sentry/boot/`
+
 **容器默认有一张 `eth0`，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。需要接近原生的吞吐与延迟时可选 `host` 模式（经 gVisor `hostinet` 直通 Android 宿主内核网络栈）。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。在 `none` 模式下，容器引擎还可通过 `SentryControl` 动态加入基于共享内存环（`netring`）的虚拟网卡（接入 Docker bridge）或建立宿主与容器之间的连接与转发。**
 
 ```mermaid
@@ -118,7 +120,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | `SentryControl` 方法 | 行为 |
 |---|---|
-| `addNetworkInterface(ringMemFd, txEventFd, rxEventFd, NetworkInterface)` | 三枚描述符组成一条跨进程共享内存虚拟网卡环（`contracts/abi/netring` 与 `framework/netstack/netring`）：1 枚已封存（`F_SEAL_SHRINK\|F_SEAL_GROW\|F_SEAL_SEAL`）的 2 MiB `memfd`（4 KiB 控制页 + 两条 1 MiB gVisor `sharedmem/pipe` 变长帧环）加 2 枚 `EFD_NONBLOCK` `eventfd`，调用后归容器所有。Sentry 以 `netring.Endpoint`（启用 64 KiB `HostGSOSupported` 与收发校验和卸载、50 µs 多核自旋 + Dekker 按需唤醒 + 5 ms 单播有界背压）创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST`；`host` 模式返回 `EOPNOTSUPP` |
+| `addNetworkInterface(ringMemFd, txEventFd, rxEventFd, NetworkInterface)` | 三枚描述符组成一条跨进程共享内存虚拟网卡环（`contracts/abi/go/netring` 与 `framework/netstack/netring`）：1 枚已封存（`F_SEAL_SHRINK\|F_SEAL_GROW\|F_SEAL_SEAL`）的 2 MiB `memfd`（4 KiB 控制页 + 两条 1 MiB gVisor `sharedmem/pipe` 变长帧环）加 2 枚 `EFD_NONBLOCK` `eventfd`，调用后归容器所有。Sentry 以 `netring.Endpoint`（启用 64 KiB `HostGSOSupported` 与收发校验和卸载、50 µs 多核自旋 + Dekker 按需唤醒 + 5 ms 单播有界背压）创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST`；`host` 模式返回 `EOPNOTSUPP` |
 | `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭共享环并唤醒/排空收发协程后解除映射并关闭三枚 FD；不能移除 `lo` 或 annotation 创建的网卡 |
 | `addRoute(Route)` / `removeRoute(Route)` | 经指定网卡的路由，网关可选；已有相同路由时返回 `EEXIST`，网卡不存在时返回 `ENODEV` |
 
@@ -157,8 +159,8 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | 位置 | 职责 |
 |---|---|
-| `contracts/abi/netring` | 跨进程共享内存虚拟网卡环（`ControlHeader`、`FrameHeader`、64 KiB GSO 标志与布局校验）的唯一线协议定义 |
+| `contracts/abi/go/netring` | 跨进程共享内存虚拟网卡环（`ControlHeader`、`FrameHeader`、64 KiB GSO 标志与布局校验）的唯一线协议定义 |
 | `framework/netstack/netring` | 复用 gVisor `tcpip/link/sharedmem/pipe` 的 `memfd` + `eventfd` 跨进程通道（`Channel`、`PairFDs`）与 `stack.LinkEndpoint`（`Endpoint`） |
 | `framework/netstack/gateway` | 网关与多网桥共用栈：地址与分类策略（`gateway.go`）、进程内双协程内存链路（`memlink.go`）、UDP 缓冲调优与 `recvmmsg`/`sendmmsg` 批量收发（`mmsg.go`）、TCP/UDP/ping NAT（`tcp.go`、`datagram.go`、`packet.go`）、网关与 `hostinet` 共用 DNS 服务（`dns.go`、`local_dns.go`）、发布端口（`publish.go`）、128 KiB 池化 TCP 双向转发（`relay.go`）、guest 到 Android 服务的转发（`redirect.go`）、annotation 解析（`config.go`） |
-| `runtime/core/sentry/pkg/sentry/boot/{network,network_interfaces,hostinet_provider,hostinet_ifaddrs,connect,redirect}.go` | 为初始网络命名空间装配 `sandbox` / `none` / `host`（`hostinet` + Bionic `getifaddrs` + `LocalDNS`）、动态加入 `netring` 网卡与连接/转发；restore 时重建 |
-| `devtools/cli/src/devtools_cli/` | `--network`（`sandbox`/`none`/`host`）与 `sandboxexec` 的网络选项解析与 annotation 写入 |
+| `runtime/core/go/sentry/pkg/sentry/boot/{network,network_interfaces,hostinet_provider,hostinet_ifaddrs,connect,redirect}.go` | 为初始网络命名空间装配 `sandbox` / `none` / `host`（`hostinet` + Bionic `getifaddrs` + `LocalDNS`）、动态加入 `netring` 网卡与连接/转发；restore 时重建 |
+| `devtools/python/cli/src/devtools_cli/` | `--network`（`sandbox`/`none`/`host`）与 `sandboxexec` 的网络选项解析与 annotation 写入 |

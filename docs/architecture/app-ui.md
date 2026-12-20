@@ -8,7 +8,7 @@
 
 ## 界面结构与三层视图栈
 
-`MainActivity` 继承自 `runtime/display/client/android` 的 `DisplayActivity`（内部收口底层原生 `SurfaceView`/`SurfaceHolder` 与 `RGBA_8888` 窗口配置），是唯一的应用 Activity，仅作为 37 行生命周期壳层，将全部窗口、视图栈与界面编排委托给 Hilt `@ActivityScoped` 注入的 `MainStage`（并在 `attach` 时向 `:boss` 注册 `DisplayExtension`，供宿主机 `devtools display open/close` 远程驱动显示页）。
+`MainActivity` 继承自 `runtime/display/kotlin/client` 的 `DisplayActivity`（内部收口底层原生 `SurfaceView`/`SurfaceHolder` 与 `RGBA_8888` 窗口配置），是唯一的应用 Activity，仅作为 37 行生命周期壳层，将全部窗口、视图栈与界面编排委托给 Hilt `@ActivityScoped` 注入的 `MainStage`（并在 `attach` 时向 `:boss` 注册 `DisplayExtension`，供宿主机 `devtools display open/close` 远程驱动显示页）。
 
 - **状态与 Boss 连接**：显示目标的容器 ID、名称和主题存于 `MainViewModel` 的 `SavedStateHandle`，界面重建时自动重连；主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用 `framework/process/runtime` 提供的 `@Singleton BossClient` 引用计数 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 租约连接 `:boss`（确保前台 `top-app` 调度组与能力双跳继承）；`DisplayClient` 内部经 `DeathHandle`（`binder.linkDeathHandle`）感知 `display:<containerId>` 死亡并即时清理会话。
 - **常驻三层视图栈**（由实现 `DefaultLifecycleObserver` 的 `MainStage` 统一维护）：
@@ -29,7 +29,7 @@ flowchart LR
     VM -->|有目标| S["DisplayScreen<br/>DisplayActivity 表面 + DisplayClient"]
     D --> H["DashboardHost<br/>进程级 WebView"]
     S --> C["DisplayController<br/>悬浮 HUD、偏好与转场"]
-    C --> N["runtime/display/client<br/>DisplayActivity · DisplayClient · libasl.display.client.so"]
+    C --> N["runtime/display/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient · libasl.display.client.so"]
 ```
 
 ### 模块分工
@@ -40,7 +40,7 @@ flowchart LR
 | `app.arcane` | 容器引导、AndroidKeyStore 凭据加密（`ArcaneCredentials`）和基于共享 `OkHttpClient` 派生的本地 Docker API 通信（`DockerSocketClient`） |
 | `app.dashboard`、`app.dashboard.launch` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥与启动/恢复覆盖层 |
 | `app.display`、`app.display.controls` | `DisplayTransitionHost` 进出转场状态机、`DisplayController`（消费 `DisplayClient` 的 HUD/偏好/返回键控制器）、`DisplayTransitionOverlay`、悬浮快捷条与触控设置抽屉 |
-| `runtime/display/client/{android,native}` | 开箱即用的前台显示客户端：`DisplayActivity`、`DisplayClient`（内含 `DisplayConnection`/`DisplayClipboardSync`，直接暴露 UniFFI `DisplayInputClient`）与 `libasl.display.client.so`（原生 `ALooper` 触控/按键/手势/视口缩放、输入法与 `SOCK_SEQPACKET` 直发） |
+| `runtime/display/{kotlin,rust}/client` | 开箱即用的前台显示客户端：`DisplayActivity`、`DisplayClient`（内含 `DisplayConnection`/`DisplayClipboardSync`，直接暴露 UniFFI `DisplayInputClient`）与 `libasl.display.client.so`（原生 `ALooper` 触控/按键/手势/视口缩放、输入法与 `SOCK_SEQPACKET` 直发） |
 | `app.preferences`、`app.ui`、`app.ui.theme` | DataStore 偏好、`WindowSystemBars` 全面屏/沉浸式系统栏单一所有者与共享 Compose 主题 |
 
 ---
@@ -64,7 +64,7 @@ flowchart LR
 
 ### 全屏显示与前台客户端交互
 
-`DisplayScreen` 通过 `DisplayController` 与 `runtime/display/client`（`DisplayActivity`、`DisplayClient` 及直出 UniFFI `DisplayInputClient`）绑定目标容器的 `DisplayTrade`：
+`DisplayScreen` 通过 `DisplayController` 与 `runtime/display/{kotlin,rust}/client`（`DisplayActivity`、`DisplayClient` 及直出 UniFFI `DisplayInputClient`）绑定目标容器的 `DisplayTrade`：
 
 - **安全区与时区同步**：将 `DisplayActivity` 显示表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；经 `updateSafeInsets` 将 `WindowInsets.displayCutout` 物理挖孔安全区与宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，系统导航栏安全区独立供原生 HUD 避让。
 - **视口、手势与软键盘避让**：`libasl.display.client.so` 在 `ALooper` 线程原生处理多点直触（默认）/ 触控板 / 触控指针切换、`1.0×–4.0×` 双指缩放平移、三指手势（轻点软键盘、上滑 `Super`、下滑 `Super+V`、左右滑 `Alt+Tab`）、`GameTextInput` 中文/Emoji 输入与双向剪贴板同步，经 `SOCK_SEQPACKET` 直发至 `InputHub`。软键盘展开时合并 `WindowInsets.ime` 与辅助键栏高度：一方面经 `setImeOcclusion` 通知支持独占区的客体（如 Phosh），另一方面在客体未自留独占区时将 120 ms 平滑插值的光标矩形经 `DisplayInputClient.updateImeViewport` 交给 Rust 引擎，即使在 `1.0×` 下也自动垂直抬升视口（无光标回退最近 5 s 触控点）。`DisplayClient` 内部同步闭环事件循环、震动反馈与 `FLAG_KEEP_SCREEN_ON`。
@@ -72,14 +72,14 @@ flowchart LR
 
 ### 统一运行期权限与配置持久化
 
-运行期权限统一经 `framework/foundation/jvm` 的 `RuntimePermission` SPI（`@AutoService` + `RuntimePermissionRegistry.inspect(context)`）按 `(order, id)` 排序收集并实时查询 Android 授权状态：
+运行期权限统一经 `framework/foundation/kotlin` 的 `RuntimePermission` SPI（`@AutoService` + `RuntimePermissionRegistry.inspect(context)`）按 `(order, id)` 排序收集并实时查询 Android 授权状态：
 
 | 顺序 | 权限 ID | 声明模块 | 用途 |
 |---:|---|---|---|
 | 100 | `notifications` | `framework/process/runtime` | Android 13+ 后台运行状态通知 |
-| 200 | `bluetooth` | `runtime/bluetooth/android` | Android 12+ 扫描/连接/广播（`neverForLocation`）或 API 29–30 兼容权限 |
-| 300 | `microphone` | `runtime/audio/android` | `asl_input` 麦克风采集与 `microphone` FGS 租约 |
-| 400 | `camera` | `runtime/camera/android` | `/dev/video0..N` 摄像头采集与 `camera` FGS 租约 |
+| 200 | `bluetooth` | `runtime/bluetooth/kotlin` | Android 12+ 扫描/连接/广播（`neverForLocation`）或 API 29–30 兼容权限 |
+| 300 | `microphone` | `runtime/audio/kotlin` | `asl_input` 麦克风采集与 `microphone` FGS 租约 |
+| 400 | `camera` | `runtime/camera/kotlin` | `/dev/video0..N` 摄像头采集与 `camera` FGS 租约 |
 
 `DashboardPermissionsDialog` 仅作权限需求与实时状态总览（始终展示全部适用权限的「已授权 / 未授权 / 前往设置」状态，无应用内勾选框与「允许」按钮），所有授权与撤销均委托 Android 原生权限弹窗（点击单项未授权行）或系统应用详情设置页（永久拒绝项与底部「系统设置」按钮）。仪表盘交互稳定 3 秒后若存在未授权且未确认的新能力会自动展示一次，之后随时可从「Rosetta 设置」页的「应用权限」按钮重新打开；每次 `ON_RESUME` 与系统授权回调均通过 `PermissionStateTracker` 同步最新状态并仅对新增授权子系统触发 `RuntimePermission.onGranted(context)`。已确认能力 ID、被拒记录与界面/显示偏好通过 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 
@@ -127,6 +127,6 @@ flowchart TB
 
 ## 启动页素材管线
 
-角色原图归档在 `docs/design/`。Bazel（`//app:splash_portraits`）在构建期按 288 dp 画布将 `docs/design/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/lint.xml)仅对动画矢量底图豁免 `VectorPath` 与 `VectorRaster`。
+角色原图归档在 `app/artwork/`。Bazel（`//app:splash_portraits`）在构建期按 288 dp 画布将 `app/artwork/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/lint.xml)仅对动画矢量底图豁免 `VectorPath` 与 `VectorRaster`。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [迁移与启动主题](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。

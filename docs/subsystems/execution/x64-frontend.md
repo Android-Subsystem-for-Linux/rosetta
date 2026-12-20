@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [执行引擎概览](overview.md) · [x86_64 兼容层](x64-compat.md) · [代码生成](codegen.md) · [精确恢复](recovery.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/core/rust/`
+
 **shim 用 `yaxpeax-x86` 译码 x86_64 指令并直接生成 A64 机器码，与 A64 前端共用后端、运行时、跳转表与精确恢复机制。** Box64 dynarec 不参与这条路径；尚未支持的指令明确返回 `Unsupported`，无解释器回退。
 
 ```mermaid
@@ -72,7 +74,7 @@ flowchart TB
 ### x64 内存序（`STRONGMEM=0`）
 
 - **普通访存**：普通 load/store、内存 ALU、`PUSH`/`POP`、`CALL`/`RET`、字符串与 SIMD/FP 访存不插 `DMB`，不保证 x86 TSO 的 Load→Load、Load→Store、Store→Store 顺序。依赖 TSO 而不使用 `LOCK`/`XCHG`/fence 的无锁并发算法（如普通 `MOV` 实现的 acquire/release 或 seqlock）在多核上可能观察到重排（`xta64` 包装的 pthread 库走 A64 原生同步不受影响）。
-- **屏障与原子**：`LOCK` 读改写、内存 `XCHG`（隐式 LOCK）与 `LOCK CMPXCHG*` 前后各插 `DMB ISH`；`LFENCE`/`MFENCE`/`SFENCE` 分别映射 `DMB LD`/`DMB SY`/`DMB ST`。[`x64_ordering.rs`](../../../runtime/core/shim/src/runtime/tests/x64_ordering.rs) 在多核上验证 `LOCK` 与 fence 禁止 MP/LB/SB 重排。
+- **屏障与原子**：`LOCK` 读改写、内存 `XCHG`（隐式 LOCK）与 `LOCK CMPXCHG*` 前后各插 `DMB ISH`；`LFENCE`/`MFENCE`/`SFENCE` 分别映射 `DMB LD`/`DMB SY`/`DMB ST`。[`x64_ordering.rs`](../../../runtime/core/rust/src/runtime/tests/x64_ordering.rs) 在多核上验证 `LOCK` 与 fence 禁止 MP/LB/SB 重排。
 
 ### x64 原子访存与跨 16 字节排他路径
 

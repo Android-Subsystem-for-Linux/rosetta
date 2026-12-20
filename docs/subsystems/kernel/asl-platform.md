@@ -2,7 +2,9 @@
 
 [文档目录](../../README.md) · [Hosted 执行](../execution/hosted.md) · [Executor 通道与映射文件](../ipc/executor-channel.md) · [术语表](../../guide/glossary.md)
 
-**Sentry 使用的 `asl` 平台（`runtime/core/sentry/pkg/sentry/platform/asl`）是专为 Android Hosted 执行器（`runtime/core/shim`）设计的原生 gVisor `platform.Platform` 实现，取代原上游 `systrap` 副本。**
+> 对应代码：`runtime/core/go/sentry/pkg/sentry/platform/asl/` · `contracts/abi/go/hosted/` · `runtime/core/rust/`
+
+**Sentry 使用的 `asl` 平台（`runtime/core/go/sentry/pkg/sentry/platform/asl`）是专为 Android Hosted 执行器（`runtime/core/rust`）设计的原生 gVisor `platform.Platform` 实现，取代原上游 `systrap` 副本。**
 
 `asl` 与执行端通过单一连续共享内存协议区（`wire`）交换映射命令、Context 分派与亲和门铃状态，Android 进程生命周期与映射 FD 交付由外围 `IExecutor` NDK Binder 与内核信号 pipe 承接。
 
@@ -10,7 +12,7 @@
 flowchart TB
     S["Sentry（platform/asl）"]
     W["单一连续共享协议区（0x80B000）<br/>MappingRequest/Reply · DispatchQueue · ContextSlot[4096]"]
-    E["executor Employee（runtime/core/shim）"]
+    E["executor Employee（runtime/core/rust）"]
     T["a64-exec-* 原生执行线程"]
     S <-->|"亲和门铃 · 无锁票号队列 · 双页映射通道"| W
     W <--> E
@@ -19,9 +21,9 @@ flowchart TB
     E --> T
 ```
 
-## 共享内存布局（`contracts/abi/hosted`）
+## 共享内存布局（`contracts/abi/go/hosted`）
 
-协议结构体与常量唯一定义在 `contracts/abi/hosted/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。
+协议结构体与常量唯一定义在 `contracts/abi/go/hosted/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。
 
 | 区间 | 偏移 | 大小 | 权限（Sentry / Executor） | 职责 |
 |---|---|---|---|---|
@@ -82,6 +84,6 @@ stateDiagram-v2
 
 ## 规则
 
-- 共享内存布局与状态机常量唯一定义在 `contracts/abi/hosted/wire.go`，经 `//tools/hosted-abi` 生成给 Rust。
+- 共享内存布局与状态机常量唯一定义在 `contracts/abi/go/hosted/wire.go`，经 `//tools/hosted-abi` 生成给 Rust。
 - DBT 代码缓存一致性与整窗 `munmap` 清理归执行端；不为此新增内核通知或专用重置 RPC。
 - 附加 seccomp 仅装在 `a64-exec-*` 执行线程上，见[安全模型](../../architecture/security.md)。

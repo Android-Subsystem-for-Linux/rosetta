@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [执行引擎概览](overview.md) · [x64 前端](x64-frontend.md) · [精确恢复](recovery.md) · [Box64 官方测试](../../testing/x64-validation.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`guest/xta64/` · `contracts/abi/rust/shim/` · `runtime/core/go/sentry/pkg/sentry/extensions/shim/` · `runtime/core/go/sentry/pkg/sentry/extensions/xta64/`
+
 **容器里的 x86_64 ELF 由 `/mnt/asl/opt/xta64/boot` 启动。`boot` 由 Box64 兼容层（ELF 装载、动态链接、A64 库 wrapping、Linux ABI、回调、信号与线程）加上本项目的 Rust crate `xta64` 构成，通过内核虚拟设备 `/dev/shim` 把全部 x64 与 A64 指令交给 shim 执行，不使用 Box64 的解释器或 dynarec。**
 
 ```mermaid
@@ -27,7 +29,7 @@ flowchart TB
 |---|---|
 | 固定基线 | `@box64_src`（`remote_deps.archive`）固定于上游 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4)（`2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a`）；`@guest_glibc` 固定 Debian ARM64 `glibc 2.44-2`、`libgcc-s1 16.2.0-3`（SHA-256 均锁定在 `MODULE.bazel.lock`） |
 | 打包位置 | `//guest/xta64:payload` → `/mnt/asl/opt/xta64/`（`boot`、配置、许可证、`SHA256SUMS`）；`@guest_glibc` → `/mnt/asl/opt/glibc/lib/`（`ld-linux-aarch64.so.1`、`libc.so.6`、`libgcc_s.so.1` 等），见[运行期资产](../kernel/assets-and-rootfs.md) |
-| 跨语言生成 | `/dev/shim` ABI 单源位于 [`contracts/abi/shim/src/lib.rs`](../../../contracts/abi/shim/src/lib.rs)（`asl-abi-shim`），C 头文件由 `//tools/xta64-bindings` 派生、Go 常量由 `//tools/abi-codegen` 派生并在 Bazel 输出树生成；Box64 类型/函数由 `bindgen` 生成，Rust 导出符号由 `cbindgen` 生成并双向核对；`isSimpleWrapper` 清单由构建脚本预处理 `wrapper.c`（加 `-DARM64`）生成 |
+| 跨语言生成 | `/dev/shim` ABI 单源位于 [`contracts/abi/rust/shim/src/lib.rs`](../../../contracts/abi/rust/shim/src/lib.rs)（`asl-abi-shim`），C 头文件由 `//tools/xta64-bindings` 派生、Go 常量由 `//tools/abi-codegen` 派生并在 Bazel 输出树生成；Box64 类型/函数由 `bindgen` 生成，Rust 导出符号由 `cbindgen` 生成并双向核对；`isSimpleWrapper` 清单由构建脚本预处理 `wrapper.c`（加 `-DARM64`）生成 |
 | ELF 装载适配 | 链接器直接通过 `-Wl,--dynamic-linker=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1` 与 `-Wl,--disable-new-dtags -Wl,-rpath,...` 写入 `PT_INTERP` 与 `DT_RPATH`，再经 `guest_elf_audit` 硬断言零 `DT_RUNPATH` 与零 `libc++.so*`/`libc++abi.so*` 依赖，保证 Box64 空环境重启 `boot`（`execve`）时无需注入 `LD_LIBRARY_PATH` |
 
 ---
@@ -71,7 +73,7 @@ sequenceDiagram
 - 仅登记全寄存器传参（`RDI..R9 → x0..x5`、`XMM0..7 → V0..V7`）且返回在 `RAX/RDX` 或 `XMM0` 的函数；可变参数、栈参数、结构体与 x87 返回值走常规 `Breakpoint`。
 - 缓存按 `EXECUTION_BRIDGE_CACHE_ALIGN = 16 KiB` 对齐并独占所在页，避免 shim 编译期[折叠缓存槽](cache-and-coherence.md#折叠的-guest-数据)时因无关写入触发页写保护故障。
 
-实现位置：设备与映像在 `runtime/core/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/shim/src/runtime/files/execution.rs`，统一纯汇编原生互调层在 `runtime/core/shim/src/runtime/asm/{interwork.S,interwork_entry.S,interwork_callback.S}`，缺页/DIT/非空 x87 栈冷回退在 `runtime/core/shim/src/runtime/gate.rs`。
+实现位置：设备与映像在 `runtime/core/go/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/rust/src/runtime/files/execution.rs`，统一纯汇编原生互调层在 `runtime/core/rust/src/runtime/asm/{interwork.S,interwork_entry.S,interwork_callback.S}`，缺页/DIT/非空 x87 栈冷回退在 `runtime/core/rust/src/runtime/gate.rs`。
 
 ---
 

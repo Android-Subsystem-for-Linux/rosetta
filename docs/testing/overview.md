@@ -36,7 +36,7 @@ Jobs2 的两条 runsc 连接共用一个 Boss。验收期间保持 Rosetta 在�
 | 静态检查与宿主测试 | `bazel test --build_tests_only //...`，见[质量检查](../development/quality.md) |
 | 设备测试入口 | `bazel run //tools/device -- COMMAND [flags]`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
 | Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run --config=local //tools/device -- instrument --serial <序列号> com.github.asl.rosetta.DashboardLaunchTest`。通过网页桥打开未连接的显示页，验证返回后同一 Activity 重新附着原 WebView；另两个用例通过 `chrome://kill` 检验渲染进程退出后的路由恢复、再次失败时的错误卡和重试。 |
-| Rust 设备测试 | [tests/shim-device](../../tests/shim-device/README.md) |
+| Rust 设备测试 | [tests/hosted](../../tests/hosted/README.md) |
 | Go 设备测试 | `bazel run //tools/device -- go --serial <设备> [--run REGEX] [--root]`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug 设备与 `--root` |
 | 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |
 | ARM64 baseline | 固定 release 的全部 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
@@ -63,7 +63,7 @@ bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_R
 
 可用 `--run` 选取定点用例，例如 `--run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument --serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/cli:devtools-tests` 提供（含在 `bazel test //devtools/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Boss）：
+`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument --serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/python/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/python/cli:devtools-tests` 提供（含在 `bazel test //devtools/python/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Boss）：
 
 | 用例（`tests/devtools/`） | 覆盖范围 |
 |---|---|
@@ -80,19 +80,19 @@ bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_R
 
 ### Employee 与空闲 stub
 
-[ExecutorPressureTest](../../app/src/androidTest/java/com/github/asl/rosetta/ExecutorPressureTest.kt) 验证并发 exec 下的原 Employee ID/Binder 复用、组件槽位压力触发 `EmployeeControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 8，见[空闲 executor 复用](../subsystems/process/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
+[ExecutorPressureTest](../../app/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 验证并发 exec 下的原 Employee ID/Binder 复用、组件槽位压力触发 `EmployeeControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 8，见[空闲 executor 复用](../subsystems/process/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 工种框架的验收：新增不使用 DB 的测试 Trade 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的工种、公开嵌套 Factory、重复 ID、参数错配、并发初始化、工种不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 
 ### DBT 缓存
 
-shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim --serial SERIAL --no-emission -- runtime::cache::`。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Employee 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim --serial SERIAL --no-emission -- runtime::cache::`。[ExecutorPressureTest](../../app/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Employee 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
 
 ## 工具说明
 
 | 工具 | 内容 |
 |---|---|
-| [tests/shim-device](../../tests/shim-device/README.md) | shim 的库测试与设备测试；[hosted-tests](../../tests/shim-device/hosted-tests/README.md)、[queue-tests](../../tests/shim-device/queue-tests/README.md)、[syscall-tests](../../tests/shim-device/syscall-tests/README.md) |
+| [tests/hosted](../../tests/hosted/README.md) | shim 的库测试与设备测试；[hosted-tests](../../tests/hosted/hosted-tests/README.md)、[queue-tests](../../tests/hosted/queue-tests/README.md)、[syscall-tests](../../tests/hosted/syscall-tests/README.md) |
 | [tests/upstream](../../tests/upstream/README.md) | gVisor 原版 syscall 测试 runner |
 | `tests/graphics` | 图形堆栈端到端 9 项回归门禁与微探针（48 上下文容量、跨组 EGLImage/GBM、并发 pipe 尾延迟、压缩纹理、MobileGlues、持久映射缓冲、DRM `XRGB8888`/`ABGR8888` Tier 1 直扫审计与 `EGL mtrack` 泄漏） |
 | `tests/bench/gpu` | 公开 GPU 基准：开源 Kishonti GFXBench 4.0（5 项官方 1920×1080 离屏 GLES 3.0/3.1，ETC2）、GFXBench 5.0（4 项官方 Aztec Ruins 1080p/1440p 离屏 ES 3.2 + Headless Vulkan，ASTC）与 `vkmark`（Vulkan + 离屏 WSI 插件）双端（Android 原生 + Linux 容器）全 Bazel 构建目标与资产归档 |

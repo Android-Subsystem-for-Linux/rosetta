@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [decorfs 概览](overview.md) · [实测性能](../../results/filesystem.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`framework/decorfs/` · `runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs/`
+
 **decorfs 的全部共享状态位于 `<dataDir>/decorfs/`：一页永不替换的 `state` 页（`AFS2`）协调跨进程可见性与快速路径索引，`buckets/` 下 256 个持久桶目录各含一个 `m` 属性映射文件（`AFM2`）与 l2s 承载对象。设计取舍是最终一致性 + Scrub 修复：取消全局名称屏障锁与逐操作待办决定记录，常规文件创建、删除、改名、目录枚举与写入均零 `flock`；进程被杀留下的异常状态由打开时的 Quick Scrub 与定期/崩溃后的全量 `Scrub` 修复并压缩；Sentry VFS 在容器 rootfs / overlay 层启用 `Exclusive` 缓存，bind 挂载保留 `Shared` 重验证。**
 
 ```text
@@ -137,7 +139,7 @@ flowchart TB
 
 ### 宿主侧调用方
 
-中立宿主存储与元数据引擎位于 **`framework/decorfs/`**（零 `gvisor.dev/*` 与 `stateify` 依赖，仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `framework/decorfs/internal/statx` 内化 Android API 29 `statx`/`fstatat` 兼容回退），由 `runtime/engine/native`（镜像解层、层差异计算、快照/卷清理）与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共同复用同一套 `Host`/`HostFile` API：
+中立宿主存储与元数据引擎位于 **`framework/decorfs/`**（零 `gvisor.dev/*` 与 `stateify` 依赖，仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `framework/decorfs/internal/statx` 内化 Android API 29 `statx`/`fstatat` 兼容回退），由 `runtime/engine/go`（镜像解层、层差异计算、快照/卷清理）与 `runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共同复用同一套 `Host`/`HostFile` API：
 
 | 入口 | 作用 |
 |---|---|
@@ -159,7 +161,7 @@ flowchart TB
 | `host_{create,file,locks,lookup,metadata,name,socket,state,sync}.go` / `links.go` / `dirent.go` / `fence*.{go,s}` | `Host`/`HostFile`、256 桶锁、无锁观察与读屏障、单步创建、快路径删除/改名/无 `unsafe` 目录枚举、宿主 UDS 绑定与连接、DAC 适配与 l2s |
 | `internal/statx/` | 内化的 Android API 29 `statx`/`fstatat` 兼容回退（`statx.go`、`statx_android_{cgo,nocgo}.go`、`statx_linux.go`） |
 
-- **薄 gVisor VFS 适配层（`runtime/core/sentry/pkg/sentry/fsimpl/decorfs/`）**：
+- **薄 gVisor VFS 适配层（`runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs/`）**：
 
 | 文件 | 职责 |
 |---|---|

@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [执行引擎概览](overview.md) · [Hosted 执行](hosted.md) · [代码生成](codegen.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/core/rust/` · `bindings/zstd/`
+
 持久缓存命中可以省掉编译，但不能省掉本进程的代码发布和来源核对。已准入的进程内产物通过跳转表直接衔接，直到[失效事件](#源码一致性)撤销其入口。`Artifact` 是编译期产物；落盘时裁剪为不含源码与展开恢复表的 `CachedPackage`（直接复用位置无关且差分打包的紧凑恢复表，经 Zstd L3 + 静态 64 KiB 统一字典压缩）；命中时校验、解压并按需原地重定位后跳过恢复表解码，直接发布为精简的 L1 `Executable`（机器码只存一份在 Arena，主源码段与紧凑恢复表拼在同一块缓冲区，仅在冷故障或中断时才在普通栈上解码恢复），不保存活线程或映射。
 
 ```mermaid
@@ -26,7 +28,7 @@ flowchart TB
 
 ## 取码、L1 Arena 与 L2 持久缓存
 
-冷取码先核对逻辑 EXEC，再用同 PID `process_vm_readv` 读取当前 guest 投影的有界字节，保留私有 COW 与 EOF 尾页。首个字真实不可读时，用同一执行线程执行一条本引擎编译的 `LDR W0,[X0]`，以真实 `SIGSEGV`/`SIGBUS` 作为取指故障证据；无映射或无 EXEC 产生软件取指异常（虚拟 IABT）。热比较与取指探针是汇编叶函数（`runtime/core/shim/src/runtime/asm/source.S`），只有其五个来源 load 点允许把 SEGV/BUS 修正为“不可读”返回。
+冷取码先核对逻辑 EXEC，再用同 PID `process_vm_readv` 读取当前 guest 投影的有界字节，保留私有 COW 与 EOF 尾页。首个字真实不可读时，用同一执行线程执行一条本引擎编译的 `LDR W0,[X0]`，以真实 `SIGSEGV`/`SIGBUS` 作为取指故障证据；无映射或无 EXEC 产生软件取指异常（虚拟 IABT）。热比较与取指探针是汇编叶函数（`runtime/core/rust/src/runtime/asm/source.S`），只有其五个来源 load 点允许把 SEGV/BUS 修正为“不可读”返回。
 
 | 策略 | 内容 |
 |---|---|

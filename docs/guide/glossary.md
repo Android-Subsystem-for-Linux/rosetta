@@ -38,11 +38,11 @@ flowchart TB
 | `TradeLaunchPolicy` | 工种启动策略：`OnDemand`（按需多实例：`sentry`/`executor`/`display`/`tpm`）、`Persistent`（Boss 常驻并退避重启：`engine`）与 `SharedSingleton`（按需共享顶层单例，支持压力回收与可选空闲自动退出：`audio`/`bluetooth`/`codec`/`camera`） |
 | `ForegroundLease` | 业务工种经 `EmployeeEnvironment.acquireForegroundService` 向 `BossService` 动态租借的 Android `FOREGROUND_SERVICE_TYPE_*` 位掩码（如 `microphone`、`camera`），释放后保留 5 s 降级宽限期并在 Boss 重启认养时自动重放 |
 | `EmployeeHost` | Boss 交给每个 Employee 的专属身份句柄；Employee 凭它派生子进程（`spawn`）、唤醒共享单例（`ensureSingleton`）、停止子进程、报告退出码及租借/归还动态 FGS 类型 |
-| `AssetFileProvider` | `runtime/core/android` 驻留 `:boss` 的非导出 `ContentProvider`，以单 FD AppFuse / APK 指纹持久化缓存向所有 Sentry 共享只读 `mnt.erofs` |
+| `AssetFileProvider` | `runtime/core/kotlin` 驻留 `:boss` 的非导出 `ContentProvider`，以单 FD AppFuse / APK 指纹持久化缓存向所有 Sentry 共享只读 `mnt.erofs` |
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
-| `gobind` / `UniFFI` | Kotlin ↔ Go 双 Action 绑定管线（Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0，支持原生 `context.Context` ↔ `suspend` 双向协程、`//gobind:record` 值类型与 `//gobind:direct` 零拷贝，共享 `//framework/gobind` 与 `SystemCleaner`）/ Kotlin ↔ Rust 绑定生成器（9 个宿主库：`foundation/jvm`/`shim`/`display/client`/`tpm` 为零 Tokio 同步导出，`audio`/`bluetooth`/`camera`/`codec`/`display` 为 Tokio 异步导出） |
+| `gobind` / `UniFFI` | Kotlin ↔ Go 双 Action 绑定管线（Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0，支持原生 `context.Context` ↔ `suspend` 双向协程、`//gobind:record` 值类型与 `//gobind:direct` 零拷贝，共享 `//framework/gobind/{go,kotlin}` 与 `SystemCleaner`）/ Kotlin ↔ Rust 绑定生成器（9 个宿主库：`foundation/rust/jvm`/`core/rust`/`display/rust/client`/`tpm/rust` 为零 Tokio 同步导出，`audio`/`bluetooth`/`camera`/`codec`/`display/rust/server` 为 Tokio 异步导出） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`（ASL 运行期在 `asl/`，通用 `gobind` IR 在 `gobind/ir.proto`），见 [Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约) |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |
@@ -60,7 +60,7 @@ flowchart TB
 | `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：默认 MobileGlues（GL 4.0 over GLES 3.2，经 gfxstream 转发到宿主原厂驱动）；容器设置 `ASL_GL_BACKEND=zink` 且宿主 Vulkan 满足 Zink 必需特性时运行 Mesa Zink（GL 4.6 over Vulkan） |
 | `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 为 `CameraTrade` V4L2 Capture 摄像头，`/dev/video32`（硬解）与 `/dev/video33`（硬编）为 `CodecTrade` V4L2 M2M 节点，配套 `guest/codec/vaapi` 驱动 `asl_drv_video.so` |
 | `AAudio Fast Track` / `asl_input` | Oboe 在 Android AudioFlinger 打开的低延迟直通音轨（回放 `asl_output` 优先 MMAP Exclusive / Fast Track；采集 `asl_input` 走低延迟 `VoiceRecognition` 与 `CaptureRing`） |
-| `vTPM` / `KeyStoreEnvelope` | `TpmTrade` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/foundation/jvm` 的 AndroidKeyStore AES-256-GCM 共享信封 |
+| `vTPM` / `KeyStoreEnvelope` | `TpmTrade` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/foundation/kotlin` 的 AndroidKeyStore AES-256-GCM 共享信封 |
 
 ## 文件与内存
 
@@ -72,7 +72,7 @@ flowchart TB
 | DAC | 按所有者和权限位决定访问是否允许的机制 |
 | l2s | link2symlink：内部用软链接组织名字，对 guest 呈现硬链接语义 |
 | SH / EX、flock | 共享锁 / 排他锁，以及使用 FD 的文件锁调用；多个读者可共享，写者排他 |
-| 桶 / 租约序号 / `attrEpoch` / Scrub | decorfs 按真实 dev/ino 将 inode 分到 256 个桶，仅跨槽元数据变更取参与桶 `flock`；租约序号（`lease`）让读者免锁识别并发写者，`attrEpoch` 供 `Exclusive` VFS 缓存 O(1) 判新鲜，两级 Scrub 负责最终一致性修复，见[并发协调](../subsystems/storage/internals.md#并发协调) |
+| 桶 / 租约序号 / `attrEpoch` / Scrub | decorfs 按真实 dev/ino 将 inode 分到 256 个桶，仅跨槽元数据变更取参与桶 `flock`；租约序号（`lease`）让读者免锁识别并发写者，`attrEpoch` 供 `Exclusive` VFS 缓存 O(1) 判新鲜，两级 Scrub 负责最终一致性修复，见[并发协调](../subsystems/decorfs/internals.md#并发协调) |
 | memfd / tmpfs | 内核管理的匿名内存文件 / 内存文件系统；它们不是普通磁盘文件的副本目录 |
 | COW | 写时复制：共享页面只在需要独立写入时复制 |
 | WAL | SQLite 先写日志再合并数据库的工作方式；`boss.db` 使用它 |

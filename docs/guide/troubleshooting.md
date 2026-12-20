@@ -47,7 +47,7 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 没有 `/dev/video32` / `/dev/video33` 或 VA-API 不可用 | 确认容器带有 `--label dev.asl.codec=true`（或 `dev.asl.display=true` 且未设置 `dev.asl.codec=false`）。`CodecTrade` 仅在宿主存在真实硬件编解码器时暴露节点（拒绝软件 `c2.android.*` / `OMX.google.*`），无硬件编解码器时静默不暴露且容器正常启动；独立无头 `dev.asl.codec=true` 无 DRM 节点，不注入 `LIBVA_*` 环境变量（需用 V4L2 M2M，如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/video.md) |
+| 没有 `/dev/video32` / `/dev/video33` 或 VA-API 不可用 | 确认容器带有 `--label dev.asl.codec=true`（或 `dev.asl.display=true` 且未设置 `dev.asl.codec=false`）。`CodecTrade` 仅在宿主存在真实硬件编解码器时暴露节点（拒绝软件 `c2.android.*` / `OMX.google.*`），无硬件编解码器时静默不暴露且容器正常启动；独立无头 `dev.asl.codec=true` 无 DRM 节点，不注入 `LIBVA_*` 环境变量（需用 V4L2 M2M，如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
 | 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带有 `--label dev.asl.camera=true`。列举设备（`v4l2-ctl --list-devices`）零开镜不需要权限；但实际 `STREAMON` 需要已授予 Android `CAMERA` 权限，且在 Android 11+ 后台启动 `camera` FGS 受系统限制时也会返回 `-EACCES`，请先打开 App 主界面或授予相机权限，见[摄像头子系统](../subsystems/media/camera.md) |
 | `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 的队列走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需要 CPU 读像素请走 `MMAP` 或非 `NV12` 格式 |
 
@@ -72,7 +72,7 @@ flowchart TD
 |---|---|
 | 提示找不到程序或解释器 | `config.json` 在宿主机上，`root.path` 指向 Android 上的目录。核对命令在 guest 根目录中是否存在、是否有执行权限，以及 ELF 需要的加载器和库 |
 | x64 程序缺少共享库 | 被 Box64 包装的系统库由运行资源提供；未被包装的应用库由 rootfs 提供。`BOX64_LD_LIBRARY_PATH` 使用 guest 路径 |
-| 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期) |
+| 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/decorfs/overview.md#所有权权限扩展属性与-inode-生命周期) |
 | App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收。持久输入放在 `files/` 等调用方管理的目录，并检查 `/data` 空间；不存在适用于所有设备的固定剩余空间阈值 |
 | 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../subsystems/kernel/capabilities.md#真实-pty-fd) |
 | App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Employee 的调度组](../subsystems/process/architecture.md#调度组)。App 在前台时整棵 Employee 树位于 `top-app`；退后台后降到 `foreground` 或 `background`（部分设备仅分配小核）。可用 `adb shell cat /proc/<PID>/cpuset` 查看当前分组，性能测量须注明前后台条件 |

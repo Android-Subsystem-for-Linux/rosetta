@@ -2,9 +2,11 @@
 
 [文档目录](../../README.md) · [启动握手与流协议](protocol.md) · [容器引擎](../engine/overview.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`devtools/python/cli/` · `devtools/python/common/` · `devtools/kotlin/`
+
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker`、`devtools runsc` 与 `devtools display` 三个二级命令。**
 
-Android 侧 `devtools/android` 的 `DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help`、`/attach` 认证 `DevToolsEdge` gRPC 会话与同 UID `ContentProvider.call()` 跨进程扩展点注册表；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`/`SentryControl`/`ExecSessionControl` 与已注册的 `@BinderService` 扩展点（如主进程注册的 `DisplayExtension`）协作。
+Android 侧 `devtools/kotlin` 的 `DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help`、`/attach` 认证 `DevToolsEdge` gRPC 会话与同 UID `ContentProvider.call()` 跨进程扩展点注册表；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`/`SentryControl`/`ExecSessionControl` 与已注册的 `@BinderService` 扩展点（如主进程注册的 `DisplayExtension`）协作。
 
 ```mermaid
 flowchart TB
@@ -33,14 +35,14 @@ flowchart TB
 
 ## 宿主 Fat APE 运行时架构
 
-`devtools/cli/` 由 Bazel（`//devtools/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（ZIP `STORED` 不二次压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
+`devtools/python/cli/` 由 Bazel（`//devtools/python/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（ZIP `STORED` 不二次压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 
 | 层 | 源码位置 | 职责 |
 |---|---|---|
 | `cosmo-python` 底座与隔离启动 | `@cosmo_python`、`/zip/.args`、`src/devtools_cli/__main__.py` | 单文件包含 `x86_64`/`aarch64` Cosmopolitan Python 与裁剪标准库（内置 `asyncio`、`ssl`/CA、`_ctypes`、`zlib`）；`/zip/.args` 以 `-I -m devtools_cli` 隔离宿主机 Python，入口设纯 Python Protobuf 与 `MULTIDICT_NO_EXTENSIONS=1`、忽略 `SIGPIPE`，显式运行于 `SelectorEventLoop(PollSelector())` |
-| 跨平台与传输层 | `devtools/common/src/devtools_common/{platform,subprocess_util,adb_core,adb_sync,adb_async,h2_connect}.py`、`devtools/cli/src/devtools_cli/{net_addr,npipe_win,session}.py` | 共享模块统一按 `os.uname().sysname` 判定 Windows、管理异步/同步子进程与 ADB 命令，并复用 `H2ConnectPool` 实现 RFC 9113 §8.5 `CONNECT` 池；CLI 侧 `session` 继承 `DevToolsEdgeBase` 实现 h2c gRPC 双向流与 90 s 引导状态机，`npipe_win` 经 `ctypes` 调 `kernel32.dll`/`advapi32.dll` 实现可取消 Windows 命名管道 |
-| 业务与命令层 | `devtools/cli/src/devtools_cli/{cli,click_go,adb,spec,statefile,prometheus,metrics}.py`、`commands/` | 基于 `click`（`allow_interspersed_args=False` + Go 风格单横杠长选项归一化）组织三层命令树；`text_format.Parse` 解析 `SandboxOptions`；`prometheus-client` 驱动 `MetricServer`；`*_pb2.py`/`*_pb2.pyi`/`*_grpc.py` 在输出树单步生成 |
-| 打包与依赖锁定 | 根 `pyproject.toml` / `uv.lock`、`devtools/{common,cli}/BUILD.bazel`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 按成员闭包离线筛选纯 Python wheel（`@py_deps`）；`pack_cosmo_ape.py` 预编译 `.pyc` 并输出确定性 ZIP 归档 |
+| 跨平台与传输层 | `devtools/python/common/src/devtools_common/{platform,subprocess_util,adb_core,adb_sync,adb_async,h2_connect}.py`、`devtools/python/cli/src/devtools_cli/{net_addr,npipe_win,session}.py` | 共享模块统一按 `os.uname().sysname` 判定 Windows、管理异步/同步子进程与 ADB 命令，并复用 `H2ConnectPool` 实现 RFC 9113 §8.5 `CONNECT` 池；CLI 侧 `session` 继承 `DevToolsEdgeBase` 实现 h2c gRPC 双向流与 90 s 引导状态机，`npipe_win` 经 `ctypes` 调 `kernel32.dll`/`advapi32.dll` 实现可取消 Windows 命名管道 |
+| 业务与命令层 | `devtools/python/cli/src/devtools_cli/{cli,click_go,adb,spec,statefile,prometheus,metrics}.py`、`commands/` | 基于 `click`（`allow_interspersed_args=False` + Go 风格单横杠长选项归一化）组织三层命令树；`text_format.Parse` 解析 `SandboxOptions`；`prometheus-client` 驱动 `MetricServer`；`*_pb2.py`/`*_pb2.pyi`/`*_grpc.py` 在输出树单步生成 |
+| 打包与依赖锁定 | 根 `pyproject.toml` / `uv.lock`、`devtools/python/{common,cli}/BUILD.bazel`、`bazel/rules/{uv_lock,cosmo_python}.bzl` | `uv_lock.bzl` 按成员闭包离线筛选纯 Python wheel（`@py_deps`）；`pack_cosmo_ape.py` 预编译 `.pyc` 并输出确定性 ZIP 归档 |
 
 ---
 
@@ -64,7 +66,7 @@ flowchart TB
 | 层 | 负责什么 |
 |---|---|
 | 宿主 CLI（`devtools runsc`） | 命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、冷启动拉起 FGS、本机 stdio 与退出码 |
-| `DevToolsProvider`（`devtools/android/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Boss` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go/Rust/WebView |
+| `DevToolsProvider`（`devtools/kotlin/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Boss` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go/Rust/WebView |
 | Boss 管理层 | Employee 进程树：命名顶层 Employee、级联停止、死亡记录与退出码；不感知 CLI、`port`/`token`、gRPC 或容器语义 |
 
 ```mermaid

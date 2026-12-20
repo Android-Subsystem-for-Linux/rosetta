@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [Binder 协议](binder.md) · [原生绑定](native-bindings.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`contracts/aidl/executor/` · `contracts/abi/go/hosted/` · `runtime/core/go/sentry/pkg/hosted/` · `runtime/core/rust/`
+
 **Sentry 与 executor 位于不同 Android 进程，两者之间有两条分工明确的专用通道，而 guest syscall 与上下文切换热路径走 `platform/asl` 单一连续共享内存协议区与 futex：**
 
 1. **NDK Binder 引导与单向控制（`IExecutor`）**：一次性交付 `ExecutorBootstrap` 与 `memoryFile` / `kill` FD，返回 `ExecutorAttachResult`（`ExecutorReady` 与绑定执行端内核 `struct pid` 的 `/proc/self/fd`、`/proc/self/limits` 只读 FD），并承载线程创建（`createThread`）、映射 FD 同步与闲置回收（`filesUpdated`）、宿主进程名更新（`oneway setProcessName`）及执行线程正向降权同步（`oneway setProcessPriority`），同时通过 `AIBinder_linkToDeath` 感知执行端意外死亡。
@@ -21,7 +23,7 @@ flowchart TB
     Rust -.-> Engine
 ```
 
-`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `contracts/abi/hosted` 直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorTrade` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
+`ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端选定的实际基址；静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `contracts/abi/go/hosted` 直接生成给 Rust。缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorTrade` 在构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入 Go 构造的 PB，见[持久缓存与一致性](../execution/cache-and-coherence.md#持久缓存的文件)。
 
 | `ExecutorBootstrap` 字段 | 类型 | 含义 |
 |---|---|---|
@@ -46,10 +48,10 @@ flowchart TB
 | 关键实现文件 | 职责 |
 |---|---|
 | `contracts/proto/asl/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
-| `contracts/abi/executor/aidl/com/github/asl/abi/executor/{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
-| `contracts/abi/hosted/wire.go`、`runtime/core/sentry/pkg/sentry/platform/asl/address_space.go`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
-| `runtime/core/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName`/`setProcessPriority` |
-| `runtime/core/shim/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
+| `contracts/aidl/executor/aidl/com/github/asl/abi/executor/{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
+| `contracts/abi/go/hosted/wire.go`、`runtime/core/go/sentry/pkg/sentry/platform/asl/address_space.go`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
+| `runtime/core/go/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName`/`setProcessPriority` |
+| `runtime/core/rust/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
 
 ---
 

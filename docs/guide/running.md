@@ -43,8 +43,8 @@ cd rosetta
 bazel run --config=local //tools/device -- install --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
-bazel build //devtools/cli:devtools
-devtools=bazel-bin/devtools/cli/devtools
+bazel build //devtools/python/cli:devtools
+devtools=bazel-bin/devtools/python/cli/devtools
 ```
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
@@ -91,7 +91,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | `dev.asl.display` | `true` / `false` | `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3`、`/mnt/asl/run/{display,xdg}` 与全屏显示入口；未显式禁用 `dev.asl.codec=false` 时自动联动硬件编解码 | [显示架构](../subsystems/display/architecture.md) · [原生桌面](../subsystems/display/desktop.md) |
 | `dev.asl.display.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.display=true` 为该容器注入自定义宿主 Vulkan 驱动（如 Turnip），无效时拒绝静默回落 | [渲染栈](../subsystems/display/rendering.md#硬件-vulkan-与-wsi) |
 | `dev.asl.audio` | `true` / `false` | 挂载 `/mnt/asl/run/pulse/native` 并注入 `PULSE_SERVER`；输出 `asl_output` 开箱可用，麦克风采集 `asl_input` 需授予 `RECORD_AUDIO` | [音频子系统](../subsystems/media/audio.md) |
-| `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32`（硬解）与 `/dev/video33`（硬编）；可单独无头启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/video.md) |
+| `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32`（硬解）与 `/dev/video33`（硬编）；可单独无头启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/codec.md) |
 | `dev.asl.camera` | `true` / `false` | 暴露 `/dev/video0..N` V4L2 Capture 虚拟摄像头（零开镜列举，`STREAMON` 时检查 `CAMERA` 权限并点亮系统绿点） | [摄像头子系统](../subsystems/media/camera.md) |
 | `dev.asl.bluetooth` | `true` / `false` | 暴露 `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（BLE 扫描/GATT、RFCOMM、L2CAP CoC 与 BLE 外设），需授予蓝牙权限 | [虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | `dev.asl.tpm` | `true` / `false` | 暴露 `/dev/tpm0` 与 `/dev/tpmrm0` 软件 TPM 2.0（AndroidKeyStore 硬件 TEE 静态加密，支持热 checkpoint/restore） | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
@@ -141,7 +141,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 `run-as` 使文件由调试 App 的身份写入。完整的设备端命令要放在同一个引号内，避免 `&&` 后面的部分换成其他身份执行。release 包不能使用 `run-as`，其文件由调用方 App 准备。
 
-框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见 [decorfs 所有权与权限](../subsystems/storage/overview.md#所有权权限扩展属性与-inode-生命周期)。
+框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见 [decorfs 所有权与权限](../subsystems/decorfs/overview.md#所有权权限扩展属性与-inode-生命周期)。
 
 ### 写 OCI bundle
 

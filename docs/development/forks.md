@@ -29,7 +29,7 @@ flowchart TB
 
 ## gVisor 补丁系列
 
-文件系统全部在树外 [decorfs](../subsystems/storage/internals.md#原生-vfs-实现与-exclusive-缓存)，执行平台全部在树外 `runtime/core/sentry/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
+文件系统全部在树外 [decorfs](../subsystems/decorfs/internals.md#原生-vfs-实现与-exclusive-缓存)，执行平台全部在树外 `runtime/core/go/sentry/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
@@ -88,7 +88,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 | 提交 | 内容与原因 |
 |---|---|
 | `backend: brand as Rosetta, speed up startup, and fix container/image services` | Rosetta 品牌与默认管理员名；确认本地 loopback UDP 未占用后清理过期 SQLite Francis 租约（消除强杀后 150 s 阻塞）；提前 HTTP 监听、精简冷启动 I/O 与 Argon2id 占位哈希；补全 `ContainerTop -ef` 回退、经 `cgroup.CurrentContainerID()` 保护 `rosetta-ui` 免自杀、识别 API ≥ 1.53 本地镜像跳过远程更新探测、约束备份拉取超时并修复容器/镜像服务资源处理 |
-| `frontend: integrate the Rosetta dashboard with offline i18n and mobile layouts` | Light/Dark/OLED 主题、移动端与短高横屏（`max-height: 499px`）布局、三键导航安全区、`/settings/rosetta` 本地配置与镜像源探活、独占 KMS 显示状态卡、显示/音频/编解码/摄像头开关、受保护容器按钮禁用与首屏交接；锁定 `@inlang/plugin-*` 离线插件并将 `locale-picker` 收窄为 `en`/`zh-CN`/`zh-TW`；老 WebView 后处理外置到 `framework/compat/webview/` |
+| `frontend: integrate the Rosetta dashboard with offline i18n and mobile layouts` | Light/Dark/OLED 主题、移动端与短高横屏（`max-height: 499px`）布局、三键导航安全区、`/settings/rosetta` 本地配置与镜像源探活、独占 KMS 显示状态卡、显示/音频/编解码/摄像头开关、受保护容器按钮禁用与首屏交接；锁定 `@inlang/plugin-*` 离线插件并将 `locale-picker` 收窄为 `en`/`zh-CN`/`zh-TW`；老 WebView 后处理外置到 `tools/webview-compat/` |
 | `build: add native Bazel targets with injectable frontend dist` | 定义服务端、前端与 CLI 的[Bazel 构建](#arcane-构建)，经 `exec_python_runtime` 调用宿主 CPython，白名单隔离 3 份翻译 JSON，并将 `backend/frontend` 拆为 `raw_dist` 与可注入 `dist_source` `label_flag` |
 
 ---
@@ -126,17 +126,17 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 ### Arcane 构建
 
-[Arcane 的 Bzlmod 模块](../../3rdparty/arcane/MODULE.bazel) 通过 `local_path_override` 接入。执行 `bazel build //guest/arcane:ui_image` 时，主仓 transition 将 `@arcane//backend/frontend:dist_source` 切向 `//guest/arcane:ui_dist`（由 `framework/compat/webview` 对 `@arcane//backend/frontend:raw_dist` 执行 Chromium 74+ 离线后处理）再嵌入 `@arcane//backend/cmd:arcane`。
+[Arcane 的 Bzlmod 模块](../../3rdparty/arcane/MODULE.bazel) 通过 `local_path_override` 接入。执行 `bazel build //app/arcane:ui_image` 时，主仓 transition 将 `@arcane//backend/frontend:dist_source` 切向 `//app/arcane:ui_dist`（由 `tools/webview-compat` 对 `@arcane//backend/frontend:raw_dist` 执行 Chromium 74+ 离线后处理）再嵌入 `@arcane//backend/cmd:arcane`。
 
 | 所有者 | 构建职责 |
 |---|---|
 | Arcane 前端 | 从 `package.json` 选择 pnpm，按执行平台和锁文件准备离线依赖，在独立目录构建纯净 SvelteKit `raw_dist`（沙盒白名单仅传入 `en`/`zh-CN`/`zh-TW` 三份翻译），并经 `dist_source` `label_flag` 接收外部后处理后的静态目录 stage 为 `backend/frontend/dist` 供 Go `embedsrcs` 嵌入。 |
-| `framework/compat/webview` | 独立离线处理任意 SvelteKit `dist`（Tailwind v4 CSS 降级、Chromium 74 ESM 校验、polyfill/主题色 IIFE 与能力探测加载器），零侵入 Arcane 源码。 |
+| `tools/webview-compat` | 独立离线处理任意 SvelteKit `dist`（Tailwind v4 CSS 降级、Chromium 74 ESM 校验、polyfill/主题色 IIFE 与能力探测加载器），零侵入 Arcane 源码。 |
 | Arcane 后端 | Gazelle 按 `go.work` 解析三个 Go 模块。单独的依赖图保留上游 Docker 依赖和 quic-go 替换，复用统一 Go 工具链与 Protobuf。每个包由 `rules_go` 独立编译，链接时写入版本与修订号。 |
-| 主仓 | [guest/arcane](../../guest/arcane/BUILD.bazel) 选择 Linux ARM64 优化配置、接入 `webview_compat_dist`（传入 `theme_style_id = "arcane-app-theme"`），组装 OCI 目录、证书、环境变量和入口。Debug 和 Release 共用同一镜像。 |
+| 主仓 | [app/arcane](../../app/arcane/BUILD.bazel) 选择 Linux ARM64 优化配置、接入 `webview_compat_dist`（传入 `theme_style_id = "arcane-app-theme"`），组装 OCI 目录、证书、环境变量和入口。Debug 和 Release 共用同一镜像。 |
 
 ### 升级 Docker Engine 系列与 Arcane
 
 1. 在 `moby` 以新 `docker-v*` tag 重放补丁，再按新 `moby/go.mod` 要求的版本分别重放 `buildkit`、`platforms` 与 `sys` 补丁。
 2. 在各 Go 子模块分别验证 `GOOS=linux` 与 `GOOS=android GOARCH=arm64 CGO_ENABLED=1` 双平台编译。
-3. 按需更新仓库根 `go.mod` / `go.sum`（因 `.pb.go` 仅在 Bazel 输出树生成且 `tests/shim-device/*/overlay/*.go` 为叠加源码，禁止在仓库根裸跑 `go mod tidy`），运行统一质量门与设备验收；旧分支头推成 `archive/*` tag 后同提交更新主仓子模块指针与锁文件。
+3. 按需更新仓库根 `go.mod` / `go.sum`（因 `.pb.go` 仅在 Bazel 输出树生成且 `tests/hosted/*/overlay/*.go` 为叠加源码，禁止在仓库根裸跑 `go mod tidy`），运行统一质量门与设备验收；旧分支头推成 `archive/*` tag 后同提交更新主仓子模块指针与锁文件。

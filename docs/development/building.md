@@ -8,7 +8,7 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go（根 `go.mod`）、Rust（根 `Cargo.toml`）、Kotlin、Node.js 与根 `pnpm workspace`（`//bazel/toolchains/pnpm`）、Cosmopolitan Python（`devtools/cli`）、`protoc` 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
+| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go（根 `go.mod`）、Rust（根 `Cargo.toml`）、Kotlin、Node.js 与根 `pnpm workspace`（`//bazel/toolchains/pnpm`）、Cosmopolitan Python（`devtools/python/cli`）、`protoc` 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
 | JDK | 启动 `./gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时自动下载；Bazel 编译使用自带远端/本地 JDK |
 | Android SDK / NDK | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION` 与 Kotlin/KSP/Hilt/AGP/gRPC/JNA（`5.19.1`）/ktlint 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang` 与 `clang-format`（全仓零 CMake/Ninja 依赖；宿主 Python 统一由 `rules_python` 封闭 CPython 3.14 提供，`cosmo-python` 专供 `devtools` Fat APE） |
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
 | BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/Python/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
-| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/cli:devtools`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
+| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/python/cli:devtools`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
 | 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/device`）或离线构建 |
 
 本机 BuildBuddy 凭证统一配置在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略，不会随 Git 提交）：
@@ -71,8 +71,8 @@ bazel run --config=local //tools/device -- baseline-profile --serial <序列号>
 ./gradlew :app:bundleDebug            # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug_aab
 
 # 宿主命令行（单一跨平台 x86_64 + aarch64 Fat APE；开启 RBE 时推荐 --config=rbe_run 避免本地重编译）
-bazel run --config=rbe_run //devtools/cli:devtools -- docker
-bazel build //devtools/cli:devtools
+bazel run --config=rbe_run //devtools/python/cli:devtools -- docker
+bazel build //devtools/python/cli:devtools
 
 # 设备测试、上游 baseline 与 Box64 验收（本地可用 --config=local，开启 RBE 时可用 --config=rbe_run 远端编译）
 bazel run --config=local //tools/device -- upstream --serial <序列号>
@@ -94,7 +94,7 @@ bazel run --config=local //tools/device -- --help
 | Debug AAB | `bazel-bin/app/outputs/bundle/debug/rosetta-debug.aab` | `build/outputs/bundle/debug/rosetta-debug.aab` |
 | Release AAB | `bazel-bin/app/outputs/bundle/release/rosetta-release.aab` | `build/outputs/bundle/release/rosetta-release.aab` |
 | Benchmark APK | `bazel-bin/app/benchmark/outputs/apk/release/benchmark-release.apk` | — |
-| 宿主 CLI（Fat APE） | `bazel-bin/devtools/cli/devtools` | — |
+| 宿主 CLI（Fat APE） | `bazel-bin/devtools/python/cli/devtools` | — |
 
 开启 `--config=rbe` 且 `.bazelrc.user` 配有 `--remote_download_minimal` 时，直接 `bazel build` 需附加 `--remote_download_toplevel` 才会把顶层 APK/AAB 拉回本地 `bazel-bin/`；使用 `bazel run //app:export*` 或 Gradle 任务则会自动下载并导出到 `build/outputs/`。
 
@@ -103,7 +103,7 @@ bazel run --config=local //tools/device -- --help
 仓库直接用 Android Studio 打开根目录即可使用，**各业务子模块不维护任何 `build.gradle.kts`**。根目录仅保留极薄的 Gradle Wrapper 与 [settings.gradle.kts](../../settings.gradle.kts)（应用通用插件 `id("build.bazel.ide")`，实现位于 `tools/gradle-bridge/`）：
 
 1. **自包含 Bazel 引导**：按 `bazel.bin` / `BAZEL_BIN` / `local.properties` → 本机 `bazelisk` 或与 `.bazelversion` 匹配的 `bazel`（支持 `PATH`、Homebrew、WinGet、Scoop、登录 Shell）的顺序查找；若缺失（或 `bazel.toolchain.mode=download`），自动从 GitHub Releases 下载对应平台的官方二进制与 `.sha256`，校验通过后缓存到 `~/.gradle/bazel-toolchains/`，并自动注入 NDK 内置 `python3` 与 `ANDROID_HOME`/`ANDROID_NDK_HOME`。
-2. **动态模块同步、跨模块与三方库源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`；在内存中动态 `include` 全部 Kotlin/Android 模块（含 `tools/gobind/{codegen,tests}` 与 `tools/bridge-common`）、建立模块间 `project(":...")` 依赖并按 `maven_coordinates`（`isTransitive = false`）映射全部三方 Maven 依赖（支持原生关联 `-sources.jar` 跳转源码）；同时将 Gradle 输出重定向到 `.ide/build/`，并在根项目（`:`）应用 Gradle 内置 `idea` 插件排除 `bazel-*` 及临时构建目录，避免 Bazel 写出产物时触发 AS 反复重索引。
+2. **动态模块同步、跨模块与三方库源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`；在内存中动态 `include` 全部 Kotlin/Android 模块（含 `tools/gobind/kotlin`、`tests/gobind/kotlin` 与 `tools/bridge-common`）、建立模块间 `project(":...")` 依赖并按 `maven_coordinates`（`isTransitive = false`）映射全部三方 Maven 依赖（支持原生关联 `-sources.jar` 跳转源码）；同时将 Gradle 输出重定向到 `.ide/build/`，并在根项目（`:`）应用 Gradle 内置 `idea` 插件排除 `bazel-*` 及临时构建目录，避免 Bazel 写出产物时触发 AS 反复重索引。
 3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:assembleDebug`、`:app:assembleRelease`、`:app:assembleDebugAndroidTest` 及 `:app:bundleDebug`、`:app:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`，同时将最终 APK/AAB 零拷贝硬链镜像至仓库根可见的 `build/outputs/{apk,bundle}/...`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
 
 ## 构建架构与边界
@@ -114,13 +114,13 @@ flowchart TB
         Proto["contracts/proto<br/>:proto_jvm · :hosted_go · :gobind_ir_* · Python · Rust"]
         Parcel["contracts/parcel/{process,hosted,display,tpm}<br/>4 套 Android 跨进程 Parcel 契约"]
         Dbus["contracts/dbus<br/>5 套 P2P D-Bus 控制面契约"]
-        Abi["contracts/abi/{shim,hosted,netring,executor,kms,input}<br/>6 套跨组件二进制/线协议 ABI"]
+        Abi["contracts/aidl/executor · contracts/abi/{go,rust}/*<br/>AIDL 与 5 套跨组件二进制/线协议 ABI"]
     end
     subgraph CoreNative["2. 核心内核、引擎、DBT 与扩展原生层"]
-        Engine["runtime/engine/native<br/>rules_go · gobind_native_library<br/>libasl.engine.so"]
-        Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind_native_library<br/>libasl.core.sentry.so"]
-        Shim["runtime/core/shim<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.core.shim.so"]
-        ExtNative["runtime/{audio,bluetooth,camera,codec,display,tpm}/native<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/Kumquat/gfxstream<br/>AMediaCodec · CameraX · libtpms"]
+        Engine["runtime/engine/go<br/>rules_go · gobind_native_library<br/>libasl.engine.so"]
+        Sentry["runtime/core/go/sentry<br/>rules_go · stateify · gobind_native_library<br/>libasl.core.sentry.so"]
+        Shim["runtime/core/rust<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.core.shim.so"]
+        ExtNative["runtime/{audio,bluetooth,camera,codec,display,tpm}/rust<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/Kumquat/gfxstream<br/>AMediaCodec · CameraX · libtpms"]
         Proto & Abi --> Engine & Sentry
         Dbus --> Sentry & ExtNative
         Abi --> Shim
@@ -128,14 +128,14 @@ flowchart TB
         Proto & Abi --> ExtNative
     end
     subgraph Payloads["3. 客体载荷、UI 镜像与宿主 CLI"]
-        GuestPkg["guest/{graphics,codec,xta64,glibc,init}<br/>libasl.graphics.* · Zink · MobileGlues<br/>VA-API · boot · tini → 6 层 mnt.erofs"]
-        ExtraPkg["guest/arcane（ui-image.tar）<br/>devtools/cli（Cosmo Python Fat APE）"]
+        GuestPkg["guest/{audio,codec,glibc,graphics,init,xta64}<br/>libasl.graphics.* · Zink · MobileGlues<br/>VA-API · boot · tini → 6 层 mnt.erofs"]
+        ExtraPkg["app/arcane（ui-image.tar）<br/>devtools/python/cli（Cosmo Python Fat APE）"]
         Abi --> GuestPkg
         Proto --> ExtraPkg
     end
     subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK 打包"]
         Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Employee 512 槽 · Room · Hilt · FGS 合并"]
-        Adapters["framework/* + runtime/*/android<br/>+ runtime/display/client + devtools/android"]
+        Adapters["framework/* + runtime/*/kotlin<br/>+ runtime/display/kotlin/client + devtools/kotlin"]
         App["//app:rosetta_debug（分布式 D8）<br/>//app:rosetta_release（R8 + profgen）"]
         Proto & Engine & Sentry & Shim & ExtNative & Codegen --> Adapters
         Adapters & GuestPkg & ExtraPkg --> App
@@ -146,15 +146,15 @@ flowchart TB
 
 | 领域 | 目录 / 目标 | 说明 |
 |---|---|---|
-| 契约 | `contracts/proto/`、`contracts/parcel/`、`contracts/dbus/`、`contracts/abi/` | 跨语言 Protobuf（`//contracts/proto:{proto_jvm,hosted_go}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、4 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`/`tpm`）、5 套 P2P D-Bus 控制面契约与全仓 6 套跨组件二进制/线协议 ABI（`shim`/`hosted`/`netring`/`executor`/`kms`/`input`） |
-| 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、插件化 FGS 清单聚合（`merged_fgs_manifest`）、Baseline/Startup Profile、Debug/Release APK 与 AAB 打包及产物审计门禁 |
-| 通用框架 | `framework/{adrenotools,binder,bluez,compat,dbus,decorfs,foundation,game-activity,gobind,libtpms,libyuv,media,mimalloc,netstack,oboe,process,pulseaudio,startup,zstd}/` | 跨语言基础底座（`foundation/{jvm,go,rs}`：JVM/Android 底座含 `libasl.foundation.jvm.so`、`SystemCleaner` 与 `.sys` JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK/WebView 兼容层（根 `pnpm workspace` + `//bazel/toolchains/pnpm`）、跨进程媒体原语（`framework/media`）、独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`）、并发启动 DAG 与 512 槽多进程框架 |
-| 核心内核与执行端 | `runtime/core/{assets,sentry,shim,android}/` | 纯路径常量（`assets`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind`） |
-| 容器引擎（可选） | `runtime/engine/{native,android}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineTrade`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind` 与 `//runtime/core/android` 公开 `SentryControl` 契约） |
-| 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/client/{android,native}`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
-| 客体载荷与 UI 镜像 | `guest/{graphics,codec,xta64,glibc,init,arcane}/` | 6 层 16 KiB `mnt.erofs` 客体载荷（图形栈、独立 `guest/codec/vaapi`、`xta64` `boot`、私有 glibc、`tini` 与音频配置）及 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
-| 开发者工具 | `devtools/{common,cli,android}/` | 宿主共享传输底座（`devtools/common`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
-| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接、资产打包与代码生成驱动（含 `rust-build-support`）、Python 设备总控（`//tools/device`）与宿主/设备测试套件 |
+| 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（`//contracts/proto:{proto_jvm,hosted_go}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、NDK Binder `aidl/executor`、4 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`/`tpm`）、5 套 P2P D-Bus 控制面契约与全仓 5 套跨组件二进制/线协议 ABI（`abi/go/{hosted,netring}`、`abi/rust/{input,kms,shim}`） |
+| 应用与基准 | `app/`、`app/{arcane,artwork,benchmark}/` | 应用界面、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app:splash_portraits`）、插件化 FGS 清单聚合（`merged_fgs_manifest`）、Baseline/Startup Profile、Debug/Release APK 与 AAB 打包及产物审计门禁 |
+| 通用框架与外部绑定 | `framework/{binder,dbus,decorfs,foundation,gobind,media,ndk,netstack,process,startup}/`、`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | 跨语言基础底座（`foundation/{go,kotlin,rust/{core,jvm}}`：Android 底座含 `libasl.foundation.jvm.so`、`SystemCleaner` 与 `.sys` JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind/{go,kotlin}`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK 兼容层（`ndk`）、跨进程媒体原语（`media`）、并发启动 DAG、512 槽多进程框架，以及 `bindings/` 下独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`） |
+| 核心内核与执行端 | `runtime/core/{go/{mountspec,sentry},kotlin,rust}/` | 纯路径常量（`go/mountspec`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin`） |
+| 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineTrade`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约） |
+| 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/{kotlin,rust}/client`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
+| 客体载荷 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | 与 6 层 16 KiB `mnt.erofs` `/mnt/asl/opt/*` 1:1 对应的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、静态 `tini` 与 `xta64` `boot`） |
+| 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主共享传输底座（`devtools/python/common`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
+| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接、资产打包、WebView 兼容层（`tools/webview-compat`）、代码生成驱动（含 `rust-build-support`）、Python 设备总控（`//tools/device`）与宿主/设备测试套件 |
 
 ## 发布构建与 16 KB 对齐
 
@@ -189,7 +189,7 @@ debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能�
 - Go 协议绑定（`//contracts/proto:{hosted_go,gobind_ir_go}`）、`abi_generated.go`、`*_state_autogen.go` 与各 Go 工种双 Action `gobind` 产物（确定性 `ir.pb`、固定 2 文件纯 C ABI Go 胶水与 KotlinPoet 纯 Kotlin `.srcjar`）均在 Bazel 输出树内生成并直接参与 `rules_go` 与 `rules_kotlin` 编译。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Employee Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
-- `devtools/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
+- `devtools/python/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
 - 连续两次运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk` 后，第二次不重做未变更动作，工作树与全部子模块保持 100% 干净。
 
 ## 参与贡献与许可

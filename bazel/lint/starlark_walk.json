@@ -9,6 +9,15 @@
   "skip_rel_dirs": [
     "tests/build"
   ],
+  "shallow_dirs": [
+    "3rdparty"
+  ],
+  "skip_files": [
+    "local.properties"
+  ],
+  "skip_file_suffixes": [
+    ".iml"
+  ],
   "starlark_exact_names": [
     "BUILD",
     "BUILD.bazel",
@@ -19,5 +28,14 @@
     ".bzl",
     ".BUILD.bazel",
     ".MODULE.bazel"
+  ],
+  "extra_stage_exact": [
+    "AGENTS.md"
+  ],
+  "extra_stage_prefixes": [
+    "docs/subsystems/"
+  ],
+  "extra_stage_suffixes": [
+    ".md"
   ]
 }

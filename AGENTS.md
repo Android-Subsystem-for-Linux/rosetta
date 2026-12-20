@@ -6,17 +6,19 @@
 
 | 文件 | 范围 |
 |---|---|
-| [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出/采集与 Guest 音频配置（`runtime/audio/native/`、`runtime/audio/android/`） |
-| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`framework/bluez/`、`runtime/bluetooth/{native,android}/`，`libbluez_shared.so`、`libasl.bluetooth.so`、`BluetoothTrade`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
-| [runtime/camera/AGENTS.md](runtime/camera/AGENTS.md) | 宿主摄像头采集扩展（`runtime/camera/native/`、`runtime/camera/android/`，`CameraTrade`、CameraX 1.7.0、`/dev/video0..N` 与 CPU/AHB 零拷贝） |
-| [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/native/`、`runtime/codec/android/`，`CodecTrade`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
-| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | `platform/asl` 执行平台、进程与 Boss/Employee 框架（`framework/process/`）、资源、文件元数据（`framework/decorfs/`）、内存、Go（`runtime/core/{assets,sentry}/`）与 Kotlin（`runtime/core/android/`） |
-| [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{native,android}/`，`libasl.engine.so`、`EngineTrade`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
-| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/common/`）、宿主 CLI（`devtools/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/android/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
-| [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/native/`、`runtime/display/android/`）、显示客户端层（`runtime/display/client/{android,native}/`）与客体图形栈（`guest/graphics/`） |
-| [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/native/`、`runtime/tpm/android/`、`framework/libtpms/`）与 Sentry `/dev/tpm*` 桥接 |
-| [runtime/core/shim/AGENTS.md](runtime/core/shim/AGENTS.md) | 执行端 Rust（`runtime/core/shim/`）、DBT 持久缓存 |
+| [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jvm}}/`、`framework/{binder,startup,process,gobind,decorfs,netstack,dbus,media,ndk}/` |
+| [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/`） |
+| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | 核心执行域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/core/go/{mountspec,sentry}/`）与 Kotlin（`runtime/core/kotlin/`） |
+| [runtime/core/rust/AGENTS.md](runtime/core/rust/AGENTS.md) | 执行端 Rust（`runtime/core/rust/`）、DBT 持久缓存 |
+| [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineTrade`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
+| [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/{kotlin,rust}/server/`）、显示客户端层（`runtime/display/{kotlin,rust}/client/`）与客体图形栈（`guest/graphics/`） |
+| [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出/采集（`runtime/audio/{kotlin,rust,assets}/`）与 Guest 音频配置（`guest/audio/`） |
+| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`runtime/bluetooth/{kotlin,rust}/`，`libasl.bluetooth.so`、`BluetoothTrade`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
+| [runtime/camera/AGENTS.md](runtime/camera/AGENTS.md) | 宿主摄像头采集扩展（`runtime/camera/{kotlin,rust}/`，`CameraTrade`、CameraX 1.7.0、`/dev/video0..N` 与 CPU/AHB 零拷贝） |
+| [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/{kotlin,rust}/`，`CodecTrade`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
+| [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/{kotlin,rust}/`）与 Sentry `/dev/tpm*` 桥接 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
+| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/python/common/`）、宿主 CLI（`devtools/python/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/kotlin/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 组织 fork 子模块：gVisor、Docker Engine 系列、Arcane 与图形栈 |
 
 ## 0. 按读者区分
@@ -38,7 +40,18 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`（ASL 运行期契约在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`）；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display,tpm}/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{shim,hosted,netring,executor,kms,input}/`；`decorfs/` 的存储布局只归 Go 的 `framework/decorfs/`；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/shim/`）。
+- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`（ASL 运行期契约在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`）；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display,tpm}/`；跨组件 NDK Binder AIDL 契约只在 `contracts/aidl/executor/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`；`decorfs/` 的存储布局只归 Go 的 `framework/decorfs/`；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/rust/`）。
+
+### 目录结构与模块分类规章
+
+全仓代码与文档采用**“12 顶层分类（Level 0）→ 业务/能力模块（Level 1）→ 编程语言（Level 2）”**的三级治理规范，并由 `//bazel/lint:repo_layout_test` 在 CI 强制门禁，完整架构与准入标准见[仓库布局与模块职责](docs/architecture/modules.md)：
+
+- **封闭 12 顶层分类（严格无环依赖 DAG）**：除 Gradle Wrapper 目录 `gradle/` 外，仓库根仅允许 `app/`、`devtools/`、`runtime/`、`guest/`、`framework/`、`bindings/`、`contracts/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`、`docs/` 共 12 个顶层目录。依赖方向单向无环：`contracts/`（底层契约，零向上依赖）← `bindings/`（外部第三方原生库封装，零 `framework/` 及以上依赖）← `framework/`（自研通用框架，零 `runtime/`/`guest/`/`devtools/`/`app/` 依赖）← `runtime/` 与 `guest/`（产品运行时与客体载荷，互不回指）← `devtools/` 与 `app/`（顶层调用方）；`tools/` 仅提供构建/代码生成/设备编排工具（不向产品层暴露运行时库）。
+- **模块内二级语言目录规则**：
+  - **多语言模块**（同时含 ≥ 2 种语言，如 `runtime/*`、`devtools/`、`framework/{foundation,gobind}/`、`bindings/bluez/`、`contracts/abi/`、`tools/gobind/`、`tests/gobind/`）必须在模块下按**完整小写标准语言名**分子目录：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`（可选 `assets/` 承载纯非代码静态资源）。禁止使用 `android/`、`native/`、`jvm/`、`rs/`、`rt/`、`compat/`、`extract/`、`codegen/`、`shim-device/` 等含混或缩写旧目录名。
+  - **单语言模块**（如 `framework/{binder,startup,process,decorfs,netstack,dbus,media,ndk}/`、大部分 `bindings/*` 与 `tools/*`）直接在模块根放置该语言源码与子包，不套多余的 `<lang>/` 外壳；仅含 1–2 个薄 `cgo`/`cxx`/`bindgen`/汇编胶水文件的桥接层归属主语言目录，不单拆 `c/`/`cpp/`。
+  - **语言内部自由与 Kotlin 源根铁律**：语言目录内部按该语言惯例组织（Rust crate/workspace、Go 包、Kotlin 子模块、Python `src/`）；全仓所有非 `.kts` 的 `.kt` 源码必须位于 `src/{main,test,androidTest}/kotlin/` 下，禁止 `src/*/java/**/*.kt` 或目录根直放 `.kt`。
+- **文档与规则双向同步**：`docs/` 保持 6 层读者视角目录，禁止放置 `BUILD.bazel` / `.bzl` 或被任何构建目标引用（设计源文件归 `app/artwork/`）；全部 `docs/subsystems/**/*.md` 顶部须维护受门禁校验的 `对应代码：` 声明；`3rdparty/*/` 之外的每个 `AGENTS.md` 必须配同目录 `CLAUDE.md -> AGENTS.md` 符号链接，并与本文件顶部的模块规则索引表一一对应。
 
 ### 构建与依赖
 
@@ -108,7 +121,7 @@
 
 ## 4. 质量
 
-- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/common`、`devtools/cli`、`tools/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、Detekt 类型解析门禁 `*_detekt_test`、ktlint、Android Lint `-Wall -Werror`、JVM 单元测试与 `gobind` JNA 端到端宿主集成测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）以及外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
+- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/python/common`、`devtools/python/cli`、`tools/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、Detekt 类型解析门禁 `*_detekt_test`、ktlint、Android Lint `-Wall -Werror`、JVM 单元测试与 `gobind` JNA 端到端宿主集成测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）、外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）以及仓库目录布局与依赖无环门禁（`//bazel/lint:repo_layout_test`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
 - 手写源码的编译与 Lint 警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 

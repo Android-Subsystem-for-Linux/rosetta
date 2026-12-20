@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [生命周期与复用](lifecycle.md) · [Binder 协议](../ipc/binder.md) · [模块与 KSP](../../architecture/modules.md#ksp-的职责) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`framework/process/` · `framework/foundation/kotlin/` · `contracts/parcel/process/` · `runtime/core/kotlin/`
+
 **ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理一棵通用 Employee 进程树，不认识容器、Docker 或 runsc；每个 Employee 进程通过 SPI 注册的 `TradeFactory` 承载一个固定业务工种（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`codec`、`camera`、`display`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。**
 
 ```mermaid
@@ -28,8 +30,8 @@ flowchart TB
 | `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字、退出码与轮转槽位游标（`nextComponentCursor`）；`:boss` 经 `BossStartupTasks` 预初始化数据库 |
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、工种创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
 | `TradeFactoryRegistry` | Hilt `ProcessModule` 以 `@Singleton` 注入：经 `ApkServiceLoader` 读取 SPI，每进程构建一次 `TradeKey → TradeFactory` 只读映射 |
-| `DevToolsProvider` | `devtools/android` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
-| `AssetFileProvider` | `runtime/core/android` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，经 `openFile` 以单 FD AppFuse / APK 指纹持久化 cache 副本向 Sentry 共享只读 `mnt.erofs`，与 `framework/process` 完全解耦 |
+| `DevToolsProvider` | `devtools/kotlin` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
+| `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，经 `openFile` 以单 FD AppFuse / APK 指纹持久化 cache 副本向 Sentry 共享只读 `mnt.erofs`，与 `framework/process` 完全解耦 |
 
 ### 前台服务通知与插件化动态 FGS 租约
 
@@ -107,7 +109,7 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 | `engine`（可选） | `Persistent`（无父进程，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
 | `audio`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 按需启动全局嵌入式 PulseAudio 17.0 + Oboe 输出（`asl_output`）与按需采集（`asl_input`，租借 `microphone` FGS），见[音频子系统](../media/audio.md) |
 | `bluetooth`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（gRPC-over-UDS `<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../devices/bluetooth.md) |
-| `codec`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 独立硬件视频编解码服务（`<dataDir>/run/codec/video`，Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + 持久 AHB 池），见[视频编解码](../media/video.md) |
+| `codec`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 独立硬件视频编解码服务（`<dataDir>/run/codec/video`，Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + 持久 AHB 池），见[视频编解码](../media/codec.md) |
 | `camera`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | CameraX 1.7.0 摄像头采集服务（`<dataDir>/run/camera/camera`，CPU `memfd` + 硬件 AHB 零拷贝，租借 `camera` FGS），见[摄像头子系统](../media/camera.md) |
 | `sentry` | `OnDemand`（`engine` 或无） | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`） | `SentryControl.initialize` 启动 Go Kernel 与同进程 decorfs；经 `EmployeeHost.spawn` / `ensureSingleton` 管理 `executor`、`display`、`tpm` 与共享单例 |
 | `display`（可选） | `OnDemand`（`sentry` 子进程 `display:<containerId>`） | `retainSelf=true` | `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`） | `bound` 启动硬件 EGL/Vulkan 探测、多线程 Kumquat GPU、独占虚拟 DRM/KMS 服务、`ImportedAhbStore`、`evdev` 输入集线器、`AgentBridge` 与 `AChoreographer` VSYNC 呈现，见[显示架构](../display/architecture.md) |

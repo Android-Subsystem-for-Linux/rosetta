@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列与-arcane-补丁) · [Employee 进程树](../process/architecture.md#进程树) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/engine/` · `framework/netstack/` · `framework/decorfs/` · `runtime/core/go/mountspec/`
+
 **`engine` 是常驻的顶层 Employee 工种，在独立进程内运行移植的 dockerd（Docker 29.10）与 embedded containerd。Docker API、CLI 与 compose 看到的是原版 dockerd，而每个 containerd task 都是 `engine` 派生出的一个 Sentry 子进程。** 宿主不能执行 `mount`/`chown` 或起 shim 进程，这些环节由 `engine` 注册的 containerd 插件与 [moby 分支](../../development/forks.md#3rdpartymoby)补丁替代。
 
 ```mermaid
@@ -31,12 +33,12 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | 独立可选域 `runtime/engine/`：Go 模块 `runtime/engine/native` 独立绑定为 `libasl.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}`、`framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `runtime/core/assets`；Kotlin `runtime/engine/android`（包 `com.github.asl.sys.engine`）声明 `EngineTrade`（`TradeLaunchPolicy.Persistent(EmptyArgument)`，key 为 `engine`），消费 `:engine_gobind`、`//framework/gobind` 与 `//runtime/core/android` 公开 `SentryControl` 契约，`:boss` 不加载 Go |
+| 模块位置 | 独立可选域 `runtime/engine/`：Go 模块 `runtime/engine/go` 独立绑定为 `libasl.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}`、`framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `runtime/core/go/mountspec`；Kotlin `runtime/engine/kotlin`（包 `com.github.asl.sys.engine`）声明 `EngineTrade`（`TradeLaunchPolicy.Persistent(EmptyArgument)`，key 为 `engine`），消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约，`:boss` 不加载 Go |
 | 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start`（Kotlin 顶层 `suspend fun start(...)`，`GobindModule` 首次调用时惰性 `GoRuntime.load("asl.engine", this)`，见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `framework/foundation/go/logcat` 写 logcat（标签 `dockerd`），进程显示名经 `framework/foundation/go/proctitle` 设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |
 
-`engine` 的状态在 `<dataDir>/engine/`（与容器看到的宿主目录 `files/` 同级）。启动 `dockerd` 前会经 `decorfs.OpenHost(dataDir)` 检查 `NeedsScrub(24h)`，若为真则执行全量 [`Host.Scrub`](../storage/internals.md#最终一致性与-scrub-修复)。dockerd 接收解析符号链接后的路径（`/data/user/0` 是 `/data/data` 的链接），避免全新安装时与 local 卷驱动的路径比较不一致导致 `docker volume rm` 失败；删除 local 卷目录也经 `local.SetRemoveAll` 交由 `decorfs.Host.RemoveAll`，防止只读目录触发 `permission denied` 或残留 l2s 对象。
+`engine` 的状态在 `<dataDir>/engine/`（与容器看到的宿主目录 `files/` 同级）。启动 `dockerd` 前会经 `decorfs.OpenHost(dataDir)` 检查 `NeedsScrub(24h)`，若为真则执行全量 [`Host.Scrub`](../decorfs/internals.md#最终一致性与-scrub-修复)。dockerd 接收解析符号链接后的路径（`/data/user/0` 是 `/data/data` 的链接），避免全新安装时与 local 卷驱动的路径比较不一致导致 `docker volume rm` 失败；删除 local 卷目录也经 `local.SetRemoveAll` 交由 `decorfs.Host.RemoveAll`，防止只读目录触发 `permission denied` 或残留 l2s 对象。
 
 | `<dataDir>/engine/` 路径 | 内容 |
 |---|---|
@@ -58,12 +60,12 @@ dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 0660），�
 | 一端 | 做法 |
 |---|---|
 | 宿主机：`devtools docker` | 启动 `BossService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建/更新 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接，关闭写端只结束请求方向；建链失败自动重试拉起 FGS，中断时移除自建 forward |
-| 设备端：`runtime/engine/native/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
+| 设备端：`runtime/engine/go/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
 
 Windows 命名管道经 Cosmopolitan NT 接口创建 `PIPE_TYPE_MESSAGE` 消息模式管道，以零长度消息表达写端半关闭，并通过 ACL `D:P(A;;GA;;;OW)` 限定仅创建者用户可访问（`--socket` 改名时同样生效）。
 
 ```sh
-bazel run --config=local //devtools/cli:devtools -- --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
+bazel run --config=local //devtools/python/cli:devtools -- --device "$ANDROID_SERIAL" docker &   # --socket、--context 可改缺省值
 docker --context asl run --rm alpine echo hi
 docker context use asl                 # 或者设为当前 context
 ```
@@ -76,16 +78,16 @@ docker context use asl                 # 或者设为当前 context
 
 | 插件 | 实现位置 | 职责与定制点 |
 |---|---|---|
-| overlayfs snapshotter | `runtime/engine/native/snapshotter.go` | 包装上游 overlay snapshotter，每层一个目录，宿主不执行 mount；仅替换清理逻辑为 `decorfs.RemoveAll`，避免无 `CAP_DAC_OVERRIDE` 删不空只读目录或残留 l2s 对象 |
-| differ `asl` | `runtime/engine/native/differ.go` | 替代需要宿主 mount 的 walking differ：`Apply` 直接向 snapshot 可写层解包；`Compare` 经 decorfs 导出单层 OCI tar 写入 content store（附 `containerd.io/uncompressed` diffID），支撑 `docker commit` 与 checkpoint 导出 |
-| task 运行时 `task` | `runtime/engine/native/{runtime,task}.go` | 替代 runtime v2 shim 管理器，将 containerd task API 映射为子 Sentry 的 `SentryControl` 调用 |
+| overlayfs snapshotter | `runtime/engine/go/snapshotter.go` | 包装上游 overlay snapshotter，每层一个目录，宿主不执行 mount；仅替换清理逻辑为 `decorfs.RemoveAll`，避免无 `CAP_DAC_OVERRIDE` 删不空只读目录或残留 l2s 对象 |
+| differ `asl` | `runtime/engine/go/differ.go` | 替代需要宿主 mount 的 walking differ：`Apply` 直接向 snapshot 可写层解包；`Compare` 经 decorfs 导出单层 OCI tar 写入 content store（附 `containerd.io/uncompressed` diffID），支撑 `docker commit` 与 checkpoint 导出 |
+| task 运行时 `task` | `runtime/engine/go/{runtime,task}.go` | 替代 runtime v2 shim 管理器，将 containerd task API 映射为子 Sentry 的 `SentryControl` 调用 |
 
-`runtime/engine/native/internal/layer` 将未压缩层 tar 经 [`framework/decorfs` 宿主侧 API](../storage/internals.md#宿主侧调用方) 写入层目录，使属主、mode、xattr 与硬链接与 Sentry 视图一致：
+`runtime/engine/go/internal/layer` 将未压缩层 tar 经 [`framework/decorfs` 宿主侧 API](../decorfs/internals.md#宿主侧调用方) 写入层目录，使属主、mode、xattr 与硬链接与 Sentry 视图一致：
 
 | tar 条目 | 写法 |
 |---|---|
 | 普通文件 / 符号链接 / FIFO | 按条目创建，属主、mode 与时间写入 decorfs 属性表 |
-| 硬链接 | 经 decorfs `Link`（宿主禁建硬链接时走 [l2s 模拟](../storage/overview.md#硬链接模拟link2symlink--l2s)） |
+| 硬链接 | 经 decorfs `Link`（宿主禁建硬链接时走 [l2s 模拟](../decorfs/overview.md#硬链接模拟link2symlink--l2s)） |
 | 目录 | 先以 `0700` 创建，整层写完后由深到浅恢复 mode 与时间，避免只读目录阻塞下级写入 |
 | `.wh.<名字>` / `.wh..wh..opq` | 普通 whiteout 原样保留由 gVisor overlay 识别（见[分层 rootfs](../kernel/assets-and-rootfs.md#分层-rootfs)）；opaque 转为目录的 `trusted.overlay.opaque=y` |
 | PAX `SCHILY.xattr.*` / 设备节点 | xattr 写为 guest xattr（不支持名跳过）；字符/块设备跳过（同 rootless 容器） |
@@ -119,7 +121,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 |---|---|---|
 | `dev.asl.audio=true` | 创建 `<dataDir>/run/audio/pulse` 并只读 bind 至 `/mnt/asl/run/pulse`，挂可写 `/mnt/asl/run/xdg`，注入 `PULSE_SERVER` 与 `XDG_RUNTIME_DIR` | [音频系统](../media/audio.md) |
 | `dev.asl.display=true`（可选 `dev.asl.display.vulkan-driver`） | 创建 `<dataDir>/run/display/<hex16>/s` 并只读 bind 至 `/mnt/asl/run/display`，挂 `/mnt/asl/run/xdg`，写入 `dev.asl.virtgpu.socket` 与图形 `LD_LIBRARY_PATH`；未显式设 `dev.asl.codec=false` 时自动联动硬编解码 | [显示架构](../display/architecture.md) |
-| `dev.asl.codec=true` | 准备 `<dataDir>/run/codec` 并写入 `dev.asl.codec.socket`（`<dataDir>/run/codec/video`），供 Sentry 暴露 `/dev/video32` 与 `/dev/video33` | [硬件视频编解码](../media/video.md) |
+| `dev.asl.codec=true` | 准备 `<dataDir>/run/codec` 并写入 `dev.asl.codec.socket`（`<dataDir>/run/codec/video`），供 Sentry 暴露 `/dev/video32` 与 `/dev/video33` | [硬件视频编解码](../media/codec.md) |
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |
 | `dev.asl.tpm=true`（可选 `dev.asl.tpm.name`） | 准备 `<dataDir>/run/tpm/<hex16>` 并写入 `dev.asl.tpm.socket`，供 Sentry 派生 `tpm:<containerId>` 并暴露 `/dev/tpm0` + `/dev/tpmrm0` | [虚拟 TPM 2.0](../devices/tpm.md) |
@@ -128,7 +130,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 
 ## 容器网络
 
-**`engine` 进程内采用扁平化双层结构：树外轻量二层虚拟交换机（`virtualBridge` + FDB）直连单个外部 NAT 网关栈（`gateway.NewBridgeGateway`），每个容器接口是一条 2 MiB 密封 `memfd` 共享内存环（`netring`，支持 64 KiB `HostGSOSupported` 超级帧），彻底消除旧版中间层 netstack、`BridgeEndpoint`、veth 与 iptables 转发跳。** 同网桥容器间通信直接从源 `memfd` 拷入目的 `memfd`；出网流量、ARP/NDP、DNS 与端口发布代理全部由该单一网关栈直接承接。代码在 `runtime/engine/native/internal/network`（复用 `framework/netstack/{netring,gateway}`）。
+**`engine` 进程内采用扁平化双层结构：树外轻量二层虚拟交换机（`virtualBridge` + FDB）直连单个外部 NAT 网关栈（`gateway.NewBridgeGateway`），每个容器接口是一条 2 MiB 密封 `memfd` 共享内存环（`netring`，支持 64 KiB `HostGSOSupported` 超级帧），彻底消除旧版中间层 netstack、`BridgeEndpoint`、veth 与 iptables 转发跳。** 同网桥容器间通信直接从源 `memfd` 拷入目的 `memfd`；出网流量、ARP/NDP、DNS 与端口发布代理全部由该单一网关栈直接承接。代码在 `runtime/engine/go/internal/network`（复用 `framework/netstack/{netring,gateway}`）。
 
 ```mermaid
 flowchart TB

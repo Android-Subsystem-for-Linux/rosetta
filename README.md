@@ -15,7 +15,7 @@
 连接启用了 USB 调试的手机，用 `adb devices` 查看序列号并将它赋给 `ANDROID_SERIAL`。在仓库根目录运行以下命令，让 `devtools docker` 保持前台运行。`devtools` 是单一跨平台（macOS / Linux / Windows，x86_64 + aarch64）Fat APE 可执行文件，通过 adb 将手机的 Docker API 接到名为 `asl` 的 Docker context。
 
 ```sh
-bazel run --config=local //devtools/cli:devtools -- docker
+bazel run --config=local //devtools/python/cli:devtools -- docker
 ```
 
 另开一个终端。下面两条命令分别列出手机上的容器，并在手机上运行一个用完即删除的 Alpine 容器。
@@ -58,7 +58,7 @@ Employee 使用同一个 Android 应用 UID，共享应用权限。在决定运�
 | 怎样上手运行与开启各项容器能力？ | [运行指南](docs/guide/running.md) · [容器能力开关](docs/guide/running.md#容器能力开关devasl-标签) · [常见问题](docs/guide/troubleshooting.md) |
 | 我的工作负载能否运行，有哪些已知限制？ | [内核能力](docs/subsystems/kernel/capabilities.md) · [容器网络与端口发布](docs/subsystems/kernel/network.md) · [ARM64 与 x64 验收结果](docs/results/acceptance.md) |
 | 普通程序、文件系统与网络的实际开销如何？ | [程序性能](docs/results/shim.md) · [文件系统性能](docs/results/filesystem.md) · [网络性能](docs/results/network.md) |
-| 图形桌面、硬编解码、摄像头与音频如何设计？ | [显示架构](docs/subsystems/display/architecture.md) · [原生桌面](docs/subsystems/display/desktop.md) · [渲染栈](docs/subsystems/display/rendering.md) · [硬件编解码](docs/subsystems/media/video.md) · [摄像头](docs/subsystems/media/camera.md) · [音频](docs/subsystems/media/audio.md) |
+| 图形桌面、硬编解码、摄像头与音频如何设计？ | [显示架构](docs/subsystems/display/architecture.md) · [原生桌面](docs/subsystems/display/desktop.md) · [渲染栈](docs/subsystems/display/rendering.md) · [硬件编解码](docs/subsystems/media/codec.md) · [摄像头](docs/subsystems/media/camera.md) · [音频](docs/subsystems/media/audio.md) |
 | 蓝牙与虚拟 TPM 2.0 如何工作？ | [虚拟蓝牙](docs/subsystems/devices/bluetooth.md) · [虚拟 TPM 2.0](docs/subsystems/devices/tpm.md) · [Checkpoint 与 Restore](docs/subsystems/kernel/checkpoint.md) |
 | 图形与音频真机实测数据？ | [图形与桌面性能](docs/results/graphics-and-desktop.md) · [音频性能](docs/results/audio.md) |
 | 怎样排查故障、构建源码或参与开发？ | [模块职责](docs/architecture/modules.md) · [构建指南](docs/development/building.md) · [测试方法](docs/testing/overview.md) · [六层文档目录](docs/README.md) |

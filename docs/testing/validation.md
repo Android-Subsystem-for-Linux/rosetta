@@ -53,11 +53,11 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 格式、预算与崩溃处理只由[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件)定义。shim 库测试 `runtime::cache::` 验证跨实例可见、半个索引项截断、两代轮换与上一代命中的前移、坏包按未命中处理、目录不可用与清空后重建、按相对身份重定位。APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
-| DBT / `platform/asl` | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；`contracts/abi/hosted` 亲和门铃与映射顺序单源一致 |
+| DBT / `platform/asl` | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；`contracts/abi/go/hosted` 亲和门铃与映射顺序单源一致 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 29 与 36 的实际路径；TTY 保留真实错误 |
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
 | 运行期资产 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| 图形、桌面与视频编解码 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直出与 Tier 2 `NativeEglPresenter` 降级对比、三大原生桌面与前台显示客户端层（`runtime/display/client`）、2D/3D/Vulkan 渲染、`CodecTrade` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝、空闲零 VSYNC 唤醒与 60 s 空闲退出自愈，见[显示架构](../subsystems/display/architecture.md)、[硬件视频编解码](../subsystems/media/video.md)与[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
+| 图形、桌面与视频编解码 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直出与 Tier 2 `NativeEglPresenter` 降级对比、三大原生桌面与前台显示客户端层（`runtime/display/{kotlin,rust}/client`）、2D/3D/Vulkan 渲染、`CodecTrade` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝、空闲零 VSYNC 唤醒与 60 s 空闲退出自愈，见[显示架构](../subsystems/display/architecture.md)、[硬件视频编解码](../subsystems/media/codec.md)与[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
 | 摄像头与音频 | `CameraTrade` 静态零开镜列举、`/dev/video0..N` 确定性 CPU/HW 选路与 `camera` FGS 租约（停流 0 ms 熄灯）；按需单例 `AudioTrade` 空闲零唤醒、`asl_output` AAudio MMAP Exclusive/Fast Track 与多流混音、`asl_input` 麦克风权限实时门禁与 `microphone` FGS 租约（停录 0 ms 熄灯、不干涉 `asl_output.monitor`），见[摄像头](../subsystems/media/camera.md)、[音频](../subsystems/media/audio.md)与[音频实测](../results/audio.md) |
 | 蓝牙与虚拟 TPM 2.0 | `BluetoothTrade` 按需单例拉起/回收、多容器 `ScanArbiter` 限频、BLE GATT / RFCOMM / L2CAP CoC 与 `neverForLocation` 权限刷新；`TpmTrade` `/dev/tpm0` + `/dev/tpmrm0` RM 句柄自动回收、AndroidKeyStore 静态加密（匿名槽随 `docker rm` 销毁、具名槽保留）及热 checkpoint/restore（含 `--leave-running` 与跨容器多次恢复），见[虚拟蓝牙](../subsystems/devices/bluetooth.md)与[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 
@@ -65,7 +65,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 
 ## 宿主文件系统验收
 
-decorfs 的协议见[存储布局、并发、Scrub 与实现](../subsystems/storage/internals.md)。
+decorfs 的协议见[存储布局、并发、Scrub 与实现](../subsystems/decorfs/internals.md)。
 
 | 领域 | 必须覆盖 |
 |---|---|

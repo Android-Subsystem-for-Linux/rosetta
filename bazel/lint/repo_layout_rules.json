@@ -1,0 +1,102 @@
+{
+  "allowed_top_dirs": [
+    "3rdparty",
+    "app",
+    "bazel",
+    "bindings",
+    "contracts",
+    "devtools",
+    "docs",
+    "framework",
+    "gradle",
+    "guest",
+    "runtime",
+    "tests",
+    "tools"
+  ],
+  "governed_categories": [
+    "bindings",
+    "contracts",
+    "devtools",
+    "framework",
+    "guest",
+    "runtime",
+    "tests",
+    "tools"
+  ],
+  "banned_dir_names": [
+    "android",
+    "native",
+    "jvm",
+    "rs",
+    "rt",
+    "compat",
+    "extract",
+    "codegen",
+    "shim-device"
+  ],
+  "canonical_lang_dirs": [
+    "kotlin",
+    "rust",
+    "go",
+    "python",
+    "c",
+    "cpp",
+    "js",
+    "ts",
+    "assets"
+  ],
+  "require_canonical_level2_under": [
+    "runtime"
+  ],
+  "require_canonical_level1_under": [
+    "devtools"
+  ],
+  "fixed_children": {
+    "contracts": ["proto", "aidl", "parcel", "dbus", "abi"],
+    "contracts/abi": ["go", "rust"]
+  },
+  "lang_dir_forbidden_exts": {
+    "kotlin": [".rs", ".go"],
+    "rust": [".kt", ".go"],
+    "go": [".kt", ".rs"],
+    "python": [".kt", ".rs", ".go"]
+  },
+  "docs_dir": "docs",
+  "subsystems_docs_prefix": "docs/subsystems/",
+  "code_header_marker": "对应代码：",
+  "agents_filename": "AGENTS.md",
+  "agents_symlink_filename": "CLAUDE.md",
+  "forbidden_category_deps": {
+    "contracts": ["bindings", "framework", "runtime", "guest", "devtools", "app"],
+    "bindings": ["framework", "runtime", "guest", "devtools", "app"],
+    "framework": ["runtime", "guest", "devtools", "app"],
+    "runtime": ["guest", "devtools", "app"],
+    "guest": ["bindings", "runtime", "devtools", "app"],
+    "devtools": ["bindings", "guest", "app"],
+    "tools": ["framework", "runtime", "devtools", "app"]
+  },
+  "forbid_internal_deps": [
+    {
+      "from_prefix": "runtime/core/",
+      "to_prefix": "runtime/",
+      "except_to_prefix": "runtime/core"
+    },
+    {
+      "from_prefix": "devtools/",
+      "to_prefix": "runtime/",
+      "except_to_prefix": "runtime/core"
+    }
+  ],
+  "allowed_dep_edges": [
+    ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/glibc:payload"],
+    ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/init:payload"],
+    ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/xta64:payload"],
+    ["runtime/core/go/sentry/pkg/sentry/extensions/bluetooth/BUILD.bazel", "//runtime/bluetooth/rust:bt_interop_server"],
+    ["runtime/core/go/sentry/pkg/sentry/extensions/v4l2/BUILD.bazel", "//runtime/camera/rust:camera_interop_server"],
+    ["runtime/core/go/sentry/pkg/sentry/extensions/vtpm/BUILD.bazel", "//runtime/tpm/rust:tpm_interop_server"],
+    ["tools/device/BUILD.bazel", "//devtools/python/cli:devtools"],
+    ["tools/device/BUILD.bazel", "//devtools/python/common"],
+    ["tools/shim-cache-dict/BUILD.bazel", "//runtime/core/rust:shim"]
+  ]
+}

@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/audio/` · `guest/audio/` · `bindings/pulseaudio/` · `bindings/oboe/`
+
 **全局按需运行一个共享独立 Employee 进程 `AudioTrade`（`TradeKey("audio")`、`TradeLaunchPolicy.SharedSingleton(EmptyArgument)`、`retainSelf = true`），内置嵌入式 PulseAudio 17.0 服务与 Google Oboe 全双工输出（`asl_output`，优先 AAudio MMAP Exclusive / Fast Track）与麦克风采集（`asl_input`，低延迟 `VoiceRecognition`），固定监听 `<dataDir>/run/audio/pulse/native`。** 仅在首个声明 `--label dev.asl.audio=true`（含共享网络子容器）的容器启动时由 `SentryTrade` 经 `EmployeeHost.ensureSingleton` 拉起（空载零常驻进程；槽位紧张且零客户端连接、无活跃回放/采集时经 `trim()` 自动退出），容器自动挂入该 Unix socket 并获得 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`，多容器并发播放与录音由单一 PulseAudio 原生混音/分发；空闲时彻底关闭 Oboe 硬件流、放弃播放焦点并释放麦克风前台服务租约，保持零 CPU 唤醒与无系统麦克风隐私指示灯残留。
 
 ```mermaid
@@ -37,7 +39,7 @@ flowchart TB
 
 ## 进程隔离与零空闲设计
 
-`runtime/audio/android`（包 `com.github.asl.sys.audio`）只依赖 `//framework/{foundation/jvm,binder/runtime,process/runtime}` 与 `//contracts/parcel/process`，不依赖 `//runtime/core/android`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl.audio.so`。
+`runtime/audio/kotlin`（包 `com.github.asl.sys.audio`）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}` 与 `//contracts/parcel/process`，不依赖 `//runtime/core/kotlin`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl.audio.so`。
 
 - **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<dataDir>/run/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，保证已运行容器的 `decorfs` bind 挂载持续指向同一目录 inode。
 - **按需拉起与跨重启保活**：未启用音频容器时 Boss 不预启动 `AudioTrade`；首个 `dev.asl.audio=true` 容器经 `EmployeeHost.ensureSingleton` 拉起并共享同一实例。`AudioTrade` 声明 `retainSelf = true`，Boss 进程重启期间音频服务保持存活并由新 Boss 认养；组件槽位紧张触发 `trim()` 且 `AudioServer.isIdle()` 为真（零连接客户端、无排空回放与采集流）时自动退出回收。
@@ -46,7 +48,7 @@ flowchart TB
 
 ## 嵌入式 PulseAudio 17.0 与全双工 Oboe 管线
 
-`framework/pulseaudio` 与 `framework/oboe` 由 Bazel 直接编译并审计嵌入式 PulseAudio 17.0（`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`）、独立共享库 `libsndfile.so`（1.2.2）、`libspeexdsp.so`（1.2.1）与 `liboboe.so`（`@oboe` 官方 Google Oboe 1.11.2 归档配 `bazel/patches/oboe.patch` 与 `bazel/overlays/oboe.BUILD.bazel`，经 `cxx.rs` 桥接至 Rust 并通过进程全局 `OPEN_LOCK` 串行化全部 `openStream()` 以规避全双工下的全局 MMAP 策略切换竞态），由 `runtime/audio/native` 组合产出 `libasl.audio.so`（共享唯一 `libc++_shared.so`），全部 8 个音频 `.so` 纳入 16 KB 页对齐与 Android API 29 符号审计。
+`bindings/pulseaudio` 与 `bindings/oboe` 由 Bazel 直接编译并审计嵌入式 PulseAudio 17.0（`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`）、独立共享库 `libsndfile.so`（1.2.2）、`libspeexdsp.so`（1.2.1）与 `liboboe.so`（`@oboe` 官方 Google Oboe 1.11.2 归档配 `bazel/patches/oboe.patch` 与 `bazel/overlays/oboe.BUILD.bazel`，经 `cxx.rs` 桥接至 Rust 并通过进程全局 `OPEN_LOCK` 串行化全部 `openStream()` 以规避全双工下的全局 MMAP 策略切换竞态），由 `runtime/audio/rust` 组合产出 `libasl.audio.so`（共享唯一 `libc++_shared.so`），全部 8 个音频 `.so` 纳入 16 KB 页对齐与 Android API 29 符号审计。
 
 | 关键参数 | 输出（`asl_output`） | 采集（`asl_input`） |
 |---|---|---|
@@ -75,11 +77,11 @@ flowchart TB
 - **专用无锁 `CaptureRing` 与动态唤醒**：Oboe 输入回调支持动态声道数查询（单声道直拷，多声道均权下混，`i16` 按 `1 / 32768` 转 `f32`），溢出时丢弃最新样本并计数 overrun，绝不阻塞实时线程；`asl-source` 按 `pa_source_get_requested_latency_within_thread` 动态调整唤醒水线，在消费前用 `skip_excess` 截断超额旧帧防止延迟永久漂移，初始硬件延迟取 `raw_burst / device_rate` 并经 8 次回调预热后按范围过滤校准。
 - **零拷贝池子切片投递**：`PostBuffer` 持有单块 `pa_memblock_new(pool, usize::MAX)`（约 64 KiB），每次 `pa_source_post` 直接将环内样本读入当前 `chunk.index` 偏移并推进索引，仅在剩余字节不足时分配新块，停止或析构时立即 `pa_memblock_unref`，避免每 4 ms 突发分配池块或触发 `pa_memblock_unref_fixed` 拷贝。
 - **权限门禁与 `asl_output.monitor` 隔离**：`MicrophonePermission`（`@AutoService(RuntimePermission::class)`、`id = "microphone"`、`order = 300`）向统一权限框架声明 `RECORD_AUDIO`（manifest 同时声明 `FOREGROUND_SERVICE_MICROPHONE` 与 `android.hardware.microphone required="false"`）。`PA_CORE_HOOK_SOURCE_OUTPUT_{FIXATE,PUT,STATE_CHANGED,MOVE_FINISH}` 在每个回调入口严格过滤 `source == asl_input`，完全不干涉 `asl_output.monitor` 环回录制；`_FIXATE` 实时回调 Kotlin `hasRecordAudioPermission()`，未授权时直接返回 `PA_HOOK_CANCEL`（`-PA_ERR_ACCESS`），使 `parec`/`arecord` 立即收到 `Access denied` 而非挂起，且运行时 `pm grant` 或系统设置开关立即生效、无缓存陈旧问题。
-- **独立采集 Actor 与 `BossService` 麦克风 FGS 租约**：采集生命周期与 `FocusStateMachine` 完全隔离（录音不申请 `USAGE_MEDIA` 焦点，不受播放焦点丢失影响）。`asl_input` 需求上升沿经 `onCaptureDemand(true)` 通知采集 Actor；API 30+ 经 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_MICROPHONE, onRevoked = ...)` 向 `BossService` 租用麦克风前台服务类型（`runtime/audio/android/BUILD.bazel` 通过 `service_fgs_types` 自动聚合到 `BossService` 清单），API 29 仅校验 `RECORD_AUDIO`。若冷后台被系统拒绝 FGS 或 Boss 重启后 `onRevoked` 触发，`setCaptureAuthorized(false)` 立即关闭 Oboe 输入流并经 `outq` 在主循环上下文调用 `pa_source_output_kill` 断开 `asl_input` 上全部客体流，绝不让 `asl_input` 滞留 `RUNNING` 空转。
+- **独立采集 Actor 与 `BossService` 麦克风 FGS 租约**：采集生命周期与 `FocusStateMachine` 完全隔离（录音不申请 `USAGE_MEDIA` 焦点，不受播放焦点丢失影响）。`asl_input` 需求上升沿经 `onCaptureDemand(true)` 通知采集 Actor；API 30+ 经 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_MICROPHONE, onRevoked = ...)` 向 `BossService` 租用麦克风前台服务类型（`runtime/audio/kotlin/BUILD.bazel` 通过 `service_fgs_types` 自动聚合到 `BossService` 清单），API 29 仅校验 `RECORD_AUDIO`。若冷后台被系统拒绝 FGS 或 Boss 重启后 `onRevoked` 触发，`setCaptureAuthorized(false)` 立即关闭 Oboe 输入流并经 `outq` 在主循环上下文调用 `pa_source_output_kill` 断开 `asl_input` 上全部客体流，绝不让 `asl_input` 滞留 `RUNNING` 空转。
 
 ## 容器接入与客体客户端配置
 
-APK 构建将 `runtime/audio/native/assets/guest/` 经 `//runtime/audio/native:guest_payload` 打包进 `assets/mnt.erofs` 的 `opt/audio/`，随 EROFS 镜像只读挂载暴露在容器 `/mnt/asl/opt/audio/`：
+APK 构建将 `guest/audio/assets/` 经 `//guest/audio:payload` 打包进 `assets/mnt.erofs` 的 `opt/audio/`，随 EROFS 镜像只读挂载暴露在容器 `/mnt/asl/opt/audio/`：
 
 - **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<dataDir>/run/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
 - **手动 OCI / runsc 容器**：声明 `dev.asl.audio=true` 注解以触发 `SentryTrade` 按需拉起 `AudioTrade`，同时为允许宿主 UDS 的容器增加 `/mnt/asl/run/pulse` 只读 bind（源目录由 `AudioTrade.socketDirectory(context)` 提供）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。

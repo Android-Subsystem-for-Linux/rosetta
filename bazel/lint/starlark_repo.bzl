@@ -1,4 +1,4 @@
-"""Bzlmod extension exposing all workspace Starlark files for hermetic buildifier lint."""
+"""Bzlmod extension exposing workspace Starlark files and layout inventory in one walk."""
 
 def _is_starlark_file(name, exact_names, suffixes):
     if name in exact_names:
@@ -8,16 +8,40 @@ def _is_starlark_file(name, exact_names, suffixes):
             return True
     return False
 
+def _should_stage_extra(rel, name, exact_set, prefixes, suffixes):
+    if rel in exact_set:
+        return True
+    if not any([name.endswith(sfx) for sfx in suffixes]):
+        return False
+    return any([rel.startswith(p) for p in prefixes])
+
+def _add_ancestors(rel_path, dir_set, include_self = False):
+    parts = rel_path.split("/")
+    limit = len(parts) if include_self else len(parts) - 1
+    acc = ""
+    for i in range(limit):
+        acc = (acc + "/" + parts[i]) if acc else parts[i]
+        dir_set[acc] = True
+
 def _starlark_repo_impl(rctx):
     cfg = json.decode(rctx.read(rctx.attr._walk_config))
     skip_dirs = {d: True for d in cfg["skip_dirs"]}
     skip_rel_dirs = {d: True for d in cfg["skip_rel_dirs"]}
+    shallow_dirs = {d: True for d in cfg.get("shallow_dirs", [])}
+    skip_files = {f: True for f in cfg.get("skip_files", [])}
+    skip_file_suffixes = tuple(cfg.get("skip_file_suffixes", []))
     exact_names = {n: True for n in cfg["starlark_exact_names"]}
     suffixes = tuple(cfg["starlark_suffixes"])
+    extra_exact = {p: True for p in cfg.get("extra_stage_exact", [])}
+    extra_prefixes = tuple(cfg.get("extra_stage_prefixes", []))
+    extra_suffixes = tuple(cfg.get("extra_stage_suffixes", []))
 
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     stack = [(ws_root, "")]
     collected = []
+    extra_collected = []
+    all_files = []
+    shallow_subdirs = []
 
     for _ in range(100000):
         if not stack:
@@ -32,11 +56,33 @@ def _starlark_repo_impl(rctx):
                 continue
             rel = (rel_prefix + "/" + name) if rel_prefix else name
             if entry.is_dir:
+                if rel in shallow_dirs:
+                    # Inspect depth 1 only (e.g., submodule roots and top-level docs)
+                    # without ever descending into external submodule trees.
+                    rctx.watch(entry)
+                    for child in sorted(entry.readdir(), key = lambda p: p.basename):
+                        cname = child.basename
+                        if cname.startswith("."):
+                            continue
+                        crel = rel + "/" + cname
+                        if child.is_dir:
+                            shallow_subdirs.append(crel)
+                        elif cname not in skip_files and not any([cname.endswith(sfx) for sfx in skip_file_suffixes]):
+                            all_files.append(crel)
+                            if _is_starlark_file(cname, exact_names, suffixes):
+                                collected.append((crel, child))
+                            if _should_stage_extra(crel, cname, extra_exact, extra_prefixes, extra_suffixes):
+                                extra_collected.append((crel, child))
+                    continue
                 if name in skip_dirs or rel in skip_rel_dirs:
                     continue
                 sub_dirs.append((entry, rel))
-            elif _is_starlark_file(name, exact_names, suffixes):
-                collected.append((rel, entry))
+            elif name not in skip_files and not any([name.endswith(sfx) for sfx in skip_file_suffixes]):
+                all_files.append(rel)
+                if _is_starlark_file(name, exact_names, suffixes):
+                    collected.append((rel, entry))
+                if _should_stage_extra(rel, name, extra_exact, extra_prefixes, extra_suffixes):
+                    extra_collected.append((rel, entry))
         for item in reversed(sub_dirs):
             stack.append(item)
 
@@ -56,18 +102,58 @@ def _starlark_repo_impl(rctx):
         manifest[staged] = rel
         staged_srcs.append(staged)
 
+    extra_collected = sorted(extra_collected, key = lambda item: item[0])
+    extra_manifest = {}
+    staged_extra = []
+    for idx, (rel, src_path) in enumerate(extra_collected):
+        staged = "extra/e" + str(idx) + "_" + src_path.basename
+        rctx.symlink(src_path, staged)
+        extra_manifest[staged] = rel
+        staged_extra.append(staged)
+
+    dir_set = {}
+    for rel in all_files:
+        _add_ancestors(rel, dir_set, include_self = False)
+    for rel in shallow_subdirs:
+        _add_ancestors(rel, dir_set, include_self = True)
+
+    all_dirs = sorted(dir_set.keys())
+    top_dir_set = {}
+    for d in all_dirs:
+        top_dir_set[d.split("/", 1)[0]] = True
+
+    layout_manifest = {
+        "top_dirs": sorted(top_dir_set.keys()),
+        "dirs": all_dirs,
+        "files": sorted(all_files),
+    }
+
     rctx.file("manifest.json", json.encode_indent(manifest, indent = "  ") + "\n", executable = False)
+    rctx.file("extra_manifest.json", json.encode_indent(extra_manifest, indent = "  ") + "\n", executable = False)
+    rctx.file("layout_manifest.json", json.encode_indent(layout_manifest, indent = "  ") + "\n", executable = False)
     rctx.file(
         "BUILD.bazel",
         content = """package(default_visibility = ["//visibility:public"])
 
-exports_files(["manifest.json"])
+exports_files([
+    "extra_manifest.json",
+    "layout_manifest.json",
+    "manifest.json",
+])
 
 filegroup(
     name = "srcs",
     srcs = {srcs},
 )
-""".format(srcs = json.encode_indent(staged_srcs, indent = "    ")),
+
+filegroup(
+    name = "extra_srcs",
+    srcs = {extra_srcs},
+)
+""".format(
+            srcs = json.encode_indent(staged_srcs, indent = "    "),
+            extra_srcs = json.encode_indent(staged_extra, indent = "    "),
+        ),
         executable = False,
     )
 

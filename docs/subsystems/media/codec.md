@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [摄像头子系统](camera.md) · [原生桌面与输入法接入](../display/desktop.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/v4l2/`
+
 **硬件视频解码与编码独立运行在按需空闲退出单例 `CodecTrade`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`）中，与 `DisplayTrade` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（`guest/codec/vaapi/`）。**
 
 ```mermaid
@@ -51,7 +53,7 @@ flowchart TB
 
 ## 解码路径（`/dev/video32`）
 
-保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/android/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），复用 `CodecTrade` 独占进程内的 `QueuedWork` 串行化命令与回调：
+保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/kotlin/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），复用 `CodecTrade` 独占进程内的 `QueuedWork` 串行化命令与回调：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出格式 |
 | --- | --- | --- | --- |

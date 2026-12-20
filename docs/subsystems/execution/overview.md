@@ -2,7 +2,9 @@
 
 [文档目录](../../README.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [分层成本](../../results/shim.md) · [术语表](../../guide/glossary.md)
 
-`runtime/core/shim/`（Cargo crate `shim`，Android 产物 `libasl.core.shim.so`）是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
+> 对应代码：`runtime/core/rust/` · `contracts/abi/rust/shim/` · `bindings/mimalloc/` · `bindings/zstd/`
+
+`runtime/core/rust/`（Cargo crate `shim`，Android 产物 `libasl.core.shim.so`）是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
 
 ## 阅读导引
 
@@ -80,9 +82,9 @@ flowchart TB
 
 | 依赖 | 职责与状态 |
 |---|---|
-| `asl-mimalloc` | 全局分配器（经 `//framework/mimalloc` 动态链接独立 `libmimalloc.so`，宿主与 Android 统一） |
-| `asl-zstd` | 经 `//framework/zstd` 动态链接独立 `libzstd.so`，负责 `SHC3` 持久缓存的 Zstd L3 + 静态 64 KiB 字典压缩与解压 |
-| `asl-abi-shim` | `//contracts/abi/shim` 单源 `/dev/shim` 执行接口与 `ExecutionBridgeCache` ABI 契约 |
+| `asl-mimalloc` | 全局分配器（经 `//bindings/mimalloc` 动态链接独立 `libmimalloc.so`，宿主与 Android 统一） |
+| `asl-zstd` | 经 `//bindings/zstd` 动态链接独立 `libzstd.so`，负责 `SHC3` 持久缓存的 Zstd L3 + 静态 64 KiB 字典压缩与解压 |
+| `asl-abi-shim` | `//contracts/abi/rust/shim` 单源 `/dev/shim` 执行接口与 `ExecutionBridgeCache` ABI 契约 |
 | `log`、`android_logger`、`thiserror` | 执行线程冷路径初始化 Android 日志后端与结构化错误类型 |
 | `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorTrade` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor`（及 `ExecutorAttachResult`）与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
@@ -90,4 +92,4 @@ flowchart TB
 | `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件)，不经过 Kotlin |
 | `foldhash` | 编译期恢复布局去重的散列 |
 
-测试与诊断工具见 [tests/shim-device](../../../tests/shim-device/README.md)。
+测试与诊断工具见 [tests/hosted](../../../tests/hosted/README.md)。

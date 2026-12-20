@@ -1,6 +1,8 @@
 # 渲染栈（Vulkan / 桌面 OpenGL / EGL / GBM / Box64）
 
-[文档目录](../../README.md) · [显示与图形架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [硬件视频编解码](../media/video.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [硬件视频编解码](../media/codec.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
+
+> 对应代码：`guest/graphics/` · `runtime/display/rust/server/` · `bindings/adrenotools/`
 
 **客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux 动态库 SONAME 提供完整的硬件加速渲染栈，包括硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0 与按需启用的 Mesa 27.0-devel Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM。** 同时为 Box64 x86_64 客体提供独立的符号与库路径隔离；宿主分层呈现与同步契约见[显示与图形架构](architecture.md)。
 
@@ -44,11 +46,11 @@ flowchart LR
 
 ## 硬件 Vulkan 与 WSI
 
-宿主 `probe::probe_hardware_vulkan()`（`runtime/display/native/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayTrade` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
+宿主 `probe::probe_hardware_vulkan()`（`runtime/display/rust/server/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayTrade` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
 
 1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，完全不加载 `libadrenotools.so`；
 2. **自定义宿主 Vulkan 驱动（`dev.asl.display.vulkan-driver`）**：容器额外声明 `dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验（文件缺失、损坏或探测失败均直接报错）：
-   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `//framework/adrenotools`（`asl_adrenotools::open_libvulkan()`）按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
+   - 定位 `libmain_hook.so` 目录（兼容传统 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `//bindings/adrenotools`（`asl_adrenotools::open_libvulkan()`）按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并由 `ash::Entry::from_static_fn` 绑定；
    - 枚举设备后核对 `/proc/self/maps` 确已映射目标驱动文件的 `(dev_major, dev_minor, ino)`，杜绝上游 `libadrenotools` 静默回退到系统驱动；
    - 经 `asl_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
 3. **硬件准入与导出**：要求物理设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`，API 版本 ≥ **1.1**，存在 `VK_QUEUE_GRAPHICS_BIT` 队列，且支持全部 5 项 Android AHB 零拷贝扩展（`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`）；探测通过后以 `ANDROID_EMU_VK_SELECT_GPU` 固定物理设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB`，并在 Kumquat 暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
@@ -110,11 +112,11 @@ MobileGlues 的 GLSL 转换经 glslang → SPIR-V → SPIRV-Cross。SPIRV-Cross 
 
 ## 构建与产物审计
 
-全部客体图形组件（`guest/graphics/`、`3rdparty/gfxstream` 客体库、无 LLVM `@mesa` Vulkan ICD 与 Zink、`3rdparty/mobileglues`）与宿主显示库（`runtime/display/{native,client/native}`）由仓库根单一 Bazel 构建统一产出并受门禁审计（客体 VA-API 驱动 `asl_drv_video.so` 独立归属 `guest/codec/` 并在 `//guest/codec:asl_vaapi_so_audited` 单独审计）：
+全部客体图形组件（`guest/graphics/`、`3rdparty/gfxstream` 客体库、无 LLVM `@mesa` Vulkan ICD 与 Zink、`3rdparty/mobileglues`）与宿主显示库（`runtime/display/rust/{server,client}`）由仓库根单一 Bazel 构建统一产出并受门禁审计（客体 VA-API 驱动 `asl_drv_video.so` 独立归属 `guest/codec/` 并在 `//guest/codec:asl_vaapi_so_audited` 单独审计）：
 
 ```sh
 bazel build //guest/graphics:payload //guest/codec:payload                            # 客体图形与独立 VA-API 编解码包
-bazel build //runtime/display/native:libgfxstream_backend_so //runtime/display/native:asl_display_so
+bazel build //runtime/display/rust/server:libgfxstream_backend_so //runtime/display/rust/server:asl_display_so
 bazel test //guest/graphics/... //guest/codec/... //runtime/display/...              # 单测、Clippy、符号与 16 KB 对齐审计
 ```
 

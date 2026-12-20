@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [DevTools CLI 概览](overview.md) · [Binder 协议](../ipc/binder.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`devtools/python/cli/` · `devtools/kotlin/` · `contracts/proto/asl/devtools/`
+
 **宿主机 `devtools`（`runsc` / `display`）通过 `content read /attach` 触发设备端 `DevToolsProvider`（职责与进程归属见[概览](overview.md)），再经 `adb reverse` 建立唯一一条认证 h2c gRPC 流（`DevToolsEdge.Attach`）。** 暖路径直接复用已有 `Boss` 绑定（或 100 ms 短探测取得已运行的 `BossService`）；冷启动时经 gRPC `StartBoss` 通知宿主机执行 `adb shell am start-foreground-service`，就绪后发送 `BossConnected`。前台命令的 stdio 由宿主机持有，gRPC 保持二进制字节，`Exit` 决定 CLI 退出码。
 
 ---

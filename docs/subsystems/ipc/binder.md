@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [原生绑定](native-bindings.md) · [Executor 通道](executor-channel.md) · [进程树架构](../process/architecture.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`framework/binder/` · `framework/foundation/kotlin/` · `contracts/parcel/`
+
 **Binder 只承载低频的管理、引导与控制面：Employee 进程树、容器内核控制、executor 引导与映射控制、显示/媒体/外设宿主接口与 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由独立的 `framework/binder/` 模块（纯 Kotlin `@BinderService` 声明 + KSP2 生成强类型 `Proxy`/`Stub`）承载，彻底移除 Kotlin 侧 `.aidl` 与逐调用续体对象；全仓仅保留单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 供 Go ↔ Rust NDK Binder 使用。guest 执行走 `platform/asl` 共享协议区，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API、蓝牙与音视频/外设数据走各自原生通道，均不经过 Binder。
 
 ---
@@ -93,7 +95,7 @@ sequenceDiagram
 
 ## 共享内存字节通道（`SharedReadableChannel` / `SharedWritableChannel`）
 
-`SharedReadableChannel` / `SharedWritableChannel`（`com.github.asl.foundation.io`，由 `framework/foundation/jvm/native` 产出 `libasl.foundation.jvm.so` 经 UniFFI 0.33 提供零拷贝 Rust 底座）是基于 `AbstractInterruptibleChannel` 的标准 NIO 读写通道，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据，也支持 `SharedByteChannels.openPair()` 创建对称读写端对。
+`SharedReadableChannel` / `SharedWritableChannel`（`com.github.asl.foundation.io`，由 `framework/foundation/rust/jvm` 产出 `libasl.foundation.jvm.so` 经 UniFFI 0.33 提供零拷贝 Rust 底座）是基于 `AbstractInterruptibleChannel` 的标准 NIO 读写通道，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据，也支持 `SharedByteChannels.openPair()` 创建对称读写端对。
 
 ```mermaid
 flowchart TB

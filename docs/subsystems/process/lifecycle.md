@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [进程树与工种架构](architecture.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`framework/process/` · `runtime/core/kotlin/` · `runtime/core/go/sentry/pkg/sentry/platform/asl/`
+
 **Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee 并持有其出生记录；除 `executor` 外，其余 8 类工种（`engine`、`audio`、`bluetooth`、`codec`、`camera`、`sentry`、`display`、`tpm`）均声明 `retainSelf = true` 自行保活以跨越 Boss 重启；Sentry 另持有 `executor` 及可选 `display`/`tpm` 子进程的重要绑定用于共享资源回收前的死亡确认。任何 Employee 都只在原 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活原实例并自动重放活跃 FGS 租约，不创建替代进程。**
 
 ```mermaid
@@ -107,7 +109,7 @@ stateDiagram-v2
 
 ### 池策略与清理边界
 
-| 维度 | 契约与参数（`runtime/core/sentry/pkg/sentry/platform/asl/pool.go`） |
+| 维度 | 契约与参数（`runtime/core/go/sentry/pkg/sentry/platform/asl/pool.go`） |
 |---|---|
 | 所有权 | 每个 Sentry 独立池；空闲 `executor` 仍活着、仍占 512 槽位之一与重要绑定，不跨容器、不改工种复用 |
 | 自适应目标 | 保留目标为 `clamp(ceil(peak / 2), 1, 8)`（单父进程串行 `fork+exec` 时 `peak=3` 保留 2 个，避免每次退池重建）；归还时若已达目标则立即转入异步退役队列（深度 64，串行执行） |

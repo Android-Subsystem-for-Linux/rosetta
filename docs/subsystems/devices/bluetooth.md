@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [内核能力](../kernel/capabilities.md) · [总体架构](../../architecture/overview.md) · [模块职责](../../architecture/modules.md) · [运行指南](../../guide/running.md)
 
+> 对应代码：`runtime/bluetooth/` · `bindings/bluez/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/bluetooth/`
+
 **ASL 为声明 `dev.asl.bluetooth=true` 的容器提供基于公开 Android SDK API 的蓝牙虚拟化（零 root、零 Shizuku、零 `@hide` 反射）：在容器内暴露 `/sys/class/bluetooth/hci0` 与标准 Linux `AF_BLUETOOTH`（`BTPROTO_HCI` MGMT 1.19、`BTPROTO_L2CAP` 与 `BTPROTO_RFCOMM`），支持未修改的 BlueZ `bluetoothd`、`bluetoothctl`、Bleak / SimpleBLE / btleplug 与 Python `socket(AF_BLUETOOTH)` 直接扫描、连接 BLE GATT 外设、收发 RFCOMM 串口与 L2CAP CoC 数据流，以及 BLE Peripheral 广播与本地 GATT Server。** 未声明该注解的容器不加载虚拟控制器，`socket(AF_BLUETOOTH, ...)` 按原样返回 `EAFNOSUPPORT`。
 
 ## 整体架构
@@ -65,7 +67,7 @@ docker --context asl run -it --rm \
 
 ## 许可边界、权限模型与生命周期
 
-- **BlueZ 5.88 零 GPL-2.0+ 隔离**：`libbluez_shared.so` 仅编译上游 BlueZ 5.88 中明确标注 `LGPL-2.1-or-later` 的 7 份共享核心源码（`src/shared/{att,gatt-db,gatt-server,gatt-client,gatt-helpers,queue,util}.{c,h}`）搭配自研 C/C++ epoll/timerfd 反应堆与 UUID 适配层（动态链接共享 `libc++_shared.so`，零 `lib/bluetooth/*` 或 `src/eir.h`），由构建期门禁 `//framework/bluez:bluez_license_audit_test` 强制校验 SPDX 头与 `#include` 白名单，并随 APK 打包 `assets/licenses/bluetooth/BlueZ-LGPL-2.1.txt`。
+- **BlueZ 5.88 零 GPL-2.0+ 隔离**：`libbluez_shared.so` 仅编译上游 BlueZ 5.88 中明确标注 `LGPL-2.1-or-later` 的 7 份共享核心源码（`src/shared/{att,gatt-db,gatt-server,gatt-client,gatt-helpers,queue,util}.{c,h}`）搭配自研 C/C++ epoll/timerfd 反应堆与 UUID 适配层（动态链接共享 `libc++_shared.so`，零 `lib/bluetooth/*` 或 `src/eir.h`），由构建期门禁 `//bindings/bluez:bluez_license_audit_test` 强制校验 SPDX 头与 `#include` 白名单，并随 APK 打包 `assets/licenses/bluetooth/BlueZ-LGPL-2.1.txt`。
 - **权限声明与按需引导**：Android 12+（API 31+）仅声明 `BLUETOOTH_SCAN`（`neverForLocation`）、`BLUETOOTH_CONNECT`、`BLUETOOTH_ADVERTISE`，不索取位置权限；API 29–30 将旧版 `BLUETOOTH`/`BLUETOOTH_ADMIN`/`ACCESS_FINE_LOCATION` 严格限定在 `maxSdkVersion="30"`。`BluetoothRuntimePermission` 通过 `@AutoService(RuntimePermission::class)` 接入统一权限总览，无论通过系统权限弹窗还是系统设置授予权限，返回应用后均经 `onGranted` 回调 `@BinderService` 接口 `BluetoothControl.refreshAdapter()` 立即刷新状态并推送至已连接容器。
 - **通道隔离、P2P 连接锚点与空闲回收**：每个容器与 `bt.sock` 建立一条 P2P D-Bus 连接（`dev.asl.Bluetooth1` at `/dev/asl/Bluetooth`），以连接自身作为容器会话生命周期锚点；MGMT 通道内部隔离关键控制/连接事件（512 槽优先出队）与扫描结果（128 槽 `DROP_OLDEST`），防止扫描风暴挤丢关键事件。容器退出或 P2P 连接断开（`conn.closed().await`）时，Rust 侧立即关闭全部关联的 BlueZ Reactor 句柄、监听与流中继，并回调 `BluetoothHost.releaseSession` 释放全部扫描租约、GATT 连接、广播集与 GATT Server 属主；全部容器会话归零且空闲满 60 秒后，`BluetoothTrade` 自动退出释放进程，关闭时调用 `NativeBluetoothSession.shutdown()` 显式断开 Kotlin ↔ Rust 回调环，后续容器建链时由 Sentry 经 `EnsureSingleton("bluetooth")` 透明自愈。
 
@@ -74,9 +76,9 @@ docker --context asl run -it --rm \
 | 位置 | 职责 |
 |---|---|
 | `3rdparty/gvisor/pkg/abi/linux/bluetooth.go` | 最小树内 UAPI 补丁：`BTPROTO_*`、`SOL_*`、`BDADDR_*`、`HCI_*` 常量与 `SockAddrHCI`/`SockAddrL2`/`SockAddrRC` |
-| `framework/bluez/` | 上游 BlueZ 5.88 LGPL-2.1+ 独立 16 KB `.so`（`libbluez_shared.so`）、自研 C/C++ epoll/timerfd Reactor、`bindgen` Rust 封装（`asl_bluez`）与 `bluez_license_audit_test` 许可门禁 |
+| `bindings/bluez/` | 上游 BlueZ 5.88 LGPL-2.1+ 独立 16 KB `.so`（`libbluez_shared.so`）、自研 C/C++ epoll/timerfd Reactor、`bindgen` Rust 封装（`asl_bluez`）与 `bluez_license_audit_test` 许可门禁 |
 | `contracts/dbus/`、`framework/dbus/` | `dev.asl.Bluetooth1` P2P D-Bus 单源契约（自动生成 Go 客户端）与共享服务端底座 |
-| `runtime/core/sentry/pkg/sentry/extensions/bluetooth/` | Sentry 树外薄转发壳：`AF_BLUETOOTH` 协议族（HCI/L2CAP/RFCOMM）、P2P D-Bus 客户端（`godbus/dbus/v5` + `SCM_RIGHTS`）、`EnsureSingleton` 自愈与 sysfs/uevent（零 ATT/MGMT/SDP 逻辑） |
-| `runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/` | 共享 P2P D-Bus 连接与错误/FD 辅助、`SeqpacketClient` 与 `NETLINK_KOBJECT_UEVENT` 广播器 |
-| `runtime/bluetooth/native/` | `libasl.bluetooth.so`（Rust + Tokio + `zbus 6.7.0` + UniFFI 0.33）：`bt.sock` P2P D-Bus 服务（`dev.asl.Bluetooth1` + `SCM_RIGHTS`）、MGMT 1.19、基于 `asl_bluez` 的 ATT/GATT Server & Client 桥接、SDP、BLE AD 解析、流中继与 `BluetoothHost` 异步回调契约 |
-| `runtime/bluetooth/android/` | 按需共享单例工种 `BluetoothTrade`（60 s 空闲回收 + `HostBridge` 直接实现 `BluetoothHost`）、`BluetoothControl`、`AdapterMonitor`、`ScanArbiter`、`GattClientManager`（Nordic BLE）、`BleAdvertisingManager`、`GattPeripheralManager`（单属主隔离）与 `SocketStreamBridge`（`NativeStreamHandle`） |
+| `runtime/core/go/sentry/pkg/sentry/extensions/bluetooth/` | Sentry 树外薄转发壳：`AF_BLUETOOTH` 协议族（HCI/L2CAP/RFCOMM）、P2P D-Bus 客户端（`godbus/dbus/v5` + `SCM_RIGHTS`）、`EnsureSingleton` 自愈与 sysfs/uevent（零 ATT/MGMT/SDP 逻辑） |
+| `runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/` | 共享 P2P D-Bus 连接与错误/FD 辅助、`SeqpacketClient` 与 `NETLINK_KOBJECT_UEVENT` 广播器 |
+| `runtime/bluetooth/rust/` | `libasl.bluetooth.so`（Rust + Tokio + `zbus 6.7.0` + UniFFI 0.33）：`bt.sock` P2P D-Bus 服务（`dev.asl.Bluetooth1` + `SCM_RIGHTS`）、MGMT 1.19、基于 `asl_bluez` 的 ATT/GATT Server & Client 桥接、SDP、BLE AD 解析、流中继与 `BluetoothHost` 异步回调契约 |
+| `runtime/bluetooth/kotlin/` | 按需共享单例工种 `BluetoothTrade`（60 s 空闲回收 + `HostBridge` 直接实现 `BluetoothHost`）、`BluetoothControl`、`AdapterMonitor`、`ScanArbiter`、`GattClientManager`（Nordic BLE）、`BleAdvertisingManager`、`GattPeripheralManager`（单属主隔离）与 `SocketStreamBridge`（`NativeStreamHandle`） |

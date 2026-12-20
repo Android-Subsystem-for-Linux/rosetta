@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [shim 概览](overview.md) · [代码生成](codegen.md) · [缓存与代码一致性](cache-and-coherence.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/core/rust/` · `contracts/abi/go/hosted/` · `contracts/aidl/executor/` · `tests/hosted/`
+
 Hosted 是 shim 在 executor 进程中承接 `platform/asl` 的方式：经既定引导、单一连续共享协议区与控制连接，让 Go Sentry 把 A64 Context 交给 Rust 执行线程；执行线程取码、编译或复用产物、跨产物原生衔接，再通过亲和门铃把 syscall、故障和中断交回 Sentry。本页说明对象所有权、暂停、映射编辑与关闭；代码缓存和一致性分别见页末专题。
 
 ## 所有权与生命周期
@@ -45,7 +47,7 @@ flowchart TB
 | 对象 | 发布、活期与失败 |
 |---|---|
 | Attach 的输入与输出 | 输入 `memoryFile` 与 `kill` pipe 两个 FD（[执行端信号](../ipc/executor-channel.md#执行端信号-pipe)）；负值、重复或配置失败都释放已接管的副本。成功时打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 一次性移交给 Sentry 并在回包序列化后立即关闭本地副本，不常驻线程或 FD。一个进程只允许一次成功 Attach |
-| Bootstrap | 结构只来自 `contracts/proto/`；静态协议区布局与状态机常量唯一定义于 `contracts/abi/hosted` 并由 `tools/hosted-abi` 在编译期生成给 Rust，冷构造校验运行时参数（`protocol_file_offset`、`maximum_threads`、`thread_priority ∈ -20..=20` 对应基准 `base_nice = min(thread_priority, 19)` 等） |
+| Bootstrap | 结构只来自 `contracts/proto/`；静态协议区布局与状态机常量唯一定义于 `contracts/abi/go/hosted` 并由 `tools/hosted-abi` 在编译期生成给 Rust，冷构造校验运行时参数（`protocol_file_offset`、`maximum_threads`、`thread_priority ∈ -20..=20` 对应基准 `base_nice = min(thread_priority, 19)` 等） |
 | 地址空间 | 初次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请，都不能超过[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步)覆盖的 512 GiB；两端保护页。失败返回实际错误，不降档。要求 4 KiB 宿主页 |
 | 协议区与映射服务 | `Attach` 一次性在 `StubStart..StubEnd` 映射并固定整段 `ProtocolRegion`（Page 0 只读 `MappingRequest` + 其余 RW 的 `MappingReply`/`DispatchQueue`/`ContextSlot[4096]`），启动 `a64-syscall` 服务线程后报告真实 PID/TID 与容量 |
 | 执行线程与优先级降权 | `createThread(threadId, interruptFd)` 单次 RPC 创建 pthread（`threadId < maximum_threads`），新线程设置信号 mask、altstack、中断 pipe 绑定（`F_SETOWN_EX`）、内部 Wake 登记、继承当前 `State.current_nice`（出生期在 `threads` 锁下与并发更新消除竞态）与 [seccomp](../../architecture/security.md)，成功后返回 TID 并直接进入 `DispatchQueue` / 亲和门铃消费循环。`set_process_priority(nice)` 仅接受 `[base_nice, 19]` 正向降权，持 `threads` 锁更新 `current_nice` 并对存活 `a64-exec-*` 调 `setpriority(PRIO_PROCESS, tid, nice)`（忽略 `ESRCH`，`EPERM`/`EACCES` 记告警不终止进程） |
@@ -115,4 +117,4 @@ sequenceDiagram
 
 库测试 `runtime::tests::hosted` 通过公开 Executor 与独立的 Sentry 侧映射驱动，覆盖真实服务、线程出生与关闭、跨 Source 全现场、真实故障与窗口尾页、RW 别名写码后 DC/IC/DSB/ISB 接续、调用区域内的 IC 撤销、映射编辑后重验、正向优先级降权（`priority`）与直通系统调用（`direct_syscall`）。
 
-`runtime::tests::native` 覆盖跨产物衔接、按宿主 PC 找回产物的故障恢复、未准入目标的真实出口、跨核晚发布，以及出口查表与目标入口逐 PC 的真实 pipe 通知。普通程序端到端由 [hosted-tests](../../../tests/shim-device/hosted-tests/README.md) 验证；命令见 [tests/shim-device](../../../tests/shim-device/README.md)。
+`runtime::tests::native` 覆盖跨产物衔接、按宿主 PC 找回产物的故障恢复、未准入目标的真实出口、跨核晚发布，以及出口查表与目标入口逐 PC 的真实 pipe 通知。普通程序端到端由 [hosted-tests](../../../tests/hosted/hosted-tests/README.md) 验证；命令见 [tests/hosted](../../../tests/hosted/README.md)。

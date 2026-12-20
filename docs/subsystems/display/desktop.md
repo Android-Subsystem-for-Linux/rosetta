@@ -2,6 +2,8 @@
 
 [文档目录](../../README.md) · [显示与图形架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`runtime/display/` · `guest/graphics/agent/` · `guest/graphics/assets/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/vinput/`
+
 **容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayTrade` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见[显示与图形架构](architecture.md)。
 
 ```mermaid
@@ -28,7 +30,7 @@ flowchart TB
 
 ## 虚拟 DRM/KMS 与动态热插拔（`/dev/dri/card0`）
 
-Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿主 `KmsServer`（`runtime/display/native/src/kms/`）共同实现标准 Linux Atomic KMS 驱动（`virtio_gpu` 平台设备）：
+Sentry `virtgpu`（`runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`）与宿主 `KmsServer`（`runtime/display/rust/server/src/kms/`）共同实现标准 Linux Atomic KMS 驱动（`virtio_gpu` 平台设备）：
 
 | 能力面 | 实现细节 |
 | --- | --- |
@@ -41,7 +43,7 @@ Sentry `virtgpu`（`runtime/core/sentry/pkg/sentry/extensions/virtgpu/`）与宿
 
 ## 4 节点 `evdev` 输入与 `udev` 静态发现
 
-Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/native/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 在 `translateEventTime` 中将宿主单调事件时间戳按宿主当前时刻与客体内核 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 精确平移（限定最大滞后 100 ms 并对每个打开句柄保单调），确保客体 `libinput` 定时器零时钟漂移告警：
+Sentry `vinput`（`runtime/core/go/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/rust/server/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 在 `translateEventTime` 中将宿主单调事件时间戳按宿主当前时刻与客体内核 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 精确平移（限定最大滞后 100 ms 并对每个打开句柄保单调），确保客体 `libinput` 定时器零时钟漂移告警：
 
 | 节点 | 设备名 | 类型与坐标契约 |
 | --- | --- | --- |
@@ -50,7 +52,7 @@ Sentry `vinput`（`runtime/core/sentry/pkg/sentry/extensions/vinput/`）与宿�
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
-Android 侧基于 `runtime/display/client/{android,native}`（`DisplayActivity` 内部封装 Jetpack `GameActivity` 4.4.2，`DisplayClient` 与直出 UniFFI `DisplayInputClient` 驱动 `libasl.display.client.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移（含 1.0× 软键盘避让垂直平移，自动同步反向映射触控与指针坐标）及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
+Android 侧基于 `runtime/display/{kotlin,rust}/client`（`DisplayActivity` 内部封装 Jetpack `GameActivity` 4.4.2，`DisplayClient` 与直出 UniFFI `DisplayInputClient` 驱动 `libasl.display.client.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移（含 1.0× 软键盘避让垂直平移，自动同步反向映射触控与指针坐标）及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
 
 ## 软键盘输入框避让（自动抬升与原生安全区）
 
@@ -108,7 +110,7 @@ Android 侧基于 `runtime/display/client/{android,native}`（`DisplayActivity` 
 
 ```sh
 # 1. 启动主机 Docker 隧道
-bazel-bin/devtools/cli/devtools --device "$DEVICE_SERIAL" docker &
+bazel-bin/devtools/python/cli/devtools --device "$DEVICE_SERIAL" docker &
 
 # 2. 在目标设备上构建并启动 Plasma Mobile（或替换为 tests/desktop/phosh）
 docker --context asl build -t rosetta-plasma-mobile:trixie tests/desktop/plasma-mobile

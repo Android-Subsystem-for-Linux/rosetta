@@ -9,7 +9,7 @@
 | `a64:LABEL` | A64 ELF 经 Go Sentry/decorfs 与指定的 shim Hosted peer 运行 |
 | `x64:LABEL` | x86_64 ELF 经 Go Sentry/decorfs、xta64 与指定的 shim Hosted peer 运行 |
 
-原版 Box64 对照直接由 Bazel 从与产品 `xta64` 同提交的 `@box64_src//:box64_native` 构建，运行库复用 `@guest_glibc`。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../shim-device/hosted-tests/README.md)。
+原版 Box64 对照直接由 Bazel 从与产品 `xta64` 同提交的 `@box64_src//:box64_native` 构建，运行库复用 `@guest_glibc`。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../hosted/hosted-tests/README.md)。
 
 ## 基准
 
@@ -31,7 +31,7 @@
 bazel build --config=rbe //tests/bench/cpu:all
 ```
 
-shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/src/asl_device/runtime/hosted.py)）：peer 由 `//runtime/core/shim:hosted_peer`（`android_release`）产出，驱动由 `//tests/shim-device/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建，不带 `asl_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
+shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/src/asl_device/runtime/hosted.py)）：peer 由 `//runtime/core/rust:hosted_peer`（`android_release`）产出，驱动由 `//tests/hosted/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建，不带 `asl_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
 
 ```sh
 bazel run --config=rbe_run //tools/device -- cpubench --serial <真机序列号> --mask c0 \

@@ -2,9 +2,11 @@
 
 [文档目录](../../README.md) · [存储布局、并发、Scrub 与实现](internals.md) · [实测性能](../../results/filesystem.md) · [术语表](../../guide/glossary.md)
 
+> 对应代码：`framework/decorfs/` · `runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs/`
+
 **容器的 rootfs 和宿主 bind 挂载由 decorfs 提供。文件内容直接保存在宿主文件中；容器删除不会删除这些文件，也不会清除仍属于原文件的 guest 所有权和扩展属性。** 存储层采用**最终一致性 + Scrub 扫描修复**模型（类似 btrfs/ZFS），容器 rootfs 与 overlay 镜像层启用 **Exclusive（独占）VFS 缓存**，bind 挂载保持 **Shared（共享重验证）**。调用方通过标准 OCI root/bind 指定来源，普通程序使用 Linux 文件调用，没有专用文件接口。准备 rootfs 的方法见[运行期资产与 rootfs](../kernel/assets-and-rootfs.md)。
 
-decorfs 由零 gVisor 依赖的中立宿主存储与元数据引擎（`framework/decorfs`）与 Sentry 进程内的薄 gVisor VFS 适配层（`runtime/core/sentry/pkg/sentry/fsimpl/decorfs`）共同组成，在 guest 挂载表中的类型是 `decorfs`。不同容器访问同一宿主 inode 时按真实 `host_dev/host_ino` 共享内容和虚拟属性，没有 `container_id` 分区。
+decorfs 由零 gVisor 依赖的中立宿主存储与元数据引擎（`framework/decorfs`）与 Sentry 进程内的薄 gVisor VFS 适配层（`runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs`）共同组成，在 guest 挂载表中的类型是 `decorfs`。不同容器访问同一宿主 inode 时按真实 `host_dev/host_ino` 共享内容和虚拟属性，没有 `container_id` 分区。
 
 ```mermaid
 flowchart TB
