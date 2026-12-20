@@ -117,7 +117,7 @@ flowchart TB
         Abi["contracts/abi/{shim,hosted,netring,executor,kms,input}<br/>6 套跨组件二进制/线协议 ABI"]
     end
     subgraph CoreNative["2. 核心内核、引擎、DBT 与扩展原生层"]
-        Engine["runtime/core/engine<br/>rules_go · gobind_native_library<br/>libasl.core.engine.so"]
+        Engine["runtime/engine/native<br/>rules_go · gobind_native_library<br/>libasl.engine.so"]
         Sentry["runtime/core/sentry<br/>rules_go · stateify · gobind_native_library<br/>libasl.core.sentry.so"]
         Shim["runtime/core/shim<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.core.shim.so"]
         ExtNative["runtime/{audio,bluetooth,camera,codec,display,tpm}/native<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/Kumquat/gfxstream<br/>AMediaCodec · CameraX · libtpms"]
@@ -149,7 +149,8 @@ flowchart TB
 | 契约 | `contracts/proto/`、`contracts/parcel/`、`contracts/dbus/`、`contracts/abi/` | 跨语言 Protobuf（`//contracts/proto:{proto_jvm,hosted_go}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、4 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`/`tpm`）、5 套 P2P D-Bus 控制面契约与全仓 6 套跨组件二进制/线协议 ABI（`shim`/`hosted`/`netring`/`executor`/`kms`/`input`） |
 | 应用与基准 | `app/`、`app/benchmark/` | 应用界面、启动页位图派生（`//app:splash_portraits`）、插件化 FGS 清单聚合（`merged_fgs_manifest`）、Baseline/Startup Profile、Debug/Release APK 与 AAB 打包及产物审计门禁 |
 | 通用框架 | `framework/{adrenotools,binder,bluez,compat,dbus,decorfs,foundation,game-activity,gobind,libtpms,libyuv,media,mimalloc,netstack,oboe,process,pulseaudio,startup,zstd}/` | 跨语言基础底座（`foundation/{jvm,go,rs}`：JVM/Android 底座含 `libasl.foundation.jvm.so`、`SystemCleaner` 与 `.sys` JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK/WebView 兼容层（根 `pnpm workspace` + `//bazel/toolchains/pnpm`）、跨进程媒体原语（`framework/media`）、独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`）、并发启动 DAG 与 512 槽多进程框架 |
-| 核心内核与执行端 | `runtime/core/{assets,engine,sentry,shim,android}/` | 纯路径常量（`assets`）、Go 容器引擎（`libasl.core.engine.so`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层（消费 `:engine_gobind`、`:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind`） |
+| 核心内核与执行端 | `runtime/core/{assets,sentry,shim,android}/` | 纯路径常量（`assets`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind`） |
+| 容器引擎（可选） | `runtime/engine/{native,android}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineTrade`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind` 与 `//runtime/core/android` 公开 `SentryControl` 契约） |
 | 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/client/{android,native}`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
 | 客体载荷与 UI 镜像 | `guest/{graphics,codec,xta64,glibc,init,arcane}/` | 6 层 16 KiB `mnt.erofs` 客体载荷（图形栈、独立 `guest/codec/vaapi`、`xta64` `boot`、私有 glibc、`tini` 与音频配置）及 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) 打包的 `linux/arm64` OCI 镜像 |
 | 开发者工具 | `devtools/{common,cli,android}/` | 宿主共享传输底座（`devtools/common`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
@@ -160,7 +161,7 @@ flowchart TB
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
 | DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}` |
-| `libasl.core.engine.so`、`libasl.core.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
+| `libasl.engine.so`、`libasl.core.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
 | 9 个自研宿主 Rust `.so`（`libasl.{foundation.jvm,core.shim,audio,bluetooth,camera,codec,display,display.client,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（`rules_rust` 默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
@@ -171,7 +172,8 @@ flowchart TB
 
 | 域 | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
-| 核心与基础运行时 | 7 | `libasl.core.engine.so`、`libasl.core.sentry.so`、`libasl.core.shim.so`、`libasl.foundation.jvm.so`、`libmimalloc.so`、`libzstd.so`、`libc++_shared.so` |
+| 核心与基础运行时 | 6 | `libasl.core.sentry.so`、`libasl.core.shim.so`、`libasl.foundation.jvm.so`、`libmimalloc.so`、`libzstd.so`、`libc++_shared.so` |
+| 容器引擎（`EngineTrade`） | 1 | `libasl.engine.so` |
 | 音频（`AudioTrade`） | 8 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so` |
 | 蓝牙（`BluetoothTrade`） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | 显示与图形（`DisplayTrade` + Client） | 8 | `libasl.display.so`、`libasl.display.client.so`、`libgfxstream_backend.so`、`libyuv.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so` |

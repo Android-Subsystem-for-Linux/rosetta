@@ -10,7 +10,7 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine/internal/layer"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/native/internal/layer"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/errdefs"
 	"github.com/moby/go-archive"

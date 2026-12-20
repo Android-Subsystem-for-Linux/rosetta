@@ -18,7 +18,7 @@ flowchart TB
     Tree --> E["EmployeeControl<br/>connect · attachHost · trim · stop"]
     E --> C["EmployeeConnection<br/>出生描述 + 工种专属 Binder"]
     subgraph Endpoints["工种专属接口"]
-        CoreEP["核心执行接口<br/>EngineControl · SentryControl · IExecutor(NDK)"]
+        CoreEP["核心执行与引擎接口<br/>SentryControl · IExecutor(NDK) · EngineControl"]
         MediaEP["显示与媒体接口<br/>DisplayControl · AudioControl · CodecControl · CameraControl"]
         DevEP["硬件外设接口<br/>BluetoothControl · TpmControl"]
     end

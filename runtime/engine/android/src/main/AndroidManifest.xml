@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 容器引擎拉取镜像与网桥出口使用应用的 INTERNET 权限。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+</manifest>

@@ -9,7 +9,7 @@ flowchart TB
     HostCLI["宿主机 docker CLI（context: asl）"] -->|"本机 Unix socket / 命名管道"| Fwd["宿主 devtools docker"]
     Fwd -->|"HTTP/2 CONNECT（adb forward）"| T
     subgraph EngP["engine Employee 进程"]
-        subgraph Go["engine（Go · libasl.core.engine.so）"]
+        subgraph Go["engine（Go · libasl.engine.so）"]
             T["API 隧道（@*.docker）"] -->|"docker.sock"| D["dockerd（Docker 29.10）"]
             D --> CD["embedded containerd"]
             D --> Net["bridge 驱动 · engine 网络"]
@@ -31,8 +31,8 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | Go 模块 `runtime/core/engine` 独立绑定为 `libasl.core.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}` 与 `framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `runtime/core/assets`；Kotlin `EngineTrade` 声明 `TradeLaunchPolicy.Persistent(EmptyArgument)`（key 为 `engine`），消费 `:engine_gobind` 与 `//framework/gobind`，`:boss` 不加载 Go |
-| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start`（Kotlin 顶层 `suspend fun start(...)`，`GobindModule` 首次调用时惰性 `GoRuntime.load("asl.core.engine", this)`，见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
+| 模块位置 | 独立可选域 `runtime/engine/`：Go 模块 `runtime/engine/native` 独立绑定为 `libasl.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}`、`framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `runtime/core/assets`；Kotlin `runtime/engine/android`（包 `com.github.asl.sys.engine`）声明 `EngineTrade`（`TradeLaunchPolicy.Persistent(EmptyArgument)`，key 为 `engine`），消费 `:engine_gobind`、`//framework/gobind` 与 `//runtime/core/android` 公开 `SentryControl` 契约，`:boss` 不加载 Go |
+| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start`（Kotlin 顶层 `suspend fun start(...)`，`GobindModule` 首次调用时惰性 `GoRuntime.load("asl.engine", this)`，见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `framework/foundation/go/logcat` 写 logcat（标签 `dockerd`），进程显示名经 `framework/foundation/go/proctitle` 设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |
 
@@ -45,7 +45,7 @@ flowchart TB
 | `docker/` | data-root：containerd content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd socket、checkpoint/临时目录（`XDG_RUNTIME_DIR=run/`、`TMPDIR=run/tmp/`）与每次启动写入的 [`run/resolv.conf`](#内嵌-dns) |
 
-固定启动参数为 `--feature embedded-containerd=true`、`--experimental`（开启 checkpoint 路由）、`--userland-proxy=false`（由进程内 bridge 驱动代理端口）与 `--init-path <dataDir>/assets/opt/init/tini`；`iptables`/`ip6tables`/`ip-masq` 保持上游缺省。因 App 进程 seccomp 会直接终止 `mount(2)`/`umount2(2)`，挂载均走 [Android 实现](../../development/forks.md#3rdpartybuildkitplatforms-与-sys)（挂载返回 `EPERM`），`libasl.core.engine.so` 排除 `btrfs`/`fuseoverlayfs`/`overlay2`/`zfs` graphdriver，层管理统一走 containerd snapshotter。
+固定启动参数为 `--feature embedded-containerd=true`、`--experimental`（开启 checkpoint 路由）、`--userland-proxy=false`（由进程内 bridge 驱动代理端口）与 `--init-path <dataDir>/assets/opt/init/tini`；`iptables`/`ip6tables`/`ip-masq` 保持上游缺省。因 App 进程 seccomp 会直接终止 `mount(2)`/`umount2(2)`，挂载均走 [Android 实现](../../development/forks.md#3rdpartybuildkitplatforms-与-sys)（挂载返回 `EPERM`），`libasl.engine.so` 排除 `btrfs`/`fuseoverlayfs`/`overlay2`/`zfs` graphdriver，层管理统一走 containerd snapshotter。
 
 ---
 
@@ -58,7 +58,7 @@ dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 0660），�
 | 一端 | 做法 |
 |---|---|
 | 宿主机：`devtools docker` | 启动 `BossService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并创建/更新 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接，关闭写端只结束请求方向；建链失败自动重试拉起 FGS，中断时移除自建 forward |
-| 设备端：`runtime/core/engine/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
+| 设备端：`runtime/engine/native/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
 
 Windows 命名管道经 Cosmopolitan NT 接口创建 `PIPE_TYPE_MESSAGE` 消息模式管道，以零长度消息表达写端半关闭，并通过 ACL `D:P(A;;GA;;;OW)` 限定仅创建者用户可访问（`--socket` 改名时同样生效）。
 
@@ -76,11 +76,11 @@ docker context use asl                 # 或者设为当前 context
 
 | 插件 | 实现位置 | 职责与定制点 |
 |---|---|---|
-| overlayfs snapshotter | `runtime/core/engine/snapshotter.go` | 包装上游 overlay snapshotter，每层一个目录，宿主不执行 mount；仅替换清理逻辑为 `decorfs.RemoveAll`，避免无 `CAP_DAC_OVERRIDE` 删不空只读目录或残留 l2s 对象 |
-| differ `asl` | `runtime/core/engine/differ.go` | 替代需要宿主 mount 的 walking differ：`Apply` 直接向 snapshot 可写层解包；`Compare` 经 decorfs 导出单层 OCI tar 写入 content store（附 `containerd.io/uncompressed` diffID），支撑 `docker commit` 与 checkpoint 导出 |
-| task 运行时 `task` | `runtime/core/engine/{runtime,task}.go` | 替代 runtime v2 shim 管理器，将 containerd task API 映射为子 Sentry 的 `SentryControl` 调用 |
+| overlayfs snapshotter | `runtime/engine/native/snapshotter.go` | 包装上游 overlay snapshotter，每层一个目录，宿主不执行 mount；仅替换清理逻辑为 `decorfs.RemoveAll`，避免无 `CAP_DAC_OVERRIDE` 删不空只读目录或残留 l2s 对象 |
+| differ `asl` | `runtime/engine/native/differ.go` | 替代需要宿主 mount 的 walking differ：`Apply` 直接向 snapshot 可写层解包；`Compare` 经 decorfs 导出单层 OCI tar 写入 content store（附 `containerd.io/uncompressed` diffID），支撑 `docker commit` 与 checkpoint 导出 |
+| task 运行时 `task` | `runtime/engine/native/{runtime,task}.go` | 替代 runtime v2 shim 管理器，将 containerd task API 映射为子 Sentry 的 `SentryControl` 调用 |
 
-`runtime/core/engine/internal/layer` 将未压缩层 tar 经 [`framework/decorfs` 宿主侧 API](../storage/internals.md#宿主侧调用方) 写入层目录，使属主、mode、xattr 与硬链接与 Sentry 视图一致：
+`runtime/engine/native/internal/layer` 将未压缩层 tar 经 [`framework/decorfs` 宿主侧 API](../storage/internals.md#宿主侧调用方) 写入层目录，使属主、mode、xattr 与硬链接与 Sentry 视图一致：
 
 | tar 条目 | 写法 |
 |---|---|
@@ -128,7 +128,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 
 ## 容器网络
 
-**`engine` 进程内采用扁平化双层结构：树外轻量二层虚拟交换机（`virtualBridge` + FDB）直连单个外部 NAT 网关栈（`gateway.NewBridgeGateway`），每个容器接口是一条 2 MiB 密封 `memfd` 共享内存环（`netring`，支持 64 KiB `HostGSOSupported` 超级帧），彻底消除旧版中间层 netstack、`BridgeEndpoint`、veth 与 iptables 转发跳。** 同网桥容器间通信直接从源 `memfd` 拷入目的 `memfd`；出网流量、ARP/NDP、DNS 与端口发布代理全部由该单一网关栈直接承接。代码在 `runtime/core/engine/internal/network`（复用 `framework/netstack/{netring,gateway}`）。
+**`engine` 进程内采用扁平化双层结构：树外轻量二层虚拟交换机（`virtualBridge` + FDB）直连单个外部 NAT 网关栈（`gateway.NewBridgeGateway`），每个容器接口是一条 2 MiB 密封 `memfd` 共享内存环（`netring`，支持 64 KiB `HostGSOSupported` 超级帧），彻底消除旧版中间层 netstack、`BridgeEndpoint`、veth 与 iptables 转发跳。** 同网桥容器间通信直接从源 `memfd` 拷入目的 `memfd`；出网流量、ARP/NDP、DNS 与端口发布代理全部由该单一网关栈直接承接。代码在 `runtime/engine/native/internal/network`（复用 `framework/netstack/{netring,gateway}`）。
 
 ```mermaid
 flowchart TB

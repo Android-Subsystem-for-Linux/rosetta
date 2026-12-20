@@ -10,8 +10,8 @@ import com.github.asl.binder.BinderRpc
 import com.github.asl.process.Boss
 import com.github.asl.process.BossClient
 import com.github.asl.rosetta.R
-import com.github.asl.sys.core.EngineControl
-import com.github.asl.sys.core.EngineControlBinder
+import com.github.asl.sys.engine.EngineControl
+import com.github.asl.sys.engine.EngineControlBinder
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FilterInputStream

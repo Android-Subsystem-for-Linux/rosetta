@@ -34,7 +34,7 @@ go_library(
         "task.go",
         "tunnel.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/native",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
@@ -48,8 +48,8 @@ go_library(
         "//framework/netstack/gateway",
         "//framework/netstack/netring",
         "//runtime/core/assets",
-        "//runtime/core/engine/internal/layer",
-        "//runtime/core/engine/internal/network",
+        "//runtime/engine/native/internal/layer",
+        "//runtime/engine/native/internal/network",
         "@com_github_containerd_cgroups_v3//cgroup2/stats",
         "@com_github_containerd_containerd_api//events",
         "@com_github_containerd_containerd_api//types/runc/options",
@@ -147,7 +147,7 @@ go_test(
         "//framework/decorfs",
         "//framework/netstack/gateway",
         "//runtime/core/assets",
-        "//runtime/core/engine/internal/layer",
+        "//runtime/engine/native/internal/layer",
         "@com_github_containerd_containerd_v2//core/mount",
         "@com_github_containerd_containerd_v2//core/remotes/docker/auth",
         "@com_github_containerd_containerd_v2//core/runtime",
@@ -163,11 +163,11 @@ go_test(
 )
 
 gobind_native_library(
-    name = "libasl_core_engine",
+    name = "libasl_engine",
     gotags = _ENGINE_TAGS,
     init_deps = ["//framework/foundation/go/logcat/stdioinit"],
-    kotlin_package = "com.github.asl.sys.core.engine.gobind",
-    lib_name = "asl.core.engine",
+    kotlin_package = "com.github.asl.sys.engine.gobind",
+    lib_name = "asl.engine",
     runtime_package = "com.github.asl.gobind",
     x_defs = {
         "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",
@@ -182,7 +182,7 @@ golangci_lint_test(
     config = "//:.golangci.yml",
     targets = [
         ":engine",
-        "//runtime/core/engine/internal/layer",
-        "//runtime/core/engine/internal/network",
+        "//runtime/engine/native/internal/layer",
+        "//runtime/engine/native/internal/network",
     ],
 )

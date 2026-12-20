@@ -5,13 +5,6 @@ load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 package(default_visibility = ["//visibility:public"])
 
 gobind_android_library(
-    name = "engine_gobind",
-    custom_package = "com.github.asl.sys.core.engine.gobind",
-    ir = "//runtime/core/engine:libasl_core_engine_ir",
-    runtime_dep = "//framework/gobind",
-)
-
-gobind_android_library(
     name = "sentry_gobind",
     custom_package = "com.github.asl.sys.core.sentry.gobind",
     ir = "//runtime/core/sentry:libasl_core_sentry_ir",
@@ -42,7 +35,6 @@ kt_android_module(
         "//framework/process/runtime",
     ],
     deps = [
-        ":engine_gobind",
         ":sentry_gobind",
         ":shim_uniffi",
         "//contracts/parcel/display",

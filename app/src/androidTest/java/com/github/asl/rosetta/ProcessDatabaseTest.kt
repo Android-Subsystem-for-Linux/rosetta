@@ -150,7 +150,7 @@ class ProcessDatabaseTest {
         val maps = File("/proc/$pid/maps").readText()
         assertFalse(
             "Engine Go runtime loaded into management/UI PID $pid",
-            maps.contains("libasl.core.engine.so"),
+            maps.contains("libasl.engine.so"),
         )
         assertFalse(
             "Sentry Go runtime loaded into management/UI PID $pid",

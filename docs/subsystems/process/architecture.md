@@ -104,7 +104,7 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
 | 工种 | 策略与父进程 | 保活 | 出生参数 | 资源引导与业务能力 |
 |---|---|---|---|---|
-| `engine` | `Persistent`（无父进程，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
+| `engine`（可选） | `Persistent`（无父进程，名 `engine`） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`；经 `EmployeeHost.spawn` 为每个 task 创建 `sentry` |
 | `audio`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 按需启动全局嵌入式 PulseAudio 17.0 + Oboe 输出（`asl_output`）与按需采集（`asl_input`，租借 `microphone` FGS），见[音频子系统](../media/audio.md) |
 | `bluetooth`（可选） | `SharedSingleton`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（gRPC-over-UDS `<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../devices/bluetooth.md) |
 | `codec`（可选） | `SharedSingleton(idleTimeout=60s)`（无父进程） | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 独立硬件视频编解码服务（`<dataDir>/run/codec/video`，Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + 持久 AHB 池），见[视频编解码](../media/video.md) |

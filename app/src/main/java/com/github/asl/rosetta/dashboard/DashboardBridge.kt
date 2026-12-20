@@ -10,10 +10,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
-import com.github.asl.sys.core.EngineControl
 import com.github.asl.sys.display.DisplayControlBinder
 import com.github.asl.sys.display.DisplaySockets
 import com.github.asl.sys.display.DisplayTrade
+import com.github.asl.sys.engine.EngineControl
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException

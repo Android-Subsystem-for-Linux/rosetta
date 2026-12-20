@@ -86,10 +86,10 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 | `framework/foundation/jvm`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 共同复用 |
 | `framework/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）以及 `bindgen` 安全封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座（经 `//bazel/rules:dbus_go.bzl` 自动生成 Go 客户端） |
-| `contracts/parcel/tpm` | `TpmArguments` 与 `TpmContainerCleaner` SPI 契约（`runtime/core/android` 仅依赖契约层，不耦合实现） |
+| `contracts/parcel/tpm` | `TpmArguments` 与 `TpmContainerCleaner` SPI 契约（`runtime/core/android` 与 `runtime/engine/android` 仅依赖契约层，不耦合实现） |
 | `runtime/tpm/native`、`runtime/tpm/android` | `libasl.tpm.so`（Rust 会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmTrade`、`EncryptedTpmStateStore` 与 `TpmContainerCleanerImpl` |
 | `runtime/core/sentry/pkg/sentry/extensions/vtpm` | Sentry `/dev/tpm0`、`/dev/tpmrm0`、sysfs、`+stateify savable` 与热快照收发 |
-| `runtime/core/engine` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 事件清理转发 |
+| `runtime/engine/native` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 事件清理转发 |
 
 ## 安全边界
 

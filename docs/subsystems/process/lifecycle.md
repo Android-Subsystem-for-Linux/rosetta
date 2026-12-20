@@ -26,7 +26,7 @@ flowchart TB
 ## 启动
 
 - **前台服务确认与动态租约**：Boss 在每次 `onStartCommand` 中同步调用 `BossFgsController.ensureForeground()` 再返回 `START_STICKY`，保证已有绑定实例收到新的前台启动请求时不会把活跃动态 FGS 类型（如 `microphone` / `camera`）覆盖回纯 `specialUse`。初始化由原就绪门协调，不新增状态接口。
-- **可转储状态（`PR_SET_DUMPABLE`）**：`EmployeeService` 在 `onCreate` 中、工种加载各自 Go 原生库（`libasl.core.engine.so` 或 `libasl.core.sentry.so`，由模块 `GobindModule` 经 `framework/gobind` `GoRuntime.load` 懒加载触发）之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
+- **可转储状态（`PR_SET_DUMPABLE`）**：`EmployeeService` 在 `onCreate` 中、工种加载各自 Go 原生库（`libasl.engine.so` 或 `libasl.core.sentry.so`，由模块 `GobindModule` 经 `framework/gobind` `GoRuntime.load` 懒加载触发）之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
 - **重要绑定与交付顺序**：新建使用 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES`（API 29+ 经后台 `Executor` 回调，不阻塞主线程）；Sentry 对 `executor` 的保活连接同样使用 `BIND_IMPORTANT` 并核对原 `EmployeeControl`/工种 Binder。连接建立后 Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（`EmployeeService` 内部由 `EmployeeHostBridge` 托管并在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再把记录提交为 `READY` 并返回 endpoint；工种的首次业务初始化（`SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后进行。
 - **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`sentry`、`display`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定；关停时先完成 `Trade.close()` 并自动释放所有残留 `ForegroundLease`，最后才释放自身保活，防止无其他客户端时 AMS 在关停途中销毁 Service。
 

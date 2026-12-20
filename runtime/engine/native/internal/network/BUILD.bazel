@@ -11,12 +11,12 @@ go_library(
         "proxy.go",
         "store.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine/internal/network",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/native/internal/network",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
-    visibility = ["//runtime/core/engine:__subpackages__"],
+    visibility = ["//runtime/engine/native:__subpackages__"],
     deps = [
         "//contracts/abi/netring",
         "//contracts/proto:hosted_go",

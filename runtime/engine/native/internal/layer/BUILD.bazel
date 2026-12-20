@@ -12,13 +12,13 @@ go_library(
         "ops.go",
         "view.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine/internal/layer",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/native/internal/layer",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    visibility = ["//runtime/core/engine:__subpackages__"],
+    visibility = ["//runtime/engine/native:__subpackages__"],
     deps = [
         "//framework/decorfs",
         "@com_github_containerd_errdefs//:errdefs",

@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine/internal/layer"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/native/internal/layer"
 	"github.com/containerd/containerd/v2/core/mount"
 	containerdoci "github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/continuity/fs"

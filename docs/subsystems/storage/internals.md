@@ -137,7 +137,7 @@ flowchart TB
 
 ### 宿主侧调用方
 
-中立宿主存储与元数据引擎位于 **`framework/decorfs/`**（零 `gvisor.dev/*` 与 `stateify` 依赖，仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `framework/decorfs/internal/statx` 内化 Android API 29 `statx`/`fstatat` 兼容回退），由 `runtime/core/engine`（镜像解层、层差异计算、快照/卷清理）与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共同复用同一套 `Host`/`HostFile` API：
+中立宿主存储与元数据引擎位于 **`framework/decorfs/`**（零 `gvisor.dev/*` 与 `stateify` 依赖，仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `framework/decorfs/internal/statx` 内化 Android API 29 `statx`/`fstatat` 兼容回退），由 `runtime/engine/native`（镜像解层、层差异计算、快照/卷清理）与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共同复用同一套 `Host`/`HostFile` API：
 
 | 入口 | 作用 |
 |---|---|
