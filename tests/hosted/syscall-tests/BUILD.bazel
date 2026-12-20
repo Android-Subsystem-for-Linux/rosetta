@@ -1,0 +1,60 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+# Combines asl platform sources with mappingChannel probe helpers directly in Bazel.
+go_library(
+    name = "asl_syscall_probe",
+    srcs = [
+        "overlay/cases.go",
+        "overlay/session.go",
+        "//runtime/core/go/sentry/pkg/sentry/platform/asl:asl_srcs",
+        "//tests/hosted:peer_runner.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/platform/asl",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "//contracts/abi/go/hosted",
+        "//contracts/proto:hosted_go",
+        "//runtime/core/go/sentry/pkg/hosted/files",
+        "//runtime/core/go/sentry/pkg/hosted/host",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/cpuid",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/log",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/hostmm",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/pgalloc",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@dev_gvisor_gvisor//pkg/sentry/platform/interrupt",
+        "@dev_gvisor_gvisor//pkg/sentry/usage",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_binary(
+    name = "syscall_probe",
+    srcs = ["cmd/main.go"],
+    cgo = True,
+    gotags = ["asl_mobile_assets"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [":asl_syscall_probe"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    gotags = ["asl_mobile_assets"],
+    targets = [
+        ":asl_syscall_probe",
+        ":syscall_probe",
+    ],
+)

@@ -271,7 +271,7 @@ def main() -> int:
     )
     kt_files = collect_files(
         ws,
-        ["app", "contracts", "framework", "runtime", "devtools", "tools"],
+        ["app", "contracts", "devtools", "framework", "runtime", "tests", "tools"],
         (".kt",),
     )
     py_files = collect_python_files(ws)

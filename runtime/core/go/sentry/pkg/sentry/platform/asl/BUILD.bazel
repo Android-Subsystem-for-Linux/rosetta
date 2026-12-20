@@ -18,7 +18,7 @@ _ASL_SRCS = [
 filegroup(
     name = "asl_srcs",
     srcs = _ASL_SRCS,
-    visibility = ["//tests/shim-device:__subpackages__"],
+    visibility = ["//tests/hosted:__subpackages__"],
 )
 
 go_library(

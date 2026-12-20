@@ -1,9 +1,0 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
-
-package(default_visibility = ["//tools/gobind/tests:__subpackages__"])
-
-go_library(
-    name = "samplebase",
-    srcs = ["samplebase.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/gobind/tests/samplebase",
-)

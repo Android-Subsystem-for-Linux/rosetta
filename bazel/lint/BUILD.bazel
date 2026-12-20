@@ -155,7 +155,7 @@ golangci_lint_test(
     targets = [
         "//tests/devtools:devtools_integration_test",
         "//tools/erofs-packer:erofs-packer",
-        "//tools/gobind/extract:extract",
+        "//tools/gobind/go:extract",
         "//tools/goexport:goexport",
         "//tools/golangci-driver:golangci-driver",
         "//tools/hosted-abi:hosted-abi",

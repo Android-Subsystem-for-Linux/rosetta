@@ -42,7 +42,7 @@ def run_queue(ctx: DeviceContext, *, reuse: str, rounds: int, event: str) -> Non
     _run_interop(
         ctx,
         "//runtime/core/rust:queue_peer",
-        "//tests/shim-device/queue-tests:queue_probe",
+        "//tests/hosted/queue-tests:queue_probe",
         [f"-rounds={rounds}", f"-reuse={reuse}", f"-event={event}"],
         emission=True,
     )
@@ -52,7 +52,7 @@ def run_syscall(ctx: DeviceContext) -> None:
     _run_interop(
         ctx,
         "//runtime/core/rust:syscall_peer",
-        "//tests/shim-device/syscall-tests:syscall_probe",
+        "//tests/hosted/syscall-tests:syscall_probe",
         [],
         emission=False,
     )

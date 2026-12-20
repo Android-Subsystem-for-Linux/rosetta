@@ -1,5 +1,5 @@
 // Single root Go module for the monorepo (aligned with Cargo.toml, pyproject.toml, and MODULE.bazel).
-// Generated protobuf files live only in the Bazel output tree and tests/shim-device/*/overlay/*.go
+// Generated protobuf files live only in the Bazel output tree and tests/hosted/*/overlay/*.go
 // are Bazel-only overlays, so do not run bare `go mod tidy` at repo root.
 module github.com/Android-Subsystem-for-Linux/rosetta
 

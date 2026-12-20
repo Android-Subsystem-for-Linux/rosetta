@@ -1,0 +1,48 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_reset_target", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "extract_lib",
+    srcs = [
+        "analyze.go",
+        "analyze_types.go",
+        "directives.go",
+        "emit_bridge.go",
+        "emit_proxy.go",
+        "emit_runtime.go",
+        "main.go",
+        "naming.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/gobind/go",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//contracts/proto:gobind_ir_go",
+        "//tools/goexport",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_binary(
+    name = "extract",
+    embed = [":extract_lib"],
+)
+
+go_test(
+    name = "extract_test",
+    srcs = [
+        "analyze_test.go",
+        "emit_test.go",
+        "emit_typecheck_test.go",
+    ],
+    embed = [":extract_lib"],
+    deps = [
+        "//contracts/proto:gobind_ir_go",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_reset_target(
+    name = "extract_tool",
+    dep = ":extract",
+)

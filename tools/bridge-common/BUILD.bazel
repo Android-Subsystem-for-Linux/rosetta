@@ -7,16 +7,16 @@ package(default_visibility = ["//visibility:public"])
 kt_jvm_library(
     name = "bridge_common",
     srcs = [
-        "ArgParser.kt",
-        "BridgeSupport.kt",
+        "src/main/kotlin/buildtools/common/ArgParser.kt",
+        "src/main/kotlin/buildtools/common/BridgeSupport.kt",
     ],
 )
 
 ktlint_test(
     name = "ktlint_test",
     srcs = [
-        "ArgParser.kt",
-        "BridgeSupport.kt",
+        "src/main/kotlin/buildtools/common/ArgParser.kt",
+        "src/main/kotlin/buildtools/common/BridgeSupport.kt",
     ],
 )
 

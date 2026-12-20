@@ -20,6 +20,13 @@ from .stats import file_digest
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 
+def _find_workspace_root(start: Path) -> str:
+    for parent in start.parents:
+        if (parent / "MODULE.bazel").is_file():
+            return str(parent)
+    return str(start.parents[3])
+
+
 class ExitCodeError(Exception):
     """Carries a specific process exit status to the CLI top level."""
 
@@ -114,8 +121,8 @@ class DeviceContext:
         bazel_config: str | None = None,
         create_report_dir: bool = True,
     ) -> DeviceContext:
-        root = os.environ.get("BUILD_WORKSPACE_DIRECTORY") or os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")
+        root = os.environ.get("BUILD_WORKSPACE_DIRECTORY") or _find_workspace_root(
+            Path(__file__).resolve()
         )
         if mask and not _HEX_RE.match(mask):
             raise ValueError(f"--mask {mask!r} is not hexadecimal")

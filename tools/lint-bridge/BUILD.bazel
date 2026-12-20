@@ -8,7 +8,7 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_binary(
     name = "mockable_jar",
-    srcs = ["MockableJarMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/lint/MockableJarMain.kt"],
     main_class = "buildtools.lint.MockableJarMain",
     deps = [
         "@build_tools_maven//:com_android_tools_build_builder",
@@ -17,7 +17,7 @@ kt_jvm_binary(
 
 kt_jvm_binary(
     name = "lint_bridge",
-    srcs = ["LintBridgeMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/lint/LintBridgeMain.kt"],
     main_class = "buildtools.lint.LintBridgeMain",
     deps = [
         "//tools/bridge-common:bridge_common",
@@ -68,8 +68,8 @@ java_binary(
 ktlint_test(
     name = "ktlint_test",
     srcs = [
-        "LintBridgeMain.kt",
-        "MockableJarMain.kt",
+        "src/main/kotlin/buildtools/lint/LintBridgeMain.kt",
+        "src/main/kotlin/buildtools/lint/MockableJarMain.kt",
     ],
 )
 

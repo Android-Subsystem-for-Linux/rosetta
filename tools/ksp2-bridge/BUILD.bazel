@@ -6,7 +6,7 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_binary(
     name = "ksp2_bridge",
-    srcs = ["Ksp2BridgeMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt"],
     main_class = "buildtools.ksp2.Ksp2BridgeMain",
     deps = [
         "//tools/bridge-common:bridge_common",
@@ -19,7 +19,7 @@ kt_jvm_binary(
 
 ktlint_test(
     name = "ktlint_test",
-    srcs = ["Ksp2BridgeMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt"],
 )
 
 detekt_test(

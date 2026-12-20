@@ -10,7 +10,7 @@ package(default_visibility = ["//visibility:public"])
 # gazelle:exclude bazel
 # gazelle:exclude devtools
 # gazelle:exclude guest
-# gazelle:exclude tests/shim-device
+# gazelle:exclude tests/hosted
 # gazelle:exclude tools/stateify
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted //contracts/proto:hosted_go
 # gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/gobind //contracts/proto:gobind_ir_go

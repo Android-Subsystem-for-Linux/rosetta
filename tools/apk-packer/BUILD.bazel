@@ -7,7 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_binary(
     name = "apk_packer",
-    srcs = ["ApkPackerMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/apk/ApkPackerMain.kt"],
     main_class = "buildtools.apk.ApkPackerMain",
     deps = [
         "//tools/bridge-common:bridge_common",
@@ -18,7 +18,7 @@ kt_jvm_binary(
 
 kt_jvm_binary(
     name = "aab_packer",
-    srcs = ["AabPackerMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/apk/AabPackerMain.kt"],
     main_class = "buildtools.apk.AabPackerMain",
     deps = [
         "//tools/bridge-common:bridge_common",
@@ -31,7 +31,7 @@ kt_jvm_binary(
 
 kt_jvm_binary(
     name = "splash_portraits",
-    srcs = ["SplashPortraitsMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt"],
     main_class = "buildtools.apk.SplashPortraitsMain",
 )
 
@@ -54,9 +54,9 @@ java_binary(
 ktlint_test(
     name = "ktlint_test",
     srcs = [
-        "AabPackerMain.kt",
-        "ApkPackerMain.kt",
-        "SplashPortraitsMain.kt",
+        "src/main/kotlin/buildtools/apk/AabPackerMain.kt",
+        "src/main/kotlin/buildtools/apk/ApkPackerMain.kt",
+        "src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt",
     ],
 )
 

@@ -1,4 +1,4 @@
-"""Starlark rules and macros driving //tools/gobind/{extract,codegen} for Go-Kotlin JNA bindings."""
+"""Starlark rules and macros driving //tools/gobind/{go,kotlin} for Go-Kotlin JNA bindings."""
 
 load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_binary", "go_context", "go_rule")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
@@ -125,7 +125,7 @@ _GOBIND_EXTRACT_ATTRS = {
         default = Label("@io_bazel_rules_go//:go_context_data"),
     ),
     "_tool": attr.label(
-        default = Label("//tools/gobind/extract:extract_tool"),
+        default = Label("//tools/gobind/go:extract_tool"),
         executable = True,
         cfg = "exec",
     ),
@@ -174,7 +174,7 @@ gobind_kotlin_codegen = rule(
     attrs = {
         "ir": attr.label(mandatory = True, allow_single_file = [".pb"]),
         "_codegen": attr.label(
-            default = Label("//tools/gobind/codegen:gobind_codegen"),
+            default = Label("//tools/gobind/kotlin:gobind_codegen"),
             executable = True,
             cfg = "exec",
         ),

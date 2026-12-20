@@ -6,7 +6,7 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_binary(
     name = "hilt_aggregate",
-    srcs = ["HiltAggregateMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/hilt/HiltAggregateMain.kt"],
     jvm_flags = [
         "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
     ],
@@ -25,7 +25,7 @@ kt_jvm_binary(
 
 kt_jvm_binary(
     name = "hilt_transform",
-    srcs = ["HiltTransformMain.kt"],
+    srcs = ["src/main/kotlin/buildtools/hilt/HiltTransformMain.kt"],
     main_class = "buildtools.hilt.HiltTransformMain",
     deps = [
         # Required only at compile time for overloaded constructor resolution; unused at runtime.
@@ -40,8 +40,8 @@ kt_jvm_binary(
 ktlint_test(
     name = "ktlint_test",
     srcs = [
-        "HiltAggregateMain.kt",
-        "HiltTransformMain.kt",
+        "src/main/kotlin/buildtools/hilt/HiltAggregateMain.kt",
+        "src/main/kotlin/buildtools/hilt/HiltTransformMain.kt",
     ],
 )
 
