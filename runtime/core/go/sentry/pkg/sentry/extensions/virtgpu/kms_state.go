@@ -3,6 +3,7 @@
 package virtgpu
 
 import (
+	"bytes"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -231,7 +232,7 @@ func (s *kmsState) allocObjIDLocked() uint32 {
 
 func (s *kmsState) createImmutableBlobLocked(data []byte) uint32 {
 	id := s.allocObjIDLocked()
-	cp := append([]byte(nil), data...)
+	cp := bytes.Clone(data)
 	s.blobs[id] = &kmsBlob{id: id, data: cp, immutable: true}
 	return id
 }
@@ -276,7 +277,7 @@ func (s *kmsState) applyDisplayLocked(info kmsDisplayInfo) {
 	s.edidBlobID = s.createImmutableBlobLocked(edid)
 
 	// Refresh per-plane formats and IN_FORMATS blobs.
-	primaryFmts := append([]uint32(nil), info.formats...)
+	primaryFmts := slices.Clone(info.formats)
 	overlayFmts := defaultOverlayFormats(primaryFmts)
 	cursorFmts := defaultCursorFormats()
 	for i := range kmsNumPlanes {
@@ -402,7 +403,7 @@ func (s *kmsState) onFlipComplete(commitID, seq uint64, tsNs int64, presentFence
 		}
 	}
 	if presentFenceFD >= 0 {
-		_ = unixClose(presentFenceFD)
+		_ = unix.Close(presentFenceFD)
 	}
 	deliverVBlankWaiters(readyWaiters, seq, tsNs)
 	if reArmTarget != 0 {
@@ -566,25 +567,25 @@ func deliverVBlankWaiters(waiters []*kmsVBlankWaiter, seq uint64, tsNs int64) {
 
 func encodeEventVBlank(evType uint32, userData, seq uint64, tsNs int64) []byte {
 	var buf [sizeDrmEventVBlank]byte
-	put32(buf[:], 0, evType)
-	put32(buf[:], 4, sizeDrmEventVBlank)
-	put64(buf[:], 8, userData)
+	hostdev.Put32(buf[:], 0, evType)
+	hostdev.Put32(buf[:], 4, sizeDrmEventVBlank)
+	hostdev.Put64(buf[:], 8, userData)
 	if tsNs < 0 {
 		tsNs = 0
 	}
-	put32(buf[:], 16, uint32(tsNs/1_000_000_000))
-	put32(buf[:], 20, uint32((tsNs%1_000_000_000)/1_000))
-	put32(buf[:], 24, uint32(seq))
-	put32(buf[:], 28, kmsCrtcID)
+	hostdev.Put32(buf[:], 16, uint32(tsNs/1_000_000_000))
+	hostdev.Put32(buf[:], 20, uint32((tsNs%1_000_000_000)/1_000))
+	hostdev.Put32(buf[:], 24, uint32(seq))
+	hostdev.Put32(buf[:], 28, kmsCrtcID)
 	return buf[:]
 }
 
 func encodeEventCrtcSequence(userData, seq uint64, tsNs int64) []byte {
 	var buf [sizeDrmEventCrtcSeq]byte
-	put32(buf[:], 0, drmEventCrtcSequence)
-	put32(buf[:], 4, sizeDrmEventCrtcSeq)
-	put64(buf[:], 8, userData)
-	put64(buf[:], 16, uint64(tsNs))
-	put64(buf[:], 24, seq)
+	hostdev.Put32(buf[:], 0, drmEventCrtcSequence)
+	hostdev.Put32(buf[:], 4, sizeDrmEventCrtcSeq)
+	hostdev.Put64(buf[:], 8, userData)
+	hostdev.Put64(buf[:], 16, uint64(tsNs))
+	hostdev.Put64(buf[:], 24, seq)
 	return buf[:]
 }

@@ -5,7 +5,7 @@ package boot
 import (
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,7 +93,7 @@ func TestDecorFSExclusiveCaching(t *testing.T) {
 			})); err != nil {
 				t.Fatal(err)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			return strings.Join(names, ",")
 		}
 		if got := readNames(); got != "file,missing" {

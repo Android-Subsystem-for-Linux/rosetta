@@ -3,6 +3,7 @@
 package virtgpu
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -12,17 +13,17 @@ import (
 // Legacy KMS commit ioctls built on top of the unified commit path.
 func (c *drmFD) ioctlModeSetCrtc(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmModeCrtc]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	if err := c.dev.kms.requireMaster(c); err != nil {
 		return err
 	}
-	if u32At(buf[:], 12) != kmsCrtcID {
+	if hostdev.U32At(buf[:], 12) != kmsCrtcID {
 		return linuxerr.ENOENT
 	}
-	countConns := u32At(buf[:], 8)
-	connsPtr := hostarch.Addr(u64At(buf[:], 0))
+	countConns := hostdev.U32At(buf[:], 8)
+	connsPtr := hostarch.Addr(hostdev.U64At(buf[:], 0))
 	if countConns > 0 {
 		ids, err := readU32Array(t, io, connsPtr, countConns)
 		if err != nil {
@@ -32,18 +33,18 @@ func (c *drmFD) ioctlModeSetCrtc(t *kernel.Task, io usermem.IO, addr hostarch.Ad
 			return linuxerr.EINVAL
 		}
 	}
-	fbID := u32At(buf[:], 16)
-	x := u32At(buf[:], 20)
-	y := u32At(buf[:], 24)
-	modeValid := u32At(buf[:], 32) != 0
+	fbID := hostdev.U32At(buf[:], 16)
+	x := hostdev.U32At(buf[:], 20)
+	y := hostdev.U32At(buf[:], 24)
+	modeValid := hostdev.U32At(buf[:], 32) != 0
 
 	var modeBytes []byte
 	var modeW, modeH uint32
 	if fbID != 0 && modeValid {
 		modeBytes = make([]byte, sizeDrmModeInfo)
 		copy(modeBytes, buf[36:36+sizeDrmModeInfo])
-		modeW = uint32(u16At(modeBytes, 4))
-		modeH = uint32(u16At(modeBytes, 14))
+		modeW = uint32(hostdev.U16At(modeBytes, 4))
+		modeH = uint32(hostdev.U16At(modeBytes, 14))
 		if modeW == 0 || modeH == 0 {
 			return linuxerr.EINVAL
 		}
@@ -99,18 +100,18 @@ func (c *drmFD) ioctlModeSetCrtc(t *kernel.Task, io usermem.IO, addr hostarch.Ad
 
 func (c *drmFD) ioctlModePageFlip(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmModePageFlip]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	if err := c.dev.kms.requireMaster(c); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != kmsCrtcID {
+	if hostdev.U32At(buf[:], 0) != kmsCrtcID {
 		return linuxerr.ENOENT
 	}
-	fbID := u32At(buf[:], 4)
-	flags := u32At(buf[:], 8)
-	userData := u64At(buf[:], 16)
+	fbID := hostdev.U32At(buf[:], 4)
+	flags := hostdev.U32At(buf[:], 8)
+	userData := hostdev.U64At(buf[:], 16)
 	if flags&drmModePageFlipAsync != 0 || flags&(drmModePageFlipTargetAbsolute|drmModePageFlipTargetRelative) != 0 {
 		return linuxerr.EINVAL
 	}
@@ -142,18 +143,18 @@ func (c *drmFD) ioctlModePageFlip(t *kernel.Task, io usermem.IO, addr hostarch.A
 
 func (c *drmFD) ioctlModeSetPlane(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmModeSetPlane]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	if err := c.dev.kms.requireMaster(c); err != nil {
 		return err
 	}
-	idx, ok := planeIndexByID(u32At(buf[:], 0))
+	idx, ok := planeIndexByID(hostdev.U32At(buf[:], 0))
 	if !ok {
 		return linuxerr.ENOENT
 	}
-	crtcID := u32At(buf[:], 4)
-	fbID := u32At(buf[:], 8)
+	crtcID := hostdev.U32At(buf[:], 4)
+	fbID := hostdev.U32At(buf[:], 8)
 	if fbID != 0 && crtcID != kmsCrtcID {
 		return linuxerr.EINVAL
 	}
@@ -165,15 +166,15 @@ func (c *drmFD) ioctlModeSetPlane(t *kernel.Task, io usermem.IO, addr hostarch.A
 		} else {
 			p.fbID = fbID
 			p.crtcID = crtcID
-			p.crtcX = int32(u32At(buf[:], 16))
-			p.crtcY = int32(u32At(buf[:], 20))
-			p.crtcW = u32At(buf[:], 24)
-			p.crtcH = u32At(buf[:], 28)
-			p.srcX = u32At(buf[:], 32)
-			p.srcY = u32At(buf[:], 36)
+			p.crtcX = int32(hostdev.U32At(buf[:], 16))
+			p.crtcY = int32(hostdev.U32At(buf[:], 20))
+			p.crtcW = hostdev.U32At(buf[:], 24)
+			p.crtcH = hostdev.U32At(buf[:], 28)
+			p.srcX = hostdev.U32At(buf[:], 32)
+			p.srcY = hostdev.U32At(buf[:], 36)
 			// Note Linux UAPI order: src_h at offset 40, src_w at offset 44.
-			p.srcH = u32At(buf[:], 40)
-			p.srcW = u32At(buf[:], 44)
+			p.srcH = hostdev.U32At(buf[:], 40)
+			p.srcW = hostdev.U32At(buf[:], 44)
 		}
 		return nil
 	})
@@ -185,25 +186,25 @@ func (c *drmFD) ioctlModeCursor(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	if withHotspot {
 		want = sizeDrmModeCursor2
 	}
-	if err := copyInStruct(t, io, addr, buf[:want], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:want], usize); err != nil {
 		return err
 	}
 	if err := c.dev.kms.requireMaster(c); err != nil {
 		return err
 	}
-	flags := u32At(buf[:], 0)
-	if u32At(buf[:], 4) != kmsCrtcID {
+	flags := hostdev.U32At(buf[:], 0)
+	if hostdev.U32At(buf[:], 4) != kmsCrtcID {
 		return linuxerr.ENOENT
 	}
-	x := int32(u32At(buf[:], 8))
-	y := int32(u32At(buf[:], 12))
-	w := u32At(buf[:], 16)
-	h := u32At(buf[:], 20)
-	handle := u32At(buf[:], 24)
+	x := int32(hostdev.U32At(buf[:], 8))
+	y := int32(hostdev.U32At(buf[:], 12))
+	w := hostdev.U32At(buf[:], 16)
+	h := hostdev.U32At(buf[:], 20)
+	handle := hostdev.U32At(buf[:], 24)
 	var hotX, hotY int32
 	if withHotspot {
-		hotX = int32(u32At(buf[:], 28))
-		hotY = int32(u32At(buf[:], 32))
+		hotX = int32(hostdev.U32At(buf[:], 28))
+		hotY = int32(hostdev.U32At(buf[:], 32))
 	}
 
 	var newFB uint32

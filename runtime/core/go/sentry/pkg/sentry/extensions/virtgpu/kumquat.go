@@ -78,56 +78,54 @@ func (c *kumquatConn) recv() ([]byte, []int, error) {
 	}
 }
 
-func closeFDs(fds []int) { hostdev.CloseFDs(fds) }
-
 func (c *kumquatConn) queryCapsets() error {
 	var req [8]byte
-	put32(req[:], 0, kumquatCmdGetNumCapsets)
+	hostdev.Put32(req[:], 0, kumquatCmdGetNumCapsets)
 	if err := c.send(req[:]); err != nil {
 		return err
 	}
 	resp, fds, err := c.recv()
-	closeFDs(fds)
+	hostdev.CloseFDs(fds)
 	if err != nil {
 		return err
 	}
-	if len(resp) < 8 || u32At(resp, 0) != kumquatRespNumCapsets {
+	if len(resp) < 8 || hostdev.U32At(resp, 0) != kumquatRespNumCapsets {
 		return fmt.Errorf("virtgpu: unexpected num_capsets response (len=%d)", len(resp))
 	}
-	num := u32At(resp, 4)
+	num := hostdev.U32At(resp, 4)
 	for i := range num {
-		put32(req[:], 0, kumquatCmdGetCapsetInfo)
-		put32(req[:], 4, i)
+		hostdev.Put32(req[:], 0, kumquatCmdGetCapsetInfo)
+		hostdev.Put32(req[:], 4, i)
 		if err := c.send(req[:]); err != nil {
 			return err
 		}
 		info, fds, err := c.recv()
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		if err != nil {
 			return err
 		}
-		if len(info) < 24 || u32At(info, 0) != kumquatRespCapsetInfo {
+		if len(info) < 24 || hostdev.U32At(info, 0) != kumquatRespCapsetInfo {
 			return fmt.Errorf("virtgpu: unexpected capset_info response (len=%d)", len(info))
 		}
-		capID := u32At(info, 8)
-		capVer := u32At(info, 12)
+		capID := hostdev.U32At(info, 8)
+		capVer := hostdev.U32At(info, 12)
 
 		var getReq [16]byte
-		put32(getReq[:], 0, kumquatCmdGetCapset)
-		put32(getReq[:], 8, capID)
-		put32(getReq[:], 12, capVer)
+		hostdev.Put32(getReq[:], 0, kumquatCmdGetCapset)
+		hostdev.Put32(getReq[:], 8, capID)
+		hostdev.Put32(getReq[:], 12, capVer)
 		if err := c.send(getReq[:]); err != nil {
 			return err
 		}
 		capResp, fds, err := c.recv()
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		if err != nil {
 			return err
 		}
-		if len(capResp) < 8 || u32At(capResp, 0) != kumquatRespCapset {
+		if len(capResp) < 8 || hostdev.U32At(capResp, 0) != kumquatRespCapset {
 			return fmt.Errorf("virtgpu: unexpected capset response (len=%d)", len(capResp))
 		}
-		capLen := int(u32At(capResp, 4))
+		capLen := int(hostdev.U32At(capResp, 4))
 		if len(capResp) < 8+capLen {
 			return fmt.Errorf("virtgpu: truncated capset payload (%d < %d)", len(capResp)-8, capLen)
 		}
@@ -143,44 +141,44 @@ func (c *kumquatConn) queryCapsets() error {
 
 func (c *kumquatConn) ctxCreate(capsetID uint32, debugName string) (uint32, error) {
 	var req [80]byte
-	put32(req[:], 0, kumquatCmdCtxCreate)
+	hostdev.Put32(req[:], 0, kumquatCmdCtxCreate)
 	n := copy(req[16:80], debugName)
-	put32(req[:], 8, uint32(n))
-	put32(req[:], 12, capsetID)
+	hostdev.Put32(req[:], 8, uint32(n))
+	hostdev.Put32(req[:], 12, capsetID)
 	if err := c.send(req[:]); err != nil {
 		return 0, err
 	}
 	resp, fds, err := c.recv()
-	closeFDs(fds)
+	hostdev.CloseFDs(fds)
 	if err != nil {
 		return 0, err
 	}
-	if len(resp) < 8 || u32At(resp, 0) != kumquatRespContextCreate {
+	if len(resp) < 8 || hostdev.U32At(resp, 0) != kumquatRespContextCreate {
 		return 0, linuxerr.EIO
 	}
-	return u32At(resp, 4), nil
+	return hostdev.U32At(resp, 4), nil
 }
 
 func (c *kumquatConn) ctxDestroy(ctxID uint32) error {
 	var req [8]byte
-	put32(req[:], 0, kumquatCmdCtxDestroy)
-	put32(req[:], 4, ctxID)
+	hostdev.Put32(req[:], 0, kumquatCmdCtxDestroy)
+	hostdev.Put32(req[:], 4, ctxID)
 	return c.send(req[:])
 }
 
 func (c *kumquatConn) ctxAttachResource(ctxID, resID uint32) error {
 	var req [16]byte
-	put32(req[:], 0, kumquatCmdCtxAttachRes)
-	put32(req[:], 8, ctxID)
-	put32(req[:], 12, resID)
+	hostdev.Put32(req[:], 0, kumquatCmdCtxAttachRes)
+	hostdev.Put32(req[:], 8, ctxID)
+	hostdev.Put32(req[:], 12, resID)
 	return c.send(req[:])
 }
 
 func (c *kumquatConn) ctxDetachResource(ctxID, resID uint32) error {
 	var req [16]byte
-	put32(req[:], 0, kumquatCmdCtxDetachRes)
-	put32(req[:], 8, ctxID)
-	put32(req[:], 12, resID)
+	hostdev.Put32(req[:], 0, kumquatCmdCtxDetachRes)
+	hostdev.Put32(req[:], 8, ctxID)
+	hostdev.Put32(req[:], 12, resID)
 	return c.send(req[:])
 }
 
@@ -194,34 +192,34 @@ type resourceCreate3DArgs struct {
 
 func (c *kumquatConn) resourceCreate3D(args resourceCreate3DArgs) (resID uint32, memfd int, err error) {
 	var req [60]byte
-	put32(req[:], 0, kumquatCmdResourceCreate3D)
-	put32(req[:], 8, args.target)
-	put32(req[:], 12, args.format)
-	put32(req[:], 16, args.bind)
-	put32(req[:], 20, args.width)
-	put32(req[:], 24, args.height)
-	put32(req[:], 28, args.depth)
-	put32(req[:], 32, args.arraySize)
-	put32(req[:], 36, args.lastLevel)
-	put32(req[:], 40, args.nrSamples)
-	put32(req[:], 44, args.flags)
-	put32(req[:], 48, args.size)
-	put32(req[:], 52, args.stride)
-	put32(req[:], 56, args.ctxID)
+	hostdev.Put32(req[:], 0, kumquatCmdResourceCreate3D)
+	hostdev.Put32(req[:], 8, args.target)
+	hostdev.Put32(req[:], 12, args.format)
+	hostdev.Put32(req[:], 16, args.bind)
+	hostdev.Put32(req[:], 20, args.width)
+	hostdev.Put32(req[:], 24, args.height)
+	hostdev.Put32(req[:], 28, args.depth)
+	hostdev.Put32(req[:], 32, args.arraySize)
+	hostdev.Put32(req[:], 36, args.lastLevel)
+	hostdev.Put32(req[:], 40, args.nrSamples)
+	hostdev.Put32(req[:], 44, args.flags)
+	hostdev.Put32(req[:], 48, args.size)
+	hostdev.Put32(req[:], 52, args.stride)
+	hostdev.Put32(req[:], 56, args.ctxID)
 	if err := c.send(req[:]); err != nil {
 		return 0, -1, err
 	}
 	resp, fds, err := c.recv()
 	if err != nil {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return 0, -1, err
 	}
-	if len(resp) < 52 || u32At(resp, 0) != kumquatRespResourceCreate || len(fds) < 1 {
-		closeFDs(fds)
+	if len(resp) < 52 || hostdev.U32At(resp, 0) != kumquatRespResourceCreate || len(fds) < 1 {
+		hostdev.CloseFDs(fds)
 		return 0, -1, linuxerr.EIO
 	}
-	closeFDs(fds[1:])
-	return u32At(resp, 8), fds[0], nil
+	hostdev.CloseFDs(fds[1:])
+	return hostdev.U32At(resp, 8), fds[0], nil
 }
 
 type resourceCreateBlobArgs struct {
@@ -234,26 +232,26 @@ type resourceCreateBlobArgs struct {
 
 func (c *kumquatConn) resourceCreateBlob(args resourceCreateBlobArgs) (resID uint32, fd int, handleType uint32, err error) {
 	var req [40]byte
-	put32(req[:], 0, kumquatCmdResourceCreateBlob)
-	put32(req[:], 8, args.ctxID)
-	put32(req[:], 12, args.blobMem)
-	put32(req[:], 16, args.blobFlags)
-	put64(req[:], 24, args.blobID)
-	put64(req[:], 32, args.size)
+	hostdev.Put32(req[:], 0, kumquatCmdResourceCreateBlob)
+	hostdev.Put32(req[:], 8, args.ctxID)
+	hostdev.Put32(req[:], 12, args.blobMem)
+	hostdev.Put32(req[:], 16, args.blobFlags)
+	hostdev.Put64(req[:], 24, args.blobID)
+	hostdev.Put64(req[:], 32, args.size)
 	if err := c.send(req[:]); err != nil {
 		return 0, -1, 0, err
 	}
 	resp, fds, err := c.recv()
 	if err != nil {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return 0, -1, 0, err
 	}
-	if len(resp) < 52 || u32At(resp, 0) != kumquatRespResourceCreate || len(fds) < 1 {
-		closeFDs(fds)
+	if len(resp) < 52 || hostdev.U32At(resp, 0) != kumquatRespResourceCreate || len(fds) < 1 {
+		hostdev.CloseFDs(fds)
 		return 0, -1, 0, linuxerr.EIO
 	}
-	closeFDs(fds[1:])
-	return u32At(resp, 8), fds[0], u32At(resp, 12), nil
+	hostdev.CloseFDs(fds[1:])
+	return hostdev.U32At(resp, 8), fds[0], hostdev.U32At(resp, 12), nil
 }
 
 type transfer3DArgs struct {
@@ -268,19 +266,19 @@ type transfer3DArgs struct {
 
 func (c *kumquatConn) transfer3D(cmdType uint32, args transfer3DArgs, eventFD int) error {
 	var req [64]byte
-	put32(req[:], 0, cmdType)
-	put32(req[:], 8, args.x)
-	put32(req[:], 12, args.y)
-	put32(req[:], 16, args.z)
-	put32(req[:], 20, args.w)
-	put32(req[:], 24, args.h)
-	put32(req[:], 28, args.d)
-	put64(req[:], 32, args.offset)
-	put32(req[:], 40, args.level)
-	put32(req[:], 44, args.stride)
-	put32(req[:], 48, args.layerStride)
-	put32(req[:], 52, args.ctxID)
-	put32(req[:], 56, args.resID)
+	hostdev.Put32(req[:], 0, cmdType)
+	hostdev.Put32(req[:], 8, args.x)
+	hostdev.Put32(req[:], 12, args.y)
+	hostdev.Put32(req[:], 16, args.z)
+	hostdev.Put32(req[:], 20, args.w)
+	hostdev.Put32(req[:], 24, args.h)
+	hostdev.Put32(req[:], 28, args.d)
+	hostdev.Put64(req[:], 32, args.offset)
+	hostdev.Put32(req[:], 40, args.level)
+	hostdev.Put32(req[:], 44, args.stride)
+	hostdev.Put32(req[:], 48, args.layerStride)
+	hostdev.Put32(req[:], 52, args.ctxID)
+	hostdev.Put32(req[:], 56, args.resID)
 	return c.send(req[:], eventFD)
 }
 
@@ -290,10 +288,10 @@ func (c *kumquatConn) submit3D(ctxID uint32, ringIdx uint8, hostFlags uint32, cm
 	}
 	buf := c.submitBuf[:32+len(cmd)]
 	clear(buf[:32])
-	put32(buf, 0, kumquatCmdSubmit3D)
-	put32(buf, 8, ctxID)
-	put32(buf, 16, uint32(len(cmd)))
-	put32(buf, 24, hostFlags)
+	hostdev.Put32(buf, 0, kumquatCmdSubmit3D)
+	hostdev.Put32(buf, 8, ctxID)
+	hostdev.Put32(buf, 16, uint32(len(cmd)))
+	hostdev.Put32(buf, 24, hostFlags)
 	buf[28] = ringIdx
 	copy(buf[32:], cmd)
 	if err := c.send(buf); err != nil {
@@ -304,52 +302,52 @@ func (c *kumquatConn) submit3D(ctxID uint32, ringIdx uint8, hostFlags uint32, cm
 	}
 	resp, fds, err := c.recv()
 	if err != nil {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return -1, err
 	}
-	if len(resp) < 24 || u32At(resp, 0) != kumquatRespCmdSubmit3D || len(fds) < 1 {
-		closeFDs(fds)
+	if len(resp) < 24 || hostdev.U32At(resp, 0) != kumquatRespCmdSubmit3D || len(fds) < 1 {
+		hostdev.CloseFDs(fds)
 		return -1, linuxerr.EIO
 	}
-	closeFDs(fds[1:])
+	hostdev.CloseFDs(fds[1:])
 	return fds[0], nil
 }
 
 func (c *kumquatConn) syncCreate(flags uint32) (syncobjID uint32, carrierFD, notifyFD int, err error) {
 	var req [8]byte
-	put32(req[:], 0, kumquatCmdSyncCreate)
-	put32(req[:], 4, flags)
+	hostdev.Put32(req[:], 0, kumquatCmdSyncCreate)
+	hostdev.Put32(req[:], 4, flags)
 	if err := c.send(req[:]); err != nil {
 		return 0, -1, -1, err
 	}
 	resp, fds, err := c.recv()
 	if err != nil {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return 0, -1, -1, err
 	}
-	if len(resp) < 8 || u32At(resp, 0) != kumquatRespSyncCreate || len(fds) < 2 {
-		closeFDs(fds)
+	if len(resp) < 8 || hostdev.U32At(resp, 0) != kumquatRespSyncCreate || len(fds) < 2 {
+		hostdev.CloseFDs(fds)
 		return 0, -1, -1, linuxerr.EIO
 	}
-	closeFDs(fds[2:])
-	return u32At(resp, 4), fds[0], fds[1], nil
+	hostdev.CloseFDs(fds[2:])
+	return hostdev.U32At(resp, 4), fds[0], fds[1], nil
 }
 
 func (c *kumquatConn) syncDestroy(syncobjID uint32) error {
 	var req [8]byte
-	put32(req[:], 0, kumquatCmdSyncDestroy)
-	put32(req[:], 4, syncobjID)
+	hostdev.Put32(req[:], 0, kumquatCmdSyncDestroy)
+	hostdev.Put32(req[:], 4, syncobjID)
 	return c.send(req[:])
 }
 
 func (c *kumquatConn) syncSignalPoint(syncobjID uint32, point uint64, flags uint32, fenceFD int) error {
 	var req [24]byte
-	put32(req[:], 0, kumquatCmdSyncSignalPoint)
-	put32(req[:], 4, flags)
-	put32(req[:], 8, syncobjID)
-	put64(req[:], 16, point)
+	hostdev.Put32(req[:], 0, kumquatCmdSyncSignalPoint)
+	hostdev.Put32(req[:], 4, flags)
+	hostdev.Put32(req[:], 8, syncobjID)
+	hostdev.Put64(req[:], 16, point)
 	if fenceFD >= 0 {
-		put32(req[:], 12, 1)
+		hostdev.Put32(req[:], 12, 1)
 		return c.send(req[:], fenceFD)
 	}
 	return c.send(req[:])
@@ -357,79 +355,79 @@ func (c *kumquatConn) syncSignalPoint(syncobjID uint32, point uint64, flags uint
 
 func (c *kumquatConn) syncExportPoint(syncobjID uint32, point uint64) (fenceFD int, available bool, err error) {
 	var req [24]byte
-	put32(req[:], 0, kumquatCmdSyncExportPoint)
-	put32(req[:], 8, syncobjID)
-	put64(req[:], 16, point)
+	hostdev.Put32(req[:], 0, kumquatCmdSyncExportPoint)
+	hostdev.Put32(req[:], 8, syncobjID)
+	hostdev.Put64(req[:], 16, point)
 	if err := c.send(req[:]); err != nil {
 		return -1, false, err
 	}
 	resp, fds, err := c.recv()
 	if err != nil {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return -1, false, err
 	}
-	if len(resp) < 8 || u32At(resp, 0) != kumquatRespSyncExportPoint {
-		closeFDs(fds)
+	if len(resp) < 8 || hostdev.U32At(resp, 0) != kumquatRespSyncExportPoint {
+		hostdev.CloseFDs(fds)
 		return -1, false, linuxerr.EIO
 	}
-	switch u32At(resp, 4) {
+	switch hostdev.U32At(resp, 4) {
 	case kumquatSyncExportSignaled:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return -1, true, nil
 	case kumquatSyncExportHasFD:
 		if len(fds) < 1 {
 			return -1, false, linuxerr.EIO
 		}
-		closeFDs(fds[1:])
+		hostdev.CloseFDs(fds[1:])
 		return fds[0], true, nil
 	case kumquatSyncExportUnavail:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return -1, false, nil
 	default:
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return -1, false, linuxerr.EIO
 	}
 }
 
 func (c *kumquatConn) queryHostCaps() (uint32, error) {
 	var req [8]byte
-	put32(req[:], 0, kumquatCmdQueryHostCaps)
+	hostdev.Put32(req[:], 0, kumquatCmdQueryHostCaps)
 	if err := c.send(req[:]); err != nil {
 		return 0, err
 	}
 	resp, fds, err := c.recv()
-	closeFDs(fds)
+	hostdev.CloseFDs(fds)
 	if err != nil {
 		return 0, err
 	}
-	if len(resp) < 8 || u32At(resp, 0) != kumquatRespHostCaps {
+	if len(resp) < 8 || hostdev.U32At(resp, 0) != kumquatRespHostCaps {
 		return 0, linuxerr.EIO
 	}
-	return u32At(resp, 4), nil
+	return hostdev.U32At(resp, 4), nil
 }
 
 func (c *kumquatConn) asgAttachWake(ctxID, resHandle uint32) (int, error) {
 	var req [16]byte
-	put32(req[:], 0, kumquatCmdAsgAttachWake)
-	put32(req[:], 4, ctxID)
-	put32(req[:], 8, resHandle)
+	hostdev.Put32(req[:], 0, kumquatCmdAsgAttachWake)
+	hostdev.Put32(req[:], 4, ctxID)
+	hostdev.Put32(req[:], 8, resHandle)
 	if err := c.send(req[:]); err != nil {
 		return -1, err
 	}
 	resp, fds, err := c.recv()
 	if err != nil {
-		closeFDs(fds)
+		hostdev.CloseFDs(fds)
 		return -1, err
 	}
-	if len(resp) < 8 || u32At(resp, 0) != kumquatRespAsgAttachWake {
-		closeFDs(fds)
+	if len(resp) < 8 || hostdev.U32At(resp, 0) != kumquatRespAsgAttachWake {
+		hostdev.CloseFDs(fds)
 		return -1, linuxerr.EIO
 	}
-	if u32At(resp, 4) != 0 || len(fds) < 1 {
-		closeFDs(fds)
+	if hostdev.U32At(resp, 4) != 0 || len(fds) < 1 {
+		hostdev.CloseFDs(fds)
 		return -1, linuxerr.ENOENT
 	}
-	closeFDs(fds[1:])
+	hostdev.CloseFDs(fds[1:])
 	return fds[0], nil
 }
 
@@ -443,7 +441,7 @@ func sendOneShotSyncDestroy(socketPath string, syncobjID uint32) {
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var req [8]byte
-	put32(req[:], 0, kumquatCmdSyncDestroy)
-	put32(req[:], 4, syncobjID)
+	hostdev.Put32(req[:], 0, kumquatCmdSyncDestroy)
+	hostdev.Put32(req[:], 4, syncobjID)
 	_ = unix.Sendmsg(fd, req[:], nil, nil, 0)
 }

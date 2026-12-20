@@ -5,15 +5,6 @@
 // PRIME dma-buf, and sync_file ioctls to the host Kumquat GPU server.
 package virtgpu
 
-import (
-	"encoding/binary"
-
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
-	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/usermem"
-)
-
 const (
 	// CharMajor, CardMinor, and RenderMinor identify /dev/dri/card0 and
 	// /dev/dri/renderD128 per Linux DRM ABI.
@@ -200,24 +191,3 @@ const (
 func iocType(cmd uint32) uint32 { return (cmd >> iocTypeShift) & iocTypeMask }
 func iocNR(cmd uint32) uint32   { return cmd & iocNRMask }
 func iocSize(cmd uint32) int    { return int((cmd >> iocSizeShift) & iocSizeMask) }
-
-// copyInStruct copies min(userSize, len(dst)) bytes from addr into zeroed dst.
-func copyInStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, dst []byte, userSize int) error {
-	return hostdev.CopyInStruct(ctx, io, addr, dst, userSize)
-}
-
-// copyOutStruct copies min(userSize, len(src)) bytes to addr.
-func copyOutStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, src []byte, userSize int) error {
-	return hostdev.CopyOutStruct(ctx, io, addr, src, userSize)
-}
-
-func u32At(b []byte, off int) uint32 { return binary.LittleEndian.Uint32(b[off : off+4]) }
-func u64At(b []byte, off int) uint64 { return binary.LittleEndian.Uint64(b[off : off+8]) }
-func put32(b []byte, off int, v uint32) {
-	binary.LittleEndian.PutUint32(b[off:off+4], v)
-}
-func put64(b []byte, off int, v uint64) {
-	binary.LittleEndian.PutUint64(b[off:off+8], v)
-}
-
-func pageRoundUp(size uint64) (uint64, bool) { return hostdev.PageRoundUp(size) }

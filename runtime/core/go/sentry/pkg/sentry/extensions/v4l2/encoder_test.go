@@ -163,14 +163,14 @@ func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
 
 	// S_FMT OUTPUT_MPLANE with unaligned 1919x1079 -> aligns up to 16-pixel multiples (1920x1088).
 	clear(buf[argOff : argOff+sizeFormat])
-	put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
-	put32(buf, argOff+offFormatFmt+0, 1919)
-	put32(buf, argOff+offFormatFmt+4, 1079)
-	put32(buf, argOff+offFormatFmt+8, pixFmtNV12M)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	hostdev.Put32(buf, argOff+offFormatFmt+0, 1919)
+	hostdev.Put32(buf, argOff+offFormatFmt+4, 1079)
+	hostdev.Put32(buf, argOff+offFormatFmt+8, pixFmtNV12M)
 	if err := e.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), true); err != nil {
 		t.Fatalf("S_FMT OUTPUT_MPLANE: %v", err)
 	}
-	if w, h := u32At(buf, argOff+offFormatFmt+0), u32At(buf, argOff+offFormatFmt+4); w != 1920 || h != 1088 {
+	if w, h := hostdev.U32At(buf, argOff+offFormatFmt+0), hostdev.U32At(buf, argOff+offFormatFmt+4); w != 1920 || h != 1088 {
 		t.Fatalf("aligned dims = %dx%d, want 1920x1088", w, h)
 	}
 	if planes := buf[argOff+offFormatFmt+offMplaneNumPlanes]; planes != 2 {
@@ -179,29 +179,29 @@ func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
 
 	// MIN_BUFFERS_FOR_OUTPUT == 2 and B_FRAMES max == 0.
 	clear(buf[argOff : argOff+sizeControl])
-	put32(buf, argOff, v4l2CIDMinBuffersForOutput)
-	if err := e.ioctlGCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil || u32At(buf, argOff+4) != 2 {
-		t.Fatalf("MIN_BUFFERS_FOR_OUTPUT = %d err=%v, want 2", u32At(buf, argOff+4), err)
+	hostdev.Put32(buf, argOff, v4l2CIDMinBuffersForOutput)
+	if err := e.ioctlGCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil || hostdev.U32At(buf, argOff+4) != 2 {
+		t.Fatalf("MIN_BUFFERS_FOR_OUTPUT = %d err=%v, want 2", hostdev.U32At(buf, argOff+4), err)
 	}
 	clear(buf[argOff : argOff+sizeControl])
-	put32(buf, argOff, v4l2CIDMpegVideoBFrames)
-	put32(buf, argOff+4, 1)
+	hostdev.Put32(buf, argOff, v4l2CIDMpegVideoBFrames)
+	hostdev.Put32(buf, argOff+4, 1)
 	if err := e.ioctlSCtrl(ctx, mem, hostarch.Addr(argOff)); !linuxerr.Equals(linuxerr.ERANGE, err) {
 		t.Fatalf("S_CTRL B_FRAMES=1 err=%v, want ERANGE", err)
 	}
 
 	// QUERY_EXT_CTRL + QUERYMENU on BITRATE_MODE.
 	clear(buf[argOff : argOff+sizeQueryExtCtrl])
-	put32(buf, argOff, v4l2CIDMpegVideoBitrateMode)
+	hostdev.Put32(buf, argOff, v4l2CIDMpegVideoBitrateMode)
 	if err := e.ioctlQueryExtCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("QUERY_EXT_CTRL: %v", err)
 	}
-	if typ := u32At(buf, argOff+4); typ != v4l2CtrlTypeMenu {
+	if typ := hostdev.U32At(buf, argOff+4); typ != v4l2CtrlTypeMenu {
 		t.Fatalf("BITRATE_MODE type = %d, want MENU", typ)
 	}
 	clear(buf[argOff : argOff+sizeQueryMenu])
-	put32(buf, argOff, v4l2CIDMpegVideoBitrateMode)
-	put32(buf, argOff+4, encBitrateModeCBR)
+	hostdev.Put32(buf, argOff, v4l2CIDMpegVideoBitrateMode)
+	hostdev.Put32(buf, argOff+4, encBitrateModeCBR)
 	if err := e.ioctlQueryMenu(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("QUERYMENU CBR: %v", err)
 	}
@@ -215,22 +215,22 @@ func assertEncoderDynamicParamsAndDrain(t *testing.T, ctx context.Context, srv *
 	buf := mem.Bytes
 	e.encoderCreated = true
 	clear(buf[argOff : argOff+sizeControl])
-	put32(buf, argOff, v4l2CIDMpegVideoBitrate)
-	put32(buf, argOff+4, 8_000_000)
+	hostdev.Put32(buf, argOff, v4l2CIDMpegVideoBitrate)
+	hostdev.Put32(buf, argOff+4, 8_000_000)
 	if err := e.ioctlSCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("S_CTRL BITRATE: %v", err)
 	}
 	clear(buf[argOff : argOff+sizeControl])
-	put32(buf, argOff, v4l2CIDMpegVideoForceKeyFrame)
+	hostdev.Put32(buf, argOff, v4l2CIDMpegVideoForceKeyFrame)
 	if err := e.ioctlSCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("S_CTRL FORCE_KEY_FRAME: %v", err)
 	}
 
 	// S_PARM sets timeperframe=1/60 -> wire FPS=60/1.
 	clear(buf[argOff : argOff+sizeStreamParm])
-	put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
-	put32(buf, argOff+12, 1)
-	put32(buf, argOff+16, 60)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	hostdev.Put32(buf, argOff+12, 1)
+	hostdev.Put32(buf, argOff+16, 60)
 	if err := e.ioctlSParm(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("S_PARM: %v", err)
 	}
@@ -243,12 +243,12 @@ func assertEncoderDynamicParamsAndDrain(t *testing.T, ctx context.Context, srv *
 
 	// ENCODER_CMD(STOP) triggers host DRAIN and EOS readiness.
 	clear(buf[argOff : argOff+sizeEventSubscription])
-	put32(buf, argOff, v4l2EventEOS)
+	hostdev.Put32(buf, argOff, v4l2EventEOS)
 	if err := e.ioctlSubscribeEvent(ctx, mem, hostarch.Addr(argOff), true); err != nil {
 		t.Fatalf("SUBSCRIBE_EVENT EOS: %v", err)
 	}
 	clear(buf[argOff : argOff+sizeEncoderCmd])
-	put32(buf, argOff, v4l2EncCmdStop)
+	hostdev.Put32(buf, argOff, v4l2EncCmdStop)
 	if err := e.ioctlEncoderCmd(ctx, mem, hostarch.Addr(argOff), true); err != nil {
 		t.Fatalf("ENCODER_CMD(STOP): %v", err)
 	}

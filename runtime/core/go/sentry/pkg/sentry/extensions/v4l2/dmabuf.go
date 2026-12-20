@@ -163,31 +163,20 @@ func (d *videoDmaBufFD) EnsureLeasedToPeer(
 	if d.frameHandle == 0 || d.client == nil || d.broker == nil {
 		return hostdev.AhbLease{}, linuxerr.ENODEV
 	}
-	prodKey := d.ProducerKey()
-	for attempt := range 2 {
-		ch, err := d.broker.EnsureChannel(prodKey, consumerKey, d.client.attachAhbConsumer, attachConsumer)
+	return leaseWithAhbRetry(d.broker, d.ProducerKey(), consumerKey, d.client.attachAhbConsumer, attachConsumer, func(peerID uint64) (hostdev.AhbLease, error) {
+		poolID, bufID, gen, err := d.client.leaseFrame(d.frameHandle, peerID)
 		if err != nil {
 			return hostdev.AhbLease{}, err
 		}
-		poolID, bufID, gen, err := d.client.leaseFrame(d.frameHandle, ch.ProducerPeerID)
-		if err == nil {
-			return hostdev.AhbLease{
-				PeerChannelID: ch.ConsumerChannelID,
-				PoolID:        poolID,
-				BufID:         bufID,
-				Generation:    gen,
-				Width:         d.width,
-				Height:        d.height,
-				FourCC:        d.fourcc,
-			}, nil
-		}
-		if attempt == 0 && isStalePeerError(err) {
-			d.broker.InvalidatePair(prodKey, consumerKey)
-			continue
-		}
-		return hostdev.AhbLease{}, err
-	}
-	return hostdev.AhbLease{}, linuxerr.EIO
+		return hostdev.AhbLease{
+			PoolID:     poolID,
+			BufID:      bufID,
+			Generation: gen,
+			Width:      d.width,
+			Height:     d.height,
+			FourCC:     d.fourcc,
+		}, nil
+	})
 }
 
 func (d *videoDmaBufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
@@ -461,31 +450,20 @@ func (d *cameraDmaBufFD) EnsureLeasedToPeer(
 	if !hwMode || client == nil || d.slot.broker == nil {
 		return hostdev.AhbLease{}, linuxerr.ENODEV
 	}
-	prodKey := d.ProducerKey()
-	for attempt := range 2 {
-		ch, err := d.slot.broker.EnsureChannel(prodKey, consumerKey, client.attachAhbConsumer, attachConsumer)
+	return leaseWithAhbRetry(d.slot.broker, d.ProducerKey(), consumerKey, client.attachAhbConsumer, attachConsumer, func(peerID uint64) (hostdev.AhbLease, error) {
+		resp, err := client.leaseSlot(d.slot.slotIndex, peerID)
 		if err != nil {
 			return hostdev.AhbLease{}, err
 		}
-		resp, err := client.leaseSlot(d.slot.slotIndex, ch.ProducerPeerID)
-		if err == nil {
-			return hostdev.AhbLease{
-				PeerChannelID: ch.ConsumerChannelID,
-				PoolID:        resp.poolID,
-				BufID:         resp.bufID,
-				Generation:    resp.generation,
-				Width:         resp.width,
-				Height:        resp.height,
-				FourCC:        fourcc,
-			}, nil
-		}
-		if attempt == 0 && isStalePeerError(err) {
-			d.slot.broker.InvalidatePair(prodKey, consumerKey)
-			continue
-		}
-		return hostdev.AhbLease{}, err
-	}
-	return hostdev.AhbLease{}, linuxerr.EIO
+		return hostdev.AhbLease{
+			PoolID:     resp.poolID,
+			BufID:      resp.bufID,
+			Generation: resp.generation,
+			Width:      resp.width,
+			Height:     resp.height,
+			FourCC:     fourcc,
+		}, nil
+	})
 }
 
 func (d *cameraDmaBufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
@@ -529,10 +507,10 @@ func handleDmaBufIoctl(
 	switch args[1].Uint() {
 	case hostdev.DmaBufIoctlSync:
 		var buf [8]byte
-		if err := copyInStruct(ctx, io, args[2].Pointer(), buf[:]); err != nil {
+		if err := hostdev.CopyInStruct(ctx, io, args[2].Pointer(), buf[:], len(buf)); err != nil {
 			return 0, err
 		}
-		if u64At(buf[:], 0)&^uint64(hostdev.DmaBufSyncValidMask) != 0 {
+		if hostdev.U64At(buf[:], 0)&^uint64(hostdev.DmaBufSyncValidMask) != 0 {
 			return 0, linuxerr.EINVAL
 		}
 		return 0, nil
@@ -553,6 +531,31 @@ func handleDmaBufIoctl(
 	default:
 		return 0, linuxerr.ENOTTY
 	}
+}
+
+func leaseWithAhbRetry(
+	broker *hostdev.AhbBroker,
+	prodKey, consumerKey string,
+	attachProducer, attachConsumer func(ctrlFD, sideFD int) (uint64, error),
+	leaseFn func(peerID uint64) (hostdev.AhbLease, error),
+) (hostdev.AhbLease, error) {
+	for attempt := range 2 {
+		ch, err := broker.EnsureChannel(prodKey, consumerKey, attachProducer, attachConsumer)
+		if err != nil {
+			return hostdev.AhbLease{}, err
+		}
+		lease, err := leaseFn(ch.ProducerPeerID)
+		if err == nil {
+			lease.PeerChannelID = ch.ConsumerChannelID
+			return lease, nil
+		}
+		if attempt == 0 && isStalePeerError(err) {
+			broker.InvalidatePair(prodKey, consumerKey)
+			continue
+		}
+		return hostdev.AhbLease{}, err
+	}
+	return hostdev.AhbLease{}, linuxerr.EIO
 }
 
 func isStalePeerError(err error) bool {

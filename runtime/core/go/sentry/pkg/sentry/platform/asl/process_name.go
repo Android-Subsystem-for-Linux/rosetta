@@ -3,6 +3,7 @@
 package asl
 
 import (
+	"slices"
 	"strings"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -37,9 +38,7 @@ func (as *AddressSpace) RemoveProcessName(groupID uint64) {
 		if group.id != groupID {
 			continue
 		}
-		copy(as.nameGroups[i:], as.nameGroups[i+1:])
-		as.nameGroups[len(as.nameGroups)-1] = processGroupName{}
-		as.nameGroups = as.nameGroups[:len(as.nameGroups)-1]
+		as.nameGroups = slices.Delete(as.nameGroups, i, i+1)
 		if i == 0 && len(as.nameGroups) > 0 {
 			as.setDesiredNameLocked(as.nameGroups[0].name)
 		}

@@ -208,25 +208,12 @@ func sendGpuExportedAhbInput(
 	if acquireFD >= 0 {
 		defer func() { _ = unix.Close(acquireFD) }()
 	}
-	prodKey := gpu.ProducerKey()
-	var lease hostdev.AhbLease
-	var ch hostdev.AhbChannel
-	for attempt := range 2 {
-		ch, err = broker.EnsureChannel(prodKey, consumerKey, gpu.AttachAhbConsumer, client.attachAhbProducer)
-		if err != nil {
-			return err
-		}
-		lease, err = gpu.ExportToAhbPeer(ch.ProducerPeerID, acquireFD)
-		if err == nil {
-			break
-		}
-		if attempt == 0 && isStalePeerError(err) {
-			broker.InvalidatePair(prodKey, consumerKey)
-			continue
-		}
+	lease, err := leaseWithAhbRetry(broker, gpu.ProducerKey(), consumerKey, gpu.AttachAhbConsumer, client.attachAhbProducer, func(peerID uint64) (hostdev.AhbLease, error) {
+		return gpu.ExportToAhbPeer(peerID, acquireFD)
+	})
+	if err != nil {
 		return err
 	}
-	lease.PeerChannelID = ch.ConsumerChannelID
 	applyLeaseToEncParams(&params, lease)
 	if acquireFD >= 0 {
 		params.flags |= encInputFlagHasFence

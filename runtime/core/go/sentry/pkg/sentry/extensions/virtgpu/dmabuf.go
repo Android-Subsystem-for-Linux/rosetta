@@ -111,10 +111,10 @@ func (d *dmabufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 	switch args[1].Uint() {
 	case hostdev.DmaBufIoctlSync:
 		var buf [8]byte
-		if err := copyInStruct(ctx, io, args[2].Pointer(), buf[:], 8); err != nil {
+		if err := hostdev.CopyInStruct(ctx, io, args[2].Pointer(), buf[:], 8); err != nil {
 			return 0, err
 		}
-		flags := u64At(buf[:], 0)
+		flags := hostdev.U64At(buf[:], 0)
 		if flags&^uint64(hostdev.DmaBufSyncValidMask) != 0 {
 			return 0, linuxerr.EINVAL
 		}
@@ -149,14 +149,14 @@ func (d *dmabufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 
 func (d *dmabufFD) ioctlImportSyncFile(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [8]byte
-	if err := copyInStruct(t, io, addr, buf[:], 8); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], 8); err != nil {
 		return err
 	}
-	flags := u32At(buf[:], 0)
+	flags := hostdev.U32At(buf[:], 0)
 	if flags == 0 || flags&^uint32(hostdev.DmaBufSyncRW) != 0 {
 		return linuxerr.EINVAL
 	}
-	fdNum := int32(u32At(buf[:], 4))
+	fdNum := int32(hostdev.U32At(buf[:], 4))
 	file := t.GetFile(fdNum)
 	if file == nil {
 		return linuxerr.EINVAL
@@ -308,8 +308,8 @@ func mergeSyncFileFDs(pending []*hostdev.HostFence) (int, bool) {
 func syncIocMergeFD(fd1, fd2 int) (int, bool) {
 	var data [48]byte
 	copy(data[:32], "asl-gpu-exp")
-	put32(data[:], 32, uint32(int32(fd2)))
-	put32(data[:], 36, ^uint32(0))
+	hostdev.Put32(data[:], 32, uint32(int32(fd2)))
+	hostdev.Put32(data[:], 36, ^uint32(0))
 	for {
 		_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd1), uintptr(hostdev.SyncIocMerge), uintptr(unsafe.Pointer(&data[0])))
 		if errno == unix.EINTR {
@@ -318,7 +318,7 @@ func syncIocMergeFD(fd1, fd2 int) (int, bool) {
 		if errno != 0 {
 			return -1, false
 		}
-		merged := int(int32(u32At(data[:], 36)))
+		merged := int(int32(hostdev.U32At(data[:], 36)))
 		if merged < 0 {
 			return -1, false
 		}

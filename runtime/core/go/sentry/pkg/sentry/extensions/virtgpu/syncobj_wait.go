@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/eventfd"
@@ -19,16 +20,16 @@ const maxSyncobjEventfdWaiters = 128
 
 func (c *drmFD) ioctlSyncobjWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjWait]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 28) != 0 {
+	if hostdev.U32At(buf[:], 28) != 0 {
 		return linuxerr.EINVAL
 	}
-	count := u32At(buf[:], 16)
-	flags := u32At(buf[:], 20)
-	timeoutNsec := int64(u64At(buf[:], 8))
-	handles, err := readU32Array(t, io, hostarch.Addr(u64At(buf[:], 0)), count)
+	count := hostdev.U32At(buf[:], 16)
+	flags := hostdev.U32At(buf[:], 20)
+	timeoutNsec := int64(hostdev.U64At(buf[:], 8))
+	handles, err := readU32Array(t, io, hostarch.Addr(hostdev.U64At(buf[:], 0)), count)
 	if err != nil {
 		return err
 	}
@@ -37,26 +38,26 @@ func (c *drmFD) ioctlSyncobjWait(t *kernel.Task, io usermem.IO, addr hostarch.Ad
 	if err != nil {
 		return err
 	}
-	put32(buf[:], 24, first)
-	return copyOutStruct(t, io, addr, buf[:], usize)
+	hostdev.Put32(buf[:], 24, first)
+	return hostdev.CopyOutStruct(t, io, addr, buf[:], usize)
 }
 
 func (c *drmFD) ioctlSyncobjTimelineWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjTimelineWait]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 36) != 0 {
+	if hostdev.U32At(buf[:], 36) != 0 {
 		return linuxerr.EINVAL
 	}
-	count := u32At(buf[:], 24)
-	flags := u32At(buf[:], 28)
-	timeoutNsec := int64(u64At(buf[:], 16))
-	handles, err := readU32Array(t, io, hostarch.Addr(u64At(buf[:], 0)), count)
+	count := hostdev.U32At(buf[:], 24)
+	flags := hostdev.U32At(buf[:], 28)
+	timeoutNsec := int64(hostdev.U64At(buf[:], 16))
+	handles, err := readU32Array(t, io, hostarch.Addr(hostdev.U64At(buf[:], 0)), count)
 	if err != nil {
 		return err
 	}
-	points, err := readU64Array(t, io, hostarch.Addr(u64At(buf[:], 8)), count)
+	points, err := readU64Array(t, io, hostarch.Addr(hostdev.U64At(buf[:], 8)), count)
 	if err != nil {
 		return err
 	}
@@ -64,8 +65,8 @@ func (c *drmFD) ioctlSyncobjTimelineWait(t *kernel.Task, io usermem.IO, addr hos
 	if err != nil {
 		return err
 	}
-	put32(buf[:], 32, first)
-	return copyOutStruct(t, io, addr, buf[:], usize)
+	hostdev.Put32(buf[:], 32, first)
+	return hostdev.CopyOutStruct(t, io, addr, buf[:], usize)
 }
 
 type wakeChanNotify chan struct{}
@@ -170,16 +171,16 @@ func waitSyncobjSlice(t *kernel.Task, sobjs []*drmSyncobj, points []uint64, flag
 
 func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjEventfd]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 20) != 0 {
+	if hostdev.U32At(buf[:], 20) != 0 {
 		return linuxerr.EINVAL
 	}
-	handle := u32At(buf[:], 0)
-	flags := u32At(buf[:], 4)
-	point := u64At(buf[:], 8)
-	fdNum := int32(u32At(buf[:], 16))
+	handle := hostdev.U32At(buf[:], 0)
+	flags := hostdev.U32At(buf[:], 4)
+	point := hostdev.U64At(buf[:], 8)
+	fdNum := int32(hostdev.U32At(buf[:], 16))
 	if flags&^uint32(drmSyncobjWaitFlagsWaitAvailable) != 0 {
 		return linuxerr.EINVAL
 	}

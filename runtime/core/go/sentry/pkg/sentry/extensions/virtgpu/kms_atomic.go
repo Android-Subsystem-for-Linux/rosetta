@@ -48,21 +48,21 @@ func (s *kmsState) cloneCandidateLocked() atomicCandidate {
 
 func (c *drmFD) ioctlModeAtomic(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmModeAtomic]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	flags := u32At(buf[:], 0)
-	countObjs := u32At(buf[:], 4)
+	flags := hostdev.U32At(buf[:], 0)
+	countObjs := hostdev.U32At(buf[:], 4)
 	if flags&^uint32(drmModeAtomicValidFlags) != 0 || flags&drmModePageFlipAsync != 0 {
 		return linuxerr.EINVAL
 	}
-	if u64At(buf[:], 40) != 0 || countObjs > 64 {
+	if hostdev.U64At(buf[:], 40) != 0 || countObjs > 64 {
 		return linuxerr.EINVAL
 	}
 	if err := c.dev.kms.requireMaster(c); err != nil {
 		return err
 	}
-	userData := u64At(buf[:], 48)
+	userData := hostdev.U64At(buf[:], 48)
 	objs, counts, props, vals, err := readAtomicArrays(t, io, buf[:], countObjs)
 	if err != nil {
 		return err
@@ -107,11 +107,11 @@ func readAtomicArrays(t *kernel.Task, io usermem.IO, buf []byte, countObjs uint3
 	if countObjs == 0 {
 		return nil, nil, nil, nil, nil
 	}
-	objs, err = readU32Array(t, io, hostarch.Addr(u64At(buf, 8)), countObjs)
+	objs, err = readU32Array(t, io, hostarch.Addr(hostdev.U64At(buf, 8)), countObjs)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	counts, err = readU32Array(t, io, hostarch.Addr(u64At(buf, 16)), countObjs)
+	counts, err = readU32Array(t, io, hostarch.Addr(hostdev.U64At(buf, 16)), countObjs)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -125,11 +125,11 @@ func readAtomicArrays(t *kernel.Task, io usermem.IO, buf []byte, countObjs uint3
 	if total == 0 {
 		return objs, counts, nil, nil, nil
 	}
-	props, err = readU32Array(t, io, hostarch.Addr(u64At(buf, 24)), uint32(total))
+	props, err = readU32Array(t, io, hostarch.Addr(hostdev.U64At(buf, 24)), uint32(total))
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	vals, err = readU64Array(t, io, hostarch.Addr(u64At(buf, 32)), uint32(total))
+	vals, err = readU64Array(t, io, hostarch.Addr(hostdev.U64At(buf, 32)), uint32(total))
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -372,7 +372,7 @@ func (c *drmFD) executeCommit(
 			return err
 		}
 		var fdBuf [4]byte
-		put32(fdBuf[:], 0, uint32(fdNum))
+		hostdev.Put32(fdBuf[:], 0, uint32(fdNum))
 		if _, err := io.CopyOut(t, cand.outFencePtr, fdBuf[:], usermem.IOOpts{}); err != nil {
 			if removed := t.FDTable().Remove(t, fdNum); removed != nil {
 				removed.DecRef(t)
@@ -464,7 +464,7 @@ func (c *drmFD) executeCommit(
 				removed.DecRef(t)
 			}
 			var negBuf [4]byte
-			put32(negBuf[:], 0, ^uint32(0))
+			hostdev.Put32(negBuf[:], 0, ^uint32(0))
 			_, _ = io.CopyOut(t, cand.outFencePtr, negBuf[:], usermem.IOOpts{})
 		}
 		if releaseOutFence != nil {
@@ -565,10 +565,10 @@ func (s *kmsState) buildWireCommitLocked(t *kernel.Task, cand *atomicCandidate) 
 				for j := range n {
 					off := j * sizeDrmModeRect
 					wp.damage[j] = kmsWireRect{
-						x1: int32(u32At(blob.data, off+0)),
-						y1: int32(u32At(blob.data, off+4)),
-						x2: int32(u32At(blob.data, off+8)),
-						y2: int32(u32At(blob.data, off+12)),
+						x1: int32(hostdev.U32At(blob.data, off+0)),
+						y1: int32(hostdev.U32At(blob.data, off+4)),
+						x2: int32(hostdev.U32At(blob.data, off+8)),
+						y2: int32(hostdev.U32At(blob.data, off+12)),
 					}
 				}
 			}

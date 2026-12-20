@@ -3,7 +3,7 @@
 package decorfs
 
 import (
-	"sort"
+	"slices"
 	"strings"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -47,7 +47,7 @@ func (d *dentry) listXattr(ctx context.Context, size uint64) ([]string, error) {
 		for name := range d.inode.xattrs {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		return visibleHostXattrs(ctx, names, size)
 	}
 	names, err := d.inode.host.file.ListXattr(0)

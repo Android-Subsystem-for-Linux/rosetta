@@ -6,6 +6,7 @@
 package hostdev
 
 import (
+	"encoding/binary"
 	"math"
 
 	"gvisor.dev/gvisor/pkg/context"
@@ -76,3 +77,12 @@ func PageRoundUp(size uint64) (uint64, bool) {
 	}
 	return (size + pageSize - 1) &^ (pageSize - 1), true
 }
+
+func U16At(b []byte, off int) uint16    { return binary.LittleEndian.Uint16(b[off : off+2]) }
+func U32At(b []byte, off int) uint32    { return binary.LittleEndian.Uint32(b[off : off+4]) }
+func U64At(b []byte, off int) uint64    { return binary.LittleEndian.Uint64(b[off : off+8]) }
+func I64At(b []byte, off int) int64     { return int64(binary.LittleEndian.Uint64(b[off : off+8])) }
+func Put16(b []byte, off int, v uint16) { binary.LittleEndian.PutUint16(b[off:off+2], v) }
+func Put32(b []byte, off int, v uint32) { binary.LittleEndian.PutUint32(b[off:off+4], v) }
+func Put64(b []byte, off int, v uint64) { binary.LittleEndian.PutUint64(b[off:off+8], v) }
+func PutI64(b []byte, off int, v int64) { binary.LittleEndian.PutUint64(b[off:off+8], uint64(v)) }

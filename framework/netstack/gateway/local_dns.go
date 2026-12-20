@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -191,13 +192,13 @@ func parseSockaddrRaw(raw []byte, family int) (netip.Addr, uint16, bool) {
 
 func patchSockaddr(raw []byte, family int, ip netip.Addr, port uint16, clearScope bool) []byte {
 	if family == unix.AF_INET {
-		out := append([]byte(nil), raw[:16]...)
+		out := bytes.Clone(raw[:16])
 		binary.BigEndian.PutUint16(out[2:4], port)
 		a4 := ip.As4()
 		copy(out[4:8], a4[:])
 		return out
 	}
-	out := append([]byte(nil), raw[:28]...)
+	out := bytes.Clone(raw[:28])
 	binary.BigEndian.PutUint16(out[2:4], port)
 	a16 := ip.As16()
 	copy(out[8:24], a16[:])

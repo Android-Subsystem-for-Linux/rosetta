@@ -3,6 +3,7 @@
 package v4l2
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -246,26 +247,26 @@ func (e *encoderFD) applyCtrlLocked(id uint32, val int32, upd *encDynamicUpdate)
 
 func (e *encoderFD) ioctlGCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeControl]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
 	e.mu.Lock()
-	val, err := e.getCtrlValueLocked(u32At(buf[:], 0))
+	val, err := e.getCtrlValueLocked(hostdev.U32At(buf[:], 0))
 	e.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	put32(buf[:], 4, uint32(val))
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 4, uint32(val))
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlSCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeControl]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	id := u32At(buf[:], 0)
-	reqVal := int32(u32At(buf[:], 4))
+	id := hostdev.U32At(buf[:], 0)
+	reqVal := int32(hostdev.U32At(buf[:], 4))
 
 	e.mu.Lock()
 	val, err := e.validateCtrlValueLocked(id, reqVal)
@@ -284,39 +285,39 @@ func (e *encoderFD) ioctlSCtrl(ctx context.Context, io usermem.IO, addr hostarch
 			return err
 		}
 	}
-	put32(buf[:], 4, uint32(val))
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 4, uint32(val))
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlGExtCtrls(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var hdr [sizeExtControls]byte
-	if err := copyInStruct(ctx, io, addr, hdr[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, hdr[:], len(hdr)); err != nil {
 		return err
 	}
-	count := u32At(hdr[:], 4)
+	count := hostdev.U32At(hdr[:], 4)
 	if count == 0 {
 		return nil
 	}
 	if count > 32 {
 		return linuxerr.EINVAL
 	}
-	ptr := hostarch.Addr(u64At(hdr[:], offExtCtrlsPtr))
+	ptr := hostarch.Addr(hostdev.U64At(hdr[:], offExtCtrlsPtr))
 	for i := range count {
 		ctrlAddr := ptr + hostarch.Addr(i*sizeExtControl)
 		var ctrl [sizeExtControl]byte
-		if err := copyInStruct(ctx, io, ctrlAddr, ctrl[:]); err != nil {
+		if err := hostdev.CopyInStruct(ctx, io, ctrlAddr, ctrl[:], len(ctrl)); err != nil {
 			return err
 		}
 		e.mu.Lock()
-		val, err := e.getCtrlValueLocked(u32At(ctrl[:], 0))
+		val, err := e.getCtrlValueLocked(hostdev.U32At(ctrl[:], 0))
 		e.mu.Unlock()
 		if err != nil {
-			put32(hdr[:], offExtCtrlsErr, i)
-			_ = copyOutStruct(ctx, io, addr, hdr[:])
+			hostdev.Put32(hdr[:], offExtCtrlsErr, i)
+			_ = hostdev.CopyOutStruct(ctx, io, addr, hdr[:], len(hdr))
 			return err
 		}
-		put32(ctrl[:], offExtCtrlVal, uint32(val))
-		if err := copyOutStruct(ctx, io, ctrlAddr, ctrl[:]); err != nil {
+		hostdev.Put32(ctrl[:], offExtCtrlVal, uint32(val))
+		if err := hostdev.CopyOutStruct(ctx, io, ctrlAddr, ctrl[:], len(ctrl)); err != nil {
 			return err
 		}
 	}
@@ -325,17 +326,17 @@ func (e *encoderFD) ioctlGExtCtrls(ctx context.Context, io usermem.IO, addr host
 
 func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr hostarch.Addr, commit bool) error {
 	var hdr [sizeExtControls]byte
-	if err := copyInStruct(ctx, io, addr, hdr[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, hdr[:], len(hdr)); err != nil {
 		return err
 	}
-	count := u32At(hdr[:], 4)
+	count := hostdev.U32At(hdr[:], 4)
 	if count == 0 {
 		return nil
 	}
 	if count > 32 {
 		return linuxerr.EINVAL
 	}
-	ptr := hostarch.Addr(u64At(hdr[:], offExtCtrlsPtr))
+	ptr := hostarch.Addr(hostdev.U64At(hdr[:], offExtCtrlsPtr))
 	type parsedCtrl struct {
 		addr hostarch.Addr
 		raw  [sizeExtControl]byte
@@ -345,11 +346,11 @@ func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr
 	items := make([]parsedCtrl, count)
 	for i := range count {
 		items[i].addr = ptr + hostarch.Addr(i*sizeExtControl)
-		if err := copyInStruct(ctx, io, items[i].addr, items[i].raw[:]); err != nil {
+		if err := hostdev.CopyInStruct(ctx, io, items[i].addr, items[i].raw[:], len(items[i].raw)); err != nil {
 			return err
 		}
-		items[i].id = u32At(items[i].raw[:], 0)
-		items[i].val = int32(u32At(items[i].raw[:], offExtCtrlVal))
+		items[i].id = hostdev.U32At(items[i].raw[:], 0)
+		items[i].val = int32(hostdev.U32At(items[i].raw[:], offExtCtrlVal))
 	}
 
 	e.mu.Lock()
@@ -357,8 +358,8 @@ func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr
 		val, err := e.validateCtrlValueLocked(items[i].id, items[i].val)
 		if err != nil {
 			e.mu.Unlock()
-			put32(hdr[:], offExtCtrlsErr, uint32(i))
-			_ = copyOutStruct(ctx, io, addr, hdr[:])
+			hostdev.Put32(hdr[:], offExtCtrlsErr, uint32(i))
+			_ = hostdev.CopyOutStruct(ctx, io, addr, hdr[:], len(hdr))
 			return err
 		}
 		items[i].val = val
@@ -379,8 +380,8 @@ func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr
 		}
 	}
 	for i := range items {
-		put32(items[i].raw[:], offExtCtrlVal, uint32(items[i].val))
-		if err := copyOutStruct(ctx, io, items[i].addr, items[i].raw[:]); err != nil {
+		hostdev.Put32(items[i].raw[:], offExtCtrlVal, uint32(items[i].val))
+		if err := hostdev.CopyOutStruct(ctx, io, items[i].addr, items[i].raw[:], len(items[i].raw)); err != nil {
 			return err
 		}
 	}
@@ -389,59 +390,59 @@ func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr
 
 func (e *encoderFD) ioctlQueryCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeQueryCtrl]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
 	e.mu.Lock()
-	m, ok := e.lookupCtrlLocked(u32At(buf[:], 0))
+	m, ok := e.lookupCtrlLocked(hostdev.U32At(buf[:], 0))
 	e.mu.Unlock()
 	if !ok {
 		return linuxerr.EINVAL
 	}
 	clear(buf[:])
-	put32(buf[:], 0, m.id)
-	put32(buf[:], 4, m.ctrlType)
+	hostdev.Put32(buf[:], 0, m.id)
+	hostdev.Put32(buf[:], 4, m.ctrlType)
 	copy(buf[8:39], m.name)
-	put32(buf[:], 40, uint32(m.minVal))
-	put32(buf[:], 44, uint32(m.maxVal))
-	put32(buf[:], 48, uint32(m.step))
-	put32(buf[:], 52, uint32(m.defaultVal))
-	put32(buf[:], 56, m.flags)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 40, uint32(m.minVal))
+	hostdev.Put32(buf[:], 44, uint32(m.maxVal))
+	hostdev.Put32(buf[:], 48, uint32(m.step))
+	hostdev.Put32(buf[:], 52, uint32(m.defaultVal))
+	hostdev.Put32(buf[:], 56, m.flags)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlQueryExtCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeQueryExtCtrl]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
 	e.mu.Lock()
-	m, ok := e.lookupCtrlLocked(u32At(buf[:], 0))
+	m, ok := e.lookupCtrlLocked(hostdev.U32At(buf[:], 0))
 	e.mu.Unlock()
 	if !ok {
 		return linuxerr.EINVAL
 	}
 	clear(buf[:])
-	put32(buf[:], 0, m.id)
-	put32(buf[:], 4, m.ctrlType)
+	hostdev.Put32(buf[:], 0, m.id)
+	hostdev.Put32(buf[:], 4, m.ctrlType)
 	copy(buf[8:39], m.name)
-	putI64(buf[:], 40, int64(m.minVal))
-	putI64(buf[:], 48, int64(m.maxVal))
-	put64(buf[:], 56, uint64(m.step))
-	putI64(buf[:], 64, int64(m.defaultVal))
-	put32(buf[:], 72, m.flags)
-	put32(buf[:], 76, 4) // elem_size
-	put32(buf[:], 80, 1) // elems
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.PutI64(buf[:], 40, int64(m.minVal))
+	hostdev.PutI64(buf[:], 48, int64(m.maxVal))
+	hostdev.Put64(buf[:], 56, uint64(m.step))
+	hostdev.PutI64(buf[:], 64, int64(m.defaultVal))
+	hostdev.Put32(buf[:], 72, m.flags)
+	hostdev.Put32(buf[:], 76, 4) // elem_size
+	hostdev.Put32(buf[:], 80, 1) // elems
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlQueryMenu(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeQueryMenu]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	id := u32At(buf[:], 0)
-	idx := u32At(buf[:], 4)
+	id := hostdev.U32At(buf[:], 0)
+	idx := hostdev.U32At(buf[:], 4)
 	e.mu.Lock()
 	m, ok := e.lookupCtrlLocked(id)
 	e.mu.Unlock()
@@ -454,5 +455,5 @@ func (e *encoderFD) ioctlQueryMenu(ctx context.Context, io usermem.IO, addr host
 	}
 	clear(buf[8:])
 	copy(buf[8:39], label)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }

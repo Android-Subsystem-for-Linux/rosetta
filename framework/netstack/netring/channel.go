@@ -125,9 +125,6 @@ func Open(fds RingFDs, role Role) (*Channel, error) {
 		ch.rx.Init(e2s)
 		ch.txNotify, ch.txClosed = &hdr.S2ENotifyArmed, &hdr.S2EClosed
 		ch.rxNotify, ch.rxClosed = &hdr.E2SNotifyArmed, &hdr.E2SClosed
-	default:
-		_ = unix.Munmap(mem)
-		return nil, fmt.Errorf("netring: unknown role %d", role)
 	}
 	return ch, nil
 }

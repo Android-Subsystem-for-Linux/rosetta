@@ -14,13 +14,13 @@ import (
 
 func ioctlVersion(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmVersion]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	// DrmVirtGpuDevice::openDevice requires name=="virtio_gpu" and version_major==0.
-	put32(buf[:], 0, 0)
-	put32(buf[:], 4, 1)
-	put32(buf[:], 8, 0)
+	hostdev.Put32(buf[:], 0, 0)
+	hostdev.Put32(buf[:], 4, 1)
+	hostdev.Put32(buf[:], 8, 0)
 	if err := copyDRMString(ctx, io, buf[:], 16, 24, driverName); err != nil {
 		return err
 	}
@@ -30,29 +30,29 @@ func ioctlVersion(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize 
 	if err := copyDRMString(ctx, io, buf[:], 48, 56, driverDesc); err != nil {
 		return err
 	}
-	return copyOutStruct(ctx, io, addr, buf[:], usize)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], usize)
 }
 
 func copyDRMString(ctx context.Context, io usermem.IO, buf []byte, lenOff, ptrOff int, val string) error {
-	userLen := u64At(buf, lenOff)
-	userPtr := u64At(buf, ptrOff)
+	userLen := hostdev.U64At(buf, lenOff)
+	userPtr := hostdev.U64At(buf, ptrOff)
 	if userPtr != 0 && userLen > 0 {
 		n := int(min(userLen, uint64(len(val))))
 		if _, err := io.CopyOut(ctx, hostarch.Addr(userPtr), []byte(val[:n]), usermem.IOOpts{}); err != nil {
 			return err
 		}
 	}
-	put64(buf, lenOff, uint64(len(val)))
+	hostdev.Put64(buf, lenOff, uint64(len(val)))
 	return nil
 }
 
 func ioctlGetCap(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmGetCap]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	var val uint64
-	switch u64At(buf[:], 0) {
+	switch hostdev.U64At(buf[:], 0) {
 	case drmCapDumbBuffer, drmCapVBlankHighCrtc, drmCapTimestampMonotonic,
 		drmCapAddFB2Modifiers, drmCapCrtcInVBlankEvent, drmCapSyncobj, drmCapSyncobjTimeline:
 		val = 1
@@ -67,16 +67,16 @@ func ioctlGetCap(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize i
 	default:
 		return linuxerr.EINVAL
 	}
-	put64(buf[:], 8, val)
-	return copyOutStruct(ctx, io, addr, buf[:], usize)
+	hostdev.Put64(buf[:], 8, val)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], usize)
 }
 
 func (c *drmFD) ioctlGemClose(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmGemClose]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	boHandle := u32At(buf[:], 0)
+	boHandle := hostdev.U32At(buf[:], 0)
 	c.mu.Lock()
 	entry, ok := c.handles[boHandle]
 	var releaseObj *gemObject
@@ -102,11 +102,11 @@ func (c *drmFD) ioctlGemClose(ctx context.Context, io usermem.IO, addr hostarch.
 
 func (c *drmFD) ioctlPrimeHandleToFD(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmPrimeHandle]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	boHandle := u32At(buf[:], 0)
-	flags := u32At(buf[:], 4)
+	boHandle := hostdev.U32At(buf[:], 0)
+	flags := hostdev.U32At(buf[:], 4)
 	if flags&^uint32(drmCloexec|drmRDWR) != 0 {
 		return linuxerr.EINVAL
 	}
@@ -135,10 +135,10 @@ func (c *drmFD) ioctlPrimeHandleToFD(t *kernel.Task, io usermem.IO, addr hostarc
 
 func (c *drmFD) ioctlPrimeFDToHandle(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmPrimeHandle]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	fdNum := int32(u32At(buf[:], 8))
+	fdNum := int32(hostdev.U32At(buf[:], 8))
 	file := t.GetFile(fdNum)
 	if file == nil {
 		return linuxerr.EBADF
@@ -166,8 +166,8 @@ func (c *drmFD) importGemObject(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	for handle, existing := range c.handles {
 		if existing.obj == obj {
 			existing.refCount++
-			put32(buf, 0, handle)
-			if err := copyOutStruct(t, io, addr, buf, usize); err != nil {
+			hostdev.Put32(buf, 0, handle)
+			if err := hostdev.CopyOutStruct(t, io, addr, buf, usize); err != nil {
 				existing.refCount--
 				return err
 			}
@@ -194,8 +194,8 @@ func (c *drmFD) importGemObject(t *kernel.Task, io usermem.IO, addr hostarch.Add
 	}
 	obj.incRef()
 	handle := c.allocHandleLocked(obj, attached, ctxID)
-	put32(buf, 0, handle)
-	if err := copyOutStruct(t, io, addr, buf, usize); err != nil {
+	hostdev.Put32(buf, 0, handle)
+	if err := hostdev.CopyOutStruct(t, io, addr, buf, usize); err != nil {
 		delete(c.handles, handle)
 		if attached && conn != nil {
 			_ = conn.ctxDetachResource(ctxID, obj.resHandle)
@@ -216,8 +216,8 @@ func (c *drmFD) importExternalDmaBuf(t *kernel.Task, io usermem.IO, addr hostarc
 	for handle, existing := range c.handles {
 		if existing.obj.kind == gemKindExternal && existing.obj.resHandle == resHandle {
 			existing.refCount++
-			put32(buf, 0, handle)
-			if err := copyOutStruct(t, io, addr, buf, usize); err != nil {
+			hostdev.Put32(buf, 0, handle)
+			if err := hostdev.CopyOutStruct(t, io, addr, buf, usize); err != nil {
 				existing.refCount--
 				return err
 			}
@@ -229,8 +229,8 @@ func (c *drmFD) importExternalDmaBuf(t *kernel.Task, io usermem.IO, addr hostarc
 		return err
 	}
 	handle := c.allocHandleLocked(obj, false, 0)
-	put32(buf, 0, handle)
-	if err := copyOutStruct(t, io, addr, buf, usize); err != nil {
+	hostdev.Put32(buf, 0, handle)
+	if err := hostdev.CopyOutStruct(t, io, addr, buf, usize); err != nil {
 		delete(c.handles, handle)
 		obj.decRef()
 		return err
@@ -293,7 +293,7 @@ func (c *drmFD) importPooledExternalDmaBuf(
 	}
 
 	size := pbuf.ExternalSize()
-	aligned, ok := pageRoundUp(size)
+	aligned, ok := hostdev.PageRoundUp(size)
 	if !ok {
 		return linuxerr.EINVAL
 	}

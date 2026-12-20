@@ -178,7 +178,7 @@ func (s *kmsState) sysfsModes(_ context.Context, buf *bytes.Buffer) error {
 
 func (s *kmsState) sysfsEDID(_ context.Context, buf *bytes.Buffer) error {
 	s.mu.Lock()
-	edid := append([]byte(nil), s.edid...)
+	edid := bytes.Clone(s.edid)
 	s.mu.Unlock()
 	_, _ = buf.Write(edid)
 	return nil
@@ -200,7 +200,7 @@ func (s *kmsState) sysfsEnabled(_ context.Context, buf *bytes.Buffer) error {
 func (c *drmFD) enqueueEvent(pkt []byte) {
 	c.eventMu.Lock()
 	if len(c.events) < 256 {
-		cp := append([]byte(nil), pkt...)
+		cp := bytes.Clone(pkt)
 		c.events = append(c.events, cp)
 	}
 	c.eventMu.Unlock()

@@ -2,7 +2,9 @@
 package binfmt
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -74,8 +76,8 @@ func validRule(rule Rule, fixedFile *vfs.FileDescription) bool {
 
 func cloneRule(rule Rule) Rule {
 	clone := rule
-	clone.Pattern = append([]byte(nil), rule.Pattern...)
-	clone.Mask = append([]byte(nil), rule.Mask...)
+	clone.Pattern = bytes.Clone(rule.Pattern)
+	clone.Mask = bytes.Clone(rule.Mask)
 	return clone
 }
 
@@ -148,7 +150,7 @@ func (e *entry) rewrite(filename string, argv []string) *loader.BinaryFormatMatc
 		Interpreter:           rule.Interpreter,
 		OpenBinary:            rule.OpenBinary,
 		CredentialsFromBinary: rule.Credentials,
-		EnvAdd:                append([]string(nil), e.envAdd...),
+		EnvAdd:                slices.Clone(e.envAdd),
 	}
 	switch {
 	case rule.PreserveArgv0:
@@ -225,10 +227,7 @@ func (r *Registry) LookupID(id uint64) (RuleStatus, bool) {
 }
 
 func (e *entry) status() RuleStatus {
-	clone := e.rule
-	clone.Pattern = append([]byte(nil), clone.Pattern...)
-	clone.Mask = append([]byte(nil), clone.Mask...)
-	return RuleStatus{ID: e.id, Rule: clone, Enabled: e.enabled}
+	return RuleStatus{ID: e.id, Rule: cloneRule(e.rule), Enabled: e.enabled}
 }
 
 func (r *Registry) SetRuleEnabledID(id uint64, enabled bool) error {
@@ -247,7 +246,7 @@ func (r *Registry) RemoveID(ctx context.Context, id uint64) error {
 	r.mu.Lock()
 	for i, e := range r.entries {
 		if e.id == id {
-			r.entries = append(r.entries[:i], r.entries[i+1:]...)
+			r.entries = slices.Delete(r.entries, i, i+1)
 			r.mu.Unlock()
 			if e.file != nil {
 				e.file.DecRef(ctx)

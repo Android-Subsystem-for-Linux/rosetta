@@ -4,7 +4,7 @@ package boot
 
 import (
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -185,7 +185,7 @@ func TestDecorFSDirectorySnapshotsAreIndependent(t *testing.T) {
 				}
 				return nil
 			}))
-			sort.Strings(names)
+			slices.Sort(names)
 			if err != nil || strings.Join(names, ",") != want {
 				t.Fatalf("directory entries: got=%v want=%q err=%v", names, want, err)
 			}

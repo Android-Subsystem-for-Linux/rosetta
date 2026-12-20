@@ -97,7 +97,7 @@ func (*gemObject) MappedName(context.Context) string { return "dmabuf" }
 func (o *gemObject) InodeID() uint64                 { return uint64(o.resHandle) }
 
 func newGemObject(resHandle uint32, size uint64, blobMem uint32, hostFD int, isDmaBuf bool) (*gemObject, error) {
-	aligned, ok := pageRoundUp(size)
+	aligned, ok := hostdev.PageRoundUp(size)
 	if !ok {
 		_ = unix.Close(hostFD)
 		return nil, linuxerr.EINVAL
@@ -117,7 +117,7 @@ func newGemObject(resHandle uint32, size uint64, blobMem uint32, hostFD int, isD
 }
 
 func newDumbGemObject(size uint64) (*gemObject, error) {
-	aligned, ok := pageRoundUp(size)
+	aligned, ok := hostdev.PageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
@@ -139,7 +139,7 @@ func newDumbGemObject(size uint64) (*gemObject, error) {
 
 func newExternalGemObject(ext hostdev.ExternalDmaBuf) (*gemObject, error) {
 	size := ext.ExternalSize()
-	aligned, ok := pageRoundUp(size)
+	aligned, ok := hostdev.PageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}

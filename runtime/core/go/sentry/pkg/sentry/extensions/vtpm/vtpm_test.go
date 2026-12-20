@@ -3,18 +3,12 @@
 package vtpm
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/godbus/dbus/v5"
@@ -139,63 +133,6 @@ func buildHashSequenceStartCmd() []byte {
 	binary.BigEndian.PutUint16(buf[10:12], 0) // empty auth
 	binary.BigEndian.PutUint16(buf[12:14], uint16(tpm2.TPMAlgSHA256))
 	return buf[:]
-}
-
-func findInteropServerBinary() string {
-	const rel = "_main/runtime/tpm/rust/tpm_interop_server"
-	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
-		if base := os.Getenv(env); base != "" {
-			cand := filepath.Join(base, rel)
-			if _, err := os.Stat(cand); err == nil {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
-func startRustTpmInteropServer(t *testing.T, name string) string {
-	t.Helper()
-	bin := findInteropServerBinary()
-	if bin == "" {
-		t.Skip("tpm_interop_server runfile not available on this target")
-	}
-	sockPath := filepath.Join(dbusmock.ShortTempDir(t), name+".sock")
-	cmd := exec.Command(bin, sockPath)
-	cmd.Stderr = os.Stderr
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout pipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start tpm_interop_server: %v", err)
-	}
-	ready := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		if sc.Scan() {
-			ready <- sc.Text()
-		}
-		close(ready)
-	}()
-	t.Cleanup(func() {
-		_, _ = io.WriteString(stdin, "QUIT\n")
-		_ = stdin.Close()
-		_ = cmd.Wait()
-	})
-	select {
-	case line, ok := <-ready:
-		if !ok || strings.TrimSpace(line) != "READY" {
-			t.Fatalf("unexpected tpm_interop_server banner: %q (ok=%v)", line, ok)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for tpm_interop_server READY")
-	}
-	return sockPath
 }
 
 func TestSysfsLayout(t *testing.T) {
@@ -338,8 +275,9 @@ func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 }
 
 func TestRustTpmInteropCheckpointRestore(t *testing.T) {
-	sockA := startRustTpmInteropServer(t, "rust-tpm-a")
-	sockB := startRustTpmInteropServer(t, "rust-tpm-b")
+	const runfile = "_main/runtime/tpm/rust/tpm_interop_server"
+	sockA, _ := dbusmock.StartRustInteropServer(t, runfile, "rust-tpm-a")
+	sockB, _ := dbusmock.StartRustInteropServer(t, runfile, "rust-tpm-b")
 
 	devA := NewDevice(sockA)
 	devA.rmMajor = 253

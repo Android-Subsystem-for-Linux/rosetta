@@ -3,7 +3,10 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library")
 go_library(
     name = "dbusmock",
     testonly = True,
-    srcs = ["server.go"],
+    srcs = [
+        "interop.go",
+        "server.go",
+    ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
     target_compatible_with = select({
         "@platforms//os:linux": [],

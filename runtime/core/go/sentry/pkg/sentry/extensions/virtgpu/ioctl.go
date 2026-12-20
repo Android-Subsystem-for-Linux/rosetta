@@ -14,7 +14,7 @@ import (
 
 func (c *drmFD) ioctlGetParam(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuGetParam]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -28,7 +28,7 @@ func (c *drmFD) ioctlGetParam(ctx context.Context, io usermem.IO, addr hostarch.
 		return err
 	}
 	var val uint64
-	switch u64At(buf[:], 0) {
+	switch hostdev.U64At(buf[:], 0) {
 	case virtgpuParam3DFeatures:
 		if mask != 0 {
 			val = 1
@@ -44,19 +44,19 @@ func (c *drmFD) ioctlGetParam(ctx context.Context, io usermem.IO, addr hostarch.
 		return linuxerr.EINVAL
 	}
 	var out [8]byte
-	put64(out[:], 0, val)
-	_, err = io.CopyOut(ctx, hostarch.Addr(u64At(buf[:], 8)), out[:], usermem.IOOpts{})
+	hostdev.Put64(out[:], 0, val)
+	_, err = io.CopyOut(ctx, hostarch.Addr(hostdev.U64At(buf[:], 8)), out[:], usermem.IOOpts{})
 	return err
 }
 
 func (c *drmFD) ioctlGetCaps(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuGetCaps]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	capID := u32At(buf[:], 0)
-	dstAddr := hostarch.Addr(u64At(buf[:], 8))
-	dstSize := u32At(buf[:], 16)
+	capID := hostdev.U32At(buf[:], 0)
+	dstAddr := hostarch.Addr(hostdev.U64At(buf[:], 8))
+	dstSize := hostdev.U32At(buf[:], 16)
 	if dstSize == 0 {
 		return nil
 	}
@@ -84,14 +84,14 @@ func (c *drmFD) ioctlGetCaps(ctx context.Context, io usermem.IO, addr hostarch.A
 
 func (c *drmFD) ioctlContextInit(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuContextInit]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	numParams := u32At(buf[:], 0)
+	numParams := hostdev.U32At(buf[:], 0)
 	if numParams > 64 {
 		return linuxerr.EINVAL
 	}
-	capsetID, debugName, err := readContextInitParams(ctx, io, hostarch.Addr(u64At(buf[:], 8)), int(numParams))
+	capsetID, debugName, err := readContextInitParams(ctx, io, hostarch.Addr(hostdev.U64At(buf[:], 8)), int(numParams))
 	if err != nil {
 		return err
 	}
@@ -132,13 +132,13 @@ func readContextInitParams(ctx context.Context, io usermem.IO, addr hostarch.Add
 	}
 	for i := range numParams {
 		off := i * sizeVirtgpuCtxSetParam
-		switch u64At(raw, off) {
+		switch hostdev.U64At(raw, off) {
 		case virtgpuCtxParamCapsetID:
-			capsetID = uint32(u64At(raw, off+8))
+			capsetID = uint32(hostdev.U64At(raw, off+8))
 		case virtgpuCtxParamNumRings:
 			// Accepted; host Kumquat handles ring_idx per submit.
 		case virtgpuCtxParamDebugName:
-			if namePtr := u64At(raw, off+8); namePtr != 0 {
+			if namePtr := hostdev.U64At(raw, off+8); namePtr != 0 {
 				var nameBuf [64]byte
 				n, _ := io.CopyIn(ctx, hostarch.Addr(namePtr), nameBuf[:], usermem.IOOpts{})
 				for j := range n {
@@ -158,10 +158,10 @@ func readContextInitParams(ctx context.Context, io usermem.IO, addr hostarch.Add
 
 func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuResourceCreate]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	size := u32At(buf[:], 48)
+	size := hostdev.U32At(buf[:], 48)
 	if size == 0 {
 		return linuxerr.EINVAL
 	}
@@ -176,18 +176,18 @@ func (c *drmFD) ioctlResourceCreate(ctx context.Context, io usermem.IO, addr hos
 		return err
 	}
 	resID, memfd, err := conn.resourceCreate3D(resourceCreate3DArgs{
-		target:    u32At(buf[:], 0),
-		format:    u32At(buf[:], 4),
-		bind:      u32At(buf[:], 8),
-		width:     u32At(buf[:], 12),
-		height:    u32At(buf[:], 16),
-		depth:     u32At(buf[:], 20),
-		arraySize: u32At(buf[:], 24),
-		lastLevel: u32At(buf[:], 28),
-		nrSamples: u32At(buf[:], 32),
-		flags:     u32At(buf[:], 36),
+		target:    hostdev.U32At(buf[:], 0),
+		format:    hostdev.U32At(buf[:], 4),
+		bind:      hostdev.U32At(buf[:], 8),
+		width:     hostdev.U32At(buf[:], 12),
+		height:    hostdev.U32At(buf[:], 16),
+		depth:     hostdev.U32At(buf[:], 20),
+		arraySize: hostdev.U32At(buf[:], 24),
+		lastLevel: hostdev.U32At(buf[:], 28),
+		nrSamples: hostdev.U32At(buf[:], 32),
+		flags:     hostdev.U32At(buf[:], 36),
 		size:      size,
-		stride:    u32At(buf[:], 52),
+		stride:    hostdev.U32At(buf[:], 52),
 		ctxID:     ctxID,
 	})
 	if err != nil {
@@ -216,9 +216,9 @@ func (c *drmFD) finishResourceCreateLocked(
 		return err
 	}
 	boHandle := c.allocHandleLocked(obj, true, ctxID)
-	put32(buf, handleOff, boHandle)
-	put32(buf, resOff, resID)
-	if err := copyOutStruct(ctx, io, addr, buf, usize); err != nil {
+	hostdev.Put32(buf, handleOff, boHandle)
+	hostdev.Put32(buf, resOff, resID)
+	if err := hostdev.CopyOutStruct(ctx, io, addr, buf, usize); err != nil {
 		delete(c.handles, boHandle)
 		_ = conn.ctxDetachResource(ctxID, resID)
 		obj.decRef()
@@ -229,15 +229,15 @@ func (c *drmFD) finishResourceCreateLocked(
 
 func (c *drmFD) ioctlResourceCreateBlob(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuResourceCreateBlob]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	blobMem := u32At(buf[:], 0)
-	blobFlags := u32At(buf[:], 4)
-	size := u64At(buf[:], 16)
-	cmdSize := u32At(buf[:], 28)
-	cmdPtr := hostarch.Addr(u64At(buf[:], 32))
-	blobID := u64At(buf[:], 40)
+	blobMem := hostdev.U32At(buf[:], 0)
+	blobFlags := hostdev.U32At(buf[:], 4)
+	size := hostdev.U64At(buf[:], 16)
+	cmdSize := hostdev.U32At(buf[:], 28)
+	cmdPtr := hostarch.Addr(hostdev.U64At(buf[:], 32))
+	blobID := hostdev.U64At(buf[:], 40)
 	if blobMem == 0 || size == 0 {
 		return linuxerr.EINVAL
 	}
@@ -299,44 +299,44 @@ func (c *drmFD) ioctlResourceCreateBlob(ctx context.Context, io usermem.IO, addr
 
 func (c *drmFD) ioctlResourceInfo(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuResourceInfo]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	boHandle := u32At(buf[:], 0)
+	boHandle := hostdev.U32At(buf[:], 0)
 	c.mu.Lock()
 	entry, ok := c.handles[boHandle]
 	c.mu.Unlock()
 	if !ok {
 		return linuxerr.ENOENT
 	}
-	put32(buf[:], 4, entry.obj.resHandle)
-	put32(buf[:], 8, uint32(entry.obj.size))
-	put32(buf[:], 12, entry.obj.blobMem)
-	return copyOutStruct(ctx, io, addr, buf[:], usize)
+	hostdev.Put32(buf[:], 4, entry.obj.resHandle)
+	hostdev.Put32(buf[:], 8, uint32(entry.obj.size))
+	hostdev.Put32(buf[:], 12, entry.obj.blobMem)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], usize)
 }
 
 func (c *drmFD) ioctlMap(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuMap]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	boHandle := u32At(buf[:], 8)
+	boHandle := hostdev.U32At(buf[:], 8)
 	c.mu.Lock()
 	entry, ok := c.handles[boHandle]
 	c.mu.Unlock()
 	if !ok {
 		return linuxerr.ENOENT
 	}
-	put64(buf[:], 0, entry.mmapOffset)
-	return copyOutStruct(ctx, io, addr, buf[:], usize)
+	hostdev.Put64(buf[:], 0, entry.mmapOffset)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], usize)
 }
 
 func (c *drmFD) ioctlTransfer(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int, cmdType uint32) error {
 	var buf [sizeVirtgpuTransfer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	boHandle := u32At(buf[:], 0)
+	boHandle := hostdev.U32At(buf[:], 0)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.handles[boHandle]
@@ -361,16 +361,16 @@ func (c *drmFD) ioctlTransfer(ctx context.Context, io usermem.IO, addr hostarch.
 	defer fence.DecRef()
 
 	args := transfer3DArgs{
-		x:           u32At(buf[:], 4),
-		y:           u32At(buf[:], 8),
-		z:           u32At(buf[:], 12),
-		w:           u32At(buf[:], 16),
-		h:           u32At(buf[:], 20),
-		d:           u32At(buf[:], 24),
-		level:       u32At(buf[:], 28),
-		offset:      uint64(u32At(buf[:], 32)),
-		stride:      u32At(buf[:], 36),
-		layerStride: u32At(buf[:], 40),
+		x:           hostdev.U32At(buf[:], 4),
+		y:           hostdev.U32At(buf[:], 8),
+		z:           hostdev.U32At(buf[:], 12),
+		w:           hostdev.U32At(buf[:], 16),
+		h:           hostdev.U32At(buf[:], 20),
+		d:           hostdev.U32At(buf[:], 24),
+		level:       hostdev.U32At(buf[:], 28),
+		offset:      uint64(hostdev.U32At(buf[:], 32)),
+		stride:      hostdev.U32At(buf[:], 36),
+		layerStride: hostdev.U32At(buf[:], 40),
 		ctxID:       entry.attachedCtx,
 		resID:       entry.obj.resHandle,
 	}
@@ -383,11 +383,11 @@ func (c *drmFD) ioctlTransfer(ctx context.Context, io usermem.IO, addr hostarch.
 
 func (c *drmFD) ioctlWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuWait]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	boHandle := u32At(buf[:], 0)
-	flags := u32At(buf[:], 4)
+	boHandle := hostdev.U32At(buf[:], 0)
+	flags := hostdev.U32At(buf[:], 4)
 	if flags&^(virtgpuWaitNoWait|virtgpuWaitAsgEvent) != 0 {
 		return linuxerr.EINVAL
 	}

@@ -36,11 +36,16 @@ func TestBuildUeventPayloads(t *testing.T) {
 	if magic := binary.BigEndian.Uint32(uMsg[8:12]); magic != udevMonitorMagic {
 		t.Fatalf("magic = %#x, want %#x", magic, udevMonitorMagic)
 	}
-	if got := binary.BigEndian.Uint32(uMsg[24:28]); got != murmurHash2("bluetooth") {
-		t.Fatalf("subsystem hash = %#x, want %#x", got, murmurHash2("bluetooth"))
+	// MurmurHash2 (seed=0, m=0x5bd1e995, r=24) golden values matching libudev.
+	const (
+		wantBluetoothHash = uint32(0xb1f01bbd)
+		wantHostHash      = uint32(0x5e9ea728)
+	)
+	if got := binary.BigEndian.Uint32(uMsg[24:28]); got != wantBluetoothHash {
+		t.Fatalf("subsystem hash = %#x, want %#x", got, wantBluetoothHash)
 	}
-	if got := binary.BigEndian.Uint32(uMsg[28:32]); got != murmurHash2("host") {
-		t.Fatalf("devtype hash = %#x, want %#x", got, murmurHash2("host"))
+	if got := binary.BigEndian.Uint32(uMsg[28:32]); got != wantHostHash {
+		t.Fatalf("devtype hash = %#x, want %#x", got, wantHostHash)
 	}
 	if !bytes.Contains(uMsg[udevMonitorHeaderSize:], []byte("TAGS=:systemd:\x00")) {
 		t.Fatalf("missing udev tags in payload: %q", uMsg[udevMonitorHeaderSize:])

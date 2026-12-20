@@ -89,10 +89,10 @@ func (c *kmsClient) onMessage(sc *hostdev.SeqpacketClient, pkt []byte, fds []int
 		hostdev.CloseFDs(fds)
 		return
 	}
-	op := u32At(pkt, kmsHdrOffOp)
-	reqID := u32At(pkt, kmsHdrOffReqID)
-	flags := u32At(pkt, kmsHdrOffFlags)
-	pLen := int(u32At(pkt, kmsHdrOffPayloadLen))
+	op := hostdev.U32At(pkt, kmsHdrOffOp)
+	reqID := hostdev.U32At(pkt, kmsHdrOffReqID)
+	flags := hostdev.U32At(pkt, kmsHdrOffFlags)
+	pLen := int(hostdev.U32At(pkt, kmsHdrOffPayloadLen))
 	if kmsWireHeaderSize+pLen > len(pkt) {
 		hostdev.CloseFDs(fds)
 		return
@@ -131,9 +131,9 @@ func (c *kmsClient) dispatchEvent(op uint32, payload []byte, fds []int) {
 			hostdev.CloseFDs(fds[1:])
 		}
 		c.handler.onFlipComplete(
-			u64At(payload, kmsFlipOffCommitID),
-			u64At(payload, kmsFlipOffSeq),
-			int64(u64At(payload, kmsFlipOffTsNs)),
+			hostdev.U64At(payload, kmsFlipOffCommitID),
+			hostdev.U64At(payload, kmsFlipOffSeq),
+			int64(hostdev.U64At(payload, kmsFlipOffTsNs)),
 			presentFD,
 		)
 	case kmsEventVBlank:
@@ -141,7 +141,7 @@ func (c *kmsClient) dispatchEvent(op uint32, payload []byte, fds []int) {
 		if len(payload) < kmsWireVBlankEventSize {
 			return
 		}
-		c.handler.onVBlank(u64At(payload, kmsVBlankOffSeq), int64(u64At(payload, kmsVBlankOffTsNs)))
+		c.handler.onVBlank(hostdev.U64At(payload, kmsVBlankOffSeq), int64(hostdev.U64At(payload, kmsVBlankOffTsNs)))
 	default:
 		hostdev.CloseFDs(fds)
 	}
@@ -149,8 +149,8 @@ func (c *kmsClient) dispatchEvent(op uint32, payload []byte, fds []int) {
 
 func (c *kmsClient) call(op uint32, payload []byte, fds ...int) (hostdev.SeqpacketReply, error) {
 	pkt := make([]byte, kmsWireHeaderSize+len(payload))
-	put32(pkt, kmsHdrOffOp, op)
-	put32(pkt, kmsHdrOffPayloadLen, uint32(len(payload)))
+	hostdev.Put32(pkt, kmsHdrOffOp, op)
+	hostdev.Put32(pkt, kmsHdrOffPayloadLen, uint32(len(payload)))
 	copy(pkt[kmsWireHeaderSize:], payload)
 	return c.conn.Call(pkt, kmsHdrOffReqID, fds...)
 }
@@ -165,25 +165,25 @@ func decodeDisplayInfo(payload []byte) (kmsDisplayInfo, bool) {
 	if len(payload) < kmsWireDisplayInfoHdr {
 		return kmsDisplayInfo{}, false
 	}
-	numFmt := int(u32At(payload, kmsDisplayOffNumFormats))
+	numFmt := int(hostdev.U32At(payload, kmsDisplayOffNumFormats))
 	if numFmt > kmsWireMaxFormats || len(payload) < kmsWireDisplayInfoHdr+numFmt*4 {
 		return kmsDisplayInfo{}, false
 	}
 	fmts := make([]uint32, numFmt)
 	for i := range numFmt {
-		fmts[i] = u32At(payload, kmsWireDisplayInfoHdr+i*4)
+		fmts[i] = hostdev.U32At(payload, kmsWireDisplayInfoHdr+i*4)
 	}
 	if len(fmts) == 0 {
 		fmts = defaultPrimaryFormats()
 	}
-	flags := u32At(payload, kmsDisplayOffFlags)
+	flags := hostdev.U32At(payload, kmsDisplayOffFlags)
 	return kmsDisplayInfo{
-		width:               u32At(payload, kmsDisplayOffWidth),
-		height:              u32At(payload, kmsDisplayOffHeight),
-		refreshMHz:          u32At(payload, kmsDisplayOffRefreshMHz),
-		mmWidth:             u32At(payload, kmsDisplayOffMMWidth),
-		mmHeight:            u32At(payload, kmsDisplayOffMMHeight),
-		generation:          u32At(payload, kmsDisplayOffGeneration),
+		width:               hostdev.U32At(payload, kmsDisplayOffWidth),
+		height:              hostdev.U32At(payload, kmsDisplayOffHeight),
+		refreshMHz:          hostdev.U32At(payload, kmsDisplayOffRefreshMHz),
+		mmWidth:             hostdev.U32At(payload, kmsDisplayOffMMWidth),
+		mmHeight:            hostdev.U32At(payload, kmsDisplayOffMMHeight),
+		generation:          hostdev.U32At(payload, kmsDisplayOffGeneration),
 		attached:            flags&kmsDisplayFlagAttached != 0,
 		outputManagerActive: flags&kmsDisplayFlagOutputMgrActive != 0,
 		formats:             fmts,
@@ -205,15 +205,15 @@ func (c *kmsClient) getDisplayInfo() (kmsDisplayInfo, error) {
 
 func (c *kmsClient) addFB(fbID, bufKind, resHandle, width, height, fourccVal, pitch, offset uint32, modifier uint64, memFD int) error {
 	var body [kmsWireAddFBSize]byte
-	put32(body[:], kmsAddFBOffFBID, fbID)
-	put32(body[:], kmsAddFBOffBufKind, bufKind)
-	put32(body[:], kmsAddFBOffResHandle, resHandle)
-	put32(body[:], kmsAddFBOffWidth, width)
-	put32(body[:], kmsAddFBOffHeight, height)
-	put32(body[:], kmsAddFBOffFourcc, fourccVal)
-	put32(body[:], kmsAddFBOffPitch, pitch)
-	put32(body[:], kmsAddFBOffOffset, offset)
-	put64(body[:], kmsAddFBOffModifier, modifier)
+	hostdev.Put32(body[:], kmsAddFBOffFBID, fbID)
+	hostdev.Put32(body[:], kmsAddFBOffBufKind, bufKind)
+	hostdev.Put32(body[:], kmsAddFBOffResHandle, resHandle)
+	hostdev.Put32(body[:], kmsAddFBOffWidth, width)
+	hostdev.Put32(body[:], kmsAddFBOffHeight, height)
+	hostdev.Put32(body[:], kmsAddFBOffFourcc, fourccVal)
+	hostdev.Put32(body[:], kmsAddFBOffPitch, pitch)
+	hostdev.Put32(body[:], kmsAddFBOffOffset, offset)
+	hostdev.Put64(body[:], kmsAddFBOffModifier, modifier)
 	if memFD >= 0 {
 		return c.callDiscard(kmsOpAddFB, body[:], memFD)
 	}
@@ -222,7 +222,7 @@ func (c *kmsClient) addFB(fbID, bufKind, resHandle, width, height, fourccVal, pi
 
 func (c *kmsClient) rmFB(fbID uint32) error {
 	var body [4]byte
-	put32(body[:], 0, fbID)
+	hostdev.Put32(body[:], 0, fbID)
 	return c.callDiscard(kmsOpRmFB, body[:])
 }
 
@@ -232,40 +232,40 @@ func (c *kmsClient) atomicCommit(commitID uint64, active bool, flags uint32, pla
 		totalRects += len(p.damage)
 	}
 	body := make([]byte, kmsWireCommitHdr+len(planes)*kmsWirePlaneSize+totalRects*kmsWireRectSize)
-	put64(body, kmsCommitOffCommitID, commitID)
+	hostdev.Put64(body, kmsCommitOffCommitID, commitID)
 	if active {
-		put32(body, kmsCommitOffActive, 1)
+		hostdev.Put32(body, kmsCommitOffActive, 1)
 	}
-	put32(body, kmsCommitOffFlags, flags)
-	put32(body, kmsCommitOffNumPlanes, uint32(len(planes)))
-	put32(body, kmsCommitOffTotalRects, uint32(totalRects))
+	hostdev.Put32(body, kmsCommitOffFlags, flags)
+	hostdev.Put32(body, kmsCommitOffNumPlanes, uint32(len(planes)))
+	hostdev.Put32(body, kmsCommitOffTotalRects, uint32(totalRects))
 
 	off := kmsWireCommitHdr
 	for _, p := range planes {
-		put32(body, off+kmsPlaneOffIdx, p.planeIdx)
-		put32(body, off+kmsPlaneOffFBID, p.fbID)
-		put32(body, off+kmsPlaneOffSrcX, p.srcX)
-		put32(body, off+kmsPlaneOffSrcY, p.srcY)
-		put32(body, off+kmsPlaneOffSrcW, p.srcW)
-		put32(body, off+kmsPlaneOffSrcH, p.srcH)
-		put32(body, off+kmsPlaneOffCrtcX, uint32(p.crtcX))
-		put32(body, off+kmsPlaneOffCrtcY, uint32(p.crtcY))
-		put32(body, off+kmsPlaneOffCrtcW, p.crtcW)
-		put32(body, off+kmsPlaneOffCrtcH, p.crtcH)
-		put32(body, off+kmsPlaneOffHotspotX, uint32(p.hotspotX))
-		put32(body, off+kmsPlaneOffHotspotY, uint32(p.hotspotY))
-		put32(body, off+kmsPlaneOffAlpha, p.alpha)
-		put32(body, off+kmsPlaneOffBlendMode, p.blendMode)
-		put32(body, off+kmsPlaneOffFenceIdx, uint32(p.fenceIdx))
-		put32(body, off+kmsPlaneOffDamageCount, uint32(len(p.damage)))
+		hostdev.Put32(body, off+kmsPlaneOffIdx, p.planeIdx)
+		hostdev.Put32(body, off+kmsPlaneOffFBID, p.fbID)
+		hostdev.Put32(body, off+kmsPlaneOffSrcX, p.srcX)
+		hostdev.Put32(body, off+kmsPlaneOffSrcY, p.srcY)
+		hostdev.Put32(body, off+kmsPlaneOffSrcW, p.srcW)
+		hostdev.Put32(body, off+kmsPlaneOffSrcH, p.srcH)
+		hostdev.Put32(body, off+kmsPlaneOffCrtcX, uint32(p.crtcX))
+		hostdev.Put32(body, off+kmsPlaneOffCrtcY, uint32(p.crtcY))
+		hostdev.Put32(body, off+kmsPlaneOffCrtcW, p.crtcW)
+		hostdev.Put32(body, off+kmsPlaneOffCrtcH, p.crtcH)
+		hostdev.Put32(body, off+kmsPlaneOffHotspotX, uint32(p.hotspotX))
+		hostdev.Put32(body, off+kmsPlaneOffHotspotY, uint32(p.hotspotY))
+		hostdev.Put32(body, off+kmsPlaneOffAlpha, p.alpha)
+		hostdev.Put32(body, off+kmsPlaneOffBlendMode, p.blendMode)
+		hostdev.Put32(body, off+kmsPlaneOffFenceIdx, uint32(p.fenceIdx))
+		hostdev.Put32(body, off+kmsPlaneOffDamageCount, uint32(len(p.damage)))
 		off += kmsWirePlaneSize
 	}
 	for _, p := range planes {
 		for _, r := range p.damage {
-			put32(body, off+kmsRectOffX1, uint32(r.x1))
-			put32(body, off+kmsRectOffY1, uint32(r.y1))
-			put32(body, off+kmsRectOffX2, uint32(r.x2))
-			put32(body, off+kmsRectOffY2, uint32(r.y2))
+			hostdev.Put32(body, off+kmsRectOffX1, uint32(r.x1))
+			hostdev.Put32(body, off+kmsRectOffY1, uint32(r.y1))
+			hostdev.Put32(body, off+kmsRectOffX2, uint32(r.x2))
+			hostdev.Put32(body, off+kmsRectOffY2, uint32(r.y2))
 			off += kmsWireRectSize
 		}
 	}
@@ -274,20 +274,20 @@ func (c *kmsClient) atomicCommit(commitID uint64, active bool, flags uint32, pla
 
 func (c *kmsClient) waitVBlank(targetSeq uint64) error {
 	var body [8]byte
-	put64(body[:], 0, targetSeq)
+	hostdev.Put64(body[:], 0, targetSeq)
 	return c.callDiscard(kmsOpWaitVBlank, body[:])
 }
 
 func (c *kmsClient) dirtyFB(fbID uint32, rects []kmsWireRect) error {
 	body := make([]byte, kmsWireDirtyFBHdr+len(rects)*kmsWireRectSize)
-	put32(body, 0, fbID)
-	put32(body, 4, uint32(len(rects)))
+	hostdev.Put32(body, 0, fbID)
+	hostdev.Put32(body, 4, uint32(len(rects)))
 	off := kmsWireDirtyFBHdr
 	for _, r := range rects {
-		put32(body, off+kmsRectOffX1, uint32(r.x1))
-		put32(body, off+kmsRectOffY1, uint32(r.y1))
-		put32(body, off+kmsRectOffX2, uint32(r.x2))
-		put32(body, off+kmsRectOffY2, uint32(r.y2))
+		hostdev.Put32(body, off+kmsRectOffX1, uint32(r.x1))
+		hostdev.Put32(body, off+kmsRectOffY1, uint32(r.y1))
+		hostdev.Put32(body, off+kmsRectOffX2, uint32(r.x2))
+		hostdev.Put32(body, off+kmsRectOffY2, uint32(r.y2))
 		off += kmsWireRectSize
 	}
 	return c.callDiscard(kmsOpDirtyFB, body)
@@ -302,7 +302,7 @@ func (c *kmsClient) attachAhbProducer(ctrlFD, sideFD int) (uint64, error) {
 	if len(resp.Data) < kmsWireAttachProducerRespSize {
 		return 0, linuxerr.EIO
 	}
-	return u64At(resp.Data, kmsAttachProdRespOffPeerChannelID), nil
+	return hostdev.U64At(resp.Data, kmsAttachProdRespOffPeerChannelID), nil
 }
 
 func (c *kmsClient) importExternalAhb(
@@ -311,14 +311,14 @@ func (c *kmsClient) importExternalAhb(
 	acquireFenceFD int,
 ) (uint32, error) {
 	var body [kmsWireImportAhbReqSize]byte
-	put64(body[:], kmsImportAhbOffPeerChannelID, peerChannelID)
-	put64(body[:], kmsImportAhbOffPoolID, poolID)
-	put64(body[:], kmsImportAhbOffBufID, bufID)
-	put64(body[:], kmsImportAhbOffGeneration, generation)
-	put32(body[:], kmsImportAhbOffWidth, width)
-	put32(body[:], kmsImportAhbOffHeight, height)
-	put32(body[:], kmsImportAhbOffFourcc, fourcc)
-	put32(body[:], kmsImportAhbOffExistingHandle, existingHandle)
+	hostdev.Put64(body[:], kmsImportAhbOffPeerChannelID, peerChannelID)
+	hostdev.Put64(body[:], kmsImportAhbOffPoolID, poolID)
+	hostdev.Put64(body[:], kmsImportAhbOffBufID, bufID)
+	hostdev.Put64(body[:], kmsImportAhbOffGeneration, generation)
+	hostdev.Put32(body[:], kmsImportAhbOffWidth, width)
+	hostdev.Put32(body[:], kmsImportAhbOffHeight, height)
+	hostdev.Put32(body[:], kmsImportAhbOffFourcc, fourcc)
+	hostdev.Put32(body[:], kmsImportAhbOffExistingHandle, existingHandle)
 
 	var (
 		resp hostdev.SeqpacketReply
@@ -336,7 +336,7 @@ func (c *kmsClient) importExternalAhb(
 	if len(resp.Data) < kmsWireImportAhbRespSize {
 		return 0, linuxerr.EIO
 	}
-	cbHandle := u32At(resp.Data, kmsImportAhbRespOffCbHandle)
+	cbHandle := hostdev.U32At(resp.Data, kmsImportAhbRespOffCbHandle)
 	if cbHandle == 0 {
 		return 0, linuxerr.EIO
 	}
@@ -345,7 +345,7 @@ func (c *kmsClient) importExternalAhb(
 
 func (c *kmsClient) releaseExternalAhb(resHandle uint32) error {
 	var body [kmsWireReleaseAhbReqSize]byte
-	put32(body[:], kmsReleaseAhbOffCbHandle, resHandle)
+	hostdev.Put32(body[:], kmsReleaseAhbOffCbHandle, resHandle)
 	return c.callDiscard(kmsOpReleaseExternalAhb, body[:])
 }
 
@@ -358,19 +358,19 @@ func (c *kmsClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
 	if len(resp.Data) < kmsWireAttachConsumerRespSize {
 		return 0, linuxerr.EIO
 	}
-	return u64At(resp.Data, kmsAttachConsRespOffPeerID), nil
+	return hostdev.U64At(resp.Data, kmsAttachConsRespOffPeerID), nil
 }
 
 func (c *kmsClient) exportColorBufferAhb(cbHandle uint32, peerID uint64, acquireFenceFD int) (hostdev.AhbLease, error) {
 	var body [kmsWireExportCbReqSize]byte
-	put64(body[:], kmsExportCbReqOffPeerID, peerID)
-	put32(body[:], kmsExportCbReqOffCbHandle, cbHandle)
+	hostdev.Put64(body[:], kmsExportCbReqOffPeerID, peerID)
+	hostdev.Put32(body[:], kmsExportCbReqOffCbHandle, cbHandle)
 	var (
 		resp hostdev.SeqpacketReply
 		err  error
 	)
 	if acquireFenceFD >= 0 {
-		put32(body[:], kmsExportCbReqOffHasFence, 1)
+		hostdev.Put32(body[:], kmsExportCbReqOffHasFence, 1)
 		resp, err = c.call(kmsOpExportColorBufferAhb, body[:], acquireFenceFD)
 	} else {
 		resp, err = c.call(kmsOpExportColorBufferAhb, body[:])
@@ -383,11 +383,11 @@ func (c *kmsClient) exportColorBufferAhb(cbHandle uint32, peerID uint64, acquire
 		return hostdev.AhbLease{}, linuxerr.EIO
 	}
 	return hostdev.AhbLease{
-		PoolID:     u64At(resp.Data, kmsExportCbRespOffPoolID),
-		BufID:      u64At(resp.Data, kmsExportCbRespOffBufID),
-		Generation: u64At(resp.Data, kmsExportCbRespOffGeneration),
-		Width:      u32At(resp.Data, kmsExportCbRespOffWidth),
-		Height:     u32At(resp.Data, kmsExportCbRespOffHeight),
-		FourCC:     u32At(resp.Data, kmsExportCbRespOffFourcc),
+		PoolID:     hostdev.U64At(resp.Data, kmsExportCbRespOffPoolID),
+		BufID:      hostdev.U64At(resp.Data, kmsExportCbRespOffBufID),
+		Generation: hostdev.U64At(resp.Data, kmsExportCbRespOffGeneration),
+		Width:      hostdev.U32At(resp.Data, kmsExportCbRespOffWidth),
+		Height:     hostdev.U32At(resp.Data, kmsExportCbRespOffHeight),
+		FourCC:     hostdev.U32At(resp.Data, kmsExportCbRespOffFourcc),
 	}, nil
 }

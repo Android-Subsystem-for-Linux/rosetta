@@ -262,11 +262,8 @@ func (t *Table) BeginMapping(sourceFD uint64) error {
 }
 
 // FinishMapping changes mapping references only after a successful syscall.
-func (t *Table) FinishMapping(start, length, sourceFD uint64, anonymous, success bool) {
-	var r *resource
-	if !anonymous {
-		r = t.bindings[sourceFD]
-	}
+func (t *Table) FinishMapping(start, length, sourceFD uint64, success bool) {
+	r := t.bindings[sourceFD]
 	if success {
 		t.removeRange(start, length)
 		if r != nil {

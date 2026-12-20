@@ -252,7 +252,7 @@ func (s *hciSocket) SetSockOpt(_ *kernel.Task, level, name int, opt []byte) *sys
 			s.ts = int32(binary.LittleEndian.Uint32(opt))
 			return nil
 		case hciOptFilter:
-			s.filter = append([]byte(nil), opt...)
+			s.filter = bytes.Clone(opt)
 			return nil
 		}
 	}

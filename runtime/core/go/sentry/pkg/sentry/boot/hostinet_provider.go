@@ -3,6 +3,7 @@
 package boot
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"maps"
@@ -131,7 +132,7 @@ func queryHostRoutesUnbound() ([]inet.Route, error) {
 		// ParseNetlinkMessage aliases the input slice; copy each datagram so
 		// subsequent Recvfrom calls (including the trailing NLMSG_DONE) never
 		// overwrite previously accumulated route payloads.
-		chunk := append([]byte(nil), buf[:n]...)
+		chunk := bytes.Clone(buf[:n])
 		msgs, err := syscall.ParseNetlinkMessage(chunk)
 		if err != nil {
 			return nil, err

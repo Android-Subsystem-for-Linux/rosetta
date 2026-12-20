@@ -190,14 +190,3 @@ func TestPressureScannerTracksLiveFDsAndHandlesClosedState(t *testing.T) {
 			notify, nextDelay, err, pressureMaxIdle)
 	}
 }
-
-func TestIsProcessUnavailableError(t *testing.T) {
-	for _, err := range []error{unix.ENOENT, unix.ESRCH, unix.EBADF, errLimitsEmpty} {
-		if !isProcessUnavailableError(err) {
-			t.Errorf("isProcessUnavailableError(%v) = false, want true", err)
-		}
-	}
-	if isProcessUnavailableError(unix.EIO) {
-		t.Error("isProcessUnavailableError(EIO) = true, want false")
-	}
-}

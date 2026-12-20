@@ -16,12 +16,12 @@ import (
 
 func (v *videoFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeRequestBuffers]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	count := min(u32At(buf[:], 0), maxQueueSlots)
-	bufType := u32At(buf[:], 4)
-	if u32At(buf[:], 8) != v4l2MemoryMmap {
+	count := min(hostdev.U32At(buf[:], 0), maxQueueSlots)
+	bufType := hostdev.U32At(buf[:], 4)
+	if hostdev.U32At(buf[:], 8) != v4l2MemoryMmap {
 		return linuxerr.EINVAL
 	}
 
@@ -37,9 +37,9 @@ func (v *videoFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch
 				return err
 			}
 		}
-		put32(buf[:], 0, uint32(len(v.outSlots)))
-		put32(buf[:], 12, v4l2BufCapSupportsMmap)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		hostdev.Put32(buf[:], 0, uint32(len(v.outSlots)))
+		hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap)
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	if isCaptureType(bufType) {
 		if v.streamingCap {
@@ -51,9 +51,9 @@ func (v *videoFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch
 				return err
 			}
 		}
-		put32(buf[:], 0, uint32(len(v.capSlots)))
-		put32(buf[:], 12, v4l2BufCapSupportsMmap)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		hostdev.Put32(buf[:], 0, uint32(len(v.capSlots)))
+		hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap)
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	return linuxerr.EINVAL
 }
@@ -84,7 +84,7 @@ func (v *videoFD) freeCaptureSlotsLocked(ctx context.Context) {
 }
 
 func (v *videoFD) allocOutputSlotsLocked(count uint32) error {
-	aligned, ok := pageRoundUp(uint64(max(v.outSizeImage, defaultOutBufSz)))
+	aligned, ok := hostdev.PageRoundUp(uint64(max(v.outSizeImage, defaultOutBufSz)))
 	if !ok {
 		return linuxerr.EINVAL
 	}
@@ -111,7 +111,7 @@ func (v *videoFD) allocOutputSlotsLocked(count uint32) error {
 }
 
 func (v *videoFD) allocCaptureSlotsLocked(count uint32) error {
-	aligned, ok := pageRoundUp(uint64(max(v.capSizeImage, calcFrameSize(v.capFourCC, v.capWidth, v.capHeight))))
+	aligned, ok := hostdev.PageRoundUp(uint64(max(v.capSizeImage, calcFrameSize(v.capFourCC, v.capWidth, v.capHeight))))
 	if !ok {
 		return linuxerr.EINVAL
 	}
@@ -140,11 +140,11 @@ func (v *videoFD) allocCaptureSlotsLocked(count uint32) error {
 
 func (v *videoFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	bufType := u32At(buf[:], 4)
+	idx := hostdev.U32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 4)
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -169,20 +169,20 @@ func (v *videoFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hostarc
 
 func (v *videoFD) ioctlQBuf(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	bufType := u32At(buf[:], 4)
-	if u32At(buf[:], offBufMemory) != v4l2MemoryMmap {
+	idx := hostdev.U32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 4)
+	if hostdev.U32At(buf[:], offBufMemory) != v4l2MemoryMmap {
 		return linuxerr.EINVAL
 	}
 	planes, err := readBufferPlanes(ctx, io, buf[:], bufType)
 	if err != nil {
 		return err
 	}
-	inFlags := u32At(buf[:], offBufFlags)
-	ptsUs := i64At(buf[:], offBufTimestamp)*1_000_000 + i64At(buf[:], offBufTimestamp+8)
+	inFlags := hostdev.U32At(buf[:], offBufFlags)
+	ptsUs := hostdev.I64At(buf[:], offBufTimestamp)*1_000_000 + hostdev.I64At(buf[:], offBufTimestamp+8)
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -307,10 +307,10 @@ func (v *videoFD) sendCaptureToHostLocked(ctx context.Context, s *captureSlot) e
 
 func (v *videoFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 4)
+	bufType := hostdev.U32At(buf[:], 4)
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -338,7 +338,7 @@ func (v *videoFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) 
 		if s.errStatus != 0 {
 			flags |= v4l2BufFlagError
 		}
-		put32(buf[:], 0, idx)
+		hostdev.Put32(buf[:], 0, idx)
 		return writeBufferOut(t, io, addr, buf[:], bufType, s.bytesUsed, uint32(s.length), uint32(s.mmapOffset), flags, s.ptsUs, s.sequence)
 	}
 	if isCaptureType(bufType) {
@@ -373,7 +373,7 @@ func (v *videoFD) dqbufCaptureLocked(t *kernel.Task, io usermem.IO, addr hostarc
 				s.sentHost = false
 				v.lastBufSent = true
 				flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, false, false) | v4l2BufFlagLast
-				put32(buf, 0, s.index)
+				hostdev.Put32(buf, 0, s.index)
 				return writeBufferOut(t, io, addr, buf, bufType, 0, uint32(s.length), uint32(s.mmapOffset), flags, 0, v.capSeq)
 			}
 		}
@@ -392,16 +392,16 @@ func (v *videoFD) dqbufCaptureLocked(t *kernel.Task, io usermem.IO, addr hostarc
 		flags |= v4l2BufFlagLast
 		v.lastBufSent = true
 	}
-	put32(buf, 0, idx)
+	hostdev.Put32(buf, 0, idx)
 	return writeBufferOut(t, io, addr, buf, bufType, s.bytesUsed, uint32(s.length), uint32(s.mmapOffset), flags, s.ptsUs, s.sequence)
 }
 
 func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [4]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -465,10 +465,10 @@ func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarc
 
 func (v *videoFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [4]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 
 	v.mu.Lock()
 	if isOutputType(bufType) {
@@ -516,13 +516,13 @@ func (v *videoFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr hostar
 
 func (v *videoFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeExportBuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
-	idx := u32At(buf[:], 4)
-	plane := u32At(buf[:], 8)
-	flags := u32At(buf[:], 12)
+	bufType := hostdev.U32At(buf[:], 0)
+	idx := hostdev.U32At(buf[:], 4)
+	plane := hostdev.U32At(buf[:], 8)
+	flags := hostdev.U32At(buf[:], 12)
 	if !isCaptureType(bufType) || plane != 0 {
 		return linuxerr.EINVAL
 	}

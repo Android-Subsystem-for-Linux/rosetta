@@ -34,7 +34,7 @@ var (
 )
 
 func newMmapObject(inodeID, size uint64, backing *hostdev.FDBacking) (*mmapObject, error) {
-	aligned, ok := pageRoundUp(size)
+	aligned, ok := hostdev.PageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
@@ -51,7 +51,7 @@ func newMmapObject(inodeID, size uint64, backing *hostdev.FDBacking) (*mmapObjec
 }
 
 func allocMemfdMmapObject(name string, inodeID, size uint64) (*mmapObject, error) {
-	aligned, ok := pageRoundUp(size)
+	aligned, ok := hostdev.PageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
@@ -158,15 +158,15 @@ func (q *v4l2EventQueue) dqEvent(ctx context.Context, io usermem.IO, addr hostar
 	mu.Unlock()
 
 	var buf [sizeEvent]byte
-	put32(buf[:], 0, ev.evType)
+	hostdev.Put32(buf[:], 0, ev.evType)
 	if ev.evType == v4l2EventSourceChange {
-		put32(buf[:], offEventU, ev.changes)
+		hostdev.Put32(buf[:], offEventU, ev.changes)
 	}
-	put32(buf[:], offEventPending, pending)
-	put32(buf[:], offEventSequence, ev.sequence)
-	putI64(buf[:], offEventTime, ev.ts.Unix())
-	putI64(buf[:], offEventTime+8, int64(ev.ts.Nanosecond()))
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], offEventPending, pending)
+	hostdev.Put32(buf[:], offEventSequence, ev.sequence)
+	hostdev.PutI64(buf[:], offEventTime, ev.ts.Unix())
+	hostdev.PutI64(buf[:], offEventTime+8, int64(ev.ts.Nanosecond()))
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func waitForQueueReady(

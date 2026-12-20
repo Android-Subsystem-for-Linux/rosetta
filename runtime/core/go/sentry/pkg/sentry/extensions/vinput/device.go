@@ -3,6 +3,7 @@
 package vinput
 
 import (
+	"bytes"
 	"encoding/binary"
 	"sync"
 	"time"
@@ -297,7 +298,7 @@ func (c *evdevFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch
 		return 0, c.ioctlMTSlots(ctx, io, addr, size)
 	case nr == evNRKey:
 		c.dev.mu.Lock()
-		snap := append([]byte(nil), c.dev.keyState...)
+		snap := bytes.Clone(c.dev.keyState)
 		c.dev.mu.Unlock()
 		return copyOutBitmap(ctx, io, addr, size, snap)
 	case nr == evNRLed, nr == evNRSnd, nr == evNRSw:

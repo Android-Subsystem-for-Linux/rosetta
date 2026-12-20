@@ -3,13 +3,9 @@
 package v4l2
 
 import (
-	"bufio"
 	stdcontext "context"
 	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -193,31 +189,31 @@ func TestCameraLazyMetadataAndDeterministicRouting(t *testing.T) {
 		t.Fatalf("G_FMT invalid type err=%v, want EINVAL", err)
 	}
 	clear(buf[argOff : argOff+sizeFormat])
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlGFmt(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("G_FMT: %v", err)
 	}
-	if w, h := u32At(buf, argOff+offFormatFmt), u32At(buf, argOff+offFormatFmt+4); w != 1280 || h != 720 {
+	if w, h := hostdev.U32At(buf, argOff+offFormatFmt), hostdev.U32At(buf, argOff+offFormatFmt+4); w != 1280 || h != 720 {
 		t.Fatalf("default G_FMT = %dx%d, want 1280x720", w, h)
 	}
 
 	// ENUM_FRAMEINTERVALS for 1280x720 -> 1/60 at idx 0, 1/30 at idx 1.
 	clear(buf[argOff : argOff+sizeFrmIvalEnum])
-	put32(buf, argOff+4, pixFmtNV12)
-	put32(buf, argOff+8, 1280)
-	put32(buf, argOff+12, 720)
+	hostdev.Put32(buf, argOff+4, pixFmtNV12)
+	hostdev.Put32(buf, argOff+8, 1280)
+	hostdev.Put32(buf, argOff+12, 720)
 	if err := c.ioctlEnumFrameIntervals(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("ENUM_FRAMEINTERVALS: %v", err)
 	}
-	if u32At(buf, argOff+offFrmIvalU) != 1 || u32At(buf, argOff+offFrmIvalU+4) != 60 {
-		t.Fatalf("interval[0] = %d/%d, want 1/60", u32At(buf, argOff+offFrmIvalU), u32At(buf, argOff+offFrmIvalU+4))
+	if hostdev.U32At(buf, argOff+offFrmIvalU) != 1 || hostdev.U32At(buf, argOff+offFrmIvalU+4) != 60 {
+		t.Fatalf("interval[0] = %d/%d, want 1/60", hostdev.U32At(buf, argOff+offFrmIvalU), hostdev.U32At(buf, argOff+offFrmIvalU+4))
 	}
 
 	// REQBUFS(2) before STREAMON -> still zero new host connections.
 	clear(buf[argOff : argOff+sizeRequestBuffers])
-	put32(buf, argOff, 2)
-	put32(buf, argOff+4, v4l2BufTypeVideoCapture)
-	put32(buf, argOff+8, v4l2MemoryMmap)
+	hostdev.Put32(buf, argOff, 2)
+	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff+8, v4l2MemoryMmap)
 	if err := c.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("REQBUFS: %v", err)
 	}
@@ -238,7 +234,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 	defer slot0Ref.decRef(ctx)
 	camBuf := &cameraDmaBufFD{slot: slot0Ref}
 
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("STREAMON HW_AHB: %v", err)
 	}
@@ -264,7 +260,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 	}
 
 	// STREAMOFF immediately sends StopStream (0 ms stop).
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOff(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("STREAMOFF: %v", err)
 	}
@@ -275,7 +271,7 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 	// Mixed mmap + EXPBUF must route to CPU_MEMFD and expose CPUMemfdBacking on exported dma-buf.
 	c.hasExportedBuf = true
 	c.hasCPUMmap = true
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("STREAMON CPU_MEMFD: %v", err)
 	}
@@ -310,13 +306,13 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 	const argOff = 64
 
 	clear(buf[argOff : argOff+sizeRequestBuffers])
-	put32(buf, argOff, 2)
-	put32(buf, argOff+4, v4l2BufTypeVideoCapture)
-	put32(buf, argOff+8, v4l2MemoryMmap)
+	hostdev.Put32(buf, argOff, 2)
+	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff+8, v4l2MemoryMmap)
 	if err := c.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("REQBUFS: %v", err)
 	}
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); !linuxerr.Equals(linuxerr.EACCES, err) {
 		t.Fatalf("STREAMON denied err=%v, want EACCES", err)
 	}
@@ -329,7 +325,7 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 	srv.startErr = 0
 	srv.sendAsyncErr = unix.EACCES
 	srv.mu.Unlock()
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("STREAMON async err test: %v", err)
 	}
@@ -342,59 +338,8 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 	}
 }
 
-func findCameraInteropServerBinary() string {
-	const rel = "_main/runtime/camera/rust/camera_interop_server"
-	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
-		if base := os.Getenv(env); base != "" {
-			cand := filepath.Join(base, rel)
-			if _, err := os.Stat(cand); err == nil {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
 func TestRustCameraInteropEndToEnd(t *testing.T) {
-	bin := findCameraInteropServerBinary()
-	if bin == "" {
-		t.Skip("camera_interop_server runfile not available on this target")
-	}
-	sock := filepath.Join(dbusmock.ShortTempDir(t), "rust-cam.sock")
-	cmd := exec.Command(bin, sock)
-	cmd.Stderr = os.Stderr
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("stdin: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start camera_interop_server: %v", err)
-	}
-	ready := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		if sc.Scan() {
-			ready <- sc.Text()
-		}
-		close(ready)
-	}()
-	t.Cleanup(func() {
-		_, _ = io.WriteString(stdin, "QUIT\n")
-		_ = stdin.Close()
-		_ = cmd.Wait()
-	})
-	select {
-	case line, ok := <-ready:
-		if !ok || strings.TrimSpace(line) != "READY" {
-			t.Fatalf("unexpected banner: %q (ok=%v)", line, ok)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for camera_interop_server READY")
-	}
+	sock, stdin := dbusmock.StartRustInteropServer(t, "_main/runtime/camera/rust/camera_interop_server", "rust-cam")
 
 	infos, err := ProbeCameras(stdcontext.Background(), sock, nil)
 	if err != nil || len(infos) != 1 || infos[0].Name != "Interop Back Camera" || len(infos[0].Sizes) != 2 {
@@ -415,19 +360,19 @@ func TestRustCameraInteropEndToEnd(t *testing.T) {
 	const argOff = 64
 
 	clear(buf[argOff : argOff+sizeRequestBuffers])
-	put32(buf, argOff, 1)
-	put32(buf, argOff+4, v4l2BufTypeVideoCapture)
-	put32(buf, argOff+8, v4l2MemoryMmap)
+	hostdev.Put32(buf, argOff, 1)
+	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff+8, v4l2MemoryMmap)
 	if err := c.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("REQBUFS: %v", err)
 	}
-	put32(buf, argOff, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
 	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("STREAMON: %v", err)
 	}
 	clear(buf[argOff : argOff+sizeBuffer])
-	put32(buf, argOff+4, v4l2BufTypeVideoCapture)
-	put32(buf, argOff+offBufMemory, v4l2MemoryMmap)
+	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, argOff+offBufMemory, v4l2MemoryMmap)
 	if err := c.ioctlQBuf(ctx, mem, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("QBUF: %v", err)
 	}

@@ -15,11 +15,11 @@ import (
 
 func (c *cameraFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeRequestBuffers]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	count := min(u32At(buf[:], 0), maxQueueSlots)
-	if u32At(buf[:], 4) != v4l2BufTypeVideoCapture || u32At(buf[:], 8) != v4l2MemoryMmap {
+	count := min(hostdev.U32At(buf[:], 0), maxQueueSlots)
+	if hostdev.U32At(buf[:], 4) != v4l2BufTypeVideoCapture || hostdev.U32At(buf[:], 8) != v4l2MemoryMmap {
 		return linuxerr.EINVAL
 	}
 
@@ -30,7 +30,7 @@ func (c *cameraFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarc
 	}
 	c.freeSlotsLocked(ctx)
 	if count > 0 {
-		aligned, ok := pageRoundUp(uint64(max(c.sizeImage, calcFrameSize(c.fourcc, c.width, c.height))))
+		aligned, ok := hostdev.PageRoundUp(uint64(max(c.sizeImage, calcFrameSize(c.fourcc, c.width, c.height))))
 		if !ok {
 			return linuxerr.EINVAL
 		}
@@ -48,9 +48,9 @@ func (c *cameraFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarc
 		}
 		c.slots = slots
 	}
-	put32(buf[:], 0, uint32(len(c.slots)))
-	put32(buf[:], 12, v4l2BufCapSupportsMmap)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 0, uint32(len(c.slots)))
+	hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) freeSlotsLocked(ctx context.Context) {
@@ -72,11 +72,11 @@ func (c *cameraFD) freeSlotsLocked(ctx context.Context) {
 
 func (c *cameraFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	if u32At(buf[:], 4) != v4l2BufTypeVideoCapture {
+	idx := hostdev.U32At(buf[:], 0)
+	if hostdev.U32At(buf[:], 4) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
 	c.mu.Lock()
@@ -91,11 +91,11 @@ func (c *cameraFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hostar
 
 func (c *cameraFD) ioctlQBuf(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	if u32At(buf[:], 4) != v4l2BufTypeVideoCapture || u32At(buf[:], offBufMemory) != v4l2MemoryMmap {
+	idx := hostdev.U32At(buf[:], 0)
+	if hostdev.U32At(buf[:], 4) != v4l2BufTypeVideoCapture || hostdev.U32At(buf[:], offBufMemory) != v4l2MemoryMmap {
 		return linuxerr.EINVAL
 	}
 
@@ -144,10 +144,10 @@ func (c *cameraFD) sendSlotToHostLocked(s *cameraSlot) error {
 
 func (c *cameraFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 4) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 4) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
 
@@ -180,19 +180,19 @@ func (c *cameraFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr)
 		s.ref.updateFrame(s.poolID, s.bufID, s.generation, fenceFD, s.width, s.height, c.fourcc, uint64(max(s.bytesUsed, c.sizeImage)))
 	}
 	flags := slotStateFlags(v4l2BufFlagTimestampMonotonic, s.mapped, false, false)
-	put32(buf[:], 0, idx)
+	hostdev.Put32(buf[:], 0, idx)
 	return writeBufferOut(t, io, addr, buf[:], v4l2BufTypeVideoCapture, s.bytesUsed, uint32(s.length), uint32(s.mmapOffset), flags, s.timestampNs/1000, s.sequence)
 }
 
 func (c *cameraFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeExportBuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
-	idx := u32At(buf[:], 4)
-	plane := u32At(buf[:], 8)
-	flags := u32At(buf[:], 12)
+	bufType := hostdev.U32At(buf[:], 0)
+	idx := hostdev.U32At(buf[:], 4)
+	plane := hostdev.U32At(buf[:], 8)
+	flags := hostdev.U32At(buf[:], 12)
 	if bufType != v4l2BufTypeVideoCapture || plane != 0 {
 		return linuxerr.EINVAL
 	}
@@ -225,10 +225,10 @@ func (c *cameraFD) ioctlExpBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr
 
 func (c *cameraFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [4]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
 
@@ -353,10 +353,10 @@ func (c *cameraFD) startHostCamera(ctx context.Context, req camStartParams, slot
 
 func (c *cameraFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [4]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
 	client := c.stopStreamInternal(true)

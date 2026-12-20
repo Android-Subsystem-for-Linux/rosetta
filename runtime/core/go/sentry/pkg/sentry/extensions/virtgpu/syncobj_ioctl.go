@@ -37,10 +37,10 @@ func (c *drmFD) allocSyncobjHandleLocked(sobj *drmSyncobj) uint32 {
 
 func (c *drmFD) ioctlSyncobjCreate(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjCreate]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	flags := u32At(buf[:], 4)
+	flags := hostdev.U32At(buf[:], 4)
 	if flags&^uint32(drmSyncobjCreateSignaled) != 0 {
 		return linuxerr.EINVAL
 	}
@@ -64,8 +64,8 @@ func (c *drmFD) ioctlSyncobjCreate(ctx context.Context, io usermem.IO, addr host
 	handle := c.allocSyncobjHandleLocked(sobj)
 	c.mu.Unlock()
 
-	put32(buf[:], 0, handle)
-	if err := copyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
+	hostdev.Put32(buf[:], 0, handle)
+	if err := hostdev.CopyOutStruct(ctx, io, addr, buf[:], usize); err != nil {
 		c.mu.Lock()
 		if cur, ok := c.syncobjs[handle]; ok && cur == sobj {
 			delete(c.syncobjs, handle)
@@ -79,13 +79,13 @@ func (c *drmFD) ioctlSyncobjCreate(ctx context.Context, io usermem.IO, addr host
 
 func (c *drmFD) ioctlSyncobjDestroy(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjDestroy]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 4) != 0 {
+	if hostdev.U32At(buf[:], 4) != 0 {
 		return linuxerr.EINVAL
 	}
-	handle := u32At(buf[:], 0)
+	handle := hostdev.U32At(buf[:], 0)
 	c.mu.Lock()
 	sobj, ok := c.syncobjs[handle]
 	if ok {
@@ -101,14 +101,14 @@ func (c *drmFD) ioctlSyncobjDestroy(ctx context.Context, io usermem.IO, addr hos
 
 func (c *drmFD) ioctlSyncobjHandleToFD(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjHandle]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 12) != 0 {
+	if hostdev.U32At(buf[:], 12) != 0 {
 		return linuxerr.EINVAL
 	}
-	handle := u32At(buf[:], 0)
-	flags := u32At(buf[:], 4)
+	handle := hostdev.U32At(buf[:], 0)
+	flags := hostdev.U32At(buf[:], 4)
 	if flags&^uint32(drmSyncobjHandleToFDExportSyncFile) != 0 {
 		return linuxerr.EINVAL
 	}
@@ -164,15 +164,15 @@ func (c *drmFD) ioctlSyncobjHandleToFD(t *kernel.Task, io usermem.IO, addr hosta
 
 func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjHandle]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 12) != 0 {
+	if hostdev.U32At(buf[:], 12) != 0 {
 		return linuxerr.EINVAL
 	}
-	handle := u32At(buf[:], 0)
-	flags := u32At(buf[:], 4)
-	fdNum := int32(u32At(buf[:], 8))
+	handle := hostdev.U32At(buf[:], 0)
+	flags := hostdev.U32At(buf[:], 4)
+	fdNum := int32(hostdev.U32At(buf[:], 8))
 	if flags&^uint32(drmSyncobjFDToHandleImportSyncFile) != 0 {
 		return linuxerr.EINVAL
 	}
@@ -210,8 +210,8 @@ func (c *drmFD) ioctlSyncobjFDToHandle(t *kernel.Task, io usermem.IO, addr hosta
 	newHandle := c.allocSyncobjHandleLocked(sfd.sobj)
 	c.mu.Unlock()
 
-	put32(buf[:], 0, newHandle)
-	if err := copyOutStruct(t, io, addr, buf[:], usize); err != nil {
+	hostdev.Put32(buf[:], 0, newHandle)
+	if err := hostdev.CopyOutStruct(t, io, addr, buf[:], usize); err != nil {
 		c.mu.Lock()
 		if cur, ok := c.syncobjs[newHandle]; ok && cur == sfd.sobj {
 			delete(c.syncobjs, newHandle)
@@ -233,7 +233,7 @@ func readU32Array(ctx context.Context, io usermem.IO, addr hostarch.Addr, count 
 	}
 	out := make([]uint32, count)
 	for i := range int(count) {
-		out[i] = u32At(raw, i*4)
+		out[i] = hostdev.U32At(raw, i*4)
 	}
 	return out, nil
 }
@@ -248,7 +248,7 @@ func readU64Array(ctx context.Context, io usermem.IO, addr hostarch.Addr, count 
 	}
 	out := make([]uint64, count)
 	for i := range int(count) {
-		out[i] = u64At(raw, i*8)
+		out[i] = hostdev.U64At(raw, i*8)
 	}
 	return out, nil
 }
@@ -273,13 +273,13 @@ func (c *drmFD) forEachSyncobjArray(
 	fn func(conn *kumquatConn, sobj *drmSyncobj) error,
 ) error {
 	var buf [sizeDrmSyncobjArray]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 12) != 0 {
+	if hostdev.U32At(buf[:], 12) != 0 {
 		return linuxerr.EINVAL
 	}
-	handles, err := readU32Array(ctx, io, hostarch.Addr(u64At(buf[:], 0)), u32At(buf[:], 8))
+	handles, err := readU32Array(ctx, io, hostarch.Addr(hostdev.U64At(buf[:], 0)), hostdev.U32At(buf[:], 8))
 	if err != nil {
 		return err
 	}
@@ -315,18 +315,18 @@ func (c *drmFD) ioctlSyncobjSignal(ctx context.Context, io usermem.IO, addr host
 
 func (c *drmFD) ioctlSyncobjTimelineSignal(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjTimelineArray]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 20) != 0 {
+	if hostdev.U32At(buf[:], 20) != 0 {
 		return linuxerr.EINVAL
 	}
-	count := u32At(buf[:], 16)
-	handles, err := readU32Array(ctx, io, hostarch.Addr(u64At(buf[:], 0)), count)
+	count := hostdev.U32At(buf[:], 16)
+	handles, err := readU32Array(ctx, io, hostarch.Addr(hostdev.U64At(buf[:], 0)), count)
 	if err != nil {
 		return err
 	}
-	points, err := readU64Array(ctx, io, hostarch.Addr(u64At(buf[:], 8)), count)
+	points, err := readU64Array(ctx, io, hostarch.Addr(hostdev.U64At(buf[:], 8)), count)
 	if err != nil {
 		return err
 	}
@@ -350,15 +350,15 @@ func (c *drmFD) ioctlSyncobjTimelineSignal(ctx context.Context, io usermem.IO, a
 
 func (c *drmFD) ioctlSyncobjQuery(ctx context.Context, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjTimelineArray]byte
-	if err := copyInStruct(ctx, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	flags := u32At(buf[:], 20)
+	flags := hostdev.U32At(buf[:], 20)
 	if flags&^uint32(drmSyncobjQueryFlagsLastSubmitted) != 0 {
 		return linuxerr.EINVAL
 	}
-	count := u32At(buf[:], 16)
-	handles, err := readU32Array(ctx, io, hostarch.Addr(u64At(buf[:], 0)), count)
+	count := hostdev.U32At(buf[:], 16)
+	handles, err := readU32Array(ctx, io, hostarch.Addr(hostdev.U64At(buf[:], 0)), count)
 	if err != nil {
 		return err
 	}
@@ -382,25 +382,25 @@ func (c *drmFD) ioctlSyncobjQuery(ctx context.Context, io usermem.IO, addr hosta
 	lastSub := flags&drmSyncobjQueryFlagsLastSubmitted != 0
 	out := make([]byte, int(count)*8)
 	for i, sobj := range sobjs {
-		put64(out, i*8, sobj.query(lastSub))
+		hostdev.Put64(out, i*8, sobj.query(lastSub))
 	}
-	_, err = io.CopyOut(ctx, hostarch.Addr(u64At(buf[:], 8)), out, usermem.IOOpts{})
+	_, err = io.CopyOut(ctx, hostarch.Addr(hostdev.U64At(buf[:], 8)), out, usermem.IOOpts{})
 	return err
 }
 
 func (c *drmFD) ioctlSyncobjTransfer(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeDrmSyncobjTransfer]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	if u32At(buf[:], 28) != 0 {
+	if hostdev.U32At(buf[:], 28) != 0 {
 		return linuxerr.EINVAL
 	}
-	srcHandle := u32At(buf[:], 0)
-	dstHandle := u32At(buf[:], 4)
-	srcPoint := u64At(buf[:], 8)
-	dstPoint := u64At(buf[:], 16)
-	flags := u32At(buf[:], 24)
+	srcHandle := hostdev.U32At(buf[:], 0)
+	dstHandle := hostdev.U32At(buf[:], 4)
+	srcPoint := hostdev.U64At(buf[:], 8)
+	dstPoint := hostdev.U64At(buf[:], 16)
+	flags := hostdev.U32At(buf[:], 24)
 	if flags&^uint32(drmSyncobjWaitFlagsWaitForSubmit) != 0 {
 		return linuxerr.EINVAL
 	}

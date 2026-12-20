@@ -90,13 +90,13 @@ func TestFixedFDReadOnlyUpgradeAndStableReuse(t *testing.T) {
 		t.Fatal("permission was not captured from the duplicate")
 	}
 	old := f.confirm(table, update)
-	table.FinishMapping(4096, 4096, fd, false, true)
+	table.FinishMapping(4096, 4096, fd, true)
 	for i := uint64(2); i < 20; i++ {
 		stable, err := table.Prepare(source, int(fd), false)
 		if err != nil || stable != nil {
 			t.Fatalf("stable mapping repeated delivery: %v %+v", err, stable)
 		}
-		table.FinishMapping(i*4096, 4096, fd, false, true)
+		table.FinishMapping(i*4096, 4096, fd, true)
 	}
 	if table.mappings.Len() != 1 {
 		t.Fatal("adjacent mappings of one resource were not coalesced")
@@ -112,7 +112,7 @@ func TestFixedFDReadOnlyUpgradeAndStableReuse(t *testing.T) {
 		t.Fatal("same-number upgrade was missed")
 	}
 	fresh := f.confirm(table, update)
-	table.FinishMapping(20*4096, 4096, fd, false, true)
+	table.FinishMapping(20*4096, 4096, fd, true)
 	if _, err := unix.Mmap(int(old.Fd()), 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED); !errors.Is(err, unix.EACCES) {
 		t.Fatalf("old read-only description was replaced: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestFDReuseAcrossSourceObjects(t *testing.T) {
 	}
 	oldID := update.resource.id
 	view := f.confirm(table, update)
-	table.FinishMapping(4096, 4096, uint64(fd), false, false)
+	table.FinishMapping(4096, 4096, uint64(fd), false)
 	if err := old.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestFDReuseAcrossSourceObjects(t *testing.T) {
 		t.Fatal("recycled number reused the old identity")
 	}
 	newView := f.confirm(table, update)
-	table.FinishMapping(4096, 4096, uint64(fd), false, true)
+	table.FinishMapping(4096, 4096, uint64(fd), true)
 	for file, expected := range map[*os.File]string{view: "old", newView: "fresh"} {
 		data := make([]byte, len(expected))
 		if _, err := file.ReadAt(data, 0); err != nil || string(data) != expected {
@@ -188,7 +188,7 @@ func TestMappingReplacementFailureAndPartialUnmap(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.confirm(table, update)
-	table.FinishMapping(4096, 4*4096, uint64(a.Fd()), false, true)
+	table.FinishMapping(4096, 4*4096, uint64(a.Fd()), true)
 	ra := table.bindings[uint64(a.Fd())]
 	table.Unmap(2*4096, 4096)
 	if ra.bytes != 3*4096 || table.mappings.Len() != 2 {
@@ -197,7 +197,7 @@ func TestMappingReplacementFailureAndPartialUnmap(t *testing.T) {
 	if err := table.BeginMapping(uint64(a.Fd())); err != nil {
 		t.Fatal(err)
 	}
-	table.FinishMapping(2*4096, 4096, uint64(a.Fd()), false, true)
+	table.FinishMapping(2*4096, 4096, uint64(a.Fd()), true)
 	if ra.bytes != 4*4096 || table.mappings.Len() != 1 {
 		t.Fatal("filling a gap did not merge both neighboring references")
 	}
@@ -208,7 +208,7 @@ func TestMappingReplacementFailureAndPartialUnmap(t *testing.T) {
 	}
 	f.confirm(table, update)
 	rb := table.bindings[uint64(b.Fd())]
-	table.FinishMapping(3*4096, 4096, uint64(b.Fd()), false, false)
+	table.FinishMapping(3*4096, 4096, uint64(b.Fd()), false)
 	if ra.bytes != 3*4096 || rb.bytes != 0 {
 		t.Fatal("failed mapping changed live references")
 	}
@@ -216,10 +216,9 @@ func TestMappingReplacementFailureAndPartialUnmap(t *testing.T) {
 	if err != nil || update != nil || table.NeedsReclaim() {
 		t.Fatal("borrowing idle resource triggered retirement")
 	}
-	table.FinishMapping(3*4096, 4096, uint64(b.Fd()), false, true)
-	table.FinishMapping(4096, 4096, 0, true, true)
-	if ra.bytes != 4096 || rb.bytes != 4096 {
-		t.Fatal("MAP_FIXED or anonymous overwrite was miscounted")
+	table.FinishMapping(3*4096, 4096, uint64(b.Fd()), true)
+	if ra.bytes != 2*4096 || rb.bytes != 4096 {
+		t.Fatal("MAP_FIXED overwrite was miscounted")
 	}
 	table.Unmap(0, 6*4096)
 	if update, err := table.Reclaim(true); err != nil || update != nil {
@@ -244,7 +243,7 @@ func TestActiveResourcesExceedIdleBudgetAndRetireInBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.confirm(table, update)
-		table.FinishMapping(uint64(i+1)*4096, 4096, uint64(file.Fd()), false, true)
+		table.FinishMapping(uint64(i+1)*4096, 4096, uint64(file.Fd()), true)
 	}
 	if len(table.resources) != 71 || table.idle.Len() != 0 || table.NeedsReclaim() {
 		t.Fatal("live references were limited by idle budget")
@@ -293,7 +292,7 @@ func TestAdaptiveIdleCycleAndPressure(t *testing.T) {
 				} else if i >= 128*8 {
 					hits++
 				}
-				table.FinishMapping(4096, 4096, fd, false, true)
+				table.FinishMapping(4096, 4096, fd, true)
 				table.Unmap(4096, 4096)
 				if table.idle.Len() > table.controller.actual.capacity {
 					t.Fatal("resident exceeds budget")
@@ -355,7 +354,7 @@ func TestRetirementPiggybackPreservesReplacement(t *testing.T) {
 	}
 	oldID := u.resource.id
 	f.confirm(table, u)
-	table.FinishMapping(4096, 4096, uint64(fd), false, false)
+	table.FinishMapping(4096, 4096, uint64(fd), false)
 	if err := unix.Dup3(int(rw.Fd()), fd, unix.O_CLOEXEC); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +369,7 @@ func TestRetirementPiggybackPreservesReplacement(t *testing.T) {
 	if table.bindings[uint64(fd)] == nil || table.resources[oldID] != nil {
 		t.Fatal("replacement binding was lost")
 	}
-	table.FinishMapping(4096, 4096, uint64(fd), false, true)
+	table.FinishMapping(4096, 4096, uint64(fd), true)
 	table.SetHeadroom(1, 1, 64)
 	if table.bindings[uint64(fd)].bytes != 4096 || len(table.retired) != 0 {
 		t.Fatal("pressure retired a live mapping")
@@ -582,7 +581,7 @@ func TestPressureReductionImmediatelyFlushesSmallRetirement(t *testing.T) {
 			t.Fatal(err)
 		}
 		update.Close()
-		table.FinishMapping(uint64(i+1)*4096, 4096, uint64(file.Fd()), false, true)
+		table.FinishMapping(uint64(i+1)*4096, 4096, uint64(file.Fd()), true)
 	}
 	table.Unmap(4096, 64*4096)
 	if table.NeedsReclaim() {
@@ -620,7 +619,7 @@ func TestNoIdleCacheRetiresImmediatelyOnUnmap(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.confirm(table, update)
-	table.FinishMapping(4096, 4096, uint64(file.Fd()), false, true)
+	table.FinishMapping(4096, 4096, uint64(file.Fd()), true)
 
 	table.Unmap(4096, 4096)
 	if table.idle.Len() != 0 {

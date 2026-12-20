@@ -115,19 +115,35 @@ func TestStateBucketCapPackingKeepsNeighbours(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = state.close() }()
-	state.setBucketCap(4, 1)
-	state.setBucketCap(5, 2)
-	state.setBucketCap(6, 3)
+	state.addCap(4, 1)
+	state.addCap(5, 2)
+	state.addCap(6, 3)
+	if got := state.capTotal(); got != 6 {
+		t.Fatalf("capTotal=%d, want 6", got)
+	}
 	for bucket, want := range map[uint8]uint16{4: 1, 5: 2, 6: 3} {
 		if got := state.bucketCap(bucket); got != want {
 			t.Fatalf("bucketCap[%d]=%d, want %d", bucket, got, want)
 		}
 	}
-	state.setBucketCap(5, 65535)
+	state.addCap(5, 0xffff)
+	if got := state.bucketCap(5); got != 0xffff {
+		t.Fatalf("odd bucketCap=%d after saturation, want 65535", got)
+	}
 	if got := state.bucketCap(4); got != 1 {
 		t.Fatalf("odd write disturbed the even neighbour: %d", got)
 	}
 	if got := state.bucketCap(6); got != 3 {
 		t.Fatalf("odd write disturbed the next word: %d", got)
+	}
+	state.addCap(4, -5)
+	if got := state.bucketCap(4); got != 0 {
+		t.Fatalf("even bucketCap=%d after underflow clamp, want 0", got)
+	}
+	if got := state.bucketCap(5); got != 0xffff {
+		t.Fatalf("even underflow disturbed the odd neighbour: %d", got)
+	}
+	if got := state.bucketCap(6); got != 3 {
+		t.Fatalf("even underflow disturbed the next word: %d", got)
 	}
 }

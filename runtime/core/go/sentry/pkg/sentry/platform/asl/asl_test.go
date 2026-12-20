@@ -155,22 +155,6 @@ func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
 	}
 }
 
-func TestDispatchQueueWakesSleepingThread(t *testing.T) {
-	var raw hosted.DispatchQueue
-	var q dispatchQueue
-	q.init(&raw, true)
-	if atomic.LoadUint32(&raw.FastPathDisabled) != 1 {
-		t.Fatal("FastPathDisabled not propagated")
-	}
-	atomic.StoreUint32(&raw.SleepingThreads, 1)
-	if err := q.push(7, nil, 1, 1); err != nil {
-		t.Fatalf("push failed: %v", err)
-	}
-	if got := atomic.LoadUint32(&raw.WakeSeq); got != 1 {
-		t.Fatalf("WakeSeq = %d, want 1", got)
-	}
-}
-
 func TestMappingChannelRoundTripAndMarkDead(t *testing.T) {
 	var req hosted.MappingRequest
 	var reply hosted.MappingReply
@@ -493,11 +477,6 @@ func TestExecutorPoolTargetsAndUsage(t *testing.T) {
 	if ce := toContextError(errDeadSubprocess); ce.Errno != unix.ECHILD {
 		t.Fatalf("dead error errno = %v, want ECHILD", ce.Errno)
 	}
-	var _ platform.Platform = (*Platform)(nil)
-	var _ platform.AddressSpace = (*AddressSpace)(nil)
-	var _ platform.ProcessNameObserver = (*AddressSpace)(nil)
-	var _ platform.ProcessPriorityObserver = (*AddressSpace)(nil)
-	var _ platform.Context = (*Context)(nil)
 }
 
 func TestFastWaiterSetPollHandoffAndTimeout(t *testing.T) {
@@ -591,7 +570,10 @@ func TestPrepareSleepDetachesAffineSlot(t *testing.T) {
 func TestDispatchQueueWakeGating(t *testing.T) {
 	var raw hosted.DispatchQueue
 	var q dispatchQueue
-	q.init(&raw, false)
+	q.init(&raw, true)
+	if atomic.LoadUint32(&raw.FastPathDisabled) != 1 {
+		t.Fatal("FastPathDisabled not propagated")
+	}
 
 	// 2 live threads, 1 sleeping => 1 active >= 1 awake context => skip wake.
 	atomic.StoreUint32(&raw.SleepingThreads, 1)

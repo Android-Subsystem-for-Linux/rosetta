@@ -77,7 +77,6 @@ type AddressSpace struct {
 	deadOnce    sync.Once
 	disposeOnce sync.Once
 	done        chan struct{}
-	aliveMu     sync.RWMutex
 	mappingMu   sync.Mutex
 
 	// FD reclamation & pressure polling goroutine.
@@ -311,18 +310,6 @@ func (as *AddressSpace) alive() bool {
 	}
 }
 
-func (as *AddressSpace) withAliveRLock(fn func() error) error {
-	if as.dead.Load() {
-		return errDeadSubprocess
-	}
-	as.aliveMu.RLock()
-	defer as.aliveMu.RUnlock()
-	if as.dead.Load() {
-		return errDeadSubprocess
-	}
-	return fn()
-}
-
 func (as *AddressSpace) markDead() {
 	as.deadOnce.Do(func() {
 		as.dead.Store(true)
@@ -342,7 +329,7 @@ func (as *AddressSpace) markDead() {
 }
 
 // kill marks the AddressSpace dead first (unblocking any in-flight MappingChannel
-// or ContextSlot waiters without holding aliveMu.Lock), then revokes the executor.
+// or ContextSlot waiters), then revokes the executor.
 func (as *AddressSpace) kill() {
 	as.markDead()
 	if as.attachment != nil {
@@ -488,18 +475,14 @@ func (as *AddressSpace) mappingCallLocked(sysno uintptr, args ...arch.SyscallArg
 	}
 	mapped := false
 	if sysno == unix.SYS_MMAP && len(args) >= 6 {
-		anonymous := args[3].Value&unix.MAP_ANONYMOUS != 0
-		if !anonymous {
-			if err := as.attachment.BeginMapping(uint64(args[4].Value)); err != nil {
-				return err
-			}
+		if err := as.attachment.BeginMapping(uint64(args[4].Value)); err != nil {
+			return err
 		}
 		defer func() {
 			as.attachment.FinishMapping(
 				uint64(args[0].Value),
 				uint64(args[1].Value),
 				uint64(args[4].Value),
-				anonymous,
 				mapped,
 			)
 			as.wakeReclaim()
@@ -542,27 +525,32 @@ func (as *AddressSpace) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.Fil
 		{Value: uintptr(fd)},
 		{Value: uintptr(fr.Start)},
 	}
-	return as.withAliveRLock(func() error {
-		as.mappingMu.Lock()
-		defer as.mappingMu.Unlock()
-		if err := as.attachment.PrepareMapping(f, fd, at.Write); err != nil {
-			return err
-		}
-		return as.mappingCallLocked(unix.SYS_MMAP, args...)
-	})
+	if as.dead.Load() {
+		return errDeadSubprocess
+	}
+	as.mappingMu.Lock()
+	defer as.mappingMu.Unlock()
+	if as.dead.Load() {
+		return errDeadSubprocess
+	}
+	if err := as.attachment.PrepareMapping(f, fd, at.Write); err != nil {
+		return err
+	}
+	return as.mappingCallLocked(unix.SYS_MMAP, args...)
 }
 
 // Unmap implements platform.AddressSpace.Unmap.
 func (as *AddressSpace) Unmap(addr hostarch.Addr, length uint64) {
-	err := as.withAliveRLock(func() error {
-		as.mappingMu.Lock()
-		defer as.mappingMu.Unlock()
-		return as.mappingCallLocked(
-			unix.SYS_MUNMAP,
-			arch.SyscallArgument{Value: uintptr(addr)},
-			arch.SyscallArgument{Value: uintptr(length)},
-		)
-	})
+	if as.dead.Load() {
+		return
+	}
+	as.mappingMu.Lock()
+	err := as.mappingCallLocked(
+		unix.SYS_MUNMAP,
+		arch.SyscallArgument{Value: uintptr(addr)},
+		arch.SyscallArgument{Value: uintptr(length)},
+	)
+	as.mappingMu.Unlock()
 	if err != nil && !errors.Is(err, errDeadSubprocess) {
 		panic(fmt.Sprintf("asl: munmap(%#x, %#x) failed: %v", addr, length, err))
 	}

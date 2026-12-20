@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -277,9 +278,7 @@ func (sh *orderedFDSignalHandler) RemoveSignal(ch chan<- *dbus.Signal) {
 	for i := len(sh.signals) - 1; i >= 0; i-- {
 		if ch == sh.signals[i].ch {
 			sh.signals[i].stop()
-			copy(sh.signals[i:], sh.signals[i+1:])
-			sh.signals[len(sh.signals)-1] = nil
-			sh.signals = sh.signals[:len(sh.signals)-1]
+			sh.signals = slices.Delete(sh.signals, i, i+1)
 		}
 	}
 }
@@ -318,9 +317,7 @@ func (sc *orderedFDSignalChannel) pump() {
 		}
 		select {
 		case sc.ch <- queue[0]:
-			copy(queue, queue[1:])
-			queue[len(queue)-1] = nil
-			queue = queue[:len(queue)-1]
+			queue = slices.Delete(queue, 0, 1)
 		case sig, ok := <-sc.in:
 			if !ok {
 				return

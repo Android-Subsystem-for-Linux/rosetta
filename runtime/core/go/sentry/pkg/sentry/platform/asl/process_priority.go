@@ -3,6 +3,8 @@
 package asl
 
 import (
+	"slices"
+
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
@@ -46,9 +48,7 @@ func (as *AddressSpace) RemoveProcessPriority(groupID uint64) {
 		if group.id != groupID {
 			continue
 		}
-		copy(as.priorityGroups[i:], as.priorityGroups[i+1:])
-		as.priorityGroups[len(as.priorityGroups)-1] = processGroupPriority{}
-		as.priorityGroups = as.priorityGroups[:len(as.priorityGroups)-1]
+		as.priorityGroups = slices.Delete(as.priorityGroups, i, i+1)
 		as.recomputeDesiredNiceLocked()
 		return
 	}

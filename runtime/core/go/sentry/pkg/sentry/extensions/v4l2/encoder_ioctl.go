@@ -3,6 +3,7 @@
 package v4l2
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -83,11 +84,11 @@ func (e *encoderFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args ar
 
 func (e *encoderFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFmtDesc]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	bufType := u32At(buf[:], 4)
+	idx := hostdev.U32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 4)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -101,8 +102,8 @@ func (e *encoderFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostar
 			if matched == idx {
 				clear(buf[8:])
 				copy(buf[12:44], f.desc)
-				put32(buf[:], 44, f.fourcc)
-				return copyOutStruct(ctx, io, addr, buf[:])
+				hostdev.Put32(buf[:], 44, f.fourcc)
+				return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 			}
 			matched++
 		}
@@ -117,23 +118,23 @@ func (e *encoderFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostar
 			return linuxerr.EINVAL
 		}
 		clear(buf[8:])
-		put32(buf[:], 8, v4l2FmtFlagCompressed)
+		hostdev.Put32(buf[:], 8, v4l2FmtFlagCompressed)
 		copy(buf[12:44], desc)
-		put32(buf[:], 44, fourcc)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		hostdev.Put32(buf[:], 44, fourcc)
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	return linuxerr.EINVAL
 }
 
 func (e *encoderFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFrmSizeEnum]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != 0 {
+	if hostdev.U32At(buf[:], 0) != 0 {
 		return linuxerr.EINVAL
 	}
-	fourcc := u32At(buf[:], 4)
+	fourcc := hostdev.U32At(buf[:], 4)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var c encCap
@@ -150,23 +151,23 @@ func (e *encoderFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr
 	minH := alignUp(max(c.minHeight, 16), alignH)
 	maxW := max(alignDown(min(c.maxWidth, maxVideoWidth), alignW), minW)
 	maxH := max(alignDown(min(c.maxHeight, maxVideoHeight), alignH), minH)
-	put32(buf[:], 8, v4l2FrmSizeTypeStepwise)
-	put32(buf[:], offFrmSizeU+0, minW)
-	put32(buf[:], offFrmSizeU+4, maxW)
-	put32(buf[:], offFrmSizeU+8, alignW)
-	put32(buf[:], offFrmSizeU+12, minH)
-	put32(buf[:], offFrmSizeU+16, maxH)
-	put32(buf[:], offFrmSizeU+20, alignH)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 8, v4l2FrmSizeTypeStepwise)
+	hostdev.Put32(buf[:], offFrmSizeU+0, minW)
+	hostdev.Put32(buf[:], offFrmSizeU+4, maxW)
+	hostdev.Put32(buf[:], offFrmSizeU+8, alignW)
+	hostdev.Put32(buf[:], offFrmSizeU+12, minH)
+	hostdev.Put32(buf[:], offFrmSizeU+16, maxH)
+	hostdev.Put32(buf[:], offFrmSizeU+20, alignH)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFrmIvalEnum]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	fourcc := u32At(buf[:], 4)
+	idx := hostdev.U32At(buf[:], 0)
+	fourcc := hostdev.U32At(buf[:], 4)
 	e.mu.Lock()
 	c, ok := e.findEncCapLocked(fourcc)
 	if !ok {
@@ -185,18 +186,18 @@ func (e *encoderFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, 
 	if int(idx) >= len(rates) {
 		return linuxerr.EINVAL
 	}
-	put32(buf[:], 16, v4l2FrmIvalTypeDiscrete)
-	put32(buf[:], offFrmIvalU+0, 1)
-	put32(buf[:], offFrmIvalU+4, rates[idx])
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 16, v4l2FrmIvalTypeDiscrete)
+	hostdev.Put32(buf[:], offFrmIvalU+0, 1)
+	hostdev.Put32(buf[:], offFrmIvalU+4, rates[idx])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFormat]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
@@ -211,23 +212,23 @@ func (e *encoderFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.
 	default:
 		return linuxerr.EINVAL
 	}
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr, commit bool) error {
 	var buf [sizeFormat]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
-	reqW := u32At(buf[:], offFormatFmt+0)
-	reqH := u32At(buf[:], offFormatFmt+4)
-	reqFourCC := u32At(buf[:], offFormatFmt+8)
+	bufType := hostdev.U32At(buf[:], 0)
+	reqW := hostdev.U32At(buf[:], offFormatFmt+0)
+	reqH := hostdev.U32At(buf[:], offFormatFmt+4)
+	reqFourCC := hostdev.U32At(buf[:], offFormatFmt+8)
 	var reqSize uint32
 	if isMplaneType(bufType) {
-		reqSize = u32At(buf[:], offFormatFmt+offMplanePlaneFmt)
+		reqSize = hostdev.U32At(buf[:], offFormatFmt+offMplanePlaneFmt)
 	} else {
-		reqSize = u32At(buf[:], offFormatFmt+20)
+		reqSize = hostdev.U32At(buf[:], offFormatFmt+20)
 	}
 
 	e.mu.Lock()
@@ -277,7 +278,7 @@ func (e *encoderFD) setOrTryOutputFmtLocked(
 		}
 	}
 	encodePixFmt(buf, bufType, w, h, fourcc, bpl, sz, e.color)
-	return copyOutStruct(ctx, io, addr, buf)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
 }
 
 func (e *encoderFD) setOrTryCaptureFmtLocked(
@@ -304,15 +305,15 @@ func (e *encoderFD) setOrTryCaptureFmtLocked(
 		e.capWidth, e.capHeight, e.capSizeImage = w, h, sz
 	}
 	encodePixFmt(buf, bufType, w, h, reqFourCC, 0, sz, e.color)
-	return copyOutStruct(ctx, io, addr, buf)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
 }
 
 func (e *encoderFD) ioctlGParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeStreamParm]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 	if !isOutputType(bufType) && !isCaptureType(bufType) {
 		return linuxerr.EINVAL
 	}
@@ -320,20 +321,20 @@ func (e *encoderFD) ioctlGParm(ctx context.Context, io usermem.IO, addr hostarch
 	num, den := e.tpfNum, e.tpfDen
 	e.mu.Unlock()
 	encodeStreamParm(buf[:], bufType, num, den)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeStreamParm]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 	if !isOutputType(bufType) && !isCaptureType(bufType) {
 		return linuxerr.EINVAL
 	}
-	reqNum := u32At(buf[:], 12)
-	reqDen := u32At(buf[:], 16)
+	reqNum := hostdev.U32At(buf[:], 12)
+	reqDen := hostdev.U32At(buf[:], 16)
 	if reqNum == 0 || reqDen == 0 {
 		reqNum, reqDen = 1, 30
 	}
@@ -352,28 +353,28 @@ func (e *encoderFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch
 		}
 	}
 	encodeStreamParm(buf[:], bufType, reqNum, reqDen)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (e *encoderFD) ioctlSubscribeEvent(ctx context.Context, io usermem.IO, addr hostarch.Addr, sub bool) error {
 	var buf [sizeEventSubscription]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.events.subscribe(u32At(buf[:], 0), sub, false)
+	return e.events.subscribe(hostdev.U32At(buf[:], 0), sub, false)
 }
 
 func (e *encoderFD) ioctlEncoderCmd(ctx context.Context, io usermem.IO, addr hostarch.Addr, exec bool) error {
 	var buf [sizeEncoderCmd]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	switch u32At(buf[:], 0) {
+	switch hostdev.U32At(buf[:], 0) {
 	case v4l2EncCmdStop:
 		if !exec {
-			return copyOutStruct(ctx, io, addr, buf[:])
+			return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 		}
 		e.mu.Lock()
 		if !e.encoderCreated {
@@ -384,7 +385,7 @@ func (e *encoderFD) ioctlEncoderCmd(ctx context.Context, io usermem.IO, addr hos
 			}
 			e.mu.Unlock()
 			e.wq.Notify(mask)
-			return copyOutStruct(ctx, io, addr, buf[:])
+			return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 		}
 		e.draining = true
 		client := e.client
@@ -394,7 +395,7 @@ func (e *encoderFD) ioctlEncoderCmd(ctx context.Context, io usermem.IO, addr hos
 				return err
 			}
 		}
-		return copyOutStruct(ctx, io, addr, buf[:])
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	case v4l2EncCmdStart:
 		if exec {
 			e.mu.Lock()
@@ -410,7 +411,7 @@ func (e *encoderFD) ioctlEncoderCmd(ctx context.Context, io usermem.IO, addr hos
 				}
 			}
 		}
-		return copyOutStruct(ctx, io, addr, buf[:])
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	default:
 		return linuxerr.EINVAL
 	}

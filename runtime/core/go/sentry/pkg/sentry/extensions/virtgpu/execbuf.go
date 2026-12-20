@@ -43,7 +43,7 @@ func readExecInputs(t *kernel.Task, io usermem.IO, cmdPtr hostarch.Addr, cmdSize
 		}
 		boHandles = make([]uint32, numBOs)
 		for i := range int(numBOs) {
-			boHandles[i] = u32At(rawBOs, i*4)
+			boHandles[i] = hostdev.U32At(rawBOs, i*4)
 		}
 	}
 	return cmd, boHandles, nil
@@ -75,9 +75,9 @@ func (c *drmFD) readExecSyncobjs(t *kernel.Task, io usermem.IO, ptr hostarch.Add
 	points := make([]uint64, count)
 	for i := range int(count) {
 		off := i * int(stride)
-		handles[i] = u32At(raw, off)
-		flagsArr[i] = u32At(raw, off+4)
-		points[i] = u64At(raw, off+8)
+		handles[i] = hostdev.U32At(raw, off)
+		flagsArr[i] = hostdev.U32At(raw, off+4)
+		points[i] = hostdev.U64At(raw, off+8)
 		if flagsArr[i]&^validFlags != 0 {
 			return nil, linuxerr.EINVAL
 		}
@@ -158,37 +158,37 @@ func (c *drmFD) signalExecOutSyncobjs(outSyncs []execSyncobjSpec, fence *hostdev
 
 func (c *drmFD) ioctlExecbuffer(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usize int) error {
 	var buf [sizeVirtgpuExecbuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:], usize); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], usize); err != nil {
 		return err
 	}
-	flags := u32At(buf[:], 0)
-	cmdSize := u32At(buf[:], 4)
-	numBOs := u32At(buf[:], 24)
-	ringIdx := u32At(buf[:], 32)
-	syncStride := u32At(buf[:], 36)
+	flags := hostdev.U32At(buf[:], 0)
+	cmdSize := hostdev.U32At(buf[:], 4)
+	numBOs := hostdev.U32At(buf[:], 24)
+	ringIdx := hostdev.U32At(buf[:], 32)
+	syncStride := hostdev.U32At(buf[:], 36)
 	if 32+uint64(cmdSize) > kumquatMaxCommandSize || numBOs > 1024 || ringIdx > 255 {
 		return linuxerr.EINVAL
 	}
-	inSyncs, err := c.readExecSyncobjs(t, io, hostarch.Addr(u64At(buf[:], 48)), u32At(buf[:], 40), syncStride, true)
+	inSyncs, err := c.readExecSyncobjs(t, io, hostarch.Addr(hostdev.U64At(buf[:], 48)), hostdev.U32At(buf[:], 40), syncStride, true)
 	if err != nil {
 		return err
 	}
 	defer releaseExecSyncobjs(inSyncs)
-	outSyncs, err := c.readExecSyncobjs(t, io, hostarch.Addr(u64At(buf[:], 56)), u32At(buf[:], 44), syncStride, false)
+	outSyncs, err := c.readExecSyncobjs(t, io, hostarch.Addr(hostdev.U64At(buf[:], 56)), hostdev.U32At(buf[:], 44), syncStride, false)
 	if err != nil {
 		return err
 	}
 	defer releaseExecSyncobjs(outSyncs)
 
 	if flags&virtgpuExecbufFenceFDIn != 0 {
-		if err := waitExecInFence(t, int32(u32At(buf[:], 28))); err != nil {
+		if err := waitExecInFence(t, int32(hostdev.U32At(buf[:], 28))); err != nil {
 			return err
 		}
 	}
 	if err := waitExecInSyncobjs(t, inSyncs); err != nil {
 		return err
 	}
-	cmd, boHandles, err := readExecInputs(t, io, hostarch.Addr(u64At(buf[:], 8)), cmdSize, hostarch.Addr(u64At(buf[:], 16)), numBOs)
+	cmd, boHandles, err := readExecInputs(t, io, hostarch.Addr(hostdev.U64At(buf[:], 8)), cmdSize, hostarch.Addr(hostdev.U64At(buf[:], 16)), numBOs)
 	if err != nil {
 		return err
 	}
@@ -277,14 +277,14 @@ func (c *drmFD) submitExec(boHandles []uint32, ringIdx uint8, hostFlags uint32, 
 		}
 		return nil, -1, err
 	}
-	if len(cmd) >= 8 && u32At(cmd, 0) == gfxstreamContextCreate && len(objs) == 1 {
+	if len(cmd) >= 8 && hostdev.U32At(cmd, 0) == gfxstreamContextCreate && len(objs) == 1 {
 		wakeFD, wakeErr := conn.asgAttachWake(c.ctxID, objs[0].resHandle)
 		if wakeErr == nil {
 			wakeErr = objs[0].attachAsgWake(wakeFD)
 		}
 		if wakeErr != nil {
 			if hostFenceFD >= 0 {
-				closeFDs([]int{hostFenceFD})
+				hostdev.CloseFDs([]int{hostFenceFD})
 			}
 			for _, obj := range objs {
 				obj.decRef()

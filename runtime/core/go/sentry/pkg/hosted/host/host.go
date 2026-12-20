@@ -500,8 +500,8 @@ func (a *Attachment) publishFiles(update *files.Update) error {
 
 func (a *Attachment) BeginMapping(fd uint64) error { return a.files.BeginMapping(fd) }
 
-func (a *Attachment) FinishMapping(start, length, fd uint64, anonymous, success bool) {
-	a.files.FinishMapping(start, length, fd, anonymous, success)
+func (a *Attachment) FinishMapping(start, length, fd uint64, success bool) {
+	a.files.FinishMapping(start, length, fd, success)
 }
 
 func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, length) }

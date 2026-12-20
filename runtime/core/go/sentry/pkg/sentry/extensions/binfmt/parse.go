@@ -2,8 +2,8 @@ package binfmt
 
 import (
 	"bytes"
+	"encoding/hex"
 	"strconv"
-	"strings"
 
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
@@ -58,7 +58,7 @@ func ParseRegistration(data []byte) (Rule, error) {
 		if len(pattern) == 0 || bytes.ContainsAny(pattern, "/\x00") {
 			return Rule{}, linuxerr.EINVAL
 		}
-		rule.Pattern = append([]byte(nil), pattern...)
+		rule.Pattern = bytes.Clone(pattern)
 	default:
 		return Rule{}, linuxerr.EINVAL
 	}
@@ -104,32 +104,23 @@ func ParseCommand(data []byte) (int, error) {
 
 func unescape(data []byte) ([]byte, error) {
 	out := make([]byte, 0, len(data))
+	var decoded [1]byte
 	for i := 0; i < len(data); i++ {
 		if data[i] == 0 {
 			break
 		}
 		if data[i] == '\\' && i+1 < len(data) && data[i+1] == 'x' {
-			if i+3 >= len(data) || !isHex(data[i+2]) || !isHex(data[i+3]) {
+			if i+3 >= len(data) {
 				return nil, linuxerr.EINVAL
 			}
-			out = append(out, hex(data[i+2])<<4|hex(data[i+3]))
+			if _, err := hex.Decode(decoded[:], data[i+2:i+4]); err != nil {
+				return nil, linuxerr.EINVAL
+			}
+			out = append(out, decoded[0])
 			i += 3
 			continue
 		}
 		out = append(out, data[i])
 	}
 	return out, nil
-}
-
-func isHex(b byte) bool { return strings.ContainsRune("0123456789abcdefABCDEF", rune(b)) }
-
-func hex(b byte) byte {
-	switch {
-	case b >= '0' && b <= '9':
-		return b - '0'
-	case b >= 'a' && b <= 'f':
-		return b - 'a' + 10
-	default:
-		return b - 'A' + 10
-	}
 }

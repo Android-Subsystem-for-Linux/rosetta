@@ -6,15 +6,10 @@ import (
 	"fmt"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/inet"
 )
-
-func unixClose(fd int) error {
-	return unix.Close(fd)
-}
 
 // PopulateSysfs registers the canonical platform DRM sysfs hierarchy inside
 // gVisor's real SYSFS_MAGIC filesystem so libdrm, systemd/libudev, wlroots,

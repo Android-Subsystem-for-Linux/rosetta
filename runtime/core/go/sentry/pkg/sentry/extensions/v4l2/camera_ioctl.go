@@ -5,6 +5,7 @@ package v4l2
 import (
 	"fmt"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -65,27 +66,27 @@ func (c *cameraFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 
 func (*cameraFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFmtDesc]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	if u32At(buf[:], 4) != v4l2BufTypeVideoCapture || int(idx) >= len(camCaptureFormats) {
+	idx := hostdev.U32At(buf[:], 0)
+	if hostdev.U32At(buf[:], 4) != v4l2BufTypeVideoCapture || int(idx) >= len(camCaptureFormats) {
 		return linuxerr.EINVAL
 	}
 	f := camCaptureFormats[idx]
 	clear(buf[8:])
 	copy(buf[12:44], f.desc)
-	put32(buf[:], 44, f.fourcc)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 44, f.fourcc)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFrmSizeEnum]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	if _, ok := camPixFmtToWire(u32At(buf[:], 4)); !ok {
+	idx := hostdev.U32At(buf[:], 0)
+	if _, ok := camPixFmtToWire(hostdev.U32At(buf[:], 4)); !ok {
 		return linuxerr.EINVAL
 	}
 	if len(c.dev.info.Sizes) > 0 {
@@ -93,10 +94,10 @@ func (c *cameraFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr 
 			return linuxerr.EINVAL
 		}
 		sz := c.dev.info.Sizes[idx]
-		put32(buf[:], 8, v4l2FrmSizeTypeDiscrete)
-		put32(buf[:], offFrmSizeU+0, sz.Width)
-		put32(buf[:], offFrmSizeU+4, sz.Height)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		hostdev.Put32(buf[:], 8, v4l2FrmSizeTypeDiscrete)
+		hostdev.Put32(buf[:], offFrmSizeU+0, sz.Width)
+		hostdev.Put32(buf[:], offFrmSizeU+4, sz.Height)
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	if idx != 0 {
 		return linuxerr.EINVAL
@@ -105,27 +106,27 @@ func (c *cameraFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr 
 	minH := max(c.dev.info.MinHeight, 16)
 	maxW := max(c.dev.info.MaxWidth, minW)
 	maxH := max(c.dev.info.MaxHeight, minH)
-	put32(buf[:], 8, v4l2FrmSizeTypeStepwise)
-	put32(buf[:], offFrmSizeU+0, minW)
-	put32(buf[:], offFrmSizeU+4, maxW)
-	put32(buf[:], offFrmSizeU+8, 2)
-	put32(buf[:], offFrmSizeU+12, minH)
-	put32(buf[:], offFrmSizeU+16, maxH)
-	put32(buf[:], offFrmSizeU+20, 2)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 8, v4l2FrmSizeTypeStepwise)
+	hostdev.Put32(buf[:], offFrmSizeU+0, minW)
+	hostdev.Put32(buf[:], offFrmSizeU+4, maxW)
+	hostdev.Put32(buf[:], offFrmSizeU+8, 2)
+	hostdev.Put32(buf[:], offFrmSizeU+12, minH)
+	hostdev.Put32(buf[:], offFrmSizeU+16, maxH)
+	hostdev.Put32(buf[:], offFrmSizeU+20, 2)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFrmIvalEnum]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	if _, ok := camPixFmtToWire(u32At(buf[:], 4)); !ok {
+	idx := hostdev.U32At(buf[:], 0)
+	if _, ok := camPixFmtToWire(hostdev.U32At(buf[:], 4)); !ok {
 		return linuxerr.EINVAL
 	}
-	w := u32At(buf[:], 8)
-	h := u32At(buf[:], 12)
+	w := hostdev.U32At(buf[:], 8)
+	h := hostdev.U32At(buf[:], 12)
 	if w == 0 || h == 0 {
 		return linuxerr.EINVAL
 	}
@@ -133,37 +134,37 @@ func (c *cameraFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, a
 	if int(idx) >= len(rates) {
 		return linuxerr.EINVAL
 	}
-	put32(buf[:], 16, v4l2FrmIvalTypeDiscrete)
-	put32(buf[:], offFrmIvalU+0, 1)
-	put32(buf[:], offFrmIvalU+4, rates[idx])
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 16, v4l2FrmIvalTypeDiscrete)
+	hostdev.Put32(buf[:], offFrmIvalU+0, 1)
+	hostdev.Put32(buf[:], offFrmIvalU+4, rates[idx])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeFormat]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
 	c.mu.Lock()
 	encodePixFmt(buf[:], v4l2BufTypeVideoCapture, c.width, c.height, c.fourcc, c.bpl, c.sizeImage, c.color)
 	c.mu.Unlock()
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr, commit bool) error {
 	var buf [sizeFormat]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
-	reqW := u32At(buf[:], offFormatFmt+0)
-	reqH := u32At(buf[:], offFormatFmt+4)
-	fourcc := u32At(buf[:], offFormatFmt+8)
+	reqW := hostdev.U32At(buf[:], offFormatFmt+0)
+	reqH := hostdev.U32At(buf[:], offFormatFmt+4)
+	fourcc := hostdev.U32At(buf[:], offFormatFmt+8)
 	if _, ok := camPixFmtToWire(fourcc); !ok {
 		fourcc = pixFmtNV12
 	}
@@ -189,34 +190,34 @@ func (c *cameraFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr hos
 	col := c.color
 	c.mu.Unlock()
 	encodePixFmt(buf[:], v4l2BufTypeVideoCapture, w, h, fourcc, bpl, sz, col)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) ioctlGParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeStreamParm]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
 	c.mu.Lock()
 	fps := max(c.fps, 1)
 	c.mu.Unlock()
 	encodeStreamParm(buf[:], v4l2BufTypeVideoCapture, 1, fps)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (c *cameraFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeStreamParm]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
-	num := u32At(buf[:], 12)
-	den := u32At(buf[:], 16)
+	num := hostdev.U32At(buf[:], 12)
+	den := hostdev.U32At(buf[:], 16)
 	c.mu.Lock()
 	maxFPS := c.dev.maxFPSForSize(c.width, c.height)
 	fps := c.fps
@@ -227,36 +228,36 @@ func (c *cameraFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch.
 	c.fps = fps
 	c.mu.Unlock()
 	encodeStreamParm(buf[:], v4l2BufTypeVideoCapture, 1, fps)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (*cameraFD) ioctlGCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeControl]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
 		return linuxerr.EINVAL
 	}
-	put32(buf[:], 4, camMinCaptureBuf)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 4, camMinCaptureBuf)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func (*cameraFD) ioctlQueryCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeQueryCtrl]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	if u32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
+	if hostdev.U32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
 		return linuxerr.EINVAL
 	}
 	clear(buf[4:])
-	put32(buf[:], 4, v4l2CtrlTypeInteger)
+	hostdev.Put32(buf[:], 4, v4l2CtrlTypeInteger)
 	copy(buf[8:40], "Min Number of Capture Buffers")
-	put32(buf[:], 40, 1)
-	put32(buf[:], 44, maxQueueSlots)
-	put32(buf[:], 48, 1)
-	put32(buf[:], 52, camMinCaptureBuf)
-	put32(buf[:], 56, v4l2CtrlFlagReadOnly)
-	return copyOutStruct(ctx, io, addr, buf[:])
+	hostdev.Put32(buf[:], 40, 1)
+	hostdev.Put32(buf[:], 44, maxQueueSlots)
+	hostdev.Put32(buf[:], 48, 1)
+	hostdev.Put32(buf[:], 52, camMinCaptureBuf)
+	hostdev.Put32(buf[:], 56, v4l2CtrlFlagReadOnly)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }

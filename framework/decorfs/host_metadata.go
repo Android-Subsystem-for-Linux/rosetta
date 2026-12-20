@@ -4,7 +4,7 @@ package decorfs
 
 import (
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -116,7 +116,7 @@ func (f *HostFile) ListXattr(size uint64) ([]string, error) {
 	}, f); err != nil {
 		return nil, err
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var length uint64
 	for _, name := range names {
 		length += uint64(len(name) + 1)

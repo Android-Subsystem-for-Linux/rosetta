@@ -3,6 +3,7 @@
 package v4l2
 
 import (
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -14,12 +15,12 @@ import (
 
 func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeRequestBuffers]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	count := min(u32At(buf[:], 0), maxQueueSlots)
-	bufType := u32At(buf[:], 4)
-	memory := u32At(buf[:], 8)
+	count := min(hostdev.U32At(buf[:], 0), maxQueueSlots)
+	bufType := hostdev.U32At(buf[:], 4)
+	memory := hostdev.U32At(buf[:], 8)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -37,9 +38,9 @@ func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostar
 				return err
 			}
 		}
-		put32(buf[:], 0, uint32(len(e.outSlots)))
-		put32(buf[:], 12, v4l2BufCapSupportsMmap|v4l2BufCapSupportsDmaBuf)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		hostdev.Put32(buf[:], 0, uint32(len(e.outSlots)))
+		hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap|v4l2BufCapSupportsDmaBuf)
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	if isCaptureType(bufType) {
 		if memory != v4l2MemoryMmap {
@@ -54,9 +55,9 @@ func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostar
 				return err
 			}
 		}
-		put32(buf[:], 0, uint32(len(e.capSlots)))
-		put32(buf[:], 12, v4l2BufCapSupportsMmap)
-		return copyOutStruct(ctx, io, addr, buf[:])
+		hostdev.Put32(buf[:], 0, uint32(len(e.capSlots)))
+		hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap)
+		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	return linuxerr.EINVAL
 }
@@ -87,20 +88,20 @@ func (e *encoderFD) freeCaptureSlotsLocked(ctx context.Context) {
 func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
 	var totalAligned, uvMmapOff uint64
 	if e.outFourCC == pixFmtNV12M {
-		yAligned, ok := pageRoundUp(uint64(e.outStrideY) * uint64(e.outHeight))
+		yAligned, ok := hostdev.PageRoundUp(uint64(e.outStrideY) * uint64(e.outHeight))
 		if !ok {
 			return linuxerr.EINVAL
 		}
 		uvSize := uint64(e.outStrideUV) * ((uint64(e.outHeight) + 1) / 2)
 		var ok2 bool
-		totalAligned, ok2 = pageRoundUp(yAligned + uvSize)
+		totalAligned, ok2 = hostdev.PageRoundUp(yAligned + uvSize)
 		if !ok2 {
 			return linuxerr.EINVAL
 		}
 		uvMmapOff = yAligned
 	} else {
 		var ok bool
-		totalAligned, ok = pageRoundUp(uint64(max(e.outSizeImage, calcFrameSize(e.outFourCC, e.outWidth, e.outHeight))))
+		totalAligned, ok = hostdev.PageRoundUp(uint64(max(e.outSizeImage, calcFrameSize(e.outFourCC, e.outWidth, e.outHeight))))
 		if !ok {
 			return linuxerr.EINVAL
 		}
@@ -138,7 +139,7 @@ func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
 }
 
 func (e *encoderFD) allocCaptureSlotsLocked(count uint32) error {
-	aligned, ok := pageRoundUp(uint64(max(e.capSizeImage, defaultOutBufSz)))
+	aligned, ok := hostdev.PageRoundUp(uint64(max(e.capSizeImage, defaultOutBufSz)))
 	if !ok {
 		return linuxerr.EINVAL
 	}
@@ -190,11 +191,11 @@ func (e *encoderFD) outputPlanesForSlotLocked(s *encOutputSlot, bufType uint32) 
 
 func (e *encoderFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	bufType := u32At(buf[:], 4)
+	idx := hostdev.U32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 4)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -219,17 +220,17 @@ func (e *encoderFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hosta
 
 func (e *encoderFD) ioctlQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	idx := u32At(buf[:], 0)
-	bufType := u32At(buf[:], 4)
-	memory := u32At(buf[:], offBufMemory)
+	idx := hostdev.U32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 4)
+	memory := hostdev.U32At(buf[:], offBufMemory)
 	planes, err := readBufferPlanes(t, io, buf[:], bufType)
 	if err != nil {
 		return err
 	}
-	ptsUs := i64At(buf[:], offBufTimestamp)*1_000_000 + i64At(buf[:], offBufTimestamp+8)
+	ptsUs := hostdev.I64At(buf[:], offBufTimestamp)*1_000_000 + hostdev.I64At(buf[:], offBufTimestamp+8)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -335,10 +336,10 @@ func (e *encoderFD) qbufCaptureLocked(
 
 func (e *encoderFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeBuffer]byte
-	if err := copyInStruct(t, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(t, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 4)
+	bufType := hostdev.U32At(buf[:], 4)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -366,7 +367,7 @@ func (e *encoderFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr
 		if s.errStatus != 0 {
 			flags |= v4l2BufFlagError
 		}
-		put32(buf[:], 0, idx)
+		hostdev.Put32(buf[:], 0, idx)
 		return writeBufferOutPlanes(t, io, addr, buf[:], bufType, s.memory, flags, s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
 	}
 	if isCaptureType(bufType) {
@@ -401,7 +402,7 @@ func (e *encoderFD) dqbufCaptureLocked(t *kernel.Task, io usermem.IO, addr hosta
 				s.sentHost = false
 				e.lastBufSent = true
 				flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, false, false) | v4l2BufFlagLast
-				put32(buf, 0, s.index)
+				hostdev.Put32(buf, 0, s.index)
 				return writeBufferOut(t, io, addr, buf, bufType, 0, uint32(s.length), uint32(s.mmapOffset), flags, 0, e.capSeq)
 			}
 		}
@@ -420,16 +421,16 @@ func (e *encoderFD) dqbufCaptureLocked(t *kernel.Task, io usermem.IO, addr hosta
 		flags |= v4l2BufFlagLast
 		e.lastBufSent = true
 	}
-	put32(buf, 0, idx)
+	hostdev.Put32(buf, 0, idx)
 	return writeBufferOut(t, io, addr, buf, bufType, s.bytesUsed, uint32(s.length), uint32(s.mmapOffset), flags, s.ptsUs, s.sequence)
 }
 
 func (e *encoderFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [4]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -527,10 +528,10 @@ func (e *encoderFD) streamOnCaptureLocked() error {
 
 func (e *encoderFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [4]byte
-	if err := copyInStruct(ctx, io, addr, buf[:]); err != nil {
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
 		return err
 	}
-	bufType := u32At(buf[:], 0)
+	bufType := hostdev.U32At(buf[:], 0)
 
 	e.mu.Lock()
 	if isOutputType(bufType) {
