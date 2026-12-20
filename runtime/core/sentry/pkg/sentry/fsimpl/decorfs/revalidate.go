@@ -363,7 +363,7 @@ func (r *revalidateState) doRevalidation(ctx context.Context, vfsObj *vfs.Virtua
 		var stat unix.Statx_t
 		// Lock metadata *before* getting attributes for d.
 		d.inode.metadataMu.Lock()
-		err := parent.file.revalidateChild(d.name, d.inode.hostFile(), &stat)
+		err := parent.file.RevalidateChild(d.name, d.inode.hostFile(), &stat)
 		if err != nil && !errors.Is(err, unix.ENOENT) {
 			d.inode.metadataMu.Unlock()
 			return err

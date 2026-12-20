@@ -17,8 +17,7 @@
 package decorfs
 
 import (
-	"errors"
-
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -34,15 +33,6 @@ import (
 
 func (i *inode) isSocket() bool {
 	return i.fileType() == linux.S_IFSOCK
-}
-
-func isSocketTypeSupported(sockType linux.SockType) bool {
-	switch sockType {
-	case unix.SOCK_STREAM, unix.SOCK_DGRAM, unix.SOCK_SEQPACKET:
-		return true
-	default:
-		return false
-	}
 }
 
 // endpoint is an decorfs-backed transport.BoundEndpoint.
@@ -158,7 +148,7 @@ func (*endpoint) Passcred() bool {
 
 type hostBoundSocket struct {
 	fd   int
-	file *HostFile
+	file *hostdecorfs.HostFile
 }
 
 func (s *hostBoundSocket) Close(_ context.Context) {
@@ -183,61 +173,22 @@ func (s *hostBoundSocket) Accept(_ context.Context) (int, error) {
 	return fd, err
 }
 
-func bindSocket(parent *HostFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*HostFile, transport.BoundSocketFD, error) {
-	file := parent
-	if file == nil || !policy.AllowCreate() {
+func bindSocket(parent *hostdecorfs.HostFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostdecorfs.HostFile, transport.BoundSocketFD, error) {
+	if parent == nil || !policy.AllowCreate() {
 		return nil, nil, unix.EPERM
 	}
-	if !isSocketTypeSupported(sockType) {
-		return nil, nil, unix.ENXIO
-	}
-	listener, err := unix.Socket(unix.AF_UNIX, int(sockType)|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	child, listener, pin, err := parent.BindSocket(name, int(sockType), uint32(mode), uint32(uid), uint32(gid))
 	if err != nil {
 		return nil, nil, err
 	}
-	created, err := file.makeNode(name, linux.ModeSocket|mode, uid, gid, func(staged string) error {
-		return unix.Bind(listener, &unix.SockaddrUnix{Name: file.fs.procPath(file.FD()) + "/" + staged})
-	})
-	if err != nil {
-		_ = unix.Close(listener)
-		return nil, nil, err
-	}
-	child := created
-	fail := func(cause error) (*HostFile, transport.BoundSocketFD, error) {
-		child.Close()
-		_ = unix.Close(listener)
-		return nil, nil, errors.Join(cause, file.UnlinkIfSame(name, child.id.dev, child.id.ino, 0))
-	}
-	privateFD, err := unix.FcntlInt(uintptr(child.FD()), unix.F_DUPFD_CLOEXEC, 0)
-	if err != nil {
-		return fail(err)
-	}
-	privateFile, err := file.fs.newFile(privateFD, child.readonly)
-	if err != nil {
-		return fail(err)
-	}
-	return child, &hostBoundSocket{fd: listener, file: privateFile}, nil
+	return child, &hostBoundSocket{fd: listener, file: pin}, nil
 }
 
-func connectSocket(file *HostFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
+func connectSocket(file *hostdecorfs.HostFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
 	if file == nil || !policy.AllowOpen() {
 		return -1, unix.EPERM
 	}
-	if !isSocketTypeSupported(sockType) {
-		return -1, unix.ENXIO
-	}
-	fd, err := unix.Socket(unix.AF_UNIX, int(sockType)|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return -1, err
-	}
-	err = file.access(unix.S_IWUSR, func() error {
-		return unix.Connect(fd, &unix.SockaddrUnix{Name: file.fs.procPath(file.FD())})
-	})
-	if err != nil {
-		_ = unix.Close(fd)
-		return -1, err
-	}
-	return fd, nil
+	return file.ConnectSocket(int(sockType))
 }
 
 // BoundEndpointAt implements vfs.FilesystemImpl.BoundEndpointAt.

@@ -5,6 +5,7 @@ package decorfs
 import (
 	"fmt"
 
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -30,7 +31,7 @@ type MountOptions struct {
 type PreparedMount struct {
 	fs        *FilesystemType
 	source    string
-	file      *HostFile
+	file      *hostdecorfs.HostFile
 	readonly  bool
 	exclusive bool
 	hostUDS   config.HostUDS
@@ -39,7 +40,7 @@ type PreparedMount struct {
 
 // NewFilesystemType creates the decorfs instance shared by all mounts in a Kernel.
 func NewFilesystemType(dataDir string) (*FilesystemType, error) {
-	host, err := OpenHost(dataDir)
+	host, err := hostdecorfs.OpenHost(dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +98,7 @@ func (m *PreparedMount) Close() {
 	}
 }
 
-func (m *PreparedMount) take() *HostFile {
+func (m *PreparedMount) take() *hostdecorfs.HostFile {
 	file := m.file
 	m.file = nil
 	return file

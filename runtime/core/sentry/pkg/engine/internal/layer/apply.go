@@ -15,11 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"github.com/containerd/log"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
 const (
@@ -101,7 +99,7 @@ func (a *applier) entry(hdr *tar.Header, r io.Reader) error {
 	if done, err := a.replace(parent, name, hdr); done || err != nil {
 		return err
 	}
-	uid, gid := auth.KUID(hdr.Uid), auth.KGID(hdr.Gid)
+	uid, gid := uint32(hdr.Uid), uint32(hdr.Gid)
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		// Mode and times are applied after the directory's contents.
@@ -134,8 +132,8 @@ func createNonDirEntry(
 	parent *decorfs.HostFile,
 	base, displayName string,
 	hdr *tar.Header,
-	uid auth.KUID,
-	gid auth.KGID,
+	uid uint32,
+	gid uint32,
 	r io.Reader,
 	mapErr func(error) error,
 ) error {
@@ -162,8 +160,8 @@ func createNonDirEntry(
 	case tar.TypeSymlink:
 		file, err = parent.Symlink(base, hdr.Linkname, uid, gid)
 	case tar.TypeFifo:
-		perm := linux.FileMode(hdr.Mode & 0o7777)
-		file, err = parent.Mknod(base, linux.ModeNamedPipe|perm, uid, gid, 0, 0)
+		perm := uint32(hdr.Mode & 0o7777)
+		file, err = parent.Mknod(base, unix.S_IFIFO|perm, uid, gid, 0, 0)
 	default:
 		return fmt.Errorf("unsupported tar type %q", hdr.Typeflag)
 	}
@@ -196,7 +194,7 @@ func (a *applier) replace(parent *decorfs.HostFile, name string, hdr *tar.Header
 		return false, err
 	}
 	if hdr.Typeflag == tar.TypeDir && stat.Mode&unix.S_IFMT == unix.S_IFDIR {
-		if _, err := existing.SetStat(&linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: uint32(hdr.Uid), GID: uint32(hdr.Gid)}, false); err != nil {
+		if _, err := existing.SetStat(&decorfs.SetStatOptions{Mask: decorfs.SetStatUID | decorfs.SetStatGID, UID: uint32(hdr.Uid), GID: uint32(hdr.Gid)}, false); err != nil {
 			return false, err
 		}
 		a.headers = append(a.headers, hdr)
@@ -287,21 +285,21 @@ func setXattrs(file *decorfs.HostFile, hdr *tar.Header) error {
 }
 
 func setModeAndTimes(file *decorfs.HostFile, hdr *tar.Header) error {
-	stat := linux.Statx{Mask: linux.STATX_ATIME | linux.STATX_MTIME}
+	opts := decorfs.SetStatOptions{Mask: decorfs.SetStatAtime | decorfs.SetStatMtime}
 	if hdr.Typeflag != tar.TypeSymlink {
-		stat.Mask |= linux.STATX_MODE
-		stat.Mode = uint16(hdr.Mode & 0o7777)
+		opts.Mask |= decorfs.SetStatMode
+		opts.Mode = uint32(hdr.Mode & 0o7777)
 	}
 	atime := hdr.AccessTime
 	if atime.IsZero() {
 		atime = hdr.ModTime
 	}
-	stat.Atime = timestamp(atime)
-	stat.Mtime = timestamp(hdr.ModTime)
-	_, err := file.SetStat(&stat, false)
+	opts.Atime = timestamp(atime)
+	opts.Mtime = timestamp(hdr.ModTime)
+	_, err := file.SetStat(&opts, false)
 	return err
 }
 
-func timestamp(t time.Time) linux.StatxTimestamp {
-	return linux.StatxTimestamp{Sec: t.Unix(), Nsec: uint32(t.Nanosecond())}
+func timestamp(t time.Time) unix.Timespec {
+	return unix.Timespec{Sec: t.Unix(), Nsec: int64(t.Nanosecond())}
 }

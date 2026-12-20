@@ -1,8 +1,10 @@
 //go:build linux || android
 
+// Package decorfs implements the gVisor VFS adapter backed by framework/decorfs.
 package decorfs
 
 import (
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -44,7 +46,7 @@ type dentryCache struct {
 //
 // +stateify savable
 type FilesystemType struct {
-	host *Host `state:"nosave"`
+	host *hostdecorfs.Host `state:"nosave"`
 }
 
 // filesystem implements vfs.FilesystemImpl.

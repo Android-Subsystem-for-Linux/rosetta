@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "statx",
+    srcs = [
+        "statx.go",
+        "statx_android_cgo.go",
+        "statx_android_nocgo.go",
+        "statx_linux.go",
+    ],
+    cgo = True,
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//framework/decorfs:__pkg__"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+go_test(
+    name = "statx_test",
+    srcs = ["statx_test.go"],
+    embed = [":statx"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = ["@org_golang_x_sys//unix"],
+)

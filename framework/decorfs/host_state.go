@@ -1,6 +1,7 @@
 //go:build linux || android
 
-// Package decorfs provides a native host-backed filesystem for the Sentry VFS.
+// Package decorfs provides a host-backed storage and metadata engine for
+// unprivileged Linux/Android processes.
 //
 // Real modes and data stay on the original host inode; only non-default
 // ownership, guest xattrs and emulated-link counts use the shared metadata
@@ -11,6 +12,7 @@ package decorfs
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +20,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/hostcompat"
-	"gvisor.dev/gvisor/pkg/log"
 )
 
 const bucketCount = 256
@@ -108,13 +109,13 @@ func (fs *Host) open(dataDir string) (*Host, error) {
 		fs.buckets[i].table = s.tables[i]
 	}
 	var parent unix.Statx_t
-	if err := hostcompat.Statx(unix.AT_FDCWD, filepath.Dir(fs.linkRoot), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &parent); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, filepath.Dir(fs.linkRoot), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &parent); err != nil {
 		_ = fs.store.close()
 		return nil, err
 	}
 	fs.linkParent = fileID{unix.Mkdev(parent.Dev_major, parent.Dev_minor), parent.Ino}
 	if report, err := fs.quickScrub(); err != nil {
-		log.Warningf("decorfs quick scrub: %v", err)
+		log.Printf("decorfs quick scrub: %v", err)
 	} else if report.Repaired() {
 		fs.recoveredDirty = true
 	}
@@ -334,7 +335,7 @@ func (*Host) failure(failures ...error) error {
 	if err == nil {
 		return nil
 	}
-	log.Warningf("decorfs operation or cleanup failed: %v", err)
+	log.Printf("decorfs operation or cleanup failed: %v", err)
 	var errno unix.Errno
 	if errors.As(err, &errno) {
 		return errno

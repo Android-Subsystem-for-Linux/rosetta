@@ -10,10 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/fsutil"
-	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
 // ScrubReport summarizes inconsistencies detected and repaired by Host.Scrub.
@@ -184,7 +182,7 @@ func (fs *Host) scrubWalkRoot(root string, scan *scrubScan) error {
 		return nil
 	}
 	var stat unix.Statx_t
-	if err := hostcompat.Statx(unix.AT_FDCWD, canonical, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, canonical, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
@@ -224,10 +222,8 @@ func (fs *Host) scrubWalkDir(dir *HostFile, scan *scrubScan) error {
 		dType uint8
 	}
 	var raw []rawEntry
-	readErr := fsutil.ForEachDirent(fd, func(ino uint64, _ int64, dType uint8, name string, _ uint16) {
-		if name != "." && name != ".." {
-			raw = append(raw, rawEntry{name: name, ino: ino, dType: dType})
-		}
+	readErr := forEachDirent(fd, func(ino uint64, dType uint8, name string) {
+		raw = append(raw, rawEntry{name: name, ino: ino, dType: dType})
 	})
 	_ = unix.Close(fd)
 	if readErr != nil {
@@ -243,7 +239,7 @@ func (fs *Host) scrubWalkDir(dir *HostFile, scan *scrubScan) error {
 		}
 		var stat unix.Statx_t
 		err := dir.access(unix.S_IXUSR, func() error {
-			return hostcompat.Statx(dir.FD(), entry.name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+			return statx.Statx(dir.FD(), entry.name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 		})
 		if errors.Is(err, unix.ENOENT) {
 			continue
@@ -302,7 +298,7 @@ func (fs *Host) scrubRecordAlias(dir *HostFile, name string, scan *scrubScan) er
 		return nil
 	}
 	var bodyStat unix.Statx_t
-	if err := hostcompat.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
@@ -413,7 +409,7 @@ func (fs *Host) scrubBucketBodiesLocked(idx uint8, scan *scrubScan, report *Scru
 		}
 		bodyPath := filepath.Join(fs.buckets[idx].path, name)
 		var stat unix.Statx_t
-		if err := hostcompat.Statx(unix.AT_FDCWD, bodyPath, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
+		if err := statx.Statx(unix.AT_FDCWD, bodyPath, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
 			if !errors.Is(err, unix.ENOENT) {
 				failures = append(failures, err)
 			}
@@ -498,7 +494,7 @@ func scrubSyncSlotFlags(m *tableMapping, index uint64, slot metaSlot) (bool, boo
 		if err == nil && len(attrs) > 0 {
 			hasXattr = true
 			hasCap = slices.ContainsFunc(attrs, func(a attribute) bool {
-				return a.name == linux.XATTR_SECURITY_CAPABILITY
+				return a.name == xattrSecurityCapability
 			})
 		}
 	}

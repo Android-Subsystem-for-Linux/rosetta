@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -38,7 +39,7 @@ import (
 // +stateify savable
 type hostInode struct {
 	inode
-	file *HostFile `state:"nosave"`
+	file *hostdecorfs.HostFile `state:"nosave"`
 }
 
 // newHostDentry serves two purposes:
@@ -50,9 +51,9 @@ type hostInode struct {
 //     If not, it creates a new inode representing the given file.
 //
 // newHostDentry consumes file.
-func (fs *filesystem) newHostDentry(file *HostFile) (*dentry, error) {
+func (fs *filesystem) newHostDentry(file *hostdecorfs.HostFile) (*dentry, error) {
 	var stat unix.Statx_t
-	hasXattrs, epoch, err := file.statWithHint(file.FD(), &stat)
+	hasXattrs, epoch, err := file.StatWithHint(file.FD(), &stat)
 	if err != nil {
 		log.Warningf("failed to stat FD %d: %v", file.FD(), err)
 		file.Close()
@@ -98,7 +99,7 @@ func (fs *filesystem) newHostDentry(file *HostFile) (*dentry, error) {
 }
 
 // initHost runs before the inode is published.
-func (i *hostInode) initHost(fs *filesystem, file *HostFile, stat *unix.Statx_t, key inoKey, hasXattrs bool, epoch uint32) *inode {
+func (i *hostInode) initHost(fs *filesystem, file *hostdecorfs.HostFile, stat *unix.Statx_t, key inoKey, hasXattrs bool, epoch uint32) *inode {
 	*i = hostInode{
 		inode: inode{
 			fs:           fs,
@@ -189,7 +190,7 @@ func (i *hostInode) updateMetadataLocked(h handle) error {
 	}
 
 	var stat unix.Statx_t
-	hasXattrs, epoch, err := i.file.statWithHint(int(h.fd), &stat)
+	hasXattrs, epoch, err := i.file.StatWithHint(int(h.fd), &stat)
 	if handleMuRLocked {
 		// handleMu must be released before updateMetadataFromStatxLocked().
 		i.handleMu.RUnlock() // +checklocksforce: complex case.
@@ -262,7 +263,7 @@ func (i *hostInode) mknod(ctx context.Context, name string, creds *auth.Credenti
 	if _, ok := opts.Endpoint.(transport.HostBoundEndpoint); ok {
 		return i.bindAt(ctx, name, creds, opts, d)
 	}
-	file, err := i.file.Mknod(name, opts.Mode, creds.FilesystemKUID, creds.FilesystemKGID, opts.DevMinor, opts.DevMajor)
+	file, err := i.file.Mknod(name, uint32(opts.Mode), uint32(creds.FilesystemKUID), uint32(creds.FilesystemKGID), opts.DevMinor, opts.DevMajor)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +279,8 @@ func (i *hostInode) bindAt(ctx context.Context, name string, creds *auth.Credent
 	}
 	hbep := opts.Endpoint.(transport.HostBoundEndpoint)
 	if err := hbep.SetBoundSocketFD(ctx, bound); err != nil {
-		cleanupErr := i.file.UnlinkIfSame(name, file.id.dev, file.id.ino, 0)
+		dev, ino := file.ID()
+		cleanupErr := i.file.UnlinkIfSame(name, dev, ino, 0)
 		file.Close()
 		if cleanupErr != nil {
 			log.Warningf("error unlinking socket %q after bind failure: %v", filepath.Join(genericDebugPathname(i.fs, d), name), cleanupErr)
@@ -305,7 +307,7 @@ func (i *hostInode) link(target *dentry, name string) (*dentry, error) {
 }
 
 func (i *hostInode) mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, error) {
-	file, err := i.file.Mkdir(name, mode, uid, gid)
+	file, err := i.file.Mkdir(name, uint32(mode), uint32(uid), uint32(gid))
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +319,7 @@ func (i *hostInode) mkdir(name string, mode linux.FileMode, uid auth.KUID, gid a
 }
 
 func (i *hostInode) symlink(name, target string, creds *auth.Credentials) (*dentry, error) {
-	file, err := i.file.Symlink(name, target, creds.FilesystemKUID, creds.FilesystemKGID)
+	file, err := i.file.Symlink(name, target, uint32(creds.FilesystemKUID), uint32(creds.FilesystemKGID))
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +327,7 @@ func (i *hostInode) symlink(name, target string, creds *auth.Credentials) (*dent
 }
 
 func (i *hostInode) openCreate(name string, accessFlags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, handle, error) {
-	file, fd, err := i.file.Create(name, accessFlags, mode, uid, gid)
+	file, fd, err := i.file.Create(name, accessFlags, uint32(mode), uint32(uid), uint32(gid))
 	if err != nil {
 		return nil, noHandle, err
 	}

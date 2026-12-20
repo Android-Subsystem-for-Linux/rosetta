@@ -6,9 +6,8 @@ import (
 	"errors"
 	"os"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/fsutil"
-	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
 type HostDirent struct {
@@ -22,19 +21,14 @@ type HostDirent struct {
 // entries use d_ino and d_type straight from getdents64 without per-entry
 // statx; only symlinks inspect their target to resolve managed l2s aliases.
 func (f *HostFile) ReadDir(fd int) ([]HostDirent, error) {
-	if _, err := unix.Seek(fd, 0, unix.SEEK_SET); err != nil {
-		return nil, err
-	}
 	type rawEntry struct {
 		name  string
 		ino   uint64
 		dType uint8
 	}
 	var raw []rawEntry
-	if err := fsutil.ForEachDirent(fd, func(ino uint64, _ int64, dType uint8, name string, _ uint16) {
-		if name != "." && name != ".." {
-			raw = append(raw, rawEntry{name: name, ino: ino, dType: dType})
-		}
+	if err := forEachDirent(fd, func(ino uint64, dType uint8, name string) {
+		raw = append(raw, rawEntry{name: name, ino: ino, dType: dType})
 	}); err != nil {
 		return nil, err
 	}
@@ -62,7 +56,7 @@ func (f *HostFile) readDirEntry(fd int, name string, ino uint64, dType uint8) (H
 	if dType == unix.DT_UNKNOWN {
 		var stat unix.Statx_t
 		err := f.access(unix.S_IXUSR, func() error {
-			return hostcompat.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+			return statx.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 		})
 		if errors.Is(err, unix.ENOENT) {
 			return HostDirent{}, false, nil
@@ -96,7 +90,7 @@ func (f *HostFile) readDirEntry(fd int, name string, ino uint64, dType uint8) (H
 		return HostDirent{}, false, unix.EIO
 	}
 	var stat unix.Statx_t
-	if err := hostcompat.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
 		if errors.Is(err, unix.ENOENT) {
 			return HostDirent{}, false, nil
 		}
@@ -110,7 +104,7 @@ func (f *HostFile) readDirEntry(fd int, name string, ino uint64, dType uint8) (H
 }
 
 func (f *HostFile) rawStatPath(path string, stat *unix.Statx_t) error {
-	if err := hostcompat.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, stat); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, stat); err != nil {
 		return err
 	}
 	if f.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
@@ -199,7 +193,7 @@ func (f *HostFile) unlink(name string, flags uint32, expected *fileID) error {
 		seq0 := f.fs.store.state.l2sConvertSeq()
 		var stat unix.Statx_t
 		err := f.access(unix.S_IXUSR, func() error {
-			return hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+			return statx.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 		})
 		if err != nil {
 			return err
@@ -264,7 +258,7 @@ func (f *HostFile) unlinkNativeHardlink(name string, flags uint32, childID fileI
 	defer unlock()
 	var stat unix.Statx_t
 	err = f.tryAccessLocked(unix.S_IXUSR, func() error {
-		return hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+		return statx.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 	})
 	if err != nil {
 		return false, err
@@ -310,7 +304,7 @@ func (f *HostFile) unlinkManagedAlias(name, target string, flags uint32, expecte
 		return false, err
 	}
 	var bodyStat unix.Statx_t
-	if err := hostcompat.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, target, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
 		return false, err
 	}
 	bodyID := fileID{unix.Mkdev(bodyStat.Dev_major, bodyStat.Dev_minor), bodyStat.Ino}
@@ -402,7 +396,7 @@ func (f *HostFile) Rename(oldName string, newParent *HostFile, newName string, f
 		seq0 := f.fs.store.state.l2sConvertSeq()
 		var targetStat unix.Statx_t
 		targetErr := dest.access(unix.S_IXUSR, func() error {
-			return hostcompat.Statx(dest.FD(), newName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &targetStat)
+			return statx.Statx(dest.FD(), newName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &targetStat)
 		})
 		if targetErr != nil && !errors.Is(targetErr, unix.ENOENT) {
 			return targetErr
@@ -473,7 +467,7 @@ func (f *HostFile) renameOverNativeHardlink(oldName string, dest *HostFile, newN
 	defer unlock()
 	var stat unix.Statx_t
 	err = dest.tryAccessLocked(unix.S_IXUSR, func() error {
-		return hostcompat.Statx(dest.FD(), newName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+		return statx.Statx(dest.FD(), newName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 	})
 	if errors.Is(err, unix.ENOENT) {
 		return true, nil
@@ -535,7 +529,7 @@ func (f *HostFile) renameOverManagedAlias(oldName string, dest *HostFile, newNam
 		return false, err
 	}
 	var bodyStat unix.Statx_t
-	if err := hostcompat.Statx(unix.AT_FDCWD, destTarget, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
+	if err := statx.Statx(unix.AT_FDCWD, destTarget, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &bodyStat); err != nil {
 		return false, err
 	}
 	targetID := fileID{unix.Mkdev(bodyStat.Dev_major, bodyStat.Dev_minor), bodyStat.Ino}

@@ -11,12 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
 // ExtractOptions configures tar extraction into a container directory.
@@ -147,7 +145,7 @@ func (e *viewExtractor) entry(hdr *tar.Header, r io.Reader) error {
 	return e.createEntry(parentDir, parentMount, fullTarget, base, existed, existingIsDir, hdr, uid, gid, r)
 }
 
-func (e *viewExtractor) resolveOwner(hdr *tar.Header) (auth.KUID, auth.KGID) {
+func (e *viewExtractor) resolveOwner(hdr *tar.Header) (uint32, uint32) {
 	uid, gid := hdr.Uid, hdr.Gid
 	if e.opts.ChownUID != nil {
 		uid = *e.opts.ChownUID
@@ -155,10 +153,10 @@ func (e *viewExtractor) resolveOwner(hdr *tar.Header) (auth.KUID, auth.KGID) {
 	if e.opts.ChownGID != nil {
 		gid = *e.opts.ChownGID
 	}
-	return auth.KUID(uid), auth.KGID(gid)
+	return uint32(uid), uint32(gid)
 }
 
-func (e *viewExtractor) mergeExistingDir(parentDir *decorfs.HostFile, parentMount *Mount, fullTarget, base string, hdr *tar.Header, uid auth.KUID, gid auth.KGID) error {
+func (e *viewExtractor) mergeExistingDir(parentDir *decorfs.HostFile, parentMount *Mount, fullTarget, base string, hdr *tar.Header, uid, gid uint32) error {
 	dir, err := parentDir.Lookup(base)
 	if errors.Is(err, unix.ENOENT) && parentMount == nil {
 		dir, err = parentDir.Mkdir(base, 0o700, uid, gid)
@@ -167,7 +165,7 @@ func (e *viewExtractor) mergeExistingDir(parentDir *decorfs.HostFile, parentMoun
 		return mapHostErr(err)
 	}
 	defer dir.Close()
-	if _, err := dir.SetStat(&linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: uint32(uid), GID: uint32(gid)}, false); err != nil {
+	if _, err := dir.SetStat(&decorfs.SetStatOptions{Mask: decorfs.SetStatUID | decorfs.SetStatGID, UID: uid, GID: gid}, false); err != nil {
 		return err
 	}
 	if err := setXattrs(dir, hdr); err != nil {
@@ -178,7 +176,7 @@ func (e *viewExtractor) mergeExistingDir(parentDir *decorfs.HostFile, parentMoun
 	return nil
 }
 
-func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mount, fullTarget, base string, existed, existingIsDir bool, hdr *tar.Header, uid auth.KUID, gid auth.KGID, r io.Reader) error {
+func (e *viewExtractor) createEntry(parentDir *decorfs.HostFile, parentMount *Mount, fullTarget, base string, existed, existingIsDir bool, hdr *tar.Header, uid, gid uint32, r io.Reader) error {
 	if err := parentDir.RemoveAll(base); err != nil {
 		return mapHostErr(err)
 	}
@@ -292,7 +290,7 @@ func (e *viewExtractor) copyUpFile(node *resolvedNode) (*decorfs.HostFile, error
 	}
 	fileType := uint32(node.stat.Mode) & unix.S_IFMT
 	perm := node.stat.Mode & 0o7777
-	uid, gid := auth.KUID(node.stat.Uid), auth.KGID(node.stat.Gid)
+	uid, gid := node.stat.Uid, node.stat.Gid
 	dstFile, err := createCopiedNode(node, fileType, targetParent, targetBase, node.path, perm, uid, gid)
 	if err != nil {
 		if dstFile != nil {
@@ -370,9 +368,9 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 				return nil, nil, "", mapHostErr(unlinkErr)
 			}
 		}
-		uid, gid := auth.KUID(0), auth.KGID(0)
+		var uid, gid uint32
 		if owner != nil {
-			uid, gid = auth.KUID(owner.UID), auth.KGID(owner.GID)
+			uid, gid = owner.UID, owner.GID
 		}
 		created, err := parent.Mkdir(seg, 0o755, uid, gid)
 		parent.Close()
@@ -387,7 +385,7 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 		}
 		if mtime != nil {
 			ts := timestamp(*mtime)
-			if _, serr := created.SetStat(&linux.Statx{Mask: linux.STATX_ATIME | linux.STATX_MTIME, Atime: ts, Mtime: ts}, false); serr != nil {
+			if _, serr := created.SetStat(&decorfs.SetStatOptions{Mask: decorfs.SetStatAtime | decorfs.SetStatMtime, Atime: ts, Mtime: ts}, false); serr != nil {
 				created.Close()
 				return nil, nil, "", serr
 			}
@@ -434,11 +432,11 @@ func (v *View) openOrCopyUpDir(cleanPath string, readonlyRootfs bool) (*decorfs.
 		walkPath = path.Join(walkPath, seg)
 		next, err := cur.Lookup(seg)
 		if errors.Is(err, unix.ENOENT) {
-			mode := linux.FileMode(0o755)
-			uid, gid := auth.KUID(0), auth.KGID(0)
+			mode := uint32(0o755)
+			var uid, gid uint32
 			if lower, lerr := v.lookupInOverlay(walkPath, v.layers[1:]); lerr == nil {
-				mode = linux.FileMode(lower.stat.Mode & 0o7777)
-				uid, gid = auth.KUID(lower.stat.Uid), auth.KGID(lower.stat.Gid)
+				mode = uint32(lower.stat.Mode & 0o7777)
+				uid, gid = lower.stat.Uid, lower.stat.Gid
 				lower.close()
 			}
 			var hadWhiteout bool

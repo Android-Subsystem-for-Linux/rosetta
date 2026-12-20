@@ -30,6 +30,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//contracts/proto:hosted_go",
+        "//framework/decorfs",
         "//runtime/core/sentry/assets",
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/engine/internal/network",
@@ -37,7 +38,6 @@ go_library(
         "//runtime/core/sentry/pkg/hosted/netring",
         "//runtime/core/sentry/pkg/logcat",
         "//runtime/core/sentry/pkg/proctitle",
-        "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
         "//runtime/core/sentry/pkg/sentry/gateway",
         "@com_github_containerd_cgroups_v3//cgroup2/stats",
         "@com_github_containerd_containerd_api//events",
@@ -133,9 +133,9 @@ go_test(
     ],
     deps = [
         "//contracts/proto:hosted_go",
+        "//framework/decorfs",
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/hosted/goasync",
-        "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
         "//runtime/core/sentry/pkg/sentry/gateway",
         "@com_github_containerd_containerd_v2//core/mount",
         "@com_github_containerd_containerd_v2//core/remotes/docker/auth",

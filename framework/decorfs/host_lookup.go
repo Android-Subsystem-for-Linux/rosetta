@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
 func (*HostFile) validName(name string) bool {
@@ -110,10 +110,10 @@ func (f *HostFile) Lookup(name string) (*HostFile, error) {
 	return child, nil
 }
 
-// revalidateChild borrows the cached inode's pinned identity. A matching
+// RevalidateChild borrows the cached inode's pinned identity. A matching
 // ordinary name needs one statx in an observation of the parent and child
 // buckets.
-func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Statx_t) error {
+func (f *HostFile) RevalidateChild(name string, cached *HostFile, stat *unix.Statx_t) error {
 	if f.hidden(name) {
 		return unix.ENOENT
 	}
@@ -123,7 +123,7 @@ func (f *HostFile) revalidateChild(name string, cached *HostFile, stat *unix.Sta
 			if cached.alias || cached.fileType == unix.S_IFLNK {
 				err = f.statResolvedChildLocked(name, stat)
 			} else {
-				err = hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
+				err = statx.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
 				if err == nil && uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
 					err = f.statResolvedChildLocked(name, stat)
 				}

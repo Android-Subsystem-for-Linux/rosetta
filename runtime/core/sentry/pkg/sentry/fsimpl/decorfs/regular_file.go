@@ -149,7 +149,7 @@ func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, 
 		d.touchCMtimeLocked()
 	} else if !d.inode.isSynthetic() {
 		// Notify any Exclusive mount aliasing this host inode that size/mtime changed.
-		d.inode.host.file.bumpAttr()
+		d.inode.host.file.BumpAttr()
 	}
 	if flags&(linux.O_DSYNC|linux.O_SYNC) != 0 {
 		if err := d.writeback(ctx, offset, length); err != nil {
@@ -160,7 +160,7 @@ func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, 
 		}
 	}
 	if mode := d.inode.mode.Load(); vfs.ClearSUIDAndSGID(mode) != mode {
-		actual, err := d.inode.host.file.clearModePrivileges()
+		actual, err := d.inode.host.file.ClearModePrivileges()
 		if err != nil {
 			return err
 		}

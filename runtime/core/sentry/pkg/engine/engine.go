@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine/internal/network"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/logcat"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/proctitle"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/gateway"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"

@@ -225,7 +225,7 @@ func BenchmarkDecorFSRevalidation(b *testing.B) {
 				b.ReportAllocs()
 				for range b.N {
 					var stat unix.Statx_t
-					if err := f.root.revalidateChild("source", cached, &stat); err != nil {
+					if err := f.root.RevalidateChild("source", cached, &stat); err != nil {
 						b.Fatal(err)
 					}
 				}

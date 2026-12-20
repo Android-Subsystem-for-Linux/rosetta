@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,8 +12,13 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 )
+
+func testCapValue() string {
+	var raw [20]byte
+	binary.LittleEndian.PutUint32(raw[:4], 0x02000000) // VFS_CAP_REVISION_2
+	return string(raw[:])
+}
 
 type fixture struct {
 	t       testing.TB
@@ -108,7 +114,7 @@ func TestAttributesFollowInodeAcrossInstancesAndRestart(t *testing.T) {
 	if err := first.setOwner(42, 43); err != nil {
 		t.Fatal(err)
 	}
-	value := strings.Repeat("x", linux.XATTR_SIZE_MAX)
+	value := strings.Repeat("x", xattrSizeMax)
 	if err := first.SetXattr("user.shared", value, unix.XATTR_CREATE); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +173,7 @@ func TestFsyncAfterPeerRewritesAttributes(t *testing.T) {
 	a.open(t, data, path)
 	b.open(t, data, path)
 	writer, reader := a.lookup("file"), b.lookup("file")
-	value := strings.Repeat("v", linux.XATTR_SIZE_MAX)
+	value := strings.Repeat("v", xattrSizeMax)
 	if err := writer.SetXattr("user.shared", value, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +182,7 @@ func TestFsyncAfterPeerRewritesAttributes(t *testing.T) {
 	}
 	table := b.fs.store.table(reader.id)
 	previous := table.current().generation
-	for range arenaHeadroom/linux.XATTR_SIZE_MAX + 1 {
+	for range arenaHeadroom/xattrSizeMax + 1 {
 		if err := writer.SetXattr("user.shared", value, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -209,9 +215,9 @@ func TestLateCapabilitySetIsClearedThroughPreviouslyOpenedFile(t *testing.T) {
 	if err := second.DropCapability(); err != nil {
 		t.Fatal(err)
 	}
-	value := (&linux.VfsCapData{MagicEtc: linux.VFS_CAP_REVISION_2}).ToString()
+	value := testCapValue()
 	for range 3 {
-		if err := first.SetXattr(linux.XATTR_SECURITY_CAPABILITY, value, 0); err != nil {
+		if err := first.SetXattr(xattrSecurityCapability, value, 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := unix.Pwrite(fd, []byte("new"), 0); err != nil {
@@ -221,11 +227,11 @@ func TestLateCapabilitySetIsClearedThroughPreviouslyOpenedFile(t *testing.T) {
 		if err := second.DropCapability(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := first.GetXattr(linux.XATTR_SECURITY_CAPABILITY, 0); err != unix.ENODATA {
+		if _, err := first.GetXattr(xattrSecurityCapability, 0); err != unix.ENODATA {
 			t.Fatalf("late capability survived: %v", err)
 		}
 	}
-	if err := first.SetXattr(linux.XATTR_SECURITY_CAPABILITY, value, 0); err != nil {
+	if err := first.SetXattr(xattrSecurityCapability, value, 0); err != nil {
 		t.Fatal(err)
 	}
 	truncated, err := second.Open(unix.O_WRONLY | unix.O_TRUNC)
@@ -233,7 +239,7 @@ func TestLateCapabilitySetIsClearedThroughPreviouslyOpenedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = unix.Close(truncated)
-	if _, err := first.GetXattr(linux.XATTR_SECURITY_CAPABILITY, 0); err != unix.ENODATA {
+	if _, err := first.GetXattr(xattrSecurityCapability, 0); err != unix.ENODATA {
 		t.Fatalf("truncate retained capability: %v", err)
 	}
 }

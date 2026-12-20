@@ -10,10 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
 // Owner specifies virtual UID/GID metadata stored through decorfs.
@@ -291,7 +289,7 @@ func (v *View) Mkdir(containerPath string, mode os.FileMode, makeParents bool, o
 	}
 	uid, gid := ownerIDs(owner)
 	perm := fileModeToUnixPerm(mode)
-	created, err := parentDir.Mkdir(base, linux.FileMode(perm), uid, gid)
+	created, err := parentDir.Mkdir(base, uint32(perm), uid, gid)
 	if err != nil {
 		return mapHostErr(err)
 	}
@@ -479,11 +477,11 @@ func (v *View) rmOne(rawPath string, allowNotFound bool) error {
 	return nil
 }
 
-func ownerIDs(owner *Owner) (auth.KUID, auth.KGID) {
+func ownerIDs(owner *Owner) (uint32, uint32) {
 	if owner == nil {
 		return 0, 0
 	}
-	return auth.KUID(owner.UID), auth.KGID(owner.GID)
+	return owner.UID, owner.GID
 }
 
 func fileModeToUnixPerm(m os.FileMode) uint16 {
@@ -501,20 +499,20 @@ func fileModeToUnixPerm(m os.FileMode) uint16 {
 }
 
 func applyModeAndMtime(f *decorfs.HostFile, perm uint16, isSymlink bool, mtime *time.Time) error {
-	var stat linux.Statx
+	var opts decorfs.SetStatOptions
 	if !isSymlink {
-		stat.Mask |= linux.STATX_MODE
-		stat.Mode = perm & 0o7777
+		opts.Mask |= decorfs.SetStatMode
+		opts.Mode = uint32(perm & 0o7777)
 	}
 	if mtime != nil {
 		ts := timestamp(*mtime)
-		stat.Mask |= linux.STATX_ATIME | linux.STATX_MTIME
-		stat.Atime = ts
-		stat.Mtime = ts
+		opts.Mask |= decorfs.SetStatAtime | decorfs.SetStatMtime
+		opts.Atime = ts
+		opts.Mtime = ts
 	}
-	if stat.Mask == 0 {
+	if opts.Mask == 0 {
 		return nil
 	}
-	_, err := f.SetStat(&stat, false)
+	_, err := f.SetStat(&opts, false)
 	return err
 }

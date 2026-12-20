@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 )
 
 func TestQuickScrubSettlesLeasesTempTablesAndDAC(t *testing.T) {
@@ -81,14 +80,14 @@ func TestScrubRepairsOrphansLinksSlotsCapabilitiesAndCompacts(t *testing.T) {
 	f.open(t, data, root)
 
 	// 1. Live file with custom owner + security.capability.
-	capVal := (&linux.VfsCapData{MagicEtc: linux.VFS_CAP_REVISION_2}).ToString()
+	capVal := testCapValue()
 	liveFile, liveFD, err := f.root.Create("live", unix.O_RDWR, 0o600, 100, 200)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = unix.Close(liveFD)
 	defer liveFile.Close()
-	if err := liveFile.SetXattr(linux.XATTR_SECURITY_CAPABILITY, capVal, 0); err != nil {
+	if err := liveFile.SetXattr(xattrSecurityCapability, capVal, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -199,7 +198,7 @@ func TestScrubRepairsOrphansLinksSlotsCapabilitiesAndCompacts(t *testing.T) {
 	if stat := f.stat(liveFile); stat.Uid != 100 || stat.Gid != 200 {
 		t.Fatalf("live file owner damaged: %+v", stat)
 	}
-	if got, err := liveFile.GetXattr(linux.XATTR_SECURITY_CAPABILITY, 0); err != nil || got != capVal {
+	if got, err := liveFile.GetXattr(xattrSecurityCapability, 0); err != nil || got != capVal {
 		t.Fatalf("live file capability damaged: %q %v", got, err)
 	}
 	if f.fs.NeedsScrub(24 * time.Hour) {

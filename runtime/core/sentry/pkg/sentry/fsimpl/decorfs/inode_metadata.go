@@ -3,6 +3,8 @@
 package decorfs
 
 import (
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -59,14 +61,44 @@ func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs
 // The caller holds metadataMu; partial failures still publish a completed resize.
 func (i *inode) setHostStatLocked(stat *linux.Statx, clearPrivs bool) error {
 	resize := stat.Mask&linux.STATX_SIZE != 0
+	opts := hostdecorfs.SetStatOptions{
+		Mode:  uint32(stat.Mode),
+		UID:   stat.UID,
+		GID:   stat.GID,
+		Size:  stat.Size,
+		Atime: unix.Timespec{Sec: stat.Atime.Sec, Nsec: int64(stat.Atime.Nsec)},
+		Mtime: unix.Timespec{Sec: stat.Mtime.Sec, Nsec: int64(stat.Mtime.Nsec)},
+	}
+	if stat.Mask&linux.STATX_MODE != 0 {
+		opts.Mask |= hostdecorfs.SetStatMode
+	}
+	if stat.Mask&linux.STATX_UID != 0 {
+		opts.Mask |= hostdecorfs.SetStatUID
+	}
+	if stat.Mask&linux.STATX_GID != 0 {
+		opts.Mask |= hostdecorfs.SetStatGID
+	}
+	if resize {
+		opts.Mask |= hostdecorfs.SetStatSize
+	}
+	if stat.Mask&linux.STATX_ATIME != 0 {
+		opts.Mask |= hostdecorfs.SetStatAtime
+	}
+	if stat.Mask&linux.STATX_MTIME != 0 {
+		opts.Mask |= hostdecorfs.SetStatMtime
+	}
 	i.handleMu.RLock()
 	if resize {
 		i.dataMu.Lock()
 	}
-	failed, err := i.host.file.SetStat(stat, clearPrivs)
+	failed, err := i.host.file.SetStat(&opts, clearPrivs)
 	i.handleMu.RUnlock()
+	if opts.Mask&hostdecorfs.SetStatMode != 0 {
+		stat.Mask |= linux.STATX_MODE
+		stat.Mode = uint16(opts.Mode)
+	}
 	if resize {
-		if failed&linux.STATX_SIZE == 0 {
+		if failed&hostdecorfs.SetStatSize == 0 {
 			i.updateSizeAndUnlockDataMuLocked(stat.Size) // +checklocksforce: resize holds dataMu.
 		} else {
 			i.dataMu.Unlock() // +checklocksforce: resize holds dataMu.

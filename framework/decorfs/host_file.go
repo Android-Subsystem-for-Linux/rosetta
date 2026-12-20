@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/hostcompat"
 )
+
+const pathMax = 4096
 
 // HostFile owns the descriptor that pins a host inode. Its methods present the
 // guest view decorfs keeps for the inode and its entries: owners, xattrs and
@@ -37,7 +38,7 @@ func (fs *Host) newFileWithStat(fd int, readonly bool, stat *unix.Statx_t) (*Hos
 	} else {
 		mask |= unix.STATX_BTIME
 	}
-	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, mask, stat); err != nil {
+	if err := statx.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, mask, stat); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
 	}
@@ -49,17 +50,20 @@ func (fs *Host) newFileWithStat(fd int, readonly bool, stat *unix.Statx_t) (*Hos
 
 func (f *HostFile) FD() int { return int(f.fd.Load()) }
 
+// ID returns the pinned host inode's device and inode numbers.
+func (f *HostFile) ID() (dev, ino uint64) { return f.id.dev, f.id.ino }
+
 func (f *HostFile) Close() {
 	if fd := f.fd.Swap(-1); fd >= 0 {
 		_ = unix.Close(int(fd))
 	}
 }
 
-func (f *HostFile) attrEpoch() uint32 {
+func (f *HostFile) AttrEpoch() uint32 {
 	return f.fs.store.state.attrEpoch(f.id.bucket())
 }
 
-func (f *HostFile) bumpAttr() {
+func (f *HostFile) BumpAttr() {
 	f.fs.store.state.bumpAttr(f.id.bucket())
 }
 
@@ -81,7 +85,7 @@ func (f *HostFile) locator() string {
 }
 
 func (f *HostFile) rawStat(fd int, stat *unix.Statx_t) error {
-	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat); err != nil {
+	if err := statx.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat); err != nil {
 		return err
 	}
 	if stat.Ino != f.id.ino || unix.Mkdev(stat.Dev_major, stat.Dev_minor) != f.id.dev {
@@ -91,17 +95,17 @@ func (f *HostFile) rawStat(fd int, stat *unix.Statx_t) error {
 }
 
 func (f *HostFile) Stat(fd int, stat *unix.Statx_t) error {
-	_, _, err := f.statWithHint(fd, stat)
+	_, _, err := f.StatWithHint(fd, stat)
 	return err
 }
 
-// statWithHint returns host+virtual metadata along with whether the inode has
+// StatWithHint returns host+virtual metadata along with whether the inode has
 // any xattrs stored and the bucket's attrEpoch observed during the stat.
-func (f *HostFile) statWithHint(fd int, stat *unix.Statx_t) (bool, uint32, error) {
+func (f *HostFile) StatWithHint(fd int, stat *unix.Statx_t) (bool, uint32, error) {
 	var hasXattrs bool
 	var epoch uint32
 	err := f.fs.observe(func() error {
-		epoch = f.attrEpoch()
+		epoch = f.AttrEpoch()
 		if err := f.rawStat(fd, stat); err != nil {
 			return err
 		}
@@ -281,7 +285,7 @@ func (f *HostFile) Open(flags uint32) (int, error) {
 		return -1, err
 	}
 	if flags&unix.O_TRUNC != 0 {
-		f.bumpAttr()
+		f.BumpAttr()
 	}
 	return fd, nil
 }
@@ -307,7 +311,7 @@ func (f *HostFile) Chmod(mode uint32) error {
 	if err := f.chmodLocked(mode); err != nil {
 		return err
 	}
-	f.bumpAttr()
+	f.BumpAttr()
 	return nil
 }
 
@@ -320,7 +324,7 @@ func readlinkAt(dirFD int, name string) (string, error) {
 	if n < len(small) {
 		return string(small[:n]), nil
 	}
-	for size := 512; size <= linux.PATH_MAX; size *= 2 {
+	for size := 512; size <= pathMax; size *= 2 {
 		buf := make([]byte, size)
 		n, err := unix.Readlinkat(dirFD, name, buf)
 		if err != nil {
@@ -339,20 +343,10 @@ func (*HostFile) readlinkFD(fd int) (string, error) {
 
 func (f *HostFile) Readlink() (string, error) { return f.readlinkFD(f.FD()) }
 
-func (f *HostFile) StatFS() (linux.Statfs, error) {
+func (f *HostFile) StatFS() (unix.Statfs_t, error) {
 	var statFS unix.Statfs_t
 	if err := unix.Fstatfs(f.FD(), &statFS); err != nil {
-		return linux.Statfs{}, err
+		return unix.Statfs_t{}, err
 	}
-	return linux.Statfs{
-		Type:            linux.V9FS_MAGIC,
-		BlockSize:       statFS.Bsize,
-		FragmentSize:    statFS.Frsize,
-		Blocks:          statFS.Blocks,
-		BlocksFree:      statFS.Bfree,
-		BlocksAvailable: statFS.Bavail,
-		Files:           statFS.Files,
-		FilesFree:       statFS.Ffree,
-		NameLength:      uint64(statFS.Namelen),
-	}, nil
+	return statFS, nil
 }

@@ -1,0 +1,83 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+go_library(
+    name = "decorfs",
+    srcs = [
+        "dirent.go",
+        "fence.go",
+        "fence_amd64.s",
+        "fence_arm64.s",
+        "host_create.go",
+        "host_file.go",
+        "host_locks.go",
+        "host_lookup.go",
+        "host_metadata.go",
+        "host_name.go",
+        "host_socket.go",
+        "host_state.go",
+        "host_sync.go",
+        "links.go",
+        "metadata_mapping.go",
+        "metadata_table.go",
+        "scrub.go",
+        "state_page.go",
+        "store.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//framework/decorfs/internal/statx",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "decorfs_test",
+    srcs = [
+        "buckets_test.go",
+        "concurrency_test.go",
+        "filesystem_test.go",
+        "host_metadata_test.go",
+        "links_test.go",
+        "metadata_table_test.go",
+        "performance_test.go",
+        "revalidate_test.go",
+        "scrub_test.go",
+        "state_page_test.go",
+    ],
+    embed = [":decorfs"],
+    # RBE containers run as UID 0 (CAP_DAC_OVERRIDE), bypassing mode-0000 DAC checks in concurrency_test.go.
+    target_compatible_with = select({
+        "//bazel/platforms:is_rbe": ["@platforms//:incompatible"],
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [
+        ":decorfs",
+        "//framework/decorfs/internal/statx",
+    ],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_linux_test",
+    config = "//:.golangci.yml",
+    host = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    targets = [
+        ":decorfs",
+        "//framework/decorfs/internal/statx",
+    ],
+)

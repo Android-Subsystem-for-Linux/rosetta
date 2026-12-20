@@ -12,13 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"github.com/moby/go-archive/compression"
 	"github.com/moby/patternmatcher"
 	modeparse "github.com/tonistiigi/dchapes-mode"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
 // CopyOptions controls a BuildKit-style FileActionCopy between two merged Views.
@@ -389,7 +387,7 @@ func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) e
 			return mapHostErr(err)
 		}
 		defer dir.Close()
-		if _, err := dir.SetStat(&linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: uint32(uid), GID: uint32(gid)}, false); err != nil {
+		if _, err := dir.SetStat(&decorfs.SetStatOptions{Mask: decorfs.SetStatUID | decorfs.SetStatGID, UID: uid, GID: gid}, false); err != nil {
 			return err
 		}
 		if err := copyXattrs(srcNode.file, dir); err != nil {
@@ -505,8 +503,8 @@ func createCopiedNode(
 	parentDir *decorfs.HostFile,
 	base, fullPath string,
 	perm uint16,
-	uid auth.KUID,
-	gid auth.KGID,
+	uid uint32,
+	gid uint32,
 ) (*decorfs.HostFile, error) {
 	switch fileType {
 	case unix.S_IFREG:
@@ -531,7 +529,7 @@ func createCopiedNode(
 		}
 		return parentDir.Symlink(base, target, uid, gid)
 	case unix.S_IFIFO:
-		return parentDir.Mknod(base, linux.ModeNamedPipe|linux.FileMode(perm&0o7777), uid, gid, 0, 0)
+		return parentDir.Mknod(base, unix.S_IFIFO|uint32(perm&0o7777), uid, gid, 0, 0)
 	case unix.S_IFCHR, unix.S_IFBLK, unix.S_IFSOCK:
 		return nil, nil
 	default:
@@ -554,11 +552,11 @@ func (c *viewCopier) finishDirs() error {
 	return nil
 }
 
-func (c *viewCopier) entryOwner(srcNode *resolvedNode) (auth.KUID, auth.KGID) {
+func (c *viewCopier) entryOwner(srcNode *resolvedNode) (uint32, uint32) {
 	if c.opts.Owner != nil {
-		return auth.KUID(c.opts.Owner.UID), auth.KGID(c.opts.Owner.GID)
+		return c.opts.Owner.UID, c.opts.Owner.GID
 	}
-	return auth.KUID(srcNode.stat.Uid), auth.KGID(srcNode.stat.Gid)
+	return srcNode.stat.Uid, srcNode.stat.Gid
 }
 
 func (c *viewCopier) entryPerm(srcNode *resolvedNode) (uint16, error) {

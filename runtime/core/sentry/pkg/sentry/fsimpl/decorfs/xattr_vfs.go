@@ -21,7 +21,7 @@ func (d *dentry) loadXattrsLocked() error {
 	if d.inode.xattrsLoaded {
 		return nil
 	}
-	attrs, err := d.inode.host.file.allXattrs()
+	attrs, err := d.inode.host.file.AllXattrs()
 	if err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func (d *dentry) getXattr(_ context.Context, creds *auth.Credentials, opts *vfs.
 		if err := d.checkXattrPermissions(creds, opts.Name, vfs.MayRead); err != nil {
 			return "", err
 		}
-		if !d.inode.host.file.supportedXattr(opts.Name) {
+		if !d.inode.host.file.SupportedXattr(opts.Name) {
 			return "", linuxerr.EOPNOTSUPP
 		}
 		value, ok := d.inode.xattrs[opts.Name]
@@ -159,7 +159,7 @@ func (d *dentry) setXattr(_ context.Context, creds *auth.Credentials, opts *vfs.
 			d.inode.xattrs[opts.Name] = opts.Value
 		}
 		d.inode.ctime.Store(d.inode.fs.clock.Now().Nanoseconds())
-		if afterEpoch := d.inode.host.file.attrEpoch(); afterEpoch == beforeEpoch+1 {
+		if afterEpoch := d.inode.host.file.AttrEpoch(); afterEpoch == beforeEpoch+1 {
 			d.inode.attrEpoch.Store(afterEpoch)
 		}
 	}
@@ -187,7 +187,7 @@ func (d *dentry) removeXattr(_ context.Context, creds *auth.Credentials, name st
 			delete(d.inode.xattrs, name)
 		}
 		d.inode.ctime.Store(d.inode.fs.clock.Now().Nanoseconds())
-		if afterEpoch := d.inode.host.file.attrEpoch(); afterEpoch == beforeEpoch+1 {
+		if afterEpoch := d.inode.host.file.AttrEpoch(); afterEpoch == beforeEpoch+1 {
 			d.inode.attrEpoch.Store(afterEpoch)
 		}
 	}

@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
 func (f *HostFile) Link(target *HostFile, name string) (*HostFile, error) {
@@ -32,7 +32,7 @@ func (f *HostFile) Link(target *HostFile, name string) (*HostFile, error) {
 		return unix.Linkat(unix.AT_FDCWD, f.fs.procPath(source.FD()), f.FD(), name, unix.AT_SYMLINK_FOLLOW)
 	})
 	if nativeErr == nil {
-		source.bumpAttr()
+		source.BumpAttr()
 		return f.Lookup(name)
 	}
 	if !errors.Is(nativeErr, unix.EPERM) && !errors.Is(nativeErr, unix.EACCES) && !errors.Is(nativeErr, unix.EOPNOTSUPP) {
@@ -145,7 +145,7 @@ func (f *HostFile) sourceName() (*nameRef, error) {
 		name := filepath.Base(path)
 		var stat unix.Statx_t
 		err = parent.access(unix.S_IXUSR, func() error {
-			return hostcompat.Statx(parent.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+			return statx.Statx(parent.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 		})
 		if err == nil && f.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
 			err = unix.ESTALE
@@ -212,7 +212,7 @@ func (f *HostFile) convertLinkLocked(source *HostFile, origin *nameRef, name str
 	parent, oldName := origin.parent, origin.name
 	var destStat unix.Statx_t
 	destErr := f.tryAccessLocked(unix.S_IXUSR, func() error {
-		return hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &destStat)
+		return statx.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &destStat)
 	})
 	if destErr == nil {
 		return nil, unix.EEXIST

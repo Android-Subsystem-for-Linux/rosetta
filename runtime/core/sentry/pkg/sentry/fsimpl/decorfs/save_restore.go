@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
@@ -62,7 +63,7 @@ func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
 	if !ok {
 		panic("decorfs: restore context has no host state source")
 	}
-	host, err := OpenHost(source.dataDir)
+	host, err := hostdecorfs.OpenHost(source.dataDir)
 	if err != nil {
 		panic(fmt.Sprintf("decorfs: open host state in %q: %v", source.dataDir, err))
 	}
@@ -416,9 +417,9 @@ func (d *dentry) restoreFile(ctx context.Context, opts *vfs.CompleteRestoreOptio
 }
 
 // restoreFile takes ownership of file.
-func (i *hostInode) restoreFile(ctx context.Context, file *HostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
+func (i *hostInode) restoreFile(ctx context.Context, file *hostdecorfs.HostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
 	var stat unix.Statx_t
-	hasXattrs, epoch, err := file.statWithHint(file.FD(), &stat)
+	hasXattrs, epoch, err := file.StatWithHint(file.FD(), &stat)
 	if err != nil {
 		file.Close()
 		return fmt.Errorf("failed to stat %q in mount %q: %w", genericDebugPathname(i.fs, d), i.fs.source, err)

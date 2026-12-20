@@ -6,9 +6,9 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/sync"
 )
 
 // bucket coordinates real inodes hashed to one persistent directory inode.
@@ -283,7 +283,7 @@ func (fs *Host) observe(fn func() error, files ...*HostFile) error {
 	var err error
 	if stable {
 		err = fn()
-		sync.MemoryFenceReads()
+		memoryFenceReads()
 		for i, index := range indices {
 			stable = stable && state.lease(index) == leases[i]
 		}

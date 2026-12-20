@@ -100,7 +100,21 @@ func (fs *filesystem) StatFSAt(ctx context.Context, rp *vfs.ResolvingPath) (linu
 	for d.inode.isSynthetic() {
 		d = d.parent.Load()
 	}
-	return d.inode.host.file.StatFS()
+	statFS, err := d.inode.host.file.StatFS()
+	if err != nil {
+		return linux.Statfs{}, err
+	}
+	return linux.Statfs{
+		Type:            linux.V9FS_MAGIC,
+		BlockSize:       statFS.Bsize,
+		FragmentSize:    statFS.Frsize,
+		Blocks:          statFS.Blocks,
+		BlocksFree:      statFS.Bfree,
+		BlocksAvailable: statFS.Bavail,
+		Files:           statFS.Files,
+		FilesFree:       statFS.Ffree,
+		NameLength:      uint64(statFS.Namelen),
+	}, nil
 }
 
 // ListXattrAt implements vfs.FilesystemImpl.ListXattrAt.

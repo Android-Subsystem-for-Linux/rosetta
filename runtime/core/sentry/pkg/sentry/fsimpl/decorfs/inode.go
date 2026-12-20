@@ -5,6 +5,7 @@ package decorfs
 import (
 	"strings"
 
+	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
@@ -261,7 +262,7 @@ func (i *inode) needsHostRefresh() bool {
 	if !i.fs.exclusive {
 		return true
 	}
-	return i.attrEpoch.Load() != i.host.file.attrEpoch()
+	return i.attrEpoch.Load() != i.host.file.AttrEpoch()
 }
 
 func (i *inode) refreshIfNeeded(ctx context.Context) error {
@@ -372,7 +373,7 @@ func (d *dentry) mayDelete(creds *auth.Credentials, child *dentry) error {
 	)
 }
 
-func (i *inode) hostFile() *HostFile {
+func (i *inode) hostFile() *hostdecorfs.HostFile {
 	if i.host != nil {
 		return i.host.file
 	}

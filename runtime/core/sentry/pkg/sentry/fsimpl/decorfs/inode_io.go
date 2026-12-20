@@ -31,7 +31,7 @@ func (d *dentry) doAllocate(_ context.Context, offset, length uint64, allocate f
 	if d.inode.isSynthetic() || d.inode.fs.exclusive {
 		d.touchCMtimeLocked()
 	} else {
-		d.inode.host.file.bumpAttr()
+		d.inode.host.file.BumpAttr()
 	}
 	return nil
 }

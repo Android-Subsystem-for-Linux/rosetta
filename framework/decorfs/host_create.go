@@ -4,15 +4,13 @@ package decorfs
 
 import (
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
 // birth creates a host entry directly at name without staging or global
 // namespace locks. Default-owner creations whose inode has no stale slot take
 // zero flocks and perform zero metadata writes.
-func (f *HostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*HostFile, int, error) {
-	if uint32(uid) == ^uint32(0) || uint32(gid) == ^uint32(0) {
+func (f *HostFile) birth(name string, mode, uid, gid uint32, create func(string) (int, error)) (*HostFile, int, error) {
+	if uid == ^uint32(0) || gid == ^uint32(0) {
 		return nil, -1, unix.EINVAL
 	}
 	if f.readonly {
@@ -71,7 +69,7 @@ func (f *HostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid au
 		_ = f.UnlinkIfSame(name, id.dev, id.ino, flags)
 		return nil, -1, cause
 	}
-	wantMode := uint32(mode) & 0o7777
+	wantMode := mode & 0o7777
 	if child.fileType != unix.S_IFLNK && uint32(stat.Mode)&0o7777 != wantMode {
 		if err := child.chmodLocked(wantMode); err != nil {
 			return fail(err)
@@ -84,7 +82,7 @@ func (f *HostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid au
 	if defaultGID == f.fs.hostGID {
 		defaultGID = 0
 	}
-	if uint32(uid) == defaultUID && uint32(gid) == defaultGID {
+	if uid == defaultUID && gid == defaultGID {
 		stale, err := child.hasSlot()
 		if err != nil {
 			return fail(err)
@@ -112,42 +110,43 @@ func (f *HostFile) hasSlot() (bool, error) {
 	return found, err
 }
 
-func (f *HostFile) birthOwner(uid auth.KUID, gid auth.KGID, defaultUID, defaultGID uint32) error {
+func (f *HostFile) birthOwner(uid, gid, defaultUID, defaultGID uint32) error {
 	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return f.fs.store.birth(f.id, uint32(uid), uint32(gid), defaultUID, defaultGID)
+	return f.fs.store.birth(f.id, uid, gid, defaultUID, defaultGID)
 }
 
-func (f *HostFile) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*HostFile, int, error) {
-	return f.birth(name, linux.ModeRegular|mode, uid, gid, func(target string) (int, error) {
-		return unix.Openat(f.FD(), target, int(flags)|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode)&0o7777)
+func (f *HostFile) Create(name string, flags, mode, uid, gid uint32) (*HostFile, int, error) {
+	return f.birth(name, unix.S_IFREG|mode, uid, gid, func(target string) (int, error) {
+		return unix.Openat(f.FD(), target, int(flags)|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode&0o7777)
 	})
 }
 
-func (f *HostFile) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) error) (*HostFile, error) {
+func (f *HostFile) makeNode(name string, mode, uid, gid uint32, create func(string) error) (*HostFile, error) {
 	child, _, err := f.birth(name, mode, uid, gid, func(target string) (int, error) { return -1, create(target) })
 	return child, err
 }
 
-func (f *HostFile) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*HostFile, error) {
-	return f.makeNode(name, linux.ModeDirectory|mode, uid, gid, func(target string) error { return unix.Mkdirat(f.FD(), target, uint32(mode)&0o7777) })
+func (f *HostFile) Mkdir(name string, mode, uid, gid uint32) (*HostFile, error) {
+	return f.makeNode(name, unix.S_IFDIR|mode, uid, gid, func(target string) error { return unix.Mkdirat(f.FD(), target, mode&0o7777) })
 }
 
-func (f *HostFile) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (*HostFile, error) {
-	if mode.FileType() != linux.S_IFREG && mode.FileType() != linux.S_IFIFO && (mode.FileType() != linux.S_IFCHR || minor != 0 || major != 0) {
+func (f *HostFile) Mknod(name string, mode, uid, gid, minor, major uint32) (*HostFile, error) {
+	fileType := mode & unix.S_IFMT
+	if fileType != unix.S_IFREG && fileType != unix.S_IFIFO && (fileType != unix.S_IFCHR || minor != 0 || major != 0) {
 		return nil, unix.EPERM
 	}
 	return f.makeNode(name, mode, uid, gid, func(target string) error {
-		return unix.Mknodat(f.FD(), target, uint32(mode), int(unix.Mkdev(major, minor)))
+		return unix.Mknodat(f.FD(), target, mode, int(unix.Mkdev(major, minor)))
 	})
 }
 
-func (f *HostFile) Symlink(name, target string, uid auth.KUID, gid auth.KGID) (*HostFile, error) {
+func (f *HostFile) Symlink(name, target string, uid, gid uint32) (*HostFile, error) {
 	if f.fs.private(target) {
 		return nil, unix.EACCES
 	}
-	return f.makeNode(name, linux.ModeSymlink|0o777, uid, gid, func(entry string) error { return unix.Symlinkat(target, f.FD(), entry) })
+	return f.makeNode(name, unix.S_IFLNK|0o777, uid, gid, func(entry string) error { return unix.Symlinkat(target, f.FD(), entry) })
 }

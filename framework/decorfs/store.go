@@ -11,8 +11,9 @@ import (
 	"strconv"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 )
+
+const xattrSizeMax = 65536
 
 type fileID struct{ dev, ino uint64 }
 
@@ -191,7 +192,7 @@ func (s *store) write(id fileID, slot metaSlot, attrs []attribute) error {
 	}
 	slot.flags |= metaFlagXattr
 	for _, item := range attrs {
-		if item.name == linux.XATTR_SECURITY_CAPABILITY {
+		if item.name == xattrSecurityCapability {
 			slot.flags |= metaFlagCap
 			break
 		}
@@ -220,7 +221,7 @@ func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) err
 			slot.flags &^= metaFlagGID
 		}
 	}
-	return s.write(id, slot, withoutAttribute(attrs, linux.XATTR_SECURITY_CAPABILITY))
+	return s.write(id, slot, withoutAttribute(attrs, xattrSecurityCapability))
 }
 
 // birth clears whatever a previous inode with this identity owned and records
@@ -271,7 +272,7 @@ func (s *store) set(id fileID, name, value string, flags uint32) error {
 	if flags&^uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) != 0 || flags == uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) {
 		return unix.EINVAL
 	}
-	if len(value) > linux.XATTR_SIZE_MAX {
+	if len(value) > xattrSizeMax {
 		return unix.E2BIG
 	}
 	slot, attrs, err := s.current(id)

@@ -5,13 +5,13 @@ package decorfs
 import (
 	"encoding/binary"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/log"
-	"gvisor.dev/gvisor/pkg/sync"
 )
 
 type tableMapping struct {
@@ -73,7 +73,7 @@ func (t *bucketTable) done() {
 	defer t.mu.Unlock()
 	if t.users.Load() == 0 {
 		if err := t.unmapRetiredLocked(); err != nil {
-			log.Warningf("decorfs: unmap replaced table of bucket %03d: %v", t.index, err)
+			log.Printf("decorfs: unmap replaced table of bucket %03d: %v", t.index, err)
 		}
 	}
 }
@@ -135,7 +135,7 @@ func (t *bucketTable) attach() error {
 		return unix.EAGAIN
 	}
 	next, err := t.open()
-	sync.MemoryFenceReads()
+	memoryFenceReads()
 	if t.state.lease(t.index) != lease {
 		if err == nil {
 			_ = unix.Munmap(next.data)

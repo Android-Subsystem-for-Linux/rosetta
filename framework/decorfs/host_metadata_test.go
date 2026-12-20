@@ -1,0 +1,86 @@
+//go:build linux || android
+
+package decorfs
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestPrivilegeClearingPreservesCurrentPermissionBits(t *testing.T) {
+	var f fixture
+	f.open(t, t.TempDir(), t.TempDir())
+	if err := os.WriteFile(filepath.Join(f.path, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := f.lookup("file")
+	if err := file.Chmod(0o6754); err != nil {
+		t.Fatal(err)
+	}
+	caps := testCapValue()
+	if err := file.SetXattr(xattrSecurityCapability, caps, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.SetXattr("user.kept", "value", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Mode is not requested, so its stale value must not replace current bits.
+	change := SetStatOptions{Mask: SetStatUID, UID: 42, Mode: 0o600}
+	if failed, err := file.SetStat(&change, true); failed != 0 || err != nil {
+		t.Fatalf("setstat failed=%#x: %v", failed, err)
+	}
+	if change.Mask&SetStatMode == 0 || change.Mode&0o7777 != 0o754 {
+		t.Fatalf("setstat did not report cleared mode: mask=%#x mode=%#o", change.Mask, change.Mode)
+	}
+	if got := f.stat(file); got.Mode&0o7777 != 0o754 || got.Uid != 42 {
+		t.Fatalf("privilege clearing changed ordinary permissions: mode=%#o uid=%d", got.Mode, got.Uid)
+	}
+	if names, err := file.ListXattr(0); err != nil || !slices.Equal(names, []string{"user.kept"}) {
+		t.Fatalf("xattrs after chown: %v, err=%v", names, err)
+	}
+}
+
+func TestSetStatTruncateClearsPrivilegesAndPreservesTimeSentinels(t *testing.T) {
+	var f fixture
+	f.open(t, t.TempDir(), t.TempDir())
+	if err := os.WriteFile(filepath.Join(f.path, "file"), []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := f.lookup("file")
+	if err := file.Chmod(0o4755); err != nil {
+		t.Fatal(err)
+	}
+	opts := SetStatOptions{Mask: SetStatSize, Size: 2}
+	if failed, err := file.SetStat(&opts, true); failed != 0 || err != nil {
+		t.Fatalf("truncate failed=%#x: %v", failed, err)
+	}
+	if opts.Mask&SetStatMode == 0 || opts.Mode&0o7777 != 0o755 {
+		t.Fatalf("truncate did not propagate SetStatMode: mask=%#x mode=%#o", opts.Mask, opts.Mode)
+	}
+	if got := f.stat(file); got.Size != 2 || got.Mode&0o7777 != 0o755 {
+		t.Fatalf("stat after truncate: size=%d mode=%#o", got.Size, got.Mode)
+	}
+
+	// Set explicit mtime while leaving atime untouched via UTIME_OMIT.
+	before := f.stat(file)
+	wantMtime := unix.Timespec{Sec: 1700000000, Nsec: 123456000}
+	timeOpts := SetStatOptions{
+		Mask:  SetStatAtime | SetStatMtime,
+		Atime: unix.Timespec{Nsec: unix.UTIME_OMIT},
+		Mtime: wantMtime,
+	}
+	if failed, err := file.SetStat(&timeOpts, false); failed != 0 || err != nil {
+		t.Fatalf("set times failed=%#x: %v", failed, err)
+	}
+	after := f.stat(file)
+	if after.Mtime.Sec != wantMtime.Sec || int64(after.Mtime.Nsec) != wantMtime.Nsec {
+		t.Fatalf("mtime=%+v, want %+v", after.Mtime, wantMtime)
+	}
+	if after.Atime != before.Atime {
+		t.Fatalf("atime changed despite UTIME_OMIT: got %+v, want %+v", after.Atime, before.Atime)
+	}
+}

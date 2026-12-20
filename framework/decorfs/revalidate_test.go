@@ -14,7 +14,7 @@ import (
 func (f *fixture) revalidate(name string, cached *HostFile) unix.Statx_t {
 	f.t.Helper()
 	var stat unix.Statx_t
-	if err := f.root.revalidateChild(name, cached, &stat); err != nil {
+	if err := f.root.RevalidateChild(name, cached, &stat); err != nil {
 		f.t.Fatal(err)
 	}
 	return stat
@@ -66,7 +66,7 @@ func TestRevalidationObservesSharedAttributesAndNameReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stat unix.Statx_t
-	if err := reader.root.revalidateChild("file", cached, &stat); err != unix.ENOENT {
+	if err := reader.root.RevalidateChild("file", cached, &stat); err != unix.ENOENT {
 		t.Fatalf("removed name: %v", err)
 	}
 }
@@ -207,7 +207,7 @@ func TestRevalidationWaitsForChildAttributes(t *testing.T) {
 	}
 	var observed unix.Statx_t
 	done := make(chan error, 1)
-	go func() { done <- reader.root.revalidateChild("file", cached, &observed) }()
+	go func() { done <- reader.root.RevalidateChild("file", cached, &observed) }()
 	select {
 	case err := <-done:
 		t.Fatalf("revalidation bypassed the child lease: %v, stat=%+v", err, observed)

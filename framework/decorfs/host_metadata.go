@@ -8,17 +8,52 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/fsutil"
-	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func (*HostFile) supportedXattr(name string) bool {
-	return strings.HasPrefix(name, "user.") || strings.HasPrefix(name, "trusted.") || name == linux.XATTR_SECURITY_CAPABILITY
+const xattrSecurityCapability = "security.capability"
+
+// SetStat mask bits selecting which attributes HostFile.SetStat updates.
+const (
+	SetStatMode  uint32 = unix.STATX_MODE
+	SetStatUID   uint32 = unix.STATX_UID
+	SetStatGID   uint32 = unix.STATX_GID
+	SetStatSize  uint32 = unix.STATX_SIZE
+	SetStatAtime uint32 = unix.STATX_ATIME
+	SetStatMtime uint32 = unix.STATX_MTIME
+)
+
+// SetStatOptions describes metadata changes applied by HostFile.SetStat.
+// Atime and Mtime carry unix.Timespec values, including unix.UTIME_NOW and
+// unix.UTIME_OMIT sentinels.
+type SetStatOptions struct {
+	Mask  uint32
+	Mode  uint32
+	UID   uint32
+	GID   uint32
+	Size  uint64
+	Atime unix.Timespec
+	Mtime unix.Timespec
+}
+
+// clearSUIDAndSGID clears SUID and, when group-execute is set, SGID on
+// non-directory modes, matching Linux privilege stripping on chown/truncate/write.
+func clearSUIDAndSGID(mode uint32) uint32 {
+	if mode&unix.S_IFMT == unix.S_IFDIR {
+		return mode
+	}
+	mode &^= unix.S_ISUID
+	if sgid := uint32(unix.S_ISGID | unix.S_IXGRP); mode&sgid == sgid {
+		mode &^= unix.S_ISGID
+	}
+	return mode
+}
+
+func (*HostFile) SupportedXattr(name string) bool {
+	return strings.HasPrefix(name, "user.") || strings.HasPrefix(name, "trusted.") || name == xattrSecurityCapability
 }
 
 func (f *HostFile) GetXattr(name string, size uint64) (string, error) {
-	if !f.supportedXattr(name) {
+	if !f.SupportedXattr(name) {
 		return "", unix.EOPNOTSUPP
 	}
 	var value string
@@ -30,7 +65,7 @@ func (f *HostFile) GetXattr(name string, size uint64) (string, error) {
 	return value, err
 }
 
-func (f *HostFile) allXattrs() (map[string]string, error) {
+func (f *HostFile) AllXattrs() (map[string]string, error) {
 	if !f.fs.store.state.created(f.id.bucket()) {
 		return nil, nil
 	}
@@ -58,7 +93,7 @@ func (f *HostFile) manageable() error {
 }
 
 func (f *HostFile) SetXattr(name, value string, flags uint32) error {
-	if !f.supportedXattr(name) {
+	if !f.SupportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
 	unlock, err := f.fs.lockFiles(true, f)
@@ -93,7 +128,7 @@ func (f *HostFile) ListXattr(size uint64) ([]string, error) {
 }
 
 func (f *HostFile) RemoveXattr(name string) error {
-	if !f.supportedXattr(name) {
+	if !f.SupportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
 	unlock, err := f.fs.lockFiles(true, f)
@@ -137,7 +172,7 @@ func (f *HostFile) dropCapabilityLocked() error {
 	if state.capTotal() == 0 || state.bucketCap(f.id.bucket()) == 0 {
 		return nil
 	}
-	return f.fs.store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true)
+	return f.fs.store.remove(f.id, xattrSecurityCapability, true)
 }
 
 func (f *HostFile) setOwner(uid, gid uint32) error {
@@ -158,14 +193,16 @@ func (f *HostFile) setOwner(uid, gid uint32) error {
 	return f.fs.store.setOwner(f.id, uid, gid, defaultUID, defaultGID)
 }
 
-// SetStat applies native and virtual metadata changes and reports partial failures.
-func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
+// SetStat applies native and virtual metadata changes and reports partial
+// failures. When clearPrivs strips SUID/SGID bits, SetStat writes SetStatMode
+// back into opts.Mask and stores the resulting mode in opts.Mode.
+func (f *HostFile) SetStat(opts *SetStatOptions, clearPrivs bool) (uint32, error) {
 	if f.readonly {
-		return stat.Mask, unix.EROFS
+		return opts.Mask, unix.EROFS
 	}
 	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
-		return stat.Mask, err
+		return opts.Mask, err
 	}
 	defer unlock()
 	var failed uint32
@@ -173,7 +210,7 @@ func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 	changed := false
 	defer func() {
 		if changed {
-			f.bumpAttr()
+			f.BumpAttr()
 		}
 	}()
 	record := func(mask uint32, err error) {
@@ -184,86 +221,86 @@ func (f *HostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 			changed = true
 		}
 	}
-	modeErr := f.setModeLocked(stat, clearPrivs)
-	remaining := stat.Mask
+	modeErr := f.setModeLocked(opts, clearPrivs)
+	remaining := opts.Mask
 	if modeErr != nil {
-		record(linux.STATX_MODE, modeErr)
-	} else if stat.Mask&linux.STATX_MODE != 0 {
+		record(SetStatMode, modeErr)
+	} else if opts.Mask&SetStatMode != 0 {
 		changed = true
-		remaining &^= linux.STATX_MODE
+		remaining &^= SetStatMode
 	}
-	if stat.Mask&linux.STATX_SIZE != 0 {
+	if opts.Mask&SetStatSize != 0 {
 		if err := f.dropCapabilityLocked(); err != nil {
 			return failed | remaining, err
 		}
 	}
-	if stat.Mask&linux.STATX_SIZE != 0 {
-		record(linux.STATX_SIZE, f.tryAccessLocked(unix.S_IWUSR, func() error {
+	if opts.Mask&SetStatSize != 0 {
+		record(SetStatSize, f.tryAccessLocked(unix.S_IWUSR, func() error {
 			fd, err := f.openLocked(unix.O_WRONLY)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = unix.Close(fd) }()
-			return unix.Ftruncate(fd, int64(stat.Size))
+			return unix.Ftruncate(fd, int64(opts.Size))
 		}))
 	}
-	if mask := stat.Mask & (linux.STATX_ATIME | linux.STATX_MTIME); mask != 0 {
-		record(mask, f.setTimesLocked(stat))
+	if mask := opts.Mask & (SetStatAtime | SetStatMtime); mask != 0 {
+		record(mask, f.setTimesLocked(opts))
 	}
-	if mask := stat.Mask & (linux.STATX_UID | linux.STATX_GID); mask != 0 {
+	if mask := opts.Mask & (SetStatUID | SetStatGID); mask != 0 {
 		uid, gid := ^uint32(0), ^uint32(0)
-		if mask&linux.STATX_UID != 0 {
-			uid = stat.UID
+		if mask&SetStatUID != 0 {
+			uid = opts.UID
 		}
-		if mask&linux.STATX_GID != 0 {
-			gid = stat.GID
+		if mask&SetStatGID != 0 {
+			gid = opts.GID
 		}
 		record(mask, f.setOwner(uid, gid))
 	}
-	if clearPrivs && stat.Mask&(linux.STATX_SIZE|linux.STATX_UID|linux.STATX_GID) == 0 {
+	if clearPrivs && opts.Mask&(SetStatSize|SetStatUID|SetStatGID) == 0 {
 		if err := f.dropCapabilityLocked(); err != nil {
 			if failure == nil {
 				failure = err
 			}
-			failed |= stat.Mask
+			failed |= opts.Mask
 		}
 	}
 	return failed, failure
 }
 
 // The inode lease protects the current mode, including changes from other
-// Kernels. Privilege clearing must not reuse a VFS cache's permission bits.
-func (f *HostFile) setModeLocked(stat *linux.Statx, clearPrivs bool) error {
+// processes. Privilege clearing must not reuse a VFS cache's permission bits.
+func (f *HostFile) setModeLocked(opts *SetStatOptions, clearPrivs bool) error {
 	if clearPrivs {
-		mode := uint32(stat.Mode)
-		if stat.Mask&linux.STATX_MODE == 0 {
+		mode := opts.Mode
+		if opts.Mask&SetStatMode == 0 {
 			var current unix.Statx_t
 			if err := f.rawStat(f.FD(), &current); err != nil {
 				return err
 			}
 			mode = uint32(current.Mode)
-			stat.Mode = current.Mode
+			opts.Mode = mode
 		}
-		if cleared := vfs.ClearSUIDAndSGID(mode); cleared != mode || stat.Mask&linux.STATX_MODE != 0 {
-			stat.Mode = uint16(cleared)
-			stat.Mask |= linux.STATX_MODE
+		if cleared := clearSUIDAndSGID(mode); cleared != mode || opts.Mask&SetStatMode != 0 {
+			opts.Mode = cleared
+			opts.Mask |= SetStatMode
 		}
 	}
-	if stat.Mask&linux.STATX_MODE == 0 {
+	if opts.Mask&SetStatMode == 0 {
 		return nil
 	}
-	if err := f.chmodLocked(uint32(stat.Mode)); err != nil {
+	if err := f.chmodLocked(opts.Mode); err != nil {
 		return err
 	}
 	var actual unix.Statx_t
 	if err := f.rawStat(f.FD(), &actual); err != nil {
 		return err
 	}
-	stat.Mode = actual.Mode
+	opts.Mode = uint32(actual.Mode)
 	return nil
 }
 
-func (f *HostFile) clearModePrivileges() (uint32, error) {
+func (f *HostFile) ClearModePrivileges() (uint32, error) {
 	if f.readonly {
 		return 0, unix.EROFS
 	}
@@ -272,21 +309,21 @@ func (f *HostFile) clearModePrivileges() (uint32, error) {
 		return 0, err
 	}
 	defer unlock()
-	var stat linux.Statx
-	err = f.setModeLocked(&stat, true)
+	var opts SetStatOptions
+	err = f.setModeLocked(&opts, true)
 	if err == nil {
-		f.bumpAttr()
+		f.BumpAttr()
 	}
-	return uint32(stat.Mode), err
+	return opts.Mode, err
 }
 
-func (f *HostFile) setTimesLocked(stat *linux.Statx) error {
+func (f *HostFile) setTimesLocked(opts *SetStatOptions) error {
 	times := [2]unix.Timespec{{Nsec: unix.UTIME_OMIT}, {Nsec: unix.UTIME_OMIT}}
-	if stat.Mask&linux.STATX_ATIME != 0 {
-		times[0] = unix.Timespec{Sec: stat.Atime.Sec, Nsec: int64(stat.Atime.Nsec)}
+	if opts.Mask&SetStatAtime != 0 {
+		times[0] = opts.Atime
 	}
-	if stat.Mask&linux.STATX_MTIME != 0 {
-		times[1] = unix.Timespec{Sec: stat.Mtime.Sec, Nsec: int64(stat.Mtime.Nsec)}
+	if opts.Mask&SetStatMtime != 0 {
+		times[1] = opts.Mtime
 	}
 	path, flags := f.fs.procPath(f.FD()), 0
 	if f.fileType == unix.S_IFLNK {
@@ -297,5 +334,5 @@ func (f *HostFile) setTimesLocked(stat *linux.Statx) error {
 		}
 		flags = unix.AT_SYMLINK_NOFOLLOW
 	}
-	return fsutil.Utimensat(unix.AT_FDCWD, path, times, flags)
+	return unix.UtimesNanoAt(unix.AT_FDCWD, path, times[:], flags)
 }
