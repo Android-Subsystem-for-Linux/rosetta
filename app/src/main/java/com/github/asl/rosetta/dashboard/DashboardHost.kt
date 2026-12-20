@@ -58,6 +58,7 @@ class DashboardHost @Inject constructor(
             dark: Boolean,
             oled: Boolean,
         ) -> Unit,
+        val onOpenPermissions: () -> Unit,
     )
 
     /** Single source of truth for WebView interactivity, pause state, and page theme. */
@@ -184,6 +185,7 @@ class DashboardHost @Inject constructor(
             onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,
             onOpenDisplay = ::onOpenDisplay,
+            onOpenPermissions = ::onOpenPermissions,
         )
         bridge = nextBridge
         val fresh = freshSessionPending
@@ -370,6 +372,10 @@ class DashboardHost @Inject constructor(
         oled: Boolean,
     ) {
         ui?.onOpenDisplay?.invoke(containerId, containerName, dark, oled)
+    }
+
+    private fun onOpenPermissions() {
+        ui?.onOpenPermissions?.invoke()
     }
 
     private fun clampFontScale(scale: Float): Float = scale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)

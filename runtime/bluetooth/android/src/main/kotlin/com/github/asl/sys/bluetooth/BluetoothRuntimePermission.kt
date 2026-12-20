@@ -7,7 +7,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.util.Log
-import com.github.asl.foundation.RuntimePermissionRequest
+import com.github.asl.foundation.RuntimePermission
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossService
 import com.google.auto.service.AutoService
@@ -16,8 +16,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Declares runtime Bluetooth permissions for [BluetoothTrade] across Android 10–17 (API 29–37). */
-@AutoService(RuntimePermissionRequest::class)
-class BluetoothPermissionRequest : RuntimePermissionRequest {
+@AutoService(RuntimePermission::class)
+class BluetoothRuntimePermission : RuntimePermission {
     override val id: String = ID
     override val order: Int = ORDER
 
@@ -30,8 +30,11 @@ class BluetoothPermissionRequest : RuntimePermissionRequest {
     override fun requiredPermissions(context: Context): List<String> =
         BluetoothPermissions.requiredRuntimePermissions().toList()
 
-    override suspend fun onResult(context: Context, granted: Map<String, Boolean>) {
-        if (granted.values.any { it }) {
+    override suspend fun onGranted(context: Context) {
+        val hasAny = requiredPermissions(context).any {
+            context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (hasAny) {
             refreshRunningTrade(context.applicationContext)
         }
     }

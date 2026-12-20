@@ -6,7 +6,7 @@
 
 - `runtime/camera/android`（包 `com.github.asl.sys.camera`）只依赖 `//framework/{foundation,binder/runtime,compat/jna,process/runtime}`、`//contracts/parcel/process`、同域 UniFFI 绑定 `:camera_uniffi` 与 CameraX 1.7.0，**不依赖** `//runtime/core/android` 或 `//app`：
   - 以 `@AutoService(TradeFactory::class)` 注册按需共享顶层工种 `TradeKey("camera")`（`CameraTrade`，`TradeLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds)`，`retainSelf = true`），监听 `<dataDir>/run/camera/camera`（P2P D-Bus `dev.asl.Camera1`）。
-  - 以 `@AutoService(RuntimePermissionRequest::class)` 注册 `CameraPermissionRequest`（`id = "camera"`、`order = 400`、`Manifest.permission.CAMERA`）。
+  - 以 `@AutoService(RuntimePermission::class)` 注册 `CameraPermission`（`id = "camera"`、`order = 400`、`Manifest.permission.CAMERA`）。
   - 在 `BUILD.bazel` 通过 `service_fgs_types = {"com.github.asl.process.BossService": ["camera"]}` 向 `BossService` 贡献 `camera` 前台服务类型，且**必须保持 `enable_hilt = False`**，防止 Hilt 变换剥离 CameraX 1.7.0 的 16 KB 对齐 JNI 库（`libimage_processing_util_jni.so`、`libsurface_util_jni.so`）。
 - `runtime/camera/native`（Rust crate `asl-camera` -> `libasl.camera.so`，UniFFI 绑定包 `com.github.asl.sys.camera.bindings`）消费 `//framework/dbus`、`//contracts/dbus`、`//framework/libyuv`（动态链接 `libyuv.so` 与 `libc++_shared.so`）、`//framework/media` 与 `//framework/compat/ndk`，并通过 UniFFI 0.33 异步 foreign callback trait `CameraHost` 直调 Kotlin 启停流与活跃数变更通知（`CameraTrade.close()` 须调用 `NativeCameraSession.shutdown()` 释放 `Arc<dyn CameraHost>`）；所有 Android NDK / EGL / GLES / `libyuv` 调用均通过共享封装库完成，零手写 `extern "C"` 块。
 

@@ -20,7 +20,7 @@
 
 | 层次 | 模块与包 | 核心职责与类型 |
 |---|---|---|
-| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`RuntimePermissionRequest`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
+| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`RuntimePermission`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
 | 跨进程契约 | `contracts/parcel/{process,hosted,display,tpm}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState`、`TpmArguments`/`TpmContainerCleaner` |
 | 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub`、`BinderCallbackRegistry` 与 `DeathHandle` |
 | 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`TradeLaunchPolicy`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |

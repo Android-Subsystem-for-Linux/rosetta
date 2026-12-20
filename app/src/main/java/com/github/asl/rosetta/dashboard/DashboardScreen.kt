@@ -123,14 +123,13 @@ class DashboardScreen @Inject constructor(
                 }
             }
         }
-        if (interactive) {
-            DashboardPermissionsDialog.Offer(
-                activity,
-                model,
-                surface.dark,
-                surface.oled,
-            )
-        }
+        DashboardPermissionsDialog.Host(
+            activity = activity,
+            model = model,
+            interactive = interactive,
+            dark = surface.dark,
+            oled = surface.oled,
+        )
     }
 
     @Composable
@@ -144,6 +143,7 @@ class DashboardScreen @Inject constructor(
                     onRestoring = ::cover,
                     onPainted = { restoreScreen?.reveal(::uncover) },
                     onOpenDisplay = onRequestOpenDisplay,
+                    onOpenPermissions = model::openPermissionsDialog,
                 ),
             )
             onDispose {

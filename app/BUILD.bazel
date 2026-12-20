@@ -545,7 +545,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
+        "META-INF/services/com.github.asl.foundation.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -560,7 +560,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
+        "META-INF/services/com.github.asl.foundation.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -573,7 +573,7 @@ aab_audit_test(
     aab = ":rosetta_debug_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
+        "META-INF/services/com.github.asl.foundation.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "base/lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -586,7 +586,7 @@ aab_audit_test(
     aab = ":rosetta_release_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermissionRequest",
+        "META-INF/services/com.github.asl.foundation.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "base/lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -619,6 +619,7 @@ kt_jvm_library(
     associates = [":app_impl"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/foundation",
         "@android_maven//:junit_junit",
     ],
 )
@@ -626,6 +627,12 @@ kt_jvm_library(
 java_test(
     name = "dashboard_browser_pause_test",
     test_class = "com.github.asl.rosetta.dashboard.DashboardBrowserPauseTest",
+    runtime_deps = [":app_unit_tests_lib"],
+)
+
+java_test(
+    name = "permission_state_tracker_test",
+    test_class = "com.github.asl.rosetta.dashboard.PermissionStateTrackerTest",
     runtime_deps = [":app_unit_tests_lib"],
 )
 

@@ -3,12 +3,12 @@ package com.github.asl.sys.audio
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import com.github.asl.foundation.RuntimePermissionRequest
+import com.github.asl.foundation.RuntimePermission
 import com.google.auto.service.AutoService
 
 /** Declares runtime microphone permission for [AudioTrade] capture (`asl_input`). */
-@AutoService(RuntimePermissionRequest::class)
-class MicrophonePermissionRequest : RuntimePermissionRequest {
+@AutoService(RuntimePermission::class)
+class MicrophonePermission : RuntimePermission {
     override val id: String = ID
     override val order: Int = ORDER
 

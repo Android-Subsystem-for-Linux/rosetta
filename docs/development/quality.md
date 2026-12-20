@@ -28,7 +28,7 @@ flowchart TB
 | `android_elf_audit` | 全部 Android 原生 `.so`（29 个仓库构建库）`PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）与零超 API 29 动态符号 |
 | `bluez_license_audit_test` | `//framework/bluez:bluez_license_audit_test` 校验 `libbluez_shared.so` 仅编译上游 BlueZ `LGPL-2.1-or-later` 源码，禁止任何 GPL-2.0+ 路径或头文件 |
 | `guest_elf_audit` | `guest/graphics`、`guest/codec`（`asl_drv_video.so`）与 `guest/xta64`（`boot`）：GLIBC ≤ 2.38、无 `DF_STATIC_TLS` / `DT_RUNPATH`、合规 `DT_RPATH`、符号隔离、Zink `NT_GNU_BUILD_ID` 与零 `libc++.so.1` |
-| `//app:rosetta_*_audit_test` | Debug/Release APK 与 AAB：全部 `lib/arm64-v8a/*.so`（含 CameraX `libimage_processing_util_jni.so` / `libsurface_util_jni.so`）16 KB 对齐、16 KiB `mnt.erofs`、`zipalign`/v3 签名、`bundletool validate`、512 `:employee`、聚合 FGS 清单、`TradeFactory`/`RuntimePermissionRequest`/`TpmContainerCleaner` SPI 与 `baseline.prof{,m}` |
+| `//app:rosetta_*_audit_test` | Debug/Release APK 与 AAB：全部 `lib/arm64-v8a/*.so`（含 CameraX `libimage_processing_util_jni.so` / `libsurface_util_jni.so`）16 KB 对齐、16 KiB `mnt.erofs`、`zipalign`/v3 签名、`bundletool validate`、512 `:employee`、聚合 FGS 清单、`TradeFactory`/`RuntimePermission`/`TpmContainerCleaner` SPI 与 `baseline.prof{,m}` |
 | `//bazel/lint:no_duplicate_deps` | 外部依赖单一来源、`rules_python` 唯一宿主 CPython 版本、`cosmo-python` 闭包纯 Python wheel 约束、`Cargo.lock` 禁 `protoc-bin-vendored` 与 `android_versions.bzl` ↔ `MODULE.bazel` 版本一致 |
 
 ```sh

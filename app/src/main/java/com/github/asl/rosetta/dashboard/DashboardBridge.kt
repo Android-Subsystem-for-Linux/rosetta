@@ -60,6 +60,7 @@ class DashboardBridge(
         dark: Boolean,
         oled: Boolean,
     ) -> Unit,
+    private val onOpenPermissions: () -> Unit,
 ) : AutoCloseable {
     /** Delivers a JSON message string back to the page (WebMessageListener or JS bridge). */
     fun interface HostChannel {
@@ -347,6 +348,13 @@ class DashboardBridge(
         }
 
         "listDisplays" -> listDisplayStates()
+
+        "openPermissions" -> {
+            withContext(Dispatchers.Main) {
+                onOpenPermissions()
+            }
+            buildJsonObject { put("ok", true) }
+        }
 
         else -> error("Unknown bridge method: $method")
     }

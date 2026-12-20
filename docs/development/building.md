@@ -164,7 +164,7 @@ flowchart TB
 
 ### APK `lib/arm64-v8a/` 原生库清单（29 个仓库构建 + 2 个 CameraX AAR = 31 个）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 APK/AAB 16 KB `zipalign`、v3 签名、6 层 `mnt.erofs`、512 `:employee`、`TradeFactory`/`RuntimePermissionRequest`/`TpmContainerCleaner` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 APK/AAB 16 KB `zipalign`、v3 签名、6 层 `mnt.erofs`、512 `:employee`、`TradeFactory`/`RuntimePermission`/`TpmContainerCleaner` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
 
 | 域 | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|

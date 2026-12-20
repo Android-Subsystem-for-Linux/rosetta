@@ -1,10 +1,15 @@
 <resources>
     <string name="app_name">Rosetta</string>
-    <string name="permissions_dialog_title">开启权限</string>
-    <string name="permissions_dialog_message">Rosetta 可使用以下 Android 权限支持容器后台运行与硬件能力，可按需勾选后一并授予。</string>
-    <string name="permissions_dialog_allow">允许</string>
-    <string name="permissions_dialog_allow_count">允许（%1$d）</string>
-    <string name="permissions_dialog_skip">暂时不用</string>
+    <string name="permissions_dialog_title">应用权限</string>
+    <string name="permissions_dialog_message_missing">权限授予与撤销均由 Android 系统管理。点击未授权项可向系统申请，或前往系统设置统一调整。</string>
+    <string name="permissions_dialog_message_all_granted">Rosetta 所需的系统权限均已授予，随时可在系统设置中调整。</string>
+    <string name="permissions_dialog_summary_missing_badge">缺少 %1$d / %2$d</string>
+    <string name="permissions_dialog_summary_all_granted_badge">全部已授权</string>
+    <string name="permissions_status_granted">已授权</string>
+    <string name="permissions_status_missing">未授权</string>
+    <string name="permissions_status_settings">前往设置</string>
+    <string name="permissions_dialog_open_settings">系统设置</string>
+    <string name="permissions_dialog_close">关闭</string>
     <string name="permission_notifications_title">运行状态通知</string>
     <string name="permission_notifications_message">在后台支持管理界面与 Linux 容器运行，查看后台状态并快速返回应用。</string>
     <string name="permission_bluetooth_title">附近蓝牙设备</string>

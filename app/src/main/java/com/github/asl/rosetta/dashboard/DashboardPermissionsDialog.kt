@@ -1,5 +1,9 @@
 package com.github.asl.rosetta.dashboard
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,9 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,10 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.lifecycle.withResumed
-import com.github.asl.foundation.RuntimePermissionRequest
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
@@ -62,9 +62,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Unified runtime-permission onboarding dialog driven by framework [RuntimePermissionRequest] SPI
- * contributors. Presents a single compact explainer when one capability is pending, or a
- * selectable checklist card when multiple subsystems request permissions together.
+ * Live runtime-permission overview dialog driven by framework [com.github.asl.foundation.RuntimePermission]
+ * SPI contributors. Displays every applicable permission and its current Android grant state,
+ * delegating all granting and revocation to Android's native permission prompts and System Settings.
  */
 internal object DashboardPermissionsDialog {
     private const val TAG = "DashboardPermissions"
@@ -73,10 +73,9 @@ internal object DashboardPermissionsDialog {
         val icon: ImageVector,
         @param:StringRes val titleRes: Int,
         @param:StringRes val descriptionRes: Int,
-        val defaultSelected: Boolean = true,
     )
 
-    private data class DialogEntry(val request: RuntimePermissionRequest, val ui: Presentation)
+    private data class RowEntry(val item: PermissionStateTracker.Item, val ui: Presentation)
 
     private val ShieldIcon by lazy {
         strokeIcon("PermissionsShield") {
@@ -94,10 +93,18 @@ internal object DashboardPermissionsDialog {
     }
 
     private val CheckIcon by lazy {
-        strokeIcon("PermissionCheck", size = 14.dp, strokeWidth = 2.6f) {
+        strokeIcon("PermissionCheck", size = 12.dp, strokeWidth = 2.6f) {
             moveTo(5f, 12.5f)
             lineTo(9.8f, 17.2f)
             lineTo(19f, 7.2f)
+        }
+    }
+
+    private val ChevronRightIcon by lazy {
+        strokeIcon("PermissionChevronRight", size = 16.dp, strokeWidth = 2.1f) {
+            moveTo(9f, 6f)
+            lineTo(15f, 12f)
+            lineTo(9f, 18f)
         }
     }
 
@@ -180,100 +187,106 @@ internal object DashboardPermissionsDialog {
                 microphone,
                 R.string.permission_microphone_title,
                 R.string.permission_microphone_message,
-                defaultSelected = false,
             ),
             "camera" to Presentation(
                 camera,
                 R.string.permission_camera_title,
                 R.string.permission_camera_message,
-                defaultSelected = false,
             ),
         )
     }
 
     @Composable
-    fun Offer(activity: ComponentActivity, model: MainViewModel, dark: Boolean, oled: Boolean) {
-        var visibleIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
-        var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
-        var dispatchedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    fun Host(
+        activity: ComponentActivity,
+        model: MainViewModel,
+        interactive: Boolean,
+        dark: Boolean,
+        oled: Boolean,
+    ) {
+        val items by model.permissionItems.collectAsStateWithLifecycle()
+        val visible by model.permissionsDialogVisible.collectAsStateWithLifecycle()
 
         val launcher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) { results ->
-            val targetIds = dispatchedIds
-            dispatchedIds = emptyList()
-            if (targetIds.isEmpty()) return@rememberLauncherForActivityResult
-            val requests = model.permissionRequests(targetIds)
             activity.lifecycleScope.launch {
-                for (request in requests) {
-                    activity.lifecycle.withResumed {}
-                    val owned = request.requiredPermissions(activity).toSet()
-                    request.onResult(activity, results.filterKeys { it in owned })
-                }
+                model.onPermissionRequestResult(activity, results)
             }
         }
 
-        LaunchedEffect(model) {
+        // Re-inspect live OS permission state whenever the activity resumes (including returns
+        // from Android System Settings) so newly granted capabilities synchronize immediately.
+        LaunchedEffect(activity, model) {
             activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                if (visibleIds.isNotEmpty() || dispatchedIds.isNotEmpty()) return@repeatOnLifecycle
-                if (resolveEntries(model.pendingPermissions(activity)).isEmpty()) {
-                    return@repeatOnLifecycle
-                }
-                delay(3.seconds)
-                val ready = resolveEntries(model.pendingPermissions(activity))
-                if (ready.isNotEmpty()) {
-                    val ids = ready.map { it.request.id }
-                    visibleIds = ids
-                    selectedIds = if (ready.size == 1) {
-                        ids
-                    } else {
-                        ready.filter { it.ui.defaultSelected }.map { it.request.id }
-                    }
-                }
+                model.refreshPermissions(activity)
             }
         }
 
-        val entries = resolveEntries(model.permissionRequests(visibleIds))
-        if (entries.isEmpty()) return
-        val dismiss = {
-            visibleIds = emptyList()
-            selectedIds = emptyList()
-            model.markPermissionsPrompted(entries.map { it.request.id })
+        LaunchedEffect(activity, model, visible) {
+            if (visible) {
+                model.refreshPermissions(activity)
+            }
         }
+
+        LaunchedEffect(activity, model, interactive) {
+            if (!interactive || model.hasEvaluatedAutoOffer) return@LaunchedEffect
+            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                if (model.hasEvaluatedAutoOffer) return@repeatOnLifecycle
+                delay(3.seconds)
+                model.evaluateAutoOpenPermissions(activity)
+            }
+        }
+
+        if (!visible || !interactive) return
+        val entries = resolveEntries(items)
+        if (entries.isEmpty()) return
 
         Content(
             entries = entries,
-            selectedIds = selectedIds.toSet(),
             dark = dark,
             oled = oled,
-            onToggle = { id ->
-                selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-            },
-            onAllow = {
-                val chosen = entries.filter { it.request.id in selectedIds }.map { it.request }
-                dismiss()
-                val perms = chosen.flatMap { it.requiredPermissions(activity) }
-                    .distinct()
-                    .toTypedArray()
-                if (perms.isNotEmpty()) {
-                    dispatchedIds = chosen.map { it.id }
-                    launcher.launch(perms)
+            onRequestPermission = { item ->
+                when (item.state) {
+                    PermissionStateTracker.GrantState.GRANTED -> Unit
+
+                    PermissionStateTracker.GrantState.MISSING -> {
+                        val perms = item.entry.missingPermissions.toTypedArray()
+                        if (perms.isNotEmpty()) {
+                            launcher.launch(perms)
+                        }
+                    }
+
+                    PermissionStateTracker.GrantState.NEEDS_SETTINGS -> openAppSettings(activity)
                 }
             },
-            onSkip = dismiss,
+            onOpenSettings = { openAppSettings(activity) },
+            onDismiss = model::dismissPermissionsDialog,
         )
     }
 
-    private fun resolveEntries(requests: List<RuntimePermissionRequest>): List<DialogEntry> =
-        requests.mapNotNull { request ->
-            val ui = Presentations[request.id]
+    private fun resolveEntries(items: List<PermissionStateTracker.Item>): List<RowEntry> =
+        items.mapNotNull { item ->
+            val ui = Presentations[item.id]
             if (ui == null) {
-                Log.w(TAG, "No App presentation registered for permission request '${request.id}'")
+                Log.w(TAG, "No App presentation registered for permission '${item.id}'")
                 null
             } else {
-                DialogEntry(request, ui)
+                RowEntry(item, ui)
             }
         }
+
+    private fun openAppSettings(activity: ComponentActivity) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", activity.packageName, null),
+        )
+        try {
+            activity.startActivity(intent)
+        } catch (error: ActivityNotFoundException) {
+            Log.w(TAG, "Unable to open Android application settings", error)
+        }
+    }
 
     private fun strokeIcon(
         name: String,
@@ -293,18 +306,17 @@ internal object DashboardPermissionsDialog {
 
     @Composable
     private fun Content(
-        entries: List<DialogEntry>,
-        selectedIds: Set<String>,
+        entries: List<RowEntry>,
         dark: Boolean,
         oled: Boolean,
-        onToggle: (String) -> Unit,
-        onAllow: () -> Unit,
-        onSkip: () -> Unit,
+        onRequestPermission: (PermissionStateTracker.Item) -> Unit,
+        onOpenSettings: () -> Unit,
+        onDismiss: () -> Unit,
     ) {
+        val missingCount = entries.count { !it.item.isGranted }
         RosettaTheme(dark = dark, oled = oled) {
             val tokens = RosettaTheme.tokens
-            val single = entries.singleOrNull()?.ui
-            Dialog(onDismissRequest = onSkip) {
+            Dialog(onDismissRequest = onDismiss) {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 368.dp)
@@ -319,125 +331,204 @@ internal object DashboardPermissionsDialog {
                         .padding(24.dp),
                 ) {
                     DialogHeader(
-                        icon = single?.icon ?: ShieldIcon,
-                        titleRes = single?.titleRes ?: R.string.permissions_dialog_title,
-                        descriptionRes = single?.descriptionRes
-                            ?: R.string.permissions_dialog_message,
+                        missingCount = missingCount,
+                        totalCount = entries.size,
                         tokens = tokens,
                     )
-                    if (single == null) {
-                        Spacer(Modifier.height(16.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (entry in entries) {
-                                PermissionRow(
-                                    entry = entry,
-                                    selected = entry.request.id in selectedIds,
-                                    tokens = tokens,
-                                    onClick = { onToggle(entry.request.id) },
-                                )
-                            }
+                    Spacer(Modifier.height(16.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (entry in entries) {
+                            PermissionRow(
+                                entry = entry,
+                                tokens = tokens,
+                                onClick = { onRequestPermission(entry.item) },
+                            )
                         }
                     }
                     Spacer(Modifier.height(22.dp))
-                    ActionRow(selectedIds.size, single == null, tokens, onAllow, onSkip)
+                    ActionRow(
+                        missingCount = missingCount,
+                        tokens = tokens,
+                        onOpenSettings = onOpenSettings,
+                        onDismiss = onDismiss,
+                    )
                 }
             }
         }
     }
 
     @Composable
-    private fun DialogHeader(
-        icon: ImageVector,
-        @StringRes titleRes: Int,
-        @StringRes descriptionRes: Int,
-        tokens: RosettaTheme.Tokens,
-    ) {
-        IconTile(
-            icon = icon,
-            tileSize = 42.dp,
-            iconSize = 20.dp,
-            shape = RosettaTheme.Shapes.lg,
-            background = tokens.primarySoft,
-            borderColor = tokens.primary.copy(alpha = 0.24f),
-            tint = tokens.primary,
-        )
-        Spacer(Modifier.height(16.dp))
+    private fun DialogHeader(missingCount: Int, totalCount: Int, tokens: RosettaTheme.Tokens) {
+        val allGranted = missingCount == 0
+        val badgeText = if (allGranted) {
+            stringResource(R.string.permissions_dialog_summary_all_granted_badge)
+        } else {
+            stringResource(
+                R.string.permissions_dialog_summary_missing_badge,
+                missingCount,
+                totalCount,
+            )
+        }
+        val badgeColor = if (allGranted) tokens.success else tokens.primary
+        val summaryRes = if (allGranted) {
+            R.string.permissions_dialog_message_all_granted
+        } else {
+            R.string.permissions_dialog_message_missing
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconTile(
+                icon = ShieldIcon,
+                tileSize = 42.dp,
+                iconSize = 20.dp,
+                shape = RosettaTheme.Shapes.lg,
+                background = badgeColor.copy(alpha = 0.14f),
+                borderColor = badgeColor.copy(alpha = 0.28f),
+                tint = badgeColor,
+            )
+            Spacer(Modifier.weight(1f))
+            SummaryBadge(text = badgeText, color = badgeColor)
+        }
+        Spacer(Modifier.height(14.dp))
         Text(
-            text = stringResource(titleRes),
+            text = stringResource(R.string.permissions_dialog_title),
             color = tokens.ink,
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.widthIn(max = 320.dp),
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = stringResource(descriptionRes),
+            text = stringResource(summaryRes),
             color = tokens.inkMuted,
-            fontSize = 14.sp,
-            lineHeight = 21.sp,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
             modifier = Modifier.widthIn(max = 320.dp),
         )
     }
 
     @Composable
-    private fun PermissionRow(
-        entry: DialogEntry,
-        selected: Boolean,
-        tokens: RosettaTheme.Tokens,
-        onClick: () -> Unit,
-    ) {
-        val bg = if (selected) tokens.primarySoft else tokens.surfaceSubtle
-        val border = if (selected) tokens.primary.copy(alpha = 0.28f) else tokens.border
-        val tileBg = if (selected) tokens.primary.copy(alpha = 0.14f) else tokens.card
-        val checkBg = if (selected) tokens.primary else Color.Transparent
-        val checkBorder = if (selected) tokens.primary else tokens.borderStrong
-        Row(
-            modifier = RosettaTheme.pressableSurface(
+    private fun SummaryBadge(text: String, color: Color) {
+        Box(
+            modifier = Modifier
+                .background(color.copy(alpha = 0.14f), RosettaTheme.Shapes.pill)
+                .border(1.dp, color.copy(alpha = 0.28f), RosettaTheme.Shapes.pill)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = text,
+                color = color,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
+    @Composable
+    private fun PermissionRow(entry: RowEntry, tokens: RosettaTheme.Tokens, onClick: () -> Unit) {
+        val state = entry.item.state
+        val accent = when (state) {
+            PermissionStateTracker.GrantState.GRANTED -> tokens.success
+            PermissionStateTracker.GrantState.MISSING -> tokens.primary
+            PermissionStateTracker.GrantState.NEEDS_SETTINGS -> tokens.warning
+        }
+        val rowModifier = when (state) {
+            PermissionStateTracker.GrantState.GRANTED ->
+                Modifier
+                    .fillMaxWidth()
+                    .background(tokens.surfaceSubtle, RosettaTheme.Shapes.xl)
+                    .border(1.dp, tokens.border, RosettaTheme.Shapes.xl)
+                    .padding(12.dp)
+
+            PermissionStateTracker.GrantState.MISSING,
+            PermissionStateTracker.GrantState.NEEDS_SETTINGS,
+            -> RosettaTheme.pressableSurface(
                 shape = RosettaTheme.Shapes.xl,
-                backgroundColor = bg,
+                backgroundColor = accent.copy(alpha = 0.10f),
                 modifier = Modifier.fillMaxWidth(),
-                borderColor = border,
-                key = entry.request.id,
-                role = Role.Checkbox,
-                selected = selected,
+                borderColor = accent.copy(alpha = 0.28f),
+                key = entry.item.id,
+                role = Role.Button,
                 onClick = onClick,
-            ).padding(12.dp),
-            verticalAlignment = Alignment.Top,
+            ).padding(12.dp)
+        }
+        Row(
+            modifier = rowModifier,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             IconTile(
                 icon = entry.ui.icon,
                 tileSize = 34.dp,
                 iconSize = 18.dp,
                 shape = RosettaTheme.Shapes.md,
-                background = tileBg,
-                borderColor = border,
-                tint = if (selected) tokens.primary else tokens.inkMuted,
+                background = accent.copy(alpha = 0.14f),
+                borderColor = accent.copy(alpha = 0.26f),
+                tint = accent,
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(entry.ui.titleRes),
+                        color = tokens.ink,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(state = state, accent = accent)
+                }
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    stringResource(entry.ui.titleRes),
-                    color = tokens.ink,
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    stringResource(entry.ui.descriptionRes),
+                    text = stringResource(entry.ui.descriptionRes),
                     color = tokens.inkMuted,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp,
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Box(
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(20.dp)
-                    .background(checkBg, RosettaTheme.Shapes.pill)
-                    .border(1.5.dp, checkBorder, RosettaTheme.Shapes.pill),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) Icon(CheckIcon, null, Modifier.size(12.dp), tint = tokens.onPrimary)
+            if (state != PermissionStateTracker.GrantState.GRANTED) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = ChevronRightIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = tokens.inkMuted,
+                )
             }
+        }
+    }
+
+    @Composable
+    private fun StatusPill(state: PermissionStateTracker.GrantState, accent: Color) {
+        val labelRes = when (state) {
+            PermissionStateTracker.GrantState.GRANTED -> R.string.permissions_status_granted
+            PermissionStateTracker.GrantState.MISSING -> R.string.permissions_status_missing
+            PermissionStateTracker.GrantState.NEEDS_SETTINGS -> R.string.permissions_status_settings
+        }
+        Row(
+            modifier = Modifier
+                .background(accent.copy(alpha = 0.14f), RosettaTheme.Shapes.pill)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state == PermissionStateTracker.GrantState.GRANTED) {
+                Icon(
+                    imageVector = CheckIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(11.dp),
+                    tint = accent,
+                )
+                Spacer(Modifier.width(3.dp))
+            }
+            Text(
+                text = stringResource(labelRes),
+                color = accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 
@@ -464,36 +555,46 @@ internal object DashboardPermissionsDialog {
 
     @Composable
     private fun ActionRow(
-        allowCount: Int,
-        isMulti: Boolean,
+        missingCount: Int,
         tokens: RosettaTheme.Tokens,
-        onAllow: () -> Unit,
-        onSkip: () -> Unit,
+        onOpenSettings: () -> Unit,
+        onDismiss: () -> Unit,
     ) {
-        val canAllow = allowCount > 0
-        val allowLabel = if (isMulti && canAllow) {
-            stringResource(R.string.permissions_dialog_allow_count, allowCount)
-        } else {
-            stringResource(R.string.permissions_dialog_allow)
-        }
+        val allGranted = missingCount == 0
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            DialogButton(
-                label = stringResource(R.string.permissions_dialog_skip),
-                primary = false,
-                enabled = true,
-                tokens = tokens,
-                modifier = Modifier.weight(1f),
-                onClick = onSkip,
-            )
-            Spacer(Modifier.width(10.dp))
-            DialogButton(
-                label = allowLabel,
-                primary = true,
-                enabled = canAllow,
-                tokens = tokens,
-                modifier = Modifier.weight(1.45f),
-                onClick = onAllow,
-            )
+            if (allGranted) {
+                DialogButton(
+                    label = stringResource(R.string.permissions_dialog_open_settings),
+                    primary = false,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenSettings,
+                )
+                Spacer(Modifier.width(10.dp))
+                DialogButton(
+                    label = stringResource(R.string.permissions_dialog_close),
+                    primary = true,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss,
+                )
+            } else {
+                DialogButton(
+                    label = stringResource(R.string.permissions_dialog_close),
+                    primary = false,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss,
+                )
+                Spacer(Modifier.width(10.dp))
+                DialogButton(
+                    label = stringResource(R.string.permissions_dialog_open_settings),
+                    primary = true,
+                    tokens = tokens,
+                    modifier = Modifier.weight(1.25f),
+                    onClick = onOpenSettings,
+                )
+            }
         }
     }
 
@@ -501,28 +602,22 @@ internal object DashboardPermissionsDialog {
     private fun DialogButton(
         label: String,
         primary: Boolean,
-        enabled: Boolean,
         tokens: RosettaTheme.Tokens,
         modifier: Modifier,
         onClick: () -> Unit,
     ) {
-        val bg = when {
-            !primary -> tokens.surfaceSubtle
-            enabled -> tokens.primary
-            else -> tokens.primary.copy(alpha = 0.35f)
-        }
         Box(
             modifier = RosettaTheme.pressableSurface(
                 shape = RosettaTheme.Shapes.lg,
-                backgroundColor = bg,
+                backgroundColor = if (primary) tokens.primary else tokens.surfaceSubtle,
                 modifier = modifier.defaultMinSize(minHeight = 44.dp),
                 borderColor = if (primary) null else tokens.border,
-                onClick = { if (enabled) onClick() },
+                onClick = onClick,
             ).padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                label,
+                text = label,
                 color = if (primary) tokens.onPrimary else tokens.ink,
                 fontSize = 14.sp,
                 fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,

@@ -1,10 +1,15 @@
 <resources>
     <string name="app_name">Rosetta</string>
-    <string name="permissions_dialog_title">Enable permissions</string>
-    <string name="permissions_dialog_message">Rosetta uses these Android permissions for background containers and hardware features. Choose what to allow now.</string>
-    <string name="permissions_dialog_allow">Allow</string>
-    <string name="permissions_dialog_allow_count">Allow (%1$d)</string>
-    <string name="permissions_dialog_skip">Not now</string>
+    <string name="permissions_dialog_title">Permissions</string>
+    <string name="permissions_dialog_message_missing">Android manages granting and revoking permissions. Tap any missing item to ask the system, or open System Settings.</string>
+    <string name="permissions_dialog_message_all_granted">All Android permissions used by Rosetta are granted. You can adjust them anytime in System Settings.</string>
+    <string name="permissions_dialog_summary_missing_badge">Missing %1$d / %2$d</string>
+    <string name="permissions_dialog_summary_all_granted_badge">All granted</string>
+    <string name="permissions_status_granted">Granted</string>
+    <string name="permissions_status_missing">Missing</string>
+    <string name="permissions_status_settings">Open settings</string>
+    <string name="permissions_dialog_open_settings">System settings</string>
+    <string name="permissions_dialog_close">Close</string>
     <string name="permission_notifications_title">Running-status notifications</string>
     <string name="permission_notifications_message">Show background status for the dashboard and Linux containers, and quickly return to the app.</string>
     <string name="permission_bluetooth_title">Bluetooth access</string>

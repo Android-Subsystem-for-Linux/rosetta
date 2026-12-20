@@ -3,12 +3,12 @@ package com.github.asl.sys.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import com.github.asl.foundation.RuntimePermissionRequest
+import com.github.asl.foundation.RuntimePermission
 import com.google.auto.service.AutoService
 
 /** Declares runtime camera permission for [CameraTrade] capture (`/dev/video0..N`). */
-@AutoService(RuntimePermissionRequest::class)
-class CameraPermissionRequest : RuntimePermissionRequest {
+@AutoService(RuntimePermission::class)
+class CameraPermission : RuntimePermission {
     override val id: String = ID
     override val order: Int = ORDER
 

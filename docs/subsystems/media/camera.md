@@ -30,7 +30,7 @@ flowchart TB
 ## 权限、隐私指示灯与零空闲占用
 
 - **零开镜探测**：`CameraTrade` 启动时仅通过 Android `CameraManager` 缓存静态摄像头列表（分辨率、朝向与传感器角度），`open("/dev/video*")`、`QUERYCAP`、`ENUM_FMT`、`ENUM_FRAMESIZES` 与 `S_FMT` 均由缓存应答，绝不打开硬件摄像头、不点亮 Android 绿点。
-- **权限与 FGS 租约**：模块自身声明 `CAMERA`、`FOREGROUND_SERVICE_CAMERA` 与 `service_fgs_types = ["camera"]`（经 `bazel/rules/fgs_manifest.bzl` 自动聚合至 `BossService`，移除模块即自动剥离）；权限弹窗（`CameraPermissionRequest`，order `400`）首次多选默认不勾选，实际 `STREAMON` 边沿实时检查 `checkSelfPermission(CAMERA)` 并通过 `environment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_CAMERA)` 租借 FGS，未授权或后台启动被拒立即返回 `-EACCES`。
+- **权限与 FGS 租约**：模块自身声明 `CAMERA`、`FOREGROUND_SERVICE_CAMERA` 与 `service_fgs_types = ["camera"]`（经 `bazel/rules/fgs_manifest.bzl` 自动聚合至 `BossService`，移除模块即自动剥离）；权限总览（`CameraPermission`，order `400`）展示其授权状态并按需委托系统申请，实际 `STREAMON` 边沿实时检查 `checkSelfPermission(CAMERA)` 并通过 `environment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_CAMERA)` 租借 FGS，未授权或后台启动被拒立即返回 `-EACCES`。
 - **立即熄灯与空闲退出**：最后一个订阅客户端 `STREAMOFF` 或关闭连接时，立即切回主线程同步执行 `ProcessCameraProvider.unbindAll()`、注销 `OrientationEventListener` 并释放 `ForegroundLease`；空闲 60 秒后进程自动退出。
 
 ## `STREAMON` 确定性 CPU / HW 选路

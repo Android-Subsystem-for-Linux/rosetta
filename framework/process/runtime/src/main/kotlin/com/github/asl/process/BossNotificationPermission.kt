@@ -5,15 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
-import com.github.asl.foundation.RuntimePermissionRequest
+import com.github.asl.foundation.RuntimePermission
 import com.google.auto.service.AutoService
 
 /**
  * Declares Android 13+ notification permission for [BossService]'s running-status foreground
  * service.
  */
-@AutoService(RuntimePermissionRequest::class)
-class BossNotificationPermissionRequest : RuntimePermissionRequest {
+@AutoService(RuntimePermission::class)
+class BossNotificationPermission : RuntimePermission {
     override val id: String = ID
     override val order: Int = ORDER
 
@@ -28,10 +28,8 @@ class BossNotificationPermissionRequest : RuntimePermissionRequest {
             emptyList()
         }
 
-    override suspend fun onResult(context: Context, granted: Map<String, Boolean>) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            granted[Manifest.permission.POST_NOTIFICATIONS] == true
-        ) {
+    override suspend fun onGranted(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isGranted(context)) {
             context.startForegroundService(Intent(context, BossService::class.java))
         }
     }

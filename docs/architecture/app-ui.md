@@ -50,7 +50,7 @@ flowchart LR
 ### 仪表盘与统一视觉
 
 - **设计系统与字体**：`RosettaTheme`（Compose，`Shapes` 阶梯 `6/8/10/12/16/20/26 dp` + `pill`）与 `3rdparty/arcane` 前端（CSS `--radius` `6–32 px`）保持 1:1 对应的暖色 Light / Dark / OLED 表面色、共享字体（APK 打包 `HarmonyOS Sans SC` 6 字重经 `/__rosetta_fonts/` 与 Compose 共用，等宽用 `JetBrains Mono`）及底部浮动净距（`max(24 dp, insets.bottom + 10 dp)`）。`WindowSystemBars` 配置透明边缘到边缘显示并关闭系统导航栏对比度遮罩（`isNavigationBarContrastEnforced = false`）。
-- **常驻 WebView 与同源桥接**：进程级 `DashboardHost` 持有并预热 `DashboardBrowser`（锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`，经 `DashboardViewport` 下发 `--rosetta-font-scale`；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（`getStatus`、`readConfig`/`updateConfig`、`probeRegistry`、`openDisplay`/`getDisplayState`/`listDisplays` 与浮层返回拦截）。Arcane 本地环境容器面板直接读写 Docker `dev.asl.{display,audio,codec,camera}` 标签。
+- **常驻 WebView 与同源桥接**：进程级 `DashboardHost` 持有并预热 `DashboardBrowser`（锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`，经 `DashboardViewport` 下发 `--rosetta-font-scale`；运行时 `densityDpi` 变化时以 `saveState`/`restoreState` 原地重建），自动登录本地 `rosetta-ui`（`http://127.0.0.1:3552`）并经 `assets/bridge.js` 向本机同源提供 `window.rosettaBridge`（`getStatus`、`readConfig`/`updateConfig`、`probeRegistry`、`openDisplay`/`getDisplayState`/`listDisplays`、`openPermissions` 与浮层返回拦截）。Arcane 本地环境容器面板直接读写 Docker `dev.asl.{display,audio,codec,camera}` 标签。
 
 ### 显示进出转场状态机
 
@@ -72,16 +72,16 @@ flowchart LR
 
 ### 统一运行期权限与配置持久化
 
-运行期权限统一经 `framework/foundation` 的 `RuntimePermissionRequest` SPI（`@AutoService` + `RuntimePermissionRegistry`）按 `order` 排序收集：
+运行期权限统一经 `framework/foundation` 的 `RuntimePermission` SPI（`@AutoService` + `RuntimePermissionRegistry.inspect(context)`）按 `(order, id)` 排序收集并实时查询 Android 授权状态：
 
-| 顺序 | 权限 ID | 声明模块 | 默认勾选 | 用途 |
-|---:|---|---|---|---|
-| 100 | `notifications` | `framework/process/runtime` | 是 | Android 13+ 后台运行状态通知 |
-| 200 | `bluetooth` | `runtime/bluetooth/android` | 是 | Android 12+ 扫描/连接/广播（`neverForLocation`）或 API 29–30 兼容权限 |
-| 300 | `microphone` | `runtime/audio/android` | 否 | `asl_input` 麦克风采集与 `microphone` FGS 租约 |
-| 400 | `camera` | `runtime/camera/android` | 否 | `/dev/video0..N` 摄像头采集与 `camera` FGS 租约 |
+| 顺序 | 权限 ID | 声明模块 | 用途 |
+|---:|---|---|---|
+| 100 | `notifications` | `framework/process/runtime` | Android 13+ 后台运行状态通知 |
+| 200 | `bluetooth` | `runtime/bluetooth/android` | Android 12+ 扫描/连接/广播（`neverForLocation`）或 API 29–30 兼容权限 |
+| 300 | `microphone` | `runtime/audio/android` | `asl_input` 麦克风采集与 `microphone` FGS 租约 |
+| 400 | `camera` | `runtime/camera/android` | `/dev/video0..N` 摄像头采集与 `camera` FGS 租约 |
 
-仪表盘可交互且处于前台稳定 3 秒后，单一 `DashboardPermissionsDialog` 汇总呈现所有尚未提示且未授权的能力（单项紧凑展示、多项按需勾选），经 `RequestMultiplePermissions` 一次性拉起系统授权并回调各子系统的 `onResult`；已提示 ID 集合与全部界面/显示偏好通过 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
+`DashboardPermissionsDialog` 仅作权限需求与实时状态总览（始终展示全部适用权限的「已授权 / 未授权 / 前往设置」状态，无应用内勾选框与「允许」按钮），所有授权与撤销均委托 Android 原生权限弹窗（点击单项未授权行）或系统应用详情设置页（永久拒绝项与底部「系统设置」按钮）。仪表盘交互稳定 3 秒后若存在未授权且未确认的新能力会自动展示一次，之后随时可从「Rosetta 设置」页的「应用权限」按钮重新打开；每次 `ON_RESUME` 与系统授权回调均通过 `PermissionStateTracker` 同步最新状态并仅对新增授权子系统触发 `RuntimePermission.onGranted(context)`。已确认能力 ID、被拒记录与界面/显示偏好通过 Jetpack DataStore（`AppPreferences`、`DisplayPreferences`）持久化于 `<dataDir>/files/datastore/`。
 
 ---
 
