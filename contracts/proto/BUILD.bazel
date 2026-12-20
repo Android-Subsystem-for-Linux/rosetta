@@ -2,7 +2,7 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("//bazel/rules:go_proto.bzl", "go_proto_gen")
-load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library")
+load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library", "jvm_proto_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -12,6 +12,7 @@ exports_files([
     "asl/hosted/executor.proto",
     "asl/hosted/stream.proto",
     "asl/hosted/trace.proto",
+    "gobind/ir.proto",
 ])
 
 filegroup(
@@ -84,4 +85,26 @@ jvm_grpc_kotlin_proto_library(
         "asl/hosted/executor.proto",
         "asl/hosted/trace.proto",
     ],
+)
+
+go_proto_gen(
+    name = "generated_gobind_ir_go_proto",
+    outs = ["gobind/ir.pb.go"],
+    import_root = "contracts/proto",
+    protos = ["gobind/ir.proto"],
+)
+
+go_library(
+    name = "gobind_ir_go",
+    srcs = ["gobind/ir.pb.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/gobind",
+    deps = [
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+    ],
+)
+
+jvm_proto_library(
+    name = "gobind_ir_java",
+    srcs = ["gobind/ir.proto"],
 )

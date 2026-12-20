@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package gobind.ir;
+
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/gobind;irpb";
+option java_multiple_files = true;
+option java_package = "buildtools.gobind.ir";
+
+message Module {
+  string lib_name = 1;
+  string kotlin_package = 2;
+  string runtime_package = 3;
+  repeated Package packages = 4;
+}
+
+message Package {
+  string go_name = 1;
+  string go_import_path = 2;
+  string kotlin_package = 3;
+  repeated Record records = 4;
+  repeated Handle handles = 5;
+  repeated Interface interfaces = 6;
+  repeated Function functions = 7;
+}
+
+enum Primitive {
+  PRIMITIVE_UNSPECIFIED = 0;
+  BOOL = 1;
+  INT32 = 2;
+  INT64 = 3;
+  UINT32 = 4;
+  UINT64 = 5;
+  FLOAT32 = 6;
+  FLOAT64 = 7;
+  STRING = 8;
+  BYTES = 9;
+}
+
+message TypeName {
+  string go_import_path = 1;
+  string go_name = 2;
+}
+
+message TypeRef {
+  oneof kind {
+    Primitive primitive = 1;
+    TypeName record = 2;
+    TypeName handle = 3;
+    TypeName iface = 4;
+  }
+}
+
+message Param {
+  string go_name = 1;
+  string kotlin_name = 2;
+  TypeRef type = 3;
+  bool direct_buffer = 4;
+}
+
+message Field {
+  string go_name = 1;
+  string kotlin_name = 2;
+  string doc = 3;
+  TypeRef type = 4;
+}
+
+message Function {
+  string go_name = 1;
+  string kotlin_name = 2;
+  string doc = 3;
+  bool has_context = 4;
+  bool returns_error = 5;
+  repeated Param params = 6;
+  TypeRef return_type = 7;
+  uint32 method_id = 8;
+}
+
+message Record {
+  string go_name = 1;
+  string doc = 2;
+  repeated Field fields = 3;
+}
+
+message Handle {
+  string go_name = 1;
+  string doc = 2;
+  repeated Function methods = 3;
+}
+
+message Interface {
+  string go_name = 1;
+  string doc = 2;
+  repeated TypeName embedded = 3;
+  repeated Function methods = 4;
+  bool used_kotlin_to_go = 5;
+  bool used_go_to_kotlin = 6;
+}

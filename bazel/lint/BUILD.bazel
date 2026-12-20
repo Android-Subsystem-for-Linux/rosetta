@@ -153,6 +153,7 @@ golangci_lint_test(
         "//tests/devtools:devtools_integration_test",
         "//tools/erofs-packer:erofs-packer",
         "//tools/gobind-bazel:gobind-bazel",
+        "//tools/gobind/extract:extract",
         "//tools/goexport:goexport",
         "//tools/golangci-driver:golangci-driver",
         "//tools/hosted-abi:hosted-abi",
