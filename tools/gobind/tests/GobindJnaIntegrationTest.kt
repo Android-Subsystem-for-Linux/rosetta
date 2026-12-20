@@ -15,7 +15,11 @@ import buildtools.gobind.sample.sample.driveCancelWaitsForFinally
 import buildtools.gobind.sample.sample.driveConcurrentCallbacks
 import buildtools.gobind.sample.sample.driveHostExec
 import buildtools.gobind.sample.sample.driveHostRecordAndBox
+import buildtools.gobind.sample.sample.driveSyncCallbackString
+import buildtools.gobind.sample.sample.driveSyncReentrant
+import buildtools.gobind.sample.sample.driveSyncVoidNotice
 import buildtools.gobind.sample.sample.driveThrowBeforeSuspend
+import buildtools.gobind.sample.sample.driveTwoIfacesAndBox
 import buildtools.gobind.sample.sample.echoBytes
 import buildtools.gobind.sample.sample.echoBytesAsync
 import buildtools.gobind.sample.sample.finallyCompletedBeforeGoReturned
@@ -29,10 +33,13 @@ import buildtools.gobind.sample.sample.primitivesEcho
 import buildtools.gobind.sample.sample.resetCounters
 import buildtools.gobind.sample.sample.roundTripRecord
 import buildtools.gobind.sample.sample.roundTripRecordAsync
+import buildtools.gobind.sample.sample.syncFailUTF8
 import buildtools.gobind.sample.sample.syncPanic
+import buildtools.gobind.sample.sample.syncStringOfSize
 import buildtools.gobind.sample.sample.transformDirect
 import buildtools.gobind.sample.samplebase.CombinedHost
 import buildtools.gobind.sample.samplebase.MetaRecord
+import com.github.asl.gobind.GoCallFrame
 import com.github.asl.gobind.GoException
 import com.github.asl.gobind.GoRuntime
 import java.nio.ByteBuffer
@@ -41,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -49,6 +57,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -208,6 +217,9 @@ class GobindJnaIntegrationTest {
         assertTrue(utf8Err is GoException)
         assertEquals("broken pipe 🚀\u0000tail", utf8Err?.message)
 
+        val syncUtf8Err = assertThrows(GoException::class.java) { syncFailUTF8() }
+        assertEquals("sync pipe 🚀\u0000tail", syncUtf8Err.message)
+
         // Internal Go context.DeadlineExceeded must remain GoException, NOT CancellationException.
         val timeoutErr = runCatching { asyncInternalTimeout() }.exceptionOrNull()
         assertTrue("expected GoException, got $timeoutErr", timeoutErr is GoException)
@@ -237,6 +249,10 @@ class GobindJnaIntegrationTest {
         }
         parent.join()
         assertTrue(preCanceled.await() is CancellationException)
+        repeat(40) {
+            if (preCancelEntryCount() > beforeEntries) return@repeat
+            delay(10)
+        }
         assertTrue("pre-canceled call must still enter Go", preCancelEntryCount() > beforeEntries)
     }
 
@@ -361,12 +377,93 @@ class GobindJnaIntegrationTest {
         }
     }
 
-    private class StubHost(
+    @Test
+    fun frameInlineBoundaryAndOverflowRoundTripBothDirections() = runBlocking {
+        val inlineMax = GoCallFrame.INLINE_CAP
+        val host = StubHost(
+            onReturnString = { size -> "x".repeat(size) },
+        )
+        for (size in listOf(0, 1, inlineMax, inlineMax + 1, 16 * 1024)) {
+            val expected = "a".repeat(size)
+            assertEquals(expected, syncStringOfSize(size))
+
+            val bytes = ByteArray(size) { (it and 0xFF).toByte() }
+            val expectedBytes = ByteArray(size) { ((it and 0xFF) xor 0x5A).toByte() }
+            assertArrayEquals(expectedBytes, echoBytes(bytes))
+            assertArrayEquals(expectedBytes, echoBytesAsync(bytes))
+
+            assertEquals("x".repeat(size), driveSyncCallbackString(host, size))
+        }
+    }
+
+    @Test
+    fun sameThreadReentrantSyncCallsPreserveFrames() {
+        val host = object : StubHost() {
+            override fun syncReentrantStep(depth: Int): Long = driveSyncReentrant(this, depth)
+        }
+        // depth=5 -> 1 + 1 + 2 + 3 + 4 + 5 = 16 across 6 nested Kotlin<->Go sync frames.
+        assertEquals(16L, driveSyncReentrant(host, 5))
+    }
+
+    @Test
+    fun syncNoErrorCallbackExceptionPropagatesAndClosedHandleDoesNotLeakIfaces() {
+        val throwingHost = StubHost()
+        val syncErr = assertThrows(GoException::class.java) {
+            driveSyncVoidNotice(throwingHost, "throw-check")
+        }
+        assertTrue(syncErr.message.orEmpty().contains("Host.SyncVoidNotice"))
+        assertTrue(syncErr.message.orEmpty().contains("sync void boom"))
+
+        val closedBox = newBox("will-close", 1L)
+        closedBox.close()
+        val listener = object : ExecSessionListener {
+            override fun onExit(exitCode: Long) = Unit
+
+            override fun describe(): String = "listener"
+        }
+        val beforeHandles = GoRuntime.activeKotlinHandleCount()
+        assertThrows(GoException::class.java) {
+            driveTwoIfacesAndBox(throwingHost, listener, closedBox)
+        }
+        assertEquals(
+            "Closed handle failure must not leak Kotlin interface handles",
+            beforeHandles,
+            GoRuntime.activeKotlinHandleCount(),
+        )
+    }
+
+    @Test
+    fun unconfinedCoroutineResumesOffGoCallbackThreadForOkAndError() = runBlocking {
+        val box = newBox("unconfined", 10L)
+        try {
+            withContext(Dispatchers.Unconfined) {
+                val sum = box.addAsync(5L)
+                assertEquals(15L, sum)
+                assertFalse(
+                    "Unconfined OK resume must not run on gobind-cb thread",
+                    Thread.currentThread().name.startsWith("gobind-cb"),
+                )
+            }
+            withContext(Dispatchers.Unconfined) {
+                val err = runCatching { asyncFailUTF8() }.exceptionOrNull()
+                assertTrue(err is GoException)
+                assertFalse(
+                    "Unconfined error resume must not run on gobind-cb thread",
+                    Thread.currentThread().name.startsWith("gobind-cb"),
+                )
+            }
+        } finally {
+            box.close()
+        }
+    }
+
+    private open class StubHost(
         private val onExec: suspend (String, ExecSessionListener) -> ExecSession = { _, _ ->
             error("unexpected exec")
         },
         private val onRecord: suspend (RichRecord) -> RichRecord = { it },
         private val onBox: (Box) -> Box = { it },
+        private val onReturnString: (Int) -> String = { "" },
         private val onHold: suspend (String) -> Long = { 0L },
         private val onRaceSuccess: suspend () -> Long = { 0L },
         private val onThrowBeforeSuspend: suspend () -> Long = { 0L },
@@ -381,10 +478,14 @@ class GobindJnaIntegrationTest {
         override fun syncEchoBox(box: Box): Box = onBox(box)
 
         override fun syncVoidNotice(msg: String) {
-            if (msg == "ignored-throw-check") {
-                throw IllegalStateException("sync void throw must not crash Go")
+            if (msg == "throw-check") {
+                throw IllegalStateException("sync void boom")
             }
         }
+
+        override fun syncReturnString(size: Int): String = onReturnString(size)
+
+        override fun syncReentrantStep(depth: Int): Long = 0L
 
         override suspend fun holdUntilCancel(token: String): Long = onHold(token)
 

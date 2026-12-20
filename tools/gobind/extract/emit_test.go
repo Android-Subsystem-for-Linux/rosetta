@@ -16,39 +16,24 @@ import (
 	irpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/gobind"
 )
 
-func TestEmitGoBridgeRichModule(t *testing.T) {
-	proxySrc := `package proxy
+const testRTGoPkg = "example.com/gobindrt"
+
+const richProxySrc = `package proxy
 
 import "context"
 
 //gobind:export
-type Base interface {
-	Ping() int32
-}
-
+type Base interface { Ping() int32 }
 //gobind:export
-type Left interface {
-	Base
-	LeftOp()
-}
-
+type Left interface { Base; LeftOp() }
 //gobind:export
-type Right interface {
-	Base
-	RightOp()
-}
-
+type Right interface { Base; RightOp() }
 //gobind:export
-type Diamond interface {
-	Left
-	Right
-}
-
+type Diamond interface { Left; Right }
 //gobind:export
 type AssetFiles interface {
 	OpenAssetFD(ctx context.Context, name string) (int64, error)
 }
-
 //gobind:export
 type SpawnedExecutor interface {
 	ID() int64
@@ -56,20 +41,16 @@ type SpawnedExecutor interface {
 	Raw() []byte
 	WaitExit(ctx context.Context) (int64, error)
 }
-
 //gobind:export
 type ProcessHost interface {
 	SpawnExecutor(ctx context.Context, nativeThreads int64) (SpawnedExecutor, error)
 	ContainerExited(exitCode int64)
 }
-
 //gobind:export
-type SentryHostProxy interface {
-	ProcessHost
-	AssetFiles
-}
+type SentryHostProxy interface { ProcessHost; AssetFiles }
 `
-	engineSrc := `package engine
+
+const richEngineSrc = `package engine
 
 import (
 	"context"
@@ -79,13 +60,8 @@ import (
 
 //gobind:record
 type Empty struct{}
-
 //gobind:record
-type StreamDescriptors struct {
-	MemoryFD  int32
-	ControlFD int32
-}
-
+type StreamDescriptors struct { MemoryFD, ControlFD int32 }
 //gobind:record
 type NestedRecord struct {
 	Stream StreamDescriptors
@@ -97,75 +73,64 @@ type NestedRecord struct {
 	Weight float64
 	Active bool
 }
-
 //gobind:export
 type ExecSessionListener interface {
 	OnExit(exitCode int64)
 	Notify(ctx context.Context, msg string) error
 }
-
 //gobind:export
-type Bidi interface {
-	Echo(s string) string
-}
-
+type Bidi interface { Echo(s string) string }
 //gobind:export
 type Host interface {
 	Exec(ctx context.Context, cmd string, listener ExecSessionListener) (proxy.SpawnedExecutor, error)
 	EchoHandle(ctx context.Context, d *Daemon) (*Daemon, error)
 	SyncHandle(d *Daemon) (*Daemon, error)
 	SyncRecord(r NestedRecord) (NestedRecord, error)
+	SyncNoErrRecord() NestedRecord
+	AsyncRecord(ctx context.Context) (NestedRecord, error)
 	AsyncBytes(ctx context.Context, b []byte) ([]byte, error)
+	AsyncString(ctx context.Context, flag bool) (string, error)
 	SyncNoErrHandle() *Daemon
 	SyncScalars(b bool, u32 uint32, u64 uint64, f32 float32, f64 float64) (float32, error)
 	SyncFlag() bool
 	SyncFloat64() float64
 }
-
 //gobind:object
 type Daemon struct{}
-
 //gobind:export
 func Start(ctx context.Context, host Host, sp proxy.SentryHostProxy, dia proxy.Diamond, bidi Bidi) (*Daemon, error) {
 	return &Daemon{}, nil
 }
-
 //gobind:export
 func ReturnBidi() Bidi { return nil }
-
 //gobind:export
 func SyncAllScalars(b bool, i32 int32, u32 uint32, i64 int64, u64 uint64, f32 float32, f64 float64) (float64, error) {
 	return f64, nil
 }
-
 //gobind:export
 func SyncString(s string) string { return s }
-
 //gobind:export
 func SyncBytes(b []byte) []byte { return b }
-
 //gobind:export
 func AsyncString(ctx context.Context, s string) (string, error) { return s, nil }
-
 //gobind:export
 func AsyncBytes(ctx context.Context, b []byte) ([]byte, error) { return b, nil }
-
+//gobind:export
+func AsyncRecord(ctx context.Context, r NestedRecord) (NestedRecord, error) { return r, nil }
+//gobind:export
+func AsyncScalar(ctx context.Context, b bool) (float32, error) { return 0, nil }
 //gobind:export
 func RoundTripEmpty(e Empty) Empty { return e }
-
 //gobind:direct buf
-func (d *Daemon) WriteMixed(os string, buf []byte, off uint64, extra []byte) (int32, error) {
-	return 0, nil
-}
-
+func (d *Daemon) WriteMixed(os string, buf []byte, off uint64, extra []byte) (int32, error) { return 0, nil }
 func (d *Daemon) Describe() NestedRecord { return NestedRecord{} }
-
 func (d *Daemon) Stop(ctx context.Context) error { return nil }
 `
 
+func TestEmitGoBridgeRichModule(t *testing.T) {
 	fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
-		{importPath: "example.com/proxy", files: map[string]string{"proxy.go": proxySrc}},
-		{importPath: "example.com/engine", files: map[string]string{"engine.go": engineSrc}},
+		{importPath: "example.com/proxy", files: map[string]string{"proxy.go": richProxySrc}},
+		{importPath: "example.com/engine", files: map[string]string{"engine.go": richEngineSrc}},
 	})
 	mod, err := analyzeModule(fset, analyzeConfig{
 		libName:        "sample",
@@ -178,103 +143,104 @@ func (d *Daemon) Stop(ctx context.Context) error { return nil }
 
 	outDir := t.TempDir()
 	initPkgs := []string{"example.com/z_init", "example.com/a_init", "example.com/a_init"}
-	if err := emitGoBridge(outDir, mod, initPkgs); err != nil {
+	if err := emitGoBridge(outDir, mod, testRTGoPkg, initPkgs); err != nil {
 		t.Fatalf("emitGoBridge failed: %v", err)
 	}
 
 	files := readEmittedFiles(t, outDir)
-	typeCheckEmittedBridge(t, fset, imp, initPkgs, files)
+	typeCheckEmittedBridge(t, fset, imp, testRTGoPkg, initPkgs, files)
 	for name, content := range files {
 		if strings.Contains(content, "jni.h") || strings.Contains(content, "JNI") {
 			t.Errorf("%s must not reference JNI", name)
 		}
 	}
 
-	// Verify gobind_main.go: sorted, deduplicated blank imports.
-	mainFile := parseAndCheckImports(t, "gobind_main.go", files["gobind_main.go"])
-	if len(mainFile.Imports) != 2 {
-		t.Fatalf("gobind_main.go imports = %d, want 2", len(mainFile.Imports))
-	}
-	wantMain := []string{`"example.com/a_init"`, `"example.com/z_init"`}
-	for i, imp := range mainFile.Imports {
-		if imp.Path.Value != wantMain[i] || imp.Name == nil || imp.Name.Name != "_" {
-			t.Errorf("gobind_main.go import[%d] = %v %s, want _ %s", i, imp.Name, imp.Path.Value, wantMain[i])
+	verifyRichMainFile(t, files["gobind_main.go"])
+	verifyRichBridgeInvariants(t, mod, files["gobind_bridge.go"])
+}
+
+func verifyRichMainFile(t *testing.T, mainSrc string) {
+	t.Helper()
+	mainFile := parseAndCheckImports(t, "gobind_main.go", mainSrc)
+	assertCgoStdintPreamble(t, "gobind_main.go", mainSrc)
+
+	var blankImports []string
+	var sawRT bool
+	for _, imp := range mainFile.Imports {
+		if imp.Name != nil && imp.Name.Name == "_" {
+			blankImports = append(blankImports, imp.Path.Value)
+		}
+		if imp.Name != nil && imp.Name.Name == "gobindrt" && imp.Path.Value == strconv.Quote(testRTGoPkg) {
+			sawRT = true
 		}
 	}
-
-	// Verify gobind_abi.h contains all required typedefs & inline forwarders.
-	hdr := files["gobind_abi.h"]
-	for _, sym := range []string{
-		"gobind_go_done_fn",
-		"gobind_cancel_kt_fn",
-		"gobind_drop_kt_fn",
-		"gobind_invoke_kt_sync_fn",
-		"gobind_invoke_kt_async_fn",
-		"gobind_int64_to_ptr",
-		"gobind_ptr_to_int64",
-		"gobind_call_go_done",
-		"gobind_call_cancel_kt",
-		"gobind_call_drop_kt",
-		"gobind_call_invoke_kt_sync",
-		"gobind_call_invoke_kt_async",
-	} {
-		if !strings.Contains(hdr, sym) {
-			t.Errorf("gobind_abi.h missing %q", sym)
-		}
+	if !sawRT {
+		t.Errorf("gobind_main.go missing gobindrt import %q", testRTGoPkg)
+	}
+	wantBlank := []string{`"example.com/a_init"`, `"example.com/z_init"`}
+	if len(blankImports) != len(wantBlank) || blankImports[0] != wantBlank[0] || blankImports[1] != wantBlank[1] {
+		t.Errorf("gobind_main.go blank imports = %v, want %v", blankImports, wantBlank)
 	}
 
-	// Verify gobind_runtime.go parses, has zero unused imports, valid cgo preamble, and all 7 exports.
-	rtSrc := files["gobind_runtime.go"]
-	parseAndCheckImports(t, "gobind_runtime.go", rtSrc)
-	assertCgoIncludeOnly(t, "gobind_runtime.go", rtSrc)
-	for _, want := range []string{
+	assertContainsAll(t, "gobind_main.go", mainSrc, []string{
 		"//export gobind_init_callbacks",
+		"gobindrt.InitCallbacks(doneFn, cancelFn, dropFn, syncFn, asyncFn)",
 		"//export gobind_free",
+		"gobindrt.Free(ptr)",
 		"//export gobind_alloc",
+		"return gobindrt.Alloc(int32(size))",
 		"//export gobind_release_handle",
+		"gobindrt.ReleaseHandle(int64(handle))",
 		"//export gobind_clone_handle",
+		"return C.int64_t(gobindrt.CloneHandle(int64(handle)))",
 		"//export gobind_cancel_go_call",
+		"gobindrt.CancelGoCall(int64(callID))",
 		"//export gobind_complete_kotlin_call",
-		"recover()",
-		"unsafe.Slice((*byte)(ptr), int(n))",
-	} {
-		if !strings.Contains(rtSrc, want) {
-			t.Errorf("gobind_runtime.go missing %q", want)
-		}
-	}
+		"func gobind_complete_kotlin_call(cbID C.int64_t, status C.int32_t, scalar C.int64_t, dataPtr unsafe.Pointer, dataLen C.int32_t)",
+		"gobindrt.CompleteKotlinCall(int64(cbID), int32(status), int64(scalar), dataPtr, int32(dataLen))",
+	})
+}
 
-	// Verify gobind_bridge.go parses, has zero unused imports, valid cgo preamble, and key invariants.
-	brSrc := files["gobind_bridge.go"]
+func verifyRichBridgeInvariants(t *testing.T, mod *irpb.Module, brSrc string) {
+	t.Helper()
 	parseAndCheckImports(t, "gobind_bridge.go", brSrc)
-	assertCgoIncludeOnly(t, "gobind_bridge.go", brSrc)
-	for _, want := range []string{
-		"defer gobindRecoverOut(_out3)",
-		"recover()",
-		"runtime.AddCleanup",
-		"runtime.KeepAlive",
-		"gobindDirectSlice(",
-		"gobindTakeHandle(",
-		"\"nil handle returned\"",
-		"\"nil interface handle\"",
-		"errors.Is(_callErr, context.Canceled) || errors.Is(_ctx.Err(), context.Canceled)",
-		"gobindWriteOutBytes(_out3, gobindStatusOK, []byte(_res))",
-		"gobindWriteOutBytes(_out3, gobindStatusOK, _res)",
-		"return string(_data)",
-		"return gobindNonNilBytes(_data)",
-		"_w.writeString(_res)",
-		"_w.writeBytes(_res)",
-		"_r.readString()",
-		"_r.readBytes()",
-	} {
-		if !strings.Contains(brSrc, want) {
-			t.Errorf("gobind_bridge.go missing %q", want)
-		}
-	}
+	assertCgoStdintPreamble(t, "gobind_bridge.go", brSrc)
 
-	// Verify mixed (wire, direct, scalar, wire) C signature order and positional param naming.
+	assertContainsAll(t, "gobind_bridge.go", brSrc, []string{
+		"defer gobindrt.RecoverFrame(_frame, &_ret)",
+		"defer gobindrt.RecoverAsyncStart(&_retErr)",
+		"gobindrt.AllocErrBlock(",
+		"runtime.AddCleanup(p, gobindrt.DropKotlinHandle, h)",
+		"runtime.KeepAlive(_p)",
+		"gobindrt.DirectSlice(",
+		"gobindrt.TakeHandle(",
+		`"nil handle returned"`,
+		`"nil interface handle"`,
+		"errors.Is(_callErr, context.Canceled) || errors.Is(_ctx.Err(), context.Canceled)",
+		"gobindrt.WriteFrameString(_frame, gobindrt.StatusOK, _res)",
+		"gobindrt.WriteFrameBytes(_frame, gobindrt.StatusOK, _res)",
+		"gobindrt.NewFrameWriter(_frame)",
+		"_w.FinishFrame(_frame, gobindrt.StatusOK)",
+		"gobindrt.SendGoDoneString(_cid, gobindrt.StatusOK, _res)",
+		"gobindrt.SendGoDone(_cid, gobindrt.StatusOK, 0, _res)",
+		"_w, _relW := gobindrt.AcquireWriter()",
+		"gobindrt.SendGoDone(_cid, gobindrt.StatusOK, 0, _w.Bytes())",
+		"unsafe.StringData(_p0)",
+		"unsafe.SliceData(_p0)",
+		"gobindrt.InvokeKotlinSyncScalar(",
+		"gobindrt.InvokeKotlinSyncString(",
+		"gobindrt.InvokeKotlinSyncBytes(",
+		"return string(_res.Data), nil",
+		"return gobindrt.NonNilBytes(_res.Data), nil",
+		"gobindrt.NewReader(_res.Data)",
+		`panic("gobind: uncaught exception in Kotlin callback SentryHostProxy.ContainerExited: " + _msg)`,
+		`panic("gobind: uncaught exception in Kotlin callback Host.SyncNoErrRecord: " + _msg)`,
+		"panic(_err.Error())",
+	})
+
 	writeMixedID := findMethodID(t, mod, "engine", "Daemon", "WriteMixed")
 	wantSig := fmt.Sprintf(
-		"func gobind_m%d(_handle C.int64_t, _p1Ptr unsafe.Pointer, _p1Len C.int32_t, _p2 C.int64_t, _argsPtr unsafe.Pointer, _argsLen C.int32_t, _out3 *C.int64_t)",
+		"func gobind_m%d(_handle C.int64_t, _p1Ptr unsafe.Pointer, _p1Len C.int32_t, _p2 C.int64_t, _argsPtr unsafe.Pointer, _argsLen C.int32_t, _frame unsafe.Pointer) (_retStatus C.int32_t)",
 		writeMixedID,
 	)
 	if !strings.Contains(brSrc, wantSig) {
@@ -284,101 +250,108 @@ func (d *Daemon) Stop(ctx context.Context) error { return nil }
 		t.Errorf("gobind_bridge.go leaked Go parameter name 'os'")
 	}
 
-	// Verify flattened SentryHostProxy proxy uses owning interfaces' method IDs.
 	openAssetID := findIfaceMethodID(t, mod, "proxy", "AssetFiles", "OpenAssetFD")
 	spawnExecID := findIfaceMethodID(t, mod, "proxy", "ProcessHost", "SpawnExecutor")
 	contExitID := findIfaceMethodID(t, mod, "proxy", "ProcessHost", "ContainerExited")
-	for _, want := range []string{
-		"func (_p *gobindProxy_1_SentryHostProxy) OpenAssetFD(",
-		fmt.Sprintf("gobindInvokeKotlinAsync(_cbID, %d, _p.handle,", openAssetID),
-		"func (_p *gobindProxy_1_SentryHostProxy) SpawnExecutor(",
-		fmt.Sprintf("gobindInvokeKotlinAsync(_cbID, %d, _p.handle,", spawnExecID),
-		"func (_p *gobindProxy_1_SentryHostProxy) ContainerExited(",
-		fmt.Sprintf("gobindInvokeKotlinSync(%d, _p.handle,", contExitID),
-	} {
-		if !strings.Contains(brSrc, want) {
-			t.Errorf("gobind_bridge.go missing flattened SentryHostProxy fragment %q", want)
-		}
-	}
-
-	// Verify diamond interface deduplicates Base.Ping to exactly one method on gobindProxy_1_Diamond.
 	pingID := findIfaceMethodID(t, mod, "proxy", "Base", "Ping")
+	assertContainsAll(t, "gobind_bridge.go", brSrc, []string{
+		"func (_p *gobindProxy_1_SentryHostProxy) OpenAssetFD(",
+		fmt.Sprintf("gobindrt.InvokeKotlinAsync(_cbID, %d, _p.handle, 0, _argsPtr, int32(len(_p0)))", openAssetID),
+		"func (_p *gobindProxy_1_SentryHostProxy) SpawnExecutor(",
+		fmt.Sprintf("gobindrt.InvokeKotlinAsync(_cbID, %d, _p.handle, _p0, nil, 0)", spawnExecID),
+		"func (_p *gobindProxy_1_SentryHostProxy) ContainerExited(",
+		fmt.Sprintf("gobindrt.InvokeKotlinSyncScalar(%d, _p.handle, _p0, nil, 0)", contExitID),
+		fmt.Sprintf("gobindrt.InvokeKotlinSyncScalar(%d, _p.handle, 0, nil, 0)", pingID),
+	})
 	if n := strings.Count(brSrc, "func (_p *gobindProxy_1_Diamond) Ping("); n != 1 {
 		t.Errorf("Diamond.Ping method count = %d, want 1", n)
 	}
-	if !strings.Contains(brSrc, fmt.Sprintf("gobindInvokeKotlinSync(%d, _p.handle, nil)", pingID)) {
-		t.Errorf("Diamond.Ping did not dispatch using Base.Ping method_id %d", pingID)
+}
+
+func TestEmitMultiIfaceRollbackOrder(t *testing.T) {
+	src := `package multi
+//gobind:object
+type Box struct{}
+
+//gobind:export
+type Alpha interface { Ping() }
+
+//gobind:export
+type Beta interface { Pong() }
+
+//gobind:export
+func Combine(a Alpha, b *Box, label string, c Beta) error { return nil }
+`
+	fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
+		{importPath: "example.com/multi", files: map[string]string{"multi.go": src}},
+	})
+	mod, err := analyzeModule(fset, analyzeConfig{
+		libName:        "multi",
+		kotlinPackage:  "com.example",
+		runtimePackage: "com.example.rt",
+	}, inputs)
+	if err != nil {
+		t.Fatalf("analyzeModule: %v", err)
+	}
+
+	outDir := t.TempDir()
+	const customRTPkg = "example.com/custom/gobindrt"
+	if err := emitGoBridge(outDir, mod, customRTPkg, nil); err != nil {
+		t.Fatalf("emitGoBridge: %v", err)
+	}
+	files := readEmittedFiles(t, outDir)
+	typeCheckEmittedBridge(t, fset, imp, customRTPkg, nil, files)
+	brSrc := files["gobind_bridge.go"]
+
+	orderedFragments := []string{
+		"_ifaceCommitted := false",
+		"gobindrt.DropKotlinHandle(int64(_p0))",
+		"gobindrt.DropKotlinHandle(int64(_p3))",
+		"if _p0 == 0 {",
+		"_raw1, _ok1 := gobindrt.GetHandle(int64(_p1))",
+		"_arg2, _wireErr = _r.ReadString()",
+		"if _p3 == 0 {",
+		"_arg0 := newGobindProxy_0_Alpha(int64(_p0))",
+		"_arg3 := newGobindProxy_0_Beta(int64(_p3))",
+		"_ifaceCommitted = true",
+	}
+	pos := -1
+	for _, frag := range orderedFragments {
+		next := strings.Index(brSrc, frag)
+		if next < 0 {
+			t.Fatalf("missing expected fragment %q\n%s", frag, brSrc)
+		}
+		if next <= pos {
+			t.Fatalf("fragment %q appeared out of order (at %d, previous %d)\n%s", frag, next, pos, brSrc)
+		}
+		pos = next
 	}
 }
 
 func TestEmitMinimalModulesHaveMinimalImports(t *testing.T) {
 	t.Run("tiny sync unit function", func(t *testing.T) {
-		src := `package tiny
-//gobind:export
-func Ping() {}
-`
-		fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
-			{importPath: "example.com/tiny", files: map[string]string{"tiny.go": src}},
-		})
-		mod, err := analyzeModule(fset, analyzeConfig{
-			libName:        "tiny",
-			kotlinPackage:  "com.example",
-			runtimePackage: "com.example.rt",
-		}, inputs)
-		if err != nil {
-			t.Fatalf("analyzeModule: %v", err)
-		}
-
-		outDir := t.TempDir()
-		if err := emitGoBridge(outDir, mod, nil); err != nil {
-			t.Fatalf("emitGoBridge: %v", err)
-		}
-		files := readEmittedFiles(t, outDir)
-		typeCheckEmittedBridge(t, fset, imp, nil, files)
-
+		files := emitSinglePkg(t, "example.com/tiny", "tiny.go", "package tiny\n//gobind:export\nfunc Ping() {}\n")
 		mainFile := parseAndCheckImports(t, "gobind_main.go", files["gobind_main.go"])
-		if len(mainFile.Imports) != 0 {
-			t.Errorf("tiny gobind_main.go imports = %d, want 0", len(mainFile.Imports))
+		if len(mainFile.Imports) != 3 {
+			t.Errorf("tiny gobind_main.go imports = %d, want 3 (C + unsafe + gobindrt)", len(mainFile.Imports))
 		}
-
 		brFile := parseAndCheckImports(t, "gobind_bridge.go", files["gobind_bridge.go"])
-		if len(brFile.Imports) != 2 {
-			t.Errorf("tiny gobind_bridge.go imports = %d, want 2 (C + example.com/tiny)\n%s", len(brFile.Imports), files["gobind_bridge.go"])
+		if len(brFile.Imports) != 4 {
+			t.Errorf("tiny gobind_bridge.go imports = %d, want 4 (C + unsafe + gobindrt + example.com/tiny)\n%s", len(brFile.Imports), files["gobind_bridge.go"])
 		}
 	})
 
-	t.Run("record-only module omits C import", func(t *testing.T) {
-		src := `package rec
-//gobind:record
-type Empty struct{}
-`
-		fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
-			{importPath: "example.com/rec", files: map[string]string{"rec.go": src}},
-		})
-		mod, err := analyzeModule(fset, analyzeConfig{
-			libName:        "rec",
-			kotlinPackage:  "com.example",
-			runtimePackage: "com.example.rt",
-		}, inputs)
-		if err != nil {
-			t.Fatalf("analyzeModule: %v", err)
-		}
-
-		outDir := t.TempDir()
-		if err := emitGoBridge(outDir, mod, nil); err != nil {
-			t.Fatalf("emitGoBridge: %v", err)
-		}
-		files := readEmittedFiles(t, outDir)
-		typeCheckEmittedBridge(t, fset, imp, nil, files)
+	t.Run("record-only module omits C and unsafe imports", func(t *testing.T) {
+		files := emitSinglePkg(t, "example.com/rec", "rec.go", "package rec\n//gobind:record\ntype Empty struct{}\n")
 		brFile := parseAndCheckImports(t, "gobind_bridge.go", files["gobind_bridge.go"])
 		for _, imp := range brFile.Imports {
-			if imp.Path.Value == `"C"` {
-				t.Errorf("record-only gobind_bridge.go must not import C")
+			if imp.Path.Value == `"C"` || imp.Path.Value == `"unsafe"` {
+				t.Errorf("record-only gobind_bridge.go must not import %s", imp.Path.Value)
 			}
 		}
 	})
 
-	t.Run("sync non-error kotlin callback omits context and errors", func(t *testing.T) {
+	t.Run("sync non-error kotlin callback omits context and errors and panics on failure", func(t *testing.T) {
 		src := `package cb
 //gobind:object
 type Box struct{}
@@ -387,47 +360,33 @@ type Box struct{}
 type Sink interface {
 	Push(b *Box) []byte
 	Pull() *Box
+	Notice()
 }
 
 //gobind:export
 func Register(s Sink) {}
 `
-		fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
-			{importPath: "example.com/cb", files: map[string]string{"cb.go": src}},
-		})
-		mod, err := analyzeModule(fset, analyzeConfig{
-			libName:        "cb",
-			kotlinPackage:  "com.example",
-			runtimePackage: "com.example.rt",
-		}, inputs)
-		if err != nil {
-			t.Fatalf("analyzeModule: %v", err)
-		}
-
-		outDir := t.TempDir()
-		if err := emitGoBridge(outDir, mod, nil); err != nil {
-			t.Fatalf("emitGoBridge: %v", err)
-		}
-		files := readEmittedFiles(t, outDir)
-		typeCheckEmittedBridge(t, fset, imp, nil, files)
-		brFile := parseAndCheckImports(t, "gobind_bridge.go", files["gobind_bridge.go"])
+		files := emitSinglePkg(t, "example.com/cb", "cb.go", src)
+		brSrc := files["gobind_bridge.go"]
+		brFile := parseAndCheckImports(t, "gobind_bridge.go", brSrc)
 		for _, imp := range brFile.Imports {
 			if imp.Path.Value == `"context"` || imp.Path.Value == `"errors"` {
 				t.Errorf("sync non-error callback bridge unexpectedly imported %s", imp.Path.Value)
 			}
 		}
+		assertContainsAll(t, "gobind_bridge.go", brSrc, []string{
+			`panic("gobind: uncaught exception in Kotlin callback Sink.Push: " + _msg)`,
+			`panic("gobind: uncaught exception in Kotlin callback Sink.Pull: " + _msg)`,
+			`panic("gobind: uncaught exception in Kotlin callback Sink.Notice: " + _msg)`,
+			`panic("gobind: invalid handle returned from kotlin")`,
+		})
 	})
 }
 
-func TestEmitDeterminism(t *testing.T) {
-	aSrc := `package alpha
-//gobind:export
-func A() int32 { return 1 }
-`
-	bSrc := `package beta
-//gobind:export
-func B(s string) string { return s }
-`
+func TestEmitDeterminismAndRequiredFlags(t *testing.T) {
+	aSrc := "package alpha\n//gobind:export\nfunc A() int32 { return 1 }\n"
+	bSrc := "package beta\n//gobind:export\nfunc B(s string) string { return s }\n"
+
 	fset, inputs := typeCheckPackages(t, []testPkgSpec{
 		{importPath: "example.com/alpha", files: map[string]string{"a.go": aSrc}},
 		{importPath: "example.com/beta", files: map[string]string{"b.go": bSrc}},
@@ -446,15 +405,30 @@ func B(s string) string { return s }
 		t.Fatalf("analyzeModule 2: %v", err)
 	}
 
+	if err := emitGoBridge(t.TempDir(), mod1, "", nil); err == nil {
+		t.Fatal("emitGoBridge with empty rtGoPkg expected error, got nil")
+	}
+	if err := run(&cliConfig{
+		irOut:          filepath.Join(t.TempDir(), "out.pb"),
+		goDir:          t.TempDir(),
+		libName:        "det",
+		kotlinPackage:  "com.example",
+		runtimePackage: "com.example.rt",
+		stdlibPkgDir:   "/nonexistent",
+		pkgFlags:       []string{"example.com/alpha=a.go"},
+	}); err == nil || !strings.Contains(err.Error(), "-rt-go-pkg") {
+		t.Fatalf("run without -rt-go-pkg = %v, want -rt-go-pkg error", err)
+	}
+
 	dir1, dir2 := t.TempDir(), t.TempDir()
-	if err := emitGoBridge(dir1, mod1, []string{"example.com/initB", "example.com/initA"}); err != nil {
+	if err := emitGoBridge(dir1, mod1, testRTGoPkg, []string{"example.com/initB", "example.com/initA"}); err != nil {
 		t.Fatalf("emit 1: %v", err)
 	}
-	if err := emitGoBridge(dir2, mod2, []string{"example.com/initA", "example.com/initB", "example.com/initA"}); err != nil {
+	if err := emitGoBridge(dir2, mod2, testRTGoPkg, []string{"example.com/initA", "example.com/initB", "example.com/initA"}); err != nil {
 		t.Fatalf("emit 2: %v", err)
 	}
 
-	for _, name := range []string{"gobind_main.go", "gobind_abi.h", "gobind_runtime.go", "gobind_bridge.go"} {
+	for _, name := range []string{"gobind_main.go", "gobind_bridge.go"} {
 		b1, err := os.ReadFile(filepath.Join(dir1, name))
 		if err != nil {
 			t.Fatalf("read %s (1): %v", name, err)
@@ -469,6 +443,28 @@ func B(s string) string { return s }
 	}
 }
 
+func emitSinglePkg(t *testing.T, impPath, fileName, src string) map[string]string {
+	t.Helper()
+	fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
+		{importPath: impPath, files: map[string]string{fileName: src}},
+	})
+	mod, err := analyzeModule(fset, analyzeConfig{
+		libName:        "mod",
+		kotlinPackage:  "com.example",
+		runtimePackage: "com.example.rt",
+	}, inputs)
+	if err != nil {
+		t.Fatalf("analyzeModule: %v", err)
+	}
+	outDir := t.TempDir()
+	if err := emitGoBridge(outDir, mod, testRTGoPkg, nil); err != nil {
+		t.Fatalf("emitGoBridge: %v", err)
+	}
+	files := readEmittedFiles(t, outDir)
+	typeCheckEmittedBridge(t, fset, imp, testRTGoPkg, nil, files)
+	return files
+}
+
 func readEmittedFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -476,10 +472,8 @@ func readEmittedFiles(t *testing.T, dir string) map[string]string {
 		t.Fatalf("ReadDir(%s): %v", dir, err)
 	}
 	want := map[string]bool{
-		"gobind_main.go":    true,
-		"gobind_abi.h":      true,
-		"gobind_runtime.go": true,
-		"gobind_bridge.go":  true,
+		"gobind_main.go":   true,
+		"gobind_bridge.go": true,
 	}
 	if len(entries) != len(want) {
 		t.Fatalf("emitted %d files, want exactly %d", len(entries), len(want))
@@ -535,9 +529,18 @@ func parseAndCheckImports(t *testing.T, filename, src string) *ast.File {
 	return file
 }
 
-func assertCgoIncludeOnly(t *testing.T, filename, src string) {
+func assertContainsAll(t *testing.T, name, src string, wants []string) {
 	t.Helper()
-	const wantPreamble = "/*\n#include \"gobind_abi.h\"\n*/\nimport \"C\""
+	for _, want := range wants {
+		if !strings.Contains(src, want) {
+			t.Errorf("%s missing %q", name, want)
+		}
+	}
+}
+
+func assertCgoStdintPreamble(t *testing.T, filename, src string) {
+	t.Helper()
+	const wantPreamble = "/*\n#include <stdint.h>\n*/\nimport \"C\""
 	if !strings.Contains(src, wantPreamble) {
 		t.Errorf("%s must contain exact cgo preamble %q", filename, wantPreamble)
 	}

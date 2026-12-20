@@ -13,6 +13,7 @@ gobind_native_library(
     init_deps = ["//framework/foundation/go/logcat/stdioinit"],
     kotlin_package = "com.github.asl.sys.core.sentry.gobind",
     lib_name = "asl.core.sentry",
+    runtime_go_dep = "//framework/gobind/rt",
     runtime_package = "com.github.asl.gobind",
     deps = [
         "//runtime/core/sentry/pkg/hosted/proxy",

@@ -25,7 +25,7 @@ flowchart TB
         K -->|"UniFFI + JNA 构造 NDK Binder"| S
     end
     Engine & G --> FwGo["framework/{decorfs,netstack} · framework/foundation/go<br/>宿主存储 · 虚拟网络 · logcat/stdio · proctitle"]
-    K & Engine --> FwGobind["framework/gobind<br/>纯 Kotlin JNA 运行时"]
+    K & Engine --> FwGobind["framework/gobind<br/>Kotlin JNA 运行时 · rt Go 运行时"]
     K & Engine & MediaExt & DevExt & Display --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Trade SPI · 动态 FGS"]
     Proc & FwGobind --> FwJvm["framework/foundation/jvm<br/>Android 基础底座 · JNA NDK · libasl.foundation.jvm.so"]
     Proc --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
@@ -56,7 +56,7 @@ flowchart TB
 | `framework/foundation/go/` | Go | 中立 Android/Linux 系统 Go 基础底座（保留独立子包）：`logcat` 封装 Android `liblog` 日志写入（Sentry 与 dockerd 共用）并提供可选 `logcat/stdioinit`（经 `init_deps` 注入业务 `c-shared` 库，通过 `unix.Pipe2(O_CLOEXEC)` + `unix.Dup3` 重定向 stdout/stderr 与标准 `log` 至 `GoLog`）；`proctitle` 写入 `/proc/self/task/<pid>/comm` 与栈上 `argv` 区设置宿主进程显示名 |
 | `framework/foundation/rs/` | Rust | `asl-foundation` / `asl_foundation`：纯 `std` 零外部依赖（`#![forbid(unsafe_code)]`）的宿客共享 Rust 基础底座，提供 `sync` 不中毒锁原语与扩展 trait（`lock_unpoison`/`read_unpoison`/`write_unpoison`、`MutexUnpoisonExt`/`RwLockUnpoisonExt`/`CondvarUnpoisonExt`），供宿主框架/工种与客体图形/编解码 crate 共用 |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主文件系统存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与 `internal/statx` API 29 回退），仅依赖 Go 标准库与 `golang.org/x/sys/unix`，供 `runtime/engine/native` 与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs` 共用 |
-| `framework/gobind/` | Kotlin | 跨语言 Go ↔ Kotlin 纯 Kotlin JNA 运行时（手写 `kt_android_module`）：全 APK 唯一的 `GoRuntime`（JNA 5-callback、`HandleMap`、单进程单 Go 库加载守卫）、`GoBufferWriter`/`GoBufferReader`（大端线性线协议）与 `GoException`，委托 `//framework/foundation/jvm` `SystemCleaner` 回收原生句柄，配合 `tools/gobind/{extract,codegen}` 与 `//bazel/rules:gobind.bzl` 支撑多 Go 工种按纯 C ABI 编译独立 `.so` |
+| `framework/gobind/` | Kotlin + Go | 跨语言 Go ↔ Kotlin 共享双端运行时：Kotlin 侧手写 `kt_android_module` 提供全 APK 唯一的 `GoRuntime`（JNA 5-callback、`HandleMap`、`Dispatchers.IO` 回调作用域、单进程单 Go 库加载守卫）、8 槽有界无锁池 `GoCallFrame`（纯 `Native.malloc(4096)`，16 B 帧头 + 4080 B 内联区）、原生字节序 `GoBufferWriter`/`GoBufferReader` 与 `GoException`，委托 `//framework/foundation/jvm` `SystemCleaner` 回收原生句柄；Go 侧手写 `framework/gobind/rt`（`package gobindrt`）提供 LP64 C ABI 垫片、`sync.Pool` 帧池、`binary.NativeEndian` 编解码与句柄/取消/回调表，配合 `tools/gobind/{extract,codegen}` 与 `//bazel/rules:gobind.bzl` 支撑多 Go 工种按纯 C ABI 编译独立 `.so` |
 | `framework/netstack/` | Go | 中立用户态虚拟网络库（零 gVisor 内核依赖）：`netring` 实现基于 `memfd` + `eventfd` 的共享内存虚拟网卡环；`gateway` 基于 `gvisor/pkg/tcpip` 提供多网桥共享与沙箱 NAT 网关、DNS 与端口发布转发 |
 | `framework/compat/ndk/` | Rust | `asl_ndk_compat`：收口 NDK API 29 `ASurfaceControl`/`EGL`/`GLES3`/`AHardwareBuffer` `bindgen` 绑定（含 `EglApi`、`EglRecordableContext`、`OwnedAhb` 与 Unix socket 传递）及运行期 `dlsym` 封装的超 API 29 与私有 NDK 符号（系统属性、API 31+ `AHardwareBuffer_getId`、API 33+ ADPF、`@hide` `AHardwareBuffer_getNativeHandle`、API 30/31 `ASurfaceTransaction`） |
 | `framework/compat/webview/` | JS / Starlark | 面向 Android 10+（Chromium 74+）老版本 WebView 的离线静态前端后处理工具（归属根 `pnpm workspace` 并消费通用 `//bazel/toolchains/pnpm` 工具链）与 `webview_compat_dist` Bazel 规则（Tailwind v4 CSS 降级、ES 语法校验、polyfill/主题色脚本与能力探测加载器，零业务耦合） |

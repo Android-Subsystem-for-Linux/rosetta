@@ -10,6 +10,7 @@ import buildtools.gobind.codegen.KotlinEmitterHelpers.buildRecordEquals
 import buildtools.gobind.codegen.KotlinEmitterHelpers.buildRecordHashCode
 import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeBufferExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.encodeBufferValue
+import buildtools.gobind.codegen.KotlinEmitterHelpers.encodedSizeExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.fileSpecBuilder
 import buildtools.gobind.codegen.KotlinEmitterHelpers.functionsFileName
 import buildtools.gobind.codegen.KotlinEmitterHelpers.gobindNativeClass
@@ -17,6 +18,7 @@ import buildtools.gobind.codegen.KotlinEmitterHelpers.hasNativeMethods
 import buildtools.gobind.codegen.KotlinEmitterHelpers.isByteArrayField
 import buildtools.gobind.codegen.KotlinEmitterHelpers.renderFiles
 import buildtools.gobind.codegen.KotlinEmitterHelpers.sanitizeKdoc
+import buildtools.gobind.codegen.KotlinEmitterHelpers.sumEncodedSizeExpr
 import buildtools.gobind.ir.Handle
 import buildtools.gobind.ir.Interface
 import buildtools.gobind.ir.Module
@@ -91,6 +93,13 @@ object KotlinPoetEmitter {
         }
         return typeBuilder
             .addFunction(
+                FunSpec.builder("encodedSize")
+                    .addModifiers(KModifier.INTERNAL)
+                    .returns(INT)
+                    .addStatement("return 0")
+                    .build(),
+            )
+            .addFunction(
                 FunSpec.builder("encodeTo")
                     .addModifiers(KModifier.INTERNAL)
                     .addAnnotation(suppressUnused)
@@ -149,7 +158,8 @@ object KotlinPoetEmitter {
         val encodeBuilder = FunSpec.builder("encodeTo")
             .addModifiers(KModifier.INTERNAL)
             .addParameter("writer", index.goBufferWriter)
-        val decodeArgs = ArrayList<CodeBlock>()
+        val sizeTerms = ArrayList<CodeBlock>(rec.fieldsCount)
+        val decodeArgs = ArrayList<CodeBlock>(rec.fieldsCount)
         val readerExpr = CodeBlock.of("reader")
 
         for (field in rec.fieldsList) {
@@ -161,10 +171,12 @@ object KotlinPoetEmitter {
                 prop.addKdoc("%L\n", sanitizeKdoc(field.doc))
             }
             typeBuilder.addProperty(prop.build())
+            val fieldRef = CodeBlock.of("this.%N", field.kotlinName)
+            sizeTerms += encodedSizeExpr(fieldRef, field.type, index)
             encodeBuilder.addCode(
                 encodeBufferValue(
                     writerName = "writer",
-                    valueCode = CodeBlock.of("this.%N", field.kotlinName),
+                    valueCode = fieldRef,
                     ref = field.type,
                     index = index,
                     cloneHandle = false,
@@ -177,34 +189,49 @@ object KotlinPoetEmitter {
             )
         }
 
-        val decodeFun = FunSpec.builder("decodeFrom")
+        val encodedSizeFun = FunSpec.builder("encodedSize")
             .addModifiers(KModifier.INTERNAL)
-            .addParameter("reader", index.goBufferReader)
-            .returns(className)
-            .addCode(
-                CodeBlock.builder()
-                    .add("return %T(\n", className)
-                    .indent()
-                    .apply {
-                        for (arg in decodeArgs) {
-                            add("%L,\n", arg)
-                        }
-                    }
-                    .unindent()
-                    .add(")\n")
-                    .build(),
-            )
+            .returns(INT)
+            .addStatement("return %L", sumEncodedSizeExpr(sizeTerms))
             .build()
 
         typeBuilder.primaryConstructor(ctor.build())
+        typeBuilder.addFunction(encodedSizeFun)
         typeBuilder.addFunction(encodeBuilder.build())
         if (rec.fieldsList.any { isByteArrayField(it.type) }) {
             typeBuilder.addFunction(buildRecordEquals(rec, className))
             typeBuilder.addFunction(buildRecordHashCode(rec))
         }
-        typeBuilder.addType(TypeSpec.companionObjectBuilder().addFunction(decodeFun).build())
+        typeBuilder.addType(
+            TypeSpec.companionObjectBuilder()
+                .addFunction(buildRecordDecodeFun(index, className, decodeArgs))
+                .build(),
+        )
         return typeBuilder.build()
     }
+
+    private fun buildRecordDecodeFun(
+        index: ModuleIndex,
+        className: ClassName,
+        decodeArgs: List<CodeBlock>,
+    ): FunSpec = FunSpec.builder("decodeFrom")
+        .addModifiers(KModifier.INTERNAL)
+        .addParameter("reader", index.goBufferReader)
+        .returns(className)
+        .addCode(
+            CodeBlock.builder()
+                .add("return %T(\n", className)
+                .indent()
+                .apply {
+                    for (arg in decodeArgs) {
+                        add("%L,\n", arg)
+                    }
+                }
+                .unindent()
+                .add(")\n")
+                .build(),
+        )
+        .build()
 
     private fun emitHandle(index: ModuleIndex, pkg: Package, handle: Handle): FileSpec {
         val typeBuilder = TypeSpec.classBuilder(handle.goName)

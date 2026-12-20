@@ -33,6 +33,18 @@ kt_jvm_library(
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:junit_junit",
         "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+java_test(
+    name = "go_buffer_test",
+    test_class = "com.github.asl.gobind.GoBufferTest",
+    # Desktop JNA JAR bundles host libjnidispatch and must precede Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
     ],
 )
 

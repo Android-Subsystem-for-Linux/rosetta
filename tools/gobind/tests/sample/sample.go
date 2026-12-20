@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,8 @@ type Host interface {
 	EchoBox(ctx context.Context, box *Box) (*Box, error)
 	SyncEchoBox(box *Box) (*Box, error)
 	SyncVoidNotice(msg string)
+	SyncReturnString(size int32) string
+	SyncReentrantStep(depth int32) (int64, error)
 	HoldUntilCancel(ctx context.Context, token string) (int64, error)
 	RaceSuccessOnCancel(ctx context.Context) (int64, error)
 	ThrowBeforeSuspend(ctx context.Context) (int64, error)
@@ -244,6 +247,45 @@ func AsyncFailUTF8(ctx context.Context) error {
 }
 
 //gobind:export
+func SyncFailUTF8() error {
+	return errors.New("sync pipe 🚀\x00tail")
+}
+
+//gobind:export
+func SyncStringOfSize(size int32) string {
+	return strings.Repeat("a", int(size))
+}
+
+//gobind:export
+func DriveSyncCallbackString(host Host, size int32) string {
+	return host.SyncReturnString(size)
+}
+
+//gobind:export
+func DriveSyncReentrant(host Host, depth int32) (int64, error) {
+	if depth <= 0 {
+		return 1, nil
+	}
+	v, err := host.SyncReentrantStep(depth - 1)
+	if err != nil {
+		return 0, err
+	}
+	return v + int64(depth), nil
+}
+
+//gobind:export
+func DriveSyncVoidNotice(host Host, msg string) {
+	host.SyncVoidNotice(msg)
+}
+
+//gobind:export
+func DriveTwoIfacesAndBox(host Host, listener ExecSessionListener, box *Box) int64 {
+	_ = host
+	_ = listener
+	return box.Value()
+}
+
+//gobind:export
 func AwaitCancelFromKotlin(ctx context.Context) (int64, error) {
 	preCancelEntries.Add(1)
 	<-ctx.Done()
@@ -316,7 +358,7 @@ func DriveHostRecordAndBox(ctx context.Context, host Host, rec RichRecord, box *
 		return RichRecord{}, err
 	}
 	gotRec.Seq += uint64(syncBox.Value())
-	host.SyncVoidNotice("ignored-throw-check")
+	host.SyncVoidNotice("ok-notice")
 	return gotRec, nil
 }
 

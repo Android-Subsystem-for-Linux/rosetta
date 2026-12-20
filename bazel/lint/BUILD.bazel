@@ -118,6 +118,7 @@ workspace_formatter(
 _CPP_FORMAT_TARGETS = [
     "//bazel/toolchains/smoke:cpp_srcs",
     "//framework/bluez:cpp_srcs",
+    "//framework/gobind/rt:cpp_srcs",
     "//framework/oboe:cpp_srcs",
     "//framework/pulseaudio:cpp_srcs",
     "//guest/codec/vaapi:cpp_srcs",

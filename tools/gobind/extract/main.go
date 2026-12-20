@@ -25,6 +25,7 @@ type cliConfig struct {
 	libName        string
 	kotlinPackage  string
 	runtimePackage string
+	rtGoPkg        string
 	goos           string
 	goarch         string
 	stdlibPkgDir   string
@@ -37,10 +38,11 @@ type cliConfig struct {
 func main() {
 	var cfg cliConfig
 	flag.StringVar(&cfg.irOut, "ir", "", "output path for deterministic serialized gobind.ir.Module protobuf")
-	flag.StringVar(&cfg.goDir, "go-dir", "", "optional output directory for generated Go/C/H bridge sources")
+	flag.StringVar(&cfg.goDir, "go-dir", "", "optional output directory for generated Go/C bridge sources")
 	flag.StringVar(&cfg.libName, "libname", "", "native shared library name loaded by GoRuntime")
 	flag.StringVar(&cfg.kotlinPackage, "ktpkg", "", "base Kotlin package for generated bindings")
 	flag.StringVar(&cfg.runtimePackage, "rtpkg", "", "Kotlin package containing shared GoRuntime")
+	flag.StringVar(&cfg.rtGoPkg, "rt-go-pkg", "", "Go import path of shared gobind runtime package")
 	flag.StringVar(&cfg.goos, "goos", runtime.GOOS, "target GOOS for build-tag matching")
 	flag.StringVar(&cfg.goarch, "goarch", runtime.GOARCH, "target GOARCH for build-tag matching")
 	flag.StringVar(&cfg.stdlibPkgDir, "stdlib-pkg-dir", "", "rules_go GoStdLib pkg directory")
@@ -59,6 +61,9 @@ func main() {
 func run(cfg *cliConfig) error {
 	if cfg.irOut == "" || cfg.libName == "" || cfg.kotlinPackage == "" || cfg.runtimePackage == "" || cfg.stdlibPkgDir == "" {
 		return fmt.Errorf("-ir, -libname, -ktpkg, -rtpkg, and -stdlib-pkg-dir are required")
+	}
+	if cfg.goDir != "" && cfg.rtGoPkg == "" {
+		return fmt.Errorf("-rt-go-pkg is required when -go-dir is set")
 	}
 	if len(cfg.pkgFlags) == 0 {
 		return fmt.Errorf("at least one -pkg must be specified")
@@ -92,7 +97,7 @@ func run(cfg *cliConfig) error {
 		return err
 	}
 	if cfg.goDir != "" {
-		if err := emitGoBridge(cfg.goDir, mod, cfg.initPkgs); err != nil {
+		if err := emitGoBridge(cfg.goDir, mod, cfg.rtGoPkg, cfg.initPkgs); err != nil {
 			return fmt.Errorf("emit Go bridge: %w", err)
 		}
 	}

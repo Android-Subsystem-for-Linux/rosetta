@@ -1,62 +1,60 @@
 package com.github.asl.gobind
 
-/** Big-endian binary decoder matching the Go `gobind` wire format. */
-class GoBufferReader(private val data: ByteArray) {
-    private var offset: Int = 0
+import java.nio.ByteBuffer
 
+/**
+ * Native-endian binary decoder reading from a bounded [ByteBuffer] view.
+ *
+ * All bounds checks validate against [ByteBuffer.remaining] (never capacity) so truncated
+ * payloads cannot read stale trailing bytes from a pooled call frame.
+ */
+class GoBufferReader(private val buf: ByteBuffer) {
     fun readBool(): Boolean {
         requireBytes(1)
-        return data[offset++].toInt() != 0
+        return buf.get().toInt() != 0
     }
 
     fun readInt32(): Int {
         requireBytes(4)
-        val v = ((data[offset].toInt() and 0xFF) shl 24) or
-            ((data[offset + 1].toInt() and 0xFF) shl 16) or
-            ((data[offset + 2].toInt() and 0xFF) shl 8) or
-            (data[offset + 3].toInt() and 0xFF)
-        offset += 4
-        return v
+        return buf.getInt()
     }
 
     fun readInt64(): Long {
         requireBytes(8)
-        val v = ((data[offset].toLong() and 0xFFL) shl 56) or
-            ((data[offset + 1].toLong() and 0xFFL) shl 48) or
-            ((data[offset + 2].toLong() and 0xFFL) shl 40) or
-            ((data[offset + 3].toLong() and 0xFFL) shl 32) or
-            ((data[offset + 4].toLong() and 0xFFL) shl 24) or
-            ((data[offset + 5].toLong() and 0xFFL) shl 16) or
-            ((data[offset + 6].toLong() and 0xFFL) shl 8) or
-            (data[offset + 7].toLong() and 0xFFL)
-        offset += 8
-        return v
+        return buf.getLong()
     }
 
-    fun readFloat32(): Float = Float.fromBits(readInt32())
+    fun readFloat32(): Float {
+        requireBytes(4)
+        return buf.getFloat()
+    }
 
-    fun readFloat64(): Double = Double.fromBits(readInt64())
-
-    fun readString(): String {
-        val len = readInt32()
-        requireBytes(len)
-        if (len == 0) return ""
-        val s = String(data, offset, len, Charsets.UTF_8)
-        offset += len
-        return s
+    fun readFloat64(): Double {
+        requireBytes(8)
+        return buf.getDouble()
     }
 
     fun readBytes(): ByteArray {
         val len = readInt32()
         requireBytes(len)
         if (len == 0) return ByteArray(0)
-        val out = data.copyOfRange(offset, offset + len)
-        offset += len
+        val out = ByteArray(len)
+        buf.get(out)
         return out
     }
 
+    fun readString(): String = readRawUtf8(readInt32())
+
+    fun readRawUtf8(len: Int): String {
+        requireBytes(len)
+        if (len == 0) return ""
+        val tmp = ByteArray(len)
+        buf.get(tmp)
+        return String(tmp, Charsets.UTF_8)
+    }
+
     private fun requireBytes(count: Int) {
-        if (count < 0 || count > data.size - offset) {
+        if (count < 0 || count > buf.remaining()) {
             throw GoException("truncated gobind buffer")
         }
     }

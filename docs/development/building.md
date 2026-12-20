@@ -186,7 +186,7 @@ debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能�
 
 所有代码生成物与打包资产都写入 Bazel 输出树（或被忽略的 `.ide/` 与仓库根 `build/outputs/`），不写入源码目录、不随源码提交：
 
-- Go 协议绑定（`//contracts/proto:{hosted_go,gobind_ir_go}`）、`abi_generated.go`、`*_state_autogen.go` 与各 Go 工种双 Action `gobind` 产物（确定性 `ir.pb`、固定 4 文件纯 C ABI Go 胶水与 KotlinPoet 纯 Kotlin `.srcjar`）均在 Bazel 输出树内生成并直接参与 `rules_go` 与 `rules_kotlin` 编译。
+- Go 协议绑定（`//contracts/proto:{hosted_go,gobind_ir_go}`）、`abi_generated.go`、`*_state_autogen.go` 与各 Go 工种双 Action `gobind` 产物（确定性 `ir.pb`、固定 2 文件纯 C ABI Go 胶水与 KotlinPoet 纯 Kotlin `.srcjar`）均在 Bazel 输出树内生成并直接参与 `rules_go` 与 `rules_kotlin` 编译。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Employee Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
 - `devtools/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。

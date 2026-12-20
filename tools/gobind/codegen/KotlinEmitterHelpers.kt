@@ -49,6 +49,14 @@ object KotlinEmitterHelpers {
     val AUTO_CLOSEABLE: ClassName = ClassName("java.lang", "AutoCloseable")
     val RUNNABLE: ClassName = ClassName("java.lang", "Runnable")
 
+    enum class CallbackArgsMode {
+        NONE,
+        SINGLE_SCALAR,
+        SINGLE_STRING,
+        SINGLE_BYTES,
+        WIRE_BUFFER,
+    }
+
     data class EmittedOutput(val files: Map<String, String>, val proguard: String)
 
     data class TypeKey(val goImportPath: String, val goName: String)
@@ -69,6 +77,7 @@ object KotlinEmitterHelpers {
     class ModuleIndex(val module: Module) {
         val runtimePackage: String = module.runtimePackage
         val goRuntime: ClassName = ClassName(runtimePackage, "GoRuntime")
+        val goCallFrame: ClassName = ClassName(runtimePackage, "GoCallFrame")
         val goException: ClassName = ClassName(runtimePackage, "GoException")
         val goBufferWriter: ClassName = ClassName(runtimePackage, "GoBufferWriter")
         val goBufferReader: ClassName = ClassName(runtimePackage, "GoBufferReader")
@@ -234,9 +243,26 @@ object KotlinEmitterHelpers {
         pkg.handlesList.any { it.methodsCount > 0 } ||
         pkg.interfacesList.any { it.usedGoToKotlin && it.methodsCount > 0 }
 
-    fun hasAsyncNativeMethods(pkg: Package): Boolean = pkg.functionsList.any { it.hasContext } ||
-        pkg.handlesList.any { h -> h.methodsList.any { it.hasContext } } ||
-        pkg.interfacesList.any { it.usedGoToKotlin && it.methodsList.any { m -> m.hasContext } }
+    fun callbackArgsMode(fn: Function): CallbackArgsMode {
+        val params = fn.paramsList
+        if (params.isEmpty()) {
+            return CallbackArgsMode.NONE
+        }
+        if (params.size == 1) {
+            val type = params[0].type
+            if (!isWireType(type)) {
+                return CallbackArgsMode.SINGLE_SCALAR
+            }
+            if (type.kindCase == TypeRef.KindCase.PRIMITIVE) {
+                return when (type.primitive) {
+                    Primitive.STRING -> CallbackArgsMode.SINGLE_STRING
+                    Primitive.BYTES -> CallbackArgsMode.SINGLE_BYTES
+                    else -> CallbackArgsMode.WIRE_BUFFER
+                }
+            }
+        }
+        return CallbackArgsMode.WIRE_BUFFER
+    }
 
     fun isWireType(ref: TypeRef): Boolean = when (ref.kindCase) {
         TypeRef.KindCase.PRIMITIVE ->
@@ -295,6 +321,107 @@ object KotlinEmitterHelpers {
             appendLine("-keep class $ktPkg.GobindNative { *; }")
         }
     }
+
+    fun encodedSizeExpr(valueCode: CodeBlock, ref: TypeRef, index: ModuleIndex): CodeBlock =
+        when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.BOOL -> CodeBlock.of("1")
+
+                Primitive.INT32, Primitive.UINT32, Primitive.FLOAT32 -> CodeBlock.of("4")
+
+                Primitive.INT64, Primitive.UINT64, Primitive.FLOAT64 -> CodeBlock.of("8")
+
+                Primitive.STRING -> CodeBlock.of(
+                    "4 + %T.utf8Length(%L)",
+                    index.goBufferWriter,
+                    valueCode,
+                )
+
+                Primitive.BYTES -> CodeBlock.of("4 + (%L).size", valueCode)
+
+                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null ->
+                    throw IllegalArgumentException("Unsupported primitive: ${ref.primitive}")
+            }
+
+            TypeRef.KindCase.RECORD -> CodeBlock.of("(%L).encodedSize()", valueCode)
+
+            TypeRef.KindCase.HANDLE, TypeRef.KindCase.IFACE -> CodeBlock.of("8")
+
+            TypeRef.KindCase.KIND_NOT_SET, null ->
+                throw IllegalArgumentException("Unset TypeRef kind")
+        }
+
+    fun sumEncodedSizeExpr(terms: List<CodeBlock>): CodeBlock {
+        if (terms.isEmpty()) {
+            return CodeBlock.of("0")
+        }
+        var constSum = 0
+        val dynamicTerms = ArrayList<CodeBlock>()
+        for (term in terms) {
+            val literal = term.toString().toIntOrNull()
+            if (literal != null) {
+                constSum += literal
+            } else {
+                dynamicTerms += term
+            }
+        }
+        if (dynamicTerms.isEmpty()) {
+            return CodeBlock.of("%L", constSum)
+        }
+        val allTerms = ArrayList<CodeBlock>(dynamicTerms.size + if (constSum != 0) 1 else 0)
+        if (constSum != 0) {
+            allTerms += CodeBlock.of("%L", constSum)
+        }
+        allTerms += dynamicTerms
+        val out = CodeBlock.builder()
+        for ((i, term) in allTerms.withIndex()) {
+            if (i > 0) {
+                out.add(" + ")
+            }
+            out.add("%L", term)
+        }
+        return out.build()
+    }
+
+    fun decodeScalarExpr(scalarExpr: CodeBlock, ref: TypeRef, index: ModuleIndex): CodeBlock =
+        when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.BOOL -> CodeBlock.of("%L != 0L", scalarExpr)
+
+                Primitive.INT32 -> CodeBlock.of("%L.toInt()", scalarExpr)
+
+                Primitive.UINT32 -> CodeBlock.of("%L.toInt().toUInt()", scalarExpr)
+
+                Primitive.INT64 -> scalarExpr
+
+                Primitive.UINT64 -> CodeBlock.of("%L.toULong()", scalarExpr)
+
+                Primitive.FLOAT32 -> CodeBlock.of("Float.fromBits(%L.toInt())", scalarExpr)
+
+                Primitive.FLOAT64 -> CodeBlock.of("Double.fromBits(%L)", scalarExpr)
+
+                Primitive.STRING, Primitive.BYTES,
+                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null,
+                -> throw IllegalArgumentException("Not a scalar primitive: ${ref.primitive}")
+            }
+
+            TypeRef.KindCase.HANDLE -> CodeBlock.of(
+                "%T(%T.requireHandle(%L))",
+                index.handle(ref.handle).className,
+                index.goRuntime,
+                scalarExpr,
+            )
+
+            TypeRef.KindCase.IFACE -> CodeBlock.of(
+                "%T(%T.requireHandle(%L))",
+                index.iface(ref.iface).proxyClassName,
+                index.goRuntime,
+                scalarExpr,
+            )
+
+            TypeRef.KindCase.RECORD, TypeRef.KindCase.KIND_NOT_SET, null ->
+                throw IllegalArgumentException("Not a scalar type: ${ref.kindCase}")
+        }
 
     fun encodeBufferValue(
         writerName: String,

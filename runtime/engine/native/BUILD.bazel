@@ -168,6 +168,7 @@ gobind_native_library(
     init_deps = ["//framework/foundation/go/logcat/stdioinit"],
     kotlin_package = "com.github.asl.sys.engine.gobind",
     lib_name = "asl.engine",
+    runtime_go_dep = "//framework/gobind/rt",
     runtime_package = "com.github.asl.gobind",
     x_defs = {
         "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",

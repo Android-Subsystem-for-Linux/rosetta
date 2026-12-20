@@ -50,8 +50,6 @@ def _gobind_extract_impl(ctx):
 
     go_outs = [
         ctx.actions.declare_file(go_dir_name + "/gobind_main.go"),
-        ctx.actions.declare_file(go_dir_name + "/gobind_abi.h"),
-        ctx.actions.declare_file(go_dir_name + "/gobind_runtime.go"),
         ctx.actions.declare_file(go_dir_name + "/gobind_bridge.go"),
     ]
     ir_file = ctx.actions.declare_file(ctx.label.name + ".ir.pb")
@@ -63,6 +61,7 @@ def _gobind_extract_impl(ctx):
     args.add("-libname", ctx.attr.lib_name)
     args.add("-ktpkg", ctx.attr.kotlin_package)
     args.add("-rtpkg", ctx.attr.runtime_package)
+    args.add("-rt-go-pkg", ctx.attr.runtime_go_dep[GoArchive].data.importpath)
     args.add("-goos", go.mode.goos)
     args.add("-goarch", go.mode.goarch)
     args.add("-stdlib-pkg-dir", stdlib_pkg.path)
@@ -114,6 +113,7 @@ _GOBIND_EXTRACT_ATTRS = {
     "deps": attr.label_list(mandatory = True, providers = [GoArchive]),
     "init_deps": attr.label_list(default = [], providers = [GoArchive]),
     "kotlin_package": attr.string(mandatory = True),
+    "runtime_go_dep": attr.label(mandatory = True, providers = [GoArchive]),
     "runtime_package": attr.string(mandatory = True),
     "lib_name": attr.string(mandatory = True),
     "gotags": attr.string_list(default = []),
@@ -186,6 +186,7 @@ def gobind_native_library(
         lib_name,
         kotlin_package,
         runtime_package,
+        runtime_go_dep,
         deps,
         init_deps = [],
         gotags = [],
@@ -201,6 +202,7 @@ def gobind_native_library(
         init_deps = init_deps,
         kotlin_package = kotlin_package,
         lib_name = lib_name,
+        runtime_go_dep = runtime_go_dep,
         runtime_package = runtime_package,
         target_compatible_with = _ANDROID_ARM64,
         visibility = ["//visibility:private"],
@@ -234,7 +236,7 @@ def gobind_native_library(
         target_compatible_with = _ANDROID_ARM64,
         visibility = ["//visibility:private"],
         x_defs = x_defs,
-        deps = list(deps) + list(init_deps),
+        deps = list(deps) + list(init_deps) + [runtime_go_dep],
     )
     android_elf_audit(
         name = name + "_so",
@@ -295,6 +297,7 @@ def gobind_jvm_test_bindings(
         kotlin_package,
         runtime_package,
         runtime_dep,
+        runtime_go_dep,
         deps,
         extra_deps = [],
         gotags = [],
@@ -308,6 +311,7 @@ def gobind_jvm_test_bindings(
         init_deps = init_deps,
         kotlin_package = kotlin_package,
         lib_name = lib_name,
+        runtime_go_dep = runtime_go_dep,
         runtime_package = runtime_package,
         testonly = True,
         visibility = ["//visibility:private"],
@@ -339,7 +343,7 @@ def gobind_jvm_test_bindings(
         linkmode = "c-shared",
         testonly = True,
         visibility = visibility,
-        deps = list(deps) + list(init_deps),
+        deps = list(deps) + list(init_deps) + [runtime_go_dep],
     )
     gobind_kotlin_codegen(
         name = name + "_kt_gen",

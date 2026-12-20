@@ -254,6 +254,7 @@ def main() -> int:
         [
             "bazel/toolchains/smoke",
             "framework/bluez",
+            "framework/gobind/rt",
             "framework/oboe",
             "framework/pulseaudio",
             "guest/graphics",

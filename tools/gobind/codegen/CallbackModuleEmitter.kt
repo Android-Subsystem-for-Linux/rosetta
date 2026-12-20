@@ -1,18 +1,22 @@
 package buildtools.gobind.codegen
 
+import buildtools.gobind.codegen.KotlinEmitterHelpers.BYTE_BUFFER
+import buildtools.gobind.codegen.KotlinEmitterHelpers.CallbackArgsMode
 import buildtools.gobind.codegen.KotlinEmitterHelpers.IndexedInterface
 import buildtools.gobind.codegen.KotlinEmitterHelpers.ModuleIndex
 import buildtools.gobind.codegen.KotlinEmitterHelpers.NATIVE_LIBRARY
 import buildtools.gobind.codegen.KotlinEmitterHelpers.POINTER
 import buildtools.gobind.codegen.KotlinEmitterHelpers.REFERENCE
+import buildtools.gobind.codegen.KotlinEmitterHelpers.callbackArgsMode
 import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeBufferExpr
-import buildtools.gobind.codegen.KotlinEmitterHelpers.encodeBufferValue
+import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeScalarExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.fileSpecBuilder
+import buildtools.gobind.codegen.KotlinEmitterHelpers.isWireType
 import buildtools.gobind.ir.Function
 import buildtools.gobind.ir.Primitive
 import buildtools.gobind.ir.TypeName as IrTypeName
 import buildtools.gobind.ir.TypeRef
-import com.squareup.kotlinpoet.BYTE_ARRAY
+import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
@@ -71,19 +75,20 @@ internal object CallbackModuleEmitter {
         val body = CodeBlock.builder()
         if (callbacks.isEmpty()) {
             body.addStatement(
-                "%T.writeOutError(out3, %T.STATUS_ERROR, \"Unknown sync callback methodId: \$methodId\")",
+                "return %T.writeOutError(outFrame, %T.STATUS_ERROR, " +
+                    "\"Unknown sync callback methodId: \$methodId\")",
                 index.goRuntime,
                 index.goRuntime,
             )
         } else {
-            body.beginControlFlow("when (methodId)")
+            body.beginControlFlow("return when (methodId)")
             for (cb in callbacks) {
                 body.beginControlFlow("%L ->", cb.method.methodId)
                 addCallbackDecodeStmts(body, index, cb)
                 val callArgs = callbackArgList(cb.method)
                 if (!cb.method.hasReturnType()) {
                     body.addStatement("__gobind_target.%N(%L)", cb.method.kotlinName, callArgs)
-                    body.addStatement("%T.writeOutScalar(out3, 0L)", index.goRuntime)
+                    body.addStatement("%T.writeOutScalar(outFrame, 0L)", index.goRuntime)
                 } else {
                     body.addStatement(
                         "val __gobind_res = __gobind_target.%N(%L)",
@@ -95,85 +100,94 @@ internal object CallbackModuleEmitter {
                 body.endControlFlow()
             }
             body.addStatement(
-                "else -> %T.writeOutError(out3, %T.STATUS_ERROR, " +
+                "else -> %T.writeOutError(outFrame, %T.STATUS_ERROR, " +
                     "\"Unknown sync callback methodId: \$methodId\")",
                 index.goRuntime,
                 index.goRuntime,
             )
             body.endControlFlow()
         }
-        return FunSpec.builder("invokeSync")
+        val builder = FunSpec.builder("invokeSync")
             .addModifiers(KModifier.OVERRIDE)
             .addParameter("methodId", INT)
             .addParameter("handle", LONG)
-            .addParameter("args", BYTE_ARRAY)
-            .addParameter("out3", POINTER)
+            .addParameter("arg0", LONG)
+            .addParameter("argsBuf", BYTE_BUFFER)
+            .addParameter("outFrame", POINTER)
+            .returns(INT)
             .addCode(body.build())
-            .build()
+        if (hasUnusedDispatcherParam(callbacks)) {
+            builder.addAnnotation(suppressUnusedParameter())
+        }
+        return builder.build()
     }
 
     private fun buildInvokeAsyncFun(index: ModuleIndex, callbacks: List<CallbackMethod>): FunSpec {
         val body = CodeBlock.builder()
         if (callbacks.isEmpty()) {
             body.addStatement(
-                "%T.writeOutError(out3, %T.STATUS_ERROR, \"Unknown async callback methodId: \$methodId\")",
+                "return %T.writeOutError(outFrame, %T.STATUS_ERROR, " +
+                    "\"Unknown async callback methodId: \$methodId\")",
                 index.goRuntime,
                 index.goRuntime,
             )
-            body.addStatement("return 1")
         } else {
             body.beginControlFlow("return when (methodId)")
             for (cb in callbacks) {
                 body.beginControlFlow("%L ->", cb.method.methodId)
                 addCallbackDecodeStmts(body, index, cb)
-                val callArgs = callbackArgList(cb.method)
-                body.beginControlFlow("%T.launchCallback(cbId)", index.goRuntime)
-                if (!cb.method.hasReturnType()) {
-                    body.addStatement("__gobind_target.%N(%L)", cb.method.kotlinName, callArgs)
-                    body.addStatement("ByteArray(0)")
-                } else {
-                    body.addStatement(
-                        "val __gobind_res = __gobind_target.%N(%L)",
-                        cb.method.kotlinName,
-                        callArgs,
-                    )
-                    body.addStatement("val __gobind_writer = %T()", index.goBufferWriter)
-                    body.add(
-                        encodeBufferValue(
-                            writerName = "__gobind_writer",
-                            valueCode = CodeBlock.of("__gobind_res"),
-                            ref = cb.method.returnType,
-                            index = index,
-                            cloneHandle = true,
-                        ),
-                    )
-                    body.addStatement("__gobind_writer.toByteArray()")
-                }
-                body.endControlFlow()
-                body.addStatement("0")
+                addAsyncCallbackLaunchStmts(body, index, cb.method)
+                body.addStatement("%T.STATUS_OK", index.goRuntime)
                 body.endControlFlow()
             }
-            body.beginControlFlow("else ->")
             body.addStatement(
-                "%T.writeOutError(out3, %T.STATUS_ERROR, \"Unknown async callback methodId: \$methodId\")",
+                "else -> %T.writeOutError(outFrame, %T.STATUS_ERROR, " +
+                    "\"Unknown async callback methodId: \$methodId\")",
                 index.goRuntime,
                 index.goRuntime,
             )
-            body.addStatement("1")
-            body.endControlFlow()
             body.endControlFlow()
         }
-        return FunSpec.builder("invokeAsync")
+        val builder = FunSpec.builder("invokeAsync")
             .addModifiers(KModifier.OVERRIDE)
             .addParameter("cbId", LONG)
             .addParameter("methodId", INT)
             .addParameter("handle", LONG)
-            .addParameter("args", BYTE_ARRAY)
-            .addParameter("out3", POINTER)
+            .addParameter("arg0", LONG)
+            .addParameter("argsBuf", BYTE_BUFFER)
+            .addParameter("outFrame", POINTER)
             .returns(INT)
             .addCode(body.build())
-            .build()
+        if (hasUnusedDispatcherParam(callbacks)) {
+            builder.addAnnotation(suppressUnusedParameter())
+        }
+        return builder.build()
     }
+
+    private fun hasUnusedDispatcherParam(callbacks: List<CallbackMethod>): Boolean {
+        if (callbacks.isEmpty()) {
+            return true
+        }
+        var usesArg0 = false
+        var usesArgsBuf = false
+        for (cb in callbacks) {
+            when (callbackArgsMode(cb.method)) {
+                CallbackArgsMode.NONE -> Unit
+
+                CallbackArgsMode.SINGLE_SCALAR -> usesArg0 = true
+
+                CallbackArgsMode.SINGLE_STRING,
+                CallbackArgsMode.SINGLE_BYTES,
+                CallbackArgsMode.WIRE_BUFFER,
+                -> usesArgsBuf = true
+            }
+        }
+        return !usesArg0 || !usesArgsBuf
+    }
+
+    private fun suppressUnusedParameter(): AnnotationSpec = AnnotationSpec.builder(Suppress::class)
+        .addMember("%S", "UNUSED_PARAMETER")
+        .build()
 
     private fun addCallbackDecodeStmts(
         body: CodeBlock.Builder,
@@ -185,15 +199,34 @@ internal object CallbackModuleEmitter {
             index.goRuntime,
             cb.iface.className,
         )
-        if (cb.method.paramsList.isNotEmpty()) {
-            body.addStatement("val __gobind_reader = %T(args)", index.goBufferReader)
-            val readerExpr = CodeBlock.of("__gobind_reader")
-            for ((i, param) in cb.method.paramsList.withIndex()) {
-                body.addStatement(
-                    "val __gobind_p%L = %L",
-                    i,
-                    decodeBufferExpr(readerExpr, param.type, index),
-                )
+        when (callbackArgsMode(cb.method)) {
+            CallbackArgsMode.NONE -> Unit
+
+            CallbackArgsMode.SINGLE_SCALAR -> body.addStatement(
+                "val __gobind_p0 = %L",
+                decodeScalarExpr(CodeBlock.of("arg0"), cb.method.paramsList[0].type, index),
+            )
+
+            CallbackArgsMode.SINGLE_STRING -> body.addStatement(
+                "val __gobind_p0 = %T.readUtf8(argsBuf)",
+                index.goRuntime,
+            )
+
+            CallbackArgsMode.SINGLE_BYTES -> body.addStatement(
+                "val __gobind_p0 = %T.readRawBytes(argsBuf)",
+                index.goRuntime,
+            )
+
+            CallbackArgsMode.WIRE_BUFFER -> {
+                body.addStatement("val __gobind_reader = %T(argsBuf)", index.goBufferReader)
+                val readerExpr = CodeBlock.of("__gobind_reader")
+                for ((i, param) in cb.method.paramsList.withIndex()) {
+                    body.addStatement(
+                        "val __gobind_p%L = %L",
+                        i,
+                        decodeBufferExpr(readerExpr, param.type, index),
+                    )
+                }
             }
         }
     }
@@ -209,92 +242,150 @@ internal object CallbackModuleEmitter {
         index: ModuleIndex,
         ref: TypeRef,
     ) {
-        when (ref.kindCase) {
-            TypeRef.KindCase.PRIMITIVE -> addSyncCallbackPrimitiveEncode(body, index, ref.primitive)
-
-            TypeRef.KindCase.RECORD -> {
-                body.addStatement("val __gobind_writer = %T()", index.goBufferWriter)
-                body.addStatement("__gobind_res.encodeTo(__gobind_writer)")
-                body.addStatement(
-                    "%T.writeOutBytes(out3, %T.STATUS_OK, __gobind_writer.toByteArray())",
-                    index.goRuntime,
-                    index.goRuntime,
-                )
-            }
-
-            TypeRef.KindCase.HANDLE -> {
+        if (!isWireType(ref)) {
+            if (ref.kindCase == TypeRef.KindCase.HANDLE) {
                 body.beginControlFlow("try")
                 body.addStatement(
-                    "%T.writeOutScalar(out3, %T.cloneHandle(__gobind_res.borrowHandle()))",
+                    "%T.writeOutScalar(outFrame, %T.cloneHandle(__gobind_res.borrowHandle()))",
                     index.goRuntime,
                     index.goRuntime,
                 )
                 body.nextControlFlow("finally")
                 body.addStatement("%T.reachabilityFence(__gobind_res)", REFERENCE)
                 body.endControlFlow()
+            } else {
+                body.addStatement(
+                    "%T.writeOutScalar(outFrame, %L)",
+                    index.goRuntime,
+                    scalarToLongExpr("__gobind_res", ref, index),
+                )
+            }
+            return
+        }
+        when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.STRING -> body.addStatement(
+                    "%T.writeOutString(outFrame, %T.STATUS_OK, __gobind_res)",
+                    index.goRuntime,
+                    index.goRuntime,
+                )
+
+                Primitive.BYTES -> body.addStatement(
+                    "%T.writeOutBytes(outFrame, %T.STATUS_OK, __gobind_res)",
+                    index.goRuntime,
+                    index.goRuntime,
+                )
+
+                else -> throw IllegalArgumentException(
+                    "Unexpected wire primitive: ${ref.primitive}",
+                )
             }
 
-            TypeRef.KindCase.IFACE -> body.addStatement(
-                "%T.writeOutScalar(out3, %T.insertKotlinHandle(__gobind_res))",
-                index.goRuntime,
+            TypeRef.KindCase.RECORD -> body.addStatement(
+                "%T.writeOutRecord(outFrame, __gobind_res.encodedSize()) " +
+                    "{ __gobind_res.encodeTo(it) }",
                 index.goRuntime,
             )
 
-            TypeRef.KindCase.KIND_NOT_SET, null ->
-                throw IllegalArgumentException("Unset TypeRef kind")
+            else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
         }
     }
 
-    private fun addSyncCallbackPrimitiveEncode(
+    private fun addAsyncCallbackLaunchStmts(
         body: CodeBlock.Builder,
         index: ModuleIndex,
-        primitive: Primitive,
+        fn: Function,
     ) {
-        when (primitive) {
-            Primitive.BOOL -> body.addStatement(
-                "%T.writeOutScalar(out3, if (__gobind_res) 1L else 0L)",
-                index.goRuntime,
+        val callArgs = callbackArgList(fn)
+        if (!fn.hasReturnType()) {
+            body.beginControlFlow("%T.launchCallbackUnit(cbId)", index.goRuntime)
+            body.addStatement("__gobind_target.%N(%L)", fn.kotlinName, callArgs)
+            body.endControlFlow()
+            return
+        }
+        val ref = fn.returnType
+        if (!isWireType(ref)) {
+            body.beginControlFlow("%T.launchCallbackScalar(cbId)", index.goRuntime)
+            body.addStatement(
+                "val __gobind_res = __gobind_target.%N(%L)",
+                fn.kotlinName,
+                callArgs,
             )
+            if (ref.kindCase == TypeRef.KindCase.HANDLE) {
+                body.beginControlFlow("try")
+                body.addStatement("%T.cloneHandle(__gobind_res.borrowHandle())", index.goRuntime)
+                body.nextControlFlow("finally")
+                body.addStatement("%T.reachabilityFence(__gobind_res)", REFERENCE)
+                body.endControlFlow()
+            } else {
+                body.addStatement("%L", scalarToLongExpr("__gobind_res", ref, index))
+            }
+            body.endControlFlow()
+            return
+        }
+        when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.STRING -> {
+                    body.beginControlFlow("%T.launchCallbackString(cbId)", index.goRuntime)
+                    body.addStatement("__gobind_target.%N(%L)", fn.kotlinName, callArgs)
+                    body.endControlFlow()
+                }
 
-            Primitive.INT32, Primitive.UINT32 -> body.addStatement(
-                "%T.writeOutScalar(out3, __gobind_res.toLong())",
-                index.goRuntime,
-            )
+                Primitive.BYTES -> {
+                    body.beginControlFlow("%T.launchCallbackBytes(cbId)", index.goRuntime)
+                    body.addStatement("__gobind_target.%N(%L)", fn.kotlinName, callArgs)
+                    body.endControlFlow()
+                }
 
-            Primitive.INT64 -> body.addStatement(
-                "%T.writeOutScalar(out3, __gobind_res)",
-                index.goRuntime,
-            )
+                else -> throw IllegalArgumentException(
+                    "Unexpected wire primitive: ${ref.primitive}",
+                )
+            }
 
-            Primitive.UINT64 -> body.addStatement(
-                "%T.writeOutScalar(out3, __gobind_res.toLong())",
-                index.goRuntime,
-            )
+            TypeRef.KindCase.RECORD -> {
+                body.beginControlFlow(
+                    "%T.launchCallbackRecord(cbId, { it.encodedSize() }, " +
+                        "{ v, w -> v.encodeTo(w) })",
+                    index.goRuntime,
+                )
+                body.addStatement("__gobind_target.%N(%L)", fn.kotlinName, callArgs)
+                body.endControlFlow()
+            }
 
-            Primitive.FLOAT32 -> body.addStatement(
-                "%T.writeOutScalar(out3, __gobind_res.toRawBits().toLong() and 0xFFFFFFFFL)",
-                index.goRuntime,
-            )
-
-            Primitive.FLOAT64 -> body.addStatement(
-                "%T.writeOutScalar(out3, __gobind_res.toRawBits())",
-                index.goRuntime,
-            )
-
-            Primitive.STRING -> body.addStatement(
-                "%T.writeOutBytes(out3, %T.STATUS_OK, __gobind_res.toByteArray(Charsets.UTF_8))",
-                index.goRuntime,
-                index.goRuntime,
-            )
-
-            Primitive.BYTES -> body.addStatement(
-                "%T.writeOutBytes(out3, %T.STATUS_OK, __gobind_res)",
-                index.goRuntime,
-                index.goRuntime,
-            )
-
-            Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED ->
-                throw IllegalArgumentException("Unsupported primitive: $primitive")
+            else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
         }
     }
+
+    private fun scalarToLongExpr(valueName: String, ref: TypeRef, index: ModuleIndex): CodeBlock =
+        when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.BOOL -> CodeBlock.of("if (%N) 1L else 0L", valueName)
+
+                Primitive.INT32, Primitive.UINT32 -> CodeBlock.of("%N.toLong()", valueName)
+
+                Primitive.INT64 -> CodeBlock.of("%N", valueName)
+
+                Primitive.UINT64 -> CodeBlock.of("%N.toLong()", valueName)
+
+                Primitive.FLOAT32 -> CodeBlock.of(
+                    "%N.toRawBits().toLong() and 0xFFFFFFFFL",
+                    valueName,
+                )
+
+                Primitive.FLOAT64 -> CodeBlock.of("%N.toRawBits()", valueName)
+
+                Primitive.STRING, Primitive.BYTES,
+                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null,
+                -> throw IllegalArgumentException("Not a scalar primitive: ${ref.primitive}")
+            }
+
+            TypeRef.KindCase.IFACE -> CodeBlock.of(
+                "%T.insertKotlinHandle(%N)",
+                index.goRuntime,
+                valueName,
+            )
+
+            TypeRef.KindCase.HANDLE, TypeRef.KindCase.RECORD, TypeRef.KindCase.KIND_NOT_SET, null ->
+                throw IllegalArgumentException("Not a direct scalar return kind: ${ref.kindCase}")
+        }
 }

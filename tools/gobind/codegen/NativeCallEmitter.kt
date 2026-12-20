@@ -2,22 +2,22 @@ package buildtools.gobind.codegen
 
 import buildtools.gobind.codegen.KotlinEmitterHelpers.ModuleIndex
 import buildtools.gobind.codegen.KotlinEmitterHelpers.NATIVE
-import buildtools.gobind.codegen.KotlinEmitterHelpers.POINTER
 import buildtools.gobind.codegen.KotlinEmitterHelpers.REFERENCE
-import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeBufferExpr
+import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeScalarExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.encodeBufferValue
+import buildtools.gobind.codegen.KotlinEmitterHelpers.encodedSizeExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.fileSpecBuilder
-import buildtools.gobind.codegen.KotlinEmitterHelpers.hasAsyncNativeMethods
 import buildtools.gobind.codegen.KotlinEmitterHelpers.hasWireArgs
 import buildtools.gobind.codegen.KotlinEmitterHelpers.isWireParam
+import buildtools.gobind.codegen.KotlinEmitterHelpers.isWireType
 import buildtools.gobind.codegen.KotlinEmitterHelpers.jnaScalarType
 import buildtools.gobind.codegen.KotlinEmitterHelpers.sanitizeKdoc
+import buildtools.gobind.codegen.KotlinEmitterHelpers.sumEncodedSizeExpr
 import buildtools.gobind.ir.Function
 import buildtools.gobind.ir.Package
 import buildtools.gobind.ir.Param
 import buildtools.gobind.ir.Primitive
 import buildtools.gobind.ir.TypeRef
-import com.squareup.kotlinpoet.BYTE_ARRAY
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FileSpec
@@ -25,7 +25,6 @@ import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.INT
 import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.LONG
-import com.squareup.kotlinpoet.LONG_ARRAY
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.TypeSpec
 
@@ -41,9 +40,7 @@ internal object NativeCallEmitter {
                     index.gobindModule,
                 ),
             )
-        if (hasAsyncNativeMethods(pkg)) {
-            obj.addFunction(FunSpec.builder("ensureLoaded").build())
-        }
+            .addFunction(FunSpec.builder("ensureLoaded").build())
         for (fn in pkg.functionsList) {
             obj.addFunction(buildExternalNativeFun(fn, hasReceiver = false))
         }
@@ -114,17 +111,22 @@ internal object NativeCallEmitter {
         }
         for ((idx, param) in fn.paramsList.withIndex()) {
             if (param.directBuffer) {
-                builder.addParameter("p${idx}Ptr", POINTER.copy(nullable = true))
+                builder.addParameter("p${idx}Addr", LONG)
                 builder.addParameter("p${idx}Len", INT)
             } else if (!isWireParam(param)) {
                 builder.addParameter("p$idx", jnaScalarType(param.type))
             }
         }
         if (hasWireArgs(fn)) {
-            builder.addParameter("args", BYTE_ARRAY.copy(nullable = true))
+            builder.addParameter("argsAddr", LONG)
             builder.addParameter("argsLen", INT)
         }
-        builder.addParameter("out3", LONG_ARRAY)
+        if (fn.hasContext) {
+            builder.returns(LONG)
+        } else {
+            builder.addParameter("frameAddr", LONG)
+            builder.returns(INT)
+        }
         return builder.build()
     }
 
@@ -135,30 +137,41 @@ internal object NativeCallEmitter {
         hasReceiver: Boolean,
     ): CodeBlock {
         val body = CodeBlock.builder()
-        for ((idx, param) in fn.paramsList.withIndex()) {
-            if (param.directBuffer) {
-                body.addStatement(
-                    "val (__gobind_ptr_%L, __gobind_len_%L) = %T.directBufferPointer(%N, %S)",
-                    idx,
-                    idx,
-                    index.goRuntime,
-                    param.kotlinName,
-                    param.kotlinName,
-                )
-            }
+        if (hasIfaceParam(fn)) {
+            body.addStatement("%T.ensureLoaded()", nativeClass)
         }
-        addWirePackingStmts(body, index, fn)
-        body.addStatement("val __gobind_out3 = LongArray(3)")
-        addNativeInvokeStmts(
+        addDirectBufferPrepStmts(body, index, fn)
+
+        val fencedTargets = collectFencedTargets(fn, hasReceiver)
+        if (fencedTargets.isNotEmpty()) {
+            body.beginControlFlow("try")
+        }
+        addBorrowHandleStmts(body, fn, hasReceiver)
+
+        body.addStatement("val __gobind_frame = %T.acquire()", index.goCallFrame)
+        body.beginControlFlow("try")
+        addNativeInvokeExpr(
             body = body,
             index = index,
             fn = fn,
             nativeClass = nativeClass,
             hasReceiver = hasReceiver,
             callIdExpr = null,
-            out3Expr = "__gobind_out3",
+            frameExpr = "__gobind_frame",
+            assignVar = "__gobind_status",
         )
         addSyncReturnDecodeStmts(body, index, fn)
+        body.nextControlFlow("finally")
+        body.addStatement("__gobind_frame.release()")
+        body.endControlFlow()
+
+        if (fencedTargets.isNotEmpty()) {
+            body.nextControlFlow("finally")
+            for (target in fencedTargets) {
+                body.addStatement("%T.reachabilityFence(%L)", REFERENCE, target)
+            }
+            body.endControlFlow()
+        }
         return body.build()
     }
 
@@ -170,34 +183,14 @@ internal object NativeCallEmitter {
     ): CodeBlock {
         val body = CodeBlock.builder()
         body.addStatement("%T.ensureLoaded()", nativeClass)
-        addWirePackingStmts(body, index, fn)
 
-        val decodeBlock = if (!fn.hasReturnType()) {
-            CodeBlock.of("{ _ -> }")
-        } else {
-            val readerExpr = CodeBlock.of("%T(__gobind_raw)", index.goBufferReader)
-            CodeBlock.of(
-                "{ __gobind_raw -> %L }",
-                decodeBufferExpr(readerExpr, fn.returnType, index),
-            )
-        }
-
+        val decodeBlock = buildAsyncDecodeBlock(index, fn)
         val needsCancelClose = fn.hasReturnType() && (
             fn.returnType.kindCase == TypeRef.KindCase.HANDLE ||
                 fn.returnType.kindCase == TypeRef.KindCase.IFACE
             )
 
-        val startBody = CodeBlock.builder()
-        addNativeInvokeStmts(
-            body = startBody,
-            index = index,
-            fn = fn,
-            nativeClass = nativeClass,
-            hasReceiver = hasReceiver,
-            callIdExpr = "__gobind_callId",
-            out3Expr = "__gobind_out3",
-        )
-
+        val startBody = buildAsyncStartBody(index, fn, nativeClass, hasReceiver)
         val prefix = if (fn.hasReturnType()) "return " else ""
         if (fn.hasReturnType() && fn.returnType.kindCase == TypeRef.KindCase.IFACE) {
             body.add(
@@ -214,9 +207,9 @@ internal object NativeCallEmitter {
         if (needsCancelClose) {
             body.add("onCancelValue = { it.close() },\n")
         }
-        body.add("start = { __gobind_callId, __gobind_out3 ->\n")
+        body.add("start = { __gobind_callId ->\n")
         body.indent()
-        body.add(startBody.build())
+        body.add(startBody)
         body.unindent()
         body.add("},\n")
         body.unindent()
@@ -224,49 +217,109 @@ internal object NativeCallEmitter {
         return body.build()
     }
 
-    private fun addWirePackingStmts(body: CodeBlock.Builder, index: ModuleIndex, fn: Function) {
-        if (!hasWireArgs(fn)) {
-            return
-        }
-        body.addStatement("val __gobind_writer = %T()", index.goBufferWriter)
-        for (param in fn.paramsList) {
-            if (isWireParam(param)) {
-                body.add(
-                    encodeBufferValue(
-                        writerName = "__gobind_writer",
-                        valueCode = CodeBlock.of("%N", param.kotlinName),
-                        ref = param.type,
-                        index = index,
-                        cloneHandle = false,
-                    ),
-                )
-            }
-        }
-        body.addStatement("val __gobind_args = __gobind_writer.toByteArray()")
-    }
-
-    private fun addNativeInvokeStmts(
-        body: CodeBlock.Builder,
+    private fun buildAsyncStartBody(
         index: ModuleIndex,
         fn: Function,
         nativeClass: ClassName,
         hasReceiver: Boolean,
-        callIdExpr: String?,
-        out3Expr: String,
-    ) {
-        val fencedTargets = ArrayList<CodeBlock>()
-        if (hasReceiver) {
-            fencedTargets += CodeBlock.of("this")
-        }
-        for (param in fn.paramsList) {
-            if (param.directBuffer || param.type.kindCase == TypeRef.KindCase.HANDLE) {
-                fencedTargets += CodeBlock.of("%N", param.kotlinName)
-            }
-        }
-        val needsFence = fencedTargets.isNotEmpty()
-        if (needsFence) {
+    ): CodeBlock {
+        val body = CodeBlock.builder()
+        addDirectBufferPrepStmts(body, index, fn)
+        val fencedTargets = collectFencedTargets(fn, hasReceiver)
+        if (fencedTargets.isNotEmpty()) {
             body.beginControlFlow("try")
         }
+        addBorrowHandleStmts(body, fn, hasReceiver)
+        addNativeInvokeExpr(
+            body = body,
+            index = index,
+            fn = fn,
+            nativeClass = nativeClass,
+            hasReceiver = hasReceiver,
+            callIdExpr = "__gobind_callId",
+            frameExpr = null,
+            assignVar = null,
+        )
+        if (fencedTargets.isNotEmpty()) {
+            body.nextControlFlow("finally")
+            for (target in fencedTargets) {
+                body.addStatement("%T.reachabilityFence(%L)", REFERENCE, target)
+            }
+            body.endControlFlow()
+        }
+        return body.build()
+    }
+
+    private fun buildAsyncDecodeBlock(index: ModuleIndex, fn: Function): CodeBlock {
+        if (!fn.hasReturnType()) {
+            return CodeBlock.of("{ _, _ -> }")
+        }
+        val ref = fn.returnType
+        if (!isWireType(ref)) {
+            return CodeBlock.of(
+                "{ __gobind_scalar, _ -> %L }",
+                decodeScalarExpr(CodeBlock.of("__gobind_scalar"), ref, index),
+            )
+        }
+        return when (ref.kindCase) {
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.STRING -> CodeBlock.of(
+                    "{ _, __gobind_buf -> %T.readUtf8(__gobind_buf) }",
+                    index.goRuntime,
+                )
+
+                Primitive.BYTES -> CodeBlock.of(
+                    "{ _, __gobind_buf -> %T.readRawBytes(__gobind_buf) }",
+                    index.goRuntime,
+                )
+
+                else -> throw IllegalArgumentException(
+                    "Unexpected wire primitive: ${ref.primitive}",
+                )
+            }
+
+            TypeRef.KindCase.RECORD -> CodeBlock.of(
+                "{ _, __gobind_buf -> %T.decodeFrom(%T(__gobind_buf)) }",
+                index.record(ref.record).className,
+                index.goBufferReader,
+            )
+
+            else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
+        }
+    }
+
+    private fun addDirectBufferPrepStmts(
+        body: CodeBlock.Builder,
+        index: ModuleIndex,
+        fn: Function,
+    ) {
+        for ((idx, param) in fn.paramsList.withIndex()) {
+            if (param.directBuffer) {
+                body.addStatement(
+                    "val __gobind_ptr_%L = %T.directBufferAddr(%N, %S)",
+                    idx,
+                    index.goRuntime,
+                    param.kotlinName,
+                    param.kotlinName,
+                )
+                body.addStatement("val __gobind_len_%L = %N.remaining()", idx, param.kotlinName)
+            }
+        }
+    }
+
+    private fun collectFencedTargets(fn: Function, hasReceiver: Boolean): List<CodeBlock> =
+        buildList {
+            if (hasReceiver) {
+                add(CodeBlock.of("this"))
+            }
+            for (param in fn.paramsList) {
+                if (param.directBuffer || param.type.kindCase == TypeRef.KindCase.HANDLE) {
+                    add(CodeBlock.of("%N", param.kotlinName))
+                }
+            }
+        }
+
+    private fun addBorrowHandleStmts(body: CodeBlock.Builder, fn: Function, hasReceiver: Boolean) {
         if (hasReceiver) {
             body.addStatement("val __gobind_recv = this.borrowHandle()")
         }
@@ -275,24 +328,84 @@ internal object NativeCallEmitter {
                 body.addStatement("val __gobind_h_%L = %N.borrowHandle()", idx, param.kotlinName)
             }
         }
+    }
 
-        val args = collectNativeCallArgs(index, fn, hasReceiver, callIdExpr, out3Expr)
-        body.add("%T.gobind_m%L(", nativeClass, fn.methodId)
+    private fun addNativeInvokeExpr(
+        body: CodeBlock.Builder,
+        index: ModuleIndex,
+        fn: Function,
+        nativeClass: ClassName,
+        hasReceiver: Boolean,
+        callIdExpr: String?,
+        frameExpr: String?,
+        assignVar: String?,
+    ) {
+        val lhs = if (assignVar != null) "val $assignVar = " else ""
+        val callExpr = buildNativeCallExpr(
+            index,
+            fn,
+            nativeClass,
+            hasReceiver,
+            callIdExpr,
+            frameExpr,
+        )
+        if (!hasWireArgs(fn)) {
+            body.add("%L%L\n", lhs, callExpr)
+            return
+        }
+        val sizeTerms = fn.paramsList
+            .filter(::isWireParam)
+            .map { encodedSizeExpr(CodeBlock.of("%N", it.kotlinName), it.type, index) }
+        body.addStatement("val __gobind_wireSize = %L", sumEncodedSizeExpr(sizeTerms))
+        val frameArg = frameExpr ?: "null"
+        body.add("%L%T.withWireInput(\n", lhs, index.goCallFrame)
+        body.indent()
+        body.add("%L,\n", frameArg)
+        body.add("__gobind_wireSize,\n")
+        body.add("{ __gobind_w ->\n")
+        body.indent()
+        for (param in fn.paramsList) {
+            if (isWireParam(param)) {
+                body.add(
+                    encodeBufferValue(
+                        writerName = "__gobind_w",
+                        valueCode = CodeBlock.of("%N", param.kotlinName),
+                        ref = param.type,
+                        index = index,
+                        cloneHandle = false,
+                    ),
+                )
+            }
+        }
+        body.unindent()
+        body.add("},\n")
+        body.unindent()
+        body.add(") { __gobind_inAddr, __gobind_inLen ->\n")
+        body.indent()
+        body.add("%L\n", callExpr)
+        body.unindent()
+        body.add("}\n")
+    }
+
+    private fun buildNativeCallExpr(
+        index: ModuleIndex,
+        fn: Function,
+        nativeClass: ClassName,
+        hasReceiver: Boolean,
+        callIdExpr: String?,
+        frameExpr: String?,
+    ): CodeBlock {
+        val args = collectNativeCallArgs(index, fn, hasReceiver, callIdExpr, frameExpr)
+        val out = CodeBlock.builder()
+        out.add("%T.gobind_m%L(", nativeClass, fn.methodId)
         for ((i, arg) in args.withIndex()) {
             if (i > 0) {
-                body.add(", ")
+                out.add(", ")
             }
-            body.add("%L", arg)
+            out.add("%L", arg)
         }
-        body.add(")\n")
-
-        if (needsFence) {
-            body.nextControlFlow("finally")
-            for (target in fencedTargets) {
-                body.addStatement("%T.reachabilityFence(%L)", REFERENCE, target)
-            }
-            body.endControlFlow()
-        }
+        out.add(")")
+        return out.build()
     }
 
     private fun collectNativeCallArgs(
@@ -300,7 +413,7 @@ internal object NativeCallEmitter {
         fn: Function,
         hasReceiver: Boolean,
         callIdExpr: String?,
-        out3Expr: String,
+        frameExpr: String?,
     ): List<CodeBlock> = buildList {
         if (callIdExpr != null) {
             add(CodeBlock.of("%N", callIdExpr))
@@ -317,10 +430,12 @@ internal object NativeCallEmitter {
             }
         }
         if (hasWireArgs(fn)) {
-            add(CodeBlock.of("if (__gobind_args.isEmpty()) null else __gobind_args"))
-            add(CodeBlock.of("__gobind_args.size"))
+            add(CodeBlock.of("__gobind_inAddr"))
+            add(CodeBlock.of("__gobind_inLen"))
         }
-        add(CodeBlock.of("%N", out3Expr))
+        if (frameExpr != null) {
+            add(CodeBlock.of("%N.addr", frameExpr))
+        }
     }
 
     private fun scalarNativeArg(index: ModuleIndex, idx: Int, param: Param): CodeBlock =
@@ -366,96 +481,51 @@ internal object NativeCallEmitter {
         fn: Function,
     ) {
         if (!fn.hasReturnType()) {
-            body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
+            body.addStatement(
+                "%T.checkSyncStatus(__gobind_status, __gobind_frame)",
+                index.goRuntime,
+            )
             return
         }
         val ref = fn.returnType
+        if (!isWireType(ref)) {
+            body.addStatement(
+                "%T.checkSyncStatus(__gobind_status, __gobind_frame)",
+                index.goRuntime,
+            )
+            body.addStatement(
+                "return %L",
+                decodeScalarExpr(CodeBlock.of("__gobind_frame.readScalar()"), ref, index),
+            )
+            return
+        }
         when (ref.kindCase) {
-            TypeRef.KindCase.PRIMITIVE -> addSyncPrimitiveReturnDecode(body, index, ref.primitive)
+            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
+                Primitive.STRING -> body.addStatement(
+                    "return %T.takeSyncString(__gobind_status, __gobind_frame)",
+                    index.goRuntime,
+                )
+
+                Primitive.BYTES -> body.addStatement(
+                    "return %T.takeSyncBytes(__gobind_status, __gobind_frame)",
+                    index.goRuntime,
+                )
+
+                else -> throw IllegalArgumentException(
+                    "Unexpected wire primitive: ${ref.primitive}",
+                )
+            }
 
             TypeRef.KindCase.RECORD -> body.addStatement(
-                "return %T.decodeFrom(%T(%T.takeSyncBytes(__gobind_out3)))",
+                "return %T.takeSyncRecord(__gobind_status, __gobind_frame) { %T.decodeFrom(it) }",
+                index.goRuntime,
                 index.record(ref.record).className,
-                index.goBufferReader,
-                index.goRuntime,
             )
 
-            TypeRef.KindCase.HANDLE -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement(
-                    "return %T(%T.requireHandle(__gobind_out3[1]))",
-                    index.handle(ref.handle).className,
-                    index.goRuntime,
-                )
-            }
-
-            TypeRef.KindCase.IFACE -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement(
-                    "return %T(%T.requireHandle(__gobind_out3[1]))",
-                    index.iface(ref.iface).proxyClassName,
-                    index.goRuntime,
-                )
-            }
-
-            TypeRef.KindCase.KIND_NOT_SET, null ->
-                throw IllegalArgumentException("Unset TypeRef kind")
+            else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
         }
     }
 
-    private fun addSyncPrimitiveReturnDecode(
-        body: CodeBlock.Builder,
-        index: ModuleIndex,
-        primitive: Primitive,
-    ) {
-        when (primitive) {
-            Primitive.BOOL -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return __gobind_out3[1] != 0L")
-            }
-
-            Primitive.INT32 -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return __gobind_out3[1].toInt()")
-            }
-
-            Primitive.UINT32 -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return __gobind_out3[1].toInt().toUInt()")
-            }
-
-            Primitive.INT64 -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return __gobind_out3[1]")
-            }
-
-            Primitive.UINT64 -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return __gobind_out3[1].toULong()")
-            }
-
-            Primitive.FLOAT32 -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return Float.fromBits(__gobind_out3[1].toInt())")
-            }
-
-            Primitive.FLOAT64 -> {
-                body.addStatement("%T.checkSyncError(__gobind_out3)", index.goRuntime)
-                body.addStatement("return Double.fromBits(__gobind_out3[1])")
-            }
-
-            Primitive.STRING -> body.addStatement(
-                "return %T.takeSyncBytes(__gobind_out3).toString(Charsets.UTF_8)",
-                index.goRuntime,
-            )
-
-            Primitive.BYTES -> body.addStatement(
-                "return %T.takeSyncBytes(__gobind_out3)",
-                index.goRuntime,
-            )
-
-            Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED ->
-                throw IllegalArgumentException("Unsupported primitive: $primitive")
-        }
-    }
+    private fun hasIfaceParam(fn: Function): Boolean =
+        fn.paramsList.any { it.type.kindCase == TypeRef.KindCase.IFACE }
 }
