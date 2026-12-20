@@ -21,7 +21,7 @@ go_library(
     srcs = _NTSYNC_SRCS + [
         ":ntsync_state_autogen",  # keep
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/ntsync",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/ntsync",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],

@@ -14,9 +14,9 @@ import (
 	"unsafe"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	hostedfiles "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/files"
-	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	hostedfiles "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/files"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"golang.org/x/sys/unix"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"

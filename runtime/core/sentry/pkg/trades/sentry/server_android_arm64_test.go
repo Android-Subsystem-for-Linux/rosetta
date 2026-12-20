@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/boot"
 	"golang.org/x/sys/unix"
 )
 

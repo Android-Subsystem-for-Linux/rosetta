@@ -9,7 +9,7 @@ package bluetooth
 import (
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/socket"

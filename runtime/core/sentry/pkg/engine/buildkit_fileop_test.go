@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/layer"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine/internal/layer"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
 	"github.com/containerd/containerd/v2/core/mount"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/buildkit/cache/contenthash"

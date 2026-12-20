@@ -6,7 +6,7 @@ go_library(
         "asset_files.go",
         "proxy.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy",
     visibility = ["//visibility:public"],
     deps = ["//runtime/core/sentry/pkg/hosted/goasync"],
 )

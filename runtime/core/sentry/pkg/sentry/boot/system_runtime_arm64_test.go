@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	goerofs "github.com/erofs/go-erofs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"

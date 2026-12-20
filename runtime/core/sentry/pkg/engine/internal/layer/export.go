@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
 	"golang.org/x/sys/unix"
 )
 

@@ -14,8 +14,8 @@ import (
 	"slices"
 	"strings"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/bytestream"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/bytestream"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/fd"

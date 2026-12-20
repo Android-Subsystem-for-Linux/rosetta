@@ -1,4 +1,4 @@
-"""Starlark rule generating Go protobuf & gRPC sources via pinned protoc."""
+"""Starlark rule generating Go protobuf sources via pinned protoc."""
 
 load(":protoc.bzl", "PROTOC_COMMON_ATTRS", "collect_wkt_proto_roots")
 
@@ -22,11 +22,8 @@ def _go_proto_gen_impl(ctx):
     for root in wkt_roots:
         args.add("-I" + root)
     args.add("--plugin=protoc-gen-go=" + ctx.executable._protoc_gen_go.path)
-    args.add("--plugin=protoc-gen-go-grpc=" + ctx.executable._protoc_gen_go_grpc.path)
     args.add("--go_out=" + out_root)
     args.add("--go_opt=paths=source_relative")
-    args.add("--go-grpc_out=" + out_root)
-    args.add("--go-grpc_opt=paths=source_relative")
     args.add_all([f.path for f in proto_files])
 
     ctx.actions.run(
@@ -35,11 +32,10 @@ def _go_proto_gen_impl(ctx):
         inputs = depset(direct = proto_files + ctx.files._wkt_protos),
         tools = [
             ctx.attr._protoc_gen_go[DefaultInfo].files_to_run,
-            ctx.attr._protoc_gen_go_grpc[DefaultInfo].files_to_run,
         ],
         outputs = outs,
         mnemonic = "ProtocGenGo",
-        progress_message = "Generating Go protobuf/gRPC sources via protoc",
+        progress_message = "Generating Go protobuf sources via protoc",
     )
     return [DefaultInfo(files = depset(outs))]
 
@@ -52,11 +48,6 @@ go_proto_gen = rule(
         outs = attr.output_list(mandatory = True),
         _protoc_gen_go = attr.label(
             default = Label("//bazel/rules:protoc_gen_go_tool"),
-            executable = True,
-            cfg = "exec",
-        ),
-        _protoc_gen_go_grpc = attr.label(
-            default = Label("//bazel/rules:protoc_gen_go_grpc_tool"),
             executable = True,
             cfg = "exec",
         ),

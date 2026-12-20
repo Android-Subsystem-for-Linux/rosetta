@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/netring"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/proto"

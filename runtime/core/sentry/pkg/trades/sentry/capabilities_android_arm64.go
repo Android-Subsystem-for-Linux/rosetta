@@ -7,7 +7,7 @@ import (
 	"maps"
 	"slices"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/abi"
 	"gvisor.dev/gvisor/pkg/cpuid"

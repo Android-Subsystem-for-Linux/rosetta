@@ -1,12 +1,11 @@
-module github.com/Android-Subsystem-for-Linux/rosetta/core
+// Single root Go module for the monorepo (aligned with Cargo.toml, pyproject.toml, and MODULE.bazel).
+// Generated protobuf files live only in the Bazel output tree and tests/shim-device/*/overlay/*.go
+// are Bazel-only overlays, so do not run bare `go mod tidy` at repo root.
+module github.com/Android-Subsystem-for-Linux/rosetta
 
 go 1.27.5
 
-tool google.golang.org/grpc/cmd/protoc-gen-go-grpc
-
 require (
-	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted v0.0.0
-	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring v0.0.0
 	github.com/containerd/cgroups/v3 v3.1.3
 	github.com/containerd/containerd/api v1.12.0
 	github.com/containerd/containerd/v2 v2.4.3
@@ -31,6 +30,7 @@ require (
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/opencontainers/runtime-spec v1.3.0
+	github.com/prometheus/common v0.74.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/tonistiigi/dchapes-mode v0.0.0-20250318174251-73d941a28323
 	github.com/tonistiigi/fsutil v0.0.0-20261211084129-5fbfb202d4e0
@@ -225,7 +225,6 @@ require (
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
-	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/rootless-containers/rootlesskit/v3 v3.3.0 // indirect
 	github.com/sasha-s/go-deadlock v0.3.5 // indirect
@@ -299,7 +298,6 @@ require (
 	google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261012220534-4341edf3f941 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261012220534-4341edf3f941 // indirect
-	google.golang.org/grpc/cmd/protoc-gen-go-grpc v1.6.2 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	k8s.io/apimachinery v0.37.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
@@ -311,13 +309,11 @@ require (
 )
 
 replace (
-	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted => ../../../contracts/abi/hosted
-	github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring => ../../../contracts/abi/netring
-	github.com/containerd/platforms => ../../../3rdparty/platforms
-	github.com/moby/buildkit => ../../../3rdparty/buildkit
-	github.com/moby/moby/api => ../../../3rdparty/moby/api
-	github.com/moby/moby/client => ../../../3rdparty/moby/client
-	github.com/moby/moby/v2 => ../../../3rdparty/moby
-	github.com/moby/sys/mount => ../../../3rdparty/sys/mount
-	gvisor.dev/gvisor => ../../../3rdparty/gvisor
+	github.com/containerd/platforms => ./3rdparty/platforms
+	github.com/moby/buildkit => ./3rdparty/buildkit
+	github.com/moby/moby/api => ./3rdparty/moby/api
+	github.com/moby/moby/client => ./3rdparty/moby/client
+	github.com/moby/moby/v2 => ./3rdparty/moby
+	github.com/moby/sys/mount => ./3rdparty/sys/mount
+	gvisor.dev/gvisor => ./3rdparty/gvisor
 )

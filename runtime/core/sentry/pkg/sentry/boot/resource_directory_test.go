@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"

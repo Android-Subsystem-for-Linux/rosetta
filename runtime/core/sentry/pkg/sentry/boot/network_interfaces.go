@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/netring"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"

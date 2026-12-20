@@ -17,11 +17,11 @@ go_library(
         "//runtime/core/sentry/pkg/sentry/platform/asl:asl_srcs",
         "//tests/shim-device:peer_runner.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/platform/asl",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/platform/asl",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
         "//contracts/abi/hosted",
-        "//runtime/core/sentry/api:hosted",
+        "//contracts/proto:hosted_go",
         "//runtime/core/sentry/pkg/hosted/files",
         "//runtime/core/sentry/pkg/hosted/host",
         "@dev_gvisor_gvisor//pkg/abi/linux",

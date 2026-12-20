@@ -65,9 +65,9 @@ def _run_one_go_test(
 
 
 def run_go_tests(ctx: DeviceContext, *, run_filter: str, as_root: bool) -> None:
-    targets = bazel_query(ctx, "kind(go_test, //runtime/core/sentry/...)")
+    targets = bazel_query(ctx, "kind(go_test, //framework/... + //runtime/...)")
     if not targets:
-        raise RuntimeError("no go_test targets found under //runtime/core/sentry")
+        raise RuntimeError("no go_test targets found under //framework/... or //runtime/...")
     outputs, _ = bazel_build_outputs(ctx, "android_debug", *targets)
     failed = 0
     with DeviceWorkspace.open(ctx) as ws:
@@ -77,10 +77,7 @@ def run_go_tests(ctx: DeviceContext, *, run_filter: str, as_root: bool) -> None:
                 print(f"BUILD FAIL {target}: no output binary")
                 failed += 1
                 continue
-            name = (
-                target.removeprefix("//runtime/core/sentry/").replace("/", "_").replace(":", "_")
-                + ".test"
-            )
+            name = target.removeprefix("//").replace("/", "_").replace(":", "_") + ".test"
             code = _run_one_go_test(ctx, ws, files[0], name, run_filter, as_root)
             if code == 0:
                 print(f"ok   {target}")

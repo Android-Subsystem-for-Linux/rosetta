@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/netring"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"

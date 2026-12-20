@@ -3,7 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library")
 go_library(
     name = "xta64",
     srcs = ["runtime_arm64.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/xta64",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/xta64",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",

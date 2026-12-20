@@ -6,7 +6,7 @@ go_library(
         "engine_android_arm64.go",
         "sentry_android_arm64.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/bind",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/bind",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",

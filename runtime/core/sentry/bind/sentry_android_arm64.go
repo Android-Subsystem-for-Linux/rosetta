@@ -7,9 +7,9 @@ import (
 	"bytes"
 	"context"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/trades/sentry"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/trades/sentry"
 )
 
 // SentryBootAsync 是 SentryControl.initialize 的首启语义入口(Kotlin SentryTrade 调用):

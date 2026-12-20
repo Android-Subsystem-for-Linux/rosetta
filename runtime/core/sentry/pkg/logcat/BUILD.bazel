@@ -10,7 +10,7 @@ go_library(
         ],
         "//conditions:default": [],
     }),
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/logcat",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/logcat",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",

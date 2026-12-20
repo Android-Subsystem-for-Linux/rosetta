@@ -12,7 +12,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"google.golang.org/protobuf/proto"
 )
 

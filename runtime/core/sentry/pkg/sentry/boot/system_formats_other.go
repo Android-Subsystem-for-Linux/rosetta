@@ -2,6 +2,6 @@
 
 package boot
 
-import "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt"
+import "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/binfmt"
 
 func installSystemFormats(*binfmt.Registry) {}

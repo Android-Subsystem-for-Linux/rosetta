@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
 	"github.com/moby/go-archive/compression"
 	"github.com/moby/patternmatcher"
 	modeparse "github.com/tonistiigi/dchapes-mode"

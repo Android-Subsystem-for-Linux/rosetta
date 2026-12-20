@@ -22,11 +22,6 @@ go_reset_target(
     dep = "@org_golang_google_protobuf//cmd/protoc-gen-go",
 )
 
-go_reset_target(
-    name = "protoc_gen_go_grpc_tool",
-    dep = "@org_golang_google_grpc_cmd_protoc_gen_go_grpc//:protoc-gen-go-grpc",
-)
-
 config_setting(
     name = "is_opt",
     values = {"compilation_mode": "opt"},

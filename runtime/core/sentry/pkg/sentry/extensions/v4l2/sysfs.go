@@ -5,7 +5,7 @@ package v4l2
 import (
 	"fmt"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 )
 

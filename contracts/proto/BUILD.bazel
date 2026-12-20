@@ -1,4 +1,7 @@
+# gazelle:ignore
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("//bazel/rules:go_proto.bzl", "go_proto_gen")
 load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library")
 
 package(default_visibility = ["//visibility:public"])
@@ -37,6 +40,39 @@ proto_library(
     deps = [
         ":hosted_proto",
         "@protobuf//:empty_proto",
+    ],
+)
+
+go_proto_gen(
+    name = "generated_hosted_go_protos",
+    outs = [
+        "asl/hosted/bindings.pb.go",
+        "asl/hosted/executor.pb.go",
+        "asl/hosted/stream.pb.go",
+        "asl/hosted/trace.pb.go",
+    ],
+    import_root = "contracts/proto",
+    protos = [
+        "asl/hosted/bindings.proto",
+        "asl/hosted/executor.proto",
+        "asl/hosted/stream.proto",
+        "asl/hosted/trace.proto",
+    ],
+)
+
+go_library(
+    name = "hosted_go",
+    srcs = [
+        "asl/hosted/bindings.pb.go",
+        "asl/hosted/executor.pb.go",
+        "asl/hosted/stream.pb.go",
+        "asl/hosted/trace.pb.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted",
+    deps = [
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+        "@org_golang_google_protobuf//types/known/emptypb",
     ],
 )
 

@@ -779,7 +779,7 @@ go_sdk.download(
 use_repo(go_sdk, "go_sdk")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_work = "//:go.work")
+go_deps.from_file(go_mod = "//:go.mod")
 go_deps.module(
     path = "github.com/amenzhinsky/dbus-codegen-go",
     sum = "h1:6ZhU8J3D9T6x8wB1h8qCj75FOXoQJH6UXKqNg/MmhqU=",
@@ -872,7 +872,6 @@ use_repo(
     "com_github_tonistiigi_fsutil",
     "dev_gvisor_gvisor",
     "org_golang_google_grpc",
-    "org_golang_google_grpc_cmd_protoc_gen_go_grpc",
     "org_golang_google_protobuf",
     "org_golang_x_mobile",
     "org_golang_x_net",

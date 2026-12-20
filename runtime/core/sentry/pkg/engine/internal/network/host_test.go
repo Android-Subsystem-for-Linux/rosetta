@@ -10,8 +10,8 @@ import (
 	"time"
 
 	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/netring"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/netring"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/gateway"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/header"

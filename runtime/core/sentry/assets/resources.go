@@ -4,7 +4,7 @@ package assets
 import (
 	"path"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 )
 
 const (

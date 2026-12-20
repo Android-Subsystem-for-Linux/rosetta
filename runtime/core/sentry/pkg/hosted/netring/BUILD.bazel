@@ -7,7 +7,7 @@ go_library(
         "endpoint.go",
         "pair.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/netring",
     visibility = ["//visibility:public"],
     deps = [
         "//contracts/abi/netring",

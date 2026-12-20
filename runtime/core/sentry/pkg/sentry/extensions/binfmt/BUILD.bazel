@@ -19,7 +19,7 @@ go_library(
     srcs = _BINFMT_SRCS + [
         ":binfmt_state_autogen",  # keep
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/binfmt",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/binfmt",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],

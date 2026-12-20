@@ -4,7 +4,7 @@ go_library(
     name = "dbusmock",
     testonly = True,
     srcs = ["server.go"],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev/dbusmock",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],

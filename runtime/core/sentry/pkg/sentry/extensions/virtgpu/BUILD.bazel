@@ -47,7 +47,7 @@ go_library(
     srcs = _VIRTGPU_SRCS + [
         ":virtgpu_state_autogen",  # keep
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/virtgpu",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/virtgpu",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",

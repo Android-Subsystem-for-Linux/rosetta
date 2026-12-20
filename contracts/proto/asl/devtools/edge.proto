@@ -6,7 +6,6 @@ import "asl/hosted/bindings.proto";
 import "asl/hosted/trace.proto";
 import "google/protobuf/empty.proto";
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools;devtoolspb";
 option java_package = "com.github.asl.devtools";
 option java_multiple_files = true;
 

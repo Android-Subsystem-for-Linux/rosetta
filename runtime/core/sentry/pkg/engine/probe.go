@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	"github.com/containerd/containerd/v2/core/remotes/docker/auth"
 )
 

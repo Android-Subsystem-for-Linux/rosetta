@@ -1,23 +1,9 @@
-load("@gazelle//:def.bzl", "gazelle")
 load("@io_bazel_rules_go//go:def.bzl", "go_binary")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:gobind.bzl", "gobind_generate")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
-
-# gazelle:prefix github.com/Android-Subsystem-for-Linux/rosetta/core
-# gazelle:build_file_name BUILD.bazel
-# gazelle:proto disable_global
-# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted //runtime/core/sentry/api:hosted
-# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/devtools //runtime/core/sentry/api:devtools
-
-exports_files([
-    "go.mod",
-    "go.sum",
-])
-
-gazelle(name = "gazelle")
 
 _ANDROID_ARM64 = [
     "@platforms//os:android",

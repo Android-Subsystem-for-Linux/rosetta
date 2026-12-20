@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package asl.hosted;
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted;hostedpb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted;hostedpb";
 option java_package = "com.github.asl.proto.hosted";
 option java_multiple_files = true;
 

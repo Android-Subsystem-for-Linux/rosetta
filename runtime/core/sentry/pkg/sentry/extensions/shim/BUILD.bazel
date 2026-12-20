@@ -27,14 +27,14 @@ go_library(
     srcs = _SHIM_SRCS + [
         ":shim_state_autogen",  # keep
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/shim",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/shim",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
     visibility = ["//visibility:public"],
     deps = [
-        "//runtime/core/sentry/api:hosted",
+        "//contracts/proto:hosted_go",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",

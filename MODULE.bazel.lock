@@ -1109,6 +1109,11 @@
           "importpath": "google.golang.org/genproto/googleapis/bytestream",
           "sum": "h1:D9o2CIOdW6J5Hzv0bI/Ixa9Orp1TmGph2S7wNjvSt4I=",
           "version": "v0.0.0-20261005182115-fad411399dd8"
+        },
+        {
+          "importpath": "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
+          "sum": "h1:rgSNvqscFZ1JgV/4wH5GOsZFSFkR2Eua9As3KIr2LlM=",
+          "version": "v1.6.2"
         }
       ],
       "required_mod_files_v1": [
@@ -1231,6 +1236,11 @@
           "importpath": "github.com/opencontainers/runtime-spec",
           "sha256": "09eae41e24a2198d6562f7051bd7267466c37de8342d9aef3eaa27185bb97168",
           "version": "v1.3.0"
+        },
+        {
+          "importpath": "github.com/prometheus/common",
+          "sha256": "c829f4ff66bfe3e22df18c3514f4548e3c01502a80b67be6c28f2e24a9904fba",
+          "version": "v0.74.0"
         },
         {
           "importpath": "github.com/sirupsen/logrus",
@@ -2168,11 +2178,6 @@
           "version": "v0.6.3"
         },
         {
-          "importpath": "github.com/prometheus/common",
-          "sha256": "c829f4ff66bfe3e22df18c3514f4548e3c01502a80b67be6c28f2e24a9904fba",
-          "version": "v0.74.0"
-        },
-        {
           "importpath": "github.com/prometheus/procfs",
           "sha256": "8bed7b850b4253f90160954ac0d277a02ebbbf3ab9c7c9fb5fc21562d964e73b",
           "version": "v0.22.0"
@@ -2536,11 +2541,6 @@
           "importpath": "google.golang.org/genproto/googleapis/rpc",
           "sha256": "cc87a436b5812cd113ef688ec9252354ecd570f2f58095ad3d1d45e0a4a15f1a",
           "version": "v0.0.0-20261012220534-4341edf3f941"
-        },
-        {
-          "importpath": "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
-          "sha256": "13b3495a0a9343b656ea5b3468824a6bfab4c2c46e10413b8126a3b9810f1ab7",
-          "version": "v1.6.2"
         },
         {
           "importpath": "gopkg.in/inf.v0",

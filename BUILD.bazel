@@ -1,4 +1,18 @@
+load("@gazelle//:def.bzl", "gazelle")
+
 package(default_visibility = ["//visibility:public"])
+
+# gazelle:prefix github.com/Android-Subsystem-for-Linux/rosetta
+# gazelle:build_file_name BUILD.bazel
+# gazelle:proto disable_global
+# gazelle:exclude 3rdparty
+# gazelle:exclude app
+# gazelle:exclude bazel
+# gazelle:exclude devtools
+# gazelle:exclude guest
+# gazelle:exclude tests/shim-device
+# gazelle:exclude tools/stateify
+# gazelle:resolve go github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted //contracts/proto:hosted_go
 
 exports_files([
     "MODULE.bazel",
@@ -7,7 +21,8 @@ exports_files([
     "build_tools_maven_install.json",
     "Cargo.toml",
     "Cargo.lock",
-    "go.work",
+    "go.mod",
+    "go.sum",
     "pyproject.toml",
     "uv.lock",
     "LICENSE",
@@ -15,3 +30,5 @@ exports_files([
     ".editorconfig",
     ".golangci.yml",
 ])
+
+gazelle(name = "gazelle")

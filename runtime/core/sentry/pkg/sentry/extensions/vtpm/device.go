@@ -10,7 +10,7 @@ import (
 	"encoding/binary"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev"
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2"
 	"gvisor.dev/gvisor/pkg/abi/linux"

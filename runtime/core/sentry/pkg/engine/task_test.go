@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )

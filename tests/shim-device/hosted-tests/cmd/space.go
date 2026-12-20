@@ -8,7 +8,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	"golang.org/x/sys/unix"
 )
 

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
-	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/proxy"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 )
 
 type session struct {

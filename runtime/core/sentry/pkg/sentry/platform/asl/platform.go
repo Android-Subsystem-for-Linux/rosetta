@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/hosted"
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/host"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/netip"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/netring"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/boot"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/netring"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/boot"
 	"google.golang.org/protobuf/proto"
 )
 

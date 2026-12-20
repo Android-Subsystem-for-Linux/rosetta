@@ -12,7 +12,7 @@ go_library(
         "ops.go",
         "view.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/layer",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine/internal/layer",
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:android": ["@platforms//cpu:aarch64"],

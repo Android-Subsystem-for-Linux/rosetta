@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/layer"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/sentry/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine/internal/layer"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/gateway"
 	"github.com/containerd/containerd/v2/core/mount"
 	containerdoci "github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/continuity/fs"

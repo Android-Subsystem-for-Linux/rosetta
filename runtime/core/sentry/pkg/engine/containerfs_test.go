@@ -8,8 +8,8 @@ import (
 	"os"
 	"testing"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/v2/daemon/snapshotter"
 	"google.golang.org/protobuf/proto"

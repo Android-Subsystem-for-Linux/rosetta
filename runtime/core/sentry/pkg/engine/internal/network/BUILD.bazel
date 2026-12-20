@@ -11,7 +11,7 @@ go_library(
         "proxy.go",
         "store.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine/internal/network",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine/internal/network",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
@@ -22,7 +22,7 @@ go_library(
     ],
     deps = [
         "//contracts/abi/netring",
-        "//runtime/core/sentry/api:hosted",
+        "//contracts/proto:hosted_go",
         "//runtime/core/sentry/pkg/hosted/netring",
         "//runtime/core/sentry/pkg/sentry/gateway",
         "@com_github_containerd_log//:log",

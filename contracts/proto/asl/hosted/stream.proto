@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package asl.hosted;
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted;hostedpb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted;hostedpb";
 
 // SEQPACKET control frames for a shared byte stream. Both sides visit its memfd
 // slots in order; each consumed frame returns one slot to the writer.

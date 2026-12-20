@@ -22,14 +22,14 @@ go_library(
         "task.go",
         "tunnel.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
     visibility = ["//visibility:public"],
     deps = [
-        "//runtime/core/sentry/api:hosted",
+        "//contracts/proto:hosted_go",
         "//runtime/core/sentry/assets",
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/engine/internal/network",
@@ -132,7 +132,7 @@ go_test(
         "@platforms//cpu:aarch64",
     ],
     deps = [
-        "//runtime/core/sentry/api:hosted",
+        "//contracts/proto:hosted_go",
         "//runtime/core/sentry/pkg/engine/internal/layer",
         "//runtime/core/sentry/pkg/hosted/goasync",
         "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",

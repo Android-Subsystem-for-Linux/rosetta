@@ -9,7 +9,7 @@ import (
 	"runtime/trace"
 	"time"
 
-	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/core/api/asl/hosted"
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 )
 

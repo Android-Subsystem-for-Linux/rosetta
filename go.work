@@ -1,9 +1,0 @@
-go 1.27.5
-
-use (
-	./contracts/abi/hosted
-	./contracts/abi/netring
-	./runtime/core/sentry
-	./tests/devtools
-	./tools/erofs-packer
-)

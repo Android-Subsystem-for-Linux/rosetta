@@ -5,7 +5,7 @@
 // APK 资源接口；IExecutor RPC 由 Go 侧通过 libbinder_ndk 直连执行端。
 package proxy
 
-import "github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+import "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 
 // SpawnedExecutorCompletion receives the spawned executor employee from the host.
 type SpawnedExecutorCompletion interface {

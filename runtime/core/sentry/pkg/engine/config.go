@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	"github.com/moby/sys/atomicwriter"
 	"golang.org/x/sys/unix"
 )

@@ -5,8 +5,8 @@ package bind
 import (
 	"context"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/engine"
-	"github.com/Android-Subsystem-for-Linux/rosetta/core/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/engine"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 )
 
 // EngineStartAsync 在 engine Employee 进程启动 dockerd(Kotlin EngineTrade 调用)。
