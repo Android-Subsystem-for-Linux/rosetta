@@ -1,6 +1,6 @@
 package buildtools.gobind.tests
 
-import buildtools.gobind.testrt.GoRuntime
+import com.github.asl.gobind.GoRuntime
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test

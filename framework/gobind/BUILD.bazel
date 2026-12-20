@@ -2,15 +2,26 @@ load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
-load("//bazel/rules:gobind.bzl", "gobind_runtime_library")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
 
-gobind_runtime_library(
+kt_android_module(
     name = "gobind",
-    cleaner_class = "com.github.asl.android.SystemCleaner",
-    cleaner_deps = ["//framework/android"],
-    runtime_package = "com.github.asl.gobind",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.gobind",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    exports = [
+        "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+    deps = [
+        "//framework/android",
+        "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
 )
 
 kt_jvm_library(

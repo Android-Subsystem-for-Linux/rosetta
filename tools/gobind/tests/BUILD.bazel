@@ -8,9 +8,13 @@ package(default_visibility = ["//visibility:private"])
 
 gobind_jvm_test_bindings(
     name = "sample_bindings",
+    extra_deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+    ],
     kotlin_package = "buildtools.gobind.sample",
     lib_name = "gobind_sample",
-    runtime_package = "buildtools.gobind.testrt",
+    runtime_dep = "//framework/gobind",
+    runtime_package = "com.github.asl.gobind",
     deps = [
         "//tools/gobind/tests/sample",
         "//tools/gobind/tests/samplebase",
@@ -26,6 +30,7 @@ kt_jvm_library(
     ],
     deps = [
         ":sample_bindings",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:junit_junit",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
@@ -34,7 +39,12 @@ kt_jvm_library(
 java_test(
     name = "go_runtime_unloaded_test",
     test_class = "buildtools.gobind.tests.GoRuntimeUnloadedTest",
-    runtime_deps = [":tests_lib"],
+    # Desktop JNA JAR bundles host libjnidispatch and must precede Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":tests_lib",
+    ],
 )
 
 java_test(
@@ -44,7 +54,12 @@ java_test(
         "-Djna.library.path=tools/gobind/tests",
     ],
     test_class = "buildtools.gobind.tests.GobindJnaIntegrationTest",
-    runtime_deps = [":tests_lib"],
+    # Desktop JNA JAR bundles host libjnidispatch and must precede Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":tests_lib",
+    ],
 )
 
 ktlint_test(

@@ -33,8 +33,8 @@ import buildtools.gobind.sample.sample.syncPanic
 import buildtools.gobind.sample.sample.transformDirect
 import buildtools.gobind.sample.samplebase.CombinedHost
 import buildtools.gobind.sample.samplebase.MetaRecord
-import buildtools.gobind.testrt.GoException
-import buildtools.gobind.testrt.GoRuntime
+import com.github.asl.gobind.GoException
+import com.github.asl.gobind.GoRuntime
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger

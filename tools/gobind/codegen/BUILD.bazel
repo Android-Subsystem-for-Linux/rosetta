@@ -12,9 +12,6 @@ kt_jvm_library(
         "KotlinEmitterHelpers.kt",
         "KotlinPoetEmitter.kt",
         "NativeCallEmitter.kt",
-        "RuntimeBufferEmitter.kt",
-        "RuntimeCallbacksEmitter.kt",
-        "RuntimeEmitter.kt",
     ],
     visibility = ["//visibility:private"],
     deps = [
@@ -35,31 +32,6 @@ kt_jvm_binary(
     ],
 )
 
-genrule(
-    name = "test_runtime_gen",
-    testonly = True,
-    outs = [
-        "test_runtime.srcjar",
-        "test_runtime.pro",
-    ],
-    cmd = "$(execpath :gobind_codegen) --runtime-only " +
-          "--runtime-pkg buildtools.gobind.testrt " +
-          "--srcjar $(execpath test_runtime.srcjar) " +
-          "--proguard $(execpath test_runtime.pro)",
-    tools = [":gobind_codegen"],
-)
-
-kt_jvm_library(
-    name = "test_runtime_compiled",
-    testonly = True,
-    srcs = ["test_runtime.srcjar"],
-    visibility = ["//visibility:private"],
-    deps = [
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        "@build_tools_maven//:net_java_dev_jna_jna",
-    ],
-)
-
 kt_jvm_library(
     name = "codegen_test_lib",
     testonly = True,
@@ -67,11 +39,9 @@ kt_jvm_library(
     associates = [":codegen_lib"],
     visibility = ["//visibility:private"],
     deps = [
-        ":test_runtime_compiled",
         "//contracts/proto:gobind_ir_java",
         "//tools/bridge-common:bridge_common",
         "@android_maven//:junit_junit",
-        "@build_tools_maven//:net_java_dev_jna_jna",
     ],
 )
 
@@ -90,9 +60,6 @@ ktlint_test(
         "KotlinPoetEmitter.kt",
         "KotlinPoetEmitterTest.kt",
         "NativeCallEmitter.kt",
-        "RuntimeBufferEmitter.kt",
-        "RuntimeCallbacksEmitter.kt",
-        "RuntimeEmitter.kt",
     ],
 )
 

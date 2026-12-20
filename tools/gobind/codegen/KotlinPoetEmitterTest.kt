@@ -11,91 +11,15 @@ import buildtools.gobind.ir.Primitive
 import buildtools.gobind.ir.Record
 import buildtools.gobind.ir.TypeName
 import buildtools.gobind.ir.TypeRef
-import buildtools.gobind.testrt.GoBufferReader
-import buildtools.gobind.testrt.GoBufferWriter
-import buildtools.gobind.testrt.GoException
-import buildtools.gobind.testrt.GoRuntime
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.util.zip.ZipFile
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KotlinPoetEmitterTest {
-    @Test
-    fun emitsRuntimeDefaultJdkCleanerAndWireCodec() {
-        val out = RuntimeEmitter.emit("org.example.rt")
-        assertEquals(
-            setOf(
-                "org/example/rt/GoBuffer.kt",
-                "org/example/rt/GoException.kt",
-                "org/example/rt/GoRuntime.kt",
-            ),
-            out.files.keys,
-        )
-        assertEquals("-keep class org.example.rt.** { *; }\n", out.proguard)
-
-        val ex = out.files.getValue("org/example/rt/GoException.kt")
-        assertTrue(ex.contains("class GoException("))
-        assertTrue(ex.contains("RuntimeException(message)"))
-
-        val buf = out.files.getValue("org/example/rt/GoBuffer.kt")
-        assertTrue(buf.contains("class GoBufferWriter"))
-        assertTrue(buf.contains("class GoBufferReader"))
-        assertTrue(buf.contains("fun writeBool(v: Boolean)"))
-        assertTrue(buf.contains("fun writeFloat32(v: Float)"))
-        assertTrue(buf.contains("fun writeFloat64(v: Double)"))
-        assertTrue(buf.contains("fun writeString(v: String)"))
-        assertTrue(buf.contains("fun writeBytes(v: ByteArray)"))
-        assertTrue(buf.contains("fun readBool(): Boolean"))
-        assertTrue(buf.contains("fun readInt32(): Int"))
-        assertTrue(buf.contains("fun readInt64(): Long"))
-        assertTrue(buf.contains("fun readFloat32(): Float"))
-        assertTrue(buf.contains("fun readFloat64(): Double"))
-        assertTrue(buf.contains("fun readString(): String"))
-        assertTrue(buf.contains("fun readBytes(): ByteArray"))
-        assertTrue(buf.contains("truncated gobind buffer"))
-
-        val rt = out.files.getValue("org/example/rt/GoRuntime.kt")
-        assertTrue(rt.contains("const val STATUS_OK: Int = 0"))
-        assertTrue(rt.contains("const val STATUS_ERROR: Int = 1"))
-        assertTrue(rt.contains("const val STATUS_CANCELED: Int = 2"))
-        assertTrue(rt.contains("external fun gobind_init_callbacks("))
-        assertTrue(rt.contains("external fun gobind_free(ptr: Pointer)"))
-        assertTrue(rt.contains("external fun gobind_alloc(size: Int): Pointer?"))
-        assertTrue(rt.contains("external fun gobind_release_handle(handle: Long)"))
-        assertTrue(rt.contains("external fun gobind_clone_handle(handle: Long): Long"))
-        assertTrue(rt.contains("external fun gobind_cancel_go_call(callId: Long)"))
-        assertTrue(rt.contains("external fun gobind_complete_kotlin_call("))
-        assertTrue(rt.contains("CallbackThreadInitializer(true, false, \"gobind-cb\")"))
-        assertTrue(rt.contains("Cleaner.create()"))
-        assertTrue(rt.contains("cleaner.register(target, action)"))
-        assertTrue(rt.contains("cls.cast(obj)"))
-        assertTrue(rt.contains("CoroutineStart.UNDISPATCHED"))
-        assertTrue(rt.contains("cont.resume(value) { _, leaked, _ -> cancelHandler(leaked) }"))
-        assertFalse(rt.contains("Memory.close"))
-        assertFalse(rt.contains("GlobalScope"))
-        assertFalse(rt.contains("kotlin.concurrent.thread"))
-        assertFalse(rt.contains("UNCHECKED_CAST"))
-        assertFalse(rt.contains("abstract fun"))
-    }
-
-    @Test
-    fun emitsRuntimeWithCustomCleanerClass() {
-        val out = RuntimeEmitter.emit("org.example.rt", "org.example.android.SystemCleaner")
-        val rt = out.files.getValue("org/example/rt/GoRuntime.kt")
-        assertTrue(rt.contains("import org.example.android.SystemCleaner"))
-        assertTrue(rt.contains("SystemCleaner.register(target, action)"))
-        assertFalse(rt.contains("Cleaner.create()"))
-        assertFalse(rt.contains("import java.lang.ref.Cleaner"))
-    }
-
     @Test
     fun emitsDirectBufferAndMixedWireParameterOrder() {
         val module = Module.newBuilder()
@@ -428,11 +352,28 @@ class KotlinPoetEmitterTest {
 
     @Test
     fun producesBitForBitDeterministicSrcjar() {
+        val module = Module.newBuilder()
+            .setLibName("det")
+            .setKotlinPackage("org.example.det")
+            .setRuntimePackage("org.example.rt")
+            .addPackages(
+                Package.newBuilder()
+                    .setGoName("api")
+                    .setGoImportPath("example.com/api")
+                    .setKotlinPackage("org.example.det.api")
+                    .addFunctions(
+                        Function.newBuilder()
+                            .setGoName("Ping")
+                            .setKotlinName("ping")
+                            .setMethodId(1),
+                    ),
+            )
+            .build()
         val dir = Files.createTempDirectory("gobind-codegen-test")
         try {
-            val out1 = dir.resolve("rt1.srcjar")
-            val out2 = dir.resolve("rt2.srcjar")
-            val emitted = RuntimeEmitter.emit("org.example.rt")
+            val out1 = dir.resolve("b1.srcjar")
+            val out2 = dir.resolve("b2.srcjar")
+            val emitted = KotlinPoetEmitter.emit(module)
             KotlinEmitterHelpers.writeDeterministicSrcjar(emitted.files, out1)
             KotlinEmitterHelpers.writeDeterministicSrcjar(emitted.files, out2)
 
@@ -444,74 +385,15 @@ class KotlinPoetEmitterTest {
                 val names = zf.entries().toList().map { it.name }
                 assertEquals(
                     listOf(
-                        "org/example/rt/GoBuffer.kt",
-                        "org/example/rt/GoException.kt",
-                        "org/example/rt/GoRuntime.kt",
+                        "org/example/det/GobindModule.kt",
+                        "org/example/det/api/ApiFunctions.kt",
+                        "org/example/det/api/GobindNative.kt",
                     ),
                     names,
                 )
             }
         } finally {
             dir.toFile().deleteRecursively()
-        }
-    }
-
-    @Test
-    fun compiledGoBufferAndRuntimeBehavior() {
-        val writer = GoBufferWriter()
-        writer.writeBool(true)
-        writer.writeBool(false)
-        writer.writeInt32(-0x1234567)
-        writer.writeInt64(0x0102030405060708L)
-        writer.writeFloat32(3.5f)
-        writer.writeFloat64(-123.75)
-        writer.writeString("hello\u0000🚀")
-        writer.writeString("")
-        writer.writeBytes(byteArrayOf(1, 2, 3))
-        writer.writeBytes(ByteArray(0))
-
-        val reader = GoBufferReader(writer.toByteArray())
-        assertTrue(reader.readBool())
-        assertFalse(reader.readBool())
-        assertEquals(-0x1234567, reader.readInt32())
-        assertEquals(0x0102030405060708L, reader.readInt64())
-        assertEquals(3.5f, reader.readFloat32(), 0.0f)
-        assertEquals(-123.75, reader.readFloat64(), 0.0)
-        assertEquals("hello\u0000🚀", reader.readString())
-        assertEquals("", reader.readString())
-        assertArrayEquals(byteArrayOf(1, 2, 3), reader.readBytes())
-        assertArrayEquals(ByteArray(0), reader.readBytes())
-        assertThrows(GoException::class.java) { reader.readBool() }
-
-        assertThrows(IllegalStateException::class.java) { GoRuntime.requireLoaded() }
-        assertNull(GoRuntime.loadedLibraryName())
-
-        val id = GoRuntime.insertKotlinHandle("payload")
-        assertEquals("payload", GoRuntime.getKotlinHandle(id, String::class.java))
-        assertThrows(GoException::class.java) {
-            GoRuntime.getKotlinHandle(id, StringBuilder::class.java)
-        }
-        assertThrows(GoException::class.java) {
-            GoRuntime.getKotlinHandle(999_999L, String::class.java)
-        }
-
-        val emptyDirect = ByteBuffer.allocateDirect(0)
-        val (emptyPtr, emptyLen) = GoRuntime.directBufferPointer(emptyDirect, "empty")
-        assertNull(emptyPtr)
-        assertEquals(0, emptyLen)
-
-        val direct = ByteBuffer.allocateDirect(16)
-        direct.position(4)
-        direct.limit(10)
-        val (ptr, len) = GoRuntime.directBufferPointer(direct, "buf")
-        assertNotNull(ptr)
-        assertEquals(6, len)
-
-        assertThrows(IllegalArgumentException::class.java) {
-            GoRuntime.directBufferPointer(ByteBuffer.allocate(8), "heap")
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            GoRuntime.directBufferPointer(direct.asReadOnlyBuffer(), "ro")
         }
     }
 

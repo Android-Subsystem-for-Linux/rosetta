@@ -43,89 +43,6 @@ _gobind_host_transition = transition(
     ],
 )
 
-def _gobind_runtime_codegen_impl(ctx):
-    srcjar = ctx.actions.declare_file(ctx.label.name + ".srcjar")
-    proguard = ctx.actions.declare_file(ctx.label.name + "-consumer.pro")
-
-    args = ctx.actions.args()
-    args.add("--runtime-only")
-    args.add("--runtime-pkg", ctx.attr.runtime_package)
-    if ctx.attr.cleaner_class:
-        args.add("--cleaner-class", ctx.attr.cleaner_class)
-    args.add("--srcjar", srcjar.path)
-    args.add("--proguard", proguard.path)
-
-    ctx.actions.run(
-        executable = ctx.executable._codegen,
-        arguments = [args],
-        outputs = [srcjar, proguard],
-        mnemonic = "GobindRuntimeCodegen",
-        progress_message = "Generating shared gobind Kotlin runtime for %s" % ctx.attr.runtime_package,
-    )
-
-    return [
-        DefaultInfo(files = depset([srcjar])),
-        OutputGroupInfo(
-            srcjar = depset([srcjar]),
-            proguard = depset([proguard]),
-        ),
-    ]
-
-gobind_runtime_codegen = rule(
-    implementation = _gobind_runtime_codegen_impl,
-    attrs = {
-        "runtime_package": attr.string(mandatory = True),
-        "cleaner_class": attr.string(default = ""),
-        "_codegen": attr.label(
-            default = Label("//tools/gobind/codegen:gobind_codegen"),
-            executable = True,
-            cfg = "exec",
-        ),
-    },
-)
-
-def gobind_runtime_library(
-        name,
-        runtime_package,
-        cleaner_class = "",
-        cleaner_deps = [],
-        visibility = None):
-    """Compiles the shared Android Kotlin JNA runtime library for gobind v2."""
-    gobind_runtime_codegen(
-        name = name + "_gen",
-        cleaner_class = cleaner_class,
-        runtime_package = runtime_package,
-        visibility = ["//visibility:private"],
-    )
-    native.filegroup(
-        name = name + "_srcjar",
-        srcs = [":" + name + "_gen"],
-        output_group = "srcjar",
-        visibility = ["//visibility:private"],
-    )
-    native.filegroup(
-        name = name + "_proguard",
-        srcs = [":" + name + "_gen"],
-        output_group = "proguard",
-        visibility = ["//visibility:private"],
-    )
-    kt_android_library(
-        name = name,
-        srcs = [":" + name + "_srcjar"],
-        custom_package = runtime_package,
-        exports = [
-            "@android_maven//:net_java_dev_jna_jna",
-            "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        ],
-        kotlinc_opts = "//bazel/toolchains/kotlin:strict_kotlinc_options",
-        proguard_specs = [":" + name + "_proguard"],
-        visibility = visibility,
-        deps = [
-            "@android_maven//:net_java_dev_jna_jna",
-            "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        ] + list(cleaner_deps),
-    )
-
 def _gobind_extract_impl(ctx):
     go = go_context(ctx)
     stdlib_pkg = go.stdlib.root_file
@@ -377,38 +294,13 @@ def gobind_jvm_test_bindings(
         lib_name,
         kotlin_package,
         runtime_package,
+        runtime_dep,
         deps,
+        extra_deps = [],
         gotags = [],
         init_deps = [],
         visibility = None):
     """Builds host shared library (.so/.dylib) and JVM Kotlin bindings for end-to-end JNA tests."""
-    gobind_runtime_codegen(
-        name = name + "_rt_gen",
-        runtime_package = runtime_package,
-        testonly = True,
-        visibility = ["//visibility:private"],
-    )
-    native.filegroup(
-        name = name + "_rt_srcjar",
-        srcs = [":" + name + "_rt_gen"],
-        output_group = "srcjar",
-        testonly = True,
-        visibility = ["//visibility:private"],
-    )
-    kt_jvm_library(
-        name = name + "_runtime",
-        srcs = [":" + name + "_rt_srcjar"],
-        exports = [
-            "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-            "@build_tools_maven//:net_java_dev_jna_jna",
-        ],
-        testonly = True,
-        visibility = visibility,
-        deps = [
-            "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-            "@build_tools_maven//:net_java_dev_jna_jna",
-        ],
-    )
     gobind_extract_host(
         name = name + "_extract",
         go_dir = name + "_cgo",
@@ -465,12 +357,12 @@ def gobind_jvm_test_bindings(
     kt_jvm_library(
         name = name,
         srcs = [":" + name + "_srcjar"],
-        exports = [":" + name + "_runtime"],
+        exports = [runtime_dep],
         testonly = True,
         visibility = visibility,
         deps = [
-            ":" + name + "_runtime",
+            runtime_dep,
             "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
             "@build_tools_maven//:net_java_dev_jna_jna",
-        ],
+        ] + list(extra_deps),
     )
