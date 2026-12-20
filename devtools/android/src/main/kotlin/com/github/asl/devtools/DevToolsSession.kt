@@ -5,8 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.asl.foundation.QueuedWork
-import com.github.asl.foundation.SharedReadableChannel
+import com.github.asl.android.QueuedWork
+import com.github.asl.android.SharedReadableChannel
 import com.github.asl.process.Boss
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty

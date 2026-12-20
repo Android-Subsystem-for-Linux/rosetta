@@ -18,7 +18,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.util.AtomicFile
-import com.github.asl.foundation.openProxyFd
+import com.github.asl.android.openProxyFd
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException

@@ -959,7 +959,7 @@ crate.from_cargo(
         "//framework/bluez:Cargo.toml",
         "//framework/compat/ndk:Cargo.toml",
         "//framework/dbus:Cargo.toml",
-        "//framework/foundation/native:Cargo.toml",
+        "//framework/android/native:Cargo.toml",
         "//framework/game-activity:Cargo.toml",
         "//framework/libtpms:Cargo.toml",
         "//framework/libyuv:Cargo.toml",

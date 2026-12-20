@@ -60,7 +60,7 @@ devtools docker run --label dev.asl.tpm=true --label dev.asl.tpm.name=workstatio
 
 ## 密钥分层、持久化与销毁语义
 
-所有落盘文件与快照密文统一使用 `framework/foundation` 的 `KeyStoreEnvelope`（`ASLK` v1 头 + 12 B IV + AES-256-GCM 密文与认证标签），并绑定对应槽位的 AAD 防止密文跨槽位/跨文件重放；每个 KeyStore 密钥均设置 `setUserAuthenticationRequired(false)` 以支持容器后台静默运行。
+所有落盘文件与快照密文统一使用 `framework/android` 的 `KeyStoreEnvelope`（`ASLK` v1 头 + 12 B IV + AES-256-GCM 密文与认证标签），并绑定对应槽位的 AAD 防止密文跨槽位/跨文件重放；每个 KeyStore 密钥均设置 `setUserAuthenticationRequired(false)` 以支持容器后台静默运行。
 
 | 状态类别 | 磁盘路径 | AndroidKeyStore 别名 | 生命周期 |
 |---|---|---|---|
@@ -83,7 +83,7 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 
 | 模块 | 职责 |
 |---|---|
-| `framework/foundation`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 共同复用 |
+| `framework/android`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 共同复用 |
 | `framework/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）以及 `bindgen` 安全封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座（经 `//bazel/rules:dbus_go.bzl` 自动生成 Go 客户端） |
 | `contracts/parcel/tpm` | `TpmArguments` 与 `TpmContainerCleaner` SPI 契约（`runtime/core/android` 仅依赖契约层，不耦合实现） |

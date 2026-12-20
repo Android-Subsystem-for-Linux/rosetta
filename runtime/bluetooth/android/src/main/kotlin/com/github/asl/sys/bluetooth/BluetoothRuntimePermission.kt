@@ -7,7 +7,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.util.Log
-import com.github.asl.foundation.RuntimePermission
+import com.github.asl.android.RuntimePermission
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossService
 import com.google.auto.service.AutoService

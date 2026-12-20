@@ -3,7 +3,7 @@ package com.github.asl.sys.audio
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import com.github.asl.foundation.RuntimePermission
+import com.github.asl.android.RuntimePermission
 import com.google.auto.service.AutoService
 
 /** Declares runtime microphone permission for [AudioTrade] capture (`asl_input`). */

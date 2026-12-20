@@ -108,7 +108,7 @@ _APP_FEATURE_DEPS = [
     "//contracts/parcel/process",
     "//devtools/android",
     "//framework/binder/runtime",
-    "//framework/foundation",
+    "//framework/android",
     "//framework/process/runtime",
     "//framework/startup/hilt",
     "//runtime/audio/android",
@@ -302,7 +302,7 @@ _NATIVE_LIBS = {
     "//framework/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
     "//framework/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
     "//framework/bluez:libbluez_shared_so": "arm64-v8a/libbluez_shared.so",
-    "//framework/foundation/native:libasl_foundation_so": "arm64-v8a/libasl.foundation.so",
+    "//framework/android/native:libasl_android_so": "arm64-v8a/libasl.android.so",
     "//framework/libtpms:libcrypto_so": "arm64-v8a/libcrypto.so",
     "//framework/libtpms:libtpms_so": "arm64-v8a/libtpms.so",
     "//framework/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
@@ -545,7 +545,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
+        "META-INF/services/com.github.asl.android.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -560,7 +560,7 @@ apk_audit_test(
     forbidden_asset_prefixes = ["mnt/"],
     min_process_prefix_counts = {":employee": "512"},
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
+        "META-INF/services/com.github.asl.android.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -573,7 +573,7 @@ aab_audit_test(
     aab = ":rosetta_debug_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
+        "META-INF/services/com.github.asl.android.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "base/lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -586,7 +586,7 @@ aab_audit_test(
     aab = ":rosetta_release_aab",
     forbidden_asset_prefixes = ["mnt/"],
     required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
+        "META-INF/services/com.github.asl.android.RuntimePermission",
         "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
         "META-INF/services/com.github.asl.process.TradeFactory",
         "base/lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -619,7 +619,7 @@ kt_jvm_library(
     associates = [":app_impl"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/foundation",
+        "//framework/android",
         "@android_maven//:junit_junit",
     ],
 )

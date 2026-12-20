@@ -16,7 +16,7 @@ members = [
     "framework/bluez",
     "framework/compat/ndk",
     "framework/dbus",
-    "framework/foundation/native",
+    "framework/android/native",
     "framework/game-activity",
     "framework/libtpms",
     "framework/libyuv",

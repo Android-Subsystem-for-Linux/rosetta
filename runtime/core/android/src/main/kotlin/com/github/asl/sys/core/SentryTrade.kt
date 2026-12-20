@@ -4,8 +4,8 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
+import com.github.asl.android.SharedReadableChannel
 import com.github.asl.binder.BinderCallbackRegistry
-import com.github.asl.foundation.SharedReadableChannel
 import com.github.asl.parcel.display.DisplayArguments
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState

@@ -42,7 +42,7 @@ flowchart TB
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
-| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（9 个宿主库：`foundation`/`shim`/`display/client`/`tpm` 为零 Tokio 同步导出，`audio`/`bluetooth`/`camera`/`codec`/`display` 为 Tokio 异步导出） |
+| `goasync` / `UniFFI` | Kotlin ↔ Go 双向协程异步绑定层 / Kotlin ↔ Rust 绑定生成器（9 个宿主库：`android`/`shim`/`display/client`/`tpm` 为零 Tokio 同步导出，`audio`/`bluetooth`/`camera`/`codec`/`display` 为 Tokio 异步导出） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`，见 [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-契约与多语言生成) |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |
@@ -60,7 +60,7 @@ flowchart TB
 | `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：默认 MobileGlues（GL 4.0 over GLES 3.2，经 gfxstream 转发到宿主原厂驱动）；容器设置 `ASL_GL_BACKEND=zink` 且宿主 Vulkan 满足 Zink 必需特性时运行 Mesa Zink（GL 4.6 over Vulkan） |
 | `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 为 `CameraTrade` V4L2 Capture 摄像头，`/dev/video32`（硬解）与 `/dev/video33`（硬编）为 `CodecTrade` V4L2 M2M 节点，配套 `guest/codec/vaapi` 驱动 `asl_drv_video.so` |
 | `AAudio Fast Track` / `asl_input` | Oboe 在 Android AudioFlinger 打开的低延迟直通音轨（回放 `asl_output` 优先 MMAP Exclusive / Fast Track；采集 `asl_input` 走低延迟 `VoiceRecognition` 与 `CaptureRing`） |
-| `vTPM` / `KeyStoreEnvelope` | `TpmTrade` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/foundation` 的 AndroidKeyStore AES-256-GCM 共享信封 |
+| `vTPM` / `KeyStoreEnvelope` | `TpmTrade` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/android` 的 AndroidKeyStore AES-256-GCM 共享信封 |
 
 ## 文件与内存
 

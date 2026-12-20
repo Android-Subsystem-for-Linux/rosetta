@@ -159,6 +159,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-android"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "prost",
+ "rust-build-support",
+ "rustix",
+ "thiserror 2.0.21",
+ "uniffi",
+]
+
+[[package]]
 name = "asl-audio"
 version = "0.1.0"
 dependencies = [
@@ -336,18 +348,6 @@ dependencies = [
  "libloading 0.9.1",
  "rust-build-support",
  "rustix",
-]
-
-[[package]]
-name = "asl-foundation"
-version = "0.1.0"
-dependencies = [
- "libc",
- "prost",
- "rust-build-support",
- "rustix",
- "thiserror 2.0.21",
- "uniffi",
 ]
 
 [[package]]

@@ -1,0 +1,108 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
+
+package(default_visibility = ["//visibility:public"])
+
+uniffi_android_library(
+    name = "android_uniffi",
+    custom_package = "com.github.asl.android.bindings",
+    src_dir = "//framework/android/native:uniffi_kotlin",
+)
+
+kt_android_module(
+    name = "android",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.android",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    exports = [
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+    deps = [
+        ":android_uniffi",
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "android_test_lib",
+    testonly = True,
+    srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
+    associates = [":android"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":android"],
+    deps = [
+        ":android_uniffi",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:junit_junit",
+        "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+java_test(
+    name = "keystore_envelope_test",
+    test_class = "com.github.asl.android.KeyStoreEnvelopeTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "runtime_permission_registry_test",
+    test_class = "com.github.asl.android.RuntimePermissionRegistryTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "android_native_jvm_test",
+    data = [
+        "//framework/android/native:asl_android_host_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/android/native/host",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.android.AndroidNativeJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob([
+        "src/androidTest/kotlin/**/*.kt",
+        "src/test/kotlin/**/*.kt",
+    ]),
+)
+
+detekt_test(
+    name = "android_test_lib_detekt_test",
+    targets = [":android_test_lib"],
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
+)

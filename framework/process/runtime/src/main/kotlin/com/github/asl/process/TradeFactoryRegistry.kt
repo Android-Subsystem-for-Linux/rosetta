@@ -1,7 +1,7 @@
 package com.github.asl.process
 
 import android.content.Context
-import com.github.asl.foundation.ApkServiceLoader
+import com.github.asl.android.ApkServiceLoader
 import com.github.asl.parcel.process.TradeKey
 
 class TradeFactoryRegistry(factories: Iterable<TradeFactory<*, *>>) {

@@ -7,8 +7,8 @@ import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
 import android.view.Surface
+import com.github.asl.android.QueuedWork
 import com.github.asl.compat.jna.LibAndroid
-import com.github.asl.foundation.QueuedWork
 import com.github.asl.sys.codec.bindings.NativeCodecSession
 import com.github.asl.sys.codec.bindings.NativeVideoCodec
 import com.github.asl.sys.codec.bindings.NativeVideoCodecCap

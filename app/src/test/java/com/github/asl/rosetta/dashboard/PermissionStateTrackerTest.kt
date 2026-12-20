@@ -1,8 +1,8 @@
 package com.github.asl.rosetta.dashboard
 
 import android.content.Context
-import com.github.asl.foundation.RuntimePermission
-import com.github.asl.foundation.RuntimePermissionRegistry
+import com.github.asl.android.RuntimePermission
+import com.github.asl.android.RuntimePermissionRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -15,7 +15,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.lifecycle.lifecycleScope
-import com.github.asl.foundation.QueuedWork
+import com.github.asl.android.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.WindowSystemBars

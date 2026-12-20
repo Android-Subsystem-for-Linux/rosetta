@@ -1,7 +1,7 @@
 package com.github.asl.sys.core
 
 import android.os.ParcelFileDescriptor
-import com.github.asl.foundation.SharedReadableChannel
+import com.github.asl.android.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.sys.core.gobind.sentry.archivePath
 import com.github.asl.sys.core.gobind.sentry.checkpoint

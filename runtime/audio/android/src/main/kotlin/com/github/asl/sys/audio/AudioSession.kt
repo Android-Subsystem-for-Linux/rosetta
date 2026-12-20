@@ -8,7 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
-import com.github.asl.foundation.QueuedWork
+import com.github.asl.android.QueuedWork
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
 import java.io.File

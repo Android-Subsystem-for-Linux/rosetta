@@ -62,7 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Live runtime-permission overview dialog driven by framework [com.github.asl.foundation.RuntimePermission]
+ * Live runtime-permission overview dialog driven by framework [com.github.asl.android.RuntimePermission]
  * SPI contributors. Displays every applicable permission and its current Android grant state,
  * delegating all granting and revocation to Android's native permission prompts and System Settings.
  */

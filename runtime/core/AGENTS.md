@@ -20,11 +20,11 @@
 
 | 层次 | 模块与包 | 核心职责与类型 |
 |---|---|---|
-| 系统底座 | `framework/foundation`（`com.github.asl.foundation`，含 Rust `libasl.foundation.so`） | `ApkServiceLoader`、`RuntimePermission`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
+| 系统底座 | `framework/android`（`com.github.asl.android`，含 Rust `libasl.android.so`） | `ApkServiceLoader`、`RuntimePermission`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`Utils`、共享内存字节通道 `SharedReadableChannel`/`SharedWritableChannel` 与 Rust AF_UNIX Socket 适配 |
 | 跨进程契约 | `contracts/parcel/{process,hosted,display,tpm}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState`、`TpmArguments`/`TpmContainerCleaner` |
 | 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub`、`BinderCallbackRegistry` 与 `DeathHandle` |
 | 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`TradeLaunchPolicy`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
-| 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,bluetooth,camera,codec,display,tpm}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{foundation,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（需直接调原生库时另加 `//framework/compat/jna`） |
+| 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,bluetooth,camera,codec,display,tpm}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{android,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（需直接调原生库时另加 `//framework/compat/jna`） |
 
   - **SPI 与 DI 接入**：所有工种通过 `@AutoService(TradeFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `ProcessModule` 以 `@Singleton TradeFactoryRegistry` 注入（不维护静态单例）；`EmployeeService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`EmployeeEntryPoint`）而非 `@AndroidEntryPoint`。
   - **命名与状态**：子 Employee 可携带全局唯一 `name` 供 `Boss.find` 查找，死亡时直接退役（仅顶层非持久化命名 Employee 保留 `DEAD` 退出码记录）；Trade 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。

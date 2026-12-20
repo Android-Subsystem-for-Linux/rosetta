@@ -93,7 +93,7 @@ sequenceDiagram
 
 ## 共享内存字节通道（`SharedReadableChannel` / `SharedWritableChannel`）
 
-`SharedReadableChannel` / `SharedWritableChannel`（`com.github.asl.foundation`，由 `framework/foundation/native` 产出 `libasl.foundation.so` 经 UniFFI 0.33 提供零拷贝 Rust 底座）是基于 `AbstractInterruptibleChannel` 的标准 NIO 读写通道，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据，也支持 `SharedByteChannels.openPair()` 创建对称读写端对。
+`SharedReadableChannel` / `SharedWritableChannel`（`com.github.asl.android`，由 `framework/android/native` 产出 `libasl.android.so` 经 UniFFI 0.33 提供零拷贝 Rust 底座）是基于 `AbstractInterruptibleChannel` 的标准 NIO 读写通道，供 `SentryControl.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()`、`exportMetrics()`、`traceMetadata()` 与 `streamTrace()` 向 App UI 或 `DevToolsProvider` 传输大块数据，也支持 `SharedByteChannels.openPair()` 创建对称读写端对。
 
 ```mermaid
 flowchart TB
@@ -105,8 +105,8 @@ flowchart TB
     R --> D["DevToolsProvider（:boss）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
 ```
 
-- **外观与零拷贝**：共同继承密封基类 `SharedByteChannel` 并分别实现标准 `java.nio.channels.ReadableByteChannel` / `WritableByteChannel` 与 `InterruptibleChannel`（写端另提供 `finish(error)` 显式发送 EOF 或生产者错误）；传入 `DirectByteBuffer` 时经 UniFFI 0.33 `&mut [u8]`/`&[u8]` 一步零拷贝读写，传入堆 `ByteBuffer` 或经 `Channels.newInputStream`/`newOutputStream` 适配时透明走复用直接缓冲区（同属 `libasl.foundation.so` 的 `UnixSocket`/`UnixServerSocket` 亦复用这套零 Tokio Rust 底座）。
-- **`Surface` 风格 `Parcelable` 交接**：显式实现 `Parcelable`（`describeContents() = CONTENTS_FILE_DESCRIPTOR`），Parcel 仅序列化最小协议游标状态与 2 个 FD（`memory`、`control`），不序列化原生指针或 Binder 代理。建链与反序列化阶段懒挂载（不触发 `libasl.foundation.so` 加载与 `mmap`）；支持首次 I/O 前与读写中途无损转交——带 `PARCELABLE_WRITE_RETURN_VALUE` 写出时同步解映射并释放本端句柄，带 `flags = 0` 写出时仅复制 FD 且本端关闭绝不 `shutdown` 对端 socket。
+- **外观与零拷贝**：共同继承密封基类 `SharedByteChannel` 并分别实现标准 `java.nio.channels.ReadableByteChannel` / `WritableByteChannel` 与 `InterruptibleChannel`（写端另提供 `finish(error)` 显式发送 EOF 或生产者错误）；传入 `DirectByteBuffer` 时经 UniFFI 0.33 `&mut [u8]`/`&[u8]` 一步零拷贝读写，传入堆 `ByteBuffer` 或经 `Channels.newInputStream`/`newOutputStream` 适配时透明走复用直接缓冲区（同属 `libasl.android.so` 的 `UnixSocket`/`UnixServerSocket` 亦复用这套零 Tokio Rust 底座）。
+- **`Surface` 风格 `Parcelable` 交接**：显式实现 `Parcelable`（`describeContents() = CONTENTS_FILE_DESCRIPTOR`），Parcel 仅序列化最小协议游标状态与 2 个 FD（`memory`、`control`），不序列化原生指针或 Binder 代理。建链与反序列化阶段懒挂载（不触发 `libasl.android.so` 加载与 `mmap`）；支持首次 I/O 前与读写中途无损转交——带 `PARCELABLE_WRITE_RETURN_VALUE` 写出时同步解映射并释放本端句柄，带 `flags = 0` 写出时仅复制 FD 且本端关闭绝不 `shutdown` 对端 socket。
 - **控制帧（`contracts/proto/asl/hosted/stream.proto`）**：Go 与 Rust 双端统一走 `AF_UNIX` `SOCK_SEQPACKET` 裸 Protobuf 原子帧（零长度前缀、零用户态预读）：`ready_bytes` 发布本槽有效字节数 → 消费方读完回送 `consumed` 归还槽位（环满阻塞写、空环阻塞读）→ 末尾发送 `finished`（空串表正常 EOF 返回 `-1`，非空串为错误）。
 - **取消与隔离**：Rust 侧通过进程本地 `eventfd` 协同 `poll` 阻塞等待；`close()` 或协程 `runInterruptible` 触发 `Thread.interrupt()`（经 `AbstractInterruptibleChannel.implCloseChannel()`）立即唤醒阻塞中的读/写并确定性 `munmap` 与关闭 FD，对端感知控制 socket 关闭即取消生产。文件读取占用 guest VFS 期间不持运行时控制锁，checkpoint 或容器关闭会先中止在途读取。
 
