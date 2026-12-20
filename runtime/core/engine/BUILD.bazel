@@ -43,7 +43,6 @@ go_library(
     deps = [
         "//contracts/proto:hosted_go",
         "//framework/decorfs",
-        "//framework/gobind/goasync",
         "//framework/logcat",
         "//framework/netstack/gateway",
         "//framework/netstack/netring",
@@ -146,7 +145,6 @@ go_test(
     deps = [
         "//contracts/proto:hosted_go",
         "//framework/decorfs",
-        "//framework/gobind/goasync",
         "//framework/netstack/gateway",
         "//runtime/core/assets",
         "//runtime/core/engine/internal/layer",
@@ -167,21 +165,16 @@ go_test(
 gobind_native_library(
     name = "libasl_core_engine",
     gotags = _ENGINE_TAGS,
-    java_pkg = "com.github.asl.sys.core.engine.gobind",
+    init_deps = ["//framework/logcat/stdioinit"],
+    kotlin_package = "com.github.asl.sys.core.engine.gobind",
     lib_name = "asl.core.engine",
-    package_names = [
-        "goasync",
-        "engine",
-    ],
+    runtime_package = "com.github.asl.gobind",
     x_defs = {
         "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",
         "github.com/moby/moby/v2/dockerversion.GitCommit": "{STABLE_MOBY_COMMIT}",
         "github.com/moby/moby/v2/dockerversion.BuildTime": "{STABLE_MOBY_BUILD_TIME}",
     },
-    deps = [
-        ":engine",
-        "//framework/gobind/goasync",
-    ],
+    deps = [":engine"],
 )
 
 golangci_lint_test(

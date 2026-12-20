@@ -44,11 +44,6 @@ go_library(
     deps = [
         "//runtime/core/sentry/pkg/hosted/proxy",
     ] + select({
-        ":mobile_assets": [
-            "//framework/gobind/goasync",
-        ],
-        "//conditions:default": [],
-    }) + select({
         "@io_bazel_rules_go//go/platform:android": [
             "//runtime/core/assets",
             "@dev_gvisor_gvisor//pkg/fd",

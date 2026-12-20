@@ -10,15 +10,11 @@ gobind_native_library(
         "//bazel/toolchains/ndk:libc++_shared_so",
     ],
     gotags = ["asl_mobile_assets"],
-    java_pkg = "com.github.asl.sys.core.sentry.gobind",
+    init_deps = ["//framework/logcat/stdioinit"],
+    kotlin_package = "com.github.asl.sys.core.sentry.gobind",
     lib_name = "asl.core.sentry",
-    package_names = [
-        "goasync",
-        "proxy",
-        "sentry",
-    ],
+    runtime_package = "com.github.asl.gobind",
     deps = [
-        "//framework/gobind/goasync",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/trades/sentry",
     ],

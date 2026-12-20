@@ -3,14 +3,12 @@
 package sentry
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/logcat"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
@@ -22,29 +20,28 @@ import (
 	"gvisor.dev/gvisor/pkg/cpuid"
 )
 
-// BootAsync 是 SentryControl.initialize 的首启语义入口(Kotlin SentryTrade 调用):
-// 按 specJson 与 encoded Rootfs 准备平台与文件源,返回可被 gomobile 方法驱动的工种对象。
-func BootAsync(
+// Boot 是 SentryControl.initialize 的首启语义入口(Kotlin SentryTrade 调用):
+// 按 specJSON 与 encoded Rootfs 准备平台与文件源,返回可被 gobind 方法驱动的工种对象。
+//
+//gobind:export
+func Boot(
+	ctx context.Context,
 	containerID, dataDir, specJSON string,
 	rootfs []byte,
 	session proxy.SentryHostProxy,
-	cb SentryCompletion,
-) goasync.CancelHandle {
-	rootfsCopy := bytes.Clone(rootfs)
-	return goasync.Run(cb.Resolve, cb.Reject, func(ctx context.Context) (*Sentry, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		s, err := bootWithHost(containerID, dataDir, specJSON, rootfsCopy, session, session, hostedhost.New(session, session))
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			_ = goasync.AwaitVoid(context.Background(), s.StopAsync)
-			return nil, err
-		}
-		return s, nil
-	})
+) (*Sentry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s, err := bootWithHost(containerID, dataDir, specJSON, rootfs, session, session, hostedhost.New(session, session))
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		s.shutdown(nil)
+		return nil, err
+	}
+	return s, nil
 }
 
 // BootWithTransport 供脱离 Android Zygote 运行的独立 CLI 探针注入自定义执行端传输实现。

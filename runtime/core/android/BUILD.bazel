@@ -7,17 +7,15 @@ package(default_visibility = ["//visibility:public"])
 gobind_android_library(
     name = "engine_gobind",
     custom_package = "com.github.asl.sys.core.engine.gobind",
-    proguard_spec = "//runtime/core/engine:libasl_core_engine_proguard",
+    ir = "//runtime/core/engine:libasl_core_engine_ir",
     runtime_dep = "//framework/gobind",
-    src_dir = "//runtime/core/engine:libasl_core_engine_java",
 )
 
 gobind_android_library(
     name = "sentry_gobind",
     custom_package = "com.github.asl.sys.core.sentry.gobind",
-    proguard_spec = "//runtime/core/sentry:libasl_core_sentry_proguard",
+    ir = "//runtime/core/sentry:libasl_core_sentry_ir",
     runtime_dep = "//framework/gobind",
-    src_dir = "//runtime/core/sentry:libasl_core_sentry_java",
 )
 
 uniffi_android_library(

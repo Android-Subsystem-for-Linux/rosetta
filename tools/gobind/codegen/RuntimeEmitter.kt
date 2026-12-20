@@ -222,6 +222,9 @@ object RuntimeEmitter {
                 .build(),
         )
         .returns(NATIVE_LIBRARY)
+        .beginControlFlow("require(libraryName.isNotBlank())")
+        .addStatement("%S", "Native library name must not be blank")
+        .endControlFlow()
         .beginControlFlow("synchronized(loadLock)")
         .addStatement("val current = loadedLibrary")
         .beginControlFlow("if (current == libraryName)")
@@ -360,7 +363,10 @@ object RuntimeEmitter {
                 goException,
             )
             .endControlFlow()
-            .addStatement("return cls.cast(obj)")
+            .addStatement(
+                "return cls.cast(obj) ?: throw %T(\"Unknown Kotlin handle: \$id\")",
+                goException,
+            )
             .build()
     }
 

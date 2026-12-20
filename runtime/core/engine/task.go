@@ -10,7 +10,6 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	eventstypes "github.com/containerd/containerd/api/events"
 	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/core/mount"
@@ -81,9 +80,7 @@ func (t *task) create(ctx context.Context, spec, rootfs []byte, consoleSize *spe
 	}
 	// As with runc, the task has a PID from creation: libnetwork names the
 	// task's network namespace by it before the task starts.
-	pid, err := goasync.AwaitInt64(ctx, func(cb goasync.Int64Completion) goasync.CancelHandle {
-		return t.runtime.host.CreateAsync(t.container, t.sandbox, t.pidTarget, t.ipcTarget, string(spec), rootfs, cb)
-	})
+	pid, err := t.runtime.host.Create(ctx, t.container, t.sandbox, t.pidTarget, t.ipcTarget, string(spec), rootfs)
 	if err != nil {
 		closeAll(stdio)
 		if pty != nil {
@@ -171,27 +168,20 @@ func (t *task) Start(ctx context.Context) error {
 	stdio, pty := t.stdio, t.pty
 	t.stdio = nil
 	t.mu.Unlock()
-	started := false
-	defer func() {
-		if !started {
-			closeAll(stdio)
-		}
-	}()
 	var (
 		pid int64
 		err error
 	)
-	if t.checkpoint != "" {
-		pid, err = goasync.AwaitInt64(ctx, func(cb goasync.Int64Completion) goasync.CancelHandle {
-			started = true
-			return t.runtime.host.RestoreAsync(t.container, t.checkpoint, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
-		})
+	if err = ctx.Err(); err != nil {
+		closeAll(stdio)
+		if t.checkpoint != "" {
+			t.cleanupCheckpoint()
+		}
+	} else if t.checkpoint != "" {
+		pid, err = t.runtime.host.Restore(ctx, t.container, t.checkpoint, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
 		t.cleanupCheckpoint()
 	} else {
-		pid, err = goasync.AwaitInt64(ctx, func(cb goasync.Int64Completion) goasync.CancelHandle {
-			started = true
-			return t.runtime.host.StartAsync(t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
-		})
+		pid, err = t.runtime.host.Start(ctx, t.container, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]))
 	}
 	if err != nil {
 		if pty != nil {
@@ -282,9 +272,7 @@ func (t *task) exitOrNow() *runtime.Exit {
 }
 
 func (t *task) Pause(ctx context.Context) error {
-	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-		return t.runtime.host.PauseAsync(t.container, cb)
-	}); err != nil {
+	if err := t.runtime.host.Pause(ctx, t.container); err != nil {
 		return err
 	}
 	t.setStatus(runtime.PausedStatus)
@@ -293,9 +281,7 @@ func (t *task) Pause(ctx context.Context) error {
 }
 
 func (t *task) Resume(ctx context.Context) error {
-	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-		return t.runtime.host.ResumeAsync(t.container, cb)
-	}); err != nil {
+	if err := t.runtime.host.Resume(ctx, t.container); err != nil {
 		return err
 	}
 	t.setStatus(runtime.RunningStatus)
@@ -366,9 +352,7 @@ func (t *task) Checkpoint(ctx context.Context, path string, opts *types.Any) err
 			leaveRunning = !cpOpts.Exit
 		}
 	}
-	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-		return t.runtime.host.CheckpointAsync(t.container, path, leaveRunning, cb)
-	}); err != nil {
+	if err := t.runtime.host.Checkpoint(ctx, t.container, path, leaveRunning); err != nil {
 		return fmt.Errorf("task %s: checkpoint: %w", t.id, err)
 	}
 	if !leaveRunning {
@@ -401,9 +385,7 @@ func (t *task) Update(ctx context.Context, resources *types.Any, _ map[string]st
 func (t *task) applyResources(ctx context.Context, res *specs.LinuxResources) error {
 	group := "/" + t.container
 	write := func(controller, name, value string) error {
-		return goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-			return t.runtime.host.WriteCgroupControlAsync(t.container, controller, group, name, value, cb)
-		})
+		return t.runtime.host.WriteCgroupControl(ctx, t.container, controller, group, name, value)
 	}
 	if mem := res.Memory; mem != nil {
 		if mem.Limit != nil {

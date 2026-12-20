@@ -3,7 +3,10 @@ load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "logcat",
-    srcs = ["logcat_android_arm64.go"],
+    srcs = [
+        "logcat_android_arm64.go",
+        "stdio_android_arm64.go",
+    ],
     cgo = True,
     clinkopts = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
@@ -17,6 +20,7 @@ go_library(
         "@platforms//cpu:aarch64",
     ],
     visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sys//unix"],
 )
 
 golangci_lint_test(

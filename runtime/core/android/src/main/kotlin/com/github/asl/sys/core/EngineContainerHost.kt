@@ -18,7 +18,7 @@ import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.engine.gobind.engine.Daemon
 import com.github.asl.sys.core.engine.gobind.engine.ExecSession
 import com.github.asl.sys.core.engine.gobind.engine.ExecSessionListener as GobindExecSessionListener
-import com.github.asl.sys.core.engine.gobind.engine.SuspendHost
+import com.github.asl.sys.core.engine.gobind.engine.Host
 import java.util.Collections
 import java.util.ServiceLoader
 import java.util.concurrent.ConcurrentHashMap
@@ -39,7 +39,7 @@ internal class EngineContainerHost(
     private val sentryTrade: TradeKey,
     private val daemonReady: Deferred<Daemon>,
     private val scope: CoroutineScope,
-) : SuspendHost {
+) : Host {
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
     private val tpmCleaners: List<TpmContainerCleaner> by lazy {

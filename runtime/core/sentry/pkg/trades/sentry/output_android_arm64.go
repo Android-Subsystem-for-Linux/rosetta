@@ -14,27 +14,32 @@ import (
 )
 
 // StreamDescriptors transfers both reader FDs to the Kotlin trade.
+//
+//gobind:record
 type StreamDescriptors struct {
-	reader bytestream.Reader
+	MemoryFD  int32
+	ControlFD int32
+	Capacity  int32
+	SlotBytes int32
 }
 
-func (s *StreamDescriptors) MemoryFD() int  { return s.reader.MemoryFD }
-func (s *StreamDescriptors) ControlFD() int { return s.reader.ControlFD }
-func (*StreamDescriptors) Capacity() int    { return bytestream.Capacity }
-func (*StreamDescriptors) SlotBytes() int   { return bytestream.SlotBytes }
-
-func (s *Sentry) startStream(produce func(context.Context, *bytestream.Writer) error) (*StreamDescriptors, error) {
+func (s *Sentry) startStream(produce func(context.Context, *bytestream.Writer) error) (StreamDescriptors, error) {
 	reader, err := bytestream.Start(s.done, produce)
 	if err != nil {
-		return nil, err
+		return StreamDescriptors{}, err
 	}
-	return &StreamDescriptors{reader: reader}, nil
+	return StreamDescriptors{
+		MemoryFD:  int32(reader.MemoryFD),
+		ControlFD: int32(reader.ControlFD),
+		Capacity:  bytestream.Capacity,
+		SlotBytes: bytestream.SlotBytes,
+	}, nil
 }
 
-func (s *Sentry) ReadFile(name string, offset, size int64) (*StreamDescriptors, error) {
+func (s *Sentry) ReadFile(name string, offset, size int64) (StreamDescriptors, error) {
 	runtime, err := s.current()
 	if err != nil {
-		return nil, err
+		return StreamDescriptors{}, err
 	}
 	return s.startStream(func(ctx context.Context, output *bytestream.Writer) error {
 		return runtime.ReadFile(ctx, name, offset, size, output.CopyFrom)
@@ -42,37 +47,37 @@ func (s *Sentry) ReadFile(name string, offset, size int64) (*StreamDescriptors, 
 }
 
 // DumpStacks returns the Go goroutine stacks of this Sentry.
-func (s *Sentry) DumpStacks() (*StreamDescriptors, error) {
+func (s *Sentry) DumpStacks() (StreamDescriptors, error) {
 	return s.startStream(func(ctx context.Context, output *bytestream.Writer) error {
 		return output.CopyFrom(ctx, bytes.NewReader(log.Stacks(true)))
 	})
 }
 
-func (s *Sentry) Profile(data []byte) (*StreamDescriptors, error) {
+func (s *Sentry) Profile(data []byte) (StreamDescriptors, error) {
 	var request hostedpb.ProfileRequest
 	if err := proto.Unmarshal(data, &request); err != nil {
-		return nil, fmt.Errorf("sentry: 解析 profile 参数: %w", err)
+		return StreamDescriptors{}, fmt.Errorf("sentry: 解析 profile 参数: %w", err)
 	}
 	duration := request.GetDurationNanos()
 	switch kind := request.GetKind(); kind {
 	case hostedpb.ProfileRequest_CPU, hostedpb.ProfileRequest_BLOCK, hostedpb.ProfileRequest_MUTEX, hostedpb.ProfileRequest_TRACE:
 		if duration <= 0 {
-			return nil, fmt.Errorf("sentry: %s profile 需要正的采集时长，收到 %d ns", kind, duration)
+			return StreamDescriptors{}, fmt.Errorf("sentry: %s profile 需要正的采集时长，收到 %d ns", kind, duration)
 		}
 	case hostedpb.ProfileRequest_HEAP:
 		if duration < 0 {
-			return nil, fmt.Errorf("sentry: heap profile 延迟必须非负，收到 %d ns", duration)
+			return StreamDescriptors{}, fmt.Errorf("sentry: heap profile 延迟必须非负，收到 %d ns", duration)
 		}
 	case hostedpb.ProfileRequest_GOROUTINE:
 		if duration != 0 {
-			return nil, fmt.Errorf("sentry: goroutine profile 不接受采集时长，收到 %d ns", duration)
+			return StreamDescriptors{}, fmt.Errorf("sentry: goroutine profile 不接受采集时长，收到 %d ns", duration)
 		}
 	default:
-		return nil, fmt.Errorf("sentry: 无效的 profile 类型 %d", kind)
+		return StreamDescriptors{}, fmt.Errorf("sentry: 无效的 profile 类型 %d", kind)
 	}
 	runtime, err := s.current()
 	if err != nil {
-		return nil, err
+		return StreamDescriptors{}, err
 	}
 	return s.startStream(func(ctx context.Context, output *bytestream.Writer) error {
 		return runtime.Profile(ctx, &request, output)

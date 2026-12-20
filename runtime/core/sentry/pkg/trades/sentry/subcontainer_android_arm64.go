@@ -3,14 +3,12 @@
 package sentry
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"sync"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/boot"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/proto"
@@ -30,20 +28,16 @@ func (e *subcontainerEntry) finish(code int32) {
 	})
 }
 
-// CreateSubcontainerAsync stages an additional container inside this running Sentry.
-func (s *Sentry) CreateSubcontainerAsync(
+// CreateSubcontainer stages an additional container inside this running Sentry.
+func (s *Sentry) CreateSubcontainer(
+	ctx context.Context,
 	containerID, specJSON string,
 	rootfs []byte,
 	pidTargetID, ipcTargetID string,
-	cb goasync.VoidCompletion,
-) goasync.CancelHandle {
-	rootfsCopy := bytes.Clone(rootfs)
-	return goasync.RunVoid(cb, func(context.Context) error {
-		return s.createSubcontainer(containerID, specJSON, rootfsCopy, pidTargetID, ipcTargetID)
-	})
-}
-
-func (s *Sentry) createSubcontainer(containerID, specJSON string, rootfs []byte, pidTargetID, ipcTargetID string) error {
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if containerID == "" || specJSON == "" {
 		return fmt.Errorf("sentry: 子容器参数不完整")
 	}
@@ -106,21 +100,18 @@ func (s *Sentry) createSubcontainer(containerID, specJSON string, rootfs []byte,
 	return nil
 }
 
-// StartSubcontainerAsync starts a previously created subcontainer with the given
-// stdio descriptors; callers observe its exit via WaitSubcontainerAsync.
-func (s *Sentry) StartSubcontainerAsync(
+// StartSubcontainer starts a previously created subcontainer with the given
+// stdio descriptors; callers observe its exit via WaitSubcontainer.
+func (s *Sentry) StartSubcontainer(
+	ctx context.Context,
 	containerID string,
 	stdinFD, stdoutFD, stderrFD int64,
-	cb goasync.VoidCompletion,
-) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		return s.startSubcontainer(containerID, stdinFD, stdoutFD, stderrFD)
-	})
-}
-
-func (s *Sentry) startSubcontainer(containerID string, stdinFD, stdoutFD, stderrFD int64) error {
+) error {
 	stdio := [3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	defer closeFDs(stdio[:])
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	runtime, err := s.current()
 	if err != nil {
 		return err
@@ -147,52 +138,48 @@ func (s *Sentry) startSubcontainer(containerID string, stdinFD, stdoutFD, stderr
 	return nil
 }
 
-// WaitSubcontainerAsync resolves with the subcontainer's exit code once it exits.
-func (s *Sentry) WaitSubcontainerAsync(containerID string, cb goasync.Int64Completion) goasync.CancelHandle {
-	return goasync.RunInt64(cb, func(ctx context.Context) (int64, error) {
-		s.mu.Lock()
-		entry := s.subcontainers[containerID]
-		s.mu.Unlock()
-		if entry == nil {
-			return -1, fmt.Errorf("sentry: 子容器 %q 不存在", containerID)
-		}
-		select {
-		case <-entry.done:
-			return int64(entry.exitCode), nil
-		case <-ctx.Done():
-			return -1, ctx.Err()
-		case <-s.done.Done():
-			return -1, nil
-		}
-	})
+// WaitSubcontainer resolves with the subcontainer's exit code once it exits.
+func (s *Sentry) WaitSubcontainer(ctx context.Context, containerID string) (int64, error) {
+	s.mu.Lock()
+	entry := s.subcontainers[containerID]
+	s.mu.Unlock()
+	if entry == nil {
+		return -1, fmt.Errorf("sentry: 子容器 %q 不存在", containerID)
+	}
+	select {
+	case <-entry.done:
+		return int64(entry.exitCode), nil
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	case <-s.done.Done():
+		return -1, nil
+	}
 }
 
-// DestroySubcontainerAsync tears down a subcontainer and releases its resources.
+// DestroySubcontainer tears down a subcontainer and releases its resources.
 // If the root container already exited and this was the last subcontainer, the
 // Sentry shuts down its kernel and terminates cleanly.
-func (s *Sentry) DestroySubcontainerAsync(containerID string, cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		runtime, err := s.current()
-		if err != nil {
-			return err
-		}
-		err = runtime.DestroySubcontainer(containerID)
-		s.mu.Lock()
-		entry := s.subcontainers[containerID]
-		delete(s.subcontainers, containerID)
-		shouldClose := s.status == hostedpb.ContainerStatus_CONTAINER_STOPPED && len(s.subcontainers) == 0
-		if shouldClose {
-			s.stopping = true
-		}
-		s.mu.Unlock()
-		if entry != nil {
-			entry.finish(-1)
-		}
-		if shouldClose {
-			s.shutdown(runtime)
-		}
+func (s *Sentry) DestroySubcontainer(_ context.Context, containerID string) error {
+	runtime, err := s.current()
+	if err != nil {
 		return err
-	})
+	}
+	err = runtime.DestroySubcontainer(containerID)
+	s.mu.Lock()
+	entry := s.subcontainers[containerID]
+	delete(s.subcontainers, containerID)
+	shouldClose := s.status == hostedpb.ContainerStatus_CONTAINER_STOPPED && len(s.subcontainers) == 0
+	if shouldClose {
+		s.stopping = true
+	}
+	s.mu.Unlock()
+	if entry != nil {
+		entry.finish(-1)
+	}
+	if shouldClose {
+		s.shutdown(runtime)
+	}
+	return err
 }
 
 func (s *Sentry) specForContainer(containerID string) (*specs.Spec, error) {

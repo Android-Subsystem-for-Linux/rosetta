@@ -21,13 +21,9 @@ import com.github.asl.process.TradeFactory
 import com.github.asl.proto.hosted.ContainerStatus
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
-import com.github.asl.sys.core.sentry.gobind.proxy.toGobind
-import com.github.asl.sys.core.sentry.gobind.sentry.Sentry_ as NativeSentry
+import com.github.asl.sys.core.sentry.gobind.sentry.Sentry
 import com.github.asl.sys.core.sentry.gobind.sentry.StreamDescriptors
 import com.github.asl.sys.core.sentry.gobind.sentry.boot
-import com.github.asl.sys.core.sentry.gobind.sentry.stop
-import com.github.asl.sys.core.sentry.gobind.sentry.trimIdleExecutors
-import com.github.asl.sys.core.sentry.gobind.sentry.waitDone
 import com.google.auto.service.AutoService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -60,7 +56,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     private val initialized = AtomicBoolean(false)
     private val closing = AtomicBoolean(false)
-    private val ready = CompletableDeferred<NativeSentry>()
+    private val ready = CompletableDeferred<Sentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val executorTrade = environment.trades.get(ExecutorTrade.Factory::class.java).key
     private val listeners = BinderCallbackRegistry<SentryListener>()
@@ -71,7 +67,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     @Volatile private var hostAdapter: SentryHostBinderAdapter? = null
 
-    @Volatile private var native: NativeSentry? = null
+    @Volatile private var native: Sentry? = null
 
     @Volatile private var exitReportJob: Job? = null
 
@@ -101,7 +97,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     override suspend fun attachHost(host: EmployeeHost) {
         this.host = host
-        native?.swapHost(installAdapter(host).toGobind(scope))
+        native?.swapHost(installAdapter(host))
     }
 
     override suspend fun children(): List<EmployeeRef> {
@@ -134,19 +130,19 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     internal fun currentState(): SentryState = stateOf(native)
 
-    internal fun requireNative(): NativeSentry =
+    internal fun requireNative(): Sentry =
         requireNotNull(native) { "Sentry has not been initialized" }
 
     internal fun adoptStream(descriptors: StreamDescriptors) = SharedReadableChannel(
-        ParcelFileDescriptor.adoptFd(descriptors.memoryFD().toInt()),
-        ParcelFileDescriptor.adoptFd(descriptors.controlFD().toInt()),
-        descriptors.capacity().toInt(),
-        descriptors.slotBytes().toInt(),
+        ParcelFileDescriptor.adoptFd(descriptors.memoryFD),
+        ParcelFileDescriptor.adoptFd(descriptors.controlFD),
+        descriptors.capacity,
+        descriptors.slotBytes,
     )
 
     internal suspend fun bootSentry(): SentryState {
         check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
-        var created: NativeSentry? = null
+        var created: Sentry? = null
         val spawnedAuxiliaryIds = mutableListOf<EmployeeId>()
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         return runCatching {
@@ -157,7 +153,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
                 applicationContext.dataDir.absolutePath,
                 arguments.specJson,
                 arguments.rootfs.toByteArray(),
-                installAdapter(bossHost).toGobind(scope),
+                installAdapter(bossHost),
             )
             created = runtime
             check(!closing.get()) { "Sentry stopped during initialization" }
@@ -266,7 +262,6 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             executorTrade,
             ::exitedWith,
             { Log.w(TAG, "Waiting for Boss adoption") },
-            scope,
         )
         hostAdapter?.close()
         hostAdapter = next
@@ -295,10 +290,10 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         }
     }
 
-    private fun stateOf(runtime: NativeSentry?): SentryState {
+    private fun stateOf(runtime: Sentry?): SentryState {
         val value = runtime?.state()
             ?: return SentryState(SentryState.STATE_CREATING, 0, Process.myPid())
-        val state = when (ContainerStatus.forNumber(value.status().toInt())) {
+        val state = when (ContainerStatus.forNumber(value.status.toInt())) {
             ContainerStatus.CONTAINER_CREATED -> SentryState.STATE_CREATED
 
             ContainerStatus.CONTAINER_RUNNING -> SentryState.STATE_RUNNING
@@ -308,9 +303,9 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             ContainerStatus.CONTAINER_STOPPED -> SentryState.STATE_STOPPED
 
             ContainerStatus.CONTAINER_STATUS_UNSPECIFIED, ContainerStatus.UNRECOGNIZED, null ->
-                error("Unknown container status: ${value.status()}")
+                error("Unknown container status: ${value.status}")
         }
-        return SentryState(state, value.exitCode().toInt(), Process.myPid())
+        return SentryState(state, value.exitCode.toInt(), Process.myPid())
     }
 
     @Serializable

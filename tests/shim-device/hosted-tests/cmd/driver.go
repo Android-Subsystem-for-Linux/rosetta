@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/trades/sentry"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -65,24 +64,18 @@ func run(options options) (report result, runErr error) {
 	if err != nil {
 		return report, fmt.Errorf("sentry boot: %w", err)
 	}
-	stopTrade := func() { _ = goasync.AwaitVoid(context.Background(), trade.StopAsync) }
+	stopTrade := func() { _ = trade.Stop(context.Background()) }
 	defer stopTrade()
 	stdio, err := options.stdio()
 	if err != nil {
 		return report, err
 	}
 	if options.restore != "" {
-		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-			return trade.RestoreAsync(options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
-		})
-		if err != nil {
+		if err := trade.Restore(ctx, options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
 			return report, fmt.Errorf("sentry restore: %w", err)
 		}
 	} else {
-		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-			return trade.StartAsync(int64(stdio[0]), int64(stdio[1]), int64(stdio[2]), cb)
-		})
-		if err != nil {
+		if err := trade.Start(ctx, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
 			return report, fmt.Errorf("sentry start/normal ELF load: %w", err)
 		}
 	}
@@ -95,10 +88,7 @@ func run(options options) (report result, runErr error) {
 		case <-time.After(options.checkpointAfter):
 		}
 		saving := time.Now()
-		err = goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-			return trade.CheckpointAsync(options.checkpoint, options.leaveRunning, cb)
-		})
-		if err != nil {
+		if err := trade.Checkpoint(ctx, options.checkpoint, options.leaveRunning); err != nil {
 			return report, fmt.Errorf("sentry checkpoint: %w", err)
 		}
 		report.CheckpointMS = float64(time.Since(saving).Nanoseconds()) / 1e6
@@ -112,7 +102,7 @@ func run(options options) (report result, runErr error) {
 	}
 	report.WaitMS = float64(time.Since(waiting).Nanoseconds()) / 1e6
 	closing := time.Now()
-	_ = goasync.AwaitVoid(ctx, trade.WaitDoneAsync)
+	_ = trade.WaitDone(ctx)
 	stopTrade()
 	report.ShutdownMS = float64(time.Since(closing).Nanoseconds()) / 1e6
 	return report, nil

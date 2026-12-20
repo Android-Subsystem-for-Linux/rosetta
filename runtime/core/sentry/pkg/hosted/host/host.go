@@ -16,7 +16,6 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/files"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
@@ -95,13 +94,17 @@ func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.Contain
 
 // EnsureSingleton asks Boss to start or heal a shared singleton Trade by key.
 func (h *Host) EnsureSingleton(ctx context.Context, tradeKey string) error {
-	return goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-		return h.sessionSnapshot().process.EnsureSingletonAsync(tradeKey, cb)
-	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.sessionSnapshot().process.EnsureSingleton(ctx, tradeKey)
 }
 
-func (h *Host) OpenAssetFDAsync(name string, cb goasync.Int64Completion) goasync.CancelHandle {
-	return h.sessionSnapshot().apk.OpenAssetFDAsync(name, cb)
+func (h *Host) OpenAssetFD(ctx context.Context, name string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return -1, err
+	}
+	return h.sessionSnapshot().apk.OpenAssetFD(ctx, name)
 }
 
 func (h *Host) sessionSnapshot() hostSession {
@@ -149,14 +152,6 @@ type Attachment struct {
 	closeErr  error
 }
 
-type spawnedExecutorCompletion struct {
-	resolve func(proxy.SpawnedExecutor)
-	reject  func(string, bool)
-}
-
-func (c *spawnedExecutorCompletion) Resolve(value proxy.SpawnedExecutor) { c.resolve(value) }
-func (c *spawnedExecutorCompletion) Reject(msg string, canceled bool)    { c.reject(msg, canceled) }
-
 func (a *Attachment) Close() error {
 	return a.closeWith(false)
 }
@@ -171,8 +166,8 @@ func (a *Attachment) abort() error {
 func (a *Attachment) closeWith(abort bool) error {
 	a.closeOnce.Do(func() {
 		// Revoking the last kill writer terminates the original kernel process.
-		// Transport closure releases the native AIBinder handle; only DetachAsync
-		// (or AbortAsync before killArmed) confirms original EmployeeControl Binder death.
+		// Transport closure releases the native AIBinder handle; only Detach
+		// (or Abort before killArmed) confirms original EmployeeControl Binder death.
 		a.Revoke()
 		if a.pressure != nil {
 			a.pressure.Close()
@@ -182,9 +177,9 @@ func (a *Attachment) closeWith(abort bool) error {
 		}
 		if a.employee != nil {
 			if abort {
-				a.closeErr = goasync.AwaitVoid(context.Background(), a.employee.AbortAsync)
+				a.closeErr = a.employee.Abort(context.Background())
 			} else {
-				a.closeErr = goasync.AwaitVoid(context.Background(), a.employee.DetachAsync)
+				a.closeErr = a.employee.Detach(context.Background())
 			}
 		}
 	})
@@ -228,13 +223,11 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 			}
 		}
 	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// 先创建并建立重要绑定（尚未交付任何共享内存 FD，失败时可直接回收）。
-	employee, err := goasync.Await(ctx, func(resolve func(proxy.SpawnedExecutor), reject func(string, bool)) goasync.CancelHandle {
-		return h.sessionSnapshot().process.SpawnExecutorAsync(
-			int64(config.MaximumThreads),
-			&spawnedExecutorCompletion{resolve: resolve, reject: reject},
-		)
-	})
+	employee, err := h.sessionSnapshot().process.SpawnExecutor(ctx, int64(config.MaximumThreads))
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@
 package sentry
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 
@@ -25,8 +26,16 @@ type networkChange struct {
 
 // AddNetworkInterface adds an Ethernet interface backed by a sealed memfd
 // netring and bidirectional eventfds. The Sentry owns all three FDs from the call.
-func (s *Sentry) AddNetworkInterface(encoded []byte, ringMemFD, txEventFD, rxEventFD int64) error {
+func (s *Sentry) AddNetworkInterface(
+	ctx context.Context,
+	encoded []byte,
+	ringMemFD, txEventFD, rxEventFD int64,
+) error {
 	fds := netring.RingFDs{MemFD: int(ringMemFD), TxEventFD: int(txEventFD), RxEventFD: int(rxEventFD)}
+	if err := ctx.Err(); err != nil {
+		netring.CloseFDs(fds)
+		return err
+	}
 	var config hostedpb.NetworkInterface
 	if err := proto.Unmarshal(encoded, &config); err != nil {
 		netring.CloseFDs(fds)
@@ -43,14 +52,20 @@ func (s *Sentry) AddNetworkInterface(encoded []byte, ringMemFD, txEventFD, rxEve
 	})
 }
 
-func (s *Sentry) RemoveNetworkInterface(name string) error {
+func (s *Sentry) RemoveNetworkInterface(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return s.changeNetwork(networkChange{
 		apply: func(r *boot.Runtime) error { return r.RemoveNetworkInterface(name) },
 		fds:   emptyRingFDs,
 	})
 }
 
-func (s *Sentry) AddRoute(encoded []byte) error {
+func (s *Sentry) AddRoute(ctx context.Context, encoded []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	route, err := parseRoute(encoded)
 	if err != nil {
 		return err
@@ -61,7 +76,10 @@ func (s *Sentry) AddRoute(encoded []byte) error {
 	})
 }
 
-func (s *Sentry) RemoveRoute(encoded []byte) error {
+func (s *Sentry) RemoveRoute(ctx context.Context, encoded []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	route, err := parseRoute(encoded)
 	if err != nil {
 		return err
@@ -74,7 +92,10 @@ func (s *Sentry) RemoveRoute(encoded []byte) error {
 
 // Redirect forwards what the initial network namespace sends to guest over
 // network, tcp or udp, to host on Android. Addresses are "IP:port".
-func (s *Sentry) Redirect(network, guest, host string) error {
+func (s *Sentry) Redirect(ctx context.Context, network, guest, host string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	from, err := netip.ParseAddrPort(guest)
 	if err != nil {
 		return fmt.Errorf("sentry: 转发的 guest 地址: %w", err)

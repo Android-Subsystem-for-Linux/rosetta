@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
@@ -23,16 +22,12 @@ type retirementEmployee struct {
 	abort func() error
 }
 
-func (e *retirementEmployee) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error { return e.wait() })
-}
-func (e *retirementEmployee) AbortAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		if e.abort != nil {
-			return e.abort()
-		}
-		return e.wait()
-	})
+func (e *retirementEmployee) Detach(context.Context) error { return e.wait() }
+func (e *retirementEmployee) Abort(context.Context) error {
+	if e.abort != nil {
+		return e.abort()
+	}
+	return e.wait()
 }
 func (e *retirementEmployee) ID() string        { return "original-executor" }
 func (e *retirementEmployee) TakeBinder() int64 { return 0 }
@@ -81,10 +76,8 @@ type bootstrapProxy struct {
 	spawn func(int64) (proxy.SpawnedExecutor, error)
 }
 
-func (p *bootstrapProxy) SpawnExecutorAsync(nativeThreads int64, cb proxy.SpawnedExecutorCompletion) goasync.CancelHandle {
-	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (proxy.SpawnedExecutor, error) {
-		return p.spawn(nativeThreads)
-	})
+func (p *bootstrapProxy) SpawnExecutor(_ context.Context, nativeThreads int64) (proxy.SpawnedExecutor, error) {
+	return p.spawn(nativeThreads)
 }
 
 func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {

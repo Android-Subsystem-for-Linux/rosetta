@@ -8,7 +8,6 @@ import (
 	"os"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"golang.org/x/sys/unix"
 )
 
@@ -20,17 +19,13 @@ type spawnedPeer struct {
 func (p *spawnedPeer) ID() string      { return p.id }
 func (*spawnedPeer) TakeBinder() int64 { return 0 }
 
-func (p *spawnedPeer) DetachAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		return p.transport.currentProcess().detach()
-	})
+func (p *spawnedPeer) Detach(context.Context) error {
+	return p.transport.currentProcess().detach()
 }
 
-func (p *spawnedPeer) AbortAsync(cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		p.transport.currentProcess().abort()
-		return nil
-	})
+func (p *spawnedPeer) Abort(context.Context) error {
+	p.transport.currentProcess().abort()
+	return nil
 }
 
 type packetTransport struct {

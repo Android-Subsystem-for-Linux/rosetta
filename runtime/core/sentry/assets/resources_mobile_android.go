@@ -6,7 +6,6 @@ import (
 	"context"
 	"io/fs"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"golang.org/x/sys/unix"
 )
@@ -16,9 +15,7 @@ func (m *ResourceManager) OpenImageFD() (int, error) {
 	if m.apk == nil {
 		return -1, &fs.PathError{Op: "openimagefd", Path: coreassets.ImageName, Err: unix.EINVAL}
 	}
-	raw, err := goasync.AwaitInt64(context.Background(), func(cb goasync.Int64Completion) goasync.CancelHandle {
-		return m.apk.OpenAssetFDAsync(coreassets.ImageName, cb)
-	})
+	raw, err := m.apk.OpenAssetFD(context.Background(), coreassets.ImageName)
 	if err != nil {
 		return -1, &fs.PathError{Op: "openimagefd", Path: coreassets.ImageName, Err: err}
 	}

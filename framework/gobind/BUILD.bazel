@@ -1,40 +1,16 @@
 load("@rules_java//java:defs.bzl", "java_test")
-load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
-load("//bazel/rules:gobind.bzl", "gobind_runtime_java")
+load("//bazel/rules:gobind.bzl", "gobind_runtime_library")
 
 package(default_visibility = ["//visibility:public"])
 
-gobind_runtime_java(
-    name = "runtime_gen",
-    visibility = ["//visibility:private"],
-)
-
-filegroup(
-    name = "runtime_srcjar",
-    srcs = [":runtime_gen"],
-    output_group = "srcjar",
-    visibility = ["//visibility:private"],
-)
-
-filegroup(
-    name = "runtime_proguard",
-    srcs = [":runtime_gen"],
-    output_group = "proguard",
-    visibility = ["//visibility:private"],
-)
-
-kt_android_library(
+gobind_runtime_library(
     name = "gobind",
-    srcs = [":runtime_srcjar"],
-    custom_package = "com.github.asl.gobind",
-    kotlinc_opts = "//bazel/toolchains/kotlin:generated_kotlinc_options",
-    proguard_specs = [":runtime_proguard"],
-    deps = [
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-    ],
+    cleaner_class = "com.github.asl.android.SystemCleaner",
+    cleaner_deps = ["//framework/android"],
+    runtime_package = "com.github.asl.gobind",
 )
 
 kt_jvm_library(
@@ -43,14 +19,21 @@ kt_jvm_library(
     srcs = glob(["src/test/kotlin/**/*.kt"]),
     deps = [
         ":gobind",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:junit_junit",
+        "@android_maven//:net_java_dev_jna_jna",
     ],
 )
 
 java_test(
-    name = "seq_load_test",
-    test_class = "com.github.asl.gobind.SeqLoadTest",
-    runtime_deps = [":unit_tests_lib"],
+    name = "go_runtime_test",
+    test_class = "com.github.asl.gobind.GoRuntimeTest",
+    # Desktop JNA JAR bundles host libjnidispatch and must precede Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
 )
 
 ktlint_test(

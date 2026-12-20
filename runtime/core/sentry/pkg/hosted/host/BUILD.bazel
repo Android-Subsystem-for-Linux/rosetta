@@ -32,7 +32,6 @@ go_library(
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/proto:hosted_go",
-            "//framework/gobind/goasync",
             "//runtime/core/sentry/pkg/hosted/files",
             "//runtime/core/sentry/pkg/hosted/proxy",
             "@dev_gvisor_gvisor//pkg/abi/linux",
@@ -60,7 +59,6 @@ go_test(
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/proto:hosted_go",
-            "//framework/gobind/goasync",
             "//runtime/core/sentry/pkg/hosted/proxy",
             "@org_golang_x_sys//unix",
         ],

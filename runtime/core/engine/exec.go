@@ -8,7 +8,6 @@ import (
 	"time"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -177,14 +176,6 @@ func (p *execProcess) State(context.Context) (runtime.State, error) {
 	return state, nil
 }
 
-type execSessionCompletion struct {
-	resolve func(ExecSession)
-	reject  func(string, bool)
-}
-
-func (c *execSessionCompletion) Resolve(value ExecSession)        { c.resolve(value) }
-func (c *execSessionCompletion) Reject(msg string, canceled bool) { c.reject(msg, canceled) }
-
 func (p *execProcess) Start(ctx context.Context) error {
 	p.mu.Lock()
 	if p.status != runtime.CreatedStatus || len(p.stdio) != 3 {
@@ -195,34 +186,31 @@ func (p *execProcess) Start(ctx context.Context) error {
 	p.stdio = nil
 	p.status = runtime.RunningStatus
 	p.mu.Unlock()
-	started := false
-	defer func() {
-		if !started {
-			closeAll(stdio)
-		}
-	}()
 	request, err := proto.Marshal(&hostedpb.ExecRequest{
 		Process: &hostedpb.ExecRequest_ProcessJson{ProcessJson: string(p.process)},
 	})
 	if err != nil {
+		closeAll(stdio)
 		if pty != nil {
 			pty.close()
 		}
 		p.exitedWith(255, time.Now())
 		return fmt.Errorf("task %s: encoding exec %s request: %w", p.task.id, p.id, err)
 	}
-	session, err := goasync.Await(ctx, func(resolve func(ExecSession), reject func(string, bool)) goasync.CancelHandle {
-		started = true
-		return p.task.runtime.host.ExecAsync(
+	var session ExecSession
+	if err = ctx.Err(); err != nil {
+		closeAll(stdio)
+	} else {
+		session, err = p.task.runtime.host.Exec(
+			ctx,
 			p.task.container,
 			request,
 			int64(stdio[0]),
 			int64(stdio[1]),
 			int64(stdio[2]),
 			execListener{p},
-			&execSessionCompletion{resolve: resolve, reject: reject},
 		)
-	})
+	}
 	if err != nil {
 		if pty != nil {
 			pty.close()

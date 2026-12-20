@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	eventstypes "github.com/containerd/containerd/api/events"
@@ -596,9 +595,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	if !t.beginDelete() {
 		return nil, fmt.Errorf("task %s: %w", taskID, errdefs.ErrNotFound)
 	}
-	if err := goasync.AwaitVoid(ctx, func(cb goasync.VoidCompletion) goasync.CancelHandle {
-		return rt.host.DeleteAsync(t.container, cb)
-	}); err != nil {
+	if err := rt.host.Delete(ctx, t.container); err != nil {
 		t.abortDelete()
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}

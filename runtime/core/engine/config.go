@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/moby/sys/atomicwriter"
 	"golang.org/x/sys/unix"
 )
@@ -17,37 +16,42 @@ func (d *Daemon) SocketPath() string {
 	return d.socketPath
 }
 
-// ReadConfigAsync resolves with the current daemon.json contents.
-func (d *Daemon) ReadConfigAsync(cb goasync.StringCompletion) goasync.CancelHandle {
-	return goasync.RunString(cb, func(context.Context) (string, error) {
-		raw, err := os.ReadFile(d.configFile)
-		if err != nil {
-			return "", fmt.Errorf("engine: reading %s: %w", d.configFile, err)
-		}
-		return string(raw), nil
-	})
+// ReadConfig returns the current daemon.json contents.
+func (d *Daemon) ReadConfig(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(d.configFile)
+	if err != nil {
+		return "", fmt.Errorf("engine: reading %s: %w", d.configFile, err)
+	}
+	return string(raw), nil
 }
 
-// UpdateConfigAsync validates raw as a JSON object, atomically replaces
+// UpdateConfig validates raw as a JSON object, atomically replaces
 // daemon.json, and sends SIGHUP to this process so dockerd live-reloads
 // reloadable settings such as registry-mirrors and insecure-registries.
-func (d *Daemon) UpdateConfigAsync(raw string, cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		d.configMu.Lock()
-		defer d.configMu.Unlock()
-		if err := writeDaemonConfigAtomically(d.configFile, raw); err != nil {
-			return err
-		}
-		select {
-		case <-d.done:
-			return errors.New("engine: dockerd has stopped")
-		default:
-		}
-		if err := unix.Kill(os.Getpid(), unix.SIGHUP); err != nil {
-			return fmt.Errorf("engine: signaling config reload: %w", err)
-		}
-		return nil
-	})
+func (d *Daemon) UpdateConfig(ctx context.Context, raw string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d.configMu.Lock()
+	defer d.configMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := writeDaemonConfigAtomically(d.configFile, raw); err != nil {
+		return err
+	}
+	select {
+	case <-d.done:
+		return errors.New("engine: dockerd has stopped")
+	default:
+	}
+	if err := unix.Kill(os.Getpid(), unix.SIGHUP); err != nil {
+		return fmt.Errorf("engine: signaling config reload: %w", err)
+	}
+	return nil
 }
 
 func writeDaemonConfigAtomically(configFile, raw string) error {

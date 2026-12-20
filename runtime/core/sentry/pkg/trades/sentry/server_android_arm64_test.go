@@ -3,6 +3,7 @@
 package sentry
 
 import (
+	"context"
 	"flag"
 	"os"
 	"testing"
@@ -11,8 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// gomobile redirects stdout/stderr to asynchronous logcat pipes during init.
-// The standalone device test explicitly requests a synchronous result file.
+// The standalone device test can direct its output to a synchronous result file.
 var resultPath = flag.String("asl-test-output", "", "standalone device test output file")
 
 func TestMain(m *testing.M) {
@@ -66,7 +66,7 @@ func assertReceivedFDsClosed(t *testing.T, fds []int) {
 func TestRejectedStartClosesIncomingStdio(t *testing.T) {
 	for _, service := range []*Sentry{{stopping: true}, {starting: true}, {runtime: &boot.Runtime{}}} {
 		fds := receivedFDs(t, 3)
-		if err := service.start(int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		if err := service.Start(context.Background(), int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
 			t.Fatal("拒绝的 Start 意外成功")
 		}
 		assertReceivedFDsClosed(t, fds)
@@ -76,7 +76,7 @@ func TestRejectedStartClosesIncomingStdio(t *testing.T) {
 func TestExecBeforeStartOrInvalidRequestClosesIncomingStdio(t *testing.T) {
 	for _, service := range []*Sentry{{}, {runtime: &boot.Runtime{}}} {
 		fds := receivedFDs(t, 3)
-		if _, err := service.exec("", []byte{0xff}, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		if _, err := service.Exec(context.Background(), "", []byte{0xff}, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
 			t.Fatal("无效 Exec 意外成功")
 		}
 		assertReceivedFDsClosed(t, fds)
@@ -86,11 +86,34 @@ func TestExecBeforeStartOrInvalidRequestClosesIncomingStdio(t *testing.T) {
 func TestRejectedStartSubcontainerClosesIncomingStdio(t *testing.T) {
 	for _, service := range []*Sentry{{}, {runtime: &boot.Runtime{}}} {
 		fds := receivedFDs(t, 3)
-		if err := service.startSubcontainer("sub", int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		if err := service.StartSubcontainer(context.Background(), "sub", int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
 			t.Fatal("无效 StartSubcontainer 意外成功")
 		}
 		assertReceivedFDsClosed(t, fds)
 	}
+}
+
+func TestCanceledCallsCloseIncomingStdio(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	service := &Sentry{}
+	fds := receivedFDs(t, 3)
+	if err := service.Start(canceled, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		t.Fatal("已取消的 Start 意外成功")
+	}
+	assertReceivedFDsClosed(t, fds)
+
+	fds = receivedFDs(t, 3)
+	if _, err := service.Exec(canceled, "", nil, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		t.Fatal("已取消的 Exec 意外成功")
+	}
+	assertReceivedFDsClosed(t, fds)
+
+	fds = receivedFDs(t, 3)
+	if err := service.StartSubcontainer(canceled, "sub", int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		t.Fatal("已取消的 StartSubcontainer 意外成功")
+	}
+	assertReceivedFDsClosed(t, fds)
 }
 
 func TestDetachedStdioReadsEOFAndDiscardsOutput(t *testing.T) {

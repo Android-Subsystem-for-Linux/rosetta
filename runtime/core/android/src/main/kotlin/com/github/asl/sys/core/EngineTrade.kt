@@ -10,12 +10,7 @@ import com.github.asl.process.Trade
 import com.github.asl.process.TradeFactory
 import com.github.asl.process.TradeLaunchPolicy
 import com.github.asl.sys.core.engine.gobind.engine.Daemon
-import com.github.asl.sys.core.engine.gobind.engine.probeRegistry
-import com.github.asl.sys.core.engine.gobind.engine.readConfig
 import com.github.asl.sys.core.engine.gobind.engine.start
-import com.github.asl.sys.core.engine.gobind.engine.stop
-import com.github.asl.sys.core.engine.gobind.engine.toGobind
-import com.github.asl.sys.core.engine.gobind.engine.updateConfig
 import com.google.auto.service.AutoService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,7 +75,7 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
                 applicationContext.dataDir.path,
                 "${applicationContext.packageName}.docker",
                 PLATFORMS,
-                containers.toGobind(scope),
+                containers,
             )
         } catch (error: Throwable) {
             daemonReady.completeExceptionally(error)

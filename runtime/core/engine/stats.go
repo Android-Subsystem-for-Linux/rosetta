@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	statsv2 "github.com/containerd/cgroups/v3/cgroup2/stats"
 	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
@@ -42,9 +41,7 @@ func specLimits(spec *specs.Spec) limits {
 // Stats returns the cgroup v2 metrics of the container, as runc's shim does
 // on a cgroup v2 host, from the Sentry's sample.
 func (t *task) Stats(ctx context.Context) (*types.Any, error) {
-	encoded, err := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
-		return t.runtime.host.StatsAsync(t.container, cb)
-	})
+	encoded, err := t.runtime.host.Stats(ctx, t.container)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: stats: %w", t.id, err)
 	}
@@ -66,9 +63,7 @@ func (t *task) Stats(ctx context.Context) (*types.Any, error) {
 // is a google.protobuf.Struct with the "ps -ef" columns, which docker top
 // shows on android, see the moby fork.
 func (t *task) Pids(ctx context.Context) ([]runtime.ProcessInfo, error) {
-	encoded, err := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
-		return t.runtime.host.ProcessesAsync(t.container, cb)
-	})
+	encoded, err := t.runtime.host.Processes(ctx, t.container)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: listing processes: %w", t.id, err)
 	}

@@ -182,7 +182,7 @@ func (s *Sentry) ListTrace() ([]byte, error) {
 	return proto.Marshal(result)
 }
 
-func (s *Sentry) TraceMetadata() (*StreamDescriptors, error) {
+func (s *Sentry) TraceMetadata() (StreamDescriptors, error) {
 	seccheck.Initialize()
 	return s.startStream(func(_ context.Context, out *bytestream.Writer) error {
 		text := bufio.NewWriterSize(out, bytestream.SlotBytes)
@@ -216,23 +216,23 @@ func traceFieldNames(fields []seccheck.FieldDesc) string {
 	return strings.Join(names, "|")
 }
 
-func (s *Sentry) StreamTrace() (*StreamDescriptors, error) {
+func (s *Sentry) StreamTrace() (StreamDescriptors, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkTraceState(); err != nil {
-		return nil, err
+		return StreamDescriptors{}, err
 	}
 	capture := s.trace
 	if capture == nil {
-		return nil, fmt.Errorf("sentry: 容器 %q 没有 remote trace sink", s.containerID)
+		return StreamDescriptors{}, fmt.Errorf("sentry: 容器 %q 没有 remote trace sink", s.containerID)
 	}
 	if capture.reading {
-		return nil, fmt.Errorf("sentry: 容器 %q 已有 trace 读者", s.containerID)
+		return StreamDescriptors{}, fmt.Errorf("sentry: 容器 %q 已有 trace 读者", s.containerID)
 	}
 	// The reader owns a duplicate so cancellation does not close the session's socket.
 	raw, err := unix.FcntlInt(uintptr(capture.socket.FD()), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return StreamDescriptors{}, err
 	}
 	reader := os.NewFile(uintptr(raw), "sentry-trace")
 	capture.reading = true

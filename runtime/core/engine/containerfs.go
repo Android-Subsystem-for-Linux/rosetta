@@ -10,7 +10,6 @@ import (
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/engine/internal/layer"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/errdefs"
@@ -161,9 +160,7 @@ func (f *containerFS) statRunning(ctx context.Context, taskID, p string) (*conta
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
-		return f.sentry.StatPathAsync(cid, p, cb)
-	})
+	encoded, err := f.sentry.StatPath(ctx, cid, p)
 	if err != nil {
 		return nil, err
 	}
@@ -208,14 +205,12 @@ func (f *containerFS) archiveRunning(ctx context.Context, taskID, p string, w io
 
 	errCh := make(chan error, 1)
 	go func() {
-		started := false
-		encoded, callErr := goasync.AwaitBytes(callCtx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
-			started = true
-			return f.sentry.ArchivePathAsync(cid, p, writeFD, cb)
-		})
-		if !started {
+		if err := callCtx.Err(); err != nil {
 			_ = unix.Close(int(writeFD))
+			errCh <- err
+			return
 		}
+		encoded, callErr := f.sentry.ArchivePath(callCtx, cid, p, writeFD)
 		if callErr != nil {
 			errCh <- callErr
 			return
@@ -276,18 +271,19 @@ func (f *containerFS) extractRunning(ctx context.Context, taskID, p string, opts
 		copyDone <- errors.Join(err, closeErr)
 	}()
 
-	started := false
-	encoded, callErr := goasync.AwaitBytes(ctx, func(cb goasync.BytesCompletion) goasync.CancelHandle {
-		started = true
-		return f.sentry.ExtractToDirAsync(cid, p, encodedOpts, readFD, cb)
-	})
-	if !started {
+	var (
+		encoded []byte
+		callErr error
+	)
+	if callErr = ctx.Err(); callErr != nil {
 		_ = unix.Close(int(readFD))
+	} else {
+		encoded, callErr = f.sentry.ExtractToDir(ctx, cid, p, encodedOpts, readFD)
 	}
-	// f.sentry.ExtractToDirAsync has closed its copy of readFD (and Sentry closed
-	// its copy), so an early error unblocks the writer goroutine with EPIPE,
-	// unless r itself is blocked. Select on ctx.Done so a stalled reader cannot
-	// hang cancellation.
+	// f.sentry.ExtractToDir (or the pre-canceled branch above) has closed readFD
+	// (and Sentry closed its copy), so an early error unblocks the writer goroutine
+	// with EPIPE, unless r itself is blocked. Select on ctx.Done so a stalled reader
+	// cannot hang cancellation.
 	var copyErr error
 	select {
 	case copyErr = <-copyDone:

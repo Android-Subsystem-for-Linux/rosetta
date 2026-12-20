@@ -17,10 +17,10 @@ import (
 
 var metricPrefix = regexp.MustCompile(`^(?:[a-zA-Z_:][a-zA-Z0-9_:]*)?$`)
 
-func (s *Sentry) MetricMetadata() (*StreamDescriptors, error) {
+func (s *Sentry) MetricMetadata() (StreamDescriptors, error) {
 	registration, err := metric.GetMetricRegistration()
 	if err != nil {
-		return nil, err
+		return StreamDescriptors{}, err
 	}
 	return s.startStream(func(ctx context.Context, out *bytestream.Writer) error {
 		text, err := (prototext.MarshalOptions{Multiline: true, EmitASCII: true}).Marshal(registration)
@@ -31,15 +31,15 @@ func (s *Sentry) MetricMetadata() (*StreamDescriptors, error) {
 	})
 }
 
-func (s *Sentry) ExportMetrics(prefix, filter string) (*StreamDescriptors, error) {
+func (s *Sentry) ExportMetrics(prefix, filter string) (StreamDescriptors, error) {
 	if !metricPrefix.MatchString(prefix) {
-		return nil, fmt.Errorf("sentry: 无效的 Prometheus 指标前缀 %q", prefix)
+		return StreamDescriptors{}, fmt.Errorf("sentry: 无效的 Prometheus 指标前缀 %q", prefix)
 	}
 	var opts metric.SnapshotOptions
 	if filter != "" {
 		re, err := regexp.Compile(filter)
 		if err != nil {
-			return nil, fmt.Errorf("sentry: 指标过滤 %q: %w", filter, err)
+			return StreamDescriptors{}, fmt.Errorf("sentry: 指标过滤 %q: %w", filter, err)
 		}
 		opts.Filter = func(m *prometheus.Metric) bool { return re.MatchString(m.Name) }
 	}

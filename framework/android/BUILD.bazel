@@ -26,6 +26,7 @@ kt_android_module(
     ],
     deps = [
         ":android_uniffi",
+        "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
@@ -68,6 +69,12 @@ java_test(
 java_test(
     name = "runtime_permission_registry_test",
     test_class = "com.github.asl.android.RuntimePermissionRegistryTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "system_cleaner_test",
+    test_class = "com.github.asl.android.SystemCleanerTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

@@ -21,7 +21,6 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tests/shim-device/hosted-tests/cmd",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        "//framework/gobind/goasync",
         "//runtime/core/sentry/pkg/hosted/host",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/trades/sentry",

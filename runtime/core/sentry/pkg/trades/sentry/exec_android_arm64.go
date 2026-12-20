@@ -3,7 +3,6 @@
 package sentry
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,35 +10,24 @@ import (
 	"strings"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/boot"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/runsc/specutils"
 )
 
-// ExecSessionCompletion receives the started ExecSession from Sentry.ExecAsync.
-type ExecSessionCompletion interface {
-	Resolve(value *ExecSession)
-	Reject(msg string, canceled bool)
-}
-
-// ExecAsync 在容器内起新进程;调用方经 ExecSession.WaitExitAsync 等待退出码。
-func (s *Sentry) ExecAsync(
+// Exec 在容器内起新进程;调用方经 ExecSession.WaitExit 等待退出码。
+func (s *Sentry) Exec(
+	ctx context.Context,
 	containerID string,
 	encoded []byte,
 	stdinFD, stdoutFD, stderrFD int64,
-	cb ExecSessionCompletion,
-) goasync.CancelHandle {
-	encodedCopy := bytes.Clone(encoded)
-	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (*ExecSession, error) {
-		return s.exec(containerID, encodedCopy, stdinFD, stdoutFD, stderrFD)
-	})
-}
-
-func (s *Sentry) exec(containerID string, encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
+) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	defer closeFDs(stdio)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	runtime, err := s.current()
 	if err != nil {
 		return nil, err
@@ -116,6 +104,8 @@ func (s *Sentry) execProcess(containerID string, request *hostedpb.ExecRequest) 
 }
 
 // ExecSession 是 IExecSession 的 Go 端。
+//
+//gobind:object
 type ExecSession struct {
 	handle   *boot.ExecHandle
 	done     chan struct{}
@@ -132,14 +122,12 @@ func (s *ExecSession) SignalForeground(signo int64) error {
 	return s.handle.SignalForeground(int32(signo))
 }
 
-// WaitExitAsync resolves with the exec process exit code once it terminates.
-func (s *ExecSession) WaitExitAsync(cb goasync.Int64Completion) goasync.CancelHandle {
-	return goasync.RunInt64(cb, func(ctx context.Context) (int64, error) {
-		select {
-		case <-s.done:
-			return int64(s.exitCode), nil
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		}
-	})
+// WaitExit resolves with the exec process exit code once it terminates.
+func (s *ExecSession) WaitExit(ctx context.Context) (int64, error) {
+	select {
+	case <-s.done:
+		return int64(s.exitCode), nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 }

@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/containerd/containerd/v2/core/remotes/docker/auth"
 )
 
@@ -49,23 +48,21 @@ type RegistryProbeStep struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-// ProbeRegistryAsync tests connectivity to target (a mirror URL or registry host)
+// ProbeRegistry tests connectivity to target (a mirror URL or registry host)
 // from the engine process using the same resolver and egress as image pulls.
 // Network and protocol failures are reported inside the returned JSON result;
-// invalid input or caller cancellation rejects the completion.
-func (d *Daemon) ProbeRegistryAsync(target string, cb goasync.StringCompletion) goasync.CancelHandle {
-	return goasync.RunString(cb, func(ctx context.Context) (string, error) {
-		insecure := loadInsecureRegistries(d.configFile)
-		res, err := probeRegistry(ctx, target, insecure, nil)
-		if err != nil {
-			return "", err
-		}
-		encoded, err := json.Marshal(res)
-		if err != nil {
-			return "", fmt.Errorf("engine: encoding probe result: %w", err)
-		}
-		return string(encoded), nil
-	})
+// invalid input or caller cancellation returns an error.
+func (d *Daemon) ProbeRegistry(ctx context.Context, target string) (string, error) {
+	insecure := loadInsecureRegistries(d.configFile)
+	res, err := probeRegistry(ctx, target, insecure, nil)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		return "", fmt.Errorf("engine: encoding probe result: %w", err)
+	}
+	return string(encoded), nil
 }
 
 func loadInsecureRegistries(configFile string) []string {

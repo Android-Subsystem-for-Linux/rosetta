@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 )
@@ -20,19 +19,17 @@ type session struct {
 	serial   uint64
 }
 
-func (s *session) SpawnExecutorAsync(_ int64, cb proxy.SpawnedExecutorCompletion) goasync.CancelHandle {
-	return goasync.Run(cb.Resolve, cb.Reject, func(context.Context) (proxy.SpawnedExecutor, error) {
-		s.mu.Lock()
-		s.serial++
-		id := fmt.Sprintf("test-executor-%d", s.serial)
-		peer := &spawnedPeer{
-			id:        id,
-			transport: newPacketTransport(s.ctx, s.peer),
-		}
-		s.children = append(s.children, peer)
-		s.mu.Unlock()
-		return peer, nil
-	})
+func (s *session) SpawnExecutor(_ context.Context, _ int64) (proxy.SpawnedExecutor, error) {
+	s.mu.Lock()
+	s.serial++
+	id := fmt.Sprintf("test-executor-%d", s.serial)
+	peer := &spawnedPeer{
+		id:        id,
+		transport: newPacketTransport(s.ctx, s.peer),
+	}
+	s.children = append(s.children, peer)
+	s.mu.Unlock()
+	return peer, nil
 }
 
 func (*session) openTransport(executor proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error) {
@@ -43,10 +40,8 @@ func (*session) openTransport(executor proxy.SpawnedExecutor) (hostedhost.Execut
 	return peer.transport, nil
 }
 
-func (*session) EnsureSingletonAsync(tradeKey string, cb goasync.VoidCompletion) goasync.CancelHandle {
-	return goasync.RunVoid(cb, func(context.Context) error {
-		return fmt.Errorf("hosted-tests: singleton trade %q unsupported in standalone probe", tradeKey)
-	})
+func (*session) EnsureSingleton(_ context.Context, tradeKey string) error {
+	return fmt.Errorf("hosted-tests: singleton trade %q unsupported in standalone probe", tradeKey)
 }
 
 func (s *session) ContainerExited(code int64) { s.exited <- code }

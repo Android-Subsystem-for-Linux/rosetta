@@ -3,24 +3,6 @@ package com.github.asl.sys.core
 import android.os.ParcelFileDescriptor
 import com.github.asl.android.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryState
-import com.github.asl.sys.core.sentry.gobind.sentry.archivePath
-import com.github.asl.sys.core.sentry.gobind.sentry.checkpoint
-import com.github.asl.sys.core.sentry.gobind.sentry.connect
-import com.github.asl.sys.core.sentry.gobind.sentry.createSubcontainer
-import com.github.asl.sys.core.sentry.gobind.sentry.destroySubcontainer
-import com.github.asl.sys.core.sentry.gobind.sentry.exec
-import com.github.asl.sys.core.sentry.gobind.sentry.extractToDir
-import com.github.asl.sys.core.sentry.gobind.sentry.memoryUsage
-import com.github.asl.sys.core.sentry.gobind.sentry.pause
-import com.github.asl.sys.core.sentry.gobind.sentry.processes
-import com.github.asl.sys.core.sentry.gobind.sentry.restore
-import com.github.asl.sys.core.sentry.gobind.sentry.resume
-import com.github.asl.sys.core.sentry.gobind.sentry.start
-import com.github.asl.sys.core.sentry.gobind.sentry.startSubcontainer
-import com.github.asl.sys.core.sentry.gobind.sentry.statPath
-import com.github.asl.sys.core.sentry.gobind.sentry.stats
-import com.github.asl.sys.core.sentry.gobind.sentry.waitExit
-import com.github.asl.sys.core.sentry.gobind.sentry.waitSubcontainer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -116,7 +98,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
 
     override fun state(): SentryState = trade.currentState()
 
-    override fun executorUsage(): ByteArray = trade.requireNative().executorUsage() ?: EMPTY_BYTES
+    override fun executorUsage(): ByteArray = trade.requireNative().executorUsage()
 
     override suspend fun processes(containerId: String): ByteArray =
         trade.requireNative().processes(containerId)
@@ -169,8 +151,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         trade.requireNative().deleteTrace(name)
     }
 
-    override fun listTrace(): ByteArray = // gomobile delivers a zero-byte Protobuf slice as null.
-        trade.requireNative().listTrace() ?: EMPTY_BYTES
+    override fun listTrace(): ByteArray = trade.requireNative().listTrace()
 
     override fun traceMetadata(): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().traceMetadata())
@@ -178,10 +159,10 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
     override fun streamTrace(): SharedReadableChannel =
         trade.adoptStream(trade.requireNative().streamTrace())
 
-    override fun cpuFeatures(): ByteArray = trade.requireNative().cpuFeatures() ?: EMPTY_BYTES
+    override fun cpuFeatures(): ByteArray = trade.requireNative().cpuFeatures()
 
     override fun syscallCompatibility(os: String, arch: String): ByteArray =
-        trade.requireNative().syscallCompatibility(os, arch) ?: EMPTY_BYTES
+        trade.requireNative().syscallCompatibility(os, arch)
 
     override fun setLogLevel(level: Int) {
         trade.requireNative().setLogLevel(level.toLong())
@@ -311,9 +292,5 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
 
     private fun closeStdio(files: Array<ParcelFileDescriptor?>) {
         files.forEach { runCatching { it?.close() }.onFailure {} }
-    }
-
-    private companion object {
-        val EMPTY_BYTES = ByteArray(0)
     }
 }

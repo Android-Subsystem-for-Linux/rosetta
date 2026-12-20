@@ -26,7 +26,6 @@ go_library(
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/proto:hosted_go",
-            "//framework/gobind/goasync",
             "//framework/logcat",
             "//framework/netstack/netring",
             "//framework/proctitle",

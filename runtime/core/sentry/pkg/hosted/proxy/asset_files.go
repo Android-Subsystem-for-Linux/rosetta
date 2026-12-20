@@ -1,10 +1,13 @@
 // Package proxy contains the process-local interfaces implemented by Android.
 package proxy
 
-import "github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
+import "context"
 
+// AssetFiles opens APK assets as mappable host FDs.
+//
+//gobind:export
 type AssetFiles interface {
-	// OpenAssetFDAsync transfers a readable, mappable FD with offset zero, or a
+	// OpenAssetFD transfers a readable, mappable FD with offset zero, or a
 	// negative errno when the asset cannot be served that way.
-	OpenAssetFDAsync(name string, cb goasync.Int64Completion) goasync.CancelHandle
+	OpenAssetFD(ctx context.Context, name string) (int64, error)
 }
