@@ -58,7 +58,6 @@ class TpmTrade(arguments: TpmArguments, environment: EmployeeEnvironment) :
         val target = TpmPaths.persistentTarget(applicationContext.dataDir, arguments)
         val store = EncryptedTpmStateStore(target)
         store.prepareKeys()
-        socketFile.parentFile?.mkdirs()
         val opened = NativeTpmSession.open(socketFile.absolutePath, store)
         try {
             currentCoroutineContext().ensureActive()

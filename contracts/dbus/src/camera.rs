@@ -6,8 +6,6 @@
     reason = "D-Bus method and signal signatures flatten wire fields per contract"
 )]
 
-use std::sync::Arc;
-
 use zbus::{OwnedFd as ZbusOwnedFd, object_server::SignalEmitter};
 
 pub const CAMERA_OBJECT_PATH: &str = "/dev/asl/Camera";
@@ -81,25 +79,11 @@ pub trait CameraService: Send + Sync + 'static {
     async fn stop_stream(&self) -> crate::Result<()>;
 }
 
-/// Thin `zbus` interface adapter delegating to [`CameraService`].
-/// Also generates [`CameraProxy`] and exports introspection XML for `dbus-codegen-go`.
-pub struct CameraInterface(Option<Arc<dyn CameraService>>);
-
-impl CameraInterface {
-    pub fn new(service: Arc<dyn CameraService>) -> Self {
-        Self(Some(service))
-    }
-
-    pub(crate) fn introspect_stub() -> Self {
-        Self(None)
-    }
-
-    fn svc(&self) -> &dyn CameraService {
-        self.0
-            .as_deref()
-            .expect("CameraInterface introspect stub invoked at runtime")
-    }
-}
+crate::define_service_interface!(
+    /// Thin `zbus` interface adapter delegating to [`CameraService`].
+    /// Also generates [`CameraProxy`] and exports introspection XML for `dbus-codegen-go`.
+    CameraInterface => CameraService
+);
 
 #[zbus::interface(
     name = "dev.asl.Camera1",

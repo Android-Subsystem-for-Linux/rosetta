@@ -8,7 +8,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -65,7 +65,6 @@ struct GattServerInner {
     peer_addr: String,
     attrs: HashMap<u16, AttrMeta>,
     write_cmd_tx: mpsc::Sender<WriteCmdItem>,
-    queued_write_cmds: AtomicUsize,
     cache: Mutex<BridgeCache>,
     closed: AtomicBool,
     reactor_objs: Mutex<Option<ReactorServer>>,
@@ -118,7 +117,7 @@ impl GattServerBridge {
             }
         }
 
-        let (write_cmd_tx, write_cmd_rx) = mpsc::channel(WRITE_CMD_QUEUE_DEPTH + 4);
+        let (write_cmd_tx, write_cmd_rx) = mpsc::channel(WRITE_CMD_QUEUE_DEPTH);
         let inner = Arc::new(GattServerInner {
             poster: poster.clone(),
             rt: rt.clone(),
@@ -128,7 +127,6 @@ impl GattServerBridge {
             peer_addr: format_bdaddr(params.peer_bdaddr),
             attrs,
             write_cmd_tx,
-            queued_write_cmds: AtomicUsize::new(0),
             cache: Mutex::new(BridgeCache {
                 read_handle: 0,
                 read_value: None,
@@ -350,17 +348,14 @@ unsafe extern "C" fn on_db_write(
     if opcode == sys::BT_ATT_OP_WRITE_CMD as u8 && !meta.is_cccd {
         // SAFETY: Valid `attrib` and `id` passed by BlueZ `gatt_db`.
         unsafe { sys::gatt_db_attribute_write_result(attrib, id, 0) };
-        let queued = inner.queued_write_cmds.fetch_add(1, Ordering::AcqRel);
-        if queued >= WRITE_CMD_QUEUE_DEPTH
-            || inner
-                .write_cmd_tx
-                .try_send(WriteCmdItem::Write {
-                    handle,
-                    value: data,
-                })
-                .is_err()
+        if inner
+            .write_cmd_tx
+            .try_send(WriteCmdItem::Write {
+                handle,
+                value: data,
+            })
+            .is_err()
         {
-            inner.queued_write_cmds.fetch_sub(1, Ordering::AcqRel);
             log::warn!(
                 "bluetooth: dropping write_cmd on conn={} handle={handle:#x}",
                 inner.conn_id
@@ -393,7 +388,6 @@ async fn run_write_cmd_worker(inner: Arc<GattServerInner>, mut rx: mpsc::Receive
     while let Some(item) = rx.recv().await {
         match item {
             WriteCmdItem::Write { handle, value } => {
-                inner.queued_write_cmds.fetch_sub(1, Ordering::AcqRel);
                 if inner.closed.load(Ordering::Acquire) {
                     continue;
                 }

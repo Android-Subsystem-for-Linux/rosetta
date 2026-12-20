@@ -40,16 +40,6 @@ impl BluetoothError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(target_os = "android", derive(uniffi::Record))]
-pub struct NativeBondedDevice {
-    pub address: String,
-    pub address_type: u8,
-    pub name: String,
-    pub class_of_device: u32,
-    pub uuids: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(target_os = "android", derive(uniffi::Record))]
 pub struct NativeAdapterInfo {
     pub address: String,
     pub name: String,
@@ -58,10 +48,8 @@ pub struct NativeAdapterInfo {
     pub permission_granted: bool,
     pub le_supported: bool,
     pub le_peripheral_supported: bool,
-    pub discovering: bool,
     pub discoverable: bool,
     pub class_of_device: u32,
-    pub bonded_devices: Vec<NativeBondedDevice>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,7 +79,6 @@ pub struct NativeGattCharacteristic {
     pub uuid: String,
     pub properties: u32,
     pub permissions: u32,
-    pub instance_id: u32,
     pub descriptors: Vec<NativeGattDescriptor>,
 }
 
@@ -102,7 +89,6 @@ pub struct NativeGattService {
     pub end_handle: u32,
     pub uuid: String,
     pub primary: bool,
-    pub instance_id: u32,
     pub characteristics: Vec<NativeGattCharacteristic>,
 }
 

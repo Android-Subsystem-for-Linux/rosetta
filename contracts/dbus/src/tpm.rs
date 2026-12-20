@@ -1,7 +1,5 @@
 //! Canonical `dev.asl.Tpm1` P2P D-Bus contract between Sentry `/dev/tpm*` and host `TpmTrade`.
 
-use std::sync::Arc;
-
 pub const TPM_OBJECT_PATH: &str = "/dev/asl/Tpm";
 pub const TPM_INTERFACE_NAME: &str = "dev.asl.Tpm1";
 
@@ -18,25 +16,11 @@ pub trait TpmService: Send + Sync + 'static {
     async fn restore(&self, blob: Vec<u8>) -> crate::Result<()>;
 }
 
-/// Thin `zbus` interface adapter delegating to [`TpmService`].
-/// Also generates [`TpmProxy`] and exports introspection XML for `dbus-codegen-go`.
-pub struct TpmInterface(Option<Arc<dyn TpmService>>);
-
-impl TpmInterface {
-    pub fn new(service: Arc<dyn TpmService>) -> Self {
-        Self(Some(service))
-    }
-
-    pub(crate) fn introspect_stub() -> Self {
-        Self(None)
-    }
-
-    fn svc(&self) -> &dyn TpmService {
-        self.0
-            .as_deref()
-            .expect("TpmInterface introspect stub invoked at runtime")
-    }
-}
+crate::define_service_interface!(
+    /// Thin `zbus` interface adapter delegating to [`TpmService`].
+    /// Also generates [`TpmProxy`] and exports introspection XML for `dbus-codegen-go`.
+    TpmInterface => TpmService
+);
 
 #[zbus::interface(
     name = "dev.asl.Tpm1",

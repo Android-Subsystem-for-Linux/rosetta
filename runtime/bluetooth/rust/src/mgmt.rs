@@ -283,22 +283,16 @@ async fn dispatch_controller(
         }
         MGMT_OP_SET_LOCAL_NAME => set_local_name(session, params),
         MGMT_OP_ADD_UUID | MGMT_OP_REMOVE_UUID => {
-            let Ok(u) = <[u8; 16]>::try_from(params.get(..16).unwrap_or_default()) else {
+            if params.len() < 16 {
                 return encode_status(opcode, 0, MGMT_STATUS_INVALID_PARAMS);
-            };
-            let mut st = lock_unpoison(&session.inner);
-            if opcode == MGMT_OP_ADD_UUID {
-                st.uuids.insert(u, params.get(16).copied().unwrap_or(0));
-            } else {
-                st.uuids.remove(&u);
             }
-            encode_complete(opcode, 0, &st.dev_class)
+            let dev_class = lock_unpoison(&session.inner).dev_class;
+            encode_complete(opcode, 0, &dev_class)
         }
         MGMT_OP_SET_APPEARANCE => {
             if params.len() < 2 {
                 return encode_status(opcode, 0, MGMT_STATUS_INVALID_PARAMS);
             }
-            lock_unpoison(&session.inner).appearance = u16::from_le_bytes([params[0], params[1]]);
             encode_complete(opcode, 0, &[])
         }
         MGMT_OP_LOAD_LINK_KEYS
@@ -482,12 +476,6 @@ async fn set_discovery(
     if enabled && res.is_err() {
         return encode_status(opcode, 0, MGMT_STATUS_NOT_POWERED);
     }
-    let mut st = lock_unpoison(&session.inner);
-    st.discovering = enabled;
-    if enabled {
-        st.discovery_mask = mask;
-    }
-    drop(st);
     session.broadcast_mgmt_critical(MGMT_EV_DISCOVERING, &[mask, u8::from(enabled)]);
     encode_complete(opcode, 0, &[mask])
 }

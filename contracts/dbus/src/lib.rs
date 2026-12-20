@@ -16,6 +16,34 @@ pub use errno::{
 
 use zbus::object_server::Interface;
 
+macro_rules! define_service_interface {
+    (
+        $(#[$meta:meta])*
+        $iface:ident => $service:ident
+    ) => {
+        $(#[$meta])*
+        pub struct $iface(Option<std::sync::Arc<dyn $service>>);
+
+        impl $iface {
+            pub fn new(service: std::sync::Arc<dyn $service>) -> Self {
+                Self(Some(service))
+            }
+
+            pub(crate) fn introspect_stub() -> Self {
+                Self(None)
+            }
+
+            fn svc(&self) -> &dyn $service {
+                self.0.as_deref().expect(concat!(
+                    stringify!($iface),
+                    " introspect stub invoked at runtime"
+                ))
+            }
+        }
+    };
+}
+pub(crate) use define_service_interface;
+
 /// Formats one or more `zbus` interfaces into a standard freedesktop `<node>` XML document.
 pub fn render_introspection_node(interfaces: &[&dyn Interface]) -> String {
     let mut xml = String::from(

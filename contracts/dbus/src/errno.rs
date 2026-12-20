@@ -53,10 +53,6 @@ impl ErrnoError {
         self.errno
     }
 
-    pub fn raw_errno(&self) -> i32 {
-        self.errno.into_raw()
-    }
-
     pub fn error_name(&self) -> &str {
         self.name.as_str()
     }

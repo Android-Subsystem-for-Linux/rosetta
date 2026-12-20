@@ -31,10 +31,9 @@ pub use android_api::NativeBluetoothSession;
 #[cfg(target_os = "android")]
 pub use types::{
     BluetoothError, BluetoothHost, NativeAdapterInfo, NativeAdvertiseData, NativeAdvertisingParams,
-    NativeBondedDevice, NativeDeviceFound, NativeGattCharacteristic, NativeGattDatabase,
-    NativeGattDescriptor, NativeGattReadResult, NativeGattServerRequest, NativeGattService,
-    NativeGattSessionInfo, NativeManufacturerDataEntry, NativeServiceDataEntry, NativeStreamHandle,
-    NativeStreamReady,
+    NativeDeviceFound, NativeGattCharacteristic, NativeGattDatabase, NativeGattDescriptor,
+    NativeGattReadResult, NativeGattServerRequest, NativeGattService, NativeGattSessionInfo,
+    NativeManufacturerDataEntry, NativeServiceDataEntry, NativeStreamHandle, NativeStreamReady,
 };
 
 #[cfg(target_os = "android")]
@@ -55,7 +54,7 @@ mod android_api {
     };
 
     static LOGGER_INIT: Once = Once::new();
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 
     fn init_logger() {
         LOGGER_INIT.call_once(|| {
@@ -68,19 +67,17 @@ mod android_api {
     }
 
     fn runtime() -> Result<&'static Runtime, BluetoothError> {
-        if let Some(rt) = RUNTIME.get() {
-            return Ok(rt);
-        }
-        let rt = Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("asl-bt-tokio")
-            .enable_all()
-            .build()
-            .map_err(|e| BluetoothError::failed(format!("tokio runtime: {e}")))?;
-        let _ = RUNTIME.set(rt);
         RUNTIME
-            .get()
-            .ok_or_else(|| BluetoothError::failed("tokio runtime unavailable"))
+            .get_or_init(|| {
+                Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("asl-bt-tokio")
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("tokio runtime: {e}"))
+            })
+            .as_ref()
+            .map_err(|e| BluetoothError::failed(e.as_str()))
     }
 
     #[derive(uniffi::Object)]
@@ -207,11 +204,6 @@ mod android_api {
                     mtu,
                 );
             }
-        }
-
-        pub fn active_session_count(&self) -> u32 {
-            self.current_server()
-                .map_or(0, |srv| srv.active_session_count())
         }
 
         /// Stops the P2P D-Bus server, reactor, and explicitly drops `Arc<dyn BluetoothHost>`

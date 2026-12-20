@@ -298,7 +298,6 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         private val bleAdvertising: BleAdvertisingManager,
         private val gattPeripheral: GattPeripheralManager,
         private val streamBridge: SocketStreamBridge,
-        private val sockFile: File,
         private val idleFlag: AtomicBoolean,
     ) {
         val isIdle: Boolean
@@ -315,7 +314,6 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             bleAdvertising.close()
             gattPeripheral.close()
             streamBridge.close()
-            withContext(Dispatchers.IO) { runCatching { sockFile.delete() }.onFailure {} }
         }
     }
 
@@ -364,20 +362,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         }
     }
 
-    private suspend fun startHost(): RunningHost {
-        val dir = socketDirectory(applicationContext)
-        val sock = socketFile(applicationContext)
-        withContext(Dispatchers.IO) {
-            check(dir.isDirectory || dir.mkdirs()) {
-                "Failed to create Bluetooth socket directory ${dir.absolutePath}"
-            }
-            if (sock.exists()) {
-                check(sock.delete()) {
-                    "Failed to remove stale Bluetooth socket ${sock.absolutePath}"
-                }
-            }
-        }
-
+    private fun startHost(): RunningHost {
         val hostJob = SupervisorJob(environment.scope.coroutineContext[Job])
         val scope = CoroutineScope(hostJob + Dispatchers.IO)
         var sessionRef: NativeBluetoothSession? = null
@@ -445,7 +430,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             },
         )
         val session = NativeBluetoothSession.open(
-            socketPath = sock.absolutePath,
+            socketPath = socketFile(applicationContext).absolutePath,
             initialAdapter = monitor.snapshot(),
             host = hostBridge,
         )
@@ -461,7 +446,6 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
             bleAdvertising = bleAdvertising,
             gattPeripheral = gattPeripheral,
             streamBridge = streamBridge,
-            sockFile = sock,
             idleFlag = idleFlag,
         )
     }

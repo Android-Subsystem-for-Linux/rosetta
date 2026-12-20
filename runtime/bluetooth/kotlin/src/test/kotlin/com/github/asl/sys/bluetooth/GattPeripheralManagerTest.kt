@@ -95,7 +95,6 @@ class GattPeripheralManagerTest {
                 endHandle = 4u,
                 uuid = uuid,
                 primary = true,
-                instanceId = 0u,
                 characteristics = emptyList(),
             ),
         ),

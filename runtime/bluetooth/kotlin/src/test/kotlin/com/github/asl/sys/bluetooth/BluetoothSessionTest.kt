@@ -97,7 +97,6 @@ class BluetoothSessionTest {
                     endHandle = 4u,
                     uuid = "0000180d-0000-1000-8000-00805f9b34fb",
                     primary = true,
-                    instanceId = 0u,
                     characteristics = emptyList(),
                 ),
             ),

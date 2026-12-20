@@ -73,14 +73,12 @@ impl BluetoothHost for MockHost {
                     end_handle: 0x0019,
                     uuid: "0000180f-0000-1000-8000-00805f9b34fb".to_owned(),
                     primary: true,
-                    instance_id: 0,
                     characteristics: vec![NativeGattCharacteristic {
                         declaration_handle: 0x0011,
                         value_handle: 0x0015,
                         uuid: "00002a19-0000-1000-8000-00805f9b34fb".to_owned(),
                         properties: 0x1E,
                         permissions: 0,
-                        instance_id: 0,
                         descriptors: vec![NativeGattDescriptor {
                             handle: 0x0018,
                             uuid: "00002902-0000-1000-8000-00805f9b34fb".to_owned(),
@@ -273,10 +271,8 @@ pub(crate) fn powered_adapter() -> NativeAdapterInfo {
         permission_granted: true,
         le_supported: true,
         le_peripheral_supported: true,
-        discovering: false,
         discoverable: false,
         class_of_device: 0x5A020C,
-        bonded_devices: Vec::new(),
     }
 }
 

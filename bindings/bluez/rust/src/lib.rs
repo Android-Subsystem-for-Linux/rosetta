@@ -36,8 +36,6 @@ pub enum BluezError {
     ReactorStopped,
     #[error("invalid UUID string: {0}")]
     InvalidUuid(String),
-    #[error("bluez operation failed: {0}")]
-    Failed(&'static str),
 }
 
 /// Parses a 4-, 8-, or 36-char Bluetooth UUID string into a BlueZ `bt_uuid_t`,

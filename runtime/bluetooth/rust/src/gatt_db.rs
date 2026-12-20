@@ -152,7 +152,6 @@ unsafe extern "C" fn collect_char(attrib: *mut sys::gatt_db_attribute, user_data
         uuid: format_bt_uuid(&uuid),
         properties: u32::from(props),
         permissions: perms,
-        instance_id: 0,
         descriptors: Vec::new(),
     };
     // SAFETY: Valid `attrib` and live `&mut ch`.
@@ -190,7 +189,6 @@ unsafe extern "C" fn collect_service(attrib: *mut sys::gatt_db_attribute, user_d
         end_handle: u32::from(end_h),
         uuid: uuid_str,
         primary,
-        instance_id: 0,
         characteristics: Vec::new(),
     };
     // SAFETY: Valid `attrib` and live `&mut svc`.

@@ -14,7 +14,6 @@ import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.github.asl.sys.bluetooth.bindings.NativeAdapterInfo
-import com.github.asl.sys.bluetooth.bindings.NativeBondedDevice
 import com.github.asl.sys.bluetooth.bindings.NativeDeviceFound
 import java.io.ByteArrayOutputStream
 import java.util.Locale
@@ -113,10 +112,8 @@ internal class AdapterMonitor(
                 permissionGranted = hasConnect && hasScan,
                 leSupported = leSupported,
                 lePeripheralSupported = false,
-                discovering = false,
                 discoverable = false,
                 classOfDevice = 0u,
-                bondedDevices = emptyList(),
             )
         }
 
@@ -132,20 +129,14 @@ internal class AdapterMonitor(
                 permissionGranted = false,
                 leSupported = leSupported,
                 lePeripheralSupported = peripheralSupported,
-                discovering = false,
                 discoverable = false,
                 classOfDevice = 0u,
-                bondedDevices = emptyList(),
             )
         }
 
         val adapterName =
             runCatching { bt.name }.getOrNull().orEmpty().ifBlank { DEFAULT_ADAPTER_NAME }
-        val discovering = hasScan && runCatching { bt.isDiscovering }.getOrDefault(false)
         val scanMode = runCatching { bt.scanMode }.getOrDefault(BluetoothAdapter.SCAN_MODE_NONE)
-        val bonded = runCatching { bt.bondedDevices.orEmpty() }
-            .getOrDefault(emptySet())
-            .map(::buildBondedDevice)
 
         return NativeAdapterInfo(
             address = address,
@@ -155,10 +146,8 @@ internal class AdapterMonitor(
             permissionGranted = hasScan,
             leSupported = leSupported,
             lePeripheralSupported = peripheralSupported,
-            discovering = discovering,
             discoverable = scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE,
             classOfDevice = 0u,
-            bondedDevices = bonded,
         )
     }
 
@@ -237,17 +226,6 @@ internal class AdapterMonitor(
 
     private fun extraDevice(intent: Intent): BluetoothDevice? =
         parcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-
-    @SuppressLint("MissingPermission") // Caller verified BLUETOOTH_CONNECT.
-    private fun buildBondedDevice(device: BluetoothDevice): NativeBondedDevice = NativeBondedDevice(
-        address = device.address.uppercase(Locale.US),
-        addressType = resolveAddressType(device),
-        name = runCatching { device.name }.getOrNull().orEmpty(),
-        classOfDevice = (runCatching { device.bluetoothClass?.deviceClass }.getOrNull() ?: 0)
-            .toUInt(),
-        uuids = runCatching { device.uuids?.map { it.uuid.toString() }.orEmpty() }
-            .getOrDefault(emptyList()),
-    )
 
     @SuppressLint("MissingPermission", "HardwareIds") // Fallback synthesizes valid local MAC.
     private fun resolveLocalAddress(bt: BluetoothAdapter?, hasConnect: Boolean): String {

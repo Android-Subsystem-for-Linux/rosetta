@@ -356,7 +356,6 @@ internal class GattClientManager(
                             uuid = ch.uuid.toString().lowercase(Locale.US),
                             properties = ch.properties.toUInt(),
                             permissions = ch.permissions.toUInt(),
-                            instanceId = ch.instanceId.toUInt(),
                             descriptors = outDescs,
                         ),
                     )
@@ -367,7 +366,6 @@ internal class GattClientManager(
                         endHandle = (nextHandle - 1).toUInt(),
                         uuid = svc.uuid.toString().lowercase(Locale.US),
                         primary = svc.type == BluetoothGattService.SERVICE_TYPE_PRIMARY,
-                        instanceId = svc.instanceId.toUInt(),
                         characteristics = outChars,
                     ),
                 )

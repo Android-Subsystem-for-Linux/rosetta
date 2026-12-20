@@ -108,11 +108,6 @@ impl ReactorPoster {
         })?;
         rx.recv().map_err(|_| BluezError::ReactorStopped)
     }
-
-    /// Waits until all previously posted tasks have executed on the reactor thread.
-    pub fn sync_barrier(&self) -> Result<(), BluezError> {
-        self.call_sync(|| ())
-    }
 }
 
 unsafe extern "C" fn run_posted_box(user_data: *mut c_void) {

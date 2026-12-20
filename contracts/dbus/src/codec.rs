@@ -6,8 +6,6 @@
     reason = "D-Bus method and signal signatures flatten wire fields per contract"
 )]
 
-use std::sync::Arc;
-
 use zbus::{OwnedFd as ZbusOwnedFd, object_server::SignalEmitter};
 
 pub const CODEC_OBJECT_PATH: &str = "/dev/asl/Codec";
@@ -190,25 +188,11 @@ pub trait CodecService: Send + Sync + 'static {
     async fn enc_destroy(&self) -> crate::Result<()>;
 }
 
-/// Thin `zbus` interface adapter delegating to [`CodecService`].
-/// Also generates [`CodecProxy`] and exports introspection XML for `dbus-codegen-go`.
-pub struct CodecInterface(Option<Arc<dyn CodecService>>);
-
-impl CodecInterface {
-    pub fn new(service: Arc<dyn CodecService>) -> Self {
-        Self(Some(service))
-    }
-
-    pub(crate) fn introspect_stub() -> Self {
-        Self(None)
-    }
-
-    fn svc(&self) -> &dyn CodecService {
-        self.0
-            .as_deref()
-            .expect("CodecInterface introspect stub invoked at runtime")
-    }
-}
+crate::define_service_interface!(
+    /// Thin `zbus` interface adapter delegating to [`CodecService`].
+    /// Also generates [`CodecProxy`] and exports introspection XML for `dbus-codegen-go`.
+    CodecInterface => CodecService
+);
 
 #[zbus::interface(
     name = "dev.asl.Codec1",

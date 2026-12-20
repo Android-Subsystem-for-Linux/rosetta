@@ -23,7 +23,6 @@ kt_android_module(
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
-    proguard_specs = ["consumer-rules.pro"],
     deps = [
         ":bluetooth_uniffi",
         "//contracts/parcel/process",

@@ -6,8 +6,6 @@
     reason = "D-Bus dev.asl.DisplayAgent1.ReportImeState wire signature and generated DisplayAgentProxy"
 )]
 
-use std::sync::Arc;
-
 use zbus::object_server::SignalEmitter;
 
 /// Default guest-visible path of the host `AgentBridge` Unix socket.
@@ -100,23 +98,7 @@ pub trait DisplayAgentService: Send + Sync + 'static {
 pub mod wire {
     use super::*;
 
-    pub struct DisplayAgentInterface(Option<Arc<dyn DisplayAgentService>>);
-
-    impl DisplayAgentInterface {
-        pub fn new(service: Arc<dyn DisplayAgentService>) -> Self {
-            Self(Some(service))
-        }
-
-        pub(crate) fn introspect_stub() -> Self {
-            Self(None)
-        }
-
-        fn svc(&self) -> &dyn DisplayAgentService {
-            self.0
-                .as_deref()
-                .expect("DisplayAgentInterface introspect stub invoked at runtime")
-        }
-    }
+    crate::define_service_interface!(DisplayAgentInterface => DisplayAgentService);
 
     #[zbus::interface(
         name = "dev.asl.DisplayAgent1",

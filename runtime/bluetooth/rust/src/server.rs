@@ -282,11 +282,6 @@ impl BluetoothServer {
     pub fn push_discovery_changed(&self, session_id: &str, discovering: bool, transport_mask: u32) {
         let mask = transport_mask as u8;
         self.for_matching_sessions(session_id, |s| {
-            {
-                let mut st = lock_unpoison(&s.inner);
-                st.discovering = discovering;
-                st.discovery_mask = mask;
-            }
             s.broadcast_mgmt_critical(MGMT_EV_DISCOVERING, &[mask, u8::from(discovering)]);
         });
     }

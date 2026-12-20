@@ -63,7 +63,7 @@ internal class GattPeripheralManager(
         fun close()
     }
 
-    data class WriteRequest(
+    class WriteRequest(
         val address: String,
         val addressType: UByte,
         val requestId: Int,
@@ -72,32 +72,7 @@ internal class GattPeripheralManager(
         val value: ByteArray,
         val preparedWrite: Boolean,
         val responseNeeded: Boolean,
-    ) {
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is WriteRequest) return false
-            return address == other.address &&
-                addressType == other.addressType &&
-                requestId == other.requestId &&
-                handle == other.handle &&
-                offset == other.offset &&
-                value.contentEquals(other.value) &&
-                preparedWrite == other.preparedWrite &&
-                responseNeeded == other.responseNeeded
-        }
-
-        override fun hashCode(): Int {
-            var result = address.hashCode()
-            result = 31 * result + addressType.hashCode()
-            result = 31 * result + requestId
-            result = 31 * result + (handle ?: 0)
-            result = 31 * result + offset
-            result = 31 * result + value.contentHashCode()
-            result = 31 * result + preparedWrite.hashCode()
-            result = 31 * result + responseNeeded.hashCode()
-            return result
-        }
-    }
+    )
 
     interface ServerCallbacks {
         fun onCentralConnectionChanged(address: String, addressType: UByte, connected: Boolean)

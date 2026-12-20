@@ -5,8 +5,6 @@
     reason = "D-Bus dev.asl.Bluetooth1.Connect wire signature and generated BluetoothProxy"
 )]
 
-use std::sync::Arc;
-
 use zbus::{OwnedFd as ZbusOwnedFd, object_server::SignalEmitter};
 
 pub const BLUETOOTH_OBJECT_PATH: &str = "/dev/asl/Bluetooth";
@@ -40,25 +38,11 @@ pub trait BluetoothService: Send + Sync + 'static {
     async fn accept(&self, token: u64) -> crate::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)>;
 }
 
-/// Thin `zbus` interface adapter delegating to [`BluetoothService`].
-/// Also generates [`BluetoothProxy`] and serves as the introspection XML source.
-pub struct BluetoothInterface(Option<Arc<dyn BluetoothService>>);
-
-impl BluetoothInterface {
-    pub fn new(service: Arc<dyn BluetoothService>) -> Self {
-        Self(Some(service))
-    }
-
-    pub(crate) fn introspect_stub() -> Self {
-        Self(None)
-    }
-
-    fn svc(&self) -> &dyn BluetoothService {
-        self.0
-            .as_deref()
-            .expect("BluetoothInterface introspect stub invoked at runtime")
-    }
-}
+crate::define_service_interface!(
+    /// Thin `zbus` interface adapter delegating to [`BluetoothService`].
+    /// Also generates [`BluetoothProxy`] and serves as the introspection XML source.
+    BluetoothInterface => BluetoothService
+);
 
 #[zbus::interface(
     name = "dev.asl.Bluetooth1",

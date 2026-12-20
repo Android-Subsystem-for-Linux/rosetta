@@ -56,8 +56,6 @@ object TpmPaths {
         )
     }
 
-    fun employeeName(containerId: String): String = "tpm:$containerId"
-
     private fun sha256Hex(input: String, numBytes: Int): String =
         MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray(Charsets.UTF_8))

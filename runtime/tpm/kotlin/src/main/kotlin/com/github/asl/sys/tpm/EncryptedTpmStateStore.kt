@@ -4,6 +4,7 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.core.util.AtomicFile
 import com.github.asl.foundation.KeyStoreEnvelope
+import com.github.asl.parcel.tpm.TpmArguments
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -55,7 +56,7 @@ internal class EncryptedTpmStateStore(
         }
 
     private fun blobFile(name: String): File {
-        require(isValidBlobName(name)) { "Invalid TPM NVRAM blob name: '$name'" }
+        require(TpmArguments.isValidStateName(name)) { "Invalid TPM NVRAM blob name: '$name'" }
         return File(target.stateDir, "$name.bin")
     }
 
@@ -72,17 +73,6 @@ internal class EncryptedTpmStateStore(
     }
 
     companion object {
-        private const val MAX_BLOB_NAME_LEN = 64
-
-        private fun isValidBlobName(name: String): Boolean {
-            if (name.isEmpty() || name.length > MAX_BLOB_NAME_LEN) return false
-            if (name == "." || name == "..") return false
-            return name.all { ch ->
-                ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
-                    ch == '.' || ch == '_' || ch == '-'
-            }
-        }
-
         private fun readAtomicOrNull(file: File): ByteArray? = try {
             AtomicFile(file).readFully()
         } catch (_: FileNotFoundException) {
