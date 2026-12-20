@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/godbus/dbus/v5"
 	specs "github.com/opencontainers/runtime-spec/specs-go"

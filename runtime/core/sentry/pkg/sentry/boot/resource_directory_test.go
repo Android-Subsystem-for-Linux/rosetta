@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -99,7 +100,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 	if r.opens != 1 {
 		t.Fatalf("OpenImageFD calls after New=%d, want 1", r.opens)
 	}
-	if _, err := os.Stat(assets.SourcePath(dataDir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(coreassets.SourcePath(dataDir)); !os.IsNotExist(err) {
 		t.Fatalf("host resource mountpoint exists: %v", err)
 	}
 	if err := runtime.Stage("resource-probe", bootProbeStdio(t)); err != nil {
@@ -116,7 +117,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 
 	for range 2 {
 		file, err := vfsObj.OpenAt(ctx, runtime.RootCreds,
-			decorFSProbePath(guest, assets.MountPath+"/example/new.dir/empty-extension"), &vfs.OpenOptions{})
+			decorFSProbePath(guest, coreassets.MountPath+"/example/new.dir/empty-extension"), &vfs.OpenOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +129,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		}
 	}
 
-	dir, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, assets.MountPath+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
+	dir, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, coreassets.MountPath+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,16 +153,16 @@ func TestArbitraryResourceImage(t *testing.T) {
 		}
 	}
 
-	toolStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, assets.MountPath+"/bin/tool"), &vfs.StatOptions{})
+	toolStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, coreassets.MountPath+"/bin/tool"), &vfs.StatOptions{})
 	if err != nil || toolStat.Mode != linux.ModeRegular|0o555 {
 		t.Fatalf("tool stat mode=%#o err=%v, want regular 0555", toolStat.Mode, err)
 	}
-	plainStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, assets.MountPath+"/bin/plain"), &vfs.StatOptions{})
+	plainStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, coreassets.MountPath+"/bin/plain"), &vfs.StatOptions{})
 	if err != nil || plainStat.Mode != linux.ModeRegular|0o444 {
 		t.Fatalf("plain stat mode=%#o err=%v, want regular 0444", plainStat.Mode, err)
 	}
 
-	aliasNoFollow := decorFSProbePath(guest, assets.MountPath+"/bin/tool-alias")
+	aliasNoFollow := decorFSProbePath(guest, coreassets.MountPath+"/bin/tool-alias")
 	aliasStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, aliasNoFollow, &vfs.StatOptions{})
 	if err != nil || aliasStat.Mode != linux.ModeSymlink|0o777 || aliasStat.Size != uint64(len("tool")) {
 		t.Fatalf("lstat tool-alias mode=%#o size=%d err=%v", aliasStat.Mode, aliasStat.Size, err)
@@ -171,7 +172,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatalf("readlink tool-alias=%q err=%v", target, err)
 	}
 
-	aliasFollow := decorFSProbePath(guest, assets.MountPath+"/bin/tool-alias")
+	aliasFollow := decorFSProbePath(guest, coreassets.MountPath+"/bin/tool-alias")
 	aliasFollow.FollowFinalSymlink = true
 	f, err := vfsObj.OpenAt(ctx, runtime.RootCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
@@ -184,7 +185,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatalf("read via symlink=%q n=%d err=%v", toolBuf, n, err)
 	}
 
-	nestedFollow := decorFSProbePath(guest, assets.MountPath+"/bin/nested")
+	nestedFollow := decorFSProbePath(guest, coreassets.MountPath+"/bin/nested")
 	nestedFollow.FollowFinalSymlink = true
 	f, err = vfsObj.OpenAt(ctx, runtime.RootCreds, nestedFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
@@ -200,7 +201,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatalf("writable open via symlink err=%v, want EROFS", err)
 	}
 
-	assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, assets.MountPath+"/empty")
+	assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, coreassets.MountPath+"/empty")
 
 	// Verify restoreResourceMount recovers a working disconnected mount from /mnt/asl.
 	restoredMount, err := restoreResourceMount(runtime.Kernel, runtime.RootCreds, runtime.rootMount)
@@ -217,7 +218,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 
 func TestResourceBindMount(t *testing.T) {
 	dataDir := t.TempDir()
-	initSource := filepath.Join(assets.SourcePath(dataDir), assets.InitResourcePath)
+	initSource := filepath.Join(coreassets.SourcePath(dataDir), coreassets.InitResourcePath)
 	bind := specs.Mount{
 		Type:        "bind",
 		Source:      initSource,
@@ -229,7 +230,7 @@ func TestResourceBindMount(t *testing.T) {
 		vfsObj := runtime.Kernel.VFS()
 		guestRoot := runtime.rootMount.Root(ctx)
 		defer guestRoot.DecRef(ctx)
-		srcStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guestRoot, assets.MountPath+"/"+assets.InitResourcePath), &vfs.StatOptions{})
+		srcStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guestRoot, coreassets.MountPath+"/"+coreassets.InitResourcePath), &vfs.StatOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -351,9 +352,9 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 			t.Fatalf("mkdir under read-only /mnt/asl/run err=%v, want EROFS", err)
 		}
 		for _, dirPath := range []string{
-			assets.PulseRunMount,
-			assets.DisplayRunMount,
-			assets.XDGRuntimeMount,
+			coreassets.PulseRunMount,
+			coreassets.DisplayRunMount,
+			coreassets.XDGRuntimeMount,
 		} {
 			assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, dirPath)
 		}
@@ -379,13 +380,13 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		tmpFile.DecRef(ctx)
 	},
 		specs.Mount{
-			Destination: assets.DisplayRunMount,
+			Destination: coreassets.DisplayRunMount,
 			Type:        "bind",
 			Source:      hostSockDir,
 			Options:     []string{"bind", "ro"},
 		},
 		specs.Mount{
-			Destination: assets.XDGRuntimeMount,
+			Destination: coreassets.XDGRuntimeMount,
 			Type:        "tmpfs",
 			Source:      "tmpfs",
 			Options:     []string{"nosuid", "nodev", "mode=0700"},

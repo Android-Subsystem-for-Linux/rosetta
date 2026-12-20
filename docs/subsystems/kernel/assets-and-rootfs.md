@@ -77,7 +77,7 @@ flowchart TB
 
 ### `Resources` 接口、AppFuse 单 FD 交付与回退
 
-`runtime/core/sentry/assets` 对外仅暴露单一方法 `OpenImageFD() (int, error)`，向 Sentry 交付偏移从 0 开始、可读且可共享映射的 `mnt.erofs` 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
+容器 `/mnt/asl` 挂载路径常量与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `runtime/core/assets`（供 `runtime/core/engine` 与 `runtime/core/sentry` 共用，避免引擎或其测试触发 EROFS 镜像构建与嵌入）；`runtime/core/sentry/assets` 负责 EROFS `Resources`/`ResourceManager` 与 standalone `mnt_erofs` 嵌入，对外仅暴露单一方法 `OpenImageFD() (int, error)`，向 Sentry 交付偏移从 0 开始、可读且可共享映射的 `mnt.erofs` 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
 
 ```mermaid
 sequenceDiagram

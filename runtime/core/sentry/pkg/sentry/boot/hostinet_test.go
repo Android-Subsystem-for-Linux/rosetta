@@ -10,8 +10,8 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/socket/hostinet"

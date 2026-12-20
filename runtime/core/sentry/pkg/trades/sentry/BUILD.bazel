@@ -4,6 +4,7 @@ go_library(
     name = "sentry",
     srcs = [
         "archive_android_arm64.go",
+        "boot_android_arm64.go",
         "capabilities_android_arm64.go",
         "connect_android_arm64.go",
         "exec_android_arm64.go",
@@ -25,14 +26,14 @@ go_library(
     deps = select({
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/proto:hosted_go",
+            "//framework/gobind/goasync",
+            "//framework/logcat",
+            "//framework/netstack/netring",
+            "//framework/proctitle",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/hosted/bytestream",
-            "//runtime/core/sentry/pkg/hosted/goasync",
             "//runtime/core/sentry/pkg/hosted/host",
-            "//runtime/core/sentry/pkg/hosted/netring",
             "//runtime/core/sentry/pkg/hosted/proxy",
-            "//runtime/core/sentry/pkg/logcat",
-            "//runtime/core/sentry/pkg/proctitle",
             "//runtime/core/sentry/pkg/sentry/boot",
             "//runtime/core/sentry/pkg/sentry/platform/asl",
             "@com_github_opencontainers_runtime_spec//specs-go",

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 )

@@ -89,7 +89,7 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 | `contracts/parcel/tpm` | `TpmArguments` 与 `TpmContainerCleaner` SPI 契约（`runtime/core/android` 仅依赖契约层，不耦合实现） |
 | `runtime/tpm/native`、`runtime/tpm/android` | `libasl.tpm.so`（Rust 会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmTrade`、`EncryptedTpmStateStore` 与 `TpmContainerCleanerImpl` |
 | `runtime/core/sentry/pkg/sentry/extensions/vtpm` | Sentry `/dev/tpm0`、`/dev/tpmrm0`、sysfs、`+stateify savable` 与热快照收发 |
-| `runtime/core/sentry/pkg/engine` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 事件清理转发 |
+| `runtime/core/engine` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 事件清理转发 |
 
 ## 安全边界
 

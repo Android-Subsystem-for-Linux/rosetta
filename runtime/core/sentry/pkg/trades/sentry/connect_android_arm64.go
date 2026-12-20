@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"golang.org/x/sys/unix"
 )
 

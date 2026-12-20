@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"

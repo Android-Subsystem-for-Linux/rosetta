@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "hosted",
@@ -16,4 +17,10 @@ go_test(
     srcs = ["wire_test.go"],
     embed = [":hosted"],
     target_compatible_with = ["@platforms//cpu:aarch64"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":hosted"],
 )

@@ -16,7 +16,7 @@ from sandboxexec.proto import sandbox_options_pb2
 
 from .io_util import DevToolsError, message_of
 
-# Must match core/pkg/sentry/gateway/config.go.
+# Must match framework/netstack/gateway/config.go.
 NETWORK_ANNOTATION = "dev.gvisor.flag.network"
 PORTS_ANNOTATION = "dev.asl.network.ports"
 

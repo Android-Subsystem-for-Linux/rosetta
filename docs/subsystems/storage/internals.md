@@ -137,7 +137,7 @@ flowchart TB
 
 ### 宿主侧调用方
 
-Sentry 之外准备和清理 guest 文件的组件（容器引擎镜像解层、层差异计算、快照/卷清理）复用同一套 `Host`/`HostFile` API：
+中立宿主存储与元数据引擎位于 **`framework/decorfs/`**（零 `gvisor.dev/*` 与 `stateify` 依赖，仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `framework/decorfs/internal/statx` 内化 Android API 29 `statx`/`fstatat` 兼容回退），由 `runtime/core/engine`（镜像解层、层差异计算、快照/卷清理）与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共同复用同一套 `Host`/`HostFile` API：
 
 | 入口 | 作用 |
 |---|---|
@@ -151,16 +151,22 @@ Sentry 之外准备和清理 guest 文件的组件（容器引擎镜像解层、
 
 ### 源码位置
 
-位于 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs/`：
+- **中立宿主存储与元数据引擎（`framework/decorfs/`，零 gVisor 依赖）**：
+
+| 文件 | 职责 |
+|---|---|
+| `store.go` / `metadata_{mapping,table}.go` / `state_page.go` / `scrub.go` | `AFS2` 状态页、`AFM2` 双副本桶表与压缩、Quick Scrub 与全量 `Scrub` |
+| `host_{create,file,locks,lookup,metadata,name,socket,state,sync}.go` / `links.go` / `dirent.go` / `fence*.{go,s}` | `Host`/`HostFile`、256 桶锁、无锁观察与读屏障、单步创建、快路径删除/改名/无 `unsafe` 目录枚举、宿主 UDS 绑定与连接、DAC 适配与 l2s |
+| `internal/statx/` | 内化的 Android API 29 `statx`/`fstatat` 兼容回退（`statx.go`、`statx_android_{cgo,nocgo}.go`、`statx_linux.go`） |
+
+- **薄 gVisor VFS 适配层（`runtime/core/sentry/pkg/sentry/fsimpl/decorfs/`）**：
 
 | 文件 | 职责 |
 |---|---|
 | `mount.go` / `vfs_fs.go` | 挂载选项（`Exclusive`/`ReadOnly`）、Kernel 共享实例与 VFS 生命周期 |
-| `dentry.go` / `inode*.go` / `host_inode.go` | 名称与 inode 身份、元数据与 `attrEpoch` 新鲜度、数据句柄与映射 |
+| `dentry.go` / `inode*.go` / `host_inode.go` | 名称与 inode 身份、元数据与 `attrEpoch` 新鲜度、数据句柄与映射（直接持有 `*decorfs.Host` / `*decorfs.HostFile`） |
 | `vfs_*.go` / `xattr_vfs.go` / `revalidate.go` | 路径解析、正/负 dentry 缓存、xattr 缓存、Shared 重验证与名字变更 |
-| `regular_*.go` / `handle.go` / `directory.go` / `special_file.go` | 普通数据 I/O、共享数据句柄、目录快照缓存、宿主流 |
-| `host_*.go` / `links.go` | 桶锁、无锁观察、单步创建、快路径删除/改名/枚举、命名管道非阻塞打开与 `POLLHUP` 感知（`host_named_pipe.go`）、DAC 适配与 l2s |
-| `store.go` / `metadata_*.go` / `state_page.go` / `scrub.go` | `AFS2` 状态页、`AFM2` 双副本桶表与压缩、Quick Scrub 与全量 `Scrub` |
+| `regular_*.go` / `handle.go` / `directory.go` / `special_file.go` / `host_named_pipe.go` | 普通数据 I/O、共享数据句柄、目录快照缓存、宿主流与命名管道非阻塞打开/`POLLHUP` 感知 |
 | `save_restore.go` / `restore_deleted.go` | checkpoint 的保存（自动剥离负 dentry）与恢复 |
 
 支持范围和限制见[使用与能力](overview.md)，实测对比见[宿主文件系统性能](../../results/filesystem.md)。

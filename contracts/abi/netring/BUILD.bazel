@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "netring",
@@ -11,4 +12,10 @@ go_test(
     name = "netring_test",
     srcs = ["wire_test.go"],
     embed = [":netring"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":netring"],
 )

@@ -3,7 +3,7 @@
 // Package xta64 defines the guest paths used by the runtime and its binfmt rule.
 package xta64
 
-import "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
+import "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 
 const (
 	ResourceDir    = "xta64"

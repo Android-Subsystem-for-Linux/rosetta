@@ -55,7 +55,8 @@ class TradeFactoryTest {
         )
         val after = File("/proc/self/maps").readText()
         for (name in listOf(
-            "libgojni.so",
+            "libasl.core.engine.so",
+            "libasl.core.sentry.so",
             "libasl.core.shim.so",
             "libasl.audio.so",
             "libasl.display.so",

@@ -49,7 +49,7 @@ func main() {
 	flag.BoolVar(&o.leaveRunning, "leave-running", false, "keep the container running after checkpoint")
 	flag.StringVar(&o.restore, "restore", "", "restore the container from this checkpoint directory instead of starting argv")
 	flag.Parse()
-	// sentry.Boot rewrites the OS argv buffer via proctitle.Set; detach parsed flags from it.
+	// sentry.BootWithTransport rewrites the OS argv buffer via proctitle.Set; detach parsed flags from it.
 	*output = strings.Clone(*output)
 	*profile = strings.Clone(*profile)
 	for _, field := range []*string{

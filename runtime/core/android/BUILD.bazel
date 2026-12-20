@@ -5,11 +5,19 @@ load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 package(default_visibility = ["//visibility:public"])
 
 gobind_android_library(
-    name = "core_gobind",
-    custom_package = "com.github.asl.sys.core.gobind",
-    proguard_spec = "//runtime/core/sentry:libgojni_proguard",
+    name = "engine_gobind",
+    custom_package = "com.github.asl.sys.core.engine.gobind",
+    proguard_spec = "//runtime/core/engine:libasl_core_engine_proguard",
     runtime_dep = "//framework/gobind",
-    src_dir = "//runtime/core/sentry:libgojni_java",
+    src_dir = "//runtime/core/engine:libasl_core_engine_java",
+)
+
+gobind_android_library(
+    name = "sentry_gobind",
+    custom_package = "com.github.asl.sys.core.sentry.gobind",
+    proguard_spec = "//runtime/core/sentry:libasl_core_sentry_proguard",
+    runtime_dep = "//framework/gobind",
+    src_dir = "//runtime/core/sentry:libasl_core_sentry_java",
 )
 
 uniffi_android_library(
@@ -36,7 +44,8 @@ kt_android_module(
         "//framework/process/runtime",
     ],
     deps = [
-        ":core_gobind",
+        ":engine_gobind",
+        ":sentry_gobind",
         ":shim_uniffi",
         "//contracts/parcel/display",
         "//contracts/parcel/hosted",

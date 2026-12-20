@@ -8,5 +8,5 @@ go_library(
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy",
     visibility = ["//visibility:public"],
-    deps = ["//runtime/core/sentry/pkg/hosted/goasync"],
+    deps = ["//framework/gobind/goasync"],
 )

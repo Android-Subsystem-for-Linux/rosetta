@@ -8,7 +8,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"

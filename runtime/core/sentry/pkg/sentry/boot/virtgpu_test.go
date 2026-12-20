@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"

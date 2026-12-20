@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev"
@@ -205,7 +206,7 @@ func registerV4L2Devices(vfsObj *vfs.VirtualFilesystem, cfg registerDeviceConfig
 
 var resourceImageCheckpointID = checkpoint.ResourceID{
 	ContainerName: "asl",
-	Path:          assets.ImageName,
+	Path:          coreassets.ImageName,
 }
 
 func mountResourceImage(k *kernel.Kernel, creds *auth.Credentials, resources assets.Resources) (*vfs.Mount, error) {
@@ -225,7 +226,7 @@ func mountResourceImage(k *kernel.Kernel, creds *auth.Credentials, resources ass
 			},
 		},
 	}
-	return k.VFS().MountDisconnected(k.SupervisorContext(), creds, assets.ImageName, erofs.Name, opts)
+	return k.VFS().MountDisconnected(k.SupervisorContext(), creds, coreassets.ImageName, erofs.Name, opts)
 }
 
 func restoreResourceMount(k *kernel.Kernel, creds *auth.Credentials, mns *vfs.MountNamespace) (*vfs.Mount, error) {
@@ -235,17 +236,17 @@ func restoreResourceMount(k *kernel.Kernel, creds *auth.Credentials, mns *vfs.Mo
 	vd, err := k.VFS().GetDentryAt(ctx, creds, &vfs.PathOperation{
 		Root:  mnsRoot,
 		Start: mnsRoot,
-		Path:  fspath.Parse(assets.MountPath),
+		Path:  fspath.Parse(coreassets.MountPath),
 	}, &vfs.GetDentryOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("boot: 恢复运行资源挂载 %q: %w", assets.MountPath, err)
+		return nil, fmt.Errorf("boot: 恢复运行资源挂载 %q: %w", coreassets.MountPath, err)
 	}
 	defer vd.DecRef(ctx)
 	return k.VFS().NewDisconnectedMount(vd.Mount().Filesystem(), vd.Dentry(), &vfs.MountOptions{ReadOnly: true}), nil
 }
 
 func (r *Runtime) isResourceSource(source string) bool {
-	root := assets.SourcePath(r.dataDir)
+	root := coreassets.SourcePath(r.dataDir)
 	clean := path.Clean(source)
 	return clean == root || strings.HasPrefix(clean, root+"/")
 }
@@ -254,7 +255,7 @@ func (r *Runtime) bindResource(namespace *vfs.MountNamespace, sourcePath, destin
 	if r.resourceMount == nil {
 		return fmt.Errorf("boot: 运行资源镜像未挂载")
 	}
-	root := assets.SourcePath(r.dataDir)
+	root := coreassets.SourcePath(r.dataDir)
 	clean := path.Clean(sourcePath)
 	rel := "/"
 	if clean != root {

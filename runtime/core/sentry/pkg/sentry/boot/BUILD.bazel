@@ -51,8 +51,10 @@ go_library(
         "@dev_gvisor_gvisor//pkg/sentry/control/controlapi",
     ] + select({
         "@io_bazel_rules_go//go/platform:android": [
+            "//framework/netstack/gateway",
+            "//framework/netstack/netring",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
-            "//runtime/core/sentry/pkg/hosted/netring",
             "//runtime/core/sentry/pkg/sentry/extensions/bluetooth",
             "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
             "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
@@ -62,7 +64,6 @@ go_library(
             "//runtime/core/sentry/pkg/sentry/extensions/virtgpu",
             "//runtime/core/sentry/pkg/sentry/extensions/vtpm",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
-            "//runtime/core/sentry/pkg/sentry/gateway",
             "@com_github_opencontainers_runtime_spec//specs-go",
             "@dev_gvisor_gvisor//pkg/abi/linux",
             "@dev_gvisor_gvisor//pkg/context",
@@ -136,8 +137,10 @@ go_library(
             "@org_golang_x_sys//unix",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
+            "//framework/netstack/gateway",
+            "//framework/netstack/netring",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
-            "//runtime/core/sentry/pkg/hosted/netring",
             "//runtime/core/sentry/pkg/sentry/extensions/bluetooth",
             "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev",
             "//runtime/core/sentry/pkg/sentry/extensions/ntsync",
@@ -147,7 +150,6 @@ go_library(
             "//runtime/core/sentry/pkg/sentry/extensions/virtgpu",
             "//runtime/core/sentry/pkg/sentry/extensions/vtpm",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
-            "//runtime/core/sentry/pkg/sentry/gateway",
             "@com_github_opencontainers_runtime_spec//specs-go",
             "@dev_gvisor_gvisor//pkg/abi/linux",
             "@dev_gvisor_gvisor//pkg/context",
@@ -310,7 +312,8 @@ go_test(
     deps = select({
         "@io_bazel_rules_go//go/platform:android": [
             "//contracts/abi/netring",
-            "//runtime/core/sentry/pkg/hosted/netring",
+            "//framework/netstack/gateway",
+            "//framework/netstack/netring",
             "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
             "@com_github_erofs_go_erofs//:go-erofs",
             "@com_github_godbus_dbus_v5//:dbus",
@@ -343,7 +346,8 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux": [
             "//contracts/abi/netring",
-            "//runtime/core/sentry/pkg/hosted/netring",
+            "//framework/netstack/gateway",
+            "//framework/netstack/netring",
             "//runtime/core/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",
             "@com_github_erofs_go_erofs//:go-erofs",
             "@com_github_godbus_dbus_v5//:dbus",
@@ -378,6 +382,7 @@ go_test(
     }) + select({
         "@io_bazel_rules_go//go/platform:android_386": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -394,6 +399,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:android_amd64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -410,6 +416,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:android_arm": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -426,6 +433,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -442,6 +450,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_386": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -458,6 +467,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_amd64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -474,6 +484,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_arm": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -490,6 +501,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_arm64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -506,6 +518,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_mips": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -522,6 +535,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_mips64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -538,6 +552,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_mips64le": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -554,6 +569,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_mipsle": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -570,6 +586,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_ppc64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -586,6 +603,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_ppc64le": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -602,6 +620,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_riscv64": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",
@@ -618,6 +637,7 @@ go_test(
         ],
         "@io_bazel_rules_go//go/platform:linux_s390x": [
             "//contracts/proto:hosted_go",
+            "//runtime/core/assets",
             "//runtime/core/sentry/assets",
             "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
             "@com_github_opencontainers_runtime_spec//specs-go",

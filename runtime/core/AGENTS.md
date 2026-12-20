@@ -1,6 +1,6 @@
 # runtime/core 的约定
 
-本文件是 `runtime/core/sentry/`（Go）、`framework/binder/`（通用协程 Binder RPC 框架）、`framework/process/`（通用多进程 Boss/Employee 框架）与 `runtime/core/android/`（Kotlin）的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)，执行端见 [runtime/core/shim/AGENTS.md](shim/AGENTS.md)。
+本文件是 `runtime/core/{assets,engine,sentry}/`（Go）、`framework/{decorfs,gobind,logcat,proctitle,netstack}/`（中立 Go/绑定基础设施）、`framework/binder/`（通用协程 Binder RPC 框架）、`framework/process/`（通用多进程 Boss/Employee 框架）与 `runtime/core/android/`（Kotlin）的模块规则，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。gVisor 分支本身的规则见 [3rdparty/AGENTS.md](../../3rdparty/AGENTS.md)，执行端见 [runtime/core/shim/AGENTS.md](shim/AGENTS.md)。
 
 ## `platform/asl` 执行平台
 
@@ -24,7 +24,7 @@
 | 跨进程契约 | `contracts/parcel/{process,hosted,display,tpm}`（`com.github.asl.parcel.*`） | 中立跨进程 Parcel 数据与启动参数：`EmployeeId`/`EmployeeLaunch`/`EmployeeRef`/`EmptyArgument`、`SentryState`/`SentryArguments`/`ExecutorArguments`、`DisplayArguments`/`DisplayState`、`TpmArguments`/`TpmContainerCleaner` |
 | 协程 Binder RPC | `framework/binder/{annotations,ksp,runtime}`（`com.github.asl.binder`） | `@BinderService`/`@Oneway` 注解、KSP2 生成器、单例回包路由 `BinderReplyRouter`、`BinderRpcClient`/`BinderRpcStub`、`BinderCallbackRegistry` 与 `DeathHandle` |
 | 进程与工种框架 | `framework/process/{annotations,ksp,runtime}`（`com.github.asl.process`，零 Protobuf 依赖） | `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、512 槽位 KSP 组件池、`EmployeeManager`、`EmployeeTree`、`EmployeeStore`、`BossDatabase`（`boss.db`）、`TradeFactoryRegistry`、`ServiceBinding`、`Trade`/`TradeFactory`/`TradeLaunchPolicy`/`EmployeeEnvironment` 及 `Boss`/`EmployeeControl`/`EmployeeHost` |
-| 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,bluetooth,camera,codec,display,tpm}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{android,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（需直接调原生库时另加 `//framework/compat/jna`） |
+| 核心与外挂工种 | `//runtime/core/android`（`com.github.asl.sys.core`）；`//runtime/{audio,bluetooth,camera,codec,display,tpm}/android` | 核心 `engine`/`sentry`/`executor` 工种与 Go/资产桥接；外挂可选工种只依赖 `//framework/{android,binder/runtime,process/runtime}` 与各自 `//contracts/parcel/*`（Go 工种另加 `//framework/gobind`，需直接调原生库时另加 `//framework/compat/jna`） |
 
   - **SPI 与 DI 接入**：所有工种通过 `@AutoService(TradeFactory::class)` 注册，由 `ApkServiceLoader` 发现并经 Hilt `ProcessModule` 以 `@Singleton TradeFactoryRegistry` 注入（不维护静态单例）；`EmployeeService` 作为 512 个 KSP 子类的基类使用 Hilt `@EntryPoint`（`EmployeeEntryPoint`）而非 `@AndroidEntryPoint`。
   - **命名与状态**：子 Employee 可携带全局唯一 `name` 供 `Boss.find` 查找，死亡时直接退役（仅顶层非持久化命名 Employee 保留 `DEAD` 退出码记录）；Trade 持有 Context、参数与作用域，业务可自行使用 DB，框架不强制 Room/DAO。
@@ -36,7 +36,7 @@
 
 ## 资源
 
-- assets 资源统一由 `runtime/core/sentry/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
+- 容器 `/mnt/asl` 挂载路径常量与 `SourcePath` 定义在零依赖、零 `embedsrcs` 的 `runtime/core/assets`（供 `engine` 与 `sentry` 共用）；EROFS 镜像载荷与 `Resources` 抽象/`ResourceManager` 由 `runtime/core/sentry/assets` 管理，业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
 - Go mobile 产品的 APK 资产读取与挂载：
   - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`opt/{audio,codec,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
   - **未修改上游 `fsimpl/erofs` 挂载**：Sentry 在 `boot.New` 调用 `Resources.OpenImageFD()` 获取偏移为 0 的镜像 FD，经未修改上游 gVisor `pkg/sentry/fsimpl/erofs` 构造只读断开挂载并挂入容器 `/mnt/asl/`（OCI 只读 bind 落在 `<dataDir>/assets/...` 时如 `--init` 直接从中派生子挂载）；`decorfs` 不承载 APK 资源挂载。
@@ -47,7 +47,7 @@
 
 ## 文件元数据
 
-- 宿主文件由 Sentry 进程内的 decorfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，稀疏 owner、guest xattr 与 l2s 计数由 decorfs 存在与 `files/` 同级的 `decorfs/`（`state` 页 + `buckets/000..255/`，`AFS2`/`AFM2` 最终一致性布局，不写跨步待办事务日志，由启动 Quick Scrub 与定期/崩溃后全量 `Scrub` 校准修复并回收死槽）。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
+- 宿主文件存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与内化 API 29 `statx`）由零 gVisor 依赖的 `framework/decorfs/` 唯一定义，供 `runtime/core/engine` 与 `runtime/core/sentry/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共用；宿主 FD 保存真实内容、inode、mode、大小和时间，稀疏 owner、guest xattr 与 l2s 计数存在与 `files/` 同级的 `decorfs/`（`state` 页 + `buckets/000..255/`，最终一致性布局，不写跨步待办事务日志，由启动 Quick Scrub 与定期/崩溃后全量 `Scrub` 校准修复并回收死槽）。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
 - 容器 rootfs 与 overlay 镜像层使用 `Exclusive` VFS 缓存（正/负 dentry、元数据、dirents 与 xattr，借每桶 `attrEpoch` 检测跨挂载变更）；OCI bind 挂载使用 `Shared` 重验证模式。
 - 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时仅在存在旧槽或非默认 owner 时才取子桶 EX 重置。宿主绕过 decorfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
 
@@ -59,8 +59,8 @@
 
 ## Go
 
-- `runtime/core/sentry`（Go 模块）与 `runtime/core/android`（合并了 shim 绑定的纯 Kotlin Android 壳）共同构成核心执行层；原生库（`libgojni.so`、`libasl.core.shim.so`）、Java/Kotlin 绑定与拍平资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`IExecutor` NDK Binder 客户端使用 `contracts/abi/executor/` 下的唯一 `IExecutor.aidl`（`package com.github.asl.abi.executor`）经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、Sentry 的 liblog 写入、进程显示名写入都属于这一类。
-- 跨 gomobile 边界的阻塞/I/O/可取消调用统一采用 `runtime/core/sentry/pkg/hosted/goasync` 模板接口（`*Async(..., cb *Completion) goasync.CancelHandle`）并由 `tools/gobind-bazel` 自动生成 Kotlin 协程绑定（`GoAsync.kt`、`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。遵守两条 gomobile 内存/映射铁律：① 所有 Java → Go 的 `[]byte` 入参（含 `*Async` 方法与 `BytesCompletion.Resolve`）均为 `modeTransient` 借用，跨返回边界传递前必须同步 `bytes.Clone`；② 跨 JNI 的 `CancelHandle` / `*Completion` 实现必须使用指针接收者以供 `seq.ToRefNum` 哈希索引。
+- 全仓 Go 代码收口于根 `go.mod` 单根 monorepo（仅 `tools/stateify/go.mod` 独立隔离），Go Protobuf 单源位于 `//contracts/proto:hosted_go`。核心执行层由 `runtime/core/assets`（纯路径常量）、`runtime/core/engine`（容器引擎工种，产出 `libasl.core.engine.so`，零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖）、`runtime/core/sentry`（容器内核工种，产出 `libasl.core.sentry.so`，零 Moby/BuildKit/Containerd 依赖）、`runtime/core/shim`（Rust 执行端，产出 `libasl.core.shim.so`）与 `runtime/core/android`（消费 `:engine_gobind`、`:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind` 的纯 Kotlin Android 壳）对称构成；原生库、Java/Kotlin 绑定与 EROFS 资产均由 Bazel 在同仓库依赖图中直接组装进 APK。`IExecutor` NDK Binder 客户端使用 `contracts/abi/executor/` 下的唯一 `IExecutor.aidl`（`package com.github.asl.abi.executor`）经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用；不要在 Kotlin 或 Java 里重写一遍再回传给 Go。设备 API 级别缓存、liblog 写入（`framework/logcat`）、进程显示名写入（`framework/proctitle`）都属于这一类。
+- 全 APK 共享唯一的 `//framework/gobind` 运行时（`go.Seq` 不依赖 Android `Context`，提供并发安全的 `Seq.load(libraryName)` 并由各工种包门面 `<clinit>` 自动触发；含 `go.Universe`、`go.error`、`go.GoException` 与 `GoAsync.kt`），通过 `//bazel/rules:gobind.bzl`（`gobind_runtime_java`、`gobind_native_library`、`gobind_android_library`）与 `tools/gobind-bazel` 支撑多 Go 工种按独立 `.so` 编译（受 Go `c-shared` 单进程单运行时约束，单进程终生只加载一个 Go 工种 `.so`）。跨 gobind 边界的阻塞/I/O/可取消调用统一采用 `framework/gobind/goasync` 模板接口（`*Async(..., cb *Completion) goasync.CancelHandle`）并由 `tools/gobind-bazel` 自动生成 Kotlin 协程绑定（`<Pkg>Async.kt`、`Suspend<Iface>.kt`）。遵守两条 gomobile 内存/映射铁律：① 所有 Java → Go 的 `[]byte` 入参（含 `*Async` 方法与 `BytesCompletion.Resolve`）均为 `modeTransient` 借用，跨返回边界传递前必须同步 `bytes.Clone`；② 跨 JNI 的 `CancelHandle` / `*Completion` 实现必须使用指针接收者以供 `seq.ToRefNum` 哈希索引。
 
 ## Kotlin
 

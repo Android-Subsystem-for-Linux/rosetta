@@ -30,7 +30,7 @@ unix.Statx(...) // → hostcompat.Statx(...)
 
 | 入口 / 原调用位置 | 集中处理 | 调用边界 |
 |---|---|---|
-| `Statx` / 树外 decorfs | FD 与路径属性兼容，转换真实 BasicStats，不伪造 btime | 根导入、属性刷新、Lookup 和路径重验证直接调用 |
+| `Statx` / 树外 `fsimpl/decorfs` | FD 与路径属性兼容，转换真实 BasicStats，不伪造 btime | `fsimpl/decorfs` VFS 适配层直接调用；零 gVisor 依赖的宿主存储引擎 `framework/decorfs` 在 `internal/statx` 内化同等 API 29 回退 |
 | `Statx` / host VFS | stdio、PTY 等独立宿主 FD 的属性兼容 | 保留 host.go 调用处的前缀替换 |
 | `Syscall6` / hostfd.iovecsReadWrite | `preadv2/pwritev2` 的零 flags 兼容；偏移为 -1 时用当前位置 I/O | 在既有 syscall 边界替换前缀，保留 hostfd 原优化；不复制 iovec 或新增缓冲 |
 | `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；只替换底层调用前缀 |
@@ -65,13 +65,13 @@ Android 的门禁：statx 从 API 30 起允许尝试，membarrier 从 API 29 起
 
 ```mermaid
 flowchart TB
-    Product["Android 产品与挂载测试"] --> DecorFS["树外 decorfs 原生 VFS"]
-    DecorFS --> Native["openat 与原生 FD 操作"] & Stat["pkg/hostcompat（Statx 等）"]
+    Product["Android 产品与挂载测试"] --> DecorFS["树外 fsimpl/decorfs VFS 适配层"]
+    DecorFS --> HostStore["framework/decorfs<br/>（openat / 宿主 FD / internal/statx）"] & Stat["pkg/hostcompat（Statx 等）"]
     Host["host VFS / stdio / PTY"] --> Stat
     Default["上游 Gofer 包（保持零定制，非产品路径）"] --> Original["上游 unix.Statx / unix.Openat2"]
 ```
 
-decorfs 直接调用宿主 FD 操作和 hostcompat，不使用 Connection、BackendFile 或 LISAFS。`runsc/fsgofer/lisafs.go` 与 `pkg/sentry/fsimpl/gofer` 保持上游，hostcompat 不提供 Openat2 包装；上游默认实现也不作为错误回退。
+`fsimpl/decorfs` 通过中立宿主引擎 `framework/decorfs`（内化 API 29 `statx` 以保持零 gVisor 依赖）与 `pkg/hostcompat` 直接执行宿主 FD 操作，不使用 Connection、BackendFile 或 LISAFS。`runsc/fsgofer/lisafs.go` 与 `pkg/sentry/fsimpl/gofer` 保持上游，hostcompat 不提供 Openat2 包装；上游默认实现也不作为错误回退。
 
 ## 其他宿主差异
 

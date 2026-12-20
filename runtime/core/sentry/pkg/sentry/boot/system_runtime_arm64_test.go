@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	goerofs "github.com/erofs/go-erofs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -27,7 +28,7 @@ func openPackagedEROFS(t *testing.T) (fs.FS, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := os.NewFile(uintptr(raw), assets.ImageName)
+	file := os.NewFile(uintptr(raw), coreassets.ImageName)
 	img, err := goerofs.Open(file)
 	if err != nil {
 		_ = file.Close()
@@ -136,7 +137,7 @@ func TestBox64NativeRuntime(t *testing.T) {
 	}
 	defer func() { _ = file.Close() }()
 	paths, err := file.DynString(elf.DT_RPATH)
-	wantRPATH := assets.GlibcLibraryPath + ":" + assets.OptMountPath + "/graphics/lib/xta64"
+	wantRPATH := coreassets.GlibcLibraryPath + ":" + coreassets.OptMountPath + "/graphics/lib/xta64"
 	if err != nil || len(paths) != 1 || paths[0] != wantRPATH {
 		t.Fatalf("native runtime path: %q err=%v, want [%q]", paths, err, wantRPATH)
 	}
@@ -145,7 +146,7 @@ func TestBox64NativeRuntime(t *testing.T) {
 			continue
 		}
 		value, err := io.ReadAll(program.Open())
-		if err != nil || strings.TrimRight(string(value), "\x00") != assets.GlibcLibraryPath+"/ld-linux-aarch64.so.1" {
+		if err != nil || strings.TrimRight(string(value), "\x00") != coreassets.GlibcLibraryPath+"/ld-linux-aarch64.so.1" {
 			t.Fatalf("interpreter: %q err=%v", value, err)
 		}
 	}

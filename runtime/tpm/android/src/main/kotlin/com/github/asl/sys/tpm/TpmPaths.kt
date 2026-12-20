@@ -9,7 +9,7 @@ import java.security.MessageDigest
  * Deterministic host socket, persistent encrypted NVRAM directory, and AndroidKeyStore alias
  * derivation shared by [TpmTrade] and [TpmContainerCleanerImpl].
  *
- * Socket path matches `runtime/core/sentry/pkg/engine/runtime.go`:
+ * Socket path matches `runtime/core/engine/runtime.go`:
  * `<dataDir>/run/tpm/<sha256(containerId)[0..16]>/tpm`.
  */
 object TpmPaths {

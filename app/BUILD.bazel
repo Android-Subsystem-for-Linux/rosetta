@@ -322,7 +322,8 @@ _NATIVE_LIBS = {
     "//runtime/display/client/native:libasl_display_client_so": "arm64-v8a/libasl.display.client.so",
     "//runtime/display/native:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
     "//runtime/display/native:asl_display_so": "arm64-v8a/libasl.display.so",
-    "//runtime/core/sentry:libgojni_so": "arm64-v8a/libgojni.so",
+    "//runtime/core/engine:libasl_core_engine_so": "arm64-v8a/libasl.core.engine.so",
+    "//runtime/core/sentry:libasl_core_sentry_so": "arm64-v8a/libasl.core.sentry.so",
     "//runtime/core/shim:libshim_so": "arm64-v8a/libasl.core.shim.so",
     "//runtime/tpm/native:libasl_tpm_so": "arm64-v8a/libasl.tpm.so",
 }

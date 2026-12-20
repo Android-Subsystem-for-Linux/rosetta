@@ -16,10 +16,10 @@ import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeHost
-import com.github.asl.sys.core.gobind.proxy.SpawnedExecutor
-import com.github.asl.sys.core.gobind.proxy.SuspendSentryHostProxy
-import com.github.asl.sys.core.gobind.proxy.SuspendSpawnedExecutor
-import com.github.asl.sys.core.gobind.proxy.toGobind
+import com.github.asl.sys.core.sentry.gobind.proxy.SpawnedExecutor
+import com.github.asl.sys.core.sentry.gobind.proxy.SuspendSentryHostProxy
+import com.github.asl.sys.core.sentry.gobind.proxy.SuspendSpawnedExecutor
+import com.github.asl.sys.core.sentry.gobind.proxy.toGobind
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope

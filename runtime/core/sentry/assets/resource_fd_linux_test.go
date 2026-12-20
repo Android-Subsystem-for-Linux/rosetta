@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/erofs"
 )
@@ -26,14 +27,14 @@ func TestResourceImageFDMemfd(t *testing.T) {
 	}
 	defer func() { _ = unix.Munmap(mapping) }()
 	if !bytes.Equal(mapping, packagedImage) {
-		t.Fatalf("%s mapped contents differ", ImageName)
+		t.Fatalf("%s mapped contents differ", coreassets.ImageName)
 	}
 
 	dupFD, err := unix.FcntlInt(uintptr(raw), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, err := erofs.OpenImage(os.NewFile(uintptr(dupFD), ImageName))
+	img, err := erofs.OpenImage(os.NewFile(uintptr(dupFD), coreassets.ImageName))
 	if err != nil {
 		t.Fatalf("gvisor erofs.OpenImage: %v", err)
 	}

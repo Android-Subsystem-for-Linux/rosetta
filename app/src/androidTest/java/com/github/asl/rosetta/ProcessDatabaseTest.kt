@@ -148,6 +148,13 @@ class ProcessDatabaseTest {
 
     private fun assertNoGoRuntime(pid: Int) {
         val maps = File("/proc/$pid/maps").readText()
-        assertFalse("Go runtime loaded into management/UI PID $pid", maps.contains("libgojni.so"))
+        assertFalse(
+            "Engine Go runtime loaded into management/UI PID $pid",
+            maps.contains("libasl.core.engine.so"),
+        )
+        assertFalse(
+            "Sentry Go runtime loaded into management/UI PID $pid",
+            maps.contains("libasl.core.sentry.so"),
+        )
     }
 }

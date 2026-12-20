@@ -45,15 +45,17 @@ go_library(
         "//runtime/core/sentry/pkg/hosted/proxy",
     ] + select({
         ":mobile_assets": [
-            "//runtime/core/sentry/pkg/hosted/goasync",
+            "//framework/gobind/goasync",
         ],
         "//conditions:default": [],
     }) + select({
         "@io_bazel_rules_go//go/platform:android": [
+            "//runtime/core/assets",
             "@dev_gvisor_gvisor//pkg/fd",
             "@org_golang_x_sys//unix",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
+            "//runtime/core/assets",
             "@dev_gvisor_gvisor//pkg/fd",
             "@org_golang_x_sys//unix",
         ],
@@ -72,10 +74,12 @@ go_test(
         "@com_github_erofs_go_erofs//:go-erofs",
     ] + select({
         "@io_bazel_rules_go//go/platform:android": [
+            "//runtime/core/assets",
             "@dev_gvisor_gvisor//pkg/erofs",
             "@org_golang_x_sys//unix",
         ],
         "@io_bazel_rules_go//go/platform:linux": [
+            "//runtime/core/assets",
             "@dev_gvisor_gvisor//pkg/erofs",
             "@org_golang_x_sys//unix",
         ],

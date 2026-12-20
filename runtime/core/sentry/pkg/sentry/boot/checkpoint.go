@@ -10,11 +10,12 @@ import (
 	"maps"
 	"os"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
+	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/vtpm"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -357,7 +358,7 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 	imgFD, err := resources.OpenImageFD()
 	if err != nil {
 		closeFDMap()
-		return fmt.Errorf("boot: 打开运行资源镜像 %q: %w", assets.ImageName, err)
+		return fmt.Errorf("boot: 打开运行资源镜像 %q: %w", coreassets.ImageName, err)
 	}
 	fdmap[resourceImageCheckpointID] = imgFD
 

@@ -8,7 +8,6 @@ package sentry
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,18 +17,15 @@ import (
 	"sync"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/goasync"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/goasync"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/hosted/proxy"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/logcat"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/proctitle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/boot"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/platform/asl"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
-	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
@@ -41,7 +37,7 @@ const (
 	metadataCapacity = "asl.logical-capacity"
 )
 
-// SentryCompletion receives the initialized Sentry from Bind.SentryBootAsync.
+// SentryCompletion receives the initialized Sentry from BootAsync.
 type SentryCompletion interface {
 	Resolve(value *Sentry)
 	Reject(msg string, canceled bool)
@@ -114,66 +110,6 @@ func detachStdio(stdio *[3]int) error {
 		}()
 	}
 	return nil
-}
-
-// Boot 是 attach 握手的首启语义:按 fixed OCI spec 与可选的 rootfs 挂载
-// (encoded Rootfs) 准备平台与文件源,容器进入 created;真正的内核引导
-// (boot.New/Stage/Start)在 Start 交付 stdio 时发生。
-func Boot(containerID, dataDir, specJSON string, rootfs []byte, process proxy.ProcessHost, apk proxy.AssetFiles) (*Sentry, error) {
-	return bootWithHost(containerID, dataDir, specJSON, rootfs, process, apk, hostedhost.New(process, apk))
-}
-
-// BootWithTransport 供脱离 Android Zygote 运行的独立 CLI 探针注入自定义执行端传输实现。
-func BootWithTransport(
-	containerID, dataDir, specJSON string,
-	rootfs []byte,
-	process proxy.ProcessHost,
-	apk proxy.AssetFiles,
-	openTransport func(proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error),
-) (*Sentry, error) {
-	return bootWithHost(
-		containerID, dataDir, specJSON, rootfs, process, apk,
-		hostedhost.NewWithTransport(process, apk, openTransport),
-	)
-}
-
-func bootWithHost(
-	containerID, dataDir, specJSON string,
-	rootfs []byte,
-	process proxy.ProcessHost,
-	apk proxy.AssetFiles,
-	host *hostedhost.Host,
-) (*Sentry, error) {
-	if err := proctitle.Set("runsc-sandbox"); err != nil {
-		androidLog.Write(logcat.Warn, fmt.Sprintf("the sentry keeps its component name: %v", err))
-	}
-	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || process == nil {
-		return nil, fmt.Errorf("sentry: 角色参数不完整")
-	}
-	var spec specs.Spec
-	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
-		return nil, fmt.Errorf("sentry: OCI spec: %w", err)
-	}
-	var mounts hostedpb.Rootfs
-	if err := proto.Unmarshal(rootfs, &mounts); err != nil {
-		return nil, fmt.Errorf("sentry: rootfs: %w", err)
-	}
-	srcs, err := boot.SourcesForSpec(&spec, &mounts)
-	if err != nil {
-		return nil, err
-	}
-	if apk != nil {
-		// Mounted APK resources must follow the current Boss after adoption.
-		apk = host
-	}
-	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
-	cpuid.Initialize()
-	done, finish := context.WithCancel(context.Background())
-	return &Sentry{
-		containerID: containerID, dataDir: dataDir,
-		spec: spec, sources: srcs, host: host, resources: assets.New(apk),
-		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
-	}, nil
 }
 
 // SwapHost reconnects the running Sentry to the Boss after adoption.

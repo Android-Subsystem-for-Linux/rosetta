@@ -3,61 +3,33 @@ load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
 
-# The excluded graphdrivers mount on the host, which an Android app cannot do.
-_LIBGOJNI_TAGS = [
-    "asl_mobile_assets",
-    "exclude_graphdriver_btrfs",
-    "exclude_graphdriver_fuseoverlayfs",
-    "exclude_graphdriver_overlay2",
-    "exclude_graphdriver_zfs",
-]
-
 gobind_native_library(
-    name = "libgojni",
+    name = "libasl_core_sentry",
     clinkopts = ["-lbinder_ndk"],
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
     ],
-    gotags = _LIBGOJNI_TAGS,
-    java_pkg = "com.github.asl.sys.core.gobind",
-    lib_name = "gojni",
+    gotags = ["asl_mobile_assets"],
+    java_pkg = "com.github.asl.sys.core.sentry.gobind",
+    lib_name = "asl.core.sentry",
     package_names = [
-        "bind",
         "goasync",
         "proxy",
         "sentry",
-        "engine",
     ],
-    x_defs = {
-        "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",
-        "github.com/moby/moby/v2/dockerversion.GitCommit": "{STABLE_MOBY_COMMIT}",
-        "github.com/moby/moby/v2/dockerversion.BuildTime": "{STABLE_MOBY_BUILD_TIME}",
-    },
     deps = [
-        "//runtime/core/sentry/bind",
-        "//runtime/core/sentry/pkg/engine",
-        "//runtime/core/sentry/pkg/hosted/goasync",
+        "//framework/gobind/goasync",
         "//runtime/core/sentry/pkg/hosted/proxy",
         "//runtime/core/sentry/pkg/trades/sentry",
     ],
 )
 
 _LINT_TARGETS = [
-    "//contracts/abi/hosted",
-    "//contracts/abi/netring",
     "//runtime/core/sentry/assets",
-    "//runtime/core/sentry/bind",
-    "//runtime/core/sentry/pkg/engine",
-    "//runtime/core/sentry/pkg/engine/internal/layer",
-    "//runtime/core/sentry/pkg/engine/internal/network",
     "//runtime/core/sentry/pkg/hosted/bytestream",
     "//runtime/core/sentry/pkg/hosted/files",
-    "//runtime/core/sentry/pkg/hosted/goasync",
     "//runtime/core/sentry/pkg/hosted/host",
-    "//runtime/core/sentry/pkg/hosted/netring",
     "//runtime/core/sentry/pkg/hosted/proxy",
-    "//runtime/core/sentry/pkg/logcat",
-    "//runtime/core/sentry/pkg/proctitle",
     "//runtime/core/sentry/pkg/trades/sentry",
     "//runtime/core/sentry/pkg/sentry/boot",
     "//runtime/core/sentry/pkg/sentry/extensions/binfmt",
@@ -71,7 +43,6 @@ _LINT_TARGETS = [
     "//runtime/core/sentry/pkg/sentry/extensions/vtpm",
     "//runtime/core/sentry/pkg/sentry/extensions/xta64",
     "//runtime/core/sentry/pkg/sentry/fsimpl/decorfs",
-    "//runtime/core/sentry/pkg/sentry/gateway",
     "//runtime/core/sentry/pkg/sentry/platform/asl",
 ]
 

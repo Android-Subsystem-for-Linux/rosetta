@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 /**
  * Deterministic short host socket directory for a container's display session.
- * Matches `runtime/core/sentry/pkg/engine/runtime.go`: `<dataDir>/run/display/<sha256(containerId)[0..16]>`
+ * Matches `runtime/core/engine/runtime.go`: `<dataDir>/run/display/<sha256(containerId)[0..16]>`
  * so `<dir>/gpu` and `<dir>/s/agent` stay well below Linux's 108-byte `sun_path` limit.
  */
 object DisplaySockets {

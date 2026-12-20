@@ -33,7 +33,7 @@ flowchart TB
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
-| `hostcompat: add Android/Linux host syscall compatibility` | 新包 `pkg/hostcompat`：statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退；树内调用点只替换包前缀 | 树外 decorfs 与必要树内调用点共用，见 [hostcompat](../subsystems/kernel/hostcompat.md) |
+| `hostcompat: add Android/Linux host syscall compatibility` | 新包 `pkg/hostcompat`：statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退；树内调用点只替换包前缀 | 树外 `fsimpl/decorfs` 与必要树内调用点共用（中立宿主引擎 `framework/decorfs` 内化 API 29 `statx` 保持零 gVisor 依赖），见 [hostcompat](../subsystems/kernel/hostcompat.md) |
 | `cpuid: read host auxv and cpuinfo on Android` | Android 读取 auxv 与 cpuinfo，向 guest 暴露 HWCAP（`/proc/self/auxv` 要求可转储，见 [Employee 生命周期](../subsystems/process/lifecycle.md#启动)） | 上游按 `GOOS != linux` 早退 |
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级 binfmt 接缝；procfs 提供 `/proc/sys/fs/binfmt_misc` 并保持永久为空 | 具体 binfmt 实现在树外；子用户命名空间挂 proc 依赖底层目录可见性 |
@@ -139,4 +139,4 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 
 1. 在 `moby` 以新 `docker-v*` tag 重放补丁，再按新 `moby/go.mod` 要求的版本分别重放 `buildkit`、`platforms` 与 `sys` 补丁。
 2. 在各 Go 子模块分别验证 `GOOS=linux` 与 `GOOS=android GOARCH=arm64 CGO_ENABLED=1` 双平台编译。
-3. 在主仓执行 `go mod tidy`、运行统一质量门与设备验收；旧分支头推成 `archive/*` tag 后同提交更新主仓子模块指针与锁文件。
+3. 按需更新仓库根 `go.mod` / `go.sum`（因 `.pb.go` 仅在 Bazel 输出树生成且 `tests/shim-device/*/overlay/*.go` 为叠加源码，禁止在仓库根裸跑 `go mod tidy`），运行统一质量门与设备验收；旧分支头推成 `archive/*` tag 后同提交更新主仓子模块指针与锁文件。

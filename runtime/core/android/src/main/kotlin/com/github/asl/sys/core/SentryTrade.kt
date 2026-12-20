@@ -21,13 +21,13 @@ import com.github.asl.process.TradeFactory
 import com.github.asl.proto.hosted.ContainerStatus
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
-import com.github.asl.sys.core.gobind.bind.sentryBoot
-import com.github.asl.sys.core.gobind.proxy.toGobind
-import com.github.asl.sys.core.gobind.sentry.Sentry_ as NativeSentry
-import com.github.asl.sys.core.gobind.sentry.StreamDescriptors
-import com.github.asl.sys.core.gobind.sentry.stop
-import com.github.asl.sys.core.gobind.sentry.trimIdleExecutors
-import com.github.asl.sys.core.gobind.sentry.waitDone
+import com.github.asl.sys.core.sentry.gobind.proxy.toGobind
+import com.github.asl.sys.core.sentry.gobind.sentry.Sentry_ as NativeSentry
+import com.github.asl.sys.core.sentry.gobind.sentry.StreamDescriptors
+import com.github.asl.sys.core.sentry.gobind.sentry.boot
+import com.github.asl.sys.core.sentry.gobind.sentry.stop
+import com.github.asl.sys.core.sentry.gobind.sentry.trimIdleExecutors
+import com.github.asl.sys.core.sentry.gobind.sentry.waitDone
 import com.google.auto.service.AutoService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -152,7 +152,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
             ensureAuxiliaryTrades(bossHost, spawnedAuxiliaryIds)
-            val runtime = sentryBoot(
+            val runtime = boot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,
                 arguments.specJson,

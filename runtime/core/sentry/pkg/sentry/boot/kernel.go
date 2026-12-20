@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
+	coreassets "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/internal/hostdev"
@@ -21,7 +23,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/virtgpu"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/extensions/vtpm"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/fsimpl/decorfs"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/sentry/pkg/sentry/gateway"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -465,7 +466,7 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 	}()
 	resourceMount, err := mountResourceImage(k, rootCreds, resources)
 	if err != nil {
-		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", assets.ImageName, err)
+		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", coreassets.ImageName, err)
 	}
 	r.resourceMount = resourceMount
 	installSystemFormats(reg.formats)
