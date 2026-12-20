@@ -8,7 +8,7 @@ gobind_android_library(
     name = "sentry_gobind",
     custom_package = "com.github.asl.sys.core.sentry.gobind",
     ir = "//runtime/core/sentry:libasl_core_sentry_ir",
-    runtime_dep = "//framework/gobind",
+    runtime_dep = "//framework/gobind/kotlin",
 )
 
 uniffi_android_library(
@@ -31,7 +31,7 @@ kt_android_module(
         "//contracts/parcel/hosted",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "//framework/process/runtime",
     ],
     deps = [
@@ -43,7 +43,7 @@ kt_android_module(
         "//contracts/parcel/tpm",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",

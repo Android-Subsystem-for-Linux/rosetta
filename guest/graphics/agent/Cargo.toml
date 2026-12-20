@@ -11,8 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-asl-dbus-contracts = { path = "../../../contracts/dbus" }
-asl-foundation = { path = "../../../framework/foundation/rs" }
+asl-dbus-contracts = { workspace = true }
+asl-foundation = { workspace = true }
 futures-core = "0.3"
 libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "thread"] }

@@ -1,0 +1,22 @@
+[package]
+name = "asl-ndk-compat"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_ndk_compat"
+
+[dependencies]
+libc = "0.2"
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+libloading = "0.9"
+ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
+rustix = { version = "1", features = ["thread"] }
+
+[build-dependencies]
+bindgen = "0.73"
+rust-build-support = { workspace = true, features = ["bindgen"] }

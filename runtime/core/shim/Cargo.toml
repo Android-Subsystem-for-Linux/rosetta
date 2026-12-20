@@ -12,12 +12,12 @@ emission = []
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-asl-abi-shim = { path = "../../../contracts/abi/rust/shim" }
+asl-abi-shim = { workspace = true }
 yaxpeax-x86 = { version = "=2.2.1", default-features = false, features = ["std", "behavior"] }
 thiserror = "2"
 # 执行端 Rust 库动态链接独立的 libmimalloc.so（本地动态 TLS，兼容 Android API 29+ dlopen）。
-asl-mimalloc = { path = "../../../framework/mimalloc" }
-asl-zstd = { path = "../../../framework/zstd" }
+asl-mimalloc = { workspace = true }
+asl-zstd = { workspace = true }
 yaxpeax-arm = "=0.5.0"
 yaxpeax-arch = "0.3"
 zerocopy = { version = "0.8", features = ["derive"] }

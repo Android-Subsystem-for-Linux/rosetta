@@ -257,8 +257,8 @@ class CPUBenchRunner:
         self.ws.push_android_libs(
             self.ctx,
             "android_release",
-            "//framework/mimalloc:libmimalloc_so",
-            "//framework/zstd:libzstd_so",
+            "//bindings/mimalloc:libmimalloc_so",
+            "//bindings/zstd:libzstd_so",
         )
         identity["driver"] = file_digest(driver)
         peers_map: dict[str, str] = identity["peers"]

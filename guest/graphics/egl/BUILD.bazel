@@ -69,7 +69,7 @@ rust_shared_library(
     deps = [
         ":build_script",
         "//contracts/abi/rust/kms:asl_abi_kms",
-        "//framework/foundation/rs:asl_foundation",
+        "//framework/foundation/rust/core:asl_foundation",
         "//guest/graphics/drm-uapi:asl_drm_uapi",
         "@crates//:cxx",
         "@crates//:libc",

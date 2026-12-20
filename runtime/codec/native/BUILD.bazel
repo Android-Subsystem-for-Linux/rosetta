@@ -22,8 +22,8 @@ _ANDROID_ARM64 = [
 _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
-    "//framework/foundation/rs:asl_foundation",
-    "//framework/libyuv:asl_libyuv",
+    "//framework/foundation/rust/core:asl_foundation",
+    "//bindings/libyuv:asl_libyuv",
     "//framework/media:asl_media",
     "@crates//:libc",
     "@crates//:rustix",
@@ -49,7 +49,7 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + [
-        "//framework/compat/ndk:asl_ndk_compat",
+        "//framework/ndk:asl_ndk_compat",
         "@crates//:android_logger",
         "@crates//:log",
         "@crates//:ndk",
@@ -66,7 +66,7 @@ android_elf_audit(
     elf = ":asl_codec",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
-        "//framework/libyuv:libyuv_so",
+        "//bindings/libyuv:libyuv_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

@@ -136,15 +136,12 @@ pub fn compile_proto(
     root_env_key: &str,
     default_root_rel: &str,
     default_proto_rel: &str,
-    workspace_depth: usize,
 ) {
     let manifest_dir = resolve_path(env_path("CARGO_MANIFEST_DIR"));
-    let mut workspace = manifest_dir.as_path();
-    for _ in 0..workspace_depth {
-        if let Some(parent) = workspace.parent() {
-            workspace = parent;
-        }
-    }
+    let workspace = manifest_dir
+        .ancestors()
+        .find(|dir| dir.join("Cargo.lock").is_file())
+        .unwrap_or(manifest_dir.as_path());
     println!("cargo:rerun-if-env-changed=PROTOC");
     println!("cargo:rerun-if-env-changed={root_env_key}");
     println!("cargo:rerun-if-env-changed={proto_env_key}");

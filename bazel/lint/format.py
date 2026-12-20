@@ -234,6 +234,7 @@ def main() -> int:
         [
             "bazel/overlays",
             "bazel/toolchains/smoke",
+            "bindings",
             "contracts",
             "framework",
             "guest",
@@ -253,10 +254,11 @@ def main() -> int:
         ws,
         [
             "bazel/toolchains/smoke",
-            "framework/bluez",
-            "framework/gobind/rt",
-            "framework/oboe",
-            "framework/pulseaudio",
+            "bindings/bluez",
+            "bindings/oboe",
+            "bindings/pulseaudio",
+            "framework/gobind/go",
+            "guest/codec/vaapi",
             "guest/graphics",
             "guest/xta64/interop",
             "runtime/core",

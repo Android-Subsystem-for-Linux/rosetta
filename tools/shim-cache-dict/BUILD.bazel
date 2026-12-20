@@ -14,7 +14,7 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",
     deps = [
-        "//framework/zstd:asl_zstd_dict",
+        "//bindings/zstd:asl_zstd_dict",
         "//runtime/core/shim",
         "@crates//:clap",
         "@crates//:goblin",

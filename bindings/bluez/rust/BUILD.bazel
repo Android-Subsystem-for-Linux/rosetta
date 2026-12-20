@@ -1,0 +1,104 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["bindings.h"],
+)
+
+_LINUX_OR_ANDROID = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+cc_header_files(
+    name = "bluez_header_files",
+    deps = ["@bluez//:bluez_shared_headers"],
+)
+
+cargo_build_script(
+    name = "bluez_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "BLUEZ_ANDROID_API": str(ANDROID_MIN_SDK),
+        "BLUEZ_BINDINGS_HEADER": "$(execpath bindings.h)",
+        "BLUEZ_MARKER": "$(execpath @bluez//:COPYING.LIB)",
+        "BLUEZ_SHIM_MARKER": "$(execpath //bindings/bluez/cpp:reactor_io.h)",
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "bindings.h",
+        ":bluez_header_files",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+        "//bindings/bluez/cpp:reactor_io.h",
+        "//bindings/bluez/cpp:shim_hdrs",
+        "@bluez//:COPYING.LIB",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
+)
+
+rust_library(
+    name = "asl_bluez",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_bluez",
+    edition = "2024",
+    link_deps = select({
+        "@platforms//os:android": ["//bindings/bluez/cpp:libbluez_shared_android_import"],
+        "//conditions:default": ["@bluez//:bluez_shared"],
+    }),
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [
+        ":bluez_build_script",
+        "@crates//:thiserror",
+        "@crates//:uuid",
+    ],
+)
+
+rust_test(
+    name = "asl_bluez_test",
+    crate = ":asl_bluez",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = [
+        "@crates//:libc",
+    ],
+)
+
+rust_clippy_test(
+    name = "bluez_clippy_host_test",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    targets = [
+        ":asl_bluez",
+        ":asl_bluez_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "bluez_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_bluez"],
+)

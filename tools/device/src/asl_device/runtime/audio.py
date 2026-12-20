@@ -29,7 +29,7 @@ def run_audio_oboe(
             lib_config="android_release",
             android_libs=(
                 "//bazel/toolchains/ndk:libc++_shared_so",
-                "//framework/oboe:liboboe_so",
+                "//bindings/oboe:liboboe_so",
             ),
             build_cmd=lambda ws: [
                 ws.path("audio-tests"),

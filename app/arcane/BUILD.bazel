@@ -1,5 +1,5 @@
 load("//bazel/rules:oci_image.bzl", "oci_image")
-load("//framework/compat/webview:rules.bzl", "webview_compat_dist")
+load("//tools/webview-compat:rules.bzl", "webview_compat_dist")
 load(":rules.bzl", "arcane_image")
 
 package(default_visibility = ["//visibility:public"])

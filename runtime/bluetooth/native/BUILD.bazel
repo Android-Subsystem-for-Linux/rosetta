@@ -27,9 +27,9 @@ _LINUX_OR_ANDROID = select({
 
 _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
-    "//framework/bluez:asl_bluez",
+    "//bindings/bluez/rust:asl_bluez",
     "//framework/dbus:asl_dbus",
-    "//framework/foundation/rs:asl_foundation",
+    "//framework/foundation/rust/core:asl_foundation",
     "@crates//:bytes",
     "@crates//:libc",
     "@crates//:log",
@@ -73,7 +73,7 @@ android_elf_audit(
     elf = ":asl_bluetooth",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
-        "//framework/bluez:libbluez_shared_so",
+        "//bindings/bluez/cpp:libbluez_shared_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

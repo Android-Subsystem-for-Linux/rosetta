@@ -20,7 +20,7 @@ kt_android_module(
         "//contracts/parcel/process",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "//framework/process/runtime",
         "//runtime/core/android",
         "@android_maven//:io_grpc_grpc_okhttp",

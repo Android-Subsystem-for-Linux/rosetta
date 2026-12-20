@@ -37,8 +37,8 @@ _KMS_DEPS = [
     "//contracts/abi/rust/kms:asl_abi_kms",
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
-    "//framework/foundation/rs:asl_foundation",
-    "//framework/libyuv:asl_libyuv",
+    "//framework/foundation/rust/core:asl_foundation",
+    "//bindings/libyuv:asl_libyuv",
     "//framework/media:asl_media",
     "@crates//:libc",
     "@crates//:log",
@@ -178,8 +178,8 @@ rust_shared_library(
     target_compatible_with = _ANDROID_ARM64,
     deps = _KMS_DEPS + [
         ":asl_display_build_script",
-        "//framework/adrenotools:asl_adrenotools",
-        "//framework/compat/ndk:asl_ndk_compat",
+        "//bindings/adrenotools:asl_adrenotools",
+        "//framework/ndk:asl_ndk_compat",
         "@crates//:android_logger",
         "@crates//:ash",
         "@crates//:magma-gpu",
@@ -195,7 +195,7 @@ android_elf_audit(
     elf = ":asl_display",
     extra_providers = [
         ":libgfxstream_backend_so",
-        "//framework/libyuv:libyuv_so",
+        "//bindings/libyuv:libyuv_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

@@ -9,13 +9,13 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-asl-foundation = { path = "../../../framework/foundation/rs" }
+asl-foundation = { workspace = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-asl-drm-uapi = { path = "../../graphics/drm-uapi" }
+asl-drm-uapi = { workspace = true }
 rustix = { version = "1", features = ["event", "fs", "mm"] }
 
 [build-dependencies]
 bindgen = "0.73"
-rust-build-support = { path = "../../../tools/rust-build-support", features = ["bindgen"] }
+rust-build-support = { workspace = true, features = ["bindgen"] }

@@ -1,0 +1,13 @@
+[package]
+name = "asl-pulseaudio"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_pulseaudio"
+
+[build-dependencies]
+bindgen = "0.73"
+rust-build-support = { workspace = true, features = ["bindgen"] }

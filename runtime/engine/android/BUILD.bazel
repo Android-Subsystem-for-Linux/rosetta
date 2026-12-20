@@ -7,7 +7,7 @@ gobind_android_library(
     name = "engine_gobind",
     custom_package = "com.github.asl.sys.engine.gobind",
     ir = "//runtime/engine/native:libasl_engine_ir",
-    runtime_dep = "//framework/gobind",
+    runtime_dep = "//framework/gobind/kotlin",
 )
 
 kt_android_module(
@@ -26,7 +26,7 @@ kt_android_module(
         "//contracts/parcel/tpm",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "//framework/process/runtime",
         "//runtime/core/android",
         "@android_maven//:androidx_annotation_annotation",

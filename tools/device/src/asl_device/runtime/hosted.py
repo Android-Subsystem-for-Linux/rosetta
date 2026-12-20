@@ -118,8 +118,8 @@ def _unpack_hosted(
         ws.push_android_libs(
             ctx,
             "android_release",
-            "//framework/mimalloc:libmimalloc_so",
-            "//framework/zstd:libzstd_so",
+            "//bindings/mimalloc:libmimalloc_so",
+            "//bindings/zstd:libzstd_so",
         )
         ws.adb.output(
             "shell",

@@ -197,7 +197,6 @@ dependencies = [
 name = "asl-bluez"
 version = "0.1.0"
 dependencies = [
- "asl-foundation",
  "bindgen",
  "libc",
  "rust-build-support",
@@ -404,7 +403,6 @@ dependencies = [
 name = "asl-libtpms"
 version = "0.1.0"
 dependencies = [
- "asl-foundation",
  "bindgen",
  "rust-build-support",
  "thiserror 2.0.21",

@@ -18,9 +18,9 @@ path = "tests/device/floating_test.rs"
 loader = []
 
 [dependencies]
-asl-abi-shim = { path = "../../contracts/abi/rust/shim" }
+asl-abi-shim = { workspace = true }
 libc = "0.2"
 
 [build-dependencies]
 bindgen = "0.73"
-rust-build-support = { path = "../../tools/rust-build-support", features = ["bindgen"] }
+rust-build-support = { workspace = true, features = ["bindgen"] }

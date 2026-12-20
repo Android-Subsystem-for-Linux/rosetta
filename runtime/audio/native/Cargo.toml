@@ -17,8 +17,8 @@ thiserror = { version = "2", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "sync"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-asl-oboe = { path = "../../../framework/oboe" }
-asl-pulseaudio = { path = "../../../framework/pulseaudio", optional = true }
+asl-oboe = { workspace = true }
+asl-pulseaudio = { workspace = true, optional = true }
 libc = { version = "0.2", optional = true }
 rustix = { version = "1", features = ["event"] }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }

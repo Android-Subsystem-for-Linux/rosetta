@@ -36,7 +36,7 @@ kt_android_module(
     deps = [
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "//framework/process/annotations",
         "//framework/startup/hilt",
         "@android_maven//:androidx_annotation_annotation",

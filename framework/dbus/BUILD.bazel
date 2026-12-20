@@ -16,7 +16,7 @@ rust_library(
     edition = "2024",
     deps = [
         "//contracts/dbus:asl_dbus_contracts",
-        "//framework/foundation/rs:asl_foundation",
+        "//framework/foundation/rust/core:asl_foundation",
         "@crates//:log",
         "@crates//:tokio",
         "@crates//:zbus",

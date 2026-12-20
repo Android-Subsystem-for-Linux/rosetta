@@ -1,0 +1,151 @@
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_shared_library")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:cc_headers.bzl", "cc_header_files")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+cc_shared_library(
+    name = "libcrypto_shared",
+    shared_lib_name = "libcrypto.so",
+    target_compatible_with = _ANDROID_ARM64,
+    user_link_flags = [
+        "-Wl,-soname,libcrypto.so",
+        "-Wl,-z,max-page-size=16384",
+    ],
+    deps = ["@openssl//:crypto"],
+)
+
+android_elf_audit(
+    name = "libcrypto_so",
+    elf = ":libcrypto_shared",
+    required_exports = [
+        "BN_new",
+        "EC_KEY_new",
+        "EVP_CIPHER_CTX_new",
+        "EVP_sha256",
+        "RAND_bytes",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_shared_library(
+    name = "libtpms_shared",
+    additional_linker_inputs = ["@libtpms//:src/libtpms.syms"],
+    dynamic_deps = [":libcrypto_shared"],
+    shared_lib_name = "libtpms.so",
+    target_compatible_with = _ANDROID_ARM64,
+    user_link_flags = [
+        "-Wl,-soname,libtpms.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,--version-script=$(execpath @libtpms//:src/libtpms.syms)",
+        "-Wl,--no-undefined",
+    ],
+    deps = ["@libtpms"],
+)
+
+android_elf_audit(
+    name = "libtpms_so",
+    elf = ":libtpms_shared",
+    extra_providers = [":libcrypto_so"],
+    required_exports = [
+        "TPMLIB_CancelCommand",
+        "TPMLIB_ChooseTPMVersion",
+        "TPMLIB_GetState",
+        "TPMLIB_GetVersion",
+        "TPMLIB_MainInit",
+        "TPMLIB_Process",
+        "TPMLIB_RegisterCallbacks",
+        "TPMLIB_SetState",
+        "TPMLIB_Terminate",
+        "TPMLIB_WasManufactured",
+        "TPM_Free",
+        "TPM_Malloc",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "libtpms_android_import",
+    shared_library = ":libtpms_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_header_files(
+    name = "libtpms_header_files",
+    deps = ["@libtpms//:libtpms_headers"],
+)
+
+cargo_build_script(
+    name = "libtpms_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "LIBTPMS_ANDROID_API": str(ANDROID_MIN_SDK),
+        "LIBTPMS_MARKER": "$(execpath @libtpms//:LICENSE)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        ":libtpms_header_files",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+        "@libtpms//:LICENSE",
+    ],
+    edition = "2024",
+    rundir = ".",
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
+)
+
+rust_library(
+    name = "asl_libtpms",
+    srcs = ["src/lib.rs"],
+    crate_name = "asl_libtpms",
+    edition = "2024",
+    link_deps = select({
+        "@platforms//os:android": [":libtpms_android_import"],
+        "//conditions:default": ["@libtpms//:libtpms"],
+    }),
+    deps = [
+        ":libtpms_build_script",
+        "@crates//:thiserror",
+    ],
+)
+
+rust_test(
+    name = "asl_libtpms_test",
+    crate = ":asl_libtpms",
+)
+
+rust_clippy_test(
+    name = "libtpms_clippy_host_test",
+    targets = [
+        ":asl_libtpms",
+        ":asl_libtpms_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "libtpms_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_libtpms"],
+)

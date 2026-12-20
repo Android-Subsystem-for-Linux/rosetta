@@ -25,13 +25,13 @@ android-display = [
 ]
 
 [dependencies]
-asl-abi-input = { path = "../../../contracts/abi/rust/input" }
-asl-abi-kms = { path = "../../../contracts/abi/rust/kms" }
-asl-dbus = { path = "../../../framework/dbus" }
-asl-dbus-contracts = { path = "../../../contracts/dbus" }
-asl-foundation = { path = "../../../framework/foundation/rs" }
-asl-libyuv = { path = "../../../framework/libyuv" }
-asl-media = { path = "../../../framework/media" }
+asl-abi-input = { workspace = true }
+asl-abi-kms = { workspace = true }
+asl-dbus = { workspace = true }
+asl-dbus-contracts = { workspace = true }
+asl-foundation = { workspace = true }
+asl-libyuv = { workspace = true }
+asl-media = { workspace = true }
 async-trait = "0.1"
 log = "0.4"
 thiserror = "2"
@@ -46,8 +46,8 @@ tokio = { version = "1", default-features = false, features = ["macros", "net", 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false, optional = true }
 ash = { version = "0.38", default-features = false, features = ["loaded"], optional = true }
-asl-adrenotools = { path = "../../../framework/adrenotools", optional = true }
-asl-ndk-compat = { path = "../../../framework/compat/ndk", optional = true }
+asl-adrenotools = { workspace = true, optional = true }
+asl-ndk-compat = { workspace = true, optional = true }
 magma-gpu = { version = "=0.1.91", optional = true }
 ndk = { version = "0.9", default-features = false, features = ["api-level-29", "media", "nativewindow"], optional = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = true }
@@ -58,4 +58,4 @@ futures-core = "0.3"
 
 [build-dependencies]
 bindgen = { version = "0.73", optional = true }
-rust-build-support = { path = "../../../tools/rust-build-support", features = ["bindgen"], optional = true }
+rust-build-support = { workspace = true, features = ["bindgen"], optional = true }

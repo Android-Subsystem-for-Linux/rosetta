@@ -1,0 +1,133 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_LINUX_OR_ANDROID = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_COMMON_DEPS = [
+    ":asl_foundation_jvm_build_script",
+    "//framework/foundation/rust/core:asl_foundation",
+    "@crates//:libc",
+    "@crates//:prost",
+    "@crates//:rustix",
+    "@crates//:thiserror",
+    "@crates//:uniffi",
+]
+
+_SRCS = glob(["src/**/*.rs"])
+
+cargo_build_script(
+    name = "asl_foundation_jvm_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
+        "ASL_STREAM_PROTO": "$(execpath //contracts/proto:asl/hosted/stream.proto)",
+        "ASL_PROTO_ROOT": "contracts/proto",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//contracts/proto:asl/hosted/stream.proto",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    tools = [
+        "//bazel/rules:protoc",
+    ],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_prost",
+    ],
+)
+
+rust_shared_library(
+    name = "asl_foundation_jvm",
+    srcs = _SRCS,
+    compile_data = ["Cargo.toml"],
+    crate_name = "asl_foundation_jvm",
+    edition = "2024",
+    rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.foundation.jvm.so",
+    ] + select({
+        "@platforms//os:android": ["-Clink-arg=-Wl,-z,defs"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = _COMMON_DEPS,
+)
+
+android_elf_audit(
+    name = "libasl_foundation_jvm_so",
+    out = "libasl.foundation.jvm.so",
+    elf = ":asl_foundation_jvm",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+copy_file(
+    name = "asl_foundation_jvm_host_so",
+    src = ":asl_foundation_jvm",
+    out = "host/libasl.foundation.jvm.so",
+    allow_symlink = True,
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libasl_foundation_jvm_so",
+    target_compatible_with = _ANDROID_ARM64,
+    visibility = ["//framework/foundation/kotlin:__pkg__"],
+)
+
+rust_library(
+    name = "asl_foundation_jvm_lib",
+    srcs = _SRCS,
+    compile_data = ["Cargo.toml"],
+    crate_name = "asl_foundation_jvm",
+    edition = "2024",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = _COMMON_DEPS,
+)
+
+rust_test(
+    name = "foundation_jvm_native_test",
+    crate = ":asl_foundation_jvm_lib",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+rust_clippy_test(
+    name = "foundation_jvm_clippy_host_test",
+    target_compatible_with = ["@platforms//os:linux"],
+    targets = [
+        ":asl_foundation_jvm_lib",
+        ":foundation_jvm_native_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "foundation_jvm_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_foundation_jvm"],
+)

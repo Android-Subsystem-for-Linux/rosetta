@@ -9,13 +9,13 @@ publish = false
 name = "asl_media"
 
 [dependencies]
-asl-foundation = { path = "../foundation/rs" }
+asl-foundation = { workspace = true }
 libc = "0.2"
 log = "0.4"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-asl-libyuv = { path = "../libyuv" }
-asl-ndk-compat = { path = "../compat/ndk" }
+asl-libyuv = { workspace = true }
+asl-ndk-compat = { workspace = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }

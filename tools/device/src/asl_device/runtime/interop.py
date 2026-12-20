@@ -28,8 +28,8 @@ def _run_interop(
             files=[PushFile(remote="peer", local=peer), PushFile(remote="probe", local=driver)],
             lib_config="android_release",
             android_libs=(
-                "//framework/mimalloc:libmimalloc_so",
-                "//framework/zstd:libzstd_so",
+                "//bindings/mimalloc:libmimalloc_so",
+                "//bindings/zstd:libzstd_so",
             ),
             build_cmd=lambda ws: [ws.path("probe"), *flags, ws.path("peer")],
             emission=emission,

@@ -100,8 +100,8 @@ cargo_build_script(
 _COMMON_DEPS = [
     ":shim_build_script",
     "//contracts/abi/rust/shim:asl_abi_shim",
-    "//framework/mimalloc:asl_mimalloc",
-    "//framework/zstd:asl_zstd",
+    "//bindings/mimalloc:asl_mimalloc",
+    "//bindings/zstd:asl_zstd",
     "@crates//:dynasmrt",
     "@crates//:foldhash",
     "@crates//:postcard",
@@ -166,8 +166,8 @@ android_elf_audit(
     elf = ":shim_so_raw",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
-        "//framework/mimalloc:libmimalloc_so",
-        "//framework/zstd:libzstd_so",
+        "//bindings/mimalloc:libmimalloc_so",
+        "//bindings/zstd:libzstd_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

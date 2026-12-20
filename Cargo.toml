@@ -1,45 +1,67 @@
 [workspace]
 members = [
-    "runtime/audio/native",
-    "runtime/bluetooth/native",
-    "runtime/camera/native",
-    "runtime/codec/native",
-    "runtime/display/client/native",
-    "runtime/display/native",
-    "runtime/core/shim",
-    "runtime/tpm/native",
+    "bindings/adrenotools",
+    "bindings/bluez/rust",
+    "bindings/game-activity",
+    "bindings/libtpms",
+    "bindings/libyuv",
+    "bindings/mimalloc",
+    "bindings/oboe",
+    "bindings/pulseaudio",
+    "bindings/zstd",
     "contracts/abi/rust/input",
     "contracts/abi/rust/kms",
     "contracts/abi/rust/shim",
     "contracts/dbus",
-    "framework/adrenotools",
-    "framework/bluez",
-    "framework/compat/ndk",
     "framework/dbus",
-    "framework/foundation/jvm/native",
-    "framework/foundation/rs",
-    "framework/game-activity",
-    "framework/libtpms",
-    "framework/libyuv",
+    "framework/foundation/rust/core",
+    "framework/foundation/rust/jvm",
     "framework/media",
-    "framework/mimalloc",
-    "framework/oboe",
-    "framework/pulseaudio",
-    "framework/zstd",
-    "tools/abi-codegen",
-    "tools/rust-build-support",
-    "tools/shim-cache-dict",
-    "tools/uniffi-bindgen",
-    "tools/xta64-bindings",
+    "framework/ndk",
     "guest/codec/vaapi",
     "guest/graphics/agent",
     "guest/graphics/drm-uapi",
     "guest/graphics/egl",
     "guest/graphics/gbm",
     "guest/xta64",
+    "runtime/audio/native",
+    "runtime/bluetooth/native",
+    "runtime/camera/native",
+    "runtime/codec/native",
+    "runtime/core/shim",
+    "runtime/display/client/native",
+    "runtime/display/native",
+    "runtime/tpm/native",
     "tests/graphics",
+    "tools/abi-codegen",
+    "tools/rust-build-support",
+    "tools/shim-cache-dict",
+    "tools/uniffi-bindgen",
+    "tools/xta64-bindings",
 ]
 resolver = "3"
+
+[workspace.dependencies]
+asl-abi-input = { path = "contracts/abi/rust/input" }
+asl-abi-kms = { path = "contracts/abi/rust/kms" }
+asl-abi-shim = { path = "contracts/abi/rust/shim" }
+asl-adrenotools = { path = "bindings/adrenotools" }
+asl-bluez = { path = "bindings/bluez/rust" }
+asl-dbus = { path = "framework/dbus" }
+asl-dbus-contracts = { path = "contracts/dbus" }
+asl-drm-uapi = { path = "guest/graphics/drm-uapi" }
+asl-foundation = { path = "framework/foundation/rust/core" }
+asl-game-activity = { path = "bindings/game-activity" }
+asl-libtpms = { path = "bindings/libtpms" }
+asl-libyuv = { path = "bindings/libyuv" }
+asl-media = { path = "framework/media" }
+asl-mimalloc = { path = "bindings/mimalloc" }
+asl-ndk-compat = { path = "framework/ndk" }
+asl-oboe = { path = "bindings/oboe" }
+asl-pulseaudio = { path = "bindings/pulseaudio" }
+asl-zstd = { path = "bindings/zstd" }
+rust-build-support = { path = "tools/rust-build-support" }
+shim = { path = "runtime/core/shim" }
 
 [profile.dev]
 opt-level = 2

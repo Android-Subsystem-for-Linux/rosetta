@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["bluez_license_audit.py"],
+)
+
+py_test(
+    name = "bluez_license_audit_test",
+    size = "small",
+    srcs = ["bluez_license_audit.py"],
+    args = ["$(rootpaths @bluez//:shared_lgpl_files)"],
+    data = ["@bluez//:shared_lgpl_files"],
+    main = "bluez_license_audit.py",
+)

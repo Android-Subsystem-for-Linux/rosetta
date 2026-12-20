@@ -10,11 +10,11 @@ name = "asl_camera"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-asl-dbus = { path = "../../../framework/dbus" }
-asl-dbus-contracts = { path = "../../../contracts/dbus" }
-asl-foundation = { path = "../../../framework/foundation/rs" }
-asl-libyuv = { path = "../../../framework/libyuv" }
-asl-media = { path = "../../../framework/media" }
+asl-dbus = { workspace = true }
+asl-dbus-contracts = { workspace = true }
+asl-foundation = { workspace = true }
+asl-libyuv = { workspace = true }
+asl-media = { workspace = true }
 async-trait = "0.1"
 log = "0.4"
 rustix = { version = "1", features = ["fs", "mm", "pipe"] }
@@ -24,7 +24,7 @@ zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }
-asl-ndk-compat = { path = "../../../framework/compat/ndk" }
+asl-ndk-compat = { workspace = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"] }
 

@@ -22,7 +22,7 @@ _ANDROID_ARM64 = [
 _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
-    "//framework/libtpms:asl_libtpms",
+    "//bindings/libtpms:asl_libtpms",
     "@crates//:log",
     "@crates//:thiserror",
     "@crates//:tokio",
@@ -61,8 +61,8 @@ android_elf_audit(
     out = "libasl.tpm.so",
     elf = ":asl_tpm",
     extra_providers = [
-        "//framework/libtpms:libcrypto_so",
-        "//framework/libtpms:libtpms_so",
+        "//bindings/libtpms:libcrypto_so",
+        "//bindings/libtpms:libtpms_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )

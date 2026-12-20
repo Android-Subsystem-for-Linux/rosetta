@@ -31,7 +31,7 @@ kt_android_module(
         "//contracts/parcel/process",
         "//contracts/parcel/tpm",
         "//framework/binder/runtime",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "//framework/process/runtime",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
@@ -49,7 +49,7 @@ kt_jvm_library(
         ":tpm_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/parcel/tpm",
-        "//framework/foundation/jvm",
+        "//framework/foundation/kotlin",
         "@android_maven//:junit_junit",
     ],
 )

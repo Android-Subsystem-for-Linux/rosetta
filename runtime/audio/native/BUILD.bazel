@@ -37,8 +37,8 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        "//framework/oboe:asl_oboe",
-        "//framework/pulseaudio:asl_pulseaudio",
+        "//bindings/oboe:asl_oboe",
+        "//bindings/pulseaudio:asl_pulseaudio",
         "@crates//:libc",
         "@crates//:rustix",
         "@crates//:thiserror",
@@ -73,11 +73,11 @@ android_elf_audit(
     elf = ":asl_audio",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
-        "//framework/oboe:liboboe_so",
-        "//framework/pulseaudio:libprotocol_native_so",
-        "//framework/pulseaudio:libpulse_so",
-        "//framework/pulseaudio:libpulsecommon_so",
-        "//framework/pulseaudio:libpulsecore_so",
+        "//bindings/oboe:liboboe_so",
+        "//bindings/pulseaudio:libprotocol_native_so",
+        "//bindings/pulseaudio:libpulse_so",
+        "//bindings/pulseaudio:libpulsecommon_so",
+        "//bindings/pulseaudio:libpulsecore_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -99,7 +99,7 @@ rust_library(
     edition = "2024",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        "//framework/oboe:asl_oboe",
+        "//bindings/oboe:asl_oboe",
         "@crates//:libc",
         "@crates//:rustix",
     ],

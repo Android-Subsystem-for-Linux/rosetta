@@ -13,8 +13,8 @@ gobind_jvm_test_bindings(
     ],
     kotlin_package = "buildtools.gobind.sample",
     lib_name = "gobind_sample",
-    runtime_dep = "//framework/gobind",
-    runtime_go_dep = "//framework/gobind/rt",
+    runtime_dep = "//framework/gobind/kotlin",
+    runtime_go_dep = "//framework/gobind/go",
     runtime_package = "com.github.asl.gobind",
     deps = [
         "//tools/gobind/tests/sample",

@@ -15,15 +15,15 @@ rust_library(
     crate_name = "asl_media",
     edition = "2024",
     deps = [
-        "//framework/foundation/rs:asl_foundation",
+        "//framework/foundation/rust/core:asl_foundation",
         "@crates//:libc",
         "@crates//:log",
         "@crates//:rustix",
         "@crates//:tokio",
     ] + select({
         "@platforms//os:android": [
-            "//framework/compat/ndk:asl_ndk_compat",
-            "//framework/libyuv:asl_libyuv",
+            "//bindings/libyuv:asl_libyuv",
+            "//framework/ndk:asl_ndk_compat",
             "@crates//:ndk-sys",
         ],
         "//conditions:default": [],

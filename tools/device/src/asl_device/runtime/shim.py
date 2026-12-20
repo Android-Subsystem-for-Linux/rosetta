@@ -31,8 +31,8 @@ def run_shim(
             files=[PushFile(remote="tests", local=tests)],
             lib_config=cfg,
             android_libs=(
-                "//framework/mimalloc:libmimalloc_so",
-                "//framework/zstd:libzstd_so",
+                "//bindings/mimalloc:libmimalloc_so",
+                "//bindings/zstd:libzstd_so",
             ),
             env=env_list,
             build_cmd=lambda ws: [

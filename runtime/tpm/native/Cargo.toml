@@ -10,9 +10,9 @@ name = "asl_tpm"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-asl-dbus = { path = "../../../framework/dbus" }
-asl-dbus-contracts = { path = "../../../contracts/dbus" }
-asl-libtpms = { path = "../../../framework/libtpms" }
+asl-dbus = { workspace = true }
+asl-dbus-contracts = { workspace = true }
+asl-libtpms = { workspace = true }
 async-trait = "0.1"
 log = "0.4"
 thiserror = "2"
