@@ -1,0 +1,67 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_test(
+    name = "interop_test",
+    srcs = [
+        "bluetooth_interop_test.go",
+        "camera_interop_test.go",
+        "harness_test.go",
+        "vtpm_interop_test.go",
+    ],
+    data = [
+        "//runtime/bluetooth/rust:bt_interop_server",
+        "//runtime/camera/rust:camera_interop_server",
+        "//runtime/tpm/rust:tpm_interop_server",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//runtime/core/go/sentry/pkg/sentry/extensions/bluetooth",
+        "//runtime/core/go/sentry/pkg/sentry/extensions/v4l2",
+        "//runtime/core/go/sentry/pkg/sentry/extensions/vtpm",
+        "@com_github_google_go_tpm//tpm2",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/cpuid",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/fspath",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/memutil",
+        "@dev_gvisor_gvisor//pkg/metric",
+        "@dev_gvisor_gvisor//pkg/rand",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/cgroup2fs",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/dev",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/host",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/tmpfs",
+        "@dev_gvisor_gvisor//pkg/sentry/inet",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/sched",
+        "@dev_gvisor_gvisor//pkg/sentry/ktime",
+        "@dev_gvisor_gvisor//pkg/sentry/limits",
+        "@dev_gvisor_gvisor//pkg/sentry/loader",
+        "@dev_gvisor_gvisor//pkg/sentry/pgalloc",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@dev_gvisor_gvisor//pkg/sentry/socket",
+        "@dev_gvisor_gvisor//pkg/sentry/time",
+        "@dev_gvisor_gvisor//pkg/sentry/usage",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/state",
+        "@dev_gvisor_gvisor//pkg/syserr",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@dev_gvisor_gvisor//pkg/waiter",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    host = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    targets = [":interop_test"],
+)

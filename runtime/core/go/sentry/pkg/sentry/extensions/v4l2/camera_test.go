@@ -4,7 +4,6 @@ package v4l2
 
 import (
 	stdcontext "context"
-	"io"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -337,76 +336,6 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 	c.EventUnregister(&w)
 	if !linuxerr.Equals(linuxerr.EACCES, c.fatalErr) {
 		t.Fatalf("async fatalErr=%v, want EACCES", c.fatalErr)
-	}
-}
-
-func TestRustCameraInteropEndToEnd(t *testing.T) {
-	sock, stdin := dbusmock.StartRustInteropServer(t, "_main/runtime/camera/rust/camera_interop_server", "rust-cam")
-
-	infos, err := ProbeCameras(stdcontext.Background(), sock, nil)
-	if err != nil || len(infos) != 1 || infos[0].Name != "Interop Back Camera" || len(infos[0].Sizes) != 2 {
-		t.Fatalf("Rust ProbeCameras = (%+v, %v)", infos, err)
-	}
-
-	dev := NewCameraDevice(sock, 0, infos[0], nil, nil)
-	c := newTestCameraFD(dev)
-	defer c.Release(context.Background())
-	// Match interop server's 640x480 pushed frame.
-	c.width, c.height = 640, 480
-	c.bpl = defaultBytesPerLine(pixFmtNV12, 640)
-	c.sizeImage = calcFrameSize(pixFmtNV12, 640, 480)
-
-	mem := &usermem.BytesIO{Bytes: make([]byte, 4096)}
-	buf := mem.Bytes
-	ctx := context.Background()
-	const argOff = 64
-
-	clear(buf[argOff : argOff+sizeRequestBuffers])
-	hostdev.Put32(buf, argOff, 1)
-	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCapture)
-	hostdev.Put32(buf, argOff+8, v4l2MemoryMmap)
-	if err := c.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
-		t.Fatalf("REQBUFS: %v", err)
-	}
-	hostdev.Put32(buf, argOff, v4l2BufTypeVideoCapture)
-	if err := c.ioctlStreamOn(ctx, mem, hostarch.Addr(argOff)); err != nil {
-		t.Fatalf("STREAMON: %v", err)
-	}
-	clear(buf[argOff : argOff+sizeBuffer])
-	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCapture)
-	hostdev.Put32(buf, argOff+offBufMemory, v4l2MemoryMmap)
-	if err := c.ioctlQBuf(ctx, mem, hostarch.Addr(argOff)); err != nil {
-		t.Fatalf("QBUF: %v", err)
-	}
-
-	w, ch := waiter.NewChannelEntry(waiter.ReadableEvents)
-	c.EventRegister(&w)
-	_, _ = io.WriteString(stdin, "PUSH_CPU_FRAME\n")
-	select {
-	case <-ch:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for Rust FrameReady signal")
-	}
-	c.EventUnregister(&w)
-
-	c.mu.Lock()
-	gotDone := len(c.doneSlots) == 1 && c.slots[0].bytesUsed == 640*480*3/2 && c.slots[0].timestampNs == 987_654_321
-	c.mu.Unlock()
-	if !gotDone {
-		t.Fatalf("unexpected Rust CPU frame metadata: done=%v slot=%+v", c.doneSlots, c.slots[0])
-	}
-
-	ew, ech := waiter.NewChannelEntry(waiter.EventErr)
-	c.EventRegister(&ew)
-	_, _ = io.WriteString(stdin, "PUSH_EACCES\n")
-	select {
-	case <-ech:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for Rust StreamError signal")
-	}
-	c.EventUnregister(&ew)
-	if !linuxerr.Equals(linuxerr.EACCES, c.fatalErr) {
-		t.Fatalf("Rust async fatalErr = %v, want EACCES", c.fatalErr)
 	}
 }
 

@@ -8,6 +8,7 @@ _BOOT_SRCS = [
     "checkpoint.go",
     "connect.go",
     "container.go",
+    "devices.go",
     "extract.go",
     "filesystems.go",
     "graphics_env.go",

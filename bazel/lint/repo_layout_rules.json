@@ -92,9 +92,6 @@
     ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/glibc:payload"],
     ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/init:payload"],
     ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/xta64:payload"],
-    ["runtime/core/go/sentry/pkg/sentry/extensions/bluetooth/BUILD.bazel", "//runtime/bluetooth/rust:bt_interop_server"],
-    ["runtime/core/go/sentry/pkg/sentry/extensions/v4l2/BUILD.bazel", "//runtime/camera/rust:camera_interop_server"],
-    ["runtime/core/go/sentry/pkg/sentry/extensions/vtpm/BUILD.bazel", "//runtime/tpm/rust:tpm_interop_server"],
     ["tools/device/BUILD.bazel", "//devtools/python/cli:devtools"],
     ["tools/device/BUILD.bazel", "//devtools/python/common"],
     ["tools/shim-cache-dict/BUILD.bazel", "//runtime/core/rust:shim"]

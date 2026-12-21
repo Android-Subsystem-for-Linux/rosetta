@@ -91,7 +91,7 @@ func (r *Runtime) enabledFeatureImages(spec *specs.Spec, isRoot bool) []featureI
 	if spec != nil && (spec.Annotations[displayAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "") {
 		enabled = append(enabled, featureImageSpec{featureName: "display", mountSubdir: "graphics"})
 	}
-	if isRoot && r.codecActive {
+	if isRoot && r.devices.codecActive {
 		enabled = append(enabled, featureImageSpec{featureName: "codec", mountSubdir: "codec"})
 	}
 	if spec != nil && spec.Annotations[audioAnnotation] == "true" {

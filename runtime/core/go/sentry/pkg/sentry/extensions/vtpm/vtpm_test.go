@@ -115,26 +115,6 @@ func buildDummyCmd(cc tpm2.TPMCC) []byte {
 	return buf[:]
 }
 
-func buildGetRandomCmd(n uint16) []byte {
-	var buf [12]byte
-	binary.BigEndian.PutUint16(buf[0:2], uint16(tpm2.TPMSTNoSessions))
-	binary.BigEndian.PutUint32(buf[2:6], uint32(len(buf)))
-	binary.BigEndian.PutUint32(buf[6:10], uint32(tpm2.TPMCCGetRandom))
-	binary.BigEndian.PutUint16(buf[10:12], n)
-	return buf[:]
-}
-
-func buildHashSequenceStartCmd() []byte {
-	// TPM2_HashSequenceStart(auth="", hashAlg=TPM_ALG_SHA256)
-	var buf [14]byte
-	binary.BigEndian.PutUint16(buf[0:2], uint16(tpm2.TPMSTNoSessions))
-	binary.BigEndian.PutUint32(buf[2:6], uint32(len(buf)))
-	binary.BigEndian.PutUint32(buf[6:10], uint32(tpm2.TPMCCHashSequenceStart))
-	binary.BigEndian.PutUint16(buf[10:12], 0) // empty auth
-	binary.BigEndian.PutUint16(buf[12:14], uint16(tpm2.TPMAlgSHA256))
-	return buf[:]
-}
-
 func TestSysfsLayout(t *testing.T) {
 	dev := NewDevice("/tmp/unused.sock")
 	dev.rmMajor = 253
@@ -272,80 +252,6 @@ func TestRMPartialReadAutoFlushAndStateifyCheckpointRestore(t *testing.T) {
 	if _, err := state.Load(ctx, bytes.NewReader(saved.Bytes()), &missingFD); err == nil {
 		t.Fatal("expected state.Load without restore socket to fail")
 	}
-}
-
-func TestRustTpmInteropCheckpointRestore(t *testing.T) {
-	const runfile = "_main/runtime/tpm/rust/tpm_interop_server"
-	sockA, _ := dbusmock.StartRustInteropServer(t, runfile, "rust-tpm-a")
-	sockB, _ := dbusmock.StartRustInteropServer(t, runfile, "rust-tpm-b")
-
-	devA := NewDevice(sockA)
-	devA.rmMajor = 253
-	defer devA.Close()
-
-	fdA := &deviceFD{
-		dev:     devA,
-		isRM:    true,
-		handles: make(map[uint32]struct{}),
-	}
-	ctx := context.Background()
-
-	// Start a real SHA-256 hash sequence on libtpms -> yields a transient handle (0x80xxxxxx).
-	seqCmd := buildHashSequenceStartCmd()
-	if _, err := fdA.Write(ctx, usermem.BytesIOSequence(seqCmd), vfs.WriteOptions{}); err != nil {
-		t.Fatalf("HashSequenceStart Write: %v", err)
-	}
-	hdr := make([]byte, 10)
-	if n, err := fdA.Read(ctx, usermem.BytesIOSequence(hdr), vfs.ReadOptions{}); err != nil || n != 10 {
-		t.Fatalf("partial Read(10): n=%d err=%v", n, err)
-	}
-	if rc := tpm2.TPMRC(binary.BigEndian.Uint32(hdr[6:10])); rc != tpm2.TPMRCSuccess {
-		t.Fatalf("HashSequenceStart TPM_RC = %#x, want 0", rc)
-	}
-
-	if err := devA.PrepareCheckpoint(); err != nil {
-		t.Fatalf("PrepareCheckpoint on real libtpms: %v", err)
-	}
-	var saved bytes.Buffer
-	if _, err := state.Save(ctx, &saved, fdA); err != nil {
-		t.Fatalf("state.Save: %v", err)
-	}
-	devA.ClearCheckpointSnapshot()
-
-	// Leave-running continues serving on Rust server A.
-	tailA := make([]byte, 8)
-	if n, err := fdA.Read(ctx, usermem.BytesIOSequence(tailA), vfs.ReadOptions{}); err != nil || n != 4 {
-		t.Fatalf("leave-running tail Read: n=%d err=%v", n, err)
-	}
-
-	// Restore into Rust server B and execute real TPM2_GetRandom(8).
-	var restoredDev *Device
-	var restoredFD deviceFD
-	if _, err := state.Load(WithRestore(ctx, sockB, &restoredDev), bytes.NewReader(saved.Bytes()), &restoredFD); err != nil {
-		t.Fatalf("state.Load into Rust server B: %v", err)
-	}
-	defer restoredDev.Close()
-
-	tailB := make([]byte, 8)
-	if n, err := restoredFD.Read(ctx, usermem.BytesIOSequence(tailB), vfs.ReadOptions{}); err != nil || n != 4 {
-		t.Fatalf("restored tail Read: n=%d err=%v", n, err)
-	}
-	if !bytes.Equal(tailB[:4], tailA[:4]) {
-		t.Fatalf("restored handle tail mismatch: got %x want %x", tailB[:4], tailA[:4])
-	}
-
-	if _, err := restoredFD.Write(ctx, usermem.BytesIOSequence(buildGetRandomCmd(8)), vfs.WriteOptions{}); err != nil {
-		t.Fatalf("restored GetRandom Write: %v", err)
-	}
-	rndResp := make([]byte, 64)
-	n, err := restoredFD.Read(ctx, usermem.BytesIOSequence(rndResp), vfs.ReadOptions{})
-	if err != nil || n != 10+2+8 {
-		t.Fatalf("restored GetRandom Read: n=%d err=%v", n, err)
-	}
-	if rc := tpm2.TPMRC(binary.BigEndian.Uint32(rndResp[6:10])); rc != tpm2.TPMRCSuccess {
-		t.Fatalf("restored GetRandom TPM_RC = %#x, want 0", rc)
-	}
-	restoredFD.Release(ctx)
 }
 
 func TestEventSequenceCompleteRemovesSequenceHandleAtOffset14(t *testing.T) {

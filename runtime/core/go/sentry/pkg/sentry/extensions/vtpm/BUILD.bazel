@@ -56,10 +56,6 @@ go_library(
 go_test(
     name = "vtpm_test",
     srcs = ["vtpm_test.go"],
-    data = select({
-        "@platforms//os:linux": ["//runtime/tpm/rust:tpm_interop_server"],
-        "//conditions:default": [],
-    }),
     embed = [":vtpm"],
     target_compatible_with = select({
         "@platforms//os:linux": [],

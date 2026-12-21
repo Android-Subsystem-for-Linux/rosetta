@@ -297,7 +297,7 @@ func TestV4L2EmptyCodecProbeAndSingletonSelfHeal(t *testing.T) {
 		[]specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
 		nil,
 	)
-	if r.codecActive {
+	if r.devices.codecActive {
 		t.Fatal("expected codecActive == false when host exposes 0 codecs")
 	}
 	for _, devPath := range []string{"/dev/video32", "/dev/video33"} {
@@ -349,8 +349,8 @@ func TestV4L2EmptyCodecProbeAndSingletonSelfHeal(t *testing.T) {
 		t.Fatalf("NewWithOptions self-heal: %v", err)
 	}
 	t.Cleanup(rHeal.Close)
-	if woken.Load() != 1 || !rHeal.codecActive || len(rHeal.v4l2Nodes) != 2 {
-		t.Fatalf("self-heal woken=%d codecActive=%v nodes=%d", woken.Load(), rHeal.codecActive, len(rHeal.v4l2Nodes))
+	if woken.Load() != 1 || !rHeal.devices.codecActive || len(rHeal.devices.v4l2Nodes) != 2 {
+		t.Fatalf("self-heal woken=%d codecActive=%v nodes=%d", woken.Load(), rHeal.devices.codecActive, len(rHeal.devices.v4l2Nodes))
 	}
 }
 

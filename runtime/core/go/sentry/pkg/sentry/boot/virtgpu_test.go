@@ -694,7 +694,7 @@ func TestVirtGPUResourceCreateBlobAndVulkanEnv(t *testing.T) {
 	if _, err := r.applyGraphicsEnv([]string{"ASL_GL_BACKEND=zink"}); err == nil {
 		t.Fatal("expected error for ASL_GL_BACKEND=zink without HOST_CAP_ZINK")
 	}
-	r.graphicsCaps.HasZink = true
+	r.devices.graphicsCaps.HasZink = true
 	zinkDefault, err := r.applyGraphicsEnv([]string{"LD_LIBRARY_PATH=" + guestGraphicsLibDir})
 	if err != nil {
 		t.Fatalf("applyGraphicsEnv zink-capable default: %v", err)

@@ -4,7 +4,6 @@ go_library(
     name = "dbusmock",
     testonly = True,
     srcs = [
-        "interop.go",
         "server.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock",

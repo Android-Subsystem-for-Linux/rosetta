@@ -20,17 +20,17 @@ const (
 )
 
 func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
-	if !r.virtgpuEnabled {
+	if !r.devices.virtgpuEnabled() {
 		return virtgpu.HostCaps{}
 	}
-	return r.graphicsCaps
+	return r.devices.graphicsCaps
 }
 
 // applyGraphicsEnv injects VK_DRIVER_FILES, the opt-in Zink LD_LIBRARY_PATH
 // routing, and VA-API driver selection on container init and exec. GL/GLES
 // default to gfxstream forwarding; Zink is used only for ASL_GL_BACKEND=zink.
 func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
-	if !r.virtgpuEnabled {
+	if !r.devices.virtgpuEnabled() {
 		return env, nil
 	}
 	caps := r.hostGraphicsCaps()
@@ -55,7 +55,7 @@ func (r *Runtime) applyGraphicsEnv(env []string) ([]string, error) {
 	if caps.HasVulkan && !hasEnvVar(out, "VK_DRIVER_FILES") {
 		out = append(out, guestVulkanDriverFilesEnv)
 	}
-	if r.codecActive {
+	if r.devices.codecActive {
 		if !hasEnvVar(out, "LIBVA_DRIVER_NAME") {
 			out = append(out, guestLibvaDriverNameEnv)
 		}

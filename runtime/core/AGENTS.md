@@ -34,6 +34,6 @@
 
 ## Go 与 Kotlin 协作
 
-- 全仓 Go 代码收口于根 `go.mod` 单根 monorepo（仅 `tools/stateify/go.mod` 独立隔离），Go Protobuf 单源位于 `//contracts/proto:hosted_go`。核心执行层由 `runtime/core/go/mountspec`（纯路径常量）、`runtime/core/go/sentry`（容器内核工种，产出 `libasl.core.sentry.so`，零 Moby/BuildKit/Containerd 依赖）、`runtime/core/rust`（Rust 执行端，产出 `libasl.core.shim.so`）与 `runtime/core/kotlin`（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin` 的纯 Kotlin Android 壳）对称构成。
+- 全仓 Go 代码收口于根 `go.mod` 单根 monorepo（仅 `tools/stateify/go.mod` 独立隔离），Go Protobuf 单源位于 `//contracts/proto:hosted_go`。核心执行层由 `runtime/core/go/mountspec`（纯路径常量）、`runtime/core/go/sentry`（容器内核工种，产出 `libasl.core.sentry.so`，零 Moby/BuildKit/Containerd 及外设模块依赖，含零外设测试白名单；`boot/devices.go` 统一收口虚拟外设安装/sysfs/udev/checkpoint 边界，跨语言 Rust 宿主互操作测试归属 `tests/interop/`）、`runtime/core/rust`（Rust 执行端，产出 `libasl.core.shim.so`）与 `runtime/core/kotlin`（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin` 的纯 Kotlin Android 壳）对称构成。
 - `IExecutor` NDK Binder 客户端使用 `contracts/aidl/executor/` 下的唯一 `IExecutor.aidl`（`package com.github.asl.abi.executor`）经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用，不在 Kotlin/Java 里重写一遍再回传给 Go（日志、stdio 重定向与进程显示名统一使用 `framework/foundation/go/{logcat,proctitle}`）。
 - `runtime/core/kotlin` 的原生交互优先使用 Android SDK 公开 API；功能需要隐藏 API 时优先使用隐藏 API；直接调用原生接口时使用已授权的 JNA（`framework/foundation/kotlin` `com.github.asl.foundation.sys`）。`gobind` 与协程 Binder RPC 契约见 [framework/AGENTS.md](../../framework/AGENTS.md)。

@@ -4,11 +4,11 @@ package boot
 
 import (
 	"fmt"
-	"maps"
 	"path"
 	"strings"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -26,12 +26,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/ipc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
-
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/binfmt"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/v4l2"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vinput"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/virtgpu"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vtpm"
 )
 
 // containerMountContext scopes namespace-sensitive mounts (/proc, /dev/mqueue)
@@ -167,7 +161,7 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		}
 		options.GetFilesystemOptions.Data = mountData(mount)
 		if name == sys.Name {
-			if custom := r.buildCustomSysfs(); custom != nil {
+			if custom := r.devices.buildCustomSysfs(); custom != nil {
 				options.GetFilesystemOptions.InternalData = &sys.InternalData{Custom: custom}
 			}
 		}
@@ -185,29 +179,6 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		}
 	}
 	return nil
-}
-
-func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
-	hasGPU := r.virtgpuEnabled && r.virtgpuDev != nil
-	hasV4L2 := len(r.v4l2Nodes) > 0
-	if !hasGPU && !hasV4L2 && r.vtpmDev == nil && r.btStack == nil {
-		return nil
-	}
-	custom := &sys.CustomSysfs{}
-	if hasGPU {
-		r.virtgpuDev.PopulateSysfs(custom)
-		vinput.PopulateSysfs(custom)
-	}
-	if hasV4L2 {
-		v4l2.PopulateSysfs(custom, r.v4l2Nodes)
-	}
-	if r.vtpmDev != nil {
-		r.vtpmDev.PopulateSysfs(custom)
-	}
-	if r.btStack != nil {
-		r.btStack.PopulateSysfs(custom)
-	}
-	return custom
 }
 
 // prepareMountsFor pins the root sources followed by the bind sources. Read-only
@@ -340,7 +311,7 @@ func (r *Runtime) mountRootFor(
 	}
 	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
 	// shadow the pre-populated libudev device database entries.
-	if r.virtgpuEnabled || len(r.v4l2Nodes) > 0 || r.vtpmDev != nil || r.btStack != nil {
+	if r.devices.hasSysfsOrUdev() {
 		if err := r.mountUdevData(ctx, mns); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)
@@ -404,7 +375,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 		return fmt.Errorf("boot: 创建 %s: %w", udevDataDir, err)
 	}
 	createdTags := map[string]struct{}{}
-	for name, content := range udevDataEntries(r.virtgpuEnabled, r.v4l2Nodes, r.vtpmDev) {
+	for name, content := range r.devices.udevEntries() {
 		if err := r.writeVFSFile(ctx, root, path.Join(udevDataDir, name), content); err != nil {
 			return fmt.Errorf("boot: 写入 udev 条目 %s: %w", name, err)
 		}
@@ -431,48 +402,6 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 		return fmt.Errorf("boot: 只读化 %s: %w", udevDir, err)
 	}
 	return nil
-}
-
-func udevDataEntries(virtgpuEnabled bool, v4l2Nodes []v4l2.SysfsNode, tpmDev *vtpm.Device) map[string]string {
-	entries := make(map[string]string)
-	if virtgpuEnabled {
-		entries[fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.CardMinor)] = "I:1000000\n" +
-			"E:ID_SEAT=seat0\n" +
-			"E:ID_FOR_SEAT=drm-platform-virtio_gpu\n" +
-			"E:ID_PATH=platform-virtio_gpu\n" +
-			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
-			"E:DEVTYPE=drm_minor\n" +
-			"G:seat\nG:master-of-seat\nG:uaccess\n" +
-			"Q:seat\nQ:master-of-seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", virtgpu.CharMajor, virtgpu.RenderMinor)] = "I:1000000\n" +
-			"E:ID_SEAT=seat0\n" +
-			"E:ID_PATH=platform-virtio_gpu\n" +
-			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
-			"E:DEVTYPE=drm_minor\n" +
-			"G:uaccess\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevTouch)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevKeyboard)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevRelMouse)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevAbsMouse)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-	}
-	if len(v4l2Nodes) > 0 {
-		maps.Copy(entries, v4l2.UdevEntries(v4l2Nodes))
-	}
-	if tpmDev != nil {
-		entries[fmt.Sprintf("c%d:%d", vtpm.RawMajor, vtpm.RawMinor)] = "I:1000000\nG:systemd\nQ:systemd\n"
-		if rmMajor := tpmDev.RMMajor(); rmMajor != 0 {
-			entries[fmt.Sprintf("c%d:%d", rmMajor, vtpm.RMMinor)] = "I:1000000\nG:systemd\nQ:systemd\n"
-		}
-	}
-	return entries
 }
 
 func (r *Runtime) writeVFSFile(ctx context.Context, root vfs.VirtualDentry, filePath, content string) error {

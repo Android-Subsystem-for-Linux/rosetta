@@ -84,10 +84,6 @@ go_test(
         "device_test.go",
         "encoder_test.go",
     ],
-    data = select({
-        "@platforms//os:linux": ["//runtime/camera/rust:camera_interop_server"],
-        "//conditions:default": [],
-    }),
     embed = [":v4l2"],
     target_compatible_with = select({
         "@platforms//os:linux": [],

@@ -49,7 +49,7 @@ func TestVTPMDevicesSysfsUdevAndTransmit(t *testing.T) {
 		t.Fatalf("stat /dev/tpm0: st=%+v err=%v", st0, err)
 	}
 	stRM, err := vfsObj.StatAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/tpmrm0")}, &vfs.StatOptions{})
-	if err != nil || stRM.Mode&linux.S_IFMT != linux.S_IFCHR || stRM.RdevMajor != r.vtpmDev.RMMajor() || stRM.RdevMinor != vtpm.RMMinor || stRM.Mode&0o777 != 0o666 {
+	if err != nil || stRM.Mode&linux.S_IFMT != linux.S_IFCHR || stRM.RdevMajor != r.devices.tpm.RMMajor() || stRM.RdevMinor != vtpm.RMMinor || stRM.Mode&0o777 != 0o666 {
 		t.Fatalf("stat /dev/tpmrm0: st=%+v err=%v", stRM, err)
 	}
 
@@ -59,13 +59,13 @@ func TestVTPMDevicesSysfsUdevAndTransmit(t *testing.T) {
 		t.Fatalf("/sys/class/tpm/tpm0/tpm_version_major = %q, err=%v", ver, err)
 	}
 	rmDevText, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/class/tpmrm/tpmrm0/dev")
-	wantRMDev := fmt.Sprintf("%d:%d\n", r.vtpmDev.RMMajor(), vtpm.RMMinor)
+	wantRMDev := fmt.Sprintf("%d:%d\n", r.devices.tpm.RMMajor(), vtpm.RMMinor)
 	if err != nil || rmDevText != wantRMDev {
 		t.Fatalf("/sys/class/tpmrm/tpmrm0/dev = %q, want %q, err=%v", rmDevText, wantRMDev, err)
 	}
 	for _, udevPath := range []string{
 		fmt.Sprintf("/run/udev/data/c%d:%d", vtpm.RawMajor, vtpm.RawMinor),
-		fmt.Sprintf("/run/udev/data/c%d:%d", r.vtpmDev.RMMajor(), vtpm.RMMinor),
+		fmt.Sprintf("/run/udev/data/c%d:%d", r.devices.tpm.RMMajor(), vtpm.RMMinor),
 	} {
 		if _, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, udevPath); err != nil {
 			t.Fatalf("read %s: %v", udevPath, err)

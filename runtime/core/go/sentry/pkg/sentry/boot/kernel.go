@@ -7,7 +7,6 @@ import (
 	stdcontext "context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
@@ -16,12 +15,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/bluetooth"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/v4l2"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vinput"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/virtgpu"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vtpm"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -114,44 +107,34 @@ func configureTotalMemory(spec *specs.Spec) error {
 
 type Runtime struct {
 	containerState
-	Kernel          *kernel.Kernel
-	RootCreds       *auth.Credentials
-	UserNS          *auth.UserNamespace
-	multiContainer  bool
-	virtgpuEnabled  bool
-	codecActive     bool
-	codecRequested  bool
-	cameraRequested bool
-	graphicsCaps    virtgpu.HostCaps
-	v4l2Nodes       []v4l2.SysfsNode
-	ahbBroker       *hostdev.AhbBroker
-	closed          atomic.Bool
-	closeMu         sync.Mutex
-	mu              sync.Mutex
-	staged          bool
-	restored        bool
-	paused          bool
-	checkpointing   bool
-	virtgpuDev      *virtgpu.Device
-	vinputHub       *vinput.Hub
-	vtpmDev         *vtpm.Device
-	btStack         *bluetooth.Stack
-	subs            map[string]*containerState // protected by mu
-	kernelIO        kernelIO
-	blockProfile    sync.Mutex
-	mutexProfile    sync.Mutex
-	fdTable         *kernel.FDTable
-	sources         Sources
-	resources       assets.Resources
-	dataDir         string
-	erofsMounts     map[string]*vfs.Mount // protected by mu
-	coreSubmounts   map[string]*vfs.Mount // restored core.erofs sub-mounts, protected by mu
-	restoredImages  []string              // checkpoint EROFS image names, protected by mu
-	decorfs         *decorfs.FilesystemType
-	gateway         *gateway.Gateway
-	localDNS        *gateway.LocalDNS
-	links           map[string]hostLink               // protected by mu
-	redirects       map[redirectKey]*gateway.Redirect // protected by mu
+	Kernel         *kernel.Kernel
+	RootCreds      *auth.Credentials
+	UserNS         *auth.UserNamespace
+	multiContainer bool
+	devices        kernelDeviceSet
+	closed         atomic.Bool
+	closeMu        sync.Mutex
+	mu             sync.Mutex
+	staged         bool
+	restored       bool
+	paused         bool
+	checkpointing  bool
+	subs           map[string]*containerState // protected by mu
+	kernelIO       kernelIO
+	blockProfile   sync.Mutex
+	mutexProfile   sync.Mutex
+	fdTable        *kernel.FDTable
+	sources        Sources
+	resources      assets.Resources
+	dataDir        string
+	erofsMounts    map[string]*vfs.Mount // protected by mu
+	coreSubmounts  map[string]*vfs.Mount // restored core.erofs sub-mounts, protected by mu
+	restoredImages []string              // checkpoint EROFS image names, protected by mu
+	decorfs        *decorfs.FilesystemType
+	gateway        *gateway.Gateway
+	localDNS       *gateway.LocalDNS
+	links          map[string]hostLink               // protected by mu
+	redirects      map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -380,52 +363,15 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
-	var hostCaps virtgpu.HostCaps
-	kmsSocket := ""
-	inputSocket := ""
-	if opts.virtgpuSocket != "" {
-		dir := filepath.Dir(opts.virtgpuSocket)
-		kmsSocket = filepath.Join(dir, "kms")
-		inputSocket = filepath.Join(dir, "input")
-		hostCaps = virtgpu.QueryHostCaps(opts.virtgpuSocket)
-	}
-	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
-	var ensureBluetooth bluetooth.EnsureHostFunc
-	if runtimeOpts.EnsureSingleton != nil {
-		ensureCodec = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCodec)
-		}
-		ensureCamera = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCamera)
-		}
-		ensureBluetooth = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeBluetooth)
-		}
-	}
-	ahbBroker := hostdev.NewAhbBroker()
-	var btStack *bluetooth.Stack
-	if opts.bluetoothSocket != "" {
-		btStack, err = bluetooth.Install(k, opts.bluetoothSocket, ensureBluetooth)
-		if err != nil {
-			decorfsType.Release(k.SupervisorContext())
-			return nil, fmt.Errorf("boot: 初始化虚拟蓝牙控制器: %w", err)
-		}
-	}
-	reg, err := registerFilesystems(k, taskCreds, decorfsType, registerDeviceConfig{
-		virtgpuSocket: opts.virtgpuSocket,
-		kmsSocket:     kmsSocket,
-		inputSocket:   inputSocket,
-		codecSocket:   opts.codecSocket,
-		cameraSocket:  opts.cameraSocket,
-		tpmSocket:     opts.tpmSocket,
-		ensureCodec:   ensureCodec,
-		ensureCamera:  ensureCamera,
-		ahbBroker:     ahbBroker,
-	})
+	formats, err := registerFilesystems(k, taskCreds, decorfsType)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
-		bluetooth.Remove(k, btStack)
+		decorfsType.Release(k.SupervisorContext())
+		return nil, err
+	}
+	devices, err := installDevices(k, opts, runtimeOpts)
+	if err != nil {
 		decorfsType.Release(k.SupervisorContext())
 		return nil, err
 	}
@@ -448,20 +394,10 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		virtgpuEnabled:  opts.virtgpuSocket != "",
-		codecActive:     reg.codecActive,
-		codecRequested:  opts.codecSocket != "",
-		cameraRequested: opts.cameraSocket != "",
-		graphicsCaps:    hostCaps,
-		v4l2Nodes:       reg.v4l2Nodes,
-		ahbBroker:       ahbBroker,
-		virtgpuDev:      reg.gpuDev,
-		vinputHub:       reg.inputHub,
-		vtpmDev:         reg.tpmDev,
-		btStack:         btStack,
-		resources:       resources,
-		dataDir:         dataDir,
-		decorfs:         decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
+		devices:   devices,
+		resources: resources,
+		dataDir:   dataDir,
+		decorfs:   decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -472,7 +408,7 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 	if _, err := r.ensureErofsMountLocked(mountspec.CoreImageName); err != nil {
 		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", mountspec.CoreImageName, err)
 	}
-	installSystemFormats(reg.formats)
+	installSystemFormats(formats)
 	if hasCgroupMount(spec) {
 		if err := r.initCgroups(spec); err != nil {
 			return nil, err
@@ -583,22 +519,7 @@ func (r *Runtime) Close() {
 		if r.fdTable != nil {
 			r.fdTable.DecRef(ctx)
 		}
-		if r.vinputHub != nil {
-			r.vinputHub.Close()
-			r.vinputHub = nil
-		}
-		if r.virtgpuDev != nil {
-			r.virtgpuDev.Close()
-			r.virtgpuDev = nil
-		}
-		if r.vtpmDev != nil {
-			r.vtpmDev.Close()
-			r.vtpmDev = nil
-		}
-		if r.btStack != nil {
-			bluetooth.Remove(r.Kernel, r.btStack)
-			r.btStack = nil
-		}
+		r.devices.close(r.Kernel)
 		for _, mnt := range erofsMounts {
 			mnt.DecRef(ctx)
 		}

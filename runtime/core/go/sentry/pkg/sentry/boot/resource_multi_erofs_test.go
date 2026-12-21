@@ -151,7 +151,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		if r.codecActive {
+		if r.devices.codecActive {
 			t.Fatal("expected codecActive=false for empty codec probe")
 		}
 		if err := r.Stage("display-no-codec", bootProbeStdio(t)); err != nil {
@@ -192,7 +192,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		if !r.codecActive {
+		if !r.devices.codecActive {
 			t.Fatal("expected codecActive=true")
 		}
 		if err := r.Stage("codec-only", bootProbeStdio(t)); err != nil {
