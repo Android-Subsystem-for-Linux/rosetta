@@ -21,7 +21,7 @@ type tarEntry struct {
 	body string
 }
 
-func buildTar(t *testing.T, entries []tarEntry) []byte {
+func buildTar(t testing.TB, entries []tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)

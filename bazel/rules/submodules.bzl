@@ -97,6 +97,10 @@ _MESA_BUILD_REPLACES = (
 )""",
     ),
     (
+        '        "src/gfxstream/aemu/ring_buffer.cpp",\n',
+        "",
+    ),
+    (
         '        "src/gfxstream/guest/vulkan_enc/Resources.cpp",\n        "src/gfxstream/guest/vulkan_enc/Resources.h",\n',
         "",
     ),

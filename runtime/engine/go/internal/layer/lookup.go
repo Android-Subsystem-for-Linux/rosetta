@@ -223,6 +223,7 @@ func readDirSortedRaw(dir *decorfs.HostFile) ([]decorfs.HostDirent, error) {
 // eliminating root re-walks, absent-layer lookups, and redundant whiteout probes.
 type mergedChild struct {
 	name      string
+	dType     uint8
 	firstDir  *decorfs.HostFile
 	extraDirs []*decorfs.HostFile
 }
@@ -255,7 +256,7 @@ func listOverlayDirChildren(dirs []*decorfs.HostFile) ([]mergedChild, error) {
 				continue
 			}
 			byName[e.Name] = len(children)
-			children = append(children, mergedChild{name: e.Name, firstDir: dir})
+			children = append(children, mergedChild{name: e.Name, dType: e.Type, firstDir: dir})
 		}
 		for _, w := range layerWhiteouts {
 			hidden[w] = struct{}{}
@@ -276,7 +277,7 @@ func (v *View) mergedDirChildren(dirNode *resolvedNode) ([]mergedChild, error) {
 		}
 		children = make([]mergedChild, 0, len(entries))
 		for _, e := range entries {
-			children = append(children, mergedChild{name: e.Name})
+			children = append(children, mergedChild{name: e.Name, dType: e.Type, firstDir: dirNode.file})
 		}
 	} else {
 		var err error

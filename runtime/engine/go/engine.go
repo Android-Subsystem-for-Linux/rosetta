@@ -304,7 +304,7 @@ func start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	archutil.SetSupportedPlatforms(supported)
 	bkFS := &buildkitFS{host: files}
 	bkfile.SetBackend(bkFS)
-	contenthash.SetChecksummer(bkFS.Checksum)
+	contenthash.SetMountOpener(bkFS.OpenSnapshotFS)
 	cacheutil.SetMountReader(bkFS)
 	builder.SetBuildkitExecutorFactory(newBuildkitExecutor(files))
 	pb.Caps.Init(apicaps.Cap{

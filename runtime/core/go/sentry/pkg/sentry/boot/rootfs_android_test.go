@@ -3,6 +3,7 @@
 package boot
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,7 +109,7 @@ func hostExists(t *testing.T, path string) bool {
 // guest view and the OCI layer format written to the upper layer.
 func TestStageOverlayRootfs(t *testing.T) {
 	bottom := writeLayer(t, map[string]string{
-		"etc/a": "a1", "etc/b": "b1", "dir/x": "x", "opq/y": "y",
+		"etc/a": "a1", "etc/b": "b1", "dir/x": "x", "dir/y": "y1", "opq/y": "y",
 	})
 	top := writeLayer(t, map[string]string{
 		"etc/a": "a2", "etc/.wh.b": "", "opq/z": "z",
@@ -157,6 +158,16 @@ func TestStageOverlayRootfs(t *testing.T) {
 	if _, err := g.read("/etc/b"); !linuxerr.Equals(linuxerr.ENOENT, err) {
 		t.Fatalf("whiteout in a lower layer: %v", err)
 	}
+	// Cross the lazy lower-layer whiteout scan threshold on decorfs lowers and
+	// verify whited-out /etc/b stays hidden while /etc/a remains readable.
+	for i := 0; i < 6; i++ {
+		if _, err := g.read(fmt.Sprintf("/etc/missing-%d", i)); !linuxerr.Equals(linuxerr.ENOENT, err) {
+			t.Fatalf("negative lookup %d: %v", i, err)
+		}
+	}
+	if _, err := g.read("/etc/b"); !linuxerr.Equals(linuxerr.ENOENT, err) {
+		t.Fatalf("whiteout after lower scan: %v", err)
+	}
 	if names := g.list("/etc"); !slices.Equal(names, []string{"a"}) {
 		t.Fatalf("readdir shows a whited-out or .wh. entry: %v", names)
 	}
@@ -185,6 +196,28 @@ func TestStageOverlayRootfs(t *testing.T) {
 	}
 	if !hostExists(t, filepath.Join(upper, "dir/x")) || hostExists(t, filepath.Join(upper, "dir/.wh.x")) {
 		t.Fatal("rename over a whiteout left .wh.x")
+	}
+	// Rename a merged directory containing an upper whiteout, drain the overlay
+	// dentry cache so it reloads as pure-upper (opaque), then recreate the
+	// whited-out name and verify the leftover upper .wh.y is removed.
+	if err := vfsObj.UnlinkAt(ctx, runtime.RootCreds, g.path("/dir/y")); err != nil {
+		t.Fatal(err)
+	}
+	if err := vfsObj.RenameAt(ctx, runtime.RootCreds, g.path("/dir"), g.path("/dir-moved"), &vfs.RenameOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.root.Mount().Filesystem().Impl().DrainDentryCache(ctx); err != nil {
+		t.Fatalf("DrainDentryCache: %v", err)
+	}
+	recreated, err := vfsObj.OpenAt(ctx, runtime.RootCreds, g.path("/dir-moved/y"), &vfs.OpenOptions{
+		Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o644,
+	})
+	if err != nil {
+		t.Fatalf("recreate whited-out file in renamed opaque dir: %v", err)
+	}
+	recreated.DecRef(ctx)
+	if !hostExists(t, filepath.Join(upper, "dir-moved/y")) || hostExists(t, filepath.Join(upper, "dir-moved/.wh.y")) {
+		t.Fatal("recreating file in renamed opaque dir left stale .wh.y")
 	}
 	if _, err := vfsObj.OpenAt(ctx, runtime.RootCreds, g.path("/.wh.new"), &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_WRONLY, Mode: 0o644}); !linuxerr.Equals(linuxerr.EINVAL, err) {
 		t.Fatalf("created a reserved .wh. name: %v", err)

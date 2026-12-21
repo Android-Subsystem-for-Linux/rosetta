@@ -3,31 +3,22 @@ package engine
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/go/internal/layer"
 	"github.com/containerd/containerd/v2/core/mount"
-	cerrdefs "github.com/containerd/errdefs"
-	"github.com/moby/buildkit/cache"
 	"github.com/moby/buildkit/cache/contenthash"
 	cacheutil "github.com/moby/buildkit/cache/util"
-	"github.com/moby/buildkit/session"
 	bkfile "github.com/moby/buildkit/solver/llbsolver/file"
 	"github.com/moby/buildkit/solver/llbsolver/ops/fileoptypes"
 	"github.com/moby/buildkit/solver/pb"
-	"github.com/moby/patternmatcher"
 	"github.com/moby/sys/user"
-	digest "github.com/opencontainers/go-digest"
 	fstypes "github.com/tonistiigi/fsutil/types"
 	"golang.org/x/sys/unix"
 )
@@ -66,14 +57,6 @@ func (b *buildkitFS) openMountView(m fileoptypes.Mount, writable bool) (*layer.V
 		v.Close()
 		_ = release()
 	}, nil
-}
-
-func (b *buildkitFS) openRawView(mounts []mount.Mount) (*layer.View, error) {
-	layers, err := mountLayers(mounts)
-	if err != nil {
-		return nil, err
-	}
-	return layer.OpenView(b.host, layers, false, nil)
 }
 
 func (b *buildkitFS) resolveChown(chopt *pb.ChownOpt, userMnt, groupMnt fileoptypes.Mount) (*layer.Owner, error) {
@@ -267,256 +250,62 @@ func (b *buildkitFS) Copy(ctx context.Context, srcMnt, dstMnt, userMnt, groupMnt
 	return dstView.CopyFrom(ctx, srcView, action.Src, action.Dest, opts)
 }
 
-// Checksum implements BuildKit's contenthash.ChecksumFunc over layered views.
-func (b *buildkitFS) Checksum(ctx context.Context, ref cache.ImmutableRef, p string, opts contenthash.ChecksumOpts, s session.Group) (digest.Digest, error) {
-	mountable, err := ref.Mount(ctx, true, s)
+// OpenSnapshotFS implements BuildKit's contenthash.MountOpener so BuildKit's
+// radix-tree cache and BoltDB persistence operate over layered decorfs views.
+func (b *buildkitFS) OpenSnapshotFS(mounts []mount.Mount) (contenthash.SnapshotFS, error) {
+	layers, err := mountLayers(mounts)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	mounts, release, err := mountable.Mount()
+	v, err := layer.OpenView(b.host, layers, false, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer func() { _ = release() }()
-
-	v, err := b.openRawView(mounts)
-	if err != nil {
-		return "", err
-	}
-	defer v.Close()
-	return checksumView(ctx, v, p, opts)
+	return &snapshotView{view: v}, nil
 }
 
-func checksumView(ctx context.Context, v *layer.View, p string, opts contenthash.ChecksumOpts) (digest.Digest, error) {
-	filter, err := layer.NewPathFilter(opts.IncludePatterns, opts.ExcludePatterns)
-	if err != nil {
-		return "", err
-	}
-
-	var roots []string
-	if opts.Wildcard {
-		var err error
-		roots, err = v.ResolveWildcards(p, opts.FollowLinks)
-		if err != nil {
-			return "", err
-		}
-		if len(roots) == 0 {
-			if len(opts.RequiredPaths) > 0 {
-				return "", fmt.Errorf("%q: %w", opts.RequiredPaths[0], cerrdefs.ErrNotFound)
-			}
-			return digest.FromBytes(nil), nil
-		}
-	} else {
-		roots = []string{path.Clean("/" + p)}
-	}
-
-	h := sha256.New()
-	var matchedPaths []string
-	followRoot := opts.FollowLinks || strings.HasSuffix(p, "/")
-	for _, root := range roots {
-		info, err := v.StatRaw(root, followRoot)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
-			if opts.Wildcard {
-				continue
-			}
-			return "", fmt.Errorf("%q: %w", p, cerrdefs.ErrNotFound)
-		}
-		if err != nil {
-			return "", err
-		}
-		if _, err := hashEntryRecursive(ctx, v, info, "", filter, &matchedPaths, h); err != nil {
-			return "", err
-		}
-	}
-	for _, req := range opts.RequiredPaths {
-		cleanReq := path.Clean("/" + req)
-		found := slices.ContainsFunc(matchedPaths, func(mp string) bool {
-			return mp == cleanReq || strings.HasPrefix(mp, cleanReq+"/")
-		})
-		if !found {
-			return "", fmt.Errorf("%q: %w", req, cerrdefs.ErrNotFound)
-		}
-	}
-	return digest.NewDigest(digest.SHA256, h), nil
+type snapshotView struct {
+	view *layer.View
 }
 
-func hashEntryRecursive(
-	ctx context.Context,
-	v *layer.View,
-	info *layer.EntryInfo,
-	rel string,
-	filter *layer.PathFilter,
-	matchedPaths *[]string,
-	h io.Writer,
-) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	directMatch := true
-	if rel != "" {
-		direct, recurse := filter.Classify(rel, info.IsDir())
-		if !direct && !recurse {
-			return false, nil
-		}
-		directMatch = direct
-	} else if info.IsDir() && filter.HasInclude() {
-		directMatch = false
-	}
-
-	if !info.IsDir() {
-		*matchedPaths = append(*matchedPaths, info.Path)
-		return true, hashOneEntry(v, info, h)
-	}
-	if directMatch {
-		*matchedPaths = append(*matchedPaths, info.Path)
-		if err := hashOneEntry(v, info, h); err != nil {
-			return false, err
-		}
-	}
-	children, err := v.ReadDirEntries(info.Path)
-	if err != nil {
-		return false, err
-	}
-	childMatched := false
-	for _, child := range children {
-		childRel := child.Name
-		if rel != "" {
-			childRel = rel + "/" + child.Name
-		}
-		m, err := hashEntryRecursive(ctx, v, child, childRel, filter, matchedPaths, h)
-		if err != nil {
-			return false, err
-		}
-		if m {
-			childMatched = true
-		}
-	}
-	if !directMatch && childMatched {
-		*matchedPaths = append(*matchedPaths, info.Path)
-		if err := hashOneEntry(v, info, h); err != nil {
-			return false, err
-		}
-	}
-	return directMatch || childMatched, nil
+func (s *snapshotView) Lstat(p string) (os.FileMode, error) {
+	return s.view.LstatMode(p)
 }
 
-func hashOneEntry(v *layer.View, info *layer.EntryInfo, h io.Writer) error {
-	var hdr [24]byte
-	binary.LittleEndian.PutUint32(hdr[0:4], uint32(info.Stat.Mode))
-	binary.LittleEndian.PutUint32(hdr[4:8], info.Stat.Uid)
-	binary.LittleEndian.PutUint32(hdr[8:12], info.Stat.Gid)
-	binary.LittleEndian.PutUint64(hdr[12:20], info.Stat.Size)
-	binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(info.Path)))
-	_, _ = h.Write(hdr[:])
-	_, _ = io.WriteString(h, info.Path)
+func (s *snapshotView) Readlink(p string) (string, error) {
+	return s.view.ReadlinkNoFollow(p)
+}
+
+func (s *snapshotView) Walk(p string, fn func(rel string, mode os.FileMode, linkname string) error) error {
+	return s.view.WalkTree(p, fn)
+}
+
+func (s *snapshotView) Stat(p string) (*fstypes.Stat, error) {
+	info, err := s.view.StatNoFollow(p)
+	if err != nil {
+		return nil, err
+	}
+	st := entryToFSStat(info, path.Clean("/"+p))
 	if info.IsSymlink() {
-		_, _ = io.WriteString(h, "\x00L"+info.Linkname)
+		st.Mode |= 0o777
 	}
-	if len(info.Xattrs) > 0 {
-		keys := make([]string, 0, len(info.Xattrs))
-		for k := range info.Xattrs {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			_, _ = io.WriteString(h, "\x00X"+k+"\x00")
-			_, _ = h.Write(info.Xattrs[k])
+	if !info.IsDir() {
+		ft := uint32(info.Stat.Mode) & unix.S_IFMT
+		if ft == unix.S_IFBLK || ft == unix.S_IFCHR {
+			st.Devmajor = int64(info.Stat.Rdev_major)
+			st.Devminor = int64(info.Stat.Rdev_minor)
 		}
 	}
-	if info.IsRegular() {
-		f, err := v.OpenFile(info.Path)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(h, f)
-		closeErr := f.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return err
-		}
-	}
+	return st, nil
+}
+
+func (s *snapshotView) Open(p string) (io.ReadCloser, error) {
+	return s.view.OpenNoFollow(p)
+}
+
+func (s *snapshotView) Close() error {
+	s.view.Close()
 	return nil
-}
-
-// ReadFile implements cacheutil.MountReader.
-func (b *buildkitFS) ReadFile(_ context.Context, mounts []mount.Mount, req cacheutil.ReadRequest, maxSize int) ([]byte, error) {
-	v, err := b.openRawView(mounts)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: req.Filename, Err: err}
-	}
-	defer v.Close()
-	f, err := v.OpenFile(req.Filename)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: req.Filename, Err: err}
-	}
-	defer func() { _ = f.Close() }()
-
-	var rdr io.Reader
-	var rangeLimited bool
-	if req.Range != nil {
-		if req.Range.Offset < 0 || req.Range.Length < 0 {
-			return nil, fmt.Errorf("invalid range for %s", req.Filename)
-		}
-		length := req.Range.Length
-		if length > maxSize+1 {
-			length = maxSize + 1
-			rangeLimited = true
-		}
-		rdr = io.NewSectionReader(f, int64(req.Range.Offset), int64(length))
-	} else {
-		rdr = io.LimitReader(f, int64(maxSize)+1)
-	}
-	dt, err := io.ReadAll(rdr)
-	if err != nil {
-		return nil, err
-	}
-	if (req.Range == nil || rangeLimited) && len(dt) > maxSize {
-		return nil, fmt.Errorf("%s exceeds maximum allowed size of %d bytes", req.Filename, maxSize)
-	}
-	return dt, nil
-}
-
-// ReadDir implements cacheutil.MountReader.
-func (b *buildkitFS) ReadDir(_ context.Context, mounts []mount.Mount, req cacheutil.ReadDirRequest) ([]*fstypes.Stat, error) {
-	v, err := b.openRawView(mounts)
-	if err != nil {
-		return nil, &os.PathError{Op: "readdir", Path: req.Path, Err: err}
-	}
-	defer v.Close()
-	entries, err := v.ReadDirEntries(req.Path)
-	if err != nil {
-		return nil, err
-	}
-	var matcher *patternmatcher.PatternMatcher
-	if req.IncludePattern != "" {
-		matcher, err = patternmatcher.New([]string{req.IncludePattern})
-		if err != nil {
-			return nil, err
-		}
-	}
-	out := make([]*fstypes.Stat, 0, len(entries))
-	for _, e := range entries {
-		if matcher != nil {
-			if m, err := matcher.MatchesOrParentMatches(e.Name); err != nil || !m {
-				continue
-			}
-		}
-		out = append(out, entryToFSStat(e, e.Name))
-	}
-	return out, nil
-}
-
-// StatFile implements cacheutil.MountReader.
-func (b *buildkitFS) StatFile(_ context.Context, mounts []mount.Mount, p string) (*fstypes.Stat, error) {
-	v, err := b.openRawView(mounts)
-	if err != nil {
-		return nil, &os.PathError{Op: "stat", Path: p, Err: err}
-	}
-	defer v.Close()
-	info, err := v.StatRaw(p, false)
-	if err != nil {
-		return nil, &os.PathError{Op: "stat", Path: p, Err: err}
-	}
-	return entryToFSStat(info, strings.TrimPrefix(path.Clean("/"+p), "/")), nil
 }
 
 func entryToFSStat(e *layer.EntryInfo, statPath string) *fstypes.Stat {
