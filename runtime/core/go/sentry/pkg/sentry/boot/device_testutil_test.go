@@ -103,7 +103,7 @@ func stageTestRuntime(
 		Annotations: annotations,
 		Mounts:      mounts,
 	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.NewEmbed(testFeatureImages(t)), t.TempDir(), Sources{
+	r, err := New(bootProbePlatform{}, spec, 1, nil, testCoreWithFeaturesResources(t, testFeatureImages(t)), t.TempDir(), Sources{
 		Root:  []decorfs.MountOptions{{Source: rootfs}},
 		Binds: binds,
 	})
@@ -194,6 +194,134 @@ func connectHostStreamUDS(
 	}
 	t.Cleanup(func() { _ = unix.Close(hostConnFD) })
 	return r, ctx, root, task, sock, hostConnFD
+}
+
+var (
+	testCoreImageOnce sync.Once
+	testCoreImageData []byte
+	testCoreImageErr  error
+)
+
+func buildSyntheticCoreEROFS() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "boot-test-core-erofs-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	outPath := filepath.Join(dir, "core.erofs")
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		return nil, err
+	}
+	w := goerofs.Create(outFile,
+		goerofs.WithBlockSize(16384),
+		goerofs.WithBuildTime(0, 0),
+		goerofs.WithTempDir(dir),
+	)
+	if err := populateSyntheticCoreEROFS(w); err != nil {
+		_ = outFile.Close()
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		_ = outFile.Close()
+		return nil, err
+	}
+	if err := outFile.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(outPath)
+}
+
+func minimalStaticARM64ELF() []byte {
+	const (
+		elfHeaderSize = 64
+		phdrSize      = 56
+		loadAddr      = 0x400000
+		entryOffset   = 0x100
+		pageSize      = 4096
+	)
+	buf := make([]byte, pageSize)
+	copy(buf[0:4], "\x7fELF")
+	buf[4] = 2 // ELFCLASS64
+	buf[5] = 1 // ELFDATA2LSB
+	buf[6] = 1 // EV_CURRENT
+	binary.LittleEndian.PutUint16(buf[16:18], 2)   // ET_EXEC
+	binary.LittleEndian.PutUint16(buf[18:20], 183) // EM_AARCH64
+	binary.LittleEndian.PutUint32(buf[20:24], 1)   // EV_CURRENT
+	binary.LittleEndian.PutUint64(buf[24:32], loadAddr+entryOffset)
+	binary.LittleEndian.PutUint64(buf[32:40], elfHeaderSize)
+	binary.LittleEndian.PutUint16(buf[52:54], elfHeaderSize)
+	binary.LittleEndian.PutUint16(buf[54:56], phdrSize)
+	binary.LittleEndian.PutUint16(buf[56:58], 1) // e_phnum
+
+	ph := buf[elfHeaderSize : elfHeaderSize+phdrSize]
+	binary.LittleEndian.PutUint32(ph[0:4], 1) // PT_LOAD
+	binary.LittleEndian.PutUint32(ph[4:8], 5) // PF_R | PF_X
+	binary.LittleEndian.PutUint64(ph[8:16], 0)
+	binary.LittleEndian.PutUint64(ph[16:24], loadAddr)
+	binary.LittleEndian.PutUint64(ph[24:32], loadAddr)
+	binary.LittleEndian.PutUint64(ph[32:40], pageSize)
+	binary.LittleEndian.PutUint64(ph[40:48], pageSize)
+	binary.LittleEndian.PutUint64(ph[48:56], pageSize)
+
+	binary.LittleEndian.PutUint32(buf[entryOffset:entryOffset+4], 0xd65f03c0) // ret
+	return buf
+}
+
+func populateSyntheticCoreEROFS(w *goerofs.Writer) error {
+	if err := w.Chmod("/", 0o555); err != nil {
+		return err
+	}
+	for _, sub := range []string{"/opt", "/opt/glibc", "/opt/init", "/opt/xta64"} {
+		if err := w.Mkdir(sub, 0o555); err != nil {
+			return err
+		}
+	}
+	stubELF := minimalStaticARM64ELF()
+	for _, path := range []string{"/opt/init/tini", "/opt/xta64/boot"} {
+		f, err := w.Create(path)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(stubELF); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		if err := w.Chmod(path, 0o555); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func testCoreImageBytes(t testing.TB) []byte {
+	t.Helper()
+	testCoreImageOnce.Do(func() {
+		testCoreImageData, testCoreImageErr = buildSyntheticCoreEROFS()
+	})
+	if testCoreImageErr != nil {
+		t.Fatalf("build synthetic core.erofs: %v", testCoreImageErr)
+	}
+	return testCoreImageData
+}
+
+func testCoreResources(t testing.TB) assets.Resources {
+	t.Helper()
+	return assets.NewMemory(map[string][]byte{
+		mountspec.CoreImageName: testCoreImageBytes(t),
+	})
+}
+
+func testCoreWithFeaturesResources(t testing.TB, extra map[string][]byte) assets.Resources {
+	t.Helper()
+	images := make(map[string][]byte, len(extra)+1)
+	images[mountspec.CoreImageName] = testCoreImageBytes(t)
+	maps.Copy(images, extra)
+	return assets.NewMemory(images)
 }
 
 func buildTestEROFSBytes(t *testing.T, populate func(t *testing.T, w *goerofs.Writer)) []byte {

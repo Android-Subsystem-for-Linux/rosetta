@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
-
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -36,7 +34,7 @@ func TestStageDecorFS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), dataDir, mountOptions)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), dataDir, mountOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +158,7 @@ func TestStageDecorFS(t *testing.T) {
 	}
 	// Another decorfs Kernel changes names without touching this Sentry's cache.
 	// A caller asking only for NLINK must still observe the shared value.
-	other, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), dataDir, mountOptions)
+	other, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), dataDir, mountOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

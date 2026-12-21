@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -76,7 +75,7 @@ func TestBluetoothSingletonSelfHeal(t *testing.T) {
 		spec,
 		1,
 		nil,
-		assets.New(nil),
+		testCoreResources(t),
 		t.TempDir(),
 		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
 		RuntimeOptions{

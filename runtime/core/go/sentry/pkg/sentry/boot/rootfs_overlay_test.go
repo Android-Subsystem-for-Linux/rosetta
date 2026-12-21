@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -128,7 +127,7 @@ func TestStageOverlayRootfs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +361,7 @@ func TestCopyUpMappedLowerFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), sources)
 	if err != nil {
 		t.Fatal(err)
 	}

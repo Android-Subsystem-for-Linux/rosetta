@@ -100,7 +100,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 	audioImg := mountspec.FeatureImageName("audio")
 
 	t.Run("core-only", func(t *testing.T) {
-		res := newCountingResources(assets.NewEmbed(testFeatureImages(t)))
+		res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
 		spec := multiContainerSpec(t.TempDir(), "core-only")
 		sources, err := SourcesForSpec(spec, nil)
 		if err != nil {
@@ -138,7 +138,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		emptyCodecSock := filepath.Join(dbusmock.ShortTempDir(t), "empty-codec")
 		startMockVideoServer(t, emptyCodecSock, false, false)
 
-		res := newCountingResources(assets.NewEmbed(testFeatureImages(t)))
+		res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
 		spec := multiContainerSpec(t.TempDir(), "display-no-codec")
 		spec.Annotations["dev.asl.display"] = "true"
 		spec.Annotations["dev.asl.codec.socket"] = emptyCodecSock
@@ -180,7 +180,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		codecSock := filepath.Join(dbusmock.ShortTempDir(t), "active-codec")
 		startMockVideoServer(t, codecSock, true, false)
 
-		res := newCountingResources(assets.NewEmbed(testFeatureImages(t)))
+		res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
 		spec := multiContainerSpec(t.TempDir(), "codec-only")
 		spec.Annotations["dev.asl.codec.socket"] = codecSock
 		sources, err := SourcesForSpec(spec, nil)
@@ -217,7 +217,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 
 func TestSubcontainerLazyAudioMountAndCacheReuse(t *testing.T) {
 	audioImg := mountspec.FeatureImageName("audio")
-	res := newCountingResources(assets.NewEmbed(testFeatureImages(t)))
+	res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
 
 	specRoot := multiContainerSpec(t.TempDir(), "root-no-audio")
 	sourcesRoot, err := SourcesForSpec(specRoot, nil)
@@ -356,7 +356,7 @@ func TestMultiErofsCheckpointAndRestore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			origRes := newCountingResources(assets.NewEmbed(featureImages))
+			origRes := newCountingResources(testCoreWithFeaturesResources(t, featureImages))
 			r, err := New(checkpointProbePlatform{}, spec, 1, nil, origRes, dataDir, sources)
 			if err != nil {
 				t.Fatal(err)
@@ -389,7 +389,7 @@ func TestMultiErofsCheckpointAndRestore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restoreRes := newCountingResources(assets.NewEmbed(featureImages))
+			restoreRes := newCountingResources(testCoreWithFeaturesResources(t, featureImages))
 			restored, err := Restore(checkpointProbePlatform{}, spec, memFile, restoreRes, dataDir, sources, img, bootProbeStdio(t))
 			if err != nil {
 				t.Fatalf("Restore: %v", err)
@@ -482,7 +482,7 @@ func TestMultiErofsCheckpointAndRestore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restoreRes2 := newCountingResources(assets.NewEmbed(featureImages))
+			restoreRes2 := newCountingResources(testCoreWithFeaturesResources(t, featureImages))
 			restored2, err := Restore(checkpointProbePlatform{}, spec, memFile2, restoreRes2, dataDir, sources, img2, bootProbeStdio(t))
 			if err != nil {
 				t.Fatalf("second Restore: %v", err)
@@ -526,7 +526,7 @@ func TestRestoreRejectsInvalidResourceImagesMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res := newCountingResources(assets.New(nil))
+			res := newCountingResources(testCoreResources(t))
 			img := &Image{Metadata: map[string]string{
 				metadataContainer:      "bad-meta",
 				metadataMounts:         fp,

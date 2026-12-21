@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -70,7 +69,7 @@ func TestMultiContainerSubcontainerNamespacesAndMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := New(bootProbePlatform{}, specA, 1, nil, assets.New(nil), dataDir, sourcesA)
+	r, err := New(bootProbePlatform{}, specA, 1, nil, testCoreResources(t), dataDir, sourcesA)
 	if err != nil {
 		t.Fatal(err)
 	}

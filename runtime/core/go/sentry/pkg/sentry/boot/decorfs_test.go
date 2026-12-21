@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -35,7 +34,7 @@ func mountDecorFSProbePolicies(t *testing.T, source string, readonly, requireDir
 
 func mountDecorFSProbeOptions(t testing.TB, source string, readonly, exclusive, requireDirectory bool, hostUDS, hostFIFO string, beforeMount func(), verify func(*Runtime)) {
 	t.Helper()
-	resources := assets.New(nil)
+	resources := testCoreResources(t)
 	runtime := newBootProbeRuntime(t, bootProbePlatform{}, source, readonly, resources, t.TempDir())
 	defer runtime.Close()
 	fs := runtime.Kernel.VFS()

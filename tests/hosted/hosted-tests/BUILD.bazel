@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
@@ -7,6 +8,13 @@ _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",
 ]
+
+copy_file(
+    name = "core_erofs_embed",
+    src = "//guest:core_erofs",
+    out = "cmd/core.erofs",
+    allow_symlink = True,
+)
 
 go_library(
     name = "hosted_probe_lib",
@@ -18,9 +26,12 @@ go_library(
         "cmd/space.go",
         "cmd/transport.go",
     ],
+    embedsrcs = [":core_erofs_embed"],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tests/hosted/hosted-tests/cmd",
     target_compatible_with = _ANDROID_ARM64,
     deps = [
+        "//runtime/core/go/mountspec",
+        "//runtime/core/go/sentry/assets",
         "//runtime/core/go/sentry/pkg/hosted/host",
         "//runtime/core/go/sentry/pkg/hosted/proxy",
         "//runtime/core/go/sentry/pkg/trades/sentry",

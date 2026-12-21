@@ -1,16 +1,40 @@
-//go:build !asl_mobile_assets
-
-package assets
+package guesterofs_test
 
 import (
 	"bytes"
+	"debug/elf"
 	"encoding/binary"
 	"errors"
+	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	goerofs "github.com/erofs/go-erofs"
 )
+
+const coreErofsRunfile = "_main/guest/core.erofs"
+
+func readCoreEROFS(t *testing.T) []byte {
+	t.Helper()
+	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
+		if base := os.Getenv(env); base != "" {
+			cand := filepath.Join(base, coreErofsRunfile)
+			data, err := os.ReadFile(cand)
+			if err == nil {
+				return data
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("read %s: %v", cand, err)
+			}
+		}
+	}
+	t.Fatalf("core.erofs runfile %q not found in TEST_SRCDIR/RUNFILES_DIR", coreErofsRunfile)
+	return nil
+}
 
 func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 	const (
@@ -18,6 +42,7 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		erofsMagicV1     = 0xe0f5e1e2
 		blockSizeBits16K = 14
 	)
+	packagedImage := readCoreEROFS(t)
 	if len(packagedImage) < superblockOffset+16 {
 		t.Fatalf("packagedImage too small: %d bytes", len(packagedImage))
 	}
@@ -82,5 +107,54 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("WalkDir: %v", err)
+	}
+}
+
+func TestBox64NativeRuntime(t *testing.T) {
+	img, err := goerofs.Open(bytes.NewReader(readCoreEROFS(t)))
+	if err != nil {
+		t.Fatalf("goerofs.Open: %v", err)
+	}
+
+	bootBytes, err := fs.ReadFile(img, "opt/xta64/boot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := elf.NewFile(bytes.NewReader(bootBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	paths, err := file.DynString(elf.DT_RPATH)
+	wantRPATH := mountspec.GlibcLibraryPath + ":" + mountspec.OptMountPath + "/graphics/lib/xta64"
+	if err != nil || len(paths) != 1 || paths[0] != wantRPATH {
+		t.Fatalf("native runtime path: %q err=%v, want [%q]", paths, err, wantRPATH)
+	}
+	for _, program := range file.Progs {
+		if program.Type != elf.PT_INTERP {
+			continue
+		}
+		value, err := io.ReadAll(program.Open())
+		if err != nil || strings.TrimRight(string(value), "\x00") != mountspec.GlibcLibraryPath+"/ld-linux-aarch64.so.1" {
+			t.Fatalf("interpreter: %q err=%v", value, err)
+		}
+	}
+	dependencies, err := file.DynString(elf.DT_NEEDED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := fs.ReadDir(img, "opt/glibc/lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := make(map[string]bool)
+	for _, entry := range entries {
+		present[entry.Name()] = true
+	}
+	// glibc 在首次 pthread_exit/取消时才 dlopen libgcc_s，它不会出现在 Box64 的 NEEDED 中。
+	for _, name := range append(dependencies, "libgcc_s.so.1") {
+		if !present[name] {
+			t.Fatalf("missing native runtime dependency %q", name)
+		}
 	}
 }

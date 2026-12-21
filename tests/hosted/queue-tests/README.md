@@ -11,7 +11,7 @@ bazel run --config=local //tools/device -- queue --serial SERIAL --rounds 64 --e
 bazel run --config=local //tools/device -- queue --serial SERIAL --rounds 64 --event interrupt
 ```
 
-工具以产品的 CGO=1、`asl_mobile_assets` 构建 Android ARM64 驱动，与 Rust `queue_peer` 一同推到设备运行；报告保存两者的 SHA-256、设备日志与发射物。默认 16390 轮、`released` 与 `syscall`（16390 轮从 `dispatchQueue.init` 的 near-wrap 起点自然跨 `uint32` 票号回绕）。`--reuse=affine` 启用亲和门铃（`FastPathDisabled=0`）并验证 `DONE_*_AFFINE -> RUN_AFFINE_FULL` 与超时脱绑回退 `DispatchQueue`。
+工具以产品的 CGO=1 构建 Android ARM64 驱动，与 Rust `queue_peer` 一同推到设备运行；报告保存两者的 SHA-256、设备日志与发射物。默认 16390 轮、`released` 与 `syscall`（16390 轮从 `dispatchQueue.init` 的 near-wrap 起点自然跨 `uint32` 票号回绕）。`--reuse=affine` 启用亲和门铃（`FastPathDisabled=0`）并验证 `DONE_*_AFFINE -> RUN_AFFINE_FULL` 与超时脱绑回退 `DispatchQueue`。
 
 ## 测试端契约
 

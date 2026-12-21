@@ -193,6 +193,18 @@ func (r *Runtime) requireContainerRunningLocked(cid string) (*containerState, er
 	return view, nil
 }
 
+// RootMountNamespace returns a referenced handle to the root container's mount
+// namespace, or nil before Stage completes. The caller must DecRef it.
+func (r *Runtime) RootMountNamespace() *vfs.MountNamespace {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rootMount == nil {
+		return nil
+	}
+	r.rootMount.IncRef()
+	return r.rootMount
+}
+
 func (r *Runtime) containerMountNamespace(cid string) (*vfs.MountNamespace, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

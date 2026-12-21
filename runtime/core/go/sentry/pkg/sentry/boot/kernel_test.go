@@ -238,7 +238,7 @@ func (p bootProbePlatform) stageDecorFSRootWithDataDir(t *testing.T, dataDir str
 	if err := os.WriteFile(root+"/hello", []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resources := assets.New(nil)
+	resources := testCoreResources(t)
 	runtime := newBootProbeRuntime(t, p, root, readonly, resources, dataDir, extraMounts...)
 	defer runtime.Close()
 	stdio := bootProbeStdio(t)
@@ -390,7 +390,7 @@ func TestTotalMemoryReporting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+			r, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), sources)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -463,7 +463,7 @@ func TestAddressSpaceDeathCallbackWiredAndClearedOnClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := New(plat, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	r, err := New(plat, spec, 1, nil, testCoreResources(t), t.TempDir(), sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestExtractToDirConfinesSymlinksUnderDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	r, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), sources)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +562,7 @@ func TestCheckpointDoesNotDeadlockWithInFlightKernelIO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	r, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), sources)
 	if err != nil {
 		t.Fatal(err)
 	}

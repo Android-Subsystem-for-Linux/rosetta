@@ -302,7 +302,6 @@ go_test(
         "scm_peer_test.go",
         "scm_rights_test.go",
         "subcontainer_test.go",
-        "system_runtime_arm64_test.go",
         "v4l2_media_test.go",
         "v4l2_test.go",
         "virtgpu_syncobj_test.go",

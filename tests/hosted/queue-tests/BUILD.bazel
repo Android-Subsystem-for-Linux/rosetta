@@ -47,7 +47,6 @@ go_binary(
     name = "queue_probe",
     srcs = ["cmd/main.go"],
     cgo = True,
-    gotags = ["asl_mobile_assets"],
     target_compatible_with = _ANDROID_ARM64,
     deps = [":asl_queue_probe"],
 )
@@ -55,7 +54,6 @@ go_binary(
 golangci_lint_test(
     name = "golangci_lint_test",
     config = "//:.golangci.yml",
-    gotags = ["asl_mobile_assets"],
     targets = [
         ":asl_queue_probe",
         ":queue_probe",

@@ -1,0 +1,60 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_test(
+    name = "guest_erofs_layout_test",
+    srcs = ["layout_test.go"],
+    data = ["//guest:core_erofs"],
+    deps = [
+        "//runtime/core/go/mountspec",
+        "@com_github_erofs_go_erofs//:go-erofs",
+    ],
+)
+
+go_test(
+    name = "guest_erofs_mount_test",
+    srcs = [
+        "layout_test.go",
+        "mount_arm64_test.go",
+    ],
+    data = ["//guest:core_erofs"],
+    target_compatible_with = select({
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//runtime/core/go/mountspec",
+        "//runtime/core/go/sentry/assets",
+        "//runtime/core/go/sentry/pkg/sentry/boot",
+        "@com_github_erofs_go_erofs//:go-erofs",
+        "@com_github_opencontainers_runtime_spec//specs-go",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/fspath",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+qemu_aarch64_test(
+    name = "guest_erofs_mount_qemu_test",
+    size = "small",
+    src = ":guest_erofs_mount_test",
+    test_args = ["-test.run=^TestRuntimeResourceMounts$"],
+    use_gnu_sysroot = True,
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":guest_erofs_mount_test"],
+)

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -303,7 +302,7 @@ func TestResourceBindMount(t *testing.T) {
 		Destination: "/sbin/docker-init",
 		Options:     []string{"bind", "rw"},
 	}
-	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, assets.New(nil), dataDir, rwBind)
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, testCoreResources(t), dataDir, rwBind)
 	defer runtime.Close()
 	if err := runtime.Stage("rw-resource-bind", bootProbeStdio(t)); err == nil {
 		t.Fatal("writable resource bind succeeded")

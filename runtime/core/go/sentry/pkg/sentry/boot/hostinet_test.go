@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/socket/hostinet"
@@ -77,7 +76,7 @@ func TestHostNetworkRuntimeOperations(t *testing.T) {
 		Root:        &specs.Root{Path: t.TempDir()},
 		Process:     &specs.Process{Args: []string{"/bin/true"}, Cwd: "/"},
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{})
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), Sources{})
 	if err != nil {
 		t.Fatalf("boot.New(host): %v", err)
 	}

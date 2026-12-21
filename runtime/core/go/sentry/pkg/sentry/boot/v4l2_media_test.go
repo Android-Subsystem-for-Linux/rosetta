@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	"github.com/godbus/dbus/v5"
@@ -331,7 +330,7 @@ func TestV4L2EmptyCodecProbeAndSingletonSelfHeal(t *testing.T) {
 		spec,
 		1,
 		nil,
-		assets.New(nil),
+		testCoreResources(t),
 		t.TempDir(),
 		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
 		RuntimeOptions{
@@ -409,7 +408,7 @@ func TestCheckpointAndRestoreRejectCodecAndCamera(t *testing.T) {
 				t.Fatal(err)
 			}
 			img := &Image{Metadata: map[string]string{metadataMounts: fp}}
-			if _, err := Restore(bootProbePlatform{}, spec, memFile, assets.New(nil), t.TempDir(), sources, img, [3]int{0, 1, 2}); err == nil {
+			if _, err := Restore(bootProbePlatform{}, spec, memFile, testCoreResources(t), t.TempDir(), sources, img, [3]int{0, 1, 2}); err == nil {
 				t.Fatalf("Restore with %v must fail", tc.annotations)
 			}
 		})

@@ -2,15 +2,21 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/trades/sentry"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 )
+
+//go:embed core.erofs
+var coreImage []byte
 
 type result struct {
 	RootFS       string        `json:"rootfs"`
@@ -59,7 +65,10 @@ func run(options options) (report result, runErr error) {
 	if err != nil {
 		return report, err
 	}
-	trade, err := sentry.BootWithTransport("shim-hosted-program", options.dataDir, string(encoded), nil, host, nil, host.openTransport)
+	memAssets := assets.NewMemory(map[string][]byte{
+		mountspec.CoreImageName: coreImage,
+	})
+	trade, err := sentry.BootWithTransport("shim-hosted-program", options.dataDir, string(encoded), nil, host, memAssets, host.openTransport)
 	if err != nil {
 		return report, fmt.Errorf("sentry boot: %w", err)
 	}

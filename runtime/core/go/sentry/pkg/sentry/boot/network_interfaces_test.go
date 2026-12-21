@@ -11,7 +11,6 @@ import (
 	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -20,7 +19,7 @@ import (
 )
 
 func TestNetworkInterfaceCarriesFramesUntilRemoved(t *testing.T) {
-	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, assets.New(nil), t.TempDir())
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, testCoreResources(t), t.TempDir())
 	defer runtime.Close()
 	pair, err := netring.NewPair(0)
 	if err != nil {

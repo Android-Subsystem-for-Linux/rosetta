@@ -51,12 +51,12 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//runtime/core/go/sentry/assets:core_erofs<br/>assets/core.erofs（16 KiB 块 · 无压缩）"]
+    Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//guest:core_erofs<br/>assets/core.erofs（16 KiB 块 · 无压缩）"]
     Disp["guest/graphics:payload"] --> DispImg["//guest/graphics:display_erofs<br/>assets/features/display.erofs"]
     Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs<br/>assets/features/codec.erofs"]
     Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs<br/>assets/features/audio.erofs"]
     CoreImg & DispImg & CodecImg & AudioImg --> R["Resources.OpenImageFD(name)<br/>按名交付偏移 0 单一 FD"]
-    CoreImg --> Embed["standalone<br/>同源 go:embed core.erofs"]
+    CoreImg --> Embed["standalone（tests/hosted/hosted-tests）<br/>自行 go:embed core.erofs → assets.NewMemory"]
     Embed --> R
     R --> EROFS["Sentry 未修改上游 fsimpl/erofs<br/>进程级 erofsMounts 缓存（按镜像独立 UniqueID）"]
     EROFS -->|"核心三层只读子挂载"| Skel["容器 /mnt/asl/（内部 0555 tmpfs 骨架）<br/>opt/{glibc,init,xta64}"]
@@ -67,18 +67,18 @@ flowchart TB
 
 ### 客体载荷镜像清单
 
-核心镜像 `//runtime/core/go/sentry/assets:core_erofs` 同时供 APK 与 standalone `go:embed` 唯一同源消费；3 张独立特征镜像以内容目录为根（无 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`：
+核心镜像 `//guest:core_erofs` 同时供 APK 与 standalone 探针唯一同源消费；3 张独立特征镜像以内容目录为根（无 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`：
 
 | 资产路径与构建目标 | 容器挂载点 | 来源模块与内容职责 |
 |---|---|---|
-| `assets/core.erofs`（`//runtime/core/go/sentry/assets:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：`//guest/init:payload`（经 SHA-256 校验的静态 ARM64 `krallin/tini`，`--init` 只读 bind 到 `/sbin/docker-init`）、`//guest/glibc:payload`（私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`）与 `//guest/xta64:payload`（`boot` 与 Box64 配置） |
+| `assets/core.erofs`（`//guest:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：`//guest/init:payload`（经 SHA-256 校验的静态 ARM64 `krallin/tini`，`--init` 只读 bind 到 `/sbin/docker-init`）、`//guest/glibc:payload`（私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`）与 `//guest/xta64:payload`（`boot` 与 Box64 配置） |
 | `assets/features/display.erofs`（`//guest/graphics:display_erofs`） | `/mnt/asl/opt/graphics` | 启用 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`（Mesa Zink）、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
 | `assets/features/codec.erofs`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
 | `assets/features/audio.erofs`（`//guest/audio:audio_erofs`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
 
 ### `Resources` 接口、AppFuse 单 FD 交付与回退
 
-容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName(name)` 与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `runtime/core/go/mountspec`（供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用，避免引擎或其测试触发 EROFS 镜像构建与嵌入）；`runtime/core/go/sentry/assets` 负责多 EROFS `Resources`/`ResourceManager` 与 standalone `core_erofs` 嵌入，对外暴露 `OpenImageFD(name string) (int, error)`，按镜像名向 Sentry 交付偏移从 0 开始、可读且可共享映射的 EROFS 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
+容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName(name)` 与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `runtime/core/go/mountspec`（供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用）；`runtime/core/go/sentry/assets`（同样零 `guest/` 依赖、零 `embedsrcs`）负责多 EROFS `Resources`/`ResourceManager`（无条件委托 `proxy.AssetFiles`）与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImageFD(name string) (int, error)`，按镜像名向 Sentry 交付偏移从 0 开始、可读且可共享映射的 EROFS 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +106,7 @@ sequenceDiagram
 
 - **AppFuse 优先、单次判定与 Split 热刷新**：`AssetFileProvider`（归属 `runtime/core/kotlin`，声明 `android:process=":boss"` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环，与 `framework/process` 完全解耦）维护 `@Volatile assetContext`：打开资产遇到 `FileNotFoundException` 且检测到 `splitSourceDirs` 指纹变化时，以 `appContext.createPackageContext(packageName, 0)` 刷新 `assetContext` 后重试一次，并在 `openProxy`、`stage`、`apkFingerprint` 全路径一致使用。首次打开某镜像时注册 AppFuse 只读代理并试映射一页确认可用；若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则按安装 APK（含 split APK）的 `stat` 元数据指纹与资产长度校验 `<cacheDir>/asset-fd/<apkTag>/<sha256(name)>.asset` 持久化缓存，不一致或缺失时经 `androidx.core.util.AtomicFile` 原子写入并清理旧目录。每张镜像成功打开的原件 FD 缓存至 `:boss` 进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存。
 - **零补丁上游 EROFS 懒挂载与骨架封口**：`boot.New` 以 `ifd=<fd>` 与唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 持有 `resources` 与受 `r.mu` 保护的进程级缓存 `erofsMounts map[string]*vfs.Mount`（`Close()` 逐一 `DecRef`）。构建容器/子容器挂载命名空间时，在 `/mnt/asl` 挂内部 `tmpfs`（`mode=0555`），以 `0o555` 建 `/mnt/asl/opt`、`/mnt/asl/run` 与挂载点，只读绑定 `core.erofs` 内 `opt/{glibc,init,xta64}`（OCI `ro` `bind` 落在 `<dataDir>/assets/...` 如 `--init` 同样直接派生只读子挂载），并按当前容器/子容器自身 `spec.Annotations` 懒挂特征镜像；待 `spec.Mounts` 装配 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（子挂载如可写 `/mnt/asl/run/xdg` 不受影响）。
-- **standalone 模式**：从同源 `go:embed core.erofs` 写入匿名 memfd（测试可通过 `assets.NewEmbed(extra)` 额外注册临时特征镜像）。
+- **standalone / 测试模式**：调用方自行提供字节切片并经 `assets.NewMemory(images)` 写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`）：`tests/hosted/hosted-tests` 自行 `go:embed` `//guest:core_erofs` 注入 `sentry.BootWithTransport`，`tests/guest-erofs` 负责真实 `core.erofs` 宿主布局与 QEMU 挂载校验，`boot_test` 使用内存合成的微型 16 KiB EROFS。
 - **子系统覆盖挂载**：容器启用音频（`dev.asl.audio=true`）或显示（`dev.asl.display=true`）时，引擎在 `/mnt/asl/run/{pulse,display,xdg}` 上挂载宿主 socket 与可写 `tmpfs`（在骨架封口前完成挂载点创建与连接）。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示架构](../display/architecture.md)。
 - **多 EROFS checkpoint 兼容**：每张挂载的 EROFS 以各自 `imageName` 作为 `InternalFilesystemOptions.UniqueID` 参与状态保存；`Checkpoint()` 在 statefile 头写入排序后的 `asl.resource-images` 清单，`boot.Restore` 精确按该清单调用 `resources.OpenImageFD(name)` 填入 `vfs.CtxRestoreFilesystemFDMap`（防缺失 panic、防多开泄漏），并保留 `r.resources` 与从 `/mnt/asl/opt/*` 恢复 `r.coreSubmounts`/`r.erofsMounts`，确保恢复后的 `--init` `bindResource`、子容器创建与再次 checkpoint 正常工作。
 

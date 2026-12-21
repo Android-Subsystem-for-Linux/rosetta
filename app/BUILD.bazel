@@ -121,7 +121,7 @@ _BASE_STORED_ASSET_FILES = {
     "//app/arcane:ui_image_json": "ui-image.json",
     "//app/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/python/cli:devtools": "host/devtools",
-    "//runtime/core/go/sentry/assets:core_erofs": "core.erofs",
+    "//guest:core_erofs": "core.erofs",
 }
 
 _BASE_COMPRESSED_ASSET_FILES = {

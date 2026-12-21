@@ -1,0 +1,14 @@
+load("//bazel/rules:erofs_image.bzl", "erofs_image")
+
+package(default_visibility = ["//visibility:public"])
+
+erofs_image(
+    name = "core_erofs",
+    out = "core.erofs",
+    block_size = 16384,
+    layers = {
+        "//guest/glibc:payload": "opt/glibc",
+        "//guest/init:payload": "opt/init",
+        "//guest/xta64:payload": "opt/xta64",
+    },
+)

@@ -89,9 +89,6 @@
     }
   ],
   "allowed_dep_edges": [
-    ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/glibc:payload"],
-    ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/init:payload"],
-    ["runtime/core/go/sentry/assets/BUILD.bazel", "//guest/xta64:payload"],
     ["tools/device/BUILD.bazel", "//devtools/python/cli:devtools"],
     ["tools/device/BUILD.bazel", "//devtools/python/common"],
     ["tools/shim-cache-dict/BUILD.bazel", "//runtime/core/rust:shim"]
