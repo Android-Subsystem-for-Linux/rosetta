@@ -63,7 +63,7 @@ flowchart TB
 | VP9 | `VP90` | Profile 0 / Profile 2 | `NV12`、`P010` |
 | AV1 | `AV01` | Profile 0（Main） | `NV12`、`P010` |
 
-- **输入与输出**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝填入 `MediaCodec` 原生 `DirectByteBuffer`；输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途，进入 `LocalFrameStore`；
+- **输入与输出**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝填入 `MediaCodec` 原生 `DirectByteBuffer`；客体 `asl_drv_video.so` 在 VA-API 解码提交时由 `VAPictureParameterBuffer*` 确定性合成 Annex-B VPS/SPS/PPS，针对 H.265/HEVC 使用 `num_short_term_ref_pic_sets = 0` / `num_long_term_ref_pics_sps = 0` 并将非 IDR 独立 slice segment header 的 ST-RPS / LT-RPS 段重写为等价内联 RPS（字节对齐后的 CABAC 载荷原样直拷），以确保多参考帧与 B 帧金字塔在有状态硬件解码器上精确重建 DPB 与参考列表；输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途，进入 `LocalFrameStore`；
 - **跨进程零拷贝交付**：解码帧经 `AhbPoolSender` 持久池化租借给 `DisplayTrade` 的 `ImportedAhbStore`（物理 `AHardwareBuffer` 仅经侧通道传递一次，每帧仅传 `(pool_id, buf_id, generation)` 与 `acquire_fence`，多方 `release_fence` 经 `SYNC_IOC_MERGE` 合并后归还 `AImage_deleteAsync`）；同进程 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，0 跳跨进程开销。
 
 ## 编码路径（`/dev/video33`）

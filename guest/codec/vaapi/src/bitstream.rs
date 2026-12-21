@@ -66,9 +66,9 @@ impl BitWriter {
     }
 }
 
-/// Emits `00 00 00 01` + `hdr` + EBSP(`rbsp`) with Annex-B `0x03` emulation-prevention bytes.
-pub fn emit_annexb_nalu(hdr: &[u8], rbsp: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + hdr.len() + rbsp.len() + 8);
+/// Appends `00 00 00 01` + `hdr` + EBSP(`rbsp`) with Annex-B `0x03` emulation-prevention bytes.
+pub fn emit_annexb_nalu_into(out: &mut Vec<u8>, hdr: &[u8], rbsp: &[u8]) {
+    out.reserve(4 + hdr.len() + rbsp.len() + 8);
     out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
     out.extend_from_slice(hdr);
     let mut zeros = 0u32;
@@ -80,6 +80,12 @@ pub fn emit_annexb_nalu(hdr: &[u8], rbsp: &[u8]) -> Vec<u8> {
         out.push(b);
         zeros = if b == 0x00 { zeros + 1 } else { 0 };
     }
+}
+
+/// Emits `00 00 00 01` + `hdr` + EBSP(`rbsp`) with Annex-B `0x03` emulation-prevention bytes.
+pub fn emit_annexb_nalu(hdr: &[u8], rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + hdr.len() + rbsp.len() + 8);
+    emit_annexb_nalu_into(&mut out, hdr, rbsp);
     out
 }
 
@@ -100,18 +106,24 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    pub fn read_u1(&mut self) -> u32 {
-        if self.byte_pos >= self.data.len() {
-            return 0;
-        }
+    pub fn byte_pos(&self) -> usize {
+        self.byte_pos
+    }
+
+    pub fn try_read_u1(&mut self) -> Option<u32> {
         if self.bit_pos == 0 {
+            if self.byte_pos >= self.data.len() {
+                return None;
+            }
             if self.zero_run >= 2 && self.data[self.byte_pos] == 0x03 {
                 self.byte_pos += 1;
                 self.zero_run = 0;
             }
             if self.byte_pos >= self.data.len() {
-                return 0;
+                return None;
             }
+        } else if self.byte_pos >= self.data.len() {
+            return None;
         }
         let b = self.data[self.byte_pos];
         let bit = u32::from((b >> (7 - self.bit_pos)) & 1);
@@ -121,7 +133,81 @@ impl<'a> BitReader<'a> {
             self.byte_pos += 1;
             self.zero_run = if b == 0x00 { self.zero_run + 1 } else { 0 };
         }
-        bit
+        Some(bit)
+    }
+
+    pub fn try_read_bits(&mut self, nbits: u32) -> Option<u32> {
+        if nbits > 32 {
+            return None;
+        }
+        let mut val = 0u32;
+        for _ in 0..nbits {
+            val = (val << 1) | self.try_read_u1()?;
+        }
+        Some(val)
+    }
+
+    pub fn try_skip_bits(&mut self, nbits: u32) -> bool {
+        for _ in 0..nbits {
+            if self.try_read_u1().is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn try_read_ue_u64(&mut self) -> Option<u64> {
+        let mut zeros = 0u32;
+        loop {
+            let bit = self.try_read_u1()?;
+            if bit != 0 {
+                break;
+            }
+            zeros += 1;
+            if zeros >= 63 {
+                return None;
+            }
+        }
+        if zeros == 0 {
+            return Some(0);
+        }
+        let mut suffix = 0u64;
+        for _ in 0..zeros {
+            suffix = (suffix << 1) | u64::from(self.try_read_u1()?);
+        }
+        Some(((1u64 << zeros) - 1) + suffix)
+    }
+
+    pub fn try_read_ue(&mut self) -> Option<u32> {
+        let val = self.try_read_ue_u64()?;
+        u32::try_from(val).ok()
+    }
+
+    pub fn try_read_se(&mut self) -> Option<i32> {
+        let code = self.try_read_ue_u64()?;
+        let signed = if (code & 1) != 0 {
+            ((code + 1) >> 1) as i64
+        } else {
+            -((code >> 1) as i64)
+        };
+        i32::try_from(signed).ok()
+    }
+
+    /// Consumes H.265 `byte_alignment()` (`1` followed by zero bits to the next byte boundary).
+    pub fn try_read_byte_alignment(&mut self) -> bool {
+        if self.try_read_u1() != Some(1) {
+            return false;
+        }
+        while self.bit_pos != 0 {
+            if self.try_read_u1() != Some(0) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn read_u1(&mut self) -> u32 {
+        self.try_read_u1().unwrap_or(0)
     }
 
     pub fn read_bits(&mut self, nbits: u32) -> u32 {

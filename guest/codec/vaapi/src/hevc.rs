@@ -1,15 +1,38 @@
-//! Deterministic HEVC (H.265) Annex-B VPS/SPS/PPS synthesis, slice parsing, and AU assembly.
+//! Deterministic HEVC (H.265) Annex-B VPS/SPS/PPS synthesis, slice header RPS rewriting, and AU
+//! assembly.
+
+mod rps;
+mod slice;
+#[cfg(test)]
+mod test_parser;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_suffix;
 
 use crate::bitstream::{BitReader, BitWriter, skip_start_code};
 #[cfg(all(target_os = "linux", not(test)))]
 use crate::{
-    bitstream::emit_annexb_nalu,
+    bitstream::{append_annexb_slice, emit_annexb_nalu},
     driver::{Buffer, Context},
-    picture::{append_coded_slices, probe_first_slice, read_pod},
+    picture::{probe_first_slice, read_pod},
     sys,
 };
 #[cfg(all(target_os = "linux", not(test)))]
+use rps::{HevcRefPic, SliceHint};
+#[cfg(all(target_os = "linux", not(test)))]
+use slice::{HevcSliceContext, rewrite_annexb_slices, rewrite_slice_nalu};
+#[cfg(all(target_os = "linux", not(test)))]
 use std::collections::HashMap;
+
+#[cfg(all(target_os = "linux", not(test)))]
+const _: () = {
+    assert!(rps::REF_INVALID == sys::VA_PICTURE_HEVC_INVALID);
+    assert!(rps::REF_LONG_TERM == sys::VA_PICTURE_HEVC_LONG_TERM_REFERENCE);
+    assert!(rps::REF_ST_CURR_BEFORE == sys::VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE);
+    assert!(rps::REF_ST_CURR_AFTER == sys::VA_PICTURE_HEVC_RPS_ST_CURR_AFTER);
+    assert!(rps::REF_LT_CURR == sys::VA_PICTURE_HEVC_RPS_LT_CURR);
+};
 
 #[cfg(any(all(target_os = "linux", not(test)), test))]
 fn write_profile_tier_level(w: &mut BitWriter, profile_idc: u32, level_idc: u32) {
@@ -101,34 +124,13 @@ pub(crate) fn build_vps(
 }
 
 #[cfg(any(all(target_os = "linux", not(test)), test))]
-fn write_sps_ref_pic_sets_raw(
-    w: &mut BitWriter,
-    num_short_term_ref_pic_sets: u8,
-    long_term_ref_pics_present: bool,
-    num_long_term_ref_pic_sps: u8,
-    log2_max_poc_lsb_minus4: u8,
-) {
-    let num_st = u32::from(num_short_term_ref_pic_sets.min(64));
-    w.write_ue(num_st);
-    for i in 0..num_st {
-        if i > 0 {
-            w.write_u1(0); // inter_ref_pic_set_prediction_flag
-        }
-        w.write_ue(1); // num_negative_pics
-        w.write_ue(0); // num_positive_pics
-        w.write_ue(i); // delta_poc_s0_minus1[0]
-        w.write_u1(1); // used_by_curr_pic_s0_flag[0]
-    }
-
+fn write_sps_ref_pic_sets_inline_only(w: &mut BitWriter, long_term_ref_pics_present: bool) {
+    // Non-IDR independent slice headers carry rewritten inline ST-RPS and LT-RPS derived from
+    // `VAPictureParameterBufferHEVC`, so synthesized SPS always declares 0 SPS RPS entries.
+    w.write_ue(0); // num_short_term_ref_pic_sets
     w.write_u1(u32::from(long_term_ref_pics_present));
     if long_term_ref_pics_present {
-        let num_lt = u32::from(num_long_term_ref_pic_sps.min(32));
-        w.write_ue(num_lt);
-        let poc_bits = (u32::from(log2_max_poc_lsb_minus4) + 4).min(16);
-        for _ in 0..num_lt {
-            w.write_bits(0, poc_bits);
-            w.write_u1(1);
-        }
+        w.write_ue(0); // num_long_term_ref_pics_sps
     }
 }
 
@@ -136,17 +138,7 @@ fn write_sps_ref_pic_sets_raw(
 fn write_sps_ref_pic_sets(w: &mut BitWriter, pic: &sys::VAPictureParameterBufferHEVC) {
     // SAFETY: `slice_parsing_fields.bits` is a standard libva bitfield view.
     let spf = unsafe { pic.slice_parsing_fields.bits };
-    // VA-API's `VAPictureParameterBufferHEVC` omits the original SPS ST-RPS/LT-RPS tables (only
-    // providing their counts); clamp to spec maximums (64 / 32) so slice-header `st_rps_idx` /
-    // `lt_idx_sps` bit widths stay synchronized with the stream's SPS counts. Streams using
-    // inline slice RPS (`num_short_term_ref_pic_sets == 0`) decode with exact RPS semantics.
-    write_sps_ref_pic_sets_raw(
-        w,
-        pic.num_short_term_ref_pic_sets,
-        spf.long_term_ref_pics_present_flag() != 0,
-        pic.num_long_term_ref_pic_sps,
-        pic.log2_max_pic_order_cnt_lsb_minus4,
-    );
+    write_sps_ref_pic_sets_inline_only(w, spf.long_term_ref_pics_present_flag() != 0);
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
@@ -359,6 +351,125 @@ fn collect_hevc_buffers(
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
+fn build_slice_context(pic: &sys::VAPictureParameterBufferHEVC) -> HevcSliceContext {
+    // SAFETY: `pic_fields.bits` and `slice_parsing_fields.bits` are standard libva bitfield views.
+    let (pf, spf) = unsafe { (pic.pic_fields.bits, pic.slice_parsing_fields.bits) };
+    let chroma = pf.chroma_format_idc().max(1) as u8;
+    let separate_plane = chroma == 3 && pf.separate_colour_plane_flag() != 0;
+    let mut refs = [None; 15];
+    for (dst, src) in refs.iter_mut().zip(pic.ReferenceFrames.iter()) {
+        if src.picture_id != sys::VA_INVALID_SURFACE
+            && (src.flags & sys::VA_PICTURE_HEVC_INVALID) == 0
+        {
+            *dst = Some(HevcRefPic {
+                pic_order_cnt: src.pic_order_cnt,
+                flags: src.flags,
+            });
+        }
+    }
+    HevcSliceContext {
+        curr_poc: pic.CurrPic.pic_order_cnt,
+        refs,
+        pic_size_in_ctbs_y: HevcSliceContext::pic_size_in_ctbs(
+            pic.pic_width_in_luma_samples,
+            pic.pic_height_in_luma_samples,
+            pic.log2_min_luma_coding_block_size_minus3,
+            pic.log2_diff_max_min_luma_coding_block_size,
+        ),
+        chroma_array_type: if separate_plane { 0 } else { chroma },
+        poc_bits: (u32::from(pic.log2_max_pic_order_cnt_lsb_minus4) + 4).clamp(4, 16),
+        orig_num_st_rps: pic.num_short_term_ref_pic_sets,
+        orig_num_lt_rps_sps: pic.num_long_term_ref_pic_sps,
+        st_rps_bits: pic.st_rps_bits,
+        num_extra_slice_header_bits: pic.num_extra_slice_header_bits,
+        num_ref_idx_l0_default_active_minus1: pic.num_ref_idx_l0_default_active_minus1,
+        num_ref_idx_l1_default_active_minus1: pic.num_ref_idx_l1_default_active_minus1,
+        lists_modification_present: spf.lists_modification_present_flag() != 0,
+        long_term_ref_pics_present: spf.long_term_ref_pics_present_flag() != 0,
+        sps_temporal_mvp_enabled: spf.sps_temporal_mvp_enabled_flag() != 0,
+        cabac_init_present: spf.cabac_init_present_flag() != 0,
+        output_flag_present: spf.output_flag_present_flag() != 0,
+        dependent_slice_segments_enabled: spf.dependent_slice_segments_enabled_flag() != 0,
+        separate_colour_plane: separate_plane,
+        sample_adaptive_offset_enabled: spf.sample_adaptive_offset_enabled_flag() != 0,
+        weighted_pred: pf.weighted_pred_flag() != 0,
+        weighted_bipred: pf.weighted_bipred_flag() != 0,
+        pps_slice_chroma_qp_offsets_present: spf.pps_slice_chroma_qp_offsets_present_flag() != 0,
+        deblocking_filter_override_enabled: spf.deblocking_filter_override_enabled_flag() != 0,
+        pps_disable_deblocking_filter: spf.pps_disable_deblocking_filter_flag() != 0,
+        pps_loop_filter_across_slices_enabled: pf.pps_loop_filter_across_slices_enabled_flag() != 0,
+        tiles_enabled: pf.tiles_enabled_flag() != 0,
+        entropy_coding_sync_enabled: pf.entropy_coding_sync_enabled_flag() != 0,
+        slice_segment_header_extension_present: spf.slice_segment_header_extension_present_flag()
+            != 0,
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn append_hevc_slices(
+    buffers: &HashMap<sys::VABufferID, Buffer>,
+    pic_bufs: &[sys::VABufferID],
+    slice_ctx: &HevcSliceContext,
+    staging: &mut Vec<u8>,
+) -> Result<(), sys::VAStatus> {
+    let mut pending_sp_id: Option<sys::VABufferID> = None;
+    let mut wrote_slice = false;
+    for &bid in pic_bufs {
+        let Some(b) = buffers.get(&bid) else {
+            continue;
+        };
+        if b.buf_type == sys::VASliceParameterBufferType {
+            pending_sp_id = Some(bid);
+        } else if b.buf_type == sys::VASliceDataBufferType {
+            let total = (b.elem_size as usize).saturating_mul(b.num_elements as usize);
+            let slice_data = b.data.get(..total).unwrap_or(&[]);
+            if let Some(sp_buf) = pending_sp_id.take().and_then(|id| buffers.get(&id))
+                && (sp_buf.elem_size as usize)
+                    >= std::mem::size_of::<sys::VASliceParameterBufferHEVC>()
+            {
+                let stride = sp_buf.elem_size as usize;
+                for j in 0..(sp_buf.num_elements as usize) {
+                    let Some(sp) = j
+                        .checked_mul(stride)
+                        .and_then(|off| sp_buf.data.get(off..))
+                        .and_then(read_pod::<sys::VASliceParameterBufferHEVC>)
+                    else {
+                        continue;
+                    };
+                    let (off, sz) = (sp.slice_data_offset as usize, sp.slice_data_size as usize);
+                    if sz > 0
+                        && let Some(end) = off.checked_add(sz)
+                        && end <= slice_data.len()
+                    {
+                        let nalu = &slice_data[off..end];
+                        if slice_ctx.needs_rps_rewrite() {
+                            let hint = SliceHint {
+                                ref_pic_list: sp.RefPicList,
+                            };
+                            rewrite_slice_nalu(nalu, slice_ctx, Some(&hint), staging).map_err(
+                                |_| sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus,
+                            )?;
+                        } else {
+                            append_annexb_slice(staging, nalu);
+                        }
+                        wrote_slice = true;
+                    }
+                }
+            } else if !slice_data.is_empty() {
+                rewrite_annexb_slices(slice_data, slice_ctx, staging)
+                    .map_err(|_| sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)?;
+                wrote_slice = true;
+            }
+        }
+    }
+    if wrote_slice {
+        Ok(())
+    } else {
+        Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
 pub(crate) fn pack_frame(
     c: &mut Context,
     buffers: &HashMap<sys::VABufferID, Buffer>,
@@ -383,83 +494,25 @@ pub(crate) fn pack_frame(
     if emit_vsps {
         c.staging.extend_from_slice(&vps);
         c.staging.extend_from_slice(&sps);
+    }
+    if emit_vsps || pps != c.last_pps {
+        c.staging.extend_from_slice(&pps);
+    }
+
+    let slice_ctx = build_slice_context(&inputs.pic);
+    append_hevc_slices(buffers, &c.pic_bufs, &slice_ctx, &mut c.staging)?;
+
+    if emit_vsps {
         c.last_vps = vps;
         c.last_sps = sps;
     }
     if emit_vsps || pps != c.last_pps {
-        c.staging.extend_from_slice(&pps);
         c.last_pps = pps;
     }
-
-    append_coded_slices::<sys::VASliceParameterBufferHEVC>(
-        buffers,
-        &c.pic_bufs,
-        &mut c.staging,
-        |sp| (sp.slice_data_offset, sp.slice_data_size),
-    );
 
     if !c.staging.is_empty() {
         Ok(keyframe)
     } else {
         Err(sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bitstream::emit_annexb_nalu;
-
-    #[test]
-    fn parse_hevc_slice_header_irap_and_trailing_pps_id() {
-        // IDR_W_RADL (nut = 19) carries `no_output_of_prior_pics_flag`.
-        let mut w = BitWriter::with_capacity(16);
-        w.write_u1(1); // first_slice_segment_in_pic_flag
-        w.write_u1(0); // no_output_of_prior_pics_flag
-        w.write_ue(12); // slice_pic_parameter_set_id
-        let idr = emit_annexb_nalu(&[19 << 1, 0x01], &w.finish_rbsp());
-        assert_eq!(parse_slice_pps_id(&idr), (12, 19));
-
-        // TRAIL_R (nut = 1) omits `no_output_of_prior_pics_flag`.
-        let mut w2 = BitWriter::with_capacity(16);
-        w2.write_u1(1); // first_slice_segment_in_pic_flag
-        w2.write_ue(9); // slice_pic_parameter_set_id
-        let trail = emit_annexb_nalu(&[1 << 1, 0x01], &w2.finish_rbsp());
-        assert_eq!(parse_slice_pps_id(&trail), (9, 1));
-
-        // Out-of-range PPS ID (> 63) clamps to 0.
-        let mut w3 = BitWriter::with_capacity(16);
-        w3.write_u1(1);
-        w3.write_ue(99);
-        let invalid = emit_annexb_nalu(&[1 << 1, 0x01], &w3.finish_rbsp());
-        assert_eq!(parse_slice_pps_id(&invalid), (0, 1));
-        assert_eq!(parse_slice_pps_id(&[0, 0, 0, 1, 0x26]), (0, 0));
-    }
-
-    #[test]
-    fn profile_tier_level_emits_96_bits_plus_rbsp_trailing() {
-        let mut w = BitWriter::with_capacity(16);
-        write_profile_tier_level(&mut w, 2, 153);
-        let rbsp = w.finish_rbsp();
-        // 96 payload bits (12 bytes) + 1 RBSP stop bit Byte = 13 bytes.
-        assert_eq!(rbsp.len(), 13);
-        assert_eq!(rbsp[0] & 0x1f, 2); // Main10 profile_idc = 2
-        assert_eq!(rbsp[11], 153); // level_idc = 153 (Level 5.1)
-    }
-
-    #[test]
-    fn sps_ref_pic_sets_handles_inline_zero_and_clamps_spec_maximums() {
-        let mut w0 = BitWriter::with_capacity(16);
-        write_sps_ref_pic_sets_raw(&mut w0, 0, false, 0, 4);
-        let rbsp0 = w0.finish_rbsp();
-        let mut r0 = BitReader::new(&rbsp0);
-        assert_eq!(r0.read_ue(), 0); // num_short_term_ref_pic_sets
-        assert_eq!(r0.read_u1(), 0); // long_term_ref_pics_present_flag
-
-        let mut w_clamp = BitWriter::with_capacity(256);
-        write_sps_ref_pic_sets_raw(&mut w_clamp, 100, true, 50, 4);
-        let rbsp_clamp = w_clamp.finish_rbsp();
-        let mut r_clamp = BitReader::new(&rbsp_clamp);
-        assert_eq!(r_clamp.read_ue(), 64); // clamped to H.265 max 64, not dropped to 0
     }
 }
