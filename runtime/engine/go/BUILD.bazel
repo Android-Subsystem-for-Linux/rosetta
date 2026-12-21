@@ -17,7 +17,6 @@ go_library(
     srcs = [
         "buildkit_executor.go",
         "buildkit_fileop.go",
-        "buildkit_session.go",
         "buildkit_spec.go",
         "config.go",
         "containerfs.go",
@@ -129,7 +128,6 @@ go_test(
         "bluetooth_test.go",
         "buildkit_contenthash_test.go",
         "buildkit_fileop_test.go",
-        "buildkit_session_test.go",
         "config_probe_test.go",
         "containerfs_test.go",
         "differ_test.go",

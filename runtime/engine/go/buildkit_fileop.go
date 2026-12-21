@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
@@ -18,6 +19,7 @@ import (
 	bkfile "github.com/moby/buildkit/solver/llbsolver/file"
 	"github.com/moby/buildkit/solver/llbsolver/ops/fileoptypes"
 	"github.com/moby/buildkit/solver/pb"
+	"github.com/moby/patternmatcher"
 	"github.com/moby/sys/user"
 	fstypes "github.com/tonistiigi/fsutil/types"
 	"golang.org/x/sys/unix"
@@ -57,6 +59,14 @@ func (b *buildkitFS) openMountView(m fileoptypes.Mount, writable bool) (*layer.V
 		v.Close()
 		_ = release()
 	}, nil
+}
+
+func (b *buildkitFS) openRawView(mounts []mount.Mount) (*layer.View, error) {
+	layers, err := mountLayers(mounts)
+	if err != nil {
+		return nil, err
+	}
+	return layer.OpenView(b.host, layers, false, nil)
 }
 
 func (b *buildkitFS) resolveChown(chopt *pb.ChownOpt, userMnt, groupMnt fileoptypes.Mount) (*layer.Owner, error) {
@@ -306,6 +316,88 @@ func (s *snapshotView) Open(p string) (io.ReadCloser, error) {
 func (s *snapshotView) Close() error {
 	s.view.Close()
 	return nil
+}
+
+// ReadFile implements cacheutil.MountReader.
+func (b *buildkitFS) ReadFile(_ context.Context, mounts []mount.Mount, req cacheutil.ReadRequest, maxSize int) ([]byte, error) {
+	v, err := b.openRawView(mounts)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: req.Filename, Err: err}
+	}
+	defer v.Close()
+	f, err := v.OpenFile(req.Filename)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: req.Filename, Err: err}
+	}
+	defer func() { _ = f.Close() }()
+
+	var rdr io.Reader
+	var rangeLimited bool
+	if req.Range != nil {
+		if req.Range.Offset < 0 || req.Range.Length < 0 {
+			return nil, fmt.Errorf("invalid range for %s", req.Filename)
+		}
+		length := req.Range.Length
+		if length > maxSize+1 {
+			length = maxSize + 1
+			rangeLimited = true
+		}
+		rdr = io.NewSectionReader(f, int64(req.Range.Offset), int64(length))
+	} else {
+		rdr = io.LimitReader(f, int64(maxSize)+1)
+	}
+	dt, err := io.ReadAll(rdr)
+	if err != nil {
+		return nil, err
+	}
+	if (req.Range == nil || rangeLimited) && len(dt) > maxSize {
+		return nil, fmt.Errorf("%s exceeds maximum allowed size of %d bytes", req.Filename, maxSize)
+	}
+	return dt, nil
+}
+
+// ReadDir implements cacheutil.MountReader.
+func (b *buildkitFS) ReadDir(_ context.Context, mounts []mount.Mount, req cacheutil.ReadDirRequest) ([]*fstypes.Stat, error) {
+	v, err := b.openRawView(mounts)
+	if err != nil {
+		return nil, &os.PathError{Op: "readdir", Path: req.Path, Err: err}
+	}
+	defer v.Close()
+	entries, err := v.ReadDirEntries(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	var matcher *patternmatcher.PatternMatcher
+	if req.IncludePattern != "" {
+		matcher, err = patternmatcher.New([]string{req.IncludePattern})
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]*fstypes.Stat, 0, len(entries))
+	for _, e := range entries {
+		if matcher != nil {
+			if m, err := matcher.MatchesOrParentMatches(e.Name); err != nil || !m {
+				continue
+			}
+		}
+		out = append(out, entryToFSStat(e, e.Name))
+	}
+	return out, nil
+}
+
+// StatFile implements cacheutil.MountReader.
+func (b *buildkitFS) StatFile(_ context.Context, mounts []mount.Mount, p string) (*fstypes.Stat, error) {
+	v, err := b.openRawView(mounts)
+	if err != nil {
+		return nil, &os.PathError{Op: "stat", Path: p, Err: err}
+	}
+	defer v.Close()
+	info, err := v.StatRaw(p, false)
+	if err != nil {
+		return nil, &os.PathError{Op: "stat", Path: p, Err: err}
+	}
+	return entryToFSStat(info, strings.TrimPrefix(path.Clean("/"+p), "/")), nil
 }
 
 func entryToFSStat(e *layer.EntryInfo, statPath string) *fstypes.Stat {

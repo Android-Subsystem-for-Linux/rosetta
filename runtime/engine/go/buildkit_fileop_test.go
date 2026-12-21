@@ -88,33 +88,28 @@ func TestBuildkitFSMountReader(t *testing.T) {
 		Source:  "overlay",
 		Options: []string{"lowerdir=" + lowerDir, "upperdir=" + upperDir},
 	}}
-	mountFn := func() ([]mount.Mount, func() error, error) {
-		return mounts, func() error { return nil }, nil
-	}
 
 	bk := &buildkitFS{host: host}
-	sess := bk.NewSession()
-	defer func() { _ = sess.Close() }()
 	ctx := context.Background()
 
-	// MountSession ReadFile (full, ranged, maxSize exceeded).
-	data, err := sess.ReadFile(ctx, "ref-1", mountFn, cacheutil.ReadRequest{Filename: "/app/a.txt"}, 64)
+	// MountReader ReadFile (full, ranged, maxSize exceeded).
+	data, err := bk.ReadFile(ctx, mounts, cacheutil.ReadRequest{Filename: "/app/a.txt"}, 64)
 	if err != nil || string(data) != "alpha-data" {
 		t.Fatalf("ReadFile full = %q, err = %v", data, err)
 	}
-	ranged, err := sess.ReadFile(ctx, "ref-1", mountFn, cacheutil.ReadRequest{
+	ranged, err := bk.ReadFile(ctx, mounts, cacheutil.ReadRequest{
 		Filename: "/app/a.txt",
 		Range:    &cacheutil.FileRange{Offset: 2, Length: 3},
 	}, 64)
 	if err != nil || string(ranged) != "pha" {
 		t.Fatalf("ReadFile range = %q, err = %v", ranged, err)
 	}
-	if _, err := sess.ReadFile(ctx, "ref-1", mountFn, cacheutil.ReadRequest{Filename: "/app/a.txt"}, 4); err == nil {
+	if _, err := bk.ReadFile(ctx, mounts, cacheutil.ReadRequest{Filename: "/app/a.txt"}, 4); err == nil {
 		t.Fatalf("ReadFile expected maxSize error")
 	}
 
-	// MountSession ReadDir with IncludePattern.
-	stats, err := sess.ReadDir(ctx, "ref-1", mountFn, cacheutil.ReadDirRequest{Path: "/app", IncludePattern: "*.txt"})
+	// MountReader ReadDir with IncludePattern.
+	stats, err := bk.ReadDir(ctx, mounts, cacheutil.ReadDirRequest{Path: "/app", IncludePattern: "*.txt"})
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
@@ -122,19 +117,19 @@ func TestBuildkitFSMountReader(t *testing.T) {
 		t.Fatalf("ReadDir *.txt = %+v, want [a.txt b.txt]", stats)
 	}
 
-	// MountSession StatFile reports virtual UID/GID, mode, and symlink target.
-	stB, err := sess.StatFile(ctx, "ref-1", mountFn, "/app/b.txt")
+	// MountReader StatFile reports virtual UID/GID, mode, and symlink target.
+	stB, err := bk.StatFile(ctx, mounts, "/app/b.txt")
 	if err != nil {
 		t.Fatalf("StatFile /app/b.txt: %v", err)
 	}
 	if stB.Uid != 30 || stB.Gid != 40 || os.FileMode(stB.Mode)&0o777 != 0o750 || stB.IsDir() {
 		t.Fatalf("unexpected StatFile /app/b.txt: %+v", stB)
 	}
-	stDir, err := sess.StatFile(ctx, "ref-1", mountFn, "/app")
+	stDir, err := bk.StatFile(ctx, mounts, "/app")
 	if err != nil || !stDir.IsDir() {
 		t.Fatalf("StatFile /app IsDir=%v, err=%v", stDir != nil && stDir.IsDir(), err)
 	}
-	stLink, err := sess.StatFile(ctx, "ref-1", mountFn, "/app/link")
+	stLink, err := bk.StatFile(ctx, mounts, "/app/link")
 	if err != nil || stLink.Linkname != "a.txt" {
 		t.Fatalf("StatFile /app/link = %+v, err = %v", stLink, err)
 	}
@@ -277,14 +272,9 @@ func TestMaterializeReadOnlyOverlayCleanedByHostRemoveAll(t *testing.T) {
 
 func TestBuildkitFSScratchMountReader(t *testing.T) {
 	bk := &buildkitFS{}
-	sess := bk.NewSession()
-	defer func() { _ = sess.Close() }()
 	ctx := context.Background()
-	scratchFn := func() ([]mount.Mount, func() error, error) {
-		return nil, func() error { return nil }, nil
-	}
 
-	st, err := sess.StatFile(ctx, "scratch", scratchFn, "/")
+	st, err := bk.StatFile(ctx, nil, "/")
 	if err != nil {
 		t.Fatalf("StatFile(/): %v", err)
 	}
@@ -292,7 +282,7 @@ func TestBuildkitFSScratchMountReader(t *testing.T) {
 		t.Fatalf("StatFile(/) mode = %v, want directory", os.FileMode(st.Mode))
 	}
 
-	entries, err := sess.ReadDir(ctx, "scratch", scratchFn, cacheutil.ReadDirRequest{Path: "/"})
+	entries, err := bk.ReadDir(ctx, nil, cacheutil.ReadDirRequest{Path: "/"})
 	if err != nil {
 		t.Fatalf("ReadDir(/): %v", err)
 	}
@@ -300,10 +290,10 @@ func TestBuildkitFSScratchMountReader(t *testing.T) {
 		t.Fatalf("ReadDir(/) len = %d, want 0", len(entries))
 	}
 
-	if _, err := sess.StatFile(ctx, "scratch", scratchFn, "/missing"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := bk.StatFile(ctx, nil, "/missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("StatFile(/missing) = %v, want os.ErrNotExist", err)
 	}
-	if _, err := sess.ReadFile(ctx, "scratch", scratchFn, cacheutil.ReadRequest{Filename: "/missing"}, 64); !errors.Is(err, os.ErrNotExist) {
+	if _, err := bk.ReadFile(ctx, nil, cacheutil.ReadRequest{Filename: "/missing"}, 64); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ReadFile(/missing) = %v, want os.ErrNotExist", err)
 	}
 }

@@ -158,15 +158,15 @@ func TestStageOverlayRootfs(t *testing.T) {
 	if _, err := g.read("/etc/b"); !linuxerr.Equals(linuxerr.ENOENT, err) {
 		t.Fatalf("whiteout in a lower layer: %v", err)
 	}
-	// Cross the lazy lower-layer whiteout scan threshold on decorfs lowers and
-	// verify whited-out /etc/b stays hidden while /etc/a remains readable.
+	// Negative lookups across stacked decorfs lowers return ENOENT while
+	// whited-out /etc/b stays hidden and /etc/a remains readable.
 	for i := 0; i < 6; i++ {
 		if _, err := g.read(fmt.Sprintf("/etc/missing-%d", i)); !linuxerr.Equals(linuxerr.ENOENT, err) {
 			t.Fatalf("negative lookup %d: %v", i, err)
 		}
 	}
 	if _, err := g.read("/etc/b"); !linuxerr.Equals(linuxerr.ENOENT, err) {
-		t.Fatalf("whiteout after lower scan: %v", err)
+		t.Fatalf("whiteout after negative lookups: %v", err)
 	}
 	if names := g.list("/etc"); !slices.Equal(names, []string{"a"}) {
 		t.Fatalf("readdir shows a whited-out or .wh. entry: %v", names)

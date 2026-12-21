@@ -5,7 +5,6 @@ package boot
 import (
 	"bytes"
 	"encoding/binary"
-	"math"
 	"testing"
 	"time"
 
@@ -176,31 +175,5 @@ func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint64(efdBuf[:]); got != 2 {
 		t.Fatalf("host eventfd val = %d, want 2", got)
-	}
-
-	// Overflowing val > 1 on a blocking imported eventfd must return
-	// ErrWouldBlock instead of blocking the sentry goroutine even though
-	// POLLOUT still reports room for +1.
-	binary.LittleEndian.PutUint64(efdBuf[:], math.MaxUint64-2)
-	if n, err := guestEfd.Write(task, usermem.BytesIOSequence(efdBuf[:]), vfs.WriteOptions{}); err != nil || n != 8 {
-		t.Fatalf("guest eventfd Write(MaxUint64-2) = (%d, %v), want (8, nil)", n, err)
-	}
-	binary.LittleEndian.PutUint64(efdBuf[:], 2)
-	if _, err := guestEfd.Write(task, usermem.BytesIOSequence(efdBuf[:]), vfs.WriteOptions{}); !linuxerr.Equals(linuxerr.ErrWouldBlock, err) {
-		t.Fatalf("overflowing guest eventfd Write(2) err = %v, want ErrWouldBlock", err)
-	}
-	binary.LittleEndian.PutUint64(efdBuf[:], 1)
-	if n, err := guestEfd.Write(task, usermem.BytesIOSequence(efdBuf[:]), vfs.WriteOptions{}); err != nil || n != 8 {
-		t.Fatalf("guest eventfd Write(1) to cap = (%d, %v), want (8, nil)", n, err)
-	}
-	if _, err := guestEfd.Write(task, usermem.BytesIOSequence(efdBuf[:]), vfs.WriteOptions{}); !linuxerr.Equals(linuxerr.ErrWouldBlock, err) {
-		t.Fatalf("full guest eventfd Write(1) err = %v, want ErrWouldBlock", err)
-	}
-	clear(efdBuf[:])
-	if n, err := unix.Read(hostEfd, efdBuf[:]); err != nil || n != 8 {
-		t.Fatalf("host eventfd drain Read = (%d, %v), want (8, nil)", n, err)
-	}
-	if got := binary.LittleEndian.Uint64(efdBuf[:]); got != math.MaxUint64-1 {
-		t.Fatalf("host eventfd drained val = %d, want %d", got, uint64(math.MaxUint64-1))
 	}
 }

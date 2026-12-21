@@ -62,6 +62,11 @@ func TestApplyBoundsOpenDirectoryFDs(t *testing.T) {
 	layerDir := makeLayerDirs(t, dataDir, "many-dirs")[0]
 
 	const numDirs = 600
+	t.Cleanup(func() {
+		for i := 0; i < numDirs; i += 2 {
+			_ = os.Chmod(filepath.Join(layerDir, fmt.Sprintf("d%03d", i)), 0o755)
+		}
+	})
 	entries := make([]tarEntry, 0, numDirs*2+10)
 	for i := range numDirs {
 		dirName := fmt.Sprintf("d%03d", i)
