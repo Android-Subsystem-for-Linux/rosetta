@@ -48,7 +48,6 @@ fn assert_pstate(actual: &Frame, saved: &Frame, host: u64, target: Target, nzcv:
 
 fn binary(kind: Binary, width: Width, flags: Flags) -> Layout {
     Layout {
-        bindings: Vec::new(),
         complete_binary: Some(Box::new(BinaryCompletion {
             kind,
             destination: Some(Register::Gpr(0)),

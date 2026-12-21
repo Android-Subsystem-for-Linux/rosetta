@@ -2,9 +2,11 @@
 #![forbid(unsafe_code)]
 
 mod atomic;
+mod inline_vec;
 mod location;
 mod vector;
 pub use atomic::{X64AtomicCompletion, X64AtomicKind, X64AtomicOutcome};
+pub use inline_vec::{InlineItem, InlineVec};
 pub use vector::VectorCompletion;
 
 use crate::{ir::*, source::Isa, state::Frame, target::Target};
@@ -78,6 +80,22 @@ pub struct Binding {
     pub location: Location,
 }
 
+impl InlineItem for Binding {
+    const EMPTY: Self = Self {
+        register: Register::Zero,
+        location: Location::Hardware(0),
+    };
+}
+
+impl InlineItem for (Tls, Location) {
+    const EMPTY: Self = (Tls::Tpidr, Location::Hardware(0));
+}
+
+/// 寄存器恢复绑定集合：内联 4 项覆盖全部常规指令与双驻留别名布局，零堆分配。
+pub type Bindings = InlineVec<Binding, 4>;
+/// TLS 恢复绑定集合：内联 1 项覆盖常见单槽驻留布局，零堆分配。
+pub type TlsBindings = InlineVec<(Tls, Location), 1>;
+
 /// 输入已取得且没有待提交访存的整数操作；从捕获值或已经恢复的当前Frame
 /// 完成运算并停在下一条。读源完成后可使用，待写内存的操作在store前不使用。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,9 +127,9 @@ pub struct MmxCompletion {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Layout {
     /// 未列出的寄存器按 ISA 的固定入口契约恢复，避免每点存 31 项。
-    pub bindings: Vec<Binding>,
+    pub bindings: Bindings,
     /// 实际驻留在其它位置的 TLS slot；未列出的 slot 保留 canonical home。
-    pub tls: Vec<(Tls, Location)>,
+    pub tls: TlsBindings,
     /// 位 n 表示 Qn 被借用，其 guest 值已保存到同一 Frame.q[n]。
     pub saved_vectors: u32,
     /// 完成记录与 x64 标志结果只在少数布局里出现，放在堆上：内联时每个布局多占

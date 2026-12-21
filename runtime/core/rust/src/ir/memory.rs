@@ -43,7 +43,7 @@ impl Address {
             } else {
                 address
             },
-            relative,
+            relative && !self.address32,
         ))
     }
 }

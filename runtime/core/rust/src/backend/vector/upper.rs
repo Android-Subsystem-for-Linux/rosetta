@@ -217,7 +217,7 @@ impl Compiler {
                 self.vector_frame_access(index, index, false);
             }
             self.recovery_base.saved_vectors |= used;
-            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            self.sync_recovery_base();
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
             self.vector(instruction, operation)?;
             if !matches!(
@@ -308,7 +308,7 @@ impl Compiler {
         }
         self.recovery_base.saved_vectors &= !used;
         self.recovery_base.fpcr = None;
-        self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+        self.sync_recovery_base();
         self.vector_state.commit = true;
         if self.vector_state.commit_flags {
             self.vector_commit_flags(instruction);
@@ -383,7 +383,7 @@ impl Compiler {
                 self.vector_frame_access(index, index, false);
             }
             self.recovery_base.saved_vectors |= used;
-            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            self.sync_recovery_base();
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
             self.x64_vector_memory(&lowered)?;
             self.vector_upper_prepare()?;
@@ -404,11 +404,11 @@ impl Compiler {
 
     pub(in crate::backend) fn x64_zero_upper(&mut self, instruction: &Instruction, all: bool) {
         self.vector_state = VectorState::zero_upper(instruction, all);
+        self.vector_zero(16);
         for index in 0..16u8 {
             if all {
                 self.vector_zero(u32::from(index));
             }
-            self.vector_zero(16);
             self.vector_frame_access(16, 16 + index, false);
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

@@ -197,13 +197,14 @@ fn borrowed_vectors_restore_gprs_and_tls_before_their_guest_q_values() {
                 register: Register::Gpr(register),
                 location: Location::VectorLane { vector, lane },
             })
-            .to_vec(),
-        tls: vec![
+            .into(),
+        tls: [
             (Tls::Tpidr, vector(31, 0)),
             (Tls::TpidrReadOnly, Location::Hardware(5)),
             (Tls::Fs, Location::Frame(Register::Gpr(16))),
             (Tls::Gs, vector(31, 1)),
-        ],
+        ]
+        .into(),
         saved_vectors: (1 << 29) | (1 << 31),
         ..Layout::default()
     };
@@ -248,14 +249,15 @@ fn invalid_vector_or_lane_is_rejected_for_gpr_and_tls_bindings() {
         let location = Location::VectorLane { vector, lane };
         for layout in [
             Layout {
-                bindings: vec![Binding {
+                bindings: [Binding {
                     register: Register::Gpr(16),
                     location,
-                }],
+                }]
+                .into(),
                 ..Layout::default()
             },
             Layout {
-                tls: vec![(Tls::Tpidr, location)],
+                tls: [(Tls::Tpidr, location)].into(),
                 ..Layout::default()
             },
         ] {
@@ -451,4 +453,56 @@ fn complete_mmx_sets_architectural_ffff_exponent_bytes() {
     expected_slot[..8].copy_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
     expected_slot[8..10].copy_from_slice(&0xffff_u16.to_le_bytes());
     assert_eq!(recovered.x87[3], expected_slot);
+}
+
+#[test]
+fn inline_vec_handles_inline_spill_retain_hash_and_postcard_wire_parity() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let make = |n: u8| Binding {
+        register: Register::Gpr(n),
+        location: Location::Hardware(n),
+    };
+    let hash_of = |value: &Bindings| {
+        let mut h = DefaultHasher::new();
+        value.hash(&mut h);
+        h.finish()
+    };
+
+    let mut list = Bindings::new();
+    assert!(list.is_empty());
+    for i in 0..4u8 {
+        list.push(make(i));
+    }
+    assert_eq!(list.len(), 4);
+    // 超出内联容量 4 自动溢出到堆，保留全部元素顺序。
+    list.push(make(4));
+    list.push(make(5));
+    assert_eq!(list.len(), 6);
+    assert_eq!(
+        &list[..],
+        &[make(0), make(1), make(2), make(3), make(4), make(5)]
+    );
+
+    // 堆态 retain 缩回 <= 4 后与内联态在 PartialEq / Hash 上完全等价。
+    list.retain(|b| matches!(b.register, Register::Gpr(0 | 2)));
+    let inline = Bindings::from([make(0), make(2)]);
+    assert_eq!(list, inline);
+    assert_eq!(hash_of(&list), hash_of(&inline));
+
+    // postcard 序列化字节与 Vec<Binding> 完全一致，反序列化后精确还原。
+    for count in [0usize, 1, 2, 4, 6] {
+        let raw: Vec<Binding> = (0..count as u8).map(make).collect();
+        let packed = Bindings::from(raw.clone());
+        let vec_bytes = postcard::to_stdvec(&raw).unwrap();
+        let inline_bytes = postcard::to_stdvec(&packed).unwrap();
+        assert_eq!(inline_bytes, vec_bytes);
+        let decoded: Bindings = postcard::from_bytes(&inline_bytes).unwrap();
+        assert_eq!(decoded, packed);
+    }
+
+    list.retain(|_| false);
+    assert!(list.is_empty());
+    assert_eq!(list, Bindings::default());
 }

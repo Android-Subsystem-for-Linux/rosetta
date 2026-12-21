@@ -36,10 +36,11 @@ impl Compiler {
         // Abort must recover that input from the unchanged projected address.
         let before = if destination == base && result != 17 && result != 31 {
             self.layout(Layout {
-                bindings: vec![Binding {
+                bindings: [Binding {
                     register: destination,
                     location: Location::GuestAddress(16),
-                }],
+                }]
+                .into(),
                 ..Layout::default()
             })
         } else {

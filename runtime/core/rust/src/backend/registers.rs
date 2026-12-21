@@ -110,7 +110,7 @@ impl Compiler {
     pub(super) fn guest_constant(&mut self, destination: u8, value: u64) {
         let offset = self.code.offset().0 as u32;
         dynasm!(self.code; .arch aarch64; movz X(destination), (value & 65535) as u32);
-        for shift in super::GuestPcRelocation::shifts(value) {
+        for &shift in super::GuestPcRelocation::shifts(value) {
             let part = ((value >> shift) & 65535) as u32;
             dynasm!(self.code; .arch aarch64; movk X(destination), part, LSL shift);
         }
@@ -209,10 +209,11 @@ impl Compiler {
         value: Location,
     ) {
         let layout = self.layout(Layout {
-            bindings: vec![Binding {
+            bindings: [Binding {
                 register: destination,
                 location: value,
-            }],
+            }]
+            .into(),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

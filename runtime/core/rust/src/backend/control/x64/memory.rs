@@ -100,13 +100,14 @@ impl Compiler {
     pub(super) fn x64_stack_push(&mut self, instruction: &Instruction, bytes: u8, data: u8) {
         dynasm!(self.code; .arch aarch64; sub x4, x4, u32::from(bytes));
         let layout = self.layout(Layout {
-            bindings: vec![Binding {
+            bindings: [Binding {
                 register: Register::Gpr(4),
                 location: Location::Displaced {
                     hardware: 4,
                     delta: i64::from(bytes),
                 },
-            }],
+            }]
+            .into(),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
@@ -173,10 +174,11 @@ impl Compiler {
     ) {
         self.store64(0, Frame::register_offset(0));
         let layout = self.layout(Layout {
-            bindings: vec![Binding {
+            bindings: [Binding {
                 register: Register::Gpr(0),
                 location: Location::Frame(Register::Gpr(0)),
-            }],
+            }]
+            .into(),
             preserve_deferred,
             ..Layout::default()
         });

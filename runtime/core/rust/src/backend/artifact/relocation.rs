@@ -9,11 +9,15 @@ pub struct GuestPcRelocation {
 }
 
 impl GuestPcRelocation {
-    /// MOVZ 之后由 MOVK 装载的半字位移：只装非零半字，重定位后需要新半字时放弃。
-    pub(in crate::backend) fn shifts(value: u64) -> impl Iterator<Item = u32> {
-        [16, 32, 48]
-            .into_iter()
-            .filter(move |&shift| (value >> shift) & 0xffff != 0)
+    /// MOVZ 之后由 MOVK 装载的半字位移：始终覆盖低 48 位用户态地址空间（`LSL 16`、`LSL 32`），
+    /// 避免 ASLR 落入零半字时少发 `MOVK` 导致其他进程重定位失败与缓存条目失效；仅当高 16 位
+    /// 非零时追加 `LSL 48`。
+    pub(in crate::backend) fn shifts(value: u64) -> &'static [u32] {
+        if value >> 48 != 0 {
+            &[16, 32, 48]
+        } else {
+            &[16, 32]
+        }
     }
 
     /// 序列中每条指令的字节偏移与所装载半字的位移。
@@ -21,8 +25,9 @@ impl GuestPcRelocation {
         let first = self.offset as usize;
         std::iter::once((first, 0)).chain(
             Self::shifts(self.value)
+                .iter()
                 .enumerate()
-                .map(move |(index, shift)| (first + 4 * (index + 1), shift)),
+                .map(move |(index, &shift)| (first + 4 * (index + 1), shift)),
         )
     }
 

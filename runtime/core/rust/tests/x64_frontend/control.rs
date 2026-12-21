@@ -362,12 +362,13 @@ fn constant_memory_call_addresses_have_no_runtime_calculation_or_range_branch() 
     let target = Target::new(features, features)
         .unwrap()
         .with_x64_address_width(X64AddressWidth::Bits48);
-    for (pc, bytes) in [
-        (PC, vec![0xff, 0x15, 0xf7, 0xf3, 0xff, 0xff]),
-        (PC, vec![0xff, 0x14, 0x25, 0, 4, 0, 0]),
+    for (pc, bytes, relocatable) in [
+        (PC, vec![0xff, 0x15, 0xf7, 0xf3, 0xff, 0xff], true),
+        (PC, vec![0xff, 0x14, 0x25, 0, 4, 0, 0], false),
         (
             0x1_0000_1003,
             vec![0x67, 0xff, 0x15, 0xf6, 0xf3, 0xff, 0xff],
+            false,
         ),
     ] {
         let artifact =
@@ -377,15 +378,23 @@ fn constant_memory_call_addresses_have_no_runtime_calculation_or_range_branch() 
             .iter()
             .find(|point| point.memory)
             .unwrap();
-        // MOV X16,#0x400; LDR X23,[X27,X16]：普通 load 之前没有围栏。
-        let expected = [0xd280_8010u32, 0xf870_6b77];
+        // RIP 相对地址发出 48 位可重定位 MOVZ+MOVK+MOVK，绝对地址发出单条 MOVZ；普通 load 之前均无围栏或范围分支。
+        let expected: &[u32] = if relocatable {
+            &[0xd280_8010, 0xf2a0_0010, 0xf2c0_0010, 0xf870_6b77]
+        } else {
+            &[0xd280_8010, 0xf870_6b77]
+        };
         let words: Vec<_> = artifact.code()[..load.end as usize]
             .as_chunks::<4>()
             .0
             .iter()
             .map(|word| u32::from_le_bytes(*word))
             .collect();
-        assert_eq!(words, expected, "constant target slot at pc={pc:#x}");
+        assert_eq!(
+            words.as_slice(),
+            expected,
+            "constant target slot at pc={pc:#x}"
+        );
     }
 }
 

@@ -386,3 +386,90 @@ fn bit_test_address32_truncates_after_adding_signed_bit_offset() {
         "address32 truncation ({trunc_idx}) must happen after signed bit-offset addition ({add_idx}): {words:08x?}"
     );
 }
+
+#[test]
+fn vex_and_avx_sequences_do_not_flush_deferred_flags_or_clobber_nzcv() {
+    use crate::state::Frame;
+    // add rax, rbx; vmovdqu ymm0, [rsi]; vmovdqu ymm1, [rdi]; vpaddd ymm0, ymm0, ymm1;
+    // vpxor ymm2, ymm2, ymm0; vmovdqu [rdx], ymm0; vzeroupper; ret
+    let avx_seq: &[u8] = &[
+        0x48, 0x01, 0xd8, // add rax, rbx
+        0xc5, 0xfe, 0x6f, 0x06, // vmovdqu ymm0, [rsi]
+        0xc5, 0xfe, 0x6f, 0x0f, // vmovdqu ymm1, [rdi]
+        0xc5, 0xfd, 0xfe, 0xc1, // vpaddd ymm0, ymm0, ymm1
+        0xc5, 0xed, 0xef, 0xd0, // vpxor ymm2, ymm2, ymm0
+        0xc5, 0xfe, 0x7f, 0x02, // vmovdqu [rdx], ymm0
+        0xc5, 0xf8, 0x77, // vzeroupper
+        0xc3, // ret
+    ];
+    let artifact = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, avx_seq).unwrap(),
+        x64_target(),
+    )
+    .unwrap();
+    let words: Vec<u32> = artifact
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| u32::from_le_bytes(*chunk))
+        .collect();
+    let stp_deferred_lo = 0xa900_5393 | ((Frame::DEFERRED / 8) << 15);
+    let stp_deferred_hi = 0xa900_5b95 | (((Frame::DEFERRED + 16) / 8) << 15);
+    let flushes = words
+        .iter()
+        .filter(|&&w| w == stp_deferred_lo || w == stp_deferred_hi)
+        .count();
+    assert_eq!(
+        flushes, 0,
+        "VEX/AVX/VZEROUPPER sequence must not flush Frame.deferred: {words:08x?}"
+    );
+    // vzeroupper 只清一次 v16，随后直接 16 条 str q16 写入高半部。
+    let vzeroupper_words = words_for_pc(&artifact, 0x1017);
+    const EOR_V16_ZERO: u32 = 0x6e30_1e10;
+    assert_eq!(
+        vzeroupper_words
+            .iter()
+            .filter(|&&w| w == EOR_V16_ZERO)
+            .count(),
+        1,
+        "vzeroupper should zero v16 once before the 16 stores: {vzeroupper_words:08x?}"
+    );
+    assert_eq!(vzeroupper_words.len(), 17);
+
+    // vcomiss 仍改写延迟记录（x22=0），其后需要 preserve_deferred 的 shl 必须先写回 Frame.deferred。
+    let vcomiss_then_shl: &[u8] = &[
+        0xc5, 0xf8, 0x2f, 0xc1, // vcomiss xmm0, xmm1
+        0x48, 0xd3, 0xe0, // shl rax, cl
+        0xc3, // ret
+    ];
+    let vcomiss_artifact = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, vcomiss_then_shl).unwrap(),
+        x64_target(),
+    )
+    .unwrap();
+    let shl_words = words_for_pc(&vcomiss_artifact, 0x1004);
+    assert!(
+        shl_words.contains(&stp_deferred_lo) && shl_words.contains(&stp_deferred_hi),
+        "vcomiss must dirty x64_deferred_dirty so subsequent shl flushes Frame.deferred"
+    );
+
+    // VexMemory 与 X64ZeroUpper 不破坏 NZCV：cmp rax, rbx; vmovdqu ymm0, [rsi]; vzeroupper; je +0x40 应直走原生 B.EQ。
+    let keep_nzcv: &[u8] = &[
+        0x48, 0x39, 0xd8, // cmp rax, rbx
+        0xc5, 0xfe, 0x6f, 0x06, // vmovdqu ymm0, [rsi]
+        0xc5, 0xf8, 0x77, // vzeroupper
+        0x74, 0x40, // je +0x40
+        0xc3, // ret
+    ];
+    let nzcv_artifact = Compiler::compile(
+        Source::new(Isa::X64, 0x1000, keep_nzcv).unwrap(),
+        x64_target(),
+    )
+    .unwrap();
+    let je_words = words_for_pc(&nzcv_artifact, 0x100a);
+    assert!(
+        je_words.iter().any(|&w| (w & 0xff00_001f) == 0x5400_0000),
+        "je after vmovdqu + vzeroupper should reuse live NZCV via b.eq: {je_words:08x?}"
+    );
+}

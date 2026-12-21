@@ -73,7 +73,7 @@ impl Compiler {
             let location = self.preserve_temporary(index, 0)?;
             (index, Some(location))
         };
-        let before: Vec<_> = saved
+        let before: crate::recovery::Bindings = saved
             .into_iter()
             .map(|location| Binding {
                 register: Register::Gpr(result),

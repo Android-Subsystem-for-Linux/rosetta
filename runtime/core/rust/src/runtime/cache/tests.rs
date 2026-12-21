@@ -173,10 +173,16 @@ fn fast_prescan_verifies_exact_bytes_and_handles_prefix_collisions() {
     let fast_key = Cache::fast_key(Isa::A64, 0x9000, prefix);
     let b_bytes = b.source().segments()[0].bytes().to_vec();
     let loaded = cache
-        .candidate_fast(Isa::A64, 0x9000, fast_key, |specs| {
-            assert_eq!(specs, &[(0, b_bytes.len() as u32)]);
-            Source::new(Isa::A64, 0x9000, b_bytes.clone()).ok()
-        })
+        .candidate_fast(
+            Isa::A64,
+            0x9000,
+            fast_key,
+            || None,
+            |specs| {
+                assert_eq!(specs, &[(0, b_bytes.len() as u32)]);
+                Source::new(Isa::A64, 0x9000, b_bytes.clone()).ok()
+            },
+        )
         .expect("fast pre-scan should resolve colliding prefix to exact package b");
     assert_eq!(loaded.entry, 0x9000);
     assert_eq!(loaded.code, b.code());
@@ -184,9 +190,13 @@ fn fast_prescan_verifies_exact_bytes_and_handles_prefix_collisions() {
     // 若实际字节与两个已存包均不匹配，必须返回 None 回退正常编译。
     let mut modified = b_bytes.clone();
     modified[16] ^= 0xff;
-    let miss = cache.candidate_fast(Isa::A64, 0x9000, fast_key, |_| {
-        Source::new(Isa::A64, 0x9000, modified.clone()).ok()
-    });
+    let miss = cache.candidate_fast(
+        Isa::A64,
+        0x9000,
+        fast_key,
+        || None,
+        |_| Source::new(Isa::A64, 0x9000, modified.clone()).ok(),
+    );
     assert!(miss.is_none());
 }
 

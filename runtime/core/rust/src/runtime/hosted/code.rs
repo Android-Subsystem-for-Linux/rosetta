@@ -416,17 +416,18 @@ impl Prepared {
 }
 
 impl Translator {
-    /// `Block::scan` 前置快速查询：按入口前缀键在无锁共享 `mmap` 表探测并精确校验源码字节。
+    /// `Block::scan` 前置快速查询：按入口前缀键（以及未命中时的惰性短块前缀键）在无锁共享 `mmap` 表探测并精确校验源码字节。
     pub(super) fn try_fast_cached(
         &self,
         isa: Isa,
         entry: u64,
         fast_key: u64,
+        fallback_fast_key: impl FnOnce() -> Option<u64>,
         read_segments: impl FnMut(&[(i64, u32)]) -> Option<Source>,
     ) -> Option<Prepared> {
-        let package = self
-            .cache
-            .candidate_fast(isa, entry, fast_key, read_segments)?;
+        let package =
+            self.cache
+                .candidate_fast(isa, entry, fast_key, fallback_fast_key, read_segments)?;
         Some(Prepared {
             body: PreparedBody::Cached(package),
         })

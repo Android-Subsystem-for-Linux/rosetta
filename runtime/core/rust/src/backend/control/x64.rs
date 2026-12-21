@@ -124,13 +124,14 @@ impl Compiler {
         self.guest_constant(17, instruction.next_pc());
         dynasm!(self.code; .arch aarch64; sub x4, x4, 8);
         let layout = self.layout(Layout {
-            bindings: vec![Binding {
+            bindings: [Binding {
                 register: Register::Gpr(4),
                 location: Location::Displaced {
                     hardware: 4,
                     delta: 8,
                 },
-            }],
+            }]
+            .into(),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);

@@ -62,7 +62,7 @@ impl Compiler {
         } else {
             operand.encode(target, width, opc)
         });
-        let mut bindings: Vec<_> = operand.committed_bindings().collect();
+        let mut bindings: crate::recovery::Bindings = operand.committed_bindings().collect();
         if target == 17 {
             bindings.push(Self::load_result_binding(
                 destination,
@@ -206,7 +206,7 @@ impl Compiler {
         )?;
         let source_value = source;
         let source = self.read(source, 17)?;
-        let layout = self.access_layout(Vec::new(), &operand);
+        let layout = self.access_layout(crate::recovery::Bindings::new(), &operand);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         self.code.push_u32(if ordering == Ordering::Release {
             0x089f_fc00
@@ -216,7 +216,7 @@ impl Compiler {
         } else {
             operand.encode(source, width, 0)
         });
-        let mut bindings: Vec<_> = operand.committed_bindings().collect();
+        let mut bindings: crate::recovery::Bindings = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         self.commit_base(instruction, &operand, &mut bindings)?;
         let plain_source = matches!(

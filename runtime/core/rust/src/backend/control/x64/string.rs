@@ -255,7 +255,7 @@ impl Compiler {
         repeat: bool,
         preserve_deferred: bool,
     ) -> u32 {
-        let mut bindings = Vec::with_capacity(pairs.len() + usize::from(repeat));
+        let mut bindings = crate::recovery::Bindings::new();
         for &(register, location) in pairs {
             bindings.push(Binding {
                 register: Register::Gpr(register),

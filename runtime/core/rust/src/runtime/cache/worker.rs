@@ -2,7 +2,7 @@
 
 use super::{
     codec::encode_envelope,
-    store::{Budget, MAX_PACKAGE, MappedStore},
+    store::{Budget, MAX_PACKAGE, MappedStore, StoreWriter},
 };
 use crate::backend::CachedPackage;
 use rustix::fs::{FlockOperation, flock};
@@ -96,34 +96,42 @@ fn lock_directory(directory: &Path, lock: &mut File) -> io::Result<()> {
     ))
 }
 
+fn refresh_reader(
+    directory: &Path,
+    budget: Budget,
+    writer_meta: (u64, u64),
+    reader: &RwLock<Option<MappedStore>>,
+) {
+    if let Ok(mut guard) = reader.write() {
+        let needs_reopen = guard.as_ref().is_none_or(|ro| ro.meta_id() != writer_meta);
+        if needs_reopen {
+            if let Ok(Some(fresh)) = MappedStore::open_readonly(directory, budget) {
+                *guard = Some(fresh);
+            }
+        } else if let Some(ro) = guard.as_mut()
+            && ro.needs_remap()
+        {
+            let _ = ro.remap();
+        }
+    }
+}
+
 fn append_batch(
     directory: &Path,
     budget: Budget,
     lock: &mut File,
-    writer: &mut Option<MappedStore>,
+    writer: &mut Option<StoreWriter>,
     reader: &RwLock<Option<MappedStore>>,
     batch: &[(u128, u64, Vec<u8>)],
 ) -> io::Result<()> {
     lock_directory(directory, lock)?;
     let result = (|| {
         if writer.is_none() {
-            *writer = Some(MappedStore::open_writable(directory, budget)?);
+            *writer = Some(StoreWriter::open(directory, budget)?);
         }
         if let Some(store) = writer.as_mut() {
             store.append_batch(batch)?;
-            let writer_meta = store.meta_id();
-            if let Ok(mut guard) = reader.write() {
-                let needs_reopen = guard.as_ref().is_none_or(|ro| ro.meta_id() != writer_meta);
-                if needs_reopen {
-                    if let Ok(Some(fresh)) = MappedStore::open_readonly(directory, budget) {
-                        *guard = Some(fresh);
-                    }
-                } else if let Some(ro) = guard.as_mut()
-                    && ro.needs_remap()
-                {
-                    let _ = ro.remap();
-                }
-            }
+            refresh_reader(directory, budget, store.meta_id(), reader);
         }
         Ok(())
     })();
@@ -147,16 +155,15 @@ pub(super) fn run(
             None
         }
     };
-    let mut writer: Option<MappedStore> = None;
+    let mut writer: Option<StoreWriter> = None;
     if let Some(file) = lock.as_mut()
         && lock_directory(directory, file).is_ok()
     {
-        match MappedStore::open_writable(directory, budget) {
+        match StoreWriter::open(directory, budget) {
             Ok(opened) => {
+                let writer_meta = opened.meta_id();
                 writer = Some(opened);
-                if let Ok(Some(ro)) = MappedStore::open_readonly(directory, budget) {
-                    *reader.write().expect("cache reader poisoned") = Some(ro);
-                }
+                refresh_reader(directory, budget, writer_meta, reader);
             }
             Err(error) => {
                 log::warn!(

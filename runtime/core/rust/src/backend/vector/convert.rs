@@ -124,7 +124,7 @@ impl Compiler {
         if !self.vector_state.upper_pass {
             self.code.push_u32(0xd53b_4419);
             self.recovery_base.fpcr = Some(Location::Hardware(25));
-            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            self.sync_recovery_base();
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
         if float_to_float {
@@ -165,7 +165,7 @@ impl Compiler {
             self.vector_fp_faults(instruction);
             if !self.vector_state.wide {
                 self.recovery_base.fpcr = None;
-                self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+                self.sync_recovery_base();
             }
             self.vector_fp_checkpoint(
                 instruction,

@@ -119,7 +119,7 @@ impl Compiler {
         let data = self.atomic_register(desired)?;
         let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
 
-        let mut bindings = Vec::new();
+        let mut bindings = crate::recovery::Bindings::new();
         let mut temporary = None;
         let data = if desired == expected {
             result

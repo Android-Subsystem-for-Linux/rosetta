@@ -62,7 +62,7 @@ impl Compiler {
         let two_protected = protected == [true, true] && registers[0] != registers[1];
         let borrow = (two_protected && (!load || operand.writeback.is_some()))
             .then(|| self.pair_scratch(registers, address));
-        let mut before = Vec::new();
+        let mut before = crate::recovery::Bindings::new();
         let mut saved_borrow = None;
         if let Some(index) = borrow {
             let location = self.preserve_temporary(index, 0)?;

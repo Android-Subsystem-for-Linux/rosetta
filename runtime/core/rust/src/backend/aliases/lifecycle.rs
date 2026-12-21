@@ -26,7 +26,7 @@ impl Compiler {
         for vector in 0..32u8 {
             if vectors & (1 << vector) != 0 {
                 layout.saved_vectors |= 1 << vector;
-                let id = self.raw_layout(layout.clone());
+                let id = self.raw_layout_ref(&layout);
                 self.checkpoint_raw(Pc::Guest(pc), id, false);
             }
         }
@@ -39,7 +39,7 @@ impl Compiler {
                     register: Register::Gpr(index),
                     location: Location::Frame(Register::Gpr(index)),
                 });
-                let id = self.raw_layout(layout.clone());
+                let id = self.raw_layout_ref(&layout);
                 self.checkpoint_raw(Pc::Guest(pc), id, false);
             }
             let target = if let Place::Gpr(index) = place {
@@ -52,7 +52,7 @@ impl Compiler {
                 self.lane_write(vector, lane, target);
             }
             slot.bind(&mut layout, place.location());
-            let id = self.raw_layout(layout.clone());
+            let id = self.raw_layout_ref(&layout);
             self.checkpoint_raw(Pc::Guest(pc), id, false);
         }
         for index in self.aliases.saved_gprs.clone() {
@@ -61,11 +61,11 @@ impl Compiler {
                 register: Register::Gpr(index),
                 location: Location::Frame(Register::Gpr(index)),
             });
-            let id = self.raw_layout(layout.clone());
+            let id = self.raw_layout_ref(&layout);
             self.checkpoint_raw(Pc::Guest(pc), id, false);
         }
         self.recovery_base = layout;
-        self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+        self.sync_recovery_base();
         Ok(())
     }
 
@@ -80,27 +80,27 @@ impl Compiler {
                 Slot::Register(register) => slot.bind(&mut layout, Location::Frame(register)),
                 Slot::Tls(slot) => layout.tls.retain(|(current, _)| *current != slot),
             }
-            let id = self.raw_layout(layout.clone());
+            let id = self.raw_layout_ref(&layout);
             self.checkpoint_raw(pc, id, false);
         }
         // All virtual values have canonical homes before restoring their carriers.
         for (_, place) in values {
             if let Place::Gpr(index) = place {
                 self.load64(index, Frame::register_offset(index));
-                let id = self.raw_layout(layout.clone());
+                let id = self.raw_layout_ref(&layout);
                 self.checkpoint_raw(pc, id, false);
             }
         }
         for index in self.aliases.saved_gprs.clone() {
             self.load64(index, Frame::register_offset(index));
-            let id = self.raw_layout(layout.clone());
+            let id = self.raw_layout_ref(&layout);
             self.checkpoint_raw(pc, id, false);
         }
         for vector in 0..32u8 {
             if layout.saved_vectors & (1 << vector) != 0 {
                 self.vector_memory(vector, true);
                 layout.saved_vectors &= !(1 << vector);
-                let id = self.raw_layout(layout.clone());
+                let id = self.raw_layout_ref(&layout);
                 self.checkpoint_raw(pc, id, false);
             }
         }

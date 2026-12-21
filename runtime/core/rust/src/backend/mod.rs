@@ -218,32 +218,34 @@ impl Compiler {
         if !self.vector_state.publish_completion() {
             layout.complete_vector = None;
         }
-        for binding in &self.recovery_base.bindings {
-            if !layout
-                .bindings
-                .iter()
-                .any(|value| value.register == binding.register)
-            {
-                layout.bindings.push(*binding);
+        if self.recovery_base_id != 0 {
+            for binding in &self.recovery_base.bindings {
+                if !layout
+                    .bindings
+                    .iter()
+                    .any(|value| value.register == binding.register)
+                {
+                    layout.bindings.push(*binding);
+                }
             }
-        }
-        for &(slot, location) in &self.recovery_base.tls {
-            if !layout.tls.iter().any(|(current, _)| *current == slot) {
-                layout.tls.push((slot, location));
+            for &(slot, location) in &self.recovery_base.tls {
+                if !layout.tls.iter().any(|(current, _)| *current == slot) {
+                    layout.tls.push((slot, location));
+                }
             }
-        }
-        layout.saved_vectors |= self.recovery_base.saved_vectors;
-        if layout.fpcr.is_none() {
-            layout.fpcr = self.recovery_base.fpcr;
-        }
-        if layout.fpsr.is_none() {
-            layout.fpsr = self.recovery_base.fpsr;
-        }
-        if layout.complete_binary.is_none() {
-            layout.complete_binary = self.recovery_base.complete_binary.clone();
-        }
-        if layout.x64_flags.is_none() {
-            layout.x64_flags = self.recovery_base.x64_flags.clone();
+            layout.saved_vectors |= self.recovery_base.saved_vectors;
+            if layout.fpcr.is_none() {
+                layout.fpcr = self.recovery_base.fpcr;
+            }
+            if layout.fpsr.is_none() {
+                layout.fpsr = self.recovery_base.fpsr;
+            }
+            if layout.complete_binary.is_none() {
+                layout.complete_binary = self.recovery_base.complete_binary.clone();
+            }
+            if layout.x64_flags.is_none() {
+                layout.x64_flags = self.recovery_base.x64_flags.clone();
+            }
         }
         self.raw_layout(layout)
     }
@@ -251,6 +253,25 @@ impl Compiler {
     fn raw_layout(&mut self, layout: Layout) -> u32 {
         let next = self.layouts.len() as u32;
         *self.layouts.entry(layout).or_insert(next)
+    }
+
+    pub(super) fn raw_layout_ref(&mut self, layout: &Layout) -> u32 {
+        if let Some(&id) = self.layouts.get(layout) {
+            return id;
+        }
+        let next = self.layouts.len() as u32;
+        self.layouts.insert(layout.clone(), next);
+        next
+    }
+
+    pub(super) fn sync_recovery_base(&mut self) {
+        self.recovery_base_id = if let Some(&id) = self.layouts.get(&self.recovery_base) {
+            id
+        } else {
+            let next = self.layouts.len() as u32;
+            self.layouts.insert(self.recovery_base.clone(), next);
+            next
+        };
     }
 
     /// 本条 A64 指令未触碰 x16 时，只要没有改写缓存基址寄存器本身，就沿用 x16 == B + Xn。

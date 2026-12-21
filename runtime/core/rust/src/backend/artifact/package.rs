@@ -573,4 +573,72 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn cached_package_rebases_across_aslr_zero_and_nonzero_halfwords() {
+        // 落在 39 位 JumpLayout::GUEST_BITS 内的低址、零中半字（bits 31:16 == 0）与全非零 ASLR 基址。
+        let bases = [
+            0x0000_0000_0000_1000u64,
+            0x0000_007a_0000_1000u64,
+            0x0000_007f_1234_1000u64,
+        ];
+        // A64：包含 ADRP、LDR literal、BL 与 B 多种 guest PC 重定位。
+        let a64_bytes: Vec<u8> = [
+            0x9000_0020u32, // adrp x0, +4096
+            0x5800_0061,    // ldr x1, +12
+            0x9400_0400,    // bl +0x1000
+            0x1400_0800,    // b +0x2000
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        // x64：包含 LEA [rip+disp] 与 CALL rel32 两种 guest PC 重定位。
+        let x64_bytes: Vec<u8> = vec![
+            0x48, 0x8d, 0x05, 0x20, 0x00, 0x00, 0x00, // lea rax, [rip+0x20]
+            0xe8, 0x00, 0x10, 0x00, 0x00, // call +0x1000
+        ];
+        for (isa, bytes) in [(Isa::A64, a64_bytes), (Isa::X64, x64_bytes)] {
+            for &origin in &bases {
+                let compiled =
+                    Compiler::compile(Source::new(isa, origin, bytes.clone()).unwrap(), target())
+                        .unwrap();
+                assert!(
+                    !compiled.guest_pc_relocations.is_empty(),
+                    "{isa:?} sample must emit GuestPcRelocation"
+                );
+                let raw = package_from(&compiled).to_bytes().unwrap();
+                for &dest in &bases {
+                    let src = Source::new(isa, dest, bytes.clone()).unwrap();
+                    let rebased = CachedPackage::from_bytes(&raw)
+                        .unwrap()
+                        .materialize(dest, src.clone(), Vec::new(), target())
+                        .expect("ASLR rebase within 48 bits must never fail on zero halfwords");
+                    let fresh = Compiler::compile(src, target()).unwrap();
+                    assert_eq!(
+                        rebased.code.as_slice(),
+                        fresh.code(),
+                        "{isa:?} rebase {origin:#x} -> {dest:#x} must match fresh compile"
+                    );
+                }
+                // 高 48 位（> GUEST_BITS）同样可跨零中半字成功打补丁，但 57 位目标必须拒绝。
+                let high48 = 0x0000_7f12_3456_1000u64;
+                let high48_src = Source::new(isa, high48, bytes.clone()).unwrap();
+                assert!(
+                    CachedPackage::from_bytes(&raw)
+                        .unwrap()
+                        .materialize(high48, high48_src, Vec::new(), target())
+                        .is_ok()
+                );
+                let high57 = 0x0001_0000_0000_1000u64;
+                let high57_src = Source::new(isa, high57, bytes.clone()).unwrap();
+                assert_eq!(
+                    CachedPackage::from_bytes(&raw)
+                        .unwrap()
+                        .materialize(high57, high57_src, Vec::new(), target())
+                        .err(),
+                    Some("cached relocation cannot patch")
+                );
+            }
+        }
+    }
 }

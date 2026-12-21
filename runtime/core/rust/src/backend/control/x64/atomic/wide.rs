@@ -231,7 +231,7 @@ impl Compiler {
                 register: Register::Gpr(index),
                 location: Location::Frame(Register::Gpr(index)),
             }));
-        self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+        self.sync_recovery_base();
         previous
     }
 

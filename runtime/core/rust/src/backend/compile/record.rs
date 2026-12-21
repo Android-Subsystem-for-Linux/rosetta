@@ -15,6 +15,9 @@ impl Compiler {
             || matches!(
                 operation,
                 Operation::Vector(_)
+                    | Operation::Vex { .. }
+                    | Operation::VexMemory { .. }
+                    | Operation::X64ZeroUpper { .. }
                     | Operation::SimdMemory { .. }
                     | Operation::Move { .. }
                     | Operation::Extend { .. }
@@ -75,6 +78,8 @@ impl Compiler {
                 | Operation::Load { .. }
                 | Operation::Store { .. }
                 | Operation::SimdMemory { .. }
+                | Operation::VexMemory { .. }
+                | Operation::X64ZeroUpper { .. }
                 | Operation::TlsRead { .. }
                 | Operation::TlsWrite { .. }
                 | Operation::Pause
@@ -90,9 +95,16 @@ impl Compiler {
         !matches!(
             operation,
             Operation::Vector(VectorOp::Compare { .. } | VectorOp::Test { .. })
+                | Operation::Vex {
+                    operation: VectorOp::Compare { .. } | VectorOp::Test { .. },
+                    ..
+                }
         ) && matches!(
             operation,
             Operation::Vector(_)
+                | Operation::Vex { .. }
+                | Operation::VexMemory { .. }
+                | Operation::X64ZeroUpper { .. }
                 | Operation::SimdMemory { .. }
                 | Operation::Move { .. }
                 | Operation::Extend { .. }
@@ -139,12 +151,12 @@ impl Compiler {
         if Self::x64_nzcv_producer(&instruction.operation) {
             let rebuilt = self.x64_produce_nzcv(instruction)?;
             self.recovery_base = rebuilt;
-            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            self.sync_recovery_base();
             *fused_until = Some(consumer_pos);
         } else if Self::x64_nzcv_unary(&instruction.operation) {
             let rebuilt = self.x64_unary_nzcv(instruction);
             self.recovery_base = rebuilt;
-            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            self.sync_recovery_base();
             *fused_until = Some(consumer_pos);
         } else if Self::x64_nzcv_fp_compare(&instruction.operation) {
             if self.x64_fp_compare_nzcv(instruction)? {
@@ -180,7 +192,7 @@ impl Compiler {
                 ))),
                 ..Layout::default()
             };
-            self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
+            self.sync_recovery_base();
         }
     }
 
