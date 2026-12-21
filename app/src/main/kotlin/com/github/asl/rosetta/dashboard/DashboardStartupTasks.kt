@@ -1,10 +1,11 @@
 package com.github.asl.rosetta.dashboard
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchState
-import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.startup.FailurePolicy
 import com.github.asl.startup.Processes
 import com.github.asl.startup.Task
@@ -12,6 +13,7 @@ import com.github.asl.startup.Trigger
 import com.github.asl.startup.Triggers
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
@@ -34,11 +36,10 @@ object DashboardStartupTasks {
 
     @Task(name = TASK_PREFERENCES, failurePolicy = FailurePolicy.ISOLATE)
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
-    suspend fun warmPreferences(
-        displayPreferences: DisplayPreferences,
-    ): DisplayPreferences.Snapshot = withContext(Dispatchers.IO) {
-        displayPreferences.load()
-    }
+    suspend fun warmPreferences(dataStore: DataStore<Preferences>): Preferences =
+        withContext(Dispatchers.IO) {
+            dataStore.data.first()
+        }
 
     @Task(name = TASK_ARCANE_CONFIG)
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])

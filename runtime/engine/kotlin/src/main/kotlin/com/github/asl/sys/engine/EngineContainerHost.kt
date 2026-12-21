@@ -6,16 +6,15 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
-import com.github.asl.foundation.ApkServiceLoader
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.TradeKey
-import com.github.asl.parcel.tpm.TpmContainerCleaner
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
+import com.github.asl.sys.core.ContainerDriverRegistry
 import com.github.asl.sys.core.ExecSessionWatcher
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
@@ -46,9 +45,7 @@ internal class EngineContainerHost(
 ) : Host {
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
-    private val tpmCleaners: List<TpmContainerCleaner> by lazy {
-        ApkServiceLoader.load(applicationContext, TpmContainerCleaner::class.java)
-    }
+    private val drivers = ContainerDriverRegistry.discover(applicationContext)
 
     fun attachHost(host: EmployeeHost) {
         this.host.set(host)
@@ -234,13 +231,7 @@ internal class EngineContainerHost(
     }
 
     override fun destroyContainer(containerID: String) {
-        for (cleaner in tpmCleaners) {
-            // Best-effort post-removal cleanup; never abort other cleaners or the event watcher.
-            runCatching { cleaner.deleteContainerState(applicationContext, containerID) }
-                .onFailure { error ->
-                    Log.w(TAG, "Deleting TPM state for $containerID failed", error)
-                }
-        }
+        drivers.onContainerRemoved(applicationContext, containerID)
     }
 
     private suspend fun stop(sandbox: Sandbox) {

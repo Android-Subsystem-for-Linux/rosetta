@@ -12,6 +12,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
+import androidx.activity.ComponentActivity
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
@@ -23,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Test
 
@@ -31,7 +33,11 @@ class DashboardLaunchTest {
     fun displayReturnsToTheSameDashboard() = runBlocking {
         val activity = start(InstrumentationRegistry.getInstrumentation())
         try {
-            awaitUi { activity.stage.isDashboardReady && page(activity) != null }
+            assertEquals(
+                "com.github.asl.rosetta.display.DisplayDashboardActivity",
+                activity.javaClass.name,
+            )
+            awaitUi { (activity as MainStageHost).stage.isDashboardReady && page(activity) != null }
             val dashboard = withContext(Dispatchers.Main) {
                 checkNotNull(page(activity)).also {
                     it.evaluateJavascript(
@@ -122,17 +128,17 @@ class DashboardLaunchTest {
         }
     }
 
-    private suspend fun finish(activity: MainActivity) =
+    private suspend fun finish(activity: ComponentActivity) =
         withContext(Dispatchers.Main) { activity.finish() }
 
-    private fun start(instrumentation: Instrumentation): MainActivity =
+    private fun start(instrumentation: Instrumentation): ComponentActivity =
         instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        ) as MainActivity
+        ) as ComponentActivity
 
     /** The dashboard's active WebView; none between a reclaimed renderer and its restore. */
-    private fun page(activity: MainActivity): WebView? =
+    private fun page(activity: ComponentActivity): WebView? =
         activity.window.decorView.allViews.filterIsInstance<WebView>().singleOrNull()
 
     /**

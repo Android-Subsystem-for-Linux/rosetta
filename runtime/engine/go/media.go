@@ -23,8 +23,8 @@ func configureCodec(spec *specs.Spec, dataDir string, isSubcontainer bool) error
 	}
 	enabled := value == "true"
 	if !hasExplicit && spec.Annotations[displayAnnotation] == "true" {
+		// Leave dev.asl.codec unset so AUTO linkage skips cleanly when the codec split is absent.
 		enabled = true
-		spec.Annotations[codecAnnotation] = "true"
 	}
 	if !enabled {
 		return nil

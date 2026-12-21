@@ -1,13 +1,12 @@
 package com.github.asl.sys.tpm
 
 import android.content.Context
-import com.github.asl.parcel.tpm.TpmArguments
 import java.io.File
 import java.security.MessageDigest
 
 /**
  * Deterministic host socket, persistent encrypted NVRAM directory, and AndroidKeyStore alias
- * derivation shared by [TpmTrade] and [TpmContainerCleanerImpl].
+ * derivation shared by [TpmTrade] and [TpmDriver].
  *
  * Socket path matches `runtime/engine/go/runtime.go`:
  * `<dataDir>/run/tpm/<sha256(containerId)[0..16]>/tpm`.

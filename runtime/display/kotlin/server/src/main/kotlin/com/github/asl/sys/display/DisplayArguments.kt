@@ -1,4 +1,4 @@
-package com.github.asl.parcel.display
+package com.github.asl.sys.display
 
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize

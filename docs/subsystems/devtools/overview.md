@@ -56,8 +56,8 @@ flowchart TB
 
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
-- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 拉起前台页面（豁免 Android 后台启动限制），再经 `DevToolsEdge` 将命令交给 `:boss` 内的 `DevToolsCommand`；
-- `DevToolsCommand` 经 `DevToolsExtensionRegistry` 协程调用主进程 `MainStage` 注册的 `DisplayExtension`（跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程扩展点](protocol.md#跨进程扩展点devtoolsextensionregistry)）。
+- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 拉起前台页面（豁免 Android 后台启动限制；装有 `split_display` 时由 `SplitComponentFactory` 经 `ActivityOverride` SPI 直接实例化 `DisplayDashboardActivity`，未安装时回落 `base` 的 `MainActivity`），再经 `DevToolsEdge` 将命令交给 `:boss` 内的 `DevToolsCommand`；
+- `DevToolsCommand` 经 `DevToolsExtensionRegistry` 协程调用主进程 `MainStage` 注册的 `DisplayExtension`（未安装 `split_display` 时 `open` 直接返回 `FeatureNotInstalledException`；跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程扩展点](protocol.md#跨进程扩展点devtoolsextensionregistry)）。
 
 ---
 

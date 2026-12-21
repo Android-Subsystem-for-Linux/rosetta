@@ -97,7 +97,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Launch and restore status capsule: avatar, stage, progress line, and expandable error card. */
-internal object DashboardStatusCapsule {
+object DashboardStatusCapsule {
     const val TAG_CAPSULE = "rosetta_status_capsule"
     const val TAG_FAILURE_DETAILS = "rosetta_failure_details"
     const val TAG_RETRY_BUTTON = "rosetta_retry_button"

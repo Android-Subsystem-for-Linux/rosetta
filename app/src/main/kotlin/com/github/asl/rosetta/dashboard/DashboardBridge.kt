@@ -1,5 +1,6 @@
 package com.github.asl.rosetta.dashboard
 
+import android.content.Context
 import android.graphics.RectF
 import android.util.Base64
 import android.util.Log
@@ -7,12 +8,10 @@ import android.webkit.WebView
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.github.asl.parcel.display.DisplayState
+import com.github.asl.foundation.SplitServiceCache
 import com.github.asl.process.Boss
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
-import com.github.asl.sys.display.DisplayControlBinder
-import com.github.asl.sys.display.DisplaySockets
-import com.github.asl.sys.display.DisplayTrade
+import com.github.asl.sys.core.FeatureNotInstalledException
 import com.github.asl.sys.engine.EngineControl
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
@@ -29,12 +28,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -47,6 +46,7 @@ import kotlinx.serialization.json.put
  * requests go to [EngineControl] and [Boss], while the host sends viewport and layout commands.
  */
 class DashboardBridge(
+    applicationContext: Context,
     parentScope: CoroutineScope,
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
@@ -123,6 +123,11 @@ class DashboardBridge(
     private val boss: Boss = session.boss
     private val engine: EngineControl = session.engine
     private val docker = session.docker
+    private val displayExtensions = SplitServiceCache.discover(
+        context = applicationContext,
+        service = DisplayBridgeExtension::class.java,
+        transform = { it },
+    )
     private val frame = CompletableDeferred<Frame>()
     private var host: HostChannel? = null
     private var firstPagePhase: FirstPagePhase = FirstPagePhase.AwaitingReport
@@ -331,6 +336,12 @@ class DashboardBridge(
             val containerId = params?.get("containerId")?.jsonPrimitive?.content
                 ?: error("Missing containerId")
             require(containerId.isNotBlank()) { "Empty containerId" }
+            if (resolveDisplayExtension() == null) {
+                throw FeatureNotInstalledException(
+                    featureId = "display",
+                    annotation = "dev.asl.display",
+                )
+            }
             val containerName = params["containerName"]?.jsonPrimitive?.content
                 ?: containerId.take(12)
             val dark = params["dark"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -344,10 +355,11 @@ class DashboardBridge(
         "getDisplayState" -> {
             val containerId = params?.get("containerId")?.jsonPrimitive?.content
                 ?: error("Missing containerId")
-            queryDisplayState(containerId) ?: JsonNull
+            resolveDisplayExtension()?.queryDisplayState(boss, containerId) ?: JsonNull
         }
 
-        "listDisplays" -> listDisplayStates()
+        "listDisplays" -> resolveDisplayExtension()?.listDisplayStates(boss)
+            ?: JsonArray(emptyList())
 
         "openPermissions" -> {
             withContext(Dispatchers.Main) {
@@ -359,58 +371,9 @@ class DashboardBridge(
         else -> error("Unknown bridge method: $method")
     }
 
-    private suspend fun queryDisplayState(containerId: String): JsonObject? {
-        for (name in DisplaySockets.employeeNameCandidates(containerId)) {
-            val state = queryDisplayByEmployeeName(name) ?: continue
-            return displayStateJson(containerId, state)
-        }
-        return null
-    }
-
-    private suspend fun listDisplayStates(): JsonElement = buildJsonArray {
-        val employees = try {
-            boss.listEmployees()
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        for (info in employees) {
-            if (info.trade != DisplayTrade.KEY) continue
-            val name = info.name ?: continue
-            val state = queryDisplayByEmployeeName(name) ?: continue
-            val containerId = DisplaySockets.containerIdFromEmployeeName(name)
-            add(displayStateJson(containerId, state))
-        }
-    }
-
-    private suspend fun queryDisplayByEmployeeName(name: String): DisplayState? = try {
-        val endpoint = boss.find(name)?.endpoint ?: return null
-        DisplayControlBinder.asClient(endpoint).state()
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (_: Throwable) {
-        null
-    }
-
-    @Serializable
-    private data class DisplayStatePayload(
-        val containerId: String,
-        val ready: Boolean,
-        val kmsActive: Boolean,
-        val surfaceAttached: Boolean,
-        val width: Int,
-        val height: Int,
-        val refreshMhz: Int,
-        val gpuVendor: String,
-        val gpuRenderer: String,
-        val gpuVersion: String,
-        val vulkanSupported: Boolean,
-        val vulkanDevice: String,
-        val vulkanVersion: String,
-        val zinkCapable: Boolean,
-        val imeActive: Boolean,
-    )
+    private fun resolveDisplayExtension(): DisplayBridgeExtension? =
+        displayExtensions.get(checkLive = false).firstOrNull()
+            ?: displayExtensions.get(checkLive = true).firstOrNull()
 
     @Serializable
     private data class DockerInfo(
@@ -441,27 +404,6 @@ class DashboardBridge(
         val containersStopped: Int,
         val images: Int,
     )
-
-    private fun displayStateJson(containerId: String, state: DisplayState): JsonObject =
-        JSON.encodeToJsonElement(
-            DisplayStatePayload(
-                containerId = containerId,
-                ready = state.ready,
-                kmsActive = state.kmsActive,
-                surfaceAttached = state.surfaceAttached,
-                width = state.width,
-                height = state.height,
-                refreshMhz = state.refreshMhz,
-                gpuVendor = state.gpuVendor,
-                gpuRenderer = state.gpuRenderer,
-                gpuVersion = state.gpuVersion,
-                vulkanSupported = state.vulkanSupported,
-                vulkanDevice = state.vulkanDevice,
-                vulkanVersion = state.vulkanVersion,
-                zinkCapable = state.zinkCapable,
-                imeActive = state.imeActive,
-            ),
-        ).jsonObject
 
     private suspend fun buildStatus(): JsonObject {
         val socketPath = engine.socketPath()

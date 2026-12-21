@@ -17,6 +17,8 @@ kt_android_module(
     name = "display",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.display",
+    enable_parcelize = True,
+    enable_serialization = True,
     ksp_plugins = [
         "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
@@ -33,8 +35,10 @@ kt_android_module(
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",
         "//framework/process/runtime",
+        "//runtime/core/kotlin:driver_api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
 )
 

@@ -117,4 +117,4 @@ docker --context asl build -t rosetta-plasma-mobile:trixie tests/desktop/plasma-
 docker --context asl run -d --name rosetta-plasma rosetta-plasma-mobile:trixie
 ```
 
-启动后在手机 App 容器列表中点击「打开显示器」即可进入全屏桌面。
+启动后在手机 App 容器列表中点击「打开显示器」即可进入全屏桌面（需已安装 `split_display` Split APK 或全量单包；未安装 `split_display` 时触发 `FeatureNotInstalledException`）。

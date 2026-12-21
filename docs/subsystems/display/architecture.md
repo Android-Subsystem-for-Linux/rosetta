@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [原生桌面与输入法接入](desktop.md) · [渲染栈](rendering.md) · [硬件视频编解码](../media/codec.md) · [摄像头](../media/camera.md) · [音频](../media/audio.md) · [真机性能](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/display/` · `contracts/parcel/display/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`
+> 对应代码：`runtime/display/` · `app/display/` · `contracts/parcel/display/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`
 
 **宿主 `DisplayTrade` 在按容器派生的独立 Android Employee 进程内，专注提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、跨进程外部 AHB 导入/导出（`ImportedAhbStore`）和原生分层呈现管线；硬件视频编解码与摄像头采集分别解耦至独立按需单例 `CodecTrade` 与 `CameraTrade`，通过持久池化 `AHardwareBuffer` 跨进程零拷贝互通。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
 
@@ -132,11 +132,11 @@ flowchart TB
 
 ## 前台显示客户端层与服务端分工
 
-显示域在 Android 侧按「服务端 Employee · 开箱即用的前台客户端库 · 旗舰 App 界面」三层解耦，`uniffi_android_library` 目标保持 `//visibility:private` 仅由同域模块封装或转出：
+显示域在 Android 侧按「服务端 Employee · 开箱即用的前台客户端库 · 旗舰 App 界面」三层解耦，整体归属可选 **`split_display`** Split APK（含 `app/display`、`runtime/display/{kotlin,rust}/{client,server}`、`contracts/parcel/display`、`libasl.display.client.so` 与 `assets/features/display.erofs`，通过 `DisplayDriver` `@AutoService(ContainerDriver::class)`、`DisplayActivityOverride` `@AutoService(ActivityOverride::class)` 与 `DisplayBridgeExtensionImpl` SPI 零硬编码接入 `base`；未安装 `split_display` 时，请求 `dev.asl.display=true` 或打开显示器明确抛出 `FeatureNotInstalledException`）；`uniffi_android_library` 目标保持 `//visibility:private` 仅由同域模块封装或转出：
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 |---|---|---|
-| **服务端**（`runtime/display/{kotlin,rust}/server`） | `display:<containerId>` Employee | 注册具名子工种 `DisplayTrade` 与 `DisplayControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.display.so`、`libgfxstream_backend.so`） |
+| **服务端**（`runtime/display/{kotlin,rust}/server`） | `display:<containerId>` Employee | 注册具名子工种 `DisplayTrade`、`DisplayDriver` SPI 与 `DisplayControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.display.so`、`libgfxstream_backend.so`） |
 | **前台客户端层**（`runtime/display/{kotlin,rust}/client`） | 调用方前台进程（`:main`） | 消费 `libasl.display.client.so`（Jetpack `GameActivity` 4.4.2 + 纯 Rust `ALooper` 引擎），对外仅暴露两个开箱即用的公开类：`DisplayActivity`（隐藏 `GameActivity`/`mSurfaceView`/`SurfaceHolder`/`RGBA_8888` 接缝）与 `DisplayClient`（编排内部 `DisplayConnection`、`DisplayClipboardSync` 与直接转出的 UniFFI `DisplayInputClient`，一站式闭环 `BossClient` 发现、Surface 代次附着、输入通道移交、视口缩放、1.0× 软键盘光标抬升 [见软键盘输入框避让](desktop.md#软键盘输入框避让自动抬升与原生安全区)、震动与屏幕常亮） |
-| **关联媒体单例**（`runtime/{codec,camera}/`） | 独立 `codec` / `camera` Employee | 按需 60 s 空闲退出单例，经 `framework/media` `AhbPoolSender`/`AhbPoolReceiver` 与 `DisplayTrade` 零拷贝交换 AHB，见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md) |
-| **旗舰 App 界面**（`app` 的 `display` 包与 `3rdparty/arcane`） | `:main` / `rosetta-ui` | [DisplayScreen](../../../app/src/main/kotlin/com/github/asl/rosetta/display/DisplayScreen.kt) 与精简后的 `DisplayController` 承载全屏显示、转场遮罩与悬浮 HUD（见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频/编解码/摄像头开关与实时 `kmsActive` 状态 |
+| **关联媒体单例**（`runtime/{codec,camera}/`） | 独立 `codec` / `camera` Employee | 按需 60 s 空闲退出单例（分别归属 `split_codec` / `split_camera`），经 `framework/media` `AhbPoolSender`/`AhbPoolReceiver` 与 `DisplayTrade` 零拷贝交换 AHB，见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md) |
+| **旗舰 App 界面**（`app/display` 与 `3rdparty/arcane`） | `:main` / `rosetta-ui` | `app/display`（归属 `split_display`）经 `DisplayActivityOverride` 接管 `MainActivity` 直出 `@AndroidEntryPoint DisplayDashboardActivity`，通过 [DisplayScreen](../../../app/display/src/main/kotlin/com/github/asl/rosetta/display/DisplayScreen.kt) 与 `DisplayController` 承载全屏显示、转场遮罩与悬浮 HUD（见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频/编解码/摄像头开关与实时 `kmsActive` 状态 |

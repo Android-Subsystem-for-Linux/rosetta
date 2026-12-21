@@ -54,15 +54,6 @@ internal object DisplayModifiers {
         val onTap: (() -> Unit)? = null,
     )
 
-    /** Swallows all pointer events so touches on full-screen overlays cannot reach views underneath. */
-    fun Modifier.consumeAllTouches(): Modifier = pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                awaitPointerEvent().changes.forEach { it.consume() }
-            }
-        }
-    }
-
     /**
      * Safe-area-clamped 2D overlay drag gesture. With [dragSlopPx] <= 0, drags immediately on
      * finger down; with [dragSlopPx] > 0, treats gestures within slop as taps via [OverlayDragCallbacks.onTap].

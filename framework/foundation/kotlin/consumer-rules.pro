@@ -12,3 +12,7 @@
 -keepclassmembers class com.github.asl.foundation.SystemCleaner$FallbackCleaner$GcSentinel {
     protected void finalize();
 }
+
+# Keep ActivityOverride SPI contract and provider zero-arg constructors for SplitComponentFactory.
+-keep interface com.github.asl.foundation.ActivityOverride { *; }
+-keep class * implements com.github.asl.foundation.ActivityOverride { public <init>(); }

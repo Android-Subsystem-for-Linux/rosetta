@@ -147,4 +147,10 @@
     <string name="display_fonts_notice">Typography: HarmonyOS Sans Fonts (Copyright Huawei Device Co., Ltd.)</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
+    <string name="feature_display_title">Virtual Display</string>
+    <string name="feature_audio_title">Audio</string>
+    <string name="feature_codec_title">Hardware Video Codec</string>
+    <string name="feature_camera_title">Camera</string>
+    <string name="feature_bluetooth_title">Bluetooth</string>
+    <string name="feature_tpm_title">Virtual TPM</string>
 </resources>

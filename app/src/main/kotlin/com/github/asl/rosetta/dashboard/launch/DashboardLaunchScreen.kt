@@ -35,7 +35,7 @@ import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreenViewProvider
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.DashboardBridge
-import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
+import com.github.asl.rosetta.ui.TouchModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.UiMotion.EMPHASIZED_DECELERATE
 import com.github.asl.rosetta.ui.UiMotion.STANDARD
 import com.github.asl.rosetta.ui.UiMotion.animateDuration

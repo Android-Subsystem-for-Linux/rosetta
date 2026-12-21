@@ -63,6 +63,7 @@ import com.github.asl.rosetta.display.controls.DisplayQuickBar
 import com.github.asl.rosetta.display.controls.DisplaySettingsSheet
 import com.github.asl.rosetta.display.controls.DisplayShortcutsSheet
 import com.github.asl.rosetta.display.controls.DisplayVirtualMousePod
+import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
@@ -81,8 +82,8 @@ internal object DisplayScreen {
     fun Route(
         activity: DisplayActivity,
         bars: WindowSystemBars,
+        prefs: DisplayPreferences,
         target: MainViewModel.DisplayTarget,
-        model: MainViewModel,
         suppressHud: Boolean,
         transitionCovering: Boolean,
         onReadyToReveal: () -> Unit,
@@ -93,7 +94,7 @@ internal object DisplayScreen {
             DisplayController(
                 activity = activity,
                 bars = bars,
-                prefs = model.displayPreferences,
+                prefs = prefs,
                 target = target,
                 onReadyToReveal = onReadyToReveal,
                 onRequestExit = onRequestExit,

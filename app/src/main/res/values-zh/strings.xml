@@ -147,4 +147,10 @@
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
     <string name="display_fonts_notice">字体：HarmonyOS Sans Fonts（Copyright Huawei Device Co., Ltd.）</string>
+    <string name="feature_display_title">虚拟显示</string>
+    <string name="feature_audio_title">音频</string>
+    <string name="feature_codec_title">硬件视频编解码</string>
+    <string name="feature_camera_title">摄像头</string>
+    <string name="feature_bluetooth_title">蓝牙</string>
+    <string name="feature_tpm_title">虚拟 TPM</string>
 </resources>

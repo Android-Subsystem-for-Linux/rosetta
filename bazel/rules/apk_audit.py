@@ -395,6 +395,10 @@ def audit_apk(
 
         check_forbidden_asset_prefixes(infos, "assets/", args.forbidden_asset_prefix)
 
+        for entry in args.forbidden_entry:
+            if entry in infos:
+                sys.exit(f"Forbidden entry present in APK: {entry}")
+
         for entry in args.required_nonempty_entry:
             if entry not in infos:
                 sys.exit(f"Missing required entry: {entry}")
@@ -447,6 +451,7 @@ def main() -> int:
     p.add_argument("--expected-split-name", default="")
     p.add_argument("--require-feature-split", action="store_true")
     p.add_argument("--base-apk-no-class-overlap", default="")
+    p.add_argument("--forbidden-entry", action="append", default=[])
 
     args = p.parse_args()
     expected_stored = list(args.expected_stored_asset) + collect_expected_dir_assets(

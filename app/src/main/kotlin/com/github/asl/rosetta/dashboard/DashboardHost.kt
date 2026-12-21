@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.di.ProcessScope
 import com.github.asl.startup.StartupEngine
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -41,6 +42,7 @@ import okhttp3.OkHttpClient
  */
 @Singleton
 class DashboardHost @Inject constructor(
+    @ApplicationContext private val applicationContext: Context,
     private val startupEngine: StartupEngine,
     private val arcaneBootstrap: ArcaneBootstrap,
     @ProcessScope private val processScope: CoroutineScope,
@@ -177,6 +179,7 @@ class DashboardHost @Inject constructor(
         hasOverlay = false
         bridge?.close()
         val nextBridge = DashboardBridge(
+            applicationContext = applicationContext,
             parentScope = mainScope,
             session = session,
             viewportSize = browser::viewportSize,

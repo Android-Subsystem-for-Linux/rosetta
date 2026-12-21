@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
-import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
+import com.github.asl.rosetta.ui.TouchModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlinx.coroutines.CoroutineScope

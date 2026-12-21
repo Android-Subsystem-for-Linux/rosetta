@@ -144,10 +144,11 @@ def _hilt_feature_bridge_impl(ctx):
         java_toolchain = java_toolchain,
     )
 
-    # Expose only the compiled Split bridge JAR and its SPI service JAR without re-exporting
-    # base or untransformed feature compile deps.
+    # Expose the compiled Split bridge JAR and its SPI service JAR with base_deps/deps on the
+    # compile classpath (for Android desugaring) without re-exporting untransformed feature_deps.
+    bridge_classpath_deps = [d[JavaInfo] for d in ctx.attr.base_deps + ctx.attr.deps if JavaInfo in d]
     bridge_info = java_common.merge([
-        JavaInfo(output_jar = out_jar, compile_jar = out_jar),
+        JavaInfo(output_jar = out_jar, compile_jar = out_jar, deps = bridge_classpath_deps),
         JavaInfo(output_jar = out_service_jar, compile_jar = out_service_jar),
     ])
     return [

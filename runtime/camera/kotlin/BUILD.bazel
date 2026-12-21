@@ -7,6 +7,8 @@ load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["src/main/AndroidManifest.xml"])
+
 uniffi_android_library(
     name = "camera_uniffi",
     custom_package = "com.github.asl.sys.camera.bindings",
@@ -35,6 +37,7 @@ kt_android_module(
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",
         "//framework/process/runtime",
+        "//runtime/core/kotlin:driver_api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_annotation_annotation_experimental",
         "@android_maven//:androidx_camera_camera_camera2",

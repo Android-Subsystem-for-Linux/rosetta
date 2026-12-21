@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.display.DisplayModifiers.consumeAllTouches
+import com.github.asl.rosetta.ui.TouchModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.client.DisplayClient

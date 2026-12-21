@@ -28,13 +28,13 @@ func TestSentrySpecCodecAnnotation(t *testing.T) {
 		t.Fatalf("%s = %q, want %q", codecSocketAnnotation, got, wantSock)
 	}
 
-	// dev.asl.display=true auto-enables codec when dev.asl.codec is omitted.
+	// dev.asl.display=true prepares codec socket without overwriting dev.asl.codec="true".
 	dispSpec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
 		Annotations: map[string]string{displayAnnotation: "true"},
 	}, dataDir, container)
-	if got := dispSpec.Annotations[codecAnnotation]; got != "true" {
-		t.Fatalf("display auto-enable %s = %q, want true", codecAnnotation, got)
+	if got, ok := dispSpec.Annotations[codecAnnotation]; ok {
+		t.Fatalf("display auto-enable must not set %s, got %q", codecAnnotation, got)
 	}
 	if got := dispSpec.Annotations[codecSocketAnnotation]; got != wantSock {
 		t.Fatalf("display auto-enable %s = %q, want %q", codecSocketAnnotation, got, wantSock)

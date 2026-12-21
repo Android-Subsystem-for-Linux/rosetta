@@ -1,4 +1,4 @@
-package com.github.asl.parcel.tpm
+package com.github.asl.sys.tpm
 
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize

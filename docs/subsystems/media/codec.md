@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/v4l2/`
 
-**硬件视频解码与编码独立运行在按需空闲退出单例 `CodecTrade`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`）中，与 `DisplayTrade` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（`guest/codec/vaapi/`）。**
+**硬件视频解码与编码独立运行在归属可选 `split_codec` Split APK 的按需空闲退出单例 `CodecTrade`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`，经 `CodecDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryTrade`）中，与 `DisplayTrade` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载位于 `split_codec` 的独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（`guest/codec/vaapi/`）。**
 
 ```mermaid
 flowchart TB
@@ -43,7 +43,8 @@ flowchart TB
 | 标签组合 | `/dev/video32`（硬解） | `/dev/video33`（硬编） | `LIBVA_*` 环境变量 |
 | --- | --- | --- | --- |
 | 仅 `dev.asl.codec=true`（无头） | 按宿主硬件能力暴露 | 按宿主硬件能力暴露 | 不注入（无 DRM 节点） |
-| `dev.asl.display=true`（默认联动） | 按宿主硬件能力暴露 | 按宿主硬件能力暴露 | 任一节点就绪时注入 `/mnt/asl/opt/codec/lib/dri` |
+| `dev.asl.display=true`（默认 `AUTO` 联动） | 已装 `split_codec` 且宿主有硬件时暴露；未装 `split_codec` 时静默跳过 | 已装 `split_codec` 且宿主有硬件时暴露；未装 `split_codec` 时静默跳过 | 任一节点就绪时注入 `/mnt/asl/opt/codec/lib/dri` |
+| `dev.asl.codec=true` 但未装 `split_codec` | 直接报错 `FeatureNotInstalledException` | 直接报错 `FeatureNotInstalledException` | — |
 | `dev.asl.display=true` + `dev.asl.codec=false` | 不暴露 | 不暴露 | 不注入 |
 | 宿主机无硬件编解码器 | 静默不暴露（容器正常启动） | 静默不暴露（容器正常启动） | 不注入 |
 

@@ -4,7 +4,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.runtime.withFrameNanos
 
 /** Shared easing curves and frame-driven animation helpers across dashboard and display UIs. */
-internal object UiMotion {
+object UiMotion {
     val STANDARD = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     val EMPHASIZED_DECELERATE = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 

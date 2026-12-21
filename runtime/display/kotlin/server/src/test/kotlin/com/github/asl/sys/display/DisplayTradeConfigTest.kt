@@ -1,6 +1,5 @@
 package com.github.asl.sys.display
 
-import com.github.asl.parcel.display.DisplayArguments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.fail

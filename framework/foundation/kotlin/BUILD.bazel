@@ -80,6 +80,12 @@ java_test(
 )
 
 java_test(
+    name = "split_component_factory_test",
+    test_class = "com.github.asl.foundation.SplitComponentFactoryTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
     name = "system_cleaner_test",
     test_class = "com.github.asl.foundation.SystemCleanerTest",
     runtime_deps = [":unit_tests_lib"],

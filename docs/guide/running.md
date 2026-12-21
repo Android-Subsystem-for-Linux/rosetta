@@ -41,6 +41,8 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 git clone --recursive <仓库地址>
 cd rosetta
 bazel run --config=local //tools/device -- install --serial "$DEVICE_SERIAL"
+# 或按需安装 Split APK（仅 base，或指定可选扩展子集：display,audio,codec,camera,bluetooth,tpm）
+# bazel run --config=local //tools/device -- install --splits --features=display,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
 bazel build //devtools/python/cli:devtools
@@ -88,7 +90,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 
 | 标签 | 允许值 | 容器内暴露能力与前置条件 | 专题文档 |
 |---|---|---|---|
-| `dev.asl.display` | `true` / `false` | `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3`、`/mnt/asl/run/{display,xdg}` 与全屏显示入口；未显式禁用 `dev.asl.codec=false` 时自动联动硬件编解码 | [显示架构](../subsystems/display/architecture.md) · [原生桌面](../subsystems/display/desktop.md) |
+| `dev.asl.display` | `true` / `false` | `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3`、`/mnt/asl/run/{display,xdg}` 与全屏显示入口（需已安装 `split_display`）；未显式禁用 `dev.asl.codec=false` 且已装 `split_codec` 时自动联动硬件编解码，未装 `split_codec` 时静默跳过 | [显示架构](../subsystems/display/architecture.md) · [原生桌面](../subsystems/display/desktop.md) |
 | `dev.asl.display.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.display=true` 为该容器注入自定义宿主 Vulkan 驱动（如 Turnip），无效时拒绝静默回落 | [渲染栈](../subsystems/display/rendering.md#硬件-vulkan-与-wsi) |
 | `dev.asl.audio` | `true` / `false` | 挂载 `/mnt/asl/run/pulse/native` 并注入 `PULSE_SERVER`；输出 `asl_output` 开箱可用，麦克风采集 `asl_input` 需授予 `RECORD_AUDIO` | [音频子系统](../subsystems/media/audio.md) |
 | `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32`（硬解）与 `/dev/video33`（硬编）；可单独无头启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/codec.md) |

@@ -38,7 +38,7 @@ flowchart LR
 
 | 注解 | 允许值 | 行为 |
 |---|---|---|
-| `dev.asl.bluetooth` | `"true"` / `"false"`（缺省关闭） | 为当前独立容器在 Sentry 内挂载 `/sys/class/bluetooth/hci0`、投递 `bluetooth` `add` uevent、注册内核级 `AF_BLUETOOTH` 协议族，并连接 `BluetoothTrade`。未知值报错；共享网络子容器不支持启用 |
+| `dev.asl.bluetooth` | `"true"` / `"false"`（缺省关闭） | 为当前独立容器在 Sentry 内挂载 `/sys/class/bluetooth/hci0`、投递 `bluetooth` `add` uevent、注册内核级 `AF_BLUETOOTH` 协议族，并经 `BluetoothDriver`（`ContainerDriver` SPI，归属可选 `split_bluetooth` Split APK）连接 `BluetoothTrade`。未知值报错；共享网络子容器不支持启用；未安装 `split_bluetooth` 时抛出 `FeatureNotInstalledException` |
 | `dev.asl.bluetooth.socket` | 宿主机绝对路径 | 内部注解，由 `EngineTrade` 在 `sentrySpec` 中自动填充为 `<dataDir>/run/bluetooth/bt.sock`，供 Sentry 连接 |
 
 ```sh

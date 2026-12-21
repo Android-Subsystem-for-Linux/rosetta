@@ -4,7 +4,7 @@
 
 ## 模块边界
 
-- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}` 与 `//contracts/parcel/{process,tpm}`，以 `@AutoService(TradeFactory::class)` 注册命名子工种 `TradeKey("tpm")`（`TpmTrade`），并以 `@AutoService(TpmContainerCleaner::class)` 注册容器销毁清理钩子（`TpmContainerCleanerImpl`），**不依赖** `//runtime/core/kotlin` 或 `//app`。移除 `//runtime/tpm/kotlin` 后，未开启 `dev.asl.tpm=true` 的容器与 Boss 保持原行为。
+- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`，归属可选 `split_tpm` Split APK，同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}`、`//contracts/parcel/process` 与 `//runtime/core/kotlin:driver_api`，同包持有 `TpmArguments`，以 `@AutoService(TradeFactory::class)` 注册命名子工种 `TradeKey("tpm")`（`TpmTrade`），并以 `@AutoService(ContainerDriver::class)` 注册 `TpmDriver`（承载容器启动与 `onContainerRemoved` 销毁清理，原 `contracts/parcel/tpm` 已淘汰），**不依赖** `//runtime/core/kotlin` 完整实现或 `//app`。未安装 `split_tpm` 时请求 `dev.asl.tpm=true` 抛出 `FeatureNotInstalledException`，未开启 vTPM 的容器与 Boss 保持原行为。
 - `runtime/tpm/rust`（Rust，`libasl.tpm.so`）消费 `//framework/dbus`、`//contracts/dbus` 与 `//bindings/libtpms`（`libtpms.so` 动态链接 `libcrypto.so`，均纳入 Android API 29 与 16 KB 页对齐 ELF 审计），在 `<dataDir>/run/tpm/<hex16>/tpm` 暴露 P2P D-Bus 接口 `dev.asl.Tpm1`（`/dev/asl/Tpm`），使用同步 UniFFI 0.33（内部单线程 Tokio 承载 D-Bus 连接）向 Kotlin 暴露 `NativeTpmSession` 与 `TpmStateStore` 回调接口。
 
 ## 关键不变量

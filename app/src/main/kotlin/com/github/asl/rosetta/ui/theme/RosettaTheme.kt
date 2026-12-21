@@ -62,7 +62,7 @@ import com.github.asl.rosetta.R
  * Shared Material 3 theme, typography, concentric radius scale, and Rose-Plum color tokens
  * matching Arcane WebUI 1:1 on the dashboard and remote display.
  */
-internal object RosettaTheme {
+object RosettaTheme {
     @Immutable
     data class Tokens(
         val page: Color,

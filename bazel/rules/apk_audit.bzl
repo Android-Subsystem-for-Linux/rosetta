@@ -107,6 +107,8 @@ def _apk_audit_test_impl(ctx):
 
     for prefix, min_count in ctx.attr.min_process_prefix_counts.items():
         args.extend(["--min-process-prefix", "%s=%s" % (prefix, min_count)])
+    for entry in ctx.attr.forbidden_entries:
+        args.extend(["--forbidden-entry", entry])
     for target in ctx.attr.fgs_manifests:
         info = target[FgsManifestInfo]
         args.extend(["--expected-service-fgs-types", "%s=%s" % (info.service, "|".join(info.types))])
@@ -133,6 +135,7 @@ apk_audit_test = rule(
         expected_split_name = attr.string(default = ""),
         fgs_manifests = attr.label_list(providers = [FgsManifestInfo]),
         forbidden_asset_prefixes = attr.string_list(),
+        forbidden_entries = attr.string_list(),
         min_process_prefix_counts = attr.string_dict(),
         require_feature_split = attr.bool(default = False),
         required_nonempty_entries = attr.string_list(),

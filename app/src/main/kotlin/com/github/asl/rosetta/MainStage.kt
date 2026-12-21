@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -22,48 +23,49 @@ import com.github.asl.devtools.DisplayExtension
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.dashboard.DashboardScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardSnapshot
-import com.github.asl.rosetta.display.DisplayController
-import com.github.asl.rosetta.display.DisplayScreen
-import com.github.asl.rosetta.display.DisplayTransitionHost
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import com.github.asl.sys.display.client.DisplayActivity
+import com.github.asl.sys.core.FeatureNotInstalledException
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 
 /**
- * Activity-scoped root coordinator owning the three-layer [DisplayActivity] view hierarchy
- * (native display surface → persistent WebView `FrameLayout` → transparent Compose overlay),
- * lifecycle cleanup, and routing between Dashboard and full-screen KMS Display.
+ * Activity-scoped root coordinator owning the persistent WebView `FrameLayout`, transparent
+ * Compose overlay, lifecycle cleanup, and optional delegation to [DisplayStageExtension] when
+ * the `display` feature split is installed.
  */
 @ActivityScoped
 class MainStage @Inject constructor(
-    private val activity: DisplayActivity,
+    private val activity: ComponentActivity,
     private val host: DashboardHost,
     private val dashboard: DashboardScreen,
     private val snapshot: DashboardSnapshot,
     private val bars: WindowSystemBars,
-    private val transitions: DisplayTransitionHost,
 ) : DefaultLifecycleObserver {
     private var model: MainViewModel? = null
+    private var displayExtension: DisplayStageExtension? = null
     private var dashboardContainer: FrameLayout? = null
-    private var activeDisplay: DisplayController? = null
     private var devToolsRegistration: AutoCloseable? = null
 
     val isDashboardReady: Boolean get() = host.isReady
 
-    fun attach(model: MainViewModel, splash: SplashScreen) {
+    fun attach(
+        root: FrameLayout,
+        model: MainViewModel,
+        splash: SplashScreen,
+        displayExtension: DisplayStageExtension? = null,
+    ) {
         this.model = model
+        this.displayExtension = displayExtension
         bars.enableTransparentEdgeToEdge()
         dashboard.start(model = model, splash = splash, onRequestOpenDisplay = ::openDisplay)
         activity.lifecycle.addObserver(this)
 
-        val root = activity.displayRoot
         val fill = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        // Layer 1 (above DisplayActivity's surface): permanently mounted WebView host so Display
+        // Layer 1 (above any native display surface): permanently mounted WebView host so Display
         // enter/exit never detaches or reloads Dashboard, and View.INVISIBLE lets unconsumed
         // ComposeView touches fall straight through to the native display input engine.
         val webContainer = FrameLayout(activity).apply {
@@ -79,12 +81,12 @@ class MainStage @Inject constructor(
             setContent { Content(model, webContainer) }
         }
         root.addView(compose)
-        activity.isDisplaySurfaceActive = model.display.value != null
+        displayExtension?.syncSurfaceActive(model.display.value != null)
         devToolsRegistration?.close()
         devToolsRegistration = DevToolsExtensions.register(
             context = activity,
             point = DisplayExtension.POINT,
-            impl = displayExtension,
+            impl = devToolsDisplayExtension,
             scope = activity.lifecycleScope,
         )
     }
@@ -92,33 +94,29 @@ class MainStage @Inject constructor(
     override fun onDestroy(owner: LifecycleOwner) {
         devToolsRegistration?.close()
         devToolsRegistration = null
-        transitions.dispose()
+        displayExtension?.dispose()
+        displayExtension = null
         host.setPaused(false)
         dashboardContainer?.let(host::detachContainer)
         dashboardContainer = null
-        activeDisplay = null
     }
 
-    private val displayExtension = object : DisplayExtension {
+    private val devToolsDisplayExtension = object : DisplayExtension {
         override suspend fun open(containerId: String, containerName: String) {
             val id = containerId.trim()
             require(id.isNotEmpty()) { "display open 缺少 container_id" }
+            val ext = displayExtension ?: throw FeatureNotInstalledException(
+                featureId = "display",
+                annotation = "dev.asl.display",
+            )
             val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
             val surface = host.surfaceState.value
-            transitions.dispose()
-            activity.isDisplaySurfaceActive = true
-            vm.openDisplay(id, containerName.trim(), surface.dark, surface.oled)
+            ext.openImmediate(vm, id, containerName.trim(), surface.dark, surface.oled)
         }
 
         override suspend fun close() {
             val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
-            transitions.dispose()
-            if (vm.display.value != null) {
-                activeDisplay?.prepareExit()
-                vm.closeDisplay()
-                activity.isDisplaySurfaceActive = false
-                bars.applyDashboardBars(host.surfaceState.value.dark)
-            }
+            displayExtension?.closeImmediate(vm, host.surfaceState.value.dark)
         }
     }
 
@@ -128,13 +126,16 @@ class MainStage @Inject constructor(
 
     fun onConfigurationChanged(newConfig: Configuration) {
         host.onConfigurationChanged(newConfig)
-        if (model?.display?.value == null && !transitions.isBusy) {
+        if (model?.display?.value == null && displayExtension?.isTransitionBusy != true) {
             dashboard.syncSystemBars()
         }
     }
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (hasFocus && model?.display?.value == null && !transitions.isBusy) {
+        if (hasFocus &&
+            model?.display?.value == null &&
+            displayExtension?.isTransitionBusy != true
+        ) {
             dashboard.syncSystemBars()
         }
     }
@@ -143,39 +144,32 @@ class MainStage @Inject constructor(
     private fun Content(model: MainViewModel, webContainer: FrameLayout) {
         val active by model.display.collectAsStateWithLifecycle()
         val surface by host.surfaceState.collectAsStateWithLifecycle()
-        val showingDisplay = active != null && !dashboard.launching
+        val ext = displayExtension
+        val showingDisplay = ext != null && active != null && !dashboard.launching
+        val isExiting = ext?.isExiting == true
+        val isCoveringEnter = ext?.isCoveringEnter == true
 
-        LaunchedEffect(showingDisplay, transitions.isExiting, surface.dark, surface.oled) {
+        LaunchedEffect(showingDisplay, isExiting, surface.dark, surface.oled) {
             val pageColor = RosettaTheme.tokensFor(surface.dark, surface.oled).page.toArgb()
             webContainer.setBackgroundColor(pageColor)
-            if (!transitions.isExiting) {
+            if (!isExiting) {
                 webContainer.visibility = if (showingDisplay) View.INVISIBLE else View.VISIBLE
             }
         }
 
-        val pauseWeb = showingDisplay && !transitions.isExiting && !transitions.isCoveringEnter
+        val pauseWeb = showingDisplay && !isExiting && !isCoveringEnter
         LaunchedEffect(pauseWeb) {
             host.setPaused(pauseWeb)
         }
 
         Box(Modifier.fillMaxSize()) {
             dashboard.Content(covered = showingDisplay)
-            if (showingDisplay) {
-                active?.let { target ->
-                    DisplayScreen.Route(
-                        activity = activity,
-                        bars = bars,
-                        target = target,
-                        model = model,
-                        suppressHud = transitions.isExiting,
-                        transitionCovering = transitions.isCoveringEnter,
-                        onReadyToReveal = ::revealDisplay,
-                        onRequestExit = ::exitDisplay,
-                        onController = { activeDisplay = it },
-                    )
-                }
-            }
-            transitions.Content()
+            ext?.Content(
+                active = active,
+                showingDisplay = showingDisplay,
+                model = model,
+                webContainer = webContainer,
+            )
         }
     }
 
@@ -185,31 +179,11 @@ class MainStage @Inject constructor(
         dark: Boolean,
         oled: Boolean,
     ) {
-        val vm = model ?: return
-        if (vm.display.value != null) return
-        transitions.enter(dark = dark, oled = oled) {
-            activity.isDisplaySurfaceActive = true
-            vm.openDisplay(containerId, containerName, dark, oled)
-        }
-    }
-
-    private fun revealDisplay() {
-        transitions.revealDisplay(onMidTransition = { activeDisplay?.applyImmersiveBars() })
-    }
-
-    private fun exitDisplay() {
-        val vm = model ?: return
-        val webContainer = dashboardContainer ?: return
-        if (vm.display.value == null) return
-        transitions.exit(
-            dashboardContainer = webContainer,
-            onPrepareExit = {
-                activeDisplay?.prepareExit()
-            },
-            onCommitClose = {
-                vm.closeDisplay()
-                activity.isDisplaySurfaceActive = false
-            },
+        val ext = displayExtension ?: throw FeatureNotInstalledException(
+            featureId = "display",
+            annotation = "dev.asl.display",
         )
+        val vm = model ?: return
+        ext.open(vm, containerId, containerName, dark, oled)
     }
 }

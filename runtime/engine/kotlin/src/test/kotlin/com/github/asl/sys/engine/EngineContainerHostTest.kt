@@ -2,7 +2,7 @@ package com.github.asl.sys.engine
 
 import android.content.ContextWrapper
 import com.github.asl.parcel.process.TradeKey
-import com.github.asl.parcel.tpm.TpmContainerCleaner
+import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.engine.gobind.engine.Daemon
 import java.util.ServiceLoader
 import kotlinx.coroutines.CompletableDeferred
@@ -17,11 +17,11 @@ import org.junit.Test
 class EngineContainerHostTest {
     @Before
     fun setUp() {
-        RecordingTpmContainerCleaner.cleaned.clear()
+        TestContainerDriver.cleaned.clear()
     }
 
     @Test
-    fun destroyContainerDiscoversTpmCleanersWithBootClassLoaderTccl() {
+    fun destroyContainerDiscoversDriversWithBootClassLoaderTccl() {
         // Simulate a JNA gobind-cb thread attached via JNI with BootClassLoader as TCCL.
         val bootLikeClassLoader = object : ClassLoader(null) {}
         val thread = Thread.currentThread()
@@ -30,7 +30,7 @@ class EngineContainerHostTest {
         try {
             assertTrue(
                 "Default ServiceLoader must return empty under BootClassLoader TCCL",
-                ServiceLoader.load(TpmContainerCleaner::class.java).toList().isEmpty(),
+                ServiceLoader.load(ContainerDriver::class.java).toList().isEmpty(),
             )
             val context = object : ContextWrapper(null) {
                 override fun getClassLoader(): ClassLoader? = null
@@ -42,7 +42,7 @@ class EngineContainerHostTest {
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )
             host.destroyContainer("moby:container-42")
-            assertEquals(listOf("moby:container-42"), RecordingTpmContainerCleaner.cleaned.toList())
+            assertEquals(listOf("moby:container-42"), TestContainerDriver.cleaned.toList())
         } finally {
             thread.contextClassLoader = previousTccl
         }

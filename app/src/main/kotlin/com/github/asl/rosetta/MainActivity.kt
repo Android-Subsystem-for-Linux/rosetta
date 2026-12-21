@@ -2,22 +2,38 @@ package com.github.asl.rosetta
 
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import com.github.asl.sys.display.client.DisplayActivity
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
+/**
+ * Sole manifest launcher Activity in `base`. When the optional `display` Split APK is installed,
+ * [com.github.asl.foundation.SplitComponentFactory] instantiates `DisplayDashboardActivity`
+ * directly via `ActivityOverride` SPI; otherwise Android falls back to this base Dashboard Activity.
+ */
 @AndroidEntryPoint
-class MainActivity : DisplayActivity() {
-    @Inject lateinit var stage: MainStage
+class MainActivity :
+    ComponentActivity(),
+    MainStageHost {
+    @Inject override lateinit var stage: MainStage
 
     private val model by viewModels<MainViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        stage.attach(model = model, splash = splash)
+        val root = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        setContentView(root)
+        stage.attach(root = root, model = model, splash = splash)
     }
 
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {

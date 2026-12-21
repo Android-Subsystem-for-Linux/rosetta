@@ -39,7 +39,7 @@ flowchart TB
 
 ## 进程隔离与零空闲设计
 
-`runtime/audio/kotlin`（包 `com.github.asl.sys.audio`）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}` 与 `//contracts/parcel/process`，不依赖 `//runtime/core/kotlin`；移除该模块不影响 Boss 或 Sentry 行为。Sentry 进程不加载 `libasl.audio.so`。
+`runtime/audio/kotlin`（包 `com.github.asl.sys.audio`，归属可选 **`split_audio`** Split APK，含 `assets/features/audio.erofs` 与音频 `.so`/许可证）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}`、`//contracts/parcel/process` 与 `//runtime/core/kotlin:driver_api`（以 `AudioDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryTrade`，支持子容器），不依赖 `//runtime/core/kotlin` 完整实现；未安装 `split_audio` 时，请求 `dev.asl.audio=true` 明确抛出 `FeatureNotInstalledException`，未启用音频的容器与 Boss 保持原行为。Sentry 进程不加载 `libasl.audio.so`。
 
 - **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<dataDir>/run/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，保证已运行容器的 `decorfs` bind 挂载持续指向同一目录 inode。
 - **按需拉起与跨重启保活**：未启用音频容器时 Boss 不预启动 `AudioTrade`；首个 `dev.asl.audio=true` 容器经 `EmployeeHost.ensureSingleton` 拉起并共享同一实例。`AudioTrade` 声明 `retainSelf = true`，Boss 进程重启期间音频服务保持存活并由新 Boss 认养；组件槽位紧张触发 `trim()` 且 `AudioServer.isIdle()` 为真（零连接客户端、无排空回放与采集流）时自动退出回收。

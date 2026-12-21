@@ -1,7 +1,6 @@
 package com.github.asl.sys.tpm
 
 import com.github.asl.foundation.KeyStoreEnvelope
-import com.github.asl.parcel.tpm.TpmArguments
 import java.io.File
 import java.nio.file.Files
 import java.security.SecureRandom
@@ -166,7 +165,7 @@ class EncryptedTpmStateStoreTest {
         try {
             val keyProvider = InMemoryKeyProvider()
             val envelope = KeyStoreEnvelope(keyProvider)
-            val cleaner = TpmContainerCleanerImpl(envelope)
+            val cleaner = TpmDriver(envelope)
             val cid = "moby:container-clean"
             val otherCid = "moby:container-keep"
 

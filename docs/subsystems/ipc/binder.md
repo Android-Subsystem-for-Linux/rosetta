@@ -79,7 +79,7 @@ sequenceDiagram
 ```
 
 - **FD 自动移交与迟到关闭**：服务端写回结果时统一传入 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使返回 `ParcelFileDescriptor`、`SharedReadableChannel`/`SharedWritableChannel` 等 FD 载荷在写出 `Parcel` 后自动关闭发送端句柄；客户端在 `BinderReplyRouter.onTransact` 返回前同步完成反序列化保证句柄有效。KSP 编译期强制要求携带 `ParcelFileDescriptor` 的 `suspend` 返回类型实现 `Closeable`，使调用方已取消时 `BinderReplyRouter` 能自动关闭迟到回包中的 FD。
-- **异常映射**：`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
+- **异常映射**：`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`（含其子类 `FeatureNotInstalledException`，缺失可选 Split APK 时跨进程透传消息）、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
 - **回调注册表（`BinderCallbackRegistry<T>`）**：取代仅面向 `IInterface` 的 `RemoteCallbackList`，按底层 `IBinder` 索引回调并自动在远端死亡时摘除；需配对 `register`/`unregister` 的回调通过 `<Listener>Binder.bind(impl)` 固定单个 `Stub` 实例身份。
 
 ---
@@ -126,7 +126,7 @@ flowchart TB
 | `EmployeeRequest` / `EmployeeLaunch` | `trade`、`arguments`（工种不可变值参数），`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
 | `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `tradeEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
 | `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
-| 各工种出生参数 | 集中于 `contracts/parcel/`：`SentryArguments`（`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`nativeThreads`）；`EngineTrade` / `AudioTrade` / `BluetoothTrade` / `CodecTrade` / `CameraTrade` 共用 `EmptyArgument`（`contracts/parcel/process`）；`DisplayTrade` 使用 `DisplayArguments`（`contracts/parcel/display`：`containerId`、可选 `vulkanDriverPath`）；`TpmTrade` 使用 `TpmArguments`（`contracts/parcel/tpm`：`containerId`、可选 `slotName`） |
+| 各工种出生参数 | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`）；`EngineTrade` / `AudioTrade` / `BluetoothTrade` / `CodecTrade` / `CameraTrade` 共用 `EmptyArgument`（`contracts/parcel/process`）；`DisplayTrade` 在 `runtime/display/kotlin/server` 内部持有 `DisplayArguments`（`containerId`、可选 `vulkanDriverPath`）；`TpmTrade` 在 `runtime/tpm/kotlin` 内部持有 `TpmArguments`（`containerId`、可选 `slotName`） |
 | 工种结果与状态类型 | `SentryState`（`contracts/parcel/hosted`：状态/`exitCode`/`pid`）；`DisplayState`（`contracts/parcel/display`：KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
 
 `Trade` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

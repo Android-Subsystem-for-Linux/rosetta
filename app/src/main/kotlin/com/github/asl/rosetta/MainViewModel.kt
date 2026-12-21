@@ -11,7 +11,6 @@ import com.github.asl.foundation.RuntimePermissionRegistry
 import com.github.asl.rosetta.dashboard.PermissionStateTracker
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchState
 import com.github.asl.rosetta.preferences.AppPreferences
-import com.github.asl.rosetta.preferences.DisplayPreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +25,6 @@ import kotlinx.parcelize.Parcelize
 class MainViewModel @Inject constructor(
     state: SavedStateHandle,
     val launchState: DashboardLaunchState,
-    val displayPreferences: DisplayPreferences,
     private val appPreferences: AppPreferences,
     private val permissionRegistry: RuntimePermissionRegistry,
 ) : ViewModel() {

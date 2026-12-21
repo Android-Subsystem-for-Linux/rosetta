@@ -4,7 +4,7 @@ load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:apk_audit.bzl", "aab_audit_test", "apk_audit_test")
-load("//bazel/rules:apk_pack.bzl", "pack_aab", "pack_apk")
+load("//bazel/rules:apk_pack.bzl", "pack_aab", "pack_apk", "pack_feature_split")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
@@ -23,6 +23,13 @@ _UNIT_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
 _ANDROID_TEST_SRCS = glob(["src/androidTest/kotlin/**/*.kt"])
 
 _STATIC_RES = glob(["src/main/res/**"])
+
+# Exclude adaptive-icon XMLs from library static resource linking (rules_android links libraries
+# with a dummy manifest lacking minSdk>=26); app_base/app_fat_base/app_lint_test use _STATIC_RES.
+_LIB_RES = glob(
+    ["src/main/res/**"],
+    exclude = ["src/main/res/mipmap-anydpi/**"],
+)
 
 _STATIC_ASSETS = glob(["src/main/assets/**"])
 
@@ -100,10 +107,42 @@ aar_import(
     ],
 )
 
-_APP_FEATURE_DEPS = [
+# Pure manifest-only permission aggregation from optional feature modules so base APK keeps
+# BossService foreground-service & device permissions without pulling in any feature code/AARs.
+android_library(
+    name = "audio_permissions_manifest",
+    custom_package = "com.github.asl.rosetta.feature_permissions.audio",
+    exports_manifest = 1,
+    manifest = "//runtime/audio/kotlin:src/main/AndroidManifest.xml",
+)
+
+android_library(
+    name = "bluetooth_permissions_manifest",
+    custom_package = "com.github.asl.rosetta.feature_permissions.bluetooth",
+    exports_manifest = 1,
+    manifest = "//runtime/bluetooth/kotlin:src/main/AndroidManifest.xml",
+)
+
+android_library(
+    name = "camera_permissions_manifest",
+    custom_package = "com.github.asl.rosetta.feature_permissions.camera",
+    exports_manifest = 1,
+    manifest = "//runtime/camera/kotlin:src/main/AndroidManifest.xml",
+)
+
+android_library(
+    name = "feature_permissions",
+    custom_package = "com.github.asl.rosetta.feature_permissions",
+    exports = [
+        ":audio_permissions_manifest",
+        ":bluetooth_permissions_manifest",
+        ":camera_permissions_manifest",
+    ],
+)
+
+_APP_BASE_CODE_DEPS = [
     ":haze_android",
     ":haze_blur_android",
-    "//contracts/parcel/display",
     "//contracts/parcel/hosted",
     "//contracts/parcel/process",
     "//devtools/kotlin",
@@ -112,15 +151,8 @@ _APP_FEATURE_DEPS = [
     "//framework/hilt",
     "//framework/process/runtime",
     "//framework/startup/hilt",
-    "//runtime/audio/kotlin",
-    "//runtime/bluetooth/kotlin",
-    "//runtime/camera/kotlin",
-    "//runtime/codec/kotlin",
     "//runtime/core/kotlin",
-    "//runtime/display/kotlin/server",
-    "//runtime/display/kotlin/client",
     "//runtime/engine/kotlin",
-    "//runtime/tpm/kotlin",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
     "@android_maven//:androidx_annotation_annotation",
@@ -145,15 +177,38 @@ _APP_FEATURE_DEPS = [
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
 ]
 
+_FEATURE_RUNTIME_DEPS = [
+    "//runtime/audio/kotlin",
+    "//runtime/bluetooth/kotlin",
+    "//runtime/camera/kotlin",
+    "//runtime/codec/kotlin",
+    "//runtime/display/kotlin/client",
+    "//runtime/display/kotlin/server",
+    "//runtime/tpm/kotlin",
+]
+
+_FEATURE_PACK_DEPS = [
+    "//app/display:display",
+    "//runtime/audio/kotlin",
+    "//runtime/bluetooth/kotlin",
+    "//runtime/camera/kotlin",
+    "//runtime/codec/kotlin",
+    "//runtime/tpm/kotlin",
+]
+
+# merged_fgs_manifest only inspects Bazel tags via aspect and emits a pure manifest-only library.
 merged_fgs_manifest(
     name = "boss_fgs_manifest",
     base_types = ["specialUse"],
     custom_package = "com.github.asl.rosetta.fgs_manifest",
     service = "com.github.asl.process.BossService",
-    deps = _APP_FEATURE_DEPS,
+    deps = _APP_BASE_CODE_DEPS + _FEATURE_RUNTIME_DEPS,
 )
 
-_APP_DEPS = [":boss_fgs_manifest"] + _APP_FEATURE_DEPS
+_APP_BASE_DEPS = [
+    ":boss_fgs_manifest",
+    ":feature_permissions",
+] + _APP_BASE_CODE_DEPS
 
 splash_portraits_res(
     name = "splash_portraits",
@@ -166,11 +221,11 @@ android_library(
     custom_package = "com.github.asl.rosetta",
     exports_manifest = 1,
     manifest = "src/main/AndroidManifest.xml",
-    resource_files = _STATIC_RES + [":splash_portraits"],
-    deps = _APP_DEPS,
+    resource_files = _LIB_RES + [":splash_portraits"],
+    deps = _APP_BASE_DEPS,
 )
 
-# Pass 1: Multi-round KSP2 (startup:ksp -> Hilt @Module -> hilt-compiler).
+# Pass 1: Multi-round KSP2 (startup:ksp -> Hilt @Module -> hilt-compiler) on base-only deps.
 ksp2_generate(
     name = "app_ksp",
     srcs = _MAIN_SRCS,
@@ -185,7 +240,7 @@ ksp2_generate(
         "//framework/startup/ksp",
         "@build_tools_maven//:com_google_dagger_hilt_compiler",
     ],
-    deps = [":app_res"] + _APP_DEPS,
+    deps = [":app_res"] + _APP_BASE_DEPS,
 )
 
 filegroup(
@@ -226,13 +281,14 @@ kt_android_library(
     deps = [
         ":app_ksp_resources",
         ":app_res",
-    ] + _APP_DEPS,
+    ] + _APP_BASE_DEPS,
 )
 
-# Pass 2: Cross-module Hilt aggregation -> ComponentTreeDeps -> Dagger Component codegen.
+# Pass 2: Base-only Hilt aggregation (strictly excludes all 6 feature modules so both fat and
+# split APKs execute the exact same FeatureHiltBridge runtime path).
 hilt_aggregate(
     name = "app_hilt_agg",
-    deps = [":app_impl"] + _APP_DEPS,
+    deps = [":app_impl"] + _APP_BASE_DEPS,
 )
 
 ksp2_generate(
@@ -248,7 +304,7 @@ ksp2_generate(
         "@build_tools_maven//:com_google_dagger_hilt_compiler",
     ],
     srcjars = [":app_hilt_agg"],
-    deps = [":app_impl"] + _APP_DEPS,
+    deps = [":app_impl"] + _APP_BASE_DEPS,
 )
 
 filegroup(
@@ -263,7 +319,7 @@ hilt_compile_components(
         ":app_hilt_agg",
         ":app_hilt_components_ksp_java",
     ],
-    deps = [":app_impl"] + _APP_DEPS,
+    deps = [":app_impl"] + _APP_BASE_DEPS,
 )
 
 # Pass 3: ASM bytecode transform rewriting @HiltAndroidApp / @AndroidEntryPoint superclasses.
@@ -271,7 +327,19 @@ hilt_transform(
     name = "app_transformed",
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
     transform_deps = [":app_impl"],
-    deps = [":app_hilt_components"] + _APP_DEPS,
+    deps = [":app_hilt_components"] + _APP_BASE_DEPS,
+)
+
+# Public base API/resources surface consumed by //app/display and feature split diffing.
+android_library(
+    name = "app_base_lib",
+    custom_package = "com.github.asl.rosetta.base_lib",
+    visibility = ["//app/display:__pkg__"],
+    exports = [
+        ":app_ksp_resources",
+        ":app_res",
+        ":app_transformed",
+    ] + _APP_BASE_DEPS,
 )
 
 _MANIFEST_VALUES = {
@@ -282,10 +350,12 @@ _MANIFEST_VALUES = {
     "versionName": "1.0",
 }
 
-_APP_PACK_DEPS = [
+_APP_BASE_PACK_DEPS = [
     ":app_transformed",
     ":app_ksp_resources",
-] + _APP_DEPS
+] + _APP_BASE_DEPS
+
+_APP_FAT_PACK_DEPS = _APP_BASE_PACK_DEPS + _FEATURE_PACK_DEPS
 
 android_binary(
     name = "app_base",
@@ -295,56 +365,42 @@ android_binary(
     manifest = "src/main/AndroidManifest.xml",
     manifest_values = _MANIFEST_VALUES,
     resource_files = _STATIC_RES + [":splash_portraits"],
-    deps = _APP_PACK_DEPS,
+    deps = _APP_BASE_PACK_DEPS,
 )
 
-_NATIVE_LIBS = {
+android_binary(
+    name = "app_fat_base",
+    assets = _STATIC_ASSETS,
+    assets_dir = "src/main/assets",
+    custom_package = "com.github.asl.rosetta",
+    manifest = "src/main/AndroidManifest.xml",
+    manifest_values = _MANIFEST_VALUES,
+    resource_files = _STATIC_RES + [":splash_portraits"],
+    deps = _APP_FAT_PACK_DEPS,
+)
+
+# --- Base & per-feature native libraries and asset tables ---
+
+_BASE_NATIVE_LIBS = {
     "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
-    "//bindings/adrenotools:libadrenotools_so": "arm64-v8a/libadrenotools.so",
-    "//bindings/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
-    "//bindings/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
-    "//bindings/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
-    "//bindings/bluez/cpp:libbluez_shared_so": "arm64-v8a/libbluez_shared.so",
-    "//framework/foundation/rust/jvm:libasl_foundation_jvm_so": "arm64-v8a/libasl.foundation.jvm.so",
-    "//bindings/libtpms:libcrypto_so": "arm64-v8a/libcrypto.so",
-    "//bindings/libtpms:libtpms_so": "arm64-v8a/libtpms.so",
     "//bindings/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
     "//bindings/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
-    "//bindings/oboe:liboboe_so": "arm64-v8a/liboboe.so",
-    "//bindings/pulseaudio:libprotocol_native_so": "arm64-v8a/libprotocol-native.so",
-    "//bindings/pulseaudio:libpulse_so": "arm64-v8a/libpulse.so",
-    "//bindings/pulseaudio:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
-    "//bindings/pulseaudio:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
-    "//bindings/pulseaudio:libsndfile_so": "arm64-v8a/libsndfile.so",
-    "//bindings/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
     "//bindings/zstd:libzstd_so": "arm64-v8a/libzstd.so",
-    "//runtime/audio/rust:libasl_audio_so": "arm64-v8a/libasl.audio.so",
-    "//runtime/bluetooth/rust:libasl_bluetooth_so": "arm64-v8a/libasl.bluetooth.so",
-    "//runtime/camera/rust:libasl_camera_so": "arm64-v8a/libasl.camera.so",
-    "//runtime/codec/rust:libasl_codec_so": "arm64-v8a/libasl.codec.so",
+    "//framework/foundation/rust/jvm:libasl_foundation_jvm_so": "arm64-v8a/libasl.foundation.jvm.so",
     "//runtime/core/go/sentry:libasl_core_sentry_so": "arm64-v8a/libasl.core.sentry.so",
     "//runtime/core/rust:libshim_so": "arm64-v8a/libasl.core.shim.so",
-    "//runtime/display/rust/client:libasl_display_client_so": "arm64-v8a/libasl.display.client.so",
-    "//runtime/display/rust/server:asl_display_so": "arm64-v8a/libasl.display.so",
-    "//runtime/display/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
     "//runtime/engine/go:libasl_engine_so": "arm64-v8a/libasl.engine.so",
-    "//runtime/tpm/rust:libasl_tpm_so": "arm64-v8a/libasl.tpm.so",
 }
 
-_STORED_ASSET_FILES = {
+_BASE_STORED_ASSET_FILES = {
     "//app/arcane:ui_image_json": "ui-image.json",
     "//app/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/python/cli:devtools": "host/devtools",
-    "//guest/audio:audio_erofs": "features/audio.erofs",
-    "//guest/codec:codec_erofs": "features/codec.erofs",
-    "//guest/graphics:display_erofs": "features/display.erofs",
     "//runtime/core/go/sentry/assets:core_erofs": "core.erofs",
 }
 
-_COMPRESSED_ASSET_FILES = {
-    "//:LICENSE": "licenses/display/Rosetta-GPL-3.0.txt",
-    "@bluez//:COPYING.LIB": "licenses/bluetooth/BlueZ-LGPL-2.1.txt",
-    "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
+_BASE_COMPRESSED_ASSET_FILES = {
+    "//:LICENSE": "licenses/app/Rosetta-GPL-3.0.txt",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
@@ -352,41 +408,282 @@ _COMPRESSED_ASSET_FILES = {
     "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
     "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
-    "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
-    "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
-    "@libtpms//:LICENSE": "licenses/tpm/libtpms-LICENSE.txt",
-    "@libyuv//:LICENSE": "licenses/display/libyuv-LICENSE.txt",
+    "@libyuv//:LICENSE": "licenses/core/libyuv-LICENSE.txt",
     "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
-    "@openssl//:LICENSE.txt": "licenses/tpm/openssl-LICENSE.txt",
     "@zstd//:LICENSE": "licenses/core/zstd-LICENSE.txt",
 }
 
-_STORED_ASSET_DIRS = {
-    "//runtime/audio/assets:licenses_tree": "",
-}
+_FEATURE_SPLITS = [
+    {
+        "name": "display",
+        "title_resource": "@string/feature_display_title",
+        "feature_deps": ["//app/display:display"],
+        "native_libs": {
+            "//bindings/adrenotools:libadrenotools_so": "arm64-v8a/libadrenotools.so",
+            "//bindings/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
+            "//bindings/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
+            "//bindings/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
+            "//runtime/display/rust/client:libasl_display_client_so": "arm64-v8a/libasl.display.client.so",
+            "//runtime/display/rust/server:asl_display_so": "arm64-v8a/libasl.display.so",
+            "//runtime/display/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
+        },
+        "stored_asset_files": {
+            "//guest/graphics:display_erofs": "features/display.erofs",
+        },
+        "compressed_asset_files": {
+            "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
+            "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
+            "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/display/com.github.asl.foundation.ActivityOverride",
+            "assets/asl-services/display/com.github.asl.hilt.FeatureHiltContributor",
+            "assets/asl-services/display/com.github.asl.process.TradeFactory",
+            "assets/asl-services/display/com.github.asl.rosetta.dashboard.DisplayBridgeExtension",
+            "assets/asl-services/display/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "audio",
+        "title_resource": "@string/feature_audio_title",
+        "feature_deps": ["//runtime/audio/kotlin"],
+        "native_libs": {
+            "//bindings/oboe:liboboe_so": "arm64-v8a/liboboe.so",
+            "//bindings/pulseaudio:libprotocol_native_so": "arm64-v8a/libprotocol-native.so",
+            "//bindings/pulseaudio:libpulse_so": "arm64-v8a/libpulse.so",
+            "//bindings/pulseaudio:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
+            "//bindings/pulseaudio:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
+            "//bindings/pulseaudio:libsndfile_so": "arm64-v8a/libsndfile.so",
+            "//bindings/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
+            "//runtime/audio/rust:libasl_audio_so": "arm64-v8a/libasl.audio.so",
+        },
+        "stored_asset_files": {
+            "//guest/audio:audio_erofs": "features/audio.erofs",
+        },
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {
+            "//runtime/audio/assets:licenses_tree": "",
+        },
+        "required_entries": [
+            "assets/asl-services/audio/com.github.asl.foundation.RuntimePermission",
+            "assets/asl-services/audio/com.github.asl.process.TradeFactory",
+            "assets/asl-services/audio/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "codec",
+        "title_resource": "@string/feature_codec_title",
+        "feature_deps": ["//runtime/codec/kotlin"],
+        "native_libs": {
+            "//runtime/codec/rust:libasl_codec_so": "arm64-v8a/libasl.codec.so",
+        },
+        "stored_asset_files": {
+            "//guest/codec:codec_erofs": "features/codec.erofs",
+        },
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/codec/com.github.asl.process.TradeFactory",
+            "assets/asl-services/codec/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "camera",
+        "title_resource": "@string/feature_camera_title",
+        "feature_deps": ["//runtime/camera/kotlin"],
+        "native_libs": {
+            "//runtime/camera/rust:libasl_camera_so": "arm64-v8a/libasl.camera.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/camera/com.github.asl.foundation.RuntimePermission",
+            "assets/asl-services/camera/com.github.asl.process.TradeFactory",
+            "assets/asl-services/camera/com.github.asl.sys.core.ContainerDriver",
+            "lib/arm64-v8a/libimage_processing_util_jni.so",
+            "lib/arm64-v8a/libsurface_util_jni.so",
+        ],
+    },
+    {
+        "name": "bluetooth",
+        "title_resource": "@string/feature_bluetooth_title",
+        "feature_deps": ["//runtime/bluetooth/kotlin"],
+        "native_libs": {
+            "//bindings/bluez/cpp:libbluez_shared_so": "arm64-v8a/libbluez_shared.so",
+            "//runtime/bluetooth/rust:libasl_bluetooth_so": "arm64-v8a/libasl.bluetooth.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {
+            "@bluez//:COPYING.LIB": "licenses/bluetooth/BlueZ-LGPL-2.1.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/bluetooth/com.github.asl.foundation.RuntimePermission",
+            "assets/asl-services/bluetooth/com.github.asl.process.TradeFactory",
+            "assets/asl-services/bluetooth/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "tpm",
+        "title_resource": "@string/feature_tpm_title",
+        "feature_deps": ["//runtime/tpm/kotlin"],
+        "native_libs": {
+            "//bindings/libtpms:libcrypto_so": "arm64-v8a/libcrypto.so",
+            "//bindings/libtpms:libtpms_so": "arm64-v8a/libtpms.so",
+            "//runtime/tpm/rust:libasl_tpm_so": "arm64-v8a/libasl.tpm.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {
+            "@libtpms//:LICENSE": "licenses/tpm/libtpms-LICENSE.txt",
+            "@openssl//:LICENSE.txt": "licenses/tpm/openssl-LICENSE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/tpm/com.github.asl.process.TradeFactory",
+            "assets/asl-services/tpm/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+]
 
-# Debug APK: preserves rules_android per-JAR distributed D8 DEX + injects native .so & assets.
+_ALL_NATIVE_LIBS = dict(_BASE_NATIVE_LIBS)
+
+_ALL_STORED_ASSET_FILES = dict(_BASE_STORED_ASSET_FILES)
+
+_ALL_COMPRESSED_ASSET_FILES = dict(_BASE_COMPRESSED_ASSET_FILES)
+
+_ALL_STORED_ASSET_DIRS = {}
+
+_FORBIDDEN_BASE_ENTRIES = [
+    "lib/arm64-v8a/libimage_processing_util_jni.so",
+    "lib/arm64-v8a/libsurface_util_jni.so",
+]
+
+_AAB_FEATURE_REQUIRED_ENTRIES = []
+
+[
+    (
+        _ALL_NATIVE_LIBS.update(s["native_libs"]),
+        _ALL_STORED_ASSET_FILES.update(s["stored_asset_files"]),
+        _ALL_COMPRESSED_ASSET_FILES.update(s["compressed_asset_files"]),
+        _ALL_STORED_ASSET_DIRS.update(s["stored_asset_dirs"]),
+        _FORBIDDEN_BASE_ENTRIES.extend(["lib/" + p for p in s["native_libs"].values()]),
+        _AAB_FEATURE_REQUIRED_ENTRIES.extend(["%s/%s" % (
+            s["name"],
+            e,
+        ) for e in s["required_entries"]]),
+    )
+    for s in _FEATURE_SPLITS
+]
+
+# --- Base Split APKs (zero optional feature code/AAR/.so/EROFS) ---
+
 pack_apk(
-    name = "rosetta_debug",
-    out = "outputs/apk/debug/rosetta-debug.apk",
+    name = "rosetta_debug_base",
+    out = "outputs/apk/debug/splits/rosetta-debug-base.apk",
     base_apk = ":app_base.apk",
     build_mode = "debug",
-    compressed_asset_files = _COMPRESSED_ASSET_FILES,
-    native_libs = _NATIVE_LIBS,
-    stored_asset_dirs = _STORED_ASSET_DIRS,
-    stored_asset_files = _STORED_ASSET_FILES,
-    deps = _APP_PACK_DEPS,
+    compressed_asset_files = _BASE_COMPRESSED_ASSET_FILES,
+    native_libs = _BASE_NATIVE_LIBS,
+    stored_asset_files = _BASE_STORED_ASSET_FILES,
+    deps = _APP_BASE_PACK_DEPS,
 )
 
-# Release DEX: whole-program R8 9.5.34 with Startup Profile DEX layout optimization + ART profile rewrite.
 r8_release_dex(
-    name = "rosetta_release_dex",
+    name = "rosetta_release_base_dex",
     baseline_profile = "profiles/baseline-prof.txt",
     deploy_jar = ":app_base_deploy.jar",
     minify = False,
     startup_profile = "profiles/startup-prof.txt",
     thread_count = 8,
-    deps = _APP_PACK_DEPS,
+    deps = _APP_BASE_PACK_DEPS,
+)
+
+filegroup(
+    name = "rosetta_release_base_rewritten_prof",
+    srcs = [":rosetta_release_base_dex"],
+    output_group = "rewritten_baseline_profile",
+)
+
+pack_apk(
+    name = "rosetta_release_base",
+    out = "outputs/apk/release/splits/rosetta-release-base.apk",
+    base_apk = ":app_base.apk",
+    baseline_profile = ":rosetta_release_base_rewritten_prof",
+    build_mode = "release",
+    compressed_asset_files = _BASE_COMPRESSED_ASSET_FILES,
+    dex_zip = ":rosetta_release_base_dex",
+    native_libs = _BASE_NATIVE_LIBS,
+    stored_asset_files = _BASE_STORED_ASSET_FILES,
+    deps = _APP_BASE_PACK_DEPS,
+)
+
+# --- 6 Dynamic Feature Split APKs (debug + release) ---
+
+[
+    pack_feature_split(
+        name = "rosetta_%s_split_%s" % (
+            mode,
+            s["name"],
+        ),
+        out = "outputs/apk/%s/splits/rosetta-%s-split-%s.apk" % (
+            mode,
+            mode,
+            s["name"],
+        ),
+        base_apk = ":rosetta_%s_base" % mode,
+        base_deps = [":app_base_lib"],
+        build_mode = mode,
+        compressed_asset_files = s["compressed_asset_files"],
+        feature_deps = s["feature_deps"],
+        native_libs = s["native_libs"],
+        spi_asset_prefix = "asl-services",
+        split_name = s["name"],
+        stored_asset_dirs = s["stored_asset_dirs"],
+        stored_asset_files = s["stored_asset_files"],
+        title_resource = s["title_resource"],
+    )
+    for mode in ("debug", "release")
+    for s in _FEATURE_SPLITS
+]
+
+_DEBUG_FEATURE_SPLIT_TARGETS = [":rosetta_debug_split_%s" % s["name"] for s in _FEATURE_SPLITS]
+
+_RELEASE_FEATURE_SPLIT_TARGETS = [":rosetta_release_split_%s" % s["name"] for s in _FEATURE_SPLITS]
+
+filegroup(
+    name = "rosetta_debug_splits",
+    srcs = [":rosetta_debug_base"] + _DEBUG_FEATURE_SPLIT_TARGETS,
+)
+
+filegroup(
+    name = "rosetta_release_splits",
+    srcs = [":rosetta_release_base"] + _RELEASE_FEATURE_SPLIT_TARGETS,
+)
+
+# --- Monolithic single-file APKs (AS Run, sideload, instrumentation host) ---
+
+pack_apk(
+    name = "rosetta_debug",
+    out = "outputs/apk/debug/rosetta-debug.apk",
+    base_apk = ":app_fat_base.apk",
+    build_mode = "debug",
+    compressed_asset_files = _ALL_COMPRESSED_ASSET_FILES,
+    native_libs = _ALL_NATIVE_LIBS,
+    stored_asset_dirs = _ALL_STORED_ASSET_DIRS,
+    stored_asset_files = _ALL_STORED_ASSET_FILES,
+    deps = _APP_FAT_PACK_DEPS,
+)
+
+r8_release_dex(
+    name = "rosetta_release_dex",
+    baseline_profile = "profiles/baseline-prof.txt",
+    deploy_jar = ":app_fat_base_deploy.jar",
+    minify = False,
+    startup_profile = "profiles/startup-prof.txt",
+    thread_count = 8,
+    deps = _APP_FAT_PACK_DEPS,
 )
 
 filegroup(
@@ -398,28 +695,31 @@ filegroup(
 pack_apk(
     name = "rosetta_release",
     out = "outputs/apk/release/rosetta-release.apk",
-    base_apk = ":app_base.apk",
+    base_apk = ":app_fat_base.apk",
     baseline_profile = ":rosetta_release_rewritten_prof",
     build_mode = "release",
-    compressed_asset_files = _COMPRESSED_ASSET_FILES,
+    compressed_asset_files = _ALL_COMPRESSED_ASSET_FILES,
     dex_zip = ":rosetta_release_dex",
-    native_libs = _NATIVE_LIBS,
-    stored_asset_dirs = _STORED_ASSET_DIRS,
-    stored_asset_files = _STORED_ASSET_FILES,
-    deps = _APP_PACK_DEPS,
+    native_libs = _ALL_NATIVE_LIBS,
+    stored_asset_dirs = _ALL_STORED_ASSET_DIRS,
+    stored_asset_files = _ALL_STORED_ASSET_FILES,
+    deps = _APP_FAT_PACK_DEPS,
 )
 
-# Android App Bundles (.aab) derived from the contract-verified APKs (16 KB native libs + stored assets).
+# --- 7-Module Android App Bundles (.aab): base + 6 dynamic feature modules ---
+
 pack_aab(
     name = "rosetta_debug_aab",
     out = "outputs/bundle/debug/rosetta-debug.aab",
-    apk = ":rosetta_debug",
+    apk = ":rosetta_debug_base",
+    feature_apks = _DEBUG_FEATURE_SPLIT_TARGETS,
 )
 
 pack_aab(
     name = "rosetta_release_aab",
     out = "outputs/bundle/release/rosetta-release.aab",
-    apk = ":rosetta_release",
+    apk = ":rosetta_release_base",
+    feature_apks = _RELEASE_FEATURE_SPLIT_TARGETS,
 )
 
 export_artifacts(
@@ -448,7 +748,8 @@ export_artifacts(
     },
 )
 
-# Instrumentation test APK (bundles busybox-aarch64 in assets/rootfs/busybox-aarch64).
+# --- Instrumentation test APK (bundles busybox-aarch64 in assets/rootfs/busybox-aarch64) ---
+
 genrule(
     name = "android_test_manifest",
     outs = ["AndroidTestManifest.xml"],
@@ -477,11 +778,12 @@ kt_jvm_library(
     deps = [
         ":app_res",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/display",
         "@android_maven//:androidx_test_ext_junit",
         "@android_maven//:androidx_test_runner",
         "@android_maven//:junit_junit",
         "@android_maven//:net_java_dev_jna_jna",
-    ] + _APP_DEPS,
+    ] + _APP_BASE_DEPS + _FEATURE_RUNTIME_DEPS,
 )
 
 genrule(
@@ -527,7 +829,7 @@ android_binary(
     name = "app_android_test_base",
     testonly = True,
     custom_package = "com.github.asl.rosetta.test",
-    instruments = ":app_base",
+    instruments = ":app_fat_base",
     manifest = ":android_test_manifest",
     deps = [":app_android_test_jar"],
 )
@@ -544,63 +846,80 @@ pack_apk(
     deps = [":app_android_test_jar"],
 )
 
-# Invariant-driven APK contract audits (all lib/*/*.so 16 KB aligned, all build-declared stored
-# assets present, zipalign 16 KB, v2/v3 sig, 512 :employee services, non-empty TradeFactory SPI).
-apk_audit_test(
-    name = "rosetta_debug_audit_test",
-    apk = ":rosetta_debug",
-    fgs_manifests = [":boss_fgs_manifest_info"],
-    forbidden_asset_prefixes = ["mnt/"],
-    min_process_prefix_counts = {":employee": "512"},
-    required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
-        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
-        "META-INF/services/com.github.asl.process.TradeFactory",
-        "lib/arm64-v8a/libimage_processing_util_jni.so",
-        "lib/arm64-v8a/libsurface_util_jni.so",
-    ],
-)
+# --- Invariant-driven APK / Split / AAB contract audits ---
 
-apk_audit_test(
-    name = "rosetta_release_audit_test",
-    apk = ":rosetta_release",
-    fgs_manifests = [":boss_fgs_manifest_info"],
-    forbidden_asset_prefixes = ["mnt/"],
-    min_process_prefix_counts = {":employee": "512"},
-    required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
-        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
-        "META-INF/services/com.github.asl.process.TradeFactory",
-        "lib/arm64-v8a/libimage_processing_util_jni.so",
-        "lib/arm64-v8a/libsurface_util_jni.so",
-    ],
-)
+_BASE_REQUIRED_ENTRIES = [
+    "META-INF/services/com.github.asl.foundation.RuntimePermission",
+    "META-INF/services/com.github.asl.process.TradeFactory",
+]
 
-aab_audit_test(
-    name = "rosetta_debug_aab_audit_test",
-    aab = ":rosetta_debug_aab",
-    forbidden_asset_prefixes = ["mnt/"],
-    required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
-        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
-        "META-INF/services/com.github.asl.process.TradeFactory",
-        "base/lib/arm64-v8a/libimage_processing_util_jni.so",
-        "base/lib/arm64-v8a/libsurface_util_jni.so",
-    ],
-)
+_FAT_REQUIRED_ENTRIES = [
+    "META-INF/services/com.github.asl.foundation.ActivityOverride",
+    "META-INF/services/com.github.asl.foundation.RuntimePermission",
+    "META-INF/services/com.github.asl.hilt.FeatureHiltContributor",
+    "META-INF/services/com.github.asl.process.TradeFactory",
+    "META-INF/services/com.github.asl.rosetta.dashboard.DisplayBridgeExtension",
+    "META-INF/services/com.github.asl.sys.core.ContainerDriver",
+    "lib/arm64-v8a/libimage_processing_util_jni.so",
+    "lib/arm64-v8a/libsurface_util_jni.so",
+]
 
-aab_audit_test(
-    name = "rosetta_release_aab_audit_test",
-    aab = ":rosetta_release_aab",
-    forbidden_asset_prefixes = ["mnt/"],
-    required_nonempty_entries = [
-        "META-INF/services/com.github.asl.foundation.RuntimePermission",
-        "META-INF/services/com.github.asl.parcel.tpm.TpmContainerCleaner",
-        "META-INF/services/com.github.asl.process.TradeFactory",
-        "base/lib/arm64-v8a/libimage_processing_util_jni.so",
-        "base/lib/arm64-v8a/libsurface_util_jni.so",
-    ],
-)
+[
+    apk_audit_test(
+        name = "rosetta_%s_base_audit_test" % mode,
+        apk = ":rosetta_%s_base" % mode,
+        fgs_manifests = [":boss_fgs_manifest_info"],
+        forbidden_asset_prefixes = [
+            "features/",
+            "mnt/",
+        ],
+        forbidden_entries = _FORBIDDEN_BASE_ENTRIES,
+        min_process_prefix_counts = {":employee": "512"},
+        required_nonempty_entries = _BASE_REQUIRED_ENTRIES,
+    )
+    for mode in ("debug", "release")
+]
+
+[
+    apk_audit_test(
+        name = "rosetta_%s_split_%s_audit_test" % (
+            mode,
+            s["name"],
+        ),
+        apk = ":rosetta_%s_split_%s" % (
+            mode,
+            s["name"],
+        ),
+        forbidden_asset_prefixes = ["mnt/"],
+        required_nonempty_entries = s["required_entries"],
+    )
+    for mode in ("debug", "release")
+    for s in _FEATURE_SPLITS
+]
+
+[
+    apk_audit_test(
+        name = "rosetta_%s_audit_test" % mode,
+        apk = ":rosetta_%s" % mode,
+        fgs_manifests = [":boss_fgs_manifest_info"],
+        forbidden_asset_prefixes = ["mnt/"],
+        min_process_prefix_counts = {":employee": "512"},
+        required_nonempty_entries = _FAT_REQUIRED_ENTRIES,
+    )
+    for mode in ("debug", "release")
+]
+
+[
+    aab_audit_test(
+        name = "rosetta_%s_aab_audit_test" % mode,
+        aab = ":rosetta_%s_aab" % mode,
+        forbidden_asset_prefixes = ["mnt/"],
+        required_nonempty_entries = _BASE_REQUIRED_ENTRIES + _AAB_FEATURE_REQUIRED_ENTRIES,
+    )
+    for mode in ("debug", "release")
+]
+
+# --- Static analysis & JVM unit tests ---
 
 android_lint_test(
     name = "app_lint_test",
@@ -613,11 +932,12 @@ android_lint_test(
     deps = [
         ":app_impl",
         ":app_res",
+        "//contracts/parcel/display",
         "@android_maven//:androidx_test_ext_junit",
         "@android_maven//:androidx_test_runner",
         "@android_maven//:junit_junit",
         "@android_maven//:net_java_dev_jna_jna",
-    ] + _APP_DEPS,
+    ] + _APP_BASE_DEPS + _FEATURE_RUNTIME_DEPS,
 )
 
 kt_jvm_library(
