@@ -66,7 +66,7 @@ def _build_ndk_glob_excludes(slim_excludes, min_sdk):
     llvm_runtime_lib_excludes = cross_triple_excludes + [
         "prebuilt/" + lib_dir + "/" + pat
         for lib_dir in ("lib", "lib64")
-        for pat in ["clang/**"] + common_lib_excludes
+        for pat in ["clang/**", "**/*.a"] + common_lib_excludes
     ]
     unused_sysroot_excludes = [
         "prebuilt/sysroot/usr/lib/" + arch_dir + "/**"
@@ -110,13 +110,13 @@ ndk_llvm_cc_toolchain_config(
 cc_toolchain(
     name = "cc_toolchain_{mode}",
     all_files = ":{mode}_files",
-    ar_files = ":{mode}_files",
+    ar_files = ":ar_tool_files",
     as_files = ":{mode}_files",
     compiler_files = ":{mode}_files",
     dwp_files = ":empty",
     linker_files = ":{mode}_files",
-    objcopy_files = ":{mode}_files",
-    strip_files = ":{mode}_files",
+    objcopy_files = ":objcopy_tool_files",
+    strip_files = ":strip_tool_files",
     toolchain_config = ":{mode}_config",
     toolchain_identifier = "ndk-llvm-{mode}",
 )""".format(
@@ -177,6 +177,28 @@ filegroup(
         exclude = _LLVM_RUNTIME_LIB_EXCLUDES,
         allow_empty = True,
     ),
+)
+filegroup(
+    name = "ar_tool_files",
+    srcs = [
+        ":llvm_ar",
+        ":llvm_runtime_libs",
+    ],
+)
+filegroup(
+    name = "objcopy_tool_files",
+    srcs = [
+        ":llvm_objcopy",
+        ":llvm_runtime_libs",
+    ],
+)
+filegroup(
+    name = "strip_tool_files",
+    srcs = [
+        ":llvm_objcopy",
+        ":llvm_runtime_libs",
+        ":llvm_strip",
+    ],
 )
 filegroup(
     name = "libclang_runtime_files",
@@ -244,13 +266,13 @@ ndk_llvm_cc_toolchain_config(
 cc_toolchain(
     name = "cc_toolchain_android_arm64_api29",
     all_files = ":all_llvm_files",
-    ar_files = ":all_llvm_files",
+    ar_files = ":ar_tool_files",
     as_files = ":all_llvm_files",
     compiler_files = ":all_llvm_files",
     dwp_files = ":empty",
     linker_files = ":all_llvm_files",
-    objcopy_files = ":all_llvm_files",
-    strip_files = ":all_llvm_files",
+    objcopy_files = ":objcopy_tool_files",
+    strip_files = ":strip_tool_files",
     toolchain_config = ":android_arm64_api29_config",
     toolchain_identifier = "ndk-llvm-android_arm64_api29",
 )
@@ -341,6 +363,7 @@ def _ndk_linux_x86_64_repo_impl(rctx):
         rctx.download(
             url = rctx.attr.url,
             output = "_ndk_linux.zip",
+            integrity = rctx.attr.integrity,
         )
         python = find_host_python_for_extract(
             rctx,
@@ -419,6 +442,7 @@ _ndk_linux_x86_64_repo = repository_rule(
         ndk_version = attr.string(mandatory = True),
         url = attr.string(mandatory = True),
         sha1 = attr.string(mandatory = True),
+        integrity = attr.string(mandatory = True),
         _extract_script = attr.label(default = Label("//bazel/toolchains/ndk:extract_linux_ndk.py")),
         _archive_extract = attr.label(default = Label("//bazel/toolchains:archive_extract.py")),
     ),
@@ -432,7 +456,13 @@ _ndk_linux_x86_64_repo = repository_rule(
 def _resolve_linux_ndk_from_sdk_xml(mctx, ndk_version):
     mctx.download(url = ANDROID_SDK_REPO_XML, output = "_android_sdk_repo.xml")
     xml_txt = mctx.read("_android_sdk_repo.xml")
-    return resolve_sdk_xml_archive(xml_txt, "ndk;" + ndk_version, "linux")
+    meta = resolve_sdk_xml_archive(xml_txt, "ndk;" + ndk_version, "linux")
+    dl = mctx.download(url = meta["url"], output = "_ndk_linux_probe.zip")
+    return {
+        "url": meta["url"],
+        "sha1": meta["sha1"],
+        "integrity": dl.integrity,
+    }
 
 def _ndk_tools_impl(mctx):
     ndk_version = ANDROID_NDK_VERSION
@@ -440,6 +470,9 @@ def _ndk_tools_impl(mctx):
     linux_meta = mctx.facts.get(ndk_version)
     if not linux_meta:
         linux_meta = _resolve_linux_ndk_from_sdk_xml(mctx, ndk_version)
+    elif not linux_meta.get("integrity"):
+        dl = mctx.download(url = linux_meta["url"], output = "_ndk_linux_probe.zip")
+        linux_meta = dict(linux_meta, integrity = dl.integrity)
 
     _ndk_tools_repo(name = "ndk_tools")
     _ndk_linux_x86_64_repo(
@@ -447,6 +480,7 @@ def _ndk_tools_impl(mctx):
         ndk_version = ndk_version,
         url = linux_meta["url"],
         sha1 = linux_meta["sha1"],
+        integrity = linux_meta["integrity"],
     )
     return mctx.extension_metadata(
         reproducible = True,

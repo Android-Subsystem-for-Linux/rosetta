@@ -12,19 +12,6 @@ import tarfile
 from typing import IO, Any, cast
 
 
-def parse_status_file(path: str) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path or not os.path.isfile(path):
-        return values
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.rstrip("\r\n")
-            if " " in line:
-                k, v = line.split(" ", 1)
-                values[k] = v
-    return values
-
-
 def make_info(
     name: str,
     mode: int,
@@ -91,12 +78,12 @@ def descriptor(media_suffix: str, digest_hex: str, size: int) -> dict[str, Any]:
 
 
 def main() -> None:
-    spec_path, program_src, ca_certs_src, status_path, zstd_bin, out_tar, out_json = sys.argv[1:8]
+    spec_path, program_src, ca_certs_src, created_path, zstd_bin, out_tar, out_json = sys.argv[1:8]
     with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
 
-    status = parse_status_file(status_path)
-    created = status.get(spec.get("created_status_key", ""), "1970-01-01T00:00:00Z")
+    with open(created_path, encoding="utf-8") as f:
+        created = f.read().strip() or "1970-01-01T00:00:00Z"
 
     layer_path = out_tar + ".layer.tar.zst"
     proc = subprocess.Popen(

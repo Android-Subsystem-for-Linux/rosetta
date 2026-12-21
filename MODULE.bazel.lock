@@ -1063,10 +1063,12 @@
     "//bazel/toolchains/android_sdk:extensions.bzl%android_sdk_tools": {
       "37.2:37.0.0": {
         "build_tools": {
+          "integrity": "sha256-Aa8Xk0fLzZwgi3+BcfeyH23R0vhbzRXojKpR1de4YGA=",
           "sha1": "70954e99f4c3d9d46ee70fa32624672fe7cd6ebe",
           "url": "https://dl.google.com/android/repository/build-tools_r37_linux.zip"
         },
         "platform": {
+          "integrity": "sha256-F6+Y7BQnof7Z6ieBhKunHlO4fsoQNlVgL5/GTvEepNM=",
           "sha1": "d52b3062af96f7c4dfdca5a479cd1db33ae83762",
           "url": "https://dl.google.com/android/repository/platform-37.2_r02.zip"
         }
@@ -1084,6 +1086,7 @@
     },
     "//bazel/toolchains/ndk:extensions.bzl%ndk_tools": {
       "30.0.16248370": {
+        "integrity": "sha256-dTYR9BDQAs/NPz3C70mq1TIInTGAtDbAYKkL8Py2TfI=",
         "sha1": "5107f898313790e449e87eee2183d9a20602dee9",
         "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip"
       }

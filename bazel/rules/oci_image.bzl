@@ -2,10 +2,13 @@
 
 load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
+_DEFAULT_CREATED = "1970-01-01T00:00:00Z"
+
 def _oci_image_impl(ctx):
     out_tar = ctx.actions.declare_file(ctx.attr.tar_out)
     out_json = ctx.actions.declare_file(ctx.attr.json_out)
     spec_file = ctx.actions.declare_file(ctx.label.name + ".oci_spec.json")
+    created_file = ctx.actions.declare_file(ctx.label.name + ".created.txt")
 
     directories = [[k, int(ctx.attr.directories[k], 8)] for k in sorted(ctx.attr.directories.keys())]
     files = [[k, ctx.attr.files[k]] for k in sorted(ctx.attr.files.keys())]
@@ -15,7 +18,6 @@ def _oci_image_impl(ctx):
         content = json.encode({
             "image_name": ctx.attr.image_name,
             "program_path": ctx.attr.program_path,
-            "created_status_key": ctx.attr.created_status_key,
             "directories": directories,
             "files": files,
             "environment": ctx.attr.environment,
@@ -26,12 +28,34 @@ def _oci_image_impl(ctx):
     )
 
     py3 = resolve_exec_py3(ctx)
+    if ctx.attr.created_status_key:
+        ctx.actions.run(
+            executable = py3.executable,
+            arguments = [
+                ctx.file._extract_status_script.path,
+                ctx.info_file.path,
+                ctx.attr.created_status_key,
+                _DEFAULT_CREATED,
+                created_file.path,
+            ],
+            inputs = [ctx.file._extract_status_script, ctx.info_file],
+            tools = [py3.files],
+            outputs = [created_file],
+            mnemonic = "OciImageCreated",
+            progress_message = "Extracting OCI image timestamp %s" % ctx.label,
+        )
+    else:
+        ctx.actions.write(
+            output = created_file,
+            content = _DEFAULT_CREATED + "\n",
+        )
+
     args = ctx.actions.args()
     args.add(ctx.file._script)
     args.add(spec_file)
     args.add(ctx.file.program)
     args.add(ctx.file.ca_certs)
-    args.add(ctx.info_file)
+    args.add(created_file)
     args.add(ctx.executable._zstd)
     args.add(out_tar)
     args.add(out_json)
@@ -44,7 +68,7 @@ def _oci_image_impl(ctx):
             spec_file,
             ctx.file.program,
             ctx.file.ca_certs,
-            ctx.info_file,
+            created_file,
         ]),
         tools = [ctx.executable._zstd, py3.files],
         outputs = [out_tar, out_json],
@@ -76,6 +100,10 @@ oci_image = rule(
         working_directory = attr.string(default = "/"),
         tar_out = attr.string(mandatory = True),
         json_out = attr.string(mandatory = True),
+        _extract_status_script = attr.label(
+            default = Label("//bazel/rules:extract_status_key.py"),
+            allow_single_file = True,
+        ),
         _script = attr.label(
             default = Label("//bazel/rules:oci_image.py"),
             allow_single_file = True,

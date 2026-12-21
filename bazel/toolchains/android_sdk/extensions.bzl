@@ -258,8 +258,16 @@ def _linux_rbe_android_sdk_impl(rctx):
             return
 
     rctx.report_progress("Downloading Android platform {} and Linux build-tools {} for RBE".format(api, bt))
-    rctx.download(url = rctx.attr.platform_url, output = "_platform.zip")
-    rctx.download(url = rctx.attr.build_tools_url, output = "_build_tools_linux.zip")
+    rctx.download(
+        url = rctx.attr.platform_url,
+        output = "_platform.zip",
+        integrity = rctx.attr.platform_integrity,
+    )
+    rctx.download(
+        url = rctx.attr.build_tools_url,
+        output = "_build_tools_linux.zip",
+        integrity = rctx.attr.build_tools_integrity,
+    )
 
     python = find_host_python_for_extract(
         rctx,
@@ -312,8 +320,10 @@ _linux_rbe_android_sdk = repository_rule(
         "build_tools_version": attr.string(mandatory = True),
         "platform_url": attr.string(mandatory = True),
         "platform_sha1": attr.string(mandatory = True),
+        "platform_integrity": attr.string(mandatory = True),
         "build_tools_url": attr.string(mandatory = True),
         "build_tools_sha1": attr.string(mandatory = True),
+        "build_tools_integrity": attr.string(mandatory = True),
         "_extract_script": attr.label(default = Label("//bazel/toolchains/android_sdk:extract_linux_sdk.py")),
         "_archive_extract": attr.label(default = Label("//bazel/toolchains:archive_extract.py")),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
@@ -334,6 +344,19 @@ def _android_sdk_tools_impl(mctx):
             "platform": resolve_sdk_xml_archive(xml_txt, "platforms;android-" + api, ""),
             "build_tools": resolve_sdk_xml_archive(xml_txt, "build-tools;" + bt, "linux"),
         }
+    if not meta["platform"].get("integrity") or not meta["build_tools"].get("integrity"):
+        pending = {}
+        for key, out_name in (("platform", "_platform_probe.zip"), ("build_tools", "_build_tools_probe.zip")):
+            if not meta[key].get("integrity"):
+                pending[key] = mctx.download(
+                    url = meta[key]["url"],
+                    output = out_name,
+                    block = False,
+                )
+        meta = {
+            key: dict(meta[key], integrity = pending[key].wait().integrity) if key in pending else meta[key]
+            for key in ("platform", "build_tools")
+        }
 
     _local_android_sdk(
         name = "android_sdk_tools",
@@ -343,9 +366,11 @@ def _android_sdk_tools_impl(mctx):
     _linux_rbe_android_sdk(
         name = "android_sdk_linux_x86_64",
         api_level = api,
+        build_tools_integrity = meta["build_tools"]["integrity"],
         build_tools_sha1 = meta["build_tools"]["sha1"],
         build_tools_url = meta["build_tools"]["url"],
         build_tools_version = bt,
+        platform_integrity = meta["platform"]["integrity"],
         platform_sha1 = meta["platform"]["sha1"],
         platform_url = meta["platform"]["url"],
     )

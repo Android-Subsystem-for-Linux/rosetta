@@ -33,6 +33,7 @@ def _graphics_assets_bundle_impl(ctx):
         ctx.file._stage_bundle,
         spec_file,
         ndk.llvm_strip,
+        ndk.llvm_objcopy,
         ndk.llvm_readelf,
         ctx.file._sysroot_marker,
         ctx.file.mobileglues,
@@ -71,7 +72,7 @@ def _graphics_assets_bundle_impl(ctx):
     ctx.actions.run(
         executable = py3.executable,
         arguments = [args],
-        inputs = depset(direct = inputs, transitive = [ndk.llvm_tool_files]),
+        inputs = depset(direct = inputs, transitive = [ndk.llvm_runtime_libs]),
         tools = [py3.files],
         outputs = [out_dir, manifest_file],
         env = {"PYTHONPATH": "."},
