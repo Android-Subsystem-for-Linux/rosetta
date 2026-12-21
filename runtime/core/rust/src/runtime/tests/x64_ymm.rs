@@ -15,6 +15,7 @@ mod non_temporal;
 mod packed_convert;
 mod packed_integer;
 mod permutation;
+mod regressions;
 mod shift;
 mod variable;
 

@@ -462,3 +462,29 @@ mod faults {
         eprintln!("x64 SHLD/SHRD memory destination lse={lse}: {count} exact faults and retries");
     }
 }
+
+#[test]
+fn double_shift_followed_by_rotate_keeps_af_cleared() {
+    let mut fixture = Fixture::new(CAPACITY);
+    // shld rbx, rax, 1 (48 0f a4 c3 01); rol rdx, 1 (48 d1 c2)
+    // 选择 left=0x10、source=0、count=1：left^count^result 的 bit4 == 1，若 rotate 错用算术 AF 公式会误置 AF=1。
+    let bytes = [0x48, 0x0f, 0xa4, 0xc3, 0x01, 0x48, 0xd1, 0xc2];
+    let code = fixture.code(PC, &bytes);
+    let mut before = fixture.state(PC, STACK);
+    before.gpr[3] = 0x10;
+    before.gpr[0] = 0;
+    before.gpr[2] = 0x55;
+    before.flags = 0x212; // 初始 AF=1，SHLD 必须将其清零且后续 ROL 保留 AF=0。
+    let mut actual = before;
+    assert_eq!(
+        fixture.execute(&code, &mut actual),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(actual.gpr[3], 0x20);
+    assert_eq!(actual.gpr[2], 0xaa);
+    assert_eq!(
+        actual.flags & 0x10,
+        0,
+        "SHLD followed by ROL must keep AF=0"
+    );
+}

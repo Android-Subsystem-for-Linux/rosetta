@@ -247,23 +247,32 @@ impl Compiler {
         instruction: &Instruction,
         kind: ExitKind,
     ) -> DynamicLabel {
-        if let Some((label, ..)) = self.x64_faults.iter().find(|(_, pc, _, fault, layout)| {
-            *pc == instruction.pc && *fault == kind && *layout == self.active_layout
+        self.x64_fault_label_at(instruction.pc, instruction.length, kind)
+    }
+
+    pub(in crate::backend::control::x64) fn x64_fault_label_at(
+        &mut self,
+        pc: u64,
+        length: u8,
+        kind: ExitKind,
+    ) -> DynamicLabel {
+        if let Some((label, ..)) = self.x64_faults.iter().find(|(_, entry, _, fault, layout)| {
+            *entry == pc && *fault == kind && *layout == self.active_layout
         }) {
             return *label;
         }
         let label = self.code.new_dynamic_label();
-        self.x64_faults.push((
-            label,
-            instruction.pc,
-            instruction.length,
-            kind,
-            self.active_layout,
-        ));
+        self.x64_faults
+            .push((label, pc, length, kind, self.active_layout));
         label
     }
 
     pub(in crate::backend) fn finish_x64_faults(&mut self) -> Result<(), CompileError> {
+        for (label, pc, length, layout_id) in std::mem::take(&mut self.x87_fault_dispatches) {
+            self.checkpoint(Pc::Guest(pc), layout_id, false);
+            self.code.dynamic_label(label);
+            self.x87_dispatch_fault_bits(pc, length, 23, true);
+        }
         for (label, pc, length, kind, layout_id) in std::mem::take(&mut self.x64_faults) {
             let (fault_flags, fpcr, saved_vectors) = self
                 .layouts

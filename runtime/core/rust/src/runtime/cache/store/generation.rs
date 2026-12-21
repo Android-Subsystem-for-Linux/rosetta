@@ -79,6 +79,13 @@ fn unpack_loc(loc: u64) -> (usize, usize) {
     (offset, len)
 }
 
+/// 单次追加结果：已落盘/去重、单桶 64 探测碰撞（跳过本次缓存，不触发整代轮换）、或本代预算已满。
+pub(super) enum AppendOutcome {
+    Stored,
+    BucketFull,
+    GenerationFull,
+}
+
 pub(in crate::runtime::cache) struct Generation {
     number: u64,
     table: TableView,
@@ -271,7 +278,7 @@ impl Generation {
         }
     }
 
-    /// 查找空闲槽位；表探测满时返回 `None`，触发代际轮换；已存在相同精确键返回 `Some(None)`。
+    /// 查找空闲槽位；表探测满时返回 `None`；已存在相同精确键返回 `Some(None)`。
     fn find_free_slot(&self, exact_key: u128, fast_key: u64) -> Option<Option<usize>> {
         let slots = self.table.slots();
         let mask = slots.len() - 1;
@@ -292,22 +299,26 @@ impl Generation {
         None
     }
 
-    /// 调用方持目录 `flock`；返回 `Ok(false)` 表示需要轮换到新一代再写。
+    /// 调用方持目录 `flock`；仅在本代容量/条目预算已满时返回 `GenerationFull` 触发轮换。
     pub(super) fn try_append(
         &mut self,
         exact_key: u128,
         fast_key: u64,
         payload: &[u8],
         budget: Budget,
-    ) -> io::Result<bool> {
+    ) -> io::Result<AppendOutcome> {
         let len =
             u32::try_from(payload.len()).map_err(|_| io::Error::other("package too large"))?;
         let Some(slot_choice) = self.find_free_slot(exact_key, fast_key) else {
-            return Ok(false);
+            return Ok(if self.count() >= budget.half_packages() {
+                AppendOutcome::GenerationFull
+            } else {
+                AppendOutcome::BucketFull
+            });
         };
         let Some(slot_index) = slot_choice else {
             // 当前代已存在相同精确键，跳过重复写入。
-            return Ok(true);
+            return Ok(AppendOutcome::Stored);
         };
         let offset = self.data_tail().next_multiple_of(8);
         let new_tail = offset
@@ -317,10 +328,10 @@ impl Generation {
             || new_tail > self.data.capacity() as u64
             || self.count() >= budget.half_packages()
         {
-            return Ok(false);
+            return Ok(AppendOutcome::GenerationFull);
         }
         let Some(loc) = pack_loc(offset, len) else {
-            return Ok(false);
+            return Ok(AppendOutcome::GenerationFull);
         };
 
         let file = self
@@ -347,6 +358,6 @@ impl Generation {
         slot.loc.store(loc, Ordering::Relaxed);
         slot.key_lo.store(nonzero_lo(exact_key), Ordering::Release);
         header.count.fetch_add(1, Ordering::Release);
-        Ok(true)
+        Ok(AppendOutcome::Stored)
     }
 }

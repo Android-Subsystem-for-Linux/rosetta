@@ -86,8 +86,8 @@ impl X64 {
         {
             return Ok(Operation::Vector(VectorOp::PermuteWithin {
                 destination: self.xmm(0)?,
-                indices: self.xmm(self.vector.left)?,
-                source: self.vector_source(self.vector.right)?,
+                source: self.xmm(self.vector.left)?,
+                indices: self.vector_source(self.vector.right)?,
                 width: if self.vector.opcode == Opcode::VPERMILPS {
                     Width::Word
                 } else {
@@ -155,9 +155,18 @@ impl X64 {
             Opcode::CVTPD2PS => VectorPackedConvert::DoublesToSingles,
             _ => return Err(self.unsupported()),
         };
+        let mut source = self.vector_source(self.vector.right)?;
+        // 传统 SSE2 CVTPS2PD/CVTDQ2PD 仅读 64 位内存，按 Intel SDM 不要求 16B/8B 对齐。
+        if matches!(
+            kind,
+            VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::DwordsToDoubles
+        ) && let VectorSource::Memory { aligned, .. } = &mut source
+        {
+            *aligned = false;
+        }
         Ok(Operation::Vector(VectorOp::PackedConvert {
             destination: self.xmm(0)?,
-            source: self.vector_source(self.vector.right)?,
+            source,
             kind,
         }))
     }
@@ -198,9 +207,15 @@ impl X64 {
             Opcode::MOVSLDUP => VectorDuplicate::EvenWords,
             _ => return Err(self.unsupported()),
         };
+        let mut source = self.vector_source(self.vector.right)?;
+        if kind == VectorDuplicate::LowDoubles
+            && let VectorSource::Memory { aligned, .. } = &mut source
+        {
+            *aligned = false;
+        }
         Ok(Operation::Vector(VectorOp::Duplicate {
             destination: self.xmm(0)?,
-            source: self.vector_source(self.vector.right)?,
+            source,
             kind,
         }))
     }
@@ -307,11 +322,12 @@ fn avx_legacy(opcode: Opcode) -> Option<Opcode> {
         Opcode::VPMOVMSKB => Opcode::PMOVMSKB,
         Opcode::VMOVMSKPS => Opcode::MOVMSKPS,
         Opcode::VMOVMSKPD => Opcode::MOVMSKPD,
-        Opcode::VPSHUFD => Opcode::PSHUFD,
+        Opcode::VPSHUFD | Opcode::VPERMILPS => Opcode::PSHUFD,
         Opcode::VPSHUFHW => Opcode::PSHUFHW,
         Opcode::VPSHUFLW => Opcode::PSHUFLW,
-        Opcode::VSHUFPS | Opcode::VPERMILPS => Opcode::SHUFPS,
-        Opcode::VSHUFPD | Opcode::VPERMILPD => Opcode::SHUFPD,
+        Opcode::VSHUFPS => Opcode::SHUFPS,
+        Opcode::VSHUFPD => Opcode::SHUFPD,
+        Opcode::VPERMILPD => Opcode::VPERMILPD,
         Opcode::VPSLLW => Opcode::PSLLW,
         Opcode::VPSLLD => Opcode::PSLLD,
         Opcode::VPSLLQ => Opcode::PSLLQ,
@@ -441,7 +457,9 @@ fn avx_legacy(opcode: Opcode) -> Option<Opcode> {
         Opcode::VHSUBPD => Opcode::HSUBPD,
         Opcode::VADDSUBPS => Opcode::ADDSUBPS,
         Opcode::VADDSUBPD => Opcode::ADDSUBPD,
-        Opcode::VPTEST | Opcode::VTESTPS | Opcode::VTESTPD => Opcode::PTEST,
+        Opcode::VPTEST => Opcode::PTEST,
+        Opcode::VTESTPS => Opcode::VTESTPS,
+        Opcode::VTESTPD => Opcode::VTESTPD,
         Opcode::VROUNDPS => Opcode::ROUNDPS,
         Opcode::VROUNDPD => Opcode::ROUNDPD,
         Opcode::VROUNDSS => Opcode::ROUNDSS,

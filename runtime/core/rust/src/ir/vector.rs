@@ -65,6 +65,7 @@ pub enum VectorShuffle {
     Dwords,
     LowWords,
     HighWords,
+    Qwords,
     PackedSingles,
     PackedDoubles,
 }
@@ -163,8 +164,8 @@ pub enum VectorOp {
     },
     PermuteWithin {
         destination: u8,
-        indices: u8,
-        source: VectorSource,
+        source: u8,
+        indices: VectorSource,
         width: Width,
     },
     Permute32 {
@@ -369,6 +370,7 @@ pub enum VectorOp {
     Test {
         left: u8,
         right: VectorSource,
+        sign_width: Option<Width>,
     },
     MaskMemory {
         direction: MemoryDirection,

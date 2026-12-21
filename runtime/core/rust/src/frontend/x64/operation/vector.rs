@@ -24,6 +24,7 @@ impl X64 {
                 self.vector_predicate()
             }
             Opcode::MINSS | Opcode::MINSD | Opcode::MAXSS | Opcode::MAXSD => self.vector_minmax(),
+            Opcode::VPERMILPD if self.vector.immediate.is_some() => self.vector_shuffle(),
             Opcode::VPERM2F128
             | Opcode::VPERM2I128
             | Opcode::VPERMQ

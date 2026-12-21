@@ -207,7 +207,7 @@ impl X64 {
         let right = if self.instruction.operand(self.vector.right).is_memory() {
             VectorSource::Memory {
                 address: self.address(self.vector.right, true)?,
-                aligned: !scalar,
+                aligned: !scalar && !self.vector.vex,
             }
         } else {
             VectorSource::Register(self.xmm(self.vector.right)?)
@@ -236,7 +236,7 @@ impl X64 {
         let source = if self.instruction.operand(self.vector.right).is_memory() {
             VectorSource::Memory {
                 address: self.address(self.vector.right, true)?,
-                aligned: !scalar,
+                aligned: !scalar && !self.vector.vex,
             }
         } else {
             VectorSource::Register(self.xmm(self.vector.right)?)
@@ -267,7 +267,7 @@ impl X64 {
         let source = if self.instruction.operand(self.vector.right).is_memory() {
             VectorSource::Memory {
                 address: self.address(self.vector.right, true)?,
-                aligned: !scalar,
+                aligned: !scalar && !self.vector.vex,
             }
         } else {
             VectorSource::Register(self.xmm(self.vector.right)?)

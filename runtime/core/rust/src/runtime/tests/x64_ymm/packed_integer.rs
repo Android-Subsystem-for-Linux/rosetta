@@ -140,13 +140,14 @@ fn expected_frame(
     precise: bool,
 ) -> Frame {
     let mut expected = finish(before, length);
-    expected.q[2] = dwords([output[0], output[1], 0, 0]);
+    expected.q[2] = if wide {
+        // 256 位 VCVTPD2DQ/VCVTTPD2DQ 将 4 个 int32 写入 xmm[127:0] 并清零 ymm[255:128]。
+        dwords(output)
+    } else {
+        dwords([output[0], output[1], 0, 0])
+    };
     if vex {
-        expected.q[18] = if wide {
-            dwords([output[2], output[3], 0, 0])
-        } else {
-            [0; 16]
-        };
+        expected.q[18] = [0; 16];
     }
     if precise {
         expected.mxcsr |= status;

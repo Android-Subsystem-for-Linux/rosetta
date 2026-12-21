@@ -324,6 +324,8 @@ impl Compiler {
         self.zero_condition(16, false, true, rotate);
         dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
         self.zero_condition(16, false, true, clear);
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x800);
+        self.zero_condition(16, false, true, clear);
         dynasm!(self.code; .arch aarch64; and w16, w22, 7; cmp w16, 6);
         self.conditional_branch(ConditionalBranch::Flags(0), clear);
         dynasm!(self.code; .arch aarch64; cmp w16, 7);

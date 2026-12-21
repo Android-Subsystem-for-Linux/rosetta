@@ -175,7 +175,6 @@ fn fast_packed_minmax_hadd_hsub_addsub_avoid_fmin_fmax() {
 #[test]
 fn fast_packed_convert_and_to_integer_cover_all_forms_and_vex_checkpoints() {
     let fast = x64_target();
-    const MOV_X16_XZR: u32 = 0xaa1f_03f0;
 
     for (name, bytes, required, wide) in [
         (
@@ -264,9 +263,11 @@ fn fast_packed_convert_and_to_integer_cover_all_forms_and_vex_checkpoints() {
             );
         }
         if wide {
+            // 快速路径 256 位不提交 MXCSR（commit_fp_status=false），不得写入 Frame::MXCSR。
+            let str_mxcsr = 0xf900_0397 | ((crate::state::Frame::MXCSR / 8) << 10);
             assert!(
-                words.contains(&MOV_X16_XZR),
-                "{name} must zero x16 before vector_upper_finish MXCSR commit"
+                !words.contains(&str_mxcsr),
+                "{name} fast path must not touch Frame::MXCSR"
             );
         }
     }

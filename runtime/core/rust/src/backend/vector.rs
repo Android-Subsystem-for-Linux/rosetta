@@ -283,7 +283,11 @@ impl Compiler {
                 to,
                 signed,
             } => self.vector_widen(instruction, destination, source, from, to, signed)?,
-            VectorOp::Test { left, right } => self.vector_test(instruction, left, right)?,
+            VectorOp::Test {
+                left,
+                right,
+                sign_width,
+            } => self.vector_test(instruction, left, right, sign_width)?,
             VectorOp::Binary {
                 kind,
                 destination,

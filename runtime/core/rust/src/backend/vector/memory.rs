@@ -130,7 +130,7 @@ impl Compiler {
             address.displacement = address
                 .displacement
                 .wrapping_add(i64::from(self.vector_state.memory_offset));
-        } else if self.vector_state.wide && bytes == 16 {
+        } else if self.vector_state.wide && bytes == 16 && self.vector_state.memory_offset == 16 {
             bytes = 32;
         }
         if !self.x64_memory_address(instruction, address, bytes)? {

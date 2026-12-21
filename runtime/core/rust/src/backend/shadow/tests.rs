@@ -547,3 +547,54 @@ fn x64_scratch_shadows_survive_simd_fast_vector_mem_binary_and_independent_clobb
     );
     assert_hoisted_carriers(&slow_min, &[29, 30], &[25, 26]);
 }
+
+#[test]
+fn x64_shadow_whitelist_respects_ucomisd_pmovmskb_and_mmx_store() {
+    use crate::target::{A64Features, Target, X64AddressWidth};
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+
+    // 1. 非融合 UCOMISD 写 x25（不写 x26）：保留 x29/x30/x26，不得把第 4 基址放进 x25。
+    // 0x1000: nop
+    // 0x1001: mov eax,[rdi+8]; mov ecx,[rsi+8]; mov edx,[rbx+8]; ucomisd xmm0,xmm1;
+    //         mov r8d,[r9+8]; sub r11d,1; jne 0x1001; xor eax,eax
+    let ucomisd_loop: [u8; 27] = [
+        0x90, 0x8b, 0x47, 0x08, 0x8b, 0x4e, 0x08, 0x8b, 0x53, 0x08, 0x66, 0x0f, 0x2e, 0xc1, 0x45,
+        0x8b, 0x41, 0x08, 0x41, 0x83, 0xeb, 0x01, 0x75, 0xe9, 0x31, 0xc0, 0xc3,
+    ];
+    let ucomisd_words = compile_words(Isa::X64, 0x1000, &ucomisd_loop, target);
+    assert_hoisted_carriers(&ucomisd_words, &[29, 30, 26], &[25]);
+
+    // 2. 128 位 PMOVMSKB 写 w26（保留 x25），256 位 VPMOVMSKB 同时写 w25/w26。
+    // 0x1000: nop
+    // 0x1001: mov eax,[rdi+8]; mov ecx,[rsi+8]; mov edx,[rbx+8]; pmovmskb r10d,xmm0;
+    //         mov r8d,[r9+8]; sub r11d,1; jne 0x1001; ret
+    let pmovmskb128_loop: [u8; 26] = [
+        0x90, 0x8b, 0x47, 0x08, 0x8b, 0x4e, 0x08, 0x8b, 0x53, 0x08, 0x66, 0x44, 0x0f, 0xd7, 0xd0,
+        0x45, 0x8b, 0x41, 0x08, 0x41, 0x83, 0xeb, 0x01, 0x75, 0xe8, 0xc3,
+    ];
+    let mask128_words = compile_words(Isa::X64, 0x1000, &pmovmskb128_loop, target);
+    assert_hoisted_carriers(&mask128_words, &[29, 30, 25], &[26]);
+
+    // vpmovmskb r10d, ymm0 (c5 7d d7 d0)
+    let pmovmskb256_loop: [u8; 25] = [
+        0x90, 0x8b, 0x47, 0x08, 0x8b, 0x4e, 0x08, 0x8b, 0x53, 0x08, 0xc5, 0x7d, 0xd7, 0xd0, 0x45,
+        0x8b, 0x41, 0x08, 0x41, 0x83, 0xeb, 0x01, 0x75, 0xe9, 0xc3,
+    ];
+    let mask256_words = compile_words(Isa::X64, 0x1000, &pmovmskb256_loop, target);
+    assert_hoisted_carriers(&mask256_words, &[29, 30], &[25, 26]);
+
+    // 3. MOVQ rdi, mm0 (48 0f 7e c7) 改写 RDI：不得把 RDI 提升跨过它，但未改写的 RSI 仍应提升进 x29。
+    // 0x1000: nop
+    // 0x1001: mov eax,[rdi+8]; mov ecx,[rsi+8]; movq rdi,mm0; mov edx,[rdi+16];
+    //         sub r11d,1; jne 0x1001; ret
+    let mmx_store_loop: [u8; 22] = [
+        0x90, 0x8b, 0x47, 0x08, 0x8b, 0x4e, 0x08, 0x48, 0x0f, 0x7e, 0xc7, 0x8b, 0x57, 0x10, 0x41,
+        0x83, 0xeb, 0x01, 0x75, 0xed, 0xc3, 0x90,
+    ];
+    let mmx_words = compile_words(Isa::X64, 0x1000, &mmx_store_loop, target);
+    // 仅 RSI 被提升进 x29（不触发 verify 全量回退），RDI 不被提升。
+    assert_hoisted_carriers(&mmx_words, &[29], &[30, 25, 26]);
+}

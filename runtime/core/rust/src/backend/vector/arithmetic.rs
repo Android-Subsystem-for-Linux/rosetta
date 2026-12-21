@@ -62,30 +62,40 @@ impl Compiler {
                 ),
             };
         }
+        let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
         let result = match kind {
-            VectorFpBinary::Min => {
-                self.vector_fp_minmax(instruction, true, scalar, left, right, width)?
-            }
-            VectorFpBinary::Max => {
-                self.vector_fp_minmax(instruction, false, scalar, left, right, width)?
-            }
+            VectorFpBinary::Min => self.vector_fp_minmax(true, scalar, left, right, width)?,
+            VectorFpBinary::Max => self.vector_fp_minmax(false, scalar, left, right, width)?,
             _ => {
                 self.vector_fp_environment();
                 let result = self.vector_fp_arithmetic(kind, scalar, left, right, width)?;
                 self.vector_fp_status();
-                self.vector_fp_faults(instruction);
                 result
             }
         };
-        self.vector_fp_checkpoint(
-            instruction,
-            VectorCompletion::FpResult {
-                destination,
-                source: result,
-                status: Location::Hardware(16),
-            },
-        );
-        self.vector_fp_status_commit();
+        if self.vector_state.upper_pass {
+            dynasm!(self.code; .arch aarch64; fmov x17, d27; orr x16, x16, x17);
+        }
+        if final_pass {
+            if matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max) {
+                self.vector_fp_invalid(instruction);
+            } else {
+                self.vector_fp_faults(instruction);
+            }
+            self.vector_fp_checkpoint(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: result,
+                    status: Location::Hardware(16),
+                },
+            );
+            if !self.vector_state.wide {
+                self.vector_fp_status_commit();
+            }
+        } else {
+            dynasm!(self.code; .arch aarch64; fmov d27, x16);
+        }
         self.vector_move(destination, result, SimdWidth::Quad)
     }
 
@@ -282,7 +292,6 @@ impl Compiler {
 
     fn vector_fp_minmax(
         &mut self,
-        instruction: &Instruction,
         minimum: bool,
         scalar: bool,
         left: u8,
@@ -293,7 +302,6 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; mov x16, xzr);
         self.vector_fp_nan_lanes(left, lanes, width, false)?;
         self.vector_fp_nan_lanes(right, lanes, width, true)?;
-        self.vector_fp_invalid(instruction);
         let word = match width {
             Width::Word => 0x6ea0_e400,
             Width::Double => 0x6ee0_e400,
@@ -399,12 +407,15 @@ impl Compiler {
             self.vector_two_registers(word, 17, source);
             return self.vector_fp_finish_native(instruction, destination, 17, width, Some(left));
         }
+        let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
         self.vector_fp_environment();
         self.vector_fp_nan_inputs(source, None, width)?;
         self.vector_two_registers(word, 17, source);
         self.vector_fp_indefinite(17, width)?;
         self.vector_fp_status();
-        self.vector_fp_faults(instruction);
+        if self.vector_state.upper_pass {
+            dynasm!(self.code; .arch aarch64; fmov x17, d27; orr x16, x16, x17);
+        }
         let result = if scalar {
             self.vector_move(18, left, SimdWidth::Quad)?;
             self.vector_insert(
@@ -422,15 +433,22 @@ impl Compiler {
         } else {
             17
         };
-        self.vector_fp_checkpoint(
-            instruction,
-            VectorCompletion::FpResult {
-                destination,
-                source: result,
-                status: Location::Hardware(16),
-            },
-        );
-        self.vector_fp_status_commit();
+        if final_pass {
+            self.vector_fp_faults(instruction);
+            self.vector_fp_checkpoint(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: result,
+                    status: Location::Hardware(16),
+                },
+            );
+            if !self.vector_state.wide {
+                self.vector_fp_status_commit();
+            }
+        } else {
+            dynasm!(self.code; .arch aarch64; fmov d27, x16);
+        }
         self.vector_move(destination, result, SimdWidth::Quad)
     }
 

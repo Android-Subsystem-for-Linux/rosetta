@@ -323,6 +323,7 @@ impl Compiler {
             active_start: 0,
             sp_faults: Vec::new(),
             x64_faults: Vec::new(),
+            x87_fault_dispatches: Vec::new(),
             cold_exits: Vec::new(),
             far_exits: Vec::new(),
             branch_sites: Vec::new(),

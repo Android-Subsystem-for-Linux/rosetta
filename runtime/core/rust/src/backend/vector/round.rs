@@ -58,10 +58,6 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 return Ok(());
             }
-            if self.vector_state.wide && self.vector_state.upper_pass {
-                // vector_upper_finish 会把 x16 并入 MXCSR；快速路径不提交标志。
-                dynasm!(self.code; .arch aarch64; mov x16, xzr);
-            }
         } else {
             self.vector_round_words(control, scalar, width);
             self.vector_round_status(control, scalar, width)?;

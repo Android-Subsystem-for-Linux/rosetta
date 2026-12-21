@@ -97,3 +97,161 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
     );
     Fixture::complete();
 }
+
+#[test]
+fn execution_park_handles_watched_stack_record_without_killing_executor() {
+    use crate::bootstrap::DescriptorKind;
+    use asl_abi_shim::{
+        EXECUTION_BRIDGE_SLOTS, EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64,
+        ExecutionBridge, ExecutionBridgeCache, ExecutionConfig, ExecutionFloatingPoint,
+        ExecutionRegisters, ExecutionSegments, ExecutionStateView,
+    };
+    use zerocopy::IntoBytes;
+
+    if Fixture::child(
+        "faults::execution_park_handles_watched_stack_record_without_killing_executor",
+    ) {
+        return;
+    }
+
+    const IMAGE: u64 = 0x10000;
+    const CALLER: u64 = 0x11000;
+    const X64_CODE: u64 = 0x12000;
+    const X64_CODE_FAULT: u64 = 0x12010;
+    const STATE: u64 = 0x13000;
+    const STACK: u64 = 0x14000;
+    const BRIDGE: u64 = 0x15000;
+    const CACHE: u64 = 0x20000;
+    const CACHE_BYTES: u64 = size_of::<ExecutionBridgeCache>() as u64;
+    const VIEW: u64 = STATE + 0x500;
+
+    let mut fixture = Fixture::new(CAPACITY);
+    let tid = fixture.start();
+
+    let image =
+        rustix::fs::memfd_create(c"shim-test-park-exec", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
+    let config = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        nan_mode: 1,
+        round_mode: 1,
+        bridge_cache: CACHE,
+        ..ExecutionConfig::default()
+    };
+    rustix::io::pwrite(&image, config.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
+
+    let backing =
+        rustix::fs::memfd_create(c"shim-test-park-backing", rustix::fs::MemfdFlags::CLOEXEC)
+            .unwrap();
+    rustix::fs::ftruncate(&backing, 5 * PAGE + CACHE_BYTES).unwrap();
+    // CALLER: bl IMAGE
+    rustix::io::pwrite(&backing, &0x97ff_fc00_u32.to_le_bytes(), 0).unwrap();
+    // X64_CODE (+0x00) 与 X64_CODE_FAULT (+0x10): 各自放 0xcc 命中不同 bridge 槽。
+    rustix::io::pwrite(&backing, &[0xcc, 0xc3], PAGE).unwrap();
+    rustix::io::pwrite(&backing, &[0xcc, 0xc3], PAGE + 0x10).unwrap();
+    // STATE: x64 初始现场与视图
+    let mut regs = ExecutionRegisters::default();
+    regs.pc = X64_CODE;
+    regs.gpr[4] = STACK + 0xe00;
+    rustix::io::pwrite(&backing, regs.as_bytes(), 2 * PAGE).unwrap();
+    rustix::io::pwrite(
+        &backing,
+        ExecutionSegments::default().as_bytes(),
+        2 * PAGE + 0x300,
+    )
+    .unwrap();
+    rustix::io::pwrite(
+        &backing,
+        ExecutionFloatingPoint::default().as_bytes(),
+        2 * PAGE + 0x400,
+    )
+    .unwrap();
+    let view = ExecutionStateView {
+        registers: STATE,
+        segments: STATE + 0x300,
+        floating_point: STATE + 0x400,
+        flags: 0,
+    };
+    rustix::io::pwrite(&backing, view.as_bytes(), 2 * PAGE + 0x500).unwrap();
+    // STACK (RWX): 0x14000 放一条 `ret`，供 BRIDGE 调用以使 STACK 变为监视页。
+    rustix::io::pwrite(&backing, &0xd65f_03c0_u32.to_le_bytes(), 3 * PAGE).unwrap();
+    // BRIDGE: 0x15000 (syscall 路径): bl STACK; mov x8, #SYS_getpid; svc #0
+    //         0x15010 (fault 路径):   bl STACK; mov x9, xzr; ldr x9, [x9]
+    let bridge_words = [
+        0x97ff_fc00_u32,                                // bl 0x14000
+        0xd280_0008 | ((libc::SYS_getpid as u32) << 5), // mov x8, #SYS_getpid
+        0xd400_0001,                                    // svc #0
+        0xd503_201f,                                    // nop (对齐到 +0x10)
+        0x97ff_fbfc,                                    // bl 0x14000 (from 0x15010)
+        0xaa1f_03e9,                                    // mov x9, xzr
+        0xf940_0129,                                    // ldr x9, [x9]
+    ];
+    let bridge_bytes: Vec<u8> = bridge_words
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    rustix::io::pwrite(&backing, &bridge_bytes, 4 * PAGE).unwrap();
+
+    for (x64_pc, target) in [(X64_CODE, BRIDGE), (X64_CODE_FAULT, BRIDGE + 0x10)] {
+        let slot_offset = 5 * PAGE
+            + (((x64_pc >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1))
+                * size_of::<ExecutionBridge>() as u64);
+        let bridge_entry = ExecutionBridge {
+            pc: x64_pc,
+            target,
+            continuation: x64_pc + 1,
+            seq: 2,
+        };
+        rustix::io::pwrite(&backing, bridge_entry.as_bytes(), slot_offset).unwrap();
+    }
+
+    let backing_dup = rustix::io::fcntl_dupfd_cloexec(&backing, 0).unwrap();
+    fixture.import_files(
+        1,
+        2,
+        vec![
+            (3, 12, DescriptorKind::ExecutionImage as i32, image),
+            (4, 13, 0, backing_dup),
+        ],
+    );
+    fixture.map(IMAGE, PAGE, RX, 12, 0, false);
+    fixture.map(CALLER, PAGE, RX, 13, 0, false);
+    fixture.map(X64_CODE, PAGE, RX, 13, PAGE, false);
+    fixture.map(STATE, PAGE, RW, 13, 2 * PAGE, false);
+    fixture.map(STACK, PAGE, RW | libc::PROT_EXEC, 13, 3 * PAGE, false);
+    fixture.map(BRIDGE, PAGE, RX, 13, 4 * PAGE, false);
+    fixture.map(CACHE, CACHE_BYTES, RW, 13, 5 * PAGE, false);
+
+    // 1. complete_syscall -> execution_park 遇到已监视的 stack_record 页：原地解除监视并完成 syscall。
+    let mut caller = Fixture::frame(CALLER);
+    caller.sp = STACK + 0x800;
+    caller.gpr[0] = VIEW;
+    fixture.enqueue(&caller, false);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        DOORBELL_DONE_SYSCALL_DETACHED
+    );
+    assert_eq!(fixture.read_frame().gpr[8], libc::SYS_getpid as u64);
+
+    // 2. complete_fault -> execution_park 遇到已监视的 stack_record 页：解除监视并交付原空指针 SIGSEGV。
+    regs.pc = X64_CODE_FAULT;
+    rustix::io::pwrite(&backing, regs.as_bytes(), 2 * PAGE).unwrap();
+    fixture.enqueue(&caller, false);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        DOORBELL_DONE_FAULT_DETACHED
+    );
+    assert_eq!(
+        fixture.tc_read::<i32>(CONTEXT_SLOT_SIGNAL_INFO_SIGNO_OFFSET),
+        libc::SIGSEGV
+    );
+    assert_eq!(
+        fixture.tc_read::<u64>(CONTEXT_SLOT_SIGNAL_INFO_FIELDS_OFFSET),
+        0
+    );
+
+    fixture.executor.close().unwrap();
+    fixture.stopped_counts();
+    fixture.finish(Some(tid));
+    Fixture::complete();
+}

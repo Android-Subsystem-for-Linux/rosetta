@@ -156,9 +156,11 @@ fn roundtrip_encodings() {
     // SAFETY: emu 是本节独占的有效 x64emu_t。
     unsafe {
         for case in &ROUNDTRIP {
-            // 每个用例从全零的 x64emu_t 开始；零值对所有字段合法。
+            // 每个用例从全零的 x64emu_t 开始，仅槽 0 有效（TOP=0, fpu_stack=1, fpu_tags=0xfffc）。
             *base = core::mem::zeroed();
             (*base).cw.x16 = 0x037f;
+            (*base).fpu_stack = 1;
+            (*base).fpu_tags = 0xfffc;
             (*base).mxcsr.x32 = 0x1f80;
             (*base).x87[0].q = case.binary64;
             let mut floating = empty_floating();
@@ -188,7 +190,7 @@ fn rounding_and_cached_extended() {
     unsafe {
         for case in &ROUNDING {
             let mut floating = empty_floating();
-            floating.status = 0x037f;
+            floating.status = 0x037f | (0xfffc_u64 << 32);
             floating.mxcsr = 0x1f80;
             floating.values[0][..8].copy_from_slice(&case.significand.to_ne_bytes());
             floating.values[0][8..10].copy_from_slice(&case.exponent.to_ne_bytes());
@@ -266,9 +268,95 @@ fn mmx_and_control() {
     }
 }
 
+fn nonzero_top_and_mmx_active_mode() {
+    let mut emu = new_emu();
+    let base: *mut x64emu_s = &mut *emu;
+    // SAFETY: emu 是本节独占的有效 x64emu_t。
+    unsafe {
+        // 非零 TOP=6：逻辑 ST(0)=R[6]=1.5、ST(1)=R[7]=2.5，Box64 逻辑 tags = 0xfff0。
+        *base = core::mem::zeroed();
+        (*base).cw.x16 = 0x037f;
+        (*base).top = 6;
+        (*base).fpu_stack = 2;
+        (*base).fpu_tags = 0xfff0;
+        (*base).x87[6].q = 1.5_f64.to_bits();
+        (*base).x87[7].q = 2.5_f64.to_bits();
+        let mut floating = empty_floating();
+        let mut zero = true;
+        assert!(!import(base, &mut floating, &mut zero));
+        // 物理 FTW：R[6] 与 R[7] 非空（00），R[0..5] 为空（11）-> 0x0fff。
+        equal((floating.status >> 32) & 0xffff, 0x0fff, "physical FTW");
+        equal((floating.status >> 27) & 7, 6, "TOP");
+        equal(
+            u64::from_ne_bytes(floating.values[6][..8].try_into().unwrap()),
+            0xc000_0000_0000_0000,
+            "R[6] sig",
+        );
+        equal(
+            u16::from_ne_bytes(floating.values[6][8..10].try_into().unwrap()) as u64,
+            0x3fff,
+            "R[6] exp",
+        );
+        equal(
+            u64::from_ne_bytes(floating.values[7][..8].try_into().unwrap()),
+            0xa000_0000_0000_0000,
+            "R[7] sig",
+        );
+        equal(
+            u16::from_ne_bytes(floating.values[7][8..10].try_into().unwrap()) as u64,
+            0x4000,
+            "R[7] exp",
+        );
+        *base = core::mem::zeroed();
+        export(base, &floating, false, Some(&mut zero));
+        equal((*base).top as u64, 6, "exported TOP");
+        equal((*base).fpu_stack as u64, 2, "exported fpu_stack");
+        equal((*base).fpu_tags, 0xfff0, "exported logical fpu_tags");
+        equal((*base).x87[6].q, 1.5_f64.to_bits(), "exported R[6]");
+        equal((*base).x87[7].q, 2.5_f64.to_bits(), "exported R[7]");
+
+        // MMX 模式（TOP=0, FTW=0, 写入槽 bytes 8..10 == 0xffff）：导出必须填入 emu.mmx 且保持 fpu_stack == 0。
+        let mut mmx_floating = empty_floating();
+        mmx_floating.status = 0x037f;
+        mmx_floating.mxcsr = 0x1f80;
+        for index in 0..8 {
+            let val = 0xdead_beef_cafe_0000_u64 + index as u64;
+            mmx_floating.values[index][..8].copy_from_slice(&val.to_ne_bytes());
+            mmx_floating.values[index][8..10].copy_from_slice(&0xffff_u16.to_ne_bytes());
+        }
+        *base = core::mem::zeroed();
+        export(base, &mmx_floating, false, Some(&mut zero));
+        equal((*base).top as u64, 0, "MMX TOP");
+        equal((*base).fpu_stack as u64, 0, "MMX fpu_stack");
+        equal((*base).fpu_tags, 0, "MMX fpu_tags");
+        for index in 0..8 {
+            let expected = 0xdead_beef_cafe_0000_u64 + index as u64;
+            equal((*base).mmx[index].q, expected, "MMX export value");
+            (*base).mmx[index].q = expected ^ 0xff;
+        }
+        let mut reimported = empty_floating();
+        assert!(!import(base, &mut reimported, &mut zero));
+        equal((reimported.status >> 32) & 0xffff, 0, "MMX reimport FTW");
+        for index in 0..8 {
+            let expected = (0xdead_beef_cafe_0000_u64 + index as u64) ^ 0xff;
+            equal(
+                u64::from_ne_bytes(reimported.values[index][..8].try_into().unwrap()),
+                expected,
+                "MMX reimport low",
+            );
+            equal(
+                u16::from_ne_bytes(reimported.values[index][8..10].try_into().unwrap()) as u64,
+                0xffff,
+                "MMX reimport upper",
+            );
+        }
+    }
+}
+
 fn main() {
     roundtrip_encodings();
     rounding_and_cached_extended();
     mmx_and_control();
+    nonzero_top_and_mmx_active_mode();
     println!("xta64 floating-point conversion: encodings, rounding, 80-bit cache and MMX passed");
 }

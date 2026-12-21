@@ -115,3 +115,39 @@ fn xgetbv_returns_only_supported_features_and_rejects_bad_ecx() {
     };
     assert_eq!(fault.signal(), libc::SIGSEGV);
 }
+
+#[test]
+fn xsave_and_xrstor_mask_rfbm_with_xcr0_and_ignore_high_rax_rdx() {
+    let mut fixture = Fixture::new(CAPACITY);
+    fixture.write_bytes(SLOT as usize, &[0; 1024]);
+    let expected =
+        core::array::from_fn(|index| core::array::from_fn(|lane| (index * 13 + lane + 3) as u8));
+    let mut before = state(&fixture);
+    before.q = expected;
+    // 标准用户态常用掩码 EDX:EAX = 0xFFFF_FFFF:0xFFFF_FFFF 且 RAX/RDX 高 32 位含非零脏值：
+    // 必须按 XCR0(7) 截断且不触发 #GP，XSTATE_BV 仅置位 7。
+    before.gpr[0] = 0xdead_beef_ffff_ffff;
+    before.gpr[2] = 0xcafe_babe_ffff_ffff;
+    before.gpr[3] = SLOT;
+
+    let actual = execute(&mut fixture, &[0x0f, 0xae, 0x23], &before);
+    assert_eq!(actual, finish(&before, 3));
+    assert_eq!(fixture.read(SLOT + 512), 7);
+
+    let mut poisoned = before.clone();
+    poisoned.q = [[0xa5; 16]; 32];
+    let actual = execute(&mut fixture, &[0x0f, 0xae, 0x2b], &poisoned);
+    let mut expected_frame = finish(&poisoned, 3);
+    expected_frame.q = expected;
+    expected_frame.fpcr = Fixture::mxcsr_fpcr(poisoned.fpcr, poisoned.mxcsr);
+    assert_eq!(actual, expected_frame);
+
+    // 仅请求 SSE(2) 且 RAX 高 32 位非零：不得污染 XSTATE_BV。
+    fixture.write_bytes(SLOT as usize, &[0; 1024]);
+    let mut only_sse = before.clone();
+    only_sse.gpr[0] = 0x1234_5678_0000_0002;
+    only_sse.gpr[2] = 0xffff_ffff_ffff_ffff;
+    let actual = execute(&mut fixture, &[0x0f, 0xae, 0x23], &only_sse);
+    assert_eq!(actual, finish(&only_sse, 3));
+    assert_eq!(fixture.read(SLOT + 512), 2);
+}

@@ -64,9 +64,11 @@ pub struct ExecutionSegments {
     pub gs: u64,
 }
 
-/// x87/MMX 和 SSE 控制状态。status 的四个 16 位字段依次为 FCW、FSW、完整的 FTW
-/// （每个寄存器 2 位）、FOP；selectors 的低/高 16 位分别为 FCS/FDS。values[i] 是
-/// ST(i)：低 10 字节为 80 位扩展精度值；栈为空时 values[i] 的低 8 字节是 MMi。
+/// x87/MMX 和 SSE 控制状态。status 的四个 16 位字段依次为 FCW、FSW（TOP 位于
+/// bits 29:27）、物理寄存顺完整的 FTW（每个物理寄存器 `R[i]` 占 2 位）、FOP；
+/// selectors 的低/高 16 位分别为 FCS/FDS。values[i] 为物理寄存器 `R[i]`
+/// （`ST(k)` 对应 `values[(TOP + k) & 7]`）：低 10 字节为 80 位扩展精度值，高 6 字节为 0；
+/// MMX 写入后 `values[i]` 低 8 字节为 `MMi`、bytes 8..10 为 `0xffff`、高 6 字节为 0。
 #[repr(C, align(16))]
 #[derive(
     Clone,
@@ -354,7 +356,9 @@ impl ExecutionConfig {
         if self.isa != EXECUTION_ISA_X64
             || self.nan_mode().is_err()
             || self.round_mode().is_err()
-            || !self.bridge_cache.is_multiple_of(8)
+            || !self
+                .bridge_cache
+                .is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN as u64)
             || bridge_overflow
         {
             return Err(ConfigError::InvalidHeader {
@@ -407,3 +411,34 @@ const _: () = assert!(EXECUTION_SYSCALL_RESUME == EXECUTION_SYSCALL_RESTART + 4)
 const _: () =
     assert!(EXECUTION_CONFIG + core::mem::size_of::<ExecutionConfig>() <= EXECUTION_IMAGE_SIZE);
 const _: () = assert!(EXECUTION_BRIDGE_SLOTS.is_power_of_two());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_requires_page_aligned_bridge_cache() {
+        let mut config = ExecutionConfig::default();
+        assert_eq!(config.validate(), Ok(()));
+
+        config.bridge_cache = EXECUTION_BRIDGE_CACHE_ALIGN as u64;
+        assert_eq!(config.validate(), Ok(()));
+
+        for misaligned in [8, 4096, (EXECUTION_BRIDGE_CACHE_ALIGN as u64) + 8] {
+            config.bridge_cache = misaligned;
+            assert!(
+                matches!(
+                    config.validate(),
+                    Err(ConfigError::InvalidHeader { bridge_cache, .. }) if bridge_cache == misaligned
+                ),
+                "bridge_cache={misaligned:#x} must be rejected"
+            );
+        }
+
+        config.bridge_cache = u64::MAX - (EXECUTION_BRIDGE_CACHE_ALIGN as u64) + 1;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidHeader { .. })
+        ));
+    }
+}

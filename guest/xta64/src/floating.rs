@@ -7,7 +7,33 @@ use asl_abi_shim::ExecutionFloatingPoint;
 use core::cell::Cell;
 
 const TAGS_ALL_EMPTY: u16 = 0xffff;
+const MMX_UPPER_BYTES: u16 = 0xffff;
 const NAN: u64 = 0x7ff0_0000_0000_0000;
+
+/// Box64 的 `emu.fpu_tags` 按逻辑栈顺序 `ST(0)..ST(7)` 存放（推栈左移、弹栈右移），
+/// 而 `ExecutionFloatingPoint.status[47:32]` 按物理寄存器 `R[0]..R[7]` 存放。
+#[inline]
+const fn logical_to_physical_tags(logical: u16, top: u32) -> u16 {
+    logical.rotate_left((top & 7) * 2)
+}
+
+#[inline]
+const fn physical_to_logical_tags(physical: u16, top: u32) -> u16 {
+    physical.rotate_right((top & 7) * 2)
+}
+
+/// MMX 指令在 shim 中置 `TOP = 0`、`FTW = 0x0000` 并向写入槽的 bytes 8..10 写 `0xffff`
+/// （未写槽为 `0x0000`）；真实 x87 绝不会给指数 `0x0000` 或 `0xffff` 标 `TAG_VALID (0)`。
+fn is_mmx_state(top: u32, physical_tags: u16, values: &[[u8; 16]; 8]) -> bool {
+    top == 0
+        && physical_tags == 0
+        && values.iter().any(|value| {
+            matches!(
+                u16::from_ne_bytes([value[8], value[9]]),
+                0 | MMX_UPPER_BYTES
+            )
+        })
+}
 
 // `Cell<bool>` 无析构，const 初始化不注册 TLS 析构器，信号处理器可安全写回。
 thread_local! {
@@ -33,33 +59,43 @@ pub unsafe fn import(
     // SAFETY: 调用方保证 `emu` 指向有效的 x64emu_t；所有读取都是普通字段。
     unsafe {
         let top = (*emu).top & 7;
-        let tags = (*emu).fpu_tags as u16;
+        let logical_tags = (*emu).fpu_tags as u16;
+        let physical_tags = logical_to_physical_tags(logical_tags, top);
         let status = ((*emu).sw.x16 & !0x3800) | ((top as u16) << 11);
         floating.status = (floating.status & 0xffff_0000_0000_0000)
             | (*emu).cw.x16 as u64
             | ((status as u64) << 16)
-            | ((tags as u64) << 32);
+            | ((physical_tags as u64) << 32);
         floating.mxcsr = (*emu).mxcsr.x32;
-        if tags != TAGS_ALL_EMPTY {
-            import_stack(emu, floating);
+        if physical_tags == TAGS_ALL_EMPTY {
+            let mut mmx_or = 0u64;
+            for index in 0..8 {
+                mmx_or |= (*emu).mmx[index].q;
+            }
+            if mmx_or == 0 {
+                if !*values_are_zero {
+                    floating.values = [[0; 16]; 8];
+                    *values_are_zero = true;
+                }
+                return true;
+            }
+            for (index, value) in floating.values.iter_mut().enumerate() {
+                value[..8].copy_from_slice(&(*emu).mmx[index].q.to_ne_bytes());
+                value[8..].fill(0);
+            }
             *values_are_zero = false;
             return false;
         }
-        let mut mmx_or = 0u64;
-        for index in 0..8 {
-            mmx_or |= (*emu).mmx[index].q;
-        }
-        if mmx_or == 0 {
-            if !*values_are_zero {
-                floating.values = [[0; 16]; 8];
-                *values_are_zero = true;
+        if top == 0 && physical_tags == 0 && (*emu).fpu_stack == 0 {
+            for (index, value) in floating.values.iter_mut().enumerate() {
+                value[..8].copy_from_slice(&(*emu).mmx[index].q.to_ne_bytes());
+                value[8..10].copy_from_slice(&MMX_UPPER_BYTES.to_ne_bytes());
+                value[10..].fill(0);
             }
-            return true;
+            *values_are_zero = false;
+            return false;
         }
-        for (index, value) in floating.values.iter_mut().enumerate() {
-            value[..8].copy_from_slice(&(*emu).mmx[index].q.to_ne_bytes());
-            value[8..].fill(0);
-        }
+        import_stack(emu, floating, physical_tags);
         *values_are_zero = false;
         false
     }
@@ -76,52 +112,69 @@ pub unsafe fn export(
 ) {
     // SAFETY: 同 `import`；写入的都是 x64emu_t 的普通字段。
     unsafe {
-        let tags = (floating.status >> 32) as u16;
-        (*emu).top = ((floating.status >> 27) & 7) as u32;
+        let physical_tags = (floating.status >> 32) as u16;
+        let top = ((floating.status >> 27) & 7) as u32;
+        (*emu).top = top;
         (*emu).cw.x16 = floating.status as u16;
         (*emu).sw.x16 = (floating.status >> 16) as u16;
-        (*emu).fpu_tags = tags as u64;
+        (*emu).fpu_tags = u64::from(physical_to_logical_tags(physical_tags, top));
         (*emu).mxcsr.x32 = floating.mxcsr;
-        if tags != TAGS_ALL_EMPTY {
-            export_stack(emu, floating);
-            FPU_LD_DIRTY.set(true);
+        if physical_tags == TAGS_ALL_EMPTY {
+            (*emu).fpu_stack = 0;
+            let mut all_or = 0u64;
+            for value in &floating.values {
+                all_or |= u64::from_ne_bytes(value[..8].try_into().unwrap());
+                all_or |= u64::from_ne_bytes(value[8..].try_into().unwrap());
+            }
+            if let Some(zero) = values_are_zero {
+                *zero = all_or == 0;
+            }
+            if was_zero && all_or == 0 && !FPU_LD_DIRTY.get() {
+                return;
+            }
+            for (index, value) in floating.values.iter().enumerate() {
+                (*emu).mmx[index].q = u64::from_ne_bytes(value[..8].try_into().unwrap());
+                (*emu).fpu_ld[index].uref = 0;
+            }
+            FPU_LD_DIRTY.set(false);
+            return;
+        }
+        if is_mmx_state(top, physical_tags, &floating.values) {
+            (*emu).fpu_stack = 0;
+            for (index, value) in floating.values.iter().enumerate() {
+                let raw = u64::from_ne_bytes(value[..8].try_into().unwrap());
+                (*emu).mmx[index].q = raw;
+                (*emu).x87[index].q = raw;
+                (*emu).fpu_ld[index].uref = 0;
+            }
+            FPU_LD_DIRTY.set(false);
             if let Some(zero) = values_are_zero {
                 *zero = false;
             }
             return;
         }
-        (*emu).fpu_stack = 0;
-        let mut all_or = 0u64;
-        for value in &floating.values {
-            all_or |= u64::from_ne_bytes(value[..8].try_into().unwrap());
-            all_or |= u64::from_ne_bytes(value[8..].try_into().unwrap());
-        }
+        export_stack(emu, floating, physical_tags);
+        FPU_LD_DIRTY.set(true);
         if let Some(zero) = values_are_zero {
-            *zero = all_or == 0;
+            *zero = false;
         }
-        if was_zero && all_or == 0 && !FPU_LD_DIRTY.get() {
-            return;
-        }
-        for (index, value) in floating.values.iter().enumerate() {
-            (*emu).mmx[index].q = u64::from_ne_bytes(value[..8].try_into().unwrap());
-            (*emu).fpu_ld[index].uref = 0;
-        }
-        FPU_LD_DIRTY.set(false);
     }
 }
 
-unsafe fn import_stack(emu: *const x64emu_s, floating: &mut ExecutionFloatingPoint) {
-    // SAFETY: `emu` 有效；栈顶与物理槽的映射与 Box64 的 `Run` 约定一致。
+unsafe fn import_stack(
+    emu: *const x64emu_s,
+    floating: &mut ExecutionFloatingPoint,
+    physical_tags: u16,
+) {
+    // SAFETY: `emu` 有效；`x87[phys]`、`fpu_ld[phys]`、`mmx[phys]` 与 `floating.values[phys]`
+    // 均按物理寄存器 `R[0..7]` 索引。
     unsafe {
-        let top = (*emu).top & 7;
-        let stack = 8 - top as usize;
-        for (index, value) in floating.values.iter_mut().enumerate() {
+        for (physical, value) in floating.values.iter_mut().enumerate() {
             value.fill(0);
-            if index >= stack {
-                value[..8].copy_from_slice(&(*emu).mmx[index].q.to_ne_bytes());
+            if ((physical_tags >> (physical * 2)) & 3) == 3 {
+                value[..8].copy_from_slice(&(*emu).mmx[physical].q.to_ne_bytes());
                 continue;
             }
-            let physical = ((top as usize) + index) & 7;
             let cached = core::ptr::addr_of!((*emu).fpu_ld[physical]);
             let uref = cached_field(cached);
             if uref != 0 && uref == (*emu).x87[physical].q {
@@ -133,23 +186,20 @@ unsafe fn import_stack(emu: *const x64emu_s, floating: &mut ExecutionFloatingPoi
     }
 }
 
-unsafe fn export_stack(emu: *mut x64emu_s, floating: &ExecutionFloatingPoint) {
-    // SAFETY: 同 `import_stack`；只写 x64emu_t 的 x87/MMX 槽。
+unsafe fn export_stack(emu: *mut x64emu_s, floating: &ExecutionFloatingPoint, physical_tags: u16) {
+    // SAFETY: 同 `import_stack`；只写 x64emu_t 的 x87/MMX/fpu_ld 物理槽。
     unsafe {
-        let top = ((floating.status >> 27) & 7) as usize;
-        let tags = (floating.status >> 32) as u16;
         let used = (0..8)
-            .filter(|index| ((tags >> (index * 2)) & 3) != 3)
+            .filter(|physical| ((physical_tags >> (physical * 2)) & 3) != 3)
             .count();
         (*emu).fpu_stack = used as libc::c_int;
-        let stack = 8 - top;
-        for (index, value) in floating.values.iter().enumerate() {
-            if index >= stack {
-                (*emu).mmx[index].q = u64::from_ne_bytes(value[..8].try_into().unwrap());
-                (*emu).fpu_ld[index].uref = 0;
+        for (physical, value) in floating.values.iter().enumerate() {
+            let low = u64::from_ne_bytes(value[..8].try_into().unwrap());
+            (*emu).mmx[physical].q = low;
+            if ((physical_tags >> (physical * 2)) & 3) == 3 {
+                (*emu).fpu_ld[physical].uref = 0;
                 continue;
             }
-            let physical = (top + index) & 7;
             let binary64 = extended_to_double(value);
             (*emu).x87[physical].q = binary64;
             let cached = core::ptr::addr_of_mut!((*emu).fpu_ld[physical]);

@@ -193,7 +193,7 @@ fn expected_conversion(
             }
             ExpectedConversion {
                 low: dwords([singles[0], singles[1], 0, 0]),
-                high: dwords([singles[2], singles[3], 0, 0]),
+                high: dwords([singles[0], singles[1], singles[2], singles[3]]),
                 lower_status,
                 status,
             }
@@ -206,6 +206,7 @@ fn precise_target() -> crate::target::Target {
 }
 
 fn expected_frame(
+    kind: VectorPackedConvert,
     before: &Frame,
     length: usize,
     vex: bool,
@@ -215,9 +216,15 @@ fn expected_frame(
     precise: bool,
 ) -> Frame {
     let mut expected = finish(before, length);
-    expected.q[2] = conversion.low;
-    if vex {
-        expected.q[18] = if wide { conversion.high } else { [0; 16] };
+    if kind == VectorPackedConvert::DoublesToSingles && wide {
+        // 256 位 VCVTPD2PS 把 4 个单精度全部写入 xmm[127:0] 并清零 ymm[255:128]。
+        expected.q[2] = conversion.high;
+        expected.q[18] = [0; 16];
+    } else {
+        expected.q[2] = conversion.low;
+        if vex {
+            expected.q[18] = if wide { conversion.high } else { [0; 16] };
+        }
     }
     if precise {
         expected.mxcsr |= if wide {
@@ -273,6 +280,7 @@ fn conversion_cases(
             cases.push((
                 bytes.clone(),
                 expected_frame(
+                    kind,
                     before,
                     bytes.len(),
                     vex,

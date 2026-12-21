@@ -30,6 +30,7 @@ fn variable_select_and_test_keep_implicit_mask_and_real_memory_sources() {
         Operation::Vector(VectorOp::Test {
             left: 15,
             right: VectorSource::Register(8),
+            sign_width: None,
         })
     );
 }

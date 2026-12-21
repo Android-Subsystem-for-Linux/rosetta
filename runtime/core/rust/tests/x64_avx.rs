@@ -47,7 +47,7 @@ fn vex_three_operand_forms_keep_real_left_and_right_inputs() {
         vex(VectorOp::Shuffle {
             kind: VectorShuffle::Dwords,
             destination: 2,
-            left: 3,
+            left: 2,
             source: VectorSource::Register(3),
             control: 0xe4,
         })
@@ -205,4 +205,165 @@ fn pd2dq_decodes_source_precision_and_truncation() {
             }
         );
     }
+}
+
+#[test]
+fn vex_unary_shuffles_vtest_and_alignment_follow_intel_sdm() {
+    // VPSHUFD / VPSHUFHW / VPSHUFLW / VPERMILPS imm8 / VPERMILPD imm8 内存源操作数均可译码且不要求对齐。
+    for (bytes, wide, expected_kind) in [
+        (
+            &[0xc5, 0xf9, 0x70, 0x13, 0x1b][..],
+            false,
+            VectorShuffle::Dwords,
+        ),
+        (
+            &[0xc5, 0xfd, 0x70, 0x13, 0x1b][..],
+            true,
+            VectorShuffle::Dwords,
+        ),
+        (
+            &[0xc5, 0xfa, 0x70, 0x13, 0x1b][..],
+            false,
+            VectorShuffle::HighWords,
+        ),
+        (
+            &[0xc5, 0xfb, 0x70, 0x13, 0x1b][..],
+            false,
+            VectorShuffle::LowWords,
+        ),
+        (
+            &[0xc4, 0xe3, 0x79, 0x04, 0x13, 0x1b][..],
+            false,
+            VectorShuffle::Dwords,
+        ),
+        (
+            &[0xc4, 0xe3, 0x7d, 0x04, 0x13, 0x1b][..],
+            true,
+            VectorShuffle::Dwords,
+        ),
+        (
+            &[0xc4, 0xe3, 0x79, 0x05, 0x13, 0x01][..],
+            false,
+            VectorShuffle::Qwords,
+        ),
+        (
+            &[0xc4, 0xe3, 0x7d, 0x05, 0x13, 0x09][..],
+            true,
+            VectorShuffle::Qwords,
+        ),
+    ] {
+        assert!(
+            matches!(
+                decode(bytes),
+                Operation::Vex {
+                    operation: VectorOp::Shuffle {
+                        kind,
+                        destination: 2,
+                        left: 2,
+                        source: VectorSource::Memory { aligned: false, .. },
+                        ..
+                    },
+                    wide: actual_wide,
+                } if kind == expected_kind && actual_wide == wide
+            ),
+            "bytes={bytes:02x?}"
+        );
+    }
+
+    // VPTEST / VTESTPS / VTESTPD 区分全位测试与符号位测试。
+    for (opcode, expected_sign) in [
+        (0x17, None),
+        (0x0e, Some(Width::Word)),
+        (0x0f, Some(Width::Double)),
+    ] {
+        for l_bit in [0x79, 0x7d] {
+            let bytes = [0xc4, 0xe2, l_bit, opcode, 0x13];
+            assert!(
+                matches!(
+                    decode(&bytes),
+                    Operation::Vex {
+                        operation: VectorOp::Test {
+                            left: 2,
+                            right: VectorSource::Memory { aligned: false, .. },
+                            sign_width,
+                        },
+                        wide,
+                    } if sign_width == expected_sign && wide == (l_bit == 0x7d)
+                ),
+                "bytes={bytes:02x?}"
+            );
+        }
+    }
+
+    // VEX 算术/浮点/舍入内存操作数不要求对齐，仅 VMOVAPS/VMOVAPD/VMOVDQA/VMOVNT* 要求对齐。
+    assert!(matches!(
+        decode(&[0xc5, 0xf4, 0x58, 0x13]), // vaddps ymm2, ymm1, [rbx]
+        Operation::Vex {
+            operation: VectorOp::FpBinary {
+                right: VectorSource::Memory { aligned: false, .. },
+                ..
+            },
+            wide: true,
+        }
+    ));
+    assert!(matches!(
+        decode(&[0xc5, 0xfc, 0x51, 0x13]), // vsqrtps ymm2, [rbx]
+        Operation::Vex {
+            operation: VectorOp::FpUnary {
+                source: VectorSource::Memory { aligned: false, .. },
+                ..
+            },
+            wide: true,
+        }
+    ));
+    assert!(matches!(
+        decode(&[0xc4, 0xe3, 0x7d, 0x08, 0x13, 0x00]), // vroundps ymm2, [rbx], 0
+        Operation::Vex {
+            operation: VectorOp::Round {
+                source: VectorSource::Memory { aligned: false, .. },
+                ..
+            },
+            wide: true,
+        }
+    ));
+    assert!(matches!(
+        decode(&[0xc5, 0xfc, 0x28, 0x13]), // vmovaps ymm2, [rbx]
+        Operation::VexMemory {
+            aligned: true,
+            wide: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(&[0xc5, 0xfd, 0x6f, 0x13]), // vmovdqa ymm2, [rbx]
+        Operation::VexMemory {
+            aligned: true,
+            wide: true,
+            ..
+        }
+    ));
+
+    // 传统 SSE2 64 位源内存转换/复制（CVTPS2PD/CVTDQ2PD/MOVDDUP）不要求对齐。
+    for bytes in [
+        &[0x0f, 0x5a, 0x13][..],       // cvtps2pd xmm2, [rbx]
+        &[0xf3, 0x0f, 0xe6, 0x13][..], // cvtdq2pd xmm2, [rbx]
+    ] {
+        assert!(
+            matches!(
+                decode(bytes),
+                Operation::Vector(VectorOp::PackedConvert {
+                    source: VectorSource::Memory { aligned: false, .. },
+                    ..
+                })
+            ),
+            "bytes={bytes:02x?}"
+        );
+    }
+    assert!(matches!(
+        decode(&[0xf2, 0x0f, 0x12, 0x13]), // movddup xmm2, [rbx]
+        Operation::Vector(VectorOp::Duplicate {
+            source: VectorSource::Memory { aligned: false, .. },
+            ..
+        })
+    ));
 }

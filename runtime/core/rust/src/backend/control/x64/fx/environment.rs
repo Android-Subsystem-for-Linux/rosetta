@@ -157,7 +157,7 @@ impl Compiler {
         }
         self.load64(17, Frame::X87_SELECTORS);
         if high {
-            dynasm!(self.code; .arch aarch64; and x17, x17, 0xffff_ffff);
+            dynasm!(self.code; .arch aarch64; and x17, x17, 0xffff);
         } else {
             dynasm!(self.code; .arch aarch64; and x17, x17, 0xffff_ffff_ffff_0000);
         }

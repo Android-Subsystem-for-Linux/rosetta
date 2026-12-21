@@ -201,7 +201,9 @@ fn vector_address(vector: &VectorOp) -> Option<Address> {
         VectorOp::PackedConvert { source, .. }
         | VectorOp::Duplicate { source, .. }
         | VectorOp::Broadcast { source, .. }
-        | VectorOp::PermuteWithin { source, .. }
+        | VectorOp::PermuteWithin {
+            indices: source, ..
+        }
         | VectorOp::Permute32 { source, .. }
         | VectorOp::Permute64 { source, .. }
         | VectorOp::Convert { source, .. }
@@ -339,7 +341,8 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
         | Operation::X64CarryBinary { destination, .. }
         | Operation::X64DoubleShift { destination, .. }
         | Operation::X64BitTest { destination, .. }
-        | Operation::X64Movbe { destination, .. } => operand(destination),
+        | Operation::X64Movbe { destination, .. }
+        | Operation::Mmx(MmxOperation::Store { destination, .. }) => operand(destination),
         Operation::X64Xadd {
             destination,
             source,
@@ -432,9 +435,11 @@ pub(super) fn x64_scratch_clobbers(
             kind: BitTestKind::Test,
             ..
         } => CLOBBER_X25,
-        Operation::Vector(vector) => vector_scratch_clobbers(vector, false, fast_nan, fast_round),
+        Operation::Vector(vector) => {
+            vector_scratch_clobbers(vector, false, fused, fast_nan, fast_round)
+        }
         Operation::Vex { operation, wide } => {
-            vector_scratch_clobbers(operation, *wide, fast_nan, fast_round)
+            vector_scratch_clobbers(operation, *wide, fused, fast_nan, fast_round)
         }
         Operation::X64Crc32 { .. }
         | Operation::X64Unary {
@@ -516,6 +521,7 @@ fn binary_scratch_clobbers(
 fn vector_scratch_clobbers(
     vector: &VectorOp,
     wide: bool,
+    fused: bool,
     fast_nan: bool,
     fast_round: X64FastRound,
 ) -> u8 {
@@ -556,7 +562,20 @@ fn vector_scratch_clobbers(
         Round { control, .. } if !f2i => {
             (if control & 8 == 0 { CLOBBER_X25 } else { 0 }) | (if wide { CLOBBER_X26 } else { 0 })
         }
-        Mask { .. } if wide => CLOBBER_X26,
+        Compare { .. } => {
+            if fused {
+                0
+            } else {
+                CLOBBER_X25
+            }
+        }
+        Mask { .. } => {
+            if wide {
+                CLOBBER_BOTH
+            } else {
+                CLOBBER_X26
+            }
+        }
         Test { .. } => both_if_wide,
         ToInteger { .. } | MinMax { .. } | Hash { .. } => CLOBBER_BOTH,
         // 其余向量操作经逐发射器核实仅用 v16..v31 与 x16..x24，不写 x25/x26。

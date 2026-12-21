@@ -21,6 +21,9 @@ impl Compiler {
         else {
             return Ok(());
         };
+        if kind == VectorShuffle::Qwords {
+            return self.shuffle_qwords(destination, source, control);
+        }
         if control == 0xe4 {
             return self.vector_move(destination, source, SimdWidth::Quad);
         }
@@ -58,6 +61,25 @@ impl Compiler {
             self.vector_insert(18, lane, input, from, size);
         }
         self.vector_move(destination, 18, SimdWidth::Quad)
+    }
+
+    fn shuffle_qwords(
+        &mut self,
+        destination: u8,
+        source: u8,
+        control: u8,
+    ) -> Result<(), CompileError> {
+        let (d, s) = (u32::from(destination), u32::from(source));
+        match control & 3 {
+            // DUP Vd.2D, Vn.D[0]
+            0 => self.code.push_u32(0x4e08_0400 | (s << 5) | d),
+            // EXT Vd.16B, Vn.16B, Vn.16B, #8
+            1 => self.vector_ext(destination, source, source, 8),
+            2 => self.vector_move(destination, source, SimdWidth::Quad)?,
+            // DUP Vd.2D, Vn.D[1]
+            _ => self.code.push_u32(0x4e18_0400 | (s << 5) | d),
+        }
+        Ok(())
     }
 
     fn shuffle_dwords(

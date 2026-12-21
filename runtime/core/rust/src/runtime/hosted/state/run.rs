@@ -244,7 +244,7 @@ impl State {
                 | ExitKind::ExecutionCall),
             ) => {
                 if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
-                    Self::execution_park(context.frame_mut())?;
+                    let fault = self.execution_park(context.frame_mut())?.unwrap_or(fault);
                     context.complete(Stop::Fault(fault), &self.control)?;
                     return Ok(None);
                 }
@@ -312,6 +312,10 @@ impl State {
     ) -> io::Result<()> {
         let cid = context.id();
         let frame = context.frame_mut();
+        if let Some(fault) = self.execution_park(frame)? {
+            context.complete(Stop::Fault(fault), &self.control)?;
+            return Ok(());
+        }
         if advance_pc {
             frame.pc = frame.pc.wrapping_add(4);
         }
@@ -325,7 +329,6 @@ impl State {
             frame.gpr[5],
         ];
         self.mark_sentry_write(cid, number, args);
-        Self::execution_park(frame)?;
         context.complete(Stop::Boundary(ExitKind::Syscall), &self.control)
     }
 
@@ -364,7 +367,7 @@ impl State {
                 Some(fault),
             );
         }
-        Self::execution_park(context.frame_mut())?;
+        let fault = self.execution_park(context.frame_mut())?.unwrap_or(fault);
         context.complete(Stop::Fault(fault), &self.control)?;
         Ok(None)
     }

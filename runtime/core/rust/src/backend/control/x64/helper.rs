@@ -31,7 +31,13 @@ impl Compiler {
         instruction: &Instruction,
         id: HelperId,
     ) {
-        let fault = self.x64_fault_label(instruction, ExitKind::X64InvalidOperation);
+        let fault = self.code.new_dynamic_label();
+        self.x87_fault_dispatches.push((
+            fault,
+            instruction.pc,
+            instruction.length,
+            self.active_layout,
+        ));
         let ret = self.code.new_dynamic_label();
         let adr_word = self.offset() / 4;
         dynasm!(self.code; .arch aarch64

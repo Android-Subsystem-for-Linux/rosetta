@@ -67,7 +67,9 @@ fn saved_image(before: &Frame, wide: bool, mut image: [u8; 512]) -> [u8; 512] {
     }
     put(&mut image, 24, &(before.mxcsr as u32).to_le_bytes());
     put(&mut image, 28, &0xffbf_u32.to_le_bytes());
-    for (index, value) in before.x87.iter().enumerate() {
+    let top = ((before.x87_status >> 27) & 7) as usize;
+    for index in 0..8 {
+        let value = &before.x87[(top + index) & 7];
         put(&mut image, 32 + index * 16, &value[..10]);
     }
     for (index, value) in before.q[..16].iter().enumerate() {
@@ -103,8 +105,9 @@ fn restored_frame(before: &Frame, image: &[u8; 512], wide: bool, length: usize) 
         after.x87_selectors = u64::from(u16::from_le_bytes(image[12..14].try_into().unwrap()))
             | (u64::from(u16::from_le_bytes(image[20..22].try_into().unwrap())) << 16);
     }
-    for (index, value) in after.x87.iter_mut().enumerate() {
-        value.copy_from_slice(&image[32 + index * 16..48 + index * 16]);
+    let top = ((after.x87_status >> 27) & 7) as usize;
+    for index in 0..8 {
+        after.x87[(top + index) & 7].copy_from_slice(&image[32 + index * 16..48 + index * 16]);
     }
     for (index, value) in after.q[..16].iter_mut().enumerate() {
         value.copy_from_slice(&image[160 + index * 16..176 + index * 16]);
@@ -277,4 +280,115 @@ fn check_trap_state(before: &Frame, after: &Frame, actual: &Frame) {
     remaining.mxcsr = before.mxcsr;
     remaining.fpcr = before.fpcr;
     assert_eq!(&remaining, before);
+}
+
+#[test]
+fn fxsave_and_fxrstor_rotate_x87_slots_by_nonzero_top_and_clear_old_fds() {
+    for wide in [false, true] {
+        let mut fixture = Fixture::new(CAPACITY);
+        let mut before = input(&fixture);
+        // 设非零 TOP = 5：FXSAVE 槽 0..7 必须保存物理 R[5], R[6], R[7], R[0]..R[4]。
+        before.x87_status = (before.x87_status & !0x3800_0000) | (5 << 27);
+        let initial = [0xcc; 512];
+        fixture.write_bytes(SLOT as usize, &initial);
+        let save_bytes = encoding(false, wide);
+        let save_code = fixture.code(PC, &save_bytes);
+        let mut actual = before.clone();
+        assert_eq!(
+            fixture.execute(&save_code, &mut actual),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        let expected_image = saved_image(&before, wide, initial);
+        assert_eq!(
+            &fixture.bytes()[SLOT as usize..SLOT as usize + 512],
+            &expected_image,
+            "wide={wide}"
+        );
+        // 确认槽 0 确实是物理 R[5]，而非 R[0]。
+        assert_eq!(
+            &fixture.bytes()[SLOT as usize + 32..SLOT as usize + 42],
+            &before.x87[5][..10],
+            "ST(0) must map to physical R[5]"
+        );
+
+        // 恢复时先写入更大的旧 FDS(0x2b33)，验证新 FDS(0x0011) 会清除旧位而非按位或残留。
+        let mut image = expected_image;
+        if !wide {
+            put(&mut image, 20, &0x0011_u16.to_le_bytes());
+            fixture.write_bytes(SLOT as usize, &image);
+        }
+        let restore_bytes = encoding(true, wide);
+        let restore_code = fixture.code(PC, &restore_bytes);
+        let mut target_frame = fixture.state(PC, STACK);
+        target_frame.gpr[3] = SLOT;
+        target_frame.x87_selectors = 0x1b23 | (0x2b33 << 16);
+        let expected_restored = restored_frame(&target_frame, &image, wide, restore_bytes.len());
+        let mut restored = target_frame;
+        assert_eq!(
+            fixture.execute(&restore_code, &mut restored),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(restored, expected_restored, "wide={wide}");
+        assert_eq!(restored.x87[5][..10], before.x87[5][..10]);
+        if !wide {
+            assert_eq!((restored.x87_selectors >> 16) as u16, 0x0011);
+        }
+    }
+
+    // 同样验证 legacy FLDENV 覆盖旧 FDS 时清除旧高 16 位。
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut env = [0u8; 28];
+    env[0..2].copy_from_slice(&0x037f_u16.to_le_bytes());
+    env[4..6].copy_from_slice(&0xffff_u16.to_le_bytes());
+    env[10..12].copy_from_slice(&0x0022_u16.to_le_bytes());
+    env[18..20].copy_from_slice(&0x0011_u16.to_le_bytes());
+    fixture.write_bytes(SLOT as usize, &env);
+    let mut before = input(&fixture);
+    before.x87_selectors = 0xffff | (0xffff << 16);
+    let code = fixture.code(PC, &[0xd9, 0x23]); // fldenv [rbx]
+    let mut actual = before;
+    assert_eq!(
+        fixture.execute(&code, &mut actual),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(actual.x87_selectors, 0x0022 | (0x0011 << 16));
+}
+
+#[test]
+fn fxrstor_fault_mid_restore_preserves_live_xmm_from_earlier_instruction_in_block() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let source = input(&fixture);
+    let image = saved_image(&source, false, [0; 512]);
+    // 把 FXRSTOR 映像放在页尾，使前几个字段/xmm0..xmm7 可读而后续 xmm 跨入 PROT_NONE 故障页。
+    let base = 0x5f00_u64;
+    fixture.write_bytes(base as usize, &image[..256]);
+    fixture
+        .memory
+        .protect(0x6000, 4096, libc::PROT_NONE)
+        .unwrap();
+    // 块内先执行 paddd xmm12, xmm13 改写硬件 v12（Frame.q[12] 保持旧入口值），随后 fxrstor [rbx] 在 xmm10+ 故障。
+    let bytes = [
+        0x66, 0x45, 0x0f, 0xfe, 0xe5, // paddd xmm12, xmm13
+        0x0f, 0xae, 0x0b, // fxrstor [rbx]
+    ];
+    let code = fixture.code(PC, &bytes);
+    let mut before = input(&fixture);
+    before.gpr[3] = base;
+    before.q[12] = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0];
+    before.q[13] = [10, 0, 0, 0, 20, 0, 0, 0, 30, 0, 0, 0, 40, 0, 0, 0];
+    let expected_xmm12 = [11, 0, 0, 0, 22, 0, 0, 0, 33, 0, 0, 0, 44, 0, 0, 0];
+    let mut actual = before;
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("cross-page FXRSTOR did not fault")
+    };
+    fixture
+        .memory
+        .protect(0x6000, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .unwrap();
+    assert_eq!(fault.signal(), libc::SIGSEGV);
+    assert_eq!(actual.pc, PC + 5);
+    assert_eq!(
+        actual.q[12], expected_xmm12,
+        "live xmm12 modified before FXRSTOR must not be clobbered by stale Frame.q[12]"
+    );
 }

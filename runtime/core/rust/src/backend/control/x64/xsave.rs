@@ -16,7 +16,7 @@ impl Compiler {
         wide: bool,
         address: Address,
     ) -> Result<(), CompileError> {
-        self.xsave_mask(instruction)?;
+        self.xsave_mask()?;
         if !self.x64_memory_address_wide(instruction, address, IMAGE_BYTES)? {
             return Ok(());
         }
@@ -47,20 +47,14 @@ impl Compiler {
         Ok(())
     }
 
-    fn xsave_mask(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
+    /// 按 Intel SDM 计算 `RFBM = XCR0 & EDX:EAX`：因 `SUPPORTED_XCR0 = 7` 全部在低 32 位，
+    /// 零扩展 `EAX` 并与 `SUPPORTED_XCR0` 相与即可（忽略 `RAX[63:32]` 与 `EDX` 中未启用位，不触发 `#GP`）。
+    fn xsave_mask(&mut self) -> Result<(), CompileError> {
         let low = self.read(Value::Register(Register::Gpr(0)), 24)?;
-        if low != 24 {
-            dynasm!(self.code; .arch aarch64; mov x24, X(low));
-        }
-        let high = self.read(Value::Register(Register::Gpr(2)), 25)?;
-        if high != 25 {
-            dynasm!(self.code; .arch aarch64; mov x25, X(high));
-        }
-        dynasm!(self.code; .arch aarch64; lsl x25, x25, 32; orr x24, x24, x25);
-        self.constant(25, !SUPPORTED_XCR0);
-        dynasm!(self.code; .arch aarch64; and x25, x24, x25);
-        let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
-        self.zero_condition(25, true, true, fault);
+        dynasm!(self.code; .arch aarch64;
+            mov w24, W(low);
+            and x24, x24, SUPPORTED_XCR0
+        );
         Ok(())
     }
 
@@ -138,7 +132,7 @@ impl Compiler {
 
     fn xsave_restore_ymm(&mut self, instruction: &Instruction) {
         for index in 0..16u8 {
-            self.fx_read_vector(instruction, 576 + u32::from(index) * 16, 16, 0);
+            self.fx_read_vector(instruction, 576 + u32::from(index) * 16, 16);
             self.vector_frame_access(16, 16 + index, false);
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }

@@ -426,3 +426,29 @@ fn atomic_bit_test_completion_replaces_an_existing_cf_patch() {
     expected.deferred = [0; 4];
     assert_eq!(fixture.recover(&layout).unwrap(), expected);
 }
+
+#[test]
+fn complete_mmx_sets_architectural_ffff_exponent_bytes() {
+    let mut fixture = Fixture::new(Isa::X64);
+    fixture.saved.x87_status = 0x037f | (5 << 27) | (0xffff_u64 << 32);
+    fixture.saved.x87[3] = [0x11; 16];
+    fixture.native.q[15] = [
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x99,
+        0x00,
+    ];
+    let layout = Layout {
+        saved_vectors: 1 << 15,
+        complete_mmx: Some(MmxCompletion {
+            destination: Some(3),
+            empty: false,
+        }),
+        ..Layout::default()
+    };
+    let recovered = fixture.recover(&layout).unwrap();
+    assert_eq!((recovered.x87_status >> 27) & 7, 0);
+    assert_eq!((recovered.x87_status >> 32) & 0xffff, 0);
+    let mut expected_slot = [0u8; 16];
+    expected_slot[..8].copy_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
+    expected_slot[8..10].copy_from_slice(&0xffff_u16.to_le_bytes());
+    assert_eq!(recovered.x87[3], expected_slot);
+}

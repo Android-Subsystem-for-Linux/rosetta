@@ -310,7 +310,7 @@ impl X64 {
         Ok(if self.instruction.operand(index).is_memory() {
             VectorSource::Memory {
                 address: self.address(index, true)?,
-                aligned: !self.mmx_present(),
+                aligned: !self.mmx_present() && !self.vector.vex,
             }
         } else {
             VectorSource::Register(self.xmm(index)?)
@@ -336,6 +336,7 @@ impl X64 {
             Opcode::PSHUFD => VectorShuffle::Dwords,
             Opcode::PSHUFLW => VectorShuffle::LowWords,
             Opcode::PSHUFHW => VectorShuffle::HighWords,
+            Opcode::VPERMILPD => VectorShuffle::Qwords,
             Opcode::SHUFPS => VectorShuffle::PackedSingles,
             Opcode::SHUFPD => VectorShuffle::PackedDoubles,
             _ => return Err(self.unsupported()),
@@ -343,14 +344,19 @@ impl X64 {
         let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
             return Err(self.unsupported());
         };
-        let left = if self.vector.vex {
+        let destination = self.xmm(0)?;
+        let left = if self.vector.vex
+            && matches!(
+                kind,
+                VectorShuffle::PackedSingles | VectorShuffle::PackedDoubles
+            ) {
             self.xmm(self.vector.left)?
         } else {
-            self.xmm(0)?
+            destination
         };
         Ok(Operation::Vector(VectorOp::Shuffle {
             kind,
-            destination: self.xmm(0)?,
+            destination,
             left,
             source: self.vector_source(self.vector.right)?,
             control: control as u8,

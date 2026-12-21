@@ -265,18 +265,21 @@ impl MappedStore {
         Ok(())
     }
 
-    /// 调用方持目录 `flock`；批量追加并按需轮换。
+    /// 调用方持目录 `flock`；批量追加并仅在本代容量/条目满时轮换。
     pub(super) fn append_batch(&mut self, batch: &[(u128, u64, Vec<u8>)]) -> io::Result<()> {
         self.sync_writer()?;
         for (exact_key, fast_key, payload) in batch {
-            if !self
+            match self
                 .current
                 .try_append(*exact_key, *fast_key, payload, self.budget)?
             {
-                self.rotate()?;
-                let _ = self
-                    .current
-                    .try_append(*exact_key, *fast_key, payload, self.budget)?;
+                generation::AppendOutcome::Stored | generation::AppendOutcome::BucketFull => {}
+                generation::AppendOutcome::GenerationFull => {
+                    self.rotate()?;
+                    let _ = self
+                        .current
+                        .try_append(*exact_key, *fast_key, payload, self.budget)?;
+                }
             }
         }
         Ok(())

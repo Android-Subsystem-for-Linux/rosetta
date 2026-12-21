@@ -142,17 +142,27 @@ impl Compiler {
             self.vector_predicate_mask(kind, width);
             self.vector_insert_general_lane(20, lane, width, 25);
         }
+        let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
         dynasm!(self.code; .arch aarch64; mov x16, x24);
-        self.vector_fp_invalid(instruction);
-        self.vector_fp_checkpoint(
-            instruction,
-            VectorCompletion::FpResult {
-                destination,
-                source: 20,
-                status: Location::Hardware(16),
-            },
-        );
-        self.vector_fp_status_commit();
+        if self.vector_state.upper_pass {
+            dynasm!(self.code; .arch aarch64; fmov x17, d27; orr x16, x16, x17);
+        }
+        if final_pass {
+            self.vector_fp_invalid(instruction);
+            self.vector_fp_checkpoint(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: 20,
+                    status: Location::Hardware(16),
+                },
+            );
+            if !self.vector_state.wide {
+                self.vector_fp_status_commit();
+            }
+        } else {
+            dynasm!(self.code; .arch aarch64; fmov d27, x16);
+        }
         self.vector_move(destination, 20, SimdWidth::Quad)
     }
 

@@ -258,6 +258,7 @@ impl Layout {
             let slot = &mut result.x87[usize::from(destination)];
             slot.fill(0);
             slot[..8].copy_from_slice(&value[..8]);
+            slot[8..10].copy_from_slice(&0xffff_u16.to_le_bytes());
         }
         Ok(())
     }

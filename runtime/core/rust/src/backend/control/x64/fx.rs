@@ -44,12 +44,13 @@ impl Compiler {
         self.fx_save_pointer(instruction, wide, Frame::X87_IP, 8);
         self.fx_save_pointer(instruction, wide, Frame::X87_DP, 16);
         for index in 0..8u32 {
-            self.load64(16, Frame::X87 + index * 16);
-            self.fx_store(instruction, 32 + index * 16, 8);
+            self.fx_x87_slot_address(index);
             dynasm!(self.code; .arch aarch64;
-                add x17, x28, Frame::X87 + index * 16 + 8;
-                ldrh w16, [x17]
+                ldr x16, [x17];
+                ldrh w18, [x17, 8]
             );
+            self.fx_store(instruction, 32 + index * 16, 8);
+            dynasm!(self.code; .arch aarch64; mov x16, x18);
             self.fx_store(instruction, 40 + index * 16, 2);
         }
     }
@@ -88,19 +89,30 @@ impl Compiler {
         self.fx_restore_pointer(instruction, wide, Frame::X87_IP, 8);
         self.fx_restore_pointer(instruction, wide, Frame::X87_DP, 16);
         for index in 0..8u32 {
-            self.fx_read_vector(instruction, 32 + index * 16, 16, 0);
-            dynasm!(self.code; .arch aarch64;
-                add x17, x28, Frame::X87 + index * 16;
-                str q16, [x17]
-            );
+            self.fx_read_vector(instruction, 32 + index * 16, 16);
+            self.fx_x87_slot_address(index);
+            dynasm!(self.code; .arch aarch64; str q16, [x17]);
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
+    }
+
+    /// 计算逻辑 `ST(logical)` 对应物理槽 `Frame.x87[(TOP + logical) & 7]` 的宿主地址存入 `x17`。
+    fn fx_x87_slot_address(&mut self, logical: u32) {
+        self.load64(17, Frame::X87_STATUS);
+        dynasm!(self.code; .arch aarch64;
+            ubfx x17, x17, 27, 3;
+            add x17, x17, logical;
+            and x17, x17, 7;
+            lsl x17, x17, 4;
+            add x17, x17, Frame::X87;
+            add x17, x28, x17
+        );
     }
 
     pub(in crate::backend) fn fx_restore_sse(&mut self, instruction: &Instruction) {
         self.fx_restore_mxcsr(instruction);
         for index in 0..16u32 {
-            self.fx_read_vector(instruction, 160 + index * 16, index as u8, 1 << index);
+            self.fx_read_vector(instruction, 160 + index * 16, index as u8);
         }
     }
 
@@ -162,7 +174,7 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; lsl x16, x16, 16);
                 self.load64(17, Frame::X87_SELECTORS);
                 dynasm!(self.code; .arch aarch64;
-                    and x17, x17, 0xffff_ffff;
+                    and x17, x17, 0xffff;
                     orr x16, x16, x17
                 );
             }
@@ -194,14 +206,9 @@ impl Compiler {
         instruction: &Instruction,
         offset: u32,
         destination: u8,
-        saved: u32,
     ) {
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
-        let layout = self.layout(Layout {
-            saved_vectors: saved,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.code
             .push_u32(0x3dc0_0000 | (17 << 5) | u32::from(destination));
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);

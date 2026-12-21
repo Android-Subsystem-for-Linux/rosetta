@@ -178,3 +178,45 @@ fn readonly_and_cross_page_reads_complete_without_a_write_probe() {
         }
     }
 }
+
+#[test]
+fn address32_bit_test_wraps_signed_offset_in_32_bits_before_segment_base() {
+    let mut fixture = Fixture::new(CAPACITY);
+    // 67 0f a3 13: bt dword ptr [ebx], edx（32 位地址覆盖）
+    let code = fixture.code(PC, &[0x67, 0x0f, 0xa3, 0x13]);
+    let target_slot = SLOT as usize;
+    fixture.write_bytes(target_slot, &0x0000_0008_u32.to_le_bytes());
+
+    // ebx = (SLOT + 4) + 高 32 位脏值，edx = -32（有符号 -4 字节），结果有效地址须为 SLOT。
+    let mut before = fixture.state(PC, STACK);
+    before.gpr[3] = 0xdead_beef_0000_0000 | (SLOT + 4);
+    before.gpr[2] = (-29i32) as u32 as u64; // floor(-29 / 32) = -1 -> -4 字节，bit = 3
+    before.flags = 0x202;
+    let mut actual = before;
+    assert_eq!(
+        fixture.execute(&code, &mut actual),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    actual.materialize_flags().unwrap();
+    assert_eq!(actual.flags & 1, 1, "bit 3 at SLOT must be 1");
+
+    // 32 位回绕：fs_base = 0x2000，ebx = 0xffff_fffc，edx = +32（+4 字节 -> 32 位回绕到 0，最终访问 fs_base+0）。
+    let fs_code = fixture.code(PC, &[0x64, 0x67, 0x0f, 0xa3, 0x13]);
+    fixture.write_bytes(0x2000, &0x0000_0001_u32.to_le_bytes());
+    let mut before = fixture.state(PC, STACK);
+    before.tls[2] = 0x2000;
+    before.gpr[3] = 0xffff_fffc;
+    before.gpr[2] = 32;
+    before.flags = 0x202;
+    let mut actual = before;
+    assert_eq!(
+        fixture.execute(&fs_code, &mut actual),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    actual.materialize_flags().unwrap();
+    assert_eq!(
+        actual.flags & 1,
+        1,
+        "32-bit wrap (0xffff_fffc + 4 == 0) + fs_base(0x2000) must read bit 0 = 1"
+    );
+}

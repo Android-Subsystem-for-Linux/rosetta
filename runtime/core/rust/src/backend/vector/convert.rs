@@ -145,7 +145,9 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; orr x24, x24, x23);
             }
             dynasm!(self.code; .arch aarch64; mov x16, x24);
-            self.vector_fp_invalid(instruction);
+            if final_pass {
+                self.vector_fp_invalid(instruction);
+            }
         }
         self.vector_fp_environment();
         if float_to_float {
@@ -159,8 +161,8 @@ impl Compiler {
         if self.vector_state.upper_pass {
             dynasm!(self.code; .arch aarch64; orr x16, x16, x26);
         }
-        self.vector_fp_faults(instruction);
         if final_pass {
+            self.vector_fp_faults(instruction);
             if !self.vector_state.wide {
                 self.recovery_base.fpcr = None;
                 self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
@@ -348,19 +350,22 @@ impl Compiler {
                 fmov s19, w26
             );
         }
-        dynasm!(self.code; .arch aarch64; fmov w16, s19);
-        self.vector_fp_invalid(instruction);
-        self.vector_fp_inexact(instruction);
-        self.vector_fp_checkpoint(
-            instruction,
-            VectorCompletion::FpResult {
-                destination,
-                source: 20,
-                status: Location::Hardware(16),
-            },
-        );
-        if !self.vector_state.wide {
-            self.vector_fp_status_commit();
+        let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
+        if final_pass {
+            dynasm!(self.code; .arch aarch64; fmov w16, s19);
+            self.vector_fp_invalid(instruction);
+            self.vector_fp_inexact(instruction);
+            self.vector_fp_checkpoint(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: 20,
+                    status: Location::Hardware(16),
+                },
+            );
+            if !self.vector_state.wide {
+                self.vector_fp_status_commit();
+            }
         }
         self.vector_move(destination, 20, SimdWidth::Quad)
     }
@@ -416,10 +421,6 @@ impl Compiler {
         destination: u8,
         source: u8,
     ) -> Result<(), CompileError> {
-        if self.vector_state.wide && self.vector_state.upper_pass {
-            // vector_upper_finish 会把 x16 并入 MXCSR；快速路径不提交标志。
-            dynasm!(self.code; .arch aarch64; mov x16, xzr);
-        }
         self.vector_move(destination, source, SimdWidth::Quad)?;
         self.vector_fp_commit(instruction);
         Ok(())

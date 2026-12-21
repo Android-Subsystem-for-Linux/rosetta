@@ -603,3 +603,52 @@ fn promote_passes_compressed_payload_byte_for_byte() {
         payload_gen1.as_slice()
     );
 }
+
+#[test]
+fn bucket_probe_collision_does_not_trigger_generation_rotation() {
+    let directory = Directory::new();
+    let target = target();
+    let budget = Budget {
+        bytes: Budget::DEFAULT.bytes,
+        packages: 512,
+    };
+    let cache = Cache::start_with(target, directory.path(), budget).unwrap();
+
+    // 先写入一个不同前缀的常规块，确认它不会因另一个桶的 64 探测碰撞而被轮换淘汰。
+    let unrelated = artifact(0x1000, 0x9100_0400);
+    cache.store_artifact(unrelated.clone());
+
+    // 构造 66 个共享完全相同前 16 字节（相同 fast_key）但第 5 条指令不同的块，迫使单桶探测溢出。
+    let mut colliding = Vec::with_capacity(66);
+    for index in 0..66u32 {
+        let mut words = vec![0xd503_201fu32; 4];
+        words.push(0x9100_0000 | ((index + 1) << 10));
+        words.push(0xd65f_03c0);
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let pkg = Compiler::compile(Source::new(Isa::A64, 0x2000, bytes).unwrap(), target).unwrap();
+        colliding.push(pkg);
+    }
+    let shared_fast_key = Cache::fast_key_for_source(colliding[0].entry(), colliding[0].source());
+    for pkg in &colliding {
+        assert_eq!(
+            Cache::fast_key_for_source(pkg.entry(), pkg.source()),
+            shared_fast_key
+        );
+        cache.store_artifact(pkg.clone());
+    }
+    cache.flush();
+
+    // 不得触发第 2 代轮换；常规块和前 64 个碰撞块仍全部保留在第 1 代中。
+    assert!(
+        !Generation::path(&directory.group(target), 2, "data").exists(),
+        "64-probe bucket collision must not rotate the generation"
+    );
+    assert!(hit(&cache, &unrelated).is_some());
+    assert_eq!(
+        colliding
+            .iter()
+            .filter(|pkg| hit(&cache, pkg).is_some())
+            .count(),
+        64
+    );
+}

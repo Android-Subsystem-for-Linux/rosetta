@@ -6,6 +6,7 @@ use super::*;
 fn set_mm(frame: &mut Frame, index: usize, value: u64) {
     frame.x87[index].fill(0);
     frame.x87[index][..8].copy_from_slice(&value.to_le_bytes());
+    frame.x87[index][8..10].copy_from_slice(&0xffff_u16.to_le_bytes());
 }
 
 fn execute(fixture: &mut Fixture, bytes: &[u8], before: &Frame) -> Frame {
@@ -201,4 +202,18 @@ fn movq_memory_load_and_store_keep_exact_eight_byte_contract() {
     let expected = after(&before, 3, false);
     assert_eq!(actual, expected);
     assert_eq!(fixture.read(SLOT + 1), replacement);
+}
+
+#[test]
+fn mmx_writes_set_architectural_ffff_upper_bytes_on_destination_slot() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut before = state(&fixture);
+    before.x87[0] = [0x11; 16];
+    before.x87[2] = [0x22; 16];
+    before.gpr[0] = 0x0123_4567_89ab_cdef;
+    let actual = execute(&mut fixture, &[0x48, 0x0f, 0x6e, 0xc0], &before);
+    assert_eq!(&actual.x87[0][..8], &before.gpr[0].to_le_bytes());
+    assert_eq!(&actual.x87[0][8..10], &0xffff_u16.to_le_bytes());
+    assert_eq!(&actual.x87[0][10..], &[0; 6]);
+    assert_eq!(actual.x87[2], [0x22; 16]);
 }

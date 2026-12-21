@@ -358,7 +358,8 @@ impl Compiler {
             self.code.push_u32(0x9e66_0000 | (15 << 5) | 23);
             let offset = Frame::X87 + u32::from(destination) * 16;
             self.store64(23, offset);
-            self.store64(31, offset + 8);
+            self.constant(23, 0xffff);
+            self.store64(23, offset + 8);
             let offset = Frame::Q + 15 * 16;
             self.code
                 .push_u32(0x3dc0_0000 | ((offset / 16) << 10) | (28 << 5) | 15);

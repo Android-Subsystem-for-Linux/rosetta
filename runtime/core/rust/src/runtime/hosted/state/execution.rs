@@ -156,9 +156,21 @@ impl State {
     }
 
     /// Context 交回 Sentry 前调用：Sentry 只保留 A64 架构现场。
-    pub(super) fn execution_park(frame: &mut Frame) -> io::Result<()> {
-        // SAFETY: 与 execution_transition 相同。
-        unsafe { Gate::park(frame) }
+    /// 监视页写故障原地解除并重试；真实未映射/不可写栈页转为 guest `SIGSEGV`，不终止执行线程。
+    pub(super) fn execution_park(&self, frame: &mut Frame) -> io::Result<Option<ExecutionFault>> {
+        loop {
+            // SAFETY: 与 execution_transition 相同。
+            let Err(error) = (unsafe { Gate::park(frame) }) else {
+                return Ok(None);
+            };
+            let Some(access) = Self::access(&error) else {
+                return Err(error);
+            };
+            if access.write && self.code_write_page(access.address)?.is_some() {
+                continue;
+            }
+            return self.execution_access_fault(access).map(Some);
+        }
     }
 
     pub(super) fn execution_boundary(stop: Stop) -> Option<ExecutionEvent> {

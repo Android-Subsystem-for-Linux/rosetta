@@ -119,6 +119,7 @@ impl VectorOp {
             | Self::Test {
                 left: a,
                 right: source,
+                ..
             } => Some(vector_bit(a)? | source_mask(source)?),
             Self::Permute32 {
                 destination: a,
@@ -127,8 +128,8 @@ impl VectorOp {
             }
             | Self::PermuteWithin {
                 destination: a,
-                indices: b,
-                source,
+                source: b,
+                indices: source,
                 ..
             }
             | Self::Permute128 {

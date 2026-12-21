@@ -16,6 +16,7 @@ pub(in crate::backend) struct VectorState {
     commit_fp_status: bool,
     commit_flags: bool,
     commit_gpr: Option<u8>,
+    narrow_destination: bool,
     instruction_pc: u64,
     next_pc: u64,
     clear_destination: Option<u8>,
@@ -48,7 +49,12 @@ impl VectorState {
         }
     }
 
-    fn wide(instruction: &Instruction, operation: VectorOp) -> Result<Self, CompileError> {
+    fn wide(
+        instruction: &Instruction,
+        operation: VectorOp,
+        fast_nan: bool,
+        fast_round: crate::target::X64FastRound,
+    ) -> Result<Self, CompileError> {
         if !wide_supported(operation) {
             return Err(CompileError::Unsupported("256-bit vector operation"));
         }
@@ -76,7 +82,11 @@ impl VectorState {
             {
                 8
             }
-            VectorOp::Broadcast { .. } => 0,
+            VectorOp::Broadcast { .. }
+            | VectorOp::Shift {
+                count: VectorCount::Source(_),
+                ..
+            } => 0,
             _ => 16,
         };
         let preserve = match operation {
@@ -95,16 +105,38 @@ impl VectorState {
             } => 1 << source,
             _ => 0,
         };
+        let commit_fp_status = match operation {
+            VectorOp::PackedConvert { kind, .. } => match kind {
+                VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DwordsToDoubles => {
+                    !fast_round.integer_to_float()
+                }
+                VectorPackedConvert::SinglesToDoubles => !fast_nan,
+                VectorPackedConvert::DoublesToSingles => {
+                    !(fast_nan && fast_round.float_to_integer())
+                }
+            },
+            VectorOp::ToPackedInteger { .. } | VectorOp::Round { .. } => {
+                !fast_round.float_to_integer()
+            }
+            VectorOp::FpBinary { .. } | VectorOp::Predicate { .. } => !fast_nan,
+            VectorOp::FpUnary { kind, .. } => kind != VectorFpUnary::Reciprocal && !fast_nan,
+            _ => false,
+        };
+        let narrow_destination = matches!(
+            operation,
+            VectorOp::PackedConvert {
+                kind: VectorPackedConvert::DoublesToSingles,
+                ..
+            } | VectorOp::ToPackedInteger {
+                from: Width::Double,
+                ..
+            }
+        );
         Ok(Self {
             wide: true,
             upper_pass: false,
             commit: false,
-            commit_fp_status: matches!(
-                operation,
-                VectorOp::PackedConvert { .. }
-                    | VectorOp::ToPackedInteger { .. }
-                    | VectorOp::Round { .. }
-            ),
+            commit_fp_status,
             commit_flags: matches!(operation, VectorOp::Test { .. }),
             commit_gpr: match operation {
                 VectorOp::Mask {
@@ -113,6 +145,7 @@ impl VectorState {
                 } => Some(destination),
                 _ => None,
             },
+            narrow_destination,
             instruction_pc: instruction.pc,
             next_pc: instruction.next_pc(),
             clear_destination: None,
@@ -172,8 +205,17 @@ impl Compiler {
         wide: bool,
     ) -> Result<(), CompileError> {
         if wide {
-            self.vector_state = VectorState::wide(instruction, operation)?;
+            self.vector_state = VectorState::wide(
+                instruction,
+                operation,
+                self.x64_fast_nan,
+                self.x64_fast_round,
+            )?;
             let used = self.vector_state.used;
+            // 先把活跃的硬件 v0..v15 溢出到 Frame.q[index]，确保后续 preserve 读取与故障恢复读取最新值。
+            for index in vector_indices(used) {
+                self.vector_frame_access(index, index, false);
+            }
             self.recovery_base.saved_vectors |= used;
             self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
@@ -194,7 +236,7 @@ impl Compiler {
                         destination,
                         left,
                         right,
-                    } => VectorOp::Binary {
+                    } if width != Width::Half => VectorOp::Binary {
                         kind: VectorBinary::BlendImmediate {
                             width,
                             control: control >> (128 / width.bits()),
@@ -202,6 +244,19 @@ impl Compiler {
                         destination,
                         left,
                         right,
+                    },
+                    VectorOp::Shuffle {
+                        kind: kind @ (VectorShuffle::PackedDoubles | VectorShuffle::Qwords),
+                        destination,
+                        left,
+                        source,
+                        control,
+                    } => VectorOp::Shuffle {
+                        kind,
+                        destination,
+                        left,
+                        source,
+                        control: control >> 2,
                     },
                     other => other,
                 };
@@ -240,7 +295,13 @@ impl Compiler {
         let used = self.vector_state.used;
         if let Some(destination) = self.vector_state.destination {
             let slot = self.vector_state.destination_slot;
-            self.vector_move(24 + slot, destination, SimdWidth::Quad)?;
+            if self.vector_state.narrow_destination {
+                // VCVTPD2PS/VCVTPD2DQ/VCVTTPD2DQ 256 位输出落在 xmm[127:0]（高 2 lane 在 [127:64]）并清零 ymm[255:128]。
+                self.vector_insert(28 + slot, 1, destination, 0, 3);
+                self.vector_zero(u32::from(24 + slot));
+            } else {
+                self.vector_move(24 + slot, destination, SimdWidth::Quad)?;
+            }
         }
         for (slot, index) in vector_indices(used).enumerate() {
             self.vector_move(index, 28 + slot as u8, SimdWidth::Quad)?;
@@ -249,9 +310,6 @@ impl Compiler {
         self.recovery_base.fpcr = None;
         self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
         self.vector_state.commit = true;
-        if self.vector_state.commit_fp_status {
-            self.vector_fp_status_commit();
-        }
         if self.vector_state.commit_flags {
             self.vector_commit_flags(instruction);
         }
@@ -264,11 +322,18 @@ impl Compiler {
                 complete_vector: Some(Box::new(VectorCompletion::FpResult {
                     destination: 16 + destination,
                     source,
-                    status: Location::Constant(0),
+                    status: if self.vector_state.commit_fp_status {
+                        Location::Hardware(16)
+                    } else {
+                        Location::Constant(0)
+                    },
                 })),
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+            if self.vector_state.commit_fp_status {
+                self.vector_fp_status_commit();
+            }
             self.vector_frame_access(source, 16 + destination, false);
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -314,6 +379,9 @@ impl Compiler {
         };
         if wide {
             let used = self.vector_state.used;
+            for index in vector_indices(used) {
+                self.vector_frame_access(index, index, false);
+            }
             self.recovery_base.saved_vectors |= used;
             self.recovery_base_id = self.raw_layout(self.recovery_base.clone());
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);

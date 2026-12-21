@@ -71,22 +71,50 @@ impl Compiler {
 
     fn x87_wait(&mut self, instruction: &Instruction) {
         self.load64(16, Frame::X87_STATUS);
-        dynasm!(self.code; .arch aarch64; bic x16, x16, x16, LSL 16; ubfx x16, x16, 16, 6);
-        let ready = self.code.new_dynamic_label();
-        self.zero_condition(16, false, false, ready);
+        self.x87_dispatch_fault_bits(instruction.pc, instruction.length, 16, false);
+    }
+
+    /// 按 Linux `#MF` `si_code` 优先级检查未屏蔽 x87 异常位（`status_reg` 含 `Frame::X87_STATUS`）。
+    /// `must_fault` 为 true 时，最后一个候选直接无条件跳转（避免冷分派桩落空）。
+    #[expect(
+        clippy::useless_conversion,
+        reason = "dynasm dynamic register operands generate conversions"
+    )]
+    pub(in crate::backend::control::x64) fn x87_dispatch_fault_bits(
+        &mut self,
+        pc: u64,
+        length: u8,
+        status_reg: u8,
+        must_fault: bool,
+    ) {
+        dynasm!(self.code; .arch aarch64;
+            bic x16, X(status_reg), X(status_reg), LSL 16;
+            ubfx x16, x16, 16, 6
+        );
+        let ready = (!must_fault).then(|| self.code.new_dynamic_label());
+        if let Some(ready) = ready {
+            self.zero_condition(16, false, false, ready);
+        }
         // Linux #MF si_code 优先级。非规格化输入与下溢共用 FPE_FLTUND。
-        for (bit, kind) in [
+        let priority = [
             (0, ExitKind::X64InvalidOperation),
             (2, ExitKind::X64DivideByZero),
             (3, ExitKind::X64Overflow),
             (1, ExitKind::X64Underflow),
             (4, ExitKind::X64Underflow),
             (5, ExitKind::X64InexactResult),
-        ] {
-            let fault = self.x64_fault_label(instruction, kind);
-            self.x64_bit_condition(16, bit, true, fault);
+        ];
+        for (index, (bit, kind)) in priority.into_iter().enumerate() {
+            let fault = self.x64_fault_label_at(pc, length, kind);
+            if must_fault && index + 1 == priority.len() {
+                dynasm!(self.code; .arch aarch64; b =>fault);
+            } else {
+                self.x64_bit_condition(16, bit, true, fault);
+            }
         }
-        self.code.dynamic_label(ready);
+        if let Some(ready) = ready {
+            self.code.dynamic_label(ready);
+        }
     }
 
     fn x87_capture_source(

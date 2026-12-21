@@ -197,3 +197,71 @@ fn fwait_delivers_pending_unmasked_x87_exceptions_at_its_rip() {
         assert_eq!(actual, before);
     }
 }
+
+#[test]
+fn unmasked_x87_helper_faults_report_exact_si_code() {
+    let mut fixture = Fixture::new(CAPACITY);
+    // 1. FDIV 1.0 / 0.0 未屏蔽 ZE -> FPE_FLTDIV。
+    let mut before = input(&fixture);
+    before.x87_status &= !(1 << 2);
+    set_slot(&mut before, 0, 0x8000_0000_0000_0000, 0x3fff, 0);
+    set_slot(&mut before, 1, 0, 0, 1);
+    let code = fixture.code(before.pc, &[0xd8, 0xf1]);
+    let mut actual = before.clone();
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("unmasked x87 divide-by-zero did not fault")
+    };
+    assert_eq!(
+        (fault.signal(), fault.code()),
+        (libc::SIGFPE, FPE_FLTDIV as i32)
+    );
+    assert_eq!(actual.exit, ExitKind::X64DivideByZero.encode(2));
+
+    // 2. FMUL 2^10000 * 2^10000 未屏蔽 OE -> FPE_FLTOVF。
+    let mut before = input(&fixture);
+    before.x87_status &= !(1 << 3);
+    set_slot(&mut before, 0, 0x8000_0000_0000_0000, 0x3fff + 10000, 0);
+    set_slot(&mut before, 1, 0x8000_0000_0000_0000, 0x3fff + 10000, 0);
+    let code = fixture.code(before.pc, &[0xd8, 0xc9]);
+    let mut actual = before.clone();
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("unmasked x87 overflow did not fault")
+    };
+    assert_eq!(
+        (fault.signal(), fault.code()),
+        (libc::SIGFPE, FPE_FLTOVF as i32)
+    );
+    assert_eq!(actual.exit, ExitKind::X64Overflow.encode(2));
+
+    // 3. FMUL 2^-10000 * 2^-10000 未屏蔽 UE -> FPE_FLTUND。
+    let mut before = input(&fixture);
+    before.x87_status &= !(1 << 4);
+    set_slot(&mut before, 0, 0x8000_0000_0000_0000, 0x3fff - 10000, 0);
+    set_slot(&mut before, 1, 0x8000_0000_0000_0000, 0x3fff - 10000, 0);
+    let code = fixture.code(before.pc, &[0xd8, 0xc9]);
+    let mut actual = before.clone();
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("unmasked x87 underflow did not fault")
+    };
+    assert_eq!(
+        (fault.signal(), fault.code()),
+        (libc::SIGFPE, FPE_FLTUND as i32)
+    );
+    assert_eq!(actual.exit, ExitKind::X64Underflow.encode(2));
+
+    // 4. FDIV 1.0 / 3.0 未屏蔽 PE -> FPE_FLTRES。
+    let mut before = input(&fixture);
+    before.x87_status &= !(1 << 5);
+    set_slot(&mut before, 0, 0x8000_0000_0000_0000, 0x3fff, 0);
+    set_slot(&mut before, 1, 0xc000_0000_0000_0000, 0x4000, 0);
+    let code = fixture.code(before.pc, &[0xd8, 0xf1]);
+    let mut actual = before.clone();
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("unmasked x87 inexact did not fault")
+    };
+    assert_eq!(
+        (fault.signal(), fault.code()),
+        (libc::SIGFPE, FPE_FLTRES as i32)
+    );
+    assert_eq!(actual.exit, ExitKind::X64InexactResult.encode(2));
+}

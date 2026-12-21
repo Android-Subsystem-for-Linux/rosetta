@@ -29,10 +29,23 @@ impl Compiler {
                         "byte shift requires an immediate",
                     ));
                 };
-                let Some(count) =
-                    self.load_vector_source(instruction, count, SimdWidth::Quad, true)?
-                else {
-                    return Ok(());
+                // 256 位 VPSLL*/VPSRL*/VPSRA* 上下半部共享同一份低 64 位移位计数（xmm[63:0] 或 [mem]）。
+                // vector_vex 入场已将源寄存器溢出到 Frame.q[reg]，即使 dst == count 也保留原始低半部。
+                let count = match count {
+                    VectorSource::Register(reg)
+                        if self.vector_state.wide && self.vector_state.upper_pass =>
+                    {
+                        self.vector_frame_access(16, reg, true);
+                        16
+                    }
+                    other => {
+                        let Some(loaded) =
+                            self.load_vector_source(instruction, other, SimdWidth::Quad, true)?
+                        else {
+                            return Ok(());
+                        };
+                        loaded
+                    }
                 };
                 self.vector_shift_register(direction, width, left, destination, count);
             }

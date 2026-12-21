@@ -236,6 +236,7 @@ impl Compiler {
         instruction: &Instruction,
         left: u8,
         right: VectorSource,
+        sign_width: Option<Width>,
     ) -> Result<(), CompileError> {
         let Some(right) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
         else {
@@ -243,6 +244,18 @@ impl Compiler {
         };
         self.vector_three_registers(0x4e20_1c00, 17, left, right);
         self.vector_three_registers(0x4e60_1c00, 18, right, left);
+        match sign_width {
+            Some(Width::Word) => dynasm!(self.code; .arch aarch64
+                ; ushr v17.s4, v17.s4, 31
+                ; ushr v18.s4, v18.s4, 31
+            ),
+            Some(Width::Double) => dynasm!(self.code; .arch aarch64
+                ; ushr v17.d2, v17.d2, 63
+                ; ushr v18.d2, v18.d2, 63
+            ),
+            None => {}
+            Some(_) => return Err(CompileError::Unsupported("vector test sign width")),
+        }
         self.vector_test_zero(17, 23);
         self.vector_test_zero(18, 24);
         if self.vector_state.wide && !self.vector_state.upper_pass {

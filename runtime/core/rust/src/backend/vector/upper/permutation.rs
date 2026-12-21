@@ -15,10 +15,10 @@ impl Compiler {
         match operation {
             VectorOp::PermuteWithin {
                 destination,
-                indices,
                 source,
+                indices,
                 width,
-            } => self.vector_permute_within(destination, indices, source, width, instruction)?,
+            } => self.vector_permute_within(destination, source, indices, width, instruction)?,
             VectorOp::Permute32 {
                 destination,
                 indices,
@@ -63,8 +63,8 @@ impl Compiler {
     fn vector_permute_within(
         &mut self,
         destination: u8,
-        indices: u8,
-        source: VectorSource,
+        source: u8,
+        indices: VectorSource,
         width: Width,
         instruction: &Instruction,
     ) -> Result<(), CompileError> {
@@ -102,8 +102,13 @@ impl Compiler {
         }
         for half in 0..if self.vector_state.wide { 2 } else { 1 } {
             let upper = half != 0;
-            self.vector_half_from_source(16, source, upper, instruction)?;
-            self.vector_frame_access(17, if upper { 16 + indices } else { indices }, true);
+            // 先装索引（vector_half_from_source 内存加载会经 v16 中转），再装源半部到 v16。
+            self.vector_half_from_source(17, indices, upper, instruction)?;
+            if upper {
+                self.vector_frame_access(16, 16 + source, true);
+            } else {
+                self.vector_move(16, source, SimdWidth::Quad)?;
+            }
             dynasm!(self.code
                 ; .arch aarch64
                 ; and V(17).B16, V(17).B16, V(20).B16
@@ -149,8 +154,12 @@ impl Compiler {
             ; dup V(22).S4, w17
             ; movi V(20).S4, 7
         );
-        for (control, slot) in [(18, indices), (19, 16 + indices)] {
-            self.vector_frame_access(control, slot, true);
+        for (control, upper) in [(18, false), (19, true)] {
+            if upper {
+                self.vector_frame_access(control, 16 + indices, true);
+            } else {
+                self.vector_move(control, indices, SimdWidth::Quad)?;
+            }
             dynasm!(self.code
                 ; .arch aarch64
                 ; and V(control).B16, V(control).B16, V(20).B16
@@ -211,11 +220,11 @@ impl Compiler {
             return Ok(());
         }
         if control & 2 == 0 {
-            self.vector_frame_access(
-                destination,
-                if control & 1 != 0 { 16 + left } else { left },
-                true,
-            );
+            if control & 1 != 0 {
+                self.vector_frame_access(destination, 16 + left, true);
+            } else {
+                self.vector_move(destination, left, SimdWidth::Quad)?;
+            }
             return Ok(());
         }
         self.vector_half_from_source(destination, right, control & 1 != 0, instruction)
@@ -232,9 +241,11 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         if (control & 1 != 0) == upper {
             self.vector_half_from_source(destination, source, false, instruction)
-        } else {
-            self.vector_frame_access(destination, if upper { 16 + left } else { left }, true);
+        } else if upper {
+            self.vector_frame_access(destination, 16 + left, true);
             Ok(())
+        } else {
+            self.vector_move(destination, left, SimdWidth::Quad)
         }
     }
 
@@ -247,12 +258,12 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         match source {
             VectorSource::Register(register) => {
-                self.vector_frame_access(
-                    destination,
-                    if high { 16 + register } else { register },
-                    true,
-                );
-                Ok(())
+                if high {
+                    self.vector_frame_access(destination, 16 + register, true);
+                    Ok(())
+                } else {
+                    self.vector_move(destination, register, SimdWidth::Quad)
+                }
             }
             VectorSource::Memory { mut address, .. } => {
                 if high {

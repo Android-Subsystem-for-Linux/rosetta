@@ -20,9 +20,16 @@ impl X64 {
     }
 
     pub(in crate::frontend::x64) fn vector_test(&self) -> Result<Operation, DecodeError> {
+        let sign_width = match self.vector.opcode {
+            Opcode::PTEST => None,
+            Opcode::VTESTPS => Some(Width::Word),
+            Opcode::VTESTPD => Some(Width::Double),
+            _ => return Err(self.unsupported()),
+        };
         Ok(Operation::Vector(VectorOp::Test {
             left: self.xmm(0)?,
             right: self.vector_source(self.vector.right)?,
+            sign_width,
         }))
     }
 
