@@ -31,10 +31,10 @@
 bazel build --config=rbe //tests/bench/cpu:all
 ```
 
-shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tools/device -- hosted ...` 相同（见 [tools/device](../../../tools/device/src/asl_device/runtime/hosted.py)）：peer 由 `//runtime/core/rust:hosted_peer`（`android_release`）产出，驱动由 `//tests/hosted/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建（自嵌入 `//guest:core_erofs`）。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
+shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `bazel run --config=local //tests/device -- hosted ...` 相同（见 [tests/device](../../../tests/device/src/asl_device/runtime/hosted.py)）：peer 由 `//runtime/core/rust:hosted_peer`（`android_release`）产出，驱动由 `//tests/hosted/hosted-tests:hosted_probe` 按 `android/arm64`、CGO 构建（自嵌入 `//guest:core_erofs`）。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
 
 ```sh
-bazel run --config=rbe_run //tools/device -- cpubench --serial <真机序列号> --mask c0 \
+bazel run --config=rbe_run //tests/device -- cpubench --serial <真机序列号> --mask c0 \
   --driver <目录>/hosted-probe --peer current=<冻结的 hosted_peer>
 ```
 

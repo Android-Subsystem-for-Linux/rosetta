@@ -169,7 +169,7 @@ class DeviceContext:
         resolved = self.launcher.data_paths.get(key, "")
         if not resolved:
             raise RuntimeError(
-                f"runfile key {key!r} is empty; invoke via `bazel run //tools/device -- ...`"
+                f"runfile key {key!r} is empty; invoke via `bazel run //tests/device -- ...`"
             )
         return resolved
 

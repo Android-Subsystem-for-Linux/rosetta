@@ -37,10 +37,10 @@ flowchart TB
 
 ```sh
 # 只求值并查看完整上游清单，不连接设备
-bazel run //tools/device -- box64 --list
+bazel run //tests/device -- box64 --list
 
 # 每项独立容器，顺序执行完整 34 项；不安装 APK
-bazel run //tools/device -- box64 --serial <设备序列号>
+bazel run //tests/device -- box64 --serial <设备序列号>
 ```
 
 结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `--report <新目录>` 指定。`manifest.json` 保存上游清单与环境变量，`logs/<测试名>/` 保存实际 OCI 配置及原始 `stdout`/`stderr`，`summary.json` 汇总每项结果：只有退出码为 0、stdout 逐字节匹配参考输出且 `runsc list --quiet` 不再返回对应容器 ID 的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。

@@ -26,7 +26,7 @@ wheels = [
 [[package]]
 name = "asl-device"
 version = "0.1.0"
-source = { virtual = "tools/device" }
+source = { virtual = "tests/device" }
 dependencies = [
     { name = "asl-devtools-common" },
     { name = "click" },

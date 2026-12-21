@@ -215,7 +215,7 @@ rust_test(
 # Runs the in-process ARM64 DBT execution, SHC3 persistent cache, and memory/file tests under
 # prebuilt static qemu-aarch64 on Linux x86_64 / RBE. Tests requiring subprocess self-reexec,
 # process_vm_readv (ENOSYS in qemu-user), ptrace, seccomp, or real EL0 cache/LSE hardware
-# remain covered on real Android ARM64 devices (`tools/device -- shim`).
+# remain covered on real Android ARM64 devices (`tests/device -- shim`).
 qemu_aarch64_test(
     name = "shim_qemu_test",
     size = "medium",
@@ -321,7 +321,7 @@ rust_test(
     deps = [":shim"],
 )
 
-# Device peer binaries (run via `bazel run //tools/device -- hosted|queue|syscall`).
+# Device peer binaries (run via `bazel run //tests/device -- hosted|queue|syscall`).
 rust_library(
     name = "shim_emission",
     srcs = _SHIM_SRCS,

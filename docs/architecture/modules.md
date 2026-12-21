@@ -63,8 +63,8 @@ flowchart TB
 | 基础与契约 | `bindings/` | 外部第三方 C/C++ 原生库与 Jetpack Prefab 封装（独立 `.so` 编译、ELF/许可证审计与 `bindgen`/`cxx` 绑定） | 仅外部 `@*` 与 `contracts/`（零 `framework/` 及以上依赖） |
 | 基础与契约 | `contracts/` | 全仓跨语言/跨进程单一契约源：`proto/`、`aidl/`、`parcel/`、`dbus/`、`abi/{go,rust}/` | 仅外部 `@*`（DAG 最底层，零向上依赖） |
 | 工程基础设施 | `bazel/` | 通用构建规则、工具链、第三方 overlay、补丁与静态门禁（项目无关命名） | — |
-| 工程基础设施 | `tools/` | 离线构建期代码生成/打包器、Android Studio Gradle 桥接与 `tools/device` 设备编排总控 | 仅 `contracts/` 与 `devtools/python/common`（`device`） |
-| 工程基础设施 | `tests/` | 独立于产品模块的集成测试、基准套件与上游测试接线（`devtools/`、`gobind/`、`graphics/`、`guest-erofs/`、`hilt/`、`hosted/`、`interop/`、`ntsync/`、`split-smoke/`、`bench/`、`upstream/`） | 按需消费被测层 |
+| 工程基础设施 | `tools/` | 离线构建期代码生成、打包器与 Android Studio Gradle 桥接（纯构建期工具链，零产品依赖） | 仅 `contracts/`（零白名单、零向上依赖） |
+| 工程基础设施 | `tests/` | 独立于产品模块的真机测试/基准编排总控（`device/`）、集成测试、基准套件与上游测试接线（`devtools/`、`gobind/`、`graphics/`、`guest-erofs/`、`hilt/`、`hosted/`、`interop/`、`ntsync/`、`split-smoke/`、`bench/`、`upstream/`） | 按需消费被测层 |
 | 外部与文档 | `3rdparty/` | 9 个只读组织 fork 子模块（工作分支 `rosetta`），构建期零写入 | — |
 | 外部与文档 | `docs/` | 六层读者文档（`guide/`、`architecture/`、`subsystems/`、`development/`、`testing/`、`results/` + 临时 `todo/`），零 `BUILD.bazel` / 构建输入 | — |
 
@@ -98,7 +98,7 @@ flowchart TB
 | `app/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，经只读 `frontend_overlay` 将 `framework/grpcjsb/ts` 与生成的 TS Proto 注入构建沙箱，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/artwork/` | SVG / PNG | App 启动图标、主题图标与自适应前景矢量源文件（构建期生成 Android 资源，不再驻留 `docs/`） |
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
-| `devtools/python/{common,cli}/` | Python | 开发者宿主工具：`common` 承载 `devtools/python/cli` 与 `tools/device` 复用的跨平台检测、ADB 与 HTTP/2 `CONNECT` 底座；`cli` 基于 `cosmo-python` + 根 `uv` Workspace 打包双架构纯 Python Fat APE（`docker` / `runsc` / `display`） |
+| `devtools/python/{common,cli}/` | Python | 开发者宿主工具：`common` 承载 `devtools/python/cli` 与 `tests/device` 复用的跨平台检测、ADB 与 HTTP/2 `CONNECT` 底座；`cli` 基于 `cosmo-python` + 根 `uv` Workspace 打包双架构纯 Python Fat APE（`docker` / `runsc` / `display`） |
 | `devtools/kotlin/` | Kotlin | 驻留 `:boss` 的 `DevToolsProvider` 与跨进程 `@BinderService` 扩展点机制（`DevToolsExtensionRegistry`），仅依赖 `runtime/core/kotlin` 公开契约 |
 
 ### 2. 通用框架与外部原生绑定（`framework/`、`bindings/`、`contracts/`）
@@ -134,7 +134,7 @@ flowchart TB
 | `runtime/bluetooth/` | Kotlin、Rust | 可选宿主蓝牙域：`rust` 组合 `//bindings/bluez/rust` 与 `//framework/dbus` 产出 `libasl.bluetooth.so`（`dev.asl.Bluetooth1`、MGMT 1.19、BlueZ ATT/GATT、SDP、BLE AD 与流中继）；`kotlin` 基于公开 Android SDK 与 Nordic BLE 注册按需单例 `BluetoothTrade` |
 | `runtime/tpm/` | Kotlin、Rust | 可选宿主软件 TPM 2.0 域（`split_tpm`）：`rust` 组合 `//framework/dbus` 与 `//bindings/libtpms` 产出 `libasl.tpm.so`（`dev.asl.Tpm1`）；`kotlin` 持有 `TpmArguments`、注册具名子工种 `TpmTrade`、`EncryptedTpmStateStore`（`KeyStoreEnvelope`）与 `TpmDriver`（`ContainerDriver` SPI，承载容器启动与销毁清理） |
 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | Rust、C/C++、Assets | 打包为 `assets/core.erofs`（`//guest:core_erofs`，聚合 `opt/{glibc,init,xta64}`）与独立 `assets/features/{audio,codec,display}.erofs`（分别由 `//guest/{audio,codec,graphics}:{audio,codec,display}_erofs` 产出）的 6 项客体只读载荷：`audio`（ALSA/PipeWire 配置）、`codec/vaapi`（`asl_drv_video.so`）、`glibc`（Debian ARM64 运行库）、`graphics`（`libasl.graphics.{egl,gbm,vulkan}.so`、Mesa Zink、MobileGlues、`asl-guest-agent`、`asl-desktop-session`）、`init`（静态 `tini`）、`xta64`（Rust + Box64 `boot`） |
-| `bazel/`、`tools/`、`tests/` | Starlark、Python、Kotlin、Go、Rust、JS | 通用构建规则、工具链与质量门（`bazel/`）；离线代码生成/打包/IDE 桥接与设备总控（`tools/{abi-codegen,apk-packer,bridge-common,device,erofs-packer,gobind/{go,kotlin},goexport,golangci-driver,gradle-bridge,hilt-bridge,hosted-abi,ksp2-bridge,lint-bridge,rust-build-support,stateify,uniffi-bindgen,webview-compat,xta64-bindings}`）；独立测试与基准套件（`tests/{bench,devtools,gobind,graphics,guest-erofs,hilt,hosted,interop,ntsync,split-smoke,upstream}`），不进入产品 |
+| `bazel/`、`tools/`、`tests/` | Starlark、Python、Kotlin、Go、Rust、JS | 通用构建规则、工具链与质量门（`bazel/`）；离线代码生成、打包器与 IDE 桥接（`tools/{abi-codegen,apk-packer,bridge-common,erofs-packer,gobind/{go,kotlin},goexport,golangci-driver,gradle-bridge,hilt-bridge,hosted-abi,ksp2-bridge,lint-bridge,rust-build-support,stateify,ts-proto,uniffi-bindgen,webview-compat,xta64-bindings}`）；独立测试、基准与真机编排套件（`tests/{bench,device,devtools,gobind,graphics,guest-erofs,hilt,hosted,interop,ntsync,split-smoke,upstream}`），不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（均为组织 fork，工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 
 受 Go `c-shared` 单进程单运行时约束，每个 Employee 进程终生只承载单一工种；各 Go 工种经 `//bazel/rules:gobind.bzl`（`gobind_extract` / `gobind_native_library` 与 `gobind_kotlin_codegen` / `gobind_android_library`）与 `tools/gobind/{go,kotlin}` 分别编为纯 C ABI 的独立 `.so`（`libasl.engine.so` 与 `libasl.core.sentry.so`，各自导出至 `com.github.asl.sys.engine.gobind` 与 `com.github.asl.sys.core.sentry.gobind`），并共用全 APK 唯一的 `//framework/gobind/kotlin` 纯 Kotlin JNA 运行时（各模块 `GobindModule` 首次调用时惰性触发 `GoRuntime.load("<lib>", this)`，不依赖 Android `Context`）。原生库在对应工种初始化时按需加载，模块依赖不触发 Go/Rust 初始化。生产 Android/Kotlin 代码的后台串行与并发调度统一收口于 `QueuedWork` 与 Kotlin `Dispatchers.IO`（`bazel/lint/detekt.yml` 通过 `ForbiddenImport` 禁止私建 `HandlerThread` 或 `Executors` 线程池）。

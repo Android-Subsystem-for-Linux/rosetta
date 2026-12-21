@@ -239,7 +239,6 @@ def _check_starlark_dag_and_docs_refs(
         k: set(v) for k, v in rules["forbidden_category_deps"].items()
     }
     internal_rules: list[dict[str, str]] = rules["forbid_internal_deps"]
-    allowed_edges = {tuple(pair) for pair in rules["allowed_dep_edges"]}
 
     bazel_packages: set[str] = {""}
     for staged, rel in sorted(starlark_manifest.items(), key=lambda kv: kv[1]):
@@ -264,7 +263,7 @@ def _check_starlark_dag_and_docs_refs(
 
         src_cat = rel.split("/", 1)[0] if "/" in rel else ""
         for raw, pkg in extractor.dep_labels:
-            if not pkg or (rel, raw) in allowed_edges:
+            if not pkg:
                 continue
             dst_cat = pkg.split("/", 1)[0]
             if dst_cat in forbidden_cat.get(src_cat, set()):

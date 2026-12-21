@@ -14,10 +14,10 @@ adb -s <设备> install bazel-bin/app/outputs/apk/debug/rosetta-debug.apk
 adb -s <设备> install bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.asl.rosetta
 # upstream 会按需经 Bazel 构建 //tests/upstream 下的原版测试件、aux、运行库与 policy.json（开启 RBE 时推荐 --config=rbe_run）
-bazel run --config=rbe_run //tools/device -- upstream --serial <设备> --supplemental-timeout 900
+bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --supplemental-timeout 900
 # 需要复验时，单独运行一个完整目标（仅构建对应单个目标与运行库）并把原始结果放入本轮目录
-bazel run --config=rbe_run //tools/device -- upstream --serial <设备> --report <本轮>/single-runs/sigstop_test sigstop_test
-bazel run --config=rbe_run //tools/device -- upstream-compare --reference-run <参考轮>/summary.json <本轮>/summary.json
+bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --report <本轮>/single-runs/sigstop_test sigstop_test
+bazel run --config=rbe_run //tests/device -- upstream-compare --reference-run <参考轮>/summary.json <本轮>/summary.json
 ```
 
 ## 常用子命令与参数
@@ -48,5 +48,5 @@ flowchart TB
 独占指令、x18、向量访存、字面量、缓存维护与 JIT 一致性的独立探针保留原入口，以 `--probe` 运行；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 
 ```sh
-bazel run --config=local //tools/device -- upstream --serial <设备> --probe exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test jit_coherence_guest_test
+bazel run --config=local //tests/device -- upstream --serial <设备> --probe exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test jit_coherence_guest_test
 ```

@@ -90,7 +90,7 @@ uniffi_kotlin_bindings(
     visibility = ["//runtime/audio/kotlin:__pkg__"],
 )
 
-# Standalone Oboe-only library & device unit tests (run via `bazel run //tools/device -- audio-oboe`).
+# Standalone Oboe-only library & device unit tests (run via `bazel run //tests/device -- audio-oboe`).
 rust_library(
     name = "asl_audio_oboe",
     srcs = _AUDIO_SRCS,

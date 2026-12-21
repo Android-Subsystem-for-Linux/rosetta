@@ -71,7 +71,7 @@ def _bazel_config_option() -> click.Option:
     context_settings={"help_option_names": ["-h", "--help"]},
     help=(
         "Build device test inputs via Bazel and run them on an Android device over adb.\n\n"
-        "Invoke via `bazel run //tools/device -- COMMAND [OPTIONS]`."
+        "Invoke via `bazel run //tests/device -- COMMAND [OPTIONS]`."
     ),
 )
 def cli() -> None:

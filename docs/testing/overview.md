@@ -35,23 +35,23 @@ Jobs2 的两条 runsc 连接共用一个 Boss。验收期间保持 Rosetta 在�
 |---|---|
 | 静态检查与宿主测试 | `bazel test --build_tests_only //...`，见[质量检查](../development/quality.md) |
 | QEMU user-mode ARM64 测试 | Linux x86_64 / BuildBuddy RBE 下随 `bazel test --build_tests_only //...` 自动执行（预编译静态 `qemu-aarch64`，零源码编译），覆盖 `//contracts/abi/go/hosted:hosted_qemu_test`、`//runtime/core/go/sentry/pkg/sentry/boot:boot_qemu_test` 与 `//runtime/core/rust:shim_qemu_test`（653 项进程内 ARM64 DBT 执行、SHC3 缓存与内存/文件单测） |
-| 设备测试入口 | `bazel run //tools/device -- COMMAND [flags]`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
-| Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run --config=local //tools/device -- instrument --serial <序列号> com.github.asl.rosetta.DashboardLaunchTest`。通过网页桥打开未连接的显示页，验证返回后同一 Activity 重新附着原 WebView；另两个用例通过 `chrome://kill` 检验渲染进程退出后的路由恢复、再次失败时的错误卡和重试。 |
+| 设备测试入口 | `bazel run //tests/device -- COMMAND [flags]`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
+| Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run --config=local //tests/device -- instrument --serial <序列号> com.github.asl.rosetta.DashboardLaunchTest`。通过网页桥打开未连接的显示页，验证返回后同一 Activity 重新附着原 WebView；另两个用例通过 `chrome://kill` 检验渲染进程退出后的路由恢复、再次失败时的错误卡和重试。 |
 | Rust 设备测试 | [tests/hosted](../../tests/hosted/README.md) |
-| Go 设备测试 | `bazel run //tools/device -- go --serial <设备> [--run REGEX] [--root]`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug 设备与 `--root` |
+| Go 设备测试 | `bazel run //tests/device -- go --serial <设备> [--run REGEX] [--root]`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug 设备与 `--root` |
 | 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |
 | ARM64 baseline | 固定 release 的全部 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
 | 性能 | 分层测量，见[测量方法](performance.md) |
-| 图形堆栈基准与回归门禁 | `bazel run --config=local //tools/device -- graphics --serial <序列号>`（原生与容器同源 9 项回归门禁与微探针，输出 JSONL 至 `tests/build/reports/`）、`graphics-compare <基线.jsonl> <候选.jsonl>` 及 `gpubench --serial <序列号> --mask <CPU 掩码> --suite gfxbench4|gfxbench5|vkmark|all`（开源 GFXBench 4.0 GLES 3.0/3.1、GFXBench 5.0 Aztec Ruins ES 3.2/Vulkan 与 `vkmark` Vulkan 双端原生对照） |
-| 网络子系统基准 | `bazel run --config=local //tools/device -- netbench --serial <序列号> [--paths all|LIST] [--duration 5] [--rounds 1]`（预编译 ARM64 `iperf3` + `netperf` 覆盖原生 `lo`、容器 `lo`、`host` 直通、`sandbox`、`bridge`、容器间与 `-p` 发布端口 7 条路径及分进程 CPU 占比，见 [tests/bench/net](../../tests/bench/net/README.md)） |
+| 图形堆栈基准与回归门禁 | `bazel run --config=local //tests/device -- graphics --serial <序列号>`（原生与容器同源 9 项回归门禁与微探针，输出 JSONL 至 `tests/build/reports/`）、`graphics-compare <基线.jsonl> <候选.jsonl>` 及 `gpubench --serial <序列号> --mask <CPU 掩码> --suite gfxbench4|gfxbench5|vkmark|all`（开源 GFXBench 4.0 GLES 3.0/3.1、GFXBench 5.0 Aztec Ruins ES 3.2/Vulkan 与 `vkmark` Vulkan 双端原生对照） |
+| 网络子系统基准 | `bazel run --config=local //tests/device -- netbench --serial <序列号> [--paths all|LIST] [--duration 5] [--rounds 1]`（预编译 ARM64 `iperf3` + `netperf` 覆盖原生 `lo`、容器 `lo`、`host` 直通、`sandbox`、`bridge`、容器间与 `-p` 发布端口 7 条路径及分进程 CPU 占比，见 [tests/bench/net](../../tests/bench/net/README.md)） |
 
 ### Guest 音频播放
 
 使用 Debian glibc 的 arm64 或 x86-64 rootfs，安装 `pactl`、`pacat`、`paplay`、`aplay` 和发行版 ALSA Pulse 插件，并提供 `/tone.wav`。以下用例以 UID 1000 运行，使用明确允许宿主 Unix socket 的测试 OCI 配置，显式传入只读 bind 和 `PULSE_SERVER`，检查 APK 内的模板和实际播放。
 
 ```sh
-bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_ROOTFS" --run '^TestGuestPulsePlayback$'
+bazel run //tests/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_ROOTFS" --run '^TestGuestPulsePlayback$'
 ```
 
 ### 宿主 runsc 集成测试
@@ -59,12 +59,12 @@ bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_R
 先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。非 root 的 guest 用户也必须能进入根目录和 `/bin`、执行 BusyBox；可使用上游测试准备的 `files/upstream-rootfs-arm64`。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：
 
 ```bash
-bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_ROOTFS"
+bazel run //tests/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_ROOTFS"
 ```
 
 可用 `--run` 选取定点用例，例如 `--run ^TestAndroidLifecycle$/short_init_retains_exit`。
 
-`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tools/device -- instrument --serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/python/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/python/cli:devtools-tests` 提供（含在 `bazel test //devtools/python/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Boss）：
+`DevToolsBindingTest` 是独立自包含的 instrumentation 测试，可直接通过 `bazel run --config=local //tests/device -- instrument --serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动启动，直接运行会因缺少驱动参数而跳过。测试用的宿主 CLI 由 `//devtools/python/cli:devtools` 构建，宿主环回/解析测试由 `//devtools/python/cli:devtools-tests` 提供（含在 `bazel test //devtools/python/cli/...`）；`tests/devtools/` 下的设备端黑盒回归以 `devtools --device` 前缀调用 `runsc`，执行前须结束其他容器任务（部分用例会主动终止自己的容器与 Boss）：
 
 | 用例（`tests/devtools/`） | 覆盖范围 |
 |---|---|
@@ -87,7 +87,7 @@ bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_R
 
 ### DBT 缓存
 
-shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim --serial SERIAL --no-emission -- runtime::cache::`。[ExecutorPressureTest](../../app/base/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Employee 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tests/device -- shim --serial SERIAL --no-emission -- runtime::cache::`。[ExecutorPressureTest](../../app/base/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Employee 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
 
 ## 工具说明
 

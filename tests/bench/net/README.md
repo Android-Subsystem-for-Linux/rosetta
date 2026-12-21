@@ -26,7 +26,7 @@
 仅需连接已安装 Rosetta APK 的 Android 真机（`netbench` 自动经 Bazel 取预编译产物、推送宿主端、构建并缓存精简 `rosetta-netbench:latest` 镜像）：
 
 ```sh
-bazel run --config=local //tools/device -- netbench --serial <真机序列号>
+bazel run --config=local //tests/device -- netbench --serial <真机序列号>
 ```
 
 常用参数：

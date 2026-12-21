@@ -272,7 +272,7 @@ erofs_layer(
     },
 )
 
-# Standalone x87/MMX conversion probe run in a hosted guest rootfs (`bazel run //tools/device -- floating`).
+# Standalone x87/MMX conversion probe run in a hosted guest rootfs (`bazel run //tests/device -- floating`).
 rust_library(
     name = "xta64_lib",
     srcs = glob(["src/**/*.rs"]),

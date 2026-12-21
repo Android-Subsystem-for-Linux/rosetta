@@ -40,9 +40,9 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 ```sh
 git clone --recursive <仓库地址>
 cd rosetta
-bazel run --config=local //tools/device -- install --serial "$DEVICE_SERIAL"
+bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 # 或按需安装 Split APK（仅 base，或指定可选扩展子集：display,audio,codec,camera,bluetooth,tpm）
-# bazel run --config=local //tools/device -- install --splits --features=display,audio --serial "$DEVICE_SERIAL"
+# bazel run --config=local //tests/device -- install --splits --features=display,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
 bazel build //devtools/python/cli:devtools

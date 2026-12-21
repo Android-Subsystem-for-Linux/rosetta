@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
  * employee bootstrap through first dashboard hand-off.
  *
  * Run on a connected arm64 device (API 33+) or userdebug emulator (API 29+) with:
- * `bazel run --config=local //tools/device -- baseline-profile --serial <serial>`
+ * `bazel run --config=local //tests/device -- baseline-profile --serial <serial>`
  */
 @RunWith(AndroidJUnit4::class)
 @LargeTest

@@ -164,7 +164,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [测试与工具索引](testing/overview.md) | 宿主单测、设备规则、`//tools/device` Python 工具集与各子系统验证入口 |
+| [测试与工具索引](testing/overview.md) | 宿主单测、设备规则、`//tests/device` Python 工具集与各子系统验证入口 |
 | [统一验收契约](testing/validation.md) | 进程/Employee、显示/媒体、蓝牙/vTPM、内核、存储、执行与安全模型的验收检查项 |
 | [性能测量方法](testing/performance.md) | 分层对照口径、优化分析必需证据、设备条件与报告规范 |
 | [gVisor 上游测试接入](testing/upstream-tests.md) | 固定 release 的目标分片、超时口径、隔离执行器与比较器规则 |

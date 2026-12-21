@@ -7,7 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["upstream_bundle.bzl"])
 
-# Libc-free AArch64 guest instruction probes run by `tools/device` in probe mode.
+# Libc-free AArch64 guest instruction probes run by `tests/device` in probe mode.
 _UPSTREAM_PROBES = [
     "exclusive_linear",
     "exclusive_branch",

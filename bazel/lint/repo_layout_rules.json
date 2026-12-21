@@ -87,9 +87,5 @@
       "to_prefix": "runtime/",
       "except_to_prefix": "runtime/core"
     }
-  ],
-  "allowed_dep_edges": [
-    ["tools/device/BUILD.bazel", "//devtools/python/cli:devtools"],
-    ["tools/device/BUILD.bazel", "//devtools/python/common"]
   ]
 }

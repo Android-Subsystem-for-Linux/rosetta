@@ -1,5 +1,5 @@
 //! 设备上的 x87/MMX 转换探针：核对编码、就近偶数舍入、80 位缓存与 MMX。
-//! 由 `bazel run //tools/device -- floating` 构建并在 Hosted rootfs 中运行。
+//! 由 `bazel run //tests/device -- floating` 构建并在 Hosted rootfs 中运行。
 
 use asl_abi_shim::ExecutionFloatingPoint;
 use std::process::exit;

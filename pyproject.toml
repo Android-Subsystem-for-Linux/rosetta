@@ -21,7 +21,7 @@ package = false
 members = [
     "devtools/python/common",
     "devtools/python/cli",
-    "tools/device",
+    "tests/device",
 ]
 
 [tool.uv.sources]

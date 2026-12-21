@@ -3,7 +3,7 @@
 本工具把**Go Sentry/decorfs**与新的 Rust `Executor` 接起来，走现有 rootfs、VFS、普通文件、`execve`/ELF 装载和完整 gVisor task 路径。输入是调用者准备好的 rootfs 与命令；更换程序、参数和目录不修改框架，也不给 Rust 传 guest 代码或程序专用参数。
 
 ```bash
-bazel run --config=local //tools/device -- hosted --serial SERIAL --mask 80 --rootfs /absolute/path/to/a64-rootfs -- /bin/busybox true
+bazel run --config=local //tests/device -- hosted --serial SERIAL --mask 80 --rootfs /absolute/path/to/a64-rootfs -- /bin/busybox true
 ```
 
 `--checkpoint 1500ms` 在 `Start` 后等待给定时长，把内核保存到设备目录 `checkpoint/`（容器随后以 0 退出），再用新的驱动进程从镜像恢复并等待 guest 结束。两阶段的输出分别保存为 `guest.stdout` 与 `restore-guest.stdout`，各阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾的 `exit=`。guest 的文件偏移随内核保存，恢复后从原偏移写入新文件，所以 `restore-guest.stdout` 开头是与第一阶段输出等长的零字节空洞；同一机制经 APK 的入口见 [checkpoint 与 restore](../../../docs/subsystems/kernel/checkpoint.md)。

@@ -20,8 +20,8 @@
 |---|---|---|
 | 本地构建（默认） | 无需任何配置 | 克隆仓库即可开箱运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`，使用 `//bazel/platforms:local` 约束与本机 SDK/NDK，**不下载**任何 Linux RBE 工具链或远端镜像 |
 | BuildBuddy RBE | `--config=rbe`（或写入 `.bazelrc.user`） | 跨平台支持 **macOS / Linux / Windows** 任意宿主，通过 [bazel/platforms/BUILD.bazel](../../bazel/platforms/BUILD.bazel) 的 `rbe_linux_x86_64`（固定 `gcr.io/flame-public/rbe-ubuntu24-04@sha256:...` 镜像摘要）与 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 Bazel 9 原生 GCC 13 / Python 3.12 工具链以 `--jobs=80` 远端执行（含 Go/Rust/C++/Python/Kotlin/KSP2/Hilt/Android Lint/D8/R8/APK 与 AAB 打包），同时开启 `--experimental_platform_in_output_dir`、压缩远端缓存与 BES 面板；**无需本机安装 Android SDK/NDK**（`@ndk_tools` 与 `@android_sdk_tools` 完全惰性，RBE 仅拉取瘦身后的 `@ndk_tools_linux_x86_64` 与 `@android_sdk_linux_x86_64`），不同宿主 OS 与 CI 共享同一份远端缓存 |
-| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tools/device`、`//devtools/python/cli:devtools`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
-| 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tools/device`）或离线构建 |
+| RBE 编译 + 本地运行 | `--config=rbe_run` | 在 RBE 远端交叉编译当前宿主可运行工具（`//tests/device`、`//devtools/python/cli:devtools`）并仅下载顶层产物到本机执行，避免开启 RBE 时为 `bazel run` 回退本地重编译 |
+| 本地执行覆盖 | `--config=local` | 关闭远端执行、远端缓存与 BES 上报，当 `.bazelrc.user` 全局开启 `--config=rbe` 时用于仅限本机执行的命令（`//bazel/lint:format`、`//tests/device`）或离线构建 |
 
 本机 BuildBuddy 凭证统一配置在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略，不会随 Git 提交）：
 
@@ -60,11 +60,11 @@ bazel run //app:export_release
 bazel run //app:export
 
 # 编译并直接安装 Debug / Release APK 到设备（已支持 --splits 与 --features=... 走 adb install-multiple）
-bazel run --config=local //tools/device -- install
-bazel run --config=local //tools/device -- install --release --serial <序列号>
+bazel run --config=local //tests/device -- install
+bazel run --config=local //tests/device -- install --release --serial <序列号>
 
 # 在已连接的 arm64 真机上重新生成 Baseline / Startup Profile
-bazel run --config=local //tools/device -- baseline-profile --serial <序列号>
+bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 
 # 在 Android Studio 打开仓库根目录即可开箱同步与一键运行，也可从终端强制刷新 IDE 同步缓存：
 ./gradlew bazelSync
@@ -76,9 +76,9 @@ bazel run --config=rbe_run //devtools/python/cli:devtools -- docker
 bazel build //devtools/python/cli:devtools
 
 # 设备测试、上游 baseline 与 Box64 验收（本地可用 --config=local，开启 RBE 时可用 --config=rbe_run 远端编译）
-bazel run --config=local //tools/device -- upstream --serial <序列号>
-bazel run --config=local //tools/device -- box64 --serial <序列号>
-bazel run --config=local //tools/device -- --help
+bazel run --config=local //tests/device -- upstream --serial <序列号>
+bazel run --config=local //tests/device -- box64 --serial <序列号>
+bazel run --config=local //tests/device -- --help
 ```
 
 提交前统一质量门（`bazel test --build_tests_only //...`）与全仓格式化命令（`bazel run --config=local //bazel/lint:format`）见[质量检查](quality.md)，设备测试见[测试](../testing/overview.md#测试层次)，安装与设备准备见[运行指南](../guide/running.md#1-环境与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。

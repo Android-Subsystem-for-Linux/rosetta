@@ -27,11 +27,11 @@ py_test(
         "--extra-manifest",
         "$(rootpath @workspace_starlark//:extra_manifest.json)",
         "--py-target-srcs",
-        "$(rootpaths //tools/device:py_srcs)",
+        "$(rootpaths //tests/device:py_srcs)",
     ],
     data = [
         ":repo_layout_rules.json",
-        "//tools/device:py_srcs",
+        "//tests/device:py_srcs",
         "@workspace_starlark//:extra_manifest.json",
         "@workspace_starlark//:extra_srcs",
         "@workspace_starlark//:layout_manifest.json",
@@ -228,7 +228,7 @@ _PY_SCRIPT_TARGETS = [
 _PY_LINT_TARGETS = _PY_SCRIPT_TARGETS + [
     "//devtools/python/cli:py_srcs",
     "//devtools/python/common:py_srcs",
-    "//tools/device:py_srcs",
+    "//tests/device:py_srcs",
 ]
 
 ruff_check_test(

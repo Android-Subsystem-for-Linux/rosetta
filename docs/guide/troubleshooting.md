@@ -23,7 +23,7 @@ flowchart TD
 | 多台设备时连错目标 | 用 `adb devices -l` 查看设备，在命令前传 `--device <序列号>`，例如 `devtools --device <序列号> runsc list`；它优先于 `ANDROID_SERIAL` |
 | CLI 提示未知选项或多余参数 | 用 `devtools --help`、`devtools runsc --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在 `devtools` 之后、二级命令之前，`--bundle`、`--all` 等子命令选项放在容器 ID 前 |
 | CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位。部分 ROM 对后台启动有额外限制 |
-| 报 `FeatureNotInstalledException`（提示缺少功能模块） | 当前设备通过 Split APK 按需安装时未包含请求的扩展模块（`display`/`audio`/`codec`/`camera`/`bluetooth`/`tpm` 之一）；改用全量单包安装，或用 `tools/device install --splits --features=...` 补装对应 Split APK |
+| 报 `FeatureNotInstalledException`（提示缺少功能模块） | 当前设备通过 Split APK 按需安装时未包含请求的扩展模块（`display`/`audio`/`codec`/`camera`/`bluetooth`/`tpm` 之一）；改用全量单包安装，或用 `tests/device install --splits --features=...` 补装对应 Split APK |
 | 安装 APK 后容器消失 | 包管理器会重启应用。部署前先结束容器；不要在测试或运行期间安装 |
 | 命令中途断线 | 首次业务 Start 发送后不会自动重放。先用 `list`/`state` 核对状态，再决定下一次操作，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
