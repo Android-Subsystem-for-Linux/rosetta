@@ -19,11 +19,11 @@ func (s *btSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 		return nil
 	}
 	if !s.bound {
-		if s.protocol == linux.BTPROTO_L2CAP {
-			s.localL2.BDAddr = s.stack.controllerBDAddr()
+		if s.protocol == btProtoL2CAP {
+			s.localL2.bdAddr = s.stack.controllerBDAddr()
 		} else {
-			s.localRC.BDAddr = s.stack.controllerBDAddr()
-			s.localRC.Channel = 1
+			s.localRC.bdAddr = s.stack.controllerBDAddr()
+			s.localRC.channel = 1
 		}
 		s.bound = true
 	}
@@ -31,11 +31,11 @@ func (s *btSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 		proto:    uint16(s.protocol),
 		secLevel: s.secLevel,
 	}
-	if s.protocol == linux.BTPROTO_L2CAP {
-		params.psm = s.localL2.PSM
-		params.cid = s.localL2.CID
+	if s.protocol == btProtoL2CAP {
+		params.psm = s.localL2.psm
+		params.cid = s.localL2.cid
 	} else {
-		params.channel = s.localRC.Channel
+		params.channel = s.localRC.channel
 	}
 	s.mu.Unlock()
 
@@ -57,8 +57,8 @@ func (s *btSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 		s.stack.closeListener(listenerID)
 		return nil
 	}
-	if s.protocol == linux.BTPROTO_L2CAP && assignedPSM != 0 {
-		s.localL2.PSM = assignedPSM
+	if s.protocol == btProtoL2CAP && assignedPSM != 0 {
+		s.localL2.psm = assignedPSM
 	}
 	s.listenerID = listenerID
 	s.listening = true
@@ -112,17 +112,17 @@ func (s *btSocket) Accept(t *kernel.Task, peerRequested bool, flags int, blockin
 	}
 	s.mu.Unlock()
 
-	child.peerL2 = linux.SockAddrL2{
-		Family:     linux.AF_BLUETOOTH,
-		PSM:        child.localL2.PSM,
-		BDAddr:     item.bdaddr,
-		CID:        child.localL2.CID,
-		BDAddrType: item.addrType,
+	child.peerL2 = sockAddrL2{
+		family:     linux.AF_BLUETOOTH,
+		psm:        child.localL2.psm,
+		bdAddr:     item.bdaddr,
+		cid:        child.localL2.cid,
+		bdAddrType: item.addrType,
 	}
-	child.peerRC = linux.SockAddrRC{
-		Family:  linux.AF_BLUETOOTH,
-		BDAddr:  item.bdaddr,
-		Channel: child.localRC.Channel,
+	child.peerRC = sockAddrRC{
+		family:  linux.AF_BLUETOOTH,
+		bdAddr:  item.bdaddr,
+		channel: child.localRC.channel,
 	}
 	child.initPaired(t, s.stack, s.stype, s.protocol)
 
@@ -145,12 +145,12 @@ func (s *btSocket) Accept(t *kernel.Task, peerRequested bool, flags int, blockin
 	if !peerRequested {
 		return fdNum, nil, 0, nil
 	}
-	if s.protocol == linux.BTPROTO_L2CAP {
-		sa := child.peerL2
-		return fdNum, &sa, linux.SockAddrL2Size, nil
+	if s.protocol == btProtoL2CAP {
+		sa, n := child.peerL2.toRawSockAddr()
+		return fdNum, sa, n, nil
 	}
-	sa := child.peerRC
-	return fdNum, &sa, linux.SockAddrRCSize, nil
+	sa, n := child.peerRC.toRawSockAddr()
+	return fdNum, sa, n, nil
 }
 
 func (s *btSocket) dequeuePending(t *kernel.Task, blocking bool) (pendingBTConn, *syserr.Error) {

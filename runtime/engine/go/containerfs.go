@@ -49,7 +49,7 @@ func (f *containerFS) openView(rootfs []mount.Mount, mounts []snapshotter.BindMo
 	return layer.OpenView(f.host, layers, writable, layerMounts)
 }
 
-func (f *containerFS) ReadFile(_ context.Context, _ string, _ bool, rootfs []mount.Mount, p string) ([]byte, error) {
+func (f *containerFS) ReadFile(_ context.Context, rootfs []mount.Mount, p string) ([]byte, error) {
 	v, err := f.openView(rootfs, nil)
 	if err != nil {
 		return nil, err
@@ -58,7 +58,7 @@ func (f *containerFS) ReadFile(_ context.Context, _ string, _ bool, rootfs []mou
 	return v.ReadFile(p)
 }
 
-func (f *containerFS) ExportRootfs(_ context.Context, _ string, _ bool, rootfs []mount.Mount, w io.Writer) error {
+func (f *containerFS) ExportRootfs(_ context.Context, rootfs []mount.Mount, w io.Writer) error {
 	v, err := f.openView(rootfs, nil)
 	if err != nil {
 		return err
@@ -179,7 +179,7 @@ func (f *containerFS) statRunning(ctx context.Context, taskID, p string) (*conta
 			LinkTarget: info.GetLinkTarget(),
 		}, nil
 	case *hostedpb.PathStat_Error:
-		if err := fileStatusError(res.Error.GetStatus(), res.Error.GetError()); err != nil {
+		if err := fileStatusError("stat", p, res.Error.GetStatus(), res.Error.GetError()); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("decoding PathStat for %s: empty error result", p)
@@ -220,7 +220,7 @@ func (f *containerFS) archiveRunning(ctx context.Context, taskID, p string, w io
 			errCh <- fmt.Errorf("decoding archive result: %w", err)
 			return
 		}
-		errCh <- fileStatusError(res.GetStatus(), res.GetError())
+		errCh <- fileStatusError("archive", p, res.GetStatus(), res.GetError())
 	}()
 
 	_, copyErr := io.Copy(w, reader)
@@ -301,18 +301,18 @@ func (f *containerFS) extractRunning(ctx context.Context, taskID, p string, opts
 	if err := proto.Unmarshal(encoded, &res); err != nil {
 		return fmt.Errorf("decoding extract result: %w", err)
 	}
-	if err := fileStatusError(res.GetStatus(), res.GetError()); err != nil {
+	if err := fileStatusError("extract", p, res.GetStatus(), res.GetError()); err != nil {
 		return err
 	}
 	return copyErr
 }
 
-func fileStatusError(status hostedpb.FileStatus, msg string) error {
+func fileStatusError(op, path string, status hostedpb.FileStatus, msg string) error {
 	switch status {
 	case hostedpb.FileStatus_FILE_STATUS_OK:
 		return nil
 	case hostedpb.FileStatus_FILE_STATUS_NOT_FOUND:
-		return fmt.Errorf("%s: %w", msg, os.ErrNotExist)
+		return &os.PathError{Op: op, Path: path, Err: os.ErrNotExist}
 	case hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT:
 		return fmt.Errorf("%s: %w", msg, errdefs.ErrInvalidArgument)
 	default:

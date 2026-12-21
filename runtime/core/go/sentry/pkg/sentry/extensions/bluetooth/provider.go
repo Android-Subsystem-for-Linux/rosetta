@@ -73,21 +73,21 @@ func (*provider) Socket(t *kernel.Task, stype linux.SockType, protocol int) (*vf
 		return nil, nil
 	}
 	switch protocol {
-	case linux.BTPROTO_HCI:
+	case BTProtoHCI:
 		if stype != linux.SOCK_RAW {
 			return nil, syserr.ErrSocketNotSupported
 		}
 		return newHCISocket(t, s, stype)
-	case linux.BTPROTO_L2CAP:
+	case btProtoL2CAP:
 		if stype != linux.SOCK_SEQPACKET && stype != linux.SOCK_STREAM && stype != linux.SOCK_DGRAM {
 			return nil, syserr.ErrSocketNotSupported
 		}
-		return newBTSocket(t, s, stype, linux.BTPROTO_L2CAP)
-	case linux.BTPROTO_RFCOMM:
+		return newBTSocket(t, s, stype, btProtoL2CAP)
+	case btProtoRFCOMM:
 		if stype != linux.SOCK_STREAM {
 			return nil, syserr.ErrSocketNotSupported
 		}
-		return newBTSocket(t, s, stype, linux.BTPROTO_RFCOMM)
+		return newBTSocket(t, s, stype, btProtoRFCOMM)
 	default:
 		return nil, syserr.ErrProtocolNotSupported
 	}

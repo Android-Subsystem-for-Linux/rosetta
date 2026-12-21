@@ -405,7 +405,7 @@ func (c *drmFD) ioctlWait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, usi
 		if flags&virtgpuWaitNoWait != 0 {
 			return linuxerr.EINVAL
 		}
-		return entry.obj.waitAsgWake(t, c.dev.done)
+		return entry.obj.waitAsgWake(t, c.dev.done, &c.dev.doneWQ)
 	}
 	return entry.obj.waitAttached(t, flags&virtgpuWaitNoWait != 0)
 }

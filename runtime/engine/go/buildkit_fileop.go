@@ -69,9 +69,6 @@ func (b *buildkitFS) openMountView(m fileoptypes.Mount, writable bool) (*layer.V
 }
 
 func (b *buildkitFS) openRawView(mounts []mount.Mount) (*layer.View, error) {
-	if len(mounts) == 0 {
-		return nil, os.ErrNotExist
-	}
 	layers, err := mountLayers(mounts)
 	if err != nil {
 		return nil, err

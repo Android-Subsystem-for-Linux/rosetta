@@ -40,10 +40,10 @@ type btSocket struct {
 	connected     bool
 	connecting    bool
 	closed        bool
-	localL2       linux.SockAddrL2
-	peerL2        linux.SockAddrL2
-	localRC       linux.SockAddrRC
-	peerRC        linux.SockAddrRC
+	localL2       sockAddrL2
+	peerL2        sockAddrL2
+	localRC       sockAddrRC
+	peerRC        sockAddrRC
 	imtu          uint16
 	omtu          uint16
 	secLevel      uint8
@@ -60,8 +60,8 @@ var _ socket.Socket = (*btSocket)(nil)
 
 func newBTSocket(t *kernel.Task, stack *Stack, stype linux.SockType, protocol int) (*vfs.FileDescription, *syserr.Error) {
 	s := &btSocket{
-		localL2: linux.SockAddrL2{Family: linux.AF_BLUETOOTH},
-		localRC: linux.SockAddrRC{Family: linux.AF_BLUETOOTH},
+		localL2: sockAddrL2{family: linux.AF_BLUETOOTH},
+		localRC: sockAddrRC{family: linux.AF_BLUETOOTH},
 		imtu:    l2capDefMTU,
 		omtu:    l2capDefMTU,
 	}
@@ -107,7 +107,7 @@ func (s *btSocket) Release(ctx context.Context) {
 }
 
 func (s *btSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
-	if s.protocol == linux.BTPROTO_L2CAP {
+	if s.protocol == btProtoL2CAP {
 		sa, err := parseSockAddrL2(sockaddr)
 		if err != nil {
 			return err
@@ -117,8 +117,8 @@ func (s *btSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
 		if s.bound || s.connected {
 			return syserr.ErrInvalidArgument
 		}
-		if isZeroBDAddr(sa.BDAddr) {
-			sa.BDAddr = s.stack.controllerBDAddr()
+		if isZeroBDAddr(sa.bdAddr) {
+			sa.bdAddr = s.stack.controllerBDAddr()
 		}
 		s.localL2 = sa
 		s.bound = true
@@ -134,8 +134,8 @@ func (s *btSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
 	if s.bound || s.connected {
 		return syserr.ErrInvalidArgument
 	}
-	if isZeroBDAddr(sa.BDAddr) {
-		sa.BDAddr = s.stack.controllerBDAddr()
+	if isZeroBDAddr(sa.bdAddr) {
+		sa.bdAddr = s.stack.controllerBDAddr()
 	}
 	s.localRC = sa
 	s.bound = true
@@ -186,7 +186,7 @@ func (s *btSocket) Connect(_ *kernel.Task, sockaddr []byte, blocking bool) *syse
 }
 
 func (s *btSocket) prepareConnect(sockaddr []byte) (connectParams, *syserr.Error) {
-	if s.protocol == linux.BTPROTO_L2CAP {
+	if s.protocol == btProtoL2CAP {
 		sa, err := parseSockAddrL2(sockaddr)
 		if err != nil {
 			return connectParams{}, err
@@ -197,17 +197,17 @@ func (s *btSocket) prepareConnect(sockaddr []byte) (connectParams, *syserr.Error
 			return connectParams{}, err
 		}
 		if !s.bound {
-			s.localL2.BDAddr = s.stack.controllerBDAddr()
+			s.localL2.bdAddr = s.stack.controllerBDAddr()
 			s.bound = true
 		}
 		s.peerL2 = sa
 		return connectParams{
-			proto:      uint16(linux.BTPROTO_L2CAP),
-			bdaddrType: sa.BDAddrType,
+			proto:      btProtoL2CAP,
+			bdaddrType: sa.bdAddrType,
 			secLevel:   s.secLevel,
-			psm:        sa.PSM,
-			cid:        sa.CID,
-			bdaddr:     sa.BDAddr,
+			psm:        sa.psm,
+			cid:        sa.cid,
+			bdaddr:     sa.bdAddr,
 		}, nil
 	}
 
@@ -221,15 +221,15 @@ func (s *btSocket) prepareConnect(sockaddr []byte) (connectParams, *syserr.Error
 		return connectParams{}, err
 	}
 	if !s.bound {
-		s.localRC.BDAddr = s.stack.controllerBDAddr()
+		s.localRC.bdAddr = s.stack.controllerBDAddr()
 		s.bound = true
 	}
 	s.peerRC = sa
 	return connectParams{
-		proto:    uint16(linux.BTPROTO_RFCOMM),
+		proto:    btProtoRFCOMM,
 		secLevel: s.secLevel,
-		bdaddr:   sa.BDAddr,
-		channel:  sa.Channel,
+		bdaddr:   sa.bdAddr,
+		channel:  sa.channel,
 	}, nil
 }
 
@@ -283,11 +283,11 @@ func (s *btSocket) attachDataFD(fd int, resp openRespData) *syserr.Error {
 		s.omtu = resp.mtu
 	}
 	if !isZeroBDAddr(resp.peerBDAddr) {
-		if s.protocol == linux.BTPROTO_L2CAP {
-			s.peerL2.BDAddr = resp.peerBDAddr
-			s.peerL2.BDAddrType = resp.peerAddrType
+		if s.protocol == btProtoL2CAP {
+			s.peerL2.bdAddr = resp.peerBDAddr
+			s.peerL2.bdAddrType = resp.peerAddrType
 		} else {
-			s.peerRC.BDAddr = resp.peerBDAddr
+			s.peerRC.bdAddr = resp.peerBDAddr
 		}
 	}
 	s.mu.Unlock()
@@ -307,12 +307,10 @@ func (s *btSocket) RecvMsg(t *kernel.Task, dst usermem.IOSequence, flags int, ha
 	}
 	s.mu.Lock()
 	var from linux.SockAddr
-	if s.protocol == linux.BTPROTO_L2CAP {
-		p := s.peerL2
-		from = &p
+	if s.protocol == btProtoL2CAP {
+		from, _ = s.peerL2.toRawSockAddr()
 	} else {
-		p := s.peerRC
-		from = &p
+		from, _ = s.peerRC.toRawSockAddr()
 	}
 	s.mu.Unlock()
 	return s.recvFromEndpoint(t, dst, flags, haveDeadline, deadline, from)

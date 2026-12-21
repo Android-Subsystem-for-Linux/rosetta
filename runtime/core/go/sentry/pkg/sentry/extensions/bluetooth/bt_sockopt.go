@@ -34,12 +34,12 @@ const (
 func (s *btSocket) GetSockName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.protocol == linux.BTPROTO_L2CAP {
-		sa := s.localL2
-		return &sa, linux.SockAddrL2Size, nil
+	if s.protocol == btProtoL2CAP {
+		sa, n := s.localL2.toRawSockAddr()
+		return sa, n, nil
 	}
-	sa := s.localRC
-	return &sa, linux.SockAddrRCSize, nil
+	sa, n := s.localRC.toRawSockAddr()
+	return sa, n, nil
 }
 
 func (s *btSocket) GetPeerName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Error) {
@@ -48,12 +48,12 @@ func (s *btSocket) GetPeerName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Er
 	if !s.connected {
 		return nil, 0, syserr.ErrNotConnected
 	}
-	if s.protocol == linux.BTPROTO_L2CAP {
-		sa := s.peerL2
-		return &sa, linux.SockAddrL2Size, nil
+	if s.protocol == btProtoL2CAP {
+		sa, n := s.peerL2.toRawSockAddr()
+		return sa, n, nil
 	}
-	sa := s.peerRC
-	return &sa, linux.SockAddrRCSize, nil
+	sa, n := s.peerRC.toRawSockAddr()
+	return sa, n, nil
 }
 
 func (s *btSocket) GetSockOpt(_ *kernel.Task, level, name int, _ hostarch.Addr, _ int) (marshal.Marshallable, *syserr.Error) {
@@ -63,14 +63,14 @@ func (s *btSocket) GetSockOpt(_ *kernel.Task, level, name int, _ hostarch.Addr, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch level {
-	case linux.SOL_BLUETOOTH:
+	case solBluetooth:
 		return s.getBTOptLocked(name)
-	case linux.SOL_L2CAP:
-		if s.protocol == linux.BTPROTO_L2CAP {
+	case solL2CAP:
+		if s.protocol == btProtoL2CAP {
 			return s.getL2CAPOptLocked(name)
 		}
-	case linux.SOL_RFCOMM:
-		if s.protocol == linux.BTPROTO_RFCOMM {
+	case solRFCOMM:
+		if s.protocol == btProtoRFCOMM {
 			return s.getRFCOMMOptLocked(name)
 		}
 	}
@@ -89,7 +89,7 @@ func (s *btSocket) getBTOptLocked(name int) (marshal.Marshallable, *syserr.Error
 		}
 		return &v, nil
 	}
-	if s.protocol != linux.BTPROTO_L2CAP {
+	if s.protocol != btProtoL2CAP {
 		return nil, syserr.ErrProtocolNotAvailable
 	}
 	switch name {
@@ -151,10 +151,10 @@ func (s *btSocket) SetSockOpt(_ *kernel.Task, level, name int, opt []byte) *syse
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch level {
-	case linux.SOL_BLUETOOTH:
+	case solBluetooth:
 		return s.setBTOptLocked(name, opt)
-	case linux.SOL_L2CAP:
-		if s.protocol == linux.BTPROTO_L2CAP {
+	case solL2CAP:
+		if s.protocol == btProtoL2CAP {
 			switch name {
 			case l2capOptOpts:
 				if len(opt) >= 4 {
@@ -166,8 +166,8 @@ func (s *btSocket) SetSockOpt(_ *kernel.Task, level, name int, opt []byte) *syse
 				return nil
 			}
 		}
-	case linux.SOL_RFCOMM:
-		if s.protocol == linux.BTPROTO_RFCOMM && name == rfcommOptLM {
+	case solRFCOMM:
+		if s.protocol == btProtoRFCOMM && name == rfcommOptLM {
 			return nil
 		}
 	}
@@ -191,7 +191,7 @@ func (s *btSocket) setBTOptLocked(name int, opt []byte) *syserr.Error {
 		s.deferSetup = binary.LittleEndian.Uint32(opt) != 0
 		return nil
 	}
-	if s.protocol != linux.BTPROTO_L2CAP {
+	if s.protocol != btProtoL2CAP {
 		return syserr.ErrProtocolNotAvailable
 	}
 	switch name {

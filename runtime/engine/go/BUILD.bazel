@@ -93,6 +93,7 @@ go_library(
         "@com_github_moby_buildkit//solver/llbsolver/file",
         "@com_github_moby_buildkit//solver/llbsolver/ops/fileoptypes",
         "@com_github_moby_buildkit//solver/pb",
+        "@com_github_moby_buildkit//util/apicaps",
         "@com_github_moby_buildkit//util/archutil",
         "@com_github_moby_buildkit//util/bklog",
         "@com_github_moby_buildkit//util/iohelper",

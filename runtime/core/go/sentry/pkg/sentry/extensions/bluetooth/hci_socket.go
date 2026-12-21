@@ -63,7 +63,7 @@ var _ socket.Socket = (*hciSocket)(nil)
 
 func newHCISocket(t *kernel.Task, stack *Stack, stype linux.SockType) (*vfs.FileDescription, *syserr.Error) {
 	s := &hciSocket{}
-	if err := s.initConnectionless(t, stack, stype, linux.BTPROTO_HCI); err != nil {
+	if err := s.initConnectionless(t, stack, stype, BTProtoHCI); err != nil {
 		return nil, err
 	}
 	fd, err := s.initSockFD(t, s)
@@ -95,13 +95,13 @@ func (s *hciSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
 	if err != nil {
 		return err
 	}
-	switch sa.Channel {
-	case linux.HCI_CHANNEL_CONTROL, linux.HCI_CHANNEL_MONITOR, linux.HCI_CHANNEL_LOGGING:
-		if sa.Dev != linux.HCI_DEV_NONE {
+	switch sa.channel {
+	case hciChannelControl, hciChannelMonitor, hciChannelLogging:
+		if sa.dev != hciDevNone {
 			return syserr.ErrInvalidArgument
 		}
-	case linux.HCI_CHANNEL_RAW, linux.HCI_CHANNEL_USER:
-		if sa.Dev != 0 && sa.Dev != linux.HCI_DEV_NONE {
+	case hciChannelRaw, hciChannelUser:
+		if sa.dev != 0 && sa.dev != hciDevNone {
 			return syserr.ErrNoDevice
 		}
 	default:
@@ -114,11 +114,11 @@ func (s *hciSocket) Bind(_ *kernel.Task, sockaddr []byte) *syserr.Error {
 		return syserr.ErrInvalidArgument
 	}
 	s.bound = true
-	s.devID = sa.Dev
-	s.channel = sa.Channel
+	s.devID = sa.dev
+	s.channel = sa.channel
 	s.mu.Unlock()
 
-	if sa.Channel == linux.HCI_CHANNEL_CONTROL {
+	if sa.channel == hciChannelControl {
 		if _, err := s.ensureHostMgmt(); err != nil {
 			s.mu.Lock()
 			s.bound = false
@@ -201,13 +201,14 @@ func (*hciSocket) Shutdown(*kernel.Task, int) *syserr.Error {
 
 func (s *hciSocket) GetSockName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Error) {
 	s.mu.Lock()
-	sa := &linux.SockAddrHCI{
-		Family:  linux.AF_BLUETOOTH,
-		Dev:     s.devID,
-		Channel: s.channel,
+	sa := sockAddrHCI{
+		family:  linux.AF_BLUETOOTH,
+		dev:     s.devID,
+		channel: s.channel,
 	}
 	s.mu.Unlock()
-	return sa, linux.SockAddrHCISize, nil
+	raw, rawLen := sa.toRawSockAddr()
+	return raw, rawLen, nil
 }
 
 func (*hciSocket) GetPeerName(*kernel.Task) (linux.SockAddr, uint32, *syserr.Error) {
@@ -218,7 +219,7 @@ func (s *hciSocket) GetSockOpt(_ *kernel.Task, level, name int, _ hostarch.Addr,
 	if level == linux.SOL_SOCKET {
 		return s.getCommonSockOpt(name)
 	}
-	if level == linux.SOL_HCI {
+	if level == solHCI {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		switch name {
@@ -241,7 +242,7 @@ func (s *hciSocket) SetSockOpt(_ *kernel.Task, level, name int, opt []byte) *sys
 	if level == linux.SOL_SOCKET {
 		return s.setCommonSockOpt(name, opt)
 	}
-	if level == linux.SOL_HCI {
+	if level == solHCI {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		switch name {
@@ -287,7 +288,7 @@ func (s *hciSocket) sendPayload(ctx context.Context, src usermem.IOSequence) (in
 		return 0, syserr.ErrBadFD
 	}
 	switch channel {
-	case linux.HCI_CHANNEL_CONTROL:
+	case hciChannelControl:
 		payload, err := copyInPayload(ctx, src, btMaxPacketSize)
 		if err != nil {
 			return 0, err
@@ -307,7 +308,7 @@ func (s *hciSocket) sendPayload(ctx context.Context, src usermem.IOSequence) (in
 			}
 		}
 		return len(payload), nil
-	case linux.HCI_CHANNEL_RAW, linux.HCI_CHANNEL_USER:
+	case hciChannelRaw, hciChannelUser:
 		// Public Android SDK does not expose raw HCI commands or user-channel access.
 		return 0, syserr.ErrNotSupported
 	default:
@@ -317,12 +318,13 @@ func (s *hciSocket) sendPayload(ctx context.Context, src usermem.IOSequence) (in
 
 func (s *hciSocket) RecvMsg(t *kernel.Task, dst usermem.IOSequence, flags int, haveDeadline bool, deadline ktime.Time, _ bool, _ uint64) (int, int, linux.SockAddr, uint32, socket.ControlMessages, *syserr.Error) {
 	s.mu.Lock()
-	from := &linux.SockAddrHCI{
-		Family:  linux.AF_BLUETOOTH,
-		Dev:     s.devID,
-		Channel: s.channel,
+	sa := sockAddrHCI{
+		family:  linux.AF_BLUETOOTH,
+		dev:     s.devID,
+		channel: s.channel,
 	}
 	s.mu.Unlock()
+	from, _ := sa.toRawSockAddr()
 	return s.recvFromEndpoint(t, dst, flags, haveDeadline, deadline, from)
 }
 

@@ -5,6 +5,7 @@ package asl
 import (
 	"slices"
 
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
@@ -17,8 +18,17 @@ type processGroupPriority struct {
 
 var _ platform.ProcessPriorityObserver = (*AddressSpace)(nil)
 
-func clampDemotionNice(nice int) int {
-	return min(max(nice, 0), maxHostNice)
+// demotionNice maps a guest Linux scheduling policy and niceness onto a
+// non-negative host demotion offset in [0, maxHostNice] (strictly demote-only).
+func demotionNice(scheduler uint, niceness int) int {
+	switch scheduler {
+	case linux.SCHED_IDLE:
+		return maxHostNice
+	case linux.SCHED_BATCH:
+		return min(max(niceness, 5), maxHostNice)
+	default:
+		return min(max(niceness, 0), maxHostNice)
+	}
 }
 
 func (as *AddressSpace) baseNice() int {
@@ -30,13 +40,13 @@ func (as *AddressSpace) baseNice() int {
 
 // RegisterProcessPriority records a thread group's initial demotion offset
 // without overwriting an already-registered group.
-func (as *AddressSpace) RegisterProcessPriority(groupID uint64, nice int) {
-	as.updateProcessPriority(groupID, nice, false)
+func (as *AddressSpace) RegisterProcessPriority(groupID uint64, scheduler uint, niceness int) {
+	as.updateProcessPriority(groupID, demotionNice(scheduler, niceness), false)
 }
 
 // SetProcessPriority records or updates a thread group's demotion offset.
-func (as *AddressSpace) SetProcessPriority(groupID uint64, nice int) {
-	as.updateProcessPriority(groupID, nice, true)
+func (as *AddressSpace) SetProcessPriority(groupID uint64, scheduler uint, niceness int) {
+	as.updateProcessPriority(groupID, demotionNice(scheduler, niceness), true)
 }
 
 // RemoveProcessPriority removes an exiting or exec'd thread group and
@@ -54,21 +64,20 @@ func (as *AddressSpace) RemoveProcessPriority(groupID uint64) {
 	}
 }
 
-func (as *AddressSpace) updateProcessPriority(groupID uint64, nice int, replace bool) {
-	clamped := clampDemotionNice(nice)
+func (as *AddressSpace) updateProcessPriority(groupID uint64, demotion int, replace bool) {
 	as.priorityMu.Lock()
 	defer as.priorityMu.Unlock()
 	for i, group := range as.priorityGroups {
 		if group.id != groupID {
 			continue
 		}
-		if replace && group.nice != clamped {
-			as.priorityGroups[i].nice = clamped
+		if replace && group.nice != demotion {
+			as.priorityGroups[i].nice = demotion
 			as.recomputeDesiredNiceLocked()
 		}
 		return
 	}
-	as.priorityGroups = append(as.priorityGroups, processGroupPriority{id: groupID, nice: clamped})
+	as.priorityGroups = append(as.priorityGroups, processGroupPriority{id: groupID, nice: demotion})
 	as.recomputeDesiredNiceLocked()
 }
 

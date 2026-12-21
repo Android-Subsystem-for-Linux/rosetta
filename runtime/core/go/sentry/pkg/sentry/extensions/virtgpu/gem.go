@@ -280,7 +280,7 @@ func (o *gemObject) attachAsgWake(wakeFD int) error {
 	return nil
 }
 
-func (o *gemObject) waitAsgWake(t *kernel.Task, done <-chan struct{}) error {
+func (o *gemObject) waitAsgWake(t *kernel.Task, done <-chan struct{}, doneWQ *waiter.Queue) error {
 	o.mu.Lock()
 	ch := o.asgWake
 	o.mu.Unlock()
@@ -293,9 +293,17 @@ func (o *gemObject) waitAsgWake(t *kernel.Task, done <-chan struct{}) error {
 	} else if err != unix.EAGAIN && err != unix.EWOULDBLOCK && err != unix.EINTR {
 		return err
 	}
-	w, waitCh := waiter.NewChannelEntry(waiter.ReadableEvents)
-	ch.wq.EventRegister(&w)
-	defer ch.wq.EventUnregister(&w)
+	waitCh := make(chan struct{}, 1)
+	var wakeEntry waiter.Entry
+	wakeEntry.Init(wakeChanNotify(waitCh), waiter.ReadableEvents)
+	ch.wq.EventRegister(&wakeEntry)
+	defer ch.wq.EventUnregister(&wakeEntry)
+	if doneWQ != nil {
+		var doneEntry waiter.Entry
+		doneEntry.Init(wakeChanNotify(waitCh), waiter.ReadableEvents)
+		doneWQ.EventRegister(&doneEntry)
+		defer doneWQ.EventUnregister(&doneEntry)
+	}
 	for {
 		if _, err := unix.Read(ch.fd, drain[:]); err == nil {
 			return nil

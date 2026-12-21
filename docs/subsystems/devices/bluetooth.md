@@ -75,7 +75,7 @@ docker --context asl run -it --rm \
 
 | 位置 | 职责 |
 |---|---|
-| `3rdparty/gvisor/pkg/abi/linux/bluetooth.go` | 最小树内 UAPI 补丁：`BTPROTO_*`、`SOL_*`、`BDADDR_*`、`HCI_*` 常量与 `SockAddrHCI`/`SockAddrL2`/`SockAddrRC` |
+| `3rdparty/gvisor/pkg/abi/linux/socket.go` | 最小树内通用接缝 `RawSockAddr` / `NewRawSockAddr`（实现 `linux.SockAddr`）；全部蓝牙 UAPI 常量与地址结构保留在树外 `extensions/bluetooth/address.go` |
 | `bindings/bluez/` | 上游 BlueZ 5.88 LGPL-2.1+ 独立 16 KB `.so`（`libbluez_shared.so`）、自研 C/C++ epoll/timerfd Reactor、`bindgen` Rust 封装（`asl_bluez`）与 `bluez_license_audit_test` 许可门禁 |
 | `contracts/dbus/`、`framework/dbus/` | `dev.asl.Bluetooth1` P2P D-Bus 单源契约（自动生成 Go 客户端）与共享服务端底座 |
 | `runtime/core/go/sentry/pkg/sentry/extensions/bluetooth/` | Sentry 树外薄转发壳：`AF_BLUETOOTH` 协议族（HCI/L2CAP/RFCOMM）、P2P D-Bus 客户端（`godbus/dbus/v5` + `SCM_RIGHTS`）、`EnsureSingleton` 自愈与 sysfs/uevent（零 ATT/MGMT/SDP 逻辑） |

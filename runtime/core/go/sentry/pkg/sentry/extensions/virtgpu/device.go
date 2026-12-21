@@ -49,6 +49,7 @@ type Device struct {
 	extImports     map[extImportKey]*gemObject `state:"nosave"`
 	closeOnce      sync.Once                   `state:"nosave"`
 	done           chan struct{}               `state:"nosave"`
+	doneWQ         waiter.Queue                `state:"nosave"`
 	eventfdWaiters atomic.Int32                `state:"nosave"`
 }
 
@@ -102,6 +103,7 @@ func (d *Device) Close() {
 		if d.done != nil {
 			close(d.done)
 		}
+		d.doneWQ.Notify(waiter.ReadableEvents)
 		if d.kms != nil {
 			d.kms.closeHost()
 		}

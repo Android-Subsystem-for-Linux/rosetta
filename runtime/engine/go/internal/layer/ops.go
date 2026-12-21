@@ -119,15 +119,17 @@ func entryFromNode(node *resolvedNode) (*EntryInfo, error) {
 		}
 		info.Linkname = target
 	}
-	_, pax, err := readXattrs(node.file)
-	if err != nil {
-		return nil, err
-	}
-	if len(pax) > 0 {
-		info.Xattrs = make(map[string][]byte, len(pax))
-		for k, val := range pax {
-			if name, ok := strings.CutPrefix(k, xattrRecord); ok {
-				info.Xattrs[name] = []byte(val)
+	if node.file != nil {
+		_, pax, err := readXattrs(node.file)
+		if err != nil {
+			return nil, err
+		}
+		if len(pax) > 0 {
+			info.Xattrs = make(map[string][]byte, len(pax))
+			for k, val := range pax {
+				if name, ok := strings.CutPrefix(k, xattrRecord); ok {
+					info.Xattrs[name] = []byte(val)
+				}
 			}
 		}
 	}

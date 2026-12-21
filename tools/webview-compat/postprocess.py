@@ -32,7 +32,7 @@ def main() -> None:
         os.makedirs(home, exist_ok=True)
 
         with tarfile.open(store_tar_abs, "r") as tf:
-            tf.extractall(store)
+            tf.extractall(store, filter="data")
 
         for src_path, rel in entries:
             dst = os.path.join(work, rel)

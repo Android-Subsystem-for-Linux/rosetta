@@ -321,3 +321,31 @@ func TestMaterializeReadOnlyOverlayCleanedByHostRemoveAll(t *testing.T) {
 		t.Fatalf("stepDir still exists after host.RemoveAll: err=%v", err)
 	}
 }
+
+func TestBuildkitFSScratchMountReader(t *testing.T) {
+	bk := &buildkitFS{}
+	ctx := context.Background()
+
+	st, err := bk.StatFile(ctx, nil, "/")
+	if err != nil {
+		t.Fatalf("StatFile(/): %v", err)
+	}
+	if !os.FileMode(st.Mode).IsDir() {
+		t.Fatalf("StatFile(/) mode = %v, want directory", os.FileMode(st.Mode))
+	}
+
+	entries, err := bk.ReadDir(ctx, nil, cacheutil.ReadDirRequest{Path: "/"})
+	if err != nil {
+		t.Fatalf("ReadDir(/): %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("ReadDir(/) len = %d, want 0", len(entries))
+	}
+
+	if _, err := bk.StatFile(ctx, nil, "/missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("StatFile(/missing) = %v, want os.ErrNotExist", err)
+	}
+	if _, err := bk.ReadFile(ctx, nil, cacheutil.ReadRequest{Filename: "/missing"}, 64); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadFile(/missing) = %v, want os.ErrNotExist", err)
+	}
+}

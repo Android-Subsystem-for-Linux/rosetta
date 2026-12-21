@@ -337,7 +337,7 @@ func TestProcessNameObserverSemantics(t *testing.T) {
 }
 
 func TestProcessPriorityObserverSemantics(t *testing.T) {
-	// Verify gVisor scheduler + nice -> non-negative demotion mapping.
+	// Verify guest scheduler + nice -> non-negative demotion mapping.
 	demotionCases := []struct {
 		scheduler uint
 		niceness  int
@@ -357,8 +357,8 @@ func TestProcessPriorityObserverSemantics(t *testing.T) {
 		{linux.SCHED_NORMAL, 25, 19},
 	}
 	for _, tc := range demotionCases {
-		if got := platform.DemotionNice(tc.scheduler, tc.niceness); got != tc.want {
-			t.Errorf("DemotionNice(%d, %d) = %d, want %d", tc.scheduler, tc.niceness, got, tc.want)
+		if got := demotionNice(tc.scheduler, tc.niceness); got != tc.want {
+			t.Errorf("demotionNice(%d, %d) = %d, want %d", tc.scheduler, tc.niceness, got, tc.want)
 		}
 	}
 
@@ -378,32 +378,32 @@ func TestProcessPriorityObserverSemantics(t *testing.T) {
 	}
 
 	// Negative nice is clamped to 0 demotion; unchanged desiredNice triggers zero wakeups.
-	as.RegisterProcessPriority(10, -15)
+	as.RegisterProcessPriority(10, linux.SCHED_NORMAL, -15)
 	if as.desiredNice != baseNice || drainWake() {
 		t.Fatalf("negative nice should clamp to baseNice=%d without wakeup, got %d", baseNice, as.desiredNice)
 	}
 
 	// Duplicate Register for an existing group does not overwrite.
-	as.RegisterProcessPriority(10, 15)
+	as.RegisterProcessPriority(10, linux.SCHED_NORMAL, 15)
 	if as.desiredNice != baseNice || drainWake() {
 		t.Fatalf("duplicate RegisterProcessPriority overwrote group 10: got %d", as.desiredNice)
 	}
 
 	// Demoting group 10 updates desiredNice = min(19, baseNice + 15) = 13 and wakes once.
-	as.SetProcessPriority(10, 15)
+	as.SetProcessPriority(10, linux.SCHED_NORMAL, 15)
 	if as.desiredNice != 13 || !drainWake() {
-		t.Fatalf("SetProcessPriority(10, 15) = %d, want 13 with wakeup", as.desiredNice)
+		t.Fatalf("SetProcessPriority(10, SCHED_NORMAL, 15) = %d, want 13 with wakeup", as.desiredNice)
 	}
 	// Redundant SetProcessPriority with same effective value produces zero wakeups.
-	as.SetProcessPriority(10, 15)
+	as.SetProcessPriority(10, linux.SCHED_NORMAL, 15)
 	if drainWake() {
 		t.Fatal("unchanged SetProcessPriority unexpectedly woke priorityWake")
 	}
 
 	// Coalesce burst updates into a single buffered wakeup.
-	as.SetProcessPriority(10, 10)
-	as.SetProcessPriority(10, 19)
-	as.SetProcessPriority(10, 18)
+	as.SetProcessPriority(10, linux.SCHED_NORMAL, 10)
+	as.SetProcessPriority(10, linux.SCHED_NORMAL, 19)
+	as.SetProcessPriority(10, linux.SCHED_NORMAL, 18)
 	if as.desiredNice != 16 || !drainWake() {
 		t.Fatalf("coalesced desiredNice = %d, want 16 with wakeup", as.desiredNice)
 	}
@@ -412,12 +412,12 @@ func TestProcessPriorityObserverSemantics(t *testing.T) {
 	}
 
 	// Multiple groups sharing an AddressSpace use the minimum demotion (highest priority).
-	as.RegisterProcessPriority(20, platform.DemotionNice(linux.SCHED_BATCH, 0)) // 5
+	as.RegisterProcessPriority(20, linux.SCHED_BATCH, 0) // demotion 5
 	if as.desiredNice != baseNice+5 || !drainWake() {
 		t.Fatalf("multi-group min desiredNice = %d, want %d", as.desiredNice, baseNice+5)
 	}
 	// A lower-priority child (SCHED_IDLE -> 19) cannot further demote the AddressSpace.
-	as.RegisterProcessPriority(30, platform.DemotionNice(linux.SCHED_IDLE, 0)) // 19
+	as.RegisterProcessPriority(30, linux.SCHED_IDLE, 0) // demotion 19
 	if as.desiredNice != baseNice+5 || drainWake() {
 		t.Fatalf("lower-priority group demoted AddressSpace to %d", as.desiredNice)
 	}
@@ -445,7 +445,7 @@ func TestProcessPriorityObserverSemantics(t *testing.T) {
 		desiredNice:  10,
 		priorityWake: make(chan struct{}, 1),
 	}
-	asHigh.SetProcessPriority(1, 15)
+	asHigh.SetProcessPriority(1, linux.SCHED_NORMAL, 15)
 	if asHigh.desiredNice != maxHostNice {
 		t.Fatalf("clamped desiredNice = %d, want %d", asHigh.desiredNice, maxHostNice)
 	}

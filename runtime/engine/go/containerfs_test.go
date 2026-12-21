@@ -72,8 +72,8 @@ func TestContainerFSRunningArchiveAndExtractPipes(t *testing.T) {
 			},
 		},
 	}
-	if _, err := fs.StatPath(context.Background(), "c1", true, nil, nil, "/missing"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("StatPath missing = %v, want os.ErrNotExist", err)
+	if _, err := fs.StatPath(context.Background(), "c1", true, nil, nil, "/missing"); !errors.Is(err, os.ErrNotExist) || !os.IsNotExist(err) {
+		t.Fatalf("StatPath missing = %v, want both errors.Is(..., os.ErrNotExist) and os.IsNotExist", err)
 	}
 
 	// ArchivePath streams payload across the pipe.

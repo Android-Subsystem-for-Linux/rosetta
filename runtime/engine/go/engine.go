@@ -26,6 +26,8 @@ import (
 	"github.com/moby/buildkit/cache/contenthash"
 	cacheutil "github.com/moby/buildkit/cache/util"
 	bkfile "github.com/moby/buildkit/solver/llbsolver/file"
+	"github.com/moby/buildkit/solver/pb"
+	"github.com/moby/buildkit/util/apicaps"
 	"github.com/moby/buildkit/util/archutil"
 	"github.com/moby/moby/v2/daemon"
 	"github.com/moby/moby/v2/daemon/builder"
@@ -305,6 +307,18 @@ func start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	contenthash.SetChecksummer(bkFS.Checksum)
 	cacheutil.SetMountReader(bkFS)
 	builder.SetBuildkitExecutorFactory(newBuildkitExecutor(files))
+	pb.Caps.Init(apicaps.Cap{
+		ID:                pb.CapMergeOp,
+		Enabled:           false,
+		Status:            apicaps.CapStatusExperimental,
+		DisabledReasonMsg: "merge op is not supported on android",
+	})
+	pb.Caps.Init(apicaps.Cap{
+		ID:                pb.CapDiffOp,
+		Enabled:           false,
+		Status:            apicaps.CapStatusExperimental,
+		DisabledReasonMsg: "diff op is not supported on android",
+	})
 	registerSnapshotter(files)
 	registerDiffer(files)
 	ctx, cancel := context.WithCancel(context.Background())

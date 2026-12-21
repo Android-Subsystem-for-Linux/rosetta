@@ -131,11 +131,11 @@ func (f *networkFactory) CreateStackForRestore() (inet.Stack, error) {
 func (c *networkConfig) newRootNamespace(userNS *auth.UserNamespace, allowPacketWrite bool) (*inet.Namespace, error) {
 	if c.mode == gateway.NetworkHost {
 		hostStack := hostinet.NewStack()
+		hostStack.SetInterfaceProvider(newHostInterfaceProvider())
 		if err := hostStack.Configure(false); err != nil {
 			hostStack.Destroy()
 			return nil, fmt.Errorf("boot: 初始化 hostinet: %w", err)
 		}
-		hostStack.SetInterfaceProvider(newHostInterfaceProvider())
 		localDNS, err := gateway.ServeLocalDNS()
 		if err != nil {
 			hostStack.Destroy()

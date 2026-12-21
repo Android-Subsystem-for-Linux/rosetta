@@ -49,10 +49,11 @@ type View struct {
 }
 
 // OpenView opens a merged View over layers (topmost first). When writable is
-// true, layers[0] is treated as the writable upper layer.
+// true, layers[0] is treated as the writable upper layer. A read-only View
+// with no layers represents an empty root directory (such as FROM scratch).
 func OpenView(host *decorfs.Host, layers []string, writable bool, mounts []Mount) (*View, error) {
-	if len(layers) == 0 {
-		return nil, fmt.Errorf("layer view requires at least one layer")
+	if len(layers) == 0 && writable {
+		return nil, fmt.Errorf("writable layer view requires at least one layer")
 	}
 	roots := make([]layerRoot, 0, len(layers))
 	for _, dir := range layers {
@@ -180,10 +181,16 @@ func (v *View) lookupInMount(cleanPath string, m *Mount, rel string) (*resolvedN
 // lookupInOverlay walks cleanPath down the given layer roots without following
 // symlinks. It enforces OCI whiteouts (.wh.<name>) and opaque directories.
 func (v *View) lookupInOverlay(cleanPath string, roots []layerRoot) (*resolvedNode, error) {
+	trimmed := strings.TrimPrefix(cleanPath, "/")
 	if len(roots) == 0 {
+		if trimmed == "" {
+			return &resolvedNode{
+				path: "/",
+				stat: unix.Statx_t{Mode: unix.S_IFDIR | 0o755},
+			}, nil
+		}
 		return nil, os.ErrNotExist
 	}
-	trimmed := strings.TrimPrefix(cleanPath, "/")
 	if trimmed == "" {
 		return v.rootOverlayNode(roots)
 	}

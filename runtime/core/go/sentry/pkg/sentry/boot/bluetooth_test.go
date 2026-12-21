@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -30,7 +31,7 @@ func TestBluetoothSysfsAndKernelIsolation(t *testing.T) {
 	if _, err := readGuestTextFile(ctxOff, rOff.Kernel.VFS(), rOff.RootCreds, rootOff, "/sys/class/bluetooth/hci0/name"); err == nil {
 		t.Fatal("expected /sys/class/bluetooth/hci0 to be absent when bluetooth is disabled")
 	}
-	if _, serr := socket.New(taskOff, linux.AF_BLUETOOTH, linux.SOCK_RAW, linux.BTPROTO_HCI); serr != syserr.ErrAddressFamilyNotSupported {
+	if _, serr := socket.New(taskOff, linux.AF_BLUETOOTH, linux.SOCK_RAW, bluetooth.BTProtoHCI); serr != syserr.ErrAddressFamilyNotSupported {
 		t.Fatalf("socket(AF_BLUETOOTH) when disabled = %v, want EAFNOSUPPORT", serr)
 	}
 
@@ -52,7 +53,7 @@ func TestBluetoothSysfsAndKernelIsolation(t *testing.T) {
 	if err != nil || typ != "PRIMARY\n" {
 		t.Fatalf("/sys/class/bluetooth/hci0/type = %q, err=%v", typ, err)
 	}
-	fd, serr := socket.New(taskOn, linux.AF_BLUETOOTH, linux.SOCK_RAW, linux.BTPROTO_HCI)
+	fd, serr := socket.New(taskOn, linux.AF_BLUETOOTH, linux.SOCK_RAW, bluetooth.BTProtoHCI)
 	if serr != nil {
 		t.Fatalf("socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI) = %v", serr)
 	}

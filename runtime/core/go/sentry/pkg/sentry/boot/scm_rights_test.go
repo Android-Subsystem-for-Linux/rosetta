@@ -442,6 +442,38 @@ func TestDecorfsHostUDSSCMRightsAllKinds(t *testing.T) {
 	if err := guestKeymap.ConfigureMMap(task, &rwOpts); !linuxerr.Equals(linuxerr.EPERM, err) {
 		t.Fatalf("writable MAP_SHARED on F_SEAL_WRITE memfd err = %v, want EPERM", err)
 	}
+	// Read-only MAP_SHARED on an O_RDWR write-sealed memfd (Wayland keymaps /
+	// DMA format tables) must succeed and strip MaxPerms.Write.
+	var roSharedOpts memmap.MMapOpts
+	roSharedOpts.Length = uint64(hostarch.PageSize)
+	roSharedOpts.Private = false
+	roSharedOpts.Perms = hostarch.Read
+	roSharedOpts.MaxPerms = hostarch.AnyAccess
+	if err := guestKeymap.ConfigureMMap(task, &roSharedOpts); err != nil {
+		t.Fatalf("read-only MAP_SHARED on F_SEAL_WRITE memfd err = %v", err)
+	}
+	if roSharedOpts.MappingIdentity != nil {
+		defer roSharedOpts.MappingIdentity.DecRef(task)
+	}
+	if roSharedOpts.MaxPerms.Write {
+		t.Fatal("read-only MAP_SHARED on F_SEAL_WRITE memfd did not clear MaxPerms.Write")
+	}
+	mr := memmap.MappableRange{Start: 0, End: uint64(hostarch.PageSize)}
+	sharedTS, err := roSharedOpts.Mappable.Translate(task, mr, mr, hostarch.Read)
+	if err != nil || len(sharedTS) == 0 {
+		t.Fatalf("Translate read-only MAP_SHARED sealed memfd = (%v, %v)", sharedTS, err)
+	}
+	sharedIMS, err := sharedTS[0].File.MapInternal(memmap.FileRange{Start: 0, End: uint64(len(keymapData))}, hostarch.Read)
+	if err != nil {
+		t.Fatalf("MapInternal(Read) on read-only MAP_SHARED F_SEAL_WRITE host memfd failed: %v", err)
+	}
+	sharedReadBack := make([]byte, len(keymapData))
+	if _, err := safemem.CopySeq(safemem.BlockSeqOf(safemem.BlockFromSafeSlice(sharedReadBack)), sharedIMS); err != nil {
+		t.Fatalf("CopySeq read-only MAP_SHARED sealed memfd: %v", err)
+	}
+	if !bytes.Equal(sharedReadBack, keymapData) {
+		t.Fatalf("read-only MAP_SHARED sealed memfd bytes = %q, want %q", sharedReadBack, keymapData)
+	}
 	var roOpts memmap.MMapOpts
 	roOpts.Length = uint64(hostarch.PageSize)
 	roOpts.Private = true
@@ -450,7 +482,9 @@ func TestDecorfsHostUDSSCMRightsAllKinds(t *testing.T) {
 	if err := guestKeymap.ConfigureMMap(task, &roOpts); err != nil {
 		t.Fatalf("read-only MAP_PRIVATE ConfigureMMap err = %v", err)
 	}
-	mr := memmap.MappableRange{Start: 0, End: uint64(hostarch.PageSize)}
+	if roOpts.MappingIdentity != nil {
+		defer roOpts.MappingIdentity.DecRef(task)
+	}
 	ts, err := roOpts.Mappable.Translate(task, mr, mr, hostarch.Read)
 	if err != nil || len(ts) == 0 {
 		t.Fatalf("Translate sealed memfd = (%v, %v)", ts, err)

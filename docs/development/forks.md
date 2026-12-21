@@ -15,12 +15,12 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级降权通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播、蓝牙 UAPI 常量/地址结构及并发加固 |
-| `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 7 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack、进程/统计与标签转发及锁/路由/单调 CPU 统计修复 |
-| `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 3 | 无宿主 mount 分层访问与导出、Android 平台探测/资源采样、overlay diff 门控与 localmounter/secret 修复 |
-| `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
+| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 14 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播及通用 `RawSockAddr` 接缝 |
+| `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 6 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint 与 `--ipc=shareable`、合并 FS、netstack、进程/单调 CPU 统计、cgroup v2 与标签转发 |
+| `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 2 | 无宿主 mount 分层访问/导出（含 `FROM scratch`、自定义压缩与非 root `Chown` 适配）、Android 平台探测/资源采样与禁用 Linux `proxyprovider` |
+| `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux`（含 Android 单测对齐） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
-| `3rdparty/arcane` | `v3.4.0`（`576a007`） | 3 | 后端品牌/启动加速与服务修复、前端 Rosetta 仪表盘与 3 语离线 i18n、原生 Bazel 构建与可注入 `dist_source` |
+| `3rdparty/arcane` | `v3.4.0`（`576a007`） | 3 | 后端品牌/启动与服务修复、前端 Rosetta 仪表盘（含权限入口、编解码/摄像头独立开关与 3 语离线 i18n）、原生 Bazel 构建与可注入 `dist_source` |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 16 | `$ORIGIN` 配置与 32 MiB 可写 GLSL 缓存分离、隐藏 EGL + GLX 1.0–1.4 桩、GLSL/SPIRV-Cross 兼容与 `GL_EXT_framebuffer_object`、热路径冗余同步查询消除、`GL_KHR_no_error` 与 `GL_ARB_buffer_storage` 门控、原生 Bzlmod 构建 |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 21 | Android Vulkan 1.1/驱动注入/AHB 共享、隔离原生 EGL 共享组、Mesa `glcpp` 与 Adreno 降级、`virtio-gpu-asg` 2 MiB 合批与对称 `eventfd` 唤醒、真 `sync_file` Out-Fence、压缩纹理直通、RGBA8 AHB 池与异步外部 YUV 围栏、端到端 GLES 3.2 与 `GL_EXT_buffer_storage`/`GL_KHR_no_error` 及客体本地符号绑定 |
 | `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 7 | Linux virtgpu Vulkan/Wayland·X11 WSI/DRM syncobj、ASG ARM64 `yield`/500 µs 纯用户态自旋/写合批与持久 `eventfd` 唤醒、外部围栏同步重置门控与真 `sync_file` Out-Fence |
@@ -43,11 +43,10 @@ flowchart TB
 | `kernel: expose optional address space process naming notifications` | 可选 `ProcessNameObserver` 在 task 创建/恢复/exec/leader 改名/组退出时通知地址空间名 | 生命周期状态在树内，树外只负责交付宿主 `SetProcessName` |
 | `unix: export host file descriptors and promote sealed tmpfs files on demand` | 通过 `HostRightsExporter` 和 `RightsPreparer` 在锁外按需将 tmpfs 文件提升为宿主 memfd，保留 `EWOULDBLOCK` 重试时的 `Control.Rights`，对只读缓存使用 `MAP_PRIVATE` 并执行写封存约束 | 通过 `SCM_RIGHTS` 导出 Wayland 共享内存、dma-buf 与同步文件，未导出的 tmpfs 文件沿用原有路径 |
 | `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在 `hostReadLocked`/`Signal` 读写前用 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock` | 避免持 `efd.mu` 阻塞宿主线程且不篡改共享给宿主对端（如 PulseAudio `srbchannel` `fdsem`）的 `O_NONBLOCK` 标志 |
-| `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 在 `fsimpl/sys` 为 `CustomDir` 增补 `Dynamic` 只读动态文件回调；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅、保留 `GetSockName`/`RecvMsg` 多播组掩码并导出 `BroadcastMulticast` | 支撑树外 `virtgpu`/`vinput` 实时暴露 `/sys/class/drm/card0-DSI-1/{modes,edid,enabled}` 并向未修改 `libudev` 投递 DRM 热插拔 uevent |
-| `sentry: harden overlay locking, eventfd host polling, sysfs state, and binfmt exec paths` | 加固 overlay dentry 缓存锁序、导入宿主 eventfd 轮询边界、动态 sysfs 状态一致性与 binfmt exec 边界检查 | 涉及 gVisor 树内已有补丁交互路径 |
-| `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 与 `platform.DemotionNice` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报非负降权偏移 | 调度类、niceness 与线程组生命周期状态在树内，树外只负责合批交付宿主 `SetProcessPriority` |
+| `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 在 `fsimpl/sys` 为 `CustomDir` 增补 `Dynamic` 只读动态文件回调（合并而非覆盖已有子目录）；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅、保留 `GetSockName`/`RecvMsg` 多播组掩码并导出 `BroadcastMulticast` | 支撑树外 `virtgpu`/`vinput` 实时暴露 `/sys/class/drm/card0-DSI-1/{modes,edid,enabled}` 并向未修改 `libudev` 投递 DRM 热插拔 uevent |
+| `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报原始 `(groupID, scheduler, niceness)` | 调度类、niceness 与线程组生命周期状态在树内；Android 降权策略与合批交付在树外 `platform/asl` 实现 |
 | `hostinet: support pluggable interface queries, address rewriting, and restricted /proc/net` | 为 `hostinet.Stack` 新增可选 `InterfaceProvider`（并导出 `ExtractRoutes`、跳过受阻 `/proc/net/dev` 统计读取）与 `AddrRewriter`（覆盖 `Connect`/`SendMsg`/`RecvMsg`/`GetPeerName`），以及 `/proc/net/if_inet6` 不可读时的 `AF_INET6` socket 探测回退 | Android App UID 被 SELinux 禁止 `NETLINK_ROUTE` `RTM_GETLINK`/`RTM_GETADDR` 与 `/proc/net/{dev,if_inet6}`，树外无法直接替换 `hostinet` 内部查询与 socket 地址改写点 |
-| `abi/linux: add Bluetooth socket address and protocol constants` | 新增 `pkg/abi/linux/bluetooth.go`：定义 `BTPROTO_*`、`SOL_*`、`BDADDR_*`、`HCI_*` 常量与 `SockAddrHCI`/`SockAddrL2`/`SockAddrRC`（实现 `linux.SockAddr` 与 `marshal.Marshallable`） | `linux.SockAddr` 包含未导出标记方法 `implementsSockAddr()`，树外 `AF_BLUETOOTH` 协议族无法在包外实现 `socket.Address` 序列化契约 |
+| `abi/linux: add RawSockAddr for out-of-tree socket families` | 在 `pkg/abi/linux/socket.go` 新增通用 `RawSockAddr` / `NewRawSockAddr` 包装（实现 `linux.SockAddr` 与 `marshal.Marshallable`）；蓝牙 UAPI 常量与地址结构全部保留在树外 `extensions/bluetooth/` | `linux.SockAddr` 包含未导出标记方法 `implementsSockAddr()`，树外协议族仅需这一通用接缝即可序列化自定义 `sockaddr` |
 
 ### 升级 gVisor
 
@@ -66,29 +65,27 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 | 提交 | 内容与原因 |
 |---|---|
 | `daemon: use the app identity and Linux container platform on Android` | `daemon/internal/rootids.Pair` 在 Android 上返回 App UID/GID，套接字使用 0660。`daemon/internal/platform.OS` 将 Linux 作为镜像和容器平台。 |
-| `daemon: embed containerd runtime, buildkit executor, and checkpoint support on android` | 嵌入 containerd 运行时、BuildKit 执行器与 checkpoint；禁用宿主 `mount`/`runc`/`docker-init` 与 `os/exec`（避免 Android 10 `pidfd_open` seccomp 终止）；刷新 checkpoint GC 根复用 blob |
-| `daemon: access merged container filesystems through embedder on android` | `daemon/snapshotter.SetContainerFS` 让用户解析、导出、`Changes`、卷初始化与 `docker cp` 通过嵌入方访问合并文件系统 |
-| `libnetwork: run container networks through the embedder on android` | 经 `libnetwork.SetDrivers` 与 `osl.SetNetwork` 接入 Sentry netstack；禁用 netlink（避免 SELinux 拒绝 `bind(2)` 后 `vishvananda/netlink` GC finalizer 误关复用 FD） |
-| `daemon: report container processes, stats, and cgroup capabilities on android` | `ContainerTop`、系统 CPU/内存统计与 `pkg/sysinfo` 走运行时数据，不执行宿主 `ps` 或读取被 SELinux 拦截的 `/proc/stat`/`/sys/fs/cgroup` |
+| `daemon: embed containerd runtime, buildkit executor, and checkpoint support on android` | 嵌入 containerd 运行时、BuildKit 执行器与 checkpoint（`pb.Caps.Init` 放在树外 `runtime/engine/go/engine.go`）；Android 无 `mount(2)` 创建 `--ipc=shareable` 宿主 `shm` 目录；禁用宿主 `mount`/`runc`/`docker-init` 与 `os/exec`（避免 Android 10 `pidfd_open` seccomp 终止）；唯一 ingest ref 与所有权隔离刷新 checkpoint GC 根 |
+| `daemon: access merged container filesystems through embedder on android` | `daemon/snapshotter.SetContainerFS` 让用户解析、导出、`Changes`、卷初始化与 `docker cp` 通过嵌入方访问合并文件系统（运行中容器直走 Sentry RPC 免挂卷） |
+| `libnetwork: run container networks through the embedder on android` | 经 `libnetwork.SetDrivers` 与 `osl.SetNetwork` 接入 Sentry netstack；禁用 netlink（避免 SELinux 拒绝 `bind(2)` 后 `vishvananda/netlink` GC finalizer 误关复用 FD），并修复路由删除与 `resolver_android` 失败路径套接字关闭 |
+| `daemon: report container processes, stats, and cgroup capabilities on android` | `ContainerTop`、基于 `CLOCK_MONOTONIC` 的单调系统 CPU/内存统计与 `CgroupUnified: true` 的 `pkg/sysinfo` 走运行时数据，不执行宿主 `ps` 或读取被 SELinux 拦截的 `/proc/stat`/`/sys/fs/cgroup` |
 | `daemon: allow android embedders to forward container labels to OCI annotations` | 提供 `daemon.SetAnnotationLabelFilter` 钩子由调用方按前缀将容器标签转为 OCI annotations（显式 `HostConfig.Annotations` 优先） |
-| `android: lock container state reads, fix route deletion, and use monotonic CPU stats` | 加锁保护 Android 容器状态读取、修正删除路由行为并改用单调时钟计算整机 CPU 统计 |
 
 ### `3rdparty/buildkit`、`platforms` 与 `sys`
 
 | 子模块 | 补丁主题 | 内容与原因 |
 |---|---|---|
-| `buildkit`（3） | 分层快照与导出 | `android: access layered snapshots and export blobs through embedder without host mounts`：经嵌入 `asl` differ 与文件/哈希/挂载读接口绕开宿主 `mount`/`chown` |
-| `buildkit` | 平台探测与资源采样 | `android: adapt archutil platform detection and resource sampling for Android`：返回注册平台并改用空资源采样，避开 `chroot` 与 SELinux |
-| `buildkit` | Overlay 门控与泄漏修复 | `android: gate overlay diff, fix localmounter release leak, and keep secret readable`：Android 门控 overlay diff、修复 `localmounter` 释放泄漏并保持 secret 文件可读 |
-| `platforms`（1） | 默认 OS | `Use linux as the default OS on android` |
+| `buildkit`（2） | 分层快照与导出 | `android: access layered snapshots and export blobs through embedder without host mounts`：经嵌入 `asl` differ、文件/哈希/挂载读接口与进程内压缩转换绕开宿主 `mount`/`chown`（支持 `FROM scratch`、`estargz`/自定义压缩、`ssh`/`http`/`containerblob` `Chown` `EPERM` 适配与 secret 可读权限） |
+| `buildkit` | 平台探测、网络与资源采样 | `android: adapt archutil, network providers, and resource sampling for Android`：返回注册平台、禁用 Linux `proxyprovider` 并改用空资源采样，避开 `chroot`、`umount2`、无用 RSA 密钥生成与 SELinux |
+| `platforms`（1） | 默认 OS | `Use linux as the default OS on android`（同步修正 Android 下默认平台单测预期） |
 | `sys`（1） | 禁用宿主挂载 | `mount: do not call mount(2) or umount2(2) on android`：`Unmount`/`RecursiveUnmount` 返回 nil，`Mount` 返回 `EPERM` |
 
 ### `3rdparty/arcane`
 
 | 提交 | 内容与原因 |
 |---|---|
-| `backend: brand as Rosetta, speed up startup, and fix container/image services` | Rosetta 品牌与默认管理员名；确认本地 loopback UDP 未占用后清理过期 SQLite Francis 租约（消除强杀后 150 s 阻塞）；提前 HTTP 监听、精简冷启动 I/O 与 Argon2id 占位哈希；补全 `ContainerTop -ef` 回退、经 `cgroup.CurrentContainerID()` 保护 `rosetta-ui` 免自杀、识别 API ≥ 1.53 本地镜像跳过远程更新探测、约束备份拉取超时并修复容器/镜像服务资源处理 |
-| `frontend: integrate the Rosetta dashboard with offline i18n and mobile layouts` | Light/Dark/OLED 主题、移动端与短高横屏（`max-height: 499px`）布局、三键导航安全区、`/settings/rosetta` 本地配置与镜像源探活、独占 KMS 显示状态卡、显示/音频/编解码/摄像头开关、受保护容器按钮禁用与首屏交接；锁定 `@inlang/plugin-*` 离线插件并将 `locale-picker` 收窄为 `en`/`zh-CN`/`zh-TW`；老 WebView 后处理外置到 `tools/webview-compat/` |
+| `backend: brand as Rosetta, speed up startup, and fix container/image services` | Rosetta 品牌与默认管理员名；持本地 loopback UDP 探测套接字跨 `prepareStore()` 清理过期 SQLite Francis 租约（消除强杀后 150 s 阻塞且防启动竞态）；精简冷启动 I/O 与 Argon2id 占位哈希（保持 Uber `fx` 正常关闭序）；补全 `ContainerTop -ef` 回退、经 `cgroup.CurrentContainerID()` 保护 `rosetta-ui` 免自杀/自暂停、多标签识别 API ≥ 1.53 远程镜像、约束备份拉取超时并修复容器/镜像服务资源处理 |
+| `frontend: integrate the Rosetta dashboard with offline i18n, toggles, permissions, and mobile layouts` | Light/Dark/OLED 主题、移动端与短高横屏（`max-height: 499px`）安全区布局、`/settings/rosetta` 本地配置/镜像源探活/App 权限入口、独占 KMS 显示状态卡、显示/音频/编解码/摄像头独立开关、分栏详情 `?env=` 路由、受保护容器按钮禁用与首屏交接；锁定 `@inlang/plugin-*` 离线插件并将 `locale-picker` 收窄为 `en`/`zh-CN`/`zh-TW`；老 WebView 后处理外置到 `tools/webview-compat/` |
 | `build: add native Bazel targets with injectable frontend dist` | 定义服务端、前端与 CLI 的[Bazel 构建](#arcane-构建)，经 `exec_python_runtime` 调用宿主 CPython，白名单隔离 3 份翻译 JSON，并将 `backend/frontend` 拆为 `raw_dist` 与可注入 `dist_source` `label_flag` |
 
 ---
