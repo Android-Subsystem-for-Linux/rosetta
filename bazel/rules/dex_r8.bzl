@@ -35,13 +35,18 @@ def _r8_release_dex_impl(ctx):
     args.add("--thread-count", str(ctx.attr.thread_count))
     args.add("--lib", android_sdk.android_jar.path)
     args.add("--pg-map-output", out_mapping.path)
+    cfg_lines = []
     if not ctx.attr.minify:
         args.add("--no-tree-shaking")
         args.add("--no-minification")
-        ignore_cfg = ctx.actions.declare_file(ctx.attr.name + "_no_minify.pro")
-        ctx.actions.write(ignore_cfg, "-ignorewarnings\n")
-        extra_inputs.append(ignore_cfg)
-        args.add("--pg-conf", ignore_cfg.path)
+        cfg_lines.append("-ignorewarnings")
+    if not ctx.attr.optimize:
+        cfg_lines.append("-dontoptimize")
+    if cfg_lines:
+        extra_cfg = ctx.actions.declare_file(ctx.attr.name + "_flags.pro")
+        ctx.actions.write(extra_cfg, "\n".join(cfg_lines) + "\n")
+        extra_inputs.append(extra_cfg)
+        args.add("--pg-conf", extra_cfg.path)
     for spec in all_specs:
         args.add("--pg-conf", spec.path)
 
@@ -89,6 +94,7 @@ r8_release_dex = rule(
         "startup_profile": attr.label(allow_single_file = [".txt"]),
         "baseline_profile": attr.label(allow_single_file = [".txt"]),
         "minify": attr.bool(default = False),
+        "optimize": attr.bool(default = True),
         "min_api": attr.int(default = ANDROID_MIN_SDK),
         "thread_count": attr.int(default = 8),
         "_r8_runner": attr.label(

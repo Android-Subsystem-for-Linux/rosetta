@@ -337,6 +337,9 @@ _APK_VARIANTS = [
         "stored_asset_files": _BASE_STORED_ASSET_FILES,
         "compressed_asset_files": _BASE_COMPRESSED_ASSET_FILES,
         "stored_asset_dirs": {},
+        # Dynamic feature splits are D8-compiled separately and subclass base types (e.g. io.grpc.*),
+        # so base is open-world and cannot safely run closed-world R8 whole-program optimizations.
+        "r8_optimize": False,
     },
     {
         "suffix": "",
@@ -348,6 +351,7 @@ _APK_VARIANTS = [
         "stored_asset_files": _ALL_STORED_ASSET_FILES,
         "compressed_asset_files": _ALL_COMPRESSED_ASSET_FILES,
         "stored_asset_dirs": _ALL_STORED_ASSET_DIRS,
+        "r8_optimize": True,
     },
 ]
 
@@ -372,6 +376,7 @@ _APK_VARIANTS = [
             baseline_profile = "profiles/baseline-prof.txt",
             deploy_jar = v["binary"] + "_deploy.jar",
             minify = False,
+            optimize = v["r8_optimize"],
             startup_profile = "profiles/startup-prof.txt",
             thread_count = 8,
             deps = v["deps"],

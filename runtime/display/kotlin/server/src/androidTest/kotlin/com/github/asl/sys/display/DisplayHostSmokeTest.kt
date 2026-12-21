@@ -6,7 +6,7 @@ import android.net.LocalSocketAddress
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.foundation.sys.LibAndroid
+import com.github.asl.foundation.os.LibAndroid
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

@@ -1,4 +1,4 @@
-package com.github.asl.foundation.sys
+package com.github.asl.foundation.os
 
 import android.view.Surface
 import com.sun.jna.JNIEnv

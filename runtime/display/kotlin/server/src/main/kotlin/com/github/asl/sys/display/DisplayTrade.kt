@@ -8,7 +8,7 @@ import android.util.Log
 import android.view.Display
 import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
-import com.github.asl.foundation.sys.LibAndroid
+import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
