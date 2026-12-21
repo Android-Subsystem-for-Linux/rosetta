@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import time
@@ -82,29 +83,81 @@ class AdbClient:
         except AdbError:
             return ""
 
-    def apk_path(self, pkg: str) -> str:
+    def apk_paths(self, pkg: str) -> list[str]:
         try:
             out = self.shell("pm", "path", pkg)
         except AdbError as exc:
-            raise AdbError(f"{pkg} must be installed as exactly one APK: {exc}") from exc
-        paths = out.split()
-        if len(paths) != 1 or not paths[0].startswith("package:"):
-            raise AdbError(f"{pkg} must be installed as exactly one APK: {out!r}")
-        return paths[0].removeprefix("package:")
+            raise AdbError(f"{pkg} is not installed: {exc}") from exc
+        paths: list[str] = []
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if not line.startswith("package:"):
+                raise AdbError(f"unexpected pm path output for {pkg}: {out!r}")
+            path = line.removeprefix("package:")
+            if not path:
+                raise AdbError(f"empty APK path in pm path output for {pkg}: {out!r}")
+            paths.append(path)
+        if not paths:
+            raise AdbError(f"{pkg} is not installed (empty pm path output)")
+        return paths
+
+    def apk_path(self, pkg: str) -> str:
+        paths = self.apk_paths(pkg)
+        for path in paths:
+            if path.endswith("/base.apk") or path == "base.apk":
+                return path
+        return paths[0]
 
     def installed_sha256(self, pkg: str) -> str:
-        apk = self.apk_path(pkg)
-        out = self.shell("sha256sum", apk)
-        fields = out.split()
-        if not fields:
-            raise AdbError(f"sha256sum {apk} returned empty output")
-        return fields[0]
+        paths = sorted(self.apk_paths(pkg))
+        out = self.shell("sha256sum", *paths)
+        digests: list[tuple[str, str]] = []
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            fields = line.split(None, 1)
+            if not fields or not fields[0]:
+                continue
+            digest = fields[0]
+            path = fields[1].strip() if len(fields) > 1 else ""
+            digests.append((path, digest))
+        if len(digests) != len(paths):
+            raise AdbError(
+                f"sha256sum returned {len(digests)} line(s) for {len(paths)} APK(s) of {pkg}: {out!r}"
+            )
+        if len(digests) == 1:
+            return digests[0][1]
+        digests.sort(key=lambda item: (os.path.basename(item[0]), item[0], item[1]))
+        h = hashlib.sha256()
+        for path, digest in digests:
+            h.update(f"{os.path.basename(path)}={digest}\n".encode())
+        return h.hexdigest()
 
-    def install_apk(self, apk: str, *, allow_test: bool = False) -> None:
+    def install_apk(self, apk: str | os.PathLike[str], *, allow_test: bool = False) -> None:
         args = ["install", "-r"]
         if allow_test:
             args.append("-t")
-        args.append(apk)
+        args.append(os.fspath(apk))
+        self.output(*args)
+
+    def install_multiple(
+        self,
+        apks: Sequence[str | os.PathLike[str]],
+        *,
+        allow_test: bool = True,
+        replace: bool = True,
+    ) -> None:
+        if not apks:
+            raise ValueError("install_multiple requires at least one APK path")
+        args = ["install-multiple"]
+        if replace:
+            args.append("-r")
+        if allow_test:
+            args.append("-t")
+        args.extend(os.fspath(apk) for apk in apks)
         self.output(*args)
 
     def start_main_activity(self) -> None:

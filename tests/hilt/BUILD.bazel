@@ -1,0 +1,277 @@
+load("@rules_java//java:defs.bzl", "java_import", "java_test")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load(
+    "//bazel/rules:hilt.bzl",
+    "hilt_aggregate",
+    "hilt_compile_components",
+    "hilt_feature_bridge",
+    "hilt_transform",
+)
+load("//bazel/rules:ksp2.bzl", "ksp2_generate")
+
+package(default_visibility = ["//visibility:private"])
+
+_BASE_SRCS = glob(["src/main/kotlin/com/github/asl/hilt/e2e/base/**/*.kt"])
+
+_SPLIT_SRCS = glob(["src/main/kotlin/com/github/asl/hilt/e2e/split/**/*.kt"])
+
+_TEST_SRCS = ["src/test/kotlin/com/github/asl/hilt/e2e/SplitHiltEndToEndTest.kt"]
+
+_ALL_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
+_COMMON_DEPS = [
+    "//framework/hilt",
+    "@android_maven//:androidx_activity_activity",
+    "@android_maven//:androidx_fragment_fragment",
+    "@android_maven//:androidx_lifecycle_lifecycle_common",
+    "@android_maven//:androidx_lifecycle_lifecycle_runtime",
+    "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
+    "@android_maven//:androidx_lifecycle_lifecycle_viewmodel_savedstate",
+    "@android_maven//:androidx_savedstate_savedstate",
+    "@android_maven//:com_google_dagger_hilt_android",
+    "@android_maven//:javax_inject_javax_inject",
+]
+
+# --- Base APK compilation pipeline (ZERO Split references) ---
+
+ksp2_generate(
+    name = "base_ksp",
+    testonly = True,
+    srcs = _BASE_SRCS,
+    module_name = "e2e_base",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "APP",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "base_ksp_kt",
+    testonly = True,
+    srcs = [":base_ksp"],
+    output_group = "kt_srcjar",
+)
+
+filegroup(
+    name = "base_ksp_java",
+    testonly = True,
+    srcs = [":base_ksp"],
+    output_group = "java_srcjar",
+)
+
+kt_android_library(
+    name = "base_impl",
+    testonly = True,
+    srcs = _BASE_SRCS + [
+        ":base_ksp_java",
+        ":base_ksp_kt",
+    ],
+    custom_package = "com.github.asl.hilt.e2e.base",
+    deps = _COMMON_DEPS,
+)
+
+hilt_aggregate(
+    name = "base_hilt_agg",
+    testonly = True,
+    deps = [":base_impl"] + _COMMON_DEPS,
+)
+
+ksp2_generate(
+    name = "base_hilt_components_ksp",
+    testonly = True,
+    module_name = "e2e_base_components",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "APP",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
+    srcjars = [":base_hilt_agg"],
+    deps = [":base_impl"] + _COMMON_DEPS,
+)
+
+filegroup(
+    name = "base_hilt_components_ksp_java",
+    testonly = True,
+    srcs = [":base_hilt_components_ksp"],
+    output_group = "java_srcjar",
+)
+
+hilt_compile_components(
+    name = "base_hilt_components",
+    testonly = True,
+    srcjars = [
+        ":base_hilt_agg",
+        ":base_hilt_components_ksp_java",
+    ],
+    deps = [":base_impl"] + _COMMON_DEPS,
+)
+
+hilt_transform(
+    name = "base_transformed",
+    testonly = True,
+    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
+    transform_deps = [":base_impl"],
+    deps = [":base_hilt_components"] + _COMMON_DEPS,
+)
+
+# --- Split APK compilation pipeline (native Hilt + hilt_feature_bridge + ASM hooks) ---
+
+ksp2_generate(
+    name = "split_ksp",
+    testonly = True,
+    srcs = _SPLIT_SRCS,
+    module_name = "e2e_split",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "LIBRARY",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
+    deps = [":base_transformed"] + _COMMON_DEPS,
+)
+
+filegroup(
+    name = "split_ksp_kt",
+    testonly = True,
+    srcs = [":split_ksp"],
+    output_group = "kt_srcjar",
+)
+
+filegroup(
+    name = "split_ksp_java",
+    testonly = True,
+    srcs = [":split_ksp"],
+    output_group = "java_srcjar",
+)
+
+kt_android_library(
+    name = "split_impl",
+    testonly = True,
+    srcs = _SPLIT_SRCS + [
+        ":split_ksp_java",
+        ":split_ksp_kt",
+    ],
+    custom_package = "com.github.asl.hilt.e2e.split",
+    deps = [":base_transformed"] + _COMMON_DEPS,
+)
+
+hilt_feature_bridge(
+    name = "split_hilt_bridge",
+    testonly = True,
+    base_deps = [":base_transformed"] + _COMMON_DEPS,
+    base_entry_points = [
+        "com.github.asl.hilt.e2e.base.BaseActivityBridge",
+        "com.github.asl.hilt.e2e.base.BaseFragmentBridge",
+        "com.github.asl.hilt.e2e.base.BaseRetainedBridge",
+        "com.github.asl.hilt.e2e.base.BaseServiceBridge",
+        "com.github.asl.hilt.e2e.base.BaseSingletonBridge",
+    ],
+    bridge_name = "SplitFeature",
+    context_class = "com.github.asl.hilt.FeatureHiltContext",
+    contributor_interface = "com.github.asl.hilt.FeatureHiltContributor",
+    feature_deps = [":split_impl"],
+    package = "com.github.asl.hilt.e2e.split.bridge",
+    viewmodel_context_class = "com.github.asl.hilt.FeatureHiltViewModelContext",
+)
+
+hilt_transform(
+    name = "split_transformed",
+    testonly = True,
+    feature_injector_hook = "com/github/asl/hilt/FeatureHiltBridge#inject",
+    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
+    transform_deps = [":split_impl"],
+    deps = [
+        ":base_transformed",
+        ":split_hilt_bridge",
+    ] + _COMMON_DEPS,
+)
+
+# --- End-to-End JVM Test Suite ---
+
+kt_jvm_binary(
+    name = "context_wrapper_patcher",
+    testonly = True,
+    srcs = ["src/test/kotlin/com/github/asl/hilt/e2e/MockableContextWrapperPatcher.kt"],
+    main_class = "com.github.asl.hilt.e2e.MockableContextWrapperPatcher",
+    deps = [
+        "@build_tools_maven//:org_ow2_asm_asm",
+    ],
+)
+
+genrule(
+    name = "patched_context_wrapper_jar",
+    testonly = True,
+    srcs = ["//bazel/toolchains/android_sdk:mockable_android_jar"],
+    outs = ["patched_context_wrapper.jar"],
+    cmd = "$(execpath :context_wrapper_patcher) $(execpath //bazel/toolchains/android_sdk:mockable_android_jar) $@",
+    tools = [":context_wrapper_patcher"],
+)
+
+java_import(
+    name = "patched_context_wrapper",
+    testonly = True,
+    jars = [":patched_context_wrapper_jar"],
+)
+
+kt_jvm_library(
+    name = "e2e_test_lib",
+    testonly = True,
+    srcs = _TEST_SRCS,
+    # mockable_android_jar must precede Android library deps so non-final overrides resolve.
+    # do not sort
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        ":base_transformed",
+        ":split_hilt_bridge",
+        ":split_transformed",
+        "@android_maven//:junit_junit",
+    ] + _COMMON_DEPS,
+)
+
+java_test(
+    name = "split_hilt_e2e_test",
+    test_class = "com.github.asl.hilt.e2e.SplitHiltEndToEndTest",
+    # patched_context_wrapper must precede mockable_android_jar on the runtime classpath.
+    # do not sort
+    runtime_deps = [
+        ":patched_context_wrapper",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        ":base_transformed",
+        ":e2e_test_lib",
+        ":split_hilt_bridge",
+        ":split_transformed",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = _BASE_SRCS + _SPLIT_SRCS + _ALL_TEST_SRCS,
+)
+
+detekt_test(
+    name = "base_detekt_test",
+    targets = [":base_impl"],
+)
+
+detekt_test(
+    name = "split_detekt_test",
+    targets = [":split_impl"],
+)
+
+detekt_test(
+    name = "e2e_test_detekt_test",
+    targets = [
+        ":context_wrapper_patcher",
+        ":e2e_test_lib",
+    ],
+)

@@ -11,19 +11,19 @@
 
 ## 核心工种与复用池
 
-- `runtime/core/kotlin`（包 `com.github.asl.sys.core`）实现核心 `sentry`/`executor` 工种（`SentryTrade`、`ExecutorTrade`、`SentryControl` 等）与驻留 `:boss` 的 `AssetFileProvider`（与 `DevToolsProvider` 一样复用唯一 `:boss` FGS 生命周期以防 Android 14+ Cached App Freezer 冻结，代码与作用域与 `BossService` 严格隔离）。通用 Boss/Employee 框架、KSP2 512 槽生成、协程 Binder RPC 与基础底座规则见 [framework/AGENTS.md](../../framework/AGENTS.md)。
+- `runtime/core/kotlin`（包 `com.github.asl.sys.core`）实现核心 `sentry`/`executor` 工种（`SentryTrade`、`ExecutorTrade`、`SentryControl` 等）、基于 `//contracts/parcel/hosted` `ContainerDriver` SPI 与 `ApkServiceLoader` 的 `ContainerDriverRegistry`（按 `splitSourceDirs` 自动刷新并在请求未安装可选功能时抛出 `FeatureNotInstalledException`），以及驻留 `:boss` 的 `AssetFileProvider`（与 `DevToolsProvider` 一样复用唯一 `:boss` FGS 生命周期以防 Android 14+ Cached App Freezer 冻结，遇到 `FileNotFoundException` 且检测到 `splitSourceDirs` 变化时以 `createPackageContext` 刷新 `assetContext` 后重试，代码与作用域与 `BossService` 严格隔离）。通用 Boss/Employee 框架、KSP2 512 槽生成、协程 Binder RPC 与基础底座规则见 [framework/AGENTS.md](../../framework/AGENTS.md)。
 - `engine`、`DevToolsProvider` 与 App 直接调用 `SentryControl`，Sentry 经自己的 `EmployeeHost` 创建 executor 子进程。组件选择只在 Kotlin 里做；Go/Rust 不理解 Employee 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
 - 空闲 stub 属于原 sentry，仍占 Employee 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 8）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
 - 每个活进程只装一个固定工种，不混载、不互换。每个 Employee 只凭自己的 `EmployeeHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。
 
 ## 资源
 
-- 容器 `/mnt/asl` 挂载路径常量与 `SourcePath` 定义在零依赖、零 `embedsrcs` 的 `runtime/core/go/mountspec`（供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用）；EROFS 镜像载荷与 `Resources` 抽象/`ResourceManager` 由 `runtime/core/go/sentry/assets` 管理，业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
+- 容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName` 与 `SourcePath` 定义在零依赖、零 `embedsrcs` 的 `runtime/core/go/mountspec`（供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用）；EROFS 镜像载荷与 `Resources` 抽象（`OpenImageFD(name string) (int, error)`）/`ResourceManager` 由 `runtime/core/go/sentry/assets` 管理，业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
 - Android APK 产物（`asl_mobile_assets`）的资产读取与挂载：
-  - **单一 EROFS 镜像只读挂载**：全部客体静态载荷（`guest/{audio,codec,glibc,graphics,init,xta64}` → `opt/{audio,codec,glibc,graphics,init,xta64}`）与运行期空挂载点（`run/{display,pulse,xdg}`）在构建期由 `//tools/erofs-packer`（基于 `github.com/erofs/go-erofs`）打包为确定性、无压缩、16 KiB 块大小（`blkszbits = 14`）的单一镜像 `assets/mnt.erofs`（ZIP `STORED`），POSIX 权限位、符号链接与空目录直接由 EROFS inode 表达，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录。
-  - **未修改上游 `fsimpl/erofs` 挂载**：Sentry 在 `boot.New` 调用 `Resources.OpenImageFD()` 获取偏移为 0 的镜像 FD，经未修改上游 gVisor `pkg/sentry/fsimpl/erofs` 构造只读断开挂载并挂入容器 `/mnt/asl/`（OCI 只读 bind 落在 `<dataDir>/assets/...` 时如 `--init` 直接从中派生子挂载）；`decorfs` 不承载 APK 资源挂载。
-  - **单 FD 交付与回退**：`mnt.erofs` 由 `runtime/core/kotlin` 驻留 `:boss` 进程的 `AssetFileProvider`（非导出 `ContentProvider.openFile`）缓存唯一原件 FD 至进程退出并对外交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD（并回收 `<cacheDir>/asset-fd/`），否则按安装 APK 元数据指纹经 `AtomicFile` 原子落盘至 `<cacheDir>/asset-fd/<apkTag>/` 持久化复用并清理旧版本目录；映射能力在 `AssetFileProvider` 判定，Go 侧不探测。
-- 非 APK（standalone）程序与测试使用编译时 `go:embed mnt.erofs` 的同源 EROFS 镜像，写入匿名 memfd 交付 `OpenImageFD()`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
+  - **4 张独立 16 KiB EROFS 镜像**：核心载荷（`guest/{glibc,init,xta64}` → `opt/{glibc,init,xta64}`）由 `//runtime/core/go/sentry/assets:core_erofs` 打包为 `assets/core.erofs`；3 项外设客体载荷分别由 `//guest/graphics:display_erofs`、`//guest/codec:codec_erofs`、`//guest/audio:audio_erofs` 打包为根即内容目录的 `assets/features/{display,codec,audio}.erofs`（全部由 `//tools/erofs-packer` 基于 `github.com/erofs/go-erofs` 生成确定性无压缩 16 KiB 块镜像，ZIP `STORED` 存入 APK，不生成 `.metadata`、不在 APK 内保留散装 `assets/mnt/` 目录树，也不解包到宿主目录）。
+  - **`/mnt/asl` `0555` `tmpfs` 骨架 + 上游 `fsimpl/erofs` 懒挂载**：Sentry 在 `boot.New` 预挂载 `core.erofs`；容器/子容器挂载命名空间在 `/mnt/asl` 挂载内部 `tmpfs`（`mode=0555`），创建 `0o555` 的 `/mnt/asl/opt`、`/mnt/asl/run` 与目标挂载点，从 `core.erofs` 只读绑定 `opt/{glibc,init,xta64}`（`--init` 等 `<dataDir>/assets/...` 只读 bind 同样直接派生子挂载），并按当前容器/子容器自身 `spec.Annotations` 经进程级缓存 `erofsMounts` 懒挂载 `features/{display,codec,audio}.erofs`（`codec` 仅在 `r.codecActive == true` 时挂载），待 `spec.Mounts` 装配 `/mnt/asl/run/*` 后以 `SetMountReadOnly` 封口只读；Checkpoint 在头中写入 `asl.resource-images` 供 Restore 精确按名打开 FD 并恢复核心/特征挂载引用。`decorfs` 不承载 APK 资源挂载。
+  - **单 FD 交付与回退**：每张 EROFS 镜像由 `runtime/core/kotlin` 驻留 `:boss` 进程的 `AssetFileProvider`（非导出 `ContentProvider.openFile`）按名缓存唯一原件 FD 至进程退出并对外交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD（并回收 `<cacheDir>/asset-fd/`），否则按安装 APK（含 split APK）元数据指纹经 `AtomicFile` 原子落盘至 `<cacheDir>/asset-fd/<apkTag>/` 持久化复用并清理旧版本目录；映射能力在 `AssetFileProvider` 判定，Go 侧不探测。
+- 非 APK（standalone）程序与测试使用编译时 `go:embed core.erofs`（及可选 `NewEmbed(extra)` 特征镜像映射）写入匿名 memfd 交付 `OpenImageFD(name)`；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - 资源来源不随内存文件或工种重构改变；任何冲突立即报告并取得确认。
 

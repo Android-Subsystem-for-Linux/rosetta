@@ -145,6 +145,9 @@ abstract class BossDatabase : RoomDatabase() {
         @Query("DELETE FROM employees WHERE employee_id=:id AND state='DEAD'")
         suspend fun deleteDead(id: EmployeeId): Int
 
+        @Query("DELETE FROM employees WHERE employee_id=:id")
+        suspend fun delete(id: EmployeeId): Int
+
         @Query("DELETE FROM employees")
         suspend fun clear()
     }

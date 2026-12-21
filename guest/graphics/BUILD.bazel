@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_shared_library")
+load("//bazel/rules:erofs_image.bzl", "erofs_image")
 load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
 load(":rules.bzl", "graphics_assets_bundle")
 
@@ -221,6 +222,15 @@ graphics_assets_bundle(
         ":zink_glesv1_cm_so": "libGLESv1_CM_zink.so",
         ":zink_glesv2_so": "libGLESv2_zink.so",
         ":zink_opengl_so": "libOpenGL_zink.so",
+    },
+)
+
+erofs_image(
+    name = "display_erofs",
+    out = "display.erofs",
+    block_size = 16384,
+    layers = {
+        ":payload": "",
     },
 )
 

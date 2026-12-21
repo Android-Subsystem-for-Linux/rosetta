@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from unittest import mock
 
@@ -123,6 +124,64 @@ def test_adb_client_helpers(tmp_path: Path) -> None:
         side_effect=["package:/data/app/base.apk", "deadbeef  /data/app/base.apk"],
     ):
         assert client.installed_sha256("com.example.app") == "deadbeef"
+
+    multi_pm_path = (
+        "package:/data/app/pkg/split_display.apk\n"
+        "package:/data/app/pkg/base.apk\n"
+        "package:/data/app/pkg/split_audio.apk\n"
+    )
+    with mock.patch.object(client, "shell", return_value=multi_pm_path):
+        assert client.apk_paths("com.example.app") == [
+            "/data/app/pkg/split_display.apk",
+            "/data/app/pkg/base.apk",
+            "/data/app/pkg/split_audio.apk",
+        ]
+        assert client.apk_path("com.example.app") == "/data/app/pkg/base.apk"
+
+    with mock.patch.object(client, "shell", return_value="not-a-package-line"):
+        with pytest.raises(AdbError):
+            client.apk_paths("com.example.app")
+
+    sha_out_a = (
+        "1111  /data/app/pkg/base.apk\n"
+        "2222  /data/app/pkg/split_audio.apk\n"
+        "3333  /data/app/pkg/split_display.apk\n"
+    )
+    sha_out_b = (
+        "3333  /data/app/pkg/split_display.apk\n"
+        "1111  /data/app/pkg/base.apk\n"
+        "2222  /data/app/pkg/split_audio.apk\n"
+    )
+    expected_multi_sha = hashlib.sha256(
+        b"base.apk=1111\nsplit_audio.apk=2222\nsplit_display.apk=3333\n"
+    ).hexdigest()
+    with mock.patch.object(client, "shell", side_effect=[multi_pm_path, sha_out_a]) as shell_mock:
+        assert client.installed_sha256("com.example.app") == expected_multi_sha
+        assert shell_mock.call_args_list[1].args == (
+            "sha256sum",
+            "/data/app/pkg/base.apk",
+            "/data/app/pkg/split_audio.apk",
+            "/data/app/pkg/split_display.apk",
+        )
+    with mock.patch.object(client, "shell", side_effect=[multi_pm_path, sha_out_b]):
+        assert client.installed_sha256("com.example.app") == expected_multi_sha
+
+    with mock.patch.object(client, "output", return_value="Success") as out_mock:
+        client.install_multiple([Path("/tmp/base.apk"), "/tmp/split_display.apk"])
+        out_mock.assert_called_once_with(
+            "install-multiple",
+            "-r",
+            "-t",
+            "/tmp/base.apk",
+            "/tmp/split_display.apk",
+        )
+
+    with mock.patch.object(client, "output", return_value="Success") as out_mock:
+        client.install_multiple(["/tmp/base.apk"], allow_test=False, replace=False)
+        out_mock.assert_called_once_with("install-multiple", "/tmp/base.apk")
+
+    with pytest.raises(ValueError, match="at least one APK"):
+        client.install_multiple([])
 
     with mock.patch.object(client, "shell", side_effect=["10234", "10234"]):
         assert client.owner("run-as", "com.example.app") == (10234, 10234)

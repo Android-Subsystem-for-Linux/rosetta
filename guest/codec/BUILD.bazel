@@ -1,6 +1,6 @@
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
 load("//bazel/rules:elf_audit.bzl", "guest_elf_audit")
-load("//bazel/rules:erofs_image.bzl", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
 load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
 
 package(default_visibility = ["//visibility:public"])
@@ -42,5 +42,14 @@ erofs_layer(
     executables = ["lib/dri/asl_drv_video.so"],
     trees = {
         ":payload_files": "",
+    },
+)
+
+erofs_image(
+    name = "codec_erofs",
+    out = "codec.erofs",
+    block_size = 16384,
+    layers = {
+        ":payload": "",
     },
 )

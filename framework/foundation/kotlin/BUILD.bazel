@@ -62,6 +62,12 @@ kt_jvm_library(
 )
 
 java_test(
+    name = "apk_service_loader_test",
+    test_class = "com.github.asl.foundation.ApkServiceLoaderTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
     name = "keystore_envelope_test",
     test_class = "com.github.asl.foundation.KeyStoreEnvelopeTest",
     runtime_deps = [":unit_tests_lib"],

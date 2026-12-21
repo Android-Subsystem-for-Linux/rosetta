@@ -11,14 +11,9 @@ config_setting(
 )
 
 erofs_image(
-    name = "mnt_erofs",
-    out = "mnt.erofs",
+    name = "core_erofs",
+    out = "core.erofs",
     block_size = 16384,
-    empty_dirs = [
-        "run/display",
-        "run/pulse",
-        "run/xdg",
-    ],
     layers = {
         "//guest/glibc:payload": "opt/glibc",
         "//guest/init:payload": "opt/init",
@@ -37,7 +32,7 @@ go_library(
     ],
     embedsrcs = select({
         ":mobile_assets": [],
-        "//conditions:default": [":mnt_erofs"],
+        "//conditions:default": [":core_erofs"],
     }),
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets",
     visibility = ["//visibility:public"],

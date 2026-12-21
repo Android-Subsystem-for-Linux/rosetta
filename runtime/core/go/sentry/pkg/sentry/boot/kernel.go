@@ -142,8 +142,11 @@ type Runtime struct {
 	mutexProfile    sync.Mutex
 	fdTable         *kernel.FDTable
 	sources         Sources
+	resources       assets.Resources
 	dataDir         string
-	resourceMount   *vfs.Mount
+	erofsMounts     map[string]*vfs.Mount // protected by mu
+	coreSubmounts   map[string]*vfs.Mount // restored core.erofs sub-mounts, protected by mu
+	restoredImages  []string              // checkpoint EROFS image names, protected by mu
 	decorfs         *decorfs.FilesystemType
 	gateway         *gateway.Gateway
 	localDNS        *gateway.LocalDNS
@@ -456,6 +459,7 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		vinputHub:       reg.inputHub,
 		vtpmDev:         reg.tpmDev,
 		btStack:         btStack,
+		resources:       resources,
 		dataDir:         dataDir,
 		decorfs:         decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
 	}
@@ -465,11 +469,9 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 			memory = nil // Close releases the Kernel's MemoryFile.
 		}
 	}()
-	resourceMount, err := mountResourceImage(k, rootCreds, resources)
-	if err != nil {
-		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", mountspec.ImageName, err)
+	if _, err := r.ensureErofsMountLocked(mountspec.CoreImageName); err != nil {
+		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", mountspec.CoreImageName, err)
 	}
-	r.resourceMount = resourceMount
 	installSystemFormats(reg.formats)
 	if hasCgroupMount(spec) {
 		if err := r.initCgroups(spec); err != nil {
@@ -569,6 +571,10 @@ func (r *Runtime) Close() {
 		r.removeLinksLocked()
 		subs := r.subs
 		r.subs = nil
+		erofsMounts := r.erofsMounts
+		r.erofsMounts = nil
+		coreSubmounts := r.coreSubmounts
+		r.coreSubmounts = nil
 		r.mu.Unlock()
 		ctx := r.Kernel.SupervisorContext()
 		for _, sub := range subs {
@@ -593,9 +599,11 @@ func (r *Runtime) Close() {
 			bluetooth.Remove(r.Kernel, r.btStack)
 			r.btStack = nil
 		}
-		if r.resourceMount != nil {
-			r.resourceMount.DecRef(ctx)
-			r.resourceMount = nil
+		for _, mnt := range erofsMounts {
+			mnt.DecRef(ctx)
+		}
+		for _, mnt := range coreSubmounts {
+			mnt.DecRef(ctx)
 		}
 		r.release(ctx)
 		r.Kernel.Release()

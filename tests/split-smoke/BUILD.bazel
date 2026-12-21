@@ -1,0 +1,208 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk", "pack_feature_split")
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
+
+package(default_visibility = ["//visibility:private"])
+
+kt_android_module(
+    name = "base_lib",
+    srcs = [
+        "base/src/main/kotlin/com/example/splitsmoke/BaseSmokeService.kt",
+        "base/src/main/kotlin/com/example/splitsmoke/SmokeContract.kt",
+    ],
+    custom_package = "com.example.splitsmoke",
+    enable_lint = False,
+    ksp_plugins = [
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
+    ],
+    manifest = "base/src/main/AndroidManifest.xml",
+    resource_files = ["base/src/main/res/values/strings.xml"],
+    deps = [
+        "@android_maven//:com_google_auto_service_auto_service_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+    ],
+)
+
+kt_android_module(
+    name = "smoke_feature_lib",
+    srcs = [
+        "split/src/main/kotlin/com/example/splitsmoke/feature/SmokeFeatureActivity.kt",
+        "split/src/main/kotlin/com/example/splitsmoke/feature/SmokeFeatureService.kt",
+    ],
+    custom_package = "com.example.splitsmoke.feature",
+    enable_lint = False,
+    ksp_plugins = [
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
+    ],
+    manifest = None,
+    deps = [
+        ":base_lib",
+        "@android_maven//:com_google_auto_service_auto_service_annotations",
+    ],
+)
+
+genrule(
+    name = "base_payload_file",
+    outs = ["base_marker.txt"],
+    cmd = "echo base > $@",
+)
+
+genrule(
+    name = "smoke_payload_file",
+    outs = ["smoke_marker.txt"],
+    cmd = "echo smoke > $@",
+)
+
+genrule(
+    name = "smoke_notice_file",
+    outs = ["smoke-notice.txt"],
+    cmd = "echo smoke-notice > $@",
+)
+
+erofs_layer(
+    name = "base_erofs_layer",
+    files = {":base_payload_file": "marker.txt"},
+)
+
+erofs_image(
+    name = "base_erofs",
+    out = "core.erofs",
+    block_size = 16384,
+    layers = {":base_erofs_layer": "opt/core"},
+)
+
+erofs_layer(
+    name = "smoke_erofs_layer",
+    files = {":smoke_payload_file": "marker.txt"},
+)
+
+erofs_image(
+    name = "smoke_erofs",
+    out = "smoke.erofs",
+    block_size = 16384,
+    layers = {":smoke_erofs_layer": "opt/smoke"},
+)
+
+android_binary(
+    name = "smoke_base_bin",
+    custom_package = "com.example.splitsmoke",
+    manifest = "base/src/main/AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.example.splitsmoke",
+        "minSdkVersion": str(ANDROID_MIN_SDK),
+        "targetSdkVersion": str(ANDROID_TARGET_SDK),
+        "versionCode": "1",
+        "versionName": "1.0",
+    },
+    resource_files = ["base/src/main/res/values/strings.xml"],
+    deps = [":base_lib"],
+)
+
+pack_apk(
+    name = "smoke_base",
+    base_apk = ":smoke_base_bin.apk",
+    build_mode = "debug",
+    native_libs = {
+        "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
+    },
+    stored_asset_files = {
+        ":base_erofs": "core.erofs",
+    },
+    deps = [":base_lib"],
+)
+
+pack_feature_split(
+    name = "smoke_split",
+    base_apk = ":smoke_base",
+    base_deps = [":base_lib"],
+    compressed_asset_files = {
+        ":smoke_notice_file": "licenses/smoke-notice.txt",
+    },
+    feature_deps = [":smoke_feature_lib"],
+    manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
+    native_libs = {
+        "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libsmoke_dummy.so",
+    },
+    spi_asset_prefix = "asl-services",
+    split_name = "smoke",
+    stored_asset_files = {
+        ":smoke_erofs": "features/smoke.erofs",
+    },
+    title_resource = "@string/feature_smoke_title",
+)
+
+pack_feature_split(
+    name = "smoke_split_release",
+    base_apk = ":smoke_base",
+    base_deps = [":base_lib"],
+    compressed_asset_files = {
+        ":smoke_notice_file": "licenses/smoke-notice.txt",
+    },
+    feature_deps = [":smoke_feature_lib"],
+    manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
+    native_libs = {
+        "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libsmoke_dummy.so",
+    },
+    release = True,
+    spi_asset_prefix = "asl-services",
+    split_name = "smoke",
+    stored_asset_files = {
+        ":smoke_erofs": "features/smoke.erofs",
+    },
+    title_resource = "@string/feature_smoke_title",
+)
+
+pack_aab(
+    name = "smoke_base_only_aab",
+    apk = ":smoke_base",
+)
+
+pack_aab(
+    name = "smoke_aab",
+    apk = ":smoke_base",
+    feature_apks = [":smoke_split"],
+)
+
+aab_audit_test(
+    name = "smoke_base_only_aab_audit_test",
+    aab = ":smoke_base_only_aab",
+    required_nonempty_entries = [
+        "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "base/lib/arm64-v8a/libc++_shared.so",
+    ],
+)
+
+apk_audit_test(
+    name = "smoke_base_audit_test",
+    apk = ":smoke_base",
+    required_nonempty_entries = [
+        "META-INF/services/com.example.splitsmoke.SmokeContract",
+    ],
+)
+
+apk_audit_test(
+    name = "smoke_split_audit_test",
+    apk = ":smoke_split",
+    required_nonempty_entries = [
+        "assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+    ],
+)
+
+apk_audit_test(
+    name = "smoke_split_release_audit_test",
+    apk = ":smoke_split_release",
+    required_nonempty_entries = [
+        "assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+    ],
+)
+
+aab_audit_test(
+    name = "smoke_aab_audit_test",
+    aab = ":smoke_aab",
+    required_nonempty_entries = [
+        "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "smoke/assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+    ],
+)

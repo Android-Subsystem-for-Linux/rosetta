@@ -4,4 +4,4 @@ package assets
 
 import "errors"
 
-func (*ResourceManager) OpenImageFD() (int, error) { return -1, errors.ErrUnsupported }
+func (*ResourceManager) OpenImageFD(string) (int, error) { return -1, errors.ErrUnsupported }

@@ -22,18 +22,25 @@ import (
 )
 
 type erofsFileResources struct {
-	imagePath string
-	opens     int
+	images map[string]string
+	opens  map[string]int
 }
 
-func (r *erofsFileResources) OpenImageFD() (int, error) {
-	r.opens++
-	return unix.Open(r.imagePath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+func (r *erofsFileResources) OpenImageFD(name string) (int, error) {
+	if r.opens == nil {
+		r.opens = make(map[string]int)
+	}
+	r.opens[name]++
+	imagePath, ok := r.images[name]
+	if !ok {
+		return -1, &fs.PathError{Op: "openimagefd", Path: name, Err: fs.ErrNotExist}
+	}
+	return unix.Open(imagePath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 }
 
 func buildTestEROFSResources(t *testing.T, populate func(t *testing.T, w *goerofs.Writer)) *erofsFileResources {
 	t.Helper()
-	outPath := filepath.Join(t.TempDir(), "test.erofs")
+	outPath := filepath.Join(t.TempDir(), "core.erofs")
 	outFile, err := os.Create(outPath)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +62,10 @@ func buildTestEROFSResources(t *testing.T, populate func(t *testing.T, w *goerof
 	if err := outFile.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return &erofsFileResources{imagePath: outPath}
+	return &erofsFileResources{
+		images: map[string]string{mountspec.CoreImageName: outPath},
+		opens:  make(map[string]int),
+	}
 }
 
 func writeEROFSFile(t *testing.T, w *goerofs.Writer, path, body string, mode fs.FileMode) {
@@ -77,19 +87,31 @@ func writeEROFSFile(t *testing.T, w *goerofs.Writer, path, body string, mode fs.
 
 func TestArbitraryResourceImage(t *testing.T) {
 	r := buildTestEROFSResources(t, func(t *testing.T, w *goerofs.Writer) {
-		for _, dir := range []string{"/example", "/example/new.dir", "/bin", "/lib", "/empty"} {
+		for _, dir := range []string{
+			"/opt",
+			"/opt/glibc",
+			"/opt/glibc/example",
+			"/opt/glibc/example/new.dir",
+			"/opt/glibc/bin",
+			"/opt/glibc/lib",
+			"/opt/glibc/empty",
+			"/opt/init",
+			"/opt/xta64",
+		} {
 			if err := w.Mkdir(dir, 0o555); err != nil {
 				t.Fatalf("mkdir %s: %v", dir, err)
 			}
 		}
-		writeEROFSFile(t, w, "/example/new.dir/empty-extension", "abc", 0o444)
-		writeEROFSFile(t, w, "/bin/tool", "script", 0o555)
-		writeEROFSFile(t, w, "/bin/plain", "\x7fELF", 0o444)
-		writeEROFSFile(t, w, "/lib/real.so", "so-bytes", 0o444)
-		if err := w.Symlink("tool", "/bin/tool-alias"); err != nil {
+		writeEROFSFile(t, w, "/opt/glibc/example/new.dir/empty-extension", "abc", 0o444)
+		writeEROFSFile(t, w, "/opt/glibc/bin/tool", "script", 0o555)
+		writeEROFSFile(t, w, "/opt/glibc/bin/plain", "\x7fELF", 0o444)
+		writeEROFSFile(t, w, "/opt/glibc/lib/real.so", "so-bytes", 0o444)
+		writeEROFSFile(t, w, "/opt/init/tini", "\x7fELF", 0o555)
+		writeEROFSFile(t, w, "/opt/xta64/boot", "\x7fELF", 0o555)
+		if err := w.Symlink("tool", "/opt/glibc/bin/tool-alias"); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.Symlink("../lib/real.so", "/bin/nested"); err != nil {
+		if err := w.Symlink("../lib/real.so", "/opt/glibc/bin/nested"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -97,8 +119,8 @@ func TestArbitraryResourceImage(t *testing.T) {
 	dataDir := t.TempDir()
 	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, r, dataDir)
 	defer runtime.Close()
-	if r.opens != 1 {
-		t.Fatalf("OpenImageFD calls after New=%d, want 1", r.opens)
+	if got := r.opens[mountspec.CoreImageName]; got != 1 {
+		t.Fatalf("OpenImageFD(%s) calls after New=%d, want 1", mountspec.CoreImageName, got)
 	}
 	if _, err := os.Stat(mountspec.SourcePath(dataDir)); !os.IsNotExist(err) {
 		t.Fatalf("host resource mountpoint exists: %v", err)
@@ -106,8 +128,8 @@ func TestArbitraryResourceImage(t *testing.T) {
 	if err := runtime.Stage("resource-probe", bootProbeStdio(t)); err != nil {
 		t.Fatal(err)
 	}
-	if r.opens != 1 {
-		t.Fatalf("OpenImageFD calls after Stage=%d, want 1", r.opens)
+	if got := r.opens[mountspec.CoreImageName]; got != 1 {
+		t.Fatalf("OpenImageFD(%s) calls after Stage=%d, want 1", mountspec.CoreImageName, got)
 	}
 
 	ctx := runtime.Kernel.SupervisorContext()
@@ -115,21 +137,22 @@ func TestArbitraryResourceImage(t *testing.T) {
 	guest := runtime.rootMount.Root(ctx)
 	defer guest.DecRef(ctx)
 
+	base := mountspec.OptMountPath + "/glibc"
 	for range 2 {
 		file, err := vfsObj.OpenAt(ctx, runtime.RootCreds,
-			decorFSProbePath(guest, mountspec.MountPath+"/example/new.dir/empty-extension"), &vfs.OpenOptions{})
+			decorFSProbePath(guest, base+"/example/new.dir/empty-extension"), &vfs.OpenOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var data [3]byte
 		n, err := file.Read(ctx, usermem.BytesIOSequence(data[:]), vfs.ReadOptions{})
 		file.DecRef(ctx)
-		if n != 3 || err != nil || string(data[:]) != "abc" || r.opens != 1 {
-			t.Fatalf("guest resource read %q n=%d opens=%d err=%v", data, n, r.opens, err)
+		if n != 3 || err != nil || string(data[:]) != "abc" || r.opens[mountspec.CoreImageName] != 1 {
+			t.Fatalf("guest resource read %q n=%d opens=%d err=%v", data, n, r.opens[mountspec.CoreImageName], err)
 		}
 	}
 
-	dir, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, mountspec.MountPath+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
+	dir, err := vfsObj.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(guest, base+"/bin"), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,16 +176,16 @@ func TestArbitraryResourceImage(t *testing.T) {
 		}
 	}
 
-	toolStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, mountspec.MountPath+"/bin/tool"), &vfs.StatOptions{})
+	toolStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, base+"/bin/tool"), &vfs.StatOptions{})
 	if err != nil || toolStat.Mode != linux.ModeRegular|0o555 {
 		t.Fatalf("tool stat mode=%#o err=%v, want regular 0555", toolStat.Mode, err)
 	}
-	plainStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, mountspec.MountPath+"/bin/plain"), &vfs.StatOptions{})
+	plainStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, base+"/bin/plain"), &vfs.StatOptions{})
 	if err != nil || plainStat.Mode != linux.ModeRegular|0o444 {
 		t.Fatalf("plain stat mode=%#o err=%v, want regular 0444", plainStat.Mode, err)
 	}
 
-	aliasNoFollow := decorFSProbePath(guest, mountspec.MountPath+"/bin/tool-alias")
+	aliasNoFollow := decorFSProbePath(guest, base+"/bin/tool-alias")
 	aliasStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, aliasNoFollow, &vfs.StatOptions{})
 	if err != nil || aliasStat.Mode != linux.ModeSymlink|0o777 || aliasStat.Size != uint64(len("tool")) {
 		t.Fatalf("lstat tool-alias mode=%#o size=%d err=%v", aliasStat.Mode, aliasStat.Size, err)
@@ -172,7 +195,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatalf("readlink tool-alias=%q err=%v", target, err)
 	}
 
-	aliasFollow := decorFSProbePath(guest, mountspec.MountPath+"/bin/tool-alias")
+	aliasFollow := decorFSProbePath(guest, base+"/bin/tool-alias")
 	aliasFollow.FollowFinalSymlink = true
 	f, err := vfsObj.OpenAt(ctx, runtime.RootCreds, aliasFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
@@ -185,7 +208,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatalf("read via symlink=%q n=%d err=%v", toolBuf, n, err)
 	}
 
-	nestedFollow := decorFSProbePath(guest, mountspec.MountPath+"/bin/nested")
+	nestedFollow := decorFSProbePath(guest, base+"/bin/nested")
 	nestedFollow.FollowFinalSymlink = true
 	f, err = vfsObj.OpenAt(ctx, runtime.RootCreds, nestedFollow, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
@@ -201,16 +224,26 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatalf("writable open via symlink err=%v, want EROFS", err)
 	}
 
-	assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, mountspec.MountPath+"/empty")
+	assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, base+"/empty")
 
-	// Verify restoreResourceMount recovers a working disconnected mount from /mnt/asl.
-	restoredMount, err := restoreResourceMount(runtime.Kernel, runtime.RootCreds, runtime.rootMount)
+	// Verify restoreResourceMounts recovers working disconnected core sub-mounts from /mnt/asl/opt/*.
+	coreSubs, featMounts, err := restoreResourceMounts(runtime.Kernel, runtime.RootCreds, runtime.rootMount)
 	if err != nil {
-		t.Fatalf("restoreResourceMount: %v", err)
+		t.Fatalf("restoreResourceMounts: %v", err)
 	}
-	defer restoredMount.DecRef(ctx)
-	restoredRoot := vfs.MakeVirtualDentry(restoredMount, restoredMount.Root())
-	restoredStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(restoredRoot, "/bin/tool"), &vfs.StatOptions{})
+	defer func() {
+		for _, m := range coreSubs {
+			m.DecRef(ctx)
+		}
+		for _, m := range featMounts {
+			m.DecRef(ctx)
+		}
+	}()
+	if len(featMounts) != 0 {
+		t.Fatalf("unexpected feature mounts recovered: %v", featMounts)
+	}
+	glibcRoot := vfs.MakeVirtualDentry(coreSubs["glibc"], coreSubs["glibc"].Root())
+	restoredStat, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(glibcRoot, "/bin/tool"), &vfs.StatOptions{})
 	if err != nil || restoredStat.Ino != toolStat.Ino {
 		t.Fatalf("restored mount /bin/tool ino=%d err=%v, want ino=%d", restoredStat.Ino, err, toolStat.Ino)
 	}
@@ -294,7 +327,8 @@ func TestInvalidResourceImageFailsBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, &erofsFileResources{imagePath: badPath}, t.TempDir(), sources)
+	badRes := &erofsFileResources{images: map[string]string{mountspec.CoreImageName: badPath}}
+	r, err := New(bootProbePlatform{}, spec, 1, nil, badRes, t.TempDir(), sources)
 	if err == nil {
 		r.Close()
 		t.Fatal("expected boot error for corrupt EROFS image, got nil")
@@ -345,18 +379,31 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		guest := runtime.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
 
-		if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
-			t.Fatalf("mkdir under read-only /mnt/asl err=%v, want EROFS", err)
-		}
-		if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
-			t.Fatalf("mkdir under read-only /mnt/asl/run err=%v, want EROFS", err)
-		}
 		for _, dirPath := range []string{
+			mountspec.MountPath,
+			mountspec.OptMountPath,
+			mountspec.RunMountPath,
+		} {
+			st, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, dirPath), &vfs.StatOptions{})
+			if err != nil || st.Mode != linux.ModeDirectory|0o555 {
+				t.Fatalf("stat %s mode=%#o err=%v, want dir 0555", dirPath, st.Mode, err)
+			}
+			if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, dirPath+"/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
+				t.Fatalf("mkdir under read-only %s err=%v, want EROFS", dirPath, err)
+			}
+		}
+		assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, mountspec.RunMountPath)
+		for _, absent := range []string{
 			mountspec.PulseRunMount,
 			mountspec.DisplayRunMount,
 			mountspec.XDGRuntimeMount,
+			mountspec.OptMountPath + "/graphics",
+			mountspec.OptMountPath + "/codec",
+			mountspec.OptMountPath + "/audio",
 		} {
-			assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, dirPath)
+			if _, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, absent), &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
+				t.Fatalf("unexpected entry %s err=%v, want ENOENT", absent, err)
+			}
 		}
 	})
 
@@ -367,6 +414,10 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		guest := runtime.rootMount.Root(ctx)
 		defer guest.DecRef(ctx)
 
+		st, err := vfsObj.StatAt(ctx, runtime.RootCreds, decorFSProbePath(guest, mountspec.RunMountPath), &vfs.StatOptions{})
+		if err != nil || st.Mode != linux.ModeDirectory|0o555 {
+			t.Fatalf("stat %s mode=%#o err=%v, want dir 0555", mountspec.RunMountPath, st.Mode, err)
+		}
 		if err := vfsObj.MkdirAt(ctx, runtime.RootCreds, decorFSProbePath(guest, "/mnt/asl/run/should-fail"), &vfs.MkdirOptions{Mode: 0o755}); !linuxerr.Equals(linuxerr.EROFS, err) {
 			t.Fatalf("mkdir under read-only /mnt/asl/run err=%v, want EROFS", err)
 		}

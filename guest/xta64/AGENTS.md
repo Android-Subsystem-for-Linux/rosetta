@@ -6,5 +6,5 @@
 - xta64 经 `/dev/shim` 的执行映像入口把所有 x64 执行交给 shim，Box64 的 `Run` 只在这个入口上实现，不作为 shim 的回退。shim 只认识公开的执行接口，不识别 `x64emu_t`、Box64 的 bridge 布局或程序名。
 - 原版 Box64 源码由 `@box64_src`（`MODULE.bazel` 的 `remote_deps.archive`）零补丁只读提供，完整原版仍用于功能与性能对照，不得关闭功能、缩减输入或静默回退。
 - 跨语言接口由生成器从契约源派生：`/dev/shim` 的执行接口只在 `contracts/abi/rust/shim/src/lib.rs`（`asl-abi-shim`）定义，C 头文件由 `//tools/xta64-bindings` 派生、Go 常量由 `//tools/abi-codegen` 派生并在 Bazel 输出树中消费；兼容层私有结构与公开状态的对应由 xta64 的 Rust 编译期断言保证；Box64 的类型与函数由 bindgen 从真实头文件和翻译单元生成，Rust 导出给 Box64 的 C 符号由 cbindgen 生成并在 Box64 的编译单元里核对；信号包装的签名由 interop 头与 bindgen 从定义生成的同名 C 函数共同约束；不手写第二份 FFI 结构或导入表。
-- 最终 `boot` ELF 由链接器直接写入 `PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1` 与 `DT_RPATH`，经 `guest_elf_audit` 硬断言无 `DT_RUNPATH` 且零 `libc++.so*`/`libc++abi.so*` 依赖，由 `//guest/xta64:payload` 打包至 APK `assets/mnt.erofs` 的 `opt/xta64/boot`。
+- 最终 `boot` ELF 由链接器直接写入 `PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1` 与 `DT_RPATH`，经 `guest_elf_audit` 硬断言无 `DT_RUNPATH` 且零 `libc++.so*`/`libc++abi.so*` 依赖，由 `//guest/xta64:payload` 打包至 APK `assets/core.erofs` 的 `opt/xta64/boot`。
 - 验收使用与当前 Box64 成品对应的官方测试集（`bazel run --config=local //tools/device -- box64 --serial <序列号>`），见[仓库约定的测试与验收](../../AGENTS.md#5-测试与验收)。

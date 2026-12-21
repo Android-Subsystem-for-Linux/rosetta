@@ -71,6 +71,9 @@ def test_cli_validation_fails_fast() -> None:
         ["gpubench", "--texture-type", "DXT1"],
         ["netbench", "--paths", "bogus"],
         ["netbench", "--duration", "0"],
+        ["install", "--features", "display"],
+        ["install", "--splits", "--features", "bogus"],
+        ["install", "--splits", "--features", "display,,audio"],
     )
     for argv in bad_invocations:
         res = runner.invoke(cli, argv, env={"ANDROID_SERIAL": ""})

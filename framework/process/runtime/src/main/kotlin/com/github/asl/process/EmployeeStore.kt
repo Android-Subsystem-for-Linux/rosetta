@@ -115,6 +115,18 @@ class EmployeeStore internal constructor(
         dao.deleteDead(id)
     }
 
+    /**
+     * Removes persisted rows whose [TradeKey] is no longer registered (for example after an
+     * optional Split APK was uninstalled) before recovery decodes their arguments.
+     */
+    suspend fun purgeUnknownTrades(): List<EmployeeRow> = database.transaction {
+        val unknown = dao.all().filter { factories.find(it.trade) == null }
+        for (row in unknown) {
+            dao.delete(row.id)
+        }
+        unknown
+    }
+
     private fun record(row: EmployeeRow) = Record(
         EmployeeLaunch(
             row.id,

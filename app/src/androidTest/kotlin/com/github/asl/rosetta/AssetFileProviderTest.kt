@@ -102,7 +102,7 @@ class AssetFileProviderTest {
                 runCatching { provider.openFile(AssetFileProvider.uri(app, IMAGE_NAME), "rw") }
                     .exceptionOrNull() is IllegalArgumentException,
             )
-            for (path in listOf("/", "/../mnt.erofs", "/a//b", "/./mnt.erofs")) {
+            for (path in listOf("/", "/../core.erofs", "/a//b", "/./core.erofs")) {
                 val uri = Uri.Builder().scheme("content").authority(authority).path(path).build()
                 assertTrue(
                     "Path $path should fail",
@@ -161,7 +161,7 @@ class AssetFileProviderTest {
     }
 
     private companion object {
-        const val IMAGE_NAME = "mnt.erofs"
+        const val IMAGE_NAME = "core.erofs"
         const val EROFS_SUPERBLOCK_OFFSET = 1024L
         const val EROFS_MAGIC_V1 = 0xe0f5e1e2.toInt()
     }

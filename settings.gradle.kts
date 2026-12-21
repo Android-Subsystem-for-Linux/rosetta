@@ -31,6 +31,7 @@ bazelIde.configure {
         "//framework/binder/ksp:ksp",
         "//framework/foundation/kotlin:android_test_lib",
         "//framework/gobind/kotlin:unit_tests_lib",
+        "//framework/hilt:unit_tests_lib",
         "//framework/startup/ksp:ksp",
         "//framework/startup/ksp:startup_task_processor_test",
         "//framework/process/ksp:ksp",
@@ -40,6 +41,7 @@ bazelIde.configure {
         "//runtime/bluetooth/kotlin:unit_tests_lib",
         "//runtime/camera/kotlin:unit_tests_lib",
         "//runtime/codec/kotlin:unit_tests_lib",
+        "//runtime/core/kotlin:unit_tests_lib",
         "//runtime/display/kotlin/server:unit_tests_lib",
         "//runtime/display/kotlin/server:android_test_lib",
         "//runtime/display/kotlin/client:unit_tests_lib",
@@ -47,6 +49,7 @@ bazelIde.configure {
         "//tools/gobind/kotlin:gobind_codegen",
         "//tools/gobind/kotlin:codegen_test_lib",
         "//tests/gobind/kotlin:tests_lib",
+        "//tests/hilt:e2e_test_lib",
     )
     apkTargets = mapOf(
         "debug" to "//app:rosetta_debug",

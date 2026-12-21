@@ -122,7 +122,7 @@ flowchart TB
 | `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/{agent,safe-insets.env}` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（P2P D-Bus `dev.asl.DisplayAgent1`），以及宿主原子写入的挖孔物理安全区与宿主时区（`ASL_HOST_TZ`） |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs`（挂在 `spec.Mounts` 之后） | `/run/udev/{control,data/c*}` | 静态设备数据库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽（`v4l2` 与 `virtgpu` 独立挂载） |
-| APK `assets/mnt.erofs` 内 `opt/{graphics,codec}/`（上游 `fsimpl/erofs` 只读挂载） | `/mnt/asl/opt/{graphics,codec}/` | 客体图形运行库、ICD、`bin/asl-guest-agent` 与独立编解码 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so` |
+| APK `assets/features/{display,codec}.erofs`（上游 `fsimpl/erofs` 按能力懒挂） | `/mnt/asl/opt/{graphics,codec}/` | 客体图形运行库、ICD、`bin/asl-guest-agent` 与独立编解码 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（后者仅在 `r.codecActive == true` 时挂载） |
 
 引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecTrade` 探测能力为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
 

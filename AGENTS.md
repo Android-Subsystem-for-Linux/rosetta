@@ -6,7 +6,7 @@
 
 | 文件 | 范围 |
 |---|---|
-| [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jvm}}/`、`framework/{binder,startup,process,gobind,decorfs,netstack,dbus,media,ndk}/` |
+| [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jvm}}/`、`framework/{binder,hilt,startup,process,gobind,decorfs,netstack,dbus,media,ndk}/` |
 | [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/`） |
 | [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | 核心执行域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/core/go/{mountspec,sentry}/`）与 Kotlin（`runtime/core/kotlin/`） |
 | [runtime/core/rust/AGENTS.md](runtime/core/rust/AGENTS.md) | 执行端 Rust（`runtime/core/rust/`）、DBT 持久缓存 |
@@ -49,7 +49,7 @@
 - **封闭 12 顶层分类（严格无环依赖 DAG）**：除 Gradle Wrapper 目录 `gradle/` 外，仓库根仅允许 `app/`、`devtools/`、`runtime/`、`guest/`、`framework/`、`bindings/`、`contracts/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`、`docs/` 共 12 个顶层目录。依赖方向单向无环：`contracts/`（底层契约，零向上依赖）← `bindings/`（外部第三方原生库封装，零 `framework/` 及以上依赖）← `framework/`（自研通用框架，零 `runtime/`/`guest/`/`devtools/`/`app/` 依赖）← `runtime/` 与 `guest/`（产品运行时与客体载荷，互不回指）← `devtools/` 与 `app/`（顶层调用方）；`tools/` 仅提供构建/代码生成/设备编排工具（不向产品层暴露运行时库）。
 - **模块内二级语言目录规则**：
   - **多语言模块**（同时含 ≥ 2 种语言，如 `runtime/*`、`devtools/`、`framework/{foundation,gobind}/`、`bindings/bluez/`、`contracts/abi/`、`tools/gobind/`、`tests/gobind/`）必须在模块下按**完整小写标准语言名**分子目录：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`（可选 `assets/` 承载纯非代码静态资源）。禁止使用 `android/`、`native/`、`jvm/`、`rs/`、`rt/`、`compat/`、`extract/`、`codegen/`、`shim-device/` 等含混或缩写旧目录名。
-  - **单语言模块**（如 `framework/{binder,startup,process,decorfs,netstack,dbus,media,ndk}/`、大部分 `bindings/*` 与 `tools/*`）直接在模块根放置该语言源码与子包，不套多余的 `<lang>/` 外壳；仅含 1–2 个薄 `cgo`/`cxx`/`bindgen`/汇编胶水文件的桥接层归属主语言目录，不单拆 `c/`/`cpp/`。
+  - **单语言模块**（如 `framework/{binder,hilt,startup,process,decorfs,netstack,dbus,media,ndk}/`、大部分 `bindings/*` 与 `tools/*`）直接在模块根放置该语言源码与子包，不套多余的 `<lang>/` 外壳；仅含 1–2 个薄 `cgo`/`cxx`/`bindgen`/汇编胶水文件的桥接层归属主语言目录，不单拆 `c/`/`cpp/`。
   - **语言内部自由与 Kotlin 源根铁律**：语言目录内部按该语言惯例组织（Rust crate/workspace、Go 包、Kotlin 子模块、Python `src/`）；全仓所有非 `.kts` 的 `.kt` 源码必须位于 `src/{main,test,androidTest}/kotlin/` 下，禁止 `src/*/java/**/*.kt` 或目录根直放 `.kt`。
 - **文档与规则双向同步**：`docs/` 保持 6 层读者视角目录，禁止放置 `BUILD.bazel` / `.bzl` 或被任何构建目标引用（设计源文件归 `app/artwork/`）；全部 `docs/subsystems/**/*.md` 顶部须维护受门禁校验的 `对应代码：` 声明；`3rdparty/*/` 之外的每个 `AGENTS.md` 必须配同目录 `CLAUDE.md -> AGENTS.md` 符号链接，并与本文件顶部的模块规则索引表一一对应。
 

@@ -1,5 +1,5 @@
-load("@rules_java//java:defs.bzl", "java_binary")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("@rules_java//java:defs.bzl", "java_binary", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 
@@ -29,6 +29,39 @@ kt_jvm_binary(
     ],
 )
 
+kt_jvm_library(
+    name = "feature_split_packer_lib",
+    srcs = ["src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt"],
+    deps = [
+        "//tools/bridge-common:bridge_common",
+        "@build_tools_maven//:com_android_tools_build_apksig",
+        "@build_tools_maven//:com_android_tools_r8",
+    ],
+)
+
+kt_jvm_binary(
+    name = "feature_split_packer",
+    main_class = "buildtools.apk.FeatureSplitPackerMain",
+    runtime_deps = [":feature_split_packer_lib"],
+)
+
+kt_jvm_library(
+    name = "feature_split_packer_test_lib",
+    testonly = True,
+    srcs = ["src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt"],
+    associates = [":feature_split_packer_lib"],
+    deps = [
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "feature_split_packer_test",
+    size = "small",
+    test_class = "buildtools.apk.FeatureSplitPackerTest",
+    runtime_deps = [":feature_split_packer_test_lib"],
+)
+
 kt_jvm_binary(
     name = "splash_portraits",
     srcs = ["src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt"],
@@ -56,7 +89,9 @@ ktlint_test(
     srcs = [
         "src/main/kotlin/buildtools/apk/AabPackerMain.kt",
         "src/main/kotlin/buildtools/apk/ApkPackerMain.kt",
+        "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
         "src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt",
+        "src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt",
     ],
 )
 
@@ -68,6 +103,16 @@ detekt_test(
 detekt_test(
     name = "aab_packer_detekt_test",
     targets = [":aab_packer"],
+)
+
+detekt_test(
+    name = "feature_split_packer_detekt_test",
+    targets = [":feature_split_packer_lib"],
+)
+
+detekt_test(
+    name = "feature_split_packer_test_detekt_test",
+    targets = [":feature_split_packer_test_lib"],
 )
 
 detekt_test(

@@ -16,7 +16,12 @@ from .bench.net import run_netbench
 from .bench.net_parse import NETBENCH_ALL_PATHS
 from .cli_types import CsvChoice, DurationSeconds, EnvPair
 from .core.context import DeviceContext
-from .ops.install import run_baseline_profile, run_install
+from .ops.install import (
+    SPLIT_FEATURES,
+    parse_install_features,
+    run_baseline_profile,
+    run_install,
+)
 from .ops.instrument import run_instrument
 from .runtime.audio import run_audio_oboe
 from .runtime.gotest import run_go_tests, run_runsc_tests
@@ -312,16 +317,42 @@ def _register_x64_and_ops_commands() -> None:
         ],
         require_serial=True,
     )
+
+    def _validate_features(
+        _ctx: click.Context,
+        param: click.Parameter,
+        value: str,
+    ) -> str:
+        if not value:
+            return ""
+        try:
+            parse_install_features(value)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param=param) from exc
+        return value
+
+    def _run_install_cli(
+        ctx: DeviceContext,
+        *,
+        release: bool,
+        with_test: bool,
+        splits: bool,
+        features: str,
+    ) -> None:
+        if features.strip() and not splits:
+            raise click.UsageError("--features requires --splits")
+        run_install(ctx, release=release, with_test=with_test, splits=splits, features=features)
+
     _register(
         "install",
-        "Build and install debug/release APK (and optional test APK).",
-        run_install,
+        "Build and install debug/release APK (or split APKs) and optional test APK.",
+        _run_install_cli,
         [
             _opt(
                 "--release",
                 is_flag=True,
                 default=False,
-                help="Build and install //app:rosetta_release instead of //app:rosetta_debug.",
+                help="Build and install release artifacts instead of debug artifacts.",
             ),
             _opt(
                 "--test",
@@ -330,7 +361,23 @@ def _register_x64_and_ops_commands() -> None:
                 default=False,
                 help="Also build and install //app:rosetta_android_test.",
             ),
+            _opt(
+                "--splits",
+                is_flag=True,
+                default=False,
+                help="Build and install base + feature split APKs via `adb install-multiple`.",
+            ),
+            _opt(
+                "--features",
+                default="",
+                callback=_validate_features,
+                help=(
+                    "Comma-separated feature split names with --splits "
+                    f"({','.join(SPLIT_FEATURES)}, all, or none/empty for base only)."
+                ),
+            ),
         ],
+        create_report_dir=False,
     )
     _register(
         "baseline-profile",

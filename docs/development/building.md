@@ -58,7 +58,7 @@ bazel run //app:export_debug
 bazel run //app:export_release
 bazel run //app:export
 
-# 编译并直接安装 Debug / Release APK 到设备
+# 编译并直接安装 Debug / Release APK 到设备（已支持 --splits 与 --features=... 走 adb install-multiple）
 bazel run --config=local //tools/device -- install
 bazel run --config=local //tools/device -- install --release --serial <序列号>
 
@@ -128,15 +128,15 @@ flowchart TB
         Proto & Abi --> ExtNative
     end
     subgraph Payloads["3. 客体载荷、UI 镜像与宿主 CLI"]
-        GuestPkg["guest/{audio,codec,glibc,graphics,init,xta64}<br/>libasl.graphics.* · Zink · MobileGlues<br/>VA-API · boot · tini → 6 层 mnt.erofs"]
+        GuestPkg["guest/{audio,codec,glibc,graphics,init,xta64}<br/>core.erofs + features/{display,codec,audio}.erofs"]
         ExtraPkg["app/arcane（ui-image.tar）<br/>devtools/python/cli（Cosmo Python Fat APE）"]
         Abi --> GuestPkg
         Proto --> ExtraPkg
     end
-    subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK 打包"]
-        Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Employee 512 槽 · Room · Hilt · FGS 合并"]
-        Adapters["framework/* + runtime/*/kotlin<br/>+ runtime/display/kotlin/client + devtools/kotlin"]
-        App["//app:rosetta_debug（分布式 D8）<br/>//app:rosetta_release（R8 + profgen）"]
+    subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK/Split/AAB 打包"]
+        Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Employee 512 槽 · Room · Hilt（含 Split 桥接）· FGS 合并"]
+        Adapters["framework/*（含 framework/hilt）+ runtime/*/kotlin<br/>+ runtime/display/kotlin/client + devtools/kotlin"]
+        App["pack_apk · pack_feature_split · 多模块 pack_aab<br/>//app:rosetta_{debug,release}（D8/R8 + profgen）"]
         Proto & Engine & Sentry & Shim & ExtNative & Codegen --> Adapters
         Adapters & GuestPkg & ExtraPkg --> App
     end
@@ -148,13 +148,13 @@ flowchart TB
 |---|---|---|
 | 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（`//contracts/proto:{proto_jvm,hosted_go}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、NDK Binder `aidl/executor`、4 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`/`tpm`）、5 套 P2P D-Bus 控制面契约与全仓 5 套跨组件二进制/线协议 ABI（`abi/go/{hosted,netring}`、`abi/rust/{input,kms,shim}`） |
 | 应用与基准 | `app/`、`app/{arcane,artwork,benchmark}/` | 应用界面、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app:splash_portraits`）、插件化 FGS 清单聚合（`merged_fgs_manifest`）、Baseline/Startup Profile、Debug/Release APK 与 AAB 打包及产物审计门禁 |
-| 通用框架与外部绑定 | `framework/{binder,dbus,decorfs,foundation,gobind,media,ndk,netstack,process,startup}/`、`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | 跨语言基础底座（`foundation/{go,kotlin,rust/{core,jvm}}`：Android 底座含 `libasl.foundation.jvm.so`、`SystemCleaner` 与 `.sys` JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind/{go,kotlin}`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK 兼容层（`ndk`）、跨进程媒体原语（`media`）、并发启动 DAG、512 槽多进程框架，以及 `bindings/` 下独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`） |
+| 通用框架与外部绑定 | `framework/{binder,dbus,decorfs,foundation,gobind,hilt,media,ndk,netstack,process,startup}/`、`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | 跨语言基础底座（`foundation/{go,kotlin,rust/{core,jvm}}`：Android 底座含双路 `ApkServiceLoader`、`libasl.foundation.jvm.so`、`SystemCleaner` 与 `.sys` JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、跨 Split 全组件 Hilt 桥接运行时（`hilt`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind/{go,kotlin}`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK 兼容层（`ndk`）、跨进程媒体原语（`media`）、并发启动 DAG、512 槽多进程框架，以及 `bindings/` 下独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`） |
 | 核心内核与执行端 | `runtime/core/{go/{mountspec,sentry},kotlin,rust}/` | 纯路径常量（`go/mountspec`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin`） |
 | 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineTrade`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约） |
 | 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/{kotlin,rust}/client`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
-| 客体载荷 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | 与 6 层 16 KiB `mnt.erofs` `/mnt/asl/opt/*` 1:1 对应的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、静态 `tini` 与 `xta64` `boot`） |
-| 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主共享传输底座（`devtools/python/common`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
-| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`）、纯 Kotlin 构建与 IDE 桥接、资产打包、WebView 兼容层（`tools/webview-compat`）、代码生成驱动（含 `rust-build-support`）、Python 设备总控（`//tools/device`）与宿主/设备测试套件 |
+| 客体载荷 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | 打包为 `core.erofs`（`opt/{glibc,init,xta64}`）与 3 张独立 16 KiB 特征镜像 `features/{audio,codec,display}.erofs` 的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、静态 `tini` 与 `xta64` `boot`） |
+| 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主共享传输底座（`devtools/python/common`，`adb_sync` 原生支持多 APK Split 哈希与 `install-multiple`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
+| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`，含 `pack_feature_split`、多模块 `pack_aab`、`hilt_feature_bridge` 与 `apk_audit.py` Split/AAB 审计）；离线代码生成/打包/IDE 桥接与设备总控（`tools/{apk-packer,hilt-bridge,device,...}`）及独立测试/冒烟/基准套件（含 `tests/hilt`、`tests/split-smoke`） |
 
 ## 发布构建与 16 KB 对齐
 
@@ -168,7 +168,7 @@ flowchart TB
 
 ### APK `lib/arm64-v8a/` 原生库清单（30 个仓库构建 + 2 个 CameraX AAR = 32 个）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME` 与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 APK/AAB 16 KB `zipalign`、v3 签名、6 层 `mnt.erofs`、512 `:employee`、`TradeFactory`/`RuntimePermission`/`TpmContainerCleaner` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME` 与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 APK/AAB 16 KB `zipalign`、v3 签名、4 张 16 KiB EROFS（`core.erofs` + `features/{audio,codec,display}.erofs`）、`bundletool validate` + `bundletool build-apks`、512 `:employee`、`TradeFactory`/`RuntimePermission`/`TpmContainerCleaner` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
 
 | 域 | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|

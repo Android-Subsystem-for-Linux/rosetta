@@ -9,9 +9,10 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
+	"strings"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vtpm"
@@ -42,7 +43,34 @@ const (
 	// metadataMounts pins the OCI root and mounts; decorfs reopens saved dentries
 	// below the same sources.
 	metadataMounts = "asl.mounts"
+	// metadataResourceImages records the sorted names of EROFS resource images
+	// mounted in the saved kernel so Restore opens those exact FDs.
+	metadataResourceImages = "asl.resource-images"
 )
+
+func parseResourceImages(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, fmt.Errorf("boot: checkpoint 镜像缺少 %s 元数据", metadataResourceImages)
+	}
+	var images []string
+	if err := json.Unmarshal([]byte(raw), &images); err != nil {
+		return nil, fmt.Errorf("boot: 解析 %s 元数据: %w", metadataResourceImages, err)
+	}
+	if len(images) == 0 {
+		return nil, fmt.Errorf("boot: checkpoint %s 列表为空", metadataResourceImages)
+	}
+	seen := make(map[string]struct{}, len(images))
+	for _, name := range images {
+		if name == "" || strings.HasPrefix(name, "/") || path.Clean(name) != name || strings.HasPrefix(name, "..") {
+			return nil, fmt.Errorf("boot: checkpoint 含非法运行资源镜像名 %q", name)
+		}
+		if _, dup := seen[name]; dup {
+			return nil, fmt.Errorf("boot: checkpoint 含重复运行资源镜像名 %q", name)
+		}
+		seen[name] = struct{}{}
+	}
+	return images, nil
+}
 
 // stateCause returns the error a save or load panicked with. The state
 // package's errors embed goroutine traces and the offending object; those go
@@ -128,6 +156,10 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if err := r.validateCheckpointLocked(); err != nil {
 		return err
 	}
+	resourceImages, err := json.Marshal(r.mountedResourceImagesLocked())
+	if err != nil {
+		return fmt.Errorf("boot: 编码运行资源镜像清单: %w", err)
+	}
 	header := maps.Clone(metadata)
 	if header == nil {
 		header = make(map[string]string)
@@ -135,6 +167,7 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	maps.Copy(header, statefile.CompressionLevelFlateBestSpeed.ToMetadata())
 	header[metadataContainer] = r.ID
 	header[metadataMounts] = mounts
+	header[metadataResourceImages] = string(resourceImages)
 
 	k := r.Kernel
 	ctx := k.SupervisorContext()
@@ -194,7 +227,7 @@ func OpenImage(path string) (*Image, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("boot: checkpoint 镜像 %q: %w", path, err)
 	}
-	if metadata[metadataContainer] == "" || metadata[metadataMounts] == "" {
+	if metadata[metadataContainer] == "" || metadata[metadataMounts] == "" || metadata[metadataResourceImages] == "" {
 		_ = reader.Close()
 		return nil, fmt.Errorf("boot: %q 不是 ASL checkpoint 镜像", path)
 	}
@@ -254,6 +287,10 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	if err := configureTotalMemory(spec); err != nil {
 		return nil, err
 	}
+	resourceImages, err := parseResourceImages(image.Metadata[metadataResourceImages])
+	if err != nil {
+		return nil, err
+	}
 	limitSet, err := processLimitsFor(spec)
 	if err != nil {
 		return nil, err
@@ -269,7 +306,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	}()
 	var decorfsType *decorfs.FilesystemType
 	var vtpmDev *vtpm.Device
-	if err := image.load(k, &opts.network, stdio, spec.Process.Terminal, dataDir, opts.tpmSocket, resources, &decorfsType, &vtpmDev); err != nil {
+	if err := image.load(k, &opts.network, stdio, spec.Process.Terminal, dataDir, opts.tpmSocket, resources, resourceImages, &decorfsType, &vtpmDev); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -310,7 +347,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	restoredPIDNS.IncRef()
 	mns := leader.GetMountNamespace()
 	cgroupNS := leader.GetCgroupNamespace()
-	resourceMount, err := restoreResourceMount(k, rootCreds, mns)
+	coreSubmounts, featureMounts, err := restoreResourceMounts(k, rootCreds, mns)
 	if err != nil {
 		ctx := k.SupervisorContext()
 		if cgroupNS != nil {
@@ -334,9 +371,13 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		vtpmDev: vtpmDev,
-		dataDir: dataDir, resourceMount: resourceMount,
-		decorfs: decorfsType, sources: sources,
+		vtpmDev:        vtpmDev,
+		resources:      resources,
+		dataDir:        dataDir,
+		erofsMounts:    featureMounts,
+		coreSubmounts:  coreSubmounts,
+		restoredImages: resourceImages,
+		decorfs:        decorfsType, sources: sources,
 		staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}
@@ -364,13 +405,13 @@ func findContainerInit(root *kernel.PIDNamespace, id string) *kernel.ThreadGroup
 }
 
 // load reconnects process-local resources before starting restored tasks.
-func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, terminal bool, dataDir, tpmSocket string, resources assets.Resources, decorfsType **decorfs.FilesystemType, vtpmDev **vtpm.Device) error {
+func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, terminal bool, dataDir, tpmSocket string, resources assets.Resources, resourceImages []string, decorfsType **decorfs.FilesystemType, vtpmDev **vtpm.Device) error {
 	id := i.Metadata[metadataContainer]
 	count := len(stdio)
 	if terminal {
 		count = 1
 	}
-	fdmap := make(map[checkpoint.ResourceID]int, count+1)
+	fdmap := make(map[checkpoint.ResourceID]int, count+len(resourceImages))
 	closeFDMap := func() {
 		for _, fd := range fdmap {
 			_ = unix.Close(fd)
@@ -385,12 +426,14 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 		}
 		fdmap[host.MakeResourceID(id, guest)] = owned
 	}
-	imgFD, err := resources.OpenImageFD()
-	if err != nil {
-		closeFDMap()
-		return fmt.Errorf("boot: 打开运行资源镜像 %q: %w", mountspec.ImageName, err)
+	for _, imageName := range resourceImages {
+		imgFD, err := resources.OpenImageFD(imageName)
+		if err != nil {
+			closeFDMap()
+			return fmt.Errorf("boot: 打开运行资源镜像 %q: %w", imageName, err)
+		}
+		fdmap[resourceImageCheckpointID(imageName)] = imgFD
 	}
-	fdmap[resourceImageCheckpointID] = imgFD
 
 	var formats *binfmt.Registry
 	ctx := context.WithValues(k.SupervisorContext(), map[any]any{

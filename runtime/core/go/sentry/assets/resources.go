@@ -3,11 +3,12 @@ package assets
 
 import "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/hosted/proxy"
 
-// Resources opens the packaged read-only EROFS image as a mappable host FD.
+// Resources opens packaged read-only EROFS images as mappable host FDs.
 type Resources interface {
 	// OpenImageFD transfers a readable, mappable FD starting at offset zero
-	// containing the complete EROFS image. The caller owns it.
-	OpenImageFD() (int, error)
+	// containing the named EROFS image (e.g. mountspec.CoreImageName or
+	// mountspec.FeatureImageName("display")). The caller owns it.
+	OpenImageFD(name string) (int, error)
 }
 
 // ResourceManager owns backend selection; callers never inspect that backend.

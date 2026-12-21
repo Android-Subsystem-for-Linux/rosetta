@@ -6,7 +6,6 @@ load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
-load("//bazel/rules:erofs_image.bzl", "erofs_image")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
 load("//bazel/rules:fgs_manifest.bzl", "merged_fgs_manifest")
 load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
@@ -109,6 +108,7 @@ _APP_FEATURE_DEPS = [
     "//devtools/kotlin",
     "//framework/binder/runtime",
     "//framework/foundation/kotlin",
+    "//framework/hilt",
     "//framework/process/runtime",
     "//framework/startup/hilt",
     "//runtime/audio/kotlin",
@@ -268,6 +268,7 @@ hilt_compile_components(
 # Pass 3: ASM bytecode transform rewriting @HiltAndroidApp / @AndroidEntryPoint superclasses.
 hilt_transform(
     name = "app_transformed",
+    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
     transform_deps = [":app_impl"],
     deps = [":app_hilt_components"] + _APP_DEPS,
 )
@@ -329,30 +330,14 @@ _NATIVE_LIBS = {
     "//runtime/tpm/rust:libasl_tpm_so": "arm64-v8a/libasl.tpm.so",
 }
 
-erofs_image(
-    name = "mnt_erofs",
-    out = "mnt.erofs",
-    block_size = 16384,
-    empty_dirs = [
-        "run/display",
-        "run/pulse",
-        "run/xdg",
-    ],
-    layers = {
-        "//guest/audio:payload": "opt/audio",
-        "//guest/codec:payload": "opt/codec",
-        "//guest/glibc:payload": "opt/glibc",
-        "//guest/graphics:payload": "opt/graphics",
-        "//guest/init:payload": "opt/init",
-        "//guest/xta64:payload": "opt/xta64",
-    },
-)
-
 _STORED_ASSET_FILES = {
-    ":mnt_erofs": "mnt.erofs",
     "//app/arcane:ui_image_json": "ui-image.json",
     "//app/arcane:ui_image_tar": "ui-image.tar",
     "//devtools/python/cli:devtools": "host/devtools",
+    "//guest/audio:audio_erofs": "features/audio.erofs",
+    "//guest/codec:codec_erofs": "features/codec.erofs",
+    "//guest/graphics:display_erofs": "features/display.erofs",
+    "//runtime/core/go/sentry/assets:core_erofs": "core.erofs",
 }
 
 _COMPRESSED_ASSET_FILES = {

@@ -5,6 +5,7 @@ package assets
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io/fs"
 	"testing"
 
@@ -37,7 +38,6 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		mode fs.FileMode
 	}{
 		{path: "opt", mode: fs.ModeDir | 0o555},
-		{path: "run", mode: fs.ModeDir | 0o555},
 		{path: "opt/init", mode: fs.ModeDir | 0o555},
 		{path: "opt/glibc", mode: fs.ModeDir | 0o555},
 		{path: "opt/xta64", mode: fs.ModeDir | 0o555},
@@ -46,9 +46,6 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		{path: "opt/glibc/lib/libc.so.6", mode: 0o555},
 		{path: "opt/glibc/lib/ld-linux-aarch64.so.1", mode: 0o555},
 		{path: "opt/xta64/boot", mode: 0o555},
-		{path: "run/pulse", mode: fs.ModeDir | 0o555},
-		{path: "run/display", mode: fs.ModeDir | 0o555},
-		{path: "run/xdg", mode: fs.ModeDir | 0o555},
 	} {
 		info, err := fs.Lstat(img, check.path)
 		if err != nil {
@@ -60,13 +57,18 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		}
 	}
 
-	for _, dirPath := range []string{"run/pulse", "run/display", "run/xdg"} {
-		entries, err := fs.ReadDir(img, dirPath)
-		if err != nil {
-			t.Fatalf("ReadDir(%q): %v", dirPath, err)
-		}
-		if len(entries) != 0 {
-			t.Fatalf("%s entries=%d, want empty", dirPath, len(entries))
+	// core.erofs no longer bakes /mnt/asl/run/* or optional feature payloads.
+	for _, absent := range []string{
+		"run",
+		"run/pulse",
+		"run/display",
+		"run/xdg",
+		"opt/audio",
+		"opt/codec",
+		"opt/graphics",
+	} {
+		if _, err := fs.Lstat(img, absent); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("Lstat(%q) err=%v, want fs.ErrNotExist", absent, err)
 		}
 	}
 

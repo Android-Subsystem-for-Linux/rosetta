@@ -115,4 +115,37 @@ class RuntimePermissionRegistryTest {
     fun rejectsBlankIds() {
         RuntimePermissionRegistry(listOf(StubPermission(id = "   ")))
     }
+
+    @Test
+    fun reloadsAutomaticallyWhenSplitFingerprintChanges() {
+        var fingerprint = "base.apk"
+        var loadCount = 0
+        var available: List<RuntimePermission> = listOf(
+            StubPermission(id = "notifications", order = 100),
+        )
+        val registry = RuntimePermissionRegistry(
+            fingerprintProvider = { fingerprint },
+            loader = {
+                loadCount++
+                available
+            },
+        )
+        val context = FakePermissionContext(emptySet())
+
+        assertEquals(listOf("notifications"), registry.inspect(context).map { it.id })
+        assertEquals(1, loadCount)
+
+        // Same fingerprint hits the cache without reloading.
+        assertEquals(listOf("notifications"), registry.inspect(context).map { it.id })
+        assertEquals(1, loadCount)
+
+        // New split installed updates the fingerprint and triggers reload.
+        available = listOf(
+            StubPermission(id = "notifications", order = 100),
+            StubPermission(id = "camera", order = 400),
+        )
+        fingerprint = "base.apk\u0000split_camera.apk"
+        assertEquals(listOf("notifications", "camera"), registry.inspect(context).map { it.id })
+        assertEquals(2, loadCount)
+    }
 }

@@ -4,6 +4,7 @@ import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.net.Uri
@@ -18,10 +19,12 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.util.AtomicFile
+import com.github.asl.foundation.ApkServiceLoader
 import com.github.asl.foundation.io.openProxyFd
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -37,10 +40,19 @@ class AssetFileProvider : ContentProvider() {
     private val opened = ConcurrentHashMap<String, CompletableFuture<ParcelFileDescriptor>>()
     private val reportedFallback = AtomicBoolean()
     private val closed = AtomicBoolean()
+    private val refreshLock = Any()
     private lateinit var appContext: Context
+
+    @Volatile
+    private lateinit var assetContext: Context
+
+    @Volatile
+    private var splitFingerprint: String = ""
 
     override fun onCreate(): Boolean {
         appContext = requireNotNull(context).applicationContext
+        assetContext = appContext
+        splitFingerprint = ApkServiceLoader.splitFingerprint(appContext)
         return true
     }
 
@@ -192,20 +204,22 @@ class AssetFileProvider : ContentProvider() {
     }
 
     private fun stage(name: String): ParcelFileDescriptor {
+        val (ctx, expectedLength) = openAssetFd(name).let { (resolvedCtx, fd) ->
+            resolvedCtx to fd.use { it.length }
+        }
         val root = File(appContext.cacheDir, STAGING)
-        val apkTag = apkFingerprint()
+        val apkTag = apkFingerprint(ctx)
         val directory = File(root, apkTag)
         if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
             throw ErrnoException("mkdirs $directory", OsConstants.EIO)
         }
         val target = File(directory, "${sha256Hex(name)}.asset")
-        val expectedLength = appContext.assets.openFd(name).use { it.length }
         if (!target.isFile || target.length() != expectedLength) {
             val atomic = AtomicFile(target)
             val output = atomic.startWrite()
             var finished = false
             try {
-                appContext.assets.open(name).use { input -> FileUtils.copy(input, output) }
+                openAssetStream(ctx, name).use { input -> FileUtils.copy(input, output) }
                 atomic.finishWrite(output)
                 finished = true
             } finally {
@@ -216,8 +230,8 @@ class AssetFileProvider : ContentProvider() {
         return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    private fun apkFingerprint(): String {
-        val appInfo = appContext.applicationInfo
+    private fun apkFingerprint(ctx: Context): String {
+        val appInfo = ctx.applicationInfo
         val apkPaths = buildList {
             appInfo.sourceDir?.let(::add)
             appInfo.splitSourceDirs?.forEach(::add)
@@ -250,14 +264,14 @@ class AssetFileProvider : ContentProvider() {
     }
 
     private fun openProxy(name: String): ParcelFileDescriptor {
-        val asset = try {
-            appContext.assets.openFd(name)
+        val (ctx, asset) = try {
+            openAssetFd(name)
         } catch (error: FileNotFoundException) {
             throw ErrnoException("openFd $name", OsConstants.ENOENT, error)
         }
         try {
             return openProxyFd(
-                appContext,
+                ctx,
                 ParcelFileDescriptor.MODE_READ_ONLY,
                 AssetCallback(asset),
             )
@@ -286,6 +300,47 @@ class AssetFileProvider : ContentProvider() {
                 )
 
                 else -> error
+            }
+        }
+    }
+
+    private fun openAssetFd(name: String): Pair<Context, AssetFileDescriptor> {
+        val current = assetContext
+        return try {
+            current to current.assets.openFd(name)
+        } catch (error: FileNotFoundException) {
+            val refreshed = refreshAssetContext() ?: throw error
+            refreshed to refreshed.assets.openFd(name)
+        }
+    }
+
+    private fun openAssetStream(ctx: Context, name: String): InputStream = try {
+        ctx.assets.open(name)
+    } catch (error: FileNotFoundException) {
+        val refreshed = refreshAssetContext() ?: throw error
+        refreshed.assets.open(name)
+    }
+
+    private fun refreshAssetContext(): Context? {
+        val live = ApkServiceLoader.splitFingerprint(appContext)
+        if (live == splitFingerprint) return null
+        return synchronized(refreshLock) {
+            if (live == splitFingerprint) {
+                assetContext
+            } else {
+                val refreshed = try {
+                    appContext.createPackageContext(appContext.packageName, 0)
+                } catch (error: PackageManager.NameNotFoundException) {
+                    Log.w(
+                        TAG,
+                        "Refreshing assetContext failed for ${appContext.packageName}",
+                        error,
+                    )
+                    return@synchronized null
+                }
+                assetContext = refreshed
+                splitFingerprint = live
+                refreshed
             }
         }
     }

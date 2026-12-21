@@ -20,20 +20,24 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
- * Deterministic Android App Bundle (.aab) assembler built from a packed APK:
+ * Deterministic Android App Bundle (.aab) assembler built from a packed base APK and zero or more
+ * packed feature split APKs:
  *  1. Converts AndroidManifest.xml, resources.arsc, and res/ to proto format via `aapt2 convert`
- *  2. Streams DEX, native libs, assets, and Java resources into an AAB base module zip
- *  3. Promotes assets/dexopt/baseline.prof{,m} into bundle metadata profiles
- *  4. Builds & validates the .aab via bundletool (16 KB native libs + stored assets)
- *  5. Signs with AGP's AabFlinger when --keystore is supplied
+ *  2. Streams DEX, native libs, assets, and Java resources into base.zip and <split>.zip modules
+ *  3. Promotes base assets/dexopt/baseline.prof{,m} into bundle metadata profiles
+ *  4. Unions all ZIP_STORED `assets/` entries across base + feature splits into uncompressedGlob
+ *  5. Builds & validates the .aab via bundletool (16 KB native libs + stored assets)
+ *  6. Signs with AGP's AabFlinger when --keystore is supplied
  */
 object AabPackerMain {
     private const val PROFILE_META_DIR = "com.android.tools.build.profiles"
     private const val BASELINE_PROF_ASSET = "assets/dexopt/baseline.prof"
     private const val BASELINE_PROFM_ASSET = "assets/dexopt/baseline.profm"
+    private val SPLIT_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*$")
 
     private data class CliConfig(
         val inputApk: Path,
+        val featureApks: Map<String, Path>,
         val aapt2Bin: Path,
         val outAab: Path,
         val minSdk: Int,
@@ -43,9 +47,8 @@ object AabPackerMain {
         val keyPass: String,
     )
 
-    private data class StagedInputs(
-        val baseZip: Path,
-        val uncompressedAssetGlobs: List<String>,
+    private data class StagedModule(
+        val moduleZip: Path,
         val baselineProf: Path?,
         val baselineProfm: Path?,
     )
@@ -55,13 +58,29 @@ object AabPackerMain {
         val cfg = parseArgs(rawArgs)
         val workDir = Files.createTempDirectory("aab-packer-")
         try {
-            val resApk = workDir.resolve("res-only.apk")
-            extractResourcesApk(cfg.inputApk, resApk)
-            val protoApk = workDir.resolve("proto-res.apk")
-            convertResourcesToProto(cfg.aapt2Bin, resApk, protoApk)
+            val uncompressedAssets = TreeSet<String>()
+            val stagedBase = stageModule(
+                moduleName = "base",
+                inputApk = cfg.inputApk,
+                isBase = true,
+                aapt2Bin = cfg.aapt2Bin,
+                workDir = workDir,
+                uncompressedAssets = uncompressedAssets,
+            )
+            val modulePaths = ImmutableList.builder<Path>().add(stagedBase.moduleZip)
+            for ((splitName, featureApk) in cfg.featureApks.toSortedMap()) {
+                val stagedFeature = stageModule(
+                    moduleName = splitName,
+                    inputApk = featureApk,
+                    isBase = false,
+                    aapt2Bin = cfg.aapt2Bin,
+                    workDir = workDir,
+                    uncompressedAssets = uncompressedAssets,
+                )
+                modulePaths.add(stagedFeature.moduleZip)
+            }
 
-            val staged = assembleBaseModule(cfg.inputApk, protoApk, workDir)
-            val bundleConfig = buildBundleConfig(staged.uncompressedAssetGlobs)
+            val bundleConfig = buildBundleConfig(uncompressedAssets.toList())
             val willSign = cfg.keystore != null
             val targetBundle = if (willSign) workDir.resolve("unsigned.aab") else cfg.outAab
             Files.createDirectories(targetBundle.toAbsolutePath().parent)
@@ -69,13 +88,13 @@ object AabPackerMain {
             val builder = BuildBundleCommand.builder()
                 .setOutputPath(targetBundle)
                 .setOverwriteOutput(true)
-                .setModulesPaths(ImmutableList.of(staged.baseZip))
+                .setModulesPaths(modulePaths.build())
                 .setBundleConfig(bundleConfig)
                 .setUncompressedBundle(willSign)
-            staged.baselineProf?.let {
+            stagedBase.baselineProf?.let {
                 builder.addMetadataFile(PROFILE_META_DIR, "baseline.prof", it)
             }
-            staged.baselineProfm?.let {
+            stagedBase.baselineProfm?.let {
                 builder.addMetadataFile(PROFILE_META_DIR, "baseline.profm", it)
             }
             builder.build().execute()
@@ -95,8 +114,23 @@ object AabPackerMain {
 
     private fun parseArgs(rawArgs: Array<String>): CliConfig {
         val parser = ArgParser.parse(rawArgs)
+        val rawFeaturePairs = parser.keyPathPairs("--feature-apk")
+        val featureApks = LinkedHashMap<String, Path>()
+        for ((splitName, apkPath) in rawFeaturePairs) {
+            require(
+                splitName.isNotEmpty() &&
+                    splitName != "base" &&
+                    SPLIT_NAME_RE.matches(splitName),
+            ) {
+                "Invalid feature split name '$splitName' in --feature-apk"
+            }
+            require(featureApks.put(splitName, apkPath) == null) {
+                "Duplicate --feature-apk for split '$splitName'"
+            }
+        }
         val cfg = CliConfig(
             inputApk = parser.requirePath("--apk"),
+            featureApks = featureApks,
             aapt2Bin = parser.requirePath("--aapt2"),
             outAab = parser.requirePath("--out-aab"),
             minSdk = parser.int("--min-sdk", 29),
@@ -107,6 +141,31 @@ object AabPackerMain {
         )
         parser.requireAllConsumed()
         return cfg
+    }
+
+    private fun stageModule(
+        moduleName: String,
+        inputApk: Path,
+        isBase: Boolean,
+        aapt2Bin: Path,
+        workDir: Path,
+        uncompressedAssets: TreeSet<String>,
+    ): StagedModule {
+        val stageDir = workDir.resolve("stage-$moduleName")
+        Files.createDirectories(stageDir)
+        val resApk = stageDir.resolve("res-only.apk")
+        extractResourcesApk(inputApk, resApk)
+        val protoApk = stageDir.resolve("proto-res.apk")
+        convertResourcesToProto(aapt2Bin, resApk, protoApk)
+        return assembleModule(
+            moduleName = moduleName,
+            inputApk = inputApk,
+            protoApk = protoApk,
+            isBase = isBase,
+            workDir = workDir,
+            stageDir = stageDir,
+            uncompressedAssets = uncompressedAssets,
+        )
     }
 
     private fun extractResourcesApk(inputApk: Path, outResApk: Path) {
@@ -147,20 +206,27 @@ object AabPackerMain {
         )
     }
 
-    private fun assembleBaseModule(inputApk: Path, protoApk: Path, workDir: Path): StagedInputs {
-        val baseZip = workDir.resolve("base.zip")
-        val uncompressedAssets = TreeSet<String>()
+    private fun assembleModule(
+        moduleName: String,
+        inputApk: Path,
+        protoApk: Path,
+        isBase: Boolean,
+        workDir: Path,
+        stageDir: Path,
+        uncompressedAssets: TreeSet<String>,
+    ): StagedModule {
+        val moduleZip = workDir.resolve("$moduleName.zip")
         var baselineProf: Path? = null
         var baselineProfm: Path? = null
 
         ZipFile(protoApk.toFile()).use { protoZf ->
             ZipFile(inputApk.toFile()).use { apkZf ->
                 ZipOutputStream(
-                    BufferedOutputStream(FileOutputStream(baseZip.toFile())),
+                    BufferedOutputStream(FileOutputStream(moduleZip.toFile())),
                     StandardCharsets.UTF_8,
                 ).use { zos ->
                     zos.setLevel(Deflater.NO_COMPRESSION)
-                    copyProtoEntries(protoZf, zos)
+                    copyProtoEntries(protoZf, zos, includeEmptyResources = isBase)
                     val apkNames = apkZf.entries().asSequence()
                         .filter { !it.isDirectory }
                         .map { it.name }
@@ -169,14 +235,14 @@ object AabPackerMain {
                     for (name in apkNames) {
                         if (isIgnoredApkEntry(name)) continue
                         val ze = apkZf.getEntry(name)
-                        if (name == BASELINE_PROF_ASSET) {
+                        if (isBase && name == BASELINE_PROF_ASSET) {
                             baselineProf =
-                                extractToFile(apkZf, ze, workDir.resolve("baseline.prof"))
+                                extractToFile(apkZf, ze, stageDir.resolve("baseline.prof"))
                             continue
                         }
-                        if (name == BASELINE_PROFM_ASSET) {
+                        if (isBase && name == BASELINE_PROFM_ASSET) {
                             baselineProfm =
-                                extractToFile(apkZf, ze, workDir.resolve("baseline.profm"))
+                                extractToFile(apkZf, ze, stageDir.resolve("baseline.profm"))
                             continue
                         }
                         if (name.startsWith("assets/") && ze.method == ZipEntry.STORED) {
@@ -188,28 +254,34 @@ object AabPackerMain {
                 }
             }
         }
-        return StagedInputs(
-            baseZip = baseZip,
-            uncompressedAssetGlobs = uncompressedAssets.toList(),
+        return StagedModule(
+            moduleZip = moduleZip,
             baselineProf = baselineProf,
             baselineProfm = baselineProfm,
         )
     }
 
-    private fun copyProtoEntries(protoZf: ZipFile, zos: ZipOutputStream) {
+    private fun copyProtoEntries(
+        protoZf: ZipFile,
+        zos: ZipOutputStream,
+        includeEmptyResources: Boolean,
+    ) {
         val names = protoZf.entries().asSequence()
             .filter { !it.isDirectory }
             .map { it.name }
             .sorted()
             .toList()
+        val hasResEntries = names.any { it.startsWith("res/") }
         for (name in names) {
+            val ze = protoZf.getEntry(name)
+            val includeResourcesPb = includeEmptyResources || (hasResEntries && ze.size > 0L)
             val dest = when {
                 name == "AndroidManifest.xml" -> "manifest/AndroidManifest.xml"
-                name == "resources.pb" -> "resources.pb"
+                name == "resources.pb" && includeResourcesPb -> "resources.pb"
                 name.startsWith("res/") -> name
                 else -> continue
             }
-            streamEntry(protoZf, protoZf.getEntry(name), zos, dest)
+            streamEntry(protoZf, ze, zos, dest)
         }
     }
 

@@ -1,8 +1,42 @@
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("@rules_java//java:defs.bzl", "java_plugin", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//visibility:public"])
+
+java_plugin(
+    name = "dagger_compiler_plugin",
+    generates_api = True,
+    processor_class = "dagger.internal.codegen.ComponentProcessor",
+    deps = [
+        "@build_tools_maven//:com_google_dagger_dagger_compiler",
+    ],
+)
+
+kt_jvm_library(
+    name = "hilt_bridge_lib",
+    srcs = [
+        "src/main/kotlin/buildtools/hilt/ClasspathIndex.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureBridgeModel.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureBridgeScanner.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureComponentCodegen.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureContributorCodegen.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureHiltBytecodeRewriter.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureModuleCodegen.kt",
+        "src/main/kotlin/buildtools/hilt/FeatureViewModelCodegen.kt",
+        "src/main/kotlin/buildtools/hilt/HiltTier.kt",
+        "src/main/kotlin/buildtools/hilt/HookSpec.kt",
+        "src/main/kotlin/buildtools/hilt/JvmSignatureParser.kt",
+    ],
+    deps = [
+        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
+        "@build_tools_maven//:com_squareup_javapoet",
+        "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_ow2_asm_asm_tree",
+        "@build_tools_maven//:org_slf4j_slf4j_api",
+    ],
+)
 
 kt_jvm_binary(
     name = "hilt_aggregate",
@@ -28,6 +62,7 @@ kt_jvm_binary(
     srcs = ["src/main/kotlin/buildtools/hilt/HiltTransformMain.kt"],
     main_class = "buildtools.hilt.HiltTransformMain",
     deps = [
+        ":hilt_bridge_lib",
         # Required only at compile time for overloaded constructor resolution; unused at runtime.
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_build_gradle_api",
@@ -37,12 +72,67 @@ kt_jvm_binary(
     ],
 )
 
+kt_jvm_binary(
+    name = "hilt_feature_bridge",
+    srcs = ["src/main/kotlin/buildtools/hilt/HiltFeatureBridgeMain.kt"],
+    jvm_flags = [
+        "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
+    ],
+    main_class = "buildtools.hilt.HiltFeatureBridgeMain",
+    runtime_deps = [
+        "@build_tools_maven//:org_slf4j_slf4j_simple",
+    ],
+    deps = [
+        ":hilt_bridge_lib",
+        "//tools/bridge-common:bridge_common",
+        "@build_tools_maven//:com_squareup_javapoet",
+        "@build_tools_maven//:org_slf4j_slf4j_api",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    deps = [
+        ":hilt_bridge_lib",
+        ":hilt_feature_bridge",
+        "@android_maven//:junit_junit",
+        "@build_tools_maven//:com_squareup_javapoet",
+        "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_ow2_asm_asm_tree",
+    ],
+)
+
+java_test(
+    name = "feature_hilt_bytecode_rewriter_test",
+    test_class = "buildtools.hilt.FeatureHiltBytecodeRewriterTest",
+    runtime_deps = [
+        ":unit_tests_lib",
+        "@build_tools_maven//:org_slf4j_slf4j_simple",
+    ],
+)
+
+java_test(
+    name = "hilt_feature_bridge_generator_test",
+    test_class = "buildtools.hilt.HiltFeatureBridgeGeneratorTest",
+    runtime_deps = [
+        ":unit_tests_lib",
+        "@build_tools_maven//:org_slf4j_slf4j_simple",
+    ],
+)
+
 ktlint_test(
     name = "ktlint_test",
-    srcs = [
-        "src/main/kotlin/buildtools/hilt/HiltAggregateMain.kt",
-        "src/main/kotlin/buildtools/hilt/HiltTransformMain.kt",
-    ],
+    srcs = glob([
+        "src/main/kotlin/**/*.kt",
+        "src/test/kotlin/**/*.kt",
+    ]),
+)
+
+detekt_test(
+    name = "hilt_bridge_lib_detekt_test",
+    targets = [":hilt_bridge_lib"],
 )
 
 detekt_test(
@@ -53,4 +143,14 @@ detekt_test(
 detekt_test(
     name = "hilt_transform_detekt_test",
     targets = [":hilt_transform"],
+)
+
+detekt_test(
+    name = "hilt_feature_bridge_detekt_test",
+    targets = [":hilt_feature_bridge"],
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
 )

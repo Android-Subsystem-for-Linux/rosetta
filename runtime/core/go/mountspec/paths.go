@@ -1,23 +1,28 @@
 // Package mountspec defines canonical container mount paths and host-namespace
-// prefixes for the packaged read-only EROFS resource image.
+// prefixes for the packaged read-only EROFS resource images.
 package mountspec
 
-import "path"
+import (
+	"fmt"
+	"path"
+	"strings"
+)
 
 const (
-	// ImageName is the APK asset name of the read-only EROFS image holding all
-	// packaged guest payloads and empty runtime mountpoints.
-	ImageName = "mnt.erofs"
-	// InitResourcePath is the relative path inside the EROFS image for the
+	// CoreImageName is the APK asset name of the read-only EROFS image holding
+	// always-present guest core payloads (glibc, init, xta64).
+	CoreImageName = "core.erofs"
+	// InitResourcePath is the relative path inside core.erofs for the
 	// container init binary (tini), bound read-only to /sbin/docker-init when
 	// --init is requested.
 	InitResourcePath = "opt/init/tini"
-	// MountPath is the read-only resource root of every container. Relative names
-	// inside the EROFS image keep their 1:1 path under MountPath.
+	// MountPath is the read-only resource root of every container. It is
+	// backed by an internal 0555 tmpfs skeleton sealed read-only after OCI
+	// mounts are applied.
 	MountPath = "/mnt/asl"
-	// OptMountPath holds read-only static payloads (audio, glibc, graphics, init, xta64).
+	// OptMountPath holds read-only static payloads (audio, codec, glibc, graphics, init, xta64).
 	OptMountPath = MountPath + "/opt"
-	// RunMountPath holds pre-created empty runtime mountpoints (display, pulse, xdg).
+	// RunMountPath holds runtime mountpoints created as needed (display, pulse, xdg).
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"
@@ -29,8 +34,17 @@ const (
 	GlibcLibraryPath = OptMountPath + "/glibc/lib"
 )
 
+// FeatureImageName returns the APK asset name for an optional feature EROFS
+// image (e.g. "display" -> "features/display.erofs").
+func FeatureImageName(name string) string {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+		panic(fmt.Sprintf("mountspec: invalid feature image name %q", name))
+	}
+	return "features/" + name + ".erofs"
+}
+
 // SourcePath returns the canonical host-namespace prefix used by OCI bind
-// mounts that reference paths inside the packaged EROFS image.
+// mounts that reference paths inside the packaged EROFS images.
 func SourcePath(dataDir string) string {
 	return path.Join(dataDir, "assets")
 }

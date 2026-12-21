@@ -72,6 +72,12 @@ class EmployeeTree(
 
     /** Reconnects the Employees that survived a Boss restart and stops the others. */
     suspend fun recover() {
+        for (row in store.purgeUnknownTrades()) {
+            Log.w(
+                TAG,
+                "Purged persisted employee ${row.id.value} for uninstalled trade ${row.trade.value}",
+            )
+        }
         val claimed = mutableSetOf<EmployeeId>()
         for (record in store.all().filter { it.parent == null }) {
             when (record.state) {
@@ -344,7 +350,7 @@ class EmployeeTree(
         }
         val requested = mutex.withLock { reaping.remove(id) }
         val persistentArgs = if (record.parent == null) {
-            (factories.get(record.launch.trade).launchPolicy as? TradeLaunchPolicy.Persistent<*>)
+            (factories.find(record.launch.trade)?.launchPolicy as? TradeLaunchPolicy.Persistent<*>)
                 ?.arguments
         } else {
             null

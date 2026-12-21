@@ -4,5 +4,5 @@ package assets
 
 import _ "embed"
 
-//go:embed mnt.erofs
+//go:embed core.erofs
 var packagedImage []byte

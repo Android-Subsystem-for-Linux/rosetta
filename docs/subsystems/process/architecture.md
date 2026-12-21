@@ -29,9 +29,9 @@ flowchart TB
 | `EmployeeManager` | 共同生命周期与组件池；持有各 Employee 的原管理连接，上报 Binder 死亡 |
 | `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字、退出码与轮转槽位游标（`nextComponentCursor`）；`:boss` 经 `BossStartupTasks` 预初始化数据库 |
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、工种创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
-| `TradeFactoryRegistry` | Hilt `ProcessModule` 以 `@Singleton` 注入：经 `ApkServiceLoader` 读取 SPI，每进程构建一次 `TradeKey → TradeFactory` 只读映射 |
+| `TradeFactoryRegistry` | Hilt `ProcessModule` 以 `@Singleton` 注入：经双路 `ApkServiceLoader` 读取 SPI，维护 `TradeKey → TradeFactory` 映射并在热路径按内存 `splitSourceDirs` 指纹检查、缓存未命中或 `keys()` 枚举时按 `PackageManager` 实时刷新 |
 | `DevToolsProvider` | `devtools/kotlin` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
-| `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，经 `openFile` 以单 FD AppFuse / APK 指纹持久化 cache 副本向 Sentry 共享只读 `mnt.erofs`，与 `framework/process` 完全解耦 |
+| `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，按镜像名以单 FD AppFuse / APK（含 Split）指纹持久化缓存向 Sentry 共享只读 `core.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 且 `splitSourceDirs` 变化时自动刷新 `assetContext` 重试，与 `framework/process` 完全解耦 |
 
 ### 前台服务通知与插件化动态 FGS 租约
 
@@ -118,8 +118,8 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
 
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`EmployeeStore` 使用各 `TradeFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#bossdb事务与-employee-出生记录)。
 
-- **1:1 不可变工种绑定**：每个活 Employee 只固定绑定一个 `Trade`，同组件的后续绑定返回原 `EmployeeControl`/`Trade` 引用，不同出生参数不能重设活实例。
-- **SPI 发现与 R8 规则**：`TradeFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何工种）。在单一 APK 与默认 ClassLoader 下，`ApkServiceLoader` 优先经 `AssetManager.openNonAsset` 流式读取 `META-INF/services/` 并先解析全部构造器再实例化，split APK、自定义 ClassLoader 或读取异常时自动回退系统 `ServiceLoader`；release 混淆规则只保留 `TradeFactory` 提供者及其无参构造器。
+- **1:1 不可变工种绑定**：每个活 Employee 只固定绑定一个 `Trade`，同组件的后续绑定返回原 `EmployeeControl`/`Trade` 引用，不同出生参数不能重设活实例；`EmployeeTree.recover()` 在解码持久化出生参数前先经 `EmployeeStore.purgeUnknownTrades()` 清理已卸载可选 Split 残留的未知 `TradeKey` 行，避免 `:boss` 启动崩环。
+- **双路 SPI 发现、热刷新与 `ContainerDriver` 契约**：`TradeFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何工种）。在 `isolatedSplits="false"` 下，`ApkServiceLoader` 同时合并 `META-INF/services/<fqcn>`（`base` / 全量单包 / JVM 测试）与各 Split 独占的 `assets/asl-services/<module>/<fqcn>`（按模块名排序并按实现类名去重后再解析构造器与实例化），兼顾 `adb install-multiple` 与 `bundletool --mode=universal` 融合包；`TradeFactoryRegistry`、`RuntimePermissionRegistry` 与 `runtime/core/kotlin` 的 `ContainerDriverRegistry`（消费 `//contracts/parcel/hosted` 的 `ContainerDriver`/`DriverPlan`/`FeatureNotInstalledException` SPI，按显式特性注解映射表校验并在缺失扩展时抛出继承自 `UnsupportedOperationException` 的 `FeatureNotInstalledException`）均绑定 `splitSourceDirs` 指纹按需刷新；release 混淆规则保留 `TradeFactory`、`ContainerDriver` 与 `FeatureHiltContributor` 接口及提供者无参构造器。
 
 ---
 

@@ -24,6 +24,7 @@ import (
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostos"
+	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -53,7 +54,26 @@ func (bootProbePlatform) MaxUserAddress() hostarch.Addr { return 0x4000000000 }
 func (bootProbePlatform) NewAddressSpace(platform.AddressSpaceOptions) (platform.AddressSpace, error) {
 	return nil, fmt.Errorf("探针不执行客体代码")
 }
-func (bootProbePlatform) NewContext(context.Context) platform.Context { return nil }
+
+type bootProbeContext struct {
+	platform.NoCPUNumbers
+}
+
+func (bootProbeContext) Switch(context.Context, platform.MemoryManager, *arch.Context64, int32) (*linux.SignalInfo, hostarch.AccessType, error) {
+	return nil, hostarch.NoAccess, platform.ErrContextInterrupt
+}
+func (bootProbeContext) PullFullState(platform.AddressSpace, *arch.Context64) error { return nil }
+func (bootProbeContext) FullStateChanged()                                          {}
+func (bootProbeContext) Interrupt()                                                 {}
+func (bootProbeContext) Preempt()                                                   {}
+func (bootProbeContext) Release()                                                   {}
+func (bootProbeContext) PrepareSleep()                                              {}
+func (bootProbeContext) PrepareUninterruptibleSleep()                               {}
+func (bootProbeContext) PrepareStop()                                               {}
+func (bootProbeContext) PrepareExecve()                                             {}
+func (bootProbeContext) PrepareExit()                                               {}
+
+func (bootProbePlatform) NewContext(context.Context) platform.Context { return bootProbeContext{} }
 func (bootProbePlatform) SeccompInfo() platform.SeccompInfo {
 	return platform.StaticSeccompInfo{PlatformName: "boot-probe"}
 }

@@ -1,4 +1,4 @@
-load("//bazel/rules:erofs_image.bzl", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,5 +9,14 @@ erofs_layer(
     files = {
         src: src.removeprefix("assets/")
         for src in _GUEST_ASSETS
+    },
+)
+
+erofs_image(
+    name = "audio_erofs",
+    out = "audio.erofs",
+    block_size = 16384,
+    layers = {
+        ":payload": "",
     },
 )

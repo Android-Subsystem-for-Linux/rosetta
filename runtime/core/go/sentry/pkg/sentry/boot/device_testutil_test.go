@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
+	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -101,7 +103,7 @@ func stageTestRuntime(
 		Annotations: annotations,
 		Mounts:      mounts,
 	}
-	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), Sources{
+	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.NewEmbed(testFeatureImages(t)), t.TempDir(), Sources{
 		Root:  []decorfs.MountOptions{{Source: rootfs}},
 		Binds: binds,
 	})
@@ -192,4 +194,62 @@ func connectHostStreamUDS(
 	}
 	t.Cleanup(func() { _ = unix.Close(hostConnFD) })
 	return r, ctx, root, task, sock, hostConnFD
+}
+
+func buildTestEROFSBytes(t *testing.T, populate func(t *testing.T, w *goerofs.Writer)) []byte {
+	t.Helper()
+	outPath := filepath.Join(t.TempDir(), "feature.erofs")
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := goerofs.Create(outFile,
+		goerofs.WithBlockSize(16384),
+		goerofs.WithBuildTime(0, 0),
+		goerofs.WithTempDir(t.TempDir()),
+	)
+	if err := w.Chmod("/", 0o555); err != nil {
+		_ = outFile.Close()
+		t.Fatal(err)
+	}
+	populate(t, w)
+	if err := w.Close(); err != nil {
+		_ = outFile.Close()
+		t.Fatalf("goerofs.Close: %v", err)
+	}
+	if err := outFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func testFeatureImages(t *testing.T) map[string][]byte {
+	t.Helper()
+	return map[string][]byte{
+		mountspec.FeatureImageName("display"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
+			if err := w.Mkdir("/lib", 0o555); err != nil {
+				t.Fatal(err)
+			}
+			writeEROFSFile(t, w, "/lib/display-marker", "display-ok", 0o444)
+		}),
+		mountspec.FeatureImageName("codec"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
+			if err := w.Mkdir("/lib", 0o555); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Mkdir("/lib/dri", 0o555); err != nil {
+				t.Fatal(err)
+			}
+			writeEROFSFile(t, w, "/lib/dri/asl_drv_video.so", "codec-ok", 0o555)
+		}),
+		mountspec.FeatureImageName("audio"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
+			if err := w.Mkdir("/alsa", 0o555); err != nil {
+				t.Fatal(err)
+			}
+			writeEROFSFile(t, w, "/alsa/pulse.conf", "audio-ok", 0o444)
+		}),
+	}
 }

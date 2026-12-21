@@ -21,8 +21,10 @@ import org.objectweb.asm.Type
 
 /**
  * Deterministic JAR-to-JAR Hilt bytecode transformer (zero AGP/Gradle runtime).
- * Rewrites @HiltAndroidApp / @AndroidEntryPoint superclasses to Hilt_* and deduplicates
- * overlapping generated injector/root classes across KSP and component-generation JARs.
+ * Rewrites @HiltAndroidApp / @AndroidEntryPoint superclasses to Hilt_*, optionally rewrites
+ * Split `Hilt_*` injector call sites and `getDefaultViewModelProviderFactory()` hooks, and
+ * deduplicates overlapping generated injector/root classes across KSP and component-generation
+ * JARs.
  */
 object HiltTransformMain {
     @JvmStatic
@@ -31,7 +33,14 @@ object HiltTransformMain {
         val inputJars = parser.files("--input-jar")
         val classpathJars = parser.files("--classpath-jar")
         val targetJar = parser.requirePath("--out-jar")
+        val injectorHookRaw = parser.string("--feature-injector-hook", "")
+        val viewModelFactoryHookRaw = parser.string("--feature-viewmodel-factory-hook", "")
         parser.requireAllConsumed()
+
+        val injectorHook = injectorHookRaw.takeIf { it.isNotEmpty() }
+            ?.let { HookSpec.parse(it, "--feature-injector-hook") }
+        val viewModelFactoryHook = viewModelFactoryHookRaw.takeIf { it.isNotEmpty() }
+            ?.let { HookSpec.parse(it, "--feature-viewmodel-factory-hook") }
 
         val entries = TreeMap<String, ByteArray>()
         val allClassFqns = hashSetOf<String>()
@@ -46,11 +55,13 @@ object HiltTransformMain {
         }
 
         writeTransformedJar(
-            targetJar,
-            entries,
-            allClassFqns,
-            instrumentablePaths,
-            onReceiveMarkedFqns,
+            targetJar = targetJar,
+            entries = entries,
+            allClassFqns = allClassFqns,
+            instrumentablePaths = instrumentablePaths,
+            onReceiveMarkedFqns = onReceiveMarkedFqns,
+            injectorHook = injectorHook,
+            viewModelFactoryHook = viewModelFactoryHook,
         )
     }
 
@@ -114,32 +125,25 @@ object HiltTransformMain {
         allClassFqns: Set<String>,
         instrumentablePaths: Set<String>,
         onReceiveMarkedFqns: Set<String>,
+        injectorHook: HookSpec?,
+        viewModelFactoryHook: HookSpec?,
     ) {
         Files.createDirectories(targetJar.toAbsolutePath().parent)
         JarOutputStream(BufferedOutputStream(FileOutputStream(targetJar.toFile()))).use { jos ->
             for ((entryPath, raw) in entries) {
-                val outBytes = if (entryPath in instrumentablePaths) {
-                    val cr = ClassReader(raw)
-                    val cw = ClassWriter(cr, ClassWriter.COMPUTE_MAXS)
-                    val visitor = AndroidEntryPointClassVisitor(
-                        apiVersion = Opcodes.ASM9,
-                        nextClassVisitor = cw,
-                        hasOnReceiveBytecodeInjectionMarker = { superFqn ->
-                            check(superFqn in allClassFqns) {
-                                "Missing Hilt generated superclass: $superFqn"
-                            }
-                            superFqn in onReceiveMarkedFqns
-                        },
-                    )
-                    cr.accept(visitor, 0)
-                    val rewritten = cw.toByteArray()
-                    val newSuperFqn = ClassReader(rewritten).superName.replace('/', '.')
-                    check(newSuperFqn in allClassFqns) {
-                        "Missing Hilt generated superclass $newSuperFqn for $entryPath"
-                    }
-                    rewritten
+                var outBytes = if (entryPath in instrumentablePaths) {
+                    rewriteSuperclass(entryPath, raw, allClassFqns, onReceiveMarkedFqns)
                 } else {
                     raw
+                }
+                if (entryPath.endsWith(".class") &&
+                    (injectorHook != null || viewModelFactoryHook != null)
+                ) {
+                    outBytes = FeatureHiltBytecodeRewriter.rewriteIfNeeded(
+                        classBytes = outBytes,
+                        injectorHook = injectorHook,
+                        viewModelFactoryHook = viewModelFactoryHook,
+                    )
                 }
                 val outEntry = JarEntry(entryPath).apply {
                     timeLocal = BridgeSupport.FIXED_ZIP_TIME
@@ -149,5 +153,32 @@ object HiltTransformMain {
                 jos.closeEntry()
             }
         }
+    }
+
+    private fun rewriteSuperclass(
+        entryPath: String,
+        raw: ByteArray,
+        allClassFqns: Set<String>,
+        onReceiveMarkedFqns: Set<String>,
+    ): ByteArray {
+        val cr = ClassReader(raw)
+        val cw = ClassWriter(cr, ClassWriter.COMPUTE_MAXS)
+        val visitor = AndroidEntryPointClassVisitor(
+            apiVersion = Opcodes.ASM9,
+            nextClassVisitor = cw,
+            hasOnReceiveBytecodeInjectionMarker = { superFqn ->
+                check(superFqn in allClassFqns) {
+                    "Missing Hilt generated superclass: $superFqn"
+                }
+                superFqn in onReceiveMarkedFqns
+            },
+        )
+        cr.accept(visitor, 0)
+        val rewritten = cw.toByteArray()
+        val newSuperFqn = ClassReader(rewritten).superName.replace('/', '.')
+        check(newSuperFqn in allClassFqns) {
+            "Missing Hilt generated superclass $newSuperFqn for $entryPath"
+        }
+        return rewritten
     }
 }

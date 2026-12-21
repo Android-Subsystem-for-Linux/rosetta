@@ -24,11 +24,11 @@ import (
 
 func openPackagedEROFS(t *testing.T) (fs.FS, func()) {
 	t.Helper()
-	raw, err := assets.New(nil).OpenImageFD()
+	raw, err := assets.New(nil).OpenImageFD(mountspec.CoreImageName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := os.NewFile(uintptr(raw), mountspec.ImageName)
+	file := os.NewFile(uintptr(raw), mountspec.CoreImageName)
 	img, err := goerofs.Open(file)
 	if err != nil {
 		_ = file.Close()

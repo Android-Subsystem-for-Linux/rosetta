@@ -12,19 +12,81 @@ from ..core.stats import copy_file
 from .instrument import verify_junit_ok
 
 _BASELINE_REMOTE_DIR = "/sdcard/Android/media/com.github.asl.rosetta.baselineprofile"
+SPLIT_FEATURES: tuple[str, ...] = ("display", "audio", "codec", "camera", "bluetooth", "tpm")
 
 
-def run_install(ctx: DeviceContext, *, release: bool, with_test: bool) -> None:
-    app_target = "//app:rosetta_release" if release else "//app:rosetta_debug"
-    targets = [app_target]
-    if with_test:
-        targets.append("//app:rosetta_android_test")
-    outputs, _ = bazel_build_outputs(ctx, "", *targets)
+def parse_install_features(raw: str) -> list[str]:
+    trimmed = raw.strip()
+    if not trimmed or trimmed.lower() == "none":
+        return []
+    if trimmed.lower() == "all":
+        return list(SPLIT_FEATURES)
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in trimmed.split(","):
+        val = item.strip()
+        if not val:
+            raise ValueError(f"empty feature name in --features={raw!r}")
+        if val not in SPLIT_FEATURES:
+            raise ValueError(
+                f"unknown feature split {val!r} (allowed: {', '.join(SPLIT_FEATURES)}, all, none)"
+            )
+        if val not in seen:
+            seen.add(val)
+            out.append(val)
+    return out
+
+
+def resolve_install_targets(
+    *,
+    release: bool,
+    with_test: bool,
+    splits: bool = False,
+    features: str = "",
+) -> tuple[list[str], str | None]:
+    variant = "release" if release else "debug"
+    test_target = "//app:rosetta_android_test" if with_test else None
+    if not splits:
+        if features.strip():
+            raise ValueError("--features requires --splits")
+        return [f"//app:rosetta_{variant}"], test_target
+    feature_list = parse_install_features(features)
+    app_targets = [
+        f"//app:rosetta_{variant}_base",
+        *(f"//app:rosetta_{variant}_split_{feat}" for feat in feature_list),
+    ]
+    return app_targets, test_target
+
+
+def run_install(
+    ctx: DeviceContext,
+    *,
+    release: bool,
+    with_test: bool,
+    splits: bool = False,
+    features: str = "",
+) -> None:
+    app_targets, test_target = resolve_install_targets(
+        release=release,
+        with_test=with_test,
+        splits=splits,
+        features=features,
+    )
+    build_targets = [*app_targets, *([test_target] if test_target else [])]
+    outputs, _ = bazel_build_outputs(ctx, "", *build_targets)
     adb = ctx.new_adb()
-    for target in targets:
-        apk = first_target_output(outputs, target)
+    if splits:
+        apks = [first_target_output(outputs, target) for target in app_targets]
+        adb.install_multiple(apks, allow_test=True)
+        print(f"Installed split APKs: {', '.join(apks)}")
+    else:
+        apk = first_target_output(outputs, app_targets[0])
         adb.install_apk(apk, allow_test=True)
         print(f"Installed {apk}")
+    if test_target:
+        test_apk = first_target_output(outputs, test_target)
+        adb.install_apk(test_apk, allow_test=True)
+        print(f"Installed {test_apk}")
 
 
 def _pull_generated_profiles(adb: AdbClient, remote_dir: str, out_dir: str) -> int:

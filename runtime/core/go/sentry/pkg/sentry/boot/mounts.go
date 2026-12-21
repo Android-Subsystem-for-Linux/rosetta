@@ -135,7 +135,7 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
 	if mount.Type == "bind" && source == nil {
-		return r.bindResource(mns, path.Clean(mount.Source), mount.Destination)
+		return r.bindResourceLocked(mns, path.Clean(mount.Source), mount.Destination)
 	}
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
@@ -211,7 +211,7 @@ func (r *Runtime) buildCustomSysfs() *sys.CustomSysfs {
 }
 
 // prepareMountsFor pins the root sources followed by the bind sources. Read-only
-// bind sources under the resource tree stay nil and mount from resourceMount.
+// bind sources under the resource tree stay nil and mount from core.erofs.
 func (r *Runtime) prepareMountsFor(spec *specs.Spec, specSources Sources) ([]*decorfs.PreparedMount, error) {
 	if r.decorfs == nil {
 		return nil, fmt.Errorf("boot: decorfs 未初始化")
@@ -307,13 +307,10 @@ func (r *Runtime) mountRootFor(
 			return nil, err
 		}
 	}
-	// Mount the default resource tree first so OCI mounts can overlay it.
-	if err := r.mountOne(ctx, mns, specs.Mount{
-		Type:        "bind",
-		Source:      mountspec.SourcePath(r.dataDir),
-		Destination: mountspec.MountPath,
-		Options:     []string{"bind", "ro"},
-	}, nil); err != nil {
+	// Mount the /mnt/asl tmpfs skeleton and EROFS sub-mounts first so OCI
+	// mounts can populate /mnt/asl/run/* before /mnt/asl is sealed read-only.
+	aslRootMnt, err := r.mountResourceSkeletonLocked(ctx, mns, spec, spec == r.Spec)
+	if err != nil {
 		mns.DecRef(ctx)
 		closePreparedMounts(sources)
 		return nil, fmt.Errorf("boot: runtime resources: %w", err)
@@ -335,6 +332,11 @@ func (r *Runtime) mountRootFor(
 			closePreparedMounts(sources)
 			return nil, mountErr
 		}
+	}
+	if err := r.Kernel.VFS().SetMountReadOnly(aslRootMnt, true); err != nil {
+		mns.DecRef(ctx)
+		closePreparedMounts(sources)
+		return nil, fmt.Errorf("boot: 只读化 %s: %w", mountspec.MountPath, err)
 	}
 	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
 	// shadow the pre-populated libudev device database entries.
