@@ -10,6 +10,7 @@ _IdeProjectInfo = provider(
         "maven_coords": "depset[str] of transitive Maven coordinates discovered from external deps.",
         "maven_repos": "depset[str] of transitive Maven repository URLs discovered from external deps.",
         "maven_jar_coords": "depset[str] of 'jar_path=maven_coord' mappings for external Maven deps.",
+        "is_maven_import": "bool indicating this target is exported via Maven coordinates rather than a workspace module.",
     },
 )
 
@@ -36,6 +37,13 @@ def _extract_res_dirs(files):
                         gen_res_dirs.append(rel)
                 break
     return sorted(res_dirs), sorted(gen_res_dirs), gen_res_files
+
+def _has_maven_coordinates_tag(ctx):
+    if hasattr(ctx.rule.attr, "tags"):
+        for tag in ctx.rule.attr.tags:
+            if tag.startswith("maven_coordinates="):
+                return True
+    return False
 
 def _collect_external_maven_info(target, ctx):
     ext_coords = []
@@ -74,11 +82,12 @@ def _collect_external_maven_info(target, ctx):
             maven_coords = depset(own_coords, transitive = ext_coords),
             maven_repos = depset(own_repos, transitive = ext_repos),
             maven_jar_coords = depset(own_jar_coords, transitive = ext_jar_coords),
+            is_maven_import = True,
         ),
     ]
 
 def _ide_project_info_aspect_impl(target, ctx):
-    if target.label.repo_name != "":
+    if target.label.repo_name != "" or _has_maven_coordinates_tag(ctx):
         return _collect_external_maven_info(target, ctx)
 
     child_infos = []
@@ -92,14 +101,16 @@ def _ide_project_info_aspect_impl(target, ctx):
             val = getattr(ctx.rule.attr, attr_name)
             items = val if type(val) == "list" else ([val] if val else [])
             for dep in items:
+                is_maven = False
                 if _IdeProjectInfo in dep:
                     info = dep[_IdeProjectInfo]
+                    is_maven = info.is_maven_import
                     child_infos.append(info.infos)
                     child_artifacts.append(info.artifacts)
                     child_maven_coords.append(info.maven_coords)
                     child_maven_repos.append(info.maven_repos)
                     child_maven_jar_coords.append(info.maven_jar_coords)
-                if dep.label.repo_name == "":
+                if dep.label.repo_name == "" and not is_maven:
                     direct_workspace_deps.append(str(dep.label))
 
     all_maven_coords = depset(transitive = child_maven_coords)
@@ -114,6 +125,7 @@ def _ide_project_info_aspect_impl(target, ctx):
                 maven_coords = all_maven_coords,
                 maven_repos = all_maven_repos,
                 maven_jar_coords = all_maven_jar_coords,
+                is_maven_import = False,
             ),
             OutputGroupInfo(
                 ide_info = depset(transitive = child_infos),
@@ -211,6 +223,7 @@ def _ide_project_info_aspect_impl(target, ctx):
             maven_coords = all_maven_coords,
             maven_repos = all_maven_repos,
             maven_jar_coords = all_maven_jar_coords,
+            is_maven_import = False,
         ),
         OutputGroupInfo(
             ide_info = all_infos,

@@ -13,11 +13,13 @@ import unittest
 from typing import Any
 from unittest import mock
 
+from devtools_cli.commands.docker import _start_local_listener
 from devtools_cli.net_addr import listen_tcp_socket, listen_unix_socket, remove_unix_socket
 from devtools_cli.npipe_win import (
     OVERLAPPED,
     SECURITY_ATTRIBUTES,
     STATUS_PENDING,
+    STATUS_SUCCESS,
     NamedPipeConn,
     NamedPipeServer,
     _utf16z,
@@ -373,3 +375,106 @@ class RuntimeNetTest(unittest.TestCase):
         self.assertEqual(srv_api.uaf_errors, [])
         self.assertEqual(srv_api.double_close_errors, [])
         self.assertEqual(srv_api.open_handles, set())
+
+    def test_win32_npipe_read_fast_async_completion_and_unset_error(self) -> None:
+        class _FastCompleteApi:
+            def __init__(self, mode: str) -> None:
+                self._mode = mode
+                self.closed_events: list[int] = []
+
+            def create_event(self, _sa: Any, _manual: int, _init: int, _name: Any) -> int:
+                return 0x200
+
+            def close_handle(self, ptr: Any) -> int:
+                h = int(ptr.value or 0) if isinstance(ptr, ctypes.c_void_p) else int(ptr)
+                self.closed_events.append(h)
+                return 1
+
+            def set_event(self, _ptr: Any) -> int:
+                return 1
+
+            def cancel_io_ex(self, _ptr: Any, _ov: Any) -> int:
+                return 1
+
+            def disconnect_named_pipe(self, _ptr: Any) -> int:
+                return 1
+
+            def read_file(self, _ptr: Any, buf: Any, _cap: int, _got: Any, ov_ptr: Any) -> int:
+                if self._mode == "fast_data":
+                    ctypes.memmove(buf, b"hello", 5)
+                    ov_ptr._obj.Internal = STATUS_SUCCESS
+                    ov_ptr._obj.InternalHigh = 5
+                    return 0
+                if self._mode == "fast_zero":
+                    ov_ptr._obj.Internal = STATUS_SUCCESS
+                    ov_ptr._obj.InternalHigh = 0
+                    return 0
+                # Immediate failure that leaves ov.Internal untouched (_UNSET_STATUS).
+                return 0
+
+        fast_conn = NamedPipeConn(_FastCompleteApi("fast_data"), 0x100)  # type: ignore[arg-type]
+        self.assertEqual(fast_conn.read(64), b"hello")
+        fast_conn.close()
+
+        zero_conn = NamedPipeConn(_FastCompleteApi("fast_zero"), 0x100)  # type: ignore[arg-type]
+        self.assertEqual(zero_conn.read(64), b"")
+        zero_conn.close()
+
+        err_conn = NamedPipeConn(_FastCompleteApi("immediate_fail"), 0x100)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(OSError, "0xffffffff"):
+            err_conn.read(64)
+        err_conn.close()
+
+    def test_win32_docker_listener_close_closes_raced_accepted_conn(self) -> None:
+        closed_conns: list[str] = []
+        dispatched: list[object] = []
+
+        class _FakeConn:
+            def __init__(self, tag: str) -> None:
+                self._tag = tag
+
+            def close(self) -> None:
+                closed_conns.append(self._tag)
+
+        class _FakePipeServer:
+            def __init__(self, _address: str) -> None:
+                self.entered = threading.Event()
+                self.release = threading.Event()
+
+            def accept(self) -> _FakeConn:
+                self.entered.set()
+                self.release.wait(timeout=3.0)
+                return _FakeConn("late-accepted")
+
+            def close(self) -> None:
+                self.release.set()
+
+        async def _scenario() -> None:
+            cancel = CancelToken()
+            fake_holder: list[_FakePipeServer] = []
+
+            def _make_server(addr: str) -> _FakePipeServer:
+                srv = _FakePipeServer(addr)
+                fake_holder.append(srv)
+                return srv
+
+            with (
+                mock.patch("devtools_cli.commands.docker.is_windows", return_value=True),
+                mock.patch(
+                    "devtools_cli.commands.docker.NamedPipeServer", side_effect=_make_server
+                ),
+            ):
+                endpoint, close_fn = await _start_local_listener(
+                    r"\\.\pipe\test-docker",
+                    dispatched.append,
+                    cancel,
+                )
+                self.assertEqual(endpoint, "npipe://///./pipe/test-docker")
+                # Wait until accept() is blocked inside the worker thread.
+                while not fake_holder or not fake_holder[0].entered.is_set():
+                    await asyncio.sleep(0.01)
+                await close_fn()
+
+        run_poll(_scenario())
+        self.assertEqual(dispatched, [])
+        self.assertEqual(closed_conns, ["late-accepted"])

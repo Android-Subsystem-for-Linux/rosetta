@@ -215,3 +215,71 @@ fn send_finished_on_unmapped_control_fd_delivers_eof() {
     assert_eq!(reader.read_into(&mut buf).expect("eof"), -1);
     reader.shutdown();
 }
+
+#[test]
+fn shutdown_and_send_finished_do_not_deadlock_when_reader_stalls() {
+    use rustix::net::{SendFlags, send, sockopt};
+    use std::os::fd::BorrowedFd;
+    use std::sync::mpsc;
+
+    fn fill_seqpacket_send_buffer(raw_fd: i32) {
+        // SAFETY: `raw_fd` is a live socket owned by the active pair during this test.
+        let fd = unsafe { BorrowedFd::borrow_raw(raw_fd) };
+        let _ = sockopt::set_socket_send_buffer_size(fd, 4096);
+        let filler = [0xABu8; 256];
+        for _ in 0..4096 {
+            match send(fd, &filler, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::AGAIN) => return,
+                Err(e) => panic!("unexpected send error while filling control socket: {e}"),
+            }
+        }
+        panic!("control socket send buffer never saturated");
+    }
+
+    // 1. Mapped NativeSharedWriter::shutdown(true) must not block when reader never drains.
+    let fds = open_shared_byte_stream_pair(4096, 1024).expect("open pair");
+    let _reader_mem = super::adopt_raw_fd(fds.reader_memory_fd, "rmem").expect("rmem");
+    let _reader_ctrl = super::adopt_raw_fd(fds.reader_control_fd, "rctrl").expect("rctrl");
+    fill_seqpacket_send_buffer(fds.writer_control_fd);
+    let writer = NativeSharedWriter::open(
+        fds.writer_memory_fd,
+        fds.writer_control_fd,
+        SharedWriterState {
+            capacity: fds.capacity,
+            slot_bytes: fds.slot_bytes,
+            slot_offset: 0,
+            pending: 0,
+            finished: false,
+        },
+    )
+    .expect("open writer");
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        writer.shutdown(true);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("writer.shutdown(true) deadlocked on stalled reader");
+    handle.join().expect("join writer shutdown");
+
+    // 2. Unmapped send_shared_stream_finished must fail with EAGAIN instead of blocking.
+    let fds2 = open_shared_byte_stream_pair(4096, 1024).expect("open pair 2");
+    let _rmem2 = super::adopt_raw_fd(fds2.reader_memory_fd, "rmem2").expect("rmem2");
+    let _rctrl2 = super::adopt_raw_fd(fds2.reader_control_fd, "rctrl2").expect("rctrl2");
+    let _wmem2 = super::adopt_raw_fd(fds2.writer_memory_fd, "wmem2").expect("wmem2");
+    let wctrl2 = super::adopt_raw_fd(fds2.writer_control_fd, "wctrl2").expect("wctrl2");
+    fill_seqpacket_send_buffer(fds2.writer_control_fd);
+    let (tx2, rx2) = mpsc::channel();
+    let raw_ctrl = fds2.writer_control_fd;
+    let handle2 = thread::spawn(move || {
+        let res = send_shared_stream_finished(raw_ctrl, Some("err".into()));
+        let _ = tx2.send(res);
+    });
+    let res = rx2
+        .recv_timeout(Duration::from_secs(2))
+        .expect("send_shared_stream_finished deadlocked on stalled reader");
+    assert!(matches!(res, Err(StreamError::Io { .. })));
+    handle2.join().expect("join send_finished");
+    drop(wctrl2);
+}

@@ -286,8 +286,8 @@ class DashboardBridge(
             containers = containers,
             compact = content.windowClass == "compact",
             title = content.title?.text,
-            titleTop = content.title?.box?.get(1)?.times(scale),
-            nav = content.nav?.box?.let {
+            titleTop = content.title?.box?.getOrNull(1)?.times(scale),
+            nav = content.nav?.box?.takeIf { it.size >= 4 }?.let {
                 RectF(it[0] * scale, it[1] * scale, it[2] * scale, it[3] * scale)
             },
             navRadius = (content.nav?.radius ?: 0f) * scale,

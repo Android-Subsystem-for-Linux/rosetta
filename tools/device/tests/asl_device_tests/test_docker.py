@@ -161,3 +161,70 @@ def test_docker_client_http_endpoints() -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5.0)
+
+
+def test_exec_container_stream_propagates_inspect_errors_and_null_or_nonzero_exit() -> None:
+    mode = {"inspect": "null"}
+
+    class _ExecHandler(http.server.BaseHTTPRequestHandler):
+        @override
+        def log_message(self, _fmt: str, *_args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 0:
+                self.rfile.read(length)
+            if self.path == "/containers/cid1/exec":
+                self._send_json(201, {"Id": "ex1"})
+            elif self.path == "/exec/ex1/start":
+                body = _frame(1, b"partial\n")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self._send_json(404, {})
+
+        def do_GET(self) -> None:
+            if self.path == "/exec/ex1/json":
+                if mode["inspect"] == "null":
+                    self._send_json(200, {"Running": False, "ExitCode": None})
+                elif mode["inspect"] == "nonzero":
+                    self._send_json(200, {"Running": False, "ExitCode": 7})
+                elif mode["inspect"] == "http500":
+                    self._send_json(500, {"message": "daemon inspect boom"})
+                else:
+                    self._send_json(200, {"Running": False, "ExitCode": 0})
+            else:
+                self._send_json(404, {})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ExecHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with DockerClient(f"http://127.0.0.1:{port}") as docker:
+            mode["inspect"] = "null"
+            with pytest.raises(RuntimeError, match="null ExitCode"):
+                docker.exec_container_stream("cid1", ["/bin/false"])
+
+            mode["inspect"] = "nonzero"
+            with pytest.raises(RuntimeError, match="exited with code 7"):
+                docker.exec_container_stream("cid1", ["/bin/false"])
+
+            mode["inspect"] = "http500"
+            with pytest.raises(Exception, match="500|daemon inspect boom"):
+                docker.exec_container_stream("cid1", ["/bin/false"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)

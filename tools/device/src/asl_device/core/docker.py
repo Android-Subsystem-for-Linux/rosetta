@@ -358,17 +358,21 @@ class DockerClient:
             timeout=timeout,
             on_stderr_line=on_stderr_line,
         )
-        try:
+        inspect_deadline = time.monotonic() + 5.0
+        while True:
             st: dict[str, Any] = self._request_json(
                 "exec inspect", "GET", f"/exec/{exec_id}/json", timeout=15.0
             )
-            if (exit_code := int(st.get("ExitCode", 0))) != 0:
-                raise RuntimeError(f"exec exited with code {exit_code}")
-        except RuntimeError:
-            raise
-        except Exception:
-            pass
-        return stdout, stderr
+            raw_exit = st.get("ExitCode")
+            if raw_exit is not None:
+                if isinstance(raw_exit, bool) or not isinstance(raw_exit, int):
+                    raise RuntimeError(f"exec inspect returned invalid ExitCode: {raw_exit!r}")
+                if raw_exit != 0:
+                    raise RuntimeError(f"exec exited with code {raw_exit}")
+                return stdout, stderr
+            if not st.get("Running") or time.monotonic() >= inspect_deadline:
+                raise RuntimeError(f"exec inspect returned null ExitCode (state={st})")
+            time.sleep(0.05)
 
     def exec_container(
         self, cid: str, cmd: Sequence[str], *, timeout: float = 120.0

@@ -1,13 +1,16 @@
 package com.github.asl.startup.task
 
 import com.github.asl.startup.FailurePolicy
+import com.github.asl.startup.RunSession
 import com.github.asl.startup.coroutines.RootContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 
 /**
  * Single-flight, memoized, suspend-aware computation node representing a startup task.
@@ -146,43 +149,61 @@ class TaskCompute<T>(
             running.deferred.complete(outcome)
             return outcome
         } catch (ce: CancellationException) {
+            if (ce is TimeoutCancellationException && currentCoroutineContext().isActive) {
+                // Task-internal withTimeout fired while the caller coroutine is still active:
+                // treat as a task timeout failure so ISOLATE, single-flight, and retryOnFailure hold.
+                val timeoutError = TaskTimeoutException(name, 0L, ce)
+                recordTaskFailure(running, scope, session, scheduleNanos, timeoutError)
+                throw timeoutError
+            }
             state.compareAndSet(running, State.Idle)
             running.deferred.cancel(ce)
             throw ce
         } catch (t: Throwable) {
-            val nextState = if (running.invalidated.get()) State.Idle else State.Failed(t)
-            state.compareAndSet(running, nextState)
-            if (nextState is State.Failed && running.invalidated.get()) {
-                state.compareAndSet(nextState, State.Idle)
-            }
-            session?.let { activeSession ->
-                val endNanos = System.nanoTime()
-                val currentThread = Thread.currentThread()
-                val execStartNanos = if (scope.hasStartedExecution) {
-                    scope.execStartNanos
-                } else {
-                    endNanos
-                }
-                val threadName = if (scope.hasStartedExecution) {
-                    scope.threadName
-                } else {
-                    currentThread.name
-                }
-                val threadId = if (scope.hasStartedExecution) scope.threadId else currentThread.id
-                activeSession.recordFailure(
-                    name = name,
-                    dependencies = dependencies,
-                    failurePolicy = failurePolicy,
-                    scheduleNanos = scheduleNanos,
-                    execStartNanos = execStartNanos,
-                    endNanos = endNanos,
-                    threadName = threadName,
-                    threadId = threadId,
-                    error = t,
-                )
-            }
-            running.deferred.completeExceptionally(t)
+            recordTaskFailure(running, scope, session, scheduleNanos, t)
             throw t
         }
+    }
+
+    @Suppress("DEPRECATION") // Thread.id is required on Android API 29–35 (threadId() is API 36+).
+    private fun recordTaskFailure(
+        running: State.Running<T>,
+        scope: TaskExecutionScope,
+        session: RunSession?,
+        scheduleNanos: Long,
+        error: Throwable,
+    ) {
+        val nextState = if (running.invalidated.get()) State.Idle else State.Failed(error)
+        state.compareAndSet(running, nextState)
+        if (nextState is State.Failed && running.invalidated.get()) {
+            state.compareAndSet(nextState, State.Idle)
+        }
+        session?.let { activeSession ->
+            val endNanos = System.nanoTime()
+            val currentThread = Thread.currentThread()
+            val execStartNanos = if (scope.hasStartedExecution) {
+                scope.execStartNanos
+            } else {
+                endNanos
+            }
+            val threadName = if (scope.hasStartedExecution) {
+                scope.threadName
+            } else {
+                currentThread.name
+            }
+            val threadId = if (scope.hasStartedExecution) scope.threadId else currentThread.id
+            activeSession.recordFailure(
+                name = name,
+                dependencies = dependencies,
+                failurePolicy = failurePolicy,
+                scheduleNanos = scheduleNanos,
+                execStartNanos = execStartNanos,
+                endNanos = endNanos,
+                threadName = threadName,
+                threadId = threadId,
+                error = error,
+            )
+        }
+        running.deferred.completeExceptionally(error)
     }
 }

@@ -19,10 +19,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -120,10 +122,14 @@ class ArcaneBootstrap @Inject constructor(
         val docker: DockerSocketClient,
         private val bossLease: AutoCloseable,
     ) : AutoCloseable {
-        fun isAlive(): Boolean =
-            BinderRpc.binderOf(boss).isBinderAlive && BinderRpc.binderOf(engine).isBinderAlive
+        private val closed = AtomicBoolean(false)
+
+        fun isAlive(): Boolean = !closed.get() &&
+            BinderRpc.binderOf(boss).isBinderAlive &&
+            BinderRpc.binderOf(engine).isBinderAlive
 
         override fun close() {
+            if (!closed.compareAndSet(false, true)) return
             docker.close()
             bossLease.close()
         }
@@ -197,6 +203,9 @@ class ArcaneBootstrap @Inject constructor(
     }
 
     private val appContext = context.applicationContext
+    private val connectionLock = Any()
+    private var connectionGeneration = 0L
+    private var activeConnection: EngineConnection? = null
 
     fun loadLaunchConfig(): LaunchConfig = LaunchConfig(
         bundled = readBundledImage(),
@@ -216,8 +225,9 @@ class ArcaneBootstrap @Inject constructor(
     }
 
     suspend fun connectEngine(): EngineConnection {
+        val generation = synchronized(connectionLock) { connectionGeneration }
         val lease = bossClient.acquire(startForeground = true)
-        return try {
+        val connection = try {
             val boss = withTimeout(ENGINE_TIMEOUT) { lease.awaitBoss() }
             val engine = awaitEngine(boss)
             val socketPath = engine.socketPath()
@@ -232,6 +242,32 @@ class ArcaneBootstrap @Inject constructor(
             lease.close()
             throw error
         }
+        val stale: EngineConnection?
+        val superseded: Boolean
+        synchronized(connectionLock) {
+            if (connectionGeneration != generation) {
+                superseded = true
+                stale = connection
+            } else {
+                superseded = false
+                stale = activeConnection
+                activeConnection = connection
+            }
+        }
+        runCatching { stale?.close() }.onFailure {}
+        if (superseded) {
+            throw CancellationException("Engine connection invalidated during retry")
+        }
+        return connection
+    }
+
+    /** Releases any active or in-flight [EngineConnection] lease on retry or backend reset. */
+    fun releaseConnection() {
+        val previous = synchronized(connectionLock) {
+            connectionGeneration++
+            activeConnection.also { activeConnection = null }
+        }
+        runCatching { previous?.close() }.onFailure {}
     }
 
     suspend fun ensureLoopbackDefaultIp(engine: EngineControl) {
@@ -547,8 +583,10 @@ class ArcaneBootstrap @Inject constructor(
          */
         const val ARCANE_ORIGIN = "$ARCANE_SCHEME://$ARCANE_HOST:$ARCANE_PORT"
 
-        fun isSameOrigin(uri: Uri): Boolean =
-            uri.scheme == ARCANE_SCHEME && uri.host == ARCANE_HOST && uri.port == ARCANE_PORT
+        fun isSameOrigin(uri: Uri): Boolean = isSameOrigin(uri.scheme, uri.host, uri.port)
+
+        fun isSameOrigin(scheme: String?, host: String?, port: Int): Boolean =
+            scheme == ARCANE_SCHEME && host == ARCANE_HOST && port == ARCANE_PORT
 
         fun syncResponseCookies(cookieManager: CookieManager, url: String, cookies: List<String>) {
             if (cookies.isEmpty()) return

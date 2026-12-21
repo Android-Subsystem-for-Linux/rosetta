@@ -195,12 +195,32 @@ internal object IdeSigningHelper {
             execRoot = execRoot,
             suffix = extension,
             failureLabel = "Bazel build for $target",
+            targetLabel = target,
         )
-        val expectedName = target.substringAfter(':') + extension
-        return files.firstOrNull { it.fileName.toString() == expectedName }
-            ?: files.lastOrNull()
+        return selectArtifact(files, target, extension)
             ?: throw GradleException(
                 "Bazel build succeeded for $target but emitted no $extension",
             )
+    }
+
+    internal fun selectArtifact(files: List<Path>, target: String, extension: String): Path? {
+        if (files.size <= 1) return files.firstOrNull()
+        val rawName = if (':' in target) {
+            target.substringAfter(':')
+        } else {
+            target.substringAfterLast('/')
+        }
+        val extBase = extension.removePrefix(".")
+        val trimmed = rawName.removeSuffix("_$extBase").removeSuffix("-$extBase")
+        val candidates = linkedSetOf(
+            rawName + extension,
+            rawName.replace('_', '-') + extension,
+            trimmed + extension,
+            trimmed.replace('_', '-') + extension,
+        )
+        for (candidate in candidates) {
+            files.firstOrNull { it.fileName.toString() == candidate }?.let { return it }
+        }
+        return files.lastOrNull()
     }
 }

@@ -437,4 +437,75 @@ class FoundationNativeJvmTest {
             Files.walk(dir).sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
         }
     }
+
+    @Test
+    fun unixSocketConcurrentCloseNeverThrowsIllegalStateException() {
+        val unexpected = AtomicReference<Throwable?>()
+        repeat(24) {
+            val socket = UnixSocket.newInstance()
+            val start = CountDownLatch(1)
+            val closer = thread(isDaemon = true) {
+                start.await()
+                try {
+                    socket.close()
+                    socket.close()
+                } catch (t: Throwable) {
+                    unexpected.compareAndSet(null, t)
+                }
+            }
+            val worker = thread(isDaemon = true) {
+                start.await()
+                try {
+                    socket.setSoLinger(true, 1)
+                    socket.soLinger
+                    socket.takeReceivedFileDescriptors()
+                    socket.pendingOutputBytes()
+                } catch (_: SocketException) {
+                    // Expected when racing with close().
+                } catch (t: Throwable) {
+                    unexpected.compareAndSet(null, t)
+                }
+            }
+            start.countDown()
+            closer.join(2_000)
+            worker.join(2_000)
+            assertNull("Unexpected error during concurrent UnixSocket.close()", unexpected.get())
+        }
+    }
+
+    @Test
+    fun sharedWritableChannelConcurrentFinishAndCloseIsIdempotent() {
+        val unexpected = AtomicReference<Throwable?>()
+        repeat(24) {
+            val (reader, writer) = openHostPair(capacity = 4096, slotBytes = 1024)
+            val start = CountDownLatch(1)
+            val finisher = thread(isDaemon = true) {
+                start.await()
+                try {
+                    writer.finish("raced error")
+                } catch (_: IOException) {
+                    // Expected if close() won the race.
+                } catch (t: Throwable) {
+                    unexpected.compareAndSet(null, t)
+                }
+            }
+            val closer = thread(isDaemon = true) {
+                start.await()
+                try {
+                    writer.close()
+                    writer.close()
+                } catch (t: Throwable) {
+                    unexpected.compareAndSet(null, t)
+                }
+            }
+            start.countDown()
+            finisher.join(2_000)
+            closer.join(2_000)
+            reader.close()
+            assertNull(
+                "Unexpected error during concurrent SharedWritableChannel finish/close",
+                unexpected.get(),
+            )
+        }
+    }
 }

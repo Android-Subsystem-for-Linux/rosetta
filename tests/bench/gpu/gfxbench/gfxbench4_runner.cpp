@@ -69,7 +69,12 @@ int RunBenchmark(const Options& opts, FILE* json_out) {
     test->run();
   }
   const std::string raw = test->result();
+  // TestBaseGFX::run() detaches the graphics context before returning; re-attach so
+  // GL object teardown inside test->terminate() and ~TestBase() runs with a valid context.
+  ctx.makeCurrent();
   test->terminate();
+  test.reset();
+  ctx.detachThread();
   ctx.destroy();
 
   return gfxbench_runner::EmitResult(opts, nullptr, init_ok, raw, json_out);

@@ -111,17 +111,19 @@ func (f *androidFixture) detachedBossDeath(t *testing.T) {
 	startCLI(t, b.runDetached(t)).success(t)
 	f.crashBoss(t)
 	count := func() int {
-		// The redirection truncates before writing; retry an empty read.
-		for {
+		// The redirection truncates before writing; retry an empty read briefly.
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 			output := strings.TrimSpace(f.controlOutput(t, "exec", id, "/bin/busybox", "cat", "/tmp/count"))
-			if output == "" {
-				continue
+			if output != "" {
+				value, err := strconv.Atoi(output)
+				if err != nil {
+					t.Fatalf("guest counter %q: %v", output, err)
+				}
+				return value
 			}
-			value, err := strconv.Atoi(output)
-			if err != nil {
-				t.Fatalf("guest counter %q: %v", output, err)
+			if time.Now().After(deadline) {
+				t.Fatalf("guest counter /tmp/count remained empty: %s", f.controlOutput(t, "state", id))
 			}
-			return value
 		}
 	}
 	first := count()

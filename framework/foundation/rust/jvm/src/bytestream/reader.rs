@@ -110,7 +110,7 @@ impl NativeSharedReader {
 
     /// Lock-free wakeup + deterministic munmap/close when idle (never shuts down shared socket).
     pub fn shutdown(&self) {
-        self.core.shutdown(|_, _, _| {});
+        self.core.shutdown(|_| {});
     }
 }
 

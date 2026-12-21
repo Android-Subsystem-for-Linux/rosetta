@@ -68,6 +68,7 @@ internal object DisplayVirtualMousePod {
     private val WheelShape = RosettaTheme.Shapes.md
     private const val MARGIN_DP = 10f
     private const val SCROLL_DP_PER_NOTCH = 22f
+    private const val GROOVE_STEP_DP = 7f
 
     @Composable
     fun Content(
@@ -291,6 +292,7 @@ internal object DisplayVirtualMousePod {
         val latestOnScroll by rememberUpdatedState(onScroll)
         val hiResPerPx = EvdevKeys.WHEEL_HI_RES_STEP /
             (SCROLL_DP_PER_NOTCH * density.density.coerceAtLeast(1f))
+        val grooveStepPx = with(density) { GROOVE_STEP_DP.dp.toPx() }.coerceAtLeast(1f)
         val cd = stringResource(R.string.display_mouse_scroll_cd)
 
         Box(
@@ -307,7 +309,7 @@ internal object DisplayVirtualMousePod {
                     WheelShape,
                 )
                 .semantics { contentDescription = cd }
-                .pointerInput(hiResPerPx) {
+                .pointerInput(hiResPerPx, grooveStepPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -324,7 +326,9 @@ internal object DisplayVirtualMousePod {
                                 val dy = ch.position.y - ch.previousPosition.y
                                 ch.consume()
                                 if (dy != 0f) {
-                                    tickPhase = (tickPhase + dy * 0.45f) % 10f
+                                    val nextPhase = tickPhase + dy * 0.45f
+                                    tickPhase = ((nextPhase % grooveStepPx) + grooveStepPx) %
+                                        grooveStepPx
                                     val dir = if (latestNatural) 1f else -1f
                                     accum += dy * dir * hiResPerPx
                                     val step = accum.toInt()
@@ -348,7 +352,7 @@ internal object DisplayVirtualMousePod {
                         alpha = 0.55f,
                     )
                 }
-                val stepY = 7.dp.toPx()
+                val stepY = grooveStepPx
                 val offset = ((tickPhase % stepY) + stepY) % stepY
                 val insetX = 8.dp.toPx()
                 var y = offset

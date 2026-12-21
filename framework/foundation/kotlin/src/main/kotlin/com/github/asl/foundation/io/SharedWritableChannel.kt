@@ -73,21 +73,21 @@ class SharedWritableChannel internal constructor(
     @Throws(IOException::class)
     fun finish(error: String? = null) {
         synchronized(ioLock) {
-            val pendingCtrl = synchronized(lifecycleLock) {
+            val handledPending = synchronized(lifecycleLock) {
                 if (!isOpen || isLifecycleClosedLocked()) throw ClosedChannelException()
                 handedOff = false
-                pendingControlLocked()
-            }
-            if (pendingCtrl != null) {
-                if (pendingState.finished) return
-                try {
-                    sendSharedStreamFinished(pendingCtrl.fd, error)
-                } catch (e: StreamException) {
-                    throw SharedByteChannels.toIoException(e)
+                val pendingCtrl = pendingControlLocked() ?: return@synchronized false
+                if (!pendingState.finished) {
+                    try {
+                        sendSharedStreamFinished(pendingCtrl.fd, error)
+                    } catch (e: StreamException) {
+                        throw SharedByteChannels.toIoException(e)
+                    }
+                    pendingState = pendingState.copy(finished = true)
                 }
-                pendingState = pendingState.copy(finished = true)
-                return
+                true
             }
+            if (handledPending) return
             val handle = ensureAttachedHandle() as NativeSharedWriter
             runInterruptibleIo(Unit) { handle.finish(error) }
         }

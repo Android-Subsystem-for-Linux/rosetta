@@ -292,13 +292,38 @@ func (f *androidFixture) crashBoss(t *testing.T) {
 	f.adb(t, "shell", "am", "crash", pid)
 }
 
-func waitCmdFailure(t *testing.T, command *exec.Cmd, timeout time.Duration, errMsg, timeoutMsg string) {
+type startedCmd struct {
+	command *exec.Cmd
+	done    chan struct{}
+	err     error
+}
+
+func startCmd(t *testing.T, command *exec.Cmd) *startedCmd {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	started := &startedCmd{command: command, done: make(chan struct{})}
+	go func() {
+		started.err = command.Wait()
+		close(started.done)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-started.done:
+		default:
+			_ = command.Process.Kill()
+			<-started.done
+		}
+	})
+	return started
+}
+
+func (s *startedCmd) waitFailure(t *testing.T, timeout time.Duration, errMsg, timeoutMsg string) {
+	t.Helper()
 	select {
-	case err := <-done:
-		if err == nil {
+	case <-s.done:
+		if s.err == nil {
 			t.Fatal(errMsg)
 		}
 	case <-time.After(timeout):
@@ -316,15 +341,7 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if command.ProcessState == nil {
-			_ = command.Process.Kill()
-			_ = command.Wait()
-		}
-	}()
+	started := startCmd(t, command)
 	f.waitRunning(t, id, stderr.String)
 	if cancelInput {
 		if err := command.Process.Signal(os.Interrupt); err != nil {
@@ -346,7 +363,7 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 			t.Fatalf("kill: %v, %s", err, value)
 		}
 	}
-	waitCmdFailure(t, command, 15*time.Second, "terminated CLI unexpectedly returned success", "CLI failed to terminate: "+stderr.String())
+	started.waitFailure(t, 15*time.Second, "terminated CLI unexpectedly returned success", "CLI failed to terminate: "+stderr.String())
 	f.waitAbsent(t, id)
 }
 
@@ -374,19 +391,11 @@ func (f *androidFixture) bossDeath(t *testing.T) {
 	bundle := f.newBundle(t, []string{"sleep", "60"})
 	command := bundle.runCmd(t)
 	id := bundle.id
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if command.ProcessState == nil {
-			_ = command.Process.Kill()
-			_ = command.Wait()
-		}
-	}()
+	started := startCmd(t, command)
 	f.waitRunning(t, id, nil)
 	wait := f.startWait(t, id, true)
 	f.crashBoss(t)
-	waitCmdFailure(t, command, 15*time.Second, "process death appeared as successful CLI completion", "CLI did not observe Boss process death")
+	started.waitFailure(t, 15*time.Second, "process death appeared as successful CLI completion", "CLI did not observe Boss process death")
 	wait.finished(t)
 	if wait.err == nil || wait.stdout.Len() != 0 || wait.stderr.Len() == 0 {
 		t.Fatalf("wait did not report Boss death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)

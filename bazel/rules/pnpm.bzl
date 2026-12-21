@@ -119,7 +119,13 @@ def _pnpm_store_repo_impl(rctx):
     if res.return_code != 0:
         fail("pnpm fetch failed:\n{}\n{}".format(res.stdout, res.stderr))
 
-    _pack_tar(rctx, python, store_dir, rctx.path("store.tar"), exclude_dirs = ("dir-clone-cache",))
+    _pack_tar(
+        rctx,
+        python,
+        store_dir,
+        rctx.path("store.tar"),
+        exclude_dirs = ("dir-clone-cache", "projects"),
+    )
     if host != platform:
         rctx.delete(host)
     rctx.delete("_work")

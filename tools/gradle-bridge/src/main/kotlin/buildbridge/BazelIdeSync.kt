@@ -2,6 +2,7 @@ package buildbridge
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
 import java.io.ByteArrayOutputStream
@@ -179,6 +180,7 @@ internal object BazelIdeSync {
         execRoot: Path,
         suffix: String,
         failureLabel: String,
+        targetLabel: String? = null,
     ): List<Path> {
         val bepFile = Files.createTempFile(bepPrefix, ".json")
         try {
@@ -198,7 +200,11 @@ internal object BazelIdeSync {
             if (rc != 0) {
                 throw GradleException("$failureLabel failed with exit code $rc")
             }
-            return parseBepFiles(bepFile, execRoot, suffix)
+            return if (targetLabel != null) {
+                parseBepTargetFiles(bepFile, execRoot, targetLabel, suffix)
+            } else {
+                parseBepFiles(bepFile, execRoot, suffix)
+            }
         } finally {
             Files.deleteIfExists(bepFile)
         }
@@ -212,25 +218,111 @@ internal object BazelIdeSync {
             val namedSet = root.getAsJsonObject("namedSetOfFiles") ?: return@forEach
             val files = namedSet.getAsJsonArray("files") ?: return@forEach
             for (elem in files) {
-                val obj = elem.asJsonObject
-                val name = obj.get("name")?.asString ?: continue
-                if (!name.endsWith(suffix)) continue
-                val uri = obj.get("uri")?.asString
-                val path = if (uri != null && uri.startsWith("file://")) {
-                    Path.of(URI.create(uri))
-                } else {
-                    val prefixes = obj.getAsJsonArray("pathPrefix")
-                        ?.map { it.asString }
-                        .orEmpty()
-                    execRoot.resolve((prefixes + name).joinToString("/"))
-                }
-                if (Files.isRegularFile(path)) {
-                    found.add(path.toAbsolutePath().normalize().toString())
-                }
+                val path = resolveBepFile(elem.asJsonObject, execRoot, suffix) ?: continue
+                found.add(path.toAbsolutePath().normalize().toString())
             }
         }
         return found.map(Path::of)
     }
+
+    internal fun parseBepTargetFiles(
+        bepFile: Path,
+        execRoot: Path,
+        targetLabel: String,
+        suffix: String,
+    ): List<Path> {
+        data class NamedSetEntry(val files: List<Path>, val childIds: List<String>)
+
+        data class CompletedTarget(
+            val label: String,
+            val defaultSetIds: List<String>,
+            val importantFiles: List<Path>,
+        )
+
+        val namedSets = HashMap<String, NamedSetEntry>()
+        val completedTargets = ArrayList<CompletedTarget>()
+        for (line in Files.readAllLines(bepFile, StandardCharsets.UTF_8)) {
+            if (line.isBlank()) continue
+            val root = JsonParser.parseString(line).asJsonObject
+            val idObj = root.getAsJsonObject("id") ?: continue
+            val namedSet = root.getAsJsonObject("namedSetOfFiles")
+            if (namedSet != null) {
+                val setId = idObj.getAsJsonObject("namedSet")?.get("id")?.asString ?: continue
+                val setFiles = namedSet.getAsJsonArray("files")
+                    ?.mapNotNull { resolveBepFile(it.asJsonObject, execRoot, suffix) }
+                    .orEmpty()
+                val childIds = namedSet.getAsJsonArray("fileSets")
+                    ?.mapNotNull { it.asJsonObject.get("id")?.asString }
+                    .orEmpty()
+                namedSets[setId] = NamedSetEntry(setFiles, childIds)
+                continue
+            }
+            val completed = root.getAsJsonObject("completed") ?: continue
+            val label = idObj.getAsJsonObject("targetCompleted")?.get("label")?.asString
+                ?: continue
+            val defaultSetIds = completed.getAsJsonArray("outputGroup")
+                ?.map { it.asJsonObject }
+                ?.filter { it.get("name")?.asString == "default" }
+                ?.flatMap { group ->
+                    group.getAsJsonArray("fileSets")
+                        ?.mapNotNull { it.asJsonObject.get("id")?.asString }
+                        .orEmpty()
+                }
+                .orEmpty()
+            val important = completed.getAsJsonArray("importantOutput")
+                ?.mapNotNull { resolveBepFile(it.asJsonObject, execRoot, suffix) }
+                .orEmpty()
+            completedTargets.add(CompletedTarget(label, defaultSetIds, important))
+        }
+
+        val normalizedWanted = normalizeTargetLabel(targetLabel)
+        val matched = completedTargets.firstOrNull {
+            normalizeTargetLabel(it.label) == normalizedWanted
+        } ?: completedTargets.singleOrNull()
+        if (matched != null) {
+            val found = TreeSet<String>()
+            val visited = HashSet<String>()
+            val queue = ArrayDeque(matched.defaultSetIds)
+            while (queue.isNotEmpty()) {
+                val setId = queue.removeFirst()
+                if (!visited.add(setId)) continue
+                val entry = namedSets[setId] ?: continue
+                for (path in entry.files) {
+                    found.add(path.toAbsolutePath().normalize().toString())
+                }
+                for (childId in entry.childIds) {
+                    if (childId !in visited) queue.addLast(childId)
+                }
+            }
+            if (found.isEmpty()) {
+                for (path in matched.importantFiles) {
+                    found.add(path.toAbsolutePath().normalize().toString())
+                }
+            }
+            if (found.isNotEmpty()) {
+                return found.map(Path::of)
+            }
+        }
+        return parseBepFiles(bepFile, execRoot, suffix)
+    }
+
+    private fun resolveBepFile(obj: JsonObject, execRoot: Path, suffix: String): Path? {
+        val name = obj.get("name")?.asString ?: return null
+        if (!name.endsWith(suffix)) return null
+        val uri = obj.get("uri")?.asString
+        val path = if (uri != null && uri.startsWith("file://")) {
+            Path.of(URI.create(uri))
+        } else {
+            val prefixes = obj.getAsJsonArray("pathPrefix")
+                ?.map { it.asString }
+                .orEmpty()
+            execRoot.resolve((prefixes + name).joinToString("/"))
+        }
+        return path.takeIf { Files.isRegularFile(it) }
+    }
+
+    private fun normalizeTargetLabel(label: String): String =
+        label.removePrefix("@@").removePrefix("@")
 
     private fun aggregateModules(
         targets: List<TargetInfo>,

@@ -290,6 +290,8 @@ class LoopbackDockerBridge:
         self._serial = serial
         self._adb_bin = adb_bin or "adb"
         self._ready = threading.Event()
+        self._state_lock = threading.Lock()
+        self._stopped = False
         self._error: BaseException | None = None
         self._local_port = 0
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -300,30 +302,47 @@ class LoopbackDockerBridge:
             daemon=True,
         )
 
-    def start(self) -> int:
+    def start(self, timeout: float = 30.0) -> int:
         self._thread.start()
-        self._ready.wait(timeout=30.0)
+        ready = self._ready.wait(timeout=timeout)
         if self._error is not None:
+            self.stop()
             raise RuntimeError(f"start in-process docker bridge: {self._error}") from self._error
-        if self._local_port <= 0:
+        if not ready or self._local_port <= 0:
+            self.stop()
             raise RuntimeError("timed out starting in-process docker bridge")
         return self._local_port
 
     def stop(self) -> None:
-        loop = self._loop
+        with self._state_lock:
+            self._stopped = True
+            loop = self._loop
         if loop is not None and not loop.is_closed():
-            loop.call_soon_threadsafe(self._cancel.cancel, "close")
-        self._thread.join(timeout=10.0)
+            try:
+                loop.call_soon_threadsafe(self._cancel.cancel, "close")
+            except RuntimeError:
+                pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=10.0)
 
     def _run_thread(self) -> None:
         try:
             with asyncio.Runner(loop_factory=new_poll_event_loop) as runner:
-                self._loop = runner.get_loop()
+                loop = runner.get_loop()
+                with self._state_lock:
+                    self._loop = loop
+                    already_stopped = self._stopped
+                if already_stopped:
+                    self._cancel.cancel("close")
+                    return
                 runner.run(self._serve())
         except BaseException as exc:
             if not self._ready.is_set():
                 self._error = exc
                 self._ready.set()
+        finally:
+            with self._state_lock:
+                self._loop = None
 
     async def _serve(self) -> None:
         device = AsyncAdbDevice(self._serial, self._adb_bin)
@@ -336,12 +355,13 @@ class LoopbackDockerBridge:
             self._cancel,
             lambda conn: relay_docker_conn(conn, pool, forward, self._cancel),
         )
-        server = await asyncio.start_server(
-            lambda r, w: active.on_conn(StreamLocalConn(r, w)),
-            host="127.0.0.1",
-            port=0,
-        )
+        server: asyncio.Server | None = None
         try:
+            server = await asyncio.start_server(
+                lambda r, w: active.on_conn(StreamLocalConn(r, w)),
+                host="127.0.0.1",
+                port=0,
+            )
             sockets = server.sockets
             if not sockets:
                 raise RuntimeError("loopback bridge server bound no sockets")
@@ -349,10 +369,11 @@ class LoopbackDockerBridge:
             self._ready.set()
             await self._cancel.wait()
         finally:
-            server.close()
-            try:
-                await asyncio.wait_for(server.wait_closed(), timeout=1.0)
-            except TimeoutError:
-                pass
+            if server is not None:
+                server.close()
+                try:
+                    await asyncio.wait_for(server.wait_closed(), timeout=1.0)
+                except TimeoutError:
+                    pass
             await active.shutdown(pool.close_all)
             await safe_remove_forward(device, forward.port)

@@ -57,7 +57,9 @@ internal object DisplayModifiers {
     /** Swallows all pointer events so touches on full-screen overlays cannot reach views underneath. */
     fun Modifier.consumeAllTouches(): Modifier = pointerInput(Unit) {
         awaitPointerEventScope {
-            while (true) awaitPointerEvent()
+            while (true) {
+                awaitPointerEvent().changes.forEach { it.consume() }
+            }
         }
     }
 

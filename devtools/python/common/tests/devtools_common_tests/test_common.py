@@ -18,6 +18,7 @@ from devtools_common.adb_core import (
     resolve_adb_bin,
 )
 from devtools_common.adb_sync import AdbClient
+from devtools_common.docker_tunnel import LoopbackDockerBridge
 from devtools_common.duration import (
     format_go_duration,
     parse_go_duration_nanos,
@@ -221,3 +222,45 @@ def test_exec_file_basic() -> None:
         assert res.format_error("sh") is None
 
     run_poll(_scenario())
+
+
+def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> None:
+    removed_ports: list[int] = []
+
+    async def _fake_resolve(self: AsyncAdbDevice, _cancel: CancelToken) -> str:
+        self.serial = "DEV1"
+        return "DEV1"
+
+    async def _fake_start_boss(self: AsyncAdbDevice, _cancel: CancelToken) -> None:
+        return None
+
+    async def _fake_forward(self: AsyncAdbDevice, _remote: str, _cancel: CancelToken) -> int:
+        return 45678
+
+    async def _fake_remove_forward(self: AsyncAdbDevice, port: int) -> None:
+        removed_ports.append(port)
+
+    # 1. Server bind failure must still remove the created adb forward and stop the thread.
+    bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb")
+    with (
+        mock.patch.object(AsyncAdbDevice, "resolve", _fake_resolve),
+        mock.patch.object(AsyncAdbDevice, "start_boss", _fake_start_boss),
+        mock.patch.object(AsyncAdbDevice, "forward", _fake_forward),
+        mock.patch.object(AsyncAdbDevice, "remove_forward", _fake_remove_forward),
+        mock.patch("asyncio.start_server", side_effect=OSError("bind failed")),
+    ):
+        with pytest.raises(RuntimeError, match="bind failed"):
+            bridge.start(timeout=5.0)
+    assert not bridge._thread.is_alive()
+    assert removed_ports == [45678]
+
+    # 2. Startup timeout must cancel and join the background thread cleanly.
+    async def _slow_resolve(self: AsyncAdbDevice, cancel: CancelToken) -> str:
+        await CancelToken.race(asyncio.sleep(10.0), cancel)
+        return "DEV1"
+
+    slow_bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb")
+    with mock.patch.object(AsyncAdbDevice, "resolve", _slow_resolve):
+        with pytest.raises(RuntimeError, match="timed out"):
+            slow_bridge.start(timeout=0.05)
+    assert not slow_bridge._thread.is_alive()

@@ -12,11 +12,20 @@ def pack_tar(src_dir: str, out_tar: str, excludes: set[str]) -> None:
     """Creates a deterministic PAX tar with sorted paths, zeroed metadata, and normalized modes."""
     entries: list[tuple[str, str, bool]] = []
     for root, dirs, files in os.walk(src_dir):
-        dirs[:] = sorted(d for d in dirs if d not in excludes)
         rel_root = os.path.relpath(root, src_dir).replace(os.sep, "/")
         if rel_root != ".":
             entries.append((rel_root, root, True))
-        for name in sorted(files):
+        real_dirs: list[str] = []
+        dir_symlinks: list[str] = []
+        for name in sorted(dirs):
+            if name in excludes:
+                continue
+            if os.path.islink(os.path.join(root, name)):
+                dir_symlinks.append(name)
+            else:
+                real_dirs.append(name)
+        dirs[:] = real_dirs
+        for name in sorted([*files, *dir_symlinks]):
             full = os.path.join(root, name)
             rel = name if rel_root == "." else f"{rel_root}/{name}"
             entries.append((rel, full, False))

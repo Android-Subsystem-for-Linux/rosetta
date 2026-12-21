@@ -105,7 +105,8 @@ pub fn open_shared_byte_stream_pair(
 }
 
 /// Sends a single `Finished` control frame directly on a borrowed SEQPACKET `control_fd` when a
-/// writer closes or fails before ever mapping the ring.
+/// writer closes or fails before ever mapping the ring. Non-blocking so a stalled reader can never
+/// deadlock close/finish paths that hold no external wakeup handle.
 #[uniffi::export]
 pub fn send_shared_stream_finished(
     control_fd: i32,
@@ -119,14 +120,10 @@ pub fn send_shared_stream_finished(
     // SAFETY: Caller guarantees `control_fd` remains a live descriptor for the duration of this
     // synchronous call and retains ownership of it.
     let borrowed = unsafe { BorrowedFd::borrow_raw(control_fd) };
-    let wake = WakeEvent::new().map_err(|e| StreamError::Io {
-        detail: format!("eventfd failed: {e}"),
-    })?;
-    let closed = AtomicBool::new(false);
     let frame = StreamControl {
         kind: Some(ControlKind::Finished(error.unwrap_or_default())),
     };
-    send_control_frame(borrowed, &frame, &wake, &closed)
+    try_send_control_frame(borrowed, &frame)
 }
 
 pub(crate) struct ActiveStream<S> {
@@ -227,17 +224,14 @@ impl<S: Copy> StreamCore<S> {
         }
     }
 
-    pub(crate) fn shutdown(
-        &self,
-        before_close: impl FnOnce(&mut ActiveStream<S>, &WakeEvent, &AtomicBool),
-    ) {
+    pub(crate) fn shutdown(&self, before_close: impl FnOnce(&mut ActiveStream<S>)) {
         if !self.closed.load(Ordering::Acquire)
             && let Ok(mut guard) = self.inner.try_lock()
         {
             if !self.closed.load(Ordering::Acquire)
                 && let Some(active) = guard.as_mut()
             {
-                before_close(active, &self.wake, &self.closed);
+                before_close(active);
             }
             self.closed.store(true, Ordering::Release);
             self.wake.notify();
@@ -372,12 +366,7 @@ impl Drop for MmapGuard {
     }
 }
 
-pub(crate) fn send_control_frame(
-    control_fd: BorrowedFd<'_>,
-    frame: &StreamControl,
-    wake: &WakeEvent,
-    closed: &AtomicBool,
-) -> Result<(), StreamError> {
+fn encode_control_frame(frame: &StreamControl) -> Result<Vec<u8>, StreamError> {
     let bytes = frame.encode_to_vec();
     if bytes.len() > MAX_CONTROL_FRAME_BYTES {
         return Err(StreamError::Protocol {
@@ -387,6 +376,52 @@ pub(crate) fn send_control_frame(
             ),
         });
     }
+    Ok(bytes)
+}
+
+/// Non-blocking single-attempt SEQPACKET send used by close/finish paths that must never deadlock
+/// when a stalled peer stops draining its receive queue.
+pub(crate) fn try_send_control_frame(
+    control_fd: BorrowedFd<'_>,
+    frame: &StreamControl,
+) -> Result<(), StreamError> {
+    let bytes = encode_control_frame(frame)?;
+    let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
+    loop {
+        match send(control_fd, &bytes, flags) {
+            Ok(n) if n == bytes.len() => return Ok(()),
+            Ok(n) => {
+                return Err(StreamError::Protocol {
+                    detail: format!("short SEQPACKET send: {n} != {}", bytes.len()),
+                });
+            }
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => {
+                return Err(StreamError::Io {
+                    detail: "send(control) would block: peer control queue full".into(),
+                });
+            }
+            Err(Errno::PIPE | Errno::CONNRESET) => {
+                return Err(StreamError::BrokenPipe {
+                    detail: "peer closed control socket".into(),
+                });
+            }
+            Err(err) => {
+                return Err(StreamError::Io {
+                    detail: format!("send(control) failed: {err}"),
+                });
+            }
+        }
+    }
+}
+
+pub(crate) fn send_control_frame(
+    control_fd: BorrowedFd<'_>,
+    frame: &StreamControl,
+    wake: &WakeEvent,
+    closed: &AtomicBool,
+) -> Result<(), StreamError> {
+    let bytes = encode_control_frame(frame)?;
     let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
     loop {
         if closed.load(Ordering::Acquire) {

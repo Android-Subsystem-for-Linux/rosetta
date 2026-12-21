@@ -43,6 +43,7 @@ import okhttp3.OkHttpClient
 @Singleton
 class DashboardHost @Inject constructor(
     private val startupEngine: StartupEngine,
+    private val arcaneBootstrap: ArcaneBootstrap,
     @ProcessScope private val processScope: CoroutineScope,
     private val httpClient: OkHttpClient,
 ) {
@@ -332,6 +333,7 @@ class DashboardHost @Inject constructor(
         if (!forceRebindEngine && engineConn != null && engineConn.isAlive()) {
             startupEngine.invalidate(DashboardStartupTasks.TASK_ARCANE_CONTAINER)
         } else {
+            arcaneBootstrap.releaseConnection()
             runCatching { engineConn?.close() }.onFailure {}
             activeSession = null
             startupEngine.invalidate(DashboardStartupTasks.TASK_BOSS_ENGINE)

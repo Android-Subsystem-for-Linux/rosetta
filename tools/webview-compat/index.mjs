@@ -19,11 +19,24 @@ import { rewriteIndexHtml } from './html.mjs';
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 
 async function walk(dir) {
-	const entries = await fs.readdir(dir, { withFileTypes: true });
+	const entries = (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) =>
+		a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+	);
 	const nested = await Promise.all(
 		entries.map((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]))
 	);
 	return nested.flat();
+}
+
+function deterministicGzip(buffer) {
+	const gz = gzipSync(buffer, { level: 9 });
+	// Normalize RFC 1952 MTIME (bytes 4..7) and OS header byte (byte 9) across Linux/macOS hosts.
+	gz[4] = 0;
+	gz[5] = 0;
+	gz[6] = 0;
+	gz[7] = 0;
+	gz[9] = 0xff;
+	return gz;
 }
 
 function contentHash(content) {
@@ -35,7 +48,7 @@ async function emit(file, content) {
 	const buffer = Buffer.from(content);
 	await Promise.all([
 		fs.writeFile(file, buffer),
-		fs.writeFile(`${file}.gz`, gzipSync(buffer, { level: 9 })),
+		fs.writeFile(`${file}.gz`, deterministicGzip(buffer)),
 		fs.writeFile(
 			`${file}.br`,
 			brotliCompressSync(buffer, {
@@ -111,12 +124,16 @@ export async function emitLegacyWebView(distDir, { themeStyleId = '' } = {}) {
 	}
 	for (const warning of warnings) console.warn(`legacy-webview: ${warning}`);
 
+	const sortedColorNeeds = Object.fromEntries(
+		Object.entries(colorNeeds).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+	);
+
 	// Static immutable assets under /_app/immutable/* may be cached aggressively; content-hash every
 	// emitted legacy asset (including *.legacy.css) so in-place app upgrades never run stale cached files.
 	const [polyfills, themeColors] = await Promise.all([
 		bundleIife(`import './runtime/platform.js';`),
 		bundleIife(`import './runtime/theme-colors.js';`, {
-			COLOR_NEEDS: JSON.stringify(colorNeeds),
+			COLOR_NEEDS: JSON.stringify(sortedColorNeeds),
 			LEGACY_CSS: JSON.stringify(legacyCssMap),
 			THEME_STYLE_ID: JSON.stringify(themeStyleId)
 		})

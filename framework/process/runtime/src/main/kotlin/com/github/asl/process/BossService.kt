@@ -25,6 +25,7 @@ import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -42,14 +43,40 @@ class BossService : LifecycleService() {
 
     @Inject lateinit var trades: TradeFactoryRegistry
 
+    internal class ShutdownChain(private val dispatcher: CoroutineDispatcher = Dispatchers.IO) {
+        private val lock = Any()
+        private var pending: Job? = null
+
+        fun currentPending(): Job? = synchronized(lock) { pending }
+
+        fun enqueue(scope: CoroutineScope, block: suspend () -> Unit): Job = synchronized(lock) {
+            val previous = pending
+            val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable + dispatcher) {
+                    previous?.join()
+                    block()
+                }
+            }
+            pending = job
+            job.invokeOnCompletion {
+                synchronized(lock) {
+                    if (pending === job) pending = null
+                }
+            }
+            job
+        }
+    }
+
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val fgsController by lazy {
         BossFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
     }
     private val tree = CompletableDeferred<EmployeeTree>()
     private val cleanedUp = AtomicBoolean(false)
+    private val shutdownLock = Any()
     private lateinit var employees: EmployeeManager
     private var startJob: Job? = null
+    private var shutdownJob: Job? = null
 
     @Volatile private var openedDatabase: BossDatabase? = null
 
@@ -57,8 +84,10 @@ class BossService : LifecycleService() {
     @Suppress("TooGenericExceptionCaught")
     override fun onCreate() {
         super.onCreate()
+        val priorShutdown = shutdownChain.currentPending()
         startJob = scope.launch {
             try {
+                priorShutdown?.join()
                 val opened = startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
                 openedDatabase = opened
                 employees = EmployeeManager(
@@ -84,7 +113,7 @@ class BossService : LifecycleService() {
                 tree.completeExceptionally(error)
                 Log.e(TAG, "boss 启动失败", error)
                 try {
-                    withContext(NonCancellable) { closeManagers(awaitStartup = false) }
+                    triggerShutdown(awaitStartup = false)
                 } finally {
                     stopSelf()
                 }
@@ -151,17 +180,14 @@ class BossService : LifecycleService() {
     private fun applyForegroundTypeMask(leasedMask: Int): Boolean {
         val notification = buildNotification()
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or leasedMask,
-                )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && leasedMask != 0) {
-                startForeground(ID, notification, leasedMask)
-            } else {
-                startForeground(ID, notification)
-            }
+            // Always use the 3-arg API (available since minSdk 29) with an explicit type bitmask;
+            // the 2-arg overload implicitly passes FOREGROUND_SERVICE_TYPE_MANIFEST (-1), which
+            // activates all manifest-declared types (camera, microphone, etc.) on API 29-33.
+            startForeground(
+                ID,
+                notification,
+                resolveForegroundServiceType(Build.VERSION.SDK_INT, leasedMask),
+            )
             true
         } catch (error: SecurityException) {
             Log.w(TAG, "FGS typeMask 0x${leasedMask.toString(16)} rejected", error)
@@ -214,10 +240,17 @@ class BossService : LifecycleService() {
 
     override fun onDestroy() {
         fgsController.close()
-        lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable + Dispatchers.IO) { closeManagers(awaitStartup = true) }
-        }
+        triggerShutdown(awaitStartup = true)
         super.onDestroy()
+    }
+
+    private fun triggerShutdown(awaitStartup: Boolean): Job = synchronized(shutdownLock) {
+        shutdownJob?.let { return it }
+        val job = shutdownChain.enqueue(lifecycleScope) {
+            closeManagers(awaitStartup = awaitStartup)
+        }
+        shutdownJob = job
+        job
     }
 
     private suspend fun closeManagers(awaitStartup: Boolean) {
@@ -240,7 +273,11 @@ class BossService : LifecycleService() {
                     }
                 } else {
                     if (::employees.isInitialized) employees.close()
-                    openedDatabase?.close()
+                    val db = openedDatabase
+                        ?: startupEngine.getCompletedOrNull<BossDatabase>(
+                            BossStartupTasks.TASK_DATABASE,
+                        )
+                    db?.close()
                 }
             }
         }.onFailure { error -> Log.e(TAG, "Boss shutdown failed", error) }
@@ -248,10 +285,22 @@ class BossService : LifecycleService() {
     }
 
     companion object {
+        private val shutdownChain = ShutdownChain()
         private val SHUTDOWN_TIMEOUT = 30.seconds
         private const val TAG = "BossService"
         private const val ID = 0x7201
         private const val CHANNEL = "asl.session"
         private const val FGS_TYPE_SPECIAL_USE_BIT = 1 shl 30
+
+        // FOREGROUND_SERVICE_TYPE_NONE is the explicit 0 mask on API 29-33.
+        @Suppress("DEPRECATION")
+        internal fun resolveForegroundServiceType(sdkInt: Int, leasedMask: Int): Int =
+            if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                FGS_TYPE_SPECIAL_USE_BIT or leasedMask
+            } else if (leasedMask != 0) {
+                leasedMask
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+            }
     }
 }

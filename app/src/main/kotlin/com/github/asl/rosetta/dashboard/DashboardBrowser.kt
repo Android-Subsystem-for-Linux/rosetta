@@ -48,6 +48,8 @@ import com.github.asl.rosetta.R
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.io.IOException
+import java.security.MessageDigest
+import java.security.SecureRandom
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -83,30 +85,52 @@ class DashboardBrowser(
     /** Applies pause/resume transitions idempotently per [WebView] instance. */
     internal class PauseApplier {
         private var pausedView: WebView? = null
+        private var timersPaused: Boolean = false
 
         val isViewPaused: Boolean
             get() = pausedView != null
 
         fun apply(paused: Boolean, target: WebView?) {
             if (target == null) {
+                val previous = pausedView
                 pausedView = null
+                if (timersPaused && previous != null) {
+                    timersPaused = false
+                    previous.resumeTimers()
+                }
                 return
             }
             if (paused) {
                 if (pausedView === target) return
                 pausedView = target
                 target.onPause()
-                target.pauseTimers()
+                if (!timersPaused) {
+                    timersPaused = true
+                    target.pauseTimers()
+                }
             } else {
-                if (pausedView !== target) return
-                pausedView = null
-                target.resumeTimers()
-                target.onResume()
+                if (pausedView === target) {
+                    pausedView = null
+                    if (timersPaused) {
+                        timersPaused = false
+                        target.resumeTimers()
+                    }
+                    target.onResume()
+                } else if (timersPaused) {
+                    timersPaused = false
+                    target.resumeTimers()
+                }
             }
         }
 
         fun clear(target: WebView) {
-            if (pausedView === target) pausedView = null
+            if (pausedView === target) {
+                pausedView = null
+                if (timersPaused) {
+                    timersPaused = false
+                    target.resumeTimers()
+                }
+            }
         }
     }
 
@@ -139,8 +163,11 @@ class DashboardBrowser(
     private val script by lazy {
         appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
     }
-    private val documentInjector = DashboardDocumentInjector(cookieManager, httpClient) { script }
+    private val documentInjector =
+        DashboardDocumentInjector(cookieManager, httpClient) { scriptForView() }
     private val pauseApplier = PauseApplier()
+
+    private var legacyBridgeToken: String? = null
 
     private var host: ActivityHost? = null
     private var view: WebView? = null
@@ -446,22 +473,37 @@ class DashboardBrowser(
     private fun installBridge(target: WebView) {
         val origins = setOf(ArcaneBootstrap.ARCANE_ORIGIN)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            legacyBridgeToken = null
             WebViewCompat.addWebMessageListener(target, BRIDGE_NAME, origins, ::onWebMessage)
         } else {
+            val token = generateLegacyToken()
+            legacyBridgeToken = token
             val channel = LegacyChannel(target)
             target.addJavascriptInterface(
-                LegacyBridgeInterface(target, channel),
+                LegacyBridgeInterface(target, channel, token),
                 LEGACY_BRIDGE_NAME,
             )
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(target, script, origins)
+            WebViewCompat.addDocumentStartJavaScript(target, scriptForView(), origins)
         }
+    }
+
+    private fun scriptForView(): String {
+        val token = legacyBridgeToken ?: return script
+        return "window.__rosettaLegacyToken=${Json.encodeToString(token)};\n$script"
+    }
+
+    private fun generateLegacyToken(): String {
+        val bytes = ByteArray(LEGACY_TOKEN_BYTES)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun discardView() {
         val old = view ?: return
         view = null
+        legacyBridgeToken = null
         viewContext?.baseContext = appContext
         viewContext = null
         pauseApplier.clear(old)
@@ -717,9 +759,17 @@ class DashboardBrowser(
     private inner class LegacyBridgeInterface(
         private val owner: WebView,
         private val channel: DashboardBridge.HostChannel,
+        expectedToken: String,
     ) {
+        private val expectedTokenBytes = expectedToken.toByteArray(Charsets.UTF_8)
+
         @JavascriptInterface
-        fun postMessage(data: String) {
+        fun postMessage(token: String?, data: String?) {
+            if (token == null || data == null) return
+            if (!MessageDigest.isEqual(token.toByteArray(Charsets.UTF_8), expectedTokenBytes)) {
+                Log.w(TAG, "Rejected legacy bridge message with invalid frame token")
+                return
+            }
             mainHandler.post {
                 if (owner !== view) return@post
                 val currentUrl = owner.url ?: return@post
@@ -736,6 +786,7 @@ class DashboardBrowser(
         const val TAG = "DashboardBrowser"
         const val BRIDGE_NAME = "rosettaBridge"
         const val LEGACY_BRIDGE_NAME = "__rosettaNative"
+        const val LEGACY_TOKEN_BYTES = 16
         const val SCRIPT_ASSET = "bridge.js"
         const val FONT_URL_PREFIX = "/__rosetta_fonts/"
         const val FONT_ASSET_DIR = "fonts/harmonyos-sans"

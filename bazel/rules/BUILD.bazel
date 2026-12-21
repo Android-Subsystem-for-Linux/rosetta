@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load(":protoc.bzl", "resolved_protoc")
 load(":py_toolchain.bzl", "exec_python_runtime")
 
@@ -99,4 +100,16 @@ exports_files([
 filegroup(
     name = "py_srcs",
     srcs = glob(["*.py"]),
+)
+
+py_library(
+    name = "pack_tar_lib",
+    srcs = ["pack_tar.py"],
+)
+
+py_test(
+    name = "pack_tar_test",
+    size = "small",
+    srcs = ["pack_tar_test.py"],
+    deps = [":pack_tar_lib"],
 )

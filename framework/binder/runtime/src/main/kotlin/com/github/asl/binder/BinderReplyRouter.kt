@@ -5,7 +5,6 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
-import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -50,13 +49,7 @@ internal object BinderReplyRouter : Binder(REPLY_ROUTER_DESCRIPTOR) {
             } else {
                 Result.failure(BinderRpc.readError(data))
             }
-            if (!cont.isActive) {
-                (outcome.getOrNull() as? Closeable)?.let {
-                    runCatching { it.close() }.onFailure {}
-                }
-                return
-            }
-            cont.resumeWith(outcome)
+            completeReply(cont, outcome)
         }
 
         fun fail(error: Throwable) {
@@ -144,6 +137,27 @@ internal object BinderReplyRouter : Binder(REPLY_ROUTER_DESCRIPTOR) {
         // Unparcel synchronously before onTransact returns so FD-bearing replies stay valid.
         entry.deliverReply(data)
         return true
+    }
+
+    internal fun <T> completeReply(cont: CancellableContinuation<T>, outcome: Result<T>) {
+        outcome.fold(
+            onSuccess = { value ->
+                cont.resume(value) { _, leaked, _ -> closeLeakedResource(leaked) }
+            },
+            onFailure = { error ->
+                if (cont.isActive) {
+                    cont.resumeWith(Result.failure(error))
+                }
+            },
+        )
+    }
+
+    internal fun closeLeakedResource(value: Any?) {
+        when (value) {
+            is AutoCloseable -> runCatching { value.close() }.onFailure {}
+            is Array<*> -> value.forEach(::closeLeakedResource)
+            is Iterable<*> -> value.forEach(::closeLeakedResource)
+        }
     }
 
     private fun sendCancel(target: IBinder, descriptor: String, callId: Long) {

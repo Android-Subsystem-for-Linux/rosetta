@@ -1,0 +1,103 @@
+"""Regression tests for bazel/lint/repo_layout_test.py and no_duplicate_deps.py."""
+
+from __future__ import annotations
+
+import ast
+import tempfile
+import unittest
+from pathlib import Path
+
+from bazel.lint import no_duplicate_deps, repo_layout_test
+
+
+class LintScriptsTest(unittest.TestCase):
+    def test_repo_layout_checks_claude_symlink_targets(self) -> None:
+        rules = {
+            "docs_dir": "docs",
+            "agents_filename": "AGENTS.md",
+            "agents_symlink_filename": "CLAUDE.md",
+            "subsystems_docs_prefix": "docs/subsystems/",
+            "code_header_marker": "对应代码：",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            extra_dir = Path(tmp)
+            (extra_dir / "root_agents").write_text(
+                "| [mod/AGENTS.md](mod/AGENTS.md) | ok |\n"
+                "| [bad/AGENTS.md](bad/AGENTS.md) | wrong |\n"
+                "| [dangling/AGENTS.md](dangling/AGENTS.md) | dangling |\n",
+                encoding="utf-8",
+            )
+            extra_manifest = {"root_agents": "AGENTS.md"}
+            all_files = [
+                "AGENTS.md",
+                "CLAUDE.md",
+                "mod/AGENTS.md",
+                "mod/CLAUDE.md",
+                "bad/AGENTS.md",
+                "bad/CLAUDE.md",
+                "dangling/AGENTS.md",
+                "dangling/CLAUDE.md",
+            ]
+            symlink_targets = {
+                "CLAUDE.md": "AGENTS.md",
+                "mod/CLAUDE.md": "mod/AGENTS.md",
+                "bad/CLAUDE.md": "bad/CLAUDE.md",  # regular file or wrong target
+                "dangling/CLAUDE.md": "",  # dangling symlink
+            }
+            errors: list[str] = []
+            repo_layout_test._check_docs_and_agents(
+                rules,
+                {"mod", "bad", "dangling"},
+                all_files,
+                symlink_targets,
+                extra_manifest,
+                extra_dir,
+                errors,
+            )
+
+        self.assertTrue(any("bad/CLAUDE.md" in e for e in errors), errors)
+        self.assertTrue(any("dangling/CLAUDE.md" in e and "dangling" in e for e in errors), errors)
+        self.assertFalse(any("mod/CLAUDE.md" in e for e in errors), errors)
+        self.assertFalse(any("'CLAUDE.md'" in e for e in errors), errors)
+
+    def test_no_duplicate_deps_checks_all_versions_in_uv_lock_and_rejects_negative_pos(
+        self,
+    ) -> None:
+        # 1. Multi-version package: earlier entry has only platform wheel, later has pure wheel.
+        uv_lock_text = """
+[[package]]
+name = "devtools-cli"
+version = "0.1.0"
+source = { editable = "devtools/python/cli" }
+dependencies = [{ name = "multiver" }]
+
+[[package]]
+name = "multiver"
+version = "1.0.0"
+wheels = [{ url = "https://example.invalid/multiver-1.0.0-cp312-cp312-linux_x86_64.whl" }]
+
+[[package]]
+name = "multiver"
+version = "2.0.0"
+wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "uv.lock"
+            lock_path.write_text(uv_lock_text, encoding="utf-8")
+            errors: list[str] = []
+            no_duplicate_deps._check_uv_lock(lock_path, errors)
+        self.assertTrue(
+            any("multiver==1.0.0" in e and "py3-none-any.whl" in e for e in errors),
+            errors,
+        )
+
+        # 2. _str_arg must never index backwards into call.args when pos == -1.
+        expr = ast.parse('foo("positional_last")', mode="eval").body
+        self.assertIsInstance(expr, ast.Call)
+        assert isinstance(expr, ast.Call)
+        self.assertIsNone(no_duplicate_deps._str_arg(expr, -1, "version"))
+        self.assertEqual(no_duplicate_deps._str_arg(expr, 0, "name"), "positional_last")
+
+
+if __name__ == "__main__":
+    unittest.main()

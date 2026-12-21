@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use super::{
     ActiveStream, ControlKind, StreamControl, StreamCore, StreamError, drain_control_queue,
-    recv_control_frame, send_control_frame, try_recv_control_frame, validate_slot_offset,
+    recv_control_frame, send_control_frame, try_recv_control_frame, try_send_control_frame,
+    validate_slot_offset,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -118,15 +119,16 @@ impl NativeSharedWriter {
         })
     }
 
-    /// Closes the writer. When `send_eof` is true and no terminal frame has been sent yet, sends a
-    /// normal `Finished("")` frame before draining unread `Consumed` acks and releasing resources.
+    /// Closes the writer. When `send_eof` is true and no terminal frame has been sent yet, attempts
+    /// a non-blocking `Finished("")` send before draining unread `Consumed` acks and releasing
+    /// resources so a stalled reader can never deadlock shutdown.
     pub fn shutdown(&self, send_eof: bool) {
-        self.core.shutdown(|active, wake, closed| {
+        self.core.shutdown(|active| {
             if send_eof && !active.state.finished {
                 let frame = StreamControl {
                     kind: Some(ControlKind::Finished(String::new())),
                 };
-                let _ = send_control_frame(active.control_fd.as_fd(), &frame, wake, closed);
+                let _ = try_send_control_frame(active.control_fd.as_fd(), &frame);
                 active.state.finished = true;
             }
             drain_control_queue(&active.control_fd);

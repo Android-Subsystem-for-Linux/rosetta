@@ -117,28 +117,53 @@ async def _start_local_listener(
             )
         pipe_srv = NamedPipeServer(address)
         endpoint = "npipe:///" + address.replace("\\", "/")
+        closed_ev = asyncio.Event()
+
+        def _is_stopping() -> bool:
+            return cancel.cancelled or closed_ev.is_set()
+
+        def _close_late_conn(done: asyncio.Future[NamedPipeConn | None]) -> None:
+            if not done.cancelled() and done.exception() is None:
+                late = done.result()
+                if late is not None:
+                    late.close()
 
         async def _pipe_accept_loop() -> None:
-            while not cancel.cancelled:
+            while not _is_stopping():
+                accept_fut: asyncio.Future[NamedPipeConn | None] = asyncio.ensure_future(
+                    asyncio.to_thread(pipe_srv.accept)
+                )
                 try:
-                    raw = await asyncio.to_thread(pipe_srv.accept)
+                    raw = await asyncio.shield(accept_fut)
+                except asyncio.CancelledError:
+                    accept_fut.add_done_callback(_close_late_conn)
+                    raise
                 except Exception as exc:
-                    if not cancel.cancelled:
+                    if not _is_stopping():
                         err_line(f"devtools docker: {message_of(exc)}")
                     break
                 if raw is None:
+                    break
+                if _is_stopping():
+                    await asyncio.to_thread(raw.close)
                     break
                 on_conn(_WinPipeAsyncConn(raw))
 
         accept_task = asyncio.create_task(_pipe_accept_loop())
 
         async def _close_pipe() -> None:
+            closed_ev.set()
             pipe_srv.close()
             if not accept_task.done():
-                accept_task.cancel()
                 try:
-                    await accept_task
-                except (asyncio.CancelledError, Exception):
+                    await asyncio.wait_for(asyncio.shield(accept_task), timeout=5.0)
+                except TimeoutError:
+                    accept_task.cancel()
+                    try:
+                        await accept_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                except Exception:
                     pass
 
         return endpoint, _close_pipe

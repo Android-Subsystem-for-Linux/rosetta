@@ -353,9 +353,9 @@ internal class DevToolsCommand(
             }.awaitAll().filterNotNull()
         }
         val text = when (request.format) {
-            ListContainers.Format.TEXT -> containers.joinToString("\n") {
-                "${it.id} ${it.state} ${it.exitCode}"
-            } + "\n"
+            ListContainers.Format.TEXT -> containers.joinToString("") {
+                "${it.id} ${statusName(it.state)} ${it.exitCode}\n"
+            }
 
             ListContainers.Format.JSON ->
                 Json.encodeToString(containers.map(Summary::json)) + "\n"

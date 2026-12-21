@@ -23,6 +23,16 @@ def _add_ancestors(rel_path, dir_set, include_self = False):
         acc = (acc + "/" + parts[i]) if acc else parts[i]
         dir_set[acc] = True
 
+def _record_symlink_target(entry, rel, ws_real_prefix, symlink_targets):
+    if not entry.exists:
+        symlink_targets[rel] = ""
+        return
+    resolved = str(entry.realpath)
+    if resolved.startswith(ws_real_prefix):
+        symlink_targets[rel] = resolved[len(ws_real_prefix):]
+    else:
+        symlink_targets[rel] = resolved
+
 def _starlark_repo_impl(rctx):
     cfg = json.decode(rctx.read(rctx.attr._walk_config))
     skip_dirs = {d: True for d in cfg["skip_dirs"]}
@@ -35,13 +45,16 @@ def _starlark_repo_impl(rctx):
     extra_exact = {p: True for p in cfg.get("extra_stage_exact", [])}
     extra_prefixes = tuple(cfg.get("extra_stage_prefixes", []))
     extra_suffixes = tuple(cfg.get("extra_stage_suffixes", []))
+    inspect_symlinks = {n: True for n in cfg.get("inspect_symlinks", [])}
 
     ws_root = rctx.path(rctx.attr._root_marker).dirname
+    ws_real_prefix = str(ws_root.realpath).rstrip("/") + "/"
     stack = [(ws_root, "")]
     collected = []
     extra_collected = []
     all_files = []
     shallow_subdirs = []
+    symlink_targets = {}
 
     for _ in range(100000):
         if not stack:
@@ -55,6 +68,10 @@ def _starlark_repo_impl(rctx):
             if name.startswith(".") or name.startswith("bazel-"):
                 continue
             rel = (rel_prefix + "/" + name) if rel_prefix else name
+            if name in inspect_symlinks:
+                all_files.append(rel)
+                _record_symlink_target(entry, rel, ws_real_prefix, symlink_targets)
+                continue
             if entry.is_dir:
                 if rel in shallow_dirs:
                     # Inspect depth 1 only (e.g., submodule roots and top-level docs)
@@ -65,6 +82,10 @@ def _starlark_repo_impl(rctx):
                         if cname.startswith("."):
                             continue
                         crel = rel + "/" + cname
+                        if cname in inspect_symlinks:
+                            all_files.append(crel)
+                            _record_symlink_target(child, crel, ws_real_prefix, symlink_targets)
+                            continue
                         if child.is_dir:
                             shallow_subdirs.append(crel)
                         elif cname not in skip_files and not any([cname.endswith(sfx) for sfx in skip_file_suffixes]):
@@ -126,6 +147,7 @@ def _starlark_repo_impl(rctx):
         "top_dirs": sorted(top_dir_set.keys()),
         "dirs": all_dirs,
         "files": sorted(all_files),
+        "symlink_targets": {k: symlink_targets[k] for k in sorted(symlink_targets.keys())},
     }
 
     rctx.file("manifest.json", json.encode_indent(manifest, indent = "  ") + "\n", executable = False)

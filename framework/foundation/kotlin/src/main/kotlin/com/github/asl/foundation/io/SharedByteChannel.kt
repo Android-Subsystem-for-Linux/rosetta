@@ -102,8 +102,13 @@ sealed class SharedByteChannel(
         }
         val active = handle
         if (active != null) {
-            shutdownAttached(active)
-            active.close()
+            try {
+                shutdownAttached(active)
+            } catch (_: IllegalStateException) {
+                // Concurrent close already destroyed the UniFFI handle.
+            } finally {
+                active.close()
+            }
             return
         }
         ctrl?.let { control ->
@@ -182,6 +187,13 @@ sealed class SharedByteChannel(
                 return closedFallback
             }
             throw ClosedChannelException().apply { initCause(e) }
+        } catch (e: IllegalStateException) {
+            if (!isOpen) {
+                // Concurrent close() destroyed the UniFFI handle before FFI entry; let end(false)
+                // raise ClosedByInterruptException or AsynchronousCloseException.
+                return closedFallback
+            }
+            throw e
         } catch (e: StreamException) {
             completed = true
             throw SharedByteChannels.toIoException(e)

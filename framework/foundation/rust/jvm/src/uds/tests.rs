@@ -178,3 +178,57 @@ fn filesystem_socket_roundtrip_and_read_timeout() {
     server.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shutdown_input_unblocks_read_without_breaking_half_duplex_writes() {
+    let addr = unique_abstract("half_duplex");
+    let server = NativeUnixServerSocket::bind_and_listen(addr.clone(), 4, None, false)
+        .expect("bind half_duplex");
+    let s = Arc::clone(&server);
+    let accept_t = thread::spawn(move || s.accept(2000, true, None).expect("accept"));
+
+    let client = NativeUnixSocket::new().expect("new client");
+    client.connect(addr, 2000).expect("connect");
+    let peer = accept_t.join().expect("join accept");
+
+    let client_reader = Arc::clone(&client);
+    let read_t = thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        client_reader.read_into(&mut buf, 0)
+    });
+    thread::sleep(Duration::from_millis(30));
+
+    // Half-closing input must wake the blocked read cleanly with EOF (-1) without poisoning
+    // the shared close wakeup used by write_loop().
+    client.shutdown_input().expect("shutdown_input");
+    assert_eq!(read_t.join().expect("join read").expect("eof"), -1);
+
+    // Write enough bytes to saturate the kernel UDS buffer and force write_loop() into poll(OUT).
+    let payload: Vec<u8> = (0..(2 * 1024 * 1024))
+        .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+        .collect();
+    let expected = payload.clone();
+    let peer_reader = Arc::clone(&peer);
+    let drain_t = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(25));
+        let mut out = Vec::with_capacity(expected.len());
+        let mut chunk = [0u8; 16384];
+        while out.len() < expected.len() {
+            let n = peer_reader.read_into(&mut chunk, 2000).expect("peer read");
+            assert!(n > 0);
+            out.extend_from_slice(&chunk[..n as usize]);
+        }
+        out
+    });
+
+    let written = client
+        .write_from(&payload, 5000)
+        .expect("half-duplex write after shutdown_input must succeed");
+    assert_eq!(written as usize, payload.len());
+    let received = drain_t.join().expect("join drain");
+    assert_eq!(received, payload);
+
+    peer.close_socket();
+    client.close_socket();
+    server.shutdown();
+}

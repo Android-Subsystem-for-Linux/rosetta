@@ -75,7 +75,9 @@ kt_jvm_library(
     )
     for test_name, cls in [
         ("boss_fgs_controller_test", "BossFgsControllerTest"),
+        ("boss_service_lifecycle_test", "BossServiceLifecycleTest"),
         ("employee_host_bridge_test", "EmployeeHostBridgeTest"),
+        ("employee_service_lifecycle_test", "EmployeeServiceLifecycleTest"),
     ]
 ]
 

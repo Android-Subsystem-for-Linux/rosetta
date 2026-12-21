@@ -70,7 +70,7 @@ class UnixServerSocket private constructor() : ServerSocket() {
         if (closed.get()) throw SocketException("Socket is closed")
         val handle = native ?: throw SocketException("Socket is closed")
         val serverAddress = local ?: throw SocketException("Socket is not bound")
-        val peer = UnixSocket.mapUnixError {
+        val peer = callNative {
             handle.accept(
                 timeoutMs = soTimeout.toUInt(),
                 requireSameUid = true,
@@ -85,8 +85,13 @@ class UnixServerSocket private constructor() : ServerSocket() {
         val handle = synchronized(stateLock) {
             native.also { native = null }
         } ?: return
-        handle.shutdown()
-        handle.close()
+        try {
+            handle.shutdown()
+        } catch (_: IllegalStateException) {
+            // Concurrent teardown already destroyed the UniFFI handle.
+        } finally {
+            handle.close()
+        }
     }
 
     override fun isClosed(): Boolean = closed.get()
@@ -146,10 +151,17 @@ class UnixServerSocket private constructor() : ServerSocket() {
     fun dupFileDescriptor(): ParcelFileDescriptor {
         if (closed.get()) throw SocketException("Socket is closed")
         val handle = native ?: throw SocketException("Socket is not bound")
-        return ParcelFileDescriptor.adoptFd(UnixSocket.mapUnixError { handle.dupFd() })
+        return ParcelFileDescriptor.adoptFd(callNative { handle.dupFd() })
     }
 
     override fun toString(): String = "UnixServerSocket[addr=$local, closed=${closed.get()}]"
+
+    private inline fun <T> callNative(block: () -> T): T = try {
+        UnixSocket.mapUnixError(block)
+    } catch (e: IllegalStateException) {
+        if (closed.get()) throw SocketException("Socket is closed").apply { initCause(e) }
+        throw e
+    }
 
     companion object {
         private const val DEFAULT_BACKLOG = 50

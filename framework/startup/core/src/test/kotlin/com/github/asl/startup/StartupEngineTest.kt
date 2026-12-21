@@ -8,12 +8,14 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -326,6 +328,78 @@ class StartupEngineTest {
         delay(25)
 
         firstJob.cancel(CancellationException("caller cancelled"))
+        assertEquals("attempt-2", secondDeferred.await())
+        assertEquals(2, starts.get())
+    }
+
+    @Test
+    fun internalWithTimeoutIsolatesFailureAndPreservesSingleFlightAndNoRetry() = runBlocking {
+        val attempts = AtomicInteger(0)
+        lateinit var internalTimeoutTask: TaskCompute<String>
+
+        val engine = TestEngineFixture.create("com.example.app") {
+            task("sibling") {
+                execute {
+                    delay(60)
+                    "healthy"
+                }
+            }
+            internalTimeoutTask = task(
+                name = "internal_timeout",
+                triggers = setOf("t1", "t2"),
+                failurePolicy = FailurePolicy.ISOLATE,
+                retryOnFailure = false,
+            ) {
+                execute {
+                    attempts.incrementAndGet()
+                    withTimeout(25) { delay(500) }
+                    "unreachable"
+                }
+            }
+        }
+
+        val first = engine.trigger("t1")
+        assertFalse(first.isAllSucceeded)
+        val firstRecord = first.tasks.single { it.name == "internal_timeout" }
+        assertEquals(TaskStatus.TIMED_OUT, firstRecord.status)
+        assertTrue(firstRecord.error is TaskTimeoutException)
+        assertTrue(firstRecord.error?.cause is TimeoutCancellationException)
+        assertEquals("healthy", engine.awaitTask<String>("sibling"))
+        assertEquals(1, attempts.get())
+
+        // With retryOnFailure = false, subsequent trigger and direct invoke reuse cached failure.
+        val second = engine.trigger("t2")
+        val secondRecord = second.tasks.single { it.name == "internal_timeout" }
+        assertEquals(TaskStatus.TIMED_OUT, secondRecord.status)
+        assertEquals(1, attempts.get())
+
+        try {
+            internalTimeoutTask.invoke()
+            fail("Expected cached TaskTimeoutException")
+        } catch (e: TaskTimeoutException) {
+            assertTrue(e.cause is TimeoutCancellationException)
+        }
+        assertEquals(1, attempts.get())
+    }
+
+    @Test
+    fun externalWithTimeoutStillRollsTaskBackToIdleForActiveWaiter() = runBlocking {
+        val starts = AtomicInteger(0)
+        val compute = TaskCompute("external_timeout") {
+            execute {
+                val attempt = starts.incrementAndGet()
+                delay(if (attempt == 1) 200 else 20)
+                "attempt-$attempt"
+            }
+        }
+
+        val firstOutcome = async(Dispatchers.Default) {
+            runCatching { withTimeout(50) { compute.invoke() } }.exceptionOrNull()
+        }
+        delay(20)
+        val secondDeferred = async(Dispatchers.Default) { compute.invoke().result }
+
+        assertTrue(firstOutcome.await() is TimeoutCancellationException)
         assertEquals("attempt-2", secondDeferred.await())
         assertEquals(2, starts.get())
     }

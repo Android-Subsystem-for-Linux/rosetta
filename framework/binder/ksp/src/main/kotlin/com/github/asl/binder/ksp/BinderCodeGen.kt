@@ -232,15 +232,6 @@ internal object BinderCodeGen {
         val body = CodeBlock.builder()
         body.beginControlFlow("%L ->", txConstName(method.name))
         body.addStatement("data.enforceInterface(DESCRIPTOR)")
-        if (method.kind == MethodKind.SUSPEND) {
-            body.addStatement("val header = readAsyncHeader(data)")
-            if (method.params.isNotEmpty()) {
-                body.beginControlFlow("dispatchAsyncRead(header)")
-            }
-        }
-        for ((idx, param) in method.params.withIndex()) {
-            body.add("val p%L = %L\n", idx, BinderParcelCodecGen.emitRead("data", param.type))
-        }
         val callArgs = method.params.indices.joinToString(", ") { "p$it" }
         val writeResult = if (method.returnType is UnitType) {
             CodeBlock.of("{ _, _ -> }")
@@ -263,6 +254,17 @@ internal object BinderCodeGen {
 
         when (method.kind) {
             MethodKind.SUSPEND -> {
+                body.addStatement("val header = readAsyncHeader(data)")
+                if (method.params.isNotEmpty()) {
+                    body.beginControlFlow("dispatchAsyncRead(header)")
+                }
+                for ((idx, param) in method.params.withIndex()) {
+                    body.add(
+                        "val p%L = %L\n",
+                        idx,
+                        BinderParcelCodecGen.emitRead("data", param.type),
+                    )
+                }
                 body.beginControlFlow("dispatchAsync(header, %L)", writeResult)
                 body.addStatement("impl.%L(%L)", method.name, callArgs)
                 body.endControlFlow()
@@ -273,12 +275,26 @@ internal object BinderCodeGen {
 
             MethodKind.SYNC -> {
                 body.beginControlFlow("dispatchSync(reply, %L)", writeResult)
+                for ((idx, param) in method.params.withIndex()) {
+                    body.add(
+                        "val p%L = %L\n",
+                        idx,
+                        BinderParcelCodecGen.emitRead("data", param.type),
+                    )
+                }
                 body.addStatement("impl.%L(%L)", method.name, callArgs)
                 body.endControlFlow()
             }
 
             MethodKind.ONEWAY -> {
                 body.beginControlFlow("dispatchOneway")
+                for ((idx, param) in method.params.withIndex()) {
+                    body.add(
+                        "val p%L = %L\n",
+                        idx,
+                        BinderParcelCodecGen.emitRead("data", param.type),
+                    )
+                }
                 body.addStatement("impl.%L(%L)", method.name, callArgs)
                 body.endControlFlow()
             }

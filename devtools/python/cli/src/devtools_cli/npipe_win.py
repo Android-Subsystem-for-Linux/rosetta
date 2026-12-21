@@ -34,6 +34,7 @@ STATUS_PIPE_DISCONNECTED = 0xC00000B0
 STATUS_PIPE_CLOSING = 0xC00000B1
 STATUS_CANCELLED = 0xC0000120
 STATUS_PIPE_BROKEN = 0xC000014B
+_UNSET_STATUS = 0xFFFFFFFF
 
 _EOF_STATUSES = frozenset(
     {
@@ -275,6 +276,7 @@ class NamedPipeConn:
             try:
                 buf = ctypes.create_string_buffer(cap)
                 ov = OVERLAPPED()
+                ov.Internal = _UNSET_STATUS
                 ov.hEvent = ctypes.c_void_p(io_event)
                 got = ctypes.c_uint32(0)
                 ok = int(
@@ -303,9 +305,9 @@ class NamedPipeConn:
                         return b""
                     raise OSError(f"Named pipe ReadFile failed: NTSTATUS=0x{status:08x}")
 
-                if status == STATUS_BUFFER_OVERFLOW:
+                if status in (STATUS_SUCCESS, STATUS_BUFFER_OVERFLOW):
                     count = int(got.value) if got.value else int(ov.InternalHigh)
-                    return bytes(buf.raw[:count])
+                    return bytes(buf.raw[:count]) if count > 0 else b""
                 if status in _EOF_STATUSES or status == STATUS_CANCELLED:
                     return b""
                 raise OSError(f"Named pipe ReadFile failed: NTSTATUS=0x{status:08x}")
@@ -361,6 +363,7 @@ class NamedPipeConn:
                 else ctypes.create_string_buffer(1)
             )
             ov = OVERLAPPED()
+            ov.Internal = _UNSET_STATUS
             ov.hEvent = ctypes.c_void_p(io_event)
             written = ctypes.c_uint32(0)
             ok = int(
@@ -526,6 +529,7 @@ class NamedPipeServer:
 
             try:
                 ov = OVERLAPPED()
+                ov.Internal = _UNSET_STATUS
                 ov.hEvent = ctypes.c_void_p(io_event)
                 ok = int(self._api.connect_named_pipe(ctypes.c_void_p(handle), ctypes.byref(ov)))
                 if ok == 0:

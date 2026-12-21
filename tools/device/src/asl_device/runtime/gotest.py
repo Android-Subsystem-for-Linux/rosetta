@@ -84,4 +84,4 @@ def run_go_tests(ctx: DeviceContext, *, run_filter: str, as_root: bool) -> None:
             else:
                 print(f"FAIL {target} (exit {code}); see {name}.log")
                 failed += 1
-    check_exit_code(failed)
+    check_exit_code(1 if failed else 0)

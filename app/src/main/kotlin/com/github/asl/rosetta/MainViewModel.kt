@@ -98,13 +98,13 @@ class MainViewModel @Inject constructor(
         val newlyGranted = permissionMutex.withLock {
             if (autoOfferEvaluated) return
             val newlyGranted = refreshPermissionsLocked(activity)
-            autoOfferEvaluated = true
             if (!_permissionsDialogVisible.value) {
                 val acknowledged = appPreferences.acknowledgedPermissionIds()
                 if (permissionTracker.shouldAutoOpen(_permissionItems.value, acknowledged)) {
                     _permissionsDialogVisible.value = true
                 }
             }
+            autoOfferEvaluated = true
             newlyGranted
         }
         notifyNewlyGranted(activity, newlyGranted)

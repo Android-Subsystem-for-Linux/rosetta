@@ -78,8 +78,9 @@ class DisplayTransitionHost @Inject constructor(
                     oled = oled,
                     insets = bars.currentInsets(),
                 )
-                enterOverlay?.dispose()
+                val previous = enterOverlay
                 enterOverlay = overlay
+                previous?.dispose()
                 // Wait two vsyncs so SurfaceFlinger latches the opaque Dashboard cover before
                 // hiding system bars and revealing the Display surface underneath.
                 withFrameNanos { }
@@ -89,8 +90,9 @@ class DisplayTransitionHost @Inject constructor(
                 onCommitOpen()
             } finally {
                 if (!committed && state is State.Entering) {
-                    enterOverlay?.dispose()
+                    val previous = enterOverlay
                     enterOverlay = null
+                    previous?.dispose()
                     state = State.Idle
                 }
             }
@@ -122,8 +124,9 @@ class DisplayTransitionHost @Inject constructor(
         if (state is State.Exiting) return
         transitionJob?.cancel()
         transitionJob = null
-        enterOverlay?.dispose()
+        val previous = enterOverlay
         enterOverlay = null
+        previous?.dispose()
         state = State.Exiting
         onPrepareExit()
         transitionJob = activity.lifecycleScope.launch(AndroidUiDispatcher.Main) {
@@ -141,8 +144,9 @@ class DisplayTransitionHost @Inject constructor(
     fun dispose() {
         transitionJob?.cancel()
         transitionJob = null
-        enterOverlay?.dispose()
+        val previous = enterOverlay
         enterOverlay = null
+        previous?.dispose()
         state = State.Idle
     }
 

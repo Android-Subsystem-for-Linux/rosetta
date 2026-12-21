@@ -113,6 +113,7 @@ def _check_docs_and_agents(
     rules: dict[str, Any],
     all_dirs: set[str],
     all_files: list[str],
+    symlink_targets: dict[str, str],
     extra_manifest: dict[str, str],
     extra_repo_dir: Path,
     errors: list[str],
@@ -140,6 +141,14 @@ def _check_docs_and_agents(
         sibling = str(Path(sf).parent / agents_name) if "/" in sf else agents_name
         if sibling not in file_set:
             errors.append(f"'{sf}' has no matching '{sibling}'")
+        if sf not in symlink_targets:
+            errors.append(f"'{sf}' is missing symlink target metadata")
+        else:
+            target = symlink_targets[sf]
+            if not target:
+                errors.append(f"'{sf}' is a dangling symlink (expected '{agents_name}')")
+            elif target != sibling:
+                errors.append(f"'{sf}' must be a symlink pointing to '{sibling}', got '{target}'")
 
     rel_to_staged = {rel: extra_repo_dir / staged for staged, rel in extra_manifest.items()}
     root_agents_path = rel_to_staged.get(agents_name)
@@ -331,11 +340,14 @@ def main(argv: list[str]) -> int:
     top_dirs: list[str] = layout["top_dirs"]
     all_dirs: list[str] = layout["dirs"]
     all_files: list[str] = layout["files"]
+    symlink_targets: dict[str, str] = layout.get("symlink_targets", {})
 
     errors: list[str] = []
     _check_top_and_lang_dirs(rules, top_dirs, all_dirs, errors)
     _check_source_placement(rules, all_files, errors)
-    _check_docs_and_agents(rules, set(all_dirs), all_files, extra_manifest, extra_repo_dir, errors)
+    _check_docs_and_agents(
+        rules, set(all_dirs), all_files, symlink_targets, extra_manifest, extra_repo_dir, errors
+    )
     bazel_packages = _check_starlark_dag_and_docs_refs(
         rules, starlark_manifest, starlark_repo_dir, errors
     )

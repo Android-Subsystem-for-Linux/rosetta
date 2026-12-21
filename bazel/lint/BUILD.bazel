@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
 load(":mypy.bzl", "mypy_test")
@@ -191,8 +191,24 @@ golangci_lint_test(
     ],
 )
 
+py_library(
+    name = "lint_scripts_lib",
+    srcs = [
+        "no_duplicate_deps.py",
+        "repo_layout_test.py",
+    ],
+)
+
+py_test(
+    name = "lint_scripts_test",
+    size = "small",
+    srcs = ["lint_scripts_test.py"],
+    deps = [":lint_scripts_lib"],
+)
+
 _PY_SCRIPT_TARGETS = [
     ":format.py",
+    ":lint_scripts_test.py",
     ":no_duplicate_deps.py",
     ":no_handwritten_c_ffi.py",
     ":repo_layout_test.py",

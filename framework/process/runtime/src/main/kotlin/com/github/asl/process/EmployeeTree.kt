@@ -139,26 +139,69 @@ class EmployeeTree(
         var retry = false
         try {
             delay(delay)
-            if (closed) return
-            val existing = store.named(trade.value)
-            if (existing != null) {
-                if (existing.state != ProcessState.DEAD) return
-                // A dead holder keeps the name reserved; releasing it lets the persistent trade start.
-                store.retire(existing.id)
+            if (!closed && preparePersistentSpawn(trade) { retry = true }) {
+                mutex.withLock { started[trade] = TimeSource.Monotonic.markNow() }
+                runCatching { spawn(EmployeeRequest(trade, arguments, trade.value), null) }
+                    .onFailure { error ->
+                        currentCoroutineContext().ensureActive()
+                        Log.e(TAG, "Persistent trade ${trade.value} failed to start", error)
+                        restarted(trade)
+                        retry = true
+                    }
             }
-            mutex.withLock { started[trade] = TimeSource.Monotonic.markNow() }
-            runCatching { spawn(EmployeeRequest(trade, arguments, trade.value), null) }
-                .onFailure { error ->
-                    currentCoroutineContext().ensureActive()
-                    Log.e(TAG, "Persistent trade ${trade.value} failed to start", error)
-                    restarted(trade)
-                    retry = true
-                }
         } finally {
             withContext(NonCancellable) { mutex.withLock { keeping.remove(trade) } }
         }
         if (retry && !closed) {
             scope.launch { keep(trade, arguments) }
+        }
+    }
+
+    private suspend fun preparePersistentSpawn(
+        trade: TradeKey,
+        scheduleRetry: () -> Unit,
+    ): Boolean {
+        val existing = store.named(trade.value) ?: return true
+        return when (existing.state) {
+            ProcessState.READY, ProcessState.STARTING -> false
+
+            ProcessState.DEAD -> {
+                // A dead holder keeps the name reserved; releasing it lets the persistent
+                // trade start.
+                store.retire(existing.id)
+                true
+            }
+
+            ProcessState.STOPPING -> {
+                val stopped = runCatching { stop(existing.id) }
+                    .onFailure { error ->
+                        currentCoroutineContext().ensureActive()
+                        Log.e(
+                            TAG,
+                            "Waiting for stopping persistent trade ${trade.value} failed",
+                            error,
+                        )
+                        restarted(trade)
+                        scheduleRetry()
+                    }
+                    .isSuccess
+                if (!stopped || closed) return false
+                val remaining = store.named(trade.value) ?: return true
+                when (remaining.state) {
+                    ProcessState.DEAD -> {
+                        store.retire(remaining.id)
+                        true
+                    }
+
+                    ProcessState.STOPPING -> {
+                        restarted(trade)
+                        scheduleRetry()
+                        false
+                    }
+
+                    ProcessState.READY, ProcessState.STARTING -> false
+                }
+            }
         }
     }
 
@@ -257,7 +300,18 @@ class EmployeeTree(
         val children = store.children(id)
         if (children.isNotEmpty()) {
             coroutineScope {
-                children.map { child -> async { stop(child.id) } }.awaitAll()
+                children.map { child ->
+                    async {
+                        runCatching { stop(child.id) }.onFailure { error ->
+                            currentCoroutineContext().ensureActive()
+                            Log.w(
+                                TAG,
+                                "Stopping child ${child.id.value} of ${id.value} failed",
+                                error,
+                            )
+                        }
+                    }
+                }.awaitAll()
             }
         }
         if (alive) {
@@ -274,7 +328,18 @@ class EmployeeTree(
         val children = store.children(id)
         if (children.isNotEmpty()) {
             coroutineScope {
-                children.map { child -> async { stop(child.id) } }.awaitAll()
+                children.map { child ->
+                    async {
+                        runCatching { stop(child.id) }.onFailure { error ->
+                            currentCoroutineContext().ensureActive()
+                            Log.w(
+                                TAG,
+                                "Stopping child ${child.id.value} of ${id.value} failed",
+                                error,
+                            )
+                        }
+                    }
+                }.awaitAll()
             }
         }
         val requested = mutex.withLock { reaping.remove(id) }

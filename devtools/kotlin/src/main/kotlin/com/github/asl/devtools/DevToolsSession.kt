@@ -2,6 +2,7 @@ package com.github.asl.devtools
 
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -28,6 +29,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.Buffer
 import java.nio.ByteBuffer
+import java.nio.channels.ClosedChannelException
 import java.nio.channels.FileChannel
 import java.nio.channels.ReadableByteChannel
 import java.util.concurrent.atomic.AtomicBoolean
@@ -261,7 +263,29 @@ internal class DevToolsSession(
             FileOutputStream(fd).use { sink ->
                 coroutineScope {
                     val sender = launch {
-                        relayInput(sink.channel) { Os.shutdown(fd, OsConstants.SHUT_WR) }
+                        try {
+                            relayInput(sink.channel) {
+                                try {
+                                    Os.shutdown(fd, OsConstants.SHUT_WR)
+                                } catch (error: ErrnoException) {
+                                    if (!isPeerClosedWrite(error)) throw error
+                                }
+                            }
+                        } catch (error: IOException) {
+                            currentCoroutineContext().ensureActive()
+                            if (isPeerClosedWrite(error)) {
+                                stopInput()
+                            } else {
+                                throw error
+                            }
+                        } catch (error: ErrnoException) {
+                            currentCoroutineContext().ensureActive()
+                            if (isPeerClosedWrite(error)) {
+                                stopInput()
+                            } else {
+                                throw error
+                            }
+                        }
                     }
                     try {
                         relayOutput(source.channel, false)
@@ -276,6 +300,19 @@ internal class DevToolsSession(
             }
         }
     }
+
+    private fun isPeerClosedWrite(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.any { cause ->
+            cause is ClosedChannelException ||
+                (
+                    cause is ErrnoException &&
+                        (
+                            cause.errno == OsConstants.EPIPE ||
+                                cause.errno == OsConstants.ECONNRESET ||
+                                cause.errno == OsConstants.ENOTCONN
+                            )
+                    )
+        }
 
     private suspend fun awaitSocketClose(fd: FileDescriptor) {
         try {

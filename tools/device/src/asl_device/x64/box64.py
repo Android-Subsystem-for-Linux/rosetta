@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -158,11 +159,12 @@ def run_box64_tests(
         check_exit_code(1)
 
 
-def _stage_box64(
+@contextmanager
+def _staged_box64(
     ctx: DeviceContext,
     tests: Sequence[Box64Test],
     data_files: Mapping[str, str],
-) -> tuple[str, str]:
+) -> Iterator[tuple[str, str]]:
     adb = ctx.new_adb()
     try:
         home = adb.run_as(APP_PACKAGE, "pwd")
@@ -177,25 +179,34 @@ def _stage_box64(
     archive = os.path.join(ctx.report, "inputs.tar")
     write_tar_file(archive, uid, gid, lambda b: b.add_mapped_files("box64", staged))
     remote = f"/data/local/tmp/{run_id}.tar"
+    staging_created = False
     try:
-        adb.output("push", archive, remote)
         try:
-            dirs = [
-                f"{private}/{d}"
-                for d in ("build", "proc", "sys", "dev", "tmp", "var/cache", "home")
-            ]
-            adb.run_as(APP_PACKAGE, "mkdir", "-p", *dirs)
-            adb.run_as(APP_PACKAGE, "tar", "xf", remote, "-C", private)
-        finally:
+            adb.output("push", archive, remote)
             try:
-                adb.output("shell", "rm", "-f", remote)
+                dirs = [
+                    f"{private}/{d}"
+                    for d in ("build", "proc", "sys", "dev", "tmp", "var/cache", "home")
+                ]
+                adb.run_as(APP_PACKAGE, "mkdir", "-p", *dirs)
+                staging_created = True
+                adb.run_as(APP_PACKAGE, "tar", "xf", remote, "-C", private)
+            finally:
+                try:
+                    adb.output("shell", "rm", "-f", remote)
+                except Exception:
+                    pass
+        finally:
+            if os.path.exists(archive):
+                os.remove(archive)
+        adb.start_main_activity()
+        yield root, run_id
+    finally:
+        if staging_created:
+            try:
+                adb.run_as(APP_PACKAGE, "rm", "-rf", private)
             except Exception:
                 pass
-    finally:
-        if os.path.exists(archive):
-            os.remove(archive)
-    adb.start_main_activity()
-    return root, run_id
 
 
 def _execute_box64_runsc(
@@ -272,8 +283,8 @@ def run_box64(ctx: DeviceContext, *, list_only: bool) -> None:
         return
     if not ctx.serial:
         raise ValueError("--serial is required: runsc connects to that device")
-    root, run_id = _stage_box64(ctx, tests, data_files)
-    _execute_box64_runsc(ctx, root, run_id, tests, data_files)
+    with _staged_box64(ctx, tests, data_files) as (root, run_id):
+        _execute_box64_runsc(ctx, root, run_id, tests, data_files)
 
 
 def run_box64_suite(

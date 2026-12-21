@@ -45,7 +45,7 @@ internal class DisplayTransitionOverlay(
     private val oled: Boolean,
     private val insets: Insets,
 ) {
-    private val imageBitmap = picture?.asImageBitmap()
+    private var imageBitmap by mutableStateOf(picture?.asImageBitmap())
     private val capsuleState = DashboardStatusCapsule.State(
         statusLabel = context.getString(R.string.display_connecting),
         busy = true,
@@ -115,7 +115,10 @@ internal class DisplayTransitionOverlay(
         statusDelayJob = null
         capsuleEnterJob = null
         animateJob = null
-        picture?.recycle()
+        // Drop strong references without calling Bitmap.recycle() so HWUI/Compose RenderNodes
+        // still rasterizing the final frame never touch a recycled SkBitmap; ART's
+        // NativeAllocationRegistry reclaims the pixel buffer once detached.
+        imageBitmap = null
         picture = null
     }
 
@@ -142,7 +145,7 @@ internal class DisplayTransitionOverlay(
                         },
                 ) {
                     val bmp = imageBitmap
-                    if (bmp != null && picture?.isRecycled == false) {
+                    if (bmp != null) {
                         drawImage(
                             image = bmp,
                             dstSize = IntSize(size.width.toInt(), size.height.toInt()),
@@ -199,8 +202,8 @@ internal class DisplayTransitionOverlay(
 
     private fun finish(onFinished: () -> Unit) {
         animateJob = null
-        dispose()
         onFinished()
+        dispose()
     }
 
     private companion object {

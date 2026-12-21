@@ -66,7 +66,7 @@ def _extract_dep_names(entries: object) -> list[str]:
 def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
     data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = data.get("package", [])
-    by_name: dict[str, dict[str, object]] = {}
+    by_name: dict[str, list[dict[str, object]]] = {}
     local_pkgs: list[dict[str, object]] = []
 
     for pkg in packages:
@@ -74,7 +74,7 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
             continue
         raw_name = str(pkg.get("name", ""))
         norm = _norm_py_name(raw_name)
-        by_name[norm] = pkg
+        by_name.setdefault(norm, []).append(pkg)
         if norm in BANNED_PYTHON_PACKAGES:
             errors.append(
                 f"{lock_path}: contains banned duplicate protobuf/buf/native package '{raw_name}'"
@@ -106,27 +106,30 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         if cur in seen:
             continue
         seen.add(cur)
-        pkg = by_name.get(cur)
-        if pkg is None:
+        pkgs = by_name.get(cur)
+        if not pkgs:
             errors.append(f"{lock_path}: dependency '{cur}' missing from lockfile")
             continue
-        if not _is_local_source(pkg.get("source")):
-            wheels = pkg.get("wheels", [])
-            wheel_urls = [
-                str(w.get("url", ""))
-                for w in (wheels if isinstance(wheels, list) else [])
-                if isinstance(w, dict)
-            ]
-            if not any(
-                u.endswith("-py3-none-any.whl") or u.endswith("-py2.py3-none-any.whl")
-                for u in wheel_urls
-            ):
-                errors.append(
-                    f"{lock_path}: cosmo-python closure package '{cur}' has no pure-Python py3-none-any.whl"
-                )
-        for nxt in _extract_dep_names(pkg.get("dependencies")):
-            if nxt not in seen:
-                queue.append(nxt)
+        for pkg in pkgs:
+            if not _is_local_source(pkg.get("source")):
+                wheels = pkg.get("wheels", [])
+                wheel_urls = [
+                    str(w.get("url", ""))
+                    for w in (wheels if isinstance(wheels, list) else [])
+                    if isinstance(w, dict)
+                ]
+                if not any(
+                    u.endswith("-py3-none-any.whl") or u.endswith("-py2.py3-none-any.whl")
+                    for u in wheel_urls
+                ):
+                    ver = pkg.get("version")
+                    label = f"{cur}=={ver}" if ver else cur
+                    errors.append(
+                        f"{lock_path}: cosmo-python closure package '{label}' has no pure-Python py3-none-any.whl"
+                    )
+            for nxt in _extract_dep_names(pkg.get("dependencies")):
+                if nxt not in seen:
+                    queue.append(nxt)
 
 
 def _str_arg(call: ast.Call, pos: int, kw: str) -> str | None:
@@ -135,7 +138,7 @@ def _str_arg(call: ast.Call, pos: int, kw: str) -> str | None:
             if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
                 return keyword.value.value
             return None
-    if pos < len(call.args):
+    if 0 <= pos < len(call.args):
         arg = call.args[pos]
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
             return arg.value
