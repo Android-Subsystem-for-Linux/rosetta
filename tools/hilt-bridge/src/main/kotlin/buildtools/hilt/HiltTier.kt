@@ -59,6 +59,22 @@ enum class HiltTier(
     ),
     ;
 
+    fun parent(): HiltTier? = when (this) {
+        SINGLETON -> null
+        ACTIVITY_RETAINED, SERVICE -> SINGLETON
+        ACTIVITY, VIEW_MODEL -> ACTIVITY_RETAINED
+        FRAGMENT, VIEW -> ACTIVITY
+        VIEW_WITH_FRAGMENT -> FRAGMENT
+    }
+
+    fun ancestorChain(): List<HiltTier> = buildList {
+        var cur: HiltTier? = this@HiltTier
+        while (cur != null) {
+            add(cur)
+            cur = cur.parent()
+        }
+    }
+
     fun componentClassName(packageName: String, bridgeName: String): ClassName =
         ClassName.get(packageName, "$bridgeName$componentSuffix")
 

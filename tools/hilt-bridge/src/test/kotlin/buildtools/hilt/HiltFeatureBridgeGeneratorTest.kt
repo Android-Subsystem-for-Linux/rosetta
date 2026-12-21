@@ -191,12 +191,22 @@ class HiltFeatureBridgeGeneratorTest {
             assertFalse("test/split/generated/SampleViewC.java" in sources)
             assertFalse("test/split/generated/SampleViewWithFragmentC.java" in sources)
 
-            // ViewModelC and ActivityRetainedC are emitted.
-            assertNotNull(sources["test/split/generated/SampleActivityRetainedC.java"])
-            assertNotNull(sources["test/split/generated/SampleViewModelC.java"])
+            // ViewModelC and ActivityRetainedC reuse standard Hilt interfaces and wrapper modules.
+            val retainedSrc = requireNotNull(
+                sources["test/split/generated/SampleActivityRetainedC.java"],
+            )
+            assertTrue(
+                retainedSrc.contains(
+                    "HiltWrapper_DefaultViewModelFactories_RetainedActivityModule",
+                ),
+            )
+            val vmSrc = requireNotNull(sources["test/split/generated/SampleViewModelC.java"])
+            assertTrue(vmSrc.contains("HiltWrapper_HiltViewModelFactory_ViewModelModule"))
+            assertTrue(vmSrc.contains("ViewModelFactoriesEntryPoint"))
+            assertTrue(vmSrc.contains("ViewModelComponentBuilder"))
 
             // Contributor checks ChildSplitActivity BEFORE BaseSplitActivity (subclass first!)
-            // and includes lifecycle-bound eviction + ViewModel factory logic.
+            // and delegates ViewModel creation to HiltViewModelFactory.
             val contribSrc = requireNotNull(
                 sources["test/split/generated/SampleHiltContributor.java"],
             )
@@ -208,8 +218,7 @@ class HiltFeatureBridgeGeneratorTest {
             )
             assertTrue(contribSrc.contains("addOnClearedListener"))
             assertTrue(contribSrc.contains("Lifecycle.Event.ON_DESTROY"))
-            assertTrue(contribSrc.contains("CREATION_CALLBACK_KEY"))
-            assertTrue(contribSrc.contains("(Closeable) lifecycle::dispatchOnCleared"))
+            assertTrue(contribSrc.contains("new HiltViewModelFactory("))
         } finally {
             workDir.toFile().deleteRecursively()
         }

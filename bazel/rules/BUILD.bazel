@@ -39,10 +39,12 @@ config_setting(
 )
 
 exports_files([
+    "aab_audit.py",
     "aar_prefab.bzl",
     "aidl.bzl",
     "aidl_codegen.py",
     "android_lint.bzl",
+    "apk_audit.bzl",
     "apk_audit.py",
     "apk_pack.bzl",
     "binary_toolchain.bzl",

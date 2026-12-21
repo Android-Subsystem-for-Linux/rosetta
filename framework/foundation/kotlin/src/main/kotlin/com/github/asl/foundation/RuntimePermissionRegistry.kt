@@ -7,10 +7,7 @@ import android.content.Context
  * Split APKs, automatically reloading whenever the installed split fingerprint changes.
  */
 class RuntimePermissionRegistry private constructor(
-    private val fingerprintProvider: (() -> String)?,
-    private val loader: (() -> Iterable<RuntimePermission>)?,
-    initialFingerprint: String,
-    initialPermissions: Iterable<RuntimePermission>,
+    private val cache: SplitServiceCache<List<RuntimePermission>>,
 ) {
     /** Live Android grant snapshot for one applicable [RuntimePermission] capability. */
     data class Entry(
@@ -26,74 +23,39 @@ class RuntimePermissionRegistry private constructor(
             get() = requiredPermissions.filterTo(LinkedHashSet()) { it !in missingPermissions }
     }
 
-    private data class Snapshot(val fingerprint: String, val ordered: List<RuntimePermission>)
-
-    private val lock = Any()
-
-    @Volatile
-    private var snapshot = Snapshot(initialFingerprint, normalize(initialPermissions))
-
     constructor(permissions: Iterable<RuntimePermission>) : this(
-        fingerprintProvider = null,
-        loader = null,
-        initialFingerprint = "",
-        initialPermissions = permissions,
+        SplitServiceCache.static(normalize(permissions)),
     )
 
     internal constructor(
         fingerprintProvider: () -> String,
         loader: () -> Iterable<RuntimePermission>,
     ) : this(
-        fingerprintProvider = fingerprintProvider,
-        loader = loader,
-        initialFingerprint = fingerprintProvider(),
-        initialPermissions = loader(),
+        SplitServiceCache.dynamic(
+            inMemoryFingerprint = fingerprintProvider,
+            loader = { normalize(loader()) },
+        ),
     )
 
     /**
      * Evaluates live Android grant state for every applicable permission on the current device and
      * API level, preserving deterministic `(order, id)` ordering.
      */
-    fun inspect(context: Context): List<Entry> = currentOrdered().mapNotNull { permission ->
-        if (!permission.isApplicable(context)) return@mapNotNull null
-        val required = permission.requiredPermissions(context).distinct()
+    fun inspect(context: Context): List<Entry> = cache.get(checkLive = true).mapNotNull { perm ->
+        if (!perm.isApplicable(context)) return@mapNotNull null
+        val required = perm.requiredPermissions(context).distinct()
         if (required.isEmpty()) return@mapNotNull null
         val requiredSet = required.toSet()
-        val missing = permission.missingPermissions(context)
+        val missing = perm.missingPermissions(context)
             .filter { it in requiredSet }
             .distinct()
-        Entry(
-            permission = permission,
-            requiredPermissions = required,
-            missingPermissions = missing,
-        )
-    }
-
-    private fun currentOrdered(): List<RuntimePermission> {
-        val fpProvider = fingerprintProvider ?: return snapshot.ordered
-        val reload = loader ?: return snapshot.ordered
-        val live = fpProvider()
-        val current = snapshot
-        if (current.fingerprint == live) return current.ordered
-        return synchronized(lock) {
-            val latest = snapshot
-            if (latest.fingerprint == live) {
-                latest.ordered
-            } else {
-                val updated = Snapshot(live, normalize(reload()))
-                snapshot = updated
-                updated.ordered
-            }
-        }
+        Entry(permission = perm, requiredPermissions = required, missingPermissions = missing)
     }
 
     companion object {
-        fun discover(context: Context): RuntimePermissionRegistry {
-            val appContext = context.applicationContext ?: context
-            val fingerprint = { ApkServiceLoader.splitFingerprint(appContext) }
-            val loader = { ApkServiceLoader.load(appContext, RuntimePermission::class.java) }
-            return RuntimePermissionRegistry(fingerprint, loader)
-        }
+        fun discover(context: Context): RuntimePermissionRegistry = RuntimePermissionRegistry(
+            SplitServiceCache.discover(context, RuntimePermission::class.java, ::normalize),
+        )
 
         private fun normalize(permissions: Iterable<RuntimePermission>): List<RuntimePermission> =
             buildList {

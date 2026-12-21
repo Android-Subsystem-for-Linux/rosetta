@@ -1,4 +1,4 @@
-package com.github.asl.parcel.hosted
+package com.github.asl.sys.core
 
 /**
  * Thrown when a caller requests an optional feature whose Split APK is not currently installed.

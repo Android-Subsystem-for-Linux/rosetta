@@ -1,9 +1,8 @@
 package buildtools.apk
 
+import buildtools.apk.ApkZipSupport.EntryData
 import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
-import com.android.apksig.ApkSigner
-import com.android.apksig.KeyConfig
 import com.android.tools.profgen.Apk
 import com.android.tools.profgen.ArtProfile
 import com.android.tools.profgen.ArtProfileSerializer
@@ -11,16 +10,12 @@ import com.android.tools.profgen.Diagnostics
 import com.android.tools.profgen.HumanReadableProfile
 import com.android.tools.profgen.ObfuscationMap
 import com.android.tools.profgen.save
-import java.io.BufferedOutputStream
-import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.TreeMap
-import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 
 /**
  * Deterministic APK assembler enforcing:
@@ -31,18 +26,12 @@ import java.util.zip.ZipOutputStream
  *  5. APK Signature Scheme v2/v3 via apksig preserving 16 KB alignment
  */
 object ApkPackerMain {
-    private class EntryData(val bytes: ByteArray, val stored: Boolean)
-
     private data class CliConfig(
         val baseApk: Path,
         val dexZip: Path?,
         val baselineProf: Path?,
         val zipalignBin: Path,
-        val keystore: Path,
-        val storePass: String,
-        val keyAlias: String,
-        val keyPass: String,
-        val minSdk: Int,
+        val signing: ApkZipSupport.SigningConfig,
         val outApk: Path,
         val resourceJars: List<Path>,
         val abiFilters: Set<String>,
@@ -56,13 +45,18 @@ object ApkPackerMain {
     fun main(rawArgs: Array<String>) {
         val cfg = parseArgs(rawArgs)
         val entries = TreeMap<String, EntryData>()
-        val services = TreeMap<String, LinkedHashSet<String>>()
+        val services = TreeMap<String, MutableSet<String>>()
         val replaceDex = cfg.dexZip != null
 
         ingestBaseApk(cfg.baseApk, replaceDex, cfg.abiFilters, entries, services)
         cfg.dexZip?.let { ingestDexZip(it, entries) }
         mergeServices(cfg.resourceJars, services, entries)
-        ingestAssets(cfg.storedAssets, cfg.compressedAssets, cfg.storedAssetDirs, entries)
+        ApkZipSupport.ingestAssets(
+            cfg.storedAssets,
+            cfg.compressedAssets,
+            cfg.storedAssetDirs,
+            entries,
+        )
         ingestNativeLibs(cfg.nativeLibs, entries)
 
         val workDir = Files.createTempDirectory("apk-packer-")
@@ -71,10 +65,10 @@ object ApkPackerMain {
                 compileBaselineProfile(prof, cfg.dexZip ?: cfg.baseApk, workDir, entries)
             }
             val unaligned = workDir.resolve("unaligned.apk")
-            writeDeterministicZip(entries, unaligned)
+            ApkZipSupport.writeDeterministicZip(entries, unaligned)
             val aligned = workDir.resolve("aligned.apk")
-            runZipAlign(cfg.zipalignBin, unaligned, aligned)
-            signApk(aligned, cfg)
+            ApkZipSupport.runZipAlign(cfg.zipalignBin, unaligned, aligned)
+            ApkZipSupport.signApk(aligned, cfg.outApk, cfg.signing)
         } finally {
             workDir.toFile().deleteRecursively()
         }
@@ -87,11 +81,13 @@ object ApkPackerMain {
             dexZip = parser.path("--dex-zip"),
             baselineProf = parser.path("--baseline-prof"),
             zipalignBin = parser.requirePath("--zipalign"),
-            keystore = parser.requirePath("--keystore"),
-            storePass = parser.string("--store-pass", "android"),
-            keyAlias = parser.string("--key-alias", "androiddebugkey"),
-            keyPass = parser.string("--key-pass", "android"),
-            minSdk = parser.int("--min-sdk", 29),
+            signing = ApkZipSupport.SigningConfig(
+                keystore = parser.requirePath("--keystore"),
+                storePass = parser.string("--store-pass", "android"),
+                keyAlias = parser.string("--key-alias", "androiddebugkey"),
+                keyPass = parser.string("--key-pass", "android"),
+                minSdk = parser.int("--min-sdk", 29),
+            ),
             outApk = parser.requirePath("--out-apk"),
             resourceJars = parser.paths("--resource-jar"),
             abiFilters = parser.strings("--abi-filter").toCollection(LinkedHashSet()),
@@ -109,7 +105,7 @@ object ApkPackerMain {
         replaceDex: Boolean,
         abiFilters: Set<String>,
         entries: TreeMap<String, EntryData>,
-        services: TreeMap<String, LinkedHashSet<String>>,
+        services: TreeMap<String, MutableSet<String>>,
     ) {
         ZipFile(baseApk.toFile()).use { zf ->
             for (ze in zf.entries().asIterator()) {
@@ -128,7 +124,7 @@ object ApkPackerMain {
                 if (isDex && replaceDex) continue
                 val data = zf.getInputStream(ze).use { it.readAllBytes() }
                 if (name.startsWith("META-INF/services/")) {
-                    addServiceLines(services, name, data)
+                    ApkZipSupport.addServiceLines(services, name, data)
                     continue
                 }
                 val stored = isDex ||
@@ -153,7 +149,7 @@ object ApkPackerMain {
 
     private fun mergeServices(
         resourceJars: List<Path>,
-        services: TreeMap<String, LinkedHashSet<String>>,
+        services: TreeMap<String, MutableSet<String>>,
         entries: TreeMap<String, EntryData>,
     ) {
         for (jar in resourceJars) {
@@ -164,12 +160,10 @@ object ApkPackerMain {
                         name.startsWith("META-INF/services/") &&
                         name.length > "META-INF/services/".length
                     ) {
-                        addServiceLines(
+                        ApkZipSupport.addServiceLines(
                             services,
                             name,
-                            zf.getInputStream(ze).use {
-                                it.readAllBytes()
-                            },
+                            zf.getInputStream(ze).use { it.readAllBytes() },
                         )
                     }
                 }
@@ -178,36 +172,6 @@ object ApkPackerMain {
         for ((name, lines) in services) {
             val content = lines.sorted().joinToString("\n", postfix = "\n")
             entries[name] = EntryData(content.toByteArray(StandardCharsets.UTF_8), false)
-        }
-    }
-
-    private fun ingestAssets(
-        storedAssets: Map<String, Path>,
-        compressedAssets: Map<String, Path>,
-        storedAssetDirs: List<Pair<String, Path>>,
-        entries: TreeMap<String, EntryData>,
-    ) {
-        for ((rel, path) in storedAssets) {
-            val zipPath = if (rel.startsWith("assets/")) rel else "assets/$rel"
-            entries[zipPath] = EntryData(Files.readAllBytes(path), true)
-        }
-        for ((rel, path) in compressedAssets) {
-            val zipPath = if (rel.startsWith("assets/")) rel else "assets/$rel"
-            entries[zipPath] = EntryData(Files.readAllBytes(path), false)
-        }
-        for ((rawPrefix, dir) in storedAssetDirs) {
-            val prefix = rawPrefix.trim('/')
-            val files = Files.walk(dir).use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .sorted(compareBy { dir.relativize(it).toString().replace('\\', '/') })
-                    .toList()
-            }
-            for (f in files) {
-                val rel = dir.relativize(f).toString().replace('\\', '/')
-                val full = if (prefix.isEmpty()) rel else "$prefix/$rel"
-                val zipPath = if (full.startsWith("assets/")) full else "assets/$full"
-                entries[zipPath] = EntryData(Files.readAllBytes(f), true)
-            }
         }
     }
 
@@ -230,83 +194,15 @@ object ApkPackerMain {
         val hrp = requireNotNull(
             HumanReadableProfile(
                 baselineProf.toFile(),
-                Diagnostics { err ->
-                    System.err.println("profgen: $err")
-                },
+                Diagnostics { err -> System.err.println("profgen: $err") },
             ),
         ) { "Failed to parse baseline profile: $baselineProf" }
-        val profApk = Apk(dexSource.toFile(), "base.apk")
-        val profile = ArtProfile(hrp, ObfuscationMap.Empty, profApk)
+        val profile = ArtProfile(hrp, ObfuscationMap.Empty, Apk(dexSource.toFile(), "base.apk"))
         val profOut = workDir.resolve("baseline.prof")
         val profmOut = workDir.resolve("baseline.profm")
         profile.save(profOut.toFile(), ArtProfileSerializer.V0_1_5_S)
         profile.save(profmOut.toFile(), ArtProfileSerializer.METADATA_0_0_2)
         entries["assets/dexopt/baseline.prof"] = EntryData(Files.readAllBytes(profOut), true)
         entries["assets/dexopt/baseline.profm"] = EntryData(Files.readAllBytes(profmOut), true)
-    }
-
-    private fun writeDeterministicZip(entries: TreeMap<String, EntryData>, outZip: Path) {
-        ZipOutputStream(
-            BufferedOutputStream(FileOutputStream(outZip.toFile())),
-            StandardCharsets.UTF_8,
-        ).use { zos ->
-            zos.setLevel(Deflater.BEST_COMPRESSION)
-            for ((name, ed) in entries) {
-                BridgeSupport.writeZipEntry(zos, name, ed.bytes, stored = ed.stored)
-            }
-        }
-    }
-
-    private fun runZipAlign(zipalignBin: Path, inApk: Path, outApk: Path) {
-        BridgeSupport.runProcessChecked(
-            "zipalign",
-            zipalignBin.toAbsolutePath().toString(),
-            "-P",
-            "16",
-            "-f",
-            "4",
-            inApk.toString(),
-            outApk.toString(),
-        )
-    }
-
-    private fun signApk(alignedApk: Path, cfg: CliConfig) {
-        val signing = BridgeSupport.loadSigningKey(
-            cfg.keystore,
-            cfg.storePass,
-            cfg.keyAlias,
-            cfg.keyPass,
-        )
-
-        Files.createDirectories(cfg.outApk.toAbsolutePath().parent)
-        val signerConfig = ApkSigner.SignerConfig.Builder(
-            cfg.keyAlias,
-            KeyConfig.Jca(signing.privateKey),
-            signing.certificates,
-        ).build()
-        ApkSigner.Builder(listOf(signerConfig))
-            .setInputApk(alignedApk.toFile())
-            .setOutputApk(cfg.outApk.toFile())
-            .setMinSdkVersion(cfg.minSdk)
-            .setV1SigningEnabled(false)
-            .setV2SigningEnabled(true)
-            .setV3SigningEnabled(true)
-            .setAlignmentPreserved(true)
-            .setLibraryPageAlignmentBytes(16384)
-            .build()
-            .sign()
-    }
-
-    private fun addServiceLines(
-        services: TreeMap<String, LinkedHashSet<String>>,
-        name: String,
-        data: ByteArray,
-    ) {
-        val set = services.computeIfAbsent(name) { LinkedHashSet() }
-        String(data, StandardCharsets.UTF_8)
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
-            .forEach(set::add)
     }
 }

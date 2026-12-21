@@ -8,41 +8,17 @@ import com.squareup.javapoet.ParameterizedTypeName
 import com.squareup.javapoet.TypeName
 import com.squareup.javapoet.TypeVariableName
 import com.squareup.javapoet.WildcardTypeName
-import org.objectweb.asm.AnnotationVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
 import org.objectweb.asm.signature.SignatureReader
 import org.objectweb.asm.signature.SignatureVisitor
+import org.objectweb.asm.tree.AnnotationNode
 
 /**
- * Converts JVM generic method signatures, ASM [Type] descriptors, and ASM annotation trees into
- * JavaPoet [TypeName] and [AnnotationSpec] values, plus deterministic canonical keys for
- * duplicate-binding detection.
+ * Converts JVM generic method signatures, ASM [Type] descriptors, and ASM [AnnotationNode]s into
+ * JavaPoet [TypeName] and [AnnotationSpec] values.
  */
 object JvmSignatureParser {
-    data class EnumConst(val enumDescriptor: String, val constName: String)
-
-    data class AnnotationData(val descriptor: String, val values: Map<String, Any?>) {
-        fun toAnnotationSpec(classpath: ClasspathIndex): AnnotationSpec {
-            val internal = descriptor.substring(1, descriptor.length - 1)
-            val builder = AnnotationSpec.builder(classpath.resolveClassName(internal))
-            for ((memberName, value) in values) {
-                builder.addMember(memberName, formatValue(value, classpath))
-            }
-            return builder.build()
-        }
-
-        fun canonicalKey(classpath: ClasspathIndex): String {
-            val internal = descriptor.substring(1, descriptor.length - 1)
-            val className = classpath.resolveClassName(internal).canonicalName()
-            if (values.isEmpty()) return "@$className"
-            val sorted = values.entries
-                .sortedBy { it.key }
-                .joinToString(",") { (k, v) -> "$k=${canonicalValue(v, classpath)}" }
-            return "@$className($sorted)"
-        }
-    }
-
     fun parseMethodReturnType(
         descriptor: String,
         signature: String?,
@@ -78,113 +54,71 @@ object JvmSignatureParser {
         else -> error("Unsupported ASM type sort ${type.sort} for '$type'")
     }
 
-    fun collectAnnotation(
-        descriptor: String,
-        onComplete: (AnnotationData) -> Unit,
-    ): AnnotationVisitor {
-        val values = LinkedHashMap<String, Any?>()
-        return object : AnnotationVisitor(Opcodes.ASM9) {
-            override fun visit(name: String, value: Any?) {
-                values[name] = normalizePrimitiveArray(value)
-            }
-
-            override fun visitEnum(name: String, enumDesc: String, value: String) {
-                values[name] = EnumConst(enumDesc, value)
-            }
-
-            override fun visitAnnotation(name: String, nestedDesc: String): AnnotationVisitor =
-                collectAnnotation(nestedDesc) { nested -> values[name] = nested }
-
-            override fun visitArray(name: String): AnnotationVisitor {
-                val items = mutableListOf<Any?>()
-                return object : AnnotationVisitor(Opcodes.ASM9) {
-                    override fun visit(elemName: String?, value: Any?) {
-                        items += value
-                    }
-
-                    override fun visitEnum(elemName: String?, enumDesc: String, value: String) {
-                        items += EnumConst(enumDesc, value)
-                    }
-
-                    override fun visitAnnotation(
-                        elemName: String?,
-                        nestedDesc: String,
-                    ): AnnotationVisitor = collectAnnotation(nestedDesc) { items += it }
-
-                    override fun visitEnd() {
-                        values[name] = items.toList()
-                    }
-                }
-            }
-
-            override fun visitEnd() {
-                onComplete(AnnotationData(descriptor, values))
-            }
+    fun toAnnotationSpec(node: AnnotationNode, classpath: ClasspathIndex): AnnotationSpec {
+        val internal = node.desc.substring(1, node.desc.length - 1)
+        val builder = AnnotationSpec.builder(classpath.resolveClassName(internal))
+        val raw = node.values.orEmpty()
+        val members = (0 until raw.size step 2)
+            .map { (raw[it] as String) to raw[it + 1] }
+            .sortedBy { it.first }
+        for ((name, value) in members) {
+            builder.addMember(name, formatAnnotationValue(value, classpath))
         }
+        return builder.build()
     }
 
-    private fun normalizePrimitiveArray(value: Any?): Any? = when (value) {
-        is BooleanArray -> value.toList()
-        is ByteArray -> value.toList()
-        is ShortArray -> value.toList()
-        is CharArray -> value.toList()
-        is IntArray -> value.toList()
-        is LongArray -> value.toList()
-        is FloatArray -> value.toList()
-        is DoubleArray -> value.toList()
-        else -> value
-    }
+    private fun formatAnnotationValue(value: Any?, classpath: ClasspathIndex): CodeBlock =
+        when (value) {
+            is String -> CodeBlock.of("\$S", value)
 
-    private fun formatValue(value: Any?, classpath: ClasspathIndex): CodeBlock = when (value) {
-        is String -> CodeBlock.of("\$S", value)
+            is Boolean, is Int, is Short, is Byte -> CodeBlock.of("\$L", value)
 
-        is Boolean, is Int, is Short, is Byte -> CodeBlock.of("\$L", value)
+            is Long -> CodeBlock.of("\$LL", value)
 
-        is Long -> CodeBlock.of("\$LL", value)
+            is Float -> CodeBlock.of("\$LF", value)
 
-        is Float -> CodeBlock.of("\$LF", value)
+            is Double -> CodeBlock.of("\$LD", value)
 
-        is Double -> CodeBlock.of("\$LD", value)
+            is Char -> CodeBlock.of("'\$L'", escapeChar(value))
 
-        is Char -> CodeBlock.of("'\$L'", escapeChar(value))
+            is Type -> CodeBlock.of("\$T.class", asmTypeToTypeName(value, classpath))
 
-        is Type -> CodeBlock.of("\$T.class", asmTypeToTypeName(value, classpath))
+            is Array<*> -> {
+                val enumDesc = requireNotNull(value[0]) as String
+                val constName = requireNotNull(value[1]) as String
+                val internal = enumDesc.substring(1, enumDesc.length - 1)
+                CodeBlock.of("\$T.\$L", classpath.resolveClassName(internal), constName)
+            }
 
-        is EnumConst -> {
-            val internal = value.enumDescriptor.substring(1, value.enumDescriptor.length - 1)
-            CodeBlock.of("\$T.\$L", classpath.resolveClassName(internal), value.constName)
+            is AnnotationNode -> CodeBlock.of("\$L", toAnnotationSpec(value, classpath))
+
+            is List<*> -> formatList(value, classpath)
+
+            is BooleanArray -> formatList(value.toList(), classpath)
+
+            is ByteArray -> formatList(value.toList(), classpath)
+
+            is ShortArray -> formatList(value.toList(), classpath)
+
+            is CharArray -> formatList(value.toList(), classpath)
+
+            is IntArray -> formatList(value.toList(), classpath)
+
+            is LongArray -> formatList(value.toList(), classpath)
+
+            is FloatArray -> formatList(value.toList(), classpath)
+
+            is DoubleArray -> formatList(value.toList(), classpath)
+
+            else -> error("Unsupported ASM annotation member value: $value")
         }
 
-        is AnnotationData -> CodeBlock.of("\$L", value.toAnnotationSpec(classpath))
-
-        is List<*> -> {
-            val formatted = value.map { formatValue(it, classpath) }
-            CodeBlock.builder()
-                .add("{")
-                .add(CodeBlock.join(formatted, ", "))
-                .add("}")
-                .build()
-        }
-
-        else -> error("Unsupported annotation member value: $value")
-    }
-
-    private fun canonicalValue(value: Any?, classpath: ClasspathIndex): String = when (value) {
-        is String -> "\"$value\""
-
-        is Type -> "${asmTypeToTypeName(value, classpath)}.class"
-
-        is EnumConst -> {
-            val internal = value.enumDescriptor.substring(1, value.enumDescriptor.length - 1)
-            "${classpath.resolveClassName(internal).canonicalName()}.${value.constName}"
-        }
-
-        is AnnotationData -> value.canonicalKey(classpath)
-
-        is List<*> -> value.joinToString(",", "[", "]") { canonicalValue(it, classpath) }
-
-        else -> value.toString()
-    }
+    private fun formatList(values: List<*>, classpath: ClasspathIndex): CodeBlock =
+        CodeBlock.builder()
+            .add("{")
+            .add(CodeBlock.join(values.map { formatAnnotationValue(it, classpath) }, ", "))
+            .add("}")
+            .build()
 
     private fun escapeChar(ch: Char): String = when (ch) {
         '\\' -> "\\\\"
@@ -205,24 +139,10 @@ object JvmSignatureParser {
         private val currentArgs = mutableListOf<TypeName>()
 
         override fun visitBaseType(descriptor: Char) {
-            val primitive = when (descriptor) {
-                'V' -> TypeName.VOID
-                'Z' -> TypeName.BOOLEAN
-                'B' -> TypeName.BYTE
-                'C' -> TypeName.CHAR
-                'S' -> TypeName.SHORT
-                'I' -> TypeName.INT
-                'J' -> TypeName.LONG
-                'F' -> TypeName.FLOAT
-                'D' -> TypeName.DOUBLE
-                else -> error("Unknown JVM primitive descriptor '$descriptor'")
-            }
-            onFinish(primitive)
+            onFinish(asmTypeToTypeName(Type.getType(descriptor.toString()), classpath))
         }
 
-        override fun visitTypeVariable(name: String) {
-            onFinish(TypeVariableName.get(name))
-        }
+        override fun visitTypeVariable(name: String) = onFinish(TypeVariableName.get(name))
 
         override fun visitArrayType(): SignatureVisitor =
             TypeSignatureCollector(classpath) { elem -> onFinish(ArrayTypeName.of(elem)) }
@@ -267,13 +187,10 @@ object JvmSignatureParser {
                 }
             }
 
-        override fun visitEnd() {
-            onFinish(finalizeCurrent())
-        }
+        override fun visitEnd() = onFinish(finalizeCurrent())
 
         private fun finalizeCurrent(): TypeName {
-            val outer = outerParameterized
-            if (outer != null) {
+            outerParameterized?.let { outer ->
                 val inner = requireNotNull(currentInnerName) { "Missing inner class name" }
                 return outer.nestedClass(inner, currentArgs.toList())
             }

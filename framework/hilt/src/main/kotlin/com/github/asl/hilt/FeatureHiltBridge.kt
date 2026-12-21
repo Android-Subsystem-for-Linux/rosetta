@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.github.asl.foundation.ApkServiceLoader
+import com.github.asl.foundation.SplitServiceCache
 import dagger.hilt.EntryPoints
 import dagger.hilt.android.ActivityRetainedLifecycle
 import dagger.hilt.android.components.ActivityRetainedComponent
@@ -23,35 +24,16 @@ import java.lang.reflect.Field
 /**
  * Runtime dispatch bridge invoked by ASM-rewritten Split APK `Hilt_*` base classes and
  * `getDefaultViewModelProviderFactory()` hooks.
- *
- * Discovers [FeatureHiltContributor] SPI implementations via [ApkServiceLoader] with an in-memory
- * split fingerprint check on the hot path and live PackageManager refresh on cache misses so
- * dynamically installed Split APKs take effect without process restart.
  */
 object FeatureHiltBridge {
-    private class Snapshot(
-        val inMemoryFingerprint: String,
-        val liveFingerprint: String,
-        val contributors: List<FeatureHiltContributor>,
-    )
-
     private val lock = Any()
 
     @Volatile
-    private var snapshot: Snapshot? = null
+    private var cache: SplitServiceCache<List<FeatureHiltContributor>>? = null
 
     @Volatile
-    private var inMemoryFingerprintProvider: (Context) -> String =
-        ApkServiceLoader::inMemorySplitFingerprint
-
-    @Volatile
-    private var liveFingerprintProvider: (Context) -> String =
-        ApkServiceLoader::splitFingerprint
-
-    @Volatile
-    private var contributorLoader: (Context) -> List<FeatureHiltContributor> = { context ->
-        ApkServiceLoader.load(context, FeatureHiltContributor::class.java)
-    }
+    private var testCacheFactory: ((Context) -> SplitServiceCache<List<FeatureHiltContributor>>)? =
+        null
 
     private val retainedComponentManagerField: Field? by lazy {
         try {
@@ -63,24 +45,16 @@ object FeatureHiltBridge {
         }
     }
 
-    /**
-     * Unified injection entry point for all 5 `@AndroidEntryPoint` target types (`Activity`,
-     * `Fragment`, `View`, `Service`, `BroadcastReceiver`).
-     */
+    /** Unified injection entry point for all 5 `@AndroidEntryPoint` target types. */
     @JvmStatic
     fun inject(baseComponent: Any, target: Any) {
         val context = resolveContext(baseComponent, target)
-        val current = currentSnapshot(context.application, checkLive = false)
-        for (contributor in current.contributors) {
-            if (contributor.inject(context, target)) return
+        val handled = dispatchWithRefresh(context.application) { contributor ->
+            contributor.inject(context, target).takeIf { it }
         }
-        val refreshed = currentSnapshot(context.application, checkLive = true)
-        if (refreshed !== current) {
-            for (contributor in refreshed.contributors) {
-                if (contributor.inject(context, target)) return
-            }
+        check(handled != null) {
+            "No FeatureHiltContributor registered for ${target.javaClass.name}"
         }
-        error("No FeatureHiltContributor registered for ${target.javaClass.name}")
     }
 
     /**
@@ -97,23 +71,14 @@ object FeatureHiltBridge {
         val vmContext = resolveViewModelContext(owner, baseComponent)
         return object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
-                val current = currentSnapshot(vmContext.application, checkLive = false)
-                for (contributor in current.contributors) {
-                    val created = contributor.createViewModel(vmContext, modelClass, extras)
-                    if (created != null) {
-                        return requireNotNull(modelClass.cast(created))
-                    }
+                val created = dispatchWithRefresh(vmContext.application) { contributor ->
+                    contributor.createViewModel(vmContext, modelClass, extras)
                 }
-                val refreshed = currentSnapshot(vmContext.application, checkLive = true)
-                if (refreshed !== current) {
-                    for (contributor in refreshed.contributors) {
-                        val created = contributor.createViewModel(vmContext, modelClass, extras)
-                        if (created != null) {
-                            return requireNotNull(modelClass.cast(created))
-                        }
-                    }
+                return if (created != null) {
+                    requireNotNull(modelClass.cast(created))
+                } else {
+                    baseFactory.create(modelClass, extras)
                 }
-                return baseFactory.create(modelClass, extras)
             }
 
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -129,67 +94,134 @@ object FeatureHiltBridge {
         },
     ) {
         synchronized(lock) {
-            inMemoryFingerprintProvider = inMemoryFingerprint
-            liveFingerprintProvider = liveFingerprint
-            contributorLoader = loader
-            snapshot = null
+            testCacheFactory = { appContext ->
+                SplitServiceCache.dynamic(
+                    inMemoryFingerprint = { inMemoryFingerprint(appContext) },
+                    liveFingerprint = { liveFingerprint(appContext) },
+                    loader = { loader(appContext) },
+                )
+            }
+            cache = null
         }
     }
 
     internal fun resetForTest() {
-        configureForTest()
+        synchronized(lock) {
+            testCacheFactory = null
+            cache = null
+        }
+    }
+
+    private inline fun <R : Any> dispatchWithRefresh(
+        application: Application,
+        action: (FeatureHiltContributor) -> R?,
+    ): R? {
+        val activeCache = resolveCache(application)
+        val initial = activeCache.get(checkLive = false)
+        for (contributor in initial) {
+            action(contributor)?.let { return it }
+        }
+        val refreshed = activeCache.get(checkLive = true)
+        if (refreshed !== initial) {
+            for (contributor in refreshed) {
+                action(contributor)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun resolveCache(
+        application: Application,
+    ): SplitServiceCache<List<FeatureHiltContributor>> {
+        cache?.let { return it }
+        return synchronized(lock) {
+            cache ?: run {
+                val appContext = application.applicationContext ?: application
+                val created = testCacheFactory?.invoke(appContext) ?: SplitServiceCache.discover(
+                    context = appContext,
+                    service = FeatureHiltContributor::class.java,
+                    transform = { it },
+                )
+                cache = created
+                created
+            }
+        }
     }
 
     private fun resolveContext(baseComponent: Any, target: Any): FeatureHiltContext =
         when (target) {
             is Activity -> buildActivityContext(target, baseComponent)
+
             is Fragment -> buildFragmentContext(target, baseComponent)
+
             is View -> buildViewContext(target, baseComponent)
-            is Service -> buildServiceContext(target, baseComponent)
-            is BroadcastReceiver -> buildBroadcastReceiverContext(baseComponent)
+
+            is Service -> {
+                val app = requireNotNull(target.application) {
+                    "Service ${target.javaClass.name} has null Application"
+                }
+                FeatureHiltContext(
+                    application = app,
+                    baseSingletonComponent = extractComponent(app, "Application"),
+                    baseServiceComponent = baseComponent,
+                    service = target,
+                )
+            }
+
+            is BroadcastReceiver -> FeatureHiltContext(
+                application = EntryPoints.get(
+                    baseComponent,
+                    ApplicationContextEntryPoint::class.java,
+                ).application(),
+                baseSingletonComponent = baseComponent,
+            )
+
             else -> error("Unsupported @AndroidEntryPoint target type: ${target.javaClass.name}")
         }
 
-    private fun buildActivityContext(activity: Activity, baseActivityC: Any): FeatureHiltContext {
+    private fun buildActivityContext(
+        activity: Activity,
+        baseActivityC: Any,
+        fragment: Fragment? = null,
+        baseFragmentC: Any? = null,
+        view: View? = null,
+        baseViewC: Any? = null,
+        baseViewWithFragmentC: Any? = null,
+    ): FeatureHiltContext {
         val app = requireNotNull(activity.application) {
             "Activity ${activity.javaClass.name} has null Application"
         }
-        val baseSingletonC = extractGeneratedComponent(app, "Application ${app.javaClass.name}")
-        val retainedLifecycle = extractRetainedLifecycle(baseActivityC)
         return FeatureHiltContext(
             application = app,
-            baseSingletonComponent = baseSingletonC,
-            retainedLifecycle = retainedLifecycle,
+            baseSingletonComponent = extractComponent(app, "Application"),
+            retainedLifecycle = extractRetainedLifecycle(baseActivityC),
             baseActivityComponent = baseActivityC,
+            baseFragmentComponent = baseFragmentC,
+            baseViewComponent = baseViewC,
+            baseViewWithFragmentComponent = baseViewWithFragmentC,
             activity = activity,
+            fragment = fragment,
+            view = view,
             baseActivityRetainedComponentProvider = {
                 extractBaseActivityRetainedComponent(activity, baseActivityC)
             },
         )
     }
 
-    private fun buildFragmentContext(fragment: Fragment, baseFragmentC: Any): FeatureHiltContext {
+    private fun buildFragmentContext(
+        fragment: Fragment,
+        baseFragmentC: Any,
+        view: View? = null,
+        baseViewWithFragmentC: Any? = null,
+    ): FeatureHiltContext {
         val hostActivity = fragment.requireActivity()
-        val app = requireNotNull(hostActivity.application) {
-            "Fragment ${fragment.javaClass.name} host Activity ${hostActivity.javaClass.name} has null Application"
-        }
-        val baseSingletonC = extractGeneratedComponent(app, "Application ${app.javaClass.name}")
-        val baseActivityC = extractGeneratedComponent(
-            hostActivity,
-            "host Activity ${hostActivity.javaClass.name}",
-        )
-        val retainedLifecycle = extractRetainedLifecycle(baseActivityC)
-        return FeatureHiltContext(
-            application = app,
-            baseSingletonComponent = baseSingletonC,
-            retainedLifecycle = retainedLifecycle,
-            baseActivityComponent = baseActivityC,
-            baseFragmentComponent = baseFragmentC,
+        return buildActivityContext(
             activity = hostActivity,
+            baseActivityC = extractComponent(hostActivity, "host Activity"),
             fragment = fragment,
-            baseActivityRetainedComponentProvider = {
-                extractBaseActivityRetainedComponent(hostActivity, baseActivityC)
-            },
+            baseFragmentC = baseFragmentC,
+            view = view,
+            baseViewWithFragmentC = baseViewWithFragmentC,
         )
     }
 
@@ -200,99 +232,41 @@ object FeatureHiltBridge {
         val viewComponentManager = holder.componentManager() as? ViewComponentManager ?: error(
             "View ${view.javaClass.name} componentManager is not a ViewComponentManager",
         )
-        val parentManager = viewComponentManager.maybeGetParentComponentManager() ?: error(
+        val parent = viewComponentManager.maybeGetParentComponentManager() ?: error(
             "View ${view.javaClass.name} has no Hilt parent component manager",
         )
-        return when (parentManager) {
-            is Fragment -> {
-                val baseFragmentC = extractGeneratedComponent(
-                    parentManager,
-                    "host Fragment ${parentManager.javaClass.name}",
-                )
-                val fragmentContext = buildFragmentContext(parentManager, baseFragmentC)
-                FeatureHiltContext(
-                    application = fragmentContext.application,
-                    baseSingletonComponent = fragmentContext.baseSingletonComponent,
-                    retainedLifecycle = fragmentContext.retainedLifecycle,
-                    baseActivityComponent = fragmentContext.baseActivityComponent,
-                    baseFragmentComponent = fragmentContext.baseFragmentComponent,
-                    baseViewWithFragmentComponent = baseViewComponent,
-                    activity = fragmentContext.activity,
-                    fragment = fragmentContext.fragment,
-                    view = view,
-                    baseActivityRetainedComponentProvider = {
-                        fragmentContext.requireBaseActivityRetainedComponent()
-                    },
-                )
-            }
+        return when (parent) {
+            is Fragment -> buildFragmentContext(
+                fragment = parent,
+                baseFragmentC = extractComponent(parent, "host Fragment"),
+                view = view,
+                baseViewWithFragmentC = baseViewComponent,
+            )
 
-            is Activity -> {
-                val baseActivityC = extractGeneratedComponent(
-                    parentManager,
-                    "host Activity ${parentManager.javaClass.name}",
-                )
-                val activityContext = buildActivityContext(parentManager, baseActivityC)
-                FeatureHiltContext(
-                    application = activityContext.application,
-                    baseSingletonComponent = activityContext.baseSingletonComponent,
-                    retainedLifecycle = activityContext.retainedLifecycle,
-                    baseActivityComponent = activityContext.baseActivityComponent,
-                    baseViewComponent = baseViewComponent,
-                    activity = activityContext.activity,
-                    view = view,
-                    baseActivityRetainedComponentProvider = {
-                        activityContext.requireBaseActivityRetainedComponent()
-                    },
-                )
-            }
+            is Activity -> buildActivityContext(
+                activity = parent,
+                baseActivityC = extractComponent(parent, "host Activity"),
+                view = view,
+                baseViewC = baseViewComponent,
+            )
 
             else -> error(
-                "Unsupported Hilt parent component manager ${parentManager.javaClass.name} " +
+                "Unsupported Hilt parent component manager ${parent.javaClass.name} " +
                     "for View ${view.javaClass.name}",
             )
         }
-    }
-
-    private fun buildServiceContext(service: Service, baseServiceC: Any): FeatureHiltContext {
-        val app = requireNotNull(service.application) {
-            "Service ${service.javaClass.name} has null Application"
-        }
-        val baseSingletonC = extractGeneratedComponent(app, "Application ${app.javaClass.name}")
-        return FeatureHiltContext(
-            application = app,
-            baseSingletonComponent = baseSingletonC,
-            baseServiceComponent = baseServiceC,
-            service = service,
-        )
-    }
-
-    private fun buildBroadcastReceiverContext(baseSingletonC: Any): FeatureHiltContext {
-        val app = EntryPoints.get(baseSingletonC, ApplicationContextEntryPoint::class.java)
-            .application()
-        return FeatureHiltContext(
-            application = app,
-            baseSingletonComponent = baseSingletonC,
-        )
     }
 
     private fun resolveViewModelContext(
         owner: Any,
         baseComponent: Any,
     ): FeatureHiltViewModelContext {
-        val activity: Activity
-        val baseActivityC: Any
-        when (owner) {
-            is Activity -> {
-                activity = owner
-                baseActivityC = baseComponent
-            }
+        val (activity, baseActivityC) = when (owner) {
+            is Activity -> owner to baseComponent
 
             is Fragment -> {
-                activity = owner.requireActivity()
-                baseActivityC = extractGeneratedComponent(
-                    activity,
-                    "host Activity ${activity.javaClass.name}",
-                )
+                val host = owner.requireActivity()
+                host to extractComponent(host, "host Activity")
             }
 
             else -> error("Unsupported ViewModelProvider.Factory owner: ${owner.javaClass.name}")
@@ -300,23 +274,21 @@ object FeatureHiltBridge {
         val app = requireNotNull(activity.application) {
             "ViewModel owner Activity ${activity.javaClass.name} has null Application"
         }
-        val baseSingletonC = extractGeneratedComponent(app, "Application ${app.javaClass.name}")
-        val retainedLifecycle = extractRetainedLifecycle(baseActivityC)
         return FeatureHiltViewModelContext(
             application = app,
-            baseSingletonComponent = baseSingletonC,
-            retainedLifecycle = retainedLifecycle,
+            baseSingletonComponent = extractComponent(app, "Application"),
+            retainedLifecycle = extractRetainedLifecycle(baseActivityC),
             baseActivityRetainedComponentProvider = {
                 extractBaseActivityRetainedComponent(activity, baseActivityC)
             },
         )
     }
 
-    private fun extractGeneratedComponent(holder: Any, label: String): Any {
+    private fun extractComponent(holder: Any, label: String): Any {
         val manager = holder as? GeneratedComponentManager<*>
-            ?: error("$label does not implement GeneratedComponentManager")
+            ?: error("$label ${holder.javaClass.name} does not implement GeneratedComponentManager")
         return requireNotNull(manager.generatedComponent()) {
-            "$label returned null generatedComponent()"
+            "$label ${holder.javaClass.name} returned null generatedComponent()"
         }
     }
 
@@ -325,51 +297,12 @@ object FeatureHiltBridge {
             .activityRetainedLifecycle()
 
     private fun extractBaseActivityRetainedComponent(activity: Activity, baseActivityC: Any): Any? {
-        if (baseActivityC is ActivityRetainedComponent) {
-            return baseActivityC
-        }
+        if (baseActivityC is ActivityRetainedComponent) return baseActivityC
         val holder = activity as? GeneratedComponentManagerHolder ?: return null
         val activityManager = holder.componentManager() as? ActivityComponentManager ?: return null
-        val field = retainedComponentManagerField ?: return null
-        val retainedManager = field.get(activityManager) as? GeneratedComponentManager<*>
+        val retainedManager = retainedComponentManagerField?.get(activityManager)
+            as? GeneratedComponentManager<*>
             ?: return null
         return retainedManager.generatedComponent()
-    }
-
-    private fun currentSnapshot(application: Application, checkLive: Boolean): Snapshot {
-        val appContext = application.applicationContext ?: application
-        val memFp = inMemoryFingerprintProvider(appContext)
-        val current = snapshot
-        if (current != null && !checkLive && current.inMemoryFingerprint == memFp) {
-            return current
-        }
-        val liveFp = if (current == null || checkLive || current.inMemoryFingerprint != memFp) {
-            liveFingerprintProvider(appContext)
-        } else {
-            current.liveFingerprint
-        }
-        if (current != null &&
-            current.inMemoryFingerprint == memFp &&
-            current.liveFingerprint == liveFp
-        ) {
-            return current
-        }
-        return synchronized(lock) {
-            val latest = snapshot
-            if (latest != null &&
-                latest.inMemoryFingerprint == memFp &&
-                latest.liveFingerprint == liveFp
-            ) {
-                latest
-            } else {
-                val updated = Snapshot(
-                    inMemoryFingerprint = memFp,
-                    liveFingerprint = liveFp,
-                    contributors = contributorLoader(appContext),
-                )
-                snapshot = updated
-                updated
-            }
-        }
     }
 }

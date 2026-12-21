@@ -1,10 +1,10 @@
-package com.github.asl.parcel.hosted
+package com.github.asl.sys.core
 
 import android.content.Context
 
 /**
- * Host-side SPI contributed by optional container feature modules (such as display, audio, codec,
- * camera, bluetooth, or tpm) to plan auxiliary Employee launches and clean up per-container state.
+ * Host-side SPI contributed by optional container feature modules (display, audio, codec, camera,
+ * bluetooth, tpm) to plan auxiliary Employee launches and clean up per-container state.
  */
 interface ContainerDriver {
     /** Stable feature identifier matching the Split APK module name (e.g. `"display"`, `"tpm"`). */

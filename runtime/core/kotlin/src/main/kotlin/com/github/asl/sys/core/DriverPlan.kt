@@ -1,4 +1,4 @@
-package com.github.asl.parcel.hosted
+package com.github.asl.sys.core
 
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.TradeKey

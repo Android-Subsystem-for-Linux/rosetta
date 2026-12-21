@@ -2,22 +2,16 @@ package com.github.asl.sys.core
 
 import android.content.Context
 import android.util.Log
-import com.github.asl.foundation.ApkServiceLoader
-import com.github.asl.parcel.hosted.ContainerDriver
-import com.github.asl.parcel.hosted.DriverPlan
-import com.github.asl.parcel.hosted.FeatureNotInstalledException
+import com.github.asl.foundation.SplitServiceCache
 
 /**
- * Discovers installed [ContainerDriver] SPI contributors via [ApkServiceLoader], automatically
+ * Discovers installed [ContainerDriver] SPI contributors via [SplitServiceCache], automatically
  * refreshing when the Split APK fingerprint changes, and validates explicit optional-feature
  * annotation requests against installed drivers.
  */
 class ContainerDriverRegistry private constructor(
-    private val fingerprintProvider: (() -> String)?,
-    private val loader: (() -> Iterable<ContainerDriver>)?,
+    private val cache: SplitServiceCache<Map<String, ContainerDriver>>,
     private val featureAnnotations: List<FeatureAnnotation>,
-    initialFingerprint: String,
-    initialDrivers: Iterable<ContainerDriver>,
 ) {
     /**
      * Maps an optional-feature OCI annotation to the Split feature ID that implements it.
@@ -32,38 +26,25 @@ class ContainerDriverRegistry private constructor(
         val booleanFlag: Boolean = true,
     )
 
-    private data class Snapshot(val fingerprint: String, val drivers: Map<String, ContainerDriver>)
-
-    private val lock = Any()
-
-    @Volatile
-    private var snapshot = Snapshot(initialFingerprint, normalize(initialDrivers))
-
     constructor(
         drivers: Iterable<ContainerDriver>,
         featureAnnotations: List<FeatureAnnotation> = DEFAULT_FEATURE_ANNOTATIONS,
-    ) : this(
-        fingerprintProvider = null,
-        loader = null,
-        featureAnnotations = featureAnnotations,
-        initialFingerprint = "",
-        initialDrivers = drivers,
-    )
+    ) : this(SplitServiceCache.static(normalize(drivers)), featureAnnotations)
 
     internal constructor(
         fingerprintProvider: () -> String,
         loader: () -> Iterable<ContainerDriver>,
         featureAnnotations: List<FeatureAnnotation> = DEFAULT_FEATURE_ANNOTATIONS,
     ) : this(
-        fingerprintProvider = fingerprintProvider,
-        loader = loader,
-        featureAnnotations = featureAnnotations,
-        initialFingerprint = fingerprintProvider(),
-        initialDrivers = loader(),
+        SplitServiceCache.dynamic(
+            inMemoryFingerprint = fingerprintProvider,
+            loader = { normalize(loader()) },
+        ),
+        featureAnnotations,
     )
 
     /** Returns the deterministic set of currently installed optional feature driver IDs. */
-    fun installedIds(): Set<String> = currentDrivers().keys
+    fun installedIds(): Set<String> = cache.get(checkLive = true).keys
 
     /**
      * Validates that every explicitly requested optional feature in [annotations] has an installed
@@ -74,7 +55,7 @@ class ContainerDriverRegistry private constructor(
         annotations: Map<String, String>,
         isSubcontainer: Boolean = false,
     ): List<DriverPlan> {
-        val drivers = currentDrivers()
+        val drivers = cache.get(checkLive = true)
         for (rule in featureAnnotations) {
             val raw = annotations[rule.annotation] ?: continue
             val requested = if (rule.booleanFlag) {
@@ -94,9 +75,7 @@ class ContainerDriverRegistry private constructor(
                 throw FeatureNotInstalledException(rule.featureId, rule.annotation)
             }
         }
-        return drivers.values.mapNotNull { driver ->
-            driver.plan(containerId, annotations, isSubcontainer)
-        }
+        return drivers.values.mapNotNull { it.plan(containerId, annotations, isSubcontainer) }
     }
 
     /**
@@ -104,7 +83,7 @@ class ContainerDriverRegistry private constructor(
      * sibling drivers or the caller's container removal flow.
      */
     fun onContainerRemoved(context: Context, containerId: String) {
-        for (driver in currentDrivers().values) {
+        for (driver in cache.get(checkLive = true).values) {
             runCatching { driver.onContainerRemoved(context, containerId) }
                 .onFailure { error ->
                     Log.w(
@@ -113,24 +92,6 @@ class ContainerDriverRegistry private constructor(
                         error,
                     )
                 }
-        }
-    }
-
-    private fun currentDrivers(): Map<String, ContainerDriver> {
-        val fpProvider = fingerprintProvider ?: return snapshot.drivers
-        val reload = loader ?: return snapshot.drivers
-        val live = fpProvider()
-        val current = snapshot
-        if (current.fingerprint == live) return current.drivers
-        return synchronized(lock) {
-            val latest = snapshot
-            if (latest.fingerprint == live) {
-                latest.drivers
-            } else {
-                val updated = Snapshot(live, normalize(reload()))
-                snapshot = updated
-                updated.drivers
-            }
         }
     }
 
@@ -151,24 +112,19 @@ class ContainerDriverRegistry private constructor(
         fun discover(
             context: Context,
             featureAnnotations: List<FeatureAnnotation> = DEFAULT_FEATURE_ANNOTATIONS,
-        ): ContainerDriverRegistry {
-            val appContext = context.applicationContext ?: context
-            return ContainerDriverRegistry(
-                fingerprintProvider = { ApkServiceLoader.splitFingerprint(appContext) },
-                loader = { ApkServiceLoader.load(appContext, ContainerDriver::class.java) },
-                featureAnnotations = featureAnnotations,
-            )
-        }
+        ): ContainerDriverRegistry = ContainerDriverRegistry(
+            cache = SplitServiceCache.discover(context, ContainerDriver::class.java, ::normalize),
+            featureAnnotations = featureAnnotations,
+        )
 
-        private fun normalize(drivers: Iterable<ContainerDriver>): Map<String, ContainerDriver> {
-            val ordered = LinkedHashMap<String, ContainerDriver>()
-            for (driver in drivers.sortedBy { it.id }) {
-                check(driver.id.isNotBlank()) { "ContainerDriver id must not be blank" }
-                check(ordered.put(driver.id, driver) == null) {
-                    "Duplicate ContainerDriver: ${driver.id}"
+        private fun normalize(drivers: Iterable<ContainerDriver>): Map<String, ContainerDriver> =
+            buildMap {
+                for (driver in drivers.sortedBy { it.id }) {
+                    check(driver.id.isNotBlank()) { "ContainerDriver id must not be blank" }
+                    check(put(driver.id, driver) == null) {
+                        "Duplicate ContainerDriver: ${driver.id}"
+                    }
                 }
             }
-            return ordered
-        }
     }
 }

@@ -128,7 +128,7 @@ class FeatureSplitPackerTest {
                 "lib/armeabi-v7a/libfeature.so" to byteArrayOf(4, 5, 6),
             ),
         )
-        val entries = TreeMap<String, FeatureSplitPackerMain.EntryData>()
+        val entries = TreeMap<String, ApkZipSupport.EntryData>()
         FeatureSplitPackerMain.extractAarNativeLibs(
             aarZips = listOf(aarZip),
             abiFilters = setOf("arm64-v8a"),

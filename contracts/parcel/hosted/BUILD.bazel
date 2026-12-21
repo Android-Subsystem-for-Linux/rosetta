@@ -9,14 +9,11 @@ kt_android_module(
     enable_parcelize = True,
     enable_serialization = True,
     manifest = None,
-    proguard_specs = ["consumer-rules.pro"],
     exports = [
-        "//contracts/parcel/process",
         "//contracts/proto:proto_jvm",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
     deps = [
-        "//contracts/parcel/process",
         "//contracts/proto:proto_jvm",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],

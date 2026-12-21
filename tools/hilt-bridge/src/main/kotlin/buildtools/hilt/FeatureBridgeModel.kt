@@ -1,5 +1,6 @@
 package buildtools.hilt
 
+import com.squareup.javapoet.AnnotationSpec
 import com.squareup.javapoet.ClassName
 import com.squareup.javapoet.TypeName
 
@@ -21,7 +22,7 @@ data class FeatureBridgeModel(
     data class EntryPointMethodSpec(
         val name: String,
         val returnType: TypeName,
-        val qualifiers: List<JvmSignatureParser.AnnotationData>,
+        val qualifiers: List<AnnotationSpec>,
         val bindingKey: BindingKey,
     )
 
@@ -59,12 +60,10 @@ data class FeatureBridgeModel(
         HiltTier.SERVICE -> needService
     }
 
-    fun exposedBaseKeys(vararg tiers: HiltTier): Set<BindingKey> = buildSet {
-        for (tier in tiers) {
-            for (ep in baseEntryPointsByTier[tier].orEmpty()) {
-                for (method in ep.methods) {
-                    add(method.bindingKey)
-                }
+    fun exposedBaseKeys(tier: HiltTier): Set<BindingKey> = buildSet {
+        for (ancestor in tier.ancestorChain()) {
+            for (ep in baseEntryPointsByTier[ancestor].orEmpty()) {
+                ep.methods.mapTo(this) { it.bindingKey }
             }
         }
     }

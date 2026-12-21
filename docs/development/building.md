@@ -154,7 +154,7 @@ flowchart TB
 | 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayTrade`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/{kotlin,rust}/client`（`libasl.display.client.so`）；独立音视频/摄像头工种 `AudioTrade`/`CodecTrade`/`CameraTrade`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothTrade`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmTrade`（`libasl.tpm.so`） |
 | 客体载荷 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | 打包为 `core.erofs`（`opt/{glibc,init,xta64}`）与 3 张独立 16 KiB 特征镜像 `features/{audio,codec,display}.erofs` 的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、静态 `tini` 与 `xta64` `boot`） |
 | 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主共享传输底座（`devtools/python/common`，`adb_sync` 原生支持多 APK Split 哈希与 `install-multiple`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI 与 `:boss` 进程 `DevToolsProvider` 接入层 |
-| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`，含 `pack_feature_split`、多模块 `pack_aab`、`hilt_feature_bridge` 与 `apk_audit.py` Split/AAB 审计）；离线代码生成/打包/IDE 桥接与设备总控（`tools/{apk-packer,hilt-bridge,device,...}`）及独立测试/冒烟/基准套件（含 `tests/hilt`、`tests/split-smoke`） |
+| 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`，含 `apk_pack.bzl` 的 `pack_feature_split`/多模块 `pack_aab`、`hilt.bzl` 的 `hilt_feature_bridge` 与 `apk_audit.bzl`/`{apk,aab}_audit.py` Split/AAB 审计）；离线代码生成/打包/IDE 桥接与设备总控（`tools/{apk-packer,hilt-bridge,device,...}`）及独立测试/冒烟/基准套件（含 `tests/hilt`、`tests/split-smoke`） |
 
 ## 发布构建与 16 KB 对齐
 

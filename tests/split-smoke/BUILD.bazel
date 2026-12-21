@@ -1,5 +1,6 @@
 load("@rules_android//android:rules.bzl", "android_binary")
-load("//bazel/rules:apk_pack.bzl", "aab_audit_test", "apk_audit_test", "pack_aab", "pack_apk", "pack_feature_split")
+load("//bazel/rules:apk_audit.bzl", "aab_audit_test", "apk_audit_test")
+load("//bazel/rules:apk_pack.bzl", "pack_aab", "pack_apk", "pack_feature_split")
 load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")

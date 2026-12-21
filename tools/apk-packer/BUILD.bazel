@@ -5,13 +5,22 @@ load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//visibility:public"])
 
+kt_jvm_library(
+    name = "apk_zip_support",
+    srcs = ["src/main/kotlin/buildtools/apk/ApkZipSupport.kt"],
+    deps = [
+        "//tools/bridge-common:bridge_common",
+        "@build_tools_maven//:com_android_tools_build_apksig",
+    ],
+)
+
 kt_jvm_binary(
     name = "apk_packer",
     srcs = ["src/main/kotlin/buildtools/apk/ApkPackerMain.kt"],
     main_class = "buildtools.apk.ApkPackerMain",
     deps = [
+        ":apk_zip_support",
         "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:com_android_tools_build_apksig",
         "@build_tools_maven//:com_android_tools_build_gradle",
     ],
 )
@@ -33,8 +42,8 @@ kt_jvm_library(
     name = "feature_split_packer_lib",
     srcs = ["src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt"],
     deps = [
+        ":apk_zip_support",
         "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:com_android_tools_build_apksig",
         "@build_tools_maven//:com_android_tools_r8",
     ],
 )
@@ -51,6 +60,7 @@ kt_jvm_library(
     srcs = ["src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt"],
     associates = [":feature_split_packer_lib"],
     deps = [
+        ":apk_zip_support",
         "@android_maven//:junit_junit",
     ],
 )
@@ -89,10 +99,16 @@ ktlint_test(
     srcs = [
         "src/main/kotlin/buildtools/apk/AabPackerMain.kt",
         "src/main/kotlin/buildtools/apk/ApkPackerMain.kt",
+        "src/main/kotlin/buildtools/apk/ApkZipSupport.kt",
         "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
         "src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt",
         "src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt",
     ],
+)
+
+detekt_test(
+    name = "apk_zip_support_detekt_test",
+    targets = [":apk_zip_support"],
 )
 
 detekt_test(

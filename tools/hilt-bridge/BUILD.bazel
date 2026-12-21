@@ -24,7 +24,6 @@ kt_jvm_library(
         "src/main/kotlin/buildtools/hilt/FeatureContributorCodegen.kt",
         "src/main/kotlin/buildtools/hilt/FeatureHiltBytecodeRewriter.kt",
         "src/main/kotlin/buildtools/hilt/FeatureModuleCodegen.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureViewModelCodegen.kt",
         "src/main/kotlin/buildtools/hilt/HiltTier.kt",
         "src/main/kotlin/buildtools/hilt/HookSpec.kt",
         "src/main/kotlin/buildtools/hilt/JvmSignatureParser.kt",
@@ -49,10 +48,10 @@ kt_jvm_binary(
         "@build_tools_maven//:org_slf4j_slf4j_simple",
     ],
     deps = [
+        ":hilt_bridge_lib",
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
         "@build_tools_maven//:com_squareup_javapoet",
-        "@build_tools_maven//:org_ow2_asm_asm",
         "@build_tools_maven//:org_slf4j_slf4j_api",
     ],
 )

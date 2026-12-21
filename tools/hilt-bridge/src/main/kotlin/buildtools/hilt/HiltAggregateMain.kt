@@ -16,7 +16,6 @@ import dagger.hilt.processor.internal.root.ir.DefineComponentClassesIr
 import dagger.hilt.processor.internal.root.ir.ProcessedRootSentinelIr
 import java.io.File
 import java.nio.file.Files
-import org.objectweb.asm.Opcodes
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
@@ -85,33 +84,42 @@ object HiltAggregateMain {
         val earlyEntryPointDeps: Set<AggregatedEarlyEntryPointIr>,
     )
 
-    // Hilt's Aggregator and source generators are declared `internal` in hilt-android-gradle-plugin
-    // (public JVM bytecode, inaccessible to external Kotlin compilation units without reflection).
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> readIrSet(target: Any, getterName: String): Set<T> =
-        target.javaClass.getMethod(getterName).invoke(target) as Set<T>
-
     private fun scanAggregatedMetadata(logger: Logger, inputJars: List<File>): AggregatedSnapshot {
-        val aggregatorClass = Class.forName("dagger.hilt.android.plugin.task.Aggregator")
-        val companion = aggregatorClass.getField("Companion").get(null)
-        val fromMethod = companion.javaClass.getMethod(
-            "from",
-            Logger::class.java,
-            Int::class.javaPrimitiveType,
-            Iterable::class.java,
-        )
-        val aggregator =
-            requireNotNull(fromMethod.invoke(companion, logger, Opcodes.ASM9, inputJars))
+        val aggregator = FeatureBridgeScanner.invokeHiltAggregator(logger, inputJars)
         return AggregatedSnapshot(
-            aggregatedRoots = readIrSet(aggregator, "getAggregatedRoots"),
-            processedRoots = readIrSet(aggregator, "getProcessedRoots"),
-            defineComponentDeps = readIrSet(aggregator, "getDefineComponentDeps"),
-            aliasOfDeps = readIrSet(aggregator, "getAliasOfDeps"),
-            aggregatedDeps = readIrSet(aggregator, "getAggregatedDeps"),
-            aggregatedDepProxies = readIrSet(aggregator, "getAggregatedDepProxies"),
-            allAggregatedDepProxies = readIrSet(aggregator, "getAllAggregatedDepProxies"),
-            uninstallModulesDeps = readIrSet(aggregator, "getUninstallModulesDeps"),
-            earlyEntryPointDeps = readIrSet(aggregator, "getEarlyEntryPointDeps"),
+            aggregatedRoots = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getAggregatedRoots",
+            ),
+            processedRoots = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getProcessedRoots",
+            ),
+            defineComponentDeps = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getDefineComponentDeps",
+            ),
+            aliasOfDeps = FeatureBridgeScanner.readAggregatorSet(aggregator, "getAliasOfDeps"),
+            aggregatedDeps = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getAggregatedDeps",
+            ),
+            aggregatedDepProxies = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getAggregatedDepProxies",
+            ),
+            allAggregatedDepProxies = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getAllAggregatedDepProxies",
+            ),
+            uninstallModulesDeps = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getUninstallModulesDeps",
+            ),
+            earlyEntryPointDeps = FeatureBridgeScanner.readAggregatorSet(
+                aggregator,
+                "getEarlyEntryPointDeps",
+            ),
         )
     }
 

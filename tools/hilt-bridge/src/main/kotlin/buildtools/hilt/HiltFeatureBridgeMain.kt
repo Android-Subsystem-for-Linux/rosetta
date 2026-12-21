@@ -55,7 +55,7 @@ object HiltFeatureBridgeMain {
                     contextClassFqcn = contextClass,
                     viewModelContextClassFqcn = viewModelContextClass,
                 )
-                val componentFiles = FeatureComponentCodegen.generate(model, classpath)
+                val componentFiles = FeatureComponentCodegen.generate(model)
                 val contributorFile = FeatureContributorCodegen.generate(model)
                 for (javaFile in componentFiles + contributorFile) {
                     javaFile.writeTo(workDir)

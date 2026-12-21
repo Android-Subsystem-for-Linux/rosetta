@@ -21,9 +21,32 @@ uniffi_android_library(
     src_dir = "//runtime/core/rust:uniffi_kotlin",
 )
 
+_DRIVER_API_SRCS = [
+    "src/main/kotlin/com/github/asl/sys/core/ContainerDriver.kt",
+    "src/main/kotlin/com/github/asl/sys/core/DriverPlan.kt",
+    "src/main/kotlin/com/github/asl/sys/core/FeatureNotInstalledException.kt",
+]
+
+kt_android_module(
+    name = "driver_api",
+    srcs = _DRIVER_API_SRCS,
+    custom_package = "com.github.asl.sys.core.driver",
+    manifest = None,
+    proguard_specs = ["driver-api-consumer-rules.pro"],
+    exports = [
+        "//contracts/parcel/process",
+    ],
+    deps = [
+        "//contracts/parcel/process",
+    ],
+)
+
 kt_android_module(
     name = "core",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    srcs = glob(
+        ["src/main/kotlin/**/*.kt"],
+        exclude = _DRIVER_API_SRCS,
+    ),
     custom_package = "com.github.asl.sys.core",
     enable_serialization = True,
     ksp_plugins = [
@@ -33,6 +56,7 @@ kt_android_module(
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     exports = [
+        ":driver_api",
         "//contracts/parcel/hosted",
         "//contracts/proto:proto_jvm",
         "//framework/binder/runtime",
@@ -40,6 +64,7 @@ kt_android_module(
         "//framework/process/runtime",
     ],
     deps = [
+        ":driver_api",
         ":sentry_gobind",
         ":shim_uniffi",
         "//contracts/parcel/display",
@@ -65,8 +90,8 @@ kt_jvm_library(
     srcs = glob(["src/test/kotlin/**/*.kt"]),
     associates = [":core"],
     deps = [
+        ":driver_api",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//contracts/parcel/hosted",
         "//contracts/parcel/process",
         "@android_maven//:junit_junit",
     ],
