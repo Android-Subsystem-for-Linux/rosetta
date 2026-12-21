@@ -1,3 +1,3 @@
-import { installGlobalHub } from "./hub.js";
+import { installWebViewChannel } from "./wire.js";
 
-installGlobalHub();
+installWebViewChannel();

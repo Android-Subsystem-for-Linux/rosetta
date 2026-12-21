@@ -4,27 +4,31 @@ import { RpcError } from "@protobuf-ts/runtime-rpc";
 import { ClientFrame, ServerFrame } from "../gen/grpcjsb/frame.js";
 import { EchoRequest, EchoResponse } from "../gen/echo.js";
 import { EchoServiceClient } from "../gen/echo.client.js";
-import { base64ToBytes, bytesToBase64, createFrameHub, GrpcJsbTransport, installGlobalHub } from "../src/index.js";
+import { base64ToBytes, bytesToBase64 } from "../src/codec.js";
+import { GrpcJsbTransport, isGrpcJsbAvailable } from "../src/index.js";
+import { createFrameChannel, installWebViewChannel } from "../src/wire.js";
 
 function createHarness(onClientFrame: (frame: ClientFrame, reply: (frame: ServerFrame) => void) => void) {
 	let receiveFn: (bytes: Uint8Array) => void = () => {};
-	const { hub, receiveBytes } = createFrameHub((raw) => {
+	const { channel, receiveBytes } = createFrameChannel((raw) => {
 		const decoded = ClientFrame.fromBinary(raw);
 		onClientFrame(decoded, (serverFrame) => {
 			receiveFn(ServerFrame.toBinary(serverFrame));
 		});
 	});
 	receiveFn = receiveBytes;
-	const transport = new GrpcJsbTransport(hub);
+	const transport = new GrpcJsbTransport(channel);
 	const client = new EchoServiceClient(transport);
-	return { hub, transport, client };
+	return { channel, transport, client };
 }
 
-test("unary RPC passes protobuf bytes, ASCII & binary metadata, headers, and trailers", async () => {
+test("unary RPC passes protobuf bytes, ASCII & binary metadata, timeout_ms, headers, and trailers", async () => {
 	const receivedHeaders: Record<string, string | Uint8Array> = {};
+	let receivedTimeoutMs = -1;
 	const { client } = createHarness((frame, reply) => {
 		if (frame.kind.oneofKind === "start") {
 			assert.equal(frame.kind.start.method, "grpcjsb.test.EchoService/Unary");
+			receivedTimeoutMs = frame.kind.start.timeoutMs;
 			for (const h of frame.kind.start.headers) {
 				if (h.value.oneofKind === "text") receivedHeaders[h.key] = h.value.text;
 				if (h.value.oneofKind === "binary") receivedHeaders[h.key] = h.value.binary;
@@ -61,13 +65,17 @@ test("unary RPC passes protobuf bytes, ASCII & binary metadata, headers, and tra
 
 	const call = client.unary(
 		{ text: "hello", payload: new Uint8Array([9, 8, 7]), count: 1 },
-		{ meta: { "x-req": "abc", "x-req-bin": bytesToBase64(new Uint8Array([4, 5])) } },
+		{
+			meta: { "x-req": "abc", "x-req-bin": bytesToBase64(new Uint8Array([4, 5])) },
+			timeout: 5_000,
+		},
 	);
 	const resp = await call.response;
 	const headers = await call.headers;
 	const trailers = await call.trailers;
 	const status = await call.status;
 
+	assert.equal(receivedTimeoutMs, 5_000);
 	assert.equal(resp.text, "echo:hello");
 	assert.deepEqual(Array.from(resp.payload), [9, 8, 7]);
 	assert.equal(receivedHeaders["x-req"], "abc");
@@ -191,7 +199,7 @@ test("AbortSignal cancels active RPC and emits ClientFrame.cancel", async () => 
 	assert.ok(cancelledStreamId > 0);
 });
 
-test("installGlobalHub supports both ArrayBuffer and Base64 legacy modes plus large payloads", () => {
+test("installWebViewChannel supports ArrayBuffer and Base64 legacy modes plus large payloads", () => {
 	const big = new Uint8Array(100_000);
 	for (let i = 0; i < big.length; i++) big[i] = i & 0xff;
 	assert.deepEqual(base64ToBytes(bytesToBase64(big)), big);
@@ -207,10 +215,18 @@ test("installGlobalHub supports both ArrayBuffer and Base64 legacy modes plus la
 			},
 		},
 	};
-	const hubBin = installGlobalHub(winBin);
-	assert.ok(hubBin);
-	hubBin.send({ streamId: 7, kind: { oneofKind: "halfClose", halfClose: true } });
+	assert.equal(isGrpcJsbAvailable(winBin), false);
+	const chanBin = installWebViewChannel(winBin);
+	assert.ok(chanBin);
+	assert.equal(isGrpcJsbAvailable(winBin), true);
+	const binStream = chanBin.openStream("test.Svc/Call", {}, null, {
+		onHeaders: () => {},
+		onMessage: () => {},
+		onClose: () => {},
+	});
+	binStream.halfClose();
 	assert.ok(sentBinary[0] instanceof ArrayBuffer);
+	assert.ok(sentBinary[1] instanceof ArrayBuffer);
 
 	// Legacy @JavascriptInterface Base64 mode
 	const sentLegacy: string[] = [];
@@ -221,13 +237,26 @@ test("installGlobalHub supports both ArrayBuffer and Base64 legacy modes plus la
 			},
 		},
 	};
-	const hubLegacy = installGlobalHub(winLegacy);
-	assert.ok(hubLegacy);
-	let delivered = 0;
-	hubLegacy.subscribe(9, (f) => {
-		delivered = f.streamId;
+	const chanLegacy = installWebViewChannel(winLegacy);
+	assert.ok(chanLegacy);
+	let closedCode = "";
+	chanLegacy.openStream("test.Svc/Legacy", {}, null, {
+		onHeaders: () => {},
+		onMessage: () => {},
+		onClose: (status) => {
+			closedCode = status.code;
+		},
 	});
+	assert.equal(sentLegacy.length, 1);
+	const sentFrame = ClientFrame.fromBinary(base64ToBytes(sentLegacy[0] ?? ""));
 	const deliver = winLegacy["__aslGrpcJsbDeliver"] as (b64: string) => void;
-	deliver(bytesToBase64(ServerFrame.toBinary({ streamId: 9, kind: { oneofKind: "close", close: { statusCode: 0, statusMessage: "", trailers: [] } } })));
-	assert.equal(delivered, 9);
+	deliver(
+		bytesToBase64(
+			ServerFrame.toBinary({
+				streamId: sentFrame.streamId,
+				kind: { oneofKind: "close", close: { statusCode: 0, statusMessage: "", trailers: [] } },
+			}),
+		),
+	);
+	assert.equal(closedCode, "OK");
 });

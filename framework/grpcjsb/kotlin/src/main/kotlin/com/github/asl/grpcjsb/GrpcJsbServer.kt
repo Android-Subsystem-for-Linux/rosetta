@@ -2,6 +2,7 @@ package com.github.asl.grpcjsb
 
 import com.github.asl.grpcjsb.proto.ClientFrame
 import com.github.asl.grpcjsb.proto.CloseCall
+import com.github.asl.grpcjsb.proto.MetadataEntry
 import com.github.asl.grpcjsb.proto.ServerFrame
 import com.google.protobuf.InvalidProtocolBufferException
 import io.grpc.Attributes
@@ -23,11 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 
 /**
- * In-process [io.grpc.Server] implementation speaking multiplexed `grpcjsb.ClientFrame` /
- * `grpcjsb.ServerFrame` frames over arbitrary binary transports (such as Android WebView bridges).
+ * In-process [io.grpc.Server] speaking multiplexed `grpcjsb.ClientFrame` / `grpcjsb.ServerFrame`
+ * frames over arbitrary binary transports (such as Android WebView bridges).
  */
 class GrpcJsbServer private constructor(
-    private val staticServices: List<ServerServiceDefinition>,
+    staticServices: List<ServerServiceDefinition>,
     private val fallbackRegistries: List<HandlerRegistry>,
     private val interceptors: List<ServerInterceptor>,
     private val executor: Executor,
@@ -84,9 +85,10 @@ class GrpcJsbServer private constructor(
 
             when (frame.kindCase) {
                 ClientFrame.KindCase.START -> startStream(
-                    streamId,
-                    frame.start.method,
-                    frame.start.headersList,
+                    streamId = streamId,
+                    methodName = frame.start.method,
+                    headerEntries = frame.start.headersList,
+                    timeoutMs = frame.start.timeoutMs,
                 )
 
                 ClientFrame.KindCase.MESSAGE -> streams[streamId]
@@ -117,7 +119,8 @@ class GrpcJsbServer private constructor(
         private fun startStream(
             streamId: Int,
             methodName: String,
-            headerEntries: List<com.github.asl.grpcjsb.proto.MetadataEntry>,
+            headerEntries: List<MetadataEntry>,
+            timeoutMs: Long,
         ) {
             if (closed.get() || shutdownFlag.get()) {
                 sendImmediateClose(
@@ -134,13 +137,14 @@ class GrpcJsbServer private constructor(
                 )
                 return
             }
-            launchCall(streamId, resolved, headerEntries)
+            launchCall(streamId, resolved, headerEntries, timeoutMs)
         }
 
         private fun <ReqT, RespT> launchCall(
             streamId: Int,
             resolved: ResolvedMethod<ReqT, RespT>,
-            headerEntries: List<com.github.asl.grpcjsb.proto.MetadataEntry>,
+            headerEntries: List<MetadataEntry>,
+            timeoutMs: Long,
         ) {
             val call = GrpcJsbServerCall(
                 streamId = streamId,
@@ -149,6 +153,8 @@ class GrpcJsbServer private constructor(
                 callAttributes = attributes,
                 callAuthority = authority,
                 delegateExecutor = executor,
+                deadlineScheduler = deadlineScheduler,
+                timeoutMs = timeoutMs,
                 onTerminal = {
                     streams.remove(streamId)
                     checkTerminated()
@@ -197,16 +203,12 @@ class GrpcJsbServer private constructor(
     )
 
     private val lifecycleLock = Any()
-    private val interceptedStaticServices: List<ServerServiceDefinition> = staticServices.map {
-        if (interceptors.isEmpty()) it else ServerInterceptors.intercept(it, interceptors)
-    }
-    private val staticMethods: Map<String, ServerMethodDefinition<*, *>> = buildMap {
-        for (service in interceptedStaticServices) {
-            for (method in service.methods) {
-                put(method.methodDescriptor.fullMethodName, method)
-            }
-        }
-    }
+    private val deadlineScheduler = CoroutineDeadlineScheduler()
+    private val staticIndex: ServiceMethodIndex = ServiceMethodIndex.fromDefinitions(
+        staticServices.map {
+            if (interceptors.isEmpty()) it else ServerInterceptors.intercept(it, interceptors)
+        },
+    )
     private val connections = ConcurrentHashMap.newKeySet<Connection>()
     private val startedFlag = AtomicBoolean(false)
     private val shutdownFlag = AtomicBoolean(false)
@@ -226,7 +228,7 @@ class GrpcJsbServer private constructor(
 
     override fun getServices(): List<ServerServiceDefinition> = immutableServices + mutableServices
 
-    override fun getImmutableServices(): List<ServerServiceDefinition> = interceptedStaticServices
+    override fun getImmutableServices(): List<ServerServiceDefinition> = staticIndex.services
 
     override fun getMutableServices(): List<ServerServiceDefinition> =
         fallbackRegistries.flatMap { it.services }
@@ -273,7 +275,9 @@ class GrpcJsbServer private constructor(
     }
 
     private fun resolveMethod(methodName: String, authority: String?): ResolvedMethod<*, *>? {
-        staticMethods[methodName]?.let { return ResolvedMethod(it, alreadyIntercepted = true) }
+        staticIndex.methods[methodName]?.let {
+            return ResolvedMethod(it, alreadyIntercepted = true)
+        }
         for (registry in fallbackRegistries) {
             registry.lookupMethod(methodName, authority)?.let {
                 return ResolvedMethod(it, alreadyIntercepted = false)
@@ -292,6 +296,7 @@ class GrpcJsbServer private constructor(
         if (!shutdownFlag.get()) return
         val anyStreams = connections.any { it.hasActiveStreams() }
         if (!anyStreams && terminatedFlag.compareAndSet(false, true)) {
+            deadlineScheduler.shutdown()
             terminatedLatch.countDown()
         }
     }

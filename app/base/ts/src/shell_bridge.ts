@@ -1,6 +1,6 @@
 import type { FrameMeasurement, HostCommand, RectBox } from "../gen/asl/dashboard/dashboard.js";
 import { DashboardHostServiceClient } from "../gen/asl/dashboard/dashboard.client.js";
-import { GrpcJsbTransport, isGrpcJsbAvailable } from "./index.js";
+import { GrpcJsbTransport, isGrpcJsbAvailable } from "@asl/grpcjsb";
 
 interface ShellWindow extends Window {
 	__rosettaShellInit?: boolean;

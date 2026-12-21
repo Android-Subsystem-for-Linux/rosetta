@@ -1,10 +1,23 @@
-"""Generic TypeScript Protobuf codegen, esbuild bundling, and Node test rules."""
+"""Generic TypeScript library, Protobuf codegen, esbuild bundling, and Node test rules."""
 
 load(":protoc.bzl", "PROTOC_COMMON_ATTRS", "collect_wkt_proto_roots")
 load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 _PNPM_TOOLCHAIN = Label("//bazel/toolchains/pnpm:toolchain_type")
 _NODE_TOOLCHAIN = Label("@rules_nodejs//nodejs:toolchain_type")
+
+TsLibraryInfo = provider(
+    doc = "Reusable TypeScript library staged into node_modules/<package_name>.",
+    fields = {
+        "package_name": "Package specifier (e.g. '@scope/pkg').",
+        "entry": "Entry file relative to the package root (e.g. 'src/index.ts').",
+        "pkg_prefix": "Bazel package prefix stripped from src short_paths.",
+        "srcs": "List of source File objects.",
+        "proto_dirs": "List of generated proto directory File objects.",
+        "proto_prefix": "Relative directory inside the package for proto_dirs.",
+        "transitive": "Depset of all transitive TsLibraryInfo providers (including self).",
+    },
+)
 
 _WORKSPACE_SRCS_ATTR = {
     "_ws_srcs": attr.label_list(
@@ -23,6 +36,13 @@ _WORKSPACE_SRCS_ATTR = {
     ),
 }
 
+def _strip_pkg_prefix(f, fallback_pkg_prefix):
+    rel = f.short_path
+    file_pkg = f.owner.package + "/" if f.owner and f.owner.package else fallback_pkg_prefix
+    if file_pkg and rel.startswith(file_pkg):
+        return rel[len(file_pkg):]
+    return rel
+
 def _write_ws_manifest(ctx, use_short_path = False):
     manifest = ctx.actions.declare_file(ctx.label.name + ".ws_manifest.tsv")
     lines = [
@@ -37,15 +57,87 @@ def _write_src_manifest(ctx, srcs, proto_dirs, proto_prefix, use_short_path = Fa
     lines = []
     pkg_prefix = ctx.label.package + "/" if ctx.label.package else ""
     for f in srcs:
-        rel = f.short_path
-        file_pkg = f.owner.package + "/" if f.owner and f.owner.package else pkg_prefix
-        if file_pkg and rel.startswith(file_pkg):
-            rel = rel[len(file_pkg):]
+        rel = _strip_pkg_prefix(f, pkg_prefix)
         lines.append("{}\t{}".format(f.short_path if use_short_path else f.path, rel))
     for d in proto_dirs:
         lines.append("{}\t{}".format(d.short_path if use_short_path else d.path, proto_prefix))
     ctx.actions.write(output = manifest, content = "\n".join(lines) + "\n")
     return manifest
+
+def _collect_ts_deps(dep_targets):
+    dep_infos = depset(
+        transitive = [d[TsLibraryInfo].transitive for d in dep_targets],
+    ).to_list()
+    dep_files = []
+    for info in dep_infos:
+        dep_files.extend(info.srcs)
+        dep_files.extend(info.proto_dirs)
+    return dep_infos, dep_files
+
+def _write_dep_manifest(ctx, dep_infos, use_short_path = False):
+    manifest = ctx.actions.declare_file(ctx.label.name + ".dep_manifest.tsv")
+    lines = []
+    for info in dep_infos:
+        for f in info.srcs:
+            rel = _strip_pkg_prefix(f, info.pkg_prefix)
+            lines.append("{}\t{}\t{}\t{}".format(
+                info.package_name,
+                info.entry,
+                f.short_path if use_short_path else f.path,
+                rel,
+            ))
+        for d in info.proto_dirs:
+            lines.append("{}\t{}\t{}\t{}".format(
+                info.package_name,
+                info.entry,
+                d.short_path if use_short_path else d.path,
+                info.proto_prefix,
+            ))
+    ctx.actions.write(output = manifest, content = "\n".join(lines) + ("\n" if lines else ""))
+    return manifest
+
+def _ts_library_impl(ctx):
+    pkg_prefix = ctx.label.package + "/" if ctx.label.package else ""
+    info = TsLibraryInfo(
+        package_name = ctx.attr.package_name,
+        entry = ctx.attr.entry,
+        pkg_prefix = pkg_prefix,
+        srcs = ctx.files.srcs,
+        proto_dirs = ctx.files.proto_dirs,
+        proto_prefix = ctx.attr.proto_prefix,
+        transitive = depset(
+            direct = [],
+            transitive = [d[TsLibraryInfo].transitive for d in ctx.attr.deps],
+        ),
+    )
+    info = TsLibraryInfo(
+        package_name = info.package_name,
+        entry = info.entry,
+        pkg_prefix = info.pkg_prefix,
+        srcs = info.srcs,
+        proto_dirs = info.proto_dirs,
+        proto_prefix = info.proto_prefix,
+        transitive = depset(
+            direct = [info],
+            transitive = [d[TsLibraryInfo].transitive for d in ctx.attr.deps],
+        ),
+    )
+    return [
+        DefaultInfo(files = depset(ctx.files.srcs)),
+        info,
+    ]
+
+ts_library = rule(
+    implementation = _ts_library_impl,
+    attrs = {
+        "package_name": attr.string(mandatory = True),
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
+        "entry": attr.string(default = "src/index.ts"),
+        "proto_dirs": attr.label_list(allow_files = True),
+        "proto_prefix": attr.string(default = "gen"),
+        "deps": attr.label_list(providers = [TsLibraryInfo]),
+    },
+)
 
 def _ts_proto_library_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.label.name)
@@ -113,10 +205,12 @@ def _js_bundle_impl(ctx):
     ws_manifest = _write_ws_manifest(ctx)
     src_manifest = _write_src_manifest(
         ctx,
-        ctx.files.srcs + ctx.files.extra_srcs,
+        ctx.files.srcs,
         ctx.files.proto_dirs,
         ctx.attr.proto_prefix,
     )
+    dep_infos, dep_files = _collect_ts_deps(ctx.attr.deps)
+    dep_manifest = _write_dep_manifest(ctx, dep_infos)
 
     py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains[_NODE_TOOLCHAIN].nodeinfo
@@ -130,6 +224,7 @@ def _js_bundle_impl(ctx):
     args.add("--store", pnpm.store)
     args.add("--ws-manifest", ws_manifest)
     args.add("--src-manifest", src_manifest)
+    args.add("--dep-manifest", dep_manifest)
     args.add("--entry", ctx.attr.entry)
     args.add("--out", out_file)
     args.add("--format", ctx.attr.format)
@@ -145,10 +240,11 @@ def _js_bundle_impl(ctx):
         executable = py3.executable,
         arguments = [args],
         inputs = depset(
-            direct = ctx.files.srcs + ctx.files.extra_srcs + ctx.files.proto_dirs + ctx.files._ws_srcs + [
+            direct = ctx.files.srcs + ctx.files.proto_dirs + dep_files + ctx.files._ws_srcs + [
                 ctx.file._tool,
                 ws_manifest,
                 src_manifest,
+                dep_manifest,
                 pnpm.binary,
                 pnpm.store,
             ] + list(node_info.tool_files),
@@ -162,7 +258,7 @@ js_bundle = rule(
     implementation = _js_bundle_impl,
     attrs = EXEC_PYTHON_ATTR | _WORKSPACE_SRCS_ATTR | {
         "srcs": attr.label_list(allow_files = True, mandatory = True),
-        "extra_srcs": attr.label_list(allow_files = True),
+        "deps": attr.label_list(providers = [TsLibraryInfo]),
         "proto_dirs": attr.label_list(allow_files = True),
         "proto_prefix": attr.string(default = "gen"),
         "entry": attr.string(mandatory = True),
@@ -179,11 +275,13 @@ def _ts_test_impl(ctx):
     ws_manifest = _write_ws_manifest(ctx, use_short_path = True)
     src_manifest = _write_src_manifest(
         ctx,
-        ctx.files.srcs + ctx.files.extra_srcs,
+        ctx.files.srcs,
         ctx.files.proto_dirs,
         ctx.attr.proto_prefix,
         use_short_path = True,
     )
+    dep_infos, dep_files = _collect_ts_deps(ctx.attr.deps)
+    dep_manifest = _write_dep_manifest(ctx, dep_infos, use_short_path = True)
 
     py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains[_NODE_TOOLCHAIN].nodeinfo
@@ -213,6 +311,8 @@ def _ts_test_impl(ctx):
         '"%s"' % ws_manifest.short_path,
         "--src-manifest",
         '"%s"' % src_manifest.short_path,
+        "--dep-manifest",
+        '"%s"' % dep_manifest.short_path,
     ]
     if ctx.attr.tsconfig:
         cmd_parts.extend(["--tsconfig", '"%s"' % ctx.attr.tsconfig])
@@ -235,10 +335,10 @@ def _ts_test_impl(ctx):
 
     runfile_list = (
         ctx.files.srcs +
-        ctx.files.extra_srcs +
         ctx.files.proto_dirs +
+        dep_files +
         ctx.files._ws_srcs +
-        [ctx.file._tool, ws_manifest, src_manifest, pnpm.binary, pnpm.store] +
+        [ctx.file._tool, ws_manifest, src_manifest, dep_manifest, pnpm.binary, pnpm.store] +
         list(node_info.tool_files)
     )
     runfiles = ctx.runfiles(
@@ -257,7 +357,7 @@ ts_test = rule(
     test = True,
     attrs = EXEC_PYTHON_ATTR | _WORKSPACE_SRCS_ATTR | {
         "srcs": attr.label_list(allow_files = True, mandatory = True),
-        "extra_srcs": attr.label_list(allow_files = True),
+        "deps": attr.label_list(providers = [TsLibraryInfo]),
         "proto_dirs": attr.label_list(allow_files = True),
         "proto_prefix": attr.string(default = "gen"),
         "tsconfig": attr.string(default = ""),

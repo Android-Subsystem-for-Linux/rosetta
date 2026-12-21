@@ -38,13 +38,15 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.github.asl.grpcjsb.AndroidWebViewGrpcJsbBridge
+import com.github.asl.grpcjsb.webview.AndroidWebViewGrpcJsbBridge
+import com.github.asl.grpcjsb.webview.FetchedHtmlDocument
+import com.github.asl.grpcjsb.webview.WebViewDocumentFetcher
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Process-scoped WebView host: prewarms and owns the active [WebView] across `MainActivity`
@@ -152,13 +155,35 @@ class DashboardBrowser(
     val cookieManager: CookieManager = CookieManager.getInstance()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val supportsDocumentStartScript =
-        WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-    private val shellScript by lazy {
-        appContext.assets.open(SHELL_SCRIPT_ASSET).bufferedReader().use { it.readText() }
-    }
-    private val documentInjector = DashboardDocumentInjector(cookieManager, httpClient) {
-        "${grpcBridge?.bootstrapScript.orEmpty()}\n$shellScript"
+    private val documentHttpClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .connectTimeout(INTERCEPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(INTERCEPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+    private val documentFetcher = WebViewDocumentFetcher { url, headers ->
+        val reqBuilder = try {
+            Request.Builder().url(url).get()
+        } catch (error: IllegalArgumentException) {
+            Log.w(TAG, "Failed opening $url for script injection", error)
+            return@WebViewDocumentFetcher null
+        }
+        for ((name, value) in headers) {
+            reqBuilder.header(name, value)
+        }
+        try {
+            documentHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                FetchedHtmlDocument(
+                    statusCode = response.code,
+                    reasonPhrase = response.message,
+                    contentType = response.header("Content-Type").orEmpty(),
+                    headers = response.headers.toMultimap(),
+                    body = response.body.string(),
+                )
+            }
+        } catch (error: IOException) {
+            Log.w(TAG, "Failed reading $url for script injection", error)
+            null
+        }
     }
     private val pauseApplier = PauseApplier()
 
@@ -480,19 +505,13 @@ class DashboardBrowser(
     }
 
     private fun installBridge(target: WebView) {
-        val origins = setOf(ArcaneBootstrap.ARCANE_ORIGIN)
-        val attached = AndroidWebViewGrpcJsbBridge.attach(
-            webView = target,
-            allowedOrigins = origins,
-            originMatcher = ArcaneBootstrap::isSameOrigin,
-            server = bridge?.server,
-        )
-        grpcBridge = attached
-        if (attached.supportsDocumentStartScript &&
-            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-        ) {
-            WebViewCompat.addDocumentStartJavaScript(target, shellScript, origins)
-        }
+        grpcBridge = AndroidWebViewGrpcJsbBridge.builder(target)
+            .allowedOrigins(ArcaneBootstrap.ARCANE_ORIGIN)
+            .server(bridge?.server)
+            .addDocumentStartAsset(SHELL_SCRIPT_ASSET)
+            .cookieManager(cookieManager)
+            .documentFetcher(documentFetcher)
+            .attach()
     }
 
     private fun discardView() {
@@ -559,9 +578,7 @@ class DashboardBrowser(
     }
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-        if (view === this.view) {
-            grpcBridge?.resetConnection()
-        }
+        grpcBridge?.onPageStarted(view)
     }
 
     override fun shouldInterceptRequest(
@@ -571,14 +588,7 @@ class DashboardBrowser(
         if (request.method == "GET" && ArcaneBootstrap.isSameOrigin(request.url)) {
             interceptBundledFont(request.url.encodedPath)?.let { return it }
         }
-        if (supportsDocumentStartScript) return null
-        if (!request.isForMainFrame ||
-            request.method != "GET" ||
-            !ArcaneBootstrap.isSameOrigin(request.url)
-        ) {
-            return null
-        }
-        return documentInjector.intercept(request)
+        return grpcBridge?.interceptRequest(request)
     }
 
     private fun interceptBundledFont(encodedPath: String?): WebResourceResponse? {
@@ -768,7 +778,8 @@ class DashboardBrowser(
 
     private companion object {
         const val TAG = "DashboardBrowser"
-        const val SHELL_SCRIPT_ASSET = "grpcjsb/shell_bridge.js"
+        const val SHELL_SCRIPT_ASSET = "dashboard/shell_bridge.js"
+        const val INTERCEPT_TIMEOUT_MS = 10_000L
         const val FONT_URL_PREFIX = "/__rosetta_fonts/"
         const val FONT_ASSET_DIR = "fonts/harmonyos-sans"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L

@@ -16,6 +16,7 @@ message MetadataEntry {
 message StartCall {
   string method = 1;
   repeated MetadataEntry headers = 2;
+  uint64 timeout_ms = 3;
 }
 
 message ClientFrame {

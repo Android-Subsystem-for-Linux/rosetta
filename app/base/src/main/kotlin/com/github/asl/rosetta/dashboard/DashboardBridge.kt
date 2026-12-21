@@ -22,12 +22,11 @@ import com.github.asl.dashboard.proto.ProbeRegistryResponse
 import com.github.asl.dashboard.proto.SchemeState
 import com.github.asl.dashboard.proto.ViewportUpdate
 import com.github.asl.grpcjsb.GrpcJsbServer
-import com.github.asl.grpcjsb.SplitGrpcJsbHandlerRegistry
+import com.github.asl.grpcjsb.SplitHandlerRegistry
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.sys.core.FeatureNotInstalledException
 import com.github.asl.sys.engine.EngineControl
 import com.google.protobuf.Empty
-import io.grpc.Attributes
 import io.grpc.Status
 import io.grpc.StatusException
 import java.io.IOException
@@ -49,7 +48,7 @@ import kotlinx.serialization.json.Json
 /**
  * Serves one dashboard session over `framework/grpcjsb`: exposes `DashboardService` (Arcane UI)
  * and `DashboardHostService` (injected shell bridge), plus dynamically discovered Split APK
- * gRPC services via [SplitGrpcJsbHandlerRegistry].
+ * gRPC services via [SplitHandlerRegistry].
  */
 class DashboardBridge(
     applicationContext: Context,
@@ -103,12 +102,12 @@ class DashboardBridge(
         .addService(DashboardServiceImpl())
         .addService(DashboardHostServiceImpl())
         .fallbackHandlerRegistry(
-            SplitGrpcJsbHandlerRegistry(
+            SplitHandlerRegistry.discover(
                 context = applicationContext,
-                attributes = Attributes.newBuilder()
-                    .set(DashboardGrpcAttributes.BOSS, session.boss)
-                    .build(),
-            ),
+                service = DashboardServiceContributor::class.java,
+            ) { contributor ->
+                contributor.createServices(applicationContext, session.boss)
+            },
         )
         .build()
 

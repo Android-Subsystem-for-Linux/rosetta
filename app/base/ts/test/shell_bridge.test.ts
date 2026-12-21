@@ -1,70 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GrpcJsbTransport } from "@asl/grpcjsb";
+import type { GrpcJsbChannel } from "@asl/grpcjsb";
 import { DownloadRequest, HostCommand } from "../gen/asl/dashboard/dashboard.js";
 import { DashboardHostServiceClient } from "../gen/asl/dashboard/dashboard.client.js";
-import { ClientFrame, ServerFrame } from "../gen/grpcjsb/frame.js";
-import { GrpcJsbTransport, createFrameHub } from "../src/index.js";
 
 test("DashboardHostServiceClient WatchCommands and binary SaveDownload round-trip", async () => {
 	let receivedDownload: DownloadRequest | null = null;
-	const { hub, receiveBytes } = createFrameHub((bytes) => {
-		const frame = ClientFrame.fromBinary(bytes);
-		if (frame.kind.oneofKind === "start" && frame.kind.start.method === "asl.dashboard.DashboardHostService/WatchCommands") {
-			const sid = frame.streamId;
-			queueMicrotask(() => {
-				receiveBytes(
-					ServerFrame.toBinary({
-						streamId: sid,
-						kind: {
-							oneofKind: "message",
-							message: HostCommand.toBinary({
-								kind: {
-									oneofKind: "viewport",
-									viewport: {
-										cssProperties: { "--rosetta-font-scale": "1.000" },
-										posture: "flat",
-										systemDark: true,
-									},
+	const channel: GrpcJsbChannel = {
+		openStream(method, _headers, _timeoutMs, callbacks) {
+			if (method === "asl.dashboard.DashboardHostService/WatchCommands") {
+				queueMicrotask(() => {
+					callbacks.onMessage(
+						HostCommand.toBinary({
+							kind: {
+								oneofKind: "viewport",
+								viewport: {
+									cssProperties: { "--rosetta-font-scale": "1.000" },
+									posture: "flat",
+									systemDark: true,
 								},
-							}),
-						},
-					}),
-				);
-				receiveBytes(
-					ServerFrame.toBinary({
-						streamId: sid,
-						kind: {
-							oneofKind: "close",
-							close: { statusCode: 0, statusMessage: "", trailers: [] },
-						},
-					}),
-				);
-			});
-		} else if (frame.kind.oneofKind === "message") {
-			receivedDownload = DownloadRequest.fromBinary(frame.kind.message);
-		} else if (frame.kind.oneofKind === "halfClose" && receivedDownload) {
-			const sid = frame.streamId;
-			queueMicrotask(() => {
-				receiveBytes(
-					ServerFrame.toBinary({
-						streamId: sid,
-						kind: { oneofKind: "message", message: new Uint8Array(0) },
-					}),
-				);
-				receiveBytes(
-					ServerFrame.toBinary({
-						streamId: sid,
-						kind: {
-							oneofKind: "close",
-							close: { statusCode: 0, statusMessage: "", trailers: [] },
-						},
-					}),
-				);
-			});
-		}
-	});
+							},
+						}),
+					);
+					callbacks.onClose({ code: "OK", detail: "" }, {});
+				});
+			}
+			return {
+				send(payload) {
+					if (method === "asl.dashboard.DashboardHostService/SaveDownload") {
+						receivedDownload = DownloadRequest.fromBinary(payload);
+					}
+				},
+				halfClose() {
+					if (method === "asl.dashboard.DashboardHostService/SaveDownload") {
+						queueMicrotask(() => {
+							callbacks.onMessage(new Uint8Array(0));
+							callbacks.onClose({ code: "OK", detail: "" }, {});
+						});
+					}
+				},
+				cancel() {},
+			};
+		},
+	};
 
-	const client = new DashboardHostServiceClient(new GrpcJsbTransport(hub));
+	const client = new DashboardHostServiceClient(new GrpcJsbTransport(channel));
 	const commands: HostCommand[] = [];
 	const stream = client.watchCommands({});
 	for await (const cmd of stream.responses) {

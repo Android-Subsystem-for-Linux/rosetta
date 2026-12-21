@@ -17,10 +17,8 @@ import type {
 	RpcStatus,
 	RpcTransport,
 } from "@protobuf-ts/runtime-rpc";
-import type { ServerFrame } from "../gen/grpcjsb/frame.js";
-import { decodeMetadata, encodeMetadata, statusCodeToName } from "./codec.js";
-import { getGlobalGrpcJsbHub } from "./hub.js";
-import type { GrpcJsbHub } from "./hub.js";
+import { getGlobalGrpcJsbChannel } from "./channel.js";
+import type { GrpcJsbChannel, GrpcJsbClientStream } from "./channel.js";
 
 function fullMethodName<I extends object, O extends object>(method: MethodInfo<I, O>): string {
 	return `${method.service.typeName}/${method.name}`;
@@ -32,28 +30,33 @@ function resolveTimeoutMs(timeout: RpcOptions["timeout"]): number | null {
 	return Math.max(0, timeout.getTime() - Date.now());
 }
 
-interface StreamControl {
-	readonly streamId: number;
+interface ResponseSink {
+	onMessage(payload: Uint8Array): void;
+	onOkClose(): void;
+	onError(err: RpcError): void;
+}
+
+interface ActiveCall {
+	readonly stream: GrpcJsbClientStream | null;
 	readonly headers: Deferred<RpcMetadata>;
 	readonly status: Deferred<RpcStatus>;
 	readonly trailers: Deferred<RpcMetadata>;
-	cancel(code: string, message: string): void;
-	finish(): void;
+	isPending(): boolean;
 }
 
 export class GrpcJsbTransport implements RpcTransport {
-	private readonly hubProvider: () => GrpcJsbHub;
+	private readonly channelProvider: () => GrpcJsbChannel;
 	private readonly defaultOptions: RpcOptions;
 
-	constructor(hub?: GrpcJsbHub, defaultOptions?: Partial<RpcOptions>) {
-		this.hubProvider = hub
-			? () => hub
+	constructor(channel?: GrpcJsbChannel, defaultOptions?: Partial<RpcOptions>) {
+		this.channelProvider = channel
+			? () => channel
 			: () => {
-					const globalHub = getGlobalGrpcJsbHub();
-					if (!globalHub) {
+					const globalChannel = getGlobalGrpcJsbChannel();
+					if (!globalChannel) {
 						throw new RpcError("gRPC JSB bridge is not available", "UNAVAILABLE");
 					}
-					return globalHub;
+					return globalChannel;
 				};
 		this.defaultOptions = defaultOptions ? mergeRpcOptions({}, defaultOptions) : {};
 	}
@@ -68,42 +71,23 @@ export class GrpcJsbTransport implements RpcTransport {
 		options: RpcOptions,
 	): UnaryCall<I, O> {
 		const requestHeaders: RpcMetadata = options.meta ? { ...options.meta } : {};
-		const response = new Deferred<O>();
-		const { hub, control } = this.startStream(method, requestHeaders, options, {
-			onMessage: (bytes) => {
-				if (response.state === DeferredState.PENDING) {
-					response.resolve(method.O.fromBinary(bytes, options.binaryOptions));
-				}
-			},
-			onOkClose: () => {
-				if (response.state === DeferredState.PENDING) {
-					response.rejectPending(new RpcError("Unary RPC completed without response message", "INTERNAL"));
-				}
-			},
-			onError: (err) => {
-				response.rejectPending(err);
-			},
-		});
-
-		if (control.status.state === DeferredState.PENDING) {
-			hub.send({
-				streamId: control.streamId,
-				kind: { oneofKind: "message", message: method.I.toBinary(input, options.binaryOptions) },
-			});
-			hub.send({
-				streamId: control.streamId,
-				kind: { oneofKind: "halfClose", halfClose: true },
-			});
-		}
+		const payload = method.I.toBinary(input, options.binaryOptions);
+		const { response, sink } = this.createSingleResponseSink(
+			method,
+			options,
+			"Unary RPC completed without response message",
+		);
+		const call = this.openCall(method, requestHeaders, options, sink);
+		this.sendSinglePayload(call, payload);
 
 		return new UnaryCall<I, O>(
 			method,
 			requestHeaders,
 			input,
-			control.headers.promise,
+			call.headers.promise,
 			response.promise,
-			control.status.promise,
-			control.trailers.promise,
+			call.status.promise,
+			call.trailers.promise,
 		);
 	}
 
@@ -113,40 +97,19 @@ export class GrpcJsbTransport implements RpcTransport {
 		options: RpcOptions,
 	): ServerStreamingCall<I, O> {
 		const requestHeaders: RpcMetadata = options.meta ? { ...options.meta } : {};
-		const outStream = new RpcOutputStreamController<O>();
-		const { hub, control } = this.startStream(method, requestHeaders, options, {
-			onMessage: (bytes) => {
-				if (!outStream.closed) {
-					outStream.notifyMessage(method.O.fromBinary(bytes, options.binaryOptions));
-				}
-			},
-			onOkClose: () => {
-				if (!outStream.closed) outStream.notifyComplete();
-			},
-			onError: (err) => {
-				if (!outStream.closed) outStream.notifyError(err);
-			},
-		});
-
-		if (control.status.state === DeferredState.PENDING) {
-			hub.send({
-				streamId: control.streamId,
-				kind: { oneofKind: "message", message: method.I.toBinary(input, options.binaryOptions) },
-			});
-			hub.send({
-				streamId: control.streamId,
-				kind: { oneofKind: "halfClose", halfClose: true },
-			});
-		}
+		const payload = method.I.toBinary(input, options.binaryOptions);
+		const { outStream, sink } = this.createStreamResponseSink(method, options);
+		const call = this.openCall(method, requestHeaders, options, sink);
+		this.sendSinglePayload(call, payload);
 
 		return new ServerStreamingCall<I, O>(
 			method,
 			requestHeaders,
 			input,
-			control.headers.promise,
+			call.headers.promise,
 			outStream,
-			control.status.promise,
-			control.trailers.promise,
+			call.status.promise,
+			call.trailers.promise,
 		);
 	}
 
@@ -155,32 +118,22 @@ export class GrpcJsbTransport implements RpcTransport {
 		options: RpcOptions,
 	): ClientStreamingCall<I, O> {
 		const requestHeaders: RpcMetadata = options.meta ? { ...options.meta } : {};
-		const response = new Deferred<O>();
-		const { hub, control } = this.startStream(method, requestHeaders, options, {
-			onMessage: (bytes) => {
-				if (response.state === DeferredState.PENDING) {
-					response.resolve(method.O.fromBinary(bytes, options.binaryOptions));
-				}
-			},
-			onOkClose: () => {
-				if (response.state === DeferredState.PENDING) {
-					response.rejectPending(new RpcError("Client-streaming RPC completed without response", "INTERNAL"));
-				}
-			},
-			onError: (err) => {
-				response.rejectPending(err);
-			},
-		});
+		const { response, sink } = this.createSingleResponseSink(
+			method,
+			options,
+			"Client-streaming RPC completed without response",
+		);
+		const call = this.openCall(method, requestHeaders, options, sink);
+		const requests = this.createInputStream(call, method, options);
 
-		const requests = this.createInputStream(hub, control, method, options);
 		return new ClientStreamingCall<I, O>(
 			method,
 			requestHeaders,
 			requests,
-			control.headers.promise,
+			call.headers.promise,
 			response.promise,
-			control.status.promise,
-			control.trailers.promise,
+			call.status.promise,
+			call.trailers.promise,
 		);
 	}
 
@@ -189,8 +142,51 @@ export class GrpcJsbTransport implements RpcTransport {
 		options: RpcOptions,
 	): DuplexStreamingCall<I, O> {
 		const requestHeaders: RpcMetadata = options.meta ? { ...options.meta } : {};
+		const { outStream, sink } = this.createStreamResponseSink(method, options);
+		const call = this.openCall(method, requestHeaders, options, sink);
+		const requests = this.createInputStream(call, method, options);
+
+		return new DuplexStreamingCall<I, O>(
+			method,
+			requestHeaders,
+			requests,
+			call.headers.promise,
+			outStream,
+			call.status.promise,
+			call.trailers.promise,
+		);
+	}
+
+	private createSingleResponseSink<I extends object, O extends object>(
+		method: MethodInfo<I, O>,
+		options: RpcOptions,
+		missingMessageDetail: string,
+	): { response: Deferred<O>; sink: ResponseSink } {
+		const response = new Deferred<O>();
+		const sink: ResponseSink = {
+			onMessage: (bytes) => {
+				if (response.state === DeferredState.PENDING) {
+					response.resolve(method.O.fromBinary(bytes, options.binaryOptions));
+				}
+			},
+			onOkClose: () => {
+				if (response.state === DeferredState.PENDING) {
+					response.rejectPending(new RpcError(missingMessageDetail, "INTERNAL"));
+				}
+			},
+			onError: (err) => {
+				response.rejectPending(err);
+			},
+		};
+		return { response, sink };
+	}
+
+	private createStreamResponseSink<I extends object, O extends object>(
+		method: MethodInfo<I, O>,
+		options: RpcOptions,
+	): { outStream: RpcOutputStreamController<O>; sink: ResponseSink } {
 		const outStream = new RpcOutputStreamController<O>();
-		const { hub, control } = this.startStream(method, requestHeaders, options, {
+		const sink: ResponseSink = {
 			onMessage: (bytes) => {
 				if (!outStream.closed) {
 					outStream.notifyMessage(method.O.fromBinary(bytes, options.binaryOptions));
@@ -202,75 +198,59 @@ export class GrpcJsbTransport implements RpcTransport {
 			onError: (err) => {
 				if (!outStream.closed) outStream.notifyError(err);
 			},
-		});
+		};
+		return { outStream, sink };
+	}
 
-		const requests = this.createInputStream(hub, control, method, options);
-		return new DuplexStreamingCall<I, O>(
-			method,
-			requestHeaders,
-			requests,
-			control.headers.promise,
-			outStream,
-			control.status.promise,
-			control.trailers.promise,
-		);
+	private sendSinglePayload(call: ActiveCall, payload: Uint8Array): void {
+		if (call.stream && call.isPending()) {
+			call.stream.send(payload);
+			call.stream.halfClose();
+		}
 	}
 
 	private createInputStream<I extends object, O extends object>(
-		hub: GrpcJsbHub,
-		control: StreamControl,
+		call: ActiveCall,
 		method: MethodInfo<I, O>,
 		options: RpcOptions,
 	): RpcInputStream<I> {
 		let completed = false;
 		return {
 			send(message: I): Promise<void> {
-				if (completed || control.status.state !== DeferredState.PENDING) {
+				if (completed || !call.stream || !call.isPending()) {
 					return Promise.reject(new RpcError("Cannot send on closed stream", "FAILED_PRECONDITION"));
 				}
-				hub.send({
-					streamId: control.streamId,
-					kind: { oneofKind: "message", message: method.I.toBinary(message, options.binaryOptions) },
-				});
+				call.stream.send(method.I.toBinary(message, options.binaryOptions));
 				return Promise.resolve();
 			},
 			complete(): Promise<void> {
 				if (completed) return Promise.resolve();
 				completed = true;
-				if (control.status.state === DeferredState.PENDING) {
-					hub.send({
-						streamId: control.streamId,
-						kind: { oneofKind: "halfClose", halfClose: true },
-					});
+				if (call.stream && call.isPending()) {
+					call.stream.halfClose();
 				}
 				return Promise.resolve();
 			},
 		};
 	}
 
-	private startStream<I extends object, O extends object>(
+	private openCall<I extends object, O extends object>(
 		method: MethodInfo<I, O>,
 		requestHeaders: RpcMetadata,
 		options: RpcOptions,
-		callbacks: {
-			onMessage: (bytes: Uint8Array) => void;
-			onOkClose: () => void;
-			onError: (err: RpcError) => void;
-		},
-	): { hub: GrpcJsbHub; control: StreamControl } {
-		const hub = this.hubProvider();
-		const streamId = hub.nextStreamId();
+		sink: ResponseSink,
+	): ActiveCall {
+		const channel = this.channelProvider();
 		const headers = new Deferred<RpcMetadata>();
 		const status = new Deferred<RpcStatus>();
 		const trailers = new Deferred<RpcMetadata>();
 		let finished = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
-		let unsubscribe: () => void = () => {};
+		let stream: GrpcJsbClientStream | null = null;
 
 		const cleanup = (): void => {
 			if (finished) return;
 			finished = true;
-			unsubscribe();
 			if (timer !== null) {
 				clearTimeout(timer);
 				timer = null;
@@ -283,8 +263,8 @@ export class GrpcJsbTransport implements RpcTransport {
 		const failLocally = (code: string, message: string, sendCancel: boolean): void => {
 			if (finished) return;
 			cleanup();
-			if (sendCancel) {
-				hub.send({ streamId, kind: { oneofKind: "cancel", cancel: true } });
+			if (sendCancel && stream) {
+				stream.cancel();
 			}
 			const err = new RpcError(message, code);
 			err.methodName = method.name;
@@ -292,88 +272,73 @@ export class GrpcJsbTransport implements RpcTransport {
 			headers.rejectPending(err);
 			status.rejectPending(err);
 			trailers.rejectPending(err);
-			callbacks.onError(err);
+			sink.onError(err);
 		};
 
 		const onAbort = (): void => {
 			failLocally("CANCELLED", "RPC aborted by caller", true);
 		};
 
-		const control: StreamControl = {
-			streamId,
-			headers,
-			status,
-			trailers,
-			cancel: (code, message) => failLocally(code, message, true),
-			finish: cleanup,
-		};
-
 		if (options.abort?.aborted) {
 			failLocally("CANCELLED", "RPC aborted before start", false);
-			return { hub, control };
+			return { stream: null, headers, status, trailers, isPending: () => false };
 		}
 
-		unsubscribe = hub.subscribe(streamId, (frame: ServerFrame) => {
-			if (finished) return;
-			switch (frame.kind.oneofKind) {
-				case "headers":
-					headers.resolvePending(decodeMetadata(frame.kind.headers.headers));
-					break;
-				case "message":
-					headers.resolvePending({});
-					try {
-						callbacks.onMessage(frame.kind.message);
-					} catch (e) {
-						failLocally("INTERNAL", e instanceof Error ? e.message : String(e), true);
-					}
-					break;
-				case "close": {
-					cleanup();
-					const close = frame.kind.close;
-					const meta = decodeMetadata(close.trailers);
-					const codeName = statusCodeToName(close.statusCode);
-					if (close.statusCode === 0) {
-						headers.resolvePending({});
-						callbacks.onOkClose();
-						trailers.resolvePending(meta);
-						status.resolvePending({ code: codeName, detail: close.statusMessage });
-					} else {
-						const err = new RpcError(close.statusMessage || codeName, codeName, meta);
-						err.methodName = method.name;
-						err.serviceName = method.service.typeName;
-						headers.rejectPending(err);
-						trailers.rejectPending(err);
-						status.rejectPending(err);
-						callbacks.onError(err);
-					}
-					break;
-				}
-				default:
-					break;
-			}
-		});
-
+		const timeoutMs = resolveTimeoutMs(options.timeout);
 		if (options.abort) {
 			options.abort.addEventListener("abort", onAbort, { once: true });
 		}
-		const timeoutMs = resolveTimeoutMs(options.timeout);
 		if (timeoutMs !== null) {
 			timer = setTimeout(() => {
 				failLocally("DEADLINE_EXCEEDED", `RPC deadline exceeded (${timeoutMs}ms)`, true);
 			}, timeoutMs);
 		}
 
-		hub.send({
-			streamId,
-			kind: {
-				oneofKind: "start",
-				start: {
-					method: fullMethodName(method),
-					headers: encodeMetadata(requestHeaders),
-				},
+		stream = channel.openStream(fullMethodName(method), requestHeaders, timeoutMs, {
+			onHeaders: (responseHeaders) => {
+				if (!finished) {
+					headers.resolvePending(responseHeaders);
+				}
+			},
+			onMessage: (payload) => {
+				if (finished) return;
+				headers.resolvePending({});
+				try {
+					sink.onMessage(payload);
+				} catch (e) {
+					failLocally("INTERNAL", e instanceof Error ? e.message : String(e), true);
+				}
+			},
+			onClose: (closeStatus, responseTrailers) => {
+				if (finished) return;
+				cleanup();
+				if (closeStatus.code === "OK") {
+					headers.resolvePending({});
+					sink.onOkClose();
+					trailers.resolvePending(responseTrailers);
+					status.resolvePending(closeStatus);
+				} else {
+					const err = new RpcError(
+						closeStatus.detail || closeStatus.code,
+						closeStatus.code,
+						responseTrailers,
+					);
+					err.methodName = method.name;
+					err.serviceName = method.service.typeName;
+					headers.rejectPending(err);
+					trailers.rejectPending(err);
+					status.rejectPending(err);
+					sink.onError(err);
+				}
 			},
 		});
 
-		return { hub, control };
+		return {
+			stream,
+			headers,
+			status,
+			trailers,
+			isPending: () => !finished && status.state === DeferredState.PENDING,
+		};
 	}
 }

@@ -10,6 +10,7 @@ import com.github.asl.grpcjsb.test.EchoResponse
 import com.github.asl.grpcjsb.test.EchoServiceGrpcKt
 import com.google.protobuf.ByteString
 import io.grpc.Attributes
+import io.grpc.Context
 import io.grpc.ForwardingServerCall
 import io.grpc.Metadata
 import io.grpc.ServerCall
@@ -21,6 +22,7 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +42,7 @@ class GrpcJsbServerTest {
     private class TestEchoService(
         private val onHangEntered: (() -> Unit)? = null,
         private val onCancelObserved: (() -> Unit)? = null,
+        private val onDeadlineObserved: ((Boolean) -> Unit)? = null,
     ) : EchoServiceGrpcKt.EchoServiceCoroutineImplBase(Dispatchers.IO) {
         override suspend fun unary(request: EchoRequest): EchoResponse {
             if (request.text == "boom") {
@@ -49,6 +54,7 @@ class GrpcJsbServerTest {
                 )
             }
             if (request.text == "hang") {
+                onDeadlineObserved?.invoke(Context.current().deadline != null)
                 onHangEntered?.invoke()
                 try {
                     delay(10_000)
@@ -123,6 +129,7 @@ class GrpcJsbServerTest {
     fun unaryAndMetadataAndErrorsWork() {
         val observedAscii = AtomicReference<String>()
         val observedBin = AtomicReference<ByteArray>()
+        val readyCalled = AtomicBoolean(false)
         val asciiKey = Metadata.Key.of("x-req", Metadata.ASCII_STRING_MARSHALLER)
         val binKey = Metadata.Key.of("x-bin-bin", Metadata.BINARY_BYTE_MARSHALLER)
         val respKey = Metadata.Key.of("x-resp", Metadata.ASCII_STRING_MARSHALLER)
@@ -141,7 +148,21 @@ class GrpcJsbServerTest {
                             super.sendHeaders(responseHeaders)
                         }
                     }
-                return next.startCall(wrapped, headers)
+                val delegate = next.startCall(wrapped, headers)
+                return object : ServerCall.Listener<ReqT>() {
+                    override fun onMessage(message: ReqT) = delegate.onMessage(message)
+
+                    override fun onHalfClose() = delegate.onHalfClose()
+
+                    override fun onCancel() = delegate.onCancel()
+
+                    override fun onComplete() = delegate.onComplete()
+
+                    override fun onReady() {
+                        readyCalled.set(true)
+                        delegate.onReady()
+                    }
+                }
             }
         }
 
@@ -192,6 +213,7 @@ class GrpcJsbServerTest {
         )
 
         val okFrames = collector.awaitClose(1)
+        assertTrue("Expected ServerCall.Listener.onReady to fire", readyCalled.get())
         assertEquals("val", observedAscii.get())
         assertArrayEquals(byteArrayOf(9, 8, 7), observedBin.get())
         val headersFrame = okFrames.first { it.kindCase == ServerFrame.KindCase.HEADERS }
@@ -409,6 +431,68 @@ class GrpcJsbServerTest {
     }
 
     @Test
+    fun deadlinePropagatesToContextAndClosesWithDeadlineExceeded() {
+        val deadlineSeen = AtomicReference<Boolean>()
+        val cancelLatch = CountDownLatch(1)
+        val server = GrpcJsbServer.builder()
+            .addService(
+                TestEchoService(
+                    onDeadlineObserved = { deadlineSeen.set(it) },
+                    onCancelObserved = { cancelLatch.countDown() },
+                ),
+            )
+            .build()
+        server.start()
+        val collector = FrameCollector()
+        val conn = server.openConnection(collector.transport)
+
+        conn.onClientFrame(
+            ClientFrame.newBuilder()
+                .setStreamId(40)
+                .setStart(
+                    StartCall.newBuilder()
+                        .setMethod("grpcjsb.test.EchoService/Unary")
+                        .setTimeoutMs(80),
+                )
+                .build()
+                .toByteArray(),
+        )
+        conn.onClientFrame(
+            ClientFrame.newBuilder()
+                .setStreamId(40)
+                .setMessage(EchoRequest.newBuilder().setText("hang").build().toByteString())
+                .build()
+                .toByteArray(),
+        )
+        conn.onClientFrame(
+            ClientFrame.newBuilder().setStreamId(40).setHalfClose(true).build().toByteArray(),
+        )
+
+        val frames = collector.awaitClose(40)
+        assertEquals(Status.Code.DEADLINE_EXCEEDED.value(), frames.last().close.statusCode)
+        assertTrue(
+            "Server coroutine should be cancelled on deadline",
+            cancelLatch.await(5, TimeUnit.SECONDS),
+        )
+        assertNotNull(deadlineSeen.get())
+        assertTrue("Context.current().deadline should be populated", deadlineSeen.get())
+
+        conn.close()
+        server.shutdownNow()
+        assertTrue(server.awaitTermination(5, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun duplicateStaticMethodRegistrationFailsFast() {
+        assertThrows(IllegalStateException::class.java) {
+            GrpcJsbServer.builder()
+                .addService(TestEchoService())
+                .addService(TestEchoService())
+                .build()
+        }
+    }
+
+    @Test
     fun splitRegistryHotReloadsNewlyInstalledService() {
         val generation = AtomicInteger(0)
         val cache = SplitServiceCache.dynamic(
@@ -416,13 +500,13 @@ class GrpcJsbServerTest {
             liveFingerprint = { "live-v${generation.get()}" },
             loader = {
                 if (generation.get() == 0) {
-                    SplitGrpcJsbHandlerRegistry.Snapshot.fromServices(emptyList())
+                    ServiceMethodIndex.fromBindables(emptyList())
                 } else {
-                    SplitGrpcJsbHandlerRegistry.Snapshot.fromServices(listOf(TestEchoService()))
+                    ServiceMethodIndex.fromBindables(listOf(TestEchoService()))
                 }
             },
         )
-        val registry = SplitGrpcJsbHandlerRegistry(cache)
+        val registry = SplitHandlerRegistry(cache)
         val interceptedCalls = AtomicInteger(0)
         val countingInterceptor = object : ServerInterceptor {
             override fun <ReqT, RespT> interceptCall(

@@ -1,18 +1,36 @@
-load("//bazel/rules:ts.bzl", "js_bundle", "ts_proto_library", "ts_test")
+load("//bazel/rules:ts.bzl", "js_bundle", "ts_library", "ts_proto_library", "ts_test")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["test/echo.proto"])
 
+_CLIENT_SRCS = [
+    "src/channel.ts",
+    "src/index.ts",
+    "src/transport.ts",
+]
+
+_WIRE_SRCS = [
+    "src/bootstrap.ts",
+    "src/codec.ts",
+    "src/wire.ts",
+]
+
+filegroup(
+    name = "client_srcs",
+    srcs = _CLIENT_SRCS,
+)
+
 filegroup(
     name = "srcs",
-    srcs = [
-        "src/bootstrap.ts",
-        "src/codec.ts",
-        "src/hub.ts",
-        "src/index.ts",
-        "src/transport.ts",
-    ],
+    srcs = _CLIENT_SRCS + _WIRE_SRCS,
+)
+
+ts_library(
+    name = "client",
+    package_name = "@asl/grpcjsb",
+    srcs = _CLIENT_SRCS,
+    entry = "src/index.ts",
 )
 
 js_bundle(

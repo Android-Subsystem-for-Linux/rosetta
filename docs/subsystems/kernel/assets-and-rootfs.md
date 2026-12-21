@@ -7,7 +7,7 @@
 **容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产镜像（`assets/core.erofs` + `assets/features/{display,codec,audio}.erofs` → `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷由 Bazel 在构建期按职责打包为 4 张确定性无压缩 16 KiB 块 EROFS 镜像，并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；core 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-2. **随 APK 打包的只读运行期资产镜像（`assets/core.erofs` 与 `assets/features/{display,codec,audio}.erofs` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；三张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动及音频客户端配置模板。另有平级的 APK 资产（`assets/host/devtools`、`assets/fonts/harmonyos-sans/`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/{bootstrap,shell_bridge}.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
+2. **随 APK 打包的只读运行期资产镜像（`assets/core.erofs` 与 `assets/features/{display,codec,audio}.erofs` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；三张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动及音频客户端配置模板。另有平级的 APK 资产（`assets/host/devtools`、`assets/fonts/harmonyos-sans/`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
 
 ---
 
@@ -116,7 +116,7 @@ sequenceDiagram
 
 - **`assets/host/devtools`**：与 `core.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 重打包，ZIP `STORED` 不二次压缩打入 APK，不进入 EROFS 镜像、`go:embed` 或容器 `/mnt/asl/`）。
 - **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 6 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩；许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 EROFS 镜像或容器。
-- **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/grpcjsb/{bootstrap,shell_bridge}.js`（WebView 同源 gRPC 桥接引导与壳脚本）与 `assets/licenses/`（第三方开源许可证归档）。
+- **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接运行时）、`assets/dashboard/shell_bridge.js`（仪表盘壳脚本）与 `assets/licenses/`（第三方开源许可证归档）。
 
 `DevToolsProvider`（`:boss` 进程）提供三条路由：
 

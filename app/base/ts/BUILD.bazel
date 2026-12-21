@@ -7,14 +7,11 @@ js_bundle(
     srcs = ["src/shell_bridge.ts"],
     out = "shell_bridge.js",
     entry = "src/shell_bridge.ts",
-    extra_srcs = ["//framework/grpcjsb/ts:srcs"],
     format = "iife",
     minify = True,
-    proto_dirs = [
-        "//contracts/proto:dashboard_ts",
-        "//contracts/proto:grpcjsb_ts",
-    ],
+    proto_dirs = ["//contracts/proto:dashboard_ts"],
     target = "chrome74",
+    deps = ["//framework/grpcjsb/ts:client"],
 )
 
 ts_test(
@@ -23,12 +20,9 @@ ts_test(
         "src/shell_bridge.ts",
         "test/shell_bridge.test.ts",
         "tsconfig.json",
-        "//framework/grpcjsb/ts:srcs",
     ],
-    proto_dirs = [
-        "//contracts/proto:dashboard_ts",
-        "//contracts/proto:grpcjsb_ts",
-    ],
+    proto_dirs = ["//contracts/proto:dashboard_ts"],
     test_entries = ["test/shell_bridge.test.ts"],
     tsconfig = "tsconfig.json",
+    deps = ["//framework/grpcjsb/ts:client"],
 )

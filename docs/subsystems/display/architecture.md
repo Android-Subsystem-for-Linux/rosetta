@@ -132,7 +132,7 @@ flowchart TB
 
 ## 前台显示客户端层与服务端分工
 
-显示域在 Android 侧按「服务端 Employee · 开箱即用的前台客户端库 · 旗舰 App 界面」三层解耦，整体归属可选 **`split_display`** Split APK（含 `app/display`、`runtime/display/{kotlin,rust}/{client,server}`、`contracts/parcel/display`、`contracts/proto/asl/dashboard/display.proto`、`libasl.display.client.so` 与 `assets/features/display.erofs`，通过 `DisplayDriver` `@AutoService(ContainerDriver::class)`、`DisplayActivityOverride` `@AutoService(ActivityOverride::class)` 与 `DisplayGrpcServiceContributor` `@AutoService(GrpcJsbServiceContributor::class)` SPI 零硬编码接入 `base`；未安装 `split_display` 时，请求 `dev.asl.display=true` 或打开显示器明确抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`）；`uniffi_android_library` 目标保持 `//visibility:private` 仅由同域模块封装或转出：
+显示域在 Android 侧按「服务端 Employee · 开箱即用的前台客户端库 · 旗舰 App 界面」三层解耦，整体归属可选 **`split_display`** Split APK（含 `app/display`、`runtime/display/{kotlin,rust}/{client,server}`、`contracts/parcel/display`、`contracts/proto/asl/dashboard/display.proto`、`libasl.display.client.so` 与 `assets/features/display.erofs`，通过 `DisplayDriver` `@AutoService(ContainerDriver::class)`、`DisplayActivityOverride` `@AutoService(ActivityOverride::class)` 与 `DisplayGrpcServiceContributor` `@AutoService(DashboardServiceContributor::class)` SPI 零硬编码接入 `base`；未安装 `split_display` 时，请求 `dev.asl.display=true` 或打开显示器明确抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`）；`uniffi_android_library` 目标保持 `//visibility:private` 仅由同域模块封装或转出：
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 |---|---|---|

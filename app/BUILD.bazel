@@ -163,9 +163,9 @@ _FEATURE_SPLITS = [
         "stored_asset_dirs": {},
         "required_entries": [
             "assets/asl-services/display/com.github.asl.foundation.ActivityOverride",
-            "assets/asl-services/display/com.github.asl.grpcjsb.GrpcJsbServiceContributor",
             "assets/asl-services/display/com.github.asl.hilt.FeatureHiltContributor",
             "assets/asl-services/display/com.github.asl.process.TradeFactory",
+            "assets/asl-services/display/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
             "assets/asl-services/display/com.github.asl.sys.core.ContainerDriver",
         ],
     },
@@ -530,14 +530,14 @@ pack_apk(
 _BASE_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.foundation.RuntimePermission",
     "META-INF/services/com.github.asl.process.TradeFactory",
+    "assets/dashboard/shell_bridge.js",
     "assets/grpcjsb/bootstrap.js",
-    "assets/grpcjsb/shell_bridge.js",
 ]
 
 _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
     "META-INF/services/com.github.asl.foundation.ActivityOverride",
-    "META-INF/services/com.github.asl.grpcjsb.GrpcJsbServiceContributor",
     "META-INF/services/com.github.asl.hilt.FeatureHiltContributor",
+    "META-INF/services/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
     "META-INF/services/com.github.asl.sys.core.ContainerDriver",
     "lib/arm64-v8a/libimage_processing_util_jni.so",
     "lib/arm64-v8a/libsurface_util_jni.so",

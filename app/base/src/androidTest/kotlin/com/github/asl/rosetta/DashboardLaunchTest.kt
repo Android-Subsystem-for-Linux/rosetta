@@ -50,26 +50,14 @@ class DashboardLaunchTest {
                     val openMethod = "asl.dashboard.DashboardService/OpenDisplay"
                     it.evaluateJavascript(
                         """(function(){
-                            var hub = window.__aslGrpcJsbHub;
-                            var id = hub.nextStreamId();
-                            hub.send({
-                                streamId: id,
-                                kind: {
-                                    oneofKind: 'start',
-                                    start: {method: '$openMethod', headers: []}
-                                }
-                            });
-                            hub.send({
-                                streamId: id,
-                                kind: {
-                                    oneofKind: 'message',
-                                    message: new Uint8Array([$payloadBytes])
-                                }
-                            });
-                            hub.send({
-                                streamId: id,
-                                kind: {oneofKind: 'halfClose', halfClose: true}
-                            });
+                            var stream = window.__aslGrpcJsbChannel.openStream(
+                                '$openMethod',
+                                {},
+                                null,
+                                {onHeaders: function(){}, onMessage: function(){}, onClose: function(){}}
+                            );
+                            stream.send(new Uint8Array([$payloadBytes]));
+                            stream.halfClose();
                         })()""",
                         null,
                     )

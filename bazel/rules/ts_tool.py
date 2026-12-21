@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import stat
@@ -115,6 +116,44 @@ def _copy_staged_entries(
     return copied
 
 
+def _stage_ts_deps(
+    manifest: Path | None,
+    node_modules_dir: Path,
+    runfiles_dir: str | None,
+) -> None:
+    if manifest is None:
+        return
+    packages: dict[str, str] = {}
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        pkg_name, entry, src_raw, rel = line.strip().split("\t", 3)
+        packages[pkg_name] = entry
+        src = _resolve_path(src_raw, runfiles_dir)
+        pkg_root = node_modules_dir / pkg_name
+        dst = pkg_root / rel if rel != "." else pkg_root
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    for pkg_name, entry in packages.items():
+        pkg_root = node_modules_dir / pkg_name
+        pkg_root.mkdir(parents=True, exist_ok=True)
+        entry_rel = entry if entry.startswith("./") else f"./{entry}"
+        pkg_json = {
+            "name": pkg_name,
+            "type": "module",
+            "main": entry_rel,
+            "types": entry_rel,
+            "exports": {".": entry_rel},
+        }
+        (pkg_root / "package.json").write_text(
+            json.dumps(pkg_json, indent=2) + "\n", encoding="utf-8"
+        )
+
+
 def _cmd_proto(args: argparse.Namespace) -> int:
     pnpm_bin = Path(args.pnpm).resolve()
     node_bin = Path(args.node).resolve()
@@ -169,6 +208,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
     store_tar = Path(args.store).resolve()
     ws_manifest = Path(args.ws_manifest).resolve()
     src_manifest = Path(args.src_manifest).resolve()
+    dep_manifest = Path(args.dep_manifest).resolve() if args.dep_manifest else None
     out_file = Path(args.out).resolve()
 
     with tempfile.TemporaryDirectory(prefix="js-bundle-") as tmp:
@@ -180,6 +220,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
         stage = pkg_dir / "_bundle_src"
         stage.mkdir(parents=True, exist_ok=True)
         _copy_staged_entries(src_manifest, stage, None)
+        _stage_ts_deps(dep_manifest, pkg_dir / "node_modules", None)
 
         esbuild_js = pkg_dir / "node_modules" / "esbuild" / "bin" / "esbuild"
         entry_path = stage / args.entry
@@ -212,6 +253,7 @@ def _cmd_test(args: argparse.Namespace) -> int:
     store_tar = _resolve_path(args.store, runfiles_dir)
     ws_manifest = _resolve_path(args.ws_manifest, runfiles_dir)
     src_manifest = _resolve_path(args.src_manifest, runfiles_dir)
+    dep_manifest = _resolve_path(args.dep_manifest, runfiles_dir) if args.dep_manifest else None
 
     with tempfile.TemporaryDirectory(prefix="ts-test-") as tmp:
         tmp_path = Path(tmp)
@@ -222,6 +264,7 @@ def _cmd_test(args: argparse.Namespace) -> int:
         stage = pkg_dir / "_test_src"
         stage.mkdir(parents=True, exist_ok=True)
         _copy_staged_entries(src_manifest, stage, runfiles_dir)
+        _stage_ts_deps(dep_manifest, pkg_dir / "node_modules", runfiles_dir)
 
         if args.tsconfig:
             tsc_js = pkg_dir / "node_modules" / "typescript" / "bin" / "tsc"
@@ -283,6 +326,7 @@ def main() -> int:
     p_bundle.add_argument("--store", required=True)
     p_bundle.add_argument("--ws-manifest", required=True)
     p_bundle.add_argument("--src-manifest", required=True)
+    p_bundle.add_argument("--dep-manifest", default="")
     p_bundle.add_argument("--entry", required=True)
     p_bundle.add_argument("--out", required=True)
     p_bundle.add_argument("--format", default="iife")
@@ -296,6 +340,7 @@ def main() -> int:
     p_test.add_argument("--store", required=True)
     p_test.add_argument("--ws-manifest", required=True)
     p_test.add_argument("--src-manifest", required=True)
+    p_test.add_argument("--dep-manifest", default="")
     p_test.add_argument("--tsconfig", default="")
     p_test.add_argument("--test-entry", action="append", default=[])
 

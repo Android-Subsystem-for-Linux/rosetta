@@ -15,6 +15,9 @@ import io.grpc.StatusException
 import io.grpc.StatusRuntimeException
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal class GrpcJsbServerCall<ReqT, RespT>(
     private val streamId: Int,
@@ -23,10 +26,16 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
     private val callAttributes: Attributes,
     private val callAuthority: String?,
     delegateExecutor: Executor,
+    deadlineScheduler: ScheduledExecutorService,
+    private val timeoutMs: Long,
     private val onTerminal: () -> Unit,
 ) : ServerCall<ReqT, RespT>() {
     private val serialExecutor = SerialExecutor(delegateExecutor)
-    private val cancellableContext = Context.ROOT.withCancellation()
+    private val cancellableContext: Context.CancellableContext = if (timeoutMs > 0L) {
+        Context.ROOT.withDeadlineAfter(timeoutMs, TimeUnit.MILLISECONDS, deadlineScheduler)
+    } else {
+        Context.ROOT.withCancellation()
+    }
     private val stateLock = Any()
     private val sendLock = Any()
 
@@ -43,6 +52,19 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
 
     @Volatile
     private var cancelled = false
+
+    init {
+        if (timeoutMs > 0L) {
+            cancellableContext.addListener(
+                { context ->
+                    if (context.cancellationCause() is TimeoutException) {
+                        onDeadlineExceeded()
+                    }
+                },
+                serialExecutor,
+            )
+        }
+    }
 
     override fun getMethodDescriptor(): MethodDescriptor<ReqT, RespT> = descriptor
 
@@ -110,19 +132,7 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
         onTerminal()
         if (wasCancelled) return
 
-        synchronized(sendLock) {
-            val detail = status.description ?: status.cause?.message.orEmpty()
-            val frame = ServerFrame.newBuilder()
-                .setStreamId(streamId)
-                .setClose(
-                    CloseCall.newBuilder()
-                        .setStatusCode(status.code.value())
-                        .setStatusMessage(detail)
-                        .addAllTrailers(MetadataCodec.toProto(trailers)),
-                )
-                .build()
-            transport.sendServerFrame(frame.toByteArray())
-        }
+        sendCloseFrame(status, trailers)
 
         val cancelCause = if (status.isOk) null else status.asRuntimeException()
         if (activeListener != null) {
@@ -168,7 +178,15 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
                     }
                 }
 
-                else -> drainOnSerialThread()
+                else -> {
+                    try {
+                        cancellableContext.run { created.onReady() }
+                    } catch (error: Exception) {
+                        closeWithFailure(error)
+                        return@execute
+                    }
+                    drainOnSerialThread()
+                }
             }
         }
     }
@@ -207,6 +225,41 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
         cancellableContext.cancel(Status.CANCELLED.withDescription(reason).asRuntimeException())
         if (activeListener != null) {
             serialExecutor.execute { deliverCancelOnce(activeListener) }
+        }
+    }
+
+    private fun onDeadlineExceeded() {
+        val activeListener: Listener<ReqT>?
+        synchronized(stateLock) {
+            if (closed || cancelled) return
+            closed = true
+            cancelled = true
+            pendingMessages.clear()
+            activeListener = listener
+        }
+        onTerminal()
+        sendCloseFrame(
+            Status.DEADLINE_EXCEEDED.withDescription("Deadline exceeded (${timeoutMs}ms)"),
+            Metadata(),
+        )
+        if (activeListener != null) {
+            deliverCancelOnce(activeListener)
+        }
+    }
+
+    private fun sendCloseFrame(status: Status, trailers: Metadata) {
+        synchronized(sendLock) {
+            val detail = status.description ?: status.cause?.message.orEmpty()
+            val frame = ServerFrame.newBuilder()
+                .setStreamId(streamId)
+                .setClose(
+                    CloseCall.newBuilder()
+                        .setStatusCode(status.code.value())
+                        .setStatusMessage(detail)
+                        .addAllTrailers(MetadataCodec.toProto(trailers)),
+                )
+                .build()
+            transport.sendServerFrame(frame.toByteArray())
         }
     }
 
@@ -301,22 +354,29 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
         }
 
         private fun runLoop() {
-            var completedNormally = false
-            try {
-                while (true) {
-                    val next = synchronized(lock) {
+            while (true) {
+                val next = synchronized(lock) {
+                    if (queue.isEmpty()) {
+                        running = false
+                        return
+                    }
+                    queue.removeFirst()
+                }
+                try {
+                    next.run()
+                } catch (error: Throwable) {
+                    val reschedule = synchronized(lock) {
                         if (queue.isEmpty()) {
                             running = false
-                            completedNormally = true
-                            return
+                            false
+                        } else {
+                            true
                         }
-                        queue.removeFirst()
                     }
-                    next.run()
-                }
-            } finally {
-                if (!completedNormally) {
-                    synchronized(lock) { running = false }
+                    if (reschedule) {
+                        delegate.execute(::runLoop)
+                    }
+                    throw error
                 }
             }
         }
