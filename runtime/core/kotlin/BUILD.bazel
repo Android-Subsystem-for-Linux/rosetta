@@ -25,6 +25,7 @@ _DRIVER_API_SRCS = [
     "src/main/kotlin/com/github/asl/sys/core/ContainerDriver.kt",
     "src/main/kotlin/com/github/asl/sys/core/DriverPlan.kt",
     "src/main/kotlin/com/github/asl/sys/core/FeatureNotInstalledException.kt",
+    "src/main/kotlin/com/github/asl/sys/core/SingletonContainerDriver.kt",
 ]
 
 kt_android_module(

@@ -35,7 +35,7 @@ flowchart TB
 
 ### 前台服务通知与插件化动态 FGS 租约
 
-`BossService` 发布唯一运行通知，资源直接随 `framework/process/runtime/src/main/res/` 提供（App 可按需经资源合并覆写），`app/src/main/AndroidManifest.xml` 不再声明 `BossService` 或 `meta-data`：
+`BossService` 发布唯一运行通知，资源直接随 `framework/process/runtime/src/main/res/` 提供（App 可按需经资源合并覆写），`app/base/src/main/AndroidManifest.xml` 不再声明 `BossService` 或 `meta-data`：
 
 - 渠道与文案：`notification_channel_name`、`notification_channel_description`、`notification_title`、`notification_text`、`notification_expanded_text`
 - 图标与强调色：`ic_notification_key`、`notification_color`

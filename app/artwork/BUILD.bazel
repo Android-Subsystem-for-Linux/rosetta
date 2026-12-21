@@ -1,4 +1,4 @@
 exports_files(
     ["mascot-splash-still.png"],
-    visibility = ["//app:__pkg__"],
+    visibility = ["//app/base:__pkg__"],
 )

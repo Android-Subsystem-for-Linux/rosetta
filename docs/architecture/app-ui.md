@@ -41,7 +41,7 @@ flowchart LR
 |---|---|---|
 | `app`、`app.di` | `base` | 进程与 `MainActivity : ComponentActivity()` 壳、`MainStage`、`MainStageHost`、`DisplayStageExtension` 契约、`MainViewModel`、Hilt 模块（`ActivityModule`、`AppModule`）与跨 Split 入口点 `BaseSingletonBridge` / `BaseActivityBridge` |
 | `app.arcane` | `base` | 容器引导、AndroidKeyStore 凭据加密（`ArcaneCredentials`）和基于共享 `OkHttpClient` 派生的本地 Docker API 通信（`DockerSocketClient`） |
-| `app.dashboard`、`app.dashboard.launch` | `base` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥（通过 `DisplayBridgeExtension` SPI 查询显示状态，未装 `split_display` 时 `openDisplay` 抛 `FeatureNotInstalledException`、`listDisplays` 返回空、`getDisplayState` 返回 `null`）与启动/恢复覆盖层 |
+| `app/base`（`app.dashboard`、`app.dashboard.launch`） | `base` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥（经通用 `DashboardBridgeExtension` SPI 分发扩展 RPC，未装 `split_display` 时 `openDisplay` 抛 `FeatureNotInstalledException`、未知扩展 RPC 由页面优雅回落）与启动/恢复覆盖层 |
 | `app.preferences`、`app.ui`、`app.ui.theme` | `base` | `AppPreferences`、`TouchModifiers`、`UiMotion`、`WindowSystemBars` 与共享 `RosettaTheme` |
 | `app/display`（`app.display`、`app.display.controls`、`DisplayPreferences`） | `split_display` | `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`、`DisplayActivityModule`（`@Binds DisplayStageExtensionImpl` + `provideDisplayActivity`）、`DisplayBridgeExtensionImpl` SPI、`DisplayPreferences`、`DisplayTransitionHost`、`DisplayController`、`DisplayScreen`、悬浮快捷条与触控设置抽屉 |
 | `runtime/display/{kotlin,rust}/client` | `split_display` | 开箱即用的前台显示客户端：`DisplayActivity`、`DisplayClient`（内含 `DisplayConnection`/`DisplayClipboardSync`，直接暴露 UniFFI `DisplayInputClient`）与 `libasl.display.client.so`（原生 `ALooper` 触控/按键/手势/视口缩放、输入法与 `SOCK_SEQPACKET` 直发） |
@@ -130,6 +130,6 @@ flowchart TB
 
 ## 启动页素材管线
 
-角色原图归档在 `app/artwork/`。Bazel（`//app:splash_portraits`）在构建期按 288 dp 画布将 `app/artwork/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对留在 `base` 供 `app/display` 与 Split 清单消费的 `ic_display_*` / `display_*` / `feature_*_title` 资源配置精准 `UnusedResources` 豁免。
+角色原图归档在 `app/artwork/`。Bazel（`//app/base:splash_portraits`）在构建期按 288 dp 画布将 `app/artwork/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/base/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对留在 `base` 供 `app/display` 与 Split 清单消费的 `ic_display_*` / `display_*` / `feature_*_title` 资源配置精准 `UnusedResources` 豁免。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [迁移与启动主题](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。

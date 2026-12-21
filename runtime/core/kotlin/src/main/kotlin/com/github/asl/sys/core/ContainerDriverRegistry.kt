@@ -59,15 +59,7 @@ class ContainerDriverRegistry private constructor(
         for (rule in featureAnnotations) {
             val raw = annotations[rule.annotation] ?: continue
             val requested = if (rule.booleanFlag) {
-                when (raw) {
-                    "true" -> true
-
-                    "false" -> false
-
-                    else -> throw IllegalArgumentException(
-                        "Invalid ${rule.annotation} value: $raw",
-                    )
-                }
+                ContainerDriver.parseBooleanFlag(annotations, rule.annotation) == true
             } else {
                 raw.isNotEmpty()
             }

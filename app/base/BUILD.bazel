@@ -1,0 +1,354 @@
+load("@rules_android//android:rules.bzl", "aar_import", "android_library")
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
+load("//bazel/rules:ksp2.bzl", "ksp2_generate", "ksp2_kt_android_library")
+load("//bazel/rules:splash_portraits.bzl", "splash_portraits_res")
+
+package(default_visibility = ["//visibility:private"])
+
+exports_files(
+    ["src/main/AndroidManifest.xml"],
+    visibility = ["//app:__pkg__"],
+)
+
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_UNIT_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
+_ANDROID_TEST_SRCS = glob(["src/androidTest/kotlin/**/*.kt"])
+
+_STATIC_RES = glob(["src/main/res/**"])
+
+# Exclude adaptive-icon XMLs from library static resource linking (rules_android links libraries
+# with a dummy manifest lacking minSdk>=26); packaging binaries and app_lint_test use _STATIC_RES.
+_LIB_RES = glob(
+    ["src/main/res/**"],
+    exclude = ["src/main/res/mipmap-anydpi/**"],
+)
+
+_STATIC_ASSETS = glob(["src/main/assets/**"])
+
+# haze-*-android are pinned as @aar artifacts so Gradle omits their JetBrains Compose Multiplatform
+# redirect POM deps; declare their AndroidX/Compose deps here for Bazel's per-AAR desugaring.
+aar_import(
+    name = "haze_utils_android",
+    aar = "@android_maven//:dev/chrisbanes/haze/haze-utils-android/2.3.0/haze-utils-android-2.3.0.aar",
+    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-utils-android:2.3.0@aar"],
+    deps = [
+        "@android_maven//:androidx_annotation_annotation_jvm",
+        "@android_maven//:androidx_compose_runtime_runtime_android",
+        "@android_maven//:androidx_compose_ui_ui",
+        "@android_maven//:androidx_compose_ui_ui_geometry_android",
+        "@android_maven//:androidx_compose_ui_ui_graphics_android",
+        "@android_maven//:androidx_tracing_tracing_android",
+        "@android_maven//:androidx_tracing_tracing_ktx",
+        "@android_maven//:org_jetbrains_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+    ],
+)
+
+aar_import(
+    name = "haze_android",
+    aar = "@android_maven//:dev/chrisbanes/haze/haze-android/2.3.0/haze-android-2.3.0.aar",
+    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-android:2.3.0@aar"],
+    deps = [
+        ":haze_utils_android",
+        "@android_maven//:androidx_activity_activity",
+        "@android_maven//:androidx_annotation_annotation_jvm",
+        "@android_maven//:androidx_collection_collection",
+        "@android_maven//:androidx_compose_animation_animation_core_android",
+        "@android_maven//:androidx_compose_foundation_foundation",
+        "@android_maven//:androidx_compose_runtime_runtime_android",
+        "@android_maven//:androidx_compose_runtime_runtime_annotation_android",
+        "@android_maven//:androidx_compose_ui_ui",
+        "@android_maven//:androidx_compose_ui_ui_geometry_android",
+        "@android_maven//:androidx_compose_ui_ui_graphics_android",
+        "@android_maven//:androidx_compose_ui_ui_unit_android",
+        "@android_maven//:androidx_compose_ui_ui_util_android",
+        "@android_maven//:androidx_core_core_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_common_jvm",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_compose",
+        "@android_maven//:androidx_tracing_tracing",
+        "@android_maven//:org_jetbrains_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+aar_import(
+    name = "haze_blur_android",
+    aar = "@android_maven//:dev/chrisbanes/haze/haze-blur-android/2.3.0/haze-blur-android-2.3.0.aar",
+    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-blur-android:2.3.0@aar"],
+    deps = [
+        ":haze_android",
+        ":haze_utils_android",
+        "@android_maven//:androidx_annotation_annotation_jvm",
+        "@android_maven//:androidx_collection_collection",
+        "@android_maven//:androidx_compose_animation_animation_core_android",
+        "@android_maven//:androidx_compose_runtime_runtime_android",
+        "@android_maven//:androidx_compose_runtime_runtime_annotation_android",
+        "@android_maven//:androidx_compose_ui_ui",
+        "@android_maven//:androidx_compose_ui_ui_geometry_android",
+        "@android_maven//:androidx_compose_ui_ui_graphics_android",
+        "@android_maven//:androidx_compose_ui_ui_unit_android",
+        "@android_maven//:androidx_compose_ui_ui_util_android",
+        "@android_maven//:androidx_core_core_ktx",
+        "@android_maven//:androidx_tracing_tracing_android",
+        "@android_maven//:org_jetbrains_annotations",
+        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+_APP_BASE_CODE_DEPS = [
+    ":haze_android",
+    ":haze_blur_android",
+    "//contracts/parcel/hosted",
+    "//contracts/parcel/process",
+    "//devtools/kotlin",
+    "//framework/binder/runtime",
+    "//framework/foundation/kotlin",
+    "//framework/hilt",
+    "//framework/process/runtime",
+    "//framework/startup/hilt",
+    "//runtime/core/kotlin",
+    "//runtime/engine/kotlin",
+    "@android_maven//:androidx_activity_activity_compose",
+    "@android_maven//:androidx_activity_activity_ktx",
+    "@android_maven//:androidx_annotation_annotation",
+    "@android_maven//:androidx_appcompat_appcompat",
+    "@android_maven//:androidx_compose_foundation_foundation",
+    "@android_maven//:androidx_compose_material3_material3",
+    "@android_maven//:androidx_compose_ui_ui",
+    "@android_maven//:androidx_core_core_ktx",
+    "@android_maven//:androidx_core_core_splashscreen",
+    "@android_maven//:androidx_datastore_datastore_preferences",
+    "@android_maven//:androidx_lifecycle_lifecycle_runtime_compose",
+    "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+    "@android_maven//:androidx_lifecycle_lifecycle_viewmodel_savedstate",
+    "@android_maven//:androidx_profileinstaller_profileinstaller",
+    "@android_maven//:androidx_webkit_webkit",
+    "@android_maven//:androidx_window_window",
+    "@android_maven//:com_google_dagger_hilt_android",
+    "@android_maven//:com_squareup_okhttp3_okhttp",
+    "@android_maven//:org_jetbrains_kotlin_kotlin_parcelize_runtime",
+    "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+]
+
+splash_portraits_res(
+    name = "splash_portraits",
+    drawable_name = "mascot_splash_still.png",
+    portrait = "//app/artwork:mascot-splash-still.png",
+)
+
+filegroup(
+    name = "static_res",
+    srcs = _STATIC_RES + [":splash_portraits"],
+    visibility = ["//app:__pkg__"],
+)
+
+android_library(
+    name = "app_assets",
+    assets = _STATIC_ASSETS,
+    assets_dir = "src/main/assets",
+    custom_package = "com.github.asl.rosetta.assets",
+)
+
+android_library(
+    name = "app_res",
+    custom_package = "com.github.asl.rosetta",
+    exports_manifest = 1,
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = _LIB_RES + [":splash_portraits"],
+    deps = _APP_BASE_CODE_DEPS,
+)
+
+# Pass 1: Multi-round KSP2 (startup:ksp -> Hilt @Module -> hilt-compiler) on base-only deps.
+ksp2_kt_android_library(
+    name = "app_impl",
+    srcs = _MAIN_SRCS,
+    custom_package = "com.github.asl.rosetta.impl",
+    kotlin_plugins = [
+        "//bazel/toolchains/kotlin:compose_plugin",
+        "//bazel/toolchains/kotlin:parcelize_plugin",
+        "//bazel/toolchains/kotlin:serialization_plugin",
+    ],
+    ksp_module_name = "app",
+    ksp_options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "APP",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    ksp_plugins = [
+        "//framework/startup/ksp",
+        "@build_tools_maven//:com_google_dagger_hilt_compiler",
+    ],
+    visibility = ["//app:__pkg__"],
+    deps = [":app_res"] + _APP_BASE_CODE_DEPS,
+)
+
+# Pass 2: Base-only Hilt aggregation (strictly excludes all 6 feature modules so both fat and
+# split APKs execute the exact same FeatureHiltBridge runtime path).
+hilt_aggregate(
+    name = "app_hilt_agg",
+    deps = [":app_impl"] + _APP_BASE_CODE_DEPS,
+)
+
+ksp2_generate(
+    name = "app_hilt_components_ksp",
+    module_name = "app_hilt_components",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "APP",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    plugins = [
+        "@build_tools_maven//:com_google_dagger_hilt_compiler",
+    ],
+    srcjars = [":app_hilt_agg"],
+    deps = [":app_impl"] + _APP_BASE_CODE_DEPS,
+)
+
+filegroup(
+    name = "app_hilt_components_ksp_java",
+    srcs = [":app_hilt_components_ksp"],
+    output_group = "java_srcjar",
+)
+
+hilt_compile_components(
+    name = "app_hilt_components",
+    srcjars = [
+        ":app_hilt_agg",
+        ":app_hilt_components_ksp_java",
+    ],
+    deps = [":app_impl"] + _APP_BASE_CODE_DEPS,
+)
+
+# Pass 3: ASM bytecode transform rewriting @HiltAndroidApp / @AndroidEntryPoint superclasses.
+hilt_transform(
+    name = "app_transformed",
+    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
+    transform_deps = [":app_impl"],
+    deps = [":app_hilt_components"] + _APP_BASE_CODE_DEPS,
+)
+
+# Public base API/resources surface consumed by //app/display and feature split diffing.
+android_library(
+    name = "app_base_lib",
+    custom_package = "com.github.asl.rosetta.base_lib",
+    visibility = [
+        "//app:__pkg__",
+        "//app/display:__pkg__",
+    ],
+    exports = [
+        ":app_impl_ksp_resources",
+        ":app_res",
+        ":app_transformed",
+    ] + _APP_BASE_CODE_DEPS,
+)
+
+# Packaging-only surface (omits :app_res because android_binary compiles static_res directly).
+android_library(
+    name = "app_base_pack_lib",
+    custom_package = "com.github.asl.rosetta.base_pack",
+    visibility = ["//app:__pkg__"],
+    exports = [
+        ":app_assets",
+        ":app_impl_ksp_resources",
+        ":app_transformed",
+    ] + _APP_BASE_CODE_DEPS,
+)
+
+# --- Instrumentation test library, static analysis & JVM unit tests ---
+
+_ANDROID_TEST_EXTRA_DEPS = [
+    "//contracts/parcel/display",
+    "//runtime/display/kotlin/server",
+    "@android_maven//:androidx_test_ext_junit",
+    "@android_maven//:androidx_test_runner",
+    "@android_maven//:junit_junit",
+    "@android_maven//:net_java_dev_jna_jna",
+]
+
+kt_jvm_library(
+    name = "app_android_test_lib",
+    testonly = True,
+    srcs = _ANDROID_TEST_SRCS,
+    associates = [":app_impl"],
+    plugins = [
+        "//bazel/toolchains/kotlin:compose_plugin",
+        "//bazel/toolchains/kotlin:serialization_plugin",
+    ],
+    visibility = ["//app:__pkg__"],
+    deps = [
+        ":app_res",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+    ] + _APP_BASE_CODE_DEPS + _ANDROID_TEST_EXTRA_DEPS,
+)
+
+android_lint_test(
+    name = "app_lint_test",
+    srcs = _MAIN_SRCS,
+    library = False,
+    lint_config = "lint.xml",
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = _STATIC_RES + [":splash_portraits"],
+    test_srcs = _ANDROID_TEST_SRCS,
+    deps = [
+        ":app_impl",
+        ":app_res",
+    ] + _APP_BASE_CODE_DEPS + _ANDROID_TEST_EXTRA_DEPS,
+)
+
+kt_jvm_library(
+    name = "app_unit_tests_lib",
+    testonly = True,
+    srcs = _UNIT_TEST_SRCS,
+    associates = [":app_impl"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/foundation/kotlin",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "dashboard_browser_pause_test",
+    test_class = "com.github.asl.rosetta.dashboard.DashboardBrowserPauseTest",
+    runtime_deps = [":app_unit_tests_lib"],
+)
+
+java_test(
+    name = "permission_state_tracker_test",
+    test_class = "com.github.asl.rosetta.dashboard.PermissionStateTrackerTest",
+    runtime_deps = [":app_unit_tests_lib"],
+)
+
+ktlint_test(
+    name = "app_ktlint_test",
+    srcs = _MAIN_SRCS + _UNIT_TEST_SRCS + _ANDROID_TEST_SRCS,
+)
+
+detekt_test(
+    name = "app_detekt_test",
+    targets = [":app_impl"],
+)
+
+detekt_test(
+    name = "app_unit_tests_lib_detekt_test",
+    targets = [":app_unit_tests_lib"],
+)
+
+detekt_test(
+    name = "app_android_test_lib_detekt_test",
+    targets = [":app_android_test_lib"],
+)

@@ -2,43 +2,37 @@ package com.github.asl.rosetta.display
 
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
-import com.github.asl.rosetta.dashboard.DisplayBridgeExtension
+import com.github.asl.rosetta.dashboard.DashboardBridgeExtension
 import com.github.asl.sys.display.DisplayControlBinder
 import com.github.asl.sys.display.DisplaySockets
 import com.github.asl.sys.display.DisplayTrade
 import com.google.auto.service.AutoService
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
-/** Queries active KMS display employees over Binder for `DashboardBridge` when `split_display` is installed. */
-@AutoService(DisplayBridgeExtension::class)
-class DisplayBridgeExtensionImpl : DisplayBridgeExtension {
-    @Serializable
-    private data class DisplayStatePayload(
-        val containerId: String,
-        val ready: Boolean,
-        val kmsActive: Boolean,
-        val surfaceAttached: Boolean,
-        val width: Int,
-        val height: Int,
-        val refreshMhz: Int,
-        val gpuVendor: String,
-        val gpuRenderer: String,
-        val gpuVersion: String,
-        val vulkanSupported: Boolean,
-        val vulkanDevice: String,
-        val vulkanVersion: String,
-        val zinkCapable: Boolean,
-        val imeActive: Boolean,
-    )
+/** Handles display inspection RPCs on `DashboardBridge` when `split_display` is installed. */
+@AutoService(DashboardBridgeExtension::class)
+class DisplayBridgeExtensionImpl : DashboardBridgeExtension {
+    override suspend fun dispatch(method: String, params: JsonObject?, boss: Boss): JsonElement? =
+        when (method) {
+            "getDisplayState" -> {
+                val containerId = params?.get("containerId")?.jsonPrimitive?.content
+                    ?: error("Missing containerId")
+                queryDisplayState(boss, containerId) ?: JsonNull
+            }
 
-    override suspend fun queryDisplayState(boss: Boss, containerId: String): JsonObject? {
+            "listDisplays" -> listDisplayStates(boss)
+
+            else -> null
+        }
+
+    private suspend fun queryDisplayState(boss: Boss, containerId: String): JsonObject? {
         for (name in DisplaySockets.employeeNameCandidates(containerId)) {
             val state = queryDisplayByEmployeeName(boss, name) ?: continue
             return displayStateJson(containerId, state)
@@ -46,7 +40,7 @@ class DisplayBridgeExtensionImpl : DisplayBridgeExtension {
         return null
     }
 
-    override suspend fun listDisplayStates(boss: Boss): JsonArray = buildJsonArray {
+    private suspend fun listDisplayStates(boss: Boss) = buildJsonArray {
         val employees = try {
             boss.listEmployees()
         } catch (cancel: CancellationException) {
@@ -58,8 +52,7 @@ class DisplayBridgeExtensionImpl : DisplayBridgeExtension {
             if (info.trade != DisplayTrade.KEY) continue
             val name = info.name ?: continue
             val state = queryDisplayByEmployeeName(boss, name) ?: continue
-            val containerId = DisplaySockets.containerIdFromEmployeeName(name)
-            add(displayStateJson(containerId, state))
+            add(displayStateJson(DisplaySockets.containerIdFromEmployeeName(name), state))
         }
     }
 
@@ -73,30 +66,21 @@ class DisplayBridgeExtensionImpl : DisplayBridgeExtension {
     }
 
     private fun displayStateJson(containerId: String, state: DisplayState): JsonObject =
-        JSON.encodeToJsonElement(
-            DisplayStatePayload(
-                containerId = containerId,
-                ready = state.ready,
-                kmsActive = state.kmsActive,
-                surfaceAttached = state.surfaceAttached,
-                width = state.width,
-                height = state.height,
-                refreshMhz = state.refreshMhz,
-                gpuVendor = state.gpuVendor,
-                gpuRenderer = state.gpuRenderer,
-                gpuVersion = state.gpuVersion,
-                vulkanSupported = state.vulkanSupported,
-                vulkanDevice = state.vulkanDevice,
-                vulkanVersion = state.vulkanVersion,
-                zinkCapable = state.zinkCapable,
-                imeActive = state.imeActive,
-            ),
-        ).jsonObject
-
-    private companion object {
-        val JSON = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
+        buildJsonObject {
+            put("containerId", containerId)
+            put("ready", state.ready)
+            put("kmsActive", state.kmsActive)
+            put("surfaceAttached", state.surfaceAttached)
+            put("width", state.width)
+            put("height", state.height)
+            put("refreshMhz", state.refreshMhz)
+            put("gpuVendor", state.gpuVendor)
+            put("gpuRenderer", state.gpuRenderer)
+            put("gpuVersion", state.gpuVersion)
+            put("vulkanSupported", state.vulkanSupported)
+            put("vulkanDevice", state.vulkanDevice)
+            put("vulkanVersion", state.vulkanVersion)
+            put("zinkCapable", state.zinkCapable)
+            put("imeActive", state.imeActive)
         }
-    }
 }

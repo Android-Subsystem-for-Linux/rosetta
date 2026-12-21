@@ -6,11 +6,12 @@
 
 ```mermaid
 flowchart TB
-    App["app/（base）· 产品入口、Arcane UI 与视觉资产<br/>@HiltAndroidApp · MainActivity · app/arcane · app/artwork"] --> Core
-    App --> Engine["runtime/engine/{go,kotlin}<br/>EngineTrade · dockerd · containerd · libasl.engine.so"]
-    App --> DevTools["devtools/{kotlin,python/{common,cli}}<br/>DevToolsProvider（:boss） · Fat APE CLI"]
-    App --> Startup["framework/startup<br/>并发启动 DAG 框架"]
-    AppDisplay["app/display/（split_display）<br/>DisplayActivityOverride · DisplayDashboardActivity · HUD"] --> App
+    App["app/（打包与审计中心）· 7 Split / AAB / 单包 · app/arcane · app/artwork"] --> AppBase["app/base/（base.apk）· 产品入口<br/>@HiltAndroidApp · MainActivity · Dashboard"]
+    AppBase --> Core
+    AppBase --> Engine["runtime/engine/{go,kotlin}<br/>EngineTrade · dockerd · containerd · libasl.engine.so"]
+    AppBase --> DevTools["devtools/{kotlin,python/{common,cli}}<br/>DevToolsProvider（:boss） · Fat APE CLI"]
+    AppBase --> Startup["framework/startup<br/>并发启动 DAG 框架"]
+    AppDisplay["app/display/（split_display）<br/>DisplayActivityOverride · DisplayDashboardActivity · HUD"] --> AppBase
     AppDisplay --> DispClient["runtime/display/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient · libasl.display.client.so"]
     AppDisplay --> Display["runtime/display/{kotlin,rust}/server + guest/graphics<br/>DisplayTrade · KMS · evdev · Kumquat"]
     App -. "可选 Split 打包聚合" .-> AppDisplay
@@ -91,8 +92,9 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `app/` | Kotlin（Compose / Hilt） | `base.apk` 壳层（零 6 扩展代码依赖）：唯一清单入口 `MainActivity`（经 `SplitComponentFactory` 按 `ActivityOverride` SPI 在装有 `split_display` 时直出 `DisplayDashboardActivity`，缺失时原生回落 `MainActivity`）、`MainStage`、仪表盘 WebView（`DashboardHost` + `DisplayBridgeExtension` SPI）、`DashboardStartupTasks`、统一权限弹窗、DataStore、Baseline/Startup Profile 与 7 模块 AAB / 7 Split APK / 单包构建编排；核心框架不感知 Arcane |
-| `app/display/` | Kotlin（Compose / Hilt） | 打包进 `split_display` 的显示前端子包：提供 `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`（经 `hilt_feature_bridge` + `FeatureHiltBridge` 对接 `base` 的 `BaseSingletonBridge`/`BaseActivityBridge`）、`DisplayStageExtensionImpl`（`@Binds`）、`DisplayBridgeExtensionImpl`、`DisplayPreferences`、转场状态机与悬浮 HUD |
+| `app/` | Bazel 打包与审计 | 顶层分发打包中心：纯清单权限聚合（`feature_permissions`）、`BossService` FGS 聚合（`boss_fgs_manifest`）、Baseline/Startup Profile（`app/profiles/`）、7 模块 AAB / 7 Split APK / 单包 APK / `rosetta_android_test` 打包、产物导出与全矩阵审计门禁（保持 `//app:rosetta_*` 外部坐标稳定） |
+| `app/base/` | Kotlin（Compose / Hilt） | `base.apk` 壳层（零 6 扩展代码依赖）：唯一清单入口 `MainActivity`（经 `SplitComponentFactory` 按 `ActivityOverride` SPI 在装有 `split_display` 时直出 `DisplayDashboardActivity`，缺失时原生回落 `MainActivity`）、`MainStage`、仪表盘 WebView（`DashboardHost` + 通用 `DashboardBridgeExtension` SPI）、`DashboardStartupTasks`、统一权限弹窗、DataStore、静态资源/Haze AAR 与单测/仪器测试；核心框架不感知 Arcane |
+| `app/display/` | Kotlin（Compose / Hilt） | 打包进 `split_display` 的显示前端子包：提供 `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`（经 `hilt_feature_bridge` + `FeatureHiltBridge` 对接 `base` 的 `BaseSingletonBridge`/`BaseActivityBridge`）、`DisplayStageExtensionImpl`（`@Binds`）、`DisplayBridgeExtensionImpl`（实现 `DashboardBridgeExtension` SPI）、`DisplayPreferences`、转场状态机与悬浮 HUD |
 | `app/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/artwork/` | SVG / PNG | App 启动图标、主题图标与自适应前景矢量源文件（构建期生成 Android 资源，不再驻留 `docs/`） |
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |

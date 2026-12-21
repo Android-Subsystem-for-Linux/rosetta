@@ -15,23 +15,19 @@ class DisplayDriver : ContainerDriver {
         annotations: Map<String, String>,
         isSubcontainer: Boolean,
     ): DriverPlan? {
-        val driverPath = annotations[VULKAN_DRIVER_ANNOTATION]
-        val enabled = when (val raw = annotations[ANNOTATION]) {
-            "true" -> true
-            "false", null -> false
-            else -> throw IllegalArgumentException("Invalid $ANNOTATION value: $raw")
-        }
-        if (!enabled) {
-            require(driverPath == null) {
-                "$VULKAN_DRIVER_ANNOTATION requires $ANNOTATION=true"
-            }
+        if (!ContainerDriver.requireEnabled(
+                annotations = annotations,
+                key = ANNOTATION,
+                isSubcontainer = isSubcontainer,
+                companionKey = VULKAN_DRIVER_ANNOTATION,
+            )
+        ) {
             return null
         }
-        require(!isSubcontainer) { "Subcontainers cannot enable $ANNOTATION" }
         return DriverPlan.PerContainer(
             EmployeeRequest(
                 trade = TRADE_KEY,
-                arguments = DisplayArguments(containerId, driverPath),
+                arguments = DisplayArguments(containerId, annotations[VULKAN_DRIVER_ANNOTATION]),
                 name = "display:$containerId",
             ),
         )

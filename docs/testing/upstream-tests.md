@@ -162,7 +162,7 @@ flowchart TB
 |---|---|
 | `tools/device/src/asl_device/upstream/` | 消费 Bazel 产出的 `policy.json` 与测试件，布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与比较 |
 | `bazel/overlays/gvisor_upstream.bzl`、`tests/upstream/BUILD.bazel` | 声明式拉取固定版本 gVisor 源码树、交叉编译 ARM64/x86_64 原版测试件并导出 `policy.json` |
-| `app/src/androidTest/.../{UpstreamHostFixtureTest,UpstreamKernelIsolationTest}.kt` | App 域里的外部夹具（PTY、UDS、connector、FIFO）与 `one_sandbox=False` 隔离子项运行器 |
+| `app/base/src/androidTest/.../{UpstreamHostFixtureTest,UpstreamKernelIsolationTest}.kt` | App 域里的外部夹具（PTY、UDS、connector、FIFO）与 `one_sandbox=False` 隔离子项运行器 |
 | [内核装配](../subsystems/kernel/capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
 48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级，这些目标保留真实失败。

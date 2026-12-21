@@ -11,7 +11,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.github.asl.foundation.SplitServiceCache
 import com.github.asl.process.Boss
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
-import com.github.asl.sys.core.FeatureNotInstalledException
 import com.github.asl.sys.engine.EngineControl
 import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
@@ -28,9 +27,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -123,9 +120,9 @@ class DashboardBridge(
     private val boss: Boss = session.boss
     private val engine: EngineControl = session.engine
     private val docker = session.docker
-    private val displayExtensions = SplitServiceCache.discover(
+    private val extensions = SplitServiceCache.discover(
         context = applicationContext,
-        service = DisplayBridgeExtension::class.java,
+        service = DashboardBridgeExtension::class.java,
         transform = { it },
     )
     private val frame = CompletableDeferred<Frame>()
@@ -336,12 +333,6 @@ class DashboardBridge(
             val containerId = params?.get("containerId")?.jsonPrimitive?.content
                 ?: error("Missing containerId")
             require(containerId.isNotBlank()) { "Empty containerId" }
-            if (resolveDisplayExtension() == null) {
-                throw FeatureNotInstalledException(
-                    featureId = "display",
-                    annotation = "dev.asl.display",
-                )
-            }
             val containerName = params["containerName"]?.jsonPrimitive?.content
                 ?: containerId.take(12)
             val dark = params["dark"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -352,15 +343,6 @@ class DashboardBridge(
             buildJsonObject { put("ok", true) }
         }
 
-        "getDisplayState" -> {
-            val containerId = params?.get("containerId")?.jsonPrimitive?.content
-                ?: error("Missing containerId")
-            resolveDisplayExtension()?.queryDisplayState(boss, containerId) ?: JsonNull
-        }
-
-        "listDisplays" -> resolveDisplayExtension()?.listDisplayStates(boss)
-            ?: JsonArray(emptyList())
-
         "openPermissions" -> {
             withContext(Dispatchers.Main) {
                 onOpenPermissions()
@@ -368,12 +350,10 @@ class DashboardBridge(
             buildJsonObject { put("ok", true) }
         }
 
-        else -> error("Unknown bridge method: $method")
+        else -> extensions.get(checkLive = true)
+            .firstNotNullOfOrNull { it.dispatch(method, params, boss) }
+            ?: error("Unknown bridge method: $method")
     }
-
-    private fun resolveDisplayExtension(): DisplayBridgeExtension? =
-        displayExtensions.get(checkLive = false).firstOrNull()
-            ?: displayExtensions.get(checkLive = true).firstOrNull()
 
     @Serializable
     private data class DockerInfo(

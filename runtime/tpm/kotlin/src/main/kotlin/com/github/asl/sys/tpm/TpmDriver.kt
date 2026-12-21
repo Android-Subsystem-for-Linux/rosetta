@@ -26,21 +26,19 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
         annotations: Map<String, String>,
         isSubcontainer: Boolean,
     ): DriverPlan? {
-        val stateName = annotations[NAME_ANNOTATION]
-        val enabled = when (val raw = annotations[ANNOTATION]) {
-            "true" -> true
-            "false", null -> false
-            else -> throw IllegalArgumentException("Invalid $ANNOTATION value: $raw")
-        }
-        if (!enabled) {
-            require(stateName == null) { "$NAME_ANNOTATION requires $ANNOTATION=true" }
+        if (!ContainerDriver.requireEnabled(
+                annotations = annotations,
+                key = ANNOTATION,
+                isSubcontainer = isSubcontainer,
+                companionKey = NAME_ANNOTATION,
+            )
+        ) {
             return null
         }
-        require(!isSubcontainer) { "Subcontainers cannot enable $ANNOTATION" }
         return DriverPlan.PerContainer(
             EmployeeRequest(
                 trade = TpmTrade.KEY,
-                arguments = TpmArguments(containerId, stateName),
+                arguments = TpmArguments(containerId, annotations[NAME_ANNOTATION]),
                 name = "tpm:$containerId",
             ),
         )

@@ -45,7 +45,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [总体架构](architecture/overview.md) | 9 类工种分层、进程树、ARM64/x64 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
-| [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、`app/` 与 `app/display/` 分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
+| [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、`app/base/` 与 `app/display/` 分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、进出显示转场、并发冷启动 DAG、Arcane WebView 桥接与统一运行期权限 |
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全工种端点、`tpm/` 加密存储、`boss.db` 契约与崩溃行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp 拒绝表、硬件权限与隐私指示灯门禁、AndroidKeyStore 静态加密与网络边界 |

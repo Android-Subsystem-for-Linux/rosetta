@@ -22,4 +22,38 @@ interface ContainerDriver {
 
     /** Cleans up any persistent per-container host state after [containerId] is removed. */
     fun onContainerRemoved(context: Context, containerId: String) = Unit
+
+    companion object {
+        /** Parses a strict `"true"`/`"false"` OCI boolean annotation, rejecting any other value. */
+        fun parseBooleanFlag(annotations: Map<String, String>, key: String): Boolean? =
+            when (val raw = annotations[key]) {
+                null -> null
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException("Invalid $key value: $raw")
+            }
+
+        /**
+         * Validates a boolean feature annotation, optional companion annotation requirement, and
+         * subcontainer policy; returns `true` when the feature is requested and allowed.
+         */
+        fun requireEnabled(
+            annotations: Map<String, String>,
+            key: String,
+            isSubcontainer: Boolean,
+            allowSubcontainer: Boolean = false,
+            companionKey: String? = null,
+        ): Boolean {
+            if (parseBooleanFlag(annotations, key) != true) {
+                if (companionKey != null) {
+                    require(annotations[companionKey] == null) {
+                        "$companionKey requires $key=true"
+                    }
+                }
+                return false
+            }
+            require(allowSubcontainer || !isSubcontainer) { "Subcontainers cannot enable $key" }
+            return true
+        }
+    }
 }

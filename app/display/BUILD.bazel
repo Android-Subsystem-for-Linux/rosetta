@@ -1,17 +1,15 @@
 load("@rules_android//android:rules.bzl", "android_library")
-load("@rules_java//java:defs.bzl", "java_import")
-load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:hilt.bzl", "hilt_feature_bridge", "hilt_transform")
-load("//bazel/rules:ksp2.bzl", "ksp2_generate")
+load("//bazel/rules:ksp2.bzl", "ksp2_kt_android_library")
 
 package(default_visibility = ["//app:__pkg__"])
 
 _SRCS = glob(["src/main/kotlin/**/*.kt"])
 
 _DEPS = [
-    "//app:app_base_lib",
+    "//app/base:app_base_lib",
     "//contracts/parcel/display",
     "//framework/foundation/kotlin",
     "//framework/hilt",
@@ -31,67 +29,33 @@ _DEPS = [
     "@android_maven//:com_google_auto_service_auto_service_annotations",
     "@android_maven//:com_google_dagger_hilt_android",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
-    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
 ]
 
-ksp2_generate(
-    name = "display_ksp",
+ksp2_kt_android_library(
+    name = "display_impl",
     srcs = _SRCS,
-    module_name = "app_display",
-    options = {
+    custom_package = "com.github.asl.rosetta.display.impl",
+    kotlin_plugins = [
+        "//bazel/toolchains/kotlin:compose_plugin",
+    ],
+    ksp_module_name = "app_display",
+    ksp_options = {
         "dagger.fastInit": "enabled",
         "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
         "dagger.hilt.android.internal.projectType": "LIBRARY",
         "dagger.hilt.internal.useAggregatingRootProcessor": "false",
     },
-    plugins = [
+    ksp_plugins = [
         "@build_tools_maven//:com_google_dagger_hilt_compiler",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     deps = _DEPS,
 )
 
-filegroup(
-    name = "display_ksp_kt",
-    srcs = [":display_ksp"],
-    output_group = "kt_srcjar",
-)
-
-filegroup(
-    name = "display_ksp_java",
-    srcs = [":display_ksp"],
-    output_group = "java_srcjar",
-)
-
-filegroup(
-    name = "display_ksp_res",
-    srcs = [":display_ksp"],
-    output_group = "res_jar",
-)
-
-java_import(
-    name = "display_ksp_resources",
-    jars = [":display_ksp_res"],
-)
-
-kt_android_library(
-    name = "display_impl",
-    srcs = _SRCS + [
-        ":display_ksp_java",
-        ":display_ksp_kt",
-    ],
-    custom_package = "com.github.asl.rosetta.display.impl",
-    plugins = [
-        "//bazel/toolchains/kotlin:compose_plugin",
-        "//bazel/toolchains/kotlin:serialization_plugin",
-    ],
-    deps = [":display_ksp_resources"] + _DEPS,
-)
-
 hilt_feature_bridge(
     name = "display_hilt_bridge",
-    base_deps = ["//app:app_base_lib"],
+    base_deps = ["//app/base:app_base_lib"],
     base_entry_points = [
         "com.github.asl.rosetta.di.BaseActivityBridge",
         "com.github.asl.rosetta.di.BaseSingletonBridge",
@@ -118,7 +82,7 @@ android_library(
     visibility = ["//visibility:public"],
     exports = [
         ":display_hilt_bridge",
-        ":display_ksp_resources",
+        ":display_impl_ksp_resources",
         ":display_transformed",
     ] + _DEPS,
 )

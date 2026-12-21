@@ -81,13 +81,13 @@ bazel run //tools/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_R
 
 ### Employee 与空闲 stub
 
-[ExecutorPressureTest](../../app/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 验证并发 exec 下的原 Employee ID/Binder 复用、组件槽位压力触发 `EmployeeControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 8，见[空闲 executor 复用](../subsystems/process/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
+[ExecutorPressureTest](../../app/base/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 验证并发 exec 下的原 Employee ID/Binder 复用、组件槽位压力触发 `EmployeeControl.trim` 退役空闲 executor（保留活跃容器继续运行、暂停/恢复）以及容器删除后原 Binder 全部死亡。当前空闲池上限为自适应 `ceil(peak / 2)`（下限 1、上限 8，见[空闲 executor 复用](../subsystems/process/lifecycle.md#空闲-executor-复用池)）；压力测试的断言基数需与当前上限保持同步。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 工种框架的验收：新增不使用 DB 的测试 Trade 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的工种、公开嵌套 Factory、重复 ID、参数错配、并发初始化、工种不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 
 ### DBT 缓存
 
-shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim --serial SERIAL --no-emission -- runtime::cache::`。[ExecutorPressureTest](../../app/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Employee 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+shim 的库测试 `runtime::cache::` 在设备上验证持久缓存的跨实例可见、半个索引项的截断、两代轮换与上一代命中的前移、坏包按未命中处理，以及目录被清空后由下一个写者重建：`bazel run --config=local //tools/device -- shim --serial SERIAL --no-emission -- runtime::cache::`。[ExecutorPressureTest](../../app/base/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 经正常 Employee 执行路径写入持久包，并验证删除容器后包仍在、平台清空 `code_cache` 后运行中的容器继续执行且新容器重新发布。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
 
 ## 工具说明
 

@@ -4,7 +4,6 @@ package interop_test
 
 import (
 	"bufio"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -39,6 +38,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 var initGlobalsOnce sync.Once
@@ -64,42 +64,28 @@ func ensureGlobalsInit(t *testing.T) {
 }
 
 type interopPlatform struct {
-	platform.NoCPUPreemptionDetection
-	platform.NoCPUNumbers
+	platform.Platform
 }
 
 func (interopPlatform) SupportsAddressSpaceIO() bool  { return false }
+func (interopPlatform) DetectsCPUPreemption() bool    { return false }
 func (interopPlatform) HaveGlobalMemoryBarrier() bool { return false }
-func (interopPlatform) GlobalMemoryBarrier() error    { return fmt.Errorf("no global barrier") }
-func (interopPlatform) MapUnit() uint64               { return 0 }
+func (interopPlatform) HasCPUNumbers() bool           { return false }
 func (interopPlatform) MinUserAddress() hostarch.Addr { return 0x10000 }
 func (interopPlatform) MaxUserAddress() hostarch.Addr { return 1 << 47 }
-func (interopPlatform) NewAddressSpace(platform.AddressSpaceOptions) (platform.AddressSpace, error) {
-	return nil, fmt.Errorf("interop platform does not execute guest code")
+func (interopPlatform) NewContext(context.Context) platform.Context {
+	return interopContext{}
 }
-func (interopPlatform) NewContext(context.Context) platform.Context { return interopContext{} }
 func (interopPlatform) SeccompInfo() platform.SeccompInfo {
 	return platform.StaticSeccompInfo{PlatformName: "interop-test"}
 }
 func (interopPlatform) ConcurrencyCount() int { return 1 }
 
 type interopContext struct {
-	platform.NoCPUNumbers
+	platform.Context
 }
 
-func (interopContext) Switch(context.Context, platform.MemoryManager, *arch.Context64, int32) (*linux.SignalInfo, hostarch.AccessType, error) {
-	return nil, hostarch.NoAccess, platform.ErrContextInterrupt
-}
-func (interopContext) PullFullState(platform.AddressSpace, *arch.Context64) error { return nil }
-func (interopContext) FullStateChanged()                                          {}
-func (interopContext) Interrupt()                                                 {}
-func (interopContext) Preempt()                                                   {}
-func (interopContext) Release()                                                   {}
-func (interopContext) PrepareSleep()                                              {}
-func (interopContext) PrepareUninterruptibleSleep()                               {}
-func (interopContext) PrepareStop()                                               {}
-func (interopContext) PrepareExecve()                                             {}
-func (interopContext) PrepareExit()                                               {}
+func (interopContext) Release() {}
 
 func newTestMemoryFile(t *testing.T) *pgalloc.MemoryFile {
 	t.Helper()
@@ -264,6 +250,21 @@ func invokeIoctl(t *testing.T, ctx context.Context, fd *vfs.FileDescription, io 
 	args[2].Value = uintptr(addr)
 	_, err := fd.Ioctl(ctx, io, 0, args)
 	return err
+}
+
+func waitEvent(t *testing.T, fd *vfs.FileDescription, events waiter.EventMask, label string, trigger func()) {
+	t.Helper()
+	w, ch := waiter.NewChannelEntry(events)
+	if err := fd.EventRegister(&w); err != nil {
+		t.Fatalf("EventRegister(%s): %v", label, err)
+	}
+	defer fd.EventUnregister(&w)
+	trigger()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
 }
 
 func shortSockDir(t *testing.T, prefix string) string {

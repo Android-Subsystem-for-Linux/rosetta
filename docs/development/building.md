@@ -68,8 +68,8 @@ bazel run --config=local //tools/device -- baseline-profile --serial <序列号>
 
 # 在 Android Studio 打开仓库根目录即可开箱同步与一键运行，也可从终端强制刷新 IDE 同步缓存：
 ./gradlew bazelSync
-./gradlew :app:assembleDebug          # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug
-./gradlew :app:bundleDebug            # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug_aab
+./gradlew :app:base:assembleDebug     # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug
+./gradlew :app:base:bundleDebug       # 零 Gradle 编译，100% 委托 Bazel 构建 //app:rosetta_debug_aab
 
 # 宿主命令行（单一跨平台 x86_64 + aarch64 Fat APE；开启 RBE 时推荐 --config=rbe_run 避免本地重编译）
 bazel run --config=rbe_run //devtools/python/cli:devtools -- docker
@@ -107,7 +107,7 @@ bazel run --config=local //tools/device -- --help
 
 1. **自包含 Bazel 引导**：按 `bazel.bin` / `BAZEL_BIN` / `local.properties` → 本机 `bazelisk` 或与 `.bazelversion` 匹配的 `bazel`（支持 `PATH`、Homebrew、WinGet、Scoop、登录 Shell）的顺序查找；若缺失（或 `bazel.toolchain.mode=download`），自动从 GitHub Releases 下载对应平台的官方二进制与 `.sha256`，校验通过后缓存到 `~/.gradle/bazel-toolchains/`，并自动注入 NDK 内置 `python3` 与 `ANDROID_HOME`/`ANDROID_NDK_HOME`。
 2. **动态模块同步、跨模块与三方库源码跳转**：Gradle Sync 时运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`；在内存中动态 `include` 全部 Kotlin/Android 模块（含 `tools/gobind/kotlin`、`tests/gobind/kotlin` 与 `tools/bridge-common`）、建立模块间 `project(":...")` 依赖并按 `maven_coordinates`（`isTransitive = false`）映射全部三方 Maven 依赖（支持原生关联 `-sources.jar` 跳转源码）；同时将 Gradle 输出重定向到 `.ide/build/`，并在根项目（`:`）应用 Gradle 内置 `idea` 插件排除 `bazel-*` 及临时构建目录，避免 Bazel 写出产物时触发 AS 反复重索引。
-3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:assembleDebug`、`:app:assembleRelease`、`:app:assembleDebugAndroidTest` 及 `:app:bundleDebug`、`:app:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`，同时将最终 APK/AAB 零拷贝硬链镜像至仓库根可见的 `build/outputs/{apk,bundle}/...`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
+3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:base:assembleDebug`、`:app:base:assembleRelease`、`:app:base:assembleDebugAndroidTest` 及 `:app:base:bundleDebug`、`:app:base:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`，同时将最终 APK/AAB 零拷贝硬链镜像至仓库根可见的 `build/outputs/{apk,bundle}/...`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
 
 ## 构建架构与边界
 
@@ -150,7 +150,7 @@ flowchart TB
 | 领域 | 目录 / 目标 | 说明 |
 |---|---|---|
 | 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（`//contracts/proto:{proto_jvm,hosted_go}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、NDK Binder `aidl/executor`、3 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`）、5 套 P2P D-Bus 控制面契约与全仓 5 套跨组件二进制/线协议 ABI（`abi/go/{hosted,netring}`、`abi/rust/{input,kms,shim}`） |
-| 应用与基准 | `app/`、`app/{display,arcane,artwork,benchmark}/` | `base` 应用壳与 `app/display`（`split_display` 显示界面，经 `hilt_feature_bridge` 接入 `base` Hilt）、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app:splash_portraits`）、纯清单权限/FGS 聚合（`feature_permissions`、`merged_fgs_manifest`）、Baseline/Startup Profile、单包/7 Split APK/7 模块 AAB 打包及全矩阵审计门禁 |
+| 应用与基准 | `app/`、`app/{base,display,arcane,artwork,benchmark}/` | `app/base` 应用壳与 `app/display`（`split_display` 显示界面，经 `hilt_feature_bridge` 接入 `base` Hilt）、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app/base:splash_portraits`）、纯清单权限/FGS 聚合（`feature_permissions`、`merged_fgs_manifest`）、Baseline/Startup Profile、单包/7 Split APK/7 模块 AAB 打包及全矩阵审计门禁 |
 | 通用框架与外部绑定 | `framework/{binder,dbus,decorfs,foundation,gobind,hilt,media,ndk,netstack,process,startup}/`、`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | 跨语言基础底座（`foundation/{go,kotlin,rust/{core,jvm}}`：Android 底座含双路 `ApkServiceLoader`、`libasl.foundation.jvm.so`、`SystemCleaner` 与 `.sys` JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、跨 Split 全组件 Hilt 桥接运行时（`hilt`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind/{go,kotlin}`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK 兼容层（`ndk`）、跨进程媒体原语（`media`）、并发启动 DAG、512 槽多进程框架，以及 `bindings/` 下独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`） |
 | 核心内核与执行端 | `runtime/core/{go/{mountspec,sentry},kotlin,rust}/` | 纯路径常量（`go/mountspec`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心工种 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin`） |
 | 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineTrade`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约） |
@@ -171,7 +171,7 @@ flowchart TB
 
 ### APK / Split `lib/arm64-v8a/` 原生库清单（30 个仓库构建 + 2 个 CameraX AAR = 32 个）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME` 与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 6 Split APK / 单包 APK / 7 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB EROFS（`base` 仅含 `core.erofs`，`features/{audio,codec,display}.erofs` 归属对应 Split）、`bundletool validate` + `bundletool build-apks`、512 `:employee`、`TradeFactory`/`RuntimePermission`/`ContainerDriver`/`ActivityOverride`/`FeatureHiltContributor`/`DisplayBridgeExtension` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME` 与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 6 Split APK / 单包 APK / 7 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB EROFS（`base` 仅含 `core.erofs`，`features/{audio,codec,display}.erofs` 归属对应 Split）、`bundletool validate` + `bundletool build-apks`、512 `:employee`、`TradeFactory`/`RuntimePermission`/`ContainerDriver`/`ActivityOverride`/`FeatureHiltContributor`/`DashboardBridgeExtension` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|

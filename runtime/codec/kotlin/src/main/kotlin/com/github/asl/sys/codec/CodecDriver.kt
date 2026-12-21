@@ -13,21 +13,19 @@ class CodecDriver : ContainerDriver {
         containerId: String,
         annotations: Map<String, String>,
         isSubcontainer: Boolean,
-    ): DriverPlan? = when (val raw = annotations[ANNOTATION]) {
-        "true" -> {
+    ): DriverPlan? = when (ContainerDriver.parseBooleanFlag(annotations, ANNOTATION)) {
+        true -> {
             require(!isSubcontainer) { "Subcontainers cannot enable $ANNOTATION" }
             DriverPlan.SharedSingleton(TRADE_KEY, optional = false)
         }
 
-        "false" -> null
+        false -> null
 
         null -> if (!isSubcontainer && annotations[DISPLAY_ANNOTATION] == "true") {
             DriverPlan.SharedSingleton(TRADE_KEY, optional = true)
         } else {
             null
         }
-
-        else -> throw IllegalArgumentException("Invalid $ANNOTATION value: $raw")
     }
 
     private companion object {

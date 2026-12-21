@@ -1,111 +1,13 @@
-load("@rules_android//android:rules.bzl", "aar_import", "android_binary", "android_library")
-load("@rules_java//java:defs.bzl", "java_import", "java_test")
-load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("@rules_android//android:rules.bzl", "android_binary", "android_library")
+load("@rules_java//java:defs.bzl", "java_import")
 load("//bazel/rules:apk_audit.bzl", "aab_audit_test", "apk_audit_test")
 load("//bazel/rules:apk_pack.bzl", "pack_aab", "pack_apk", "pack_feature_split")
-load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
 load("//bazel/rules:fgs_manifest.bzl", "merged_fgs_manifest")
-load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
-load("//bazel/rules:ksp2.bzl", "ksp2_generate")
-load("//bazel/rules:splash_portraits.bzl", "splash_portraits_res")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 
 package(default_visibility = ["//visibility:private"])
-
-_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
-
-_UNIT_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
-
-_ANDROID_TEST_SRCS = glob(["src/androidTest/kotlin/**/*.kt"])
-
-_STATIC_RES = glob(["src/main/res/**"])
-
-# Exclude adaptive-icon XMLs from library static resource linking (rules_android links libraries
-# with a dummy manifest lacking minSdk>=26); app_base/app_fat_base/app_lint_test use _STATIC_RES.
-_LIB_RES = glob(
-    ["src/main/res/**"],
-    exclude = ["src/main/res/mipmap-anydpi/**"],
-)
-
-_STATIC_ASSETS = glob(["src/main/assets/**"])
-
-# haze-*-android are pinned as @aar artifacts so Gradle omits their JetBrains Compose Multiplatform
-# redirect POM deps; declare their AndroidX/Compose deps here for Bazel's per-AAR desugaring.
-aar_import(
-    name = "haze_utils_android",
-    aar = "@android_maven//:dev/chrisbanes/haze/haze-utils-android/2.3.0/haze-utils-android-2.3.0.aar",
-    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-utils-android:2.3.0@aar"],
-    deps = [
-        "@android_maven//:androidx_annotation_annotation_jvm",
-        "@android_maven//:androidx_compose_runtime_runtime_android",
-        "@android_maven//:androidx_compose_ui_ui",
-        "@android_maven//:androidx_compose_ui_ui_geometry_android",
-        "@android_maven//:androidx_compose_ui_ui_graphics_android",
-        "@android_maven//:androidx_tracing_tracing_android",
-        "@android_maven//:androidx_tracing_tracing_ktx",
-        "@android_maven//:org_jetbrains_annotations",
-        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
-    ],
-)
-
-aar_import(
-    name = "haze_android",
-    aar = "@android_maven//:dev/chrisbanes/haze/haze-android/2.3.0/haze-android-2.3.0.aar",
-    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-android:2.3.0@aar"],
-    deps = [
-        ":haze_utils_android",
-        "@android_maven//:androidx_activity_activity",
-        "@android_maven//:androidx_annotation_annotation_jvm",
-        "@android_maven//:androidx_collection_collection",
-        "@android_maven//:androidx_compose_animation_animation_core_android",
-        "@android_maven//:androidx_compose_foundation_foundation",
-        "@android_maven//:androidx_compose_runtime_runtime_android",
-        "@android_maven//:androidx_compose_runtime_runtime_annotation_android",
-        "@android_maven//:androidx_compose_ui_ui",
-        "@android_maven//:androidx_compose_ui_ui_geometry_android",
-        "@android_maven//:androidx_compose_ui_ui_graphics_android",
-        "@android_maven//:androidx_compose_ui_ui_unit_android",
-        "@android_maven//:androidx_compose_ui_ui_util_android",
-        "@android_maven//:androidx_core_core_ktx",
-        "@android_maven//:androidx_lifecycle_lifecycle_common_jvm",
-        "@android_maven//:androidx_lifecycle_lifecycle_runtime",
-        "@android_maven//:androidx_lifecycle_lifecycle_runtime_compose",
-        "@android_maven//:androidx_tracing_tracing",
-        "@android_maven//:org_jetbrains_annotations",
-        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
-    ],
-)
-
-aar_import(
-    name = "haze_blur_android",
-    aar = "@android_maven//:dev/chrisbanes/haze/haze-blur-android/2.3.0/haze-blur-android-2.3.0.aar",
-    tags = ["maven_coordinates=dev.chrisbanes.haze:haze-blur-android:2.3.0@aar"],
-    deps = [
-        ":haze_android",
-        ":haze_utils_android",
-        "@android_maven//:androidx_annotation_annotation_jvm",
-        "@android_maven//:androidx_collection_collection",
-        "@android_maven//:androidx_compose_animation_animation_core_android",
-        "@android_maven//:androidx_compose_runtime_runtime_android",
-        "@android_maven//:androidx_compose_runtime_runtime_annotation_android",
-        "@android_maven//:androidx_compose_ui_ui",
-        "@android_maven//:androidx_compose_ui_ui_geometry_android",
-        "@android_maven//:androidx_compose_ui_ui_graphics_android",
-        "@android_maven//:androidx_compose_ui_ui_unit_android",
-        "@android_maven//:androidx_compose_ui_ui_util_android",
-        "@android_maven//:androidx_core_core_ktx",
-        "@android_maven//:androidx_tracing_tracing_android",
-        "@android_maven//:org_jetbrains_annotations",
-        "@android_maven//:org_jetbrains_kotlin_kotlin_stdlib",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
-    ],
-)
 
 # Pure manifest-only permission aggregation from optional feature modules so base APK keeps
 # BossService foreground-service & device permissions without pulling in any feature code/AARs.
@@ -140,43 +42,6 @@ android_library(
     ],
 )
 
-_APP_BASE_CODE_DEPS = [
-    ":haze_android",
-    ":haze_blur_android",
-    "//contracts/parcel/hosted",
-    "//contracts/parcel/process",
-    "//devtools/kotlin",
-    "//framework/binder/runtime",
-    "//framework/foundation/kotlin",
-    "//framework/hilt",
-    "//framework/process/runtime",
-    "//framework/startup/hilt",
-    "//runtime/core/kotlin",
-    "//runtime/engine/kotlin",
-    "@android_maven//:androidx_activity_activity_compose",
-    "@android_maven//:androidx_activity_activity_ktx",
-    "@android_maven//:androidx_annotation_annotation",
-    "@android_maven//:androidx_appcompat_appcompat",
-    "@android_maven//:androidx_compose_foundation_foundation",
-    "@android_maven//:androidx_compose_material3_material3",
-    "@android_maven//:androidx_compose_ui_ui",
-    "@android_maven//:androidx_core_core_ktx",
-    "@android_maven//:androidx_core_core_splashscreen",
-    "@android_maven//:androidx_datastore_datastore_preferences",
-    "@android_maven//:androidx_lifecycle_lifecycle_runtime_compose",
-    "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
-    "@android_maven//:androidx_lifecycle_lifecycle_viewmodel_savedstate",
-    "@android_maven//:androidx_profileinstaller_profileinstaller",
-    "@android_maven//:androidx_webkit_webkit",
-    "@android_maven//:androidx_window_window",
-    "@android_maven//:com_google_dagger_hilt_android",
-    "@android_maven//:com_squareup_okhttp3_okhttp",
-    "@android_maven//:org_jetbrains_kotlin_kotlin_parcelize_runtime",
-    "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
-    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
-]
-
 _FEATURE_RUNTIME_DEPS = [
     "//runtime/audio/kotlin",
     "//runtime/bluetooth/kotlin",
@@ -202,144 +67,7 @@ merged_fgs_manifest(
     base_types = ["specialUse"],
     custom_package = "com.github.asl.rosetta.fgs_manifest",
     service = "com.github.asl.process.BossService",
-    deps = _APP_BASE_CODE_DEPS + _FEATURE_RUNTIME_DEPS,
-)
-
-_APP_BASE_DEPS = [
-    ":boss_fgs_manifest",
-    ":feature_permissions",
-] + _APP_BASE_CODE_DEPS
-
-splash_portraits_res(
-    name = "splash_portraits",
-    drawable_name = "mascot_splash_still.png",
-    portrait = "//app/artwork:mascot-splash-still.png",
-)
-
-android_library(
-    name = "app_res",
-    custom_package = "com.github.asl.rosetta",
-    exports_manifest = 1,
-    manifest = "src/main/AndroidManifest.xml",
-    resource_files = _LIB_RES + [":splash_portraits"],
-    deps = _APP_BASE_DEPS,
-)
-
-# Pass 1: Multi-round KSP2 (startup:ksp -> Hilt @Module -> hilt-compiler) on base-only deps.
-ksp2_generate(
-    name = "app_ksp",
-    srcs = _MAIN_SRCS,
-    module_name = "app",
-    options = {
-        "dagger.fastInit": "enabled",
-        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
-        "dagger.hilt.android.internal.projectType": "APP",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
-    },
-    plugins = [
-        "//framework/startup/ksp",
-        "@build_tools_maven//:com_google_dagger_hilt_compiler",
-    ],
-    deps = [":app_res"] + _APP_BASE_DEPS,
-)
-
-filegroup(
-    name = "app_ksp_kt",
-    srcs = [":app_ksp"],
-    output_group = "kt_srcjar",
-)
-
-filegroup(
-    name = "app_ksp_java",
-    srcs = [":app_ksp"],
-    output_group = "java_srcjar",
-)
-
-filegroup(
-    name = "app_ksp_res",
-    srcs = [":app_ksp"],
-    output_group = "res_jar",
-)
-
-java_import(
-    name = "app_ksp_resources",
-    jars = [":app_ksp_res"],
-)
-
-kt_android_library(
-    name = "app_impl",
-    srcs = _MAIN_SRCS + [
-        ":app_ksp_java",
-        ":app_ksp_kt",
-    ],
-    custom_package = "com.github.asl.rosetta.impl",
-    plugins = [
-        "//bazel/toolchains/kotlin:compose_plugin",
-        "//bazel/toolchains/kotlin:parcelize_plugin",
-        "//bazel/toolchains/kotlin:serialization_plugin",
-    ],
-    deps = [
-        ":app_ksp_resources",
-        ":app_res",
-    ] + _APP_BASE_DEPS,
-)
-
-# Pass 2: Base-only Hilt aggregation (strictly excludes all 6 feature modules so both fat and
-# split APKs execute the exact same FeatureHiltBridge runtime path).
-hilt_aggregate(
-    name = "app_hilt_agg",
-    deps = [":app_impl"] + _APP_BASE_DEPS,
-)
-
-ksp2_generate(
-    name = "app_hilt_components_ksp",
-    module_name = "app_hilt_components",
-    options = {
-        "dagger.fastInit": "enabled",
-        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
-        "dagger.hilt.android.internal.projectType": "APP",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
-    },
-    plugins = [
-        "@build_tools_maven//:com_google_dagger_hilt_compiler",
-    ],
-    srcjars = [":app_hilt_agg"],
-    deps = [":app_impl"] + _APP_BASE_DEPS,
-)
-
-filegroup(
-    name = "app_hilt_components_ksp_java",
-    srcs = [":app_hilt_components_ksp"],
-    output_group = "java_srcjar",
-)
-
-hilt_compile_components(
-    name = "app_hilt_components",
-    srcjars = [
-        ":app_hilt_agg",
-        ":app_hilt_components_ksp_java",
-    ],
-    deps = [":app_impl"] + _APP_BASE_DEPS,
-)
-
-# Pass 3: ASM bytecode transform rewriting @HiltAndroidApp / @AndroidEntryPoint superclasses.
-hilt_transform(
-    name = "app_transformed",
-    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = [":app_impl"],
-    deps = [":app_hilt_components"] + _APP_BASE_DEPS,
-)
-
-# Public base API/resources surface consumed by //app/display and feature split diffing.
-android_library(
-    name = "app_base_lib",
-    custom_package = "com.github.asl.rosetta.base_lib",
-    visibility = ["//app/display:__pkg__"],
-    exports = [
-        ":app_ksp_resources",
-        ":app_res",
-        ":app_transformed",
-    ] + _APP_BASE_DEPS,
+    deps = ["//app/base:app_base_pack_lib"] + _FEATURE_RUNTIME_DEPS,
 )
 
 _MANIFEST_VALUES = {
@@ -351,31 +79,28 @@ _MANIFEST_VALUES = {
 }
 
 _APP_BASE_PACK_DEPS = [
-    ":app_transformed",
-    ":app_ksp_resources",
-] + _APP_BASE_DEPS
+    ":boss_fgs_manifest",
+    ":feature_permissions",
+    "//app/base:app_base_pack_lib",
+]
 
 _APP_FAT_PACK_DEPS = _APP_BASE_PACK_DEPS + _FEATURE_PACK_DEPS
 
 android_binary(
     name = "app_base",
-    assets = _STATIC_ASSETS,
-    assets_dir = "src/main/assets",
     custom_package = "com.github.asl.rosetta",
-    manifest = "src/main/AndroidManifest.xml",
+    manifest = "//app/base:src/main/AndroidManifest.xml",
     manifest_values = _MANIFEST_VALUES,
-    resource_files = _STATIC_RES + [":splash_portraits"],
+    resource_files = ["//app/base:static_res"],
     deps = _APP_BASE_PACK_DEPS,
 )
 
 android_binary(
     name = "app_fat_base",
-    assets = _STATIC_ASSETS,
-    assets_dir = "src/main/assets",
     custom_package = "com.github.asl.rosetta",
-    manifest = "src/main/AndroidManifest.xml",
+    manifest = "//app/base:src/main/AndroidManifest.xml",
     manifest_values = _MANIFEST_VALUES,
-    resource_files = _STATIC_RES + [":splash_portraits"],
+    resource_files = ["//app/base:static_res"],
     deps = _APP_FAT_PACK_DEPS,
 )
 
@@ -440,7 +165,7 @@ _FEATURE_SPLITS = [
             "assets/asl-services/display/com.github.asl.foundation.ActivityOverride",
             "assets/asl-services/display/com.github.asl.hilt.FeatureHiltContributor",
             "assets/asl-services/display/com.github.asl.process.TradeFactory",
-            "assets/asl-services/display/com.github.asl.rosetta.dashboard.DisplayBridgeExtension",
+            "assets/asl-services/display/com.github.asl.rosetta.dashboard.DashboardBridgeExtension",
             "assets/asl-services/display/com.github.asl.sys.core.ContainerDriver",
         ],
     },
@@ -577,49 +302,84 @@ _AAB_FEATURE_REQUIRED_ENTRIES = []
     for s in _FEATURE_SPLITS
 ]
 
-# --- Base Split APKs (zero optional feature code/AAR/.so/EROFS) ---
+# --- Base Split APKs & Monolithic single-file APKs (debug + release) ---
 
-pack_apk(
-    name = "rosetta_debug_base",
-    out = "outputs/apk/debug/splits/rosetta-debug-base.apk",
-    base_apk = ":app_base.apk",
-    build_mode = "debug",
-    compressed_asset_files = _BASE_COMPRESSED_ASSET_FILES,
-    native_libs = _BASE_NATIVE_LIBS,
-    stored_asset_files = _BASE_STORED_ASSET_FILES,
-    deps = _APP_BASE_PACK_DEPS,
-)
+_APK_VARIANTS = [
+    {
+        "suffix": "_base",
+        "out_dir": "splits/",
+        "out_suffix": "-base",
+        "binary": ":app_base",
+        "deps": _APP_BASE_PACK_DEPS,
+        "native_libs": _BASE_NATIVE_LIBS,
+        "stored_asset_files": _BASE_STORED_ASSET_FILES,
+        "compressed_asset_files": _BASE_COMPRESSED_ASSET_FILES,
+        "stored_asset_dirs": {},
+    },
+    {
+        "suffix": "",
+        "out_dir": "",
+        "out_suffix": "",
+        "binary": ":app_fat_base",
+        "deps": _APP_FAT_PACK_DEPS,
+        "native_libs": _ALL_NATIVE_LIBS,
+        "stored_asset_files": _ALL_STORED_ASSET_FILES,
+        "compressed_asset_files": _ALL_COMPRESSED_ASSET_FILES,
+        "stored_asset_dirs": _ALL_STORED_ASSET_DIRS,
+    },
+]
 
-r8_release_dex(
-    name = "rosetta_release_base_dex",
-    baseline_profile = "profiles/baseline-prof.txt",
-    deploy_jar = ":app_base_deploy.jar",
-    minify = False,
-    startup_profile = "profiles/startup-prof.txt",
-    thread_count = 8,
-    deps = _APP_BASE_PACK_DEPS,
-)
+[
+    (
+        pack_apk(
+            name = "rosetta_debug" + v["suffix"],
+            out = "outputs/apk/debug/%srosetta-debug%s.apk" % (
+                v["out_dir"],
+                v["out_suffix"],
+            ),
+            base_apk = v["binary"] + ".apk",
+            build_mode = "debug",
+            compressed_asset_files = v["compressed_asset_files"],
+            native_libs = v["native_libs"],
+            stored_asset_dirs = v["stored_asset_dirs"],
+            stored_asset_files = v["stored_asset_files"],
+            deps = v["deps"],
+        ),
+        r8_release_dex(
+            name = "rosetta_release%s_dex" % v["suffix"],
+            baseline_profile = "profiles/baseline-prof.txt",
+            deploy_jar = v["binary"] + "_deploy.jar",
+            minify = False,
+            startup_profile = "profiles/startup-prof.txt",
+            thread_count = 8,
+            deps = v["deps"],
+        ),
+        filegroup(
+            name = "rosetta_release%s_rewritten_prof" % v["suffix"],
+            srcs = [":rosetta_release%s_dex" % v["suffix"]],
+            output_group = "rewritten_baseline_profile",
+        ),
+        pack_apk(
+            name = "rosetta_release" + v["suffix"],
+            out = "outputs/apk/release/%srosetta-release%s.apk" % (
+                v["out_dir"],
+                v["out_suffix"],
+            ),
+            base_apk = v["binary"] + ".apk",
+            baseline_profile = ":rosetta_release%s_rewritten_prof" % v["suffix"],
+            build_mode = "release",
+            compressed_asset_files = v["compressed_asset_files"],
+            dex_zip = ":rosetta_release%s_dex" % v["suffix"],
+            native_libs = v["native_libs"],
+            stored_asset_dirs = v["stored_asset_dirs"],
+            stored_asset_files = v["stored_asset_files"],
+            deps = v["deps"],
+        ),
+    )
+    for v in _APK_VARIANTS
+]
 
-filegroup(
-    name = "rosetta_release_base_rewritten_prof",
-    srcs = [":rosetta_release_base_dex"],
-    output_group = "rewritten_baseline_profile",
-)
-
-pack_apk(
-    name = "rosetta_release_base",
-    out = "outputs/apk/release/splits/rosetta-release-base.apk",
-    base_apk = ":app_base.apk",
-    baseline_profile = ":rosetta_release_base_rewritten_prof",
-    build_mode = "release",
-    compressed_asset_files = _BASE_COMPRESSED_ASSET_FILES,
-    dex_zip = ":rosetta_release_base_dex",
-    native_libs = _BASE_NATIVE_LIBS,
-    stored_asset_files = _BASE_STORED_ASSET_FILES,
-    deps = _APP_BASE_PACK_DEPS,
-)
-
-# --- 6 Dynamic Feature Split APKs (debug + release) ---
+# --- 6 Dynamic Feature Split APKs & 7-Module AABs (debug + release) ---
 
 [
     pack_feature_split(
@@ -633,7 +393,7 @@ pack_apk(
             s["name"],
         ),
         base_apk = ":rosetta_%s_base" % mode,
-        base_deps = [":app_base_lib"],
+        base_deps = ["//app/base:app_base_lib"],
         build_mode = mode,
         compressed_asset_files = s["compressed_asset_files"],
         feature_deps = s["feature_deps"],
@@ -648,95 +408,34 @@ pack_apk(
     for s in _FEATURE_SPLITS
 ]
 
-_DEBUG_FEATURE_SPLIT_TARGETS = [":rosetta_debug_split_%s" % s["name"] for s in _FEATURE_SPLITS]
-
-_RELEASE_FEATURE_SPLIT_TARGETS = [":rosetta_release_split_%s" % s["name"] for s in _FEATURE_SPLITS]
-
-filegroup(
-    name = "rosetta_debug_splits",
-    srcs = [":rosetta_debug_base"] + _DEBUG_FEATURE_SPLIT_TARGETS,
-)
-
-filegroup(
-    name = "rosetta_release_splits",
-    srcs = [":rosetta_release_base"] + _RELEASE_FEATURE_SPLIT_TARGETS,
-)
-
-# --- Monolithic single-file APKs (AS Run, sideload, instrumentation host) ---
-
-pack_apk(
-    name = "rosetta_debug",
-    out = "outputs/apk/debug/rosetta-debug.apk",
-    base_apk = ":app_fat_base.apk",
-    build_mode = "debug",
-    compressed_asset_files = _ALL_COMPRESSED_ASSET_FILES,
-    native_libs = _ALL_NATIVE_LIBS,
-    stored_asset_dirs = _ALL_STORED_ASSET_DIRS,
-    stored_asset_files = _ALL_STORED_ASSET_FILES,
-    deps = _APP_FAT_PACK_DEPS,
-)
-
-r8_release_dex(
-    name = "rosetta_release_dex",
-    baseline_profile = "profiles/baseline-prof.txt",
-    deploy_jar = ":app_fat_base_deploy.jar",
-    minify = False,
-    startup_profile = "profiles/startup-prof.txt",
-    thread_count = 8,
-    deps = _APP_FAT_PACK_DEPS,
-)
-
-filegroup(
-    name = "rosetta_release_rewritten_prof",
-    srcs = [":rosetta_release_dex"],
-    output_group = "rewritten_baseline_profile",
-)
-
-pack_apk(
-    name = "rosetta_release",
-    out = "outputs/apk/release/rosetta-release.apk",
-    base_apk = ":app_fat_base.apk",
-    baseline_profile = ":rosetta_release_rewritten_prof",
-    build_mode = "release",
-    compressed_asset_files = _ALL_COMPRESSED_ASSET_FILES,
-    dex_zip = ":rosetta_release_dex",
-    native_libs = _ALL_NATIVE_LIBS,
-    stored_asset_dirs = _ALL_STORED_ASSET_DIRS,
-    stored_asset_files = _ALL_STORED_ASSET_FILES,
-    deps = _APP_FAT_PACK_DEPS,
-)
-
-# --- 7-Module Android App Bundles (.aab): base + 6 dynamic feature modules ---
-
-pack_aab(
-    name = "rosetta_debug_aab",
-    out = "outputs/bundle/debug/rosetta-debug.aab",
-    apk = ":rosetta_debug_base",
-    feature_apks = _DEBUG_FEATURE_SPLIT_TARGETS,
-)
-
-pack_aab(
-    name = "rosetta_release_aab",
-    out = "outputs/bundle/release/rosetta-release.aab",
-    apk = ":rosetta_release_base",
-    feature_apks = _RELEASE_FEATURE_SPLIT_TARGETS,
-)
-
-export_artifacts(
-    name = "export_debug",
-    artifacts = {
-        ":rosetta_debug": "apk/debug/rosetta-debug.apk",
-        ":rosetta_debug_aab": "bundle/debug/rosetta-debug.aab",
-    },
-)
-
-export_artifacts(
-    name = "export_release",
-    artifacts = {
-        ":rosetta_release": "apk/release/rosetta-release.apk",
-        ":rosetta_release_aab": "bundle/release/rosetta-release.aab",
-    },
-)
+[
+    (
+        filegroup(
+            name = "rosetta_%s_splits" % mode,
+            srcs = [":rosetta_%s_base" % mode] + [":rosetta_%s_split_%s" % (
+                mode,
+                s["name"],
+            ) for s in _FEATURE_SPLITS],
+        ),
+        pack_aab(
+            name = "rosetta_%s_aab" % mode,
+            out = "outputs/bundle/%s/rosetta-%s.aab" % (mode, mode),
+            apk = ":rosetta_%s_base" % mode,
+            feature_apks = [":rosetta_%s_split_%s" % (
+                mode,
+                s["name"],
+            ) for s in _FEATURE_SPLITS],
+        ),
+        export_artifacts(
+            name = "export_%s" % mode,
+            artifacts = {
+                ":rosetta_%s" % mode: "apk/%s/rosetta-%s.apk" % (mode, mode),
+                ":rosetta_%s_aab" % mode: "bundle/%s/rosetta-%s.aab" % (mode, mode),
+            },
+        ),
+    )
+    for mode in ("debug", "release")
+]
 
 export_artifacts(
     name = "export",
@@ -766,32 +465,12 @@ genrule(
 EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
 )
 
-kt_jvm_library(
-    name = "app_android_test_lib",
-    testonly = True,
-    srcs = _ANDROID_TEST_SRCS,
-    associates = [":app_impl"],
-    plugins = [
-        "//bazel/toolchains/kotlin:compose_plugin",
-        "//bazel/toolchains/kotlin:serialization_plugin",
-    ],
-    deps = [
-        ":app_res",
-        "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//contracts/parcel/display",
-        "@android_maven//:androidx_test_ext_junit",
-        "@android_maven//:androidx_test_runner",
-        "@android_maven//:junit_junit",
-        "@android_maven//:net_java_dev_jna_jna",
-    ] + _APP_BASE_DEPS + _FEATURE_RUNTIME_DEPS,
-)
-
 genrule(
     name = "app_android_test_jar_file",
     testonly = True,
-    srcs = [":app_android_test_lib"],
+    srcs = ["//app/base:app_android_test_lib"],
     outs = ["app_android_test_classes.jar"],
-    cmd = "for f in $(execpaths :app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+    cmd = "for f in $(execpaths //app/base:app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
 )
 
 genrule(
@@ -858,7 +537,7 @@ _FAT_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.foundation.RuntimePermission",
     "META-INF/services/com.github.asl.hilt.FeatureHiltContributor",
     "META-INF/services/com.github.asl.process.TradeFactory",
-    "META-INF/services/com.github.asl.rosetta.dashboard.DisplayBridgeExtension",
+    "META-INF/services/com.github.asl.rosetta.dashboard.DashboardBridgeExtension",
     "META-INF/services/com.github.asl.sys.core.ContainerDriver",
     "lib/arm64-v8a/libimage_processing_util_jni.so",
     "lib/arm64-v8a/libsurface_util_jni.so",
@@ -918,68 +597,3 @@ _FAT_REQUIRED_ENTRIES = [
     )
     for mode in ("debug", "release")
 ]
-
-# --- Static analysis & JVM unit tests ---
-
-android_lint_test(
-    name = "app_lint_test",
-    srcs = _MAIN_SRCS,
-    library = False,
-    lint_config = "lint.xml",
-    manifest = "src/main/AndroidManifest.xml",
-    resource_files = _STATIC_RES + [":splash_portraits"],
-    test_srcs = _ANDROID_TEST_SRCS,
-    deps = [
-        ":app_impl",
-        ":app_res",
-        "//contracts/parcel/display",
-        "@android_maven//:androidx_test_ext_junit",
-        "@android_maven//:androidx_test_runner",
-        "@android_maven//:junit_junit",
-        "@android_maven//:net_java_dev_jna_jna",
-    ] + _APP_BASE_DEPS + _FEATURE_RUNTIME_DEPS,
-)
-
-kt_jvm_library(
-    name = "app_unit_tests_lib",
-    testonly = True,
-    srcs = _UNIT_TEST_SRCS,
-    associates = [":app_impl"],
-    deps = [
-        "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/foundation/kotlin",
-        "@android_maven//:junit_junit",
-    ],
-)
-
-java_test(
-    name = "dashboard_browser_pause_test",
-    test_class = "com.github.asl.rosetta.dashboard.DashboardBrowserPauseTest",
-    runtime_deps = [":app_unit_tests_lib"],
-)
-
-java_test(
-    name = "permission_state_tracker_test",
-    test_class = "com.github.asl.rosetta.dashboard.PermissionStateTrackerTest",
-    runtime_deps = [":app_unit_tests_lib"],
-)
-
-ktlint_test(
-    name = "app_ktlint_test",
-    srcs = _MAIN_SRCS + _UNIT_TEST_SRCS + _ANDROID_TEST_SRCS,
-)
-
-detekt_test(
-    name = "app_detekt_test",
-    targets = [":app_impl"],
-)
-
-detekt_test(
-    name = "app_unit_tests_lib_detekt_test",
-    targets = [":app_unit_tests_lib"],
-)
-
-detekt_test(
-    name = "app_android_test_lib_detekt_test",
-    targets = [":app_android_test_lib"],
-)

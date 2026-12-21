@@ -373,75 +373,55 @@ func TestBluetoothInteropMgmtGattStreamAndListen(t *testing.T) {
 }
 
 func TestBluetoothInteropSelfHealOnMissingAndStaleSocket(t *testing.T) {
-	t.Run("ENOENT", func(t *testing.T) {
-		sockPath := filepath.Join(shortSockDir(t, "b"), "m.sock")
-		var healed atomic.Int32
-		var stack *bluetooth.Stack
-		env := newInteropEnv(t, func(k *kernel.Kernel) error {
-			var err error
-			stack, err = bluetooth.Install(k, sockPath, func(stdctx.Context) error {
-				if healed.Add(1) == 1 {
-					startRustServer(t, btInteropRunfile, sockPath, "")
+	for _, tc := range []struct {
+		name      string
+		sockName  string
+		bindStale bool
+	}{
+		{name: "ENOENT", sockName: "m.sock"},
+		{name: "StaleECONNREFUSED", sockName: "s.sock", bindStale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sockPath := filepath.Join(shortSockDir(t, "b"), tc.sockName)
+			if tc.bindStale {
+				fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+				if err != nil {
+					t.Fatalf("socket: %v", err)
 				}
-				return nil
-			})
-			return err
-		})
-		defer bluetooth.Remove(env.kernel, stack)
-
-		hciFD, serr := socket.New(env.task, linux.AF_BLUETOOTH, linux.SOCK_RAW, bluetooth.BTProtoHCI)
-		if serr != nil {
-			t.Fatalf("socket(HCI): %v", serr)
-		}
-		defer hciFD.DecRef(env.task)
-
-		addr, _ := queryHCIDevInfo(t, env.task, hciFD)
-		if healed.Load() == 0 {
-			t.Fatal("expected ensureHost to be invoked for ENOENT socket")
-		}
-		if addr != "11:22:33:44:55:66" {
-			t.Fatalf("bdaddr after ENOENT self-heal = %s", addr)
-		}
-	})
-
-	t.Run("StaleECONNREFUSED", func(t *testing.T) {
-		sockPath := filepath.Join(shortSockDir(t, "b"), "s.sock")
-		fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			t.Fatalf("socket: %v", err)
-		}
-		if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
-			_ = unix.Close(fd)
-			t.Fatalf("bind stale socket: %v", err)
-		}
-		_ = unix.Close(fd)
-
-		var healed atomic.Int32
-		var stack *bluetooth.Stack
-		env := newInteropEnv(t, func(k *kernel.Kernel) error {
-			var err error
-			stack, err = bluetooth.Install(k, sockPath, func(stdctx.Context) error {
-				if healed.Add(1) == 1 {
-					startRustServer(t, btInteropRunfile, sockPath, "")
+				if err := unix.Bind(fd, &unix.SockaddrUnix{Name: sockPath}); err != nil {
+					_ = unix.Close(fd)
+					t.Fatalf("bind stale socket: %v", err)
 				}
-				return nil
+				_ = unix.Close(fd)
+			}
+
+			var healed atomic.Int32
+			var stack *bluetooth.Stack
+			env := newInteropEnv(t, func(k *kernel.Kernel) error {
+				var err error
+				stack, err = bluetooth.Install(k, sockPath, func(stdctx.Context) error {
+					if healed.Add(1) == 1 {
+						startRustServer(t, btInteropRunfile, sockPath, "")
+					}
+					return nil
+				})
+				return err
 			})
-			return err
+			defer bluetooth.Remove(env.kernel, stack)
+
+			hciFD, serr := socket.New(env.task, linux.AF_BLUETOOTH, linux.SOCK_RAW, bluetooth.BTProtoHCI)
+			if serr != nil {
+				t.Fatalf("socket(HCI): %v", serr)
+			}
+			defer hciFD.DecRef(env.task)
+
+			addr, _ := queryHCIDevInfo(t, env.task, hciFD)
+			if healed.Load() == 0 {
+				t.Fatalf("expected ensureHost to be invoked for %s", tc.name)
+			}
+			if addr != "11:22:33:44:55:66" {
+				t.Fatalf("bdaddr after %s self-heal = %s", tc.name, addr)
+			}
 		})
-		defer bluetooth.Remove(env.kernel, stack)
-
-		hciFD, serr := socket.New(env.task, linux.AF_BLUETOOTH, linux.SOCK_RAW, bluetooth.BTProtoHCI)
-		if serr != nil {
-			t.Fatalf("socket(HCI): %v", serr)
-		}
-		defer hciFD.DecRef(env.task)
-
-		addr, _ := queryHCIDevInfo(t, env.task, hciFD)
-		if healed.Load() == 0 {
-			t.Fatal("expected ensureHost to be invoked for stale ECONNREFUSED socket")
-		}
-		if addr != "11:22:33:44:55:66" {
-			t.Fatalf("bdaddr after ECONNREFUSED self-heal = %s", addr)
-		}
-	})
+	}
 }

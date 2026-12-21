@@ -1,6 +1,8 @@
 """Hermetic KSP2 bridge rule supporting multi-round processing, extra outputs, and persistent workers."""
 
+load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
 load(":dex_r8.bzl", "collect_runtime_jars")
 
@@ -109,3 +111,40 @@ ksp2_generate = rule(
     },
     toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
 )
+
+def ksp2_kt_android_library(
+        name,
+        srcs,
+        custom_package,
+        ksp_plugins,
+        ksp_options = {},
+        ksp_module_name = None,
+        ksp_deps = None,
+        kotlin_plugins = [],
+        deps = [],
+        visibility = None):
+    """Runs KSP2 code generation, wraps its resource JAR, and compiles a kt_android_library."""
+    ksp_name = name + "_ksp"
+    ksp2_generate(
+        name = ksp_name,
+        srcs = srcs,
+        module_name = ksp_module_name or name,
+        options = ksp_options,
+        plugins = ksp_plugins,
+        deps = deps if ksp_deps == None else ksp_deps,
+    )
+    native.filegroup(name = ksp_name + "_kt", srcs = [":" + ksp_name], output_group = "kt_srcjar")
+    native.filegroup(name = ksp_name + "_java", srcs = [":" + ksp_name], output_group = "java_srcjar")
+    native.filegroup(name = ksp_name + "_res", srcs = [":" + ksp_name], output_group = "res_jar")
+    java_import(name = ksp_name + "_resources", jars = [":" + ksp_name + "_res"])
+    kt_android_library(
+        name = name,
+        srcs = srcs + [
+            ":" + ksp_name + "_java",
+            ":" + ksp_name + "_kt",
+        ],
+        custom_package = custom_package,
+        plugins = kotlin_plugins,
+        visibility = visibility,
+        deps = [":" + ksp_name + "_resources"] + deps,
+    )

@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/v4l2"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -88,18 +87,9 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 		t.Fatalf("VIDIOC_QBUF: %v", err)
 	}
 
-	w, ch := waiter.NewChannelEntry(waiter.ReadableEvents)
-	if err := camFD.EventRegister(&w); err != nil {
-		t.Fatalf("EventRegister(ReadableEvents): %v", err)
-	}
-	srv.sendCmd(t, "PUSH_CPU_FRAME\n")
-	select {
-	case <-ch:
-	case <-time.After(3 * time.Second):
-		camFD.EventUnregister(&w)
-		t.Fatal("timed out waiting for Rust FrameReady signal")
-	}
-	camFD.EventUnregister(&w)
+	waitEvent(t, camFD, waiter.ReadableEvents, "Rust FrameReady signal", func() {
+		srv.sendCmd(t, "PUSH_CPU_FRAME\n")
+	})
 
 	clear(buf[argOff : argOff+v4l2SizeBuffer])
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], v4l2BufTypeCapture)
@@ -113,18 +103,9 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 		t.Fatalf("VIDIOC_DQBUF metadata = (bytesUsed=%d, ts=%d.%06d)", bytesUsed, tvSec, tvUsec)
 	}
 
-	ew, ech := waiter.NewChannelEntry(waiter.EventErr)
-	if err := camFD.EventRegister(&ew); err != nil {
-		t.Fatalf("EventRegister(EventErr): %v", err)
-	}
-	srv.sendCmd(t, "PUSH_EACCES\n")
-	select {
-	case <-ech:
-	case <-time.After(3 * time.Second):
-		camFD.EventUnregister(&ew)
-		t.Fatal("timed out waiting for Rust StreamError signal")
-	}
-	camFD.EventUnregister(&ew)
+	waitEvent(t, camFD, waiter.EventErr, "Rust StreamError signal", func() {
+		srv.sendCmd(t, "PUSH_EACCES\n")
+	})
 
 	clear(buf[argOff : argOff+v4l2SizeBuffer])
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], v4l2BufTypeCapture)

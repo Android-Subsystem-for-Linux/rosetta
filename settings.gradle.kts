@@ -20,13 +20,13 @@ plugins {
 bazelIde.configure {
     versionsFile = "bazel/toolchains/android_versions.bzl"
     aspect = "//bazel/ide:project_info.bzl%ide_project_info_aspect"
-    appPackage = "app"
+    appPackage = "app/base"
     applicationId = "com.github.asl.rosetta"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ideTargets = listOf(
-        "//app:app_impl",
-        "//app:app_hilt_components",
-        "//app:app_android_test_lib",
+        "//app/base:app_impl",
+        "//app/base:app_hilt_components",
+        "//app/base:app_android_test_lib",
         "//app/display:display",
         "//app/benchmark:benchmark_lib",
         "//framework/binder/ksp:ksp",
