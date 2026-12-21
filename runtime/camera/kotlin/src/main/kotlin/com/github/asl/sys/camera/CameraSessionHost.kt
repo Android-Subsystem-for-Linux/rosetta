@@ -31,6 +31,7 @@ import com.github.asl.foundation.QueuedWork
 import com.github.asl.foundation.sys.LibAndroid
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
+import com.github.asl.process.ManagedSessionTrade
 import com.github.asl.sys.camera.bindings.CameraException
 import com.github.asl.sys.camera.bindings.CameraHost
 import com.github.asl.sys.camera.bindings.NativeCameraSession
@@ -68,7 +69,8 @@ internal class CameraSessionHost private constructor(
     private val environment: EmployeeEnvironment,
     private val camerasByIndex: Map<UInt, CameraDeviceDiscovery.DiscoveredCamera>,
     private val idleFlag: AtomicBoolean,
-) : CameraHost {
+) : CameraHost,
+    ManagedSessionTrade.Session {
     private data class BindingKey(val cameraIndex: UInt, val mode: UInt)
 
     private class ActiveBinding(
@@ -97,7 +99,7 @@ internal class CameraSessionHost private constructor(
     private var orientationListener: OrientationEventListener? = null
     private var closed = false
 
-    val isIdle: Boolean
+    override val isIdle: Boolean
         get() = idleFlag.get()
 
     private fun attachSession(session: NativeCameraSession) {
@@ -527,16 +529,18 @@ internal class CameraSessionHost private constructor(
         }
     }
 
-    suspend fun close() = withContext(NonCancellable) {
-        val session = sessionRef.getAndSet(null)
-        // Unbind CameraX on Main before NativeCameraSession.shutdown() can drop ANativeWindow*.
-        lifecycleMutex.withLock {
-            closed = true
-            teardownAllBindingsLocked()
+    override suspend fun close() {
+        withContext(NonCancellable) {
+            val session = sessionRef.getAndSet(null)
+            // Unbind CameraX on Main before NativeCameraSession.shutdown() can drop ANativeWindow*.
+            lifecycleMutex.withLock {
+                closed = true
+                teardownAllBindingsLocked()
+            }
+            session?.shutdown()
+            scope.coroutineContext.job.cancelAndJoin()
+            session?.close()
         }
-        session?.shutdown()
-        scope.coroutineContext.job.cancelAndJoin()
-        session?.close()
     }
 
     companion object {

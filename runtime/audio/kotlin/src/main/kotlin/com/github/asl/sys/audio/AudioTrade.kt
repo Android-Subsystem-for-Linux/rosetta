@@ -3,18 +3,15 @@ package com.github.asl.sys.audio
 import android.content.Context
 import android.media.AudioManager
 import android.os.IBinder
-import android.util.Log
 import com.github.asl.parcel.process.EmptyArgument
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.Trade
+import com.github.asl.process.ManagedSessionTrade
+import com.github.asl.process.SingletonTradeFactory
 import com.github.asl.process.TradeFactory
-import com.github.asl.process.TradeLaunchPolicy
 import com.google.auto.service.AutoService
 import java.io.File
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 /**
  * On-demand shared top-level audio server for containers declaring `dev.asl.audio=true`. Keeping
@@ -23,15 +20,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
  * Sentry processes.
  */
 class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    Trade<EmptyArgument, AudioControl>(arguments, environment) {
+    ManagedSessionTrade<EmptyArgument, AudioControl>(arguments, environment) {
     @AutoService(TradeFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<EmptyArgument, AudioControl> {
-        override val key = KEY
-        override val argumentsType = EmptyArgument::class.java
-        override val argumentsSerializer = EmptyArgument.serializer()
-        override val launchPolicy = TradeLaunchPolicy.SharedSingleton(EmptyArgument)
-
+    class Factory : SingletonTradeFactory<AudioControl>(KEY) {
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             AudioTrade(arguments, environment)
 
@@ -41,48 +33,20 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
             AudioControlBinder.asBinder(endpoint, scope)
     }
 
-    private val sessionReady = CompletableDeferred<AudioSession>()
-
-    // Keeps the shared PulseAudio server alive across Boss restarts.
-    override val retainSelf: Boolean = true
+    override val logTag: String get() = TAG
 
     override val endpoint: AudioControl = object : AudioControl {
         override suspend fun socketPath(): String {
-            sessionReady.await()
+            awaitSession()
             return socketFile(applicationContext).absolutePath
         }
     }
 
-    override suspend fun bound() {
-        val manager = applicationContext.getSystemService(AudioManager::class.java)
-        if (manager == null) {
-            Log.w(TAG, "AudioManager unavailable")
-            sessionReady.completeExceptionally(IllegalStateException("AudioManager unavailable"))
-            return
+    override suspend fun openSession(): Session {
+        val manager = checkNotNull(applicationContext.getSystemService(AudioManager::class.java)) {
+            "AudioManager unavailable"
         }
-        val opened = try {
-            AudioSession.open(manager, socketFile(applicationContext), environment)
-        } catch (error: Throwable) {
-            sessionReady.completeExceptionally(error)
-            throw error
-        }
-        if (!sessionReady.complete(opened)) {
-            opened.close()
-        }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override val isIdle: Boolean
-        get() = sessionReady.isCompleted &&
-            sessionReady.getCompletionExceptionOrNull() == null &&
-            sessionReady.getCompleted().isIdle
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override suspend fun close() {
-        sessionReady.cancel()
-        if (sessionReady.isCompleted && sessionReady.getCompletionExceptionOrNull() == null) {
-            sessionReady.getCompleted().close()
-        }
+        return AudioSession.open(manager, socketFile(applicationContext), environment)
     }
 
     companion object {

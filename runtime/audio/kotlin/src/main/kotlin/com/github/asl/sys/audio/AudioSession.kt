@@ -11,6 +11,7 @@ import android.util.Log
 import com.github.asl.foundation.QueuedWork
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
+import com.github.asl.process.ManagedSessionTrade
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -39,7 +40,7 @@ internal class AudioSession private constructor(
     private val hasRecordPermission: () -> Boolean,
     private val captureDemandActive: AtomicBoolean,
     private val captureEvents: Channel<CaptureEvent>,
-) {
+) : ManagedSessionTrade.Session {
     private sealed interface Event {
         data class Demand(val activity: PlaybackActivity) : Event
 
@@ -378,10 +379,10 @@ internal class AudioSession private constructor(
         }
     }
 
-    val isIdle: Boolean
+    override val isIdle: Boolean
         get() = server.isIdle()
 
-    suspend fun close() = withContext(NonCancellable) {
+    override suspend fun close() = withContext(NonCancellable) {
         server.shutdown()
         captureEvents.close()
         scope.coroutineContext.job.cancelAndJoin()

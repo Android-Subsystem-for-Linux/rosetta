@@ -6,9 +6,9 @@ import android.util.Log
 import com.github.asl.parcel.process.EmptyArgument
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.Trade
+import com.github.asl.process.ManagedSessionTrade
+import com.github.asl.process.SingletonTradeFactory
 import com.github.asl.process.TradeFactory
-import com.github.asl.process.TradeLaunchPolicy
 import com.github.asl.sys.bluetooth.bindings.BluetoothException
 import com.github.asl.sys.bluetooth.bindings.BluetoothHost
 import com.github.asl.sys.bluetooth.bindings.NativeAdvertisingParams
@@ -23,16 +23,12 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * On-demand shared top-level Bluetooth bridge for containers declaring `dev.asl.bluetooth=true`.
@@ -42,16 +38,10 @@ import kotlinx.coroutines.withContext
  * reclaimed after 60s idle once all container sessions close.
  */
 class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    Trade<EmptyArgument, BluetoothControl>(arguments, environment) {
+    ManagedSessionTrade<EmptyArgument, BluetoothControl>(arguments, environment) {
     @AutoService(TradeFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<EmptyArgument, BluetoothControl> {
-        override val key = KEY
-        override val argumentsType = EmptyArgument::class.java
-        override val argumentsSerializer = EmptyArgument.serializer()
-        override val launchPolicy =
-            TradeLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = IDLE_TIMEOUT)
-
+    class Factory : SingletonTradeFactory<BluetoothControl>(KEY, IDLE_TIMEOUT) {
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             BluetoothTrade(arguments, environment)
 
@@ -290,7 +280,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
     }
 
     private class RunningHost(
-        val session: NativeBluetoothSession,
+        private val session: NativeBluetoothSession,
         val monitor: AdapterMonitor,
         private val hostJob: CompletableJob,
         private val scanArbiter: ScanArbiter,
@@ -299,11 +289,11 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         private val gattPeripheral: GattPeripheralManager,
         private val streamBridge: SocketStreamBridge,
         private val idleFlag: AtomicBoolean,
-    ) {
-        val isIdle: Boolean
+    ) : Session {
+        override val isIdle: Boolean
             get() = idleFlag.get()
 
-        suspend fun close() {
+        override suspend fun close() {
             // Drop Arc<dyn BluetoothHost> inside Rust first to break the Kotlin <-> Rust cycle.
             runCatching { session.shutdown() }.onFailure {}
             runCatching { session.close() }.onFailure {}
@@ -317,52 +307,20 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         }
     }
 
-    private val ready = CompletableDeferred<RunningHost>()
-
-    // Keeps the shared Bluetooth bridge alive across Boss restarts.
-    override val retainSelf: Boolean = true
+    override val logTag: String get() = TAG
 
     override val endpoint: BluetoothControl = object : BluetoothControl {
         override suspend fun socketPath(): String {
-            ready.await()
+            awaitSession()
             return socketFile(applicationContext).absolutePath
         }
 
         override suspend fun refreshAdapter() {
-            ready.await().monitor.emitAdapterSnapshot()
+            (awaitSession() as RunningHost).monitor.emitAdapterSnapshot()
         }
     }
 
-    override suspend fun bound() {
-        val started = try {
-            startHost()
-        } catch (error: Throwable) {
-            Log.e(TAG, "Failed to start BluetoothTrade native server", error)
-            ready.completeExceptionally(error)
-            throw error
-        }
-        if (ready.complete(started)) {
-            environment.notifyIdleStateChanged()
-        } else {
-            withContext(NonCancellable) { started.close() }
-        }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override val isIdle: Boolean
-        get() = ready.isCompleted &&
-            ready.getCompletionExceptionOrNull() == null &&
-            ready.getCompleted().isIdle
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override suspend fun close() = withContext(NonCancellable) {
-        ready.cancel()
-        if (ready.isCompleted && ready.getCompletionExceptionOrNull() == null) {
-            ready.getCompleted().close()
-        }
-    }
-
-    private fun startHost(): RunningHost {
+    override suspend fun openSession(): Session {
         val hostJob = SupervisorJob(environment.scope.coroutineContext[Job])
         val scope = CoroutineScope(hostJob + Dispatchers.IO)
         var sessionRef: NativeBluetoothSession? = null
