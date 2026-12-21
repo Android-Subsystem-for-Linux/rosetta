@@ -11,16 +11,15 @@ use crate::ahb::OwnedAhb;
 
 use super::{
     EGL_ALPHA_SIZE, EGL_BLUE_SIZE, EGL_CONTEXT_CLIENT_VERSION, EGL_DEFAULT_DISPLAY, EGL_FALSE,
-    EGL_FOREVER_KHR, EGL_GREEN_SIZE, EGL_HEIGHT, EGL_IMAGE_PRESERVED_KHR,
-    EGL_NATIVE_BUFFER_ANDROID, EGL_NO_CONTEXT, EGL_NO_DISPLAY, EGL_NO_IMAGE_KHR,
-    EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NO_SURFACE, EGL_NO_SYNC_KHR, EGL_NONE, EGL_OPENGL_ES3_BIT,
-    EGL_PBUFFER_BIT, EGL_RECORDABLE_ANDROID, EGL_RED_SIZE, EGL_RENDERABLE_TYPE, EGL_SURFACE_TYPE,
-    EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, EGL_SYNC_NATIVE_FENCE_ANDROID,
-    EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_TRUE, EGL_WIDTH, EGL_WINDOW_BIT, EglApi, EglBoolean,
-    EglConfig, EglContext, EglDisplay, EglImageKhr, EglInt, EglSurface, EglSyncKhr, egl_err,
-    eglChooseConfig, eglCreateContext, eglCreatePbufferSurface, eglCreateWindowSurface,
-    eglDestroyContext, eglDestroySurface, eglGetDisplay, eglInitialize, eglMakeCurrent,
-    eglSwapBuffers, glFlush, has_egl_extension,
+    EGL_GREEN_SIZE, EGL_HEIGHT, EGL_IMAGE_PRESERVED_KHR, EGL_NATIVE_BUFFER_ANDROID, EGL_NO_CONTEXT,
+    EGL_NO_DISPLAY, EGL_NO_IMAGE_KHR, EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NO_SURFACE,
+    EGL_NO_SYNC_KHR, EGL_NONE, EGL_OPENGL_ES3_BIT, EGL_PBUFFER_BIT, EGL_RECORDABLE_ANDROID,
+    EGL_RED_SIZE, EGL_RENDERABLE_TYPE, EGL_SURFACE_TYPE, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
+    EGL_SYNC_NATIVE_FENCE_ANDROID, EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_TRUE, EGL_WIDTH,
+    EGL_WINDOW_BIT, EglApi, EglBoolean, EglConfig, EglContext, EglDisplay, EglImageKhr, EglInt,
+    EglSurface, EglSyncKhr, EglTimeKhr, egl_err, eglChooseConfig, eglCreateContext,
+    eglCreatePbufferSurface, eglCreateWindowSurface, eglDestroyContext, eglDestroySurface,
+    eglGetDisplay, eglInitialize, eglMakeCurrent, eglSwapBuffers, glFlush, has_egl_extension,
 };
 
 #[derive(Clone, Copy)]
@@ -309,13 +308,14 @@ impl EglRecordableContext {
         if waited == EGL_FALSE as EglInt
             && let Some(client_wait) = self.api.egl_client_wait_sync_khr
         {
-            // SAFETY: Server wait failed; fall back to client wait before destroying `sync`.
+            let timeout_ns = FENCE_FALLBACK_TIMEOUT.as_nanos().min(u64::MAX as u128) as EglTimeKhr;
+            // SAFETY: Server wait failed; fall back to bounded client wait before destroying `sync`.
             let _ = unsafe {
                 client_wait(
                     self.display,
                     sync,
                     EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
-                    EGL_FOREVER_KHR,
+                    timeout_ns,
                 )
             };
         }
@@ -525,6 +525,9 @@ fn poll_fd_cpu(fd: BorrowedFd<'_>, timeout: Duration) -> Result<(), String> {
         // SAFETY: `pfd` is a valid stack `pollfd` with count 1.
         let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         if rc > 0 {
+            if (pfd.revents & libc::POLLNVAL) != 0 {
+                return Err(format!("poll(fence fd {raw}) failed with POLLNVAL"));
+            }
             return Ok(());
         }
         if rc == 0 {

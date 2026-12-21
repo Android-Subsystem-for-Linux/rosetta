@@ -149,14 +149,23 @@ class DisplayHostSmokeTest {
     private fun sendP2pDbusReportImeState(socket: LocalSocket, contentPurpose: Int) {
         val out = socket.outputStream
         val input = socket.inputStream
-        out.write("\u0000AUTH ANONYMOUS\r\n".toByteArray(Charsets.US_ASCII))
+        out.write("\u0000AUTH ANONYMOUS 61736c\r\n".toByteArray(Charsets.US_ASCII))
         out.flush()
-        val line = StringBuilder()
-        while (true) {
-            val ch = input.read()
-            assertTrue("unexpected EOF during D-Bus SASL handshake", ch >= 0)
-            line.append(ch.toChar())
-            if (line.endsWith("\r\n")) break
+
+        fun readSaslLine(): String {
+            val sb = StringBuilder()
+            while (true) {
+                val ch = input.read()
+                assertTrue("unexpected EOF during D-Bus SASL handshake", ch >= 0)
+                sb.append(ch.toChar())
+                if (sb.endsWith("\r\n")) return sb.toString()
+            }
+        }
+        var line = readSaslLine()
+        if (line == "DATA\r\n") {
+            out.write("DATA\r\n".toByteArray(Charsets.US_ASCII))
+            out.flush()
+            line = readSaslLine()
         }
         assertTrue("expected D-Bus SASL OK, got '$line'", line.startsWith("OK "))
         out.write("BEGIN\r\n".toByteArray(Charsets.US_ASCII))

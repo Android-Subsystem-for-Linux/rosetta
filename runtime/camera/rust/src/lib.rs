@@ -136,6 +136,20 @@ mod android_api {
             }
         }
 
+        /// Returns the monotonic generation of the most recently confirmed active stream.
+        pub fn current_stream_generation(&self) -> u64 {
+            self.current_server()
+                .map_or(0, |srv| srv.current_stream_generation())
+        }
+
+        /// Drops all active streams confirmed at or before `max_generation` after the Kotlin host
+        /// has torn down CameraX (e.g. on FGS revocation), preventing zombie stream entries.
+        pub async fn force_stop_streams_up_to(&self, max_generation: u64) {
+            if let Some(srv) = self.current_server() {
+                srv.force_stop_streams_up_to(max_generation, None).await;
+            }
+        }
+
         /// Returns the number of currently active `(camera_index, mode)` pipelines.
         pub fn active_stream_count(&self) -> u32 {
             self.current_server()

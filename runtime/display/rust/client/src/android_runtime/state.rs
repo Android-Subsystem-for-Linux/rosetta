@@ -15,7 +15,7 @@ use super::sys;
 use crate::engine::InputEngine;
 use crate::evdev::{OutboundPacketQueue, QueueEffect, SendOutcome};
 use crate::ime::{ImeEditorConfig, TextInputSnapshot};
-use crate::types::{DisplayInputEvent, PacketSink, SafeInsets, UiEventSink};
+use crate::types::{DisplayInputEvent, PacketSink, SafeInsets, SessionTokenGuard, UiEventSink};
 
 const MAX_UI_QUEUE: usize = 256;
 
@@ -82,11 +82,14 @@ impl EventQueue {
     }
 }
 
-pub(super) struct LooperHandle(pub(super) *mut sys::ALooper);
+pub(super) struct LooperHandle {
+    pub(super) token: u64,
+    pub(super) ptr: *mut sys::ALooper,
+}
 
 // SAFETY: `ALooper_wake`, `ALooper_addFd`, and `ALooper_removeFd` are explicitly thread-safe in
-// the Android NDK; `set_looper(None)` unregisters any watched FD and clears the pointer before
-// `android_main` exits so no thread ever dereferences a destroyed `ALooper`.
+// the Android NDK; `clear_looper_if_matching` unregisters any watched FD and clears the pointer
+// before `android_main` exits so no thread ever dereferences a destroyed `ALooper`.
 unsafe impl Send for LooperHandle {}
 
 /// Manages the direct `SOCK_SEQPACKET` FD to `InputHub`, a bounded FIFO queue for non-droppable
@@ -180,12 +183,12 @@ impl InputChannel {
         }
         let guard = looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
-            && !handle.0.is_null()
+            && !handle.ptr.is_null()
         {
             if let Some(prev_fd) = self.watched_fd.take() {
-                remove_write_watch(handle.0, prev_fd);
+                remove_write_watch(handle.ptr, prev_fd);
             }
-            if add_write_watch(handle.0, raw_fd) {
+            if add_write_watch(handle.ptr, raw_fd) {
                 self.watched_fd = Some(raw_fd);
             }
         }
@@ -197,9 +200,9 @@ impl InputChannel {
         };
         let guard = looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
-            && !handle.0.is_null()
+            && !handle.ptr.is_null()
         {
-            remove_write_watch(handle.0, raw_fd);
+            remove_write_watch(handle.ptr, raw_fd);
         }
     }
 
@@ -267,6 +270,8 @@ pub(crate) struct RuntimeState {
     // Lock order: `inner` -> `looper`. Never acquire `inner` while holding `looper`.
     pub(crate) inner: Mutex<RuntimeInner>,
     looper: Mutex<Option<LooperHandle>>,
+    client_sessions: SessionTokenGuard,
+    looper_sessions: SessionTokenGuard,
     pending_cmds: Mutex<VecDeque<ActivityCmd>>,
     pending_ime: Mutex<VecDeque<TextInputSnapshot>>,
 }
@@ -282,36 +287,87 @@ impl RuntimeState {
                 last_safe_insets: SafeInsets::default(),
             }),
             looper: Mutex::new(None),
+            client_sessions: SessionTokenGuard::new(),
+            looper_sessions: SessionTokenGuard::new(),
             pending_cmds: Mutex::new(VecDeque::new()),
             pending_ime: Mutex::new(VecDeque::new()),
         })
     }
 
-    pub(super) fn set_looper(&self, looper: Option<*mut sys::ALooper>) {
+    pub(crate) fn claim_client_session(&self, queue: Arc<EventQueue>) -> u64 {
+        let mut guard = self.inner.lock_unpoison();
+        let token = self.client_sessions.claim();
+        if let Some(prev) = guard.ui_queue.replace(queue) {
+            prev.close();
+        }
+        token
+    }
+
+    pub(crate) fn is_active_client(&self, token: u64) -> bool {
+        self.client_sessions.is_active(token)
+    }
+
+    pub(crate) fn release_client_session(&self, token: u64) -> bool {
+        self.client_sessions.release_if_active(token)
+    }
+
+    pub(super) fn claim_looper(&self, looper: *mut sys::ALooper) -> u64 {
         let mut inner = self.inner.lock_unpoison();
         let mut looper_guard = self.looper.lock_unpoison();
         if let Some(prev) = looper_guard.as_ref()
-            && !prev.0.is_null()
+            && !prev.ptr.is_null()
         {
-            inner.channel.unwatch_on_looper(prev.0);
+            inner.channel.unwatch_on_looper(prev.ptr);
         }
-        *looper_guard = looper.map(LooperHandle);
-        if let Some(next) = looper_guard.as_ref()
-            && !next.0.is_null()
+        let token = self.looper_sessions.claim();
+        *looper_guard = (!looper.is_null()).then_some(LooperHandle { token, ptr: looper });
+        if let Some(next) = looper_guard.as_ref() {
+            inner.channel.sync_watch_on_looper(next.ptr);
+        }
+        token
+    }
+
+    pub(super) fn is_active_looper(&self, token: u64) -> bool {
+        self.looper_sessions.is_active(token)
+    }
+
+    pub(super) fn is_active_looper_ptr(&self, looper: *mut sys::ALooper) -> bool {
+        if looper.is_null() {
+            return false;
+        }
+        self.looper
+            .lock_unpoison()
+            .as_ref()
+            .is_some_and(|handle| handle.ptr == looper)
+    }
+
+    pub(super) fn clear_looper_if_matching(&self, token: u64) -> bool {
+        let mut inner = self.inner.lock_unpoison();
+        let mut looper_guard = self.looper.lock_unpoison();
+        let is_owner = looper_guard
+            .as_ref()
+            .is_some_and(|handle| handle.token == token);
+        if !is_owner {
+            return false;
+        }
+        if let Some(prev) = looper_guard.take()
+            && !prev.ptr.is_null()
         {
-            inner.channel.sync_watch_on_looper(next.0);
+            inner.channel.unwatch_on_looper(prev.ptr);
         }
+        let _ = self.looper_sessions.release_if_active(token);
+        true
     }
 
     fn wake_looper(&self) {
         let guard = self.looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
-            && !handle.0.is_null()
+            && !handle.ptr.is_null()
         {
             // SAFETY: `looper` is protected by `self.looper` and cleared before `android_main`
             // exits; `ALooper_wake` is thread-safe.
             unsafe {
-                sys::ALooper_wake(handle.0);
+                sys::ALooper_wake(handle.ptr);
             }
         }
     }

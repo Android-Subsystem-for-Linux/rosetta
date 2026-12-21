@@ -5,6 +5,7 @@
 //! teardown order: pause blits & drop `Arc<OwnedMediaCodec>` -> coordinator stops & deletes
 //! `AMediaCodec` -> GL thread destroys `EGLSurface` & `EglBlitter` -> `ANativeWindow_release`.
 
+use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::{Arc, mpsc as std_mpsc};
@@ -69,7 +70,8 @@ pub struct EncInputJob {
 pub enum GlWorkerCmd {
     BlitInput(EncInputJob),
     Drain(oneshot::Sender<Result<(), String>>),
-    Flush(oneshot::Sender<()>),
+    PauseForFlush(oneshot::Sender<()>),
+    ResumeAfterFlush,
     EvictAhb(AhbCacheKey),
     PauseForCodecDelete(oneshot::Sender<()>),
     DestroySurface,
@@ -246,6 +248,7 @@ fn run_gl_worker_thread(
         return;
     };
 
+    let mut deferred_inputs: VecDeque<EncInputJob> = VecDeque::new();
     while let Some(cmd) = rx.blocking_recv() {
         match cmd {
             GlWorkerCmd::BlitInput(job) => ctx.handle_input(job),
@@ -256,9 +259,18 @@ fn run_gl_worker_thread(
                 );
                 let _ = ack.send(res);
             }
-            GlWorkerCmd::Flush(ack) => {
+            GlWorkerCmd::PauseForFlush(ack) => {
+                ctx.last_pts_ns = None;
+                ctx.blitter.clear();
                 let _ = ack.send(());
+                if !wait_for_resume_after_flush(&mut rx, &mut ctx, &mut deferred_inputs) {
+                    break;
+                }
+                while let Some(job) = deferred_inputs.pop_front() {
+                    ctx.handle_input(job);
+                }
             }
+            GlWorkerCmd::ResumeAfterFlush => {}
             GlWorkerCmd::EvictAhb(key) => ctx.blitter.evict(key),
             GlWorkerCmd::PauseForCodecDelete(ack) => {
                 // Drop `Arc<OwnedMediaCodec>` so coordinator holds the sole reference and can run
@@ -279,6 +291,35 @@ fn run_gl_worker_thread(
     drop(ctx.blitter);
     // SAFETY: `window` was acquired by `AMediaCodec_createInputSurface` and `EGLSurface` is gone.
     unsafe { ANativeWindow_release(window.as_ptr()) };
+}
+
+fn wait_for_resume_after_flush(
+    rx: &mut mpsc::UnboundedReceiver<GlWorkerCmd>,
+    ctx: &mut GlWorkerCtx,
+    deferred_inputs: &mut VecDeque<EncInputJob>,
+) -> bool {
+    while let Some(cmd) = rx.blocking_recv() {
+        match cmd {
+            GlWorkerCmd::ResumeAfterFlush => return true,
+            GlWorkerCmd::BlitInput(job) => deferred_inputs.push_back(job),
+            GlWorkerCmd::EvictAhb(key) => ctx.blitter.evict(key),
+            GlWorkerCmd::PauseForFlush(ack) => {
+                ctx.last_pts_ns = None;
+                let _ = ack.send(());
+            }
+            GlWorkerCmd::Drain(ack) => {
+                let _ = ack.send(Err("encoder paused for flush".to_owned()));
+            }
+            GlWorkerCmd::PauseForCodecDelete(ack) => {
+                ctx.codec.take();
+                let _ = ack.send(());
+                wait_for_destroy_surface(rx);
+                return false;
+            }
+            GlWorkerCmd::DestroySurface => return false,
+        }
+    }
+    false
 }
 
 fn wait_for_destroy_surface(rx: &mut mpsc::UnboundedReceiver<GlWorkerCmd>) {

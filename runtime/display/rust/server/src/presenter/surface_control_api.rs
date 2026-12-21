@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 use asl_ndk_compat::ahb::OwnedAhb;
@@ -116,6 +117,109 @@ pub(super) fn apply_transaction(
     }
 }
 
+pub(super) struct SendSurfaceControl(pub(super) NonNull<ASurfaceControl>);
+
+// SAFETY: `ASurfaceControl_release` decrements an atomic NDK refcount and is safe to invoke on
+// SurfaceFlinger's `OnComplete` callback thread once the detach transaction finishes latching.
+unsafe impl Send for SendSurfaceControl {}
+
+struct DetachCompleteContext {
+    replaced_by_sc: HashMap<usize, ExternalLeasePin>,
+    fallback_release: Option<(usize, ReleaseFenceSlot)>,
+    controls_to_release: Vec<SendSurfaceControl>,
+}
+
+pub(super) fn apply_detach_transaction(
+    tx: *mut ASurfaceTransaction,
+    replaced_by_sc: HashMap<usize, ExternalLeasePin>,
+    fallback_release: Option<(usize, ReleaseFenceSlot)>,
+    controls_to_release: Vec<SendSurfaceControl>,
+) {
+    let ctx = Box::new(DetachCompleteContext {
+        replaced_by_sc,
+        fallback_release,
+        controls_to_release,
+    });
+    let raw_ctx = Box::into_raw(ctx).cast::<c_void>();
+    // SAFETY: `raw_ctx` transfers ownership to `on_detach_tx_complete`, which SurfaceFlinger
+    // invokes once when the detach transaction latches so external leases receive their final
+    // release fences and `ASurfaceControl`s remain valid across `stats` lookup.
+    unsafe {
+        ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_detach_tx_complete));
+        ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
+    }
+}
+
+/// Callback invoked once by SurfaceFlinger when a detach `ASurfaceTransaction` completes.
+///
+/// # Safety
+/// `context` must be a non-null pointer allocated via `Box::into_raw(Box<DetachCompleteContext>)`.
+unsafe extern "C" fn on_detach_tx_complete(
+    context: *mut c_void,
+    stats: *mut ASurfaceTransactionStats,
+) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: `context` was allocated by `Box::into_raw` and is invoked once by SurfaceFlinger.
+    let mut ctx = unsafe { Box::from_raw(context.cast::<DetachCompleteContext>()) };
+    if !stats.is_null() {
+        // SAFETY: `stats` is valid for the duration of this `OnComplete` callback.
+        unsafe {
+            harvest_previous_release_fences(stats, &mut ctx.replaced_by_sc, &ctx.fallback_release);
+        }
+    }
+    ctx.replaced_by_sc.clear();
+    for sc in ctx.controls_to_release {
+        // SAFETY: Each `ASurfaceControl` was owned by `SurfaceControlPresenter` and detached above.
+        unsafe { ASurfaceControl_release(sc.0.as_ptr()) };
+    }
+}
+
+/// Harvests per-control `previousReleaseFenceFd` entries from `stats` into displaced external
+/// leases and/or the fallback release fence slot.
+///
+/// # Safety
+/// `stats` must be a valid non-null pointer provided to an `OnComplete` callback.
+unsafe fn harvest_previous_release_fences(
+    stats: *mut ASurfaceTransactionStats,
+    replaced_by_sc: &mut HashMap<usize, ExternalLeasePin>,
+    fallback_release: &Option<(usize, ReleaseFenceSlot)>,
+) {
+    let mut controls: *mut *mut ASurfaceControl = std::ptr::null_mut();
+    let mut count: usize = 0;
+    // SAFETY: Querying updated ASurfaceControls from `stats`.
+    unsafe { ASurfaceTransactionStats_getASurfaceControls(stats, &mut controls, &mut count) };
+    if !controls.is_null() && count > 0 {
+        // SAFETY: `controls` contains `count` valid ASurfaceControl pointers until release.
+        let slice = unsafe { std::slice::from_raw_parts(controls, count) };
+        for &sc in slice {
+            if sc.is_null() {
+                continue;
+            }
+            // SAFETY: `sc` is a valid element from `getASurfaceControls`.
+            let rel_fd = unsafe { ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, sc) };
+            if rel_fd >= 0 {
+                // SAFETY: `rel_fd` is a newly owned kernel `sync_file` FD.
+                let owned = unsafe { OwnedFd::from_raw_fd(rel_fd) };
+                let sc_key = sc as usize;
+                if let Some(old_pin) = replaced_by_sc.remove(&sc_key) {
+                    old_pin.record_release_fence(owned);
+                } else if let Some((fb_sc, slot)) = fallback_release
+                    && *fb_sc == sc_key
+                {
+                    *slot.lock_unpoison() = Some(owned);
+                }
+            }
+        }
+    }
+    if !controls.is_null() {
+        // SAFETY: Releasing array allocated by `getASurfaceControls`.
+        unsafe { ASurfaceTransactionStats_releaseASurfaceControls(controls) };
+    }
+}
+
 /// Callback invoked once by SurfaceFlinger when an applied `ASurfaceTransaction` completes.
 ///
 /// # Safety
@@ -141,37 +245,9 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
             present_fence = Some(unsafe { OwnedFd::from_raw_fd(present_fd) });
         }
 
-        let mut controls: *mut *mut ASurfaceControl = std::ptr::null_mut();
-        let mut count: usize = 0;
-        // SAFETY: Querying updated ASurfaceControls from `stats`.
-        unsafe { ASurfaceTransactionStats_getASurfaceControls(stats, &mut controls, &mut count) };
-        if !controls.is_null() && count > 0 {
-            // SAFETY: `controls` contains `count` valid ASurfaceControl pointers until release.
-            let slice = unsafe { std::slice::from_raw_parts(controls, count) };
-            for &sc in slice {
-                if sc.is_null() {
-                    continue;
-                }
-                // SAFETY: `sc` is a valid element from `getASurfaceControls`.
-                let rel_fd =
-                    unsafe { ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, sc) };
-                if rel_fd >= 0 {
-                    // SAFETY: `rel_fd` is a newly owned kernel `sync_file` FD.
-                    let owned = unsafe { OwnedFd::from_raw_fd(rel_fd) };
-                    let sc_key = sc as usize;
-                    if let Some(old_pin) = ctx.replaced_by_sc.remove(&sc_key) {
-                        old_pin.record_release_fence(owned);
-                    } else if let Some((fb_sc, ref slot)) = ctx.fallback_release
-                        && fb_sc == sc_key
-                    {
-                        *slot.lock_unpoison() = Some(owned);
-                    }
-                }
-            }
-        }
-        if !controls.is_null() {
-            // SAFETY: Releasing array allocated by `getASurfaceControls`.
-            unsafe { ASurfaceTransactionStats_releaseASurfaceControls(controls) };
+        // SAFETY: `stats` is valid for the duration of this OnComplete callback.
+        unsafe {
+            harvest_previous_release_fences(stats, &mut ctx.replaced_by_sc, &ctx.fallback_release);
         }
         if latch > 0 {
             latch as u64

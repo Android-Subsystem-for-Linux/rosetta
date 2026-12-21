@@ -392,6 +392,7 @@ pub struct AcquiredLayerAhb {
     pub ahb: OwnedAhb,
     pub default_acquire_fence: Option<OwnedFd>,
     pub default_dataspace: Option<i32>,
+    pub default_crop: Option<[i32; 4]>,
     pub ahb_generation: u64,
     pub lease_pin: Option<ExternalLeasePin>,
 }
@@ -407,10 +408,13 @@ pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<Acquir
             .imported_ahbs
             .as_ref()?
             .acquire_ahb_meta_pinned(cb_handle)?;
+        let default_crop = (acq.crop.right > acq.crop.left && acq.crop.bottom > acq.crop.top)
+            .then_some([acq.crop.left, acq.crop.top, acq.crop.right, acq.crop.bottom]);
         return Some(AcquiredLayerAhb {
             ahb: acq.ahb,
             default_acquire_fence: acq.acquire_fence,
             default_dataspace: (acq.dataspace != 0).then_some(acq.dataspace),
+            default_crop,
             ahb_generation: acq.generation,
             lease_pin: Some(acq.pin),
         });
@@ -426,6 +430,7 @@ pub fn acquire_layer_ahb(store: &Native2dStore, cb_handle: u32) -> Option<Acquir
         ahb,
         default_acquire_fence: None,
         default_dataspace: None,
+        default_crop: None,
         ahb_generation: 0,
         lease_pin: None,
     })

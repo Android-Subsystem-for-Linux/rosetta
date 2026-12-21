@@ -196,3 +196,162 @@ fn passthrough_frame_forwards_release_fence_on_lease_completion() {
     }
     assert_eq!(lock_unpoison(&recorded).len(), 1);
 }
+
+#[tokio::test]
+async fn hw_stream_rejects_mismatched_resolution_for_second_client() {
+    let sock_path = temp_socket_path("hw-res-mismatch");
+    let host = MockCameraHost::ok(Some(0xDEAD_BEEF));
+    let server = Arc::new(
+        CameraServer::start(
+            sock_path.clone(),
+            sample_devices(),
+            Arc::clone(&host) as Arc<dyn CameraHost>,
+            Arc::new(MockTransport),
+            Arc::new(MockHwFactory::default()),
+        )
+        .expect("start server"),
+    );
+
+    let (_conn1, p1) = connect_camera_proxy(&sock_path).await;
+    let (_conn2, p2) = connect_camera_proxy(&sock_path).await;
+    p1.start_stream(0, CAM_STREAM_MODE_HW_AHB, CAM_PIXFMT_NV12, 1280, 720, 30, 2)
+        .await
+        .expect("client 1 start");
+
+    let err = p2
+        .start_stream(0, CAM_STREAM_MODE_HW_AHB, CAM_PIXFMT_NV12, 640, 480, 30, 2)
+        .await
+        .expect_err("mismatched HW resolution must be rejected");
+    assert_eq!(err.errno(), Errno::EBUSY);
+
+    p1.stop_stream().await.expect("stop");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn start_stream_rollback_drops_hw_handle_outside_streams_lock() {
+    use std::sync::Weak;
+
+    struct ReentrantDropHandle {
+        server_weak: Weak<CameraServer<MockTransport>>,
+    }
+
+    impl crate::server::HwStreamHandle for ReentrantDropHandle {
+        fn window_ptr(&self) -> u64 {
+            0xCAFE_BABE
+        }
+        fn update_transform(&self, _rotation_deg: u32, _mirror_h: bool) {}
+    }
+
+    impl Drop for ReentrantDropHandle {
+        fn drop(&mut self) {
+            // Simulates `AndroidHwStream::drop` joining `asl-cam-gl-*` while that thread acquires
+            // `CameraServer::streams`. If rollback drops this handle inside `self.streams` lock,
+            // this thread join deadlocks immediately.
+            let weak = self.server_weak.clone();
+            std::thread::spawn(move || {
+                if let Some(srv) = weak.upgrade() {
+                    srv.update_stream_transform(0, 90, false);
+                }
+            })
+            .join()
+            .expect("join reentrant drop helper");
+        }
+    }
+
+    struct ReentrantDropFactory {
+        server_slot: Mutex<Option<Weak<CameraServer<MockTransport>>>>,
+    }
+
+    impl HwStreamFactory<MockTransport> for ReentrantDropFactory {
+        fn start_hw_stream(
+            &self,
+            _params: crate::server::HwStartParams,
+            _ahb_sender: Arc<AhbPoolSender<MockTransport>>,
+            _on_frame: crate::server::HwFrameSink<MockTransport>,
+        ) -> Result<Box<dyn crate::server::HwStreamHandle>, String> {
+            let server_weak = lock_unpoison(&self.server_slot)
+                .clone()
+                .expect("server slot initialized");
+            Ok(Box::new(ReentrantDropHandle { server_weak }))
+        }
+    }
+
+    let sock_path = temp_socket_path("hw-rollback-lock");
+    let host = MockCameraHost::failing(crate::protocol::CameraError::Busy {
+        reason: "camerax bind failed".to_owned(),
+    });
+    let factory = Arc::new(ReentrantDropFactory {
+        server_slot: Mutex::new(None),
+    });
+    let server = Arc::new(
+        CameraServer::start(
+            sock_path.clone(),
+            sample_devices(),
+            Arc::clone(&host) as Arc<dyn CameraHost>,
+            Arc::new(MockTransport),
+            Arc::clone(&factory) as Arc<dyn HwStreamFactory<MockTransport>>,
+        )
+        .expect("start server"),
+    );
+    *lock_unpoison(&factory.server_slot) = Some(Arc::downgrade(&server));
+
+    let (_conn, proxy) = connect_camera_proxy(&sock_path).await;
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        proxy.start_stream(0, CAM_STREAM_MODE_HW_AHB, CAM_PIXFMT_NV12, 1280, 720, 30, 2),
+    )
+    .await
+    .expect("rollback must not deadlock on self.streams lock")
+    .expect_err("expected EBUSY from failing host");
+    assert_eq!(err.errno(), Errno::EBUSY);
+    assert_eq!(server.active_stream_count(), 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn force_stop_all_streams_clears_zombie_entries_so_restart_rebinds_host() {
+    let sock_path = temp_socket_path("hw-fgs-revoke");
+    let host = MockCameraHost::ok(Some(0xDEAD_BEEF));
+    let server = Arc::new(
+        CameraServer::start(
+            sock_path.clone(),
+            sample_devices(),
+            Arc::clone(&host) as Arc<dyn CameraHost>,
+            Arc::new(MockTransport),
+            Arc::new(MockHwFactory::default()),
+        )
+        .expect("start server"),
+    );
+
+    let (_conn1, p1) = connect_camera_proxy(&sock_path).await;
+    let mut err1 = p1.receive_stream_error().await.expect("err1");
+    p1.start_stream(0, CAM_STREAM_MODE_HW_AHB, CAM_PIXFMT_NV12, 1280, 720, 30, 2)
+        .await
+        .expect("initial start");
+    assert_eq!(server.active_stream_count(), 1);
+    assert_eq!(lock_unpoison(&host.calls).len(), 1);
+
+    // Simulate Android FGS lease revocation tearing down streams in Rust.
+    server
+        .force_stop_all_streams(crate::protocol::CameraError::PermissionDenied {
+            reason: "fgs revoked".to_owned(),
+        })
+        .await;
+    let sig = next_item(&mut err1).await.expect("StreamError signal");
+    assert_eq!(sig.args().unwrap().error_name, "dev.asl.Error.EACCES");
+    assert_eq!(server.active_stream_count(), 0);
+
+    // A subsequent guest stream start must NOT attach to a zombie entry; it must invoke
+    // `host.start_stream` again to re-bind CameraX.
+    let (_conn2, p2) = connect_camera_proxy(&sock_path).await;
+    p2.start_stream(0, CAM_STREAM_MODE_HW_AHB, CAM_PIXFMT_NV12, 1280, 720, 30, 2)
+        .await
+        .expect("restart after FGS revocation");
+    assert_eq!(server.active_stream_count(), 1);
+    assert_eq!(lock_unpoison(&host.calls).len(), 2);
+
+    p2.stop_stream().await.expect("stop");
+    server.shutdown().await;
+}

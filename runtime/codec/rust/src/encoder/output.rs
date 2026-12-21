@@ -34,7 +34,7 @@ pub struct QueuedCapture {
 pub enum OutputTaskCmd {
     QueueCapture(QueuedCapture),
     PauseForFlush(oneshot::Sender<()>),
-    ResumeAfterFlush,
+    DrainAndResumeForStart(oneshot::Sender<()>),
     Stop,
 }
 
@@ -85,10 +85,12 @@ pub async fn run_output_task(
                     state.eos_sent = false;
                     let _ = ack.send(());
                 }
-                Some(OutputTaskCmd::ResumeAfterFlush) => {
-                    // Drain any pre-flush stale callback notifications before resuming.
+                Some(OutputTaskCmd::DrainAndResumeForStart(ack)) => {
+                    // Drain any pre-flush stale callback notifications BEFORE `AMediaCodec_start()`
+                    // fires so fresh post-flush CSD/keyframe callbacks are never discarded.
                     while cb_rx.try_recv().is_ok() {}
                     state.paused_for_flush = false;
+                    let _ = ack.send(());
                 }
                 Some(OutputTaskCmd::Stop) | None => break,
             },

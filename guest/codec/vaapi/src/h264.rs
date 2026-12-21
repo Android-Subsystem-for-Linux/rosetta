@@ -41,6 +41,19 @@ fn write_scaling_list(w: &mut BitWriter, raster: &[u8], zigzag: &[usize]) {
 }
 
 #[cfg(any(all(target_os = "linux", not(test)), test))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct H264SliceHeaderParams {
+    pub separate_colour_plane: bool,
+    pub log2_max_frame_num_minus4: u32,
+    pub frame_mbs_only: bool,
+    pub poc_type: u32,
+    pub log2_max_poc_lsb_minus4: u32,
+    pub pic_order_present: bool,
+    pub delta_pic_order_always_zero: bool,
+    pub redundant_pic_cnt_present: bool,
+}
+
+#[cfg(any(all(target_os = "linux", not(test)), test))]
 pub(crate) fn parse_slice_pps_id(nalu: &[u8]) -> (u32, u8) {
     let skip = skip_start_code(nalu);
     if skip + 2 > nalu.len() {
@@ -54,6 +67,76 @@ pub(crate) fn parse_slice_pps_id(nalu: &[u8]) -> (u32, u8) {
     (if pps_id > 255 { 0 } else { pps_id }, nal_type)
 }
 
+/// Parses `num_ref_idx_active_override_flag` from an H.264 P/SP/B slice header so per-slice
+/// overrides never corrupt the PPS's `num_ref_idx_l{0,1}_default_active_minus1`.
+/// Returns `Some(true)` if the slice overrides active ref counts, `Some(false)` if it uses PPS
+/// defaults, or `None` for I/SI/invalid slices.
+#[cfg(any(all(target_os = "linux", not(test)), test))]
+pub(crate) fn parse_slice_ref_override(nalu: &[u8], params: H264SliceHeaderParams) -> Option<bool> {
+    let skip = skip_start_code(nalu);
+    if skip + 2 > nalu.len() {
+        return None;
+    }
+    let nal_type = nalu[skip] & 0x1f;
+    let mut r = BitReader::new(&nalu[skip + 1..]);
+    let _ = r.read_ue(); // first_mb_in_slice
+    let stype = r.read_ue() % 5;
+    if stype != 0 && stype != 1 && stype != 3 {
+        return None;
+    }
+    let _ = r.read_ue(); // pic_parameter_set_id
+    if params.separate_colour_plane {
+        let _ = r.read_bits(2);
+    }
+    let frame_num_bits = params.log2_max_frame_num_minus4.min(12) + 4;
+    let _ = r.read_bits(frame_num_bits);
+    let mut field_pic = false;
+    if !params.frame_mbs_only {
+        field_pic = r.read_u1() != 0;
+        if field_pic {
+            let _ = r.read_u1(); // bottom_field_flag
+        }
+    }
+    if nal_type == 5 {
+        let _ = r.read_ue(); // idr_pic_id
+    }
+    if params.poc_type == 0 {
+        let poc_bits = params.log2_max_poc_lsb_minus4.min(12) + 4;
+        let _ = r.read_bits(poc_bits);
+        if params.pic_order_present && !field_pic {
+            let _ = r.read_se(); // delta_pic_order_cnt_bottom
+        }
+    } else if params.poc_type == 1 && !params.delta_pic_order_always_zero {
+        let _ = r.read_se(); // delta_pic_order_cnt[0]
+        if params.pic_order_present && !field_pic {
+            let _ = r.read_se(); // delta_pic_order_cnt[1]
+        }
+    }
+    if params.redundant_pic_cnt_present {
+        let _ = r.read_ue();
+    }
+    if stype == 1 {
+        let _ = r.read_u1(); // direct_spatial_mv_pred_flag
+    }
+    Some(r.read_u1() != 0)
+}
+
+#[cfg(any(all(target_os = "linux", not(test)), test))]
+pub(crate) fn compute_vui_reorder_and_dpb(
+    is_baseline: bool,
+    poc_type: u32,
+    num_ref_frames: u8,
+) -> (u32, u32) {
+    let refs = u32::from(num_ref_frames).min(16);
+    let max_reorder = if is_baseline || poc_type == 2 || refs <= 1 {
+        0
+    } else {
+        refs
+    };
+    let max_dpb = refs.max(max_reorder);
+    (max_reorder, max_dpb)
+}
+
 #[cfg(all(target_os = "linux", not(test)))]
 fn has_custom_iq(iq: Option<&sys::VAIQMatrixBufferH264>, has_8x8: bool) -> bool {
     let Some(iq) = iq else { return false };
@@ -64,17 +147,17 @@ fn has_custom_iq(iq: Option<&sys::VAIQMatrixBufferH264>, has_8x8: bool) -> bool 
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
-fn write_vui_restriction(w: &mut BitWriter, profile: sys::VAProfile, num_ref_frames: u8) {
-    // Emit VUI bitstream_restriction so hardware decoders do not default to 16-frame DPB reorder delay.
-    let max_reorder = if profile == sys::VAProfileH264ConstrainedBaseline
-        || profile == sys::VAProfileH264Baseline
-        || num_ref_frames <= 1
-    {
-        0
-    } else {
-        2
-    };
-    let max_dpb = u32::from(num_ref_frames).max(max_reorder);
+fn write_vui_restriction(
+    w: &mut BitWriter,
+    profile: sys::VAProfile,
+    poc_type: u32,
+    num_ref_frames: u8,
+) {
+    // Emit VUI bitstream_restriction bounded by `num_ref_frames` (not hardcoded 2, which breaks
+    // deep B-frame pyramids, and not unbounded 16 which adds unnecessary reorder latency).
+    let is_baseline =
+        profile == sys::VAProfileH264ConstrainedBaseline || profile == sys::VAProfileH264Baseline;
+    let (max_reorder, max_dpb) = compute_vui_reorder_and_dpb(is_baseline, poc_type, num_ref_frames);
     w.write_u1(1); // vui_parameters_present_flag
     w.write_u1(0); // aspect_ratio_info_present_flag
     w.write_u1(0); // overscan_info_present_flag
@@ -188,7 +271,7 @@ pub(crate) fn build_sps(
         w.write_ue(0);
         w.write_ue(crop_b);
     }
-    write_vui_restriction(&mut w, profile, pic.num_ref_frames);
+    write_vui_restriction(&mut w, profile, poc_type, pic.num_ref_frames);
     emit_annexb_nalu(&[0x67], &w.finish_rbsp())
 }
 
@@ -316,13 +399,44 @@ pub(crate) fn pack_frame(
     let (pps_id, nal_type) = parse_slice_pps_id(probe);
     let keyframe = nal_type == 5;
 
-    if let Some(sp) = inputs.first_sp {
+    if keyframe || c.last_pps_id != Some(pps_id) {
+        c.pps_def_l0_locked = false;
+        c.pps_def_l1_locked = false;
+        c.last_pps_id = Some(pps_id);
+    }
+
+    // SAFETY: `seq_fields.bits` and `pic_fields.bits` are standard libva bitfield views.
+    let (seq, pf) = unsafe { (inputs.pic.seq_fields.bits, inputs.pic.pic_fields.bits) };
+    let hdr_params = H264SliceHeaderParams {
+        separate_colour_plane: seq.chroma_format_idc() == 3
+            && seq.residual_colour_transform_flag() != 0,
+        log2_max_frame_num_minus4: seq.log2_max_frame_num_minus4(),
+        frame_mbs_only: seq.frame_mbs_only_flag() != 0,
+        poc_type: seq.pic_order_cnt_type(),
+        log2_max_poc_lsb_minus4: seq.log2_max_pic_order_cnt_lsb_minus4(),
+        pic_order_present: pf.pic_order_present_flag() != 0,
+        delta_pic_order_always_zero: seq.delta_pic_order_always_zero_flag() != 0,
+        redundant_pic_cnt_present: pf.redundant_pic_cnt_present_flag() != 0,
+    };
+    // Only learn PPS default active ref counts from slices that do NOT override them in the
+    // slice header (`num_ref_idx_active_override_flag == 0`), and lock once established per GOP
+    // so per-slice overrides never mutate/corrupt the active PPS mid-GOP.
+    if let Some(sp) = inputs.first_sp
+        && parse_slice_ref_override(probe, hdr_params) == Some(false)
+    {
         let stype = sp.slice_type % 5;
-        if stype == 0 || stype == 3 {
+        if (stype == 0 || stype == 3) && !c.pps_def_l0_locked {
             c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
+            c.pps_def_l0_locked = true;
         } else if stype == 1 {
-            c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
-            c.last_def_l1 = sp.num_ref_idx_l1_active_minus1;
+            if !c.pps_def_l0_locked {
+                c.last_def_l0 = sp.num_ref_idx_l0_active_minus1;
+                c.pps_def_l0_locked = true;
+            }
+            if !c.pps_def_l1_locked {
+                c.last_def_l1 = sp.num_ref_idx_l1_active_minus1;
+                c.pps_def_l1_locked = true;
+            }
         }
     }
 
@@ -396,5 +510,62 @@ mod tests {
         // +8 -> se code 15; -22 -> se code 44.
         assert_eq!(r.read_ue(), 15);
         assert_eq!(r.read_ue(), 44);
+    }
+
+    #[test]
+    fn vui_reorder_depth_scales_with_num_ref_frames_and_respects_baseline_and_poc2() {
+        assert_eq!(compute_vui_reorder_and_dpb(true, 0, 4), (0, 4));
+        assert_eq!(compute_vui_reorder_and_dpb(false, 2, 4), (0, 4));
+        assert_eq!(compute_vui_reorder_and_dpb(false, 0, 1), (0, 1));
+        assert_eq!(compute_vui_reorder_and_dpb(false, 0, 4), (4, 4));
+        assert_eq!(compute_vui_reorder_and_dpb(false, 0, 8), (8, 8));
+        assert_eq!(compute_vui_reorder_and_dpb(false, 0, 20), (16, 16));
+    }
+
+    #[test]
+    fn parse_h264_slice_ref_override_distinguishes_default_vs_overridden_slices() {
+        let params = H264SliceHeaderParams {
+            separate_colour_plane: false,
+            log2_max_frame_num_minus4: 0, // 4-bit frame_num
+            frame_mbs_only: true,
+            poc_type: 0,
+            log2_max_poc_lsb_minus4: 2, // 6-bit poc_lsb
+            pic_order_present: false,
+            delta_pic_order_always_zero: false,
+            redundant_pic_cnt_present: false,
+        };
+        let build_slice = |stype: u32, override_flag: u32| {
+            let mut w = BitWriter::with_capacity(16);
+            w.write_ue(0); // first_mb_in_slice
+            w.write_ue(stype); // slice_type
+            w.write_ue(0); // pps_id
+            w.write_bits(3, 4); // frame_num
+            w.write_bits(10, 6); // pic_order_cnt_lsb
+            if stype % 5 == 1 {
+                w.write_u1(1); // direct_spatial_mv_pred_flag
+            }
+            if matches!(stype % 5, 0 | 1 | 3) {
+                w.write_u1(override_flag);
+            }
+            emit_annexb_nalu(&[0x41], &w.finish_rbsp())
+        };
+
+        assert_eq!(
+            parse_slice_ref_override(&build_slice(0, 1), params),
+            Some(true)
+        );
+        assert_eq!(
+            parse_slice_ref_override(&build_slice(0, 0), params),
+            Some(false)
+        );
+        assert_eq!(
+            parse_slice_ref_override(&build_slice(1, 1), params),
+            Some(true)
+        );
+        assert_eq!(
+            parse_slice_ref_override(&build_slice(1, 0), params),
+            Some(false)
+        );
+        assert_eq!(parse_slice_ref_override(&build_slice(2, 0), params), None);
     }
 }

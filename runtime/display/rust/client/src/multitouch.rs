@@ -136,6 +136,11 @@ impl MultitouchEngine {
     ) -> Option<ThreeFingerSwipe> {
         match sample.action {
             MOTION_ACTION_MOVE => self.three_finger.on_move(sample.points, viewport),
+            MOTION_ACTION_POINTER_UP => {
+                self.three_finger
+                    .on_pointer_up(sample.points.len().saturating_sub(1));
+                None
+            }
             MOTION_ACTION_UP => {
                 self.three_finger.finish_up(sample.time_ms, ui);
                 None

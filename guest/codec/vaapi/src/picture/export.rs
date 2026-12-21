@@ -67,10 +67,13 @@ fn export_probe_memfd(
             pts_us: 0,
             width: w,
             height: h,
+            offset_y: 0,
             stride_y: stride,
             stride_uv: stride,
             uv_offset: uv_off,
             sizeimage: sz,
+            crop_x: 0,
+            crop_y: 0,
             crop_w: w,
             crop_h: h,
             fourcc: if p010 {
@@ -107,10 +110,13 @@ fn export_cpu_memfd(cpu: &CpuSurface) -> Result<ExportedSurface, sys::VAStatus> 
             pts_us: 0,
             width: cpu.width,
             height: cpu.height,
+            offset_y: 0,
             stride_y: cpu.stride_y,
             stride_uv: cpu.stride_uv,
             uv_offset: cpu.uv_offset,
             sizeimage: sz,
+            crop_x: 0,
+            crop_y: 0,
             crop_w: cpu.width,
             crop_h: cpu.height,
             fourcc: cpu.v4l2_fourcc,
@@ -130,10 +136,13 @@ fn export_external_surface(ext: &ExternalSurface) -> Result<ExportedSurface, sys
             pts_us: 0,
             width: ext.width,
             height: ext.height,
+            offset_y: ext.offset_y,
             stride_y: ext.stride_y,
             stride_uv: ext.stride_uv,
             uv_offset: ext.uv_offset,
             sizeimage: ext.size,
+            crop_x: 0,
+            crop_y: 0,
             crop_w: ext.width,
             crop_h: ext.height,
             fourcc: ext.v4l2_fourcc,
@@ -240,7 +249,7 @@ fn fill_drm_prime_descriptor(
         desc.layers[0].drm_format = va_fourcc_to_drm_format(exported.va_fourcc);
         desc.layers[0].num_planes = 1;
         desc.layers[0].object_index[0] = 0;
-        desc.layers[0].offset[0] = 0;
+        desc.layers[0].offset[0] = f.offset_y;
         desc.layers[0].pitch[0] = f.stride_y;
         return;
     }
@@ -254,7 +263,7 @@ fn fill_drm_prime_descriptor(
         };
         desc.layers[0].num_planes = 1;
         desc.layers[0].object_index[0] = 0;
-        desc.layers[0].offset[0] = 0;
+        desc.layers[0].offset[0] = f.offset_y;
         desc.layers[0].pitch[0] = f.stride_y;
 
         desc.layers[1].drm_format = if is_p010 {
@@ -275,7 +284,7 @@ fn fill_drm_prime_descriptor(
         };
         desc.layers[0].num_planes = 2;
         desc.layers[0].object_index[0] = 0;
-        desc.layers[0].offset[0] = 0;
+        desc.layers[0].offset[0] = f.offset_y;
         desc.layers[0].pitch[0] = f.stride_y;
         desc.layers[0].object_index[1] = 0;
         desc.layers[0].offset[1] = f.uv_offset;

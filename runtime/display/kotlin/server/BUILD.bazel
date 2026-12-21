@@ -58,6 +58,7 @@ kt_jvm_library(
     )
     for test_name, cls in [
         ("display_trade_config_test", "DisplayTradeConfigTest"),
+        ("display_surface_generation_test", "DisplaySurfaceGenerationTest"),
     ]
 ]
 

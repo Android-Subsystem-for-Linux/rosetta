@@ -358,13 +358,19 @@ impl OwnedMediaCodec {
         Ok(())
     }
 
-    /// Flushes the async `AMediaCodec` and calls `AMediaCodec_start` to resume async callbacks.
-    pub fn flush_and_restart(&self) -> Result<(), String> {
+    /// Flushes the async `AMediaCodec` without restarting callbacks yet, so the caller can drain
+    /// stale pre-flush callbacks before calling [`Self::start_after_flush`].
+    pub fn flush(&self) -> Result<(), String> {
         // SAFETY: `self.codec` is live and caller paused concurrent input/output access.
         let flush_rc = unsafe { AMediaCodec_flush(self.codec.as_ptr()) };
         if flush_rc != media_status_t::AMEDIA_OK {
             return Err(format!("AMediaCodec_flush failed (rc={})", flush_rc.0));
         }
+        Ok(())
+    }
+
+    /// Resumes async `AMediaCodec` callbacks after [`Self::flush`].
+    pub fn start_after_flush(&self) -> Result<(), String> {
         // Async NDK AMediaCodec requires start() after flush() to resume callbacks.
         // SAFETY: `self.codec` is freshly flushed.
         let start_rc = unsafe { AMediaCodec_start(self.codec.as_ptr()) };

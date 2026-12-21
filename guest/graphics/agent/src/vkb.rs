@@ -75,6 +75,7 @@ pub fn resolve_char_slot(slots: &mut Vec<char>, ch: char) -> (u32, bool) {
 pub struct VirtualKeyboard {
     vk: wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
     slots: Vec<char>,
+    history: crate::proto::CommittedHistory,
     keymap_uploaded: bool,
     start: std::time::Instant,
 }
@@ -87,6 +88,7 @@ impl VirtualKeyboard {
         Self {
             vk,
             slots: Vec::new(),
+            history: crate::proto::CommittedHistory::default(),
             keymap_uploaded: false,
             start: std::time::Instant::now(),
         }
@@ -110,7 +112,9 @@ impl VirtualKeyboard {
         }
 
         let mut dirty = !self.keymap_uploaded;
-        let backspaces = upd.delete_before_utf16.min(64) as usize;
+        let backspaces = self
+            .history
+            .delete_utf16_to_backspaces(upd.delete_before_utf16, 64);
         let mut keycodes = Vec::with_capacity(backspaces + upd.commit_text.chars().count());
         keycodes.resize(backspaces, EVDEV_BACKSPACE);
         for ch in upd.commit_text.chars() {
@@ -141,6 +145,7 @@ impl VirtualKeyboard {
         for kc in keycodes {
             self.tap_key(kc);
         }
+        self.history.record_commit(&upd.commit_text);
     }
 
     fn upload_keymap(&mut self) {
@@ -201,5 +206,23 @@ mod tests {
             assert!(kc >= DYNAMIC_EVDEV_BASE && kc < DYNAMIC_EVDEV_BASE + MAX_DYNAMIC_SLOTS as u32);
         }
         assert_eq!(slots.len(), 5);
+    }
+
+    #[test]
+    fn committed_history_deletes_surrogate_pair_with_single_backspace() {
+        let mut history = crate::proto::CommittedHistory::default();
+        history.record_commit("hi🚀");
+        // Deleting '🚀' is 2 UTF-16 code units, which must map to 1 BackSpace, not 2.
+        assert_eq!(history.delete_utf16_to_backspaces(2, 64), 1);
+        // Deleting "hi" next maps to 2 BackSpaces.
+        assert_eq!(history.delete_utf16_to_backspaces(2, 64), 2);
+
+        // Mixed ASCII + surrogate pair in one autocorrect replacement ("a🚀b" -> 4 UTF-16 units).
+        history.record_commit("a🚀b");
+        assert_eq!(history.delete_utf16_to_backspaces(3, 64), 2);
+        assert_eq!(history.delete_utf16_to_backspaces(1, 64), 1);
+
+        // Deleting past tracked history falls back 1:1 and stays capped.
+        assert_eq!(history.delete_utf16_to_backspaces(100, 64), 64);
     }
 }

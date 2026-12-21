@@ -335,7 +335,11 @@ impl EncoderInstance {
 
     pub async fn flush(&self) -> i32 {
         let (gl_tx, gl_rx) = oneshot::channel();
-        if self.gl_worker.send(GlWorkerCmd::Flush(gl_tx)).is_ok() {
+        if self
+            .gl_worker
+            .send(GlWorkerCmd::PauseForFlush(gl_tx))
+            .is_ok()
+        {
             let _ = gl_rx.await;
         }
         let (out_tx, out_rx) = oneshot::channel();
@@ -346,17 +350,53 @@ impl EncoderInstance {
         {
             let _ = out_rx.await;
         }
-        let status = match self.codec.lock_unpoison().clone() {
-            Some(codec) => match codec.flush_and_restart() {
-                Ok(()) => 0,
+        let codec_opt = self.codec.lock_unpoison().clone();
+        let status = if let Some(codec) = codec_opt {
+            match codec.flush() {
+                Ok(()) => {
+                    // Drain stale pre-flush callbacks and unpause output task BEFORE restarting
+                    // `AMediaCodec` so fresh post-flush CSD/keyframe callbacks are preserved.
+                    let (resume_tx, resume_rx) = oneshot::channel();
+                    if self
+                        .output_cmd_tx
+                        .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
+                        .is_ok()
+                    {
+                        let _ = resume_rx.await;
+                    }
+                    match codec.start_after_flush() {
+                        Ok(()) => 0,
+                        Err(err) => {
+                            warn!("encoder {} start_after_flush failed: {err}", self.id);
+                            -libc::EIO
+                        }
+                    }
+                }
                 Err(err) => {
-                    warn!("encoder {} flush_and_restart failed: {err}", self.id);
+                    warn!("encoder {} flush failed: {err}", self.id);
+                    let (resume_tx, resume_rx) = oneshot::channel();
+                    if self
+                        .output_cmd_tx
+                        .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
+                        .is_ok()
+                    {
+                        let _ = resume_rx.await;
+                    }
                     -libc::EIO
                 }
-            },
-            None => -libc::EINVAL,
+            }
+        } else {
+            let (resume_tx, resume_rx) = oneshot::channel();
+            if self
+                .output_cmd_tx
+                .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
+                .is_ok()
+            {
+                let _ = resume_rx.await;
+            }
+            -libc::EINVAL
         };
-        let _ = self.output_cmd_tx.send(OutputTaskCmd::ResumeAfterFlush);
+        let _ = self.gl_worker.send(GlWorkerCmd::ResumeAfterFlush);
         status
     }
 

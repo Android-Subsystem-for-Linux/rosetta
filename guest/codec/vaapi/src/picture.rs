@@ -21,7 +21,6 @@ use std::{
 pub(crate) const DEFAULT_SYNC_TIMEOUT: Duration = Duration::from_secs(3);
 const VA_TIMEOUT_INFINITE: u64 = u64::MAX;
 const POLL_SLICE: Duration = Duration::from_millis(20);
-const DRAIN_IDLE_THRESHOLD: Duration = Duration::from_millis(400);
 
 pub(crate) fn probe_first_slice(
     buffers: &HashMap<sys::VABufferID, Buffer>,
@@ -417,7 +416,8 @@ pub(crate) fn sync_surface(
             return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
         };
         let SurfState::Decoding { owner_ctx: cid, .. } = s.state else {
-            return sys::VA_STATUS_SUCCESS as sys::VAStatus;
+            drop(st);
+            return encode::sync_encode_surface(d, surface_id, timeout);
         };
         if st.contexts.get(&cid).and_then(|c| c.dec.as_ref()).is_none() {
             return sys::VA_STATUS_ERROR_INVALID_SURFACE as sys::VAStatus;
@@ -435,8 +435,6 @@ pub(crate) fn sync_surface(
     }
 
     let start = Instant::now();
-    let mut idle_since = start;
-    let mut drained = false;
     while let Some(dec) = active_decoding_handle(d, surface_id, ctx_id) {
         let poll_wait = match timeout {
             Some(budget) => match budget.checked_sub(start.elapsed()) {
@@ -448,14 +446,9 @@ pub(crate) fn sync_surface(
         match dec.lock().dequeue_frame(poll_wait) {
             DequeueResult::Frame(f) => {
                 bind_dequeued_frame(&mut d.lock_state(), ctx_id, f);
-                idle_since = Instant::now();
             }
             DequeueResult::EosOrError => break,
             DequeueResult::WouldBlock => {
-                if !drained && idle_since.elapsed() >= DRAIN_IDLE_THRESHOLD {
-                    let _ = dec.lock().drain();
-                    drained = true;
-                }
                 if timeout.is_some_and(|budget| start.elapsed() >= budget) {
                     return sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus;
                 }
@@ -524,14 +517,15 @@ pub(crate) unsafe extern "C" fn va_query_surface_status(
     if let Some(cid) = decoding_ctx {
         poll_ready_captures(d, cid, Duration::ZERO);
     }
-    let decoding = d
+    let rendering = d
         .lock_state()
         .surfaces
         .get(&target)
-        .is_some_and(|s| matches!(s.state, SurfState::Decoding { .. }));
+        .is_some_and(|s| matches!(s.state, SurfState::Decoding { .. }))
+        || encode::is_surface_encoding(d, target);
     // SAFETY: `status` was checked non-null.
     unsafe {
-        *status = if decoding {
+        *status = if rendering {
             sys::VASurfaceRendering
         } else {
             sys::VASurfaceReady

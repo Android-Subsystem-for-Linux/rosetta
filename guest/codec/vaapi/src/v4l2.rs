@@ -32,10 +32,13 @@ pub(crate) struct V4l2Frame {
     pub pts_us: i64,
     pub width: u32,
     pub height: u32,
+    pub offset_y: u32,
     pub stride_y: u32,
     pub stride_uv: u32,
     pub uv_offset: u32,
     pub sizeimage: u32,
+    pub crop_x: u32,
+    pub crop_y: u32,
     pub crop_w: u32,
     pub crop_h: u32,
     pub fourcc: u32,
@@ -54,12 +57,14 @@ struct OutBuf {
 
 pub(crate) struct V4l2Decoder {
     fd: Arc<OwnedFd>,
-    draining: bool,
+    geometry_synced: bool,
     cap_fourcc: u32,
     cap_width: u32,
     cap_height: u32,
     cap_stride_y: u32,
     cap_sizeimage: u32,
+    crop_x: u32,
+    crop_y: u32,
     crop_w: u32,
     crop_h: u32,
     out_bufs: Vec<OutBuf>,
@@ -307,12 +312,14 @@ impl V4l2Decoder {
         let out_bufs = Self::setup_queues(&fd, cap_slots)?;
         let mut dec = Self {
             fd: Arc::new(fd),
-            draining: false,
+            geometry_synced: false,
             cap_fourcc,
             cap_width: width,
             cap_height: height,
             cap_stride_y: width,
             cap_sizeimage: 0,
+            crop_x: 0,
+            crop_y: 0,
             crop_w: width,
             crop_h: height,
             out_bufs,
@@ -401,9 +408,13 @@ impl V4l2Decoder {
             && sel.r.width > 0
             && sel.r.height > 0
         {
+            self.crop_x = sel.r.left.max(0) as u32;
+            self.crop_y = sel.r.top.max(0) as u32;
             self.crop_w = sel.r.width;
             self.crop_h = sel.r.height;
         } else {
+            self.crop_x = 0;
+            self.crop_y = 0;
             self.crop_w = self.cap_width;
             self.crop_h = self.cap_height;
         }
@@ -441,13 +452,6 @@ impl V4l2Decoder {
         pts_us: i64,
         keyframe: bool,
     ) -> Result<(), Errno> {
-        if self.draining {
-            let mut cmd: sys::v4l2_decoder_cmd = zeroed();
-            cmd.cmd = sys::V4L2_DEC_CMD_START;
-            let _ = xioctl(&self.fd, sys::ASL_VIDIOC_DECODER_CMD, &mut cmd);
-            self.draining = false;
-        }
-
         let mut slot_idx = None;
         for _ in 0..200 {
             self.reclaim_done_outputs();
@@ -514,15 +518,29 @@ impl V4l2Decoder {
                         let _ = requeue_capture_fd(&self.fd, buf.index);
                         return DequeueResult::EosOrError;
                     }
+                    if !self.geometry_synced
+                        || (pl.bytesused > 0 && pl.bytesused != self.cap_sizeimage)
+                    {
+                        self.refresh_capture_geometry();
+                        self.geometry_synced = true;
+                    }
+                    let stride_uv = if self.cap_fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
+                        self.cap_stride_y
+                    } else {
+                        self.cap_stride_y.div_ceil(2).saturating_mul(2)
+                    };
                     return DequeueResult::Frame(V4l2Frame {
                         cap_index: buf.index,
                         pts_us: buf.timestamp.tv_sec * 1_000_000 + buf.timestamp.tv_usec,
                         width: self.cap_width,
                         height: self.cap_height,
+                        offset_y: 0,
                         stride_y: self.cap_stride_y,
-                        stride_uv: self.cap_stride_y,
+                        stride_uv,
                         uv_offset: self.cap_stride_y.saturating_mul(self.cap_height),
                         sizeimage: self.cap_sizeimage,
+                        crop_x: self.crop_x,
+                        crop_y: self.crop_y,
                         crop_w: self.crop_w,
                         crop_h: self.crop_h,
                         fourcc: self.cap_fourcc,
@@ -555,17 +573,6 @@ impl V4l2Decoder {
                 Err(_) => return DequeueResult::EosOrError,
             }
         }
-    }
-
-    pub(crate) fn drain(&mut self) -> Result<(), Errno> {
-        if self.draining {
-            return Ok(());
-        }
-        let mut cmd: sys::v4l2_decoder_cmd = zeroed();
-        cmd.cmd = sys::V4L2_DEC_CMD_STOP;
-        xioctl(&self.fd, sys::ASL_VIDIOC_DECODER_CMD, &mut cmd)?;
-        self.draining = true;
-        Ok(())
     }
 }
 

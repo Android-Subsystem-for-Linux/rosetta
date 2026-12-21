@@ -163,29 +163,46 @@ impl SurfaceControlPresenter {
     }
 
     pub(super) fn detach_all_controls(&mut self, root: NonNull<ASurfaceControl>) {
-        // SAFETY: Atomically detaching root and all children from the window before release.
+        // SAFETY: Atomically detaching root and all children from the window before releasing
+        // external AHB leases and `ASurfaceControl` handles in the `OnComplete` callback once
+        // SurfaceFlinger has latched the detach transaction.
         unsafe {
             let tx = ASurfaceTransaction_create();
-            if !tx.is_null() {
-                for slot in &self.buffer_slots {
+            let mut replaced_by_sc = HashMap::new();
+            let mut fallback_release = None;
+            let mut controls_to_release = Vec::with_capacity(self.buffer_slots.len() + 2);
+            for mut slot in self.buffer_slots.drain(..) {
+                if !tx.is_null() {
                     ASurfaceTransaction_setBuffer(tx, slot.sc.as_ptr(), std::ptr::null_mut(), -1);
                     ASurfaceTransaction_reparent(tx, slot.sc.as_ptr(), std::ptr::null_mut());
                 }
-                if let Some(fb) = &self.fallback_slot {
+                if let Some(pin) = slot.current_lease.take() {
+                    replaced_by_sc.insert(slot.sc.as_ptr() as usize, pin);
+                }
+                controls_to_release.push(SendSurfaceControl(slot.sc));
+            }
+            if let Some(fb) = self.fallback_slot.take() {
+                if !tx.is_null() {
                     ASurfaceTransaction_setBuffer(tx, fb.sc.as_ptr(), std::ptr::null_mut(), -1);
                     ASurfaceTransaction_reparent(tx, fb.sc.as_ptr(), std::ptr::null_mut());
                 }
+                fallback_release = self
+                    .fallback_release_slot
+                    .take()
+                    .map(|release_slot| (fb.sc.as_ptr() as usize, release_slot));
+                controls_to_release.push(SendSurfaceControl(fb.sc));
+            }
+            controls_to_release.push(SendSurfaceControl(root));
+            if !tx.is_null() {
                 ASurfaceTransaction_reparent(tx, root.as_ptr(), std::ptr::null_mut());
-                ASurfaceTransaction_apply(tx);
-                ASurfaceTransaction_delete(tx);
+                apply_detach_transaction(tx, replaced_by_sc, fallback_release, controls_to_release);
+            } else {
+                drop(replaced_by_sc);
+                drop(fallback_release);
+                for sc in controls_to_release {
+                    ASurfaceControl_release(sc.0.as_ptr());
+                }
             }
-            for slot in self.buffer_slots.drain(..) {
-                ASurfaceControl_release(slot.sc.as_ptr());
-            }
-            if let Some(fb) = self.fallback_slot.take() {
-                ASurfaceControl_release(fb.sc.as_ptr());
-            }
-            ASurfaceControl_release(root.as_ptr());
         }
     }
 }

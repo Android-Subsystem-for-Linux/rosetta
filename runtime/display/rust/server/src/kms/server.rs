@@ -295,8 +295,10 @@ async fn run_kms_server(
     state.ready_emitted = true;
 
     let mut active_conn: Option<AsyncFd<OwnedFd>> = None;
+    let mut conn_gen: u64 = 0;
     let mut recv_buf = vec![0u8; KMS_WIRE_MAX_RECV];
     let (ready_commit_tx, mut ready_commit_rx) = mpsc::unbounded_channel::<(u64, PreparedCommit)>();
+    let (ahb_reply_tx, mut ahb_reply_rx) = mpsc::unbounded_channel::<super::ahb::AsyncAhbReply>();
     let mut pending_fence = PendingFence::new(ready_commit_tx);
 
     let pace_sleep = tokio::time::sleep(Duration::from_secs(3600));
@@ -335,6 +337,9 @@ async fn run_kms_server(
                 pending_fence.task = None;
                 state.submit_prepared(commit, &mut pace_sleep);
             }
+            Some(reply) = ahb_reply_rx.recv() => {
+                super::ahb::finish_async_ahb_reply(reply, conn_gen, &mut state, active_conn.as_ref()).await;
+            }
             () = &mut pace_sleep, if has_paced => {
                 state.fire_paced_completion(active_conn.as_ref(), &mut pace_sleep).await;
             }
@@ -344,6 +349,7 @@ async fn run_kms_server(
             accepted = async_listener.accept_next() => {
                 match accepted {
                     Ok(conn_fd) => {
+                        conn_gen = conn_gen.wrapping_add(1);
                         pending_fence.cancel_and_join().await;
                         while ready_commit_rx.try_recv().is_ok() {}
                         state.reset_client_state();
@@ -366,6 +372,7 @@ async fn run_kms_server(
                 recv_packet_async(conn, &mut pkt_stop_rx, &mut recv_buf).await
             }, if has_conn => {
                 let Some((nbytes, fds)) = pkt else {
+                    conn_gen = conn_gen.wrapping_add(1);
                     pending_fence.cancel_and_join().await;
                     while ready_commit_rx.try_recv().is_ok() {}
                     active_conn = None;
@@ -377,6 +384,8 @@ async fn run_kms_server(
                     fds,
                     &mut state,
                     active_conn.as_ref().expect("active"),
+                    conn_gen,
+                    &ahb_reply_tx,
                     &mut pending_fence,
                     &mut pace_sleep,
                 )
@@ -385,19 +394,26 @@ async fn run_kms_server(
         }
     }
 
+    conn_gen = conn_gen.wrapping_add(1);
     pending_fence.cancel_and_join().await;
     while ready_commit_rx.try_recv().is_ok() {}
+    while let Ok(reply) = ahb_reply_rx.try_recv() {
+        super::ahb::finish_async_ahb_reply(reply, conn_gen, &mut state, None).await;
+    }
     state.reset_client_state();
     if state.ready_emitted {
         state.events.on_ready(false);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_rpc_packet(
     raw: &[u8],
     fds: Vec<OwnedFd>,
     state: &mut ServerState,
     conn: &AsyncFd<OwnedFd>,
+    conn_gen: u64,
+    ahb_reply_tx: &mpsc::UnboundedSender<super::ahb::AsyncAhbReply>,
     pending_fence: &mut PendingFence,
     pace_timer: &mut std::pin::Pin<&mut Sleep>,
 ) {
@@ -479,7 +495,9 @@ async fn handle_rpc_packet(
                 send_packet_async(conn, &encode_packet(hdr.op, hdr.req_id, errno, &[]), &[]).await;
         }
         _ => {
-            if !super::ahb::handle_ahb_rpc(hdr, payload, fds, state, conn).await {
+            if !super::ahb::handle_ahb_rpc(hdr, payload, fds, state, conn, conn_gen, ahb_reply_tx)
+                .await
+            {
                 let _ = send_packet_async(
                     conn,
                     &encode_packet(hdr.op, hdr.req_id, libc::EINVAL as u32, &[]),

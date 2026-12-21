@@ -42,22 +42,27 @@ pub struct AhbLeaseRequest<H> {
 enum PeerTxCmd<H> {
     Lease {
         need_register: bool,
+        reg_seq: u64,
         req: AhbLeaseRequest<H>,
     },
     Unregister {
         pool_id: u64,
         buf_id: u64,
+        reg_seq: u64,
     },
 }
 
-type LeaseTarget<H> = (u64, bool, mpsc::Sender<PeerTxCmd<H>>);
+type LeaseTarget<H> = (u64, bool, u64, mpsc::Sender<PeerTxCmd<H>>);
+type PreparedLeaseBatch<H> = (Vec<LeaseTarget<H>>, Vec<Option<OwnedFd>>);
+type UnregisterTarget<H> = (u64, u64, mpsc::Sender<PeerTxCmd<H>>);
 
 struct PeerRecord<H> {
     tx: mpsc::Sender<PeerTxCmd<H>>,
     ctrl_fd: Arc<OwnedFd>,
     side_fd: Arc<OwnedFd>,
     _wake_w: OwnedFd,
-    registered: HashSet<(u64, u64)>,
+    registered: HashMap<(u64, u64), u64>,
+    next_reg_seq: u64,
 }
 
 struct ActiveLease {
@@ -126,6 +131,7 @@ impl<T: AhbTransport> AhbPoolSender<T> {
     /// Attaches a consumer peer (`ctrl_fd` `SOCK_SEQPACKET`, `side_fd` `SOCK_STREAM`) driven by
     /// dedicated blocking worker threads. Returns the assigned `peer_id`.
     pub fn add_peer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> io::Result<u64> {
+        self.reap_finished_threads();
         let peer_id = self.next_peer_id.fetch_add(1, Ordering::Relaxed);
         let (wake_r, wake_w) = make_wakeup_pipe()?;
         let (tx, rx) = mpsc::channel::<PeerTxCmd<T::Handle>>();
@@ -141,7 +147,8 @@ impl<T: AhbTransport> AhbPoolSender<T> {
                     ctrl_fd: Arc::clone(&ctrl),
                     side_fd: Arc::clone(&side),
                     _wake_w: wake_w,
-                    registered: HashSet::new(),
+                    registered: HashMap::new(),
+                    next_reg_seq: 1,
                 },
             );
         }
@@ -202,9 +209,10 @@ impl<T: AhbTransport> AhbPoolSender<T> {
             generation,
             handle,
             meta,
-            mut acquire_fence,
+            acquire_fence,
         } = req;
-        let targets = self.prepare_lease_targets(peer_ids, pool_id, buf_id, generation)?;
+        let (targets, mut peer_fences) =
+            self.prepare_lease_targets(peer_ids, pool_id, buf_id, generation, acquire_fence)?;
         if targets.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -213,17 +221,12 @@ impl<T: AhbTransport> AhbPoolSender<T> {
         }
 
         let mut dispatched = 0usize;
-        let last_idx = targets.len() - 1;
-        for (idx, (peer_id, need_register, tx)) in targets.into_iter().enumerate() {
-            let peer_fence = if idx == last_idx {
-                acquire_fence.take()
-            } else {
-                acquire_fence
-                    .as_ref()
-                    .and_then(|f| fcntl_dupfd_cloexec(f, 0).ok())
-            };
+        for ((peer_id, need_register, reg_seq, tx), peer_fence) in
+            targets.into_iter().zip(peer_fences.drain(..))
+        {
             let cmd = PeerTxCmd::Lease {
                 need_register,
+                reg_seq,
                 req: AhbLeaseRequest {
                     pool_id,
                     buf_id,
@@ -248,7 +251,8 @@ impl<T: AhbTransport> AhbPoolSender<T> {
         pool_id: u64,
         buf_id: u64,
         generation: u64,
-    ) -> io::Result<Vec<LeaseTarget<T::Handle>>> {
+        acquire_fence: Option<OwnedFd>,
+    ) -> io::Result<PreparedLeaseBatch<T::Handle>> {
         let mut guard = lock_unpoison(&self.shared.state);
         let key = (pool_id, buf_id, generation);
         if guard.leases.contains_key(&key) {
@@ -258,35 +262,58 @@ impl<T: AhbTransport> AhbPoolSender<T> {
             ));
         }
 
-        let mut targets = Vec::with_capacity(peer_ids.len());
+        let mut live_pids = Vec::with_capacity(peer_ids.len());
         let mut holders = HashSet::with_capacity(peer_ids.len());
         for &pid in peer_ids {
-            if !holders.insert(pid) {
-                continue;
-            }
-            if let Some(peer) = guard.peers.get_mut(&pid) {
-                let need_register = peer.registered.insert((pool_id, buf_id));
-                targets.push((pid, need_register, peer.tx.clone()));
-            } else {
-                holders.remove(&pid);
+            if guard.peers.contains_key(&pid) && holders.insert(pid) {
+                live_pids.push(pid);
             }
         }
-        if !targets.is_empty() {
-            guard.leases.insert(
-                key,
-                ActiveLease {
-                    holders,
-                    fences: Vec::new(),
-                },
-            );
+        if live_pids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
-        Ok(targets)
+
+        // Duplicate `acquire_fence` for all targets BEFORE mutating registration/lease state so
+        // `EMFILE`/dup failures never silently drop synchronization or leave half-mutated state.
+        let mut fences = Vec::with_capacity(live_pids.len());
+        if let Some(fence) = acquire_fence {
+            for _ in 1..live_pids.len() {
+                let dup = fcntl_dupfd_cloexec(&fence, 0).map_err(io::Error::from)?;
+                fences.push(Some(dup));
+            }
+            fences.push(Some(fence));
+        } else {
+            fences.resize_with(live_pids.len(), || None);
+        }
+
+        let mut targets = Vec::with_capacity(live_pids.len());
+        for pid in live_pids {
+            let peer = guard.peers.get_mut(&pid).expect("verified present");
+            let (need_register, reg_seq) =
+                if let Some(&existing_seq) = peer.registered.get(&(pool_id, buf_id)) {
+                    (false, existing_seq)
+                } else {
+                    let seq = peer.next_reg_seq;
+                    peer.next_reg_seq = peer.next_reg_seq.wrapping_add(1).max(1);
+                    peer.registered.insert((pool_id, buf_id), seq);
+                    (true, seq)
+                };
+            targets.push((pid, need_register, reg_seq, peer.tx.clone()));
+        }
+        guard.leases.insert(
+            key,
+            ActiveLease {
+                holders,
+                fences: Vec::new(),
+            },
+        );
+        Ok((targets, fences))
     }
 
-    /// Broadcasts `AhbCtrlMsg::Unregister { pool_id, buf_id }` to every peer that previously
-    /// received `(pool_id, buf_id)` and clears its registration state.
+    /// Broadcasts `AhbCtrlMsg::Unregister { pool_id, buf_id, reg_seq }` to every peer that
+    /// previously received `(pool_id, buf_id)` and clears its registration state.
     pub fn unregister_buffer(&self, pool_id: u64, buf_id: u64) {
-        let targets: Vec<(u64, mpsc::Sender<PeerTxCmd<T::Handle>>)> = {
+        let targets: Vec<UnregisterTarget<T::Handle>> = {
             let mut guard = lock_unpoison(&self.shared.state);
             guard
                 .peers
@@ -294,12 +321,19 @@ impl<T: AhbTransport> AhbPoolSender<T> {
                 .filter_map(|(&pid, peer)| {
                     peer.registered
                         .remove(&(pool_id, buf_id))
-                        .then(|| (pid, peer.tx.clone()))
+                        .map(|reg_seq| (pid, reg_seq, peer.tx.clone()))
                 })
                 .collect()
         };
-        for (pid, tx) in targets {
-            if tx.send(PeerTxCmd::Unregister { pool_id, buf_id }).is_err() {
+        for (pid, reg_seq, tx) in targets {
+            if tx
+                .send(PeerTxCmd::Unregister {
+                    pool_id,
+                    buf_id,
+                    reg_seq,
+                })
+                .is_err()
+            {
                 teardown_peer(&self.shared, pid);
             }
         }
@@ -315,6 +349,31 @@ impl<T: AhbTransport> AhbPoolSender<T> {
     /// Explicitly disconnects `peer_id` and auto-releases all of its outstanding leases.
     pub fn remove_peer(&self, peer_id: u64) {
         teardown_peer(&self.shared, peer_id);
+        self.reap_finished_threads();
+    }
+
+    fn reap_finished_threads(&self) {
+        let mut finished = Vec::new();
+        {
+            let mut threads = lock_unpoison(&self.threads);
+            let mut i = 0;
+            while i < threads.len() {
+                if threads[i].is_finished() {
+                    finished.push(threads.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for handle in finished {
+            let _ = handle.join();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_thread_count(&self) -> usize {
+        self.reap_finished_threads();
+        lock_unpoison(&self.threads).len()
     }
 }
 
@@ -345,11 +404,30 @@ fn run_peer_tx_worker<T: AhbTransport>(
     let mut ctrl_buf = [0u8; MAX_CTRL_MSG_LEN];
     while let Ok(cmd) = rx.recv() {
         let res = match cmd {
-            PeerTxCmd::Lease { need_register, req } => {
-                send_lease_cmd(shared, ctrl_fd, side_fd, &mut ctrl_buf, need_register, &req)
-            }
-            PeerTxCmd::Unregister { pool_id, buf_id } => {
-                let len = AhbCtrlMsg::Unregister { pool_id, buf_id }.encode(&mut ctrl_buf);
+            PeerTxCmd::Lease {
+                need_register,
+                reg_seq,
+                req,
+            } => send_lease_cmd(
+                shared,
+                ctrl_fd,
+                side_fd,
+                &mut ctrl_buf,
+                need_register,
+                reg_seq,
+                &req,
+            ),
+            PeerTxCmd::Unregister {
+                pool_id,
+                buf_id,
+                reg_seq,
+            } => {
+                let len = AhbCtrlMsg::Unregister {
+                    pool_id,
+                    buf_id,
+                    reg_seq,
+                }
+                .encode(&mut ctrl_buf);
                 send_seqpacket_timeout(ctrl_fd, &ctrl_buf[..len], &[], shared.side_timeout)
                     .map(|_| ())
             }
@@ -367,6 +445,7 @@ fn send_lease_cmd<T: AhbTransport>(
     side_fd: BorrowedFd<'_>,
     ctrl_buf: &mut [u8; MAX_CTRL_MSG_LEN],
     need_register: bool,
+    reg_seq: u64,
     req: &AhbLeaseRequest<T::Handle>,
 ) -> io::Result<()> {
     if need_register {
@@ -375,6 +454,7 @@ fn send_lease_cmd<T: AhbTransport>(
             magic: AHB_SIDE_MAGIC,
             pool_id: req.pool_id,
             buf_id: req.buf_id,
+            reg_seq,
             width: desc.width,
             height: desc.height,
             format: desc.format,
@@ -390,6 +470,7 @@ fn send_lease_cmd<T: AhbTransport>(
     let msg = AhbCtrlMsg::Frame {
         pool_id: req.pool_id,
         buf_id: req.buf_id,
+        reg_seq,
         generation: req.generation,
         crop: req.meta.crop,
         dataspace: req.meta.dataspace,

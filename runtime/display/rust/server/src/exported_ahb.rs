@@ -3,15 +3,18 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender, AhbTransport};
+use asl_media::sync_fence::poll_fence;
 
 use crate::bridge::{ADATASPACE_SRGB, ExportedColorBufferAhb};
 use crate::imported_ahb::{NATIVE_2D_ID_BASE, ahb_format_to_drm_fourcc, is_external_ahb_handle};
 use crate::util::MutexUnpoisonExt;
+
+const RELEASE_FENCE_WAIT_MS: i32 = 2_000;
 
 type LeaseKey = (u64, u64, u64); // (pool_id, buf_id, generation)
 type OpenAcquireCbFn<H> = Arc<dyn Fn(u32) -> Option<H> + Send + Sync>;
@@ -68,12 +71,18 @@ impl<T: AhbTransport> ColorBufferAhbExporter<T> {
         let close_cb = Arc::clone(&on_close_cb);
         let sender = AhbPoolSender::new(
             Arc::clone(&transport),
-            move |p_id, buf_id, generation, _release_fence| {
+            move |p_id, buf_id, generation, release_fence| {
                 let entry = in_flight_cb
                     .lock_unpoison()
                     .remove(&(p_id, buf_id, generation));
                 if let Some(entry) = entry {
+                    if let Some(fence) = release_fence {
+                        // Wait for the consumer GPU/encoder to finish reading the exported buffer
+                        // before releasing the ColorBuffer reference and backing AHB.
+                        let _ = poll_fence(fence.as_fd(), RELEASE_FENCE_WAIT_MS);
+                    }
                     close_cb(entry.cb_handle);
+                    drop(entry);
                 }
             },
         );
@@ -335,5 +344,75 @@ mod tests {
                 .expect("evicted"),
             (chan_id, exporter.pool_id(), 0x4000_0005)
         );
+    }
+
+    #[test]
+    fn export_waits_for_release_fence_before_closing_color_buffer() {
+        let open_refs = Arc::new(AtomicUsize::new(0));
+        let open_inc = Arc::clone(&open_refs);
+        let open_dec = Arc::clone(&open_refs);
+
+        let exporter = ColorBufferAhbExporter::with_transport(
+            Arc::new(MockTransport::new(1280, 720, 1)),
+            move |cb| {
+                open_inc.fetch_add(1, Ordering::SeqCst);
+                Some(MockHandle(u64::from(cb)))
+            },
+            move |_| {
+                open_dec.fetch_sub(1, Ordering::SeqCst);
+            },
+        );
+
+        let (frame_tx, frame_rx) = mpsc::channel();
+        let receiver = AhbPoolReceiver::new(
+            Arc::new(MockTransport::new(1280, 720, 1)),
+            move |f| {
+                let _ = frame_tx.send(f);
+            },
+            |_, _, _| {},
+        );
+
+        let (ctrl_s, ctrl_r) = create_seqpacket_pair().expect("ctrl pair");
+        let (side_s, side_r) = create_stream_pair().expect("side pair");
+        let peer_id = exporter
+            .attach_consumer(ctrl_s, side_s)
+            .expect("attach_consumer");
+        let chan_id = receiver.add_peer(ctrl_r, side_r).expect("add_peer");
+
+        let _exported = exporter
+            .export_color_buffer(0x4000_0010, peer_id, None)
+            .expect("export");
+        let rx_frame = frame_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("frame");
+        assert_eq!(open_refs.load(Ordering::SeqCst), 1);
+
+        // Release with an unsignaled fence pipe: exporter must keep the ColorBuffer open until
+        // the fence signals.
+        let (fence_r, fence_w) = rustix::pipe::pipe().expect("pipe");
+        receiver
+            .release_lease(
+                chan_id,
+                rx_frame.pool_id,
+                rx_frame.buf_id,
+                rx_frame.generation,
+                Some(fence_r),
+            )
+            .expect("release_lease");
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(
+            open_refs.load(Ordering::SeqCst),
+            1,
+            "ColorBuffer closed before consumer release fence signaled"
+        );
+
+        assert_eq!(rustix::io::write(&fence_w, &[1u8]).expect("signal"), 1);
+        for _ in 0..50 {
+            if open_refs.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(open_refs.load(Ordering::SeqCst), 0);
     }
 }

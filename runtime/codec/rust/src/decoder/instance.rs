@@ -6,6 +6,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use asl_dbus::{Errno, ErrnoError};
 use asl_foundation::sync::MutexUnpoisonExt;
 use asl_media::ahb_pool::AndroidAhbTransport;
 use asl_media::command_bridge::CommandBridge;
@@ -88,9 +89,12 @@ impl DecoderState {
 
 struct DeliveredSlot {
     frame_handle: u32,
+    width: u32,
+    height: u32,
     stride_y: u32,
     stride_uv: u32,
     uv_offset: u32,
+    cropped_to_origin: bool,
     fence: Option<OwnedFd>,
     pool_id: u64,
     buf_id: u64,
@@ -204,6 +208,21 @@ impl DecoderInstance {
             Ok(h) => h,
             Err(err) => {
                 warn!("video decoder {}: hardware_buffer failed: {err}", self.id);
+                drop(img);
+                let emit_eos = {
+                    let mut st = self.state.lock_unpoison();
+                    if let Some(aw) = st.awaiting_images.pop_front() {
+                        st.queued_captures.push_front(QueuedCapture {
+                            cap_index: aw.cap_index,
+                            cpu_memfd: aw.cpu_memfd,
+                        });
+                    }
+                    st.take_ready_eos()
+                };
+                if emit_eos {
+                    self.send_signal(CodecSignal::Eos);
+                }
+                self.dispatch_ready_outputs();
                 return;
             }
         };
@@ -254,42 +273,59 @@ impl DecoderInstance {
         self.dispatch_ready_outputs();
 
         let frame_meta = frame.meta;
-        let delivered = self.prepare_delivery(frame, &awaiting, generation);
-        if let Some(slot) = delivered {
-            let [cl, ct, cr, cb] = frame_meta.crop;
-            let img_crop_w = (cr - cl).max(1) as u32;
-            let img_crop_h = (cb - ct).max(1) as u32;
-            self.send_signal(CodecSignal::OutputReady {
-                payload: OutputReadyPayload {
-                    cap_index: awaiting.cap_index,
-                    frame_handle: slot.frame_handle,
-                    width: frame_meta.width,
-                    height: frame_meta.height,
-                    stride_y: slot.stride_y,
-                    stride_uv: slot.stride_uv,
-                    uv_offset: slot.uv_offset,
-                    fourcc,
-                    pts_us: awaiting.pts_us,
-                    flags: awaiting.flags,
-                    crop_left: crop_meta.0.max(0) as u32,
-                    crop_top: crop_meta.1.max(0) as u32,
-                    crop_width: if crop_meta.2 > 0 {
-                        crop_meta.2 as u32
-                    } else {
-                        img_crop_w
+        match self.prepare_delivery(frame, &awaiting, generation) {
+            Ok(Some(slot)) => {
+                let [cl, ct, cr, cb] = frame_meta.crop;
+                let img_crop_w = (cr - cl).max(1) as u32;
+                let img_crop_h = (cb - ct).max(1) as u32;
+                let (crop_left, crop_top, crop_width, crop_height) = if slot.cropped_to_origin {
+                    (0, 0, slot.width, slot.height)
+                } else {
+                    (
+                        crop_meta.0.max(0) as u32,
+                        crop_meta.1.max(0) as u32,
+                        if crop_meta.2 > 0 {
+                            crop_meta.2 as u32
+                        } else {
+                            img_crop_w
+                        },
+                        if crop_meta.3 > 0 {
+                            crop_meta.3 as u32
+                        } else {
+                            img_crop_h
+                        },
+                    )
+                };
+                self.send_signal(CodecSignal::OutputReady {
+                    payload: OutputReadyPayload {
+                        cap_index: awaiting.cap_index,
+                        frame_handle: slot.frame_handle,
+                        width: slot.width,
+                        height: slot.height,
+                        stride_y: slot.stride_y,
+                        stride_uv: slot.stride_uv,
+                        uv_offset: slot.uv_offset,
+                        fourcc,
+                        pts_us: awaiting.pts_us,
+                        flags: awaiting.flags,
+                        crop_left,
+                        crop_top,
+                        crop_width,
+                        crop_height,
+                        color,
+                        pool_id: slot.pool_id,
+                        buf_id: slot.buf_id,
+                        generation: slot.generation,
                     },
-                    crop_height: if crop_meta.3 > 0 {
-                        crop_meta.3 as u32
-                    } else {
-                        img_crop_h
-                    },
-                    color,
-                    pool_id: slot.pool_id,
-                    buf_id: slot.buf_id,
-                    generation: slot.generation,
-                },
-                fence: slot.fence,
-            });
+                    fence: slot.fence,
+                });
+            }
+            Ok(None) => {}
+            Err(()) => {
+                self.send_signal(CodecSignal::Error {
+                    error_name: ErrnoError::from(Errno::EIO).error_name().to_owned(),
+                });
+            }
         }
 
         let emit_eos = {
@@ -307,31 +343,38 @@ impl DecoderInstance {
         frame: Arc<StoredFrame>,
         awaiting: &AwaitingImage,
         generation: u64,
-    ) -> Option<DeliveredSlot> {
+    ) -> Result<Option<DeliveredSlot>, ()> {
         let img_w = frame.meta.width;
         let img_h = frame.meta.height;
         if let Some(ref cpu_fd) = awaiting.cpu_memfd {
-            let (sy, suv, uv_off) = match frame.copy_nv12_to_fd(cpu_fd.as_fd()) {
-                Ok(dims) => dims,
+            let layout = match frame.copy_nv12_to_fd(cpu_fd.as_fd()) {
+                Ok(layout) => layout,
                 Err(err) => {
                     warn!("video decoder {}: copy_nv12_to_fd failed: {err}", self.id);
-                    (img_w, img_w, img_w * img_h)
+                    drop(frame);
+                    if self.state.lock_unpoison().generation != generation {
+                        return Ok(None);
+                    }
+                    return Err(());
                 }
             };
             drop(frame);
             if self.state.lock_unpoison().generation != generation {
-                return None;
+                return Ok(None);
             }
-            return Some(DeliveredSlot {
+            return Ok(Some(DeliveredSlot {
                 frame_handle: 0,
-                stride_y: sy,
-                stride_uv: suv,
-                uv_offset: uv_off,
+                width: layout.width,
+                height: layout.height,
+                stride_y: layout.stride_y,
+                stride_uv: layout.stride_uv,
+                uv_offset: layout.uv_offset,
+                cropped_to_origin: layout.cropped_to_origin,
                 fence: None,
                 pool_id: 0,
                 buf_id: 0,
                 generation: 0,
-            });
+            }));
         }
 
         let handle = self.frame_store.insert(Arc::clone(&frame));
@@ -345,22 +388,25 @@ impl DecoderInstance {
         };
         if stale {
             self.frame_store.release(handle, None);
-            return None;
+            return Ok(None);
         }
         if let Some(old) = prev_handle {
             self.frame_store.release(old, None);
         }
         let fence = frame.dup_acquire_fence();
-        Some(DeliveredSlot {
+        Ok(Some(DeliveredSlot {
             frame_handle: handle,
+            width: img_w,
+            height: img_h,
             stride_y: img_w,
-            stride_uv: img_w,
-            uv_offset: img_w * img_h,
+            stride_uv: img_w.div_ceil(2).saturating_mul(2),
+            uv_offset: img_w.saturating_mul(img_h),
+            cropped_to_origin: false,
             fence,
             pool_id: frame.meta.pool_id,
             buf_id: frame.meta.buf_id,
             generation: frame.meta.generation,
-        })
+        }))
     }
 
     pub async fn flush(&self) -> u64 {

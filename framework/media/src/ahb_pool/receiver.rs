@@ -47,6 +47,7 @@ struct ReplyCmd {
 struct ImportedEntry<H> {
     handle: H,
     meta: AhbBufferMeta,
+    reg_seq: u64,
     last_used_seq: u64,
     in_flight_leases: usize,
 }
@@ -62,6 +63,10 @@ struct PeerState {
 struct ReceiverState<H> {
     peers: HashMap<u64, PeerState>,
     imported: HashMap<BufferKey, ImportedEntry<H>>,
+    /// Older registrations superseded on `side_fd` before their `Unregister` arrived on `ctrl_fd`.
+    retired: HashMap<(BufferKey, u64), ImportedEntry<H>>,
+    /// Highest `reg_seq` unregistered per `(peer_channel_id, pool_id, buf_id)`.
+    unregistered_seq: HashMap<BufferKey, u64>,
     lru_seq: u64,
 }
 
@@ -117,6 +122,8 @@ impl<T: AhbTransport> AhbPoolReceiver<T> {
                 state: Mutex::new(ReceiverState {
                     peers: HashMap::new(),
                     imported: HashMap::new(),
+                    retired: HashMap::new(),
+                    unregistered_seq: HashMap::new(),
                     lru_seq: 0,
                 }),
                 cv: Condvar::new(),
@@ -128,6 +135,7 @@ impl<T: AhbTransport> AhbPoolReceiver<T> {
     /// Attaches a producer peer (`ctrl_fd` `SOCK_SEQPACKET`, `side_fd` `SOCK_STREAM`) under a
     /// freshly allocated unique `peer_channel_id` starting at `1`.
     pub fn add_peer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> io::Result<u64> {
+        self.reap_finished_threads();
         let peer_channel_id = self.next_peer_channel_id.fetch_add(1, Ordering::Relaxed);
         let (side_wake_r, side_wake_w) = make_wakeup_pipe()?;
         let (ctrl_wake_r, ctrl_wake_w) = make_wakeup_pipe()?;
@@ -286,6 +294,38 @@ impl<T: AhbTransport> AhbPoolReceiver<T> {
     /// `on_evicted`.
     pub fn remove_peer(&self, peer_channel_id: u64) {
         teardown_peer(&self.shared, peer_channel_id);
+        self.reap_finished_threads();
+    }
+
+    fn reap_finished_threads(&self) {
+        let mut finished = Vec::new();
+        {
+            let mut threads = lock_unpoison(&self.threads);
+            let mut i = 0;
+            while i < threads.len() {
+                if threads[i].is_finished() {
+                    finished.push(threads.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for handle in finished {
+            let _ = handle.join();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_flight_leases(
+        &self,
+        peer_channel_id: u64,
+        pool_id: u64,
+        buf_id: u64,
+    ) -> usize {
+        lock_unpoison(&self.shared.state)
+            .imported
+            .get(&(peer_channel_id, pool_id, buf_id))
+            .map_or(0, |e| e.in_flight_leases)
     }
 }
 
@@ -339,6 +379,7 @@ fn run_side_worker<T: AhbTransport>(
             peer_channel_id,
             hdr.pool_id,
             hdr.buf_id,
+            hdr.reg_seq,
             handle,
             meta,
         ) else {
@@ -356,6 +397,7 @@ fn insert_imported_entry<T: AhbTransport>(
     peer_channel_id: u64,
     pool_id: u64,
     buf_id: u64,
+    reg_seq: u64,
     handle: T::Handle,
     meta: AhbBufferMeta,
 ) -> Result<Vec<(u64, u64)>, ()> {
@@ -364,6 +406,24 @@ fn insert_imported_entry<T: AhbTransport>(
         return Err(());
     }
     let key = (peer_channel_id, pool_id, buf_id);
+    // Drop stale registrations whose `Unregister(reg_seq)` already arrived on `ctrl_fd`.
+    if reg_seq > 0
+        && guard
+            .unregistered_seq
+            .get(&key)
+            .is_some_and(|&unreg| reg_seq <= unreg)
+    {
+        return Ok(Vec::new());
+    }
+    if reg_seq > 0
+        && guard
+            .imported
+            .get(&key)
+            .is_some_and(|existing| existing.reg_seq >= reg_seq)
+    {
+        return Ok(Vec::new());
+    }
+
     let mut evicted = Vec::new();
     if !guard.imported.contains_key(&key) {
         let peer_count = guard
@@ -375,8 +435,10 @@ fn insert_imported_entry<T: AhbTransport>(
             let victim = guard
                 .imported
                 .iter()
-                .filter(|((pid, _, _), entry)| {
-                    *pid == peer_channel_id && entry.in_flight_leases == 0
+                .filter(|(k, entry)| {
+                    k.0 == peer_channel_id
+                        && entry.in_flight_leases == 0
+                        && !guard.retired.keys().any(|(rk, _)| rk == *k)
                 })
                 .min_by_key(|(_, entry)| entry.last_used_seq)
                 .map(|(&k, _)| k);
@@ -389,18 +451,26 @@ fn insert_imported_entry<T: AhbTransport>(
     }
     guard.lru_seq = guard.lru_seq.wrapping_add(1);
     let seq = guard.lru_seq;
-    let prev = guard.imported.insert(
+    let prev = guard.imported.remove(&key);
+    let preserved_leases = prev.as_ref().map_or(0, |p| p.in_flight_leases);
+    if let Some(old) = prev {
+        if old.reg_seq > 0 && reg_seq > old.reg_seq {
+            // Keep superseded handle available until its in-order `Frame`/`Unregister` drain on `ctrl_fd`.
+            guard.retired.insert((key, old.reg_seq), old);
+        } else {
+            evicted.push((pool_id, buf_id));
+        }
+    }
+    guard.imported.insert(
         key,
         ImportedEntry {
             handle,
             meta,
+            reg_seq,
             last_used_seq: seq,
-            in_flight_leases: 0,
+            in_flight_leases: preserved_leases,
         },
     );
-    if prev.is_some() {
-        evicted.push((pool_id, buf_id));
-    }
     shared.cv.notify_all();
     Ok(evicted)
 }
@@ -426,6 +496,7 @@ fn run_ctrl_worker<T: AhbTransport>(
             AhbCtrlMsg::Frame {
                 pool_id,
                 buf_id,
+                reg_seq,
                 generation,
                 crop,
                 dataspace,
@@ -443,7 +514,7 @@ fn run_ctrl_worker<T: AhbTransport>(
                     None
                 };
                 let Some((handle, buffer_meta)) =
-                    acquire_imported_for_frame(shared, peer_channel_id, pool_id, buf_id)
+                    acquire_imported_for_frame(shared, peer_channel_id, pool_id, buf_id, reg_seq)
                 else {
                     break;
                 };
@@ -459,14 +530,39 @@ fn run_ctrl_worker<T: AhbTransport>(
                     acquire_fence,
                 });
             }
-            AhbCtrlMsg::Unregister { pool_id, buf_id } => {
+            AhbCtrlMsg::Unregister {
+                pool_id,
+                buf_id,
+                reg_seq,
+            } => {
                 if !fds.is_empty() {
                     break;
                 }
-                let removed = lock_unpoison(&shared.state)
-                    .imported
-                    .remove(&(peer_channel_id, pool_id, buf_id))
-                    .is_some();
+                let key = (peer_channel_id, pool_id, buf_id);
+                let removed = {
+                    let mut guard = lock_unpoison(&shared.state);
+                    if reg_seq > 0 {
+                        let entry = guard.unregistered_seq.entry(key).or_insert(0);
+                        *entry = (*entry).max(reg_seq);
+                    }
+                    let mut any_removed = false;
+                    let prev_retired = guard.retired.len();
+                    guard
+                        .retired
+                        .retain(|&(rk, rseq), _| !(rk == key && (reg_seq == 0 || rseq <= reg_seq)));
+                    if guard.retired.len() < prev_retired {
+                        any_removed = true;
+                    }
+                    let evict_active = guard
+                        .imported
+                        .get(&key)
+                        .is_some_and(|e| reg_seq == 0 || e.reg_seq <= reg_seq);
+                    if evict_active {
+                        guard.imported.remove(&key);
+                        any_removed = true;
+                    }
+                    any_removed
+                };
                 if removed {
                     (shared.on_evicted)(peer_channel_id, pool_id, buf_id);
                 }
@@ -481,6 +577,7 @@ fn acquire_imported_for_frame<T: AhbTransport>(
     peer_channel_id: u64,
     pool_id: u64,
     buf_id: u64,
+    reg_seq: u64,
 ) -> Option<(T::Handle, AhbBufferMeta)> {
     let key = (peer_channel_id, pool_id, buf_id);
     let deadline = Instant::now() + shared.side_timeout;
@@ -489,7 +586,23 @@ fn acquire_imported_for_frame<T: AhbTransport>(
         if !guard.peers.contains_key(&peer_channel_id) {
             return None;
         }
-        if guard.imported.contains_key(&key) {
+        if reg_seq > 0
+            && let Some(old) = guard.retired.get(&(key, reg_seq))
+        {
+            let res = (old.handle.clone(), old.meta);
+            guard.lru_seq = guard.lru_seq.wrapping_add(1);
+            let seq = guard.lru_seq;
+            if let Some(active) = guard.imported.get_mut(&key) {
+                active.in_flight_leases += 1;
+                active.last_used_seq = seq;
+            }
+            return Some(res);
+        }
+        if guard
+            .imported
+            .get(&key)
+            .is_some_and(|e| reg_seq == 0 || e.reg_seq == reg_seq)
+        {
             guard.lru_seq = guard.lru_seq.wrapping_add(1);
             let seq = guard.lru_seq;
             let entry = guard.imported.get_mut(&key)?;
@@ -500,7 +613,13 @@ fn acquire_imported_for_frame<T: AhbTransport>(
         let rem = deadline.checked_duration_since(Instant::now())?;
         let (next_guard, timeout) = shared.cv.wait_timeout_unpoison(guard, rem);
         guard = next_guard;
-        if timeout.timed_out() && !guard.imported.contains_key(&key) {
+        if timeout.timed_out()
+            && !(reg_seq > 0 && guard.retired.contains_key(&(key, reg_seq)))
+            && !guard
+                .imported
+                .get(&key)
+                .is_some_and(|e| reg_seq == 0 || e.reg_seq == reg_seq)
+        {
             return None;
         }
     }
@@ -545,6 +664,12 @@ fn teardown_peer<T: AhbTransport>(shared: &ReceiverShared<T>, peer_channel_id: u
                 true
             }
         });
+        guard
+            .retired
+            .retain(|&((pid, _, _), _), _| pid != peer_channel_id);
+        guard
+            .unregistered_seq
+            .retain(|&(pid, _, _), _| pid != peer_channel_id);
         shared.cv.notify_all();
         (peer_opt, purged)
     };

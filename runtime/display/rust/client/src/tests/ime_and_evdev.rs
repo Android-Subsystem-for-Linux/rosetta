@@ -759,3 +759,82 @@ fn mouse_cancel_releases_held_buttons() {
             .any(|e| e.dev_idx == DEV_ABS_MOUSE && e.code == BTN_LEFT && e.value == 0)
     );
 }
+
+#[test]
+fn ime_batch_cancels_stale_sentinel_reset_when_fresh_text_arrives() {
+    let mut h = Harness::new(TouchMode::Multitouch);
+    h.engine.set_guest_ime_state(true, 0);
+    h.engine.mark_ime_reset_to_sentinel();
+
+    // Batch contains:
+    // 1. Backspace through sentinel -> buffer becomes empty (requests soft sentinel reset).
+    // 2. Fresh keystroke "a" typed before the looper drained -> buffer now holds "a".
+    // The batch must NOT push a sentinel reset that would overwrite "a" in Android's EditText.
+    let snapshots = [
+        TextInputSnapshot {
+            text: String::new(),
+            sel_start_u16: 0,
+            sel_end_u16: 0,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+        TextInputSnapshot {
+            text: "a".to_owned(),
+            sel_start_u16: 1,
+            sel_end_u16: 1,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        },
+    ];
+    let needs_reset = h
+        .engine
+        .process_ime_snapshots(&snapshots, 100, &mut h.pkts, &mut h.ui);
+    assert!(
+        !needs_reset,
+        "stale sentinel reset would wipe freshly typed text in the same batch"
+    );
+    assert!(
+        h.pkts
+            .evdev
+            .iter()
+            .any(|e| e.dev_idx == DEV_KEYBOARD && e.code == KEY_BACKSPACE && e.value == 1)
+    );
+    assert_eq!(h.pkts.ime.len(), 1);
+    assert_eq!(h.pkts.ime[0].commit, "a");
+
+    // Subsequent backspace back to empty must now cleanly trigger sentinel reset again.
+    h.pkts.clear();
+    let needs_reset_empty = h.engine.process_ime_snapshots(
+        &[TextInputSnapshot {
+            text: String::new(),
+            sel_start_u16: 0,
+            sel_end_u16: 0,
+            comp_start_u16: -1,
+            comp_end_u16: -1,
+        }],
+        120,
+        &mut h.pkts,
+        &mut h.ui,
+    );
+    assert!(needs_reset_empty);
+}
+
+#[test]
+fn session_token_guard_ignores_stale_instance_release_after_recreation() {
+    let guard = crate::types::SessionTokenGuard::new();
+    let old_token = guard.claim();
+    assert!(guard.is_active(old_token));
+
+    // Activity recreated: new instance claims a newer generation token before old onDestroy runs.
+    let new_token = guard.claim();
+    assert!(!guard.is_active(old_token));
+    assert!(guard.is_active(new_token));
+
+    // Old instance teardown must be a no-op and keep new instance active.
+    assert!(!guard.release_if_active(old_token));
+    assert!(guard.is_active(new_token));
+
+    // New instance teardown releases cleanly.
+    assert!(guard.release_if_active(new_token));
+    assert!(!guard.is_active(new_token));
+}

@@ -231,6 +231,59 @@ pub fn utf16_delete_to_chars(
     (offset, total)
 }
 
+const MAX_COMMITTED_HISTORY_CHARS: usize = 256;
+
+/// Bounded rolling tail of recently committed characters so UTF-16 deletion counts from Android
+/// `GameTextInput` map accurately to Unicode scalar BackSpace taps (e.g. a 2-unit UTF-16 surrogate
+/// pair such as emoji maps to 1 BackSpace rather than 2).
+#[derive(Default)]
+pub struct CommittedHistory {
+    tail: String,
+}
+
+impl CommittedHistory {
+    pub fn clear(&mut self) {
+        self.tail.clear();
+    }
+
+    pub fn delete_utf16_to_backspaces(
+        &mut self,
+        delete_before_utf16: u32,
+        max_backspaces: usize,
+    ) -> usize {
+        let mut rem = delete_before_utf16 as usize;
+        let mut count = 0usize;
+        while rem > 0 && count < max_backspaces {
+            let Some(ch) = self.tail.pop() else {
+                break;
+            };
+            count += 1;
+            rem = rem.saturating_sub(ch.len_utf16());
+        }
+        count.saturating_add(rem).min(max_backspaces)
+    }
+
+    pub fn record_commit(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch == '\u{0008}' {
+                self.tail.pop();
+            } else {
+                self.tail.push(ch);
+            }
+        }
+        let excess = self
+            .tail
+            .chars()
+            .count()
+            .saturating_sub(MAX_COMMITTED_HISTORY_CHARS);
+        if excess > 0
+            && let Some((byte_idx, _)) = self.tail.char_indices().nth(excess)
+        {
+            self.tail.drain(..byte_idx);
+        }
+    }
+}
+
 fn clamp_char_boundary(s: &str, mut byte_idx: usize) -> usize {
     if byte_idx >= s.len() {
         return s.len();

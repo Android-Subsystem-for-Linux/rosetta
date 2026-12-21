@@ -82,6 +82,8 @@ pub(crate) struct V4l2Encoder {
     cur_fps: (u32, u32),
     out_slots: Vec<EncOutSlot>,
     cap_bufs: Vec<RawMmap>,
+    /// Accumulates non-VCL CSD packets across capture dequeues until a VCL slice completes the frame.
+    pending_bitstream: Vec<u8>,
 }
 
 pub(crate) struct V4l2EncoderHandle {
@@ -348,6 +350,7 @@ impl V4l2Encoder {
             cur_fps: (cfg.params.fps_num, cfg.params.fps_den),
             out_slots,
             cap_bufs,
+            pending_bitstream: Vec::new(),
         })
     }
 
@@ -473,36 +476,101 @@ impl V4l2Encoder {
         }
     }
 
-    fn wait_for_encoded_frame(&mut self, out_slot: usize) -> Result<EncodedFrame, Errno> {
-        let deadline = Instant::now() + ENCODE_TIMEOUT;
-        let mut bitstream = Vec::new();
-        let mut got_vcl = false;
+    fn drain_ready_encoded(&mut self) -> Result<Vec<EncodedFrame>, Errno> {
+        let mut ready = Vec::new();
         loop {
-            self.reclaim_outputs();
-            while !got_vcl {
-                match self.dequeue_capture_step(&mut bitstream)? {
-                    CaptureStep::GotVcl => got_vcl = true,
-                    CaptureStep::NeedMore => {}
-                    CaptureStep::WouldBlock => break,
+            let mut buf = std::mem::take(&mut self.pending_bitstream);
+            match self.dequeue_capture_step(&mut buf) {
+                Ok(CaptureStep::GotVcl) => {
+                    ready.push(EncodedFrame { data: buf });
+                }
+                Ok(CaptureStep::NeedMore) => {
+                    self.pending_bitstream = buf;
+                }
+                Ok(CaptureStep::WouldBlock) => {
+                    self.pending_bitstream = buf;
+                    break;
+                }
+                Err(err) => {
+                    self.pending_bitstream = buf;
+                    if ready.is_empty() {
+                        return Err(err);
+                    }
+                    break;
                 }
             }
-            let out_done = !self.out_slots[out_slot].in_use;
-            if out_done && got_vcl {
-                return Ok(EncodedFrame { data: bitstream });
+        }
+        Ok(ready)
+    }
+
+    /// Waits up to `timeout` for the next complete VCL encoded frame from `/dev/video33` without
+    /// coupling output completion to input submission (`vaEndPicture`), enabling multi-frame
+    /// encoder pipelining.
+    pub(crate) fn poll_encoded_frame(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<Option<EncodedFrame>, Errno> {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        loop {
+            self.reclaim_outputs();
+            let mut buf = std::mem::take(&mut self.pending_bitstream);
+            match self.dequeue_capture_step(&mut buf) {
+                Ok(CaptureStep::GotVcl) => return Ok(Some(EncodedFrame { data: buf })),
+                Ok(CaptureStep::NeedMore) => {
+                    self.pending_bitstream = buf;
+                    continue;
+                }
+                Ok(CaptureStep::WouldBlock) => {
+                    self.pending_bitstream = buf;
+                }
+                Err(err) => {
+                    self.pending_bitstream = buf;
+                    return Err(err);
+                }
+            }
+            if timeout == Some(Duration::ZERO) {
+                return Ok(None);
+            }
+            let wait_ns = match deadline {
+                Some(dl) => {
+                    let now = Instant::now();
+                    if now >= dl {
+                        return Ok(None);
+                    }
+                    (dl - now).as_nanos().min(POLL_SLICE_NS as u128) as i64
+                }
+                None => POLL_SLICE_NS,
+            };
+            let mut pfd = [PollFd::new(&self.fd, PollFlags::IN | PollFlags::ERR)];
+            let ts = Timespec {
+                tv_sec: 0,
+                tv_nsec: wait_ns,
+            };
+            let _ = poll(&mut pfd, Some(&ts));
+            if pfd[0].revents().contains(PollFlags::ERR) {
+                return Err(Errno::IO);
+            }
+        }
+    }
+
+    fn wait_for_output_consumed(&mut self, out_slot: usize) -> Result<Vec<EncodedFrame>, Errno> {
+        let deadline = Instant::now() + ENCODE_TIMEOUT;
+        let mut ready = Vec::new();
+        loop {
+            self.reclaim_outputs();
+            ready.extend(self.drain_ready_encoded()?);
+            if !self.out_slots[out_slot].in_use {
+                return Ok(ready);
             }
             let now = Instant::now();
             if now >= deadline {
                 return Err(Errno::TIMEDOUT);
             }
             let wait_ns = (deadline - now).as_nanos().min(POLL_SLICE_NS as u128) as i64;
-            let mut flags = PollFlags::ERR;
-            if !got_vcl {
-                flags |= PollFlags::IN;
-            }
-            if !out_done {
-                flags |= PollFlags::OUT;
-            }
-            let mut pfd = [PollFd::new(&self.fd, flags)];
+            let mut pfd = [PollFd::new(
+                &self.fd,
+                PollFlags::OUT | PollFlags::IN | PollFlags::ERR,
+            )];
             let ts = Timespec {
                 tv_sec: 0,
                 tv_nsec: wait_ns,
@@ -520,7 +588,7 @@ impl V4l2Encoder {
         mut pl: sys::v4l2_plane,
         pts_us: i64,
         force_keyframe: bool,
-    ) -> Result<EncodedFrame, Errno> {
+    ) -> Result<Vec<EncodedFrame>, Errno> {
         let mut buf: sys::v4l2_buffer = zeroed();
         buf.index = idx as u32;
         buf.type_ = sys::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
@@ -534,7 +602,9 @@ impl V4l2Encoder {
         }
         xioctl(&self.fd, sys::ASL_VIDIOC_QBUF, &mut buf)?;
         self.out_slots[idx].in_use = true;
-        self.wait_for_encoded_frame(idx)
+        // Wait only for input consumption (`DQBUF(OUTPUT)`) so decoded/external dmabuf pins
+        // release safely without deadlocking pipelined multi-frame encoders on capture output.
+        self.wait_for_output_consumed(idx)
     }
 
     pub(crate) fn encode_dmabuf(
@@ -543,7 +613,7 @@ impl V4l2Encoder {
         pts_us: i64,
         params: &EncSessionParams,
         force_keyframe: bool,
-    ) -> Result<EncodedFrame, Errno> {
+    ) -> Result<Vec<EncodedFrame>, Errno> {
         self.apply_runtime_params(params, force_keyframe);
         let idx = self.acquire_output_slot()?;
         let mut pl: sys::v4l2_plane = zeroed();
@@ -560,7 +630,7 @@ impl V4l2Encoder {
         params: &EncSessionParams,
         force_keyframe: bool,
         fill_fn: F,
-    ) -> Result<EncodedFrame, Errno>
+    ) -> Result<Vec<EncodedFrame>, Errno>
     where
         F: FnOnce(&mut [u8], u32, u32) -> Result<u32, Errno>,
     {

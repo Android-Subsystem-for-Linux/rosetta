@@ -468,6 +468,7 @@ fn bad_magic_side_channel_teardown_does_not_affect_healthy_peer() {
         magic: 0xDEAD_BEEF,
         pool_id: 99,
         buf_id: 1,
+        reg_seq: 1,
         width: 16,
         height: 16,
         format: 1,
@@ -508,6 +509,7 @@ fn truncated_side_channel_timeout_teardown_purges_peer_and_isolates_healthy() {
         magic: AHB_SIDE_MAGIC,
         pool_id: 88,
         buf_id: 7,
+        reg_seq: 1,
         width: 64,
         height: 64,
         format: 1,
@@ -573,4 +575,131 @@ fn lru_cap_evicts_least_recently_used_unreferenced_entry() {
     assert!(receiver.get_imported(ch_id, pool_id, 1).is_some());
     assert!(receiver.get_imported(ch_id, pool_id, 2).is_none());
     assert!(receiver.get_imported(ch_id, pool_id, next_id).is_some());
+}
+
+#[test]
+fn stale_unregister_never_evicts_re_registered_buffer_and_preserves_in_flight_leases() {
+    use super::wire::{AhbCtrlMsg, MAX_CTRL_MSG_LEN};
+    use crate::seqpacket::send_seqpacket_timeout;
+
+    let transport = Arc::new(MockTransport::default());
+    let (frm_tx, frm_rx) = mpsc::channel::<ReceivedAhbFrame<MockAhb>>();
+    let receiver = AhbPoolReceiver::new(
+        Arc::clone(&transport),
+        move |f| {
+            let _ = frm_tx.send(f);
+        },
+        |_, _, _| {},
+    );
+
+    use std::os::fd::AsFd;
+
+    let (ctrl_s, ctrl_r) = create_seqpacket_pair().expect("ctrl");
+    let (side_s, side_r) = create_stream_pair().expect("side");
+    let ch_id = receiver.add_peer(ctrl_r, side_r).expect("add peer");
+
+    // 1. Register v1 (reg_seq=1) on side_fd and deliver Frame(v1) WITHOUT releasing it yet.
+    let hdr1 = AhbSideHeader {
+        magic: AHB_SIDE_MAGIC,
+        pool_id: 10,
+        buf_id: 5,
+        reg_seq: 1,
+        width: 64,
+        height: 64,
+        format: 1,
+        usage: 0x300,
+    };
+    write_exact_raw(side_s.as_raw_fd(), &hdr1.encode()).expect("write hdr1");
+    transport
+        .send_handle(side_s.as_raw_fd(), &MockAhb::new(101, 64, 64))
+        .expect("send h1");
+
+    let mut wire = [0u8; MAX_CTRL_MSG_LEN];
+    let n1 = AhbCtrlMsg::Frame {
+        pool_id: 10,
+        buf_id: 5,
+        reg_seq: 1,
+        generation: 1,
+        crop: [0, 0, 64, 64],
+        dataspace: 0,
+        has_acquire_fence: false,
+    }
+    .encode(&mut wire);
+    send_seqpacket_timeout(ctrl_s.as_fd(), &wire[..n1], &[], Duration::from_secs(2))
+        .expect("send frame1");
+    let f1 = frm_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("recv f1");
+    assert_eq!(f1.handle.tag, 101);
+    assert_eq!(receiver.in_flight_leases(ch_id, 10, 5), 1);
+
+    // 2. Simulate the side_fd vs ctrl_fd race: side_fd delivers re-registration v2 (reg_seq=2)
+    // BEFORE ctrl_fd delivers Unregister(reg_seq=1)!
+    let hdr2 = AhbSideHeader {
+        magic: AHB_SIDE_MAGIC,
+        pool_id: 10,
+        buf_id: 5,
+        reg_seq: 2,
+        width: 128,
+        height: 128,
+        format: 1,
+        usage: 0x300,
+    };
+    write_exact_raw(side_s.as_raw_fd(), &hdr2.encode()).expect("write hdr2");
+    transport
+        .send_handle(side_s.as_raw_fd(), &MockAhb::new(202, 128, 128))
+        .expect("send h2");
+    assert!(wait_until(Duration::from_secs(2), || {
+        receiver
+            .get_imported(ch_id, 10, 5)
+            .is_some_and(|(h, _)| h.tag == 202)
+    }));
+    // In-flight lease refcount from v1 MUST be preserved across insert_imported_entry.
+    assert_eq!(receiver.in_flight_leases(ch_id, 10, 5), 1);
+
+    // 3. Now stale Unregister(reg_seq=1) arrives on ctrl_fd — MUST NOT evict v2 (reg_seq=2)!
+    let nu = AhbCtrlMsg::Unregister {
+        pool_id: 10,
+        buf_id: 5,
+        reg_seq: 1,
+    }
+    .encode(&mut wire);
+    send_seqpacket_timeout(ctrl_s.as_fd(), &wire[..nu], &[], Duration::from_secs(2))
+        .expect("send unreg1");
+
+    // 4. Subsequent Frame(reg_seq=2) must succeed with handle 202 (never evicted by Unregister(1)).
+    let n2 = AhbCtrlMsg::Frame {
+        pool_id: 10,
+        buf_id: 5,
+        reg_seq: 2,
+        generation: 2,
+        crop: [0, 0, 128, 128],
+        dataspace: 0,
+        has_acquire_fence: false,
+    }
+    .encode(&mut wire);
+    send_seqpacket_timeout(ctrl_s.as_fd(), &wire[..n2], &[], Duration::from_secs(2))
+        .expect("send frame2");
+    let f2 = frm_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("recv f2");
+    assert_eq!(f2.handle.tag, 202);
+    assert_eq!(receiver.in_flight_leases(ch_id, 10, 5), 2);
+}
+
+#[test]
+fn sender_reaps_finished_peer_threads_on_churn() {
+    let transport = Arc::new(MockTransport::default());
+    let sender = AhbPoolSender::new(Arc::clone(&transport), |_, _, _, _| {});
+    let receiver = AhbPoolReceiver::new(transport, |_| {}, |_, _, _| {});
+
+    for _ in 0..8 {
+        let (pid, ch_id) = connect_pair(&sender, &receiver);
+        sender.remove_peer(pid);
+        receiver.remove_peer(ch_id);
+        assert!(wait_until(Duration::from_secs(2), || {
+            sender.tracked_thread_count() == 0
+        }));
+    }
+    assert_eq!(sender.tracked_thread_count(), 0);
 }

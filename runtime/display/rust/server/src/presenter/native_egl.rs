@@ -203,6 +203,24 @@ impl NativeEglPresenter {
         let Some(acquired) = acquire_layer_ahb(&self.ahb_2d, layer.cb_handle) else {
             return;
         };
+        if let Some(crop) = acquired.default_crop {
+            let desc = acquired.ahb.describe();
+            let (sl, st, sr, sb) = crate::viewport::apply_external_crop(
+                (
+                    layer.src_left,
+                    layer.src_top,
+                    layer.src_right,
+                    layer.src_bottom,
+                ),
+                crop,
+                (desc.width as i32).max(1),
+                (desc.height as i32).max(1),
+            );
+            layer.src_left = sl;
+            layer.src_top = st;
+            layer.src_right = sr;
+            layer.src_bottom = sb;
+        }
         if layer.acquire_fence.is_none() {
             layer.acquire_fence = acquired.default_acquire_fence;
         }

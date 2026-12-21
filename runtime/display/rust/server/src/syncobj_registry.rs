@@ -235,18 +235,43 @@ impl TimelineSyncobj {
         if self.signaled_point() >= point {
             return Some(Ok(None));
         }
-        let (_k, entry) = guard.points.range_mut(point..).next()?;
-        match entry {
-            None => Some(Ok(None)),
-            Some(fd) => {
+        let (&target_k, _) = guard.points.range(point..).next()?;
+        // Timeline monotonicity: `point` must not be reported signaled while any earlier
+        // materialized point `<= target_k` is still unsignaled.
+        let mut unsignaled: Vec<OwnedFd> = Vec::new();
+        for (&_k, entry) in guard.points.range_mut(1..=target_k) {
+            if let Some(fd) = entry {
                 if poll_fd_ready(fd.as_fd()) {
                     *entry = None;
-                    self.recompute_signaled_locked(guard);
-                    Some(Ok(None))
                 } else {
-                    Some(dup_cloexec(fd.as_fd()).map(Some))
+                    match dup_cloexec(fd.as_fd()) {
+                        Ok(dup_fd) => unsignaled.push(dup_fd),
+                        Err(err) => return Some(Err(err)),
+                    }
                 }
             }
+        }
+        if unsignaled.is_empty() {
+            self.recompute_signaled_locked(guard);
+            return Some(Ok(None));
+        }
+        if unsignaled.len() == 1 {
+            return Some(Ok(unsignaled.pop()));
+        }
+        // Merge all unsignaled kernel `sync_file` fences in `1..=target_k` when supported so a
+        // single wait enforces timeline monotonicity; fall back to the earliest unsignaled FD
+        // (e.g. non-`sync_file` test pipes) if `SYNC_IOC_MERGE` is unavailable.
+        let earliest = match dup_cloexec(unsignaled[0].as_fd()) {
+            Ok(fd) => fd,
+            Err(err) => return Some(Err(err)),
+        };
+        match asl_media::sync_fence::merge_fences(unsignaled) {
+            Ok(Some(merged)) => Some(Ok(Some(merged))),
+            Ok(None) => {
+                self.recompute_signaled_locked(guard);
+                Some(Ok(None))
+            }
+            Err(_) => Some(Ok(Some(earliest))),
         }
     }
 

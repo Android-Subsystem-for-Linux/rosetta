@@ -144,8 +144,8 @@ internal class VideoDecoderHost {
                     handleCommand(session, cmd)
                 }
             } finally {
-                session.videoHostClosed()
                 releaseAllDecoders()
+                session.videoHostClosed()
             }
         }
     }

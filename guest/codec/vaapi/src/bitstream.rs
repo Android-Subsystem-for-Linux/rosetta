@@ -34,21 +34,27 @@ impl BitWriter {
     }
 
     pub fn write_ue(&mut self, val: u32) {
+        self.write_ue_u64(u64::from(val));
+    }
+
+    pub fn write_ue_u64(&mut self, val: u64) {
         let code = val.saturating_add(1);
-        let bits = 32 - code.leading_zeros();
+        let bits = 64 - code.leading_zeros();
         for _ in 0..(bits - 1) {
             self.write_u1(0);
         }
-        self.write_bits(code, bits);
+        for i in (0..bits).rev() {
+            self.write_u1(((code >> i) & 1) as u32);
+        }
     }
 
     pub fn write_se(&mut self, val: i32) {
-        let code = if val > 0 {
-            (2 * val - 1) as u32
+        let code: u64 = if val > 0 {
+            (u64::from(val as u32) << 1) - 1
         } else {
-            (-2 * val) as u32
+            u64::from(val.unsigned_abs()) << 1
         };
-        self.write_ue(code);
+        self.write_ue_u64(code);
     }
 
     pub fn finish_rbsp(mut self) -> Vec<u8> {
@@ -135,6 +141,30 @@ impl<'a> BitReader<'a> {
             return 0;
         }
         ((1u32 << zeros) - 1) + self.read_bits(zeros)
+    }
+
+    pub fn read_ue_u64(&mut self) -> u64 {
+        let mut zeros = 0u32;
+        while self.byte_pos < self.data.len() && self.read_u1() == 0 && zeros < 63 {
+            zeros += 1;
+        }
+        if zeros == 0 {
+            return 0;
+        }
+        let mut suffix = 0u64;
+        for _ in 0..zeros {
+            suffix = (suffix << 1) | u64::from(self.read_u1());
+        }
+        ((1u64 << zeros) - 1) + suffix
+    }
+
+    pub fn read_se(&mut self) -> i32 {
+        let code = self.read_ue_u64();
+        if (code & 1) != 0 {
+            ((code + 1) >> 1) as i32
+        } else {
+            -((code >> 1) as i64) as i32
+        }
     }
 }
 
@@ -223,5 +253,30 @@ mod tests {
             Some(0x1234_5678u32.to_le())
         );
         assert_eq!(read_pod::<u32>(&[0x78, 0x56, 0x34]), None);
+    }
+
+    #[test]
+    fn write_se_and_write_ue_handle_extreme_i32_and_u32_without_overflow() {
+        let mut w = BitWriter::with_capacity(64);
+        let values = [
+            0i32,
+            1,
+            -1,
+            i32::MAX / 2,
+            i32::MAX / 2 + 1,
+            i32::MAX,
+            i32::MIN,
+        ];
+        for v in values {
+            w.write_se(v);
+        }
+        w.write_ue(u32::MAX);
+        let rbsp = w.finish_rbsp();
+
+        let mut r = BitReader::new(&rbsp);
+        for v in values {
+            assert_eq!(r.read_se(), v);
+        }
+        assert_eq!(r.read_ue_u64(), u64::from(u32::MAX));
     }
 }

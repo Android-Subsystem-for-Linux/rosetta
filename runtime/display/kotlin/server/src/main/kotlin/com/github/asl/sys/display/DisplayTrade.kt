@@ -28,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -75,7 +76,34 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
     @Volatile
     private var nativeSession: NativeDisplaySession? = null
 
-    private var surfaceGeneration: Long = -1L
+    private val surfaceTracker = SurfaceGenerationTracker()
+
+    internal class SurfaceGenerationTracker {
+        private var attachedGeneration: Long = -1L
+        private var detachedWatermark: Long = -1L
+
+        fun canAttach(generation: Long): Boolean =
+            generation > detachedWatermark && generation >= attachedGeneration
+
+        fun markAttached(generation: Long) {
+            attachedGeneration = generation
+        }
+
+        fun recordDetach(generation: Long): Boolean {
+            if (generation > detachedWatermark) {
+                detachedWatermark = generation
+            }
+            if (attachedGeneration != -1L && generation >= attachedGeneration) {
+                attachedGeneration = -1L
+                return true
+            }
+            return false
+        }
+
+        fun attachedGeneration(): Long = attachedGeneration
+
+        fun detachedWatermark(): Long = detachedWatermark
+    }
 
     // Keeps the container's display employee alive across Boss restarts while SentryTrade owns it.
     override val retainSelf: Boolean = true
@@ -110,35 +138,43 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
                     val session = checkNotNull(activeSession()) {
                         "Display session unavailable for $containerId"
                     }
-                    if (generation < surfaceGeneration) {
+                    if (!surfaceTracker.canAttach(generation)) {
                         Log.i(
                             TAG,
-                            "Ignoring stale attachSurface(gen=$generation < $surfaceGeneration)",
+                            "Ignoring stale attachSurface(gen=$generation, attached=" +
+                                "${surfaceTracker.attachedGeneration()}, detachedWatermark=" +
+                                "${surfaceTracker.detachedWatermark()})",
                         )
                         return@withLock
                     }
                     updateState { copy(firstFramePresented = false) }
                     currentCoroutineContext().ensureActive()
-                    val nativeWindow = LibAndroid.nativeWindowFromSurface(surface)
-                    try {
-                        session.attachWindow(
-                            nativeWindow,
-                            width,
-                            height,
-                            refreshMhz,
-                            scale,
-                            physWidthMm,
-                            physHeightMm,
-                        )
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (error: IllegalStateException) {
-                        // UniFFI throws IllegalStateException before crossing FFI if the handle
-                        // was already destroyed; once FFI is entered Rust owns ANativeWindow*.
-                        LibAndroid.nativeWindowRelease(nativeWindow)
-                        throw error
+                    withContext(NonCancellable) {
+                        val nativeWindow = LibAndroid.nativeWindowFromSurface(surface)
+                        try {
+                            session.attachWindow(
+                                nativeWindow,
+                                width,
+                                height,
+                                refreshMhz,
+                                scale,
+                                physWidthMm,
+                                physHeightMm,
+                            )
+                        } catch (error: IllegalStateException) {
+                            // UniFFI throws IllegalStateException before crossing FFI if the handle
+                            // was already destroyed; once FFI is entered Rust owns ANativeWindow*.
+                            LibAndroid.nativeWindowRelease(nativeWindow)
+                            throw error
+                        }
                     }
-                    surfaceGeneration = generation
+                    if (!currentCoroutineContext().isActive) {
+                        withContext(NonCancellable) {
+                            activeSession()?.detachWindow()
+                        }
+                        throw CancellationException("attachSurface cancelled during native attach")
+                    }
+                    surfaceTracker.markAttached(generation)
                     updateState {
                         copy(
                             surfaceAttached = true,
@@ -155,10 +191,12 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
 
         override suspend fun detachSurface(generation: Long) {
             surfaceMutex.withLock {
-                if (generation != surfaceGeneration) {
+                if (!surfaceTracker.recordDetach(generation)) {
                     Log.i(
                         TAG,
-                        "Ignoring stale detachSurface(gen=$generation != $surfaceGeneration)",
+                        "Recording detachSurface tombstone without detach(gen=$generation, " +
+                            "attached=${surfaceTracker.attachedGeneration()}, " +
+                            "detachedWatermark=${surfaceTracker.detachedWatermark()})",
                     )
                     return@withLock
                 }

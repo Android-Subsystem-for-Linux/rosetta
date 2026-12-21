@@ -19,7 +19,12 @@ use crate::{
     v4l2_enc::{DmabufInput, EncMemMode, EncOpenConfig, EncodedFrame, V4l2EncoderHandle},
 };
 use rustix::{fd::AsFd, io::Errno};
-use std::{collections::HashMap, mem::offset_of, sync::Arc};
+use std::{
+    collections::HashMap,
+    mem::offset_of,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 struct EncFrameSpec {
     coded_buf: sys::VABufferID,
@@ -41,6 +46,7 @@ enum EncodeSource {
 
 struct PreparedEncode {
     profile: sys::VAProfile,
+    target_id: sys::VASurfaceID,
     params: EncSessionParams,
     pts_us: i64,
     spec: EncFrameSpec,
@@ -259,7 +265,7 @@ fn encode_decoded_source(
     prep: &PreparedEncode,
     dec: &V4l2DecoderHandle,
     frame: V4l2Frame,
-) -> Result<(Arc<V4l2EncoderHandle>, EncodedFrame), sys::VAStatus> {
+) -> Result<(Arc<V4l2EncoderHandle>, Vec<EncodedFrame>), sys::VAStatus> {
     let dmabuf_fd = dec
         .export_capture_dmabuf(frame.cap_index)
         .map_err(|_| sys::VA_STATUS_ERROR_ENCODING_ERROR as sys::VAStatus)?;
@@ -279,9 +285,13 @@ fn encode_decoded_source(
 }
 
 fn encode_external_source(
+    d: &Driver,
     prep: &PreparedEncode,
     ext: &ExternalSurface,
-) -> Result<(Arc<V4l2EncoderHandle>, EncodedFrame), sys::VAStatus> {
+) -> Result<(Arc<V4l2EncoderHandle>, Vec<EncodedFrame>), sys::VAStatus> {
+    if !encoder_supports_v4l2_input(d.caps.enc.inputs, ext.v4l2_fourcc) {
+        return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus);
+    }
     encode_dmabuf_surface(
         prep,
         ext.v4l2_fourcc,
@@ -300,7 +310,7 @@ fn encode_dmabuf_surface(
     in_fourcc: u32,
     geom: (u32, u32, u32, u32),
     input: &DmabufInput<'_>,
-) -> Result<(Arc<V4l2EncoderHandle>, EncodedFrame), sys::VAStatus> {
+) -> Result<(Arc<V4l2EncoderHandle>, Vec<EncodedFrame>), sys::VAStatus> {
     let (width, height, stride, sizeimage) = geom;
     let open_cfg = EncOpenConfig {
         profile: prep.profile,
@@ -315,11 +325,11 @@ fn encode_dmabuf_surface(
     };
     let enc = ensure_encoder(prep.existing_enc.clone(), &open_cfg)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
-    let encoded = enc
+    let ready = enc
         .lock()
         .encode_dmabuf(input, prep.pts_us, &prep.params, prep.spec.force_keyframe)
         .map_err(|_| sys::VA_STATUS_ERROR_ENCODING_ERROR as sys::VAStatus)?;
-    Ok((enc, encoded))
+    Ok((enc, ready))
 }
 
 fn fill_cpu_mmap_buffer(
@@ -383,7 +393,7 @@ fn encode_cpu_source(
     d: &Driver,
     prep: &PreparedEncode,
     cpu: &CpuSurface,
-) -> Result<(Arc<V4l2EncoderHandle>, EncodedFrame), sys::VAStatus> {
+) -> Result<(Arc<V4l2EncoderHandle>, Vec<EncodedFrame>), sys::VAStatus> {
     let direct = cpu.v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_NV12
         || encoder_supports_v4l2_input(d.caps.enc.inputs, cpu.v4l2_fourcc);
     let (in_fourcc, stride, sizeimage) = if direct {
@@ -408,7 +418,7 @@ fn encode_cpu_source(
     };
     let enc = ensure_encoder(prep.existing_enc.clone(), &open_cfg)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
-    let encoded = enc
+    let ready = enc
         .lock()
         .encode_mmap(
             prep.pts_us,
@@ -419,14 +429,14 @@ fn encode_cpu_source(
             },
         )
         .map_err(|_| sys::VA_STATUS_ERROR_ENCODING_ERROR as sys::VAStatus)?;
-    Ok((enc, encoded))
+    Ok((enc, ready))
 }
 
 fn encode_blank_source(
     prep: &PreparedEncode,
     width: u32,
     height: u32,
-) -> Result<(Arc<V4l2EncoderHandle>, EncodedFrame), sys::VAStatus> {
+) -> Result<(Arc<V4l2EncoderHandle>, Vec<EncodedFrame>), sys::VAStatus> {
     let (w, h) = (align_even(width.max(16)), align_even(height.max(16)));
     let sizeimage = nv12_size(w, h);
     let open_cfg = EncOpenConfig {
@@ -442,7 +452,7 @@ fn encode_blank_source(
     };
     let enc = ensure_encoder(prep.existing_enc.clone(), &open_cfg)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
-    let encoded = enc
+    let ready = enc
         .lock()
         .encode_mmap(
             prep.pts_us,
@@ -462,7 +472,7 @@ fn encode_blank_source(
             },
         )
         .map_err(|_| sys::VA_STATUS_ERROR_ENCODING_ERROR as sys::VAStatus)?;
-    Ok((enc, encoded))
+    Ok((enc, ready))
 }
 
 fn resolve_encode_source(
@@ -547,6 +557,7 @@ fn prepare_encode(d: &Driver, context: sys::VAContextID) -> Result<PreparedEncod
     };
     Ok(PreparedEncode {
         profile,
+        target_id,
         params,
         pts_us,
         spec,
@@ -554,6 +565,26 @@ fn prepare_encode(d: &Driver, context: sys::VAContextID) -> Result<PreparedEncod
         source,
         pin,
     })
+}
+
+fn bind_encoded_frame(
+    st: &mut crate::driver::DriverState,
+    ctx_id: sys::VAContextID,
+    encoded: EncodedFrame,
+) {
+    let Some((coded_buf_id, _surf_id, codec)) = st
+        .contexts
+        .get_mut(&ctx_id)
+        .and_then(|c| c.pending_coded_bufs.pop_front())
+    else {
+        return;
+    };
+    if let Some(coded_buf) = st.buffers.get_mut(&coded_buf_id) {
+        coded_buf
+            .coded
+            .get_or_insert_with(CodedBuffer::new)
+            .set_encoded(codec, encoded.data);
+    }
 }
 
 pub(crate) fn end_encode_picture(d: &Driver, context: sys::VAContextID) -> sys::VAStatus {
@@ -568,28 +599,103 @@ pub(crate) fn end_encode_picture(d: &Driver, context: sys::VAContextID) -> sys::
 
     let res = match &prep.source {
         EncodeSource::Decoded { dec, frame } => encode_decoded_source(&prep, dec, *frame),
-        EncodeSource::External(ext) => encode_external_source(&prep, ext),
+        EncodeSource::External(ext) => encode_external_source(d, &prep, ext),
         EncodeSource::Cpu(cpu) => encode_cpu_source(d, &prep, cpu),
         EncodeSource::Blank { width, height } => encode_blank_source(&prep, *width, *height),
     };
     drop(_pin_guard);
 
-    let Ok((enc, encoded)) = res else {
+    let Ok((enc, ready_frames)) = res else {
         return res
             .err()
             .unwrap_or(sys::VA_STATUS_ERROR_OPERATION_FAILED as _);
     };
 
     let mut st = d.lock_state();
+    if !st.buffers.contains_key(&prep.spec.coded_buf) {
+        return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
+    }
     if let Some(c) = st.contexts.get_mut(&context) {
         c.enc = Some(enc);
+        c.pending_coded_bufs
+            .push_back((prep.spec.coded_buf, prep.target_id, prep.params.codec));
     }
-    let Some(coded_buf) = st.buffers.get_mut(&prep.spec.coded_buf) else {
-        return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
-    };
-    coded_buf
-        .coded
-        .get_or_insert_with(CodedBuffer::new)
-        .set_encoded(prep.params.codec, encoded.data);
+    for encoded in ready_frames {
+        bind_encoded_frame(&mut st, context, encoded);
+    }
     sys::VA_STATUS_SUCCESS as sys::VAStatus
+}
+
+fn find_pending_encode_ctx(
+    d: &Driver,
+    target_buf: Option<sys::VABufferID>,
+    target_surf: Option<sys::VASurfaceID>,
+) -> Option<(sys::VAContextID, Arc<V4l2EncoderHandle>)> {
+    let st = d.lock_state();
+    for (&ctx_id, c) in &st.contexts {
+        let matches = c.pending_coded_bufs.iter().any(|&(bid, sid, _)| {
+            target_buf.is_some_and(|b| b == bid) || target_surf.is_some_and(|s| s == sid)
+        });
+        if matches && let Some(enc) = c.enc.as_ref() {
+            return Some((ctx_id, Arc::clone(enc)));
+        }
+    }
+    None
+}
+
+fn sync_pending_encode(
+    d: &Driver,
+    target_buf: Option<sys::VABufferID>,
+    target_surf: Option<sys::VASurfaceID>,
+    timeout: Option<Duration>,
+) -> sys::VAStatus {
+    let start = Instant::now();
+    while let Some((ctx_id, enc)) = find_pending_encode_ctx(d, target_buf, target_surf) {
+        let poll_wait = match timeout {
+            Some(Duration::ZERO) => Some(Duration::ZERO),
+            Some(budget) => match budget.checked_sub(start.elapsed()) {
+                Some(rem) if !rem.is_zero() => Some(rem.min(Duration::from_millis(50))),
+                _ => return sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus,
+            },
+            None => Some(Duration::from_millis(50)),
+        };
+        match enc.lock().poll_encoded_frame(poll_wait) {
+            Ok(Some(encoded)) => {
+                let mut st = d.lock_state();
+                bind_encoded_frame(&mut st, ctx_id, encoded);
+            }
+            Ok(None) => {
+                if timeout == Some(Duration::ZERO)
+                    || timeout.is_some_and(|budget| start.elapsed() >= budget)
+                {
+                    return sys::VA_STATUS_ERROR_TIMEDOUT as sys::VAStatus;
+                }
+            }
+            Err(_) => return sys::VA_STATUS_ERROR_ENCODING_ERROR as sys::VAStatus,
+        }
+    }
+    sys::VA_STATUS_SUCCESS as sys::VAStatus
+}
+
+pub(crate) fn sync_coded_buffer(
+    d: &Driver,
+    buf_id: sys::VABufferID,
+    timeout: Option<Duration>,
+) -> sys::VAStatus {
+    sync_pending_encode(d, Some(buf_id), None, timeout)
+}
+
+pub(crate) fn sync_encode_surface(
+    d: &Driver,
+    surface_id: sys::VASurfaceID,
+    timeout: Option<Duration>,
+) -> sys::VAStatus {
+    sync_pending_encode(d, None, Some(surface_id), timeout)
+}
+
+pub(crate) fn is_surface_encoding(d: &Driver, surface_id: sys::VASurfaceID) -> bool {
+    if find_pending_encode_ctx(d, None, Some(surface_id)).is_some() {
+        let _ = sync_pending_encode(d, None, Some(surface_id), Some(Duration::ZERO));
+    }
+    find_pending_encode_ctx(d, None, Some(surface_id)).is_some()
 }

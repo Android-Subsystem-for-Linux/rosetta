@@ -12,6 +12,7 @@ use log::{error, warn};
 
 use crate::bridge::{ADATASPACE_SRGB, AslComposeLayer, FrameResult};
 use crate::imported_ahb::{ExternalLeasePin, is_external_ahb_handle};
+use crate::viewport::apply_external_crop;
 
 use super::ahb_2d::{ARect, Native2dStore, acquire_layer_ahb, is_native_2d_handle};
 use super::egl_shader::ReleaseFenceSlot;
@@ -124,10 +125,29 @@ impl SurfaceControlPresenter {
             layer.dataspace = ext_ds;
         }
         let desc = acquired.ahb.describe();
+        let buf_w = (desc.width as i32).max(1);
+        let buf_h = (desc.height as i32).max(1);
+        if let Some(crop) = acquired.default_crop {
+            let (sl, st, sr, sb) = apply_external_crop(
+                (
+                    layer.src_left,
+                    layer.src_top,
+                    layer.src_right,
+                    layer.src_bottom,
+                ),
+                crop,
+                buf_w,
+                buf_h,
+            );
+            layer.src_left = sl;
+            layer.src_top = st;
+            layer.src_right = sr;
+            layer.src_bottom = sb;
+        }
         Some(ResolvedLayerAhb {
             ahb: acquired.ahb,
-            width: (desc.width as i32).max(1),
-            height: (desc.height as i32).max(1),
+            width: buf_w,
+            height: buf_h,
             generation: acquired.ahb_generation,
             lease_pin: acquired.lease_pin,
         })
@@ -338,6 +358,10 @@ impl SurfaceControlPresenter {
 impl FramePresenter for SurfaceControlPresenter {
     fn tier(&self) -> PresenterTier {
         PresenterTier::SurfaceControl
+    }
+
+    fn needs_choreographer_pacing(&self) -> bool {
+        self.window_egl_mode
     }
 
     fn attach(&mut self, window: NonNull<c_void>, width: i32, height: i32) -> Result<(), String> {

@@ -6,7 +6,7 @@
 //! may arrive first. `AhbFrameInbox` buffers incoming leases by `(peer_channel_id, pool_id,
 //! buf_id, generation)` and wakes waiting encoder GL threads via a `Condvar`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,8 @@ const MAX_BUFFERED_FRAMES: usize = 256;
 type FrameKey = (u64, u64, u64, u64); // (peer_channel_id, pool_id, buf_id, generation)
 
 struct InboxState<H> {
-    frames: HashMap<FrameKey, ReceivedAhbFrame<H>>,
-    order: VecDeque<FrameKey>,
+    frames: HashMap<FrameKey, (u64, ReceivedAhbFrame<H>)>,
+    next_seq: u64,
     closed: bool,
 }
 
@@ -41,7 +41,7 @@ impl<H> AhbFrameInbox<H> {
         Self {
             state: Mutex::new(InboxState {
                 frames: HashMap::new(),
-                order: VecDeque::new(),
+                next_seq: 1,
                 closed: false,
             }),
             cv: Condvar::new(),
@@ -60,17 +60,20 @@ impl<H> AhbFrameInbox<H> {
         let evicted = {
             let mut st = self.state.lock_unpoison();
             let mut dropped = None;
-            if st.frames.len() >= MAX_BUFFERED_FRAMES {
-                while let Some(oldest) = st.order.pop_front() {
-                    if let Some(old_frame) = st.frames.remove(&oldest) {
-                        dropped = Some(old_frame);
-                        break;
-                    }
-                }
+            if st.frames.len() >= MAX_BUFFERED_FRAMES
+                && !st.frames.contains_key(&key)
+                && let Some(oldest_key) = st
+                    .frames
+                    .iter()
+                    .min_by_key(|(_, (seq, _))| *seq)
+                    .map(|(&k, _)| k)
+                && let Some((_, old_frame)) = st.frames.remove(&oldest_key)
+            {
+                dropped = Some(old_frame);
             }
-            if st.frames.insert(key, frame).is_none() {
-                st.order.push_back(key);
-            }
+            let seq = st.next_seq;
+            st.next_seq = st.next_seq.wrapping_add(1);
+            st.frames.insert(key, (seq, frame));
             dropped
         };
         self.cv.notify_all();
@@ -93,7 +96,7 @@ impl<H> AhbFrameInbox<H> {
         let deadline = Instant::now() + timeout;
         let mut st = self.state.lock_unpoison();
         loop {
-            if let Some(frame) = st.frames.remove(&key) {
+            if let Some((_, frame)) = st.frames.remove(&key) {
                 return Some(frame);
             }
             if st.closed || !is_peer_alive() {
@@ -103,7 +106,7 @@ impl<H> AhbFrameInbox<H> {
             let (next_st, wait_res) = self.cv.wait_timeout_unpoison(st, rem);
             st = next_st;
             if wait_res.timed_out() {
-                return st.frames.remove(&key);
+                return st.frames.remove(&key).map(|(_, f)| f);
             }
         }
     }
@@ -117,8 +120,6 @@ impl<H> AhbFrameInbox<H> {
             st.frames.retain(|&(ch, p, b, _), _| {
                 !(ch == peer_channel_id && p == pool_id && b == buf_id)
             });
-            st.order
-                .retain(|&(ch, p, b, _)| !(ch == peer_channel_id && p == pool_id && b == buf_id));
             before - st.frames.len()
         };
         self.cv.notify_all();
@@ -131,7 +132,6 @@ impl<H> AhbFrameInbox<H> {
             let mut st = self.state.lock_unpoison();
             st.closed = true;
             st.frames.clear();
-            st.order.clear();
         }
         self.cv.notify_all();
     }
@@ -145,7 +145,7 @@ mod tests {
 
     use asl_media::ahb_pool::{AhbBufferMeta, ReceivedAhbFrame};
 
-    use super::AhbFrameInbox;
+    use super::{AhbFrameInbox, MAX_BUFFERED_FRAMES};
 
     fn make_frame(ch: u64, pool: u64, buf: u64, generation: u64) -> ReceivedAhbFrame<u64> {
         ReceivedAhbFrame {
@@ -207,6 +207,31 @@ mod tests {
             inbox
                 .take_timeout(9, 1, 3, 1, Duration::from_millis(15), || true)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn steady_state_push_take_stays_bounded_and_overflow_evicts_oldest() {
+        let inbox = AhbFrameInbox::new();
+        for g in 1..=2_000u64 {
+            assert!(inbox.push(make_frame(1, 1, 1, g)).is_none());
+            let got = inbox
+                .take_timeout(1, 1, 1, g, Duration::from_millis(10), || true)
+                .expect("steady take");
+            assert_eq!(got.generation, g);
+        }
+        assert!(inbox.state.lock().unwrap().frames.is_empty());
+
+        for g in 1..=(MAX_BUFFERED_FRAMES as u64) {
+            assert!(inbox.push(make_frame(1, 1, 2, g)).is_none());
+        }
+        let evicted = inbox
+            .push(make_frame(1, 1, 2, (MAX_BUFFERED_FRAMES as u64) + 1))
+            .expect("oldest frame evicted at capacity");
+        assert_eq!(evicted.generation, 1);
+        assert_eq!(
+            inbox.state.lock().unwrap().frames.len(),
+            MAX_BUFFERED_FRAMES
         );
     }
 }

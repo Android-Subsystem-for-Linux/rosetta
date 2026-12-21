@@ -448,3 +448,126 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
     assert!(!events.surface_presented.load(Ordering::Acquire));
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn slow_import_external_ahb_does_not_block_kms_event_loop() {
+    use std::sync::mpsc;
+
+    struct BlockingImportBackend {
+        inner: MockBackend,
+        entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+        release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl DisplayBackend for BlockingImportBackend {
+        fn create_2d_buffer(&self, w: i32, h: i32, f: u32) -> Option<u32> {
+            self.inner.create_2d_buffer(w, h, f)
+        }
+        fn upload_2d_buffer(
+            &self,
+            cb: u32,
+            r: PixelRect,
+            s: ShmFdSource<'_>,
+        ) -> Result<(), ShmUploadError> {
+            self.inner.upload_2d_buffer(cb, r, s)
+        }
+        fn open_color_buffer(&self, cb: u32) -> bool {
+            self.inner.open_color_buffer(cb)
+        }
+        fn close_color_buffer(&self, cb: u32) {
+            self.inner.close_color_buffer(cb)
+        }
+        fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
+            self.inner.submit_scene(seq, layers)
+        }
+        fn request_vblank(&self) {
+            self.inner.request_vblank()
+        }
+        fn import_external_ahb(
+            &self,
+            _req: asl_abi_kms::KmsImportExternalAhbReq,
+            _acquire_fence: Option<OwnedFd>,
+        ) -> Result<u32, i32> {
+            if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(2));
+            }
+            Ok(0xC000_0001)
+        }
+        fn release_external_ahb(&self, _cb_handle: u32) -> Result<(), i32> {
+            Ok(())
+        }
+    }
+
+    let tmp = TestDir::new("async-ahb");
+    let sock_path = tmp.0.join("kms");
+    let (senders, receivers) = KmsServer::prepare_channels();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let backend = Arc::new(BlockingImportBackend {
+        inner: MockBackend {
+            next_2d: AtomicU32::new(0x8000_0001),
+            open_cbs: Mutex::new(HashMap::new()),
+            uploaded_2d: Mutex::new(Vec::new()),
+            submitted_scenes: Mutex::new(Vec::new()),
+            on_frame_result: senders.frame_result_sender(),
+            on_vblank: senders.vblank_notifier(),
+        },
+        entered_tx: Mutex::new(Some(entered_tx)),
+        release_rx: Mutex::new(Some(release_rx)),
+    });
+    let events = Arc::new(RecordedEvents::default());
+    let server = KmsServer::start(
+        sock_path.clone(),
+        backend,
+        events,
+        KmsDisplayConfig::default(),
+        &DmabufFormatSet::default(),
+        receivers,
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start KmsServer");
+
+    let client_task = tokio::task::spawn_blocking(move || {
+        let sock = connect_client(&sock_path).expect("connect");
+        let import_req = asl_abi_kms::KmsImportExternalAhbReq {
+            peer_channel_id: 1,
+            pool_id: 2,
+            buf_id: 3,
+            generation: 4,
+            existing_handle: 0,
+            width: 1280,
+            height: 720,
+            fourcc: DRM_FORMAT_ABGR8888,
+        };
+        let pkt_import = encode_packet(KMS_OP_IMPORT_EXTERNAL_AHB, 100, 0, import_req.as_bytes());
+        send_packet_blocking(sock.as_fd(), &pkt_import, &[]).expect("send import");
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("import_external_ahb entered");
+
+        // While import_external_ahb is blocked, GET_DISPLAY_INFO must still complete immediately.
+        let (hdr, _body) = send_rpc_and_recv(&sock, KMS_OP_GET_DISPLAY_INFO, 101, &[], &[]);
+        assert_eq!(hdr.op, KMS_OP_GET_DISPLAY_INFO);
+        assert_eq!(hdr.req_id, 101);
+        assert_eq!(hdr.flags, 0);
+
+        // Now unblock the slow import and verify its reply arrives with cb_handle=0xC000_0001.
+        release_tx.send(()).expect("unblock import");
+        let mut buf = vec![0u8; 4096];
+        let (n, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv import resp");
+        let (ihdr, ibody) = decode_header(&buf[..n]).expect("valid import header");
+        assert_eq!(ihdr.op, KMS_OP_IMPORT_EXTERNAL_AHB);
+        assert_eq!(ihdr.req_id, 100);
+        assert_eq!(ihdr.flags, 0);
+        assert_eq!(
+            u32::from_le_bytes(ibody[..4].try_into().unwrap()),
+            0xC000_0001
+        );
+    });
+
+    client_task.await.expect("client task");
+    server.shutdown().await;
+}

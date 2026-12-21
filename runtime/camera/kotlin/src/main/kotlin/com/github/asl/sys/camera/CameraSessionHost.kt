@@ -7,6 +7,7 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Display
 import android.view.OrientationEventListener
@@ -18,6 +19,7 @@ import androidx.camera.core.CameraXConfig
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.SessionConfig
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -116,7 +118,7 @@ internal class CameraSessionHost private constructor(
         surfaceWindow: ULong,
     ) {
         lifecycleMutex.withLock {
-            handleStartStreamLocked(cameraIndex, mode, width, height, surfaceWindow)
+            handleStartStreamLocked(cameraIndex, mode, width, height, fps, surfaceWindow)
         }
     }
 
@@ -131,6 +133,7 @@ internal class CameraSessionHost private constructor(
         mode: UInt,
         width: UInt,
         height: UInt,
+        fps: UInt,
         surfaceWindow: ULong,
     ) {
         if (closed) {
@@ -153,7 +156,7 @@ internal class CameraSessionHost private constructor(
         }
 
         try {
-            val useCase = bindCameraUseCase(camera, mode, width, height, surfaceWindow)
+            val useCase = bindCameraUseCase(camera, mode, width, height, fps, surfaceWindow)
             activeBindings[key] = useCase
             if (activeBindings.size == 1) {
                 withContext(Dispatchers.Main.immediate) { startOrientationTracking() }
@@ -193,6 +196,7 @@ internal class CameraSessionHost private constructor(
         mode: UInt,
         width: UInt,
         height: UInt,
+        fps: UInt,
         surfaceWindow: ULong,
     ): ActiveBinding {
         val surfaceRot = queryDisplaySurfaceRotation()
@@ -204,7 +208,11 @@ internal class CameraSessionHost private constructor(
             val selector = Camera2Interop.getCameraSelectorFromCameraId(camera.cameraId)
             val activeFlag = AtomicBoolean(true)
             val useCase = when (mode) {
-                MODE_CPU_MEMFD -> buildImageAnalysis(camera, width.toInt(), height.toInt())
+                MODE_CPU_MEMFD -> buildImageAnalysis(
+                    camera = camera,
+                    width = width.toInt(),
+                    height = height.toInt(),
+                )
 
                 MODE_HW_AHB -> {
                     val rotDeg = CameraRotation.computeFrameRotationDegrees(
@@ -227,7 +235,27 @@ internal class CameraSessionHost private constructor(
 
                 else -> throw IllegalArgumentException("Unsupported stream mode $mode")
             }
-            provider.bindToLifecycle(environment.lifecycleOwner, selector, useCase)
+            val siblingUseCases = activeBindings.values
+                .filter { it.camera.cameraId == camera.cameraId }
+                .map { it.useCase }
+            val allUseCases = siblingUseCases + useCase
+            val baseConfig = SessionConfig(useCases = allUseCases)
+            val supportedRanges = provider
+                .getCameraInfo(selector)
+                .getSupportedFrameRateRanges(baseConfig)
+                .map { range -> range.lower to range.upper }
+            val targetFpsRange = CameraDeviceDiscovery.selectTargetFpsRange(
+                requestedFps = fps,
+                availableRanges = supportedRanges.ifEmpty { camera.fpsRanges },
+            )
+            val sessionConfig = if (targetFpsRange != null) {
+                SessionConfig.Builder(allUseCases)
+                    .setFrameRateRange(Range(targetFpsRange.first, targetFpsRange.second))
+                    .build()
+            } else {
+                baseConfig
+            }
+            provider.bindToLifecycle(environment.lifecycleOwner, selector, sessionConfig)
             ActiveBinding(
                 camera = camera,
                 mode = mode,
@@ -358,12 +386,18 @@ internal class CameraSessionHost private constructor(
     }
 
     private suspend fun handleFgsRevoked(token: Any) {
-        lifecycleMutex.withLock {
+        val cutoffGen = lifecycleMutex.withLock {
             if (fgsLease?.token !== token) return
             fgsLease = null
             teardownAllBindingsLocked()
-            environment.notifyIdleStateChanged()
+            sessionRef.get()?.currentStreamGeneration() ?: 0uL
         }
+        // Tear down Rust stream entries OUTSIDE `lifecycleMutex` to preserve the strict
+        // `Rust lifecycle_lock -> Kotlin lifecycleMutex` lock order and avoid AB-BA deadlocks.
+        if (cutoffGen > 0uL) {
+            sessionRef.get()?.forceStopStreamsUpTo(cutoffGen)
+        }
+        environment.notifyIdleStateChanged()
     }
 
     private suspend fun teardownAllBindingsLocked() {

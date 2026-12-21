@@ -57,6 +57,12 @@ java_test(
     runtime_deps = [":unit_tests_lib"],
 )
 
+java_test(
+    name = "capture_auth_gate_test",
+    test_class = "com.github.asl.sys.audio.CaptureAuthGateTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
 ktlint_test(
     name = "test_ktlint_test",
     srcs = glob(["src/test/kotlin/**/*.kt"]),

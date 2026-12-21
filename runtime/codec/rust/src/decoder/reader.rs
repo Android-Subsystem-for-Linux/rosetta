@@ -18,7 +18,10 @@ type AhbIdentityKey = (usize, Option<u64>, u32, u32, u32);
 
 struct SlotIdentityTable {
     next_buf_id: u64,
-    by_ahb: HashMap<AhbIdentityKey, u64>,
+    /// Maps `(ahb_ptr, api31_id, w, h, fmt)` to `(buf_id, pinned_ahb_for_api29_30)`.
+    /// Retaining `OwnedAhb` when `ahb.id()` is `None` prevents the OS allocator from recycling
+    /// the same `AHardwareBuffer*` address to a different buffer on API 29-30 (pointer ABA).
+    by_ahb: HashMap<AhbIdentityKey, (u64, Option<OwnedAhb>)>,
 }
 
 /// Decoder output `AImageReader` backed by [`MediaImageReader`].
@@ -93,12 +96,13 @@ impl DecoderImageReader {
         );
         let buf_id = {
             let mut tbl = self.slot_ids.lock_unpoison();
-            if let Some(&existing) = tbl.by_ahb.get(&key) {
+            if let Some(&(existing, _)) = tbl.by_ahb.get(&key) {
                 existing
             } else {
                 let id = tbl.next_buf_id;
                 tbl.next_buf_id += 1;
-                tbl.by_ahb.insert(key, id);
+                let pinned = key.1.is_none().then(|| ahb.clone());
+                tbl.by_ahb.insert(key, (id, pinned));
                 id
             }
         };
@@ -112,7 +116,7 @@ impl DecoderImageReader {
             .lock_unpoison()
             .by_ahb
             .values()
-            .copied()
+            .map(|&(id, _)| id)
             .collect()
     }
 }

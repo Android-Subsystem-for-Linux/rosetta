@@ -5,7 +5,10 @@ use crate::{
     driver::{CapturePinGuard, CpuSurface, Driver, DriverState, SurfState, Surface, get_driver},
     encode_params::align_even,
     picture::{DEFAULT_SYNC_TIMEOUT, sync_surface},
-    pixel::{PlaneRegion, copy_nv12_region, copy_packed32_region},
+    pixel::{
+        CodedReadbackLayout, PlaneRegion, copy_coded_semiplanar_readback, copy_nv12_region,
+        copy_packed32_region,
+    },
     surface::va_or_drm_fourcc_to_v4l2,
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
@@ -102,36 +105,30 @@ fn copy_readback_planes(
     rect: (u32, u32, u32, u32),
     img_dims: (u32, u32),
 ) {
-    let (ux, uy, width, height) = rect;
-    let (img_w, img_h) = img_dims;
-    let copy_w = width.min(img_w).min(f.width.saturating_sub(ux));
-    let copy_h = height.min(img_h).min(f.height.saturating_sub(uy));
     let bpp = if f.fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
         2usize
     } else {
         1usize
     };
-    let dst_pitch = (img_w as usize) * bpp;
-    let row_bytes = (copy_w as usize) * bpp;
-    let x_bytes = (ux as usize) * bpp;
-    let uv_x_bytes = ((ux & !1) as usize) * bpp;
-
-    for r in 0..(copy_h as usize) {
-        let s_off = (uy as usize + r) * (f.stride_y as usize) + x_bytes;
-        let d_off = r * dst_pitch;
-        if s_off + row_bytes <= src.len() && d_off + row_bytes <= dst.len() {
-            dst[d_off..d_off + row_bytes].copy_from_slice(&src[s_off..s_off + row_bytes]);
-        }
-    }
-    let dst_uv_base = dst_pitch * (img_h as usize);
-    let src_uv_base = f.uv_offset as usize;
-    for r in 0..((copy_h / 2) as usize) {
-        let s_off = src_uv_base + ((uy / 2) as usize + r) * (f.stride_uv as usize) + uv_x_bytes;
-        let d_off = dst_uv_base + r * dst_pitch;
-        if s_off + row_bytes <= src.len() && d_off + row_bytes <= dst.len() {
-            dst[d_off..d_off + row_bytes].copy_from_slice(&src[s_off..s_off + row_bytes]);
-        }
-    }
+    copy_coded_semiplanar_readback(
+        src,
+        dst,
+        CodedReadbackLayout {
+            width: f.width,
+            height: f.height,
+            offset_y: f.offset_y,
+            stride_y: f.stride_y,
+            stride_uv: f.stride_uv,
+            uv_offset: f.uv_offset,
+            crop_x: f.crop_x,
+            crop_y: f.crop_y,
+            crop_w: f.crop_w,
+            crop_h: f.crop_h,
+            bpp,
+        },
+        rect,
+        img_dims,
+    );
 }
 
 fn try_get_cpu_uploaded_image(

@@ -1,6 +1,7 @@
 //! VA-API surface creation, DRM PRIME / DRM PRIME 2 external dma-buf import, and teardown.
 
 use crate::{
+    caps::DriverCaps,
     driver::{ExternalSurface, SurfState, Surface, get_driver},
     sys,
 };
@@ -59,10 +60,46 @@ fn dup_external_fd(raw_fd: c_int) -> Result<OwnedFd, sys::VAStatus> {
         .map_err(|_| sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus)
 }
 
+fn default_stride_y(v4l2_fourcc: u32, width: u32) -> u32 {
+    if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_NV12 {
+        width
+    } else if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
+        width.saturating_mul(2)
+    } else {
+        width.saturating_mul(4)
+    }
+}
+
+fn default_stride_uv(v4l2_fourcc: u32, width: u32, stride_y: u32) -> u32 {
+    if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_NV12 {
+        stride_y.max(width.div_ceil(2).saturating_mul(2))
+    } else if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
+        stride_y.max(width.div_ceil(2).saturating_mul(4))
+    } else {
+        0
+    }
+}
+
+fn validate_external_fourcc(v4l2_fourcc: u32, caps: &DriverCaps) -> bool {
+    match v4l2_fourcc {
+        f if f == sys::ASL_V4L2_PIX_FMT_NV12 => true,
+        f if f == sys::ASL_V4L2_PIX_FMT_P010 => caps.dec.has_p010,
+        f if f == sys::ASL_V4L2_PIX_FMT_ABGR32 => caps.enc.inputs.abgr32 || !caps.enc.any(),
+        f if f == sys::ASL_V4L2_PIX_FMT_XBGR32 => caps.enc.inputs.xbgr32 || !caps.enc.any(),
+        f if f == sys::ASL_V4L2_PIX_FMT_ARGB32 => caps.enc.inputs.argb32 || !caps.enc.any(),
+        f if f == sys::ASL_V4L2_PIX_FMT_XRGB32 => caps.enc.inputs.xrgb32 || !caps.enc.any(),
+        f if f == sys::ASL_V4L2_PIX_FMT_RGBA32 => caps.enc.inputs.rgba32,
+        f if f == sys::ASL_V4L2_PIX_FMT_RGBX32 => caps.enc.inputs.rgbx32,
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_external_size(
     fd: &OwnedFd,
     declared_size: u32,
     v4l2_fourcc: u32,
+    offset_y: u32,
     stride_y: u32,
     height: u32,
     uv_offset: u32,
@@ -81,12 +118,12 @@ fn resolve_external_size(
         let uv_base = if uv_offset > 0 {
             uv_offset
         } else {
-            stride_y.saturating_mul(height)
+            offset_y.saturating_add(stride_y.saturating_mul(height))
         };
         let uv_pitch = if stride_uv > 0 { stride_uv } else { stride_y };
         uv_base.saturating_add(uv_pitch.saturating_mul(height.div_ceil(2)))
     } else {
-        stride_y.saturating_mul(height)
+        offset_y.saturating_add(stride_y.saturating_mul(height))
     }
 }
 
@@ -95,6 +132,7 @@ fn import_drm_prime2(
     req_w: u32,
     req_h: u32,
     fallback_fourcc: u32,
+    caps: &DriverCaps,
 ) -> Result<ExternalSurface, sys::VAStatus> {
     if desc.num_objects == 0 || desc.num_objects > 4 || desc.num_layers == 0 || desc.num_layers > 4
     {
@@ -105,22 +143,27 @@ fn import_drm_prime2(
         return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
     }
     let obj = &desc.objects[obj_idx];
-    let fd = dup_external_fd(obj.fd)?;
     let (va_fourcc, v4l2_fourcc) = va_or_drm_fourcc_to_v4l2(desc.fourcc, desc.layers[0].drm_format)
         .or_else(|| va_or_drm_fourcc_to_v4l2(fallback_fourcc, 0))
         .ok_or(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus)?;
+    if !validate_external_fourcc(v4l2_fourcc, caps) {
+        return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus);
+    }
 
     let w = if desc.width > 0 { desc.width } else { req_w };
     let h = if desc.height > 0 { desc.height } else { req_h };
+    if w == 0 || h == 0 {
+        return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
+    }
     let offset_y = desc.layers[0].offset[0];
+    let min_stride_y = default_stride_y(v4l2_fourcc, w);
     let stride_y = if desc.layers[0].pitch[0] > 0 {
+        if desc.layers[0].pitch[0] < min_stride_y {
+            return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
+        }
         desc.layers[0].pitch[0]
-    } else if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_NV12 {
-        w
-    } else if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_P010 {
-        w.saturating_mul(2)
     } else {
-        w.saturating_mul(4)
+        min_stride_y
     };
     let (uv_offset, stride_uv) = if desc.num_layers >= 2 {
         if desc.layers[1].object_index[0] as usize != obj_idx {
@@ -134,19 +177,27 @@ fn import_drm_prime2(
         (desc.layers[0].offset[1], desc.layers[0].pitch[1])
     } else if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_NV12 || v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_P010
     {
-        (stride_y.saturating_mul(h), stride_y)
+        (
+            offset_y.saturating_add(stride_y.saturating_mul(h)),
+            default_stride_uv(v4l2_fourcc, w, stride_y),
+        )
     } else {
         (0, 0)
     };
+    let fd = dup_external_fd(obj.fd)?;
     let size = resolve_external_size(
         &fd,
         obj.size,
         v4l2_fourcc,
+        offset_y,
         stride_y,
         h,
         uv_offset,
         stride_uv,
     );
+    if offset_y >= size {
+        return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
+    }
     Ok(ExternalSurface {
         fd,
         width: w,
@@ -168,34 +219,53 @@ fn import_drm_prime_legacy(
     req_w: u32,
     req_h: u32,
     fallback_fourcc: u32,
+    caps: &DriverCaps,
 ) -> Result<ExternalSurface, sys::VAStatus> {
-    let fd = dup_external_fd(raw_fd)?;
     let (va_fourcc, v4l2_fourcc) = va_or_drm_fourcc_to_v4l2(ext.pixel_format, fallback_fourcc)
         .ok_or(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus)?;
+    if !validate_external_fourcc(v4l2_fourcc, caps) {
+        return Err(sys::VA_STATUS_ERROR_INVALID_IMAGE_FORMAT as sys::VAStatus);
+    }
     let w = if ext.width > 0 { ext.width } else { req_w };
     let h = if ext.height > 0 { ext.height } else { req_h };
+    if w == 0 || h == 0 {
+        return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
+    }
+    let offset_y = ext.offsets[0];
+    let min_stride_y = default_stride_y(v4l2_fourcc, w);
     let stride_y = if ext.pitches[0] > 0 {
+        if ext.pitches[0] < min_stride_y {
+            return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
+        }
         ext.pitches[0]
     } else {
-        w
+        min_stride_y
     };
     let (uv_offset, stride_uv) = if ext.num_planes >= 2 {
         (ext.offsets[1], ext.pitches[1])
     } else if v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_NV12 || v4l2_fourcc == sys::ASL_V4L2_PIX_FMT_P010
     {
-        (stride_y.saturating_mul(h), stride_y)
+        (
+            offset_y.saturating_add(stride_y.saturating_mul(h)),
+            default_stride_uv(v4l2_fourcc, w, stride_y),
+        )
     } else {
         (0, 0)
     };
+    let fd = dup_external_fd(raw_fd)?;
     let size = resolve_external_size(
         &fd,
         ext.data_size,
         v4l2_fourcc,
+        offset_y,
         stride_y,
         h,
         uv_offset,
         stride_uv,
     );
+    if offset_y >= size {
+        return Err(sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus);
+    }
     Ok(ExternalSurface {
         fd,
         width: w,
@@ -204,7 +274,7 @@ fn import_drm_prime_legacy(
         v4l2_fourcc,
         stride_y,
         stride_uv,
-        offset_y: ext.offsets[0],
+        offset_y,
         uv_offset,
         size,
         drm_modifier: 0,
@@ -265,6 +335,7 @@ fn build_surface_states(
     n: usize,
     width: u32,
     height: u32,
+    caps: &DriverCaps,
 ) -> Result<Vec<SurfState>, sys::VAStatus> {
     match parsed.mem_type {
         0 | sys::VA_SURFACE_ATTRIB_MEM_TYPE_VA => Ok(vec![SurfState::Idle { owner_ctx: None }; n]),
@@ -286,6 +357,7 @@ fn build_surface_states(
                     width,
                     height,
                     parsed.pixel_format,
+                    caps,
                 )?)));
             }
             Ok(imported)
@@ -309,6 +381,7 @@ fn build_surface_states(
                     width,
                     height,
                     parsed.pixel_format,
+                    caps,
                 )?)));
             }
             Ok(imported)
@@ -330,7 +403,7 @@ pub(crate) unsafe extern "C" fn va_create_surfaces2(
     if num_surfaces == 0 {
         return sys::VA_STATUS_SUCCESS as sys::VAStatus;
     }
-    if surfaces.is_null() {
+    if surfaces.is_null() || width == 0 || height == 0 {
         return sys::VA_STATUS_ERROR_INVALID_PARAMETER as sys::VAStatus;
     }
     let parsed = match parse_surface_attribs(attribs, num_attribs) {
@@ -342,7 +415,7 @@ pub(crate) unsafe extern "C" fn va_create_surfaces2(
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
     };
     let n = num_surfaces as usize;
-    let states = match build_surface_states(&parsed, n, width, height) {
+    let states = match build_surface_states(&parsed, n, width, height, &d.caps) {
         Ok(s) => s,
         Err(st) => return st,
     };

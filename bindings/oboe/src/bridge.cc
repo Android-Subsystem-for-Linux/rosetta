@@ -27,19 +27,22 @@ class CallbackAdapter final : public ::oboe::AudioStreamDataCallback,
   CallbackAdapter(SampleFormat format, ::rust::Box<OutputCallback> callback) noexcept
       : format_(format), callback_(std::move(callback)) {}
 
-  ::oboe::DataCallbackResult onAudioReady(::oboe::AudioStream* /*stream*/, void* audio_data,
+  ::oboe::DataCallbackResult onAudioReady(::oboe::AudioStream* stream, void* audio_data,
                                           int32_t num_frames) override {
+    const int32_t channels = stream != nullptr ? stream->getChannelCount() : 0;
     const size_t sample_count =
-        num_frames > 0 && audio_data != nullptr ? static_cast<size_t>(num_frames) * 2 : 0;
+        num_frames > 0 && channels > 0 && audio_data != nullptr
+            ? static_cast<size_t>(num_frames) * static_cast<size_t>(channels)
+            : 0;
     bool cont = false;
     if (format_ == SampleFormat::Float) {
       float empty = 0.0f;
       auto* ptr = sample_count > 0 ? static_cast<float*>(audio_data) : &empty;
-      cont = callback_->on_audio_ready_f32(::rust::Slice<float>(ptr, sample_count));
+      cont = callback_->on_audio_ready_f32(::rust::Slice<float>(ptr, sample_count), channels);
     } else {
       int16_t empty = 0;
       auto* ptr = sample_count > 0 ? static_cast<int16_t*>(audio_data) : &empty;
-      cont = callback_->on_audio_ready_i16(::rust::Slice<int16_t>(ptr, sample_count));
+      cont = callback_->on_audio_ready_i16(::rust::Slice<int16_t>(ptr, sample_count), channels);
     }
     return cont ? ::oboe::DataCallbackResult::Continue : ::oboe::DataCallbackResult::Stop;
   }
@@ -204,6 +207,7 @@ OpenOutcome open_output_stream(int32_t sample_rate, SampleFormat format, bool pr
   ::oboe::AudioStreamBuilder builder;
   builder.setDirection(::oboe::Direction::Output)
       ->setChannelCount(::oboe::ChannelCount::Stereo)
+      ->setChannelConversionAllowed(true)
       ->setFormat(format == SampleFormat::Float ? ::oboe::AudioFormat::Float
                                                 : ::oboe::AudioFormat::I16)
       ->setSampleRate(sample_rate)

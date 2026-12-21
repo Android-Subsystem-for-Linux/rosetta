@@ -49,7 +49,8 @@ fn out_of_order_timeline_points_preserve_monotonic_signaled_point() {
     let timeline = reg.lookup_id(id).expect("lookup");
 
     // Materialize point 2 with an unsignaled fence, then point 5 as already signaled.
-    // Querying point 5 must NOT advance signaled_point past the still-pending point 2.
+    // Querying point 5 must NOT report signaled or advance signaled_point past the still-pending
+    // point 2.
     let (fence_r, fence_w) = make_pipe_pair();
     timeline.signal_point(2, Some(fence_r));
     timeline.signal_point(5, None);
@@ -58,19 +59,48 @@ fn out_of_order_timeline_points_preserve_monotonic_signaled_point() {
     assert!(
         timeline
             .export_point_fd(5)
-            .expect("point 5 ready")
-            .is_none()
+            .expect("point 5 blocked by point 2")
+            .is_some()
     );
     assert_eq!(timeline.signaled_point(), 0);
 
-    // Once point 2's fence signals, signaled_point advances through 5.
+    // Once point 2's fence signals, point 5 becomes signaled and signaled_point advances through 5.
     assert_eq!(rustix::io::write(&fence_w, &[1u8]).expect("write fence"), 1);
     assert!(
         timeline
-            .export_point_fd(2)
-            .expect("point 2 ready")
+            .export_point_fd(5)
+            .expect("point 5 ready after point 2")
             .is_none()
     );
+    assert_eq!(timeline.signaled_point(), 5);
+    reg.remove(id);
+}
+
+#[test]
+fn timeline_point_waits_for_both_earlier_and_target_unsignaled_fences() {
+    let reg = SyncobjRegistry::new();
+    let (id, _carrier_fd, _notify_fd) = reg.create(false).expect("create");
+    let timeline = reg.lookup_id(id).expect("lookup");
+
+    let (r2, w2) = make_pipe_pair();
+    let (r5, w5) = make_pipe_pair();
+    timeline.signal_point(2, Some(r2));
+    timeline.signal_point(5, Some(r5));
+    assert!(timeline.export_point_fd(5).expect("blocked").is_some());
+
+    // Point 5 signaling before point 2 must still keep point 5 unsignaled.
+    assert_eq!(rustix::io::write(&w5, &[1u8]).expect("write 5"), 1);
+    assert!(
+        timeline
+            .export_point_fd(5)
+            .expect("still blocked by 2")
+            .is_some()
+    );
+    assert_eq!(timeline.signaled_point(), 0);
+
+    // Once point 2 also signals, point 5 completes and signaled_point advances to 5.
+    assert_eq!(rustix::io::write(&w2, &[1u8]).expect("write 2"), 1);
+    assert!(timeline.export_point_fd(5).expect("now ready").is_none());
     assert_eq!(timeline.signaled_point(), 5);
     reg.remove(id);
 }

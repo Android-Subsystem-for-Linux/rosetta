@@ -13,7 +13,7 @@ use crate::sync_fence::poll_fd_deadline;
 pub const AHB_SIDE_MAGIC: u32 = 0x4148_4250;
 
 /// Exact byte length of an [`AhbSideHeader`] on the `SOCK_STREAM` side channel.
-pub const SIDE_HEADER_LEN: usize = 40;
+pub const SIDE_HEADER_LEN: usize = 48;
 
 /// Maximum byte length of a serialized [`AhbCtrlMsg`] on the `SOCK_SEQPACKET` control channel.
 pub const MAX_CTRL_MSG_LEN: usize = 64;
@@ -26,12 +26,14 @@ const CTRL_TAG_UNREGISTER: u32 = 2;
 const REPLY_TAG_RELEASE: u32 = 1;
 const FLAG_HAS_FENCE: u32 = 1 << 0;
 
-/// Fixed 40-byte header written immediately before `transport.send_handle(side_fd, &handle)`.
+/// Fixed 48-byte header written immediately before `transport.send_handle(side_fd, &handle)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AhbSideHeader {
     pub magic: u32,
     pub pool_id: u64,
     pub buf_id: u64,
+    /// Per-peer monotonic registration epoch distinguishing re-registrations of `(pool_id, buf_id)`.
+    pub reg_seq: u64,
     pub width: u32,
     pub height: u32,
     pub format: u32,
@@ -44,30 +46,24 @@ impl AhbSideHeader {
         out[0..4].copy_from_slice(&self.magic.to_le_bytes());
         out[4..12].copy_from_slice(&self.pool_id.to_le_bytes());
         out[12..20].copy_from_slice(&self.buf_id.to_le_bytes());
-        out[20..24].copy_from_slice(&self.width.to_le_bytes());
-        out[24..28].copy_from_slice(&self.height.to_le_bytes());
-        out[28..32].copy_from_slice(&self.format.to_le_bytes());
-        out[32..40].copy_from_slice(&self.usage.to_le_bytes());
+        out[20..28].copy_from_slice(&self.reg_seq.to_le_bytes());
+        out[28..32].copy_from_slice(&self.width.to_le_bytes());
+        out[32..36].copy_from_slice(&self.height.to_le_bytes());
+        out[36..40].copy_from_slice(&self.format.to_le_bytes());
+        out[40..48].copy_from_slice(&self.usage.to_le_bytes());
         out
     }
 
     pub fn decode(bytes: &[u8; SIDE_HEADER_LEN]) -> Self {
         Self {
             magic: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-            pool_id: u64::from_le_bytes([
-                bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11],
-            ]),
-            buf_id: u64::from_le_bytes([
-                bytes[12], bytes[13], bytes[14], bytes[15], bytes[16], bytes[17], bytes[18],
-                bytes[19],
-            ]),
-            width: u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
-            height: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
-            format: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
-            usage: u64::from_le_bytes([
-                bytes[32], bytes[33], bytes[34], bytes[35], bytes[36], bytes[37], bytes[38],
-                bytes[39],
-            ]),
+            pool_id: read_u64_le(&bytes[4..12]),
+            buf_id: read_u64_le(&bytes[12..20]),
+            reg_seq: read_u64_le(&bytes[20..28]),
+            width: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
+            height: u32::from_le_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]),
+            format: u32::from_le_bytes([bytes[36], bytes[37], bytes[38], bytes[39]]),
+            usage: read_u64_le(&bytes[40..48]),
         }
     }
 }
@@ -78,6 +74,7 @@ pub enum AhbCtrlMsg {
     Frame {
         pool_id: u64,
         buf_id: u64,
+        reg_seq: u64,
         generation: u64,
         crop: [i32; 4],
         dataspace: i32,
@@ -86,6 +83,7 @@ pub enum AhbCtrlMsg {
     Unregister {
         pool_id: u64,
         buf_id: u64,
+        reg_seq: u64,
     },
 }
 
@@ -95,6 +93,7 @@ impl AhbCtrlMsg {
             Self::Frame {
                 pool_id,
                 buf_id,
+                reg_seq,
                 generation,
                 crop,
                 dataspace,
@@ -105,20 +104,26 @@ impl AhbCtrlMsg {
                 out[4..8].copy_from_slice(&flags.to_le_bytes());
                 out[8..16].copy_from_slice(&pool_id.to_le_bytes());
                 out[16..24].copy_from_slice(&buf_id.to_le_bytes());
-                out[24..32].copy_from_slice(&generation.to_le_bytes());
-                out[32..36].copy_from_slice(&crop[0].to_le_bytes());
-                out[36..40].copy_from_slice(&crop[1].to_le_bytes());
-                out[40..44].copy_from_slice(&crop[2].to_le_bytes());
-                out[44..48].copy_from_slice(&crop[3].to_le_bytes());
-                out[48..52].copy_from_slice(&dataspace.to_le_bytes());
-                52
+                out[24..32].copy_from_slice(&reg_seq.to_le_bytes());
+                out[32..40].copy_from_slice(&generation.to_le_bytes());
+                out[40..44].copy_from_slice(&crop[0].to_le_bytes());
+                out[44..48].copy_from_slice(&crop[1].to_le_bytes());
+                out[48..52].copy_from_slice(&crop[2].to_le_bytes());
+                out[52..56].copy_from_slice(&crop[3].to_le_bytes());
+                out[56..60].copy_from_slice(&dataspace.to_le_bytes());
+                60
             }
-            Self::Unregister { pool_id, buf_id } => {
+            Self::Unregister {
+                pool_id,
+                buf_id,
+                reg_seq,
+            } => {
                 out[0..4].copy_from_slice(&CTRL_TAG_UNREGISTER.to_le_bytes());
                 out[4..8].copy_from_slice(&0u32.to_le_bytes());
                 out[8..16].copy_from_slice(&pool_id.to_le_bytes());
                 out[16..24].copy_from_slice(&buf_id.to_le_bytes());
-                24
+                out[24..32].copy_from_slice(&reg_seq.to_le_bytes());
+                32
             }
         }
     }
@@ -133,7 +138,7 @@ impl AhbCtrlMsg {
         let tag = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         match tag {
             CTRL_TAG_FRAME => {
-                if bytes.len() != 52 {
+                if bytes.len() != 60 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("invalid AHB Frame msg size {}", bytes.len()),
@@ -143,19 +148,20 @@ impl AhbCtrlMsg {
                 Ok(Self::Frame {
                     pool_id: read_u64_le(&bytes[8..16]),
                     buf_id: read_u64_le(&bytes[16..24]),
-                    generation: read_u64_le(&bytes[24..32]),
+                    reg_seq: read_u64_le(&bytes[24..32]),
+                    generation: read_u64_le(&bytes[32..40]),
                     crop: [
-                        read_i32_le(&bytes[32..36]),
-                        read_i32_le(&bytes[36..40]),
                         read_i32_le(&bytes[40..44]),
                         read_i32_le(&bytes[44..48]),
+                        read_i32_le(&bytes[48..52]),
+                        read_i32_le(&bytes[52..56]),
                     ],
-                    dataspace: read_i32_le(&bytes[48..52]),
+                    dataspace: read_i32_le(&bytes[56..60]),
                     has_acquire_fence: (flags & FLAG_HAS_FENCE) != 0,
                 })
             }
             CTRL_TAG_UNREGISTER => {
-                if bytes.len() != 24 {
+                if bytes.len() != 32 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("invalid AHB Unregister msg size {}", bytes.len()),
@@ -164,6 +170,7 @@ impl AhbCtrlMsg {
                 Ok(Self::Unregister {
                     pool_id: read_u64_le(&bytes[8..16]),
                     buf_id: read_u64_le(&bytes[16..24]),
+                    reg_seq: read_u64_le(&bytes[24..32]),
                 })
             }
             other => Err(io::Error::new(

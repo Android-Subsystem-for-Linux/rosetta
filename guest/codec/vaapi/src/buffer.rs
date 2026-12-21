@@ -2,9 +2,14 @@
 
 use crate::{
     driver::{Buffer, CodedBuffer, get_driver},
+    encode,
+    picture::DEFAULT_SYNC_TIMEOUT,
     sys,
 };
-use std::ffi::{c_uint, c_void};
+use std::{
+    ffi::{c_uint, c_void},
+    time::Duration,
+};
 
 const MAX_VA_BUFFER_BYTES: usize = 256 * 1024 * 1024;
 
@@ -97,6 +102,19 @@ pub(crate) unsafe extern "C" fn va_map_buffer(
     let Some(d) = (unsafe { get_driver(ctx) }) else {
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
     };
+    let is_coded = {
+        let st = d.lock_state();
+        let Some(b) = st.buffers.get(&buf_id) else {
+            return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
+        };
+        b.buf_type == sys::VAEncCodedBufferType
+    };
+    if is_coded {
+        let sync_st = encode::sync_coded_buffer(d, buf_id, Some(DEFAULT_SYNC_TIMEOUT));
+        if sync_st != sys::VA_STATUS_SUCCESS as sys::VAStatus {
+            return sync_st;
+        }
+    }
     let mut st = d.lock_state();
     let Some(b) = st.buffers.get_mut(&buf_id) else {
         return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
@@ -122,17 +140,24 @@ pub(crate) unsafe extern "C" fn va_unmap_buffer(
 pub(crate) unsafe extern "C" fn va_sync_buffer(
     ctx: sys::VADriverContextP,
     buf_id: sys::VABufferID,
-    _timeout_ns: u64,
+    timeout_ns: u64,
 ) -> sys::VAStatus {
     // SAFETY: Caller passes `ctx` from libva; `get_driver` guards null/post-terminate contexts.
     let Some(d) = (unsafe { get_driver(ctx) }) else {
         return sys::VA_STATUS_ERROR_INVALID_CONTEXT as sys::VAStatus;
     };
-    if d.lock_state().buffers.contains_key(&buf_id) {
-        sys::VA_STATUS_SUCCESS as sys::VAStatus
-    } else {
-        sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus
+    let is_coded = {
+        let st = d.lock_state();
+        let Some(b) = st.buffers.get(&buf_id) else {
+            return sys::VA_STATUS_ERROR_INVALID_BUFFER as sys::VAStatus;
+        };
+        b.buf_type == sys::VAEncCodedBufferType
+    };
+    if is_coded {
+        let budget = (timeout_ns != u64::MAX).then(|| Duration::from_nanos(timeout_ns));
+        return encode::sync_coded_buffer(d, buf_id, budget);
     }
+    sys::VA_STATUS_SUCCESS as sys::VAStatus
 }
 
 pub(crate) unsafe extern "C" fn va_destroy_buffer(

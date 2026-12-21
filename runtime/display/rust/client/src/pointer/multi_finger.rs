@@ -151,6 +151,11 @@ impl PointerEngine {
     }
 
     pub(super) fn handle_secondary_up(&mut self, points: &[TouchPoint], action_index: usize) {
+        if self.phase == Phase::ThreePending {
+            self.three_finger
+                .on_pointer_up(points.len().saturating_sub(1));
+            return;
+        }
         if matches!(self.phase, Phase::TwoScrolling | Phase::TwoZooming) {
             if points.len().saturating_sub(1) < 2 {
                 self.phase = Phase::WaitAllUp;

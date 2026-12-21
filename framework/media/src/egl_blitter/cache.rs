@@ -39,6 +39,9 @@ struct CachedExternalImage {
     egl_image: EglImageKhr,
     gl_tex: c_uint,
     last_seq: u64,
+    /// Retains a `+1` ref on API 29-30 (`AHardwareBuffer_getId` unavailable) so the cached
+    /// `AHardwareBuffer*` address cannot be freed and reused by a different buffer (pointer ABA).
+    _pinned_ahb: Option<OwnedAhb>,
 }
 
 struct CachedFboTarget {
@@ -46,6 +49,7 @@ struct CachedFboTarget {
     gl_tex: c_uint,
     fbo: c_uint,
     last_seq: u64,
+    _pinned_ahb: Option<OwnedAhb>,
 }
 
 #[derive(Default)]
@@ -160,6 +164,7 @@ impl BlitterCache {
                 egl_image,
                 gl_tex,
                 last_seq: seq,
+                _pinned_ahb: key.id.is_none().then(|| ahb.clone()),
             },
         );
         Ok(gl_tex)
@@ -196,6 +201,7 @@ impl BlitterCache {
                 gl_tex,
                 fbo,
                 last_seq: seq,
+                _pinned_ahb: key.id.is_none().then(|| ahb.clone()),
             },
         );
         Ok(fbo)

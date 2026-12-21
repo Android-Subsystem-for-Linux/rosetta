@@ -67,7 +67,7 @@ export default class AslBridgeExtension extends Extension {
             if (this._suppressingHostSync)
                 return;
             St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
-                if (!text || text === this._lastHostText)
+                if (!this._proxy || !text || text === this._lastHostText)
                     return;
                 const bytes = new TextEncoder().encode(text);
                 this._proxy.ReportClipboardRemote('text/plain;charset=utf-8', bytes);
@@ -77,14 +77,15 @@ export default class AslBridgeExtension extends Extension {
         // Suppress GNOME's built-in on-screen keyboard and forward explicit show requests to host.
         this._origKeyboardOpen = Main.keyboard.open;
         Main.keyboard.open = () => {
-            this._proxy.ReportManualImeToggleRemote(true);
+            if (this._proxy)
+                this._proxy.ReportManualImeToggleRemote(true);
         };
 
         this._lastStageWidth = 0;
         this._lastStageHeight = 0;
         this._reportStageSize();
         this._nameOwnerId = this._proxy.connect('notify::g-name-owner', () => {
-            if (this._proxy.g_name_owner) {
+            if (this._proxy && this._proxy.g_name_owner) {
                 this._lastStageWidth = 0;
                 this._lastStageHeight = 0;
                 this._reportStageSize();

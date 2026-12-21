@@ -433,9 +433,11 @@ mod android_server {
                 .is_err()
             {
                 warn!("CodecServer P2P D-Bus shutdown timed out");
-                self.shared.bridge.close();
             }
 
+            // Keep `bridge` open while draining active decoders so `VideoDecoderHost` stops and
+            // releases `MediaCodec` + `Surface` and every `AImageReader` closes cleanly BEFORE
+            // `bridge.close()` tears down the Kotlin command loop.
             let active_decoders: Vec<Arc<DecoderInstance>> = self
                 .shared
                 .decoders
@@ -456,6 +458,7 @@ mod android_server {
                 .await;
                 inst.release_all_captures();
                 inst.unregister_pool_buffers(&self.shared.ahb_broker);
+                drop(inst);
             }
 
             let active_encoders: Vec<Arc<EncoderInstance>> = self

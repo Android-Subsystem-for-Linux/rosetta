@@ -295,6 +295,22 @@ impl ImeEngine {
         out
     }
 
+    /// Reconciles a batch-level sentinel reset request against the final buffer state after all
+    /// queued snapshots in a single `drain_text_input` batch have been diffed. If a subsequent
+    /// snapshot in the same batch inserted fresh text within the idle cap or began a composition,
+    /// cancels the deferred soft reset so `push_sentinel_state` does not wipe freshly typed text.
+    pub fn finalize_batch_reset(&mut self, reset_requested: bool) -> bool {
+        if !reset_requested {
+            return false;
+        }
+        let still_needs_reset = self.last_preedit.is_empty()
+            && (self.committed.is_empty() || self.committed.len() > MAX_IDLE_BUFFER_BYTES);
+        if !still_needs_reset && self.sentinel_reset == SentinelReset::Soft {
+            self.sentinel_reset = SentinelReset::None;
+        }
+        still_needs_reset
+    }
+
     /// Clears any active preedit when the soft keyboard hides or receives an explicit Enter action.
     pub fn clear_preedit_packet(&mut self) -> Option<Vec<u8>> {
         if self.last_preedit.is_empty() {

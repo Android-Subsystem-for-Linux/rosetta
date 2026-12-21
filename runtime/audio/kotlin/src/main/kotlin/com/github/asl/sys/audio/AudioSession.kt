@@ -49,10 +49,83 @@ internal class AudioSession private constructor(
     private sealed interface CaptureEvent {
         data class Demand(val active: Boolean) : CaptureEvent
 
-        data class Revoked(val token: Any) : CaptureEvent
+        data class Revoked(val token: CaptureLeaseToken) : CaptureEvent
     }
 
-    private class ActiveCaptureLease(val token: Any, val lease: ForegroundLease)
+    internal class CaptureLeaseToken {
+        val revoked = AtomicBoolean(false)
+    }
+
+    /**
+     * Serializes microphone FGS lease authorization against asynchronous [onRevoked] callbacks so
+     * an in-flight lease acquisition can never overwrite a concurrent revocation back to `true`.
+     */
+    internal class CaptureAuthGate(private val applyAuthorized: (Boolean) -> Unit) {
+        private val lock = Any()
+        private var activeToken: CaptureLeaseToken? = null
+
+        fun onRevoked(token: CaptureLeaseToken) {
+            synchronized(lock) {
+                token.revoked.set(true)
+                if (activeToken === token || activeToken == null) {
+                    activeToken = null
+                    applyAuthorized(false)
+                }
+            }
+        }
+
+        fun tryAuthorize(token: CaptureLeaseToken, stillDemanded: () -> Boolean): Boolean =
+            synchronized(lock) {
+                if (token.revoked.get() || !stillDemanded()) {
+                    if (token.revoked.get() && activeToken == null) {
+                        applyAuthorized(false)
+                    }
+                    false
+                } else {
+                    activeToken = token
+                    applyAuthorized(true)
+                    true
+                }
+            }
+
+        fun reaffirmIfActive(token: CaptureLeaseToken): Boolean = synchronized(lock) {
+            if (activeToken === token && !token.revoked.get()) {
+                applyAuthorized(true)
+                true
+            } else {
+                false
+            }
+        }
+
+        fun onActorRevoked(token: CaptureLeaseToken) {
+            synchronized(lock) {
+                token.revoked.set(true)
+                if (activeToken === token) {
+                    activeToken = null
+                    applyAuthorized(false)
+                }
+            }
+        }
+
+        fun clearActive(token: CaptureLeaseToken) {
+            synchronized(lock) {
+                if (activeToken === token) {
+                    activeToken = null
+                }
+            }
+        }
+
+        fun setDirect(authorized: Boolean) {
+            synchronized(lock) {
+                if (!authorized) {
+                    activeToken = null
+                }
+                applyAuthorized(authorized)
+            }
+        }
+    }
+
+    private class ActiveCaptureLease(val token: CaptureLeaseToken, val lease: ForegroundLease)
 
     private val scope = CoroutineScope(
         environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
@@ -125,8 +198,7 @@ internal class AudioSession private constructor(
 
     private suspend fun runCaptureActor() {
         var activeLease: ActiveCaptureLease? = null
-
-        fun applyAuthorized(authorized: Boolean) {
+        val authGate = CaptureAuthGate { authorized ->
             try {
                 server.setCaptureAuthorized(authorized)
             } catch (error: Exception) {
@@ -141,19 +213,23 @@ internal class AudioSession private constructor(
                         if (activeLease?.token === event.token) {
                             activeLease = null
                         }
+                        authGate.onActorRevoked(event.token)
                     }
 
                     is CaptureEvent.Demand -> handleCaptureDemand(
                         active = event.active,
                         currentLease = activeLease,
                         setLease = { activeLease = it },
-                        applyAuthorized = ::applyAuthorized,
+                        authGate = authGate,
                     )
                 }
             }
         } finally {
             withContext(NonCancellable) {
-                activeLease?.lease?.release()
+                activeLease?.let {
+                    authGate.clearActive(it.token)
+                    it.lease.release()
+                }
             }
         }
     }
@@ -162,11 +238,12 @@ internal class AudioSession private constructor(
         active: Boolean,
         currentLease: ActiveCaptureLease?,
         setLease: (ActiveCaptureLease?) -> Unit,
-        applyAuthorized: (Boolean) -> Unit,
+        authGate: CaptureAuthGate,
     ) {
         if (!active) {
             if (!captureDemandActive.get() && currentLease != null) {
                 setLease(null)
+                authGate.clearActive(currentLease.token)
                 currentLease.lease.release()
             }
             return
@@ -175,43 +252,41 @@ internal class AudioSession private constructor(
         if (!hasRecordPermission()) {
             if (currentLease != null) {
                 setLease(null)
+                authGate.clearActive(currentLease.token)
                 currentLease.lease.release()
             }
-            applyAuthorized(false)
+            authGate.setDirect(false)
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            applyAuthorized(true)
+            authGate.setDirect(true)
             return
         }
         if (currentLease != null) {
-            applyAuthorized(true)
-            return
+            if (authGate.reaffirmIfActive(currentLease.token)) {
+                return
+            }
+            setLease(null)
+            currentLease.lease.release()
         }
-        val token = Any()
-        val revoked = AtomicBoolean(false)
+        val token = CaptureLeaseToken()
         val lease = environment.acquireForegroundService(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
             onRevoked = {
-                revoked.set(true)
-                applyAuthorized(false)
+                authGate.onRevoked(token)
                 captureEvents.trySend(CaptureEvent.Revoked(token))
             },
         )
         if (lease == null) {
             Log.w(AudioTrade.TAG, "Microphone foreground service lease denied")
-            applyAuthorized(false)
+            authGate.setDirect(false)
             return
         }
-        if (revoked.get() || !captureDemandActive.get()) {
+        if (!authGate.tryAuthorize(token) { captureDemandActive.get() }) {
             lease.release()
-            if (revoked.get()) {
-                applyAuthorized(false)
-            }
             return
         }
         setLease(ActiveCaptureLease(token, lease))
-        applyAuthorized(true)
     }
 
     private suspend fun handleDemand(

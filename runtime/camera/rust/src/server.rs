@@ -76,6 +76,9 @@ pub struct ClientStartParams {
 }
 
 struct ActiveStreamEntry<T: AhbTransport> {
+    width: u32,
+    height: u32,
+    confirmed_gen: u64,
     hw_handle: Option<Box<dyn HwStreamHandle>>,
     subscribers: HashMap<u64, Arc<ClientStream<T>>>,
 }
@@ -87,6 +90,8 @@ pub(crate) struct ServerShared<T: AhbTransport> {
     lease_tracker: Arc<HwLeaseTracker<T>>,
     hw_factory: Arc<dyn HwStreamFactory<T>>,
     next_client_id: AtomicU64,
+    next_stream_gen: AtomicU64,
+    confirmed_stream_gen: AtomicU64,
     active_streams: AtomicU32,
     lifecycle_lock: AsyncMutex<()>,
     streams: Mutex<HashMap<StreamKey, ActiveStreamEntry<T>>>,
@@ -158,6 +163,21 @@ impl<T: AhbTransport> ServerShared<T> {
         {
             let mut streams = lock_unpoison(&self.streams);
             if let Some(entry) = streams.get_mut(&key) {
+                if params.mode == CAM_STREAM_MODE_HW_AHB
+                    && (entry.width != params.width || entry.height != params.height)
+                {
+                    return Err(errno_with_msg(
+                        Errno::EBUSY,
+                        format!(
+                            "camera {} HW stream active at {}x{} (requested {}x{})",
+                            params.camera_index,
+                            entry.width,
+                            entry.height,
+                            params.width,
+                            params.height
+                        ),
+                    ));
+                }
                 entry.subscribers.insert(client_id, Arc::clone(&client));
                 return Ok(client);
             }
@@ -170,6 +190,9 @@ impl<T: AhbTransport> ServerShared<T> {
         lock_unpoison(&self.streams).insert(
             key,
             ActiveStreamEntry {
+                width: params.width,
+                height: params.height,
+                confirmed_gen: 0,
                 hw_handle,
                 subscribers: HashMap::new(),
             },
@@ -186,13 +209,21 @@ impl<T: AhbTransport> ServerShared<T> {
             )
             .await
         {
-            let _ = lock_unpoison(&self.streams).remove(&key);
+            // Drop the removed `ActiveStreamEntry` strictly OUTSIDE `self.streams` lock:
+            // `AndroidHwStream::drop` joins `asl-cam-gl-*`, which may call `dispatch_hw_frame`
+            // and acquire `self.streams`.
+            let removed = lock_unpoison(&self.streams).remove(&key);
+            drop(removed);
             return Err(err.into_dbus_error());
         }
 
         let new_count = {
             let mut streams = lock_unpoison(&self.streams);
             if let Some(entry) = streams.get_mut(&key) {
+                let stream_gen = self.next_stream_gen.fetch_add(1, Ordering::Relaxed);
+                entry.confirmed_gen = stream_gen;
+                self.confirmed_stream_gen
+                    .store(stream_gen, Ordering::Release);
                 entry.subscribers.insert(client_id, Arc::clone(&client));
             }
             streams.len() as u32
@@ -290,6 +321,36 @@ impl<T: AhbTransport> ServerShared<T> {
         for sub in targets {
             sub.send_error(error_name.clone());
         }
+    }
+
+    async fn force_stop_streams_up_to(&self, max_gen: u64, error: Option<CameraError>) {
+        let _guard = self.lifecycle_lock.lock().await;
+        let (drained, remaining) = {
+            let mut streams = lock_unpoison(&self.streams);
+            let keys: Vec<StreamKey> = streams
+                .iter()
+                .filter(|(_, entry)| entry.confirmed_gen > 0 && entry.confirmed_gen <= max_gen)
+                .map(|(&key, _)| key)
+                .collect();
+            let mut drained = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(entry) = streams.remove(&key) {
+                    drained.push(entry);
+                }
+            }
+            (drained, streams.len() as u32)
+        };
+        let error_name = error.map(|err| err.into_dbus_error().error_name().to_owned());
+        for entry in drained {
+            for sub in entry.subscribers.values() {
+                sub.clear_state();
+                if let Some(ref name) = error_name {
+                    sub.send_error(name.clone());
+                }
+            }
+            drop(entry);
+        }
+        self.update_active_count(remaining);
     }
 
     fn validate_start_params(
@@ -395,6 +456,8 @@ impl<T: AhbTransport> CameraServer<T> {
             lease_tracker,
             hw_factory,
             next_client_id: AtomicU64::new(1),
+            next_stream_gen: AtomicU64::new(1),
+            confirmed_stream_gen: AtomicU64::new(0),
             active_streams: AtomicU32::new(0),
             lifecycle_lock: AsyncMutex::new(()),
             streams: Mutex::new(HashMap::new()),
@@ -429,6 +492,20 @@ impl<T: AhbTransport> CameraServer<T> {
 
     pub fn report_stream_error(&self, camera_index: u32, mode: u32, error: CameraError) {
         self.shared.report_stream_error(camera_index, mode, error);
+    }
+
+    pub fn current_stream_generation(&self) -> u64 {
+        self.shared.confirmed_stream_gen.load(Ordering::Acquire)
+    }
+
+    pub async fn force_stop_streams_up_to(&self, max_gen: u64, error: Option<CameraError>) {
+        self.shared.force_stop_streams_up_to(max_gen, error).await;
+    }
+
+    pub async fn force_stop_all_streams(&self, error: CameraError) {
+        self.shared
+            .force_stop_streams_up_to(u64::MAX, Some(error))
+            .await;
     }
 
     pub fn active_stream_count(&self) -> u32 {

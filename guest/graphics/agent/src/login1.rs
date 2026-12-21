@@ -6,9 +6,36 @@
 //! `TakeControl`/`TakeDevice` over system D-Bus strictly allowlisted to DRM (226) and evdev (13).
 
 use std::fs;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+
+/// Creates a live `org.freedesktop.login1.Manager.Inhibit` lock file descriptor whose peer end
+/// stays open inside a lightweight background task until the caller closes its descriptor.
+/// Avoids immediate `POLLHUP`/EOF on the returned descriptor while preventing FD leaks.
+pub(crate) fn open_inhibit_lock_fd() -> io::Result<OwnedFd> {
+    let (client_end, server_end) = StdUnixStream::pair()?;
+    server_end.set_nonblocking(true)?;
+    let async_server = tokio::net::UnixStream::from_std(server_end)?;
+    tokio::spawn(async move {
+        let mut buf = [0u8; 16];
+        loop {
+            if async_server.readable().await.is_err() {
+                break;
+            }
+            match async_server.try_read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(OwnedFd::from(client_end))
+}
 
 pub const DRM_MAJOR: u32 = 226;
 pub const INPUT_MAJOR: u32 = 13;
@@ -164,9 +191,9 @@ pub async fn run_session_broker() -> Result<()> {
             _why: &str,
             _mode: &str,
         ) -> zbus::fdo::Result<zbus::OwnedFd> {
-            let (rd, _wr) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-                .map_err(|e| zbus::fdo::Error::Failed(format!("pipe: {e}")))?;
-            Ok(zbus::OwnedFd::from(rd))
+            let fd = open_inhibit_lock_fd()
+                .map_err(|e| zbus::fdo::Error::Failed(format!("inhibit lock fd: {e}")))?;
+            Ok(zbus::OwnedFd::from(fd))
         }
     }
 
@@ -471,5 +498,27 @@ mod tests {
         assert!(session.contains("UID=1000"));
         assert!(session.contains("USER=alice"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn inhibit_lock_fd_stays_open_without_immediate_eof() {
+        use std::os::fd::AsRawFd;
+
+        let fd = open_inhibit_lock_fd().expect("open inhibit lock fd");
+        // Verify the returned lock descriptor has neither POLLHUP nor immediate EOF while held.
+        let mut pfd = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to valid stack storage for 1 pollfd.
+        let rc = unsafe { libc::poll(&mut pfd, 1, 20) };
+        assert_eq!(
+            rc, 0,
+            "inhibit lock fd became immediately readable/hung-up: revents={:#x}",
+            pfd.revents
+        );
+        drop(fd);
+        tokio::task::yield_now().await;
     }
 }

@@ -81,6 +81,38 @@ pub struct LayerGeometry {
 /// Clips `layer` to framebuffer bounds `[0..fb_width, 0..fb_height]` at 1:1 scale,
 /// proportionally cropping `src_*`.
 /// Returns `None` if the layer is empty or falls completely outside the framebuffer.
+pub fn apply_external_crop(
+    src: (f32, f32, f32, f32),
+    crop: [i32; 4],
+    buf_w: i32,
+    buf_h: i32,
+) -> (f32, f32, f32, f32) {
+    let bw = buf_w.max(1);
+    let bh = buf_h.max(1);
+    let cl = crop[0].clamp(0, bw - 1);
+    let ct = crop[1].clamp(0, bh - 1);
+    let cr = crop[2].clamp(cl, bw);
+    let cb = crop[3].clamp(ct, bh);
+    if cr <= cl || cb <= ct {
+        return src;
+    }
+    let (cl_f, ct_f, cr_f, cb_f) = (cl as f32, ct as f32, cr as f32, cb as f32);
+    let (sl, st, sr, sb) = src;
+    let is_full_buf = sl <= 0.5 && st <= 0.5 && sr >= (bw as f32) - 0.5 && sb >= (bh as f32) - 0.5;
+    if is_full_buf {
+        return (cl_f, ct_f, cr_f, cb_f);
+    }
+    let nl = sl.max(cl_f);
+    let nt = st.max(ct_f);
+    let nr = sr.min(cr_f);
+    let nb = sb.min(cb_f);
+    if nr > nl && nb > nt {
+        (nl, nt, nr, nb)
+    } else {
+        (cl_f, ct_f, cr_f, cb_f)
+    }
+}
+
 pub fn clip_layer_to_bounds(
     layer: LayerGeometry,
     fb_width: i32,

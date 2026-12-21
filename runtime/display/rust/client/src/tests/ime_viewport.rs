@@ -166,3 +166,27 @@ fn ime_pan_survives_orientation_reset_in_cramped_landscape() {
     h.engine.reset_viewport(&mut h.ui);
     assert_eq!(h.engine.viewport().effective_pan_y(), 0.0);
 }
+
+#[test]
+fn set_viewport_zoom_to_1x_preserves_active_ime_lift() {
+    let mut h = Harness::new(TouchMode::TouchPointer);
+    h.engine
+        .update_ime_viewport(ime_input(800, true, 0.88, 0.90, false), &mut h.ui);
+    let lifted_pan_y = h.engine.viewport().effective_pan_y();
+    assert!(lifted_pan_y > 0.30, "expected IME lift, got {lifted_pan_y}");
+
+    // Zooming in absorbs manual pan, then zooming back out to 1.0x must restore the active IME
+    // lift instead of dropping the cursor back behind the keyboard.
+    h.engine.set_viewport_zoom(2.0, &mut h.ui);
+    assert_eq!(h.engine.viewport().zoom, 2.0);
+    h.ui.clear();
+
+    h.engine.set_viewport_zoom(1.0, &mut h.ui);
+    assert_eq!(h.engine.viewport().zoom, 1.0);
+    assert!(
+        (h.engine.viewport().effective_pan_y() - lifted_pan_y).abs() < 1e-3,
+        "set_viewport_zoom(1.0) dropped IME lift: got {} expected {}",
+        h.engine.viewport().effective_pan_y(),
+        lifted_pan_y
+    );
+}

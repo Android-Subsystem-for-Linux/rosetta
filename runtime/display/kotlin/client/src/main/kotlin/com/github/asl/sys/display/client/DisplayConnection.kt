@@ -10,7 +10,6 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
-import androidx.lifecycle.lifecycleScope
 import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
@@ -27,10 +26,13 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -91,6 +93,7 @@ internal class DisplayConnection(
     private var bossLease: BossClient.Lease? = null
     private var bossObserveJob: Job? = null
     private var connectJob: Job? = null
+    private var attachSurfaceJob: Job? = null
     private var surfaceAttachment: SurfaceAttachment? = null
     private var currentScale = initialScale
     private var lastSafeInsets = SafeInsets(0, 0, 0, 0)
@@ -165,12 +168,14 @@ internal class DisplayConnection(
      * so `DisplayTrade` releases its cross-process `ANativeWindow` before Android tears it down.
      */
     fun detachSurfaceBlocking() {
+        attachSurfaceJob?.cancel()
+        attachSurfaceJob = null
         val previous = surfaceAttachment
         surfaceAttachment = null
         val target = endpoint ?: return
         val generation = previous?.generation ?: NO_GENERATION
         if (generation != NO_GENERATION) {
-            runBlocking {
+            runBlocking(Dispatchers.IO) {
                 detachRemoteSurface(target, generation)
             }
         }
@@ -178,6 +183,8 @@ internal class DisplayConnection(
 
     /** Non-blocking surface detach for asynchronous surface-slot null emissions. */
     suspend fun onSurfaceDestroyed() {
+        attachSurfaceJob?.cancel()
+        attachSurfaceJob = null
         val previous = surfaceAttachment
         surfaceAttachment = null
         val target = endpoint ?: return
@@ -224,6 +231,8 @@ internal class DisplayConnection(
         bossObserveJob = null
         connectJob?.cancel()
         connectJob = null
+        attachSurfaceJob?.cancel()
+        attachSurfaceJob = null
         if (displayListenerRegistered && displayManager != null) {
             displayManager.unregisterDisplayListener(displayListener)
             displayListenerRegistered = false
@@ -300,68 +309,74 @@ internal class DisplayConnection(
         }
     }
 
-    private fun attachDiscoveredEndpoint(boss: Boss, found: DisplayControl) {
+    private suspend fun attachDiscoveredEndpoint(boss: Boss, found: DisplayControl) {
         val binder = BinderRpc.binderOf(found)
+        val insets = lastSafeInsets
         var pfd: ParcelFileDescriptor? = null
-        var handedOff = false
         var deathHandle: DeathHandle? = null
+        var listenerRegistered = false
+        var handedOff = false
         try {
-            deathHandle = binder.linkDeathHandle {
-                scope.launch {
-                    val active = connectionPhase as? ConnectionPhase.Connected ?: return@launch
-                    if (active.endpoint === found) {
-                        Log.w(TAG, "Display endpoint process died for container=$containerId")
-                        detachEndpoint(
-                            nextPhase = ConnectionPhase.Bound(active.boss),
-                            notifyUnavailable = DisplayClient.UnavailableReason.DISCONNECTED,
-                        )
+            val initialState = withContext(Dispatchers.IO) {
+                val linked = binder.linkDeathHandle {
+                    scope.launch {
+                        val active = connectionPhase as? ConnectionPhase.Connected ?: return@launch
+                        if (active.endpoint === found) {
+                            Log.w(TAG, "Display endpoint process died for container=$containerId")
+                            detachEndpoint(
+                                nextPhase = ConnectionPhase.Bound(active.boss),
+                                notifyUnavailable = DisplayClient.UnavailableReason.DISCONNECTED,
+                            )
+                        }
                     }
                 }
+                deathHandle = linked
+                found.registerListener(listener)
+                listenerRegistered = true
+                pfd = found.openInputChannel()
+                found.updateSafeInsets(
+                    insets.top,
+                    insets.bottom,
+                    insets.left,
+                    insets.right,
+                )
+                found.state()
             }
-            found.registerListener(listener)
             if ((connectionPhase as? ConnectionPhase.Bound)?.boss !== boss) {
-                runCatching { found.unregisterListener(listener) }.onFailure {}
                 return
             }
-            val ownedHandle = deathHandle
+            val ownedHandle = checkNotNull(deathHandle)
             deathHandle = null
+            val channel = pfd
+            pfd = null
             connectionPhase = ConnectionPhase.Connected(
                 boss = boss,
                 endpoint = found,
                 deathHandle = ownedHandle,
             )
-            pfd = runCatching { found.openInputChannel() }.getOrNull()
-            found.updateSafeInsets(
-                lastSafeInsets.top,
-                lastSafeInsets.bottom,
-                lastSafeInsets.left,
-                lastSafeInsets.right,
-            )
-            val initialState = found.state()
-            if ((connectionPhase as? ConnectionPhase.Connected)?.endpoint !== found) {
-                return
-            }
-            client.onDisplayStateChanged(initialState)
-            val channel = pfd
-            pfd = null
             handedOff = true
+            client.onDisplayStateChanged(initialState)
             client.onConnectionAttached(channel)
             client.onUnavailableChanged(null)
             attachCurrentSurface()
         } catch (error: RemoteException) {
             Log.w(TAG, "Display endpoint disconnected during attach", error)
-            detachEndpoint(
-                nextPhase = ConnectionPhase.Bound(boss),
-                notifyUnavailable = DisplayClient.UnavailableReason.DISCONNECTED,
-            )
+            if ((connectionPhase as? ConnectionPhase.Bound)?.boss === boss) {
+                client.onUnavailableChanged(DisplayClient.UnavailableReason.DISCONNECTED)
+            }
+        } catch (error: IllegalStateException) {
+            Log.w(TAG, "Display endpoint unavailable during attach", error)
+            if ((connectionPhase as? ConnectionPhase.Bound)?.boss === boss) {
+                client.onUnavailableChanged(DisplayClient.UnavailableReason.DISCONNECTED)
+            }
         } finally {
             if (!handedOff) {
                 runCatching { pfd?.close() }.onFailure {}
-                val current = connectionPhase as? ConnectionPhase.Connected
-                if (current != null && current.endpoint === found) {
-                    detachEndpoint(nextPhase = ConnectionPhase.Bound(current.boss))
-                } else {
-                    deathHandle?.close()
+                deathHandle?.close()
+                if (listenerRegistered) {
+                    detachScope.launch {
+                        runCatching { found.unregisterListener(listener) }.onFailure {}
+                    }
                 }
             }
         }
@@ -391,18 +406,28 @@ internal class DisplayConnection(
         nextPhase: ConnectionPhase,
         notifyUnavailable: DisplayClient.UnavailableReason? = null,
     ) {
+        attachSurfaceJob?.cancel()
+        attachSurfaceJob = null
         val previous = connectionPhase
         connectionPhase = nextPhase
         val connected = previous as? ConnectionPhase.Connected
         if (connected != null) {
             connected.deathHandle.close()
             client.onConnectionDetached()
-            runCatching { connected.endpoint.unregisterListener(listener) }.onFailure {}
             val currentSurface = surfaceAttachment
-            if (currentSurface != null && currentSurface.generation != NO_GENERATION) {
+            val detachGen = if (
+                currentSurface != null &&
+                currentSurface.generation != NO_GENERATION
+            ) {
                 surfaceAttachment = currentSurface.copy(generation = NO_GENERATION)
-                activity.lifecycleScope.launch {
-                    detachRemoteSurface(connected.endpoint, currentSurface.generation)
+                currentSurface.generation
+            } else {
+                NO_GENERATION
+            }
+            detachScope.launch {
+                runCatching { connected.endpoint.unregisterListener(listener) }.onFailure {}
+                if (detachGen != NO_GENERATION) {
+                    detachRemoteSurface(connected.endpoint, detachGen)
                 }
             }
         }
@@ -430,7 +455,8 @@ internal class DisplayConnection(
         val refreshMhz = displayRefreshMhz()
         val scale = currentScale
         val (physW, physH) = physicalSizeMm(current.width, current.height)
-        scope.launch {
+        attachSurfaceJob?.cancel()
+        attachSurfaceJob = scope.launch {
             try {
                 target.attachSurface(
                     current.surface,
@@ -469,5 +495,6 @@ internal class DisplayConnection(
         val DISCOVERY_POLL = 100.milliseconds
         val DETACH_TIMEOUT = 150.milliseconds
         val surfaceGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
+        val detachScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

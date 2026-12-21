@@ -186,14 +186,8 @@ pub(super) fn drain_text_input(activity: *mut sys::GameActivity) {
         return;
     }
     let now = monotonic_ms();
-    let mut needs_reset = false;
-    RuntimeState::global().with_engine(|engine, pkts, ui| {
-        for snap in &snapshots {
-            if engine.process_ime_snapshot(snap, now, pkts, ui) {
-                needs_reset = true;
-            }
-        }
-    });
+    let needs_reset = RuntimeState::global()
+        .with_engine(|engine, pkts, ui| engine.process_ime_snapshots(&snapshots, now, pkts, ui));
     if needs_reset && !activity.is_null() {
         push_sentinel_state(activity);
     }

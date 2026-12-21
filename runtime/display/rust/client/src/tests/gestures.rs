@@ -556,3 +556,54 @@ fn pointer_three_to_two_finger_up_recomputes_zoom_span_without_jump() {
         "zoom jumped from {zoom_before} to {zoom_after}"
     );
 }
+
+#[test]
+fn three_finger_pointer_up_centroid_jump_does_not_trigger_swipe_or_cancel_tap() {
+    let mut h = Harness::new(TouchMode::Multitouch);
+
+    // Three wide-spaced fingers: centroid x = (100 + 200 + 900) / 3 = 400.
+    h.frame(MOTION_ACTION_DOWN, 100, &[(100.0, 500.0)], 0);
+    h.frame(
+        MOTION_ACTION_POINTER_DOWN,
+        105,
+        &[(100.0, 500.0), (200.0, 500.0)],
+        1,
+    );
+    h.frame(
+        MOTION_ACTION_POINTER_DOWN,
+        110,
+        &[(100.0, 500.0), (200.0, 500.0), (900.0, 500.0)],
+        2,
+    );
+    h.pkts.clear();
+    h.ui.clear();
+
+    // Lifting the rightmost finger shifts the 2-finger centroid from x=400 to x=150 (-250px!).
+    // A subsequent 2-finger MOVE during lift-off must neither trigger PrevWindow nor cancel tap.
+    h.frame(
+        MOTION_ACTION_POINTER_UP,
+        140,
+        &[(100.0, 500.0), (200.0, 500.0), (900.0, 500.0)],
+        2,
+    );
+    h.frame(
+        MOTION_ACTION_MOVE,
+        150,
+        &[(100.0, 500.0), (200.0, 500.0)],
+        0,
+    );
+    assert!(
+        h.pkts.evdev.is_empty(),
+        "unexpected keyboard swipe emitted on 3->2 lift: {:?}",
+        h.pkts.evdev
+    );
+
+    h.frame(
+        MOTION_ACTION_POINTER_UP,
+        160,
+        &[(100.0, 500.0), (200.0, 500.0)],
+        1,
+    );
+    h.frame(MOTION_ACTION_UP, 170, &[(100.0, 500.0)], 0);
+    assert!(h.ui.ui.contains(&DisplayInputEvent::ThreeFingerTap));
+}

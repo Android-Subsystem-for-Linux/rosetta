@@ -395,6 +395,7 @@ enum ThreeFingerState {
         start_cx: f32,
         start_cy: f32,
         moved_past_tap_slop: bool,
+        pointer_lifted: bool,
     },
     Consumed,
 }
@@ -421,7 +422,19 @@ impl ThreeFingerTracker {
             start_cx: cx,
             start_cy: cy,
             moved_past_tap_slop: false,
+            pointer_lifted: false,
         };
+    }
+
+    pub fn on_pointer_up(&mut self, remaining_count: usize) {
+        if remaining_count < 3
+            && let ThreeFingerState::Pending {
+                ref mut pointer_lifted,
+                ..
+            } = self.state
+        {
+            *pointer_lifted = true;
+        }
     }
 
     pub fn on_move(
@@ -429,13 +442,20 @@ impl ThreeFingerTracker {
         points: &[TouchPoint],
         viewport: &Viewport,
     ) -> Option<ThreeFingerSwipe> {
+        if points.len() < 3 {
+            return None;
+        }
         if let ThreeFingerState::Pending {
             start_cx,
             start_cy,
             ref mut moved_past_tap_slop,
+            pointer_lifted,
             ..
         } = self.state
         {
+            if pointer_lifted {
+                return None;
+            }
             let (cx, cy) = centroid(points, None);
             let dx = cx - start_cx;
             let dy = cy - start_cy;

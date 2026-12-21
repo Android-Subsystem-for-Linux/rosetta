@@ -22,7 +22,10 @@ use tokio::sync::mpsc;
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection;
 #[cfg(target_os = "linux")]
-use x11rb::protocol::xproto::{ConnectionExt as _, KeyPressEvent, Window};
+use x11rb::protocol::xproto::{
+    ConnectionExt as _, EventMask, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask, KeyPressEvent,
+    Window,
+};
 #[cfg(target_os = "linux")]
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 #[cfg(target_os = "linux")]
@@ -34,7 +37,8 @@ use xim::{
 
 #[cfg(target_os = "linux")]
 use crate::proto::{
-    CursorRect, GuestMessage, HostEvent, ImeUpdate, WakeReceiver, make_ime_state, poll_fd_with_wake,
+    CommittedHistory, CursorRect, GuestMessage, HostEvent, ImeUpdate, WakeReceiver, make_ime_state,
+    poll_fd_with_wake,
 };
 
 const FAMILY_LOCAL: u16 = 256;
@@ -234,13 +238,49 @@ const XIM_DEFAULT_LINE_HEIGHT_PX: i32 = 24;
 const XIM_BASELINE_DESCENT_PX: i32 = 8;
 
 #[cfg(target_os = "linux")]
+const XK_BACKSPACE: u32 = 0xFF08;
+#[cfg(target_os = "linux")]
+const DEFAULT_X11_BACKSPACE_KEYCODE: u8 = 22;
+
+#[cfg(target_os = "linux")]
+fn lookup_backspace_keycode(conn: &RustConnection) -> u8 {
+    let min_kc = conn.setup().min_keycode;
+    let max_kc = conn.setup().max_keycode;
+    let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+    if count == 0 {
+        return DEFAULT_X11_BACKSPACE_KEYCODE;
+    }
+    let Ok(cookie) = conn.get_keyboard_mapping(min_kc, count) else {
+        return DEFAULT_X11_BACKSPACE_KEYCODE;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return DEFAULT_X11_BACKSPACE_KEYCODE;
+    };
+    let stride = usize::from(reply.keysyms_per_keycode);
+    if stride == 0 {
+        return DEFAULT_X11_BACKSPACE_KEYCODE;
+    }
+    for (idx, chunk) in reply.keysyms.chunks_exact(stride).enumerate() {
+        if chunk.contains(&XK_BACKSPACE)
+            && let Ok(offset) = u8::try_from(idx)
+            && let Some(kc) = min_kc.checked_add(offset)
+        {
+            return kc;
+        }
+    }
+    DEFAULT_X11_BACKSPACE_KEYCODE
+}
+
+#[cfg(target_os = "linux")]
 struct XimHandler<'a> {
     conn: &'a RustConnection,
     root_win: Window,
+    backspace_keycode: u8,
     host_tx: mpsc::UnboundedSender<GuestMessage>,
     xim_focused: &'a AtomicBool,
     focused_ic: Option<InputContext>,
     reported_cursor: Option<Option<(u16, u16, u16, u16)>>,
+    history: CommittedHistory,
     debug: bool,
 }
 
@@ -255,10 +295,12 @@ impl<'a> XimHandler<'a> {
         Self {
             conn,
             root_win,
+            backspace_keycode: lookup_backspace_keycode(conn),
             host_tx,
             xim_focused,
             focused_ic: None,
             reported_cursor: None,
+            history: CommittedHistory::default(),
             debug: std::env::var_os("ASL_AGENT_DEBUG").is_some(),
         }
     }
@@ -307,21 +349,62 @@ impl<'a> XimHandler<'a> {
     fn clear_focus(&mut self) {
         self.focused_ic = None;
         self.reported_cursor = None;
+        self.history.clear();
         self.xim_focused.store(false, Ordering::Release);
         let _ = self.host_tx.send(make_ime_state(false, None, 0, 0));
+    }
+
+    fn send_backspaces(&self, client_win: Window, count: usize) {
+        let press = KeyPressEvent {
+            response_type: KEY_PRESS_EVENT,
+            detail: self.backspace_keycode,
+            sequence: 0,
+            time: x11rb::CURRENT_TIME,
+            root: self.root_win,
+            event: client_win,
+            child: x11rb::NONE,
+            root_x: 0,
+            root_y: 0,
+            event_x: 0,
+            event_y: 0,
+            state: KeyButMask::default(),
+            same_screen: true,
+        };
+        let release = KeyPressEvent {
+            response_type: KEY_RELEASE_EVENT,
+            ..press
+        };
+        for _ in 0..count {
+            let _ = self
+                .conn
+                .send_event(false, client_win, EventMask::KEY_PRESS, press);
+            let _ = self
+                .conn
+                .send_event(false, client_win, EventMask::KEY_RELEASE, release);
+        }
     }
 
     fn apply_ime_update<S: Server>(&mut self, server: &mut S, upd: &ImeUpdate) {
         let Some(ic) = self.focused_ic.as_mut() else {
             return;
         };
+        let client_win = ic.client_win();
         if !upd.preedit_text.is_empty() {
             let _ = server.preedit_draw(ic, &upd.preedit_text);
         } else if upd.clear_preedit {
             let _ = server.preedit_draw(ic, "");
         }
+        if upd.delete_before_utf16 > 0 {
+            let backspaces = self
+                .history
+                .delete_utf16_to_backspaces(upd.delete_before_utf16, 64);
+            self.send_backspaces(client_win, backspaces);
+        }
         if !upd.commit_text.is_empty() {
-            let _ = server.commit(ic, &upd.commit_text);
+            if let Some(ic) = self.focused_ic.as_mut() {
+                let _ = server.commit(ic, &upd.commit_text);
+            }
+            self.history.record_commit(&upd.commit_text);
         }
     }
 }
@@ -384,6 +467,7 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
         _server: &mut S,
         _user_ic: &mut UserInputContext<Self::InputContextData>,
     ) -> Result<String, ServerError> {
+        self.history.clear();
         Ok(String::new())
     }
 
@@ -392,6 +476,7 @@ impl<S: Server<XEvent = KeyPressEvent>> ServerHandler<S> for XimHandler<'_> {
         _server: &mut S,
         user_ic: &mut UserInputContext<Self::InputContextData>,
     ) -> Result<(), ServerError> {
+        self.history.clear();
         self.focused_ic = Some(InputContext::new(
             user_ic.ic.client_win(),
             user_ic.ic.input_method_id(),

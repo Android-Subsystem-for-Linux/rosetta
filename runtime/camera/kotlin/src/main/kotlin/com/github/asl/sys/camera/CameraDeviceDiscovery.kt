@@ -37,9 +37,14 @@ internal object CameraDeviceDiscovery {
         val sensorOrientation: UInt,
         val sizes: List<NativeCameraSize>,
         val supportsHwZeroCopy: Boolean,
+        val fpsRanges: List<Pair<Int, Int>> = emptyList(),
     )
 
-    data class DiscoveredCamera(val cameraId: String, val info: NativeCameraDeviceInfo)
+    data class DiscoveredCamera(
+        val cameraId: String,
+        val info: NativeCameraDeviceInfo,
+        val fpsRanges: List<Pair<Int, Int>> = emptyList(),
+    )
 
     /** Queries [CameraManager] characteristics without opening any camera device. */
     fun discover(context: Context): List<DiscoveredCamera> {
@@ -106,6 +111,7 @@ internal object CameraDeviceDiscovery {
                     name = name,
                     sizes = sizes,
                 ),
+                fpsRanges = entry.fpsRanges,
             )
         }
     }
@@ -133,12 +139,40 @@ internal object CameraDeviceDiscovery {
         val yuvSizes = extractSizes(configMap)
         val hwSizes = configMap?.getOutputSizes(SurfaceTexture::class.java)
         val supportsHwZeroCopy = !hwSizes.isNullOrEmpty()
+        val fpsRanges = chars
+            .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { range -> range.lower to range.upper }
+            .orEmpty()
         return RawCameraEntry(
             cameraId = cameraId,
             facing = facing,
             sensorOrientation = sensorOrientation,
             sizes = yuvSizes,
             supportsHwZeroCopy = supportsHwZeroCopy,
+            fpsRanges = fpsRanges,
+        )
+    }
+
+    /**
+     * Picks the best supported AE FPS range for [requestedFps]: preferring an exact fixed range,
+     * then ranges covering [requestedFps] with upper closest to [requestedFps] (breaking ties by
+     * higher lower bound for steadier pacing), or otherwise the closest available upper bound.
+     */
+    fun selectTargetFpsRange(
+        requestedFps: UInt,
+        availableRanges: List<Pair<Int, Int>>,
+    ): Pair<Int, Int>? {
+        val target = requestedFps.toInt()
+        if (target <= 0 || availableRanges.isEmpty()) return null
+        val valid = availableRanges.filter { (low, high) -> low > 0 && high >= low }
+        if (valid.isEmpty()) return null
+        return valid.minWith(
+            compareBy<Pair<Int, Int>>(
+                { (low, high) -> if (low == target && high == target) 0 else 1 },
+                { (low, high) -> if (target in low..high) 0 else 1 },
+                { (_, high) -> kotlin.math.abs(high - target) },
+                { (low, _) -> -low },
+            ),
         )
     }
 

@@ -128,9 +128,13 @@ impl StoredFrame {
         self.release_fence.lock_unpoison().is_some()
     }
 
-    /// Waits for `acquire_fence` and writes contiguous NV12 directly into a sealed capture `memfd`.
+    /// Waits for `acquire_fence` and writes NV12 matching the coded frame surface directly into a
+    /// sealed capture `memfd`.
     #[cfg(target_os = "android")]
-    pub fn copy_nv12_to_fd(&self, dst_fd: BorrowedFd<'_>) -> Result<(u32, u32, u32), String> {
+    pub fn copy_nv12_to_fd(
+        &self,
+        dst_fd: BorrowedFd<'_>,
+    ) -> Result<crate::nv12_fd::WrittenNv12Layout, String> {
         if !self.meta.cpu_readable {
             return Err(
                 "video frame was decoded in zero-copy PRIVATE mode (not CPU-readable)".to_owned(),
@@ -159,7 +163,17 @@ impl StoredFrame {
         };
         // SAFETY: `guard` keeps `img` alive for the entire call; planes belong to `AImage` and do
         // not alias the destination capture `memfd`.
-        unsafe { crate::nv12_fd::write_nv12_to_sealed_fd(y_plane, u_plane, v_plane, crop, dst_fd) }
+        unsafe {
+            crate::nv12_fd::write_nv12_coded_to_sealed_fd(
+                y_plane,
+                u_plane,
+                v_plane,
+                self.meta.width as usize,
+                self.meta.height as usize,
+                crop,
+                dst_fd,
+            )
+        }
     }
 }
 

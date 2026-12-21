@@ -336,7 +336,10 @@ fn vsync_thread_main(
 
             // `ASurfaceControl` transactions are latched atomically by SurfaceFlinger at the next
             // hardware VSYNC; applying immediately avoids an extra 0..1 VSYNC client queueing delay.
-            if state.presenter.tier() == PresenterTier::SurfaceControl
+            // When presenting through EGL (either Tier 2 `NativeEgl` or `SurfaceControlPresenter`
+            // in `window_egl_mode`), wait for `AChoreographer` instead of spinning with
+            // `eglSwapInterval(0)`.
+            if !state.presenter.needs_choreographer_pacing()
                 && let Some(scene) = take_pending_scene(shared)
             {
                 present_scene(state, scene, monotonic_time_ns());
@@ -349,7 +352,7 @@ fn vsync_thread_main(
             }
 
             let need_choreographer = shared.vblank_requested.load(Ordering::Acquire)
-                || (state.presenter.tier() != PresenterTier::SurfaceControl
+                || (state.presenter.needs_choreographer_pacing()
                     && shared.pending.lock_unpoison().is_some());
             if need_choreographer && !shared.choreographer_scheduled.swap(true, Ordering::AcqRel) {
                 // SAFETY: `choreographer` belongs to this thread's ALooper and `state_ptr` stays

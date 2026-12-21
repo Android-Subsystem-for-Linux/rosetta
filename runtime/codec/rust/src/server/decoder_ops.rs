@@ -239,6 +239,7 @@ pub(super) fn release_capture_slot(
         let handles: Vec<u32> = {
             let mut st = inst.state.lock_unpoison();
             st.queued_captures.clear();
+            st.awaiting_images.clear();
             st.active_handles.drain().map(|(_, h)| h).collect()
         };
         for h in handles {

@@ -100,15 +100,15 @@ pub(crate) fn build_vps(
     emit_annexb_nalu(&[32 << 1, 0x01], &w.finish_rbsp())
 }
 
-#[cfg(all(target_os = "linux", not(test)))]
-fn write_sps_ref_pic_sets(w: &mut BitWriter, pic: &sys::VAPictureParameterBufferHEVC) {
-    // SAFETY: `slice_parsing_fields.bits` is a standard libva bitfield view.
-    let spf = unsafe { pic.slice_parsing_fields.bits };
-    let num_st = if pic.num_short_term_ref_pic_sets > 64 {
-        0
-    } else {
-        u32::from(pic.num_short_term_ref_pic_sets)
-    };
+#[cfg(any(all(target_os = "linux", not(test)), test))]
+fn write_sps_ref_pic_sets_raw(
+    w: &mut BitWriter,
+    num_short_term_ref_pic_sets: u8,
+    long_term_ref_pics_present: bool,
+    num_long_term_ref_pic_sps: u8,
+    log2_max_poc_lsb_minus4: u8,
+) {
+    let num_st = u32::from(num_short_term_ref_pic_sets.min(64));
     w.write_ue(num_st);
     for i in 0..num_st {
         if i > 0 {
@@ -120,20 +120,33 @@ fn write_sps_ref_pic_sets(w: &mut BitWriter, pic: &sys::VAPictureParameterBuffer
         w.write_u1(1); // used_by_curr_pic_s0_flag[0]
     }
 
-    w.write_u1(spf.long_term_ref_pics_present_flag());
-    if spf.long_term_ref_pics_present_flag() != 0 {
-        let num_lt = if pic.num_long_term_ref_pic_sps > 32 {
-            0
-        } else {
-            u32::from(pic.num_long_term_ref_pic_sps)
-        };
+    w.write_u1(u32::from(long_term_ref_pics_present));
+    if long_term_ref_pics_present {
+        let num_lt = u32::from(num_long_term_ref_pic_sps.min(32));
         w.write_ue(num_lt);
-        let poc_bits = (u32::from(pic.log2_max_pic_order_cnt_lsb_minus4) + 4).min(16);
+        let poc_bits = (u32::from(log2_max_poc_lsb_minus4) + 4).min(16);
         for _ in 0..num_lt {
             w.write_bits(0, poc_bits);
             w.write_u1(1);
         }
     }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn write_sps_ref_pic_sets(w: &mut BitWriter, pic: &sys::VAPictureParameterBufferHEVC) {
+    // SAFETY: `slice_parsing_fields.bits` is a standard libva bitfield view.
+    let spf = unsafe { pic.slice_parsing_fields.bits };
+    // VA-API's `VAPictureParameterBufferHEVC` omits the original SPS ST-RPS/LT-RPS tables (only
+    // providing their counts); clamp to spec maximums (64 / 32) so slice-header `st_rps_idx` /
+    // `lt_idx_sps` bit widths stay synchronized with the stream's SPS counts. Streams using
+    // inline slice RPS (`num_short_term_ref_pic_sets == 0`) decode with exact RPS semantics.
+    write_sps_ref_pic_sets_raw(
+        w,
+        pic.num_short_term_ref_pic_sets,
+        spf.long_term_ref_pics_present_flag() != 0,
+        pic.num_long_term_ref_pic_sps,
+        pic.log2_max_pic_order_cnt_lsb_minus4,
+    );
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
@@ -432,5 +445,21 @@ mod tests {
         assert_eq!(rbsp.len(), 13);
         assert_eq!(rbsp[0] & 0x1f, 2); // Main10 profile_idc = 2
         assert_eq!(rbsp[11], 153); // level_idc = 153 (Level 5.1)
+    }
+
+    #[test]
+    fn sps_ref_pic_sets_handles_inline_zero_and_clamps_spec_maximums() {
+        let mut w0 = BitWriter::with_capacity(16);
+        write_sps_ref_pic_sets_raw(&mut w0, 0, false, 0, 4);
+        let rbsp0 = w0.finish_rbsp();
+        let mut r0 = BitReader::new(&rbsp0);
+        assert_eq!(r0.read_ue(), 0); // num_short_term_ref_pic_sets
+        assert_eq!(r0.read_u1(), 0); // long_term_ref_pics_present_flag
+
+        let mut w_clamp = BitWriter::with_capacity(256);
+        write_sps_ref_pic_sets_raw(&mut w_clamp, 100, true, 50, 4);
+        let rbsp_clamp = w_clamp.finish_rbsp();
+        let mut r_clamp = BitReader::new(&rbsp_clamp);
+        assert_eq!(r_clamp.read_ue(), 64); // clamped to H.265 max 64, not dropped to 0
     }
 }

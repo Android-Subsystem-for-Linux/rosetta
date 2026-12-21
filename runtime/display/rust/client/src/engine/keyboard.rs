@@ -187,6 +187,22 @@ impl InputEngine {
         actions.reset_to_sentinel
     }
 
+    pub fn process_ime_snapshots(
+        &mut self,
+        snapshots: &[TextInputSnapshot],
+        now_ms: i64,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) -> bool {
+        let mut reset_requested = false;
+        for snap in snapshots {
+            if self.process_ime_snapshot(snap, now_ms, packets, ui) {
+                reset_requested = true;
+            }
+        }
+        self.ime.finalize_batch_reset(reset_requested)
+    }
+
     pub fn clear_ime_preedit(&mut self, packets: &mut dyn PacketSink) {
         if let Some(pkt) = self.ime.clear_preedit_packet() {
             packets.send_packet(&pkt);

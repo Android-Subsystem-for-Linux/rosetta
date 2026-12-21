@@ -66,6 +66,9 @@ pub enum PresentOutcome {
 #[cfg(all(target_os = "android", feature = "android-display"))]
 pub trait FramePresenter {
     fn tier(&self) -> PresenterTier;
+    fn needs_choreographer_pacing(&self) -> bool {
+        self.tier() != PresenterTier::SurfaceControl
+    }
     fn attach(&mut self, window: NonNull<c_void>, width: i32, height: i32) -> Result<(), String>;
     fn detach(&mut self);
     fn present(

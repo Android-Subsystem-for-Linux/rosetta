@@ -181,3 +181,27 @@ fn clip_layer_to_bounds_crops_source_and_culls_offscreen() {
     };
     assert!(clip_layer_to_bounds(off, 800, 600).is_none());
 }
+
+#[test]
+fn apply_external_crop_restricts_coded_buffer_to_active_crop_rect() {
+    // 1080p decoded video in 1920x1088 coded AHB: full-buffer layer source clamps to [0..1920, 0..1080].
+    let full = apply_external_crop((0.0, 0.0, 1920.0, 1088.0), [0, 0, 1920, 1080], 1920, 1088);
+    assert_eq!(full, (0.0, 0.0, 1920.0, 1080.0));
+
+    // Sub-rect overlapping bottom padding is clamped inside the active crop.
+    let sub = apply_external_crop(
+        (100.0, 500.0, 1800.0, 1088.0),
+        [0, 0, 1920, 1080],
+        1920,
+        1088,
+    );
+    assert_eq!(sub, (100.0, 500.0, 1800.0, 1080.0));
+
+    // Non-zero crop origin is preserved for full-buffer sources.
+    let offset = apply_external_crop((0.0, 0.0, 1920.0, 1088.0), [16, 8, 1904, 1080], 1920, 1088);
+    assert_eq!(offset, (16.0, 8.0, 1904.0, 1080.0));
+
+    // Invalid empty crop leaves source rect untouched.
+    let invalid = apply_external_crop((0.0, 0.0, 1920.0, 1088.0), [0, 0, 0, 0], 1920, 1088);
+    assert_eq!(invalid, (0.0, 0.0, 1920.0, 1088.0));
+}

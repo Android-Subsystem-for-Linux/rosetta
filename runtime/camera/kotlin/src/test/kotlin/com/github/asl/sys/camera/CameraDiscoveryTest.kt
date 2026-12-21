@@ -99,4 +99,15 @@ class CameraDiscoveryTest {
         assertEquals(720u, ordered[0].info.sizes[0].height)
         assertEquals(60u, ordered[0].info.sizes[0].maxFps)
     }
+
+    @Test
+    fun selectsClosestSupportedTargetFpsRange() {
+        val ranges = listOf(15 to 15, 15 to 30, 30 to 30, 30 to 60, 60 to 60)
+        assertEquals(30 to 30, CameraDeviceDiscovery.selectTargetFpsRange(30u, ranges))
+        assertEquals(60 to 60, CameraDeviceDiscovery.selectTargetFpsRange(60u, ranges))
+        assertEquals(15 to 30, CameraDeviceDiscovery.selectTargetFpsRange(24u, ranges))
+        assertEquals(60 to 60, CameraDeviceDiscovery.selectTargetFpsRange(120u, ranges))
+        assertEquals(null, CameraDeviceDiscovery.selectTargetFpsRange(0u, ranges))
+        assertEquals(null, CameraDeviceDiscovery.selectTargetFpsRange(30u, emptyList()))
+    }
 }

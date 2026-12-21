@@ -222,32 +222,36 @@ impl<T: AhbTransport> UprightPool<T> {
     }
 
     fn release_lease(&self, slot_idx: usize, release_fence: Option<OwnedFd>) {
-        let Some(fd) = release_fence else {
-            let mut slots = lock_unpoison(&self.slots);
-            if let Some(slot) = slots.get_mut(slot_idx) {
-                slot.in_flight_leases = slot.in_flight_leases.saturating_sub(1);
-            }
-            return;
-        };
-        // Merge fences outside `self.slots` lock so fallback polling never blocks pool queries.
-        let prev = {
-            let mut slots = lock_unpoison(&self.slots);
-            let Some(slot) = slots.get_mut(slot_idx) else {
-                return;
+        let mut pending = release_fence;
+        loop {
+            let to_merge = {
+                let mut slots = lock_unpoison(&self.slots);
+                let Some(slot) = slots.get_mut(slot_idx) else {
+                    return;
+                };
+                match pending.take() {
+                    None => {
+                        slot.in_flight_leases = slot.in_flight_leases.saturating_sub(1);
+                        return;
+                    }
+                    Some(fd) => {
+                        if let Some(existing) = slot.last_release_fence.take() {
+                            (existing, fd)
+                        } else {
+                            slot.last_release_fence = Some(fd);
+                            slot.in_flight_leases = slot.in_flight_leases.saturating_sub(1);
+                            return;
+                        }
+                    }
+                }
             };
-            slot.last_release_fence.take()
-        };
-        let merged = match prev {
-            Some(a) => merge_fences_or_wait(a, fd, FENCE_FALLBACK_TIMEOUT_MS),
-            None => fd,
-        };
-        let mut slots = lock_unpoison(&self.slots);
-        if let Some(slot) = slots.get_mut(slot_idx) {
-            slot.last_release_fence = Some(match slot.last_release_fence.take() {
-                Some(existing) => merge_fences_or_wait(existing, merged, FENCE_FALLBACK_TIMEOUT_MS),
-                None => merged,
-            });
-            slot.in_flight_leases = slot.in_flight_leases.saturating_sub(1);
+            // Merge/wait strictly outside `self.slots` lock so fallback polling never blocks
+            // concurrent pool queries or acquisitions.
+            pending = Some(merge_fences_or_wait(
+                to_merge.0,
+                to_merge.1,
+                FENCE_FALLBACK_TIMEOUT_MS,
+            ));
         }
     }
 

@@ -11,7 +11,7 @@ use crate::evdev::{
     DEV_KEYBOARD, DEV_REL_MOUSE, EV_ABS, EV_KEY, EV_REL, EvdevBatch, MAX_EVENTS_PER_PACKET,
     REL_HWHEEL, REL_HWHEEL_HI_RES, REL_WHEEL, REL_WHEEL_HI_RES, REL_X, REL_Y, WHEEL_HI_RES_STEP,
 };
-use crate::gesture::Viewport;
+use crate::gesture::{MAX_VIEWPORT_ZOOM, Viewport, ZOOM_ACTIVE_EPS};
 use crate::ime::ImeEngine;
 use crate::multitouch::MultitouchEngine;
 use crate::pointer::PointerEngine;
@@ -144,7 +144,37 @@ impl InputEngine {
     }
 
     pub fn set_viewport_zoom(&mut self, zoom: f32, ui: &mut dyn UiEventSink) {
-        self.viewport.set_zoom_centered(zoom, ui);
+        let target = zoom.clamp(1.0, MAX_VIEWPORT_ZOOM);
+        if target <= ZOOM_ACTIVE_EPS {
+            let preserve_ime = self.active_ime_lift_target();
+            self.viewport.reset_all(preserve_ime, ui);
+            return;
+        }
+        self.viewport.set_zoom_centered(target, ui);
+    }
+
+    fn active_ime_lift_target(&mut self) -> Option<(i32, i32, (f32, f32))> {
+        let last = self.last_ime_viewport?;
+        if last.occluded_bottom_px <= 0 || last.insets_reserved {
+            return None;
+        }
+        let cursor_range = if let Some(cursor) = last.cursor {
+            Some((cursor.top, cursor.bottom))
+        } else {
+            if self.ime_fallback_anchor_y.is_none() {
+                self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
+            }
+            self.ime_fallback_anchor_y.map(|anchor_y| {
+                let half_line = (14.0 * self.viewport.px_per_dp()
+                    / self.viewport.height.max(1) as f32)
+                    .min(0.08);
+                (
+                    (anchor_y - half_line).max(0.0),
+                    (anchor_y + half_line).min(1.0),
+                )
+            })
+        }?;
+        Some((last.occluded_bottom_px, last.cutout_top_px, cursor_range))
     }
 
     pub fn reset_session_viewport(&mut self, ui: &mut dyn UiEventSink) {

@@ -144,6 +144,9 @@ unsafe extern "C" fn on_app_cmd(app: *mut sys::android_app, cmd: i32) {
     }
     // SAFETY: `app` is guaranteed valid during `onAppCmd` callback on `android_main`'s thread.
     let app_ref = unsafe { &*app };
+    if !RuntimeState::global().is_active_looper_ptr(app_ref.looper) {
+        return;
+    }
     match cmd {
         x if x == i32::from(sys::APP_CMD_INIT_WINDOW)
             || x == i32::from(sys::APP_CMD_WINDOW_INSETS_CHANGED)
@@ -223,13 +226,13 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
 
     let state = RuntimeState::global();
     // SAFETY: `app` is valid for the lifetime of `android_main`.
-    unsafe {
+    let looper_token = unsafe {
         (*app).onAppCmd = Some(on_app_cmd);
         sys::GameActivityPointerAxes_enableAxis(sys::AMOTION_EVENT_AXIS_VSCROLL as i32);
         sys::GameActivityPointerAxes_enableAxis(sys::AMOTION_EVENT_AXIS_HSCROLL as i32);
         sys::android_app_set_motion_event_filter(app, Some(motion_event_filter));
         sys::android_app_set_key_event_filter(app, Some(key_event_filter));
-        state.set_looper(Some((*app).looper));
+        let token = state.claim_looper((*app).looper);
         // `android_native_app_glue`'s default `onTextInputEvent` only sets `textInputState = 1`
         // without waking `ALooper`; override it to queue every snapshot in FIFO order and wake
         // `ALooper_pollOnce(-1)` immediately with zero idle polling.
@@ -237,7 +240,8 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
             (*(*(*app).activity).callbacks).onTextInputEvent = Some(on_text_input_event);
         }
         refresh_cutout_insets((*app).activity);
-    }
+        token
+    };
 
     loop {
         // SAFETY: `app` stays live until `destroyRequested != 0`.
@@ -268,6 +272,9 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
         if unsafe { (*app).destroyRequested != 0 } {
             break;
         }
+        if !state.is_active_looper(looper_token) {
+            continue;
+        }
         // SAFETY: `(*app).activity` is valid while `destroyRequested == 0`.
         let activity = unsafe { (*app).activity };
         for cmd in state.drain_cmds() {
@@ -279,7 +286,8 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
         input::drain_text_input(activity);
     }
 
-    let now = monotonic_ms();
-    state.with_engine(|engine, pkts, ui| engine.release_all(now, pkts, ui));
-    state.set_looper(None);
+    if state.clear_looper_if_matching(looper_token) {
+        let now = monotonic_ms();
+        state.with_engine(|engine, pkts, ui| engine.release_all(now, pkts, ui));
+    }
 }

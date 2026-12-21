@@ -35,19 +35,19 @@ struct Callback {
 }
 
 impl Callback {
-    fn render_frames<T: ring::Sample>(&self, output: &mut [[T; 2]]) -> bool {
+    fn render_frames<T: ring::Sample>(&self, output: &mut [T], channels: usize) -> bool {
         // SAFETY: Oboe invokes `onAudioReady` serially on one real-time callback thread after
         // `Device::open` initialized `consumer`.
-        let Some((filled, remaining)) = (unsafe {
+        let Some(Some((total_frames, filled, remaining))) = (unsafe {
             self.state
                 .consumer
-                .with_mut(|consumer| consumer.read(output))
+                .with_mut(|consumer| consumer.read_interleaved(output, channels))
         }) else {
-            output.fill([T::default(); 2]);
+            output.fill(T::default());
             return false;
         };
         if !self.state.draining.load(Ordering::Acquire) {
-            if filled < output.len() {
+            if filled < total_frames {
                 self.state.underruns.fetch_add(1, Ordering::Relaxed);
             }
             if remaining <= self.state.low_water.load(Ordering::Acquire) {
@@ -57,18 +57,18 @@ impl Callback {
         self.state.callbacks.fetch_add(1, Ordering::Relaxed);
         self.state
             .played
-            .fetch_add(output.len() as u64, Ordering::Relaxed);
+            .fetch_add(total_frames as u64, Ordering::Relaxed);
         true
     }
 }
 
 impl CallbackHandler for Callback {
-    fn on_audio_ready_f32(&self, output: &mut [[f32; 2]]) -> bool {
-        self.render_frames(output)
+    fn on_audio_ready_f32(&self, output: &mut [f32], channels: usize) -> bool {
+        self.render_frames(output, channels)
     }
 
-    fn on_audio_ready_i16(&self, output: &mut [[i16; 2]]) -> bool {
-        self.render_frames(output)
+    fn on_audio_ready_i16(&self, output: &mut [i16], channels: usize) -> bool {
+        self.render_frames(output, channels)
     }
 
     fn on_error_after_close(&self, error_code: i32) {
@@ -197,10 +197,15 @@ impl Device {
 
         stream.set_performance_hint_enabled(true);
         let actual_rate = stream.get_sample_rate();
+        let actual_channels = stream.get_channel_count();
         let raw_burst = stream.get_frames_per_burst();
-        if actual_rate <= 0 || actual_rate as u32 != rate || raw_burst <= 0 {
+        if actual_rate <= 0
+            || actual_rate as u32 != rate
+            || !matches!(actual_channels, 1 | 2)
+            || raw_burst <= 0
+        {
             return Err(format!(
-                "invalid stream configuration: requested {rate} Hz, opened {actual_rate} Hz, burst {raw_burst}"
+                "invalid stream configuration: requested {rate} Hz stereo, opened {actual_rate} Hz {actual_channels}ch, burst {raw_burst}"
             ));
         }
         let child_rate = u32::try_from(stream.get_device_sample_rate()).unwrap_or(0);
