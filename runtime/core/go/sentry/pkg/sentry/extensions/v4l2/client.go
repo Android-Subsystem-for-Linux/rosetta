@@ -168,6 +168,38 @@ type codecClient struct {
 	closing atomic.Bool
 }
 
+func dbusIOErr(err error) error {
+	if err != nil {
+		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
+	}
+	return nil
+}
+
+func dialV4L2Dbus(
+	ctx stdcontext.Context,
+	socketPath, producerKey string,
+	ensureHost EnsureHostFunc,
+	broker *hostdev.AhbBroker,
+) (*dbus.Conn, error) {
+	var heal hostdev.EnsureHostFunc
+	if ensureHost != nil {
+		heal = func(hctx stdcontext.Context) error {
+			if err := ensureHost(hctx); err != nil {
+				return err
+			}
+			if broker != nil {
+				broker.InvalidateKey(producerKey)
+			}
+			return nil
+		}
+	}
+	conn, err := hostdev.DialP2pDbusWithConnCtx(ctx, stdcontext.Background(), socketPath, heal)
+	if err != nil {
+		return nil, dbusIOErr(err)
+	}
+	return conn, nil
+}
+
 func dialCodecClient(
 	ctx stdcontext.Context,
 	socketPath string,
@@ -176,21 +208,9 @@ func dialCodecClient(
 	decSink videoEventSink,
 	encSink encEventSink,
 ) (*codecClient, error) {
-	var heal hostdev.EnsureHostFunc
-	if ensureHost != nil {
-		heal = func(hctx stdcontext.Context) error {
-			if err := ensureHost(hctx); err != nil {
-				return err
-			}
-			if broker != nil {
-				broker.InvalidateKey(codecProducerKey(socketPath))
-			}
-			return nil
-		}
-	}
-	conn, err := hostdev.DialP2pDbusWithConnCtx(ctx, stdcontext.Background(), socketPath, heal)
+	conn, err := dialV4L2Dbus(ctx, socketPath, codecProducerKey(socketPath), ensureHost, broker)
 	if err != nil {
-		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+		return nil, err
 	}
 	c := &codecClient{
 		conn:    conn,
@@ -376,14 +396,11 @@ func (c *codecClient) queryCaps(ctx stdcontext.Context) ([]codecCap, error) {
 }
 
 func (c *codecClient) createDecoder(codecID, width, height, poolSize, flags uint32) error {
-	if err := c.proxy.Create(stdcontext.Background(), codecID, width, height, poolSize, flags); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.Create(stdcontext.Background(), codecID, width, height, poolSize, flags))
 }
 
 func (c *codecClient) queueInput(bufIndex, offset, length, flags uint32, ptsUs int64, memfd int) error {
-	if err := c.proxy.QueueInput(
+	return dbusIOErr(c.proxy.QueueInput(
 		stdcontext.Background(),
 		bufIndex,
 		offset,
@@ -391,17 +408,11 @@ func (c *codecClient) queueInput(bufIndex, offset, length, flags uint32, ptsUs i
 		flags,
 		ptsUs,
 		hostdev.OptUnixFD(memfd),
-	); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	))
 }
 
 func (c *codecClient) queueCapture(capIndex uint32, cpuMemfd int) error {
-	if err := c.proxy.QueueCapture(stdcontext.Background(), capIndex, hostdev.OptUnixFD(cpuMemfd)); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.QueueCapture(stdcontext.Background(), capIndex, hostdev.OptUnixFD(cpuMemfd)))
 }
 
 func (c *codecClient) releaseCapture(capIndex uint32) {
@@ -409,53 +420,35 @@ func (c *codecClient) releaseCapture(capIndex uint32) {
 }
 
 func (c *codecClient) flush() error {
-	if err := c.proxy.Flush(stdcontext.Background()); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.Flush(stdcontext.Background()))
 }
 
 func (c *codecClient) drain() error {
-	if err := c.proxy.Drain(stdcontext.Background()); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.Drain(stdcontext.Background()))
 }
 
 func (c *codecClient) destroy() error {
-	if err := c.proxy.Destroy(stdcontext.Background()); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.Destroy(stdcontext.Background()))
 }
 
 func (c *codecClient) readFrame(frameHandle uint32, dstFD int) error {
-	if err := c.proxy.ReadFrame(stdcontext.Background(), frameHandle, dbus.UnixFD(dstFD)); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.ReadFrame(stdcontext.Background(), frameHandle, dbus.UnixFD(dstFD)))
 }
 
 func (c *codecClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
 	peerID, err := c.proxy.AttachAhbConsumer(stdcontext.Background(), dbus.UnixFD(ctrlFD), dbus.UnixFD(sideFD))
-	if err != nil {
-		return 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return peerID, nil
+	return peerID, dbusIOErr(err)
 }
 
 func (c *codecClient) attachAhbProducer(ctrlFD, sideFD int) (uint64, error) {
 	peerID, err := c.proxy.AttachAhbProducer(stdcontext.Background(), dbus.UnixFD(ctrlFD), dbus.UnixFD(sideFD))
-	if err != nil {
-		return 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return peerID, nil
+	return peerID, dbusIOErr(err)
 }
 
 func (c *codecClient) leaseFrame(frameHandle uint32, peerID uint64) (poolID, bufID, generation uint64, err error) {
 	poolID, bufID, generation, err = c.proxy.LeaseFrame(stdcontext.Background(), frameHandle, peerID)
 	if err != nil {
-		return 0, 0, 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+		return 0, 0, 0, dbusIOErr(err)
 	}
 	return poolID, bufID, generation, nil
 }

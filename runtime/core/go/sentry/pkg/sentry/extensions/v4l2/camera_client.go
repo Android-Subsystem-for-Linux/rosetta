@@ -91,21 +91,9 @@ func dialCameraClient(
 	broker *hostdev.AhbBroker,
 	sink cameraEventSink,
 ) (*cameraClient, error) {
-	var heal hostdev.EnsureHostFunc
-	if ensureHost != nil {
-		heal = func(hctx stdcontext.Context) error {
-			if err := ensureHost(hctx); err != nil {
-				return err
-			}
-			if broker != nil {
-				broker.InvalidateKey(cameraProducerKey(socketPath))
-			}
-			return nil
-		}
-	}
-	conn, err := hostdev.DialP2pDbusWithConnCtx(ctx, stdcontext.Background(), socketPath, heal)
+	conn, err := dialV4L2Dbus(ctx, socketPath, cameraProducerKey(socketPath), ensureHost, broker)
 	if err != nil {
-		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+		return nil, err
 	}
 	c := &cameraClient{
 		conn:  conn,
@@ -221,7 +209,7 @@ type camStartParams struct {
 }
 
 func (c *cameraClient) startStream(p camStartParams) error {
-	err := c.proxy.StartStream(
+	return dbusIOErr(c.proxy.StartStream(
 		stdcontext.Background(),
 		p.cameraIndex,
 		p.mode,
@@ -230,27 +218,15 @@ func (c *cameraClient) startStream(p camStartParams) error {
 		p.height,
 		p.fps,
 		p.numSlots,
-	)
-	if err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	))
 }
 
 func (c *cameraClient) registerSlot(slotIndex, size uint32, memfd int) error {
-	err := c.proxy.RegisterSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd))
-	if err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.RegisterSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)))
 }
 
 func (c *cameraClient) queueSlot(slotIndex uint32) error {
-	err := c.proxy.QueueSlot(stdcontext.Background(), slotIndex)
-	if err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.QueueSlot(stdcontext.Background(), slotIndex))
 }
 
 func (c *cameraClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
@@ -259,10 +235,7 @@ func (c *cameraClient) attachAhbConsumer(ctrlFD, sideFD int) (uint64, error) {
 		dbus.UnixFD(ctrlFD),
 		dbus.UnixFD(sideFD),
 	)
-	if err != nil {
-		return 0, hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return peerID, nil
+	return peerID, dbusIOErr(err)
 }
 
 func (c *cameraClient) leaseSlot(slotIndex uint32, peerID uint64) (camLeaseResp, error) {
@@ -272,7 +245,7 @@ func (c *cameraClient) leaseSlot(slotIndex uint32, peerID uint64) (camLeaseResp,
 		peerID,
 	)
 	if err != nil {
-		return camLeaseResp{}, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+		return camLeaseResp{}, dbusIOErr(err)
 	}
 	return camLeaseResp{
 		poolID:     poolID,
@@ -284,9 +257,5 @@ func (c *cameraClient) leaseSlot(slotIndex uint32, peerID uint64) (camLeaseResp,
 }
 
 func (c *cameraClient) stopStream() error {
-	err := c.proxy.StopStream(stdcontext.Background())
-	if err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.StopStream(stdcontext.Background()))
 }

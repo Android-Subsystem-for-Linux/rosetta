@@ -4,6 +4,7 @@ package v4l2
 
 import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -212,15 +213,127 @@ func writeBufferOutPlanes(
 	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
 }
 
-func writeBufferOut(
-	ctx context.Context, io usermem.IO, addr hostarch.Addr,
-	buf []byte, bufType, bytesUsed, length, mmapOffset, flags uint32, ptsUs int64, seq uint32,
-) error {
-	return writeBufferOutPlanes(ctx, io, addr, buf, bufType, v4l2MemoryMmap, flags, ptsUs, seq, []bufferPlaneData{{
-		bytesUsed: bytesUsed,
-		length:    length,
-		memOrFD:   mmapOffset,
-	}})
+func readUint32(ctx context.Context, io usermem.IO, addr hostarch.Addr) (uint32, error) {
+	var buf [4]byte
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+		return 0, err
+	}
+	return hostdev.U32At(buf[:], 0), nil
+}
+
+func readFormatRequest(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte) (bufType, w, h, fourcc, sizeImage uint32, err error) {
+	if err = hostdev.CopyInStruct(ctx, io, addr, buf, len(buf)); err != nil {
+		return 0, 0, 0, 0, 0, err
+	}
+	bufType = hostdev.U32At(buf, 0)
+	w = hostdev.U32At(buf, offFormatFmt+0)
+	h = hostdev.U32At(buf, offFormatFmt+4)
+	fourcc = hostdev.U32At(buf, offFormatFmt+8)
+	if isMplaneType(bufType) {
+		sizeImage = hostdev.U32At(buf, offFormatFmt+offMplanePlaneFmt)
+	} else {
+		sizeImage = hostdev.U32At(buf, offFormatFmt+20)
+	}
+	return bufType, w, h, fourcc, sizeImage, nil
+}
+
+func writeFmtDesc(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte, flags, fourcc uint32, desc string) error {
+	clear(buf[8:])
+	hostdev.Put32(buf, 8, flags)
+	copy(buf[12:44], desc)
+	hostdev.Put32(buf, 44, fourcc)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
+}
+
+func writeStepwiseFrmSize(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte, minW, maxW, stepW, minH, maxH, stepH uint32) error {
+	hostdev.Put32(buf, 8, v4l2FrmSizeTypeStepwise)
+	hostdev.Put32(buf, offFrmSizeU+0, minW)
+	hostdev.Put32(buf, offFrmSizeU+4, maxW)
+	hostdev.Put32(buf, offFrmSizeU+8, stepW)
+	hostdev.Put32(buf, offFrmSizeU+12, minH)
+	hostdev.Put32(buf, offFrmSizeU+16, maxH)
+	hostdev.Put32(buf, offFrmSizeU+20, stepH)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
+}
+
+func writeDiscreteFrmIval(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte, idx, maxFPS uint32) error {
+	rates := discreteRatesForMaxFPS(maxFPS)
+	if int(idx) >= len(rates) {
+		return linuxerr.EINVAL
+	}
+	hostdev.Put32(buf, 16, v4l2FrmIvalTypeDiscrete)
+	hostdev.Put32(buf, offFrmIvalU+0, 1)
+	hostdev.Put32(buf, offFrmIvalU+4, rates[idx])
+	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
+}
+
+func readReqBufs(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte) (count, bufType, memory uint32, err error) {
+	if err = hostdev.CopyInStruct(ctx, io, addr, buf, len(buf)); err != nil {
+		return 0, 0, 0, err
+	}
+	return min(hostdev.U32At(buf, 0), maxQueueSlots), hostdev.U32At(buf, 4), hostdev.U32At(buf, 8), nil
+}
+
+func writeReqBufs(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte, count, caps uint32) error {
+	hostdev.Put32(buf, 0, count)
+	hostdev.Put32(buf, 12, caps)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
+}
+
+func readExpBufRequest(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte) (bufType, idx, plane, flags uint32, err error) {
+	if err = hostdev.CopyInStruct(ctx, io, addr, buf, len(buf)); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	return hostdev.U32At(buf, 0), hostdev.U32At(buf, 4), hostdev.U32At(buf, 8), hostdev.U32At(buf, 12), nil
+}
+
+func expBufOpenFlags(flags uint32) uint32 {
+	if flags&linux.O_ACCMODE != 0 {
+		return flags & linux.O_ACCMODE
+	}
+	return uint32(linux.O_RDWR)
+}
+
+func readExtControlsHeader(ctx context.Context, io usermem.IO, addr hostarch.Addr, hdr []byte) (uint32, hostarch.Addr, error) {
+	if err := hostdev.CopyInStruct(ctx, io, addr, hdr, len(hdr)); err != nil {
+		return 0, 0, err
+	}
+	count := hostdev.U32At(hdr, 4)
+	if count > 32 {
+		return 0, 0, linuxerr.EINVAL
+	}
+	return count, hostarch.Addr(hostdev.U64At(hdr, offExtCtrlsPtr)), nil
+}
+
+func ioctlMinCaptureBufsGCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr, minBufs func() uint32) error {
+	var buf [sizeControl]byte
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+		return err
+	}
+	if hostdev.U32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
+		return linuxerr.EINVAL
+	}
+	hostdev.Put32(buf[:], 4, minBufs())
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+}
+
+func ioctlMinCaptureBufsQueryCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr, minBufs func() uint32) error {
+	var buf [sizeQueryCtrl]byte
+	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+		return err
+	}
+	if hostdev.U32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
+		return linuxerr.EINVAL
+	}
+	clear(buf[4:])
+	hostdev.Put32(buf[:], 4, v4l2CtrlTypeInteger)
+	copy(buf[8:40], "Min Number of Capture Buffers")
+	hostdev.Put32(buf[:], 40, 1)
+	hostdev.Put32(buf[:], 44, maxQueueSlots)
+	hostdev.Put32(buf[:], 48, 1)
+	hostdev.Put32(buf[:], 52, minBufs())
+	hostdev.Put32(buf[:], 56, v4l2CtrlFlagReadOnly)
+	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
 func slotStateFlags(tsFlag uint32, mapped, queued, done bool) uint32 {

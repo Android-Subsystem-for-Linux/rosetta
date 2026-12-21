@@ -5,15 +5,13 @@ package v4l2
 import (
 	stdcontext "context"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"github.com/godbus/dbus/v5"
-	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
 
 func (c *codecClient) queryEncCaps(ctx stdcontext.Context) ([]encCap, error) {
 	raw, err := c.proxy.EncQueryCaps(ctx)
 	if err != nil {
-		return nil, hostdev.DbusErrToLinux(err, linuxerr.EIO)
+		return nil, dbusIOErr(err)
 	}
 	caps := make([]encCap, 0, len(raw))
 	for _, r := range raw {
@@ -78,24 +76,15 @@ func (c *codecClient) createEncoder(p encCreateParams) error {
 		V2 uint32
 	}{p.colorStd, p.colorXfer, p.colorRange}
 
-	if err := c.proxy.EncCreate(stdcontext.Background(), p.codecID, p.pixfmt, geom, rateCtrl, color); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncCreate(stdcontext.Background(), p.codecID, p.pixfmt, geom, rateCtrl, color))
 }
 
 func (c *codecClient) registerEncOutputSlot(slotIndex, size uint32, memfd int) error {
-	if err := c.proxy.EncRegisterOutputSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncRegisterOutputSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)))
 }
 
 func (c *codecClient) registerEncCaptureSlot(slotIndex, size uint32, memfd int) error {
-	if err := c.proxy.EncRegisterCaptureSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncRegisterCaptureSlot(stdcontext.Background(), slotIndex, size, dbus.UnixFD(memfd)))
 }
 
 type encQueueInputParams struct {
@@ -120,7 +109,7 @@ func (c *codecClient) queueEncInput(p encQueueInputParams, fds ...int) error {
 	for _, fd := range fds {
 		dbusFDs = append(dbusFDs, dbus.UnixFD(fd))
 	}
-	if err := c.proxy.EncQueueInput(
+	return dbusIOErr(c.proxy.EncQueueInput(
 		stdcontext.Background(),
 		p.bufIndex,
 		p.inputKind,
@@ -137,43 +126,25 @@ func (c *codecClient) queueEncInput(p encQueueInputParams, fds ...int) error {
 		p.bufID,
 		p.generation,
 		dbusFDs,
-	); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	))
 }
 
 func (c *codecClient) queueEncCapture(capIndex uint32) error {
-	if err := c.proxy.EncQueueCapture(stdcontext.Background(), capIndex); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncQueueCapture(stdcontext.Background(), capIndex))
 }
 
 func (c *codecClient) setEncParams(mask, bitrate, forceKF, fpsNum, fpsDen uint32) error {
-	if err := c.proxy.EncSetParams(stdcontext.Background(), mask, bitrate, forceKF, fpsNum, fpsDen); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncSetParams(stdcontext.Background(), mask, bitrate, forceKF, fpsNum, fpsDen))
 }
 
 func (c *codecClient) drainEnc() error {
-	if err := c.proxy.EncDrain(stdcontext.Background()); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncDrain(stdcontext.Background()))
 }
 
 func (c *codecClient) flushEnc() error {
-	if err := c.proxy.EncFlush(stdcontext.Background()); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncFlush(stdcontext.Background()))
 }
 
 func (c *codecClient) destroyEnc() error {
-	if err := c.proxy.EncDestroy(stdcontext.Background()); err != nil {
-		return hostdev.DbusErrToLinux(err, linuxerr.EIO)
-	}
-	return nil
+	return dbusIOErr(c.proxy.EncDestroy(stdcontext.Background()))
 }

@@ -158,6 +158,14 @@ func dispatchEncDmaBufInput(
 	return linuxerr.EINVAL
 }
 
+func queueEncInputWithOptFence(client *codecClient, params encQueueInputParams, fenceFD int) error {
+	if fenceFD >= 0 {
+		params.flags |= encInputFlagHasFence
+		return client.queueEncInput(params, fenceFD)
+	}
+	return client.queueEncInput(params)
+}
+
 func sendLocalCodecFrameInput(client *codecClient, impl vfs.FileDescriptionImpl, frameHandle uint32, params encQueueInputParams) error {
 	params.inputKind = encInputKindLocalFrame
 	params.localFrameHandle = frameHandle
@@ -171,10 +179,8 @@ func sendLocalCodecFrameInput(client *codecClient, impl vfs.FileDescriptionImpl,
 	}
 	if fenceFD >= 0 {
 		defer func() { _ = unix.Close(fenceFD) }()
-		params.flags |= encInputFlagHasFence
-		return client.queueEncInput(params, fenceFD)
 	}
-	return client.queueEncInput(params)
+	return queueEncInputWithOptFence(client, params, fenceFD)
 }
 
 func sendCPUMemfdInput(client *codecClient, memfd int, size uint64, params encQueueInputParams) error {
@@ -197,10 +203,8 @@ func sendPooledAhbInput(client *codecClient, consumerKey string, pooled hostdev.
 	}
 	if fenceFD >= 0 {
 		defer func() { _ = unix.Close(fenceFD) }()
-		params.flags |= encInputFlagHasFence
-		return client.queueEncInput(params, fenceFD)
 	}
-	return client.queueEncInput(params)
+	return queueEncInputWithOptFence(client, params, fenceFD)
 }
 
 func sendGpuExportedAhbInput(
@@ -227,11 +231,7 @@ func sendGpuExportedAhbInput(
 		return err
 	}
 	applyLeaseToEncParams(&params, lease)
-	if acquireFD >= 0 {
-		params.flags |= encInputFlagHasFence
-		return client.queueEncInput(params, acquireFD)
-	}
-	return client.queueEncInput(params)
+	return queueEncInputWithOptFence(client, params, acquireFD)
 }
 
 func applyLeaseToEncParams(params *encQueueInputParams, lease hostdev.AhbLease) {
@@ -266,8 +266,8 @@ func (e *encoderFD) sendEncCaptureToHostLocked(s *encCaptureSlot) error {
 	return err
 }
 
-func (e *encoderFD) registerOutputSlotLocked(s *encOutputSlot) error {
-	if s.registered || s.obj == nil || s.obj.Backing == nil || e.client == nil {
+func (e *encoderFD) registerSlotLocked(s *queueSlot, registered *bool, rpc func(*codecClient, uint32, uint32, int) error) error {
+	if *registered || s.obj == nil || s.obj.Backing == nil || e.client == nil {
 		return nil
 	}
 	obj := s.obj
@@ -276,115 +276,66 @@ func (e *encoderFD) registerOutputSlotLocked(s *encOutputSlot) error {
 	idx, sz := s.index, uint32(s.length)
 	client := e.client
 	e.mu.Unlock()
-	err := client.registerEncOutputSlot(idx, sz, fd)
+	err := rpc(client, idx, sz, fd)
 	obj.DecRef(context.Background())
 	e.mu.Lock()
 	if err != nil {
 		return err
 	}
-	s.registered = true
+	*registered = true
 	return nil
+}
+
+func (e *encoderFD) registerOutputSlotLocked(s *encOutputSlot) error {
+	return e.registerSlotLocked(&s.queueSlot, &s.registered, (*codecClient).registerEncOutputSlot)
 }
 
 func (e *encoderFD) registerCaptureSlotLocked(s *encCaptureSlot) error {
-	if s.registered || s.obj == nil || s.obj.Backing == nil || e.client == nil {
-		return nil
-	}
-	obj := s.obj
-	obj.IncRef()
-	fd := obj.Backing.FD()
-	idx, sz := s.index, uint32(s.length)
-	client := e.client
-	e.mu.Unlock()
-	err := client.registerEncCaptureSlot(idx, sz, fd)
-	obj.DecRef(context.Background())
-	e.mu.Lock()
-	if err != nil {
-		return err
-	}
-	s.registered = true
-	return nil
+	return e.registerSlotLocked(&s.queueSlot, &s.registered, (*codecClient).registerEncCaptureSlot)
 }
 
 func (e *encoderFD) ensureEncoderLocked() error {
-	for e.creatingEncoder {
-		done := e.createDone
-		e.mu.Unlock()
-		<-done
-		e.mu.Lock()
-	}
-	if e.encoderCreated {
-		return nil
-	}
-	c, ok := e.findEncCapLocked(e.capFourCC)
-	if !ok {
-		return linuxerr.EINVAL
-	}
-	pixfmt, ok := encPixFmtToWire(e.outFourCC)
-	if !ok {
-		return linuxerr.EINVAL
-	}
-	fpsNum, fpsDen := e.fpsWireLocked()
-	profile, level := e.h264Profile, e.h264Level
-	if c.codecID == codecHEVC {
-		profile, level = e.hevcProfile, e.hevcLevel
-	}
-	colorStd, colorXfer, colorRange := v4l2ColorToWire(e.color)
-	uvOff := e.outUVOffset
-	if e.outFourCC == pixFmtNV12M && len(e.outSlots) > 0 && e.outSlots[0].uvMmapOffset > 0 {
-		uvOff = uint32(e.outSlots[0].uvMmapOffset)
-	}
-	req := encCreateParams{
-		codecID: c.codecID, pixfmt: pixfmt,
-		width: e.outWidth, height: e.outHeight,
-		strideY: e.outStrideY, strideUV: e.outStrideUV, uvOffset: uvOff,
-		bitrate: e.bitrate, bitrateMode: e.bitrateMode,
-		fpsNum: fpsNum, fpsDen: fpsDen, gopSize: e.gopSize,
-		profile: profile, level: level, prependSPSPPS: e.prependSPSPPS,
-		colorStd: colorStd, colorXfer: colorXfer, colorRange: colorRange,
-	}
-	client := e.client
-	if client == nil {
-		return linuxerr.EPIPE
-	}
-	done := make(chan struct{})
-	e.creatingEncoder = true
-	e.createDone = done
-	e.mu.Unlock()
-	err := client.createEncoder(req)
-	e.mu.Lock()
-	e.creatingEncoder = false
-	e.createDone = nil
-	close(done)
-	if err != nil {
-		return err
-	}
-	if e.client != client {
-		return linuxerr.EPIPE
-	}
-	e.encoderCreated = true
-	return nil
+	return e.ensureSessionLocked(func() (func(*codecClient) error, error) {
+		c, ok := e.findEncCapLocked(e.capFourCC)
+		if !ok {
+			return nil, linuxerr.EINVAL
+		}
+		pixfmt, ok := encPixFmtToWire(e.outFourCC)
+		if !ok {
+			return nil, linuxerr.EINVAL
+		}
+		fpsNum, fpsDen := e.fpsWireLocked()
+		profile, level := e.h264Profile, e.h264Level
+		if c.codecID == codecHEVC {
+			profile, level = e.hevcProfile, e.hevcLevel
+		}
+		colorStd, colorXfer, colorRange := v4l2ColorToWire(e.color)
+		uvOff := e.outUVOffset
+		if e.outFourCC == pixFmtNV12M && len(e.outSlots) > 0 && e.outSlots[0].uvMmapOffset > 0 {
+			uvOff = uint32(e.outSlots[0].uvMmapOffset)
+		}
+		req := encCreateParams{
+			codecID: c.codecID, pixfmt: pixfmt,
+			width: e.outWidth, height: e.outHeight,
+			strideY: e.outStrideY, strideUV: e.outStrideUV, uvOffset: uvOff,
+			bitrate: e.bitrate, bitrateMode: e.bitrateMode,
+			fpsNum: fpsNum, fpsDen: fpsDen, gopSize: e.gopSize,
+			profile: profile, level: level, prependSPSPPS: e.prependSPSPPS,
+			colorStd: colorStd, colorXfer: colorXfer, colorRange: colorRange,
+		}
+		return func(client *codecClient) error {
+			return client.createEncoder(req)
+		}, nil
+	})
 }
 
 func (e *encoderFD) destroyEncoderLocked() {
-	for e.creatingEncoder {
-		done := e.createDone
-		e.mu.Unlock()
-		<-done
-		e.mu.Lock()
-	}
-	if !e.encoderCreated || e.client == nil {
-		return
-	}
-	client := e.client
-	e.encoderCreated = false
-	for _, s := range e.outSlots {
-		s.registered = false
-	}
-	for _, s := range e.capSlots {
-		s.registered = false
-	}
-	e.mu.Unlock()
-	_ = client.destroyEnc()
-	e.mu.Lock()
+	e.destroySessionLocked(func() {
+		for _, s := range e.outSlots {
+			s.registered = false
+		}
+		for _, s := range e.capSlots {
+			s.registered = false
+		}
+	}, (*codecClient).destroyEnc)
 }

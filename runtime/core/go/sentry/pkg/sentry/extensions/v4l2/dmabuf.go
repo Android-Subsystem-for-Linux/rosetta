@@ -23,6 +23,53 @@ import (
 func codecProducerKey(socketPath string) string  { return "codec:" + socketPath }
 func cameraProducerKey(socketPath string) string { return "camera:" + socketPath }
 
+// dmaBufFDBase implements common anonymous VFS dma-buf FileDescription methods
+// shared by videoDmaBufFD and cameraDmaBufFD.
+//
+// +stateify savable
+type dmaBufFDBase struct {
+	vfs.FileDescriptionDefaultImpl
+	vfs.NoLockFD
+	file vfs.FileDescription
+}
+
+func (b *dmaBufFDBase) initAnonDmaBuf(t *kernel.Task, impl vfs.FileDescriptionImpl, openFlags uint32) (*vfs.FileDescription, error) {
+	vd := t.Kernel().VFS().NewAnonVirtualDentry("dmabuf")
+	defer vd.DecRef(t)
+	if err := b.file.Init(impl, openFlags, auth.CredentialsFromContext(t), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
+		DenyPRead: true, DenyPWrite: true,
+	}); err != nil {
+		return nil, err
+	}
+	return &b.file, nil
+}
+
+func (b *dmaBufFDBase) externalSize() uint64 {
+	if ext, ok := b.file.Impl().(hostdev.ExternalDmaBuf); ok {
+		return ext.ExternalSize()
+	}
+	return 0
+}
+
+func (b *dmaBufFDBase) RetainBacking() func() {
+	b.file.IncRef()
+	return func() {
+		b.file.DecRef(context.Background())
+	}
+}
+
+func (b *dmaBufFDBase) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
+	return hostdev.StatDmaBuf(ctx, &b.file, b.externalSize(), opts)
+}
+
+func (*dmaBufFDBase) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
+
+func (b *dmaBufFDBase) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
+	return hostdev.SeekDmaBuf(b.externalSize(), offset, whence)
+}
+
+func (*dmaBufFDBase) Epollable() bool { return true }
+
 // videoDmaBufFD implements a Linux dma-buf guest FD exported by /dev/video32
 // VIDIOC_EXPBUF. It supports:
 //   - 0-hop local codec frame reuse into /dev/video33 (LocalCodecFrameDmaBuf)
@@ -31,9 +78,7 @@ func cameraProducerKey(socketPath string) string { return "camera:" + socketPath
 //
 // +stateify savable
 type videoDmaBufFD struct {
-	vfs.FileDescriptionDefaultImpl
-	vfs.NoLockFD
-	file vfs.FileDescription
+	dmaBufFDBase
 
 	fenceFD     int                `state:"nosave"`
 	frameHandle uint32             `state:"nosave"`
@@ -99,15 +144,12 @@ func newVideoDmaBufFD(t *kernel.Task, p videoDmaBufParams) (*vfs.FileDescription
 		broker:      p.broker,
 		fallbackObj: p.fallbackObj,
 	}
-	vd := t.Kernel().VFS().NewAnonVirtualDentry("dmabuf")
-	defer vd.DecRef(t)
-	if err := d.file.Init(d, p.openFlags, auth.CredentialsFromContext(t), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
-		DenyPRead: true, DenyPWrite: true,
-	}); err != nil {
+	fd, err := d.initAnonDmaBuf(t, d, p.openFlags)
+	if err != nil {
 		d.Release(t)
 		return nil, err
 	}
-	return &d.file, nil
+	return fd, nil
 }
 
 func (d *videoDmaBufFD) Release(ctx context.Context) {
@@ -126,9 +168,7 @@ func (d *videoDmaBufFD) Release(ctx context.Context) {
 	if fbObj != nil {
 		fbObj.DecRef(ctx)
 	}
-	if fenceFD >= 0 {
-		_ = unix.Close(fenceFD)
-	}
+	closeOptFD(&fenceFD)
 }
 
 func (d *videoDmaBufFD) ExternalResHandle() uint32 { return d.frameHandle }
@@ -143,17 +183,7 @@ func (d *videoDmaBufFD) LocalCodecFrameHandle() (uint32, bool) {
 func (d *videoDmaBufFD) DupAcquireFenceFD() (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.fenceFD < 0 {
-		return -1, nil
-	}
-	return unix.FcntlInt(uintptr(d.fenceFD), unix.F_DUPFD_CLOEXEC, 0)
-}
-
-func (d *videoDmaBufFD) RetainBacking() func() {
-	d.file.IncRef()
-	return func() {
-		d.file.DecRef(context.Background())
-	}
+	return dupOptFenceFD(d.fenceFD)
 }
 
 func (d *videoDmaBufFD) EnsureLeasedToPeer(
@@ -177,16 +207,6 @@ func (d *videoDmaBufFD) EnsureLeasedToPeer(
 			FourCC:     d.fourcc,
 		}, nil
 	})
-}
-
-func (d *videoDmaBufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
-	return hostdev.StatDmaBuf(ctx, &d.file, d.size, opts)
-}
-
-func (*videoDmaBufFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
-
-func (d *videoDmaBufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
-	return hostdev.SeekDmaBuf(d.size, offset, whence)
 }
 
 func (d *videoDmaBufFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpts) error {
@@ -233,8 +253,6 @@ func (d *videoDmaBufFD) ensureCPUMmapObject() (*mmapObject, error) {
 	}
 	return nil, linuxerr.ENODEV
 }
-
-func (*videoDmaBufFD) Epollable() bool { return true }
 
 func (d *videoDmaBufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
 	return handleDmaBufIoctl(ctx, io, args, "asl-video", "mediacodec", d.DupAcquireFenceFD)
@@ -295,9 +313,7 @@ func (r *cameraSlotRef) decRef(ctx context.Context) {
 	if cpuObj != nil {
 		cpuObj.DecRef(ctx)
 	}
-	if fenceFD >= 0 {
-		_ = unix.Close(fenceFD)
-	}
+	closeOptFD(&fenceFD)
 }
 
 func (r *cameraSlotRef) bindMode(ctx context.Context, client *cameraClient, hwMode bool, cpuObj *mmapObject, width, height, fourcc uint32, size uint64) {
@@ -328,9 +344,7 @@ func (r *cameraSlotRef) detachClient() {
 	r.bufID = 0
 	r.generation = 0
 	r.mu.Unlock()
-	if oldFence >= 0 {
-		_ = unix.Close(oldFence)
-	}
+	closeOptFD(&oldFence)
 }
 
 func (r *cameraSlotRef) updateFrame(poolID, bufID, generation uint64, fenceFD int, width, height, fourcc uint32, size uint64) {
@@ -351,9 +365,7 @@ func (r *cameraSlotRef) updateFrame(poolID, bufID, generation uint64, fenceFD in
 		r.size = size
 	}
 	r.mu.Unlock()
-	if oldFence >= 0 {
-		_ = unix.Close(oldFence)
-	}
+	closeOptFD(&oldFence)
 }
 
 // cameraDmaBufFD implements a mutable slot-bound Linux dma-buf FD exported by
@@ -361,9 +373,7 @@ func (r *cameraSlotRef) updateFrame(poolID, bufID, generation uint64, fenceFD in
 //
 // +stateify savable
 type cameraDmaBufFD struct {
-	vfs.FileDescriptionDefaultImpl
-	vfs.NoLockFD
-	file vfs.FileDescription
+	dmaBufFDBase
 
 	slot *cameraSlotRef `state:"nosave"`
 }
@@ -378,15 +388,12 @@ var (
 func newCameraDmaBufFD(t *kernel.Task, openFlags uint32, slot *cameraSlotRef) (*vfs.FileDescription, error) {
 	slot.incRef()
 	d := &cameraDmaBufFD{slot: slot}
-	vd := t.Kernel().VFS().NewAnonVirtualDentry("dmabuf")
-	defer vd.DecRef(t)
-	if err := d.file.Init(d, openFlags, auth.CredentialsFromContext(t), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
-		DenyPRead: true, DenyPWrite: true,
-	}); err != nil {
+	fd, err := d.initAnonDmaBuf(t, d, openFlags)
+	if err != nil {
 		slot.decRef(t)
 		return nil, err
 	}
-	return &d.file, nil
+	return fd, nil
 }
 
 func (d *cameraDmaBufFD) Release(ctx context.Context) {
@@ -417,17 +424,7 @@ func (d *cameraDmaBufFD) SlotKey() uint64     { return uint64(d.slot.slotIndex) 
 func (d *cameraDmaBufFD) DupAcquireFenceFD() (int, error) {
 	d.slot.mu.Lock()
 	defer d.slot.mu.Unlock()
-	if d.slot.fenceFD < 0 {
-		return -1, nil
-	}
-	return unix.FcntlInt(uintptr(d.slot.fenceFD), unix.F_DUPFD_CLOEXEC, 0)
-}
-
-func (d *cameraDmaBufFD) RetainBacking() func() {
-	d.file.IncRef()
-	return func() {
-		d.file.DecRef(context.Background())
-	}
+	return dupOptFenceFD(d.slot.fenceFD)
 }
 
 func (d *cameraDmaBufFD) CPUMemfdBacking() (int, uint64, func(), bool) {
@@ -476,16 +473,6 @@ func (d *cameraDmaBufFD) EnsureLeasedToPeer(
 	})
 }
 
-func (d *cameraDmaBufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
-	return hostdev.StatDmaBuf(ctx, &d.file, d.ExternalSize(), opts)
-}
-
-func (*cameraDmaBufFD) SetStat(context.Context, vfs.SetStatOptions) error { return linuxerr.EPERM }
-
-func (d *cameraDmaBufFD) Seek(_ context.Context, offset int64, whence int32) (int64, error) {
-	return hostdev.SeekDmaBuf(d.ExternalSize(), offset, whence)
-}
-
 func (d *cameraDmaBufFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpts) error {
 	d.slot.mu.Lock()
 	hwMode := d.slot.hwMode
@@ -500,8 +487,6 @@ func (d *cameraDmaBufFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpt
 	defer obj.DecRef(ctx)
 	return configureSlotMMap(opts, obj, opts.Offset)
 }
-
-func (*cameraDmaBufFD) Epollable() bool { return true }
 
 func (d *cameraDmaBufFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
 	return handleDmaBufIoctl(ctx, io, args, "asl-camera", "camera2", d.DupAcquireFenceFD)

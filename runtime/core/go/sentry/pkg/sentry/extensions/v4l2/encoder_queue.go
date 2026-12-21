@@ -15,12 +15,10 @@ import (
 
 func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var buf [sizeRequestBuffers]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+	count, bufType, memory, err := readReqBufs(ctx, io, addr, buf[:])
+	if err != nil {
 		return err
 	}
-	count := min(hostdev.U32At(buf[:], 0), maxQueueSlots)
-	bufType := hostdev.U32At(buf[:], 4)
-	memory := hostdev.U32At(buf[:], 8)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -38,9 +36,7 @@ func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostar
 				return err
 			}
 		}
-		hostdev.Put32(buf[:], 0, uint32(len(e.outSlots)))
-		hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap|v4l2BufCapSupportsDmaBuf)
-		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+		return writeReqBufs(ctx, io, addr, buf[:], uint32(len(e.outSlots)), v4l2BufCapSupportsMmap|v4l2BufCapSupportsDmaBuf)
 	}
 	if isCaptureType(bufType) {
 		if memory != v4l2MemoryMmap {
@@ -55,9 +51,7 @@ func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostar
 				return err
 			}
 		}
-		hostdev.Put32(buf[:], 0, uint32(len(e.capSlots)))
-		hostdev.Put32(buf[:], 12, v4l2BufCapSupportsMmap)
-		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+		return writeReqBufs(ctx, io, addr, buf[:], uint32(len(e.capSlots)), v4l2BufCapSupportsMmap)
 	}
 	return linuxerr.EINVAL
 }
@@ -68,9 +62,7 @@ func (e *encoderFD) freeOutputSlotsLocked(ctx context.Context) {
 			s.dmabufFile.DecRef(ctx)
 			s.dmabufFile = nil
 		}
-		if s.obj != nil {
-			s.obj.DecRef(ctx)
-		}
+		s.decRefObj(ctx)
 	}
 	e.outSlots = nil
 	e.doneOutput = nil
@@ -78,9 +70,7 @@ func (e *encoderFD) freeOutputSlotsLocked(ctx context.Context) {
 
 func (e *encoderFD) freeCaptureSlotsLocked(ctx context.Context) {
 	for _, s := range e.capSlots {
-		if s.obj != nil {
-			s.obj.DecRef(ctx)
-		}
+		s.decRefObj(ctx)
 	}
 	e.capSlots = nil
 	e.doneCapture = nil
@@ -108,32 +98,22 @@ func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
 		}
 	}
 
-	slots := make([]*encOutputSlot, 0, count)
-	offset := outputMmapBase
-	for i := range count {
-		var obj *mmapObject
-		if memory == v4l2MemoryMmap {
-			var err error
-			obj, err = allocMemfdMmapObject("asl-video-enc-in", uint64(i+1), totalAligned)
-			if err != nil {
-				for _, s := range slots {
-					if s.obj != nil {
-						s.obj.DecRef(context.Background())
-					}
-				}
-				return err
-			}
-		}
-		slots = append(slots, &encOutputSlot{
-			index:        i,
+	memfdName := ""
+	if memory == v4l2MemoryMmap {
+		memfdName = "asl-video-enc-in"
+	}
+	base, err := allocQueueSlots(count, outputMmapBase, totalAligned, memfdName, 1)
+	if err != nil {
+		return err
+	}
+	slots := make([]*encOutputSlot, len(base))
+	for i := range base {
+		slots[i] = &encOutputSlot{
+			queueSlot:    base[i],
 			memory:       memory,
-			mmapOffset:   offset,
 			uvMmapOffset: uvMmapOff,
-			length:       totalAligned,
-			obj:          obj,
 			dmabufFDNum:  -1,
-		})
-		offset += totalAligned
+		}
 	}
 	e.outSlots = slots
 	return nil
@@ -144,23 +124,13 @@ func (e *encoderFD) allocCaptureSlotsLocked(count uint32) error {
 	if !ok {
 		return linuxerr.EINVAL
 	}
-	slots := make([]*encCaptureSlot, 0, count)
-	offset := captureMmapBase
-	for i := range count {
-		obj, err := allocMemfdMmapObject("asl-video-enc-cap", uint64(0x2000+i), aligned)
-		if err != nil {
-			for _, s := range slots {
-				s.obj.DecRef(context.Background())
-			}
-			return err
-		}
-		slots = append(slots, &encCaptureSlot{
-			index:      i,
-			mmapOffset: offset,
-			length:     aligned,
-			obj:        obj,
-		})
-		offset += aligned
+	base, err := allocQueueSlots(count, captureMmapBase, aligned, "asl-video-enc-cap", 0x2000)
+	if err != nil {
+		return err
+	}
+	slots := make([]*encCaptureSlot, len(base))
+	for i := range base {
+		slots[i] = &encCaptureSlot{queueSlot: base[i]}
 	}
 	e.capSlots = slots
 	return nil
@@ -205,16 +175,14 @@ func (e *encoderFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hosta
 			return linuxerr.EINVAL
 		}
 		s := e.outSlots[idx]
-		flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, s.queued, s.done)
-		return writeBufferOutPlanes(ctx, io, addr, buf[:], bufType, s.memory, flags, s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
+		return writeBufferOutPlanes(ctx, io, addr, buf[:], bufType, s.memory, s.stateFlags(v4l2BufFlagTimestampCopy), s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
 	}
 	if isCaptureType(bufType) {
 		if int(idx) >= len(e.capSlots) {
 			return linuxerr.EINVAL
 		}
 		s := e.capSlots[idx]
-		flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, s.queued, s.done)
-		return writeBufferOut(ctx, io, addr, buf[:], bufType, s.bytesUsed, uint32(s.length), uint32(s.mmapOffset), flags, s.ptsUs, s.sequence)
+		return s.writeBuffer(ctx, io, addr, buf[:], bufType, v4l2BufFlagTimestampCopy, 0, s.bytesUsed, s.ptsUs, s.sequence)
 	}
 	return linuxerr.EINVAL
 }
@@ -301,7 +269,7 @@ func (e *encoderFD) qbufOutputLocked(
 	s.sequence = seq
 	e.outSeq++
 
-	if e.streamingOutput && e.encoderCreated {
+	if e.streamingOutput && e.sessionCreated {
 		if err := e.sendEncOutputToHostLocked(t, s); err != nil {
 			// sendEncOutputToHostLocked drops e.mu across host RPC; concurrent
 			// STREAMOFF/onEncInputDone may already have cleared and DecRef'd
@@ -317,8 +285,7 @@ func (e *encoderFD) qbufOutputLocked(
 			return err
 		}
 	}
-	flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, s.queued, s.done)
-	return writeBufferOutPlanes(t, io, addr, buf, bufType, s.memory, flags, s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
+	return writeBufferOutPlanes(t, io, addr, buf, bufType, s.memory, s.stateFlags(v4l2BufFlagTimestampCopy), s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
 }
 
 func (e *encoderFD) qbufCaptureLocked(
@@ -329,21 +296,8 @@ func (e *encoderFD) qbufCaptureLocked(
 		return linuxerr.EINVAL
 	}
 	s := e.capSlots[idx]
-	if s.queued {
-		return linuxerr.EINVAL
-	}
-	s.queued = true
-	s.done = false
-	s.sentHost = false
-	s.bytesUsed = 0
-	if e.streamingCap && e.encoderCreated {
-		if err := e.sendEncCaptureToHostLocked(s); err != nil {
-			s.queued = false
-			return err
-		}
-	}
-	flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, s.queued, s.done)
-	return writeBufferOut(ctx, io, addr, buf, bufType, 0, uint32(s.length), uint32(s.mmapOffset), flags, 0, s.sequence)
+	return s.queueCaptureLocked(ctx, io, addr, buf, bufType, v4l2BufFlagTimestampCopy,
+		e.streamingCap && e.sessionCreated, func() error { return e.sendEncCaptureToHostLocked(s) })
 }
 
 func (e *encoderFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) error {
@@ -356,26 +310,13 @@ func (e *encoderFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if isOutputType(bufType) {
-		if !e.streamingOutput {
-			return linuxerr.EINVAL
-		}
-		err := waitForQueueReady(t, &e.mu, &e.wq, e.nonBlocking(), func() bool {
-			return !e.streamingOutput || len(e.doneOutput) > 0 || e.fatalErr != nil
-		})
+		idx, err := e.popDoneOutputLocked(t)
 		if err != nil {
 			return err
 		}
-		if e.fatalErr != nil {
-			return e.fatalErr
-		}
-		if !e.streamingOutput {
-			return linuxerr.EINVAL
-		}
-		idx := e.doneOutput[0]
-		e.doneOutput = e.doneOutput[1:]
 		s := e.outSlots[idx]
 		s.done = false
-		flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, false, false)
+		flags := s.stateFlags(v4l2BufFlagTimestampCopy)
 		if s.errStatus != 0 {
 			flags |= v4l2BufFlagError
 		}
@@ -383,171 +324,84 @@ func (e *encoderFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr
 		return writeBufferOutPlanes(t, io, addr, buf[:], bufType, s.memory, flags, s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
 	}
 	if isCaptureType(bufType) {
-		return e.dqbufCaptureLocked(t, io, addr, buf[:], bufType)
+		return e.dqbufCaptureLocked(
+			t, io, addr, buf[:], bufType,
+			func() int { return len(e.capSlots) },
+			func(i int) (*queueSlot, int64, uint32) {
+				s := e.capSlots[i]
+				return &s.queueSlot, s.ptsUs, s.flags
+			},
+			func(f uint32) (bool, bool) { return f&encOutputFlagKeyframe != 0, f&encOutputFlagEOS != 0 },
+		)
 	}
 	return linuxerr.EINVAL
 }
 
-func (e *encoderFD) dqbufCaptureLocked(t *kernel.Task, io usermem.IO, addr hostarch.Addr, buf []byte, bufType uint32) error {
-	if !e.streamingCap {
-		return linuxerr.EINVAL
-	}
-	err := waitForQueueReady(t, &e.mu, &e.wq, e.nonBlocking(), func() bool {
-		return !e.streamingCap || len(e.doneCapture) > 0 || e.eosReached || e.fatalErr != nil
-	})
+func (e *encoderFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
+	bufType, err := readUint32(ctx, io, addr)
 	if err != nil {
 		return err
 	}
-	if e.fatalErr != nil {
-		return e.fatalErr
-	}
-	if !e.streamingCap {
-		return linuxerr.EINVAL
-	}
-	if len(e.doneCapture) == 0 && e.eosReached {
-		if e.lastBufSent {
-			return linuxerr.EPIPE
-		}
-		for _, s := range e.capSlots {
-			if s.queued {
-				s.queued = false
-				s.sentHost = false
-				e.lastBufSent = true
-				flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, false, false) | v4l2BufFlagLast
-				hostdev.Put32(buf, 0, s.index)
-				return writeBufferOut(t, io, addr, buf, bufType, 0, uint32(s.length), uint32(s.mmapOffset), flags, 0, e.capSeq)
-			}
-		}
-		e.lastBufSent = true
-		return linuxerr.EPIPE
-	}
-	idx := e.doneCapture[0]
-	e.doneCapture = e.doneCapture[1:]
-	s := e.capSlots[idx]
-	s.done = false
-	flags := slotStateFlags(v4l2BufFlagTimestampCopy, s.mapped, false, false)
-	if s.flags&encOutputFlagKeyframe != 0 {
-		flags |= v4l2BufFlagKeyframe
-	}
-	if (s.flags&encOutputFlagEOS != 0 || (e.eosReached && len(e.doneCapture) == 0)) && !e.lastBufSent {
-		flags |= v4l2BufFlagLast
-		e.lastBufSent = true
-	}
-	hostdev.Put32(buf, 0, idx)
-	return writeBufferOut(t, io, addr, buf, bufType, s.bytesUsed, uint32(s.length), uint32(s.mmapOffset), flags, s.ptsUs, s.sequence)
-}
-
-func (e *encoderFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	var buf [4]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
-		return err
-	}
-	bufType := hostdev.U32At(buf[:], 0)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if isOutputType(bufType) {
-		return e.streamOnOutputLocked(ctx)
+		return streamOnM2MQueueLocked(
+			&e.streamingOutput, nil,
+			func() int { return len(e.outSlots) },
+			e.ensureEncoderLocked,
+			func() error {
+				for i := 0; !e.streamingOutput && i < len(e.outSlots); i++ {
+					if s := e.outSlots[i]; s.memory == v4l2MemoryMmap && !s.registered {
+						if err := e.registerOutputSlotLocked(s); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			},
+			func(i int) error {
+				if s := e.outSlots[i]; s.queued && !s.sentHost {
+					return e.sendEncOutputToHostLocked(ctx, s)
+				}
+				return nil
+			},
+		)
 	}
 	if isCaptureType(bufType) {
-		return e.streamOnCaptureLocked()
+		return streamOnM2MQueueLocked(
+			&e.streamingCap, &e.lastBufSent,
+			func() int { return len(e.capSlots) },
+			e.ensureEncoderLocked,
+			func() error {
+				for i := 0; !e.streamingCap && i < len(e.capSlots); i++ {
+					if s := e.capSlots[i]; !s.registered {
+						if err := e.registerCaptureSlotLocked(s); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			},
+			func(i int) error {
+				if s := e.capSlots[i]; s.queued && !s.sentHost {
+					return e.sendEncCaptureToHostLocked(s)
+				}
+				return nil
+			},
+		)
 	}
 	return linuxerr.EINVAL
 }
 
-func (e *encoderFD) streamOnOutputLocked(ctx context.Context) error {
-	if len(e.outSlots) == 0 {
-		return linuxerr.EINVAL
-	}
-	if e.streamingOutput {
-		return nil
-	}
-	if err := e.ensureEncoderLocked(); err != nil {
-		return err
-	}
-	if len(e.outSlots) == 0 {
-		return linuxerr.EINVAL
-	}
-	if e.streamingOutput {
-		return nil
-	}
-	for i := 0; !e.streamingOutput && i < len(e.outSlots); i++ {
-		if s := e.outSlots[i]; s.memory == v4l2MemoryMmap && !s.registered {
-			if err := e.registerOutputSlotLocked(s); err != nil {
-				return err
-			}
-		}
-	}
-	if e.streamingOutput {
-		return nil
-	}
-	if len(e.outSlots) == 0 {
-		return linuxerr.EINVAL
-	}
-	e.streamingOutput = true
-	for i := 0; e.streamingOutput && i < len(e.outSlots); i++ {
-		if s := e.outSlots[i]; s.queued && !s.sentHost {
-			if err := e.sendEncOutputToHostLocked(ctx, s); err != nil {
-				e.streamingOutput = false
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (e *encoderFD) streamOnCaptureLocked() error {
-	if len(e.capSlots) == 0 {
-		return linuxerr.EINVAL
-	}
-	if e.streamingCap {
-		return nil
-	}
-	if err := e.ensureEncoderLocked(); err != nil {
-		return err
-	}
-	if len(e.capSlots) == 0 {
-		return linuxerr.EINVAL
-	}
-	if e.streamingCap {
-		return nil
-	}
-	for i := 0; !e.streamingCap && i < len(e.capSlots); i++ {
-		if s := e.capSlots[i]; !s.registered {
-			if err := e.registerCaptureSlotLocked(s); err != nil {
-				return err
-			}
-		}
-	}
-	if e.streamingCap {
-		return nil
-	}
-	if len(e.capSlots) == 0 {
-		return linuxerr.EINVAL
-	}
-	e.streamingCap = true
-	e.lastBufSent = false
-	for i := 0; e.streamingCap && i < len(e.capSlots); i++ {
-		if s := e.capSlots[i]; s.queued && !s.sentHost {
-			if err := e.sendEncCaptureToHostLocked(s); err != nil {
-				e.streamingCap = false
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (e *encoderFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	var buf [4]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+	bufType, err := readUint32(ctx, io, addr)
+	if err != nil {
 		return err
 	}
-	bufType := hostdev.U32At(buf[:], 0)
 
 	e.mu.Lock()
 	if isOutputType(bufType) {
-		e.streamingOutput = false
 		var toRelease []*vfs.FileDescription
 		for _, s := range e.outSlots {
 			if s.dmabufFile != nil {
@@ -555,12 +409,9 @@ func (e *encoderFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr host
 				s.dmabufFile = nil
 			}
 			s.gpuBuf = nil
-			s.queued, s.sentHost, s.done = false, false, false
+			s.resetQueueState()
 		}
-		e.doneOutput = nil
-		e.draining, e.eosReached, e.lastBufSent = false, false, false
-		shouldFlush := e.encoderCreated && e.client != nil
-		client := e.client
+		client, shouldFlush := e.beginStreamOffLocked(true)
 		e.mu.Unlock()
 		for _, f := range toRelease {
 			f.DecRef(ctx)
@@ -572,14 +423,10 @@ func (e *encoderFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr host
 		return nil
 	}
 	if isCaptureType(bufType) {
-		e.streamingCap = false
 		for _, s := range e.capSlots {
-			s.queued, s.sentHost, s.done = false, false, false
+			s.resetQueueState()
 		}
-		e.doneCapture = nil
-		e.eosReached, e.lastBufSent = false, false
-		shouldFlush := e.encoderCreated && e.client != nil
-		client := e.client
+		client, shouldFlush := e.beginStreamOffLocked(false)
 		e.mu.Unlock()
 		if shouldFlush {
 			_ = client.flushEnc()

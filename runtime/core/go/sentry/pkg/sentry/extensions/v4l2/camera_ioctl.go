@@ -56,9 +56,9 @@ func (c *cameraFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arc
 	case vidiocStreamOff:
 		return 0, c.ioctlStreamOff(ctx, io, addr)
 	case vidiocGCtrl:
-		return 0, c.ioctlGCtrl(ctx, io, addr)
+		return 0, ioctlMinCaptureBufsGCtrl(ctx, io, addr, func() uint32 { return camMinCaptureBuf })
 	case vidiocQueryCtrl:
-		return 0, c.ioctlQueryCtrl(ctx, io, addr)
+		return 0, ioctlMinCaptureBufsQueryCtrl(ctx, io, addr, func() uint32 { return camMinCaptureBuf })
 	default:
 		return 0, linuxerr.ENOTTY
 	}
@@ -74,10 +74,7 @@ func (*cameraFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostarch.
 		return linuxerr.EINVAL
 	}
 	f := camCaptureFormats[idx]
-	clear(buf[8:])
-	copy(buf[12:44], f.desc)
-	hostdev.Put32(buf[:], 44, f.fourcc)
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+	return writeFmtDesc(ctx, io, addr, buf[:], 0, f.fourcc, f.desc)
 }
 
 func (c *cameraFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
@@ -106,14 +103,7 @@ func (c *cameraFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr 
 	minH := max(c.dev.info.MinHeight, 16)
 	maxW := max(c.dev.info.MaxWidth, minW)
 	maxH := max(c.dev.info.MaxHeight, minH)
-	hostdev.Put32(buf[:], 8, v4l2FrmSizeTypeStepwise)
-	hostdev.Put32(buf[:], offFrmSizeU+0, minW)
-	hostdev.Put32(buf[:], offFrmSizeU+4, maxW)
-	hostdev.Put32(buf[:], offFrmSizeU+8, 2)
-	hostdev.Put32(buf[:], offFrmSizeU+12, minH)
-	hostdev.Put32(buf[:], offFrmSizeU+16, maxH)
-	hostdev.Put32(buf[:], offFrmSizeU+20, 2)
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+	return writeStepwiseFrmSize(ctx, io, addr, buf[:], minW, maxW, 2, minH, maxH, 2)
 }
 
 func (c *cameraFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
@@ -130,14 +120,7 @@ func (c *cameraFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, a
 	if w == 0 || h == 0 {
 		return linuxerr.EINVAL
 	}
-	rates := discreteRatesForMaxFPS(c.dev.maxFPSForSize(w, h))
-	if int(idx) >= len(rates) {
-		return linuxerr.EINVAL
-	}
-	hostdev.Put32(buf[:], 16, v4l2FrmIvalTypeDiscrete)
-	hostdev.Put32(buf[:], offFrmIvalU+0, 1)
-	hostdev.Put32(buf[:], offFrmIvalU+4, rates[idx])
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+	return writeDiscreteFrmIval(ctx, io, addr, buf[:], idx, c.dev.maxFPSForSize(w, h))
 }
 
 func (c *cameraFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
@@ -156,15 +139,13 @@ func (c *cameraFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.A
 
 func (c *cameraFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr, commit bool) error {
 	var buf [sizeFormat]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+	bufType, reqW, reqH, fourcc, _, err := readFormatRequest(ctx, io, addr, buf[:])
+	if err != nil {
 		return err
 	}
-	if hostdev.U32At(buf[:], 0) != v4l2BufTypeVideoCapture {
+	if bufType != v4l2BufTypeVideoCapture {
 		return linuxerr.EINVAL
 	}
-	reqW := hostdev.U32At(buf[:], offFormatFmt+0)
-	reqH := hostdev.U32At(buf[:], offFormatFmt+4)
-	fourcc := hostdev.U32At(buf[:], offFormatFmt+8)
 	if _, ok := camPixFmtToWire(fourcc); !ok {
 		fourcc = pixFmtNV12
 	}
@@ -228,36 +209,5 @@ func (c *cameraFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch.
 	c.fps = fps
 	c.mu.Unlock()
 	encodeStreamParm(buf[:], v4l2BufTypeVideoCapture, 1, fps)
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
-}
-
-func (*cameraFD) ioctlGCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	var buf [sizeControl]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
-		return err
-	}
-	if hostdev.U32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
-		return linuxerr.EINVAL
-	}
-	hostdev.Put32(buf[:], 4, camMinCaptureBuf)
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
-}
-
-func (*cameraFD) ioctlQueryCtrl(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
-	var buf [sizeQueryCtrl]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
-		return err
-	}
-	if hostdev.U32At(buf[:], 0) != v4l2CIDMinBuffersForCapture {
-		return linuxerr.EINVAL
-	}
-	clear(buf[4:])
-	hostdev.Put32(buf[:], 4, v4l2CtrlTypeInteger)
-	copy(buf[8:40], "Min Number of Capture Buffers")
-	hostdev.Put32(buf[:], 40, 1)
-	hostdev.Put32(buf[:], 44, maxQueueSlots)
-	hostdev.Put32(buf[:], 48, 1)
-	hostdev.Put32(buf[:], 52, camMinCaptureBuf)
-	hostdev.Put32(buf[:], 56, v4l2CtrlFlagReadOnly)
 	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }

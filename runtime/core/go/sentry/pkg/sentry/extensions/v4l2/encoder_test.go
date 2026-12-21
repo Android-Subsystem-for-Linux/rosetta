@@ -206,14 +206,14 @@ func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
 		t.Fatalf("QUERYMENU CBR: %v", err)
 	}
 
-	// Mark encoderCreated so dynamic S_CTRL (bitrate, force KF) and S_PARM hit host SET_PARAMS.
+	// Mark sessionCreated so dynamic S_CTRL (bitrate, force KF) and S_PARM hit host SET_PARAMS.
 	assertEncoderDynamicParamsAndDrain(t, ctx, srv, e, mem, argOff)
 }
 
 func assertEncoderDynamicParamsAndDrain(t *testing.T, ctx context.Context, srv *mockEncoderServer, e *encoderFD, mem *usermem.BytesIO, argOff int) {
 	t.Helper()
 	buf := mem.Bytes
-	e.encoderCreated = true
+	e.sessionCreated = true
 	clear(buf[argOff : argOff+sizeControl])
 	hostdev.Put32(buf, argOff, v4l2CIDMpegVideoBitrate)
 	hostdev.Put32(buf, argOff+4, 8_000_000)
@@ -248,7 +248,7 @@ func assertEncoderDynamicParamsAndDrain(t *testing.T, ctx context.Context, srv *
 		t.Fatalf("SUBSCRIBE_EVENT EOS: %v", err)
 	}
 	clear(buf[argOff : argOff+sizeEncoderCmd])
-	hostdev.Put32(buf, argOff, v4l2EncCmdStop)
+	hostdev.Put32(buf, argOff, v4l2CodecCmdStop)
 	if err := e.ioctlEncoderCmd(ctx, mem, hostarch.Addr(argOff), true); err != nil {
 		t.Fatalf("ENCODER_CMD(STOP): %v", err)
 	}
@@ -300,7 +300,7 @@ func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
 	dev := NewEncoderDevice(sock, nil, broker)
 
 	e := newEncoderFD(dev)
-	e.outSlots = []*encOutputSlot{{index: 0, memory: v4l2MemoryDmaBuf, queued: true}}
+	e.outSlots = []*encOutputSlot{{queueSlot: queueSlot{index: 0, queued: true}, memory: v4l2MemoryDmaBuf}}
 	client, err := dialCodecClient(stdcontext.Background(), sock, nil, broker, nil, e)
 	if err != nil {
 		t.Fatalf("dialCodecClient: %v", err)
@@ -368,9 +368,8 @@ func TestEncoderQBufOutputPlane1BoundsCheck(t *testing.T) {
 	e := newEncoderFD(dev)
 	e.outMemory = v4l2MemoryMmap
 	e.outSlots = []*encOutputSlot{{
-		index:        0,
+		queueSlot:    queueSlot{index: 0, length: 8192},
 		memory:       v4l2MemoryMmap,
-		length:       8192,
 		uvMmapOffset: 4096,
 	}}
 	buf := make([]byte, sizeBuffer)

@@ -23,6 +23,7 @@ _V4L2_SRCS = [
     "decoder.go",
     "decoder_ioctl.go",
     "decoder_queue.go",
+    "device.go",
     "dmabuf.go",
     "encoder.go",
     "encoder_client.go",

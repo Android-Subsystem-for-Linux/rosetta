@@ -3,14 +3,10 @@
 package v4l2
 
 import (
-	"sync"
-
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -47,9 +43,7 @@ var encInputFormats = []encRawFmtDesc{
 //
 // +stateify savable
 type EncoderDevice struct {
-	socketPath string
-	ensureHost EnsureHostFunc     `state:"nosave"`
-	broker     *hostdev.AhbBroker `state:"nosave"`
+	deviceBase
 }
 
 var _ vfs.Device = (*EncoderDevice)(nil)
@@ -57,28 +51,23 @@ var _ vfs.Device = (*EncoderDevice)(nil)
 // NewEncoderDevice creates a virtual V4L2 M2M hardware encoder device (/dev/video33).
 func NewEncoderDevice(socketPath string, ensureHost EnsureHostFunc, broker *hostdev.AhbBroker) *EncoderDevice {
 	return &EncoderDevice{
-		socketPath: socketPath,
-		ensureHost: ensureHost,
-		broker:     broker,
+		deviceBase: deviceBase{
+			socketPath: socketPath,
+			minor:      EncoderMinor,
+			ensureHost: ensureHost,
+			broker:     broker,
+		},
 	}
 }
 
 // SysfsNode describes /dev/video33 for sysfs and udev database generation.
-func (*EncoderDevice) SysfsNode() SysfsNode {
-	return SysfsNode{
-		Minor:   EncoderMinor,
-		Name:    "video33",
-		Product: encoderCardName,
-	}
+func (d *EncoderDevice) SysfsNode() SysfsNode {
+	return d.sysfsNode(encoderCardName, false)
 }
 
 // Register installs /dev/video33 (char 81:33, 0666) in vfsObj.
 func (d *EncoderDevice) Register(vfsObj *vfs.VirtualFilesystem) error {
-	return vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, EncoderMinor, d, &vfs.RegisterDeviceOptions{
-		GroupName: "video",
-		Pathname:  "video33",
-		FilePerms: 0o666,
-	})
+	return d.register(vfsObj, d)
 }
 
 // Open connects to CodecTrade, queries H.264/HEVC hardware encoder
@@ -102,9 +91,7 @@ func (d *EncoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.De
 	e.client = client
 	e.caps = caps
 	e.initFromCap(caps[0])
-	if err := e.file.Init(e, opts.Flags, auth.CredentialsFromContext(ctx), mnt, dentry, &vfs.FileDescriptionOptions{
-		UseDentryMetadata: true, DenyPRead: true, DenyPWrite: true,
-	}); err != nil {
+	if err := e.initFile(ctx, e, mnt, dentry, opts.Flags); err != nil {
 		client.close()
 		return nil, err
 	}
@@ -113,10 +100,13 @@ func (d *EncoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.De
 
 func newEncoderFD(d *EncoderDevice) *encoderFD {
 	return &encoderFD{
+		m2mFDBase: m2mFDBase{
+			outFourCC:    pixFmtNV12,
+			capSizeImage: defaultOutBufSz,
+			color:        colorMetaToV4L2(0, 0, 0, 1920, 1080),
+		},
 		dev:           d,
-		outFourCC:     pixFmtNV12,
 		outMemory:     v4l2MemoryMmap,
-		capSizeImage:  defaultOutBufSz,
 		tpfNum:        1,
 		tpfDen:        30,
 		bitrate:       encDefaultBitrate,
@@ -127,7 +117,6 @@ func newEncoderFD(d *EncoderDevice) *encoderFD {
 		h264Level:     12, // 4.1
 		hevcProfile:   0,  // Main
 		hevcLevel:     6,  // 4.1
-		color:         colorMetaToV4L2(0, 0, 0, 1920, 1080),
 	}
 }
 
@@ -151,85 +140,41 @@ func (e *encoderFD) initFromCap(cap0 encCap) {
 }
 
 type encOutputSlot struct {
-	index        uint32
+	queueSlot
 	memory       uint32
-	mmapOffset   uint64
 	uvMmapOffset uint64
-	length       uint64
-	obj          *mmapObject
 	registered   bool
-	mapped       bool
-	queued       bool
-	sentHost     bool
-	done         bool
-	bytesUsed    uint32
 	uvBytesUsed  uint32
 	uvDataOffset uint32
 	ptsUs        int64
 	flags        uint32
 	errStatus    int32
-	sequence     uint32
 	dmabufFDNum  int32
 	dmabufFile   *vfs.FileDescription
 	gpuBuf       hostdev.GpuExportableDmaBuf
 }
 
 type encCaptureSlot struct {
-	index      uint32
-	mmapOffset uint64
-	length     uint64
-	obj        *mmapObject
+	queueSlot
 	registered bool
-	mapped     bool
-	queued     bool
-	sentHost   bool
-	done       bool
-	bytesUsed  uint32
 	ptsUs      int64
 	flags      uint32
-	sequence   uint32
 }
 
 // encoderFD is one open /dev/video33 hardware video encoder instance.
 //
 // +stateify savable
 type encoderFD struct {
-	vfs.FileDescriptionDefaultImpl
-	vfs.DentryMetadataFileDescriptionImpl
-	vfs.NoLockFD
-	file vfs.FileDescription
+	m2mFDBase
 
 	dev *EncoderDevice
 
-	mu     sync.Mutex   `state:"nosave"`
-	wq     waiter.Queue `state:"nosave"`
-	client *codecClient `state:"nosave"`
-	caps   []encCap     `state:"nosave"`
+	caps []encCap `state:"nosave"`
 
-	encoderCreated  bool          `state:"nosave"`
-	creatingEncoder bool          `state:"nosave"`
-	createDone      chan struct{} `state:"nosave"`
-	streamingOutput bool          `state:"nosave"`
-	streamingCap    bool          `state:"nosave"`
-	draining        bool          `state:"nosave"`
-	eosReached      bool          `state:"nosave"`
-	lastBufSent     bool          `state:"nosave"`
-	fatalErr        error         `state:"nosave"`
-
-	outFourCC    uint32    `state:"nosave"`
-	outWidth     uint32    `state:"nosave"`
-	outHeight    uint32    `state:"nosave"`
-	outStrideY   uint32    `state:"nosave"`
-	outStrideUV  uint32    `state:"nosave"`
-	outUVOffset  uint32    `state:"nosave"`
-	outSizeImage uint32    `state:"nosave"`
-	outMemory    uint32    `state:"nosave"`
-	color        v4l2Color `state:"nosave"`
-
-	capFourCC    uint32 `state:"nosave"`
-	capWidth     uint32 `state:"nosave"`
-	capHeight    uint32 `state:"nosave"`
-	capSizeImage uint32 `state:"nosave"`
+	outStrideY  uint32 `state:"nosave"`
+	outStrideUV uint32 `state:"nosave"`
+	outUVOffset uint32 `state:"nosave"`
+	outMemory   uint32 `state:"nosave"`
 
 	tpfNum         uint32 `state:"nosave"`
 	tpfDen         uint32 `state:"nosave"`
@@ -244,13 +189,8 @@ type encoderFD struct {
 	hevcLevel      uint32 `state:"nosave"`
 	pendingForceKF bool   `state:"nosave"`
 
-	outSlots    []*encOutputSlot  `state:"nosave"`
-	capSlots    []*encCaptureSlot `state:"nosave"`
-	doneOutput  []uint32          `state:"nosave"`
-	doneCapture []uint32          `state:"nosave"`
-	outSeq      uint32            `state:"nosave"`
-	capSeq      uint32            `state:"nosave"`
-	events      v4l2EventQueue    `state:"nosave"`
+	outSlots []*encOutputSlot  `state:"nosave"`
+	capSlots []*encCaptureSlot `state:"nosave"`
 }
 
 var _ vfs.FileDescriptionImpl = (*encoderFD)(nil)
@@ -267,7 +207,7 @@ func (e *encoderFD) Release(ctx context.Context) {
 	e.capSlots = nil
 	e.streamingOutput = false
 	e.streamingCap = false
-	e.encoderCreated = false
+	e.sessionCreated = false
 	e.mu.Unlock()
 
 	if client != nil {
@@ -278,47 +218,12 @@ func (e *encoderFD) Release(ctx context.Context) {
 		if s.dmabufFile != nil {
 			s.dmabufFile.DecRef(ctx)
 		}
-		if s.obj != nil {
-			s.obj.DecRef(ctx)
-		}
+		s.decRefObj(ctx)
 	}
 	for _, s := range capSlots {
-		if s.obj != nil {
-			s.obj.DecRef(ctx)
-		}
+		s.decRefObj(ctx)
 	}
 }
-
-func (*encoderFD) Epollable() bool { return true }
-
-func (e *encoderFD) Readiness(mask waiter.EventMask) waiter.EventMask {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var ready waiter.EventMask
-	if e.streamingOutput && len(e.doneOutput) > 0 {
-		ready |= waiter.WritableEvents
-	}
-	if e.streamingCap && (len(e.doneCapture) > 0 || e.eosReached || e.fatalErr != nil) {
-		ready |= waiter.ReadableEvents
-	}
-	if len(e.events.events) > 0 {
-		ready |= waiter.EventPri
-	}
-	if e.fatalErr != nil {
-		ready |= waiter.EventErr
-	}
-	return ready & mask
-}
-
-func (e *encoderFD) EventRegister(entry *waiter.Entry) error {
-	e.wq.EventRegister(entry)
-	if ready := e.Readiness(entry.Mask()); ready != 0 {
-		e.wq.Notify(ready)
-	}
-	return nil
-}
-
-func (e *encoderFD) EventUnregister(entry *waiter.Entry) { e.wq.EventUnregister(entry) }
 
 func (e *encoderFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
 	e.mu.Lock()
@@ -328,27 +233,15 @@ func (e *encoderFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) erro
 			continue
 		}
 		if opts.Offset == s.mmapOffset {
-			if err := configureSlotMMap(opts, s.obj, 0); err != nil {
-				return err
-			}
-			s.mapped = true
-			return nil
+			return s.configureMMap(opts, 0)
 		}
 		if s.uvMmapOffset > 0 && opts.Offset == s.mmapOffset+s.uvMmapOffset {
-			if err := configureSlotMMap(opts, s.obj, s.uvMmapOffset); err != nil {
-				return err
-			}
-			s.mapped = true
-			return nil
+			return s.configureMMap(opts, s.uvMmapOffset)
 		}
 	}
 	for _, s := range e.capSlots {
 		if opts.Offset == s.mmapOffset {
-			if err := configureSlotMMap(opts, s.obj, 0); err != nil {
-				return err
-			}
-			s.mapped = true
-			return nil
+			return s.configureMMap(opts, 0)
 		}
 	}
 	return linuxerr.EINVAL
@@ -427,33 +320,9 @@ func (e *encoderFD) onEncOutputReady(ev encOutputReadyEvent) {
 	e.wq.Notify(mask)
 }
 
-func (e *encoderFD) onEOS() {
-	e.mu.Lock()
-	e.eosReached = true
-	mask := waiter.ReadableEvents
-	if e.events.push(v4l2EventEOS, 0) {
-		mask |= waiter.EventPri
-	}
-	e.mu.Unlock()
-	e.wq.Notify(mask)
-}
-
-func (e *encoderFD) onFatalError(err error) {
-	e.mu.Lock()
-	if e.fatalErr == nil {
-		e.fatalErr = err
-	}
-	e.mu.Unlock()
-	e.wq.Notify(waiter.ReadableEvents | waiter.WritableEvents | waiter.EventErr)
-}
-
 func (e *encoderFD) activeCapLocked() encCap {
-	if cid, ok := fourCCToCodecID(e.capFourCC); ok {
-		for _, c := range e.caps {
-			if c.codecID == cid {
-				return c
-			}
-		}
+	if c, ok := e.findEncCapLocked(e.capFourCC); ok {
+		return c
 	}
 	return e.caps[0]
 }
@@ -484,8 +353,4 @@ func (e *encoderFD) fpsWireLocked() (fpsNum, fpsDen uint32) {
 		return 30, 1
 	}
 	return e.tpfDen, e.tpfNum
-}
-
-func (e *encoderFD) nonBlocking() bool {
-	return e.file.StatusFlags()&linux.O_NONBLOCK != 0
 }

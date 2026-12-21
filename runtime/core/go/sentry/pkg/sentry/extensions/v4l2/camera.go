@@ -5,14 +5,10 @@ package v4l2
 import (
 	"fmt"
 	"math"
-	"sync"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev"
-	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -40,11 +36,8 @@ var camCaptureFormats = []camFmtDesc{
 //
 // +stateify savable
 type CameraDevice struct {
-	socketPath string
-	minor      uint32
-	info       CameraInfo         `state:"nosave"`
-	ensureHost EnsureHostFunc     `state:"nosave"`
-	broker     *hostdev.AhbBroker `state:"nosave"`
+	deviceBase
+	info CameraInfo `state:"nosave"`
 }
 
 var _ vfs.Device = (*CameraDevice)(nil)
@@ -61,31 +54,24 @@ func NewCameraDevice(
 		info.Name = fmt.Sprintf("ASL Camera %d", info.CameraIndex)
 	}
 	return &CameraDevice{
-		socketPath: socketPath,
-		minor:      minor,
-		info:       info,
-		ensureHost: ensureHost,
-		broker:     broker,
+		deviceBase: deviceBase{
+			socketPath: socketPath,
+			minor:      minor,
+			ensureHost: ensureHost,
+			broker:     broker,
+		},
+		info: info,
 	}
 }
 
 // SysfsNode describes /dev/video<minor> for sysfs and udev database generation.
 func (d *CameraDevice) SysfsNode() SysfsNode {
-	return SysfsNode{
-		Minor:         d.minor,
-		Name:          fmt.Sprintf("video%d", d.minor),
-		Product:       d.info.Name,
-		IsCaptureOnly: true,
-	}
+	return d.sysfsNode(d.info.Name, true)
 }
 
 // Register installs /dev/video<minor> (char 81:<minor>, 0666) in vfsObj.
 func (d *CameraDevice) Register(vfsObj *vfs.VirtualFilesystem) error {
-	return vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, d.minor, d, &vfs.RegisterDeviceOptions{
-		GroupName: "video",
-		Pathname:  fmt.Sprintf("video%d", d.minor),
-		FilePerms: 0o666,
-	})
+	return d.register(vfsObj, d)
 }
 
 // Open returns a camera V4L2 file description initialized from cached metadata
@@ -102,9 +88,7 @@ func (d *CameraDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Den
 		fps:       fps,
 		color:     colorMetaToV4L2(0, 0, 0, w, h),
 	}
-	if err := c.file.Init(c, opts.Flags, auth.CredentialsFromContext(ctx), mnt, dentry, &vfs.FileDescriptionOptions{
-		UseDentryMetadata: true, DenyPRead: true, DenyPWrite: true,
-	}); err != nil {
+	if err := c.initFile(ctx, c, mnt, dentry, opts.Flags); err != nil {
 		return nil, err
 	}
 	return &c.file, nil
@@ -156,17 +140,8 @@ func (d *CameraDevice) maxFPSForSize(w, h uint32) uint32 {
 }
 
 type cameraSlot struct {
-	index       uint32
-	mmapOffset  uint64
-	length      uint64
-	obj         *mmapObject
+	queueSlot
 	ref         *cameraSlotRef
-	mapped      bool
-	queued      bool
-	sentHost    bool
-	done        bool
-	bytesUsed   uint32
-	sequence    uint32
 	timestampNs int64
 	width       uint32
 	height      uint32
@@ -177,25 +152,17 @@ type cameraSlot struct {
 }
 
 func (s *cameraSlot) closePendingFence() {
-	if s.fenceFD >= 0 {
-		_ = unix.Close(s.fenceFD)
-		s.fenceFD = -1
-	}
+	closeOptFD(&s.fenceFD)
 }
 
 // cameraFD is one open /dev/video0..N V4L2 capture instance.
 //
 // +stateify savable
 type cameraFD struct {
-	vfs.FileDescriptionDefaultImpl
-	vfs.DentryMetadataFileDescriptionImpl
-	vfs.NoLockFD
-	file vfs.FileDescription
+	v4l2FDBase
 
 	dev *CameraDevice
 
-	mu     sync.Mutex    `state:"nosave"`
-	wq     waiter.Queue  `state:"nosave"`
 	client *cameraClient `state:"nosave"`
 
 	streaming      bool          `state:"nosave"`
@@ -205,7 +172,6 @@ type cameraFD struct {
 	streamMode     uint32        `state:"nosave"`
 	hasExportedBuf bool          `state:"nosave"`
 	hasCPUMmap     bool          `state:"nosave"`
-	fatalErr       error         `state:"nosave"`
 
 	fourcc    uint32    `state:"nosave"`
 	width     uint32    `state:"nosave"`
@@ -248,9 +214,7 @@ func (c *cameraFD) Release(ctx context.Context) {
 			s.ref.detachClient()
 			s.ref.decRef(ctx)
 		}
-		if s.obj != nil {
-			s.obj.DecRef(ctx)
-		}
+		s.decRefObj(ctx)
 	}
 }
 
@@ -267,9 +231,7 @@ func (c *cameraFD) stopStreamInternal(notify bool) *cameraClient {
 	c.streaming = false
 	for _, s := range c.slots {
 		s.closePendingFence()
-		s.queued = false
-		s.sentHost = false
-		s.done = false
+		s.resetQueueState()
 		if s.ref != nil {
 			s.ref.detachClient()
 		}
@@ -281,8 +243,6 @@ func (c *cameraFD) stopStreamInternal(notify bool) *cameraClient {
 	}
 	return client
 }
-
-func (*cameraFD) Epollable() bool { return true }
 
 func (c *cameraFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 	c.mu.Lock()
@@ -298,14 +258,8 @@ func (c *cameraFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 }
 
 func (c *cameraFD) EventRegister(e *waiter.Entry) error {
-	c.wq.EventRegister(e)
-	if ready := c.Readiness(e.Mask()); ready != 0 {
-		c.wq.Notify(ready)
-	}
-	return nil
+	return c.registerWaiter(e, c.Readiness)
 }
-
-func (c *cameraFD) EventUnregister(e *waiter.Entry) { c.wq.EventUnregister(e) }
 
 func (c *cameraFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
 	c.mu.Lock()
@@ -327,10 +281,9 @@ func (c *cameraFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error
 				s.ref.bindMode(context.Background(), c.client, false, s.obj, c.width, c.height, c.fourcc, s.length)
 			}
 		}
-		if err := configureSlotMMap(opts, s.obj, 0); err != nil {
+		if err := s.configureMMap(opts, 0); err != nil {
 			return err
 		}
-		s.mapped = true
 		c.hasCPUMmap = true
 		return nil
 	}
@@ -341,17 +294,13 @@ func (c *cameraFD) onFrameReady(ev camFrameReadyEvent) {
 	c.mu.Lock()
 	if !c.streaming || int(ev.slotIndex) >= len(c.slots) {
 		c.mu.Unlock()
-		if ev.fenceFD >= 0 {
-			_ = unix.Close(ev.fenceFD)
-		}
+		closeOptFD(&ev.fenceFD)
 		return
 	}
 	s := c.slots[ev.slotIndex]
 	if !s.queued {
 		c.mu.Unlock()
-		if ev.fenceFD >= 0 {
-			_ = unix.Close(ev.fenceFD)
-		}
+		closeOptFD(&ev.fenceFD)
 		return
 	}
 	s.closePendingFence()
@@ -379,14 +328,5 @@ func (c *cameraFD) onFrameReady(ev camFrameReadyEvent) {
 }
 
 func (c *cameraFD) onCameraError(err error) {
-	c.mu.Lock()
-	if c.fatalErr == nil {
-		c.fatalErr = err
-	}
-	c.mu.Unlock()
-	c.wq.Notify(waiter.ReadableEvents | waiter.EventErr)
-}
-
-func (c *cameraFD) nonBlocking() bool {
-	return c.file.StatusFlags()&linux.O_NONBLOCK != 0
+	c.recordFatalError(err, waiter.ReadableEvents|waiter.EventErr)
 }

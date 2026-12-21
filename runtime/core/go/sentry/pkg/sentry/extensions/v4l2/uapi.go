@@ -148,11 +148,9 @@ const (
 	v4l2EventSourceChange    = 5
 	v4l2EventSrcChResolution = 1 << 0
 
-	// V4L2 decoder / encoder commands.
-	v4l2DecCmdStart = 0
-	v4l2DecCmdStop  = 1
-	v4l2EncCmdStart = 0
-	v4l2EncCmdStop  = 1
+	// V4L2 decoder / encoder commands (START=0, STOP=1 for both).
+	v4l2CodecCmdStart = 0
+	v4l2CodecCmdStop  = 1
 
 	// V4L2 selection targets.
 	v4l2SelTgtCrop           = 0x0000

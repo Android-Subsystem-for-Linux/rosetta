@@ -276,7 +276,7 @@ func (e *encoderFD) ioctlSCtrl(ctx context.Context, io usermem.IO, addr hostarch
 	}
 	var upd encDynamicUpdate
 	e.applyCtrlLocked(id, val, &upd)
-	shouldSend := upd.mask != 0 && e.encoderCreated && e.client != nil
+	shouldSend := upd.mask != 0 && e.sessionCreated && e.client != nil
 	client := e.client
 	e.mu.Unlock()
 
@@ -291,17 +291,10 @@ func (e *encoderFD) ioctlSCtrl(ctx context.Context, io usermem.IO, addr hostarch
 
 func (e *encoderFD) ioctlGExtCtrls(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
 	var hdr [sizeExtControls]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, hdr[:], len(hdr)); err != nil {
+	count, ptr, err := readExtControlsHeader(ctx, io, addr, hdr[:])
+	if err != nil || count == 0 {
 		return err
 	}
-	count := hostdev.U32At(hdr[:], 4)
-	if count == 0 {
-		return nil
-	}
-	if count > 32 {
-		return linuxerr.EINVAL
-	}
-	ptr := hostarch.Addr(hostdev.U64At(hdr[:], offExtCtrlsPtr))
 	for i := range count {
 		ctrlAddr := ptr + hostarch.Addr(i*sizeExtControl)
 		var ctrl [sizeExtControl]byte
@@ -326,17 +319,10 @@ func (e *encoderFD) ioctlGExtCtrls(ctx context.Context, io usermem.IO, addr host
 
 func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr hostarch.Addr, commit bool) error {
 	var hdr [sizeExtControls]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, hdr[:], len(hdr)); err != nil {
+	count, ptr, err := readExtControlsHeader(ctx, io, addr, hdr[:])
+	if err != nil || count == 0 {
 		return err
 	}
-	count := hostdev.U32At(hdr[:], 4)
-	if count == 0 {
-		return nil
-	}
-	if count > 32 {
-		return linuxerr.EINVAL
-	}
-	ptr := hostarch.Addr(hostdev.U64At(hdr[:], offExtCtrlsPtr))
 	type parsedCtrl struct {
 		addr hostarch.Addr
 		raw  [sizeExtControl]byte
@@ -370,7 +356,7 @@ func (e *encoderFD) ioctlSOrTryExtCtrls(ctx context.Context, io usermem.IO, addr
 			e.applyCtrlLocked(it.id, it.val, &upd)
 		}
 	}
-	shouldSend := commit && upd.mask != 0 && e.encoderCreated && e.client != nil
+	shouldSend := commit && upd.mask != 0 && e.sessionCreated && e.client != nil
 	client := e.client
 	e.mu.Unlock()
 

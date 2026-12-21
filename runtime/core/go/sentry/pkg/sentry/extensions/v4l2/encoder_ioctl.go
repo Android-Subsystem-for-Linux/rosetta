@@ -10,7 +10,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/usermem"
-	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 func (e *encoderFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
@@ -100,10 +99,7 @@ func (e *encoderFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostar
 				continue
 			}
 			if matched == idx {
-				clear(buf[8:])
-				copy(buf[12:44], f.desc)
-				hostdev.Put32(buf[:], 44, f.fourcc)
-				return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+				return writeFmtDesc(ctx, io, addr, buf[:], 0, f.fourcc, f.desc)
 			}
 			matched++
 		}
@@ -117,11 +113,7 @@ func (e *encoderFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostar
 		if !ok {
 			return linuxerr.EINVAL
 		}
-		clear(buf[8:])
-		hostdev.Put32(buf[:], 8, v4l2FmtFlagCompressed)
-		copy(buf[12:44], desc)
-		hostdev.Put32(buf[:], 44, fourcc)
-		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+		return writeFmtDesc(ctx, io, addr, buf[:], v4l2FmtFlagCompressed, fourcc, desc)
 	}
 	return linuxerr.EINVAL
 }
@@ -151,14 +143,7 @@ func (e *encoderFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr
 	minH := alignUp(max(c.minHeight, 16), alignH)
 	maxW := max(alignDown(min(c.maxWidth, maxVideoWidth), alignW), minW)
 	maxH := max(alignDown(min(c.maxHeight, maxVideoHeight), alignH), minH)
-	hostdev.Put32(buf[:], 8, v4l2FrmSizeTypeStepwise)
-	hostdev.Put32(buf[:], offFrmSizeU+0, minW)
-	hostdev.Put32(buf[:], offFrmSizeU+4, maxW)
-	hostdev.Put32(buf[:], offFrmSizeU+8, alignW)
-	hostdev.Put32(buf[:], offFrmSizeU+12, minH)
-	hostdev.Put32(buf[:], offFrmSizeU+16, maxH)
-	hostdev.Put32(buf[:], offFrmSizeU+20, alignH)
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+	return writeStepwiseFrmSize(ctx, io, addr, buf[:], minW, maxW, alignW, minH, maxH, alignH)
 }
 
 func (e *encoderFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
@@ -182,14 +167,7 @@ func (e *encoderFD) ioctlEnumFrameIntervals(ctx context.Context, io usermem.IO, 
 	if maxFPS == 0 {
 		maxFPS = 60
 	}
-	rates := discreteRatesForMaxFPS(maxFPS)
-	if int(idx) >= len(rates) {
-		return linuxerr.EINVAL
-	}
-	hostdev.Put32(buf[:], 16, v4l2FrmIvalTypeDiscrete)
-	hostdev.Put32(buf[:], offFrmIvalU+0, 1)
-	hostdev.Put32(buf[:], offFrmIvalU+4, rates[idx])
-	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
+	return writeDiscreteFrmIval(ctx, io, addr, buf[:], idx, maxFPS)
 }
 
 func (e *encoderFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr) error {
@@ -217,18 +195,9 @@ func (e *encoderFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.
 
 func (e *encoderFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr hostarch.Addr, commit bool) error {
 	var buf [sizeFormat]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
+	bufType, reqW, reqH, reqFourCC, reqSize, err := readFormatRequest(ctx, io, addr, buf[:])
+	if err != nil {
 		return err
-	}
-	bufType := hostdev.U32At(buf[:], 0)
-	reqW := hostdev.U32At(buf[:], offFormatFmt+0)
-	reqH := hostdev.U32At(buf[:], offFormatFmt+4)
-	reqFourCC := hostdev.U32At(buf[:], offFormatFmt+8)
-	var reqSize uint32
-	if isMplaneType(bufType) {
-		reqSize = hostdev.U32At(buf[:], offFormatFmt+offMplanePlaneFmt)
-	} else {
-		reqSize = hostdev.U32At(buf[:], offFormatFmt+20)
 	}
 
 	e.mu.Lock()
@@ -264,7 +233,7 @@ func (e *encoderFD) setOrTryOutputFmtLocked(
 	}
 	bpl := defaultBytesPerLine(fourcc, w)
 	if commit {
-		if e.encoderCreated && !e.streamingOutput && !e.streamingCap {
+		if e.sessionCreated && !e.streamingOutput && !e.streamingCap {
 			e.destroyEncoderLocked()
 		}
 		e.outFourCC = fourcc
@@ -298,7 +267,7 @@ func (e *encoderFD) setOrTryCaptureFmtLocked(
 	w, h := clampAlignDims(reqW, reqH, c.minWidth, c.maxWidth, c.widthAlign, c.minHeight, c.maxHeight, c.heightAlign)
 	sz := min(max(reqSize, defaultOutBufSz), maxOutBufSz)
 	if commit {
-		if e.encoderCreated && !e.streamingOutput && !e.streamingCap {
+		if e.sessionCreated && !e.streamingOutput && !e.streamingCap {
 			e.destroyEncoderLocked()
 		}
 		e.capFourCC = reqFourCC
@@ -344,7 +313,7 @@ func (e *encoderFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch
 	}
 	e.tpfNum, e.tpfDen = reqNum, reqDen
 	fpsNum, fpsDen := e.fpsWireLocked()
-	shouldSend := e.encoderCreated && e.client != nil
+	shouldSend := e.sessionCreated && e.client != nil
 	client := e.client
 	e.mu.Unlock()
 	if shouldSend {
@@ -356,63 +325,6 @@ func (e *encoderFD) ioctlSParm(ctx context.Context, io usermem.IO, addr hostarch
 	return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 }
 
-func (e *encoderFD) ioctlSubscribeEvent(ctx context.Context, io usermem.IO, addr hostarch.Addr, sub bool) error {
-	var buf [sizeEventSubscription]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
-		return err
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.events.subscribe(hostdev.U32At(buf[:], 0), sub, false)
-}
-
 func (e *encoderFD) ioctlEncoderCmd(ctx context.Context, io usermem.IO, addr hostarch.Addr, exec bool) error {
-	var buf [sizeEncoderCmd]byte
-	if err := hostdev.CopyInStruct(ctx, io, addr, buf[:], len(buf)); err != nil {
-		return err
-	}
-	switch hostdev.U32At(buf[:], 0) {
-	case v4l2EncCmdStop:
-		if !exec {
-			return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
-		}
-		e.mu.Lock()
-		if !e.encoderCreated {
-			e.eosReached = true
-			mask := waiter.ReadableEvents
-			if e.events.push(v4l2EventEOS, 0) {
-				mask |= waiter.EventPri
-			}
-			e.mu.Unlock()
-			e.wq.Notify(mask)
-			return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
-		}
-		e.draining = true
-		client := e.client
-		e.mu.Unlock()
-		if client != nil {
-			if err := client.drainEnc(); err != nil {
-				return err
-			}
-		}
-		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
-	case v4l2EncCmdStart:
-		if exec {
-			e.mu.Lock()
-			needFlush := (e.draining || e.eosReached) && e.encoderCreated && e.client != nil
-			client := e.client
-			e.draining = false
-			e.eosReached = false
-			e.lastBufSent = false
-			e.mu.Unlock()
-			if needFlush {
-				if err := client.flushEnc(); err != nil {
-					return err
-				}
-			}
-		}
-		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
-	default:
-		return linuxerr.EINVAL
-	}
+	return e.ioctlCodecCmd(ctx, io, addr, sizeEncoderCmd, exec, true, (*codecClient).drainEnc, (*codecClient).flushEnc)
 }
