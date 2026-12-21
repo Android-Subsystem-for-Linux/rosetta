@@ -480,65 +480,6 @@ func TestFlattenedFabricC2CHostGSOAndHostDial(t *testing.T) {
 	_ = dnsConn.Close()
 }
 
-type noopDispatcher struct{}
-
-func (noopDispatcher) DeliverNetworkPacket(tcpip.NetworkProtocolNumber, *stack.PacketBuffer) {}
-func (noopDispatcher) DeliverLinkPacket(tcpip.NetworkProtocolNumber, *stack.PacketBuffer)    {}
-
-func BenchmarkVirtualBridgeHandlePortFrameGateway(b *testing.B) {
-	vb := newVirtualBridge("br-bench", defaultMTU)
-	vb.gate.Attach(noopDispatcher{})
-	srcPort := &fabricPort{host: "veth-a-host", peer: "veth-a", bridge: vb, mtu: defaultMTU}
-	vb.addPort(srcPort)
-
-	frame := make([]byte, header.EthernetMinimumSize+header.IPv4MinimumSize)
-	eth := header.Ethernet(frame)
-	eth.Encode(&header.EthernetFields{
-		SrcAddr: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x0a"),
-		DstAddr: vb.gate.LinkAddress(),
-		Type:    header.IPv4ProtocolNumber,
-	})
-	hdr := abi.FrameHeader{FrameLen: uint32(len(frame))}
-	vb.handlePortFrame(srcPort, hdr, frame) // warm FDB
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		vb.handlePortFrame(srcPort, hdr, frame)
-	}
-}
-
-func BenchmarkVirtualBridgeFDBLookup(b *testing.B) {
-	vb := newVirtualBridge("br-bench", defaultMTU)
-	srcPort := &fabricPort{host: "veth-a-host", peer: "veth-a", bridge: vb, mtu: defaultMTU}
-	dstPort := &fabricPort{host: "veth-b-host", peer: "veth-b", bridge: vb, mtu: defaultMTU}
-	vb.addPort(srcPort)
-	vb.addPort(dstPort)
-
-	frame := make([]byte, header.EthernetMinimumSize+46)
-	eth := header.Ethernet(frame)
-	eth.Encode(&header.EthernetFields{
-		SrcAddr: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x0a"),
-		DstAddr: tcpip.LinkAddress("\x02\x00\x00\x00\x00\x0b"),
-		Type:    header.IPv4ProtocolNumber,
-	})
-	srcMAC := macAddr(frame[header.EthernetAddressSize : 2*header.EthernetAddressSize])
-	dstMAC := macAddr(frame[0:header.EthernetAddressSize])
-	vb.learnMAC(srcMAC, srcPort)
-	vb.learnMAC(dstMAC, dstPort)
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		s := macAddr(frame[header.EthernetAddressSize : 2*header.EthernetAddressSize])
-		d := macAddr(frame[0:header.EthernetAddressSize])
-		vb.learnMAC(s, srcPort)
-		if vb.lookupFDB(d) != dstPort {
-			b.Fatal("FDB miss")
-		}
-	}
-}
-
 func benchBridgeC2CHostGSO(b *testing.B, streams int) {
 	const chunkSize = 64 << 10
 	h := newHost(b)

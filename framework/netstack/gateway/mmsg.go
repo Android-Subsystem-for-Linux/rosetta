@@ -5,8 +5,10 @@ package gateway
 import (
 	"bytes"
 	"encoding/binary"
+	"math/bits"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"strconv"
 	"sync"
@@ -25,9 +27,15 @@ const (
 	mmsgBatchSize       = 32
 	sockaddrStorageSize = 128 // Linux struct sockaddr_storage = 128 字节
 	udpSmallBufCap      = 2048
+	// recvSlotStride 对齐 4 KiB / 16 KiB 系统页且 >= maxDatagram，使匿名 mmap
+	// 槽位仅在收到超大报（>1 页）时按需缺页，常规 MTU 包只触碰每槽首页。
+	recvSlotStride = 65536
 )
 
-var mmsgOOBSize = max(64, unix.CmsgSpace(unix.SizeofInet6Pktinfo))
+var (
+	mmsgOOBSize  = max(64, unix.CmsgSpace(unix.SizeofInet6Pktinfo))
+	recvPageSize = os.Getpagesize()
+)
 
 // UDPPacket 是批量接收到的单条宿主 UDP 数据报视图，仅在单次回调期间有效。
 type UDPPacket struct {
@@ -52,21 +60,42 @@ func tuneUDPSocketFD(fd int) {
 }
 
 type mmsgRecvBatch struct {
-	hdrs  [mmsgBatchSize]rawfile.MMsgHdr
-	iovs  [mmsgBatchSize]unix.Iovec
-	names [mmsgBatchSize][sockaddrStorageSize]byte
-	oobs  []byte
-	data  []byte
+	hdrs          [mmsgBatchSize]rawfile.MMsgHdr
+	iovs          [mmsgBatchSize]unix.Iovec
+	names         [mmsgBatchSize][sockaddrStorageSize]byte
+	oobs          []byte
+	data          []byte
+	mmapped       bool
+	oversizedMask uint32
 }
 
 var recvBatchPool = sync.Pool{
 	New: func() any {
+		// 使用按需缺页的匿名 mmap 承载 32×64 KiB 接收槽：保留完整 65535 B UDP/ICMP
+		// 承载能力（避免截断回环/分片/EDNS0 大报），同时免去每批 2.1 MiB Go 堆分配与
+		// 全零化常驻内存；GC 回收池对象时由 runtime.AddCleanup 归还映射。
+		data, err := unix.Mmap(
+			-1, 0,
+			mmsgBatchSize*recvSlotStride,
+			unix.PROT_READ|unix.PROT_WRITE,
+			unix.MAP_PRIVATE|unix.MAP_ANONYMOUS,
+		)
+		mmapped := err == nil
+		if !mmapped {
+			data = make([]byte, mmsgBatchSize*recvSlotStride)
+		}
 		b := &mmsgRecvBatch{
-			oobs: make([]byte, mmsgBatchSize*mmsgOOBSize),
-			data: make([]byte, mmsgBatchSize*maxDatagram),
+			oobs:    make([]byte, mmsgBatchSize*mmsgOOBSize),
+			data:    data,
+			mmapped: mmapped,
+		}
+		if mmapped {
+			runtime.AddCleanup(b, func(mem []byte) {
+				_ = unix.Munmap(mem)
+			}, data)
 		}
 		for i := range mmsgBatchSize {
-			b.iovs[i].Base = &b.data[i*maxDatagram]
+			b.iovs[i].Base = &b.data[i*recvSlotStride]
 			b.iovs[i].SetLen(maxDatagram)
 			b.hdrs[i].Msg = unix.Msghdr{
 				Name:    &b.names[i][0],
@@ -79,6 +108,32 @@ var recvBatchPool = sync.Pool{
 	},
 }
 
+func getRecvBatch() *mmsgRecvBatch {
+	return recvBatchPool.Get().(*mmsgRecvBatch)
+}
+
+func (b *mmsgRecvBatch) releaseOversizedPages() {
+	if b.oversizedMask == 0 {
+		return
+	}
+	if b.mmapped && recvPageSize > 0 && recvPageSize < recvSlotStride {
+		mask := b.oversizedMask
+		for mask != 0 {
+			i := bits.TrailingZeros32(mask)
+			mask &= mask - 1
+			start := i*recvSlotStride + recvPageSize
+			end := (i + 1) * recvSlotStride
+			_ = unix.Madvise(b.data[start:end], unix.MADV_DONTNEED)
+		}
+	}
+	b.oversizedMask = 0
+}
+
+func putRecvBatch(b *mmsgRecvBatch) {
+	b.releaseOversizedPages()
+	recvBatchPool.Put(b)
+}
+
 func (b *mmsgRecvBatch) recv(fd int) (int, unix.Errno) {
 	for i := range mmsgBatchSize {
 		b.hdrs[i].Msg.Namelen = sockaddrStorageSize
@@ -87,8 +142,8 @@ func (b *mmsgRecvBatch) recv(fd int) (int, unix.Errno) {
 		b.hdrs[i].Len = 0
 	}
 	for {
-		// SAFETY: b 及其内嵌数组与切片在堆上分配，指针在 SYS_RECVMMSG 期间
-		// 由 runtime.KeepAlive(b) 保持存活，且所有缓冲区长度与 hdrs 描述一致。
+		// SAFETY: b 及其内嵌数组与切片存活至 runtime.KeepAlive(b) 之后，
+		// mmap 映射由 runtime.AddCleanup 绑定至 b 的生命周期，且所有缓冲区长度与 hdrs 描述一致。
 		n, _, errno := unix.RawSyscall6(
 			unix.SYS_RECVMMSG,
 			uintptr(fd),
@@ -105,13 +160,23 @@ func (b *mmsgRecvBatch) recv(fd int) (int, unix.Errno) {
 		if errno != 0 {
 			return 0, errno
 		}
-		return int(n), 0
+		count := int(n)
+		if b.mmapped && recvPageSize > 0 && recvPageSize < recvSlotStride {
+			var mask uint32
+			for i := range count {
+				if int(b.hdrs[i].Len) > recvPageSize {
+					mask |= 1 << uint(i)
+				}
+			}
+			b.oversizedMask = mask
+		}
+		return count, 0
 	}
 }
 
 func (b *mmsgRecvBatch) payload(i int) []byte {
 	n := min(int(b.hdrs[i].Len), maxDatagram)
-	start := i * maxDatagram
+	start := i * recvSlotStride
 	return b.data[start : start+n]
 }
 
@@ -134,14 +199,14 @@ func readMMsg(raw syscall.RawConn) (*mmsgRecvBatch, int, error, error) {
 		recvErr error
 	)
 	err := raw.Read(func(fd uintptr) bool {
-		b := recvBatchPool.Get().(*mmsgRecvBatch)
+		b := getRecvBatch()
 		count, errno := b.recv(int(fd))
 		if errno == unix.EAGAIN || errno == unix.EWOULDBLOCK {
-			recvBatchPool.Put(b)
+			putRecvBatch(b)
 			return false
 		}
 		if errno != 0 {
-			recvBatchPool.Put(b)
+			putRecvBatch(b)
 			recvErr = errno
 			return true
 		}
@@ -150,7 +215,7 @@ func readMMsg(raw syscall.RawConn) (*mmsgRecvBatch, int, error, error) {
 		return true
 	})
 	if err != nil && batch != nil {
-		recvBatchPool.Put(batch)
+		putRecvBatch(batch)
 		batch = nil
 		n = 0
 	}
@@ -184,7 +249,7 @@ func NewUDPBatchReader(conn *net.UDPConn, onErr func(error)) func(func(UDPPacket
 		if batch == nil {
 			return nil
 		}
-		defer recvBatchPool.Put(batch)
+		defer putRecvBatch(batch)
 		for i := range n {
 			from, ok := batch.from(i)
 			if !ok {

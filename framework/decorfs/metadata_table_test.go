@@ -126,8 +126,11 @@ func TestTableGrowAndCompact(t *testing.T) {
 	if got := table.current().capacity; got != metaMinSlots {
 		t.Fatalf("capacity after compact=%d, want %d", got, metaMinSlots)
 	}
-	if got := table.current().tombstones(); got != 0 {
-		t.Fatalf("tombstones after compact=%d, want 0", got)
+	if got := table.current().tombs(); got != 0 {
+		t.Fatalf("header tombs after compact=%d, want 0", got)
+	}
+	if got := countTombstones(table.current()); got != 0 {
+		t.Fatalf("scanned tombstones after compact=%d, want 0", got)
 	}
 	if err := peer.attach(); err != nil {
 		t.Fatalf("peer attach after compact: %v", err)
@@ -150,7 +153,7 @@ func TestTableTornWriteKeepsOldValue(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	mapping := table.current()
-	index, exists := mapping.probe(id)
+	index, _, _, exists := mapping.probe(id)
 	if !exists {
 		t.Fatal("slot not found")
 	}
@@ -253,7 +256,7 @@ func TestSlotChecksumRejectsCorruption(t *testing.T) {
 		t.Fatalf("put: %v", err)
 	}
 	mapping := table.current()
-	index, _ := mapping.probe(id)
+	index, _, _, _ := mapping.probe(id)
 	at := mapping.slotIndex(index)
 	_, firstGen, firstOK := readSlotCopy(at[:copySize])
 	_, secondGen, secondOK := readSlotCopy(at[copySize:])
@@ -264,5 +267,190 @@ func TestSlotChecksumRejectsCorruption(t *testing.T) {
 	target[copyOffUID] ^= 0xff
 	if slot, state := mapping.readSlot(index); state == slotLive && slot.uid == 55^0xff {
 		t.Fatal("corrupted slot was accepted as live")
+	}
+}
+
+func readSlotCopy(src []byte) (metaSlot, uint64, bool) {
+	gen := loadSlotGen(src)
+	if gen == 0 || gen&1 != 0 {
+		return metaSlot{}, 0, false
+	}
+	slot, ok := verifySlotCopy(src)
+	if !ok {
+		return metaSlot{}, 0, false
+	}
+	return slot, gen, true
+}
+
+func countTombstones(m *tableMapping) uint64 {
+	var count uint64
+	for i := range m.capacity {
+		if _, state := m.readSlot(i); state == slotTomb {
+			count++
+		}
+	}
+	return count
+}
+
+func TestTableTombstoneChurnReclaimsWithoutGrowth(t *testing.T) {
+	table, _ := newTestTable(t, 7)
+	// Seed 16 live slots (well below half of metaMinSlots=64).
+	for i := uint64(1); i <= 16; i++ {
+		blob := []byte{byte(i), byte(i >> 8)}
+		if _, _, err := table.put(testID(i), metaSlot{uid: uint32(i), flags: metaFlagUID}, blob, false); err != nil {
+			t.Fatalf("seed put %d: %v", i, err)
+		}
+	}
+	// Churn 500 distinct ephemeral IDs through put+remove. Tombstone compaction
+	// must keep occupied slots <= 3/4 capacity without growing past metaMinSlots.
+	for i := uint64(1000); i < 1500; i++ {
+		id := testID(i)
+		if _, _, err := table.put(id, metaSlot{uid: 99, flags: metaFlagUID}, nil, false); err != nil {
+			t.Fatalf("churn put %d: %v", i, err)
+		}
+		if _, _, err := table.put(id, metaSlot{}, nil, true); err != nil {
+			t.Fatalf("churn remove %d: %v", i, err)
+		}
+		m := table.current()
+		if m.capacity != metaMinSlots {
+			t.Fatalf("churn %d grew capacity to %d, want %d", i, m.capacity, metaMinSlots)
+		}
+		if m.used()+m.tombs() > m.capacity*3/4 {
+			t.Fatalf("churn %d exceeded 3/4 load: used=%d tombs=%d cap=%d", i, m.used(), m.tombs(), m.capacity)
+		}
+	}
+	m := table.current()
+	if got, want := m.tombs(), countTombstones(m); got != want {
+		t.Fatalf("header tombs=%d, scanned=%d", got, want)
+	}
+	for i := uint64(1); i <= 16; i++ {
+		slot, found, err := table.slot(testID(i))
+		if err != nil || !found || slot.uid != uint32(i) {
+			t.Fatalf("live slot %d corrupted after churn: %+v found=%v err=%v", i, slot, found, err)
+		}
+		blob := m.blob(slot.blobOff, slot.blobLen)
+		if len(blob) != 2 || blob[0] != byte(i) {
+			t.Fatalf("live blob %d corrupted after churn: %v", i, blob)
+		}
+	}
+}
+
+func TestSlotCorruptNewerCopyFallsBackAndRecoversOnStore(t *testing.T) {
+	table, _ := newTestTable(t, 7)
+	id := testID(99)
+	if _, _, err := table.put(id, metaSlot{uid: 100, flags: metaFlagUID}, nil, false); err != nil {
+		t.Fatalf("put 1: %v", err)
+	}
+	if _, _, err := table.put(id, metaSlot{uid: 200, flags: metaFlagUID}, nil, false); err != nil {
+		t.Fatalf("put 2: %v", err)
+	}
+	m := table.current()
+	index, _, _, exists := m.probe(id)
+	if !exists {
+		t.Fatal("slot not found")
+	}
+	at := m.slotIndex(index)
+	// Corrupt the newer copy (copy 1, uid=200); readSlot must fall back to copy 0 (uid=100).
+	at[copySize+copyOffUID] ^= 0xff
+	slot, found, err := table.slot(id)
+	if err != nil || !found || slot.uid != 100 {
+		t.Fatalf("fallback readSlot = %+v found=%v err=%v, want uid=100", slot, found, err)
+	}
+	// A subsequent storeSlot must overwrite the corrupt copy and preserve copy 0 during the write.
+	if _, _, err := table.put(id, metaSlot{uid: 300, flags: metaFlagUID}, nil, false); err != nil {
+		t.Fatalf("put 3: %v", err)
+	}
+	slot, found, err = table.slot(id)
+	if err != nil || !found || slot.uid != 300 {
+		t.Fatalf("recovered slot = %+v found=%v err=%v, want uid=300", slot, found, err)
+	}
+}
+
+func newBenchTable(b *testing.B, index uint8) *bucketTable {
+	b.Helper()
+	dir := b.TempDir()
+	state, err := openStateFile(filepath.Join(dir, "state"))
+	if err != nil {
+		b.Fatalf("open state: %v", err)
+	}
+	bucket := filepath.Join(dir, "bucket")
+	if err := os.MkdirAll(bucket, 0o700); err != nil {
+		b.Fatalf("mkdir bucket: %v", err)
+	}
+	table := newBucketTable(bucket, index, state)
+	b.Cleanup(func() {
+		_ = table.close()
+		_ = state.close()
+	})
+	return table
+}
+
+// BenchmarkTableMissingLookupAfterChurn measures missing-key lookup cost after
+// heavy create/delete churn in a bucket that once held 512 live slots and
+// cycled 4096 ephemeral inodes down to 16 live slots.
+func BenchmarkTableMissingLookupAfterChurn(b *testing.B) {
+	table := newBenchTable(b, 7)
+	// Grow table to 1024 slots first.
+	for i := uint64(1); i <= 512; i++ {
+		if _, _, err := table.put(testID(i), metaSlot{uid: uint32(i), flags: metaFlagUID}, nil, false); err != nil {
+			b.Fatalf("seed put %d: %v", i, err)
+		}
+	}
+	for i := uint64(17); i <= 512; i++ {
+		if _, _, err := table.put(testID(i), metaSlot{}, nil, true); err != nil {
+			b.Fatalf("seed remove %d: %v", i, err)
+		}
+	}
+	// Churn 4096 distinct ephemeral inodes to simulate tombstone accumulation.
+	for i := uint64(1000); i < 5096; i++ {
+		id := testID(i)
+		if _, _, err := table.put(id, metaSlot{uid: 42, flags: metaFlagUID}, nil, false); err != nil {
+			b.Fatalf("churn put %d: %v", i, err)
+		}
+		if _, _, err := table.put(id, metaSlot{}, nil, true); err != nil {
+			b.Fatalf("churn remove %d: %v", i, err)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		_, found, err := table.slot(testID(1000000 + uint64(i)))
+		if err != nil || found {
+			b.Fatalf("slot: found=%v err=%v", found, err)
+		}
+	}
+}
+
+// BenchmarkTableLiveLookupAfterChurn measures live-key lookup cost after the
+// same create/delete churn.
+func BenchmarkTableLiveLookupAfterChurn(b *testing.B) {
+	table := newBenchTable(b, 7)
+	for i := uint64(1); i <= 512; i++ {
+		if _, _, err := table.put(testID(i), metaSlot{uid: uint32(i), flags: metaFlagUID}, nil, false); err != nil {
+			b.Fatalf("seed put %d: %v", i, err)
+		}
+	}
+	for i := uint64(17); i <= 512; i++ {
+		if _, _, err := table.put(testID(i), metaSlot{}, nil, true); err != nil {
+			b.Fatalf("seed remove %d: %v", i, err)
+		}
+	}
+	for i := uint64(1000); i < 5096; i++ {
+		id := testID(i)
+		if _, _, err := table.put(id, metaSlot{uid: 42, flags: metaFlagUID}, nil, false); err != nil {
+			b.Fatalf("churn put %d: %v", i, err)
+		}
+		if _, _, err := table.put(id, metaSlot{}, nil, true); err != nil {
+			b.Fatalf("churn remove %d: %v", i, err)
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		id := testID(uint64(i%16) + 1)
+		slot, found, err := table.slot(id)
+		if err != nil || !found || slot.uid != uint32(id.ino) {
+			b.Fatalf("slot: %+v found=%v err=%v", slot, found, err)
+		}
 	}
 }

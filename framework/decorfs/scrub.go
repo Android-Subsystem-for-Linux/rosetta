@@ -353,7 +353,7 @@ func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr, beforeRename
 		return 0, 0, errors.Join(failures...)
 	}
 	activeIDs := fs.snapshotActiveIDs(idx)
-	bucketCaps, dirty, seenBodies := scrubBucketTableLocked(table, scan, activeIDs, canPrune, report)
+	bucketCaps, tombs, dirty, seenBodies := scrubBucketTableLocked(table, scan, activeIDs, canPrune, report)
 
 	if canPrune {
 		for _, bodyID := range scan.bodyByBucket[idx] {
@@ -375,7 +375,9 @@ func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr, beforeRename
 	}
 
 	if m := table.current(); m != nil {
-		tombs := m.tombstones()
+		if m.tombs() > tombs {
+			tombs = m.tombs()
+		}
 		if tombs > m.capacity/4 || (tombs > 0 && tombs > m.used()) || m.waste() > arenaHeadroom/2 ||
 			(m.capacity > metaMinSlots && m.used()*4 < m.capacity) {
 			if err := table.compact(); err != nil {
@@ -428,16 +430,21 @@ func (fs *Host) scrubBucketBodiesLocked(idx uint8, scan *scrubScan, report *Scru
 	return errors.Join(failures...)
 }
 
-func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, activeIDs map[fileID]struct{}, canPrune bool, report *ScrubReport) (uint16, bool, map[fileID]struct{}) {
+func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, activeIDs map[fileID]struct{}, canPrune bool, report *ScrubReport) (uint16, uint64, bool, map[fileID]struct{}) {
 	m := table.current()
 	if m == nil {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
 	seenBodies := make(map[fileID]struct{})
 	var bucketCaps uint16
+	var live, tombs uint64
 	var dirty bool
 	for i := range m.capacity {
 		slot, st := m.readSlot(i)
+		if st == slotTomb {
+			tombs++
+			continue
+		}
 		if st != slotLive {
 			continue
 		}
@@ -448,9 +455,7 @@ func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, activeIDs map[f
 			if !alive && !open {
 				m.setWaste(m.waste() + uint64(slot.blobLen))
 				m.clearSlot(i)
-				if used := m.used(); used > 0 {
-					m.setUsed(used - 1)
-				}
+				tombs++
 				report.PrunedSlots++
 				dirty = true
 				continue
@@ -471,14 +476,13 @@ func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, activeIDs map[f
 				dirty = true
 				if slot.flags == 0 && slot.links == 0 && slot.blobLen == 0 {
 					m.clearSlot(i)
-					if used := m.used(); used > 0 {
-						m.setUsed(used - 1)
-					}
+					tombs++
 					continue
 				}
 				m.storeSlot(i, slot)
 			}
 		}
+		live++
 		hasCap, flagsDirty := scrubSyncSlotFlags(m, i, slot)
 		if hasCap && bucketCaps < 0xffff {
 			bucketCaps++
@@ -487,7 +491,13 @@ func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, activeIDs map[f
 			dirty = true
 		}
 	}
-	return bucketCaps, dirty, seenBodies
+	if m.used() != live {
+		m.setUsed(live)
+	}
+	if m.tombs() != tombs {
+		m.setTombs(tombs)
+	}
+	return bucketCaps, tombs, dirty, seenBodies
 }
 
 func scrubSyncSlotFlags(m *tableMapping, index uint64, slot metaSlot) (bool, bool) {

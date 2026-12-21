@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"strings"
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
@@ -262,25 +261,18 @@ func (p *tarPacker) clampTime(t time.Time) time.Time {
 }
 
 func readXattrs(file *decorfs.HostFile) (bool, map[string]string, error) {
-	names, err := file.ListXattr(0)
-	if err != nil {
+	attrs, err := file.AllXattrs()
+	if err != nil || len(attrs) == 0 {
 		return false, nil, err
 	}
 	var opaque bool
 	var records map[string]string
-	for _, name := range names {
-		val, err := file.GetXattr(name, 0)
-		if errors.Is(err, unix.ENODATA) {
-			continue
-		}
-		if err != nil {
-			return false, nil, fmt.Errorf("reading xattr %q: %w", name, err)
-		}
+	for name, val := range attrs {
 		if name == OpaqueXattr && val == "y" {
 			opaque = true
 			continue
 		}
-		if strings.HasPrefix(name, "trusted.overlay.") || strings.HasPrefix(name, "user.overlay.") {
+		if isOverlayXattr(name) {
 			continue
 		}
 		if records == nil {

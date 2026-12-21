@@ -32,6 +32,7 @@ const (
 	metaOffUsed     = 12
 	metaOffArena    = 16
 	metaOffWaste    = 24
+	metaOffTombs    = 32
 
 	// One 64-byte copy: gen, identity, attributes, checksum, blob and object.
 	copyOffGen     = 0
@@ -96,11 +97,18 @@ func (m *tableMapping) validate() error {
 	if uint64(binary.LittleEndian.Uint32(m.data[metaOffUsed:])) > capacity {
 		return unix.EIO
 	}
+	if uint64(binary.LittleEndian.Uint32(m.data[metaOffTombs:])) > capacity {
+		return unix.EIO
+	}
 	m.capacity = capacity
 	return nil
 }
 
 func (m *tableMapping) used() uint64 { return uint64(binary.LittleEndian.Uint32(m.data[metaOffUsed:])) }
+
+func (m *tableMapping) tombs() uint64 {
+	return uint64(binary.LittleEndian.Uint32(m.data[metaOffTombs:]))
+}
 
 func (m *tableMapping) arena() uint64 { return binary.LittleEndian.Uint64(m.data[metaOffArena:]) }
 
@@ -108,6 +116,10 @@ func (m *tableMapping) waste() uint64 { return binary.LittleEndian.Uint64(m.data
 
 func (m *tableMapping) setUsed(value uint64) {
 	binary.LittleEndian.PutUint32(m.data[metaOffUsed:], uint32(value))
+}
+
+func (m *tableMapping) setTombs(value uint64) {
+	binary.LittleEndian.PutUint32(m.data[metaOffTombs:], uint32(value))
 }
 
 func (m *tableMapping) setArena(value uint64) {
@@ -165,15 +177,11 @@ func storeSlotGen(copyBuf []byte, gen uint64) {
 	atomic.StoreUint64((*uint64)(unsafe.Pointer(&copyBuf[copyOffGen])), gen)
 }
 
-func readSlotCopy(src []byte) (metaSlot, uint64, bool) {
-	gen := loadSlotGen(src)
-	if gen == 0 || gen&1 != 0 {
-		return metaSlot{}, 0, false
-	}
+func verifySlotCopy(src []byte) (metaSlot, bool) {
 	sum := crc32.Checksum(src[copyOffDev:copyOffCRC], tableCRC)
 	sum = crc32.Update(sum, tableCRC, src[copyOffBlob:copySize])
 	if uint16(sum) != binary.LittleEndian.Uint16(src[copyOffCRC:]) {
-		return metaSlot{}, 0, false
+		return metaSlot{}, false
 	}
 	slot := metaSlot{
 		dev:     binary.LittleEndian.Uint64(src[copyOffDev:]),
@@ -186,7 +194,40 @@ func readSlotCopy(src []byte) (metaSlot, uint64, bool) {
 		blobLen: binary.LittleEndian.Uint32(src[copyOffBlobLen:]),
 	}
 	copy(slot.object[:], src[copyOffObject:copyOffObject+16])
-	return slot, gen, true
+	return slot, true
+}
+
+// selectSlotCopy validates the copy with the higher valid generation first and
+// only checks the older copy if the newer copy fails CRC validation.
+func selectSlotCopy(at []byte) (metaSlot, uint64, bool, bool) {
+	first, second := at[:copySize], at[copySize:]
+	g0 := loadSlotGen(first)
+	g1 := loadSlotGen(second)
+	v0 := g0 != 0 && g0&1 == 0
+	v1 := g1 != 0 && g1&1 == 0
+	if !v0 && !v1 {
+		return metaSlot{}, 0, false, false
+	}
+	if v1 && (!v0 || g1 > g0) {
+		if slot, ok := verifySlotCopy(second); ok {
+			return slot, g1, true, true
+		}
+		if v0 {
+			if slot, ok := verifySlotCopy(first); ok {
+				return slot, g0, false, true
+			}
+		}
+		return metaSlot{}, 0, false, false
+	}
+	if slot, ok := verifySlotCopy(first); ok {
+		return slot, g0, false, true
+	}
+	if v1 {
+		if slot, ok := verifySlotCopy(second); ok {
+			return slot, g1, true, true
+		}
+	}
+	return metaSlot{}, 0, false, false
 }
 
 func encodeSlotBody(dst []byte, slot metaSlot) {
@@ -205,46 +246,23 @@ func encodeSlotBody(dst []byte, slot metaSlot) {
 }
 
 func (m *tableMapping) readSlot(index uint64) (metaSlot, slotState) {
-	at := m.slotIndex(index)
-	first, firstGen, firstOK := readSlotCopy(at[:copySize])
-	second, secondGen, secondOK := readSlotCopy(at[copySize:])
-	if secondOK && (!firstOK || secondGen > firstGen) {
-		first, firstOK = second, secondOK
-	}
-	if !firstOK {
+	slot, _, _, ok := selectSlotCopy(m.slotIndex(index))
+	if !ok {
 		return metaSlot{}, slotUnused
 	}
-	if first.has(metaFlagTomb) || first.ino == 0 {
+	if slot.has(metaFlagTomb) || slot.ino == 0 {
 		return metaSlot{}, slotTomb
 	}
-	return first, slotLive
+	return slot, slotLive
 }
 
 // storeSlot writes into the copy that is not currently authoritative, so a death
 // mid-write leaves the previous value readable.
 func (m *tableMapping) storeSlot(index uint64, slot metaSlot) {
 	at := m.slotIndex(index)
-	_, firstGen, firstOK := readSlotCopy(at[:copySize])
-	_, secondGen, secondOK := readSlotCopy(at[copySize:])
-	authoritative := uint64(0)
-	switch {
-	case firstOK && secondOK:
-		authoritative = firstGen
-		if secondGen > firstGen {
-			authoritative = secondGen
-		}
-	case firstOK:
-		authoritative = firstGen
-	case secondOK:
-		authoritative = secondGen
-	}
+	_, authoritative, secondCopy, ok := selectSlotCopy(at)
 	target := at[:copySize]
-	switch {
-	case firstOK && secondOK:
-		if secondGen < firstGen {
-			target = at[copySize:]
-		}
-	case firstOK:
+	if ok && !secondCopy {
 		target = at[copySize:]
 	}
 	gen := authoritative + 2
@@ -254,8 +272,8 @@ func (m *tableMapping) storeSlot(index uint64, slot metaSlot) {
 }
 
 func (m *tableMapping) clearSlot(index uint64) {
-	// A tombstone keeps the probe sequence intact; Scrub or the next rewrite
-	// reclaims it.
+	// A tombstone keeps the probe sequence intact; ensure() rehashes before
+	// tombstones degrade probe length, and Scrub shrinks mostly-empty tables.
 	m.storeSlot(index, metaSlot{flags: metaFlagTomb})
 }
 
@@ -267,9 +285,11 @@ func metaHash(id fileID) uint64 {
 	return hash
 }
 
-// probe follows the probe sequence for id and reports the index that holds it,
-// or the reusable index where it belongs.
-func (m *tableMapping) probe(id fileID) (uint64, bool) {
+// probe follows the probe sequence for id. When id is present, it returns
+// (index, slot, slotLive, true). Otherwise it returns the reusable index where
+// id belongs along with its state (slotTomb or slotUnused) and false, or
+// (0, {}, slotLive, false) only if every slot in the table is live.
+func (m *tableMapping) probe(id fileID) (uint64, metaSlot, slotState, bool) {
 	mask := m.capacity - 1
 	tomb := uint64(0)
 	hasTomb := false
@@ -279,30 +299,23 @@ func (m *tableMapping) probe(id fileID) (uint64, bool) {
 		switch state {
 		case slotUnused:
 			if hasTomb {
-				return tomb, false
+				return tomb, metaSlot{}, slotTomb, false
 			}
-			return index, false
+			return index, metaSlot{}, slotUnused, false
 		case slotTomb:
 			if !hasTomb {
 				tomb, hasTomb = index, true
 			}
 		case slotLive:
 			if slot.dev == id.dev && slot.ino == id.ino {
-				return index, true
+				return index, slot, slotLive, true
 			}
 		}
 	}
-	return tomb, false
-}
-
-func (m *tableMapping) tombstones() uint64 {
-	var count uint64
-	for i := range m.capacity {
-		if _, state := m.readSlot(i); state == slotTomb {
-			count++
-		}
+	if hasTomb {
+		return tomb, metaSlot{}, slotTomb, false
 	}
-	return count
+	return 0, metaSlot{}, slotLive, false
 }
 
 // slot returns the live slot for id. The caller holds the bucket lease or an
@@ -315,12 +328,8 @@ func (t *bucketTable) slot(id fileID) (metaSlot, bool, error) {
 	if m == nil {
 		return metaSlot{}, false, nil
 	}
-	index, exists := m.probe(id)
+	_, slot, _, exists := m.probe(id)
 	if !exists {
-		return metaSlot{}, false, nil
-	}
-	slot, state := m.readSlot(index)
-	if state != slotLive {
 		return metaSlot{}, false, nil
 	}
 	return slot, true, nil
@@ -338,38 +347,28 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) (m
 		if m == nil {
 			return metaSlot{}, false, nil
 		}
-		index, exists := m.probe(id)
+		index, prev, _, exists := m.probe(id)
 		if !exists {
 			return metaSlot{}, false, nil
 		}
-		prev, state := m.readSlot(index)
-		if state == slotLive {
-			m.setWaste(m.waste() + uint64(prev.blobLen))
-		}
+		m.setWaste(m.waste() + uint64(prev.blobLen))
 		m.clearSlot(index)
 		if used := m.used(); used > 0 {
 			m.setUsed(used - 1)
 		}
-		return prev, state == slotLive, nil
+		m.setTombs(m.tombs() + 1)
+		return prev, true, nil
 	}
 	if err := t.ensure(len(blob)); err != nil {
 		return metaSlot{}, false, err
 	}
 	m := t.current()
-	index, exists := m.probe(id)
-	var prev metaSlot
-	if !exists {
-		if _, state := m.readSlot(index); state == slotLive {
-			return metaSlot{}, false, unix.ENOSPC
-		}
-	} else {
-		var state slotState
-		prev, state = m.readSlot(index)
-		if state == slotLive {
-			m.setWaste(m.waste() + uint64(prev.blobLen))
-		} else {
-			exists = false
-		}
+	index, prev, state, exists := m.probe(id)
+	if !exists && state == slotLive {
+		return metaSlot{}, false, unix.ENOSPC
+	}
+	if exists {
+		m.setWaste(m.waste() + uint64(prev.blobLen))
 	}
 	if blob != nil {
 		if len(blob) == 0 {
@@ -385,6 +384,11 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) (m
 	slot.dev, slot.ino = id.dev, id.ino
 	m.storeSlot(index, slot)
 	if !exists {
+		if state == slotTomb {
+			if tombs := m.tombs(); tombs > 0 {
+				m.setTombs(tombs - 1)
+			}
+		}
 		m.setUsed(m.used() + 1)
 	}
 	return prev, exists, nil
@@ -402,8 +406,12 @@ func (t *bucketTable) appendBlob(blob []byte) (uint32, error) {
 	return uint32(off), nil
 }
 
-// ensure creates or grows the table so that one more live slot and the given
-// blob fit. The caller holds the bucket lease exclusively.
+// ensure creates, compacts, or grows the table so that occupied slots
+// (live + tombstones) never exceed 3/4 capacity and the given blob fits.
+// When tombstones trigger a rehash, capacity doubles only if live slots exceed
+// half capacity, guaranteeing at least capacity/4 free slots after every
+// rewrite so delete/create churn stays O(1) amortized without thrashing.
+// The caller holds the bucket lease exclusively.
 func (t *bucketTable) ensure(blobLen int) error {
 	if err := t.attach(); err != nil {
 		return err
@@ -412,15 +420,19 @@ func (t *bucketTable) ensure(blobLen int) error {
 	if m == nil {
 		return t.create(metaMinSlots)
 	}
+	used := m.used()
+	tombs := m.tombs()
 	capacity := m.capacity
-	if (m.used()+1)*4 > capacity*3 {
-		capacity *= 2
-		if capacity > metaMaxSlots {
+	rehash := (used+tombs+1)*4 > capacity*3
+	if rehash && (used+1)*2 > capacity {
+		if capacity < metaMaxSlots {
+			capacity *= 2
+		} else if (used+1)*4 > capacity*3 {
 			return unix.ENOSPC
 		}
 	}
 	need := m.arena() + uint64(blobLen)
-	if capacity == m.capacity && need <= uint64(len(m.data)) {
+	if !rehash && capacity == m.capacity && need <= uint64(len(m.data)) {
 		return nil
 	}
 	return t.rewrite(capacity, tableSize(capacity, m.liveBytes()+uint64(blobLen)+arenaHeadroom))

@@ -21,7 +21,7 @@ func (v *View) Changes() ([]archive.Change, error) {
 	}
 	lowers := v.layers[1:]
 	var changes []archive.Change
-	if err := v.diffDir(v.layers[0].file, "", false, lowers, &changes); err != nil {
+	if err := diffDir(v.layers[0].file, "", false, lowers, &changes); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(changes, func(a, b archive.Change) int {
@@ -30,7 +30,7 @@ func (v *View) Changes() ([]archive.Change, error) {
 	return changes, nil
 }
 
-func (v *View) diffDir(upperDir *decorfs.HostFile, prefix string, ancestorHidden bool, lowers []layerRoot, out *[]archive.Change) error {
+func diffDir(upperDir *decorfs.HostFile, prefix string, ancestorHidden bool, lowers []layerRoot, out *[]archive.Change) error {
 	entries, err := readDirSorted(upperDir)
 	if err != nil {
 		return err
@@ -41,7 +41,7 @@ func (v *View) diffDir(upperDir *decorfs.HostFile, prefix string, ancestorHidden
 				continue
 			}
 			rel := path.Join("/", prefix, target)
-			if !ancestorHidden && v.existsInLayers(rel, lowers) {
+			if !ancestorHidden && existsInLayers(rel, lowers) {
 				*out = append(*out, archive.Change{Path: rel, Kind: archive.ChangeDelete})
 			}
 			continue
@@ -59,7 +59,7 @@ func (v *View) diffDir(upperDir *decorfs.HostFile, prefix string, ancestorHidden
 			child.Close()
 			return mapHostErr(err)
 		}
-		existedLower := !ancestorHidden && v.existsInLayers(rel, lowers)
+		existedLower := !ancestorHidden && existsInLayers(rel, lowers)
 		kind := archive.ChangeType(archive.ChangeAdd)
 		if existedLower {
 			kind = archive.ChangeModify
@@ -69,12 +69,12 @@ func (v *View) diffDir(upperDir *decorfs.HostFile, prefix string, ancestorHidden
 		if uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR {
 			opaque := isOpaqueDir(child)
 			if opaque && existedLower {
-				if err := v.appendDeletedChildren(rel, child, lowers, out); err != nil {
+				if err := appendDeletedChildren(rel, child, lowers, out); err != nil {
 					child.Close()
 					return err
 				}
 			}
-			err = v.diffDir(child, strings.TrimPrefix(rel, "/"), ancestorHidden || opaque, lowers, out)
+			err = diffDir(child, strings.TrimPrefix(rel, "/"), ancestorHidden || opaque, lowers, out)
 		}
 		child.Close()
 		if err != nil {
@@ -84,8 +84,8 @@ func (v *View) diffDir(upperDir *decorfs.HostFile, prefix string, ancestorHidden
 	return nil
 }
 
-func (v *View) appendDeletedChildren(dirPath string, upperDir *decorfs.HostFile, lowers []layerRoot, out *[]archive.Change) error {
-	lowerNode, err := v.lookupInOverlay(dirPath, lowers)
+func appendDeletedChildren(dirPath string, upperDir *decorfs.HostFile, lowers []layerRoot, out *[]archive.Change) error {
+	lowerNode, err := lookupInOverlay(dirPath, lowers)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
 		return nil
 	}
@@ -118,8 +118,8 @@ func (v *View) appendDeletedChildren(dirPath string, upperDir *decorfs.HostFile,
 	return nil
 }
 
-func (v *View) existsInLayers(cleanPath string, layers []layerRoot) bool {
-	node, err := v.lookupInOverlay(cleanPath, layers)
+func existsInLayers(cleanPath string, layers []layerRoot) bool {
+	node, err := lookupInOverlay(cleanPath, layers)
 	if err != nil {
 		return false
 	}

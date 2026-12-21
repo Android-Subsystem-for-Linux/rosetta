@@ -25,18 +25,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-var (
-	gatewayDNSv4 = netip.AddrFrom4([4]byte{10, 0, 2, 3})
-	gatewayDNSv6 = netip.MustParseAddr("fd00::3")
-)
-
-// bridgeRules configures isolation and external egress for a bridge network.
-type bridgeRules struct {
-	addresses  []netip.Prefix
-	masquerade bool
-	internal   bool
-}
-
 type bridgeRuleState struct {
 	masquerade bool
 	internal   bool

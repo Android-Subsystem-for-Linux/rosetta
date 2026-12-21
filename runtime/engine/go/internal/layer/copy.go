@@ -291,20 +291,19 @@ func (c *viewCopier) copyOne(srcPath, destPath string, destHintDir bool) error {
 }
 
 func (c *viewCopier) copyDirChildren(dirNode *resolvedNode, dstDirPath, relPrefix string) error {
-	names, err := c.src.mergedDirNames(dirNode)
+	children, err := c.src.mergedDirChildren(dirNode)
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
+	for _, mc := range children {
 		if err := c.ctx.Err(); err != nil {
 			return err
 		}
-		childRel := name
+		childRel := mc.name
 		if relPrefix != "" {
-			childRel = relPrefix + "/" + name
+			childRel = relPrefix + "/" + mc.name
 		}
-		childSrcPath := path.Join(dirNode.path, name)
-		childNode, err := c.src.lookupNoFollow(childSrcPath)
+		childNode, err := c.src.lookupMergedChild(dirNode, mc)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -317,7 +316,7 @@ func (c *viewCopier) copyDirChildren(dirNode *resolvedNode, dstDirPath, relPrefi
 			childNode.close()
 			continue
 		}
-		dstChildPath := path.Join(dstDirPath, name)
+		dstChildPath := path.Join(dstDirPath, mc.name)
 		if isDir {
 			if direct {
 				if err := c.ensureTargetDir(childNode, dstChildPath); err != nil {
@@ -544,20 +543,7 @@ func (c *viewCopier) entryMtime(srcNode *resolvedNode) time.Time {
 }
 
 func copyXattrs(src, dst *decorfs.HostFile) error {
-	_, pax, err := readXattrs(src)
-	if err != nil {
-		return err
-	}
-	for k, val := range pax {
-		name, ok := strings.CutPrefix(k, xattrRecord)
-		if !ok {
-			continue
-		}
-		if err := dst.SetXattr(name, val, 0); err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
-			return err
-		}
-	}
-	return nil
+	return copyDirectXattrs(src, dst)
 }
 
 func preserveTrailingSep(p string) string {

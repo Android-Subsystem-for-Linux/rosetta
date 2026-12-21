@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -78,22 +77,22 @@ type viewArchiver struct {
 }
 
 func (a *viewArchiver) walkMergedDir(dirNode *resolvedNode, prefix string) error {
-	names, err := a.v.mergedDirNames(dirNode)
+	children, err := a.v.mergedDirChildren(dirNode)
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		childPath := path.Join(dirNode.path, name)
-		child, err := a.v.lookupNoFollow(childPath)
+	for _, mc := range children {
+		childPath := path.Join(dirNode.path, mc.name)
+		child, err := a.v.lookupMergedChild(dirNode, mc)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("archiving %s: %w", childPath, err)
 		}
-		rel := name
+		rel := mc.name
 		if prefix != "" {
-			rel = prefix + "/" + name
+			rel = prefix + "/" + mc.name
 		}
 		err = a.writeNode(child, rel)
 		child.close()
@@ -108,42 +107,4 @@ func (a *viewArchiver) writeNode(node *resolvedNode, rel string) error {
 	return a.writeEntry(node.file, &node.stat, rel, func(bool) error {
 		return a.walkMergedDir(node, rel)
 	})
-}
-
-func (v *View) mergedDirNames(dirNode *resolvedNode) ([]string, error) {
-	var names []string
-	if dirNode.mount != nil {
-		entries, err := readDirSorted(dirNode.file)
-		if err != nil {
-			return nil, err
-		}
-		names = make([]string, 0, len(entries))
-		for _, e := range entries {
-			names = append(names, e.Name)
-		}
-	} else {
-		var err error
-		names, err = listOverlayDirNames(dirNode.dirs)
-		if err != nil {
-			return nil, err
-		}
-	}
-	seen := make(map[string]struct{}, len(names))
-	for _, n := range names {
-		seen[n] = struct{}{}
-	}
-	for _, m := range v.mounts {
-		if m.Destination == "/" || m.Destination == dirNode.path {
-			continue
-		}
-		if path.Dir(m.Destination) == dirNode.path {
-			base := path.Base(m.Destination)
-			if _, ok := seen[base]; !ok {
-				seen[base] = struct{}{}
-				names = append(names, base)
-			}
-		}
-	}
-	slices.Sort(names)
-	return names, nil
 }

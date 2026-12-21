@@ -267,7 +267,7 @@ func (m *tableMapping) copyTo(next *tableMapping) error {
 		if next.used() >= next.capacity*3/4 {
 			return unix.ENOSPC
 		}
-		index, exists := next.probe(fileID{dev: slot.dev, ino: slot.ino})
+		index, _, _, exists := next.probe(fileID{dev: slot.dev, ino: slot.ino})
 		if exists {
 			return unix.EIO
 		}

@@ -63,6 +63,21 @@ go_test(
     deps = ["@org_golang_x_sys//unix"],
 )
 
+go_test(
+    name = "metadata_table_test",
+    srcs = [
+        "metadata_table_test.go",
+        "state_page_test.go",
+    ],
+    embed = [":decorfs"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = ["@org_golang_x_sys//unix"],
+)
+
 golangci_lint_test(
     name = "golangci_lint_test",
     config = "//:.golangci.yml",

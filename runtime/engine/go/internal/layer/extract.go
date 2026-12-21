@@ -218,6 +218,10 @@ func (e *viewExtractor) openWritableFile(containerPath string) (*decorfs.HostFil
 	if err != nil {
 		return nil, err
 	}
+	if node.isDir() {
+		node.close()
+		return nil, mapHostErr(unix.EPERM)
+	}
 	if node.mount != nil {
 		if node.mount.ReadOnly {
 			node.close()
@@ -228,7 +232,7 @@ func (e *viewExtractor) openWritableFile(containerPath string) (*decorfs.HostFil
 	if len(e.v.layers) <= 1 {
 		return takeNodeFile(node), nil
 	}
-	upper, uerr := e.v.lookupInOverlay(node.path, e.v.layers[:1])
+	upper, uerr := lookupInOverlay(node.path, e.v.layers[:1])
 	if uerr == nil {
 		node.close()
 		return takeNodeFile(upper), nil
@@ -299,12 +303,36 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 	parts := splitSegments(containerDir)
 	curPath := "/"
 	linksLeft := maxSymlinkDepth
+	var curNode *resolvedNode
+	defer func() {
+		if curNode != nil {
+			curNode.close()
+		}
+	}()
 
 	for len(parts) > 0 {
 		seg := parts[0]
 		parts = parts[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if curNode != nil {
+				curNode.close()
+				curNode = nil
+			}
+			curPath = path.Dir(curPath)
+			continue
+		}
+		if curNode == nil {
+			var err error
+			curNode, err = v.lookupNoFollow(curPath)
+			if err != nil {
+				return nil, nil, "", err
+			}
+		}
 		nextPath := path.Join(curPath, seg)
-		node, err := v.lookupNoFollow(nextPath)
+		node, err := v.lookupChild(curNode, seg)
 		if err == nil {
 			if node.isSymlink() {
 				if linksLeft <= 0 {
@@ -318,6 +346,8 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 					return nil, nil, "", mapHostErr(readErr)
 				}
 				if strings.HasPrefix(target, "/") {
+					curNode.close()
+					curNode = nil
 					curPath = "/"
 				}
 				parts = append(splitSegments(target), parts...)
@@ -327,13 +357,16 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 				node.close()
 				return nil, nil, "", fmt.Errorf("%s is not a directory: %w", nextPath, errdefs.ErrInvalidArgument)
 			}
-			node.close()
+			curNode.close()
+			curNode = node
 			curPath = nextPath
 			continue
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, nil, "", err
 		}
+		curNode.close()
+		curNode = nil
 		parent, parentMount, err := v.openOrCopyUpDir(curPath, readonlyRootfs)
 		if err != nil {
 			return nil, nil, "", err
@@ -356,6 +389,10 @@ func (v *View) ensureWritableDir(containerDir string, readonlyRootfs bool, owner
 		}
 		created.Close()
 		curPath = nextPath
+	}
+	if curNode != nil {
+		curNode.close()
+		curNode = nil
 	}
 
 	dir, mount, err := v.openOrCopyUpDir(curPath, readonlyRootfs)
@@ -398,7 +435,7 @@ func (v *View) openOrCopyUpDir(cleanPath string, readonlyRootfs bool) (*decorfs.
 		if errors.Is(err, unix.ENOENT) {
 			mode := uint32(0o755)
 			var uid, gid uint32
-			if lower, lerr := v.lookupInOverlay(walkPath, v.layers[1:]); lerr == nil {
+			if lower, lerr := lookupInOverlay(walkPath, v.layers[1:]); lerr == nil {
 				mode = uint32(lower.stat.Mode & 0o7777)
 				uid, gid = lower.stat.Uid, lower.stat.Gid
 				lower.close()

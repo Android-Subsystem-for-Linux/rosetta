@@ -104,9 +104,16 @@ type resolvedNode struct {
 	// when this node is an overlay directory. dirs[0] == file.
 	dirs []*decorfs.HostFile
 	stat unix.Statx_t
+	// borrowed is true when file/dirs alias v.layers[*].file and must not be closed.
+	borrowed bool
 }
 
 func (n *resolvedNode) close() {
+	if n.borrowed {
+		n.dirs = nil
+		n.file = nil
+		return
+	}
 	if len(n.dirs) > 0 {
 		for _, d := range n.dirs {
 			d.Close()
@@ -149,7 +156,7 @@ func (v *View) lookupNoFollow(cleanPath string) (*resolvedNode, error) {
 	if m, rel := v.matchMount(cleanPath); m != nil {
 		return v.lookupInMount(cleanPath, m, rel)
 	}
-	return v.lookupInOverlay(cleanPath, v.layers)
+	return lookupInOverlay(cleanPath, v.layers)
 }
 
 func (v *View) lookupInMount(cleanPath string, m *Mount, rel string) (*resolvedNode, error) {
@@ -178,133 +185,6 @@ func (v *View) lookupInMount(cleanPath string, m *Mount, rel string) (*resolvedN
 	return &resolvedNode{path: cleanPath, mount: m, file: cur, stat: stat}, nil
 }
 
-// lookupInOverlay walks cleanPath down the given layer roots without following
-// symlinks. It enforces OCI whiteouts (.wh.<name>) and opaque directories.
-func (v *View) lookupInOverlay(cleanPath string, roots []layerRoot) (*resolvedNode, error) {
-	trimmed := strings.TrimPrefix(cleanPath, "/")
-	if len(roots) == 0 {
-		if trimmed == "" {
-			return &resolvedNode{
-				path: "/",
-				stat: unix.Statx_t{Mode: unix.S_IFDIR | 0o755},
-			}, nil
-		}
-		return nil, os.ErrNotExist
-	}
-	if trimmed == "" {
-		return v.rootOverlayNode(roots)
-	}
-	segs := strings.Split(trimmed, "/")
-	// Start from borrowed root handles; only close handles opened during descent.
-	active := make([]*decorfs.HostFile, len(roots))
-	for i, r := range roots {
-		active[i] = r.file
-	}
-	owned := false
-	closeActive := func() {
-		if owned {
-			for _, f := range active {
-				f.Close()
-			}
-		}
-	}
-	for idx, seg := range segs {
-		if strings.HasPrefix(seg, whiteoutPrefix) {
-			closeActive()
-			return nil, os.ErrNotExist
-		}
-		var nextDirs []*decorfs.HostFile
-		var winner *decorfs.HostFile
-		var winnerStat unix.Statx_t
-
-		for _, dir := range active {
-			if hasWhiteout(dir, seg) {
-				break
-			}
-			child, err := dir.Lookup(seg)
-			if errors.Is(err, unix.ENOENT) {
-				continue
-			}
-			if err != nil {
-				closeActive()
-				for _, d := range nextDirs {
-					d.Close()
-				}
-				return nil, mapHostErr(err)
-			}
-			var st unix.Statx_t
-			if err := child.Stat(child.FD(), &st); err != nil {
-				child.Close()
-				closeActive()
-				for _, d := range nextDirs {
-					d.Close()
-				}
-				return nil, mapHostErr(err)
-			}
-			if uint32(st.Mode)&unix.S_IFMT != unix.S_IFDIR {
-				if len(nextDirs) == 0 {
-					winner = child
-					winnerStat = st
-				} else {
-					// An upper directory shadows a lower non-directory.
-					child.Close()
-				}
-				break
-			}
-			if len(nextDirs) == 0 {
-				winnerStat = st
-			}
-			nextDirs = append(nextDirs, child)
-			if isOpaqueDir(child) {
-				break
-			}
-		}
-		closeActive()
-
-		if winner != nil {
-			if idx < len(segs)-1 {
-				winner.Close()
-				return nil, unix.ENOTDIR
-			}
-			return &resolvedNode{path: cleanPath, file: winner, stat: winnerStat}, nil
-		}
-		if len(nextDirs) == 0 {
-			return nil, os.ErrNotExist
-		}
-		if idx == len(segs)-1 {
-			return &resolvedNode{path: cleanPath, file: nextDirs[0], dirs: nextDirs, stat: winnerStat}, nil
-		}
-		active = nextDirs
-		owned = true
-	}
-	return nil, os.ErrNotExist
-}
-
-func (v *View) rootOverlayNode(roots []layerRoot) (*resolvedNode, error) {
-	dirs := make([]*decorfs.HostFile, 0, len(roots))
-	var topStat unix.Statx_t
-	for i, r := range roots {
-		f, err := v.host.Resolve(r.dir, false)
-		if err != nil {
-			for _, d := range dirs {
-				d.Close()
-			}
-			return nil, err
-		}
-		if i == 0 {
-			if err := f.Stat(f.FD(), &topStat); err != nil {
-				f.Close()
-				return nil, err
-			}
-		}
-		dirs = append(dirs, f)
-		if isOpaqueDir(f) {
-			break
-		}
-	}
-	return &resolvedNode{path: "/", file: dirs[0], dirs: dirs, stat: topStat}, nil
-}
-
 // resolve walks rawPath inside the container root, clamping ".." at "/" and
 // following symlinks within the container root.
 func (v *View) resolve(rawPath string, followLast bool) (*resolvedNode, error) {
@@ -315,6 +195,12 @@ func (v *View) resolve(rawPath string, followLast bool) (*resolvedNode, error) {
 	parts := splitSegments(rawPath)
 	curPath := "/"
 	linksLeft := maxSymlinkDepth
+	var curNode *resolvedNode
+	defer func() {
+		if curNode != nil {
+			curNode.close()
+		}
+	}()
 
 	for len(parts) > 0 {
 		seg := parts[0]
@@ -323,11 +209,21 @@ func (v *View) resolve(rawPath string, followLast bool) (*resolvedNode, error) {
 			continue
 		}
 		if seg == ".." {
+			if curNode != nil {
+				curNode.close()
+				curNode = nil
+			}
 			curPath = path.Dir(curPath)
 			continue
 		}
-		nextPath := path.Join(curPath, seg)
-		node, err := v.lookupNoFollow(nextPath)
+		if curNode == nil {
+			var err error
+			curNode, err = v.lookupNoFollow(curPath)
+			if err != nil {
+				return nil, err
+			}
+		}
+		node, err := v.lookupChild(curNode, seg)
 		if err != nil {
 			return nil, err
 		}
@@ -344,6 +240,8 @@ func (v *View) resolve(rawPath string, followLast bool) (*resolvedNode, error) {
 				return nil, mapHostErr(err)
 			}
 			if strings.HasPrefix(target, "/") {
+				curNode.close()
+				curNode = nil
 				curPath = "/"
 			}
 			parts = append(splitSegments(target), parts...)
@@ -354,18 +252,33 @@ func (v *View) resolve(rawPath string, followLast bool) (*resolvedNode, error) {
 				node.close()
 				return nil, unix.ENOTDIR
 			}
-			node.close()
-			curPath = nextPath
+			curNode.close()
+			curNode = node
+			curPath = node.path
 			continue
 		}
 		if assertDir && !node.isDir() {
 			node.close()
 			return nil, unix.ENOTDIR
 		}
+		curNode.close()
+		curNode = nil
 		return node, nil
 	}
 
-	return v.lookupNoFollow(curPath)
+	if curNode == nil {
+		var err error
+		curNode, err = v.lookupNoFollow(curPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if assertDir && !curNode.isDir() {
+		return nil, unix.ENOTDIR
+	}
+	res := curNode
+	curNode = nil
+	return res, nil
 }
 
 // resolveLinkTarget evaluates a symlink at linkPath pointing to target inside
@@ -493,100 +406,6 @@ func (v *View) Stat(containerPath string) (*StatInfo, error) {
 		MtimeNsec:  int64(node.stat.Mtime.Nsec),
 		LinkTarget: linkTarget,
 	}, nil
-}
-
-// CopyDir copies the merged directory at srcPath into destDir if destDir is
-// currently empty, preserving decorfs virtual owners, modes, xattrs and links.
-func (v *View) CopyDir(srcPath, destDir string) error {
-	existing, err := os.ReadDir(destDir)
-	if err != nil {
-		return err
-	}
-	if len(existing) != 0 {
-		return nil
-	}
-	pr, pw := io.Pipe()
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- v.ExportDirContents(srcPath, pw)
-		_ = pw.Close()
-	}()
-	applyErr := Apply(v.host, destDir, pr)
-	_ = pr.Close()
-	exportErr := <-errCh
-	return errors.Join(applyErr, exportErr)
-}
-
-func hasWhiteout(dir *decorfs.HostFile, name string) bool {
-	f, err := dir.Lookup(whiteoutPrefix + name)
-	if err != nil {
-		return false
-	}
-	f.Close()
-	return true
-}
-
-func isOpaqueDir(dir *decorfs.HostFile) bool {
-	val, err := dir.GetXattr(OpaqueXattr, 0)
-	return err == nil && val == "y"
-}
-
-func readDirSorted(dir *decorfs.HostFile) ([]decorfs.HostDirent, error) {
-	entries, err := readDirSortedRaw(dir)
-	if err != nil {
-		return nil, mapHostErr(err)
-	}
-	return entries, nil
-}
-
-func readDirSortedRaw(dir *decorfs.HostFile) ([]decorfs.HostDirent, error) {
-	fd, err := dir.Open(unix.O_RDONLY | unix.O_DIRECTORY)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := dir.ReadDir(fd)
-	_ = unix.Close(fd)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(entries, func(a, b decorfs.HostDirent) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return entries, nil
-}
-
-func listOverlayDirNames(dirs []*decorfs.HostFile) ([]string, error) {
-	seen := make(map[string]struct{})
-	hidden := make(map[string]struct{})
-	var names []string
-	for _, dir := range dirs {
-		entries, err := readDirSorted(dir)
-		if err != nil {
-			return nil, err
-		}
-		var layerWhiteouts []string
-		for _, e := range entries {
-			if target, ok := strings.CutPrefix(e.Name, whiteoutPrefix); ok {
-				if target != "" && e.Name != opaqueMarker {
-					layerWhiteouts = append(layerWhiteouts, target)
-				}
-				continue
-			}
-			if _, ok := hidden[e.Name]; ok {
-				continue
-			}
-			if _, ok := seen[e.Name]; ok {
-				continue
-			}
-			seen[e.Name] = struct{}{}
-			names = append(names, e.Name)
-		}
-		for _, w := range layerWhiteouts {
-			hidden[w] = struct{}{}
-		}
-	}
-	slices.Sort(names)
-	return names, nil
 }
 
 func splitSegments(p string) []string {

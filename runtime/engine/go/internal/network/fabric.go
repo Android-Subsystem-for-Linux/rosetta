@@ -3,6 +3,7 @@
 package network
 
 import (
+	"maps"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -14,7 +15,27 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
+var (
+	gatewayDNSv4 = netip.AddrFrom4([4]byte{10, 0, 2, 3})
+	gatewayDNSv6 = netip.MustParseAddr("fd00::3")
+)
+
+// bridgeRules configures isolation and external egress for a bridge network.
+type bridgeRules struct {
+	addresses  []netip.Prefix
+	masquerade bool
+	internal   bool
+}
+
 type macAddr [header.EthernetAddressSize]byte
+
+// bridgeSnapshot holds an immutable copy-on-write view of bridge forwarding
+// state so packet forwarding reads FDB, ports, and gateway IPs lock-free.
+type bridgeSnapshot struct {
+	fdb     map[macAddr]*fabricPort
+	ports   []*fabricPort
+	gateIPs map[netip.Addr]struct{}
+}
 
 // virtualBridge 是 engine 进程内的轻量二层虚拟交换机：同网桥容器间直接按
 // FDB 将完整以太网帧（含 64 KiB GSO 超级帧）从源 memfd 拷入目的 memfd，
@@ -27,10 +48,10 @@ type virtualBridge struct {
 	rules    bridgeRules // protected by Host.mu
 	internal atomic.Bool
 
-	mu      sync.RWMutex
-	ports   map[string]*fabricPort
-	fdb     map[macAddr]*fabricPort
-	gateIPs map[netip.Addr]struct{}
+	snap atomic.Pointer[bridgeSnapshot]
+
+	mu    sync.Mutex // serializes snapshot updates and protects ports
+	ports map[string]*fabricPort
 }
 
 func newVirtualBridge(name string, mtu uint32) *virtualBridge {
@@ -41,10 +62,9 @@ func newVirtualBridge(name string, mtu uint32) *virtualBridge {
 		name:    name,
 		gateMAC: gateMAC,
 		ports:   make(map[string]*fabricPort),
-		fdb:     make(map[macAddr]*fabricPort),
-		gateIPs: make(map[netip.Addr]struct{}),
 	}
-	vb.gate = &bridgeGateLink{bridge: vb, mtu: mtu, addr: gateLinkAddr}
+	vb.snap.Store(&bridgeSnapshot{})
+	vb.gate = newBridgeGateLink(vb, mtu, gateLinkAddr)
 	return vb
 }
 
@@ -59,66 +79,85 @@ func (b *virtualBridge) setGatewayConfig(prefixes []netip.Prefix, internal bool)
 		ips[p.Addr().Unmap()] = struct{}{}
 	}
 	b.mu.Lock()
-	b.gateIPs = ips
+	prev := b.snap.Load()
+	b.snap.Store(&bridgeSnapshot{
+		fdb:     prev.fdb,
+		ports:   prev.ports,
+		gateIPs: ips,
+	})
 	b.mu.Unlock()
 }
 
-func (b *virtualBridge) isGatewayIP(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	b.mu.RLock()
-	_, ok := b.gateIPs[addr]
-	b.mu.RUnlock()
-	return ok
+func (b *virtualBridge) buildPortsLocked() []*fabricPort {
+	if len(b.ports) == 0 {
+		return nil
+	}
+	out := make([]*fabricPort, 0, len(b.ports))
+	for _, p := range b.ports {
+		out = append(out, p)
+	}
+	return out
 }
 
 func (b *virtualBridge) addPort(p *fabricPort) {
 	b.mu.Lock()
 	b.ports[p.host] = p
+	prev := b.snap.Load()
+	b.snap.Store(&bridgeSnapshot{
+		fdb:     prev.fdb,
+		ports:   b.buildPortsLocked(),
+		gateIPs: prev.gateIPs,
+	})
 	b.mu.Unlock()
 }
 
 func (b *virtualBridge) removePort(p *fabricPort) {
 	b.mu.Lock()
 	delete(b.ports, p.host)
-	for mac, owner := range b.fdb {
+	prev := b.snap.Load()
+	nextFDB := prev.fdb
+	for _, owner := range prev.fdb {
 		if owner == p {
-			delete(b.fdb, mac)
+			nextFDB = make(map[macAddr]*fabricPort, len(prev.fdb))
+			for mac, port := range prev.fdb {
+				if port != p {
+					nextFDB[mac] = port
+				}
+			}
+			break
 		}
 	}
+	b.snap.Store(&bridgeSnapshot{
+		fdb:     nextFDB,
+		ports:   b.buildPortsLocked(),
+		gateIPs: prev.gateIPs,
+	})
 	b.mu.Unlock()
-}
-
-func (b *virtualBridge) lookupFDB(mac macAddr) *fabricPort {
-	b.mu.RLock()
-	p := b.fdb[mac]
-	b.mu.RUnlock()
-	return p
 }
 
 func (b *virtualBridge) learnMAC(mac macAddr, p *fabricPort) {
-	b.mu.RLock()
-	cur := b.fdb[mac]
-	b.mu.RUnlock()
-	if cur == p {
+	if b.snap.Load().fdb[mac] == p {
 		return
 	}
 	b.mu.Lock()
-	if b.ports[p.host] == p {
-		b.fdb[mac] = p
+	defer b.mu.Unlock()
+	if b.ports[p.host] != p {
+		return
 	}
-	b.mu.Unlock()
-}
-
-func (b *virtualBridge) snapshotPorts(exclude *fabricPort) []*fabricPort {
-	b.mu.RLock()
-	out := make([]*fabricPort, 0, len(b.ports))
-	for _, p := range b.ports {
-		if p != exclude {
-			out = append(out, p)
-		}
+	prev := b.snap.Load()
+	if prev.fdb[mac] == p {
+		return
 	}
-	b.mu.RUnlock()
-	return out
+	nextFDB := maps.Clone(prev.fdb)
+	if nextFDB == nil {
+		nextFDB = make(map[macAddr]*fabricPort, 1)
+	}
+	nextFDB[mac] = p
+	b.snap.Store(&bridgeSnapshot{
+		fdb:     nextFDB,
+		ports:   prev.ports,
+		gateIPs: prev.gateIPs,
+	})
 }
 
 func (b *virtualBridge) handlePortFrame(src *fabricPort, hdr abi.FrameHeader, frame []byte) {
@@ -127,15 +166,17 @@ func (b *virtualBridge) handlePortFrame(src *fabricPort, hdr abi.FrameHeader, fr
 	}
 	dstMAC := macAddr(frame[0:header.EthernetAddressSize])
 	srcMAC := macAddr(frame[header.EthernetAddressSize : 2*header.EthernetAddressSize])
-	if srcMAC[0]&1 == 0 {
+	snap := b.snap.Load()
+	if srcMAC[0]&1 == 0 && snap.fdb[srcMAC] != src {
 		b.learnMAC(srcMAC, src)
+		snap = b.snap.Load()
 	}
 	if dstMAC == b.gateMAC {
 		b.gate.deliverFrame(hdr, frame)
 		return
 	}
 	if dstMAC[0]&1 == 0 {
-		if target := b.lookupFDB(dstMAC); target != nil {
+		if target := snap.fdb[dstMAC]; target != nil {
 			if target != src {
 				target.ch.SendFrameWait(hdr, frame)
 			}
@@ -147,11 +188,13 @@ func (b *virtualBridge) handlePortFrame(src *fabricPort, hdr abi.FrameHeader, fr
 	// is an ARP/NDP request targeting another host (gateway NIC enables
 	// spoofing for outbound NAT, so unfiltered ARP/NDP would proxy-hijack
 	// container IPs).
-	if !isNeighborRequestForOther(frame, b.isGatewayIP) {
+	if !isNeighborRequestForOther(frame, snap.gateIPs) {
 		b.gate.deliverFrame(hdr, frame)
 	}
-	for _, other := range b.snapshotPorts(src) {
-		other.ch.SendFrame(hdr, frame)
+	for _, other := range snap.ports {
+		if other != src {
+			other.ch.SendFrame(hdr, frame)
+		}
 	}
 }
 
@@ -167,7 +210,7 @@ func isGatewayDNSFrame(frame []byte) bool {
 	return false
 }
 
-func isNeighborRequestForOther(frame []byte, isLocal func(netip.Addr) bool) bool {
+func isNeighborRequestForOther(frame []byte, gateIPs map[netip.Addr]struct{}) bool {
 	eth := header.Ethernet(frame)
 	payload := frame[header.EthernetMinimumSize:]
 	switch eth.Type() {
@@ -175,7 +218,8 @@ func isNeighborRequestForOther(frame []byte, isLocal func(netip.Addr) bool) bool
 		arpHdr := header.ARP(payload)
 		if arpHdr.IsValid() && arpHdr.Op() == header.ARPRequest {
 			target := netip.AddrFrom4([4]byte(arpHdr.ProtocolAddressTarget()))
-			return !isLocal(target)
+			_, ok := gateIPs[target]
+			return !ok
 		}
 	case header.IPv6ProtocolNumber:
 		if len(payload) >= header.IPv6MinimumSize+header.ICMPv6NeighborSolicitMinimumSize {
@@ -184,7 +228,8 @@ func isNeighborRequestForOther(frame []byte, isLocal func(netip.Addr) bool) bool
 				icmp6 := header.ICMPv6(payload[header.IPv6MinimumSize:])
 				if icmp6.Type() == header.ICMPv6NeighborSolicit {
 					ns := header.NDPNeighborSolicit(icmp6.MessageBody())
-					return !isLocal(ns.TargetAddress())
+					_, ok := gateIPs[ns.TargetAddress().Unmap()]
+					return !ok
 				}
 			}
 		}
@@ -236,14 +281,24 @@ func (p *fabricPort) finishStop() {
 	netring.CloseFDs(p.peerFDs)
 }
 
+type gateLinkState struct {
+	dispatcher stack.NetworkDispatcher
+	addr       tcpip.LinkAddress
+}
+
 // bridgeGateLink is the single gateway stack's LinkEndpoint for a virtualBridge.
 type bridgeGateLink struct {
 	bridge *virtualBridge
+	state  atomic.Pointer[gateLinkState]
+	mtu    atomic.Uint32
+	mu     sync.Mutex // serializes state updates
+}
 
-	mu         sync.RWMutex
-	dispatcher stack.NetworkDispatcher
-	mtu        uint32
-	addr       tcpip.LinkAddress
+func newBridgeGateLink(bridge *virtualBridge, mtu uint32, addr tcpip.LinkAddress) *bridgeGateLink {
+	g := &bridgeGateLink{bridge: bridge}
+	g.mtu.Store(mtu)
+	g.state.Store(&gateLinkState{addr: addr})
+	return g
 }
 
 var (
@@ -253,22 +308,18 @@ var (
 
 func (g *bridgeGateLink) Attach(dispatcher stack.NetworkDispatcher) {
 	g.mu.Lock()
-	g.dispatcher = dispatcher
+	prev := g.state.Load()
+	g.state.Store(&gateLinkState{dispatcher: dispatcher, addr: prev.addr})
 	g.mu.Unlock()
 }
 
 func (g *bridgeGateLink) IsAttached() bool {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.dispatcher != nil
+	return g.state.Load().dispatcher != nil
 }
 
 func (g *bridgeGateLink) deliverFrame(hdr abi.FrameHeader, frame []byte) {
-	g.mu.RLock()
-	d := g.dispatcher
-	addr := g.addr
-	g.mu.RUnlock()
-	if d == nil || len(frame) < header.EthernetMinimumSize {
+	st := g.state.Load()
+	if st.dispatcher == nil || len(frame) < header.EthernetMinimumSize {
 		return
 	}
 	// Gateway DNS listens on wildcard NIC=0 in g.stack, which demux matches
@@ -276,10 +327,11 @@ func (g *bridgeGateLink) deliverFrame(hdr abi.FrameHeader, frame []byte) {
 	if g.bridge.internal.Load() && isGatewayDNSFrame(frame) {
 		return
 	}
-	netring.DeliverEthernetFrame(d, addr, hdr, frame)
+	netring.DeliverEthernetFrame(st.dispatcher, st.addr, hdr, frame)
 }
 
 func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
+	snap := g.bridge.snap.Load()
 	n := 0
 	for _, pkt := range pkts.AsSlice() {
 		linkHdr := pkt.LinkHeader().Slice()
@@ -288,13 +340,13 @@ func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.E
 		}
 		dstMAC := macAddr(linkHdr[0:header.EthernetAddressSize])
 		if dstMAC[0]&1 == 0 {
-			if target := g.bridge.lookupFDB(dstMAC); target != nil {
+			if target := snap.fdb[dstMAC]; target != nil {
 				target.ch.SendPacketWait(pkt)
 				n++
 				continue
 			}
 		}
-		for _, port := range g.bridge.snapshotPorts(nil) {
+		for _, port := range snap.ports {
 			port.ch.SendPacket(pkt)
 		}
 		n++
@@ -303,15 +355,11 @@ func (g *bridgeGateLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.E
 }
 
 func (g *bridgeGateLink) MTU() uint32 {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.mtu
+	return g.mtu.Load()
 }
 
 func (g *bridgeGateLink) SetMTU(mtu uint32) {
-	g.mu.Lock()
-	g.mtu = mtu
-	g.mu.Unlock()
+	g.mtu.Store(mtu)
 }
 
 func (*bridgeGateLink) Capabilities() stack.LinkEndpointCapabilities {
@@ -321,14 +369,13 @@ func (*bridgeGateLink) Capabilities() stack.LinkEndpointCapabilities {
 func (*bridgeGateLink) MaxHeaderLength() uint16 { return header.EthernetMinimumSize }
 
 func (g *bridgeGateLink) LinkAddress() tcpip.LinkAddress {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.addr
+	return g.state.Load().addr
 }
 
 func (g *bridgeGateLink) SetLinkAddress(addr tcpip.LinkAddress) {
 	g.mu.Lock()
-	g.addr = addr
+	prev := g.state.Load()
+	g.state.Store(&gateLinkState{dispatcher: prev.dispatcher, addr: addr})
 	g.mu.Unlock()
 }
 

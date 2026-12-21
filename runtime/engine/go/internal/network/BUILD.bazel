@@ -50,6 +50,7 @@ go_library(
 go_test(
     name = "network_test",
     srcs = [
+        "fabric_test.go",
         "host_test.go",
         "ports_test.go",
     ],
@@ -73,5 +74,25 @@ go_test(
         "@dev_gvisor_gvisor//pkg/tcpip/stack",
         "@dev_gvisor_gvisor//pkg/tcpip/transport/tcp",
         "@dev_gvisor_gvisor//pkg/tcpip/transport/udp",
+    ],
+)
+
+go_test(
+    name = "fabric_test",
+    srcs = [
+        "fabric.go",
+        "fabric_test.go",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//contracts/abi/go/netring",
+        "//framework/netstack/netring",
+        "@dev_gvisor_gvisor//pkg/tcpip",
+        "@dev_gvisor_gvisor//pkg/tcpip/header",
+        "@dev_gvisor_gvisor//pkg/tcpip/stack",
     ],
 )

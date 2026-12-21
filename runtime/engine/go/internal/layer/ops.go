@@ -82,14 +82,13 @@ func (v *View) ReadDirEntries(containerPath string) ([]*EntryInfo, error) {
 	if !node.isDir() {
 		return nil, &os.PathError{Op: "readdir", Path: containerPath, Err: unix.ENOTDIR}
 	}
-	names, err := v.mergedDirNames(node)
+	children, err := v.mergedDirChildren(node)
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]*EntryInfo, 0, len(names))
-	for _, name := range names {
-		childPath := path.Join(node.path, name)
-		child, err := v.lookupNoFollow(childPath)
+	entries := make([]*EntryInfo, 0, len(children))
+	for _, mc := range children {
+		child, err := v.lookupMergedChild(node, mc)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -120,17 +119,18 @@ func entryFromNode(node *resolvedNode) (*EntryInfo, error) {
 		info.Linkname = target
 	}
 	if node.file != nil {
-		_, pax, err := readXattrs(node.file)
+		attrs, err := node.file.AllXattrs()
 		if err != nil {
 			return nil, err
 		}
-		if len(pax) > 0 {
-			info.Xattrs = make(map[string][]byte, len(pax))
-			for k, val := range pax {
-				if name, ok := strings.CutPrefix(k, xattrRecord); ok {
-					info.Xattrs[name] = []byte(val)
-				}
+		for name, val := range attrs {
+			if isOverlayXattr(name) {
+				continue
 			}
+			if info.Xattrs == nil {
+				info.Xattrs = make(map[string][]byte, len(attrs))
+			}
+			info.Xattrs[name] = []byte(val)
 		}
 	}
 	return info, nil
@@ -202,33 +202,44 @@ func (v *View) expandWildcardSegment(dirs []string, seg string, isLast, followSy
 			dirNode.close()
 			continue
 		}
-		names, err := v.mergedDirNames(dirNode)
-		dirNode.close()
+		children, err := v.mergedDirChildren(dirNode)
 		if err != nil {
+			dirNode.close()
 			return nil, err
 		}
-		for _, name := range names {
-			matched, err := filepath.Match(seg, name)
+		for _, mc := range children {
+			matched, err := filepath.Match(seg, mc.name)
 			if err != nil {
+				dirNode.close()
 				return nil, err
 			}
 			if !matched {
 				continue
 			}
-			cand := path.Join(dirPath, name)
+			cand := path.Join(dirPath, mc.name)
 			if !isLast || trailingSlash {
-				child, err := v.resolve(cand, true)
+				child, err := v.lookupMergedChild(dirNode, mc)
 				if err != nil {
 					continue
 				}
 				isDir := child.isDir()
+				isLink := child.isSymlink()
 				child.close()
+				if isLink {
+					resolved, rerr := v.resolve(cand, true)
+					if rerr != nil {
+						continue
+					}
+					isDir = resolved.isDir()
+					resolved.close()
+				}
 				if !isDir {
 					continue
 				}
 			}
 			next = append(next, cand)
 		}
+		dirNode.close()
 	}
 	return next, nil
 }
@@ -302,22 +313,22 @@ func (v *View) Mkfile(containerPath string, data []byte, mode os.FileMode, owner
 		return err
 	}
 	parentClean := parentNode.path
-	parentIsDir := parentNode.isDir()
-	parentNode.close()
-	if !parentIsDir {
+	if !parentNode.isDir() {
+		parentNode.close()
 		return &os.PathError{Op: "mkfile", Path: cleanPath, Err: unix.ENOTDIR}
 	}
 
 	base := path.Base(cleanPath)
-	fullPath := path.Join(parentClean, base)
-	if existing, err := v.lookupNoFollow(fullPath); err == nil {
+	existing, existErr := v.lookupChild(parentNode, base)
+	parentNode.close()
+	if existErr == nil {
 		isDir := existing.isDir()
 		existing.close()
 		if isDir {
 			return &os.PathError{Op: "mkfile", Path: cleanPath, Err: unix.EISDIR}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	} else if !errors.Is(existErr, os.ErrNotExist) {
+		return existErr
 	}
 
 	parentDir, parentMount, err := v.openOrCopyUpDir(parentClean, false)
@@ -358,17 +369,18 @@ func (v *View) Symlink(oldpath, newpath string, owner *Owner, mtime *time.Time) 
 		return err
 	}
 	parentClean := parentNode.path
-	parentIsDir := parentNode.isDir()
-	parentNode.close()
-	if !parentIsDir {
+	if !parentNode.isDir() {
+		parentNode.close()
 		return &os.PathError{Op: "symlink", Path: cleanPath, Err: unix.ENOTDIR}
 	}
-	fullPath := path.Join(parentClean, path.Base(cleanPath))
-	if existing, err := v.lookupNoFollow(fullPath); err == nil {
+	base := path.Base(cleanPath)
+	existing, existErr := v.lookupChild(parentNode, base)
+	parentNode.close()
+	if existErr == nil {
 		existing.close()
 		return &os.PathError{Op: "symlink", Path: cleanPath, Err: os.ErrExist}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	} else if !errors.Is(existErr, os.ErrNotExist) {
+		return existErr
 	}
 
 	parentDir, parentMount, err := v.openOrCopyUpDir(parentClean, false)
@@ -377,7 +389,6 @@ func (v *View) Symlink(oldpath, newpath string, owner *Owner, mtime *time.Time) 
 	}
 	defer parentDir.Close()
 
-	base := path.Base(cleanPath)
 	if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {
 		return err
 	}
@@ -425,9 +436,8 @@ func (v *View) rmOne(rawPath string, allowNotFound bool) error {
 		return err
 	}
 	parentClean := parentNode.path
-	parentIsDir := parentNode.isDir()
-	parentNode.close()
-	if !parentIsDir {
+	if !parentNode.isDir() {
+		parentNode.close()
 		if allowNotFound {
 			return nil
 		}
@@ -436,15 +446,16 @@ func (v *View) rmOne(rawPath string, allowNotFound bool) error {
 
 	base := path.Base(cleanPath)
 	fullPath := path.Join(parentClean, base)
-	existing, err := v.lookupNoFollow(fullPath)
-	if errors.Is(err, os.ErrNotExist) {
+	existing, existErr := v.lookupChild(parentNode, base)
+	parentNode.close()
+	if errors.Is(existErr, os.ErrNotExist) {
 		if allowNotFound {
 			return nil
 		}
 		return &os.PathError{Op: "remove", Path: cleanPath, Err: os.ErrNotExist}
 	}
-	if err != nil {
-		return err
+	if existErr != nil {
+		return existErr
 	}
 	existing.close()
 
@@ -458,7 +469,7 @@ func (v *View) rmOne(rawPath string, allowNotFound bool) error {
 		return mapHostErr(err)
 	}
 	if parentMount == nil && len(v.layers) > 1 {
-		if lower, lerr := v.lookupInOverlay(fullPath, v.layers[1:]); lerr == nil {
+		if lower, lerr := lookupInOverlay(fullPath, v.layers[1:]); lerr == nil {
 			lower.close()
 			wh, fd, cerr := parentDir.Create(whiteoutPrefix+base, unix.O_WRONLY, 0o000, 0, 0)
 			if cerr != nil && !errors.Is(cerr, unix.EEXIST) {
