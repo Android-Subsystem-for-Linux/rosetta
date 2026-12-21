@@ -20,6 +20,7 @@ rust_library(
         "@crates//:log",
         "@crates//:rustix",
         "@crates//:tokio",
+        "@crates//:zerocopy",
     ] + select({
         "@platforms//os:android": [
             "//bindings/libyuv:asl_libyuv",

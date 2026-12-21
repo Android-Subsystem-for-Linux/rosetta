@@ -703,3 +703,184 @@ fn sender_reaps_finished_peer_threads_on_churn() {
     }
     assert_eq!(sender.tracked_thread_count(), 0);
 }
+
+#[test]
+fn wire_side_header_golden_bytes_and_roundtrip() {
+    use super::wire::SIDE_HEADER_LEN;
+
+    let side = AhbSideHeader {
+        magic: AHB_SIDE_MAGIC,
+        pool_id: 0x0102_0304_0506_0708,
+        buf_id: 0x1112_1314_1516_1718,
+        reg_seq: 0x2122_2324_2526_2728,
+        width: 0x3132_3334,
+        height: 0x4142_4344,
+        format: 0x5152_5354,
+        usage: 0x6162_6364_6566_6768,
+    };
+    let expected: [u8; SIDE_HEADER_LEN] = [
+        0x50, 0x42, 0x48, 0x41, // magic (0..4)
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // pool_id (4..12)
+        0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // buf_id (12..20)
+        0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, // reg_seq (20..28)
+        0x34, 0x33, 0x32, 0x31, // width (28..32)
+        0x44, 0x43, 0x42, 0x41, // height (32..36)
+        0x54, 0x53, 0x52, 0x51, // format (36..40)
+        0x68, 0x67, 0x66, 0x65, 0x64, 0x63, 0x62, 0x61, // usage (40..48)
+    ];
+    let encoded = side.encode();
+    assert_eq!(encoded, expected);
+    assert_eq!(AhbSideHeader::decode(&encoded), side);
+}
+
+#[test]
+fn wire_ctrl_msg_golden_bytes_and_roundtrip() {
+    use super::wire::{AhbCtrlMsg, MAX_CTRL_MSG_LEN};
+
+    let frame = AhbCtrlMsg::Frame {
+        pool_id: 0x0102_0304_0506_0708,
+        buf_id: 0x1112_1314_1516_1718,
+        reg_seq: 0x2122_2324_2526_2728,
+        generation: 0x3132_3334_3536_3738,
+        crop: [-1, 0x0001_0203, 0x0405_0607, -0x0102_0304],
+        dataspace: -0x1122_3344,
+        has_acquire_fence: true,
+    };
+    let expected_frame: [u8; 60] = [
+        0x01, 0x00, 0x00, 0x00, // tag = FRAME (0..4)
+        0x01, 0x00, 0x00, 0x00, // flags = HAS_FENCE (4..8)
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // pool_id (8..16)
+        0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // buf_id (16..24)
+        0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, // reg_seq (24..32)
+        0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31, // generation (32..40)
+        0xFF, 0xFF, 0xFF, 0xFF, // crop[0] (40..44)
+        0x03, 0x02, 0x01, 0x00, // crop[1] (44..48)
+        0x07, 0x06, 0x05, 0x04, // crop[2] (48..52)
+        0xFC, 0xFC, 0xFD, 0xFE, // crop[3] (52..56)
+        0xBC, 0xCC, 0xDD, 0xEE, // dataspace (56..60)
+    ];
+    let mut buf = [0xAAu8; MAX_CTRL_MSG_LEN];
+    let n = frame.encode(&mut buf);
+    assert_eq!(n, 60);
+    assert_eq!(&buf[..n], &expected_frame);
+    assert_eq!(&buf[n..], &[0xAA; 4]);
+    assert_eq!(AhbCtrlMsg::decode(&buf[..n]).expect("decode frame"), frame);
+
+    let mut frame_no_fence_bytes = expected_frame;
+    frame_no_fence_bytes[4] = 0x02;
+    assert_eq!(
+        AhbCtrlMsg::decode(&frame_no_fence_bytes).expect("decode frame flag mask"),
+        AhbCtrlMsg::Frame {
+            pool_id: 0x0102_0304_0506_0708,
+            buf_id: 0x1112_1314_1516_1718,
+            reg_seq: 0x2122_2324_2526_2728,
+            generation: 0x3132_3334_3536_3738,
+            crop: [-1, 0x0001_0203, 0x0405_0607, -0x0102_0304],
+            dataspace: -0x1122_3344,
+            has_acquire_fence: false,
+        }
+    );
+
+    let unreg = AhbCtrlMsg::Unregister {
+        pool_id: 0x0102_0304_0506_0708,
+        buf_id: 0x1112_1314_1516_1718,
+        reg_seq: 0x2122_2324_2526_2728,
+    };
+    let expected_unreg: [u8; 32] = [
+        0x02, 0x00, 0x00, 0x00, // tag = UNREGISTER (0..4)
+        0x00, 0x00, 0x00, 0x00, // reserved = 0 (4..8)
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // pool_id (8..16)
+        0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // buf_id (16..24)
+        0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, // reg_seq (24..32)
+    ];
+    let n = unreg.encode(&mut buf);
+    assert_eq!(n, 32);
+    assert_eq!(&buf[..n], &expected_unreg);
+    assert_eq!(AhbCtrlMsg::decode(&buf[..n]).expect("decode unreg"), unreg);
+
+    let mut unreg_nonzero_reserved = expected_unreg;
+    unreg_nonzero_reserved[4..8].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    assert_eq!(
+        AhbCtrlMsg::decode(&unreg_nonzero_reserved).expect("decode unreg reserved"),
+        unreg
+    );
+}
+
+#[test]
+fn wire_reply_msg_golden_bytes_and_roundtrip() {
+    use super::wire::{AhbReplyMsg, REPLY_MSG_LEN};
+
+    let reply = AhbReplyMsg::Release {
+        pool_id: 0x0102_0304_0506_0708,
+        buf_id: 0x1112_1314_1516_1718,
+        generation: 0x3132_3334_3536_3738,
+        has_release_fence: true,
+    };
+    let expected: [u8; REPLY_MSG_LEN] = [
+        0x01, 0x00, 0x00, 0x00, // tag = RELEASE (0..4)
+        0x01, 0x00, 0x00, 0x00, // flags = HAS_FENCE (4..8)
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // pool_id (8..16)
+        0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // buf_id (16..24)
+        0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31, // generation (24..32)
+    ];
+    let encoded = reply.encode();
+    assert_eq!(encoded, expected);
+    assert_eq!(AhbReplyMsg::decode(&encoded).expect("decode reply"), reply);
+
+    let reply_no_fence = AhbReplyMsg::Release {
+        pool_id: 0x0102_0304_0506_0708,
+        buf_id: 0x1112_1314_1516_1718,
+        generation: 0x3132_3334_3536_3738,
+        has_release_fence: false,
+    };
+    let mut expected_no_fence = expected;
+    expected_no_fence[4] = 0;
+    assert_eq!(reply_no_fence.encode(), expected_no_fence);
+    assert_eq!(
+        AhbReplyMsg::decode(&expected_no_fence).expect("decode reply no fence"),
+        reply_no_fence
+    );
+}
+
+#[test]
+fn wire_decode_rejects_malformed_messages() {
+    use super::wire::{AhbCtrlMsg, AhbReplyMsg, REPLY_MSG_LEN};
+
+    for bad_ctrl in [
+        &[][..],
+        &[1, 0, 0],
+        &[1; 59],
+        &[1; 61],
+        &[2; 31],
+        &[2; 33],
+        &[99, 0, 0, 0],
+    ] {
+        let mut bytes = bad_ctrl.to_vec();
+        if bytes.len() >= 4 && (bytes[0] == 1 || bytes[0] == 2) {
+            bytes[1..4].fill(0);
+        }
+        assert_eq!(
+            AhbCtrlMsg::decode(&bytes).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    assert_eq!(
+        AhbReplyMsg::decode(&[0u8; REPLY_MSG_LEN - 1])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        AhbReplyMsg::decode(&[0u8; REPLY_MSG_LEN + 1])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let mut bad_reply_tag = [0u8; REPLY_MSG_LEN];
+    bad_reply_tag[0] = 9;
+    assert_eq!(
+        AhbReplyMsg::decode(&bad_reply_tag).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
