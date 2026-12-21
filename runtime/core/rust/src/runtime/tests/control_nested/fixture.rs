@@ -2,7 +2,7 @@ mod mask;
 
 use super::*;
 use linux_raw_sys::general::kernel_sigset_t as KernelMask;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 
 #[cfg(target_os = "linux")]
 use linux_raw_sys::general as uapi;
@@ -27,13 +27,8 @@ impl Fixture {
 
     pub fn new() -> Self {
         let previous_mask = Self::birth_mask();
-        let mut fds = [-1; 2];
-        assert_eq!(
-            unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) },
-            0
-        );
-        let reader = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let writer = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        let (reader, writer) =
+            crate::runtime::tests::support::pipe2(libc::O_NONBLOCK | libc::O_CLOEXEC);
         assert_eq!(
             unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) },
             4096

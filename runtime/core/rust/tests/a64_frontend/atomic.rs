@@ -1,5 +1,4 @@
 //! 单寄存器 CAS 的真实编码、ZR/SP 身份与相邻原子族边界。
-#[path = "a64_atomic/emission.rs"]
 mod emission;
 
 use shim::{

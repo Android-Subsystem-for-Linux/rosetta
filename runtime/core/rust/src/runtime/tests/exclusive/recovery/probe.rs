@@ -8,13 +8,8 @@ pub(super) struct Probe {
 
 impl Probe {
     pub fn new() -> Self {
-        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
-        let mut window = Reservation::new(page).unwrap();
-        window
-            .protect(0, page, libc::PROT_READ | libc::PROT_WRITE)
-            .unwrap();
         Self {
-            window,
+            window: support::rw_reservation(support::page_size()),
             thread: ExecutionThread::new().unwrap(),
             arena: Arena::new(4 << 20).unwrap(),
         }
@@ -28,14 +23,7 @@ impl Probe {
     }
 
     pub fn reset(&self) {
-        for offset in 0..self.window.page_size() {
-            unsafe {
-                (self.base() as *mut u8)
-                    .add(offset)
-                    .write(((offset * 73) ^ (offset >> 3)) as u8)
-            };
-        }
-        unsafe { (self.address() as *mut u64).write(INITIAL) };
+        support::reset_reservation_page(&self.window, 0, OFFSET, INITIAL);
     }
 
     pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {

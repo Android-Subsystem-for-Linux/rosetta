@@ -45,21 +45,14 @@ fn register_msr_recovers_before_preload_at_commit_and_after_commit() {
                     &code,
                     &format!("commit={commit} stop={stop:?}\nframe={state:#?}"),
                 );
-                match stop {
-                    Stop::Interrupted => {
-                        panic!("unexpected control notice in unbound recovery test")
-                    }
-                    Stop::Fault(fault) => {
-                        assert_eq!(fault.signal(), libc::SIGTRAP);
-                        assert_eq!(fault.native_pc, Some(native_address(&code, offset)));
-                        assert_frame(&state, if offset < commit { &before } else { &after });
-                        captured += 1;
-                    }
-                    Stop::Boundary(kind) => {
-                        assert_eq!(kind, ExitKind::Fallthrough);
-                        assert_frame(&state, &after);
-                        unreachable += 1;
-                    }
+                let context = format!("msr-source-{register}-{initial}-{offset:04}");
+                if let Some(fault) = support::classify_brk(stop, ExitKind::Fallthrough, &context) {
+                    assert_eq!(fault.native_pc, Some(native_address(&code, offset)));
+                    assert_frame(&state, if offset < commit { &before } else { &after });
+                    captured += 1;
+                } else {
+                    assert_frame(&state, &after);
+                    unreachable += 1;
                 }
             }
             assert!(captured > 0);

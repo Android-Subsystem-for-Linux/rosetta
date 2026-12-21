@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn source_scope_and_span_budget_cuts_never_become_ready_deferred_edges() {

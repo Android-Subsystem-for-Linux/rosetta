@@ -98,12 +98,7 @@ impl Scenario {
     }
 
     pub fn artifact(self) -> Artifact {
-        let bytes: Vec<_> = self
-            .words()
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
-        let source = Source::new(Isa::A64, PC, bytes).unwrap();
+        let source = Source::new(Isa::A64, PC, support::a64_bytes(&self.words())).unwrap();
         let artifact = if self == Self::Middle {
             let Scan::Complete(block) =
                 Block::scan(self.entry(), source, target().guest_a64()).unwrap()

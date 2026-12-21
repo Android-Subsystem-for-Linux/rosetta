@@ -1,5 +1,5 @@
 use super::*;
-use std::{ffi::CStr, os::fd::FromRawFd};
+use std::ffi::CStr;
 
 /// 测试 Sentry 自己的 memfd/RW alias，独立于 Executor 的地址空间所有者。
 pub(super) struct Memory {
@@ -66,12 +66,7 @@ impl Memory {
     }
 
     pub fn pipe() -> (OwnedFd, OwnedFd) {
-        let mut fds = [-1; 2];
-        assert_eq!(
-            unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
-            0
-        );
-        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+        crate::runtime::tests::support::pipe2(libc::O_CLOEXEC | libc::O_NONBLOCK)
     }
 }
 

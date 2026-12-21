@@ -76,12 +76,8 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub fn new(capacity: usize) -> Self {
-        let mut memory = Reservation::new(capacity).unwrap();
-        memory
-            .protect(0, capacity, libc::PROT_READ | libc::PROT_WRITE)
-            .unwrap();
         Self {
-            memory,
+            memory: support::rw_reservation(capacity),
             arena: Arena::new(4 << 20).unwrap(),
             thread: ExecutionThread::new().unwrap(),
         }

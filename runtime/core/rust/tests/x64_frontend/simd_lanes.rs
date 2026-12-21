@@ -1,6 +1,4 @@
-#[path = "x64_simd_lanes/multiply.rs"]
 mod multiply;
-#[path = "x64_simd_lanes/sse41.rs"]
 mod sse41;
 
 use shim::{

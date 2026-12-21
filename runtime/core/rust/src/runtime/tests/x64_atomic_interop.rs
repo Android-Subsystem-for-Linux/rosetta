@@ -16,11 +16,7 @@ const PEER_BYTE: u8 = 0x7f;
 #[ignore = "native alignment diagnostic: ./gradlew device --args='shim -- x64_atomic_interop::native_pair_alignment --ignored'"]
 fn native_pair_alignment() {
     use crate::runtime::tests::context_faults::native::{self, Access};
-    // SAFETY: getauxval 只读取当前进程发布的辅助向量。
-    assert_ne!(
-        unsafe { libc::getauxval(libc::AT_HWCAP) } & libc::HWCAP_ATOMICS,
-        0
-    );
+    support::require_lse("x64_atomic_interop::native_pair_alignment");
     let fixture = Fixture::new(128 * 1024);
     let base = fixture.memory.base() + 0x4000;
     Access::ComparePair.capture();
@@ -142,7 +138,7 @@ fn child(scenario: Scenario) -> ! {
         });
         let before = scenario.state(&fixture);
         let mut state = before.clone();
-        let target = code.mapping.execute.as_ptr() as u64 + code.offset as u64 + offset as u64;
+        let target = support::native_pc(&code, offset);
         notice::stop(&mut output, target, &phase);
         assert_eq!(
             fixture.execute(&code, &mut state),

@@ -55,10 +55,7 @@ impl Fixture {
                         libc::_exit(0);
                     }
                     if result < 0 {
-                        #[cfg(target_os = "android")]
-                        let errno = *libc::__errno();
-                        #[cfg(target_os = "linux")]
-                        let errno = *libc::__errno_location();
+                        let errno = *crate::runtime::tests::support::errno_ptr();
                         if errno != libc::EINTR {
                             libc::_exit(92);
                         }

@@ -1,8 +1,6 @@
 //! 字编码由 NDK clang 的 A64 汇编器独立生成；覆盖宽度、字节位移与别名。
 
-#[path = "a64_memory_families/simd.rs"]
 mod simd;
-#[path = "a64_memory_families/simd_pair.rs"]
 mod simd_pair;
 
 use shim::{

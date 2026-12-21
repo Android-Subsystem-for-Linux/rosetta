@@ -1,8 +1,7 @@
 //! 原生 fault 分类、定义的输入别名及窗口投影后的旧基址恢复。
 mod native;
-mod window;
 use super::*;
-use window::Window;
+use support::FaultWindow;
 
 #[test]
 #[ignore = "requires real FEAT_LSE; execute explicitly on supported device"]
@@ -22,7 +21,7 @@ fn rmw_faults_match_native_without_committing_defined_guest_state() {
                     destination,
                     base,
                 };
-                let mut window = Window::new(fault_kind);
+                let mut window = FaultWindow::new(fault_kind, c"shim-rmw-eof");
                 let mut state = case.input(INPUT);
                 case.set_base(&mut state, window.offset());
                 let before = state.clone();
@@ -40,7 +39,7 @@ fn rmw_faults_match_native_without_committing_defined_guest_state() {
                 let stop = unsafe { fixture.thread.run(&code, &mut state, window.base()) }.unwrap();
                 if native[0] == 0 {
                     assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
-                    let mut expected = case.after(&before, window.value());
+                    let mut expected = case.after(&before, FaultWindow::VALUE);
                     expected.window_base = window.base();
                     assert_eq!(state, expected, "{case:?} kind={fault_kind}");
                     continue;
@@ -67,7 +66,7 @@ fn rmw_faults_match_native_without_committing_defined_guest_state() {
                 assert_eq!(state, expected, "{case:?} kind={fault_kind}");
                 assert_eq!(
                     fault.native_pc,
-                    Some(code.mapping.execute.as_ptr() as u64 + code.offset as u64 + access)
+                    Some(support::native_pc(&code, access as usize))
                 );
                 if native[6] != 0 {
                     assert_eq!(

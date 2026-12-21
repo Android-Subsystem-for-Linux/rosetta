@@ -88,14 +88,13 @@ pub(super) fn pattern(offset: usize, length: usize) -> Vec<u8> {
 }
 
 pub(super) fn errno_checked<T>(action: impl FnOnce() -> T) -> T {
-    #[cfg(target_os = "android")]
-    let address = unsafe { libc::__errno() };
-    #[cfg(target_os = "linux")]
-    let address = unsafe { libc::__errno_location() };
+    let address = crate::runtime::tests::support::errno_ptr();
+    // SAFETY: `address` points to the current thread's errno slot.
     unsafe {
         *address = libc::E2BIG;
     }
     let result = action();
+    // SAFETY: `address` remains valid for the current thread's errno slot.
     let after = unsafe { *address };
     assert_eq!(after, libc::E2BIG);
     result

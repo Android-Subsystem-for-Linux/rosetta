@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn original_syscall_and_typed_undefined_instruction_remain_guest_events() {

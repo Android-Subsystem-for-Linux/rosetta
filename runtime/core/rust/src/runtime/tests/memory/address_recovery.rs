@@ -83,23 +83,23 @@ fn register_and_literal_accesses_recover_the_committed_address_and_result() {
                     .run(&code, &mut state, data.as_mut_ptr() as u64)
             }
             .unwrap();
-            match stop {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{word:08x} native {offset}");
-                    let committed = offset >= memory_end;
-                    architectural_eq(&state, if committed { &after } else { &before });
-                    assert_eq!(
-                        data,
-                        if committed {
-                            committed_memory
-                        } else {
-                            memory()
-                        }
-                    );
-                    captures += 1;
-                }
-                Stop::Boundary(ExitKind::Fallthrough) => unreachable += 1,
-                other => panic!("{word:08x} native {offset}: {other:?}"),
+            let context = format!("{word:08x} native {offset}");
+            if crate::runtime::tests::support::classify_brk(stop, ExitKind::Fallthrough, &context)
+                .is_some()
+            {
+                let committed = offset >= memory_end;
+                architectural_eq(&state, if committed { &after } else { &before });
+                assert_eq!(
+                    data,
+                    if committed {
+                        committed_memory
+                    } else {
+                        memory()
+                    }
+                );
+                captures += 1;
+            } else {
+                unreachable += 1;
             }
         }
     }

@@ -58,17 +58,16 @@ fn every_reachable_lr_materialization_and_return_guard_word_recovers_a_complete_
                 for offset in (point.start as usize..point.end as usize).step_by(4) {
                     let code = publish(&mut arena, artifact.with_trap(offset));
                     let mut state = before.clone();
-                    match unsafe { thread.run(&code, &mut state, 0) }.unwrap() {
-                        Stop::Fault(fault) => {
-                            assert_eq!(fault.signal(), libc::SIGTRAP);
-                            assert!(
-                                expected.contains(&state),
-                                "multiple={multiple} choice={choice} offset={offset:#x} state={state:#?}"
-                            );
-                            captured += 1;
-                        }
-                        Stop::Boundary(ExitKind::Syscall) => unreached += 1,
-                        other => panic!("offset={offset:#x} {other:?}"),
+                    let context = format!("offset={offset:#x}");
+                    let stop = unsafe { thread.run(&code, &mut state, 0) }.unwrap();
+                    if support::classify_brk(stop, ExitKind::Syscall, &context).is_some() {
+                        assert!(
+                            expected.contains(&state),
+                            "multiple={multiple} choice={choice} offset={offset:#x} state={state:#?}"
+                        );
+                        captured += 1;
+                    } else {
+                        unreached += 1;
                     }
                 }
             }

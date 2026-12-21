@@ -1,8 +1,6 @@
 //! PSTATE carrier 的纯恢复验证；不据此宣称 DIT 等非 NZCV 执行效果已实现。
 
-#[path = "pstate/completion.rs"]
 mod completion;
-#[path = "pstate/x64.rs"]
 mod x64;
 
 use shim::target::{A64Features, Target};

@@ -80,42 +80,34 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
             });
             let instrumented = arena.publish(&instrumented).unwrap();
             let mut state = before.clone();
-            match unsafe { thread.run(&instrumented, &mut state, 0) }.unwrap() {
-                Stop::Interrupted => panic!("unexpected control notice in unbound recovery test"),
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP);
-                    assert_eq!(
-                        fault.native_pc,
-                        Some(
-                            instrumented.mapping.execute.as_ptr() as u64
-                                + instrumented.offset as u64
-                                + offset as u64
-                        )
-                    );
-                    let changed =
-                        completion || native_adds.is_some_and(|position| offset >= position + 4);
-                    let mut expected = if changed {
-                        after.clone()
-                    } else {
-                        before.clone()
-                    };
-                    expected.pc = match case.kind {
-                        ExitKind::Syscall => PC,
-                        ExitKind::Jump if offset < exit_commit => PC,
-                        ExitKind::Jump => case.next_pc,
-                        _ if case.name == "native-adds" && offset == 0 => PC,
-                        _ => PC + 4,
-                    };
-                    assert_frame(&state, &expected);
-                    assert_eq!(state.flags & !NZCV, OPAQUE[1]);
-                    captured += 1;
-                    entry_captured |= offset == 0;
-                }
-                Stop::Boundary(kind) => {
-                    assert_eq!(kind, case.kind);
-                    assert_frame(&state, &after);
-                    unreachable += 1;
-                }
+            let context = format!("pstate {} offset={offset}", case.name);
+            let stop = unsafe { thread.run(&instrumented, &mut state, 0) }.unwrap();
+            if let Some(fault) = support::classify_brk(stop, case.kind, &context) {
+                assert_eq!(
+                    fault.native_pc,
+                    Some(support::native_pc(&instrumented, offset))
+                );
+                let changed =
+                    completion || native_adds.is_some_and(|position| offset >= position + 4);
+                let mut expected = if changed {
+                    after.clone()
+                } else {
+                    before.clone()
+                };
+                expected.pc = match case.kind {
+                    ExitKind::Syscall => PC,
+                    ExitKind::Jump if offset < exit_commit => PC,
+                    ExitKind::Jump => case.next_pc,
+                    _ if case.name == "native-adds" && offset == 0 => PC,
+                    _ => PC + 4,
+                };
+                assert_frame(&state, &expected);
+                assert_eq!(state.flags & !NZCV, OPAQUE[1]);
+                captured += 1;
+                entry_captured |= offset == 0;
+            } else {
+                assert_frame(&state, &after);
+                unreachable += 1;
             }
         }
         assert!(

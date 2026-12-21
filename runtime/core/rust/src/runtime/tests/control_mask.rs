@@ -1,11 +1,8 @@
 //! 冷 bind 的真实 pthread mask 契约；没有合成信号风暴或 Runtime 测试 hook。
 use super::*;
-use std::os::fd::{FromRawFd, OwnedFd};
 
-mod fixture;
 mod snapshot;
 
-use fixture::Fixture;
 use snapshot::Snapshot;
 
 const FIVE: [i32; 5] = [
@@ -19,7 +16,10 @@ const CONTROL: i32 = libc::SIGCHLD;
 
 #[test]
 fn all_managed_mask_combinations_bind_and_restore_only_the_control_bit() {
-    if Fixture::child("all_managed_mask_combinations_bind_and_restore_only_the_control_bit") {
+    if isolated_in(
+        module_path!(),
+        "all_managed_mask_combinations_bind_and_restore_only_the_control_bit",
+    ) {
         return;
     }
     let original = Snapshot::query();
@@ -29,7 +29,7 @@ fn all_managed_mask_combinations_bind_and_restore_only_the_control_bit() {
             let before = original.configured(combination, blocked);
             before.apply();
             let mut execution = ExecutionThread::new().unwrap();
-            let (reader, writer) = Fixture::pipe(true);
+            let (reader, writer) = support::pipe2(libc::O_CLOEXEC | libc::O_NONBLOCK);
             execution.bind_interrupt(reader).unwrap();
             let expected = before.with(CONTROL, false);
             assert_eq!(
@@ -56,12 +56,15 @@ fn all_managed_mask_combinations_bind_and_restore_only_the_control_bit() {
     }
     original.apply();
     eprintln!("control mask success combinations=64; five managed and unrelated bits preserved");
-    Fixture::complete();
+    isolated_complete();
 }
 
 #[test]
 fn failed_control_bind_restores_all_six_and_preserves_unrelated_mask_bits() {
-    if Fixture::child("failed_control_bind_restores_all_six_and_preserves_unrelated_mask_bits") {
+    if isolated_in(
+        module_path!(),
+        "failed_control_bind_restores_all_six_and_preserves_unrelated_mask_bits",
+    ) {
         return;
     }
     let original = Snapshot::query();
@@ -70,7 +73,7 @@ fn failed_control_bind_restores_all_six_and_preserves_unrelated_mask_bits() {
             let before = original.configured(combination, blocked);
             before.apply();
             let mut execution = ExecutionThread::new().unwrap();
-            let (reader, writer) = Fixture::pipe(false); // FIFO, but missing required NONBLOCK.
+            let (reader, writer) = support::pipe2(libc::O_CLOEXEC); // FIFO, but missing required NONBLOCK.
             let error = execution.bind_interrupt(reader).unwrap_err();
             assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
             assert_eq!(
@@ -89,12 +92,15 @@ fn failed_control_bind_restores_all_six_and_preserves_unrelated_mask_bits() {
     }
     original.apply();
     eprintln!("control mask failure combinations=64; original six and unrelated bits restored");
-    Fixture::complete();
+    isolated_complete();
 }
 
 #[test]
 fn dropping_a_bound_owner_preserves_later_caller_changes_outside_control() {
-    if Fixture::child("dropping_a_bound_owner_preserves_later_caller_changes_outside_control") {
+    if isolated_in(
+        module_path!(),
+        "dropping_a_bound_owner_preserves_later_caller_changes_outside_control",
+    ) {
         return;
     }
     let original = Snapshot::query();
@@ -103,7 +109,7 @@ fn dropping_a_bound_owner_preserves_later_caller_changes_outside_control() {
         let before = original.configured(0b10101, blocked);
         before.apply();
         let mut execution = ExecutionThread::new().unwrap();
-        let (reader, writer) = Fixture::pipe(true);
+        let (reader, writer) = support::pipe2(libc::O_CLOEXEC | libc::O_NONBLOCK);
         execution.bind_interrupt(reader).unwrap();
         let mut state = frame(Isa::A64);
         // SAFETY: 已发布的NOP无guest访存，首次执行建立私有排他通知源。
@@ -127,5 +133,5 @@ fn dropping_a_bound_owner_preserves_later_caller_changes_outside_control() {
     eprintln!(
         "control mask Drop restored only CHLD; caller changes to the other five/USR signals survived"
     );
-    Fixture::complete();
+    isolated_complete();
 }

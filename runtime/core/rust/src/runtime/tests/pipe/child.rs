@@ -121,8 +121,7 @@ impl Fixture {
     }
 
     pub fn complete() -> ! {
-        // 73 排除 --exact 拼错、零测试退出 0 的伪通过。
-        unsafe { libc::_exit(73) }
+        crate::runtime::tests::isolated_complete()
     }
 }
 

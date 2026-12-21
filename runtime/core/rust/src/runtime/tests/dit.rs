@@ -55,9 +55,7 @@ fn assert_frame(actual: &Frame, expected: &Frame) {
 
 fn compile(words: &[u32]) -> Artifact {
     let features = A64Features::new(true, false);
-    let target = Target::new(features, features).unwrap();
-    let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target).unwrap()
+    support::compile_a64_words(PC, words, Target::new(features, features).unwrap())
 }
 
 fn record(name: &str, code: &Executable, observation: &str) {
@@ -93,5 +91,5 @@ fn msr_immediate(immediate: u32) -> u32 {
 }
 
 fn native_address(code: &Executable, offset: usize) -> u64 {
-    code.mapping.execute.as_ptr() as u64 + code.offset as u64 + offset as u64
+    support::native_pc(code, offset)
 }

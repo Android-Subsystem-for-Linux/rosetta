@@ -114,29 +114,21 @@ fn every_reachable_word_recovers_current_dit_across_completion_and_cold_exits() 
                     &code,
                     &format!("offset={offset} stop={result:?}\nframe={state:#?}"),
                 );
-                match result {
-                    Stop::Interrupted => {
-                        panic!("unexpected control notice in unbound recovery test")
-                    }
-                    Stop::Fault(fault) => {
-                        assert_eq!(fault.signal(), libc::SIGTRAP, "{name}");
-                        assert_eq!(
-                            fault.native_pc,
-                            Some(native_address(&code, offset)),
-                            "{name}"
-                        );
-                        let expected = at_trap(case, &before, &artifact, offset);
-                        assert_frame(&state, &expected);
-                        assert_eq!(state.window_base, 0);
-                        captured += 1;
-                        entry_captured |= offset == 0;
-                    }
-                    Stop::Boundary(kind) => {
-                        assert_eq!(kind, case.kind, "{name}");
-                        assert_frame(&state, &after);
-                        assert_eq!(state.window_base, 0);
-                        unreachable += 1;
-                    }
+                if let Some(fault) = support::classify_brk(result, case.kind, &name) {
+                    assert_eq!(
+                        fault.native_pc,
+                        Some(native_address(&code, offset)),
+                        "{name}"
+                    );
+                    let expected = at_trap(case, &before, &artifact, offset);
+                    assert_frame(&state, &expected);
+                    assert_eq!(state.window_base, 0);
+                    captured += 1;
+                    entry_captured |= offset == 0;
+                } else {
+                    assert_frame(&state, &after);
+                    assert_eq!(state.window_base, 0);
+                    unreachable += 1;
                 }
             }
             assert!(

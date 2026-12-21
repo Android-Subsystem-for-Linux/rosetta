@@ -17,31 +17,17 @@ impl Fixture {
     }
 
     pub fn new() -> Self {
-        let page = rustix::param::page_size();
-        let mut guest = Reservation::new(page).unwrap();
-        let mut native = Reservation::new(page).unwrap();
-        for window in [&mut guest, &mut native] {
-            window
-                .protect(0, page, libc::PROT_READ | libc::PROT_WRITE)
-                .unwrap();
-        }
+        let page = support::page_size();
         Self {
-            guest,
-            native,
+            guest: support::rw_reservation(page),
+            native: support::rw_reservation(page),
             thread: ExecutionThread::new().unwrap(),
         }
     }
 
     pub fn reset(&self) {
         for window in [&self.guest, &self.native] {
-            for offset in 0..window.page_size() {
-                unsafe {
-                    (window.base() as *mut u8)
-                        .add(offset)
-                        .write(((offset * 73) ^ (offset >> 3)) as u8)
-                };
-            }
-            unsafe { ((window.base() + OFFSET) as *mut u64).write(INITIAL) };
+            support::reset_reservation_page(window, 0, OFFSET, INITIAL);
         }
     }
 
@@ -61,11 +47,11 @@ impl Fixture {
     }
 
     pub fn code(words: &[u32]) -> Arc<Executable> {
-        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        executable(Isa::A64, &bytes)
+        executable(Isa::A64, &support::a64_bytes(words))
     }
 
     pub fn execute(&mut self, code: &Executable, state: &mut Frame) {
+        // SAFETY: `self.guest` stays mapped and writable for this run.
         assert_eq!(
             unsafe { self.thread.run(code, state, self.guest.base()) }.unwrap(),
             Stop::Boundary(ExitKind::Fallthrough)
@@ -85,20 +71,13 @@ impl Fixture {
     }
 
     pub fn assert_memory(&self) {
-        let contents = |window: &Reservation| unsafe {
-            std::slice::from_raw_parts(window.base() as *const u8, window.page_size()).to_vec()
-        };
-        assert_eq!(contents(&self.guest), contents(&self.native));
+        assert_eq!(
+            support::reservation_page(&self.guest, 0),
+            support::reservation_page(&self.native, 0)
+        );
     }
 
     pub fn assert_lanes(code: &Executable) {
-        let recovery = code.decode_recovery().unwrap();
-        assert!(recovery.layouts().iter().any(|layout| {
-            layout.saved_vectors != 0
-                && layout
-                    .bindings
-                    .iter()
-                    .any(|binding| matches!(binding.location, Location::VectorLane { .. }))
-        }));
+        support::assert_has_vector_lane_spill(code.decode_recovery().unwrap().layouts());
     }
 }

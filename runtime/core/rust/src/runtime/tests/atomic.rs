@@ -1,5 +1,4 @@
 //! 单寄存器 LSE CAS：独立原生对照、完整状态与原子提交边界。
-mod child;
 mod faults;
 mod fixture;
 mod native;
@@ -9,10 +8,7 @@ mod recovery;
 mod values;
 
 use super::*;
-use crate::{
-    runtime::memory::Reservation,
-    target::{A64Features, Target},
-};
+use crate::{runtime::memory::Reservation, target::Target};
 use fixture::Fixture;
 use native::Native;
 

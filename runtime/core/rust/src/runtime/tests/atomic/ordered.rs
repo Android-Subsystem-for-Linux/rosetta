@@ -92,5 +92,5 @@ fn release_cas_and_acquire_cas_publish_guest_payload_between_execution_threads()
     eprintln!(
         "CASL/CASA real two-thread message passing passed 64 rounds; finite observation is not a proof of the whole memory model"
     );
-    unsafe { libc::_exit(73) }
+    isolated_complete();
 }

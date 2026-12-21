@@ -29,12 +29,7 @@ fn each_reachable_emitted_word_recovers_original_or_committed_atomic_state() {
             Fixture::assert_lanes(&artifact);
         }
         let cas_pc = PC + (words.len() as u64 - 1) * 4;
-        let access = artifact
-            .state_points()
-            .iter()
-            .find(|point| point.memory && point.pc == crate::recovery::Pc::Guest(cas_pc))
-            .unwrap();
-        let committed_at = access.end as usize;
+        let committed_at = support::memory_commit_end(&artifact, cas_pc);
         let mut before = case.input();
         before.gpr[3] = OFFSET;
         let old = Case::read(&before, expected);
@@ -42,52 +37,48 @@ fn each_reachable_emitted_word_recovers_original_or_committed_atomic_state() {
             fixture.reset(old);
             let code = fixture.publish(artifact.with_trap(offset));
             let mut state = before.clone();
-            match fixture.execute(&code, &mut state) {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{case:?} offset={offset}");
-                    let committed = offset >= committed_at;
-                    let mut expected_state = if committed {
-                        case.after(&before, old)
-                    } else {
-                        before.clone()
-                    };
-                    let point = artifact
-                        .state_points()
-                        .iter()
-                        .find(|point| point.start as usize <= offset && offset < point.end as usize)
-                        .unwrap();
-                    expected_state.pc = if committed {
-                        cas_pc + 4
-                    } else if pressure {
-                        // Prefix consists of real LDXR/CLREX and identity ADDs.
-                        // Their state is unchanged; PC coverage here is the declared point model.
-                        let crate::recovery::Pc::Guest(pc) = point.pc else {
-                            panic!("pre-CAS point");
-                        };
-                        pc
-                    } else {
-                        PC
-                    };
-                    assert!(state.pc >= PC && state.pc <= cas_pc + 4);
-                    if !committed {
-                        assert!(state.pc <= cas_pc);
-                    }
-                    expected_state.window_base = fixture.window.base();
-                    assert_eq!(state, expected_state, "{case:?} offset={offset}");
-                    let mut expected_memory = Fixture::bytes(&fixture.reference).to_vec();
-                    if committed {
-                        expected_memory[OFFSET as usize..OFFSET as usize + 8]
-                            .copy_from_slice(&Case::read(&before, desired).to_le_bytes());
-                    }
-                    assert_eq!(
-                        Fixture::bytes(&fixture.window),
-                        expected_memory,
-                        "{case:?} offset={offset}"
-                    );
-                    captured += 1;
+            let context = format!("{case:?} offset={offset}");
+            if support::classify_brk(
+                fixture.execute(&code, &mut state),
+                ExitKind::Fallthrough,
+                &context,
+            )
+            .is_some()
+            {
+                let committed = offset >= committed_at;
+                let mut expected_state = if committed {
+                    case.after(&before, old)
+                } else {
+                    before.clone()
+                };
+                expected_state.pc = if committed {
+                    cas_pc + 4
+                } else if pressure {
+                    // Prefix consists of real LDXR/CLREX and identity ADDs.
+                    // Their state is unchanged; PC coverage here is the declared point model.
+                    support::guest_pc_at(&artifact, offset)
+                } else {
+                    PC
+                };
+                assert!(state.pc >= PC && state.pc <= cas_pc + 4);
+                if !committed {
+                    assert!(state.pc <= cas_pc);
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => unreached += 1,
-                other => panic!("{case:?} offset={offset}: {other:?}"),
+                expected_state.window_base = fixture.window.base();
+                assert_eq!(state, expected_state, "{context}");
+                let mut expected_memory = Fixture::bytes(&fixture.reference).to_vec();
+                if committed {
+                    expected_memory[OFFSET as usize..OFFSET as usize + 8]
+                        .copy_from_slice(&Case::read(&before, desired).to_le_bytes());
+                }
+                assert_eq!(
+                    Fixture::bytes(&fixture.window),
+                    expected_memory,
+                    "{context}"
+                );
+                captured += 1;
+            } else {
+                unreached += 1;
             }
         }
     }

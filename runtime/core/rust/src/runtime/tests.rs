@@ -46,6 +46,7 @@ mod signal_stack;
 mod source_compare;
 mod sp_alignment;
 mod structure;
+mod support;
 mod syscall;
 mod target;
 mod tracee_spawn;
@@ -196,6 +197,11 @@ pub(in crate::runtime) fn isolated(test: &str) -> bool {
     isolated_with_args(test, &[])
 }
 
+pub(super) fn isolated_in(module: &str, name: &str) -> bool {
+    let (_, relative) = module.split_once("::").unwrap();
+    isolated(&format!("{relative}::{name}"))
+}
+
 pub(in crate::runtime) fn isolated_with_args(test: &str, extra_args: &[&str]) -> bool {
     const MARKER: &str = "SHIM_ISOLATED_TEST";
     if std::env::var(MARKER).as_deref() == Ok(test) {
@@ -264,17 +270,29 @@ pub(in crate::runtime) unsafe fn run(
     }
 }
 
+fn run_cached<const N: usize>(
+    package: &crate::backend::MaterializedPackage,
+    isa: Isa,
+    init: impl FnOnce(&mut Frame, &mut [u8; N]),
+) -> (ExitKind, Frame, Bytes<N>) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish_materialized(package).unwrap();
+    let mut window = Bytes::<N>([0; N]);
+    let mut state = Frame::new(isa);
+    init(&mut state, &mut window.0);
+    // SAFETY: `executable` was published in `arena` and `window` stays pinned for this call.
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    (kind, state, window)
+}
+
 pub(in crate::runtime) fn assert_cached_load(
     package: &crate::backend::MaterializedPackage,
     address: u64,
     value: u64,
 ) {
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let mut window = Bytes::<65536>([0; 65536]);
-    window.0[address as usize..address as usize + 8].copy_from_slice(&value.to_le_bytes());
-    let mut state = Frame::new(Isa::A64);
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, _) = run_cached::<65536>(package, Isa::A64, |_, window| {
+        window[address as usize..address as usize + 8].copy_from_slice(&value.to_le_bytes());
+    });
     assert_eq!(kind, ExitKind::Fallthrough);
     assert_eq!(state.gpr[0], value);
 }
@@ -284,12 +302,9 @@ pub(in crate::runtime) fn assert_cached_x64_call(
     target: u64,
     link: u64,
 ) {
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let window = Bytes::<65536>([0; 65536]);
-    let mut state = Frame::new(Isa::X64);
-    state.gpr[4] = 0x8000;
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, window) = run_cached::<65536>(package, Isa::X64, |state, _| {
+        state.gpr[4] = 0x8000;
+    });
     assert_eq!(kind, ExitKind::Call);
     assert_eq!(state.pc, target);
     assert_eq!(state.gpr[4], 0x7ff8);
@@ -304,11 +319,7 @@ pub(in crate::runtime) fn assert_cached_call(
     target: u64,
     link: u64,
 ) {
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let window = Bytes::<64>([0; 64]);
-    let mut state = Frame::new(Isa::A64);
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, _) = run_cached::<64>(package, Isa::A64, |_, _| {});
     assert_eq!(kind, ExitKind::Call);
     assert_eq!(state.pc, target);
     assert_eq!(state.gpr[30], link);
@@ -318,11 +329,7 @@ pub(in crate::runtime) fn assert_cached_jump(
     package: &crate::backend::MaterializedPackage,
     target: u64,
 ) {
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let window = Bytes::<64>([0; 64]);
-    let mut state = Frame::new(Isa::A64);
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, _) = run_cached::<64>(package, Isa::A64, |_, _| {});
     assert_eq!(kind, ExitKind::Jump);
     assert_eq!(state.pc, target);
 }
@@ -331,12 +338,9 @@ pub(in crate::runtime) fn assert_cached_local_return(
     package: &crate::backend::MaterializedPackage,
     expected_pc: u64,
 ) {
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let window = Bytes::<64>([0; 64]);
-    let mut state = Frame::new(Isa::A64);
-    state.gpr[0] = 1;
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, _) = run_cached::<64>(package, Isa::A64, |state, _| {
+        state.gpr[0] = 1;
+    });
     assert_eq!(kind, ExitKind::Syscall);
     assert_eq!(state.pc, expected_pc);
 }
@@ -345,11 +349,7 @@ pub(in crate::runtime) fn assert_cached_return_value(
     package: &crate::backend::MaterializedPackage,
     expected: u64,
 ) {
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let window = Bytes::<64>([0; 64]);
-    let mut state = Frame::new(Isa::A64);
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, _) = run_cached::<64>(package, Isa::A64, |_, _| {});
     assert_eq!(kind, ExitKind::Return);
     assert_eq!(state.pc, 0);
     assert_eq!(state.gpr[0], expected);
@@ -358,16 +358,11 @@ pub(in crate::runtime) fn assert_cached_return_value(
 pub(in crate::runtime) fn assert_cached_return(package: &crate::backend::MaterializedPackage) {
     let mut words = vec![0xd503_201fu32; crate::runtime::cache::MIN_INSTRUCTIONS];
     words.push(0xd65f_03c0);
-    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     assert_eq!(
         package.source,
-        Source::new(Isa::A64, package.entry, bytes).unwrap()
+        Source::new(Isa::A64, package.entry, support::a64_bytes(&words)).unwrap()
     );
-    let mut arena = Arena::new(65536).unwrap();
-    let executable = arena.publish_materialized(package).unwrap();
-    let window = Bytes::<64>([0; 64]);
-    let mut state = Frame::new(Isa::A64);
-    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    let (kind, state, _) = run_cached::<64>(package, Isa::A64, |_, _| {});
     assert_eq!(kind, ExitKind::Return);
     assert_eq!(state.pc, 0);
 }

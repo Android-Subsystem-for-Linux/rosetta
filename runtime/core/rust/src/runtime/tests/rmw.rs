@@ -6,11 +6,7 @@ mod ordered;
 mod recovery;
 mod values;
 use super::*;
-use crate::{
-    ir::Rmw,
-    runtime::memory::Reservation,
-    target::{A64Features, Target},
-};
+use crate::{ir::Rmw, runtime::memory::Reservation, target::Target};
 use fixture::Fixture;
 use native::Native;
 

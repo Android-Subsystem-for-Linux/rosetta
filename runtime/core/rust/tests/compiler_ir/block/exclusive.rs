@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn cross_page_monitor_requires_only_reachable_source_extension() {

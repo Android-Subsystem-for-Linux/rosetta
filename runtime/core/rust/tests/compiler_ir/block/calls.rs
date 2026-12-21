@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn known_self_call_adds_its_real_continuation_once() {

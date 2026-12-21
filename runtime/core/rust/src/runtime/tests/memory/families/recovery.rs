@@ -63,46 +63,45 @@ fn every_pair_and_simd_native_word_recovers_without_repeating_access() {
                     .run(&executable, &mut state, window.base as u64)
             }
             .unwrap();
-            match result {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{case:?} native {offset}");
-                    assert_eq!(
-                        fault.native_pc,
-                        Some(
-                            executable.mapping.execute.as_ptr() as u64
-                                + executable.offset as u64
-                                + offset as u64
-                        ),
-                        "injected BRK must be the actual fault site"
-                    );
-                    memory_captured |= offset == memory_start;
-                    let committed = offset >= memory_end;
-                    let mut expected = if committed {
-                        after.clone()
-                    } else {
-                        before.clone()
-                    };
-                    expected.pc = if committed { PC + 4 } else { PC };
-                    architectural_eq(&state, &expected);
-                    if committed {
-                        assert_eq!(window.bytes(), after_memory, "{case:?} native {offset}");
-                    } else {
-                        assert_eq!(window.bytes(), before_memory, "{case:?} native {offset}");
-                    }
-                    captured += 1;
-                    case_captured += 1;
+            let context = format!("{case:?} native {offset}");
+            if let Some(fault) = crate::runtime::tests::support::classify_brk(
+                result,
+                ExitKind::Fallthrough,
+                &context,
+            ) {
+                assert_eq!(
+                    fault.native_pc,
+                    Some(crate::runtime::tests::support::native_pc(
+                        &executable,
+                        offset
+                    )),
+                    "injected BRK must be the actual fault site"
+                );
+                memory_captured |= offset == memory_start;
+                let committed = offset >= memory_end;
+                let mut expected = if committed {
+                    after.clone()
+                } else {
+                    before.clone()
+                };
+                expected.pc = if committed { PC + 4 } else { PC };
+                architectural_eq(&state, &expected);
+                if committed {
+                    assert_eq!(window.bytes(), after_memory, "{context}");
+                } else {
+                    assert_eq!(window.bytes(), before_memory, "{context}");
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    architectural_eq(&state, &after);
-                    assert_eq!(
-                        window.bytes(),
-                        after_memory,
-                        "unreached BRK must still complete exactly one guest access"
-                    );
-                    unreachable += 1;
-                    case_unreachable += 1;
-                }
-                other => panic!("{case:?} native {offset}: {other:?}"),
+                captured += 1;
+                case_captured += 1;
+            } else {
+                architectural_eq(&state, &after);
+                assert_eq!(
+                    window.bytes(),
+                    after_memory,
+                    "unreached BRK must still complete exactly one guest access"
+                );
+                unreachable += 1;
+                case_unreachable += 1;
             }
         }
         assert!(

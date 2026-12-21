@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn backward_reload_expands_before_the_entry_and_preserves_its_identity() {

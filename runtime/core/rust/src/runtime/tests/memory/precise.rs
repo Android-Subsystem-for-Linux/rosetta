@@ -70,31 +70,29 @@ fn each_native_memory_step_recovers_without_repeating_guest_access() {
                     .run(&executable, &mut frame, memory.as_mut_ptr() as u64)
             }
             .unwrap();
-            match result {
-                Stop::Fault(fault) => {
-                    assert_eq!(fault.signal(), libc::SIGTRAP, "{word:08x} native {offset}");
-                    let committed = offset >= memory_end;
-                    assert_eq!(frame.pc, if committed { PC + 4 } else { PC });
-                    let mut expected = if committed {
-                        after.clone()
-                    } else {
-                        before.clone()
-                    };
-                    expected.pc = if committed { PC + 4 } else { PC };
-                    architectural_eq(&frame, &expected);
-                    let mut expected_memory = super::memory::<2048>();
-                    if committed && opc == 0 {
-                        let value = if rt == 31 { 0 } else { before.gpr[rt as usize] };
-                        expected_memory[512..512 + (1 << size)]
-                            .copy_from_slice(&value.to_le_bytes()[..1 << size]);
-                    }
-                    assert_eq!(memory, expected_memory);
-                    captured += 1;
+            let context = format!("{word:08x} native {offset}");
+            if crate::runtime::tests::support::classify_brk(result, ExitKind::Fallthrough, &context)
+                .is_some()
+            {
+                let committed = offset >= memory_end;
+                assert_eq!(frame.pc, if committed { PC + 4 } else { PC });
+                let mut expected = if committed {
+                    after.clone()
+                } else {
+                    before.clone()
+                };
+                expected.pc = if committed { PC + 4 } else { PC };
+                architectural_eq(&frame, &expected);
+                let mut expected_memory = super::memory::<2048>();
+                if committed && opc == 0 {
+                    let value = if rt == 31 { 0 } else { before.gpr[rt as usize] };
+                    expected_memory[512..512 + (1 << size)]
+                        .copy_from_slice(&value.to_le_bytes()[..1 << size]);
                 }
-                Stop::Boundary(ExitKind::Fallthrough) => {
-                    unreachable += 1;
-                }
-                other => panic!("{word:08x} native {offset}: {other:?}"),
+                assert_eq!(memory, expected_memory);
+                captured += 1;
+            } else {
+                unreachable += 1;
             }
         }
     }

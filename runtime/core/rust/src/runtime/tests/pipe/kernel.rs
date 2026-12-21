@@ -7,12 +7,8 @@ pub(super) struct Pipe {
 
 impl Pipe {
     pub fn new(flags: i32) -> Self {
-        let mut fds = [-1; 2];
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), flags) }, 0);
-        Self {
-            read: unsafe { OwnedFd::from_raw_fd(fds[0]) },
-            write: unsafe { OwnedFd::from_raw_fd(fds[1]) },
-        }
+        let (read, write) = crate::runtime::tests::support::pipe2(flags);
+        Self { read, write }
     }
 
     pub fn ordinary() -> Self {

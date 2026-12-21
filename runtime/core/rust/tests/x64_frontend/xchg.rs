@@ -1,6 +1,5 @@
 //! XCHG 的 ModRM、短形式、高字节与内存隐式 LOCK。
-#[path = "support/atomic.rs"]
-mod atomic_emission;
+use crate::atomic_emission;
 
 use shim::{
     backend::Compiler,

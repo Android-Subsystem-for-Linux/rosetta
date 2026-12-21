@@ -40,38 +40,22 @@ fn every_reachable_alias_and_exclusive_word_recovers_the_complete_guest_state() 
             let mut state = scenario.input();
             let stop = probe.run(&code, &mut state);
             let stored = probe.stored();
-            match stop {
-                Stop::Fault(fault) => {
-                    assert_eq!(
-                        fault.signal(),
-                        libc::SIGTRAP,
-                        "{scenario:?} offset={offset}"
-                    );
-                    assert_eq!(fault.address(), state.pc);
-                    assert_eq!(
-                        fault.native_pc,
-                        Some(
-                            code.mapping.execute.as_ptr() as u64
-                                + code.offset as u64
-                                + offset as u64
-                        )
-                    );
-                    model.assert_state(&state, stored, probe.base());
-                    if let Some(phase) = sites.phase(offset) {
-                        model.assert_phase(&state, stored, phase, probe.base());
-                        exact += 1;
-                    } else {
-                        model_only += 1;
-                    }
-                    captured += 1;
+            let context = format!("{scenario:?} offset={offset}");
+            if let Some(fault) = support::classify_brk(stop, scenario.exit(), &context) {
+                assert_eq!(fault.address(), state.pc);
+                assert_eq!(fault.native_pc, Some(support::native_pc(&code, offset)));
+                model.assert_state(&state, stored, probe.base());
+                if let Some(phase) = sites.phase(offset) {
+                    model.assert_phase(&state, stored, phase, probe.base());
+                    exact += 1;
+                } else {
+                    model_only += 1;
                 }
-                Stop::Boundary(kind) => {
-                    // 注入点确实未执行，不计为捕获通过。
-                    assert_eq!(kind, scenario.exit());
-                    model.assert_phase(&state, stored, Phase::Finished, probe.base());
-                    unreachable += 1;
-                }
-                other => panic!("{scenario:?} offset={offset}: {other:?}"),
+                captured += 1;
+            } else {
+                // 注入点确实未执行，不计为捕获通过。
+                model.assert_phase(&state, stored, Phase::Finished, probe.base());
+                unreachable += 1;
             }
             probe.record(scenario, offset, &state, stop, stored);
         }

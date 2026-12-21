@@ -19,34 +19,12 @@ impl Fixture {
     }
 
     pub fn pipe() -> (OwnedFd, OwnedFd) {
-        let mut descriptors = [-1; 2];
-        assert_eq!(
-            unsafe {
-                libc::pipe2(
-                    descriptors.as_mut_ptr(),
-                    libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_DIRECT,
-                )
-            },
-            0
-        );
-        let reader = unsafe { OwnedFd::from_raw_fd(descriptors[0]) };
-        let writer = unsafe { OwnedFd::from_raw_fd(descriptors[1]) };
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        assert!(page > 0);
-        let required = (page as i32 * 4).max(16384);
-        assert!(
-            unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, required) } >= required,
-            "{:?}",
-            io::Error::last_os_error()
-        );
+        let (reader, writer, _) = crate::runtime::tests::support::packet_pipe(true);
         (reader, writer)
     }
 
     pub fn unread(fd: i32) -> usize {
-        let mut bytes = -1;
-        assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut bytes) }, 0);
-        assert!(bytes >= 0);
-        bytes as usize
+        crate::runtime::tests::support::pipe_unread(fd)
     }
 
     pub fn warm() {

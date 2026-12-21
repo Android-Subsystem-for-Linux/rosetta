@@ -1,6 +1,5 @@
 //! XADD/CMPXCHG 的操作数、宽度和 LOCK 译码。
-#[path = "support/atomic.rs"]
-mod atomic_emission;
+use crate::atomic_emission;
 
 use shim::{frontend, ir::*, source::Isa, target::A64Features};
 

@@ -5,15 +5,13 @@ use shim::{
     target::A64Features,
 };
 
-mod block {
-    mod boundaries;
-    mod calls;
-    mod exclusive;
-    mod ordinary;
-    mod ordinary_boundaries;
-    mod partial;
-    mod segments;
-}
+mod boundaries;
+mod calls;
+mod exclusive;
+mod ordinary;
+mod ordinary_boundaries;
+mod partial;
+mod segments;
 
 const LOAD: u32 = 0x885f_fc03; // LDAXR W3,[X0]
 const STORE: u32 = 0x8804_fc02; // STLXR W4,W2,[X0]

@@ -212,21 +212,38 @@ rust_clippy_test(
     targets = [":shim_so_raw"],
 )
 
-_INTEGRATION_TEST_SUPPORT = glob(["tests/*/**/*.rs"])
+rust_test(
+    name = "test_a64_frontend",
+    srcs = ["tests/a64_frontend.rs"] + glob(["tests/a64_frontend/**/*.rs"]),
+    crate_root = "tests/a64_frontend.rs",
+    edition = "2024",
+    deps = [":shim"],
+)
 
-[
-    rust_test(
-        name = "test_" + src.removeprefix("tests/").removesuffix(".rs"),
-        srcs = [src] + _INTEGRATION_TEST_SUPPORT,
-        crate_root = src,
-        edition = "2024",
-        deps = [
-            ":shim",
-            "//contracts/abi/rust/shim:asl_abi_shim",
-        ],
-    )
-    for src in glob(["tests/*.rs"])
-]
+rust_test(
+    name = "test_compiler_ir",
+    srcs = [
+        "tests/compiler_ir.rs",
+        "tests/support/registers.rs",
+    ] + glob(["tests/compiler_ir/**/*.rs"]),
+    crate_root = "tests/compiler_ir.rs",
+    edition = "2024",
+    deps = [
+        ":shim",
+        "//contracts/abi/rust/shim:asl_abi_shim",
+    ],
+)
+
+rust_test(
+    name = "test_x64_frontend",
+    srcs = [
+        "tests/support/atomic.rs",
+        "tests/x64_frontend.rs",
+    ] + glob(["tests/x64_frontend/**/*.rs"]),
+    crate_root = "tests/x64_frontend.rs",
+    edition = "2024",
+    deps = [":shim"],
+)
 
 # Device peer binaries (run via `bazel run //tools/device -- hosted|queue|syscall`).
 rust_library(

@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn a_closed_monitor_uses_readable_code_on_both_sides_of_a_hole() {

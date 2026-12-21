@@ -77,7 +77,7 @@ impl Fixture {
     }
 
     pub fn words(&self, pc: u64, words: &[u32]) {
-        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let bytes = support::a64_bytes(words);
         assert_eq!(
             rustix::io::pwrite(&self.file, &bytes, pc).unwrap(),
             bytes.len()
@@ -86,8 +86,7 @@ impl Fixture {
 
     pub fn artifact(&self, pc: u64, words: &[u32]) -> Artifact {
         self.words(pc, words);
-        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap()
+        support::compile_a64_words(pc, words, target())
     }
 
     pub fn publish_x64(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {

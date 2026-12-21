@@ -22,25 +22,22 @@ pub(super) fn run(variant: u8) -> ! {
         base,
     };
     let code = fixture.publish(Fixture::artifact(&[case.word()]));
-    let probe = fixture.publish(
-        Compiler::compile(
-            Source::new(Isa::A64, 0x2000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap(),
-            Fixture::target(),
-        )
-        .unwrap(),
-    );
+    let probe = fixture.publish(support::compile_a64_words(
+        0x2000,
+        &[0xd503_201f],
+        Fixture::target(),
+    ));
     fixture.reset(INITIAL);
     let mut state = case.input();
     let expected = fixture.completed(case.after(&state, INITIAL), PC + 4);
     let sentinel = AtomicU32::new(0);
-    let start = code.mapping.execute.as_ptr() as u64 + code.offset as u64;
     let recovery = code.decode_recovery().unwrap();
     let access = recovery
         .state_points()
         .iter()
         .find(|point| point.memory)
         .unwrap();
-    let target = start + u64::from(access.end);
+    let target = support::native_pc(&code, access.end as usize);
     notice::stop(&mut output, target, &sentinel);
     // SAFETY: The fixture owns the aligned window, code and interrupt pipe.
     assert_eq!(

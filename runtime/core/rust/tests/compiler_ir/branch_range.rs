@@ -7,8 +7,7 @@ use shim::{
     target::{A64Features, Target},
 };
 
-#[path = "support/registers.rs"]
-mod registers;
+use crate::registers;
 
 const FILL: u32 = 0x8b01_0000; // add x0,x0,x1：一条 native 指令。
 const LOAD: u32 = 0xf940_0420; // ldr x0,[x1,#8]：地址平移后两条 native 指令。

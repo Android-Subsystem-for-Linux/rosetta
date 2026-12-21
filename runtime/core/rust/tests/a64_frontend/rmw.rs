@@ -1,5 +1,4 @@
 //! 完整标量 LSE RMW 九族，不以某一程序碰到的 SWP/LDADD 代替实现范围。
-#[path = "a64_rmw/emission.rs"]
 mod emission;
 use shim::{frontend, ir::*, target::A64Features};
 

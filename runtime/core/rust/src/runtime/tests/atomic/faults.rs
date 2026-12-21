@@ -1,8 +1,7 @@
 //! 真实权限/空洞/EOF/对齐故障与独立原生指令比较，Rs 不得提前提交。
 mod native;
-mod window;
 use super::*;
-use window::Window;
+use support::FaultWindow;
 
 #[test]
 #[ignore = "requires real HWCAP_ATOMICS; run the CAS device suite explicitly"]
@@ -16,7 +15,7 @@ fn atomic_faults_match_native_and_preserve_complete_original_frame() {
             }
             for matches in [false, true] {
                 let mask = u64::MAX >> (64 - (8 << size));
-                let old = Window::value() & mask;
+                let old = FaultWindow::VALUE & mask;
                 let expected = (old ^ u64::from(!matches)) | (INITIAL & !mask);
                 let reference = native::reference(kind, size, expected);
                 for (rs, rt, rn) in [
@@ -31,7 +30,7 @@ fn atomic_faults_match_native_and_preserve_complete_original_frame() {
                     if kind == 3 && rn == 31 {
                         continue;
                     } // SP alignment has its own architectural fault.
-                    let mut window = Window::new(kind);
+                    let mut window = FaultWindow::new(kind, c"shim-cas-eof");
                     let case = Case {
                         size,
                         acquire: true,
@@ -83,7 +82,7 @@ fn atomic_faults_match_native_and_preserve_complete_original_frame() {
                     );
                     assert_eq!(
                         fault.native_pc,
-                        Some(code.mapping.execute.as_ptr() as u64 + code.offset as u64 + access)
+                        Some(support::native_pc(&code, access as usize))
                     );
                     if reference[6] != 0 {
                         assert_eq!(

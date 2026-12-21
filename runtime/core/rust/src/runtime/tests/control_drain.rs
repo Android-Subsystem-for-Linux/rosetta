@@ -8,5 +8,5 @@ use super::{ExecutionThread, ExitKind, Isa, Stop, executable, frame};
 use fixture::{Blocked, Fixture};
 use std::{
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsRawFd, OwnedFd},
 };

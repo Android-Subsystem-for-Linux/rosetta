@@ -70,8 +70,7 @@ fn actual_host_requirements_are_checked_before_executable_publication_and_arena_
 
 #[test]
 fn actual_lse_requirement_is_checked_once_before_arena_publication() {
-    let required =
-        Target::new(A64Features::new(false, true), A64Features::new(false, true)).unwrap();
+    let required = support::lse_target();
     let source = Source::new(Isa::A64, 0x1000, 0xc8a0_7c41u32.to_le_bytes().as_slice()).unwrap();
     let artifact = Compiler::compile(source, required).unwrap();
     let mut arena = Arena::new(65536).unwrap();
