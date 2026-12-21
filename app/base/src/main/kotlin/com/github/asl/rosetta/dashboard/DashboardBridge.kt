@@ -2,52 +2,61 @@ package com.github.asl.rosetta.dashboard
 
 import android.content.Context
 import android.graphics.RectF
-import android.util.Base64
 import android.util.Log
-import android.webkit.WebView
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.github.asl.foundation.SplitServiceCache
-import com.github.asl.process.Boss
+import com.github.asl.dashboard.proto.ConfigPayload
+import com.github.asl.dashboard.proto.DashboardHostServiceGrpcKt
+import com.github.asl.dashboard.proto.DashboardServiceGrpcKt
+import com.github.asl.dashboard.proto.DownloadRequest
+import com.github.asl.dashboard.proto.EngineStatus
+import com.github.asl.dashboard.proto.FirstPageKind
+import com.github.asl.dashboard.proto.FirstPageReport
+import com.github.asl.dashboard.proto.FrameMeasurement
+import com.github.asl.dashboard.proto.HostCommand
+import com.github.asl.dashboard.proto.OpenDisplayRequest
+import com.github.asl.dashboard.proto.OverlayState
+import com.github.asl.dashboard.proto.ProbeRegistryRequest
+import com.github.asl.dashboard.proto.ProbeRegistryResponse
+import com.github.asl.dashboard.proto.SchemeState
+import com.github.asl.dashboard.proto.ViewportUpdate
+import com.github.asl.grpcjsb.GrpcJsbServer
+import com.github.asl.grpcjsb.SplitGrpcJsbHandlerRegistry
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
+import com.github.asl.sys.core.FeatureNotInstalledException
 import com.github.asl.sys.engine.EngineControl
+import com.google.protobuf.Empty
+import io.grpc.Attributes
+import io.grpc.Status
+import io.grpc.StatusException
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
 /**
- * Serves one dashboard session over the WebView bridge channel: the page's `window.rosettaBridge`
- * requests go to [EngineControl] and [Boss], while the host sends viewport and layout commands.
+ * Serves one dashboard session over `framework/grpcjsb`: exposes `DashboardService` (Arcane UI)
+ * and `DashboardHostService` (injected shell bridge), plus dynamically discovered Split APK
+ * gRPC services via [SplitGrpcJsbHandlerRegistry].
  */
 class DashboardBridge(
     applicationContext: Context,
-    parentScope: CoroutineScope,
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
-    private val viewport: () -> JsonObject,
+    private val postVisualState: (() -> Unit) -> Unit,
+    private val viewport: () -> ViewportUpdate,
     private val onScheme: (dark: Boolean, oled: Boolean) -> Unit,
     private val onOverlay: (open: Boolean) -> Unit,
     private val onDownload: (name: String, data: ByteArray) -> Unit,
@@ -59,11 +68,6 @@ class DashboardBridge(
     ) -> Unit,
     private val onOpenPermissions: () -> Unit,
 ) : AutoCloseable {
-    /** Delivers a JSON message string back to the page (WebMessageListener or JS bridge). */
-    fun interface HostChannel {
-        fun postMessage(message: String)
-    }
-
     /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] WebView. */
     data class Frame(
         val viewWidth: Int,
@@ -79,32 +83,6 @@ class DashboardBridge(
         val reduceMotion: Boolean,
     )
 
-    @Serializable
-    private class Title(val text: String, val box: List<Float>)
-
-    @Serializable
-    private class Nav(val box: List<Float>, val radius: Float)
-
-    @Serializable
-    private class Measurement(
-        val width: Float,
-        val windowClass: String,
-        val title: Title?,
-        val nav: Nav?,
-        val dark: Boolean,
-        val oled: Boolean = false,
-        val reduceMotion: Boolean,
-    )
-
-    @Serializable
-    private class Scheme(val dark: Boolean, val oled: Boolean = false)
-
-    @Serializable
-    private class OverlayState(val open: Boolean = false)
-
-    @Serializable
-    private class Download(val name: String, val data: String)
-
     private sealed interface FirstPagePhase {
         data object AwaitingReport : FirstPagePhase
 
@@ -115,19 +93,28 @@ class DashboardBridge(
         data object Completed : FirstPagePhase
     }
 
-    private val job = SupervisorJob(parentScope.coroutineContext[Job])
-    private val scope = CoroutineScope(parentScope.coroutineContext + job)
-    private val boss: Boss = session.boss
     private val engine: EngineControl = session.engine
     private val docker = session.docker
-    private val extensions = SplitServiceCache.discover(
-        context = applicationContext,
-        service = DashboardBridgeExtension::class.java,
-        transform = { it },
-    )
     private val frame = CompletableDeferred<Frame>()
-    private var host: HostChannel? = null
+    private val commandWatchers = CopyOnWriteArraySet<Channel<HostCommand>>()
     private var firstPagePhase: FirstPagePhase = FirstPagePhase.AwaitingReport
+
+    val server: GrpcJsbServer = GrpcJsbServer.builder()
+        .addService(DashboardServiceImpl())
+        .addService(DashboardHostServiceImpl())
+        .fallbackHandlerRegistry(
+            SplitGrpcJsbHandlerRegistry(
+                context = applicationContext,
+                attributes = Attributes.newBuilder()
+                    .set(DashboardGrpcAttributes.BOSS, session.boss)
+                    .build(),
+            ),
+        )
+        .build()
+
+    init {
+        server.start()
+    }
 
     /**
      * Waits for the page's first painted frame. Only started foreground time counts against
@@ -151,9 +138,9 @@ class DashboardBridge(
     /** Retries the first-frame measurement once the WebView has been laid out with a size. */
     fun onViewportReady() {
         val pending = firstPagePhase as? FirstPagePhase.PendingMeasure ?: return
-        if (!frame.isCompleted && viewportSize().width > 0 && host != null) {
+        if (!frame.isCompleted && viewportSize().width > 0 && commandWatchers.isNotEmpty()) {
             firstPagePhase = FirstPagePhase.Measuring(pending.containers)
-            post(buildJsonObject { put("type", "measure") })
+            broadcast(HostCommand.newBuilder().setMeasure(Empty.getDefaultInstance()).build())
         }
     }
 
@@ -167,106 +154,50 @@ class DashboardBridge(
     override fun close() {
         firstPagePhase = FirstPagePhase.Completed
         frame.cancel()
-        job.cancel()
-        host = null
+        for (watcher in commandWatchers.toList()) {
+            watcher.close()
+        }
+        commandWatchers.clear()
+        server.shutdownNow()
     }
 
-    fun post(message: JsonObject) {
-        host?.postMessage(message.toString())
-    }
+    fun sendViewport(update: ViewportUpdate) =
+        broadcast(HostCommand.newBuilder().setViewport(update).build())
 
-    fun focusTitle() = post(buildJsonObject { put("type", "focusTitle") })
+    fun focusTitle() =
+        broadcast(HostCommand.newBuilder().setFocusTitle(Empty.getDefaultInstance()).build())
 
-    fun dismissOverlay() = post(buildJsonObject { put("type", "dismissOverlay") })
+    fun dismissOverlay() =
+        broadcast(HostCommand.newBuilder().setDismissOverlay(Empty.getDefaultInstance()).build())
 
-    fun onMessage(view: WebView, raw: String, channel: HostChannel) {
-        // SerializationException and JSON accessor errors are IllegalArgumentExceptions.
-        try {
-            val content = JSON.parseToJsonElement(raw).jsonObject
-            when (val type = (content["type"] as? JsonPrimitive)?.content) {
-                null -> receive(content, raw, channel)
-
-                "connect" -> {
-                    host = channel
-                    post(viewport())
-                    onViewportReady()
-                }
-
-                "frame" -> measured(view, JSON.decodeFromJsonElement(content))
-
-                "scheme" -> JSON.decodeFromJsonElement<Scheme>(content).let {
-                    onScheme(it.dark, it.oled)
-                }
-
-                "overlay" -> JSON.decodeFromJsonElement<OverlayState>(content).let {
-                    onOverlay(it.open)
-                }
-
-                "download" -> JSON.decodeFromJsonElement<Download>(content).let {
-                    onDownload(it.name, Base64.decode(it.data, Base64.DEFAULT))
-                }
-
-                else -> Log.w(TAG, "Unknown bridge message type: $type")
-            }
-        } catch (error: IllegalArgumentException) {
-            Log.w(TAG, "Malformed bridge message: ${raw.take(MAX_LOGGED)}", error)
+    private fun broadcast(command: HostCommand) {
+        for (watcher in commandWatchers) {
+            watcher.trySend(command)
         }
     }
 
-    private fun receive(request: JsonObject, raw: String, channel: HostChannel) {
-        val method = (request["method"] as? JsonPrimitive)?.content
-        val params = request["params"] as? JsonObject
-        if (method == "firstPage") {
-            reportFirstPage(params ?: JsonObject(emptyMap()))
-            return
-        }
-        val id = (request["id"] as? JsonPrimitive)?.content
-        if (method == null || id == null) {
-            Log.w(TAG, "Bridge request without method or id: ${raw.take(MAX_LOGGED)}")
-            return
-        }
-        scope.launch(Dispatchers.IO) {
-            val response = try {
-                buildJsonObject {
-                    put("id", id)
-                    put("ok", true)
-                    put("result", dispatch(method, params))
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                buildJsonObject {
-                    put("id", id)
-                    put("ok", false)
-                    put("error", error.message ?: error.javaClass.simpleName)
-                }
-            }
-            // A reply to a replaced document matches none of its pending requests.
-            withContext(Dispatchers.Main) { channel.postMessage(response.toString()) }
-        }
-    }
-
-    private fun reportFirstPage(params: JsonObject) {
+    private fun reportFirstPage(report: FirstPageReport) {
         if (frame.isCompleted) return
-        when (val kind = (params["kind"] as? JsonPrimitive)?.content) {
-            "containers", "prompt" -> {
-                firstPagePhase = FirstPagePhase.PendingMeasure(containers = kind == "containers")
+        when (report.kind) {
+            FirstPageKind.FIRST_PAGE_KIND_CONTAINERS,
+            FirstPageKind.FIRST_PAGE_KIND_PROMPT,
+            -> {
+                firstPagePhase = FirstPagePhase.PendingMeasure(
+                    containers = report.kind == FirstPageKind.FIRST_PAGE_KIND_CONTAINERS,
+                )
                 onViewportReady()
             }
 
-            "error" -> fail(
-                IOException(
-                    (params["detail"] as? JsonPrimitive)?.content
-                        ?: "Missing first-page error detail",
-                ),
+            FirstPageKind.FIRST_PAGE_KIND_ERROR -> fail(
+                IOException(report.detail.ifBlank { "Missing first-page error detail" }),
             )
 
-            else -> fail(IOException("Unknown first-page kind: $kind"))
+            else -> fail(IOException("Unknown first-page kind: ${report.kind}"))
         }
     }
 
     /** The hand-off waits until the WebView's next draw shows the measured page. */
-    private fun measured(view: WebView, content: Measurement) {
+    private fun measured(content: FrameMeasurement) {
         val containers = when (val phase = firstPagePhase) {
             is FirstPagePhase.PendingMeasure -> phase.containers
 
@@ -282,77 +213,125 @@ class DashboardBridge(
             return
         }
         val scale = size.width / content.width
+        val title = if (content.hasTitle()) content.title else null
+        val nav = if (content.hasNav()) content.nav else null
         val measuredFrame = Frame(
             viewWidth = size.width,
             viewHeight = size.height,
             containers = containers,
             compact = content.windowClass == "compact",
-            title = content.title?.text,
-            titleTop = content.title?.box?.getOrNull(1)?.times(scale),
-            nav = content.nav?.box?.takeIf { it.size >= 4 }?.let {
-                RectF(it[0] * scale, it[1] * scale, it[2] * scale, it[3] * scale)
+            title = title?.text,
+            titleTop = if (title != null && title.hasBox()) title.box.top * scale else null,
+            nav = if (nav != null && nav.hasBox()) {
+                RectF(
+                    nav.box.left * scale,
+                    nav.box.top * scale,
+                    nav.box.right * scale,
+                    nav.box.bottom * scale,
+                )
+            } else {
+                null
             },
-            navRadius = (content.nav?.radius ?: 0f) * scale,
+            navRadius = (nav?.radius ?: 0f) * scale,
             dark = content.dark,
             oled = content.oled,
             reduceMotion = content.reduceMotion,
         )
-        view.postVisualStateCallback(
-            0,
-            object : WebView.VisualStateCallback() {
-                override fun onComplete(requestId: Long) {
-                    firstPagePhase = FirstPagePhase.Completed
-                    frame.complete(measuredFrame)
-                }
-            },
-        )
+        postVisualState {
+            firstPagePhase = FirstPagePhase.Completed
+            frame.complete(measuredFrame)
+        }
     }
 
-    private suspend fun dispatch(method: String, params: JsonObject?): JsonElement = when (method) {
-        "getStatus" -> buildStatus()
+    private inner class DashboardServiceImpl :
+        DashboardServiceGrpcKt.DashboardServiceCoroutineImplBase(Dispatchers.IO) {
+        override suspend fun getStatus(request: Empty): EngineStatus = buildStatus()
 
-        "readConfig" -> {
-            val config = engine.readConfig()
-            JsonPrimitive(config)
+        override suspend fun readConfig(request: Empty): ConfigPayload =
+            ConfigPayload.newBuilder().setConfigJson(engine.readConfig()).build()
+
+        override suspend fun updateConfig(request: ConfigPayload): Empty {
+            engine.updateConfig(request.configJson)
+            return Empty.getDefaultInstance()
         }
 
-        "updateConfig" -> {
-            val configJson = params?.get("configJson")?.jsonPrimitive?.content
-                ?: error("Missing configJson")
-            engine.updateConfig(configJson)
-            buildJsonObject { put("ok", true) }
-        }
+        override suspend fun probeRegistry(request: ProbeRegistryRequest): ProbeRegistryResponse =
+            ProbeRegistryResponse.newBuilder()
+                .setResultJson(engine.probeRegistry(request.target))
+                .build()
 
-        "probeRegistry" -> {
-            val target = params?.get("target")?.jsonPrimitive?.content.orEmpty()
-            val result = engine.probeRegistry(target)
-            JsonPrimitive(result)
-        }
-
-        "openDisplay" -> {
-            val containerId = params?.get("containerId")?.jsonPrimitive?.content
-                ?: error("Missing containerId")
-            require(containerId.isNotBlank()) { "Empty containerId" }
-            val containerName = params["containerName"]?.jsonPrimitive?.content
-                ?: containerId.take(12)
-            val dark = params["dark"]?.jsonPrimitive?.booleanOrNull ?: true
-            val oled = params["oled"]?.jsonPrimitive?.booleanOrNull ?: false
-            withContext(Dispatchers.Main) {
-                onOpenDisplay(containerId, containerName, dark, oled)
+        override suspend fun openDisplay(request: OpenDisplayRequest): Empty {
+            if (request.containerId.isBlank()) {
+                throw StatusException(Status.INVALID_ARGUMENT.withDescription("Empty containerId"))
             }
-            buildJsonObject { put("ok", true) }
-        }
-
-        "openPermissions" -> {
-            withContext(Dispatchers.Main) {
-                onOpenPermissions()
+            val containerName = request.containerName.ifBlank { request.containerId.take(12) }
+            try {
+                withContext(Dispatchers.Main) {
+                    onOpenDisplay(request.containerId, containerName, request.dark, request.oled)
+                }
+            } catch (missing: FeatureNotInstalledException) {
+                throw StatusException(
+                    Status.FAILED_PRECONDITION
+                        .withDescription(missing.message ?: "Display feature is not installed")
+                        .withCause(missing),
+                )
             }
-            buildJsonObject { put("ok", true) }
+            return Empty.getDefaultInstance()
         }
 
-        else -> extensions.get(checkLive = true)
-            .firstNotNullOfOrNull { it.dispatch(method, params, boss) }
-            ?: error("Unknown bridge method: $method")
+        override suspend fun openPermissions(request: Empty): Empty {
+            withContext(Dispatchers.Main) { onOpenPermissions() }
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun reportFirstPage(request: FirstPageReport): Empty {
+            withContext(Dispatchers.Main.immediate) {
+                this@DashboardBridge.reportFirstPage(request)
+            }
+            return Empty.getDefaultInstance()
+        }
+    }
+
+    private inner class DashboardHostServiceImpl :
+        DashboardHostServiceGrpcKt.DashboardHostServiceCoroutineImplBase(Dispatchers.IO) {
+        override fun watchCommands(request: Empty): Flow<HostCommand> = flow {
+            val watcher = Channel<HostCommand>(capacity = Channel.UNLIMITED)
+            withContext(Dispatchers.Main.immediate) {
+                commandWatchers.add(watcher)
+                watcher.trySend(HostCommand.newBuilder().setViewport(viewport()).build())
+                onViewportReady()
+            }
+            try {
+                for (command in watcher) {
+                    emit(command)
+                }
+            } finally {
+                commandWatchers.remove(watcher)
+                watcher.close()
+            }
+        }
+
+        override suspend fun reportFrame(request: FrameMeasurement): Empty {
+            withContext(Dispatchers.Main.immediate) { measured(request) }
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun reportScheme(request: SchemeState): Empty {
+            withContext(Dispatchers.Main.immediate) { onScheme(request.dark, request.oled) }
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun reportOverlay(request: OverlayState): Empty {
+            withContext(Dispatchers.Main.immediate) { onOverlay(request.open) }
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun saveDownload(request: DownloadRequest): Empty {
+            withContext(Dispatchers.Main.immediate) {
+                onDownload(request.name, request.data.toByteArray())
+            }
+            return Empty.getDefaultInstance()
+        }
     }
 
     @Serializable
@@ -371,38 +350,22 @@ class DashboardBridge(
         @SerialName("ApiVersion") val apiVersion: String = "",
     )
 
-    @Serializable
-    private data class BridgeStatus(
-        val running: Boolean,
-        val socketPath: String,
-        val dockerVersion: String,
-        val apiVersion: String,
-        val os: String,
-        val arch: String,
-        val containersRunning: Int,
-        val containersPaused: Int,
-        val containersStopped: Int,
-        val images: Int,
-    )
-
-    private suspend fun buildStatus(): JsonObject {
+    private suspend fun buildStatus(): EngineStatus {
         val socketPath = engine.socketPath()
         val info = decodeOrNull<DockerInfo>("/info")
         val version = decodeOrNull<DockerVersion>("/version")
-        return JSON.encodeToJsonElement(
-            BridgeStatus(
-                running = info != null,
-                socketPath = socketPath,
-                dockerVersion = version?.version.orEmpty(),
-                apiVersion = version?.apiVersion.orEmpty(),
-                os = info?.operatingSystem ?: "Android",
-                arch = info?.architecture ?: "aarch64",
-                containersRunning = info?.containersRunning ?: 0,
-                containersPaused = info?.containersPaused ?: 0,
-                containersStopped = info?.containersStopped ?: 0,
-                images = info?.images ?: 0,
-            ),
-        ).jsonObject
+        return EngineStatus.newBuilder()
+            .setRunning(info != null)
+            .setSocketPath(socketPath)
+            .setDockerVersion(version?.version.orEmpty())
+            .setApiVersion(version?.apiVersion.orEmpty())
+            .setOs(info?.operatingSystem ?: "Android")
+            .setArch(info?.architecture ?: "aarch64")
+            .setContainersRunning(info?.containersRunning ?: 0)
+            .setContainersPaused(info?.containersPaused ?: 0)
+            .setContainersStopped(info?.containersStopped ?: 0)
+            .setImages(info?.images ?: 0)
+            .build()
     }
 
     /** An unreachable daemon is a status, not an error: the page shows the engine as stopped. */
@@ -415,11 +378,7 @@ class DashboardBridge(
 
     private companion object {
         const val TAG = "DashboardBridge"
-        const val MAX_LOGGED = 256
-        val JSON = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-        }
+        val JSON = Json { ignoreUnknownKeys = true }
         val FIRST_FRAME_TIMEOUT = 45.seconds
     }
 }

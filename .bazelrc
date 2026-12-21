@@ -10,6 +10,7 @@ common --tool_java_language_version=17
 common --tool_java_runtime_version=remotejdk_21
 build --@rules_android//flags:merge_android_manifest_permissions=true
 build --@rules_android//flags:desugar_java8_libs=false
+build --@rules_android//rules/flags:min_sdk_version=29
 build --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_tools//:core-for-system-modules-jar
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 build --@rules_rust//rust/settings:clippy_flag=-Wunreachable_code

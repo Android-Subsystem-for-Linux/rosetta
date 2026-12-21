@@ -1,0 +1,34 @@
+load("//bazel/rules:ts.bzl", "js_bundle", "ts_test")
+
+package(default_visibility = ["//app/base:__pkg__"])
+
+js_bundle(
+    name = "shell_bridge_js",
+    srcs = ["src/shell_bridge.ts"],
+    out = "shell_bridge.js",
+    entry = "src/shell_bridge.ts",
+    extra_srcs = ["//framework/grpcjsb/ts:srcs"],
+    format = "iife",
+    minify = True,
+    proto_dirs = [
+        "//contracts/proto:dashboard_ts",
+        "//contracts/proto:grpcjsb_ts",
+    ],
+    target = "chrome74",
+)
+
+ts_test(
+    name = "shell_bridge_ts_test",
+    srcs = [
+        "src/shell_bridge.ts",
+        "test/shell_bridge.test.ts",
+        "tsconfig.json",
+        "//framework/grpcjsb/ts:srcs",
+    ],
+    proto_dirs = [
+        "//contracts/proto:dashboard_ts",
+        "//contracts/proto:grpcjsb_ts",
+    ],
+    test_entries = ["test/shell_bridge.test.ts"],
+    tsconfig = "tsconfig.json",
+)

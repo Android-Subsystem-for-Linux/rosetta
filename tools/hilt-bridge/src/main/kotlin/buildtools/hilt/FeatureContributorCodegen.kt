@@ -66,7 +66,7 @@ object FeatureContributorCodegen {
                 }
                 addCacheFields(this, model)
                 addMethod(buildInjectMethod(model))
-                if (model.needViewModel) addMethod(buildCreateViewModelMethod(model))
+                addMethod(buildCreateViewModelMethod(model))
                 addComponentAccessors(this, model)
                 if (model.needActivity || model.needFragment) {
                     addMethod(buildLifecycleBoundCacheHelper())
@@ -151,26 +151,30 @@ object FeatureContributorCodegen {
     }
 
     private fun buildCreateViewModelMethod(model: FeatureBridgeModel): MethodSpec {
-        val retainedC = HiltTier.ACTIVITY_RETAINED.componentClassName(
-            model.packageName,
-            model.bridgeName,
-        )
         val modelClassType = ParameterizedTypeName.get(
             ClassName.get(Class::class.java),
             WildcardTypeName.subtypeOf(VIEW_MODEL),
         )
-        val keysMapType = ParameterizedTypeName.get(
-            ClassName.get(Map::class.java),
-            CLASS_WILDCARD,
-            ClassName.get(Boolean::class.javaObjectType),
-        )
-        return MethodSpec.methodBuilder("createViewModel")
+        val method = MethodSpec.methodBuilder("createViewModel")
             .addAnnotation(Override::class.java)
             .addModifiers(Modifier.PUBLIC)
             .addParameter(model.viewModelContextClass, "context")
             .addParameter(modelClassType, "modelClass")
             .addParameter(CREATION_EXTRAS, "extras")
             .returns(VIEW_MODEL)
+        if (!model.needViewModel) {
+            return method.addStatement("return null").build()
+        }
+        val retainedC = HiltTier.ACTIVITY_RETAINED.componentClassName(
+            model.packageName,
+            model.bridgeName,
+        )
+        val keysMapType = ParameterizedTypeName.get(
+            ClassName.get(Map::class.java),
+            CLASS_WILDCARD,
+            ClassName.get(Boolean::class.javaObjectType),
+        )
+        return method
             .addStatement(
                 "\$T retainedC = getOrCreateRetained(context.getApplication(), " +
                     "context.getBaseSingletonComponent(), context.getRetainedLifecycle(), " +

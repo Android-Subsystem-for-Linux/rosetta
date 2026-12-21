@@ -1,0 +1,13 @@
+{
+	"name": "ts-proto",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@protobuf-ts/plugin": "2.11.1",
+		"@protobuf-ts/runtime": "2.11.1",
+		"@protobuf-ts/runtime-rpc": "2.11.1",
+		"@types/node": "^26.6.12",
+		"esbuild": ">=0.28.2",
+		"typescript": "5.9.3"
+	}
+}

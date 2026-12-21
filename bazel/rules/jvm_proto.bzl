@@ -77,24 +77,33 @@ _jvm_proto_codegen = rule(
     },
 )
 
-def jvm_proto_library(name, srcs, import_root = "", visibility = None):
+def jvm_proto_library(name, srcs, import_root = "", testonly = False, visibility = None):
     """Generates and compiles plain Java Protobuf messages without gRPC dependencies."""
     gen = name + "_gen"
     _jvm_proto_codegen(
         name = gen,
         srcs = srcs,
         import_root = import_root,
+        testonly = testonly,
     )
     java_library(
         name = name,
         srcs = [":" + gen],
         javacopts = ["-Xlint:none"],
+        testonly = testonly,
         exports = ["@android_maven//:com_google_protobuf_protobuf_java"],
         visibility = visibility,
         deps = ["@android_maven//:com_google_protobuf_protobuf_java"],
     )
 
-def jvm_grpc_kotlin_proto_library(name, srcs, import_root = "", deps = [], exports = [], visibility = None):
+def jvm_grpc_kotlin_proto_library(
+        name,
+        srcs,
+        import_root = "",
+        deps = [],
+        exports = [],
+        testonly = False,
+        visibility = None):
     """Generates and compiles Java Protobuf + gRPC Java + gRPC Kotlin stubs into a single target."""
     gen = name + "_gen"
     java_src = name + "_java_srcjar"
@@ -108,14 +117,16 @@ def jvm_grpc_kotlin_proto_library(name, srcs, import_root = "", deps = [], expor
         grpc = True,
         grpc_java = Label("//bazel/toolchains/grpc:protoc_gen_grpc_java"),
         grpc_kt = Label("//bazel/toolchains/grpc:protoc_gen_grpc_kotlin"),
+        testonly = testonly,
     )
-    native.filegroup(name = java_src, srcs = [":" + gen], output_group = "java_srcjar")
-    native.filegroup(name = kt_src, srcs = [":" + gen], output_group = "kt_srcjar")
+    native.filegroup(name = java_src, srcs = [":" + gen], output_group = "java_srcjar", testonly = testonly)
+    native.filegroup(name = kt_src, srcs = [":" + gen], output_group = "kt_srcjar", testonly = testonly)
 
     java_library(
         name = java_lib,
         srcs = [":" + java_src],
         javacopts = ["-Xlint:none"],
+        testonly = testonly,
         deps = [
             "@android_maven//:com_google_guava_guava",
             "@android_maven//:com_google_protobuf_protobuf_java",
@@ -130,6 +141,7 @@ def jvm_grpc_kotlin_proto_library(name, srcs, import_root = "", deps = [], expor
         name = name,
         srcs = [":" + kt_src],
         kotlinc_opts = "//bazel/toolchains/kotlin:generated_kotlinc_options",
+        testonly = testonly,
         exports = [
             ":" + java_lib,
             "@android_maven//:com_google_protobuf_protobuf_java",

@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package grpcjsb;
+
+option java_multiple_files = true;
+option java_package = "com.github.asl.grpcjsb.proto";
+
+message MetadataEntry {
+  string key = 1;
+  oneof value {
+    string text = 2;
+    bytes binary = 3;
+  }
+}
+
+message StartCall {
+  string method = 1;
+  repeated MetadataEntry headers = 2;
+}
+
+message ClientFrame {
+  uint32 stream_id = 1;
+  oneof kind {
+    StartCall start = 2;
+    bytes message = 3;
+    bool half_close = 4;
+    bool cancel = 5;
+  }
+}
+
+message ResponseHeaders {
+  repeated MetadataEntry headers = 1;
+}
+
+message CloseCall {
+  int32 status_code = 1;
+  string status_message = 2;
+  repeated MetadataEntry trailers = 3;
+}
+
+message ServerFrame {
+  uint32 stream_id = 1;
+  oneof kind {
+    ResponseHeaders headers = 2;
+    bytes message = 3;
+    CloseCall close = 4;
+  }
+}

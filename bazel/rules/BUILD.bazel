@@ -95,6 +95,8 @@ exports_files([
     "starlark_utils.bzl",
     "submodules.bzl",
     "transitions.bzl",
+    "ts.bzl",
+    "ts_tool.py",
     "uniffi.bzl",
     "unpack_deb.py",
     "uv_lock.bzl",

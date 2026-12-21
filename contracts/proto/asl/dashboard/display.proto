@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package asl.dashboard;
+
+import "google/protobuf/empty.proto";
+
+option java_multiple_files = true;
+option java_package = "com.github.asl.dashboard.display.proto";
+
+message GetDisplayStateRequest {
+  string container_id = 1;
+}
+
+message DisplayStateSnapshot {
+  string container_id = 1;
+  bool ready = 2;
+  bool kms_active = 3;
+  bool surface_attached = 4;
+  int32 width = 5;
+  int32 height = 6;
+  int32 refresh_mhz = 7;
+  string gpu_vendor = 8;
+  string gpu_renderer = 9;
+  string gpu_version = 10;
+  bool vulkan_supported = 11;
+  string vulkan_device = 12;
+  string vulkan_version = 13;
+  bool zink_capable = 14;
+  bool ime_active = 15;
+}
+
+message GetDisplayStateResponse {
+  DisplayStateSnapshot state = 1;
+}
+
+message ListDisplaysResponse {
+  repeated DisplayStateSnapshot displays = 1;
+}
+
+service DisplayBridgeService {
+  rpc GetDisplayState(GetDisplayStateRequest) returns (GetDisplayStateResponse);
+  rpc ListDisplays(google.protobuf.Empty) returns (ListDisplaysResponse);
+}

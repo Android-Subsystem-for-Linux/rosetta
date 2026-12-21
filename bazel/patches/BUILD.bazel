@@ -7,6 +7,7 @@ exports_files([
     "kishonti_gfxbench_headless_vk.patch",
     "oboe.patch",
     "rules_android_bootclasspath.patch",
+    "rules_android_dex_min_sdk.patch",
     "rules_cc_legacy_macos.patch",
     "rules_jvm_external_android.patch",
     "rules_kotlin_extra_warnings.patch",

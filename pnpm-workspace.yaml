@@ -1,3 +1,4 @@
 packages:
+  - tools/ts-proto
   - tools/webview-compat
 ignoreScripts: true

@@ -1,0 +1,50 @@
+load("//bazel/rules:ts.bzl", "js_bundle", "ts_proto_library", "ts_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["test/echo.proto"])
+
+filegroup(
+    name = "srcs",
+    srcs = [
+        "src/bootstrap.ts",
+        "src/codec.ts",
+        "src/hub.ts",
+        "src/index.ts",
+        "src/transport.ts",
+    ],
+)
+
+js_bundle(
+    name = "bootstrap_js",
+    srcs = [":srcs"],
+    out = "bootstrap.js",
+    entry = "src/bootstrap.ts",
+    format = "iife",
+    minify = True,
+    proto_dirs = ["//contracts/proto:grpcjsb_ts"],
+    target = "chrome74",
+)
+
+ts_proto_library(
+    name = "echo_test_ts",
+    testonly = True,
+    srcs = ["test/echo.proto"],
+    import_root = "framework/grpcjsb/ts/test",
+    visibility = ["//visibility:private"],
+)
+
+ts_test(
+    name = "grpcjsb_ts_test",
+    srcs = [
+        "test/transport.test.ts",
+        "tsconfig.json",
+        ":srcs",
+    ],
+    proto_dirs = [
+        "//contracts/proto:grpcjsb_ts",
+        ":echo_test_ts",
+    ],
+    test_entries = ["test/transport.test.ts"],
+    tsconfig = "tsconfig.json",
+)

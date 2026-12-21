@@ -11,7 +11,9 @@ _SRCS = glob(["src/main/kotlin/**/*.kt"])
 _DEPS = [
     "//app/base:app_base_lib",
     "//contracts/parcel/display",
+    "//contracts/proto:dashboard_display_jvm",
     "//framework/foundation/kotlin",
+    "//framework/grpcjsb/kotlin",
     "//framework/hilt",
     "//framework/process/runtime",
     "//runtime/display/kotlin/client",
@@ -29,7 +31,6 @@ _DEPS = [
     "@android_maven//:com_google_auto_service_auto_service_annotations",
     "@android_maven//:com_google_dagger_hilt_android",
     "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
-    "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
 ]
 
 ksp2_kt_android_library(

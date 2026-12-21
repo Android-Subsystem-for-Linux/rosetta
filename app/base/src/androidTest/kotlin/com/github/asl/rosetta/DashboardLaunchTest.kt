@@ -15,6 +15,7 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.dashboard.proto.OpenDisplayRequest
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
 import kotlin.time.Duration.Companion.seconds
@@ -38,12 +39,38 @@ class DashboardLaunchTest {
                 activity.javaClass.name,
             )
             awaitUi { (activity as MainStageHost).stage.isDashboardReady && page(activity) != null }
+            val payloadBytes = OpenDisplayRequest.newBuilder()
+                .setContainerId("missing")
+                .setDark(true)
+                .build()
+                .toByteArray()
+                .joinToString(",") { (it.toInt() and 0xFF).toString() }
             val dashboard = withContext(Dispatchers.Main) {
                 checkNotNull(page(activity)).also {
+                    val openMethod = "asl.dashboard.DashboardService/OpenDisplay"
                     it.evaluateJavascript(
-                        """window.rosettaBridge.postMessage(JSON.stringify({
-                            id: "display-test", method: "openDisplay", params: {containerId: "missing"}
-                        }))""",
+                        """(function(){
+                            var hub = window.__aslGrpcJsbHub;
+                            var id = hub.nextStreamId();
+                            hub.send({
+                                streamId: id,
+                                kind: {
+                                    oneofKind: 'start',
+                                    start: {method: '$openMethod', headers: []}
+                                }
+                            });
+                            hub.send({
+                                streamId: id,
+                                kind: {
+                                    oneofKind: 'message',
+                                    message: new Uint8Array([$payloadBytes])
+                                }
+                            });
+                            hub.send({
+                                streamId: id,
+                                kind: {oneofKind: 'halfClose', halfClose: true}
+                            });
+                        })()""",
                         null,
                     )
                 }

@@ -281,10 +281,11 @@ class HiltFeatureBridgeGeneratorTest {
             assertFalse("test/split/svc/SvcOnlyViewC.java" in sources)
             assertFalse("test/split/svc/SvcOnlyViewWithFragmentC.java" in sources)
 
-            // Service tier has zero caching.
+            // Service tier has zero caching and returns null directly for createViewModel.
             val contribSrc = requireNotNull(sources["test/split/svc/SvcOnlyHiltContributor.java"])
             assertFalse(contribSrc.contains("serviceComponents"))
-            assertFalse(contribSrc.contains("createViewModel"))
+            assertTrue(contribSrc.contains("createViewModel"))
+            assertFalse(contribSrc.contains("HiltViewModelFactory"))
         } finally {
             workDir.toFile().deleteRecursively()
         }

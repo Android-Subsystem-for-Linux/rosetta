@@ -59,7 +59,7 @@ flowchart TB
 | 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:boss` 接入提供器（`devtools/kotlin/`） | `runtime/core/`（仅公开契约）、`framework/`、`contracts/` |
 | 运行时与客体 | `runtime/` | 按业务域划分的宿主运行时工种：`core/`、`engine/`、`display/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`tpm/` | `framework/`、`bindings/`、`contracts/`（`engine` 单向消费 `core` 公开契约；不依赖 `app/`、`devtools/`、`guest/`） |
 | 运行时与客体 | `guest/` | 打入 `assets/core.erofs` 与 `assets/features/{audio,codec,display}.erofs`（挂至 `/mnt/asl/opt/*`）的 6 项 Linux ARM64 客体载荷：`audio/`、`codec/`、`glibc/`、`graphics/`、`init/`、`xta64/` | `framework/foundation/rust/core`、`contracts/`（零 `runtime/`/`app/`/`devtools/` 依赖） |
-| 基础与契约 | `framework/` | 自研跨领域通用基础框架：`foundation/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` | `bindings/`、`contracts/`（零 `runtime/`/`guest/`/`devtools/`/`app/` 依赖） |
+| 基础与契约 | `framework/` | 自研跨领域通用基础框架：`foundation/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` | `bindings/`、`contracts/`（零 `runtime/`/`guest/`/`devtools/`/`app/` 依赖） |
 | 基础与契约 | `bindings/` | 外部第三方 C/C++ 原生库与 Jetpack Prefab 封装（独立 `.so` 编译、ELF/许可证审计与 `bindgen`/`cxx` 绑定） | 仅外部 `@*` 与 `contracts/`（零 `framework/` 及以上依赖） |
 | 基础与契约 | `contracts/` | 全仓跨语言/跨进程单一契约源：`proto/`、`aidl/`、`parcel/`、`dbus/`、`abi/{go,rust}/` | 仅外部 `@*`（DAG 最底层，零向上依赖） |
 | 工程基础设施 | `bazel/` | 通用构建规则、工具链、第三方 overlay、补丁与静态门禁（项目无关命名） | — |
@@ -71,7 +71,7 @@ flowchart TB
 ### 2. 模块内语言目录规则（Level 1 → Level 2）
 
 - **模块命名（Level 1）**：使用 `kebab-case` 按真实能力或业务域命名；禁止建立 `compat/` 等无边界杂物抽屉。
-- **多语言模块必须按语言分目录**：模块同时包含 ≥ 2 种编程语言时，Level 2 必须使用完整小写标准语言名：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`（可选 `assets/` 存放纯静态资源）。禁用 `android/`、`native/`、`jvm/`、`rs/`、`rt/`、`extract/`、`codegen/`、`shim-device/` 等含混或缩写目录名。
+- **多语言模块必须按语言分目录**：模块同时包含 ≥ 2 种编程语言时，Level 2 必须使用完整小写标准语言名：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`、`ts/`（可选 `assets/` 存放纯静态资源）。禁用 `android/`、`native/`、`jvm/`、`rs/`、`rt/`、`extract/`、`codegen/`、`shim-device/` 等含混或缩写目录名。
 - **单语言模块不套多余 `<lang>/` 外壳**：仅有一种主语言的模块（如 `framework/decorfs/`、`framework/process/`、`bindings/oboe/`、`tools/erofs-packer/`）直接在模块根组织源码与子包，避免无意义的 `go/go` 或单文件 crate 嵌套。
 - **薄 FFI 胶水归主语言**：仅含 1–2 个为 `cgo`/`cxx`/`bindgen`/内联汇编服务的 `.c`/`.cc`/`.h`/`.S` 文件留在主语言目录下；只有包含独立 C/C++ 库实现时（如 `bindings/bluez/{cpp,rust}/`）才拆出 `cpp/` 或 `c/`。
 - **语言内部惯例与 Kotlin 源根**：语言目录内部按该语言原生惯例组织（Rust Cargo member、Go package、Kotlin 多子模块、Python `src/`）。全仓所有非 `.kts` 的 `.kt` 文件必须放在 `src/{main,test,androidTest}/kotlin/` 下，禁止 `src/*/java/**/*.kt` 或散落根目录。
@@ -93,9 +93,9 @@ flowchart TB
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
 | `app/` | Bazel 打包与审计 | 顶层分发打包中心：纯清单权限聚合（`feature_permissions`）、`BossService` FGS 聚合（`boss_fgs_manifest`）、Baseline/Startup Profile（`app/profiles/`）、7 模块 AAB / 7 Split APK / 单包 APK / `rosetta_android_test` 打包、产物导出与全矩阵审计门禁（保持 `//app:rosetta_*` 外部坐标稳定） |
-| `app/base/` | Kotlin（Compose / Hilt） | `base.apk` 壳层（零 6 扩展代码依赖）：唯一清单入口 `MainActivity`（经 `SplitComponentFactory` 按 `ActivityOverride` SPI 在装有 `split_display` 时直出 `DisplayDashboardActivity`，缺失时原生回落 `MainActivity`）、`MainStage`、仪表盘 WebView（`DashboardHost` + 通用 `DashboardBridgeExtension` SPI）、`DashboardStartupTasks`、统一权限弹窗、DataStore、静态资源/Haze AAR 与单测/仪器测试；核心框架不感知 Arcane |
-| `app/display/` | Kotlin（Compose / Hilt） | 打包进 `split_display` 的显示前端子包：提供 `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`（经 `hilt_feature_bridge` + `FeatureHiltBridge` 对接 `base` 的 `BaseSingletonBridge`/`BaseActivityBridge`）、`DisplayStageExtensionImpl`（`@Binds`）、`DisplayBridgeExtensionImpl`（实现 `DashboardBridgeExtension` SPI）、`DisplayPreferences`、转场状态机与悬浮 HUD |
-| `app/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
+| `app/base/` | Kotlin（Compose / Hilt）、TypeScript | `base.apk` 壳层（零 6 扩展代码依赖）：唯一清单入口 `MainActivity`（经 `SplitComponentFactory` 按 `ActivityOverride` SPI 在装有 `split_display` 时直出 `DisplayDashboardActivity`，缺失时原生回落 `MainActivity`）、`MainStage`、仪表盘 WebView（`DashboardHost` + `framework/grpcjsb` `GrpcJsbServer` 承载 `DashboardService` / `DashboardHostService` 与 `SplitGrpcJsbHandlerRegistry`、TypeScript `app/base/ts/` 编出 `assets/grpcjsb/shell_bridge.js`）、`DashboardStartupTasks`、统一权限弹窗、DataStore、静态资源/Haze AAR 与单测/仪器测试；核心框架不感知 Arcane |
+| `app/display/` | Kotlin（Compose / Hilt） | 打包进 `split_display` 的显示前端子包：提供 `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`（经 `hilt_feature_bridge` + `FeatureHiltBridge` 对接 `base` 的 `BaseSingletonBridge`/`BaseActivityBridge`）、`DisplayStageExtensionImpl`（`@Binds`）、`DisplayBridgeServiceImpl` + `DisplayGrpcServiceContributor`（实现 `GrpcJsbServiceContributor` SPI 暴露 `asl.dashboard.DisplayBridgeService`）、`DisplayPreferences`、转场状态机与悬浮 HUD |
+| `app/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，经只读 `frontend_overlay` 将 `framework/grpcjsb/ts` 与生成的 TS Proto 注入构建沙箱，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/artwork/` | SVG / PNG | App 启动图标、主题图标与自适应前景矢量源文件（构建期生成 Android 资源，不再驻留 `docs/`） |
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
 | `devtools/python/{common,cli}/` | Python | 开发者宿主工具：`common` 承载 `devtools/python/cli` 与 `tools/device` 复用的跨平台检测、ADB 与 HTTP/2 `CONNECT` 底座；`cli` 基于 `cosmo-python` + 根 `uv` Workspace 打包双架构纯 Python Fat APE（`docker` / `runsc` / `display`） |
@@ -111,6 +111,7 @@ flowchart TB
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由、单飞缓存与传递失效 |
 | `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖）提供 `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、`EmployeeHostBridge`、`TradeLaunchPolicy`、进程树、Room（`boss.db`）与 SPI 注册表 |
 | `framework/gobind/{go,kotlin}/` | Go、Kotlin | 跨语言 Go ↔ Kotlin 共享双端运行时：`kotlin` 提供全 APK 唯一的 `GoRuntime`（JNA 5-callback、单进程单 Go 库加载守卫）、8 槽有界无锁池 `GoCallFrame`、`GoBufferWriter`/`GoBufferReader` 与 `GoException`；`go`（`package gobindrt`）提供 LP64 C ABI 垫片、`sync.Pool` 帧池与原生字节序编解码 |
+| `framework/grpcjsb/{kotlin,ts}/` | Kotlin、TypeScript | 通用 WebView gRPC 桥接框架：基于 `contracts/proto/grpcjsb/frame.proto` 多路复用帧，TS 侧实现 `@protobuf-ts/runtime-rpc` 自定义 `GrpcJsbTransport`（全 4 种 gRPC 调用类型、Metadata、`AbortSignal` 与 `bootstrap.js`），Kotlin 侧实现纯公开 API `GrpcJsbServer : io.grpc.Server`、`SplitGrpcJsbHandlerRegistry`（`GrpcJsbServiceContributor` SPI）与三级自适应 `AndroidWebViewGrpcJsbBridge` |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主文件系统存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与 `internal/statx` API 29 回退），供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用 |
 | `framework/netstack/` | Go | 中立用户态虚拟网络库（零 gVisor 内核依赖）：`netring` 共享内存虚拟网卡环与 `gateway` 多网桥共享/沙箱 NAT 网关、DNS 与端口发布转发 |
 | `framework/ndk/` | Rust | `asl_ndk_compat`：收口 NDK API 29 `ASurfaceControl`/`EGL`/`GLES3`/`AHardwareBuffer` `bindgen` 绑定及运行期 `dlsym` 封装的超 API 29 与私有 NDK 符号（ADPF、`AHardwareBuffer_getNativeHandle` 等） |
@@ -118,7 +119,7 @@ flowchart TB
 | `framework/dbus/` | Rust | `asl_dbus`：点对点 D-Bus（`zbus 6.7.0`，无 `dbus-daemon`，支持 `AuthMode::External`/`Anonymous` 与 `SCM_RIGHTS` FD 传递）通用服务端底座 `P2pDbusServer`（重导出 `contracts/dbus` `errno` 映射） |
 | `bindings/bluez/{cpp,rust}/` | C++ / C、Rust | 上游 BlueZ 5.88 `LGPL-2.1-or-later` 7 份共享核心源码与自研 epoll/timerfd 反应堆编为独立 16 KB 对齐 `libbluez_shared.so`，含 `bluez_license_audit_test` 零 GPL-2.0+ 门禁与 `bindgen` 封装 `asl_bluez` |
 | `bindings/{adrenotools,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | Rust / C++ | 外部第三方原生库与 Jetpack Prefab 独立共享库编译、ELF 审计与 `bindgen`/`cxx` 绑定：`adrenotools`（4 `.so`）、`game-activity`（Jetpack 4.4.2 Prefab）、`libtpms`（`libcrypto.so` + `libtpms.so`）、`libyuv`（`libyuv.so`）、`mimalloc`（`libmimalloc.so`）、`oboe`（Oboe 1.11.2 `liboboe.so`）、`pulseaudio`（PulseAudio 17.0 / `libsndfile` / `speexdsp` 共 6 `.so`）、`zstd`（`libzstd.so`） |
-| `contracts/{proto,aidl,parcel,dbus,abi}/` | Protobuf、AIDL、Kotlin、Rust、Go | 全仓单一契约源：`proto/asl/{devtools,hosted}/` 与 `proto/gobind/ir.proto`、`aidl/executor/`（唯一 `IExecutor.aidl`）、`parcel/{process,hosted,display}/`（3 套纯跨进程 `Parcelable` IPC DTO）、`dbus/`（5 套 P2P D-Bus 接口与共享 `errno` 映射，自动内省生成 Go 客户端）、`abi/go/{hosted,netring}/` 与 `abi/rust/{input,kms,shim}/` |
+| `contracts/{proto,aidl,parcel,dbus,abi}/` | Protobuf、AIDL、Kotlin、Rust、Go | 全仓单一契约源：`proto/asl/{dashboard,devtools,hosted}/`、`proto/gobind/ir.proto` 与 `proto/grpcjsb/frame.proto`、`aidl/executor/`（唯一 `IExecutor.aidl`）、`parcel/{process,hosted,display}/`（3 套纯跨进程 `Parcelable` IPC DTO）、`dbus/`（5 套 P2P D-Bus 接口与共享 `errno` 映射，自动内省生成 Go 客户端）、`abi/go/{hosted,netring}/` 与 `abi/rust/{input,kms,shim}/` |
 
 ### 3. 运行时、客体载荷与工程基础设施（`runtime/`、`guest/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`）
 

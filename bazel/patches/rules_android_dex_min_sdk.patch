@@ -1,0 +1,121 @@
+diff -ruN a/rules/android_binary/attrs.bzl b/rules/android_binary/attrs.bzl
+--- a/rules/android_binary/attrs.bzl
++++ b/rules/android_binary/attrs.bzl
+@@ -20,6 +20,7 @@
+     _attrs = "attrs",
+ )
+ load("//rules:dex_desugar_aspect.bzl", "dex_desugar_aspect")
++load("//rules:min_sdk_version.bzl", _min_sdk_version = "min_sdk_version")
+ load(
+     "//rules:native_deps.bzl",
+     "split_config_aspect",
+@@ -254,6 +255,7 @@
+         _attrs.ANDROID_TOOLCHAIN_ATTRS,
+         _attrs.AUTOMATIC_EXEC_GROUPS_ENABLED,
+         _attrs.FLAGS_ATTRS,
++        _min_sdk_version.attrs,
+     ),
+     # TODO(b/167599192): don't override manifest attr to remove .xml file restriction.
+     manifest = attr.label(
+diff -ruN a/rules/android_binary/impl.bzl b/rules/android_binary/impl.bzl
+--- a/rules/android_binary/impl.bzl
++++ b/rules/android_binary/impl.bzl
+@@ -329,7 +329,7 @@
+             deps = _get_dex_desugar_aspect_deps(ctx),
+             dexopts = ctx.attr.dexopts,
+             runtime_jars = binary_runtime_jars,
+-            min_sdk_version = _min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version),
++            min_sdk_version = max(_min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version), _min_sdk_version.get(ctx)),
+             proguarded_jar = proguarded_jar,
+             library_jar = optimize_ctx.proguard_output.library_jar,
+             proguard_output_map = proguard_output_map,
+@@ -355,7 +355,7 @@
+             output = classes_dex_zip,
+             input = binary_jar,
+             dexopts = ctx.attr.dexopts,
+-            min_sdk_version = _min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version),
++            min_sdk_version = max(_min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version), _min_sdk_version.get(ctx)),
+             dexbuilder = get_android_sdk(ctx).dx,
+             toolchain_type = ANDROID_TOOLCHAIN_TYPE,
+         )
+@@ -368,7 +368,7 @@
+             bootclasspath_jar = utils.only(common.get_java_toolchain(ctx)[java_common.JavaToolchainInfo].bootclasspath.to_list()),
+             binary_jar = binary_jar,
+             build_customized_files = is_binary_optimized,
+-            min_sdk_version = _min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version),
++            min_sdk_version = max(_min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version), _min_sdk_version.get(ctx)),
+         )
+ 
+         if final_proguard_output_map:
+@@ -475,7 +475,7 @@
+                 output = desugared_jar,
+                 classpath = java_info.transitive_compile_time_jars,
+                 bootclasspath = java_toolchain[java_common.JavaToolchainInfo].bootclasspath.to_list(),
+-                min_sdk_version = _min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version),
++                min_sdk_version = max(_min_sdk_version.clamp(manifest_ctx.processed_min_sdk_version), _min_sdk_version.get(ctx)),
+                 desugar_exec = get_android_toolchain(ctx).desugar.files_to_run,
+                 desugared_lib_config = ctx.file._desugared_lib_config,
+                 toolchain_type = ANDROID_TOOLCHAIN_TYPE,
+diff -ruN a/rules/dex_desugar_aspect.bzl b/rules/dex_desugar_aspect.bzl
+--- a/rules/dex_desugar_aspect.bzl
++++ b/rules/dex_desugar_aspect.bzl
+@@ -90,7 +90,7 @@
+ 
+     incremental_dexing = getattr(ctx.rule.attr, "incremental_dexing", _tristate.auto)
+ 
+-    min_sdk_version = _min_sdk_version.DEX_DESUGAR
++    min_sdk_version = _min_sdk_version.get(ctx)
+ 
+     if incremental_dexing == _tristate.no:
+         return []
+diff -ruN a/rules/flags/configurations.bzl b/rules/flags/configurations.bzl
+--- a/rules/flags/configurations.bzl
++++ b/rules/flags/configurations.bzl
+@@ -14,7 +14,7 @@
+ """Configuration definitions."""
+ 
+ load("//rules:visibility.bzl", "PROJECT_VISIBILITY")
+-load("@bazel_skylib//rules:common_settings.bzl", "bool_setting", "int_setting")
++load("@bazel_skylib//rules:common_settings.bzl", "bool_setting", "int_flag")
+ 
+ visibility(PROJECT_VISIBILITY)
+ 
+@@ -32,11 +32,11 @@
+ def configurations(name = "configurations"):
+     # Configuration setting for propagating an android_binary's min_sdk_version to its transitive
+     # dependencies.
+-    int_setting(
++    int_flag(
+         name = "min_sdk_version",
+         build_setting_default = 0,
+         scope = "target",
+-        visibility = _CONFIG_VISIBILITY,
++        visibility = ["//visibility:public"],
+     )
+ 
+     # For Android builds that will run on a non-Android host (primarily Linux).
+diff -ruN a/rules/min_sdk_version.bzl b/rules/min_sdk_version.bzl
+--- a/rules/min_sdk_version.bzl
++++ b/rules/min_sdk_version.bzl
+@@ -44,17 +44,14 @@
+     #         return clamped
+     #     clamped = m
+     # return clamped
+-    return 0
++    return max(min_sdk_version, _DEPOT_FLOOR) if min_sdk_version else _DEPOT_FLOOR
+ 
+ def _get(ctx):  # @unused
+     # This is the case when an android_binary target does not set a value explicitly.
+     # The configuration value defaults to 0
+     # So in this case we use the depot floor.
+-    # TODO(asinclair): Uncomment this once android_binary is Starlarkified and the order of the
+-    # Android Platforms Transition and Feature Flags transition is swapped.
+-    # if not ctx.attr._min_sdk_version[BuildSettingInfo].value:
+-    #     return _DEPOT_FLOOR
+-    # return ctx.attr._min_sdk_version[BuildSettingInfo].value
+-    return _DEPOT_FLOOR
++    if not ctx.attr._min_sdk_version[BuildSettingInfo].value:
++        return _DEPOT_FLOOR
++    return ctx.attr._min_sdk_version[BuildSettingInfo].value
+ 
+ min_sdk_version = struct(

@@ -32,6 +32,7 @@ bazelIde.configure {
         "//framework/binder/ksp:ksp",
         "//framework/foundation/kotlin:android_test_lib",
         "//framework/gobind/kotlin:unit_tests_lib",
+        "//framework/grpcjsb/kotlin:unit_tests_lib",
         "//framework/hilt:unit_tests_lib",
         "//framework/startup/ksp:ksp",
         "//framework/startup/ksp:startup_task_processor_test",

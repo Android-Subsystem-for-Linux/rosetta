@@ -1,0 +1,103 @@
+load("@rules_android//android:rules.bzl", "android_library")
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:jvm_proto.bzl", "jvm_grpc_kotlin_proto_library")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "bootstrap_asset_file",
+    srcs = ["//framework/grpcjsb/ts:bootstrap_js"],
+    outs = ["generated_assets/grpcjsb/bootstrap.js"],
+    cmd = "cp $< $@",
+    visibility = ["//visibility:private"],
+)
+
+android_library(
+    name = "bootstrap_asset",
+    assets = [":bootstrap_asset_file"],
+    assets_dir = "generated_assets",
+    custom_package = "com.github.asl.grpcjsb.assets",
+    visibility = ["//visibility:private"],
+)
+
+kt_android_module(
+    name = "grpcjsb",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.grpcjsb",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    exports = [
+        ":bootstrap_asset",
+        "//contracts/proto:grpcjsb_jvm",
+        "@android_maven//:io_grpc_grpc_api",
+        "@android_maven//:io_grpc_grpc_kotlin_stub",
+        "@android_maven//:io_grpc_grpc_protobuf",
+        "@android_maven//:io_grpc_grpc_stub",
+    ],
+    deps = [
+        "//contracts/proto:grpcjsb_jvm",
+        "//framework/foundation/kotlin",
+        "@android_maven//:androidx_core_core_ktx",
+        "@android_maven//:androidx_webkit_webkit",
+        "@android_maven//:com_google_protobuf_protobuf_java",
+        "@android_maven//:io_grpc_grpc_api",
+        "@android_maven//:io_grpc_grpc_kotlin_stub",
+        "@android_maven//:io_grpc_grpc_protobuf",
+        "@android_maven//:io_grpc_grpc_stub",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+jvm_grpc_kotlin_proto_library(
+    name = "echo_test_jvm",
+    testonly = True,
+    srcs = ["//framework/grpcjsb/ts:test/echo.proto"],
+    import_root = "framework/grpcjsb/ts/test",
+    visibility = ["//visibility:private"],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":grpcjsb"],
+    deps = [
+        ":echo_test_jvm",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/proto:grpcjsb_jvm",
+        "//framework/foundation/kotlin",
+        "@android_maven//:com_google_protobuf_protobuf_java",
+        "@android_maven//:io_grpc_grpc_api",
+        "@android_maven//:io_grpc_grpc_kotlin_stub",
+        "@android_maven//:io_grpc_grpc_protobuf",
+        "@android_maven//:io_grpc_grpc_stub",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+java_test(
+    name = "grpcjsb_server_test",
+    test_class = "com.github.asl.grpcjsb.GrpcJsbServerTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
+)
+
+alias(
+    name = "kotlin",
+    actual = ":grpcjsb",
+)

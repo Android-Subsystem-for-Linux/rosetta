@@ -1,8 +1,21 @@
 load("//bazel/rules:oci_image.bzl", "oci_image")
 load("//tools/webview-compat:rules.bzl", "webview_compat_dist")
+load(":overlay.bzl", "frontend_overlay_dir")
 load(":rules.bzl", "arcane_image")
 
 package(default_visibility = ["//visibility:public"])
+
+frontend_overlay_dir(
+    name = "grpcjsb_overlay",
+    srcs = ["//framework/grpcjsb/ts:srcs"],
+    gen_prefix = "frontend/src/lib/grpcjsb/gen",
+    proto_dirs = [
+        "//contracts/proto:dashboard_display_ts",
+        "//contracts/proto:dashboard_ts",
+        "//contracts/proto:grpcjsb_ts",
+    ],
+    src_prefix = "frontend/src/lib/grpcjsb/src",
+)
 
 webview_compat_dist(
     name = "ui_dist",

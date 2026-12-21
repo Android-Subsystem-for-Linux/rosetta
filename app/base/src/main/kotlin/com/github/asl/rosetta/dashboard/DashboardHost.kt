@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
+import com.github.asl.dashboard.proto.ViewportUpdate
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.di.ProcessScope
 import com.github.asl.startup.StartupEngine
@@ -30,10 +31,6 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 
 /**
@@ -80,15 +77,12 @@ class DashboardHost @Inject constructor(
         val systemDark: Boolean = false,
         val fontScale: Float = DEFAULT_FONT_SCALE,
     ) {
-        fun toMessage(): JsonObject = buildJsonObject {
-            put("type", "viewport")
-            putJsonObject("properties") {
-                for ((key, value) in insets + hinge) put(key, value)
-                put("--rosetta-font-scale", String.format(Locale.US, "%.3f", fontScale))
-            }
-            put("posture", posture)
-            put("systemDark", systemDark)
-        }
+        fun toProto(): ViewportUpdate = ViewportUpdate.newBuilder()
+            .putAllCssProperties(insets + hinge)
+            .putCssProperties("--rosetta-font-scale", String.format(Locale.US, "%.3f", fontScale))
+            .setPosture(posture)
+            .setSystemDark(systemDark)
+            .build()
     }
 
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -132,7 +126,7 @@ class DashboardHost @Inject constructor(
     init {
         mainScope.launch {
             _viewportState.drop(1).collect { viewport ->
-                bridge?.post(viewport.toMessage())
+                bridge?.sendViewport(viewport.toProto())
             }
         }
     }
@@ -180,10 +174,10 @@ class DashboardHost @Inject constructor(
         bridge?.close()
         val nextBridge = DashboardBridge(
             applicationContext = applicationContext,
-            parentScope = mainScope,
             session = session,
             viewportSize = browser::viewportSize,
-            viewport = { _viewportState.value.toMessage() },
+            postVisualState = browser::postVisualStateCallback,
+            viewport = { _viewportState.value.toProto() },
             onScheme = ::onPageScheme,
             onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,

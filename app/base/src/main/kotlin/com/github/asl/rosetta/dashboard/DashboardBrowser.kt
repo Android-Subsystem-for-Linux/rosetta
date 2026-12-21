@@ -20,7 +20,6 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.accessibility.AccessibilityEvent
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -35,15 +34,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.createBitmap
-import androidx.core.net.toUri
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import androidx.webkit.JavaScriptReplyProxy
-import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.github.asl.grpcjsb.AndroidWebViewGrpcJsbBridge
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.ui.theme.RosettaTheme
@@ -54,7 +51,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 
 /**
@@ -158,16 +154,19 @@ class DashboardBrowser(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val supportsDocumentStartScript =
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-    private val script by lazy {
-        appContext.assets.open(SCRIPT_ASSET).bufferedReader().use { it.readText() }
+    private val shellScript by lazy {
+        appContext.assets.open(SHELL_SCRIPT_ASSET).bufferedReader().use { it.readText() }
     }
-    private val documentInjector = DashboardDocumentInjector(cookieManager, httpClient) { script }
+    private val documentInjector = DashboardDocumentInjector(cookieManager, httpClient) {
+        "${grpcBridge?.bootstrapScript.orEmpty()}\n$shellScript"
+    }
     private val pauseApplier = PauseApplier()
 
     private var host: ActivityHost? = null
     private var view: WebView? = null
     private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
+    private var grpcBridge: AndroidWebViewGrpcJsbBridge? = null
     private var state: Bundle? = null
     private var stateDirty = false
     private var lastUrl: String? = null
@@ -328,6 +327,16 @@ class DashboardBrowser(
 
     fun viewportSize(): IntSize = view?.let { IntSize(it.width, it.height) } ?: IntSize.Zero
 
+    fun postVisualStateCallback(onComplete: () -> Unit) {
+        val current = view ?: return
+        current.postVisualStateCallback(
+            0,
+            object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) = onComplete()
+            },
+        )
+    }
+
     /** Waits until Chromium commits and activates a compositor frame for the attached [WebView]. */
     suspend fun awaitVisualStateReady(timeoutMs: Long) {
         val current = view ?: return
@@ -405,6 +414,7 @@ class DashboardBrowser(
         onBackStack(false)
         val current = if (freshSession) replaceView() else (view ?: replaceView())
         bridge = page
+        grpcBridge?.setServer(page.server)
         stage = Stage.Loading
         current.loadUrl(url)
     }
@@ -471,22 +481,24 @@ class DashboardBrowser(
 
     private fun installBridge(target: WebView) {
         val origins = setOf(ArcaneBootstrap.ARCANE_ORIGIN)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(target, BRIDGE_NAME, origins, ::onWebMessage)
-        } else {
-            val channel = LegacyChannel(target)
-            target.addJavascriptInterface(
-                LegacyBridgeInterface(target, channel),
-                LEGACY_BRIDGE_NAME,
-            )
-        }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(target, script, origins)
+        val attached = AndroidWebViewGrpcJsbBridge.attach(
+            webView = target,
+            allowedOrigins = origins,
+            originMatcher = ArcaneBootstrap::isSameOrigin,
+            server = bridge?.server,
+        )
+        grpcBridge = attached
+        if (attached.supportsDocumentStartScript &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) {
+            WebViewCompat.addDocumentStartJavaScript(target, shellScript, origins)
         }
     }
 
     private fun discardView() {
         cancelPendingStateSave()
+        grpcBridge?.close()
+        grpcBridge = null
         val old = view ?: return
         view = null
         viewContext?.baseContext = appContext
@@ -546,16 +558,10 @@ class DashboardBrowser(
         }
     }
 
-    private fun onWebMessage(
-        from: WebView,
-        message: WebMessageCompat,
-        sourceOrigin: Uri,
-        isMainFrame: Boolean,
-        reply: JavaScriptReplyProxy,
-    ) {
-        if (from !== view || !isMainFrame || !ArcaneBootstrap.isSameOrigin(sourceOrigin)) return
-        val raw = message.data ?: return
-        bridge?.onMessage(from, raw, DashboardBridge.HostChannel(reply::postMessage))
+    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+        if (view === this.view) {
+            grpcBridge?.resetConnection()
+        }
     }
 
     override fun shouldInterceptRequest(
@@ -760,42 +766,9 @@ class DashboardBrowser(
         flushPendingStateSave()
     }
 
-    private inner class LegacyChannel(private val owner: WebView) : DashboardBridge.HostChannel {
-        override fun postMessage(message: String) {
-            if (owner !== view) return
-            val encoded = Json.encodeToString(message)
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029")
-            owner.evaluateJavascript(
-                "window.__rosettaDeliver && window.__rosettaDeliver($encoded)",
-                null,
-            )
-        }
-    }
-
-    private inner class LegacyBridgeInterface(
-        private val owner: WebView,
-        private val channel: DashboardBridge.HostChannel,
-    ) {
-        @JavascriptInterface
-        fun postMessage(data: String) {
-            mainHandler.post {
-                if (owner !== view) return@post
-                val currentUrl = owner.url ?: return@post
-                if (!ArcaneBootstrap.isSameOrigin(currentUrl.toUri())) {
-                    Log.w(TAG, "Rejected legacy bridge message from $currentUrl")
-                    return@post
-                }
-                bridge?.onMessage(owner, data, channel)
-            }
-        }
-    }
-
     private companion object {
         const val TAG = "DashboardBrowser"
-        const val BRIDGE_NAME = "rosettaBridge"
-        const val LEGACY_BRIDGE_NAME = "__rosettaNative"
-        const val SCRIPT_ASSET = "bridge.js"
+        const val SHELL_SCRIPT_ASSET = "grpcjsb/shell_bridge.js"
         const val FONT_URL_PREFIX = "/__rosetta_fonts/"
         const val FONT_ASSET_DIR = "fonts/harmonyos-sans"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L

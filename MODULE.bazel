@@ -41,7 +41,10 @@ bazel_dep(name = "rules_android", version = "0.8.3")
 single_version_override(
     module_name = "rules_android",
     patch_strip = 1,
-    patches = ["//bazel/patches:rules_android_bootclasspath.patch"],
+    patches = [
+        "//bazel/patches:rules_android_bootclasspath.patch",
+        "//bazel/patches:rules_android_dex_min_sdk.patch",
+    ],
     version = "0.8.3",
 )
 
@@ -1036,7 +1039,10 @@ pnpm.store(
     lockfile = "//:pnpm-lock.yaml",
     package_json = "//:package.json",
     workspace = "//:pnpm-workspace.yaml",
-    workspace_packages = ["//tools/webview-compat:package.json"],
+    workspace_packages = [
+        "//tools/ts-proto:package.json",
+        "//tools/webview-compat:package.json",
+    ],
 )
 use_repo(
     pnpm,

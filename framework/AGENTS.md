@@ -1,6 +1,6 @@
 # framework 模块约定
 
-本文件覆盖 `framework/` 下的跨语言与跨领域通用基础框架（`framework/foundation/{go,kotlin,rust/{core,jvm}}/`、`framework/binder/`、`framework/hilt/`、`framework/startup/`、`framework/process/`、`framework/gobind/{go,kotlin}/`、`framework/decorfs/`、`framework/netstack/`、`framework/dbus/`、`framework/media/`、`framework/ndk/`），与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。外部第三方原生库封装见 [bindings/AGENTS.md](../bindings/AGENTS.md)，核心执行运行时见 [runtime/core/AGENTS.md](../runtime/core/AGENTS.md)。
+本文件覆盖 `framework/` 下的跨语言与跨领域通用基础框架（`framework/foundation/{go,kotlin,rust/{core,jvm}}/`、`framework/binder/`、`framework/hilt/`、`framework/startup/`、`framework/process/`、`framework/gobind/{go,kotlin}/`、`framework/grpcjsb/{kotlin,ts}/`、`framework/decorfs/`、`framework/netstack/`、`framework/dbus/`、`framework/media/`、`framework/ndk/`），与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。外部第三方原生库封装见 [bindings/AGENTS.md](../bindings/AGENTS.md)，核心执行运行时见 [runtime/core/AGENTS.md](../runtime/core/AGENTS.md)。
 
 ## 模块边界与单向依赖
 
@@ -27,6 +27,12 @@
 - 全 APK 共享唯一的 `//framework/gobind/kotlin` 纯 Kotlin JNA 运行时（`GoRuntime`、8 槽有界无锁池 `GoCallFrame`、原生字节序 `GoBufferWriter`/`GoBufferReader`、`GoException`，复用锁定 JNA `5.19.1`，提供单进程单 Go 库加载守卫 `GoRuntime.load` 并委托 `//framework/foundation/kotlin` `SystemCleaner` 回收原生句柄）与 `//framework/gobind/go`（`package gobindrt`，`sync.Pool` 帧池、`binary.NativeEndian` 编解码与 LP64 零隐性 cgo 原语）。
 - 经 `//bazel/rules:gobind.bzl` 双 Action 管线与 `//tools/gobind/{go,kotlin}` 将各 Go 工种按纯 C ABI（零 `<jni.h>`）编译为独立 `.so`（受 Go `c-shared` 单进程单运行时约束，单进程终生只加载一个 Go 工种 `.so`；业务 `.so` 经 `init_deps = ["//framework/foundation/go/logcat/stdioinit"]` 重定向 stdout/stderr 与标准 `log` 至 logcat `GoLog`）。
 - 导出面使用显式指令（`//gobind:export`、`//gobind:object`、`//gobind:record`、`//gobind:direct <param>`），以 `ctx context.Context` 原生表达双向可取消 `suspend` 协程；≤ 4080 B 变长载荷经 `GoCallFrame` 原地写回（零 `C.malloc`），Kotlin → Go 的 `[]byte` 在 Go 入口同步拷贝进 Go 堆，空切片严格映射为非空 `ByteArray(0)`；双向协程均遵守无条件入场契约（Go 调用 Kotlin 前先查 `ctx.Err()`，一旦调用即保证 Kotlin `CoroutineStart.UNDISPATCHED` 前段完成 `adoptFd` 与 `try/finally` 闭环），无 `error` 返回值的同步 Kotlin 回调抛异常时在 Go 侧显式 `panic` 传播，取消竞态下 Go 侧优先保留成功返回值防 FD/句柄泄漏。
+
+## WebView gRPC 桥接框架（`framework/grpcjsb/{kotlin,ts}`）
+
+- 以 `contracts/proto/grpcjsb/frame.proto` 定义多路复用 `ClientFrame` / `ServerFrame` 线协议，让 WebView 内 TS/JS 与 Android Kotlin 之间直接按标准 Protobuf `service` + `message` 强类型通信（零业务 JSON 包装），完整支持 Unary、Server Streaming、Client Streaming、Bidirectional Streaming、ASCII/`-bin` Metadata、错误状态码与双向取消。
+- **TypeScript 端（`framework/grpcjsb/ts`）**：基于 `@protobuf-ts/runtime-rpc` 实现自定义 `GrpcJsbTransport : RpcTransport` 与共享多路复用器 `GrpcJsbHub`（由 `bootstrap_js` 打包为 `chrome74` IIFE 并随 `framework/grpcjsb/kotlin` 导出至 APK `assets/grpcjsb/bootstrap.js`），支持 `AbortSignal` 与超时取消。
+- **Kotlin 端（`framework/grpcjsb/kotlin`，包 `com.github.asl.grpcjsb`）**：100% 基于公开 `io.grpc` API 实现 `GrpcJsbServer : io.grpc.Server` 与按流串行化/需求背压的 `GrpcJsbServerCall : io.grpc.ServerCall`（直接托管 `jvm_grpc_kotlin_proto_library` 生成的 `CoroutineImplBase` 服务与 `ServerInterceptor`），提供 `SplitGrpcJsbHandlerRegistry` + `GrpcJsbServiceContributor` SPI（由 `SplitServiceCache` 驱动 Split APK 热发现）与三级自适应 `AndroidWebViewGrpcJsbBridge`（WebView ≥ 116 走 `WEB_MESSAGE_LISTENER` + `ArrayBuffer` 零 Base64；82–115 走 `WEB_MESSAGE_LISTENER` Base64；74–81 降级为同源校验的 `@JavascriptInterface` + `evaluateJavascript` Base64）。
 
 ## 存储与网络底座（`framework/{decorfs,netstack}`）
 

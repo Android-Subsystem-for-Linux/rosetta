@@ -29,8 +29,6 @@ _LIB_RES = glob(
     exclude = ["src/main/res/mipmap-anydpi/**"],
 )
 
-_STATIC_ASSETS = glob(["src/main/assets/**"])
-
 # haze-*-android are pinned as @aar artifacts so Gradle omits their JetBrains Compose Multiplatform
 # redirect POM deps; declare their AndroidX/Compose deps here for Bazel's per-AAR desugaring.
 aar_import(
@@ -110,9 +108,11 @@ _APP_BASE_CODE_DEPS = [
     ":haze_blur_android",
     "//contracts/parcel/hosted",
     "//contracts/parcel/process",
+    "//contracts/proto:dashboard_jvm",
     "//devtools/kotlin",
     "//framework/binder/runtime",
     "//framework/foundation/kotlin",
+    "//framework/grpcjsb/kotlin",
     "//framework/hilt",
     "//framework/process/runtime",
     "//framework/startup/hilt",
@@ -154,10 +154,17 @@ filegroup(
     visibility = ["//app:__pkg__"],
 )
 
+genrule(
+    name = "shell_bridge_asset_file",
+    srcs = ["//app/base/ts:shell_bridge_js"],
+    outs = ["generated_assets/grpcjsb/shell_bridge.js"],
+    cmd = "cp $< $@",
+)
+
 android_library(
     name = "app_assets",
-    assets = _STATIC_ASSETS,
-    assets_dir = "src/main/assets",
+    assets = [":shell_bridge_asset_file"],
+    assets_dir = "generated_assets",
     custom_package = "com.github.asl.rosetta.assets",
 )
 

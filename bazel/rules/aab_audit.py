@@ -263,7 +263,12 @@ def audit_aab(
 
         for entry in args.required_nonempty_entry:
             prefix = entry.split("/", 1)[0] if "/" in entry else ""
-            aab_entry = entry if prefix in known_module_set else f"base/root/{entry}"
+            if prefix in known_module_set:
+                aab_entry = entry
+            elif prefix in ("assets", "lib", "res"):
+                aab_entry = f"base/{entry}"
+            else:
+                aab_entry = f"base/root/{entry}"
             if aab_entry not in infos:
                 sys.exit(f"AAB missing required entry: {aab_entry}")
             if not zf.read(aab_entry).strip():

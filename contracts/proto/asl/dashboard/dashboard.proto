@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+package asl.dashboard;
+
+import "google/protobuf/empty.proto";
+
+option java_multiple_files = true;
+option java_package = "com.github.asl.dashboard.proto";
+
+enum FirstPageKind {
+  FIRST_PAGE_KIND_UNSPECIFIED = 0;
+  FIRST_PAGE_KIND_CONTAINERS = 1;
+  FIRST_PAGE_KIND_PROMPT = 2;
+  FIRST_PAGE_KIND_ERROR = 3;
+}
+
+message FirstPageReport {
+  FirstPageKind kind = 1;
+  string detail = 2;
+}
+
+message EngineStatus {
+  bool running = 1;
+  string socket_path = 2;
+  string docker_version = 3;
+  string api_version = 4;
+  string os = 5;
+  string arch = 6;
+  int32 containers_running = 7;
+  int32 containers_paused = 8;
+  int32 containers_stopped = 9;
+  int32 images = 10;
+}
+
+message ConfigPayload {
+  string config_json = 1;
+}
+
+message ProbeRegistryRequest {
+  string target = 1;
+}
+
+message ProbeRegistryResponse {
+  string result_json = 1;
+}
+
+message OpenDisplayRequest {
+  string container_id = 1;
+  string container_name = 2;
+  bool dark = 3;
+  bool oled = 4;
+}
+
+message ViewportUpdate {
+  map<string, string> css_properties = 1;
+  string posture = 2;
+  bool system_dark = 3;
+}
+
+message HostCommand {
+  oneof kind {
+    ViewportUpdate viewport = 1;
+    google.protobuf.Empty measure = 2;
+    google.protobuf.Empty focus_title = 3;
+    google.protobuf.Empty dismiss_overlay = 4;
+  }
+}
+
+message RectBox {
+  float left = 1;
+  float top = 2;
+  float right = 3;
+  float bottom = 4;
+}
+
+message TitleMeasurement {
+  string text = 1;
+  RectBox box = 2;
+}
+
+message NavMeasurement {
+  RectBox box = 1;
+  float radius = 2;
+}
+
+message FrameMeasurement {
+  float width = 1;
+  string window_class = 2;
+  TitleMeasurement title = 3;
+  NavMeasurement nav = 4;
+  bool dark = 5;
+  bool oled = 6;
+  bool reduce_motion = 7;
+}
+
+message SchemeState {
+  bool dark = 1;
+  bool oled = 2;
+}
+
+message OverlayState {
+  bool open = 1;
+}
+
+message DownloadRequest {
+  string name = 1;
+  bytes data = 2;
+}
+
+service DashboardService {
+  rpc GetStatus(google.protobuf.Empty) returns (EngineStatus);
+  rpc ReadConfig(google.protobuf.Empty) returns (ConfigPayload);
+  rpc UpdateConfig(ConfigPayload) returns (google.protobuf.Empty);
+  rpc ProbeRegistry(ProbeRegistryRequest) returns (ProbeRegistryResponse);
+  rpc OpenDisplay(OpenDisplayRequest) returns (google.protobuf.Empty);
+  rpc OpenPermissions(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc ReportFirstPage(FirstPageReport) returns (google.protobuf.Empty);
+}
+
+service DashboardHostService {
+  rpc WatchCommands(google.protobuf.Empty) returns (stream HostCommand);
+  rpc ReportFrame(FrameMeasurement) returns (google.protobuf.Empty);
+  rpc ReportScheme(SchemeState) returns (google.protobuf.Empty);
+  rpc ReportOverlay(OverlayState) returns (google.protobuf.Empty);
+  rpc SaveDownload(DownloadRequest) returns (google.protobuf.Empty);
+}
