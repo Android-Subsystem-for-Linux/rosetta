@@ -477,3 +477,43 @@ fn gatt_server_and_client_work_over_high_fd_seqpacket_with_sparse_handles() {
 
     reactor.stop();
 }
+
+#[test]
+fn att_unregister_closes_fd_and_concurrent_post_stop_races_cleanly() {
+    // Repeatedly create and destroy `bt_att` handles outside `dispatch_io` (where `g_ios` holds
+    // the sole `shared_ptr<io>`) and race `post()` against `stop()` across multiple threads.
+    for _ in 0..8 {
+        let (mut reactor, poster) = BluezReactor::start().expect("start reactor");
+
+        let (raw_a, raw_b) = seqpacket_pair();
+        poster
+            .call_sync(move || {
+                // SAFETY: Executing on `asl-bt-reactor` with owned `raw_a`.
+                unsafe {
+                    let att = sys::bt_att_new(raw_a, true);
+                    assert!(!att.is_null());
+                    sys::bt_att_set_close_on_unref(att, true);
+                    sys::bt_att_unref(att);
+                }
+            })
+            .expect("create and destroy bt_att on reactor");
+
+        // Verify `raw_a` was closed during `io_unregister` (peer `raw_b` observes EOF).
+        let mut buf = [0u8; 8];
+        // SAFETY: `raw_b` is a valid non-blocking socket FD.
+        let r = unsafe { libc::recv(raw_b, buf.as_mut_ptr().cast(), buf.len(), 0) };
+        assert_eq!(r, 0, "expected peer EOF after bt_att_unref closed raw_a");
+        // SAFETY: Closing remaining test socket FD.
+        unsafe { libc::close(raw_b) };
+
+        let spammer = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if poster.post(|| {}).is_err() {
+                    break;
+                }
+            }
+        });
+        reactor.stop();
+        spammer.join().expect("join spammer");
+    }
+}

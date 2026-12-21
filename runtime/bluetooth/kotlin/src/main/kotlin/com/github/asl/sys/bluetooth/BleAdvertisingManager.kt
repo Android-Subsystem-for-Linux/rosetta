@@ -42,10 +42,11 @@ internal class BleAdvertisingManager(
         }
 
         advCallbacks.remove(key)?.let { stopSet(advertiser, it) }
+        val isScannable = params.scannable || params.connectable
         val advParams = AdvertisingSetParameters.Builder()
             .setLegacyMode(true)
             .setConnectable(params.connectable)
-            .setScannable(params.scannable || params.connectable)
+            .setScannable(isScannable)
             .setInterval(AdvertisingSetParameters.INTERVAL_MEDIUM)
             .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
             .build()
@@ -66,7 +67,12 @@ internal class BleAdvertisingManager(
             advertiser.startAdvertisingSet(
                 advParams,
                 toAdvertiseData(params.advData),
-                toAdvertiseData(params.scanRspData),
+                selectScanResponse(
+                    connectable = params.connectable,
+                    scannable = params.scannable,
+                    scanRspData = params.scanRspData,
+                    builder = ::toAdvertiseData,
+                ),
                 null,
                 null,
                 durationTicks,
@@ -77,6 +83,9 @@ internal class BleAdvertisingManager(
             true
         } catch (error: SecurityException) {
             Log.w(BluetoothTrade.TAG, "BLE advertising denied by Android", error)
+            false
+        } catch (error: IllegalArgumentException) {
+            Log.w(BluetoothTrade.TAG, "BLE advertising rejected by Android", error)
             false
         }
     }
@@ -110,10 +119,22 @@ internal class BleAdvertisingManager(
         runCatching { advertiser.stopAdvertisingSet(callback) }.onFailure {}
     }
 
-    private companion object {
-        const val MAX_DURATION_TICKS = 65_535
+    internal companion object {
+        private const val MAX_DURATION_TICKS = 65_535
 
-        fun toAdvertiseData(src: NativeAdvertiseData): AdvertiseData {
+        /**
+         * Returns `null` when advertising is non-scannable because Android's
+         * `BluetoothLeAdvertiser.startAdvertisingSet` throws `IllegalArgumentException` if a
+         * non-null `scanResponse` is supplied for non-scannable parameters.
+         */
+        fun <T> selectScanResponse(
+            connectable: Boolean,
+            scannable: Boolean,
+            scanRspData: NativeAdvertiseData,
+            builder: (NativeAdvertiseData) -> T,
+        ): T? = if (scannable || connectable) builder(scanRspData) else null
+
+        private fun toAdvertiseData(src: NativeAdvertiseData): AdvertiseData {
             val builder = AdvertiseData.Builder()
                 .setIncludeDeviceName(src.includeDeviceName)
                 .setIncludeTxPowerLevel(src.includeTxPower)

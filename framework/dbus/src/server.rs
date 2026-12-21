@@ -174,14 +174,17 @@ impl Drop for P2pDbusServer {
     }
 }
 
-fn is_transient_accept_error(err: &io::Error) -> bool {
+pub(crate) fn is_transient_accept_error(err: &io::Error) -> bool {
     matches!(
         err.kind(),
         io::ErrorKind::Interrupted
             | io::ErrorKind::WouldBlock
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::ConnectionReset
-    ) || matches!(err.raw_os_error(), Some(12 | 23 | 24 | 105))
+    ) || matches!(
+        err.raw_os_error(),
+        Some(libc::ENOMEM | libc::ENFILE | libc::EMFILE | libc::ENOBUFS)
+    )
 }
 
 async fn accept_loop<H: ClientHandler>(

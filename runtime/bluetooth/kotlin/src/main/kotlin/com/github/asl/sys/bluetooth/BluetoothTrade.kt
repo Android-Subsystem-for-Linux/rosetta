@@ -253,7 +253,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         }
 
         override fun closeListener(sessionId: String, listenerId: ULong) {
-            streamBridge?.closeListener(listenerId)
+            streamBridge?.closeListener(sessionId, listenerId)
         }
 
         override suspend fun acceptStream(
@@ -368,21 +368,24 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         var sessionRef: NativeBluetoothSession? = null
         val idleFlag = AtomicBoolean(true)
 
+        var scanArbiterRef: ScanArbiter? = null
         val monitor = AdapterMonitor(
             context = applicationContext,
             onAdapterChanged = { info -> sessionRef?.pushAdapterChanged(info) },
-            onDeviceFound = { dev -> sessionRef?.pushDeviceFound("", dev) },
+            onDeviceFound = { dev -> scanArbiterRef?.onClassicDeviceFound(dev) },
             onBondChanged = { addr, addrType, bonded ->
                 sessionRef?.pushBondChanged(addr, addrType, bonded)
             },
+            onDiscoveryFinished = { scanArbiterRef?.onClassicDiscoveryFinished() },
         )
         val scanArbiter = ScanArbiter(
             driver = ScanArbiter.AndroidDriver(applicationContext) { monitor.adapter },
             onDeviceFound = { sid, dev -> sessionRef?.pushDeviceFound(sid, dev) },
-            onDiscoveryChanged = { active, mask ->
-                sessionRef?.pushDiscoveryChanged("", active, mask.toUInt())
+            onDiscoveryChanged = { sid, active, mask ->
+                sessionRef?.pushDiscoveryChanged(sid, active, mask.toUInt())
             },
         )
+        scanArbiterRef = scanArbiter
         val gattClient = GattClientManager(
             context = applicationContext,
             adapterProvider = { monitor.adapter },

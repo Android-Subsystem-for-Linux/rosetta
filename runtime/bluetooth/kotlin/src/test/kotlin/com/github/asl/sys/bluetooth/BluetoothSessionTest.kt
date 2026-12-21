@@ -15,7 +15,10 @@ class BluetoothSessionTest {
         var leStarts = 0
         var leStops = 0
 
-        override fun startLeScan(onResult: (NativeDeviceFound) -> Unit): Boolean {
+        override fun startLeScan(
+            onResult: (NativeDeviceFound) -> Unit,
+            onFailed: (errorCode: Int) -> Unit,
+        ): Boolean {
             leStarts++
             return true
         }
@@ -32,12 +35,14 @@ class BluetoothSessionTest {
     @Test
     fun hostBridgeDelegatesOperationsAndReleasesSessionLeases() = runTest {
         val driver = CountingDriver()
-        val discoveryEvents = mutableListOf<Pair<Boolean, Int>>()
+        val discoveryEvents = mutableListOf<Triple<String, Boolean, Int>>()
         val closedSessions = mutableListOf<String>()
         val arbiter = ScanArbiter(
             driver = driver,
             onDeviceFound = { _, _ -> },
-            onDiscoveryChanged = { active, mask -> discoveryEvents.add(active to mask) },
+            onDiscoveryChanged = { sid, active, mask ->
+                discoveryEvents.add(Triple(sid, active, mask))
+            },
         )
         val gattPeripheral = GattPeripheralManager(
             backend = object : GattPeripheralManager.Backend {
@@ -81,7 +86,10 @@ class BluetoothSessionTest {
         host.setDiscovery("container-1", true, ScanArbiter.MASK_LE_ALL.toUInt())
         assertEquals(1, driver.leStarts)
         assertEquals(1, arbiter.activeLeaseCount())
-        assertEquals(listOf(true to ScanArbiter.MASK_LE_ALL), discoveryEvents)
+        assertEquals(
+            listOf(Triple("container-1", true, ScanArbiter.MASK_LE_ALL)),
+            discoveryEvents,
+        )
 
         val uuids = host.fetchUuids(
             sessionId = "container-1",

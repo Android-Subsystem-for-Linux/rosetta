@@ -70,6 +70,7 @@ pub enum SessionError {
 pub struct TpmServer {
     stop_tx: watch::Sender<bool>,
     closed: AtomicBool,
+    in_flight_cmd: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -84,11 +85,13 @@ impl TpmServer {
         let socket_path = socket_path.into();
         let (stop_tx, stop_rx) = watch::channel(false);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), SessionError>>(1);
+        let in_flight_cmd = Arc::new(AtomicBool::new(false));
+        let worker_in_flight = Arc::clone(&in_flight_cmd);
 
         let handle = thread::Builder::new()
             .name("asl-tpm".into())
             .spawn(move || {
-                run_worker(socket_path, backend, stop_rx, ready_tx);
+                run_worker(socket_path, backend, worker_in_flight, stop_rx, ready_tx);
             })
             .map_err(SessionError::Spawn)?;
 
@@ -96,6 +99,7 @@ impl TpmServer {
             Ok(Ok(())) => Ok(Self {
                 stop_tx,
                 closed: AtomicBool::new(false),
+                in_flight_cmd,
                 worker: Mutex::new(Some(handle)),
             }),
             Ok(Err(err)) => {
@@ -116,8 +120,10 @@ impl TpmServer {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        TpmInstance::cancel_current_command();
         let _ = self.stop_tx.send(true);
+        if self.in_flight_cmd.load(Ordering::Acquire) {
+            TpmInstance::cancel_current_command();
+        }
         let handle = self
             .worker
             .lock()
@@ -137,6 +143,7 @@ impl Drop for TpmServer {
 
 struct WorkerState {
     backend: Arc<dyn StateBackend>,
+    in_flight_cmd: Arc<AtomicBool>,
     tpm: Option<TpmInstance>,
 }
 
@@ -177,10 +184,19 @@ impl WorkerState {
                 format!("invalid TPM frame length {}", payload.len()),
             ));
         }
+        let in_flight_flag = Arc::clone(&self.in_flight_cmd);
         let tpm = self.ensure_started().map_err(|err| {
             log::error!("vtpm start error: {err}");
             errno_with_msg(Errno::EIO, err)
         })?;
+        struct InFlightGuard(Arc<AtomicBool>);
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        in_flight_flag.store(true, Ordering::Release);
+        let _guard = InFlightGuard(in_flight_flag);
         match tpm.execute(payload) {
             Ok(resp) if resp.len() <= TPM_MAX_PAYLOAD_SIZE => Ok(resp),
             Ok(resp) => {
@@ -247,22 +263,58 @@ impl WorkerState {
             errno_with_msg(Errno::EINVAL, msg)
         })?;
 
+        // Capture rollback snapshot before dropping active TPM instance so failed restores
+        // (corrupt libtpms blobs or target NVRAM write error) leave the running TPM intact.
+        let rollback = match self.tpm.as_mut() {
+            Some(active) => match active.snapshot_state() {
+                Ok(snap) => Some(snap),
+                Err(err) => {
+                    let msg = format!("capturing rollback snapshot failed: {err}");
+                    log::error!("TPM restore: {msg}");
+                    return Err(errno_with_msg(Errno::EIO, msg));
+                }
+            },
+            None => None,
+        };
+
         // Drop any currently active instance before loading restored state into libtpms globals.
         self.tpm = None;
         let adapter: Arc<dyn NvramStore> = Arc::new(BackendNvramAdapter(self.backend.clone()));
-        let restored = TpmInstance::start_from_snapshot(adapter, &snapshot).map_err(|err| {
-            let msg = format!("start_from_snapshot failed: {err}");
-            log::error!("TPM restore: {msg}");
-            errno_with_msg(Errno::EIO, msg)
-        })?;
+        let restored = match TpmInstance::start_from_snapshot(Arc::clone(&adapter), &snapshot) {
+            Ok(instance) => instance,
+            Err(err) => {
+                self.rollback_tpm(adapter, rollback);
+                let msg = format!("start_from_snapshot failed: {err}");
+                log::error!("TPM restore: {msg}");
+                return Err(errno_with_msg(Errno::EIO, msg));
+            }
+        };
         if let Err(err) = self.backend.store("permall", &snapshot.permanent) {
             drop(restored);
+            self.rollback_tpm(adapter, rollback);
             let msg = format!("persisting target permall failed: {err}");
             log::error!("TPM restore: {msg}");
             return Err(errno_with_msg(Errno::EIO, msg));
         }
         self.tpm = Some(restored);
         Ok(())
+    }
+
+    fn rollback_tpm(
+        &mut self,
+        adapter: Arc<dyn NvramStore>,
+        rollback: Option<asl_libtpms::TpmSnapshot>,
+    ) {
+        if let Some(prev) = rollback {
+            match TpmInstance::start_from_snapshot(adapter, &prev) {
+                Ok(restored) => {
+                    self.tpm = Some(restored);
+                }
+                Err(err) => {
+                    log::error!("TPM restore rollback failed: {err}");
+                }
+            }
+        }
     }
 }
 
@@ -313,6 +365,7 @@ impl ClientHandler for TpmClientHandler {
 fn run_worker(
     socket_path: PathBuf,
     backend: Arc<dyn StateBackend>,
+    in_flight_cmd: Arc<AtomicBool>,
     mut stop_rx: watch::Receiver<bool>,
     ready_tx: mpsc::SyncSender<Result<(), SessionError>>,
 ) {
@@ -327,7 +380,11 @@ fn run_worker(
         }
     };
 
-    let state = Arc::new(Mutex::new(WorkerState { backend, tpm: None }));
+    let state = Arc::new(Mutex::new(WorkerState {
+        backend,
+        in_flight_cmd,
+        tpm: None,
+    }));
     let handler = Arc::new(TpmClientHandler {
         service: Arc::new(TpmDbusService {
             state: Arc::clone(&state),
@@ -381,6 +438,7 @@ mod tests {
     struct TestBackend {
         blobs: Mutex<HashMap<String, Vec<u8>>>,
         seal_key: u8,
+        fail_store: AtomicBool,
     }
 
     impl StateBackend for TestBackend {
@@ -389,6 +447,9 @@ mod tests {
         }
 
         fn store(&self, name: &str, data: &[u8]) -> Result<(), String> {
+            if self.fail_store.load(Ordering::Acquire) {
+                return Err("injected store failure".to_owned());
+            }
             self.blobs
                 .lock()
                 .unwrap()
@@ -451,6 +512,7 @@ mod tests {
         let backend_a = Arc::new(TestBackend {
             blobs: Mutex::new(HashMap::new()),
             seal_key: 0x5A,
+            fail_store: AtomicBool::new(false),
         });
         let server_a = TpmServer::open(&sock_a, backend_a).expect("open A");
         let proxy_a = connect_proxy(&sock_a).await;
@@ -481,6 +543,7 @@ mod tests {
         let backend_b = Arc::new(TestBackend {
             blobs: Mutex::new(HashMap::new()),
             seal_key: 0x5A,
+            fail_store: AtomicBool::new(false),
         });
         let server_b = TpmServer::open(&sock_b, backend_b.clone()).expect("open B");
         let proxy_b = connect_proxy(&sock_b).await;
@@ -496,6 +559,93 @@ mod tests {
 
         drop(proxy_b);
         server_b.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    const CMD_PCR_READ_16: [u8; 20] = [
+        0x80, 0x01, // TPM_ST_NO_SESSIONS
+        0x00, 0x00, 0x00, 0x14, // size = 20
+        0x00, 0x00, 0x01, 0x7e, // TPM_CC_PCR_Read
+        0x00, 0x00, 0x00, 0x01, // count = 1
+        0x00, 0x0b, // TPM_ALG_SHA256
+        0x03, // sizeofSelect = 3
+        0x00, 0x00, 0x01, // PCR 16
+    ];
+
+    fn cmd_pcr_extend_16(digest: [u8; 32]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(65);
+        out.extend_from_slice(&0x8002u16.to_be_bytes());
+        out.extend_from_slice(&65u32.to_be_bytes());
+        out.extend_from_slice(&0x0000_0182u32.to_be_bytes());
+        out.extend_from_slice(&16u32.to_be_bytes());
+        out.extend_from_slice(&9u32.to_be_bytes());
+        out.extend_from_slice(&0x4000_0009u32.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.push(0);
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&1u32.to_be_bytes());
+        out.extend_from_slice(&0x000bu16.to_be_bytes());
+        out.extend_from_slice(&digest);
+        out
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_hot_restore_preserves_running_tpm_state() {
+        let dir = std::env::temp_dir().join(format!("asl-tpm-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tpm.sock");
+
+        let backend = Arc::new(TestBackend {
+            blobs: Mutex::new(HashMap::new()),
+            seal_key: 0x33,
+            fail_store: AtomicBool::new(false),
+        });
+        let server = TpmServer::open(&sock, backend.clone()).expect("open");
+        let proxy = connect_proxy(&sock).await;
+
+        let ext = cmd_pcr_extend_16([0x77; 32]);
+        assert_eq!(response_code(&proxy.transmit(ext).await.unwrap()), Some(0));
+        let pcr_before = proxy.transmit(CMD_PCR_READ_16.to_vec()).await.unwrap();
+        assert_eq!(response_code(&pcr_before), Some(0));
+
+        // 1. Corrupt snapshot blobs that pass unseal + envelope decode but fail libtpms SetState.
+        let bad_snap = asl_libtpms::TpmSnapshot {
+            permanent: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            volatile: vec![0x01, 0x02],
+            save_state: Vec::new(),
+        };
+        let encoded_bad = encode_snapshot(&bad_snap).unwrap();
+        let sealed_bad = backend.seal_checkpoint(&encoded_bad).unwrap();
+        assert!(proxy.restore(sealed_bad).await.is_err());
+
+        // Active TPM must have been rolled back intact with the exact same PCR 16 value.
+        let pcr_after_bad = proxy.transmit(CMD_PCR_READ_16.to_vec()).await.unwrap();
+        assert_eq!(pcr_after_bad, pcr_before);
+
+        // 2. Valid snapshot where persisting target `permall` fails must also roll back.
+        let valid_sealed = proxy.snapshot().await.expect("valid snapshot");
+        backend.fail_store.store(true, Ordering::Release);
+        assert!(proxy.restore(valid_sealed).await.is_err());
+        backend.fail_store.store(false, Ordering::Release);
+
+        let pcr_after_store_err = proxy.transmit(CMD_PCR_READ_16.to_vec()).await.unwrap();
+        assert_eq!(pcr_after_store_err, pcr_before);
+
+        drop(proxy);
+        server.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_idle_uninitialized_server_is_safe() {
+        let dir = std::env::temp_dir().join(format!("asl-tpm-idle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tpm.sock");
+        let backend = Arc::new(TestBackend::default());
+        let server = TpmServer::open(&sock, backend).expect("open idle server");
+        server.close();
         let _ = fs::remove_dir_all(&dir);
     }
 }

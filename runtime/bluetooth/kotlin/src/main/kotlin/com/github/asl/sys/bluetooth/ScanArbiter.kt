@@ -6,6 +6,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.github.asl.sys.bluetooth.bindings.NativeDeviceFound
 import java.util.Locale
@@ -17,12 +18,19 @@ import java.util.Locale
  */
 internal class ScanArbiter(
     private val driver: Driver,
-    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val clockMs: () -> Long = SystemClock::elapsedRealtime,
     private val onDeviceFound: (sessionId: String, device: NativeDeviceFound) -> Unit,
-    private val onDiscoveryChanged: (discovering: Boolean, transportMask: Int) -> Unit,
+    private val onDiscoveryChanged: (
+        sessionId: String,
+        discovering: Boolean,
+        transportMask: Int,
+    ) -> Unit,
 ) {
     interface Driver {
-        fun startLeScan(onResult: (NativeDeviceFound) -> Unit): Boolean
+        fun startLeScan(
+            onResult: (NativeDeviceFound) -> Unit,
+            onFailed: (errorCode: Int) -> Unit,
+        ): Boolean
 
         fun stopLeScan()
 
@@ -31,52 +39,85 @@ internal class ScanArbiter(
         fun cancelClassicDiscovery()
     }
 
+    private data class DeviceKey(val address: String, val addressType: UByte)
+
     private data class CachedDevice(val event: NativeDeviceFound, val seenAtMs: Long)
 
     private val lock = Any()
     private val leases = LinkedHashMap<String, Int>()
     private val startTimestamps = ArrayDeque<Long>()
-    private val recentDevices = LinkedHashMap<String, CachedDevice>()
+    private val recentDevices = LinkedHashMap<DeviceKey, CachedDevice>()
     private var leScanActive = false
+    private var leScanGeneration = 0L
     private var classicActive = false
 
     fun setDiscovery(sessionId: String, enabled: Boolean, transportMask: Int): Boolean {
         val replay: List<NativeDeviceFound>
-        val maskChange: Pair<Boolean, Int>
+        val notifyChange: Triple<String, Boolean, Int>?
         synchronized(lock) {
             val effectiveMask = if (transportMask == 0) MASK_LE_ALL else transportMask
             if (enabled) {
-                leases[sessionId] = effectiveMask
+                val previous = leases.put(sessionId, effectiveMask)
                 if (!reconcileLocked()) {
-                    leases.remove(sessionId)
+                    if (previous != null) {
+                        leases[sessionId] = previous
+                    } else {
+                        leases.remove(sessionId)
+                    }
+                    reconcileLocked()
                     return false
                 }
                 val now = clockMs()
                 pruneCacheLocked(now)
-                replay = recentDevices.values.map { it.event }
-                maskChange = true to combinedMaskLocked()
+                replay = recentDevices.values
+                    .map { it.event }
+                    .filter { matchesTransportMask(it.addressType, effectiveMask) }
+                notifyChange = Triple(sessionId, true, effectiveMask)
             } else {
-                leases.remove(sessionId)
+                val removed = leases.remove(sessionId)
                 reconcileLocked()
                 replay = emptyList()
-                maskChange = (leases.isNotEmpty()) to combinedMaskLocked()
+                notifyChange = removed?.let { Triple(sessionId, false, it) }
             }
         }
         replay.forEach { dev -> onDeviceFound(sessionId, dev) }
-        val (active, mask) = maskChange
-        onDiscoveryChanged(active, mask)
+        notifyChange?.let { (sid, active, mask) -> onDiscoveryChanged(sid, active, mask) }
         return true
     }
 
-    fun releaseSession(sessionId: String) {
-        val stateAfter: Pair<Boolean, Int>
+    fun onClassicDeviceFound(device: NativeDeviceFound) {
+        handleScannedDevice(device)
+    }
+
+    fun onClassicDiscoveryFinished() {
+        val stopped = ArrayList<Pair<String, Int>>()
         synchronized(lock) {
-            if (leases.remove(sessionId) == null) return
-            reconcileLocked()
-            stateAfter = (leases.isNotEmpty()) to combinedMaskLocked()
+            if (!classicActive) return
+            classicActive = false
+            val it = leases.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                val oldMask = entry.value
+                if (oldMask and MASK_BREDR == 0) continue
+                val remaining = oldMask and MASK_BREDR.inv()
+                if (remaining == 0) {
+                    stopped.add(entry.key to oldMask)
+                    it.remove()
+                } else {
+                    entry.setValue(remaining)
+                }
+            }
         }
-        val (active, mask) = stateAfter
-        onDiscoveryChanged(active, mask)
+        stopped.forEach { (sid, mask) -> onDiscoveryChanged(sid, false, mask) }
+    }
+
+    fun releaseSession(sessionId: String) {
+        val removedMask: Int
+        synchronized(lock) {
+            removedMask = leases.remove(sessionId) ?: return
+            reconcileLocked()
+        }
+        onDiscoveryChanged(sessionId, false, removedMask)
     }
 
     fun activeLeaseCount(): Int = synchronized(lock) { leases.size }
@@ -84,6 +125,7 @@ internal class ScanArbiter(
     fun close() {
         synchronized(lock) {
             leases.clear()
+            leScanGeneration++
             if (leScanActive) {
                 driver.stopLeScan()
                 leScanActive = false
@@ -107,18 +149,27 @@ internal class ScanArbiter(
             if (startTimestamps.size >= MAX_STARTS_PER_WINDOW) {
                 return false
             }
-            if (!driver.startLeScan(::handleScannedDevice)) {
+            val gen = ++leScanGeneration
+            val started = driver.startLeScan(
+                onResult = ::handleScannedDevice,
+                onFailed = { code -> handleLeScanFailed(gen, code) },
+            )
+            if (!started) {
                 return false
             }
             startTimestamps.addLast(now)
             leScanActive = true
         } else if (!wantLe && leScanActive) {
+            leScanGeneration++
             driver.stopLeScan()
             leScanActive = false
         }
 
         if (wantClassic && !classicActive) {
             classicActive = driver.startClassicDiscovery()
+            if (!classicActive && !wantLe) {
+                return false
+            }
         } else if (!wantClassic && classicActive) {
             driver.cancelClassicDiscovery()
             classicActive = false
@@ -126,21 +177,47 @@ internal class ScanArbiter(
         return true
     }
 
+    private fun handleLeScanFailed(generation: Long, errorCode: Int) {
+        val stopped = ArrayList<Pair<String, Int>>()
+        synchronized(lock) {
+            if (generation != leScanGeneration || !leScanActive) return
+            Log.w(BluetoothTrade.TAG, "BLE scan failed asynchronously errorCode=$errorCode")
+            leScanActive = false
+            val it = leases.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                val oldMask = entry.value
+                if (oldMask and MASK_LE_ALL == 0) continue
+                val remaining = oldMask and MASK_LE_ALL.inv()
+                if (remaining == 0) {
+                    stopped.add(entry.key to oldMask)
+                    it.remove()
+                } else {
+                    entry.setValue(remaining)
+                }
+            }
+        }
+        stopped.forEach { (sid, mask) -> onDiscoveryChanged(sid, false, mask) }
+    }
+
     private fun handleScannedDevice(device: NativeDeviceFound) {
-        val shouldBroadcast: Boolean
+        val recipients: List<String>
         synchronized(lock) {
             val now = clockMs()
             pruneCacheLocked(now)
-            recentDevices[device.address] = CachedDevice(device, now)
-            if (recentDevices.size > MAX_CACHED_DEVICES) {
-                val oldestKey = recentDevices.keys.firstOrNull()
-                if (oldestKey != null) recentDevices.remove(oldestKey)
+            val key = DeviceKey(device.address, device.addressType)
+            // Remove before re-inserting so LinkedHashMap preserves recency order for LRU eviction.
+            recentDevices.remove(key)
+            recentDevices[key] = CachedDevice(device, now)
+            while (recentDevices.size > MAX_CACHED_DEVICES) {
+                val oldestKey = recentDevices.keys.firstOrNull() ?: break
+                recentDevices.remove(oldestKey)
             }
-            shouldBroadcast = leases.isNotEmpty()
+            recipients = leases.entries
+                .filter { matchesTransportMask(device.addressType, it.value) }
+                .map { it.key }
         }
-        if (shouldBroadcast) {
-            onDeviceFound("", device)
-        }
+        recipients.forEach { sid -> onDeviceFound(sid, device) }
     }
 
     private fun combinedMaskLocked(): Int {
@@ -173,10 +250,14 @@ internal class ScanArbiter(
         private val context: Context,
         private val adapterProvider: () -> BluetoothAdapter?,
     ) : Driver {
+        private val cbLock = Any()
         private var callback: ScanCallback? = null
 
         @SuppressLint("MissingPermission") // Guarded via BluetoothPermissions.hasScanPermission.
-        override fun startLeScan(onResult: (NativeDeviceFound) -> Unit): Boolean {
+        override fun startLeScan(
+            onResult: (NativeDeviceFound) -> Unit,
+            onFailed: (errorCode: Int) -> Unit,
+        ): Boolean {
             if (!BluetoothPermissions.hasScanPermission(context)) return false
             val adapter = adapterProvider() ?: return false
             if (!runCatching { adapter.isEnabled }.getOrDefault(false)) return false
@@ -192,17 +273,26 @@ internal class ScanArbiter(
                 }
 
                 override fun onScanFailed(errorCode: Int) {
+                    synchronized(cbLock) {
+                        if (callback === this) callback = null
+                    }
                     Log.w(BluetoothTrade.TAG, "BLE scan failed with errorCode=$errorCode")
+                    onFailed(errorCode)
                 }
             }
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build()
+            synchronized(cbLock) {
+                callback = cb
+            }
             return try {
                 scanner.startScan(null, settings, cb)
-                callback = cb
                 true
             } catch (error: SecurityException) {
+                synchronized(cbLock) {
+                    if (callback === cb) callback = null
+                }
                 Log.w(BluetoothTrade.TAG, "BLE scan denied by Android", error)
                 false
             }
@@ -210,8 +300,9 @@ internal class ScanArbiter(
 
         @SuppressLint("MissingPermission") // Guarded via BluetoothPermissions.hasScanPermission.
         override fun stopLeScan() {
-            val cb = callback ?: return
-            callback = null
+            val cb = synchronized(cbLock) {
+                callback.also { callback = null }
+            } ?: return
             if (!BluetoothPermissions.hasScanPermission(context)) return
             val scanner = adapterProvider()?.bluetoothLeScanner ?: return
             runCatching { scanner.stopScan(cb) }.onFailure {}
@@ -250,6 +341,14 @@ internal class ScanArbiter(
         internal const val MAX_STARTS_PER_WINDOW = 5
         internal const val RATE_LIMIT_WINDOW_MS = 30_000L
         internal const val DEVICE_CACHE_TTL_MS = 15_000L
-        private const val MAX_CACHED_DEVICES = 128
+        internal const val MAX_CACHED_DEVICES = 128
+
+        private fun matchesTransportMask(addressType: UByte, mask: Int): Boolean =
+            when (addressType) {
+                AdapterMonitor.ADDR_TYPE_BREDR -> mask and MASK_BREDR != 0
+                AdapterMonitor.ADDR_TYPE_LE_PUBLIC -> mask and MASK_LE_PUBLIC != 0
+                AdapterMonitor.ADDR_TYPE_LE_RANDOM -> mask and MASK_LE_RANDOM != 0
+                else -> mask and MASK_LE_ALL != 0
+            }
     }
 }

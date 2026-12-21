@@ -64,6 +64,7 @@ kt_jvm_library(
         ("bluetooth_session_test", "BluetoothSessionTest"),
         ("gatt_peripheral_manager_test", "GattPeripheralManagerTest"),
         ("scan_arbiter_test", "ScanArbiterTest"),
+        ("socket_stream_bridge_test", "SocketStreamBridgeTest"),
     ]
 ]
 

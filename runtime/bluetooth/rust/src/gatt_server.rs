@@ -7,7 +7,7 @@ use std::{
     os::fd::{IntoRawFd, OwnedFd},
     ptr,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -21,7 +21,7 @@ use tokio::{
 use crate::{
     bluez_att::{BluezAttHandle, clone_arc_from_raw},
     gatt_db::populate_gatt_db,
-    types::{BluetoothHost, NativeGattDatabase, format_bdaddr, lock_unpoison},
+    types::{BluetoothHost, NativeGattDatabase, lock_unpoison},
 };
 
 const ATT_DEFAULT_MTU: u16 = 23;
@@ -62,9 +62,10 @@ struct GattServerInner {
     host: Arc<dyn BluetoothHost>,
     session_id: String,
     conn_id: String,
-    peer_addr: String,
+    peer_bdaddr: [u8; 6],
+    peer_addr_type: u8,
     attrs: HashMap<u16, AttrMeta>,
-    write_cmd_tx: mpsc::Sender<WriteCmdItem>,
+    write_cmd_tx: Mutex<Option<mpsc::Sender<WriteCmdItem>>>,
     cache: Mutex<BridgeCache>,
     closed: AtomicBool,
     reactor_objs: Mutex<Option<ReactorServer>>,
@@ -79,6 +80,7 @@ pub struct GattServerParams {
     pub session_id: String,
     pub conn_id: String,
     pub peer_bdaddr: [u8; 6],
+    pub peer_addr_type: u8,
     pub mtu: u16,
     pub database: NativeGattDatabase,
 }
@@ -124,9 +126,10 @@ impl GattServerBridge {
             host,
             session_id: params.session_id,
             conn_id: params.conn_id,
-            peer_addr: format_bdaddr(params.peer_bdaddr),
+            peer_bdaddr: params.peer_bdaddr,
+            peer_addr_type: params.peer_addr_type,
             attrs,
-            write_cmd_tx,
+            write_cmd_tx: Mutex::new(Some(write_cmd_tx)),
             cache: Mutex::new(BridgeCache {
                 read_handle: 0,
                 read_value: None,
@@ -137,7 +140,8 @@ impl GattServerBridge {
             on_closed: Mutex::new(Some(Box::new(on_closed))),
         });
 
-        rt.spawn(run_write_cmd_worker(Arc::clone(&inner), write_cmd_rx));
+        // Pass `Weak` to avoid an `Arc` cycle (`GattServerInner -> write_cmd_tx -> worker -> Arc`).
+        rt.spawn(run_write_cmd_worker(Arc::downgrade(&inner), write_cmd_rx));
 
         let raw_fd = fd.into_raw_fd();
         let setup_inner = Arc::clone(&inner);
@@ -148,13 +152,18 @@ impl GattServerBridge {
             .map_err(|e| format!("bluez reactor stopped: {e}"))?;
         if let Err(err) = setup_res {
             inner.closed.store(true, Ordering::Release);
+            lock_unpoison(&inner.write_cmd_tx).take();
             return Err(err);
         }
         Ok(Arc::new(Self { inner }))
     }
 
-    pub fn peer_addr(&self) -> &str {
-        &self.inner.peer_addr
+    pub fn peer_bdaddr(&self) -> [u8; 6] {
+        self.inner.peer_bdaddr
+    }
+
+    pub fn peer_addr_type(&self) -> u8 {
+        self.inner.peer_addr_type
     }
 
     pub fn push_notification(&self, value_handle: u16, data: Vec<u8>, indication: bool) {
@@ -200,10 +209,17 @@ impl GattServerBridge {
     }
 }
 
+impl Drop for GattServerBridge {
+    fn drop(&mut self) {
+        self.close(false);
+    }
+}
+
 fn close_inner(inner: &Arc<GattServerInner>, notify_host: bool) {
     if inner.closed.swap(true, Ordering::AcqRel) {
         return;
     }
+    lock_unpoison(&inner.write_cmd_tx).take();
     if notify_host {
         inner
             .host
@@ -348,14 +364,16 @@ unsafe extern "C" fn on_db_write(
     if opcode == sys::BT_ATT_OP_WRITE_CMD as u8 && !meta.is_cccd {
         // SAFETY: Valid `attrib` and `id` passed by BlueZ `gatt_db`.
         unsafe { sys::gatt_db_attribute_write_result(attrib, id, 0) };
-        if inner
-            .write_cmd_tx
-            .try_send(WriteCmdItem::Write {
-                handle,
-                value: data,
-            })
-            .is_err()
-        {
+        let sent = lock_unpoison(&inner.write_cmd_tx)
+            .as_ref()
+            .is_some_and(|tx| {
+                tx.try_send(WriteCmdItem::Write {
+                    handle,
+                    value: data,
+                })
+                .is_ok()
+            });
+        if !sent {
             log::warn!(
                 "bluetooth: dropping write_cmd on conn={} handle={handle:#x}",
                 inner.conn_id
@@ -384,10 +402,16 @@ unsafe extern "C" fn on_db_write(
     });
 }
 
-async fn run_write_cmd_worker(inner: Arc<GattServerInner>, mut rx: mpsc::Receiver<WriteCmdItem>) {
+async fn run_write_cmd_worker(
+    inner_weak: Weak<GattServerInner>,
+    mut rx: mpsc::Receiver<WriteCmdItem>,
+) {
     while let Some(item) = rx.recv().await {
         match item {
             WriteCmdItem::Write { handle, value } => {
+                let Some(inner) = inner_weak.upgrade() else {
+                    break;
+                };
                 if inner.closed.load(Ordering::Acquire) {
                     continue;
                 }
@@ -410,14 +434,13 @@ async fn run_write_cmd_worker(inner: Arc<GattServerInner>, mut rx: mpsc::Receive
 }
 
 async fn flush_write_cmds(inner: &GattServerInner) {
-    let (tx, rx) = oneshot::channel();
-    if inner
-        .write_cmd_tx
-        .send(WriteCmdItem::Barrier(tx))
-        .await
-        .is_ok()
-    {
-        let _ = rx.await;
+    let tx = lock_unpoison(&inner.write_cmd_tx).clone();
+    let Some(tx) = tx else {
+        return;
+    };
+    let (barrier_tx, barrier_rx) = oneshot::channel();
+    if tx.send(WriteCmdItem::Barrier(barrier_tx)).await.is_ok() {
+        let _ = barrier_rx.await;
     }
 }
 
@@ -513,5 +536,73 @@ async fn write_attribute(
                 false,
             )
             .await as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::atomic::AtomicU32, time::Duration};
+
+    use asl_bluez::BluezReactor;
+
+    use crate::{stream::seqpacket_pair, tests::MockHost, types::ADDR_TYPE_LE_PUBLIC};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnect_breaks_arc_cycle_and_drops_host() {
+        let (mut reactor, poster) = BluezReactor::start().expect("start reactor");
+        let (sync_tx, _sync_rx) = mpsc::unbounded_channel();
+        let (reply_tx, _reply_rx) = mpsc::unbounded_channel();
+        let (release_tx, _release_rx) = mpsc::unbounded_channel();
+        let host: Arc<dyn BluetoothHost> = Arc::new(MockHost {
+            active_sessions: AtomicU32::new(0),
+            gatt_vals: Mutex::new(HashMap::new()),
+            gatt_op_log: Mutex::new(Vec::new()),
+            adv_seen: Mutex::new(None),
+            last_session_id: Mutex::new(String::new()),
+            sync_tx,
+            reply_tx,
+            release_tx,
+        });
+        let host_weak = Arc::downgrade(&host);
+
+        let (host_fd, guest_fd) = seqpacket_pair().expect("seqpacket_pair");
+        let bridge = GattServerBridge::start(
+            &poster,
+            &tokio::runtime::Handle::current(),
+            host,
+            GattServerParams {
+                session_id: "s-1".to_owned(),
+                conn_id: "c-1".to_owned(),
+                peer_bdaddr: [1, 2, 3, 4, 5, 6],
+                peer_addr_type: ADDR_TYPE_LE_PUBLIC,
+                mtu: 247,
+                database: NativeGattDatabase::default(),
+            },
+            host_fd,
+            || {},
+        )
+        .expect("start bridge");
+        let inner_weak = Arc::downgrade(&bridge.inner);
+
+        // Closing guest FD triggers ATT disconnect -> close_inner -> reactor teardown -> drop.
+        drop(guest_fd);
+        drop(bridge);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while inner_weak.strong_count() > 0 || host_weak.strong_count() > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Arc cycle leaked GattServerInner (strong={}) or BluetoothHost (strong={})",
+                inner_weak.strong_count(),
+                host_weak.strong_count()
+            );
+            let _ = poster.call_sync(|| ());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        tokio::task::spawn_blocking(move || reactor.stop())
+            .await
+            .expect("stop reactor");
     }
 }

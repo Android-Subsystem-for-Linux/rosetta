@@ -24,8 +24,8 @@ use crate::{
     types::{
         ADAPTER_FLAG_AVAILABLE, ADAPTER_FLAG_LE_SUPPORTED, ADAPTER_FLAG_PERMISSION_GRANTED,
         ADAPTER_FLAG_POWERED, ADDR_TYPE_BREDR, DEFAULT_CONTROLLER_ADDR, DEFAULT_CONTROLLER_NAME,
-        DEFAULT_SHORT_NAME, NativeAdapterInfo, format_bdaddr, lock_unpoison, parse_bdaddr,
-        read_unpoison, write_unpoison,
+        DEFAULT_SHORT_NAME, NativeAdapterInfo, lock_unpoison, parse_bdaddr, read_unpoison,
+        write_unpoison,
     },
 };
 
@@ -207,20 +207,26 @@ pub struct ConnEntry {
     pub link_type: u8,
 }
 
+pub struct ActiveRelay {
+    pub peer_bdaddr: [u8; 6],
+    pub peer_addr_type: u8,
+    pub relay: Arc<StreamRelay>,
+}
+
 pub struct SessionInner {
     pub local_name: String,
     pub local_short_name: String,
     pub dev_class: [u8; 3],
     pub adv_instances: HashSet<u8>,
     pub mgmt_senders: HashMap<u64, MgmtSender>,
-    pub active_conns: HashMap<String, ConnEntry>,
+    pub active_conns: HashMap<([u8; 6], u8), ConnEntry>,
     pub sdp_channels: HashMap<(String, u8), String>,
     pub gatt_servers: HashMap<String, Arc<GattServerBridge>>,
     pub gatt_client: Option<Arc<GattClientBridge>>,
     pub local_att_listener_id: Option<u64>,
     pub local_att_probing: bool,
     pub listener_ids: HashSet<u64>,
-    pub active_relays: HashMap<u64, Arc<StreamRelay>>,
+    pub active_relays: HashMap<u64, ActiveRelay>,
 }
 
 pub enum BtSignal {
@@ -344,7 +350,7 @@ impl SessionState {
     }
 
     pub fn record_connection(&self, bdaddr: [u8; 6], addr_type: u8, connected: bool) {
-        let key = format_bdaddr(bdaddr);
+        let key = (bdaddr, addr_type);
         {
             let mut st = lock_unpoison(&self.inner);
             if connected {
@@ -419,7 +425,8 @@ impl SessionState {
                 st.gatt_servers.drain().map(|(_, v)| v).collect();
             let client = st.gatt_client.take();
             let listeners: Vec<u64> = st.listener_ids.drain().collect();
-            let relays: Vec<Arc<StreamRelay>> = st.active_relays.drain().map(|(_, v)| v).collect();
+            let relays: Vec<Arc<StreamRelay>> =
+                st.active_relays.drain().map(|(_, v)| v.relay).collect();
             st.local_att_listener_id = None;
             st.local_att_probing = false;
             st.mgmt_senders.clear();

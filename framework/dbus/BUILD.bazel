@@ -17,6 +17,7 @@ rust_library(
     deps = [
         "//contracts/dbus:asl_dbus_contracts",
         "//framework/foundation/rust/core:asl_foundation",
+        "@crates//:libc",
         "@crates//:log",
         "@crates//:tokio",
         "@crates//:zbus",

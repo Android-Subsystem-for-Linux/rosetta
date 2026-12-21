@@ -20,6 +20,7 @@ internal class EncryptedTpmStateStore(
     private val envelope: KeyStoreEnvelope = KeyStoreEnvelope(),
     private val readFile: (File) -> ByteArray? = ::readAtomicOrNull,
     private val writeFile: (File, ByteArray) -> Unit = ::writeAtomic0600,
+    private val deleteFile: (File) -> Boolean = ::deleteAtomic,
 ) : TpmStateStore {
     fun prepareKeys() {
         envelope.ensureKey(target.keyAlias)
@@ -40,7 +41,7 @@ internal class EncryptedTpmStateStore(
 
     override fun delete(name: String, mustExist: Boolean) = wrapError("delete($name)") {
         val file = blobFile(name)
-        val deleted = file.delete()
+        val deleted = deleteFile(file)
         if (mustExist && !deleted) {
             throw FileNotFoundException("TPM NVRAM blob not found: ${file.name}")
         }
@@ -77,6 +78,14 @@ internal class EncryptedTpmStateStore(
             AtomicFile(file).readFully()
         } catch (_: FileNotFoundException) {
             null
+        }
+
+        private fun deleteAtomic(file: File): Boolean {
+            val backupFile = File("${file.path}.bak")
+            val newFile = File("${file.path}.new")
+            val existed = file.exists() || backupFile.exists() || newFile.exists()
+            AtomicFile(file).delete()
+            return existed && !file.exists() && !backupFile.exists() && !newFile.exists()
         }
 
         private fun writeAtomic0600(file: File, bytes: ByteArray) {

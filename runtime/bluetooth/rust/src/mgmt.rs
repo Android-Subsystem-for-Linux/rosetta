@@ -429,17 +429,31 @@ fn disconnect(session: &SessionState, params: &[u8]) -> Vec<u8> {
         return encode_status(MGMT_OP_DISCONNECT, 0, MGMT_STATUS_INVALID_PARAMS);
     }
     let bd: [u8; 6] = params[..6].try_into().unwrap_or_default();
-    let addr = format_bdaddr(bd);
-    let mut to_close = Vec::new();
-    lock_unpoison(&session.inner).gatt_servers.retain(|_, g| {
-        let matched = g.peer_addr().eq_ignore_ascii_case(&addr);
-        if matched {
-            to_close.push(Arc::clone(g));
-        }
-        !matched
-    });
-    for g in to_close {
+    let addr_type = params[6];
+    let mut gatts_to_close = Vec::new();
+    let mut relays_to_close = Vec::new();
+    {
+        let mut st = lock_unpoison(&session.inner);
+        st.gatt_servers.retain(|_, g| {
+            let matched = g.peer_bdaddr() == bd && g.peer_addr_type() == addr_type;
+            if matched {
+                gatts_to_close.push(Arc::clone(g));
+            }
+            !matched
+        });
+        st.active_relays.retain(|_, r| {
+            let matched = r.peer_bdaddr == bd && r.peer_addr_type == addr_type;
+            if matched {
+                relays_to_close.push(Arc::clone(&r.relay));
+            }
+            !matched
+        });
+    }
+    for g in gatts_to_close {
         g.close(true);
+    }
+    for r in relays_to_close {
+        r.close();
     }
     encode_complete(MGMT_OP_DISCONNECT, 0, &params[..MGMT_ADDR_INFO_SIZE])
 }

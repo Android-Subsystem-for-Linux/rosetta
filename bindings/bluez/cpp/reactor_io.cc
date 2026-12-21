@@ -97,7 +97,9 @@ void io_unregister(io* e) {
   if (!e->registered)
     return;
   e->registered = false;
-  g_ios.erase(e->token);
+  // Keep `e` alive through epoll removal, callback destructors, and fd close even when
+  // `g_ios` held the sole shared_ptr reference.
+  auto node = g_ios.extract(e->token);
   if (g_ep >= 0 && e->fd >= 0)
     ::epoll_ctl(g_ep, EPOLL_CTL_DEL, e->fd, nullptr);
   e->write.clear();
@@ -250,6 +252,10 @@ void bluez_reactor_run(void) {
     }
   }
 
+  {
+    std::lock_guard<std::mutex> lk(g_post_mu);
+    g_stop = true;
+  }
   drain_posts();
   while (!g_ios.empty())
     io_unregister(g_ios.begin()->second.get());
@@ -267,27 +273,21 @@ void bluez_reactor_run(void) {
 }
 
 void bluez_reactor_stop(void) {
-  int wake = -1;
-  {
-    std::lock_guard<std::mutex> lk(g_post_mu);
-    g_stop = true;
-    wake = g_wake;
-  }
-  wake_epoll(wake);
+  std::lock_guard<std::mutex> lk(g_post_mu);
+  g_stop = true;
+  // `g_wake` is EFD_NONBLOCK; writing under `g_post_mu` prevents racing with `::close(g_wake)`
+  // and FD reuse on another thread.
+  wake_epoll(g_wake);
 }
 
 bool bluez_reactor_post(bluez_reactor_task_fn fn, void* data) {
   if (!fn)
     return false;
-  int wake = -1;
-  {
-    std::lock_guard<std::mutex> lk(g_post_mu);
-    if (!g_running || g_stop || g_wake < 0)
-      return false;
-    g_posts.emplace_back(fn, data);
-    wake = g_wake;
-  }
-  wake_epoll(wake);
+  std::lock_guard<std::mutex> lk(g_post_mu);
+  if (!g_running || g_stop || g_wake < 0)
+    return false;
+  g_posts.emplace_back(fn, data);
+  wake_epoll(g_wake);
   return true;
 }
 

@@ -30,6 +30,7 @@ internal class AdapterMonitor(
     private val onAdapterChanged: (NativeAdapterInfo) -> Unit,
     private val onDeviceFound: (NativeDeviceFound) -> Unit,
     private val onBondChanged: (address: String, addressType: UByte, bonded: Boolean) -> Unit,
+    onDiscoveryFinished: () -> Unit = {},
 ) {
     private val bluetoothManager: BluetoothManager? =
         context.getSystemService(BluetoothManager::class.java)
@@ -44,8 +45,12 @@ internal class AdapterMonitor(
                 BluetoothAdapter.ACTION_STATE_CHANGED,
                 BluetoothAdapter.ACTION_SCAN_MODE_CHANGED,
                 BluetoothAdapter.ACTION_DISCOVERY_STARTED,
-                BluetoothAdapter.ACTION_DISCOVERY_FINISHED,
                 -> emitAdapterSnapshot()
+
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    onDiscoveryFinished()
+                    emitAdapterSnapshot()
+                }
 
                 BluetoothDevice.ACTION_FOUND -> handleClassicDeviceFound(intent)
 
@@ -250,19 +255,27 @@ internal class AdapterMonitor(
         private const val DEFAULT_RSSI = -60
         private const val SDP_FETCH_TIMEOUT_MS = 10_000L
 
-        @SuppressLint("MissingPermission") // Only inspects non-privileged type metadata.
-        fun resolveAddressType(device: BluetoothDevice): UByte {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                return when (device.addressType) {
-                    BluetoothDevice.ADDRESS_TYPE_PUBLIC -> ADDR_TYPE_LE_PUBLIC
-                    BluetoothDevice.ADDRESS_TYPE_RANDOM -> ADDR_TYPE_LE_RANDOM
-                    else -> ADDR_TYPE_LE_PUBLIC
-                }
+        internal fun classifyAddressType(deviceType: Int, addressType: Int?): UByte {
+            if (deviceType == BluetoothDevice.DEVICE_TYPE_CLASSIC) {
+                return ADDR_TYPE_BREDR
             }
-            return when (runCatching { device.type }.getOrDefault(BluetoothDevice.DEVICE_TYPE_LE)) {
-                BluetoothDevice.DEVICE_TYPE_CLASSIC -> ADDR_TYPE_BREDR
+            return when (addressType) {
+                BluetoothDevice.ADDRESS_TYPE_RANDOM -> ADDR_TYPE_LE_RANDOM
+                BluetoothDevice.ADDRESS_TYPE_PUBLIC -> ADDR_TYPE_LE_PUBLIC
                 else -> ADDR_TYPE_LE_PUBLIC
             }
+        }
+
+        @SuppressLint("MissingPermission") // Only inspects non-privileged type metadata.
+        fun resolveAddressType(device: BluetoothDevice): UByte {
+            val deviceType = runCatching { device.type }
+                .getOrDefault(BluetoothDevice.DEVICE_TYPE_UNKNOWN)
+            val addrType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                runCatching { device.addressType }.getOrNull()
+            } else {
+                null
+            }
+            return classifyAddressType(deviceType, addrType)
         }
 
         fun encodeNameEir(name: String): ByteArray {

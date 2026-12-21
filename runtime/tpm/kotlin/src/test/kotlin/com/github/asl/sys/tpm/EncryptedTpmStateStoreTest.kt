@@ -127,4 +127,84 @@ class EncryptedTpmStateStoreTest {
             named,
         )
     }
+
+    @Test
+    fun deleteRemovesAtomicBackupAndTempFiles() {
+        val root = Files.createTempDirectory("asl-tpm-atomic-del").toFile()
+        try {
+            val envelope = KeyStoreEnvelope(InMemoryKeyProvider())
+            val args = TpmArguments("moby:atomic-del")
+            val store = testStore(root, args, envelope)
+            store.prepareKeys()
+            store.store("permall", "state".toByteArray(Charsets.UTF_8))
+
+            val stateDir = TpmPaths.persistentTarget(root, args).stateDir
+            val baseFile = File(stateDir, "permall.bin")
+            val bakFile = File(stateDir, "permall.bin.bak")
+            val newFile = File(stateDir, "permall.bin.new")
+            bakFile.writeBytes("legacy-backup".toByteArray(Charsets.UTF_8))
+            newFile.writeBytes("partial-write".toByteArray(Charsets.UTF_8))
+            assertTrue(baseFile.exists() && bakFile.exists() && newFile.exists())
+
+            store.delete("permall", mustExist = true)
+            assertFalse("base file must be removed", baseFile.exists())
+            assertFalse(".bak file must be removed by AtomicFile.delete()", bakFile.exists())
+            assertFalse(".new file must be removed by AtomicFile.delete()", newFile.exists())
+
+            // Deleting when only a stale .bak file remains still cleans it up.
+            bakFile.writeBytes("orphaned-backup".toByteArray(Charsets.UTF_8))
+            store.delete("permall", mustExist = true)
+            assertFalse("orphaned .bak file must be removed", bakFile.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun containerCleanerRemovesPersistentStateSocketDirAndKeyAlias() {
+        val root = Files.createTempDirectory("asl-tpm-cleaner").toFile()
+        try {
+            val keyProvider = InMemoryKeyProvider()
+            val envelope = KeyStoreEnvelope(keyProvider)
+            val cleaner = TpmContainerCleanerImpl(envelope)
+            val cid = "moby:container-clean"
+            val otherCid = "moby:container-keep"
+
+            val target = TpmPaths.containerPersistentTarget(root, cid)
+            val socketDir = TpmPaths.socketDirectory(root, cid)
+            val named = TpmPaths.persistentTarget(root, TpmArguments(cid, stateName = "named-tpm"))
+            val otherTarget = TpmPaths.containerPersistentTarget(root, otherCid)
+            val otherSocketDir = TpmPaths.socketDirectory(root, otherCid)
+
+            listOf(target.stateDir, socketDir, named.stateDir, otherTarget.stateDir, otherSocketDir)
+                .forEach { dir ->
+                    dir.mkdirs()
+                    File(dir, "marker").writeText("x")
+                }
+            envelope.ensureKey(target.keyAlias)
+            envelope.ensureKey(named.keyAlias)
+            envelope.ensureKey(otherTarget.keyAlias)
+
+            cleaner.deleteContainerState(root, cid)
+
+            assertFalse("anonymous state dir must be removed", target.stateDir.exists())
+            assertFalse("run/tpm/<hex16> socket dir must be removed", socketDir.exists())
+            assertNull(
+                "container key alias must be deleted",
+                keyProvider.getExistingKey(target.keyAlias),
+            )
+
+            assertTrue("named TPM state dir must remain intact", named.stateDir.exists())
+            assertTrue(
+                "other container state dir must remain intact",
+                otherTarget.stateDir.exists(),
+            )
+            assertTrue(
+                "other container socket dir must remain intact",
+                otherSocketDir.exists(),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

@@ -5,7 +5,10 @@
 use std::{
     ffi::{CStr, c_char},
     ptr,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[allow(
@@ -20,8 +23,40 @@ mod sys {
     include!(concat!(env!("OUT_DIR"), "/libtpms_sys.rs"));
 }
 
-/// Process-wide lock serializing access to `libtpms` global C state (one active TPM per process).
-static INSTANCE_LOCK: Mutex<()> = Mutex::new(());
+/// Serializes process-wide `libtpms` ownership while keeping `TpmInstance: Send`.
+/// Holding a `MutexGuard` across threads is UB (e.g. `os_unfair_lock` traps on macOS);
+/// the mutex is only held briefly to flip the active flag.
+static INSTANCE_STATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Gates `TPMLIB_CancelCommand` so it never races with `TPMLIB_ChooseTPMVersion`,
+/// `TPMLIB_MainInit`, or `TPMLIB_Terminate` (which mutate non-atomic libtpms globals).
+static CANCEL_GATE: RwLock<bool> = RwLock::new(false);
+
+/// Tracks whether `TPMLIB_Process` is currently executing on the active TPM instance.
+static IN_EXECUTE: AtomicBool = AtomicBool::new(false);
+
+struct InstanceLease;
+
+impl InstanceLease {
+    fn acquire() -> Self {
+        let (lock, cvar) = &INSTANCE_STATE;
+        let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while *active {
+            active = cvar.wait(active).unwrap_or_else(PoisonError::into_inner);
+        }
+        *active = true;
+        Self
+    }
+}
+
+impl Drop for InstanceLease {
+    fn drop(&mut self) {
+        let (lock, cvar) = &INSTANCE_STATE;
+        let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *active = false;
+        cvar.notify_one();
+    }
+}
 
 /// Active NVRAM persistence backend invoked synchronously from `libtpms` callbacks.
 static ACTIVE_STORE: RwLock<Option<Arc<dyn NvramStore>>> = RwLock::new(None);
@@ -56,13 +91,17 @@ pub enum LibtpmsError {
 
 /// Exclusive handle to the process's initialized `libtpms` TPM 2.0 instance.
 pub struct TpmInstance {
-    _guard: MutexGuard<'static, ()>,
+    // `Drop::drop(&mut self)` executes before field destructors, so `TPMLIB_Terminate`,
+    // `TPM_Free`, and `clear_active_store` finish while `_lease` still holds exclusive
+    // process-wide ownership; `_lease` drops afterward to wake the next waiter.
+    _lease: InstanceLease,
     response_buf: *mut u8,
     response_cap: u32,
 }
 
-// SAFETY: `TpmInstance` owns exclusive access to `libtpms` global state via `INSTANCE_LOCK`
-// and is never used concurrently from multiple threads without `&mut self`.
+// SAFETY: `InstanceLease` is `Send` (released safely from any thread via `Mutex<bool>` + `Condvar`)
+// and guarantees exclusive process-wide ownership of `libtpms` global C state; `response_buf` is
+// exclusively owned by `self` and only dereferenced with `&mut self` or in `Drop`.
 unsafe impl Send for TpmInstance {}
 
 impl TpmInstance {
@@ -85,7 +124,7 @@ impl TpmInstance {
         store: Arc<dyn NvramStore>,
         snapshot: Option<&TpmSnapshot>,
     ) -> Result<Self, LibtpmsError> {
-        let guard = INSTANCE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let lease = InstanceLease::acquire();
         {
             let mut slot = ACTIVE_STORE.write().unwrap_or_else(PoisonError::into_inner);
             *slot = Some(store);
@@ -102,7 +141,7 @@ impl TpmInstance {
             tpm_io_getphysicalpresence: Some(cb_io_getphysicalpresence),
         };
 
-        // SAFETY: `INSTANCE_LOCK` guarantees exclusive single-threaded initialization of libtpms.
+        // SAFETY: `InstanceLease` guarantees exclusive initialization of libtpms.
         // `callbacks` is copied internally by `TPMLIB_RegisterCallbacks` before returning.
         let rc = unsafe { sys::TPMLIB_RegisterCallbacks(&raw mut callbacks) };
         if rc != sys::TPM_SUCCESS {
@@ -113,7 +152,7 @@ impl TpmInstance {
             });
         }
 
-        // SAFETY: Exclusive lock held; selects TPM 2.0 engine prior to `TPMLIB_SetState`/`MainInit`.
+        // SAFETY: Exclusive lease held; selects TPM 2.0 engine prior to `TPMLIB_SetState`/`MainInit`.
         let rc = unsafe { sys::TPMLIB_ChooseTPMVersion(sys::TPMLIB_TPM_VERSION_2) };
         if rc != sys::TPM_SUCCESS {
             clear_active_store();
@@ -131,7 +170,7 @@ impl TpmInstance {
             return Err(err);
         }
 
-        // SAFETY: Exclusive lock held; initializes TPM 2.0 from staged snapshot or NVRAM callbacks.
+        // SAFETY: Exclusive lease held; initializes TPM 2.0 from staged snapshot or NVRAM callbacks.
         let rc = unsafe { sys::TPMLIB_MainInit() };
         if rc != sys::TPM_SUCCESS {
             clear_cached_states();
@@ -142,8 +181,9 @@ impl TpmInstance {
             });
         }
 
+        *CANCEL_GATE.write().unwrap_or_else(PoisonError::into_inner) = true;
         Ok(Self {
-            _guard: guard,
+            _lease: lease,
             response_buf: ptr::null_mut(),
             response_cap: 0,
         })
@@ -170,7 +210,16 @@ impl TpmInstance {
         let mut cmd_buf = command.to_vec();
         let mut resp_size: u32 = 0;
 
-        // SAFETY: `self` holds `INSTANCE_LOCK`; `response_buf`/`response_cap` are owned by `self`
+        struct ExecuteGuard;
+        impl Drop for ExecuteGuard {
+            fn drop(&mut self) {
+                IN_EXECUTE.store(false, Ordering::Release);
+            }
+        }
+        IN_EXECUTE.store(true, Ordering::Release);
+        let _exec_guard = ExecuteGuard;
+
+        // SAFETY: `self` holds `InstanceLease`; `response_buf`/`response_cap` are owned by `self`
         // and allocated/reallocated by `libtpms` via `TPM_Malloc`/`TPM_Realloc` (freed on Drop).
         let rc = unsafe {
             sys::TPMLIB_Process(
@@ -181,6 +230,7 @@ impl TpmInstance {
                 cmd_len,
             )
         };
+        drop(_exec_guard);
         if rc != sys::TPM_SUCCESS {
             return Err(LibtpmsError::Tpm {
                 op: "TPMLIB_Process",
@@ -210,17 +260,26 @@ impl TpmInstance {
         })
     }
 
-    /// Requests cancellation of an in-flight command (safe to call from another thread).
+    /// Requests cancellation of an in-flight `TPMLIB_Process` command from another thread.
+    /// No-op unless libtpms is initialized and actively processing a command, avoiding races
+    /// with `TPMLIB_ChooseTPMVersion`, `TPMLIB_MainInit`, and `TPMLIB_Terminate`.
     pub fn cancel_current_command() {
-        // SAFETY: `TPMLIB_CancelCommand` only sets libtpms's cancellation flag.
-        let _ = unsafe { sys::TPMLIB_CancelCommand() };
+        let active = CANCEL_GATE.read().unwrap_or_else(PoisonError::into_inner);
+        if *active && IN_EXECUTE.load(Ordering::Acquire) {
+            // SAFETY: `CANCEL_GATE` read lock guarantees TPM 2.0 is powered on and neither
+            // `MainInit` nor `Terminate` runs concurrently; libtpms documents
+            // `TPMLIB_CancelCommand` for cross-thread cancellation during `TPMLIB_Process`.
+            let _ = unsafe { sys::TPMLIB_CancelCommand() };
+        }
     }
 }
 
 impl Drop for TpmInstance {
     fn drop(&mut self) {
-        // SAFETY: `self` holds `INSTANCE_LOCK`; terminates the active TPM instance and frees the
-        // libtpms-allocated response buffer.
+        *CANCEL_GATE.write().unwrap_or_else(PoisonError::into_inner) = false;
+        // SAFETY: `self` holds `InstanceLease` and `CANCEL_GATE` write lock drained any
+        // concurrent `TPMLIB_CancelCommand`; terminates the active TPM instance and frees
+        // the libtpms-allocated response buffer.
         unsafe {
             sys::TPMLIB_Terminate();
             if !self.response_buf.is_null() {
@@ -604,5 +663,47 @@ mod tests {
         let pcr_restored = restored.execute(&CMD_PCR_READ_16).unwrap();
         assert_eq!(response_code(&pcr_restored), 0);
         assert_eq!(pcr_restored, pcr_at_checkpoint);
+    }
+
+    #[test]
+    fn tpm_instance_can_be_sent_and_dropped_on_another_thread() {
+        let store_a = Arc::new(MemoryStore::default());
+        let mut tpm = TpmInstance::start(store_a).expect("start on main test thread");
+        assert_eq!(response_code(&tpm.execute(&CMD_STARTUP_CLEAR).unwrap()), 0);
+
+        // Move `TpmInstance` to a different OS thread, execute a command, and drop it there.
+        // Previously this triggered UB (`os_unfair_lock` assertion abort on macOS) because
+        // `TpmInstance` held a `!Send` `MutexGuard<'static, ()>`.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let rnd = tpm.execute(&CMD_GET_RANDOM_16).expect("execute on worker");
+            assert_eq!(response_code(&rnd), 0);
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(tpm);
+        });
+
+        started_rx.recv().unwrap();
+
+        // A concurrent starter on another thread must wait until `worker` drops `tpm`.
+        let store_b = Arc::new(MemoryStore::default());
+        let acquired = Arc::new(AtomicBool::new(false));
+        let acquired_clone = Arc::clone(&acquired);
+        let waiter = std::thread::spawn(move || {
+            let mut tpm2 = TpmInstance::start(store_b).expect("second start after drop");
+            acquired_clone.store(true, Ordering::SeqCst);
+            assert_eq!(response_code(&tpm2.execute(&CMD_STARTUP_CLEAR).unwrap()), 0);
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            !acquired.load(Ordering::SeqCst),
+            "second TpmInstance must block while first lease is held on another thread"
+        );
+        release_tx.send(()).unwrap();
+        worker.join().expect("worker drop");
+        waiter.join().expect("waiter start and drop");
+        assert!(acquired.load(Ordering::SeqCst));
     }
 }

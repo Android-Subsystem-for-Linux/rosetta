@@ -276,3 +276,20 @@ fn errno_helpers_preserve_raw_os_error_and_aliases() {
         Errno::EBUSY
     );
 }
+
+#[test]
+fn transient_accept_errors_use_platform_errno_constants() {
+    for code in [libc::ENOMEM, libc::ENFILE, libc::EMFILE, libc::ENOBUFS] {
+        let err = std::io::Error::from_raw_os_error(code);
+        assert!(
+            crate::server::is_transient_accept_error(&err),
+            "expected errno {code} to be treated as transient"
+        );
+    }
+    assert!(!crate::server::is_transient_accept_error(
+        &std::io::Error::from_raw_os_error(libc::EINVAL)
+    ));
+    assert!(!crate::server::is_transient_accept_error(
+        &std::io::Error::from_raw_os_error(libc::EBADF)
+    ));
+}

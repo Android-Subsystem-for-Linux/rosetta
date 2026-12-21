@@ -18,15 +18,15 @@ use crate::{
     dbus_iface::BluetoothProxy,
     mgmt::{
         HCI_DEV_NONE, MGMT_ADV_FLAG_CONNECTABLE, MGMT_EV_CMD_COMPLETE, MGMT_EV_DEVICE_FOUND,
-        MGMT_OP_ADD_ADVERTISING, MGMT_OP_READ_INDEX_LIST, MGMT_OP_READ_INFO, MGMT_OP_READ_VERSION,
-        MGMT_OP_START_DISCOVERY,
+        MGMT_OP_ADD_ADVERTISING, MGMT_OP_DISCONNECT, MGMT_OP_READ_INDEX_LIST, MGMT_OP_READ_INFO,
+        MGMT_OP_READ_VERSION, MGMT_OP_START_DISCOVERY,
     },
     server::BluetoothServer,
     tests::{MockHost, mgmt_cmd, powered_adapter, recv_pkt, recv_pkt_async, send_pkt, temp_sock},
     types::{
         ADAPTER_FLAG_AVAILABLE, ADAPTER_FLAG_LE_SUPPORTED, ADAPTER_FLAG_PERMISSION_GRANTED,
-        ADAPTER_FLAG_POWERED, ADDR_TYPE_LE_PUBLIC, BluetoothHost, NativeDeviceFound,
-        NativeGattServerRequest,
+        ADAPTER_FLAG_POWERED, ADDR_TYPE_BREDR, ADDR_TYPE_LE_PUBLIC, BluetoothHost,
+        NativeDeviceFound, NativeGattServerRequest,
     },
 };
 
@@ -330,4 +330,145 @@ async fn end_to_end_p2p_dbus_mgmt_sdp_gatt_stream_and_teardown() {
 
     srv.shutdown().await;
     let _ = guest_att_task.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_isolation_stream_eof_mgmt_disconnect_and_dual_mode_conns() {
+    let sock_path = temp_sock("p2p-isolation");
+    let (sync_tx, _sync_rx) = mpsc::unbounded_channel();
+    let (reply_tx, _reply_rx) = mpsc::unbounded_channel();
+    let (release_tx, _release_rx) = mpsc::unbounded_channel();
+    let host = Arc::new(MockHost {
+        active_sessions: AtomicU32::new(0),
+        gatt_vals: Mutex::new(HashMap::new()),
+        gatt_op_log: Mutex::new(Vec::new()),
+        adv_seen: Mutex::new(None),
+        last_session_id: Mutex::new(String::new()),
+        sync_tx,
+        reply_tx,
+        release_tx,
+    });
+    let host_dyn: Arc<dyn BluetoothHost> = Arc::clone(&host) as Arc<dyn BluetoothHost>;
+    let srv = BluetoothServer::start(
+        sock_path.clone(),
+        powered_adapter(),
+        host_dyn,
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start server");
+
+    let connect_client = || {
+        let p = sock_path.clone();
+        async move {
+            let std_stream = std::os::unix::net::UnixStream::connect(&p).expect("connect");
+            let conn = zbus::connection::Builder::unix_stream(std_stream)
+                .p2p()
+                .auth_mechanism(AuthMechanism::External)
+                .build()
+                .await
+                .expect("p2p client");
+            let proxy = BluetoothProxy::new(&conn).await.expect("BluetoothProxy");
+            (conn, proxy)
+        }
+    };
+
+    let (conn_a, proxy_a) = connect_client().await;
+    let (conn_b, proxy_b) = connect_client().await;
+    let mut signals_a = MessageStream::from(&conn_a);
+
+    // 1. Session B must not close Session A's listener or hijack/destroy Session A's accept token.
+    let (lid_a, _) = proxy_a.listen(3, 0, 0, 0, 1).await.expect("Listen A");
+    let err_close = proxy_b.close_listener(lid_a).await.unwrap_err();
+    assert_eq!(err_close.errno(), asl_dbus::Errno::EACCES);
+
+    srv.push_incoming_stream(lid_a, 100, "AA:BB:CC:DD:EE:01", ADDR_TYPE_BREDR, 512);
+    let inc_msg = loop {
+        let m = next_msg(&mut signals_a).await;
+        if m.header()
+            .member()
+            .is_some_and(|n| n.as_str() == "Incoming")
+        {
+            break m;
+        }
+    };
+    let (_, token_a, _, _, _): (u64, u64, Vec<u8>, u8, u16) = inc_msg.body().deserialize().unwrap();
+
+    // Session B calling Accept(token_a) must get EACCES AND leave token_a intact for Session A.
+    let err_accept = proxy_b.accept(token_a).await.unwrap_err();
+    assert_eq!(err_accept.errno(), asl_dbus::Errno::EACCES);
+
+    // Session A can still accept the incoming stream; MockHost::accept_stream drops the handle
+    // immediately (simulating remote peer disconnect), so guest FD must observe clean EOF (0 bytes).
+    let (acc_zfd, _, _, _) = proxy_a
+        .accept(token_a)
+        .await
+        .expect("Accept A after B rejected");
+    let acc_fd = Arc::new(OwnedFd::from(acc_zfd));
+    let eof_pkt = recv_pkt_async(Arc::clone(&acc_fd)).await;
+    assert!(
+        eof_pkt.is_empty(),
+        "remote peer disconnect must close host async_fd so guest gets EOF, got {} bytes",
+        eof_pkt.len()
+    );
+    drop(acc_fd);
+
+    proxy_a
+        .close_listener(lid_a)
+        .await
+        .expect("owner close listener");
+
+    // 2. Same peer MAC on both Classic BR/EDR (RFCOMM) and LE Public (GATT) must coexist in
+    // active_conns, and MGMT_OP_DISCONNECT(bd, BR/EDR) must close ONLY the Classic stream.
+    let dual_bd = vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+    let (gatt_zfd, _, _, _) = proxy_a
+        .connect(0, dual_bd.clone(), ADDR_TYPE_LE_PUBLIC, 0, 4, 0, 1)
+        .await
+        .expect("LE GATT connect");
+    let gatt_fd = Arc::new(OwnedFd::from(gatt_zfd));
+
+    let (rf_zfd, _, _, _) = proxy_a
+        .connect(3, dual_bd.clone(), ADDR_TYPE_BREDR, 0, 0, 1, 1)
+        .await
+        .expect("Classic RFCOMM connect");
+    let rf_fd = Arc::new(OwnedFd::from(rf_zfd));
+
+    let conns = proxy_a.get_conn_list().await.expect("GetConnList");
+    assert_eq!(
+        conns.len(),
+        2,
+        "dual-mode peer must have separate active_conns entries for BR/EDR and LE: {conns:?}"
+    );
+
+    let mgmt_zfd = proxy_a.open_mgmt().await.expect("OpenMgmt");
+    let mgmt = Arc::new(OwnedFd::from(mgmt_zfd));
+    let mut disc_params = dual_bd.clone();
+    disc_params.push(ADDR_TYPE_BREDR);
+    send_pkt(&mgmt, &mgmt_cmd(MGMT_OP_DISCONNECT, 0, &disc_params));
+
+    // Classic RFCOMM stream must close and deliver EOF to guest.
+    let rf_eof = recv_pkt_async(Arc::clone(&rf_fd)).await;
+    assert!(
+        rf_eof.is_empty(),
+        "MGMT_OP_DISCONNECT must close associated RFCOMM stream"
+    );
+
+    // Wait briefly for stream pump cleanup; LE GATT connection must remain active.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let cur = proxy_a.get_conn_list().await.expect("GetConnList");
+        if cur.len() == 1 {
+            assert_eq!(cur[0].1, ADDR_TYPE_LE_PUBLIC);
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected only LE connection remaining, got {cur:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    drop((
+        signals_a, mgmt, rf_fd, gatt_fd, proxy_a, proxy_b, conn_a, conn_b,
+    ));
+    srv.shutdown().await;
 }

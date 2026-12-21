@@ -30,6 +30,7 @@ struct ReactorClient {
     nfy_id: c_uint,
     ind_id: c_uint,
     prep_session_id: c_uint,
+    prep_reply: Option<PendingReply>,
 }
 
 // SAFETY: `client` is exclusively accessed on the single `asl-bt-reactor` thread.
@@ -50,10 +51,37 @@ pub struct GattClientBridge {
     inner: Arc<GattClientInner>,
 }
 
-struct PendingReplyCtx {
+struct PendingReply {
     host: Arc<dyn BluetoothHost>,
     session_id: String,
     request_id: u32,
+}
+
+impl PendingReply {
+    fn complete(self, success: bool, att_ecode: u8, value: Vec<u8>) {
+        let status = if success {
+            0
+        } else if att_ecode != 0 {
+            u32::from(att_ecode)
+        } else {
+            ATT_ERR_UNLIKELY
+        };
+        self.host
+            .gatt_server_reply(self.session_id, self.request_id, status, value);
+    }
+
+    fn fail(self) {
+        self.host.gatt_server_reply(
+            self.session_id,
+            self.request_id,
+            ATT_ERR_UNLIKELY,
+            Vec::new(),
+        );
+    }
+}
+
+struct PendingReplyCtx {
+    reply: Option<PendingReply>,
 }
 
 impl GattClientBridge {
@@ -104,6 +132,10 @@ impl GattClientBridge {
             *lock_unpoison(&self.inner.last_peer) = req.remote_address.clone();
         }
         let inner = Arc::clone(&self.inner);
+        let fallback_host = Arc::clone(&self.inner.host);
+        let fallback_sid = self.inner.session_id.clone();
+        let fallback_req_id = req.request_id;
+        let needs_reply = !(req.op_kind == 1 && !req.response_needed);
         if self
             .inner
             .poster
@@ -111,11 +143,25 @@ impl GattClientBridge {
             .is_err()
         {
             log::warn!("bluetooth: failed to post gatt server request to reactor");
+            if needs_reply {
+                fallback_host.gatt_server_reply(
+                    fallback_sid,
+                    fallback_req_id,
+                    ATT_ERR_UNLIKELY,
+                    Vec::new(),
+                );
+            }
         }
     }
 
     pub fn close(&self) {
         close_client_inner(&self.inner);
+    }
+}
+
+impl Drop for GattClientBridge {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -128,7 +174,10 @@ fn close_client_inner(inner: &Arc<GattClientInner>) {
     }
     let teardown = Arc::clone(inner);
     let _ = inner.poster.post(move || {
-        if let Some(objs) = lock_unpoison(&teardown.reactor_objs).take() {
+        if let Some(mut objs) = lock_unpoison(&teardown.reactor_objs).take() {
+            if let Some(reply) = objs.prep_reply.take() {
+                reply.fail();
+            }
             // SAFETY: Executing exclusively on `asl-bt-reactor`.
             unsafe {
                 if objs.ready_id != 0 {
@@ -183,6 +232,7 @@ fn setup_reactor_client(inner: &Arc<GattClientInner>, raw_fd: i32) -> Result<(),
             nfy_id,
             ind_id,
             prep_session_id: 0,
+            prep_reply: None,
         });
     }
     Ok(())
@@ -209,9 +259,17 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
         0 => {
             let ctx = make_reply_ctx(inner, req.request_id);
             // SAFETY: Executing on `asl-bt-reactor` with a live `bt_gatt_client`.
+            // `on_reply_ctx_destroy` always reclaims `ctx` when `op_id != 0` (completion, cancel,
+            // timeout, or disconnect).
             let op_id = unsafe {
                 if offset == 0 {
-                    sys::bt_gatt_client_read_value(client, handle, Some(on_read_cb), ctx, None)
+                    sys::bt_gatt_client_read_value(
+                        client,
+                        handle,
+                        Some(on_read_cb),
+                        ctx,
+                        Some(on_reply_ctx_destroy),
+                    )
                 } else {
                     sys::bt_gatt_client_read_long_value(
                         client,
@@ -219,11 +277,11 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
                         offset,
                         Some(on_read_cb),
                         ctx,
-                        None,
+                        Some(on_reply_ctx_destroy),
                     )
                 }
             };
-            finish_or_reject(inner, req.request_id, op_id, ctx);
+            finish_or_reject(op_id, ctx);
         }
         1 => {
             let val_ptr = if req.value.is_empty() {
@@ -241,9 +299,18 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
                 }
                 return;
             }
-            let ctx = make_reply_ctx(inner, req.request_id);
-            let op_id = if req.prepared_write {
-                // SAFETY: Executing on `asl-bt-reactor` with live `client`.
+            if req.prepared_write {
+                // BlueZ `bt_gatt_client_prepare_write` overwrites `req->data` on chained prepares
+                // or `write_execute` without calling the prior `destroy`; track the pending reply
+                // on `ReactorClient` instead of leaking a raw `Box`.
+                if let Some(prev) = objs.prep_reply.replace(PendingReply {
+                    host: Arc::clone(&inner.host),
+                    session_id: inner.session_id.clone(),
+                    request_id: req.request_id,
+                }) {
+                    prev.fail();
+                }
+                // SAFETY: Executing on `asl-bt-reactor` with live `client` and `att.user_data()`.
                 let sid = unsafe {
                     sys::bt_gatt_client_prepare_write(
                         client,
@@ -253,17 +320,19 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
                         val_ptr,
                         val_len,
                         Some(on_prep_write_cb),
-                        ctx,
+                        objs.att.user_data(),
                         None,
                     )
                 };
                 if sid != 0 {
                     objs.prep_session_id = sid;
+                } else if let Some(reply) = objs.prep_reply.take() {
+                    reply.fail();
                 }
-                sid
             } else {
+                let ctx = make_reply_ctx(inner, req.request_id);
                 // SAFETY: Executing on `asl-bt-reactor` with live `client`.
-                unsafe {
+                let op_id = unsafe {
                     sys::bt_gatt_client_write_value(
                         client,
                         handle,
@@ -271,13 +340,16 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
                         val_len,
                         Some(on_write_cb),
                         ctx,
-                        None,
+                        Some(on_reply_ctx_destroy),
                     )
-                }
-            };
-            finish_or_reject(inner, req.request_id, op_id, ctx);
+                };
+                finish_or_reject(op_id, ctx);
+            }
         }
         2 => {
+            if let Some(stale_prep) = objs.prep_reply.take() {
+                stale_prep.fail();
+            }
             let prep_id = std::mem::take(&mut objs.prep_session_id);
             if prep_id == 0 || !req.execute_commit {
                 if prep_id != 0 {
@@ -295,9 +367,15 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
             let ctx = make_reply_ctx(inner, req.request_id);
             // SAFETY: Executing on `asl-bt-reactor` with live `client`.
             let op_id = unsafe {
-                sys::bt_gatt_client_write_execute(client, prep_id, Some(on_write_cb), ctx, None)
+                sys::bt_gatt_client_write_execute(
+                    client,
+                    prep_id,
+                    Some(on_write_cb),
+                    ctx,
+                    Some(on_reply_ctx_destroy),
+                )
             };
-            finish_or_reject(inner, req.request_id, op_id, ctx);
+            finish_or_reject(op_id, ctx);
         }
         _ => inner.host.gatt_server_reply(
             inner.session_id.clone(),
@@ -308,40 +386,45 @@ fn dispatch_server_request(inner: &GattClientInner, req: &NativeGattServerReques
     }
 }
 
-fn finish_or_reject(inner: &GattClientInner, request_id: u32, op_id: c_uint, ctx: *mut c_void) {
+fn finish_or_reject(op_id: c_uint, ctx: *mut c_void) {
     if op_id == 0 {
-        // SAFETY: BlueZ rejected scheduling, so `ctx` was never taken.
-        unsafe { drop(Box::from_raw(ctx.cast::<PendingReplyCtx>())) };
-        inner.host.gatt_server_reply(
-            inner.session_id.clone(),
-            request_id,
-            ATT_ERR_UNLIKELY,
-            Vec::new(),
-        );
+        // BlueZ clears `op->destroy` when returning 0, so reclaim and fail `ctx` immediately.
+        // SAFETY: `ctx` was just produced by `make_reply_ctx` and not retained by BlueZ.
+        unsafe { on_reply_ctx_destroy(ctx) };
     }
 }
 
 fn make_reply_ctx(inner: &GattClientInner, request_id: u32) -> *mut c_void {
     Box::into_raw(Box::new(PendingReplyCtx {
-        host: Arc::clone(&inner.host),
-        session_id: inner.session_id.clone(),
-        request_id,
+        reply: Some(PendingReply {
+            host: Arc::clone(&inner.host),
+            session_id: inner.session_id.clone(),
+            request_id,
+        }),
     }))
     .cast()
 }
 
 fn complete_reply_ctx(user_data: *mut c_void, success: bool, att_ecode: u8, value: Vec<u8>) {
-    // SAFETY: `user_data` is a leaked `Box<PendingReplyCtx>`.
-    let ctx = unsafe { Box::from_raw(user_data.cast::<PendingReplyCtx>()) };
-    let status = if success {
-        0
-    } else if att_ecode != 0 {
-        u32::from(att_ecode)
-    } else {
-        ATT_ERR_UNLIKELY
-    };
-    ctx.host
-        .gatt_server_reply(ctx.session_id, ctx.request_id, status, value);
+    if user_data.is_null() {
+        return;
+    }
+    // SAFETY: `user_data` points to a live `PendingReplyCtx` owned until `on_reply_ctx_destroy`.
+    let ctx = unsafe { &mut *user_data.cast::<PendingReplyCtx>() };
+    if let Some(reply) = ctx.reply.take() {
+        reply.complete(success, att_ecode, value);
+    }
+}
+
+unsafe extern "C" fn on_reply_ctx_destroy(user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    // SAFETY: `user_data` is a `Box<PendingReplyCtx>` transferred to BlueZ and destroyed once.
+    let mut ctx = unsafe { Box::from_raw(user_data.cast::<PendingReplyCtx>()) };
+    if let Some(reply) = ctx.reply.take() {
+        reply.fail();
+    }
 }
 
 fn sync_discovered_db(inner: &GattClientInner) {
@@ -434,5 +517,98 @@ unsafe extern "C" fn on_prep_write_cb(
     att_ecode: u8,
     user_data: *mut c_void,
 ) {
-    complete_reply_ctx(user_data, success, att_ecode, Vec::new());
+    if user_data.is_null() {
+        return;
+    }
+    // SAFETY: `user_data` is kept alive by `BluezAttHandle` on `asl-bt-reactor`.
+    let inner = unsafe { ref_from_raw::<GattClientInner>(user_data) };
+    let reply = lock_unpoison(&inner.reactor_objs)
+        .as_mut()
+        .and_then(|o| o.prep_reply.take());
+    if let Some(r) = reply {
+        r.complete(success, att_ecode, Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::HashMap, sync::atomic::AtomicU32, time::Duration};
+
+    use asl_bluez::BluezReactor;
+    use tokio::sync::mpsc;
+
+    use crate::{stream::seqpacket_pair, tests::MockHost, types::ADDR_TYPE_LE_PUBLIC};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_inflight_read_invokes_destroy_replies_immediately_and_drops_host() {
+        let (mut reactor, poster) = BluezReactor::start().expect("start reactor");
+        let (sync_tx, _sync_rx) = mpsc::unbounded_channel();
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
+        let (release_tx, _release_rx) = mpsc::unbounded_channel();
+        let host: Arc<dyn BluetoothHost> = Arc::new(MockHost {
+            active_sessions: AtomicU32::new(0),
+            gatt_vals: Mutex::new(HashMap::new()),
+            gatt_op_log: Mutex::new(Vec::new()),
+            adv_seen: Mutex::new(None),
+            last_session_id: Mutex::new(String::new()),
+            sync_tx,
+            reply_tx,
+            release_tx,
+        });
+        let host_weak = Arc::downgrade(&host);
+
+        // Silent peer never replies to ATT PDUs, keeping the read request queued in BlueZ.
+        let (host_fd, _silent_peer_fd) = seqpacket_pair().expect("seqpacket_pair");
+        let bridge = GattClientBridge::start(
+            &poster,
+            tokio::runtime::Handle::current(),
+            host,
+            "s-1".to_owned(),
+            host_fd,
+            || {},
+        )
+        .expect("start gatt client bridge");
+
+        bridge.proxy_request(NativeGattServerRequest {
+            request_id: 99,
+            remote_address: "AA:BB:CC:DD:EE:FF".to_owned(),
+            remote_address_type: ADDR_TYPE_LE_PUBLIC,
+            handle: 0x0012,
+            offset: 0,
+            op_kind: 0,
+            value: Vec::new(),
+            response_needed: true,
+            prepared_write: false,
+            execute_commit: false,
+        });
+
+        // Flush reactor so `bt_gatt_client_read_value` has been scheduled, then close immediately.
+        poster.call_sync(|| ()).expect("flush schedule");
+        bridge.close();
+        drop(bridge);
+
+        // Must immediately receive ATT_ERR_UNLIKELY (0x0E) via `on_reply_ctx_destroy` rather than
+        // leaking `PendingReplyCtx` and hanging for the 30s ATT timeout.
+        let reply = tokio::time::timeout(Duration::from_secs(2), reply_rx.recv())
+            .await
+            .expect("destroy callback should reply immediately")
+            .expect("reply channel open");
+        assert_eq!(reply, (99, ATT_ERR_UNLIKELY, Vec::new()));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while host_weak.strong_count() > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "PendingReplyCtx leaked Arc<dyn BluetoothHost> (strong={})",
+                host_weak.strong_count()
+            );
+            let _ = poster.call_sync(|| ());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        tokio::task::spawn_blocking(move || reactor.stop())
+            .await
+            .expect("stop reactor");
+    }
 }

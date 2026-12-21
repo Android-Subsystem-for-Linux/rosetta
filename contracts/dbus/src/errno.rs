@@ -24,14 +24,18 @@ pub struct ErrnoError {
 /// Convenience result alias for `#[zbus::interface]` methods returning [`ErrnoError`].
 pub type Result<T> = std::result::Result<T, ErrnoError>;
 
+fn normalize_errno(errno: Errno) -> Errno {
+    let code = errno.into_raw().unsigned_abs().min(i32::MAX as u32) as i32;
+    if code == 0 {
+        Errno::EIO
+    } else {
+        Errno::new(code)
+    }
+}
+
 impl ErrnoError {
     pub fn new(errno: Errno, message: impl Into<String>) -> Self {
-        let code = errno.into_raw().unsigned_abs().min(i32::MAX as u32) as i32;
-        let normalized = if code == 0 {
-            Errno::EIO
-        } else {
-            Errno::new(code)
-        };
+        let normalized = normalize_errno(errno);
         let full = match normalized.name() {
             Some(sym) => format!("{ERROR_PREFIX}{sym}"),
             None => format!("{ERROR_PREFIX}E{}", normalized.into_raw()),
@@ -97,8 +101,9 @@ impl DBusError for ErrnoError {
 
 /// Converts a Linux [`Errno`] into `dev.asl.Error.<ERRNO_NAME>`.
 pub fn errno_to_dbus(errno: Errno) -> ErrnoError {
-    let label = errno.name().unwrap_or("ERRNO");
-    ErrnoError::new(errno, format!("{label} ({})", errno.into_raw()))
+    let normalized = normalize_errno(errno);
+    let label = normalized.name().unwrap_or("ERRNO");
+    ErrnoError::new(normalized, format!("{label} ({})", normalized.into_raw()))
 }
 
 /// Converts a Linux [`Errno`] with diagnostic context into `dev.asl.Error.<ERRNO_NAME>`.
@@ -174,4 +179,39 @@ pub fn vec_to_opt_fd(mut fds: Vec<ZbusOwnedFd>) -> Result<Option<OwnedFd>> {
         ));
     }
     Ok(fds.pop().map(OwnedFd::from))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errno_to_dbus_formats_positive_negative_zero_and_unknown_errnos() {
+        let pos = errno_to_dbus(Errno::EBUSY);
+        assert_eq!(pos.error_name(), "dev.asl.Error.EBUSY");
+        assert_eq!(pos.errno(), Errno::EBUSY);
+        assert_eq!(pos.description(), Some("EBUSY (16)"));
+
+        let neg = errno_to_dbus(Errno::new(-Errno::EBUSY.into_raw()));
+        assert_eq!(neg.error_name(), "dev.asl.Error.EBUSY");
+        assert_eq!(neg.errno(), Errno::EBUSY);
+        assert_eq!(neg.description(), Some("EBUSY (16)"));
+
+        let zero = errno_to_dbus(Errno::new(0));
+        assert_eq!(zero.error_name(), "dev.asl.Error.EIO");
+        assert_eq!(zero.errno(), Errno::EIO);
+        assert_eq!(zero.description(), Some("EIO (5)"));
+
+        let unknown_neg = errno_to_dbus(Errno::new(-250));
+        assert_eq!(unknown_neg.error_name(), "dev.asl.Error.E250");
+        assert_eq!(unknown_neg.errno(), Errno::new(250));
+        assert_eq!(unknown_neg.description(), Some("ERRNO (250)"));
+
+        let min_i32 = errno_to_dbus(Errno::new(i32::MIN));
+        assert_eq!(min_i32.errno(), Errno::new(i32::MAX));
+        assert_eq!(
+            min_i32.description(),
+            Some(format!("ERRNO ({})", i32::MAX).as_str())
+        );
+    }
 }

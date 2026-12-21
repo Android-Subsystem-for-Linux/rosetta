@@ -150,17 +150,31 @@ impl BluetoothService for BtSession {
     }
 
     async fn close_listener(&self, listener_id: u64) -> asl_dbus::Result<()> {
-        self.server.remove_listener(&self.session, listener_id);
-        Ok(())
+        self.server
+            .remove_listener(&self.session, listener_id)
+            .map_err(errno_to_dbus)
     }
 
     async fn accept(&self, token: u64) -> asl_dbus::Result<(ZbusOwnedFd, u16, Vec<u8>, u8)> {
-        let pending = lock_unpoison(&self.server.pending_accepts)
-            .remove(&token)
-            .ok_or_else(|| errno_to_dbus(Errno::ENOENT))?;
+        let pending = {
+            let mut map = lock_unpoison(&self.server.pending_accepts);
+            let Some(
+                PendingAccept::LocalAttProbe { session_id: owner }
+                | PendingAccept::HostStream {
+                    session_id: owner, ..
+                },
+            ) = map.get(&token)
+            else {
+                return Err(errno_to_dbus(Errno::ENOENT));
+            };
+            if owner != &self.session.id {
+                return Err(errno_to_dbus(Errno::EACCES));
+            }
+            map.remove(&token).expect("pending accept verified present")
+        };
 
         match pending {
-            PendingAccept::LocalAttProbe { session_id } if session_id == self.session.id => {
+            PendingAccept::LocalAttProbe { .. } => {
                 let (host_fd, guest_fd) =
                     seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
                 let session_cb = Arc::clone(&self.session);
@@ -194,12 +208,12 @@ impl BluetoothService for BtSession {
                 ))
             }
             PendingAccept::HostStream {
-                session_id,
                 incoming_id,
                 mtu,
                 peer_bdaddr,
                 peer_addr_type,
-            } if session_id == self.session.id => {
+                ..
+            } => {
                 let (host_fd, guest_fd) =
                     seqpacket_pair().map_err(|_| errno_to_dbus(Errno::EMFILE))?;
                 let relay = StreamRelay::new();
@@ -231,7 +245,6 @@ impl BluetoothService for BtSession {
                     peer_addr_type,
                 ))
             }
-            _ => Err(errno_to_dbus(Errno::ENOENT)),
         }
     }
 }
@@ -272,6 +285,7 @@ impl BtSession {
                 session_id: self.session.id.clone(),
                 conn_id: conn_id.clone(),
                 peer_bdaddr,
+                peer_addr_type: bdaddr_type,
                 mtu,
                 database: info.database,
             },

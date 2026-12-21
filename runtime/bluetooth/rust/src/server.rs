@@ -160,13 +160,29 @@ impl BluetoothServer {
         }
     }
 
-    pub(crate) fn remove_listener(&self, session: &SessionState, listener_id: u64) {
-        let entry = lock_unpoison(&self.listeners).remove(&listener_id);
-        let is_local_att = entry.is_some_and(|e| e.is_local_att);
+    pub(crate) fn remove_listener(
+        &self,
+        session: &SessionState,
+        listener_id: u64,
+    ) -> Result<(), asl_dbus::Errno> {
+        let is_local_att = {
+            let mut ls = lock_unpoison(&self.listeners);
+            let Some(entry) = ls.get(&listener_id) else {
+                return Err(asl_dbus::Errno::ENOENT);
+            };
+            if entry.session_id != session.id {
+                return Err(asl_dbus::Errno::EACCES);
+            }
+            ls.remove(&listener_id)
+                .expect("listener verified present")
+                .is_local_att
+        };
         let mut st = lock_unpoison(&session.inner);
         st.listener_ids.remove(&listener_id);
         if is_local_att {
-            st.local_att_listener_id = None;
+            if st.local_att_listener_id == Some(listener_id) {
+                st.local_att_listener_id = None;
+            }
             st.local_att_probing = false;
             let client = st.gatt_client.take();
             drop(st);
@@ -177,6 +193,7 @@ impl BluetoothServer {
             drop(st);
             self.host.close_listener(session.id.clone(), listener_id);
         }
+        Ok(())
     }
 
     fn get_session(&self, session_id: &str) -> Option<Arc<SessionState>> {

@@ -24,7 +24,7 @@ use crate::{
     mgmt::handle_mgmt_command,
     sdp::SdpResponder,
     server::BluetoothServer,
-    session::{MgmtReceiver, SessionState, StreamRelay, mgmt_channel},
+    session::{ActiveRelay, MgmtReceiver, SessionState, StreamRelay, mgmt_channel},
     types::lock_unpoison,
 };
 
@@ -189,32 +189,56 @@ pub fn spawn_stream_pump(
         Interest::READABLE | Interest::WRITABLE,
     )?);
     let relay_id = server.alloc_id();
-    lock_unpoison(&session.inner)
-        .active_relays
-        .insert(relay_id, Arc::clone(&relay));
+    lock_unpoison(&session.inner).active_relays.insert(
+        relay_id,
+        ActiveRelay {
+            peer_bdaddr,
+            peer_addr_type,
+            relay: Arc::clone(&relay),
+        },
+    );
     session.record_connection(peer_bdaddr, peer_addr_type, true);
 
     let rt = server.rt().clone();
     rt.spawn(async move {
         if let Some(from_host_rx) = relay.take_from_host_rx() {
-            let writer = spawn_writer(
+            let mut writer = spawn_writer(
                 Arc::clone(&async_fd),
                 stop_rx.clone(),
                 PacketSource::Stream(from_host_rx),
             );
+            let mut writer_done = false;
             let mut buf = vec![0u8; MAX_SEQPACKET_SIZE];
-            while let Some(n) = recv_seq(&async_fd, &mut stop_rx, &mut buf).await {
-                if !relay.push_from_guest(buf[..n].to_vec()).await {
-                    break;
+            loop {
+                tokio::select! {
+                    biased;
+                    // Exit promptly when the host/remote peer closes `from_host_tx` (after
+                    // draining any buffered frames) so `async_fd` closes and guest observes EOF.
+                    _ = &mut writer => {
+                        writer_done = true;
+                        break;
+                    }
+                    maybe_n = recv_seq(&async_fd, &mut stop_rx, &mut buf) => match maybe_n {
+                        Some(n) => {
+                            if !relay.push_from_guest(buf[..n].to_vec()).await {
+                                break;
+                            }
+                        }
+                        None => break,
+                    },
                 }
             }
-            writer.abort();
+            if !writer_done {
+                writer.abort();
+                let _ = writer.await;
+            }
         }
         lock_unpoison(&session.inner)
             .active_relays
             .remove(&relay_id);
         relay.close();
         session.record_connection(peer_bdaddr, peer_addr_type, false);
+        drop(async_fd);
     });
     Ok(())
 }
