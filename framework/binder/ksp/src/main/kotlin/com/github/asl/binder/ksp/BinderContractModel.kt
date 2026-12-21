@@ -113,5 +113,7 @@ internal object BinderContractModel {
     val BINDER_RPC_CLASS = ClassName("com.github.asl.binder", "BinderRpc")
     val BINDER_RPC_CLIENT_CLASS = ClassName("com.github.asl.binder", "BinderRpcClient")
     val BINDER_RPC_STUB_CLASS = ClassName("com.github.asl.binder", "BinderRpcStub")
+    val BINDER_SERVICE_DESCRIPTOR_CLASS =
+        ClassName("com.github.asl.binder", "BinderServiceDescriptor")
     private val ARRAY_CLASS = ClassName("kotlin", "Array")
 }

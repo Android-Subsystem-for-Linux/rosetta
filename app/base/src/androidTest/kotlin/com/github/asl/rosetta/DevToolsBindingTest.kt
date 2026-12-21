@@ -9,7 +9,6 @@ import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Binder
-import android.os.Bundle
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
@@ -19,10 +18,11 @@ import com.github.asl.devtools.BossConnector
 import com.github.asl.devtools.DevToolsProvider
 import com.github.asl.devtools.DisplayExtension
 import com.github.asl.devtools.DisplayExtensionBinder
+import com.github.asl.process.BossClient
 import com.github.asl.process.BossService
-import com.github.asl.process.ProcessEndpointProvider
-import com.github.asl.process.ProcessEndpoints
+import com.github.asl.process.invokeEndpoint
 import java.io.FileNotFoundException
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
@@ -40,7 +40,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -117,187 +116,98 @@ class DevToolsBindingTest {
     }
 
     @Test
-    fun endpointProviderCallRegistrationAndLifecycle() = runBlocking(Dispatchers.IO) {
+    fun bossClientPublishesAndBossInvokesCrossProcessEndpoint() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val provider = withContext(Dispatchers.Main) {
-            ProcessEndpointProvider().also { it.attachInfo(app, ProviderInfo()) }
-        }
+        val client = BossClient.from(app)
+        val endpointName = "test.display.${UUID.randomUUID()}"
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val lastOpen = AtomicReference<Pair<String, String>?>(null)
+        val closes = AtomicInteger(0)
+        val firstImpl = object : DisplayExtension {
+            override suspend fun open(containerId: String, containerName: String) {
+                require(containerId.isNotBlank()) { "missing containerId" }
+                lastOpen.set(containerId to containerName)
+            }
+
+            override suspend fun close() {
+                closes.incrementAndGet()
+            }
+        }
+        val secondOpens = AtomicInteger(0)
+        val secondImpl = object : DisplayExtension {
+            override suspend fun open(containerId: String, containerName: String) {
+                secondOpens.incrementAndGet()
+            }
+
+            override suspend fun close() = Unit
+        }
+        var firstHandle: AutoCloseable? = null
+        var secondHandle: AutoCloseable? = null
+        val lease = client.acquire(startForeground = false)
         try {
-            val unknownError = runCatching {
-                provider.call("unknown_method", "display", Bundle.EMPTY)
+            val boss = withTimeout(10.seconds) { lease.awaitBoss() }
+            assertNull(boss.awaitEndpoint(endpointName, 0L))
+
+            firstHandle = client.publishEndpoint(
+                scope = scope,
+                service = DisplayExtensionBinder,
+                impl = firstImpl,
+                name = endpointName,
+            )
+            boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+                it.open("cid-1", "desktop")
+                it.close()
+            }
+            assertEquals("cid-1" to "desktop", lastOpen.get())
+            assertEquals(1, closes.get())
+
+            val invalidOpen = runCatching {
+                boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+                    it.open("", "")
+                }
             }.exceptionOrNull()
             assertTrue(
-                "expected UnsupportedOperationException, got $unknownError",
-                unknownError is UnsupportedOperationException,
+                "expected IllegalArgumentException, got $invalidOpen",
+                invalidOpen is IllegalArgumentException,
             )
 
-            val missingArgsError = runCatching {
-                provider.call(ProcessEndpointProvider.METHOD_REGISTER, null, Bundle.EMPTY)
-            }.exceptionOrNull()
-            assertTrue(
-                "expected IllegalArgumentException, got $missingArgsError",
-                missingArgsError is IllegalArgumentException,
-            )
-
-            val lastOpen = AtomicReference<Pair<String, String>?>(null)
-            val closes = AtomicInteger(0)
-            val firstStub = DisplayExtensionBinder.asBinder(
-                object : DisplayExtension {
-                    override suspend fun open(containerId: String, containerName: String) {
-                        require(containerId.isNotBlank()) { "missing containerId" }
-                        lastOpen.set(containerId to containerName)
-                    }
-
-                    override suspend fun close() {
-                        closes.incrementAndGet()
-                    }
-                },
-                scope,
-            )
-            val registerReply = provider.call(
-                ProcessEndpointProvider.METHOD_REGISTER,
-                DisplayExtension.POINT.id,
-                Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, firstStub) },
-            )
-            val providerToken =
-                requireNotNull(registerReply.getBinder(ProcessEndpointProvider.EXTRA_PROVIDER))
-            assertTrue(providerToken.pingBinder())
-
-            val resolvedRaw = provider.call(
-                ProcessEndpointProvider.METHOD_RESOLVE,
-                DisplayExtension.POINT.id,
-                Bundle.EMPTY,
-            ).getBinder(ProcessEndpointProvider.EXTRA_BINDER)
-            assertSame(firstStub, resolvedRaw)
-
-            // Reject a conflicting Binder interface under an already-occupied endpoint.
+            // Reject a conflicting Binder interface under an occupied endpoint name.
             val mismatchError = runCatching {
-                provider.call(
-                    ProcessEndpointProvider.METHOD_REGISTER,
-                    DisplayExtension.POINT.id,
-                    Bundle(1).apply {
-                        putBinder(ProcessEndpointProvider.EXTRA_BINDER, Binder("com.example.Other"))
-                    },
-                )
+                boss.registerEndpoint(endpointName, Binder("com.example.Other"))
             }.exceptionOrNull()
             assertTrue(
                 "expected IllegalArgumentException, got $mismatchError",
                 mismatchError is IllegalArgumentException,
             )
 
-            val resolvedFirst = requireNotNull(provider.findEndpoint(DisplayExtension.POINT))
-            resolvedFirst.open("cid-1", "desktop")
-            assertEquals("cid-1" to "desktop", lastOpen.get())
-            resolvedFirst.close()
-            assertEquals(1, closes.get())
-            val invalidOpen = runCatching { resolvedFirst.open("", "") }.exceptionOrNull()
-            assertTrue(
-                "expected IllegalArgumentException, got $invalidOpen",
-                invalidOpen is IllegalArgumentException,
+            // Activity recreation order: replacement publishes before original closes.
+            secondHandle = client.publishEndpoint(
+                scope = scope,
+                service = DisplayExtensionBinder,
+                impl = secondImpl,
+                name = endpointName,
             )
-
-            // Activity recreation order: new registration arrives before old registration closes.
-            val secondOpens = AtomicInteger(0)
-            val secondStub = DisplayExtensionBinder.asBinder(
-                object : DisplayExtension {
-                    override suspend fun open(containerId: String, containerName: String) {
-                        secondOpens.incrementAndGet()
+            awaitSuspend {
+                runCatching {
+                    boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+                        it.open("cid-2", "")
                     }
-
-                    override suspend fun close() = Unit
-                },
-                scope,
-            )
-            provider.call(
-                ProcessEndpointProvider.METHOD_REGISTER,
-                DisplayExtension.POINT.id,
-                Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, secondStub) },
-            )
-            provider.call(
-                ProcessEndpointProvider.METHOD_UNREGISTER,
-                DisplayExtension.POINT.id,
-                Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, firstStub) },
-            )
-            requireNotNull(provider.findEndpoint(DisplayExtension.POINT)).open("cid-2", "")
-            assertEquals(1, secondOpens.get())
-
-            provider.call(
-                ProcessEndpointProvider.METHOD_UNREGISTER,
-                DisplayExtension.POINT.id,
-                Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, secondStub) },
-            )
-            assertNull(provider.findEndpoint(DisplayExtension.POINT))
-
-            // Shutdown clears active endpoints and rejects subsequent registrations.
-            provider.call(
-                ProcessEndpointProvider.METHOD_REGISTER,
-                DisplayExtension.POINT.id,
-                Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, firstStub) },
-            )
-            withContext(Dispatchers.Main) { provider.shutdown() }
-            assertNull(provider.findEndpoint(DisplayExtension.POINT))
-            val afterShutdown = runCatching {
-                provider.call(
-                    ProcessEndpointProvider.METHOD_REGISTER,
-                    DisplayExtension.POINT.id,
-                    Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, firstStub) },
-                )
-            }.exceptionOrNull()
-            assertTrue(
-                "expected IllegalStateException, got $afterShutdown",
-                afterShutdown is IllegalStateException,
-            )
-        } finally {
-            scope.cancel()
-            withContext(NonCancellable) { shutdown(provider) }
-        }
-    }
-
-    @Test
-    fun crossProcessEndpointRegistrationOverUnstableClient() = runBlocking(Dispatchers.IO) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val noop = object : DisplayExtension {
-            override suspend fun open(containerId: String, containerName: String) = Unit
-
-            override suspend fun close() = Unit
-        }
-        try {
-            val stub = DisplayExtensionBinder.asBinder(noop, scope)
-            val authority = ProcessEndpointProvider.authority(app)
-            val client = requireNotNull(
-                app.contentResolver.acquireUnstableContentProviderClient(authority),
-            ) { "Failed to connect to $authority" }
-            client.use { provider ->
-                val reply = provider.call(
-                    ProcessEndpointProvider.METHOD_REGISTER,
-                    DisplayExtension.POINT.id,
-                    Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, stub) },
-                )
-                val token = reply?.getBinder(ProcessEndpointProvider.EXTRA_PROVIDER)
-                assertNotNull("Expected provider token from :boss", token)
-                assertTrue(requireNotNull(token).pingBinder())
-                val resolved = provider.call(
-                    ProcessEndpointProvider.METHOD_RESOLVE,
-                    DisplayExtension.POINT.id,
-                    Bundle.EMPTY,
-                )?.getBinder(ProcessEndpointProvider.EXTRA_BINDER)
-                assertNotNull("Expected resolved binder from :boss", resolved)
-                provider.call(
-                    ProcessEndpointProvider.METHOD_UNREGISTER,
-                    DisplayExtension.POINT.id,
-                    Bundle(1).apply { putBinder(ProcessEndpointProvider.EXTRA_BINDER, stub) },
-                )
+                    secondOpens.get() > 0
+                }.getOrDefault(false)
             }
+            firstHandle.close()
+            firstHandle.close()
+            boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+                it.open("cid-3", "")
+            }
+            assertTrue(secondOpens.get() >= 2)
 
-            // Exercise the high-level ProcessEndpoints facade and idempotent close.
-            val handle = ProcessEndpoints.register(app, DisplayExtension.POINT, noop, scope)
-            delay(100.milliseconds)
-            ProcessEndpoints.invoke(app, DisplayExtension.POINT) { it.close() }
-            handle.close()
-            handle.close()
+            secondHandle.close()
+            awaitSuspend { boss.awaitEndpoint(endpointName, 0L) == null }
         } finally {
+            firstHandle?.close()
+            secondHandle?.close()
+            lease.close()
             scope.cancel()
         }
     }
@@ -426,6 +336,10 @@ class DevToolsBindingTest {
 
     private suspend fun await(condition: () -> Boolean) = withTimeout(15.seconds) {
         while (!withContext(Dispatchers.Main) { condition() }) delay(0.01.seconds)
+    }
+
+    private suspend fun awaitSuspend(condition: suspend () -> Boolean) = withTimeout(15.seconds) {
+        while (!condition()) delay(0.01.seconds)
     }
 
     private class BindingContext(

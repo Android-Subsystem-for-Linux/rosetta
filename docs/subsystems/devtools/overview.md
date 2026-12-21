@@ -6,23 +6,21 @@
 
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker`、`devtools runsc` 与 `devtools display` 三个二级命令。**
 
-Android 侧 `devtools/kotlin` 与 `assets/host/devtools` 随可选动态特性分包 `split_devtools`（及全量单包）分发，未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与宿主 Fat APE。`DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），仅对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`/`SentryControl`/`ExecSessionControl` 与 `framework/process/runtime` 的通用跨进程端点注册中心（`ProcessEndpoints`，如 `app/devtools` 经 `MainStageContributor` 注册的 `DisplayExtension`）协作。
+Android 侧 `devtools/kotlin` 与 `assets/host/devtools` 随可选动态特性分包 `split_devtools`（及全量单包）分发，未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与宿主 Fat APE。`DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），仅对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`（含跨进程端点 RPC `invokeEndpoint`）/`SentryControl`/`ExecSessionControl` 协作（如 `app/devtools` 经 `MainStageContributor` + `BossClient.publishEndpoint` 注册的 `DisplayExtension`）。
 
 ```mermaid
 flowchart TB
     CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc / display（DevToolsEdge gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
     subgraph Phone["Android 设备"]
         P["DevToolsProvider<br/>（:boss · split_devtools）"]
-        EP["ProcessEndpointProvider<br/>（:boss · 非导出 · framework/process）"]
-        S["BossService<br/>（:boss 唯一 FGS）"]
+        S["BossService<br/>（:boss 唯一 FGS · EndpointRegistry）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
         Eng["EngineTrade<br/>dockerd + containerd"]
         App["主进程宿主 + DevToolsStageContributor<br/>DisplayExtension (@BinderService)"]
-        P -->|"Boss"| S
+        P -->|"Boss / invokeEndpoint"| S
         P -->|"SentryControl"| W
-        App -->|"ProcessEndpoints.register"| EP
-        P -->|"ProcessEndpoints.invoke"| EP
-        EP -.->|"DisplayExtension 协程 RPC"| App
+        App -->|"BossClient.publishEndpoint"| S
+        P -.->|"DisplayExtension 协程 RPC"| App
         S --> W
         S --> Eng
     end
@@ -59,7 +57,7 @@ flowchart TB
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
 - `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 拉起前台页面（豁免 Android 后台启动限制；装有 `split_display` 时由 `SplitComponentFactory` 经 `ActivityOverride` SPI 直接实例化 `DisplayDashboardActivity`，未安装时回落 `base` 的 `MainActivity`），再经 `DevToolsEdge` 将命令交给 `:boss` 内的 `DevToolsCommand`；
-- `DevToolsCommand` 经 `framework/process/runtime` 的 `ProcessEndpoints` 协程调用由 `app/devtools`（`DevToolsStageContributor`）在主进程 `MainStage` 注册的 `DisplayExtension`（未安装 `split_display` 时 `open` 直接返回 `FeatureNotInstalledException`；跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程端点注册](protocol.md#跨进程端点注册processendpoints)）。
+- `DevToolsCommand` 经 `boss.invokeEndpoint(DisplayExtensionBinder)` 协程调用由 `app/devtools`（`DevToolsStageContributor`）在主进程 `MainStage` 通过 `BossClient.publishEndpoint` 注册的 `DisplayExtension`（未安装 `split_display` 时 `open` 直接返回 `FeatureNotInstalledException`；跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程端点注册](protocol.md#跨进程端点注册boss-endpoint)）。
 
 ---
 

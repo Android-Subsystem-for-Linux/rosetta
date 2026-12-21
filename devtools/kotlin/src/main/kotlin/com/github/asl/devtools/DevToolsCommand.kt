@@ -1,6 +1,5 @@
 package com.github.asl.devtools
 
-import android.content.Context
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
@@ -16,7 +15,7 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.process.Boss
-import com.github.asl.process.ProcessEndpoints
+import com.github.asl.process.invokeEndpoint
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -51,11 +50,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
-internal class DevToolsCommand(
-    private val context: Context,
-    private val boss: Boss,
-    private val session: DevToolsSession,
-) {
+internal class DevToolsCommand(private val boss: Boss, private val session: DevToolsSession) {
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
@@ -211,13 +206,13 @@ internal class DevToolsCommand(
         when (request.operationCase) {
             Display.OperationCase.OPEN -> {
                 val open = request.open
-                ProcessEndpoints.invoke(context, DisplayExtension.POINT) {
+                boss.invokeEndpoint(DisplayExtensionBinder) {
                     it.open(open.containerId, open.containerName)
                 }
             }
 
             Display.OperationCase.CLOSE ->
-                ProcessEndpoints.invoke(context, DisplayExtension.POINT) { it.close() }
+                boss.invokeEndpoint(DisplayExtensionBinder) { it.close() }
 
             Display.OperationCase.OPERATION_NOT_SET, null ->
                 error("devtools display: 缺少操作类型")

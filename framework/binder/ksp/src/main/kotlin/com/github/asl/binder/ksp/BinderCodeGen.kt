@@ -4,6 +4,7 @@ import com.github.asl.binder.ksp.BinderContractModel.BINDER_CLASS
 import com.github.asl.binder.ksp.BinderContractModel.BINDER_RPC_CLASS
 import com.github.asl.binder.ksp.BinderContractModel.BINDER_RPC_CLIENT_CLASS
 import com.github.asl.binder.ksp.BinderContractModel.BINDER_RPC_STUB_CLASS
+import com.github.asl.binder.ksp.BinderContractModel.BINDER_SERVICE_DESCRIPTOR_CLASS
 import com.github.asl.binder.ksp.BinderContractModel.COROUTINE_SCOPE_CLASS
 import com.github.asl.binder.ksp.BinderContractModel.IBINDER_CLASS
 import com.github.asl.binder.ksp.BinderContractModel.MethodKind
@@ -19,6 +20,7 @@ import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.INT
 import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.STRING
 import com.squareup.kotlinpoet.TypeSpec
@@ -29,9 +31,15 @@ internal object BinderCodeGen {
         val visibility = if (spec.isInternal) KModifier.INTERNAL else KModifier.PUBLIC
         val objBuilder = TypeSpec.objectBuilder(spec.binderClassName)
             .addModifiers(visibility)
+            .addSuperinterface(BINDER_SERVICE_DESCRIPTOR_CLASS.parameterizedBy(spec.className))
             .addProperty(
                 PropertySpec.builder("DESCRIPTOR", STRING, KModifier.CONST)
                     .initializer("%S", spec.descriptor)
+                    .build(),
+            )
+            .addProperty(
+                PropertySpec.builder("descriptor", STRING, KModifier.OVERRIDE)
+                    .getter(FunSpec.getterBuilder().addStatement("return DESCRIPTOR").build())
                     .build(),
             )
 
@@ -50,6 +58,7 @@ internal object BinderCodeGen {
 
         objBuilder.addFunction(
             FunSpec.builder("asClient")
+                .addModifiers(KModifier.OVERRIDE)
                 .addParameter("binder", IBINDER_CLASS)
                 .returns(spec.className)
                 .addStatement("return Proxy(binder)")
@@ -59,6 +68,7 @@ internal object BinderCodeGen {
         if (spec.hasSuspendMethods) {
             objBuilder.addFunction(
                 FunSpec.builder("asBinder")
+                    .addModifiers(KModifier.OVERRIDE)
                     .addParameter("impl", spec.className)
                     .addParameter("scope", COROUTINE_SCOPE_CLASS)
                     .returns(BINDER_CLASS)
@@ -71,6 +81,15 @@ internal object BinderCodeGen {
                     .addParameter("impl", spec.className)
                     .returns(BINDER_CLASS)
                     .addStatement("return Stub(impl)")
+                    .build(),
+            )
+            objBuilder.addFunction(
+                FunSpec.builder("asBinder")
+                    .addModifiers(KModifier.OVERRIDE)
+                    .addParameter("impl", spec.className)
+                    .addParameter("scope", COROUTINE_SCOPE_CLASS)
+                    .returns(BINDER_CLASS)
+                    .addStatement("return asBinder(impl)")
                     .build(),
             )
             objBuilder.addFunction(

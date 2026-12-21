@@ -2,6 +2,7 @@ package com.github.asl.rosetta
 
 import android.os.BadParcelableException
 import android.os.DeadObjectException
+import android.os.IBinder
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.parcel.display.DisplayState
@@ -79,6 +80,13 @@ class BinderRpcTest {
                     override suspend fun find(name: String): NamedEmployee? = null
 
                     override suspend fun stopEmployee(id: EmployeeId) = Unit
+
+                    override suspend fun registerEndpoint(name: String, binder: IBinder) = Unit
+
+                    override suspend fun unregisterEndpoint(name: String, binder: IBinder) = Unit
+
+                    override suspend fun awaitEndpoint(name: String, timeoutMs: Long): IBinder? =
+                        null
                 },
                 serverScope,
             )

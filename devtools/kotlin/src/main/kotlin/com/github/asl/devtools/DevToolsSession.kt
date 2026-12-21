@@ -1,6 +1,5 @@
 package com.github.asl.devtools
 
-import android.content.Context
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
@@ -59,7 +58,6 @@ import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
 internal class DevToolsSession(
-    private val context: Context,
     private val connector: BossConnector,
     private val port: Int,
     private val token: String,
@@ -122,7 +120,6 @@ internal class DevToolsSession(
                         monitorTransport(channel)
                         command = this@coroutineScope.launch {
                             val code = DevToolsCommand(
-                                context,
                                 boss,
                                 this@DevToolsSession,
                             ).execute(frame.start)

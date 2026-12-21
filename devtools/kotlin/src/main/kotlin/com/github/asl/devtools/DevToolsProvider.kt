@@ -34,8 +34,8 @@ import kotlinx.coroutines.launch
 /**
  * CLI bootstrap, host binary download, and shared Boss binding entry in `:boss` (so active CLI
  * sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains strictly
- * decoupled over public Binder RPC and `ProcessEndpoints`. All read paths hand out pipes so APK
- * assets and attach results travel the same way.
+ * decoupled over public Binder RPC (`Boss`). All read paths hand out pipes so APK assets and
+ * attach results travel the same way.
  */
 class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下载与帮助") {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -157,7 +157,7 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = DevToolsSession(application, connector, port, token)
+                val session = DevToolsSession(connector, port, token)
                 try {
                     session.run(remaining)
                     return
