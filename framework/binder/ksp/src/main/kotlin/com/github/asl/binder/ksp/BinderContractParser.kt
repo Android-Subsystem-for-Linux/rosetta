@@ -146,7 +146,7 @@ internal class BinderContractParser(private val logger: KSPLogger) {
             logger.error("Unsupported non-class type '$type' in @BinderService", site)
             return null
         }
-        val fqName = decl.qualifiedName?.asString() ?: ""
+        val fqName = decl.qualifiedName?.asString().orEmpty()
         val nullable = type.isMarkedNullable
 
         if (fqName == "kotlin.Unit") {

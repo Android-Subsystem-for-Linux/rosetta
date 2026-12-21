@@ -500,6 +500,8 @@ class SplitHiltEndToEndTest {
             savedStateOwner.extras("base_vm"),
         )
         assertSame(splitActivity.baseRepo, baseVm.baseRepo)
+        baseVm.savedStateHandle["base"] = 1
+        assertEquals(1, baseVm.savedStateHandle.get<Int>("base"))
 
         // 2. Standard Split @HiltViewModel with SavedStateHandle + @ViewModelScoped +
         // @ActivityRetainedScoped (both base & split) works from BOTH SplitActivity AND
@@ -531,6 +533,8 @@ class SplitHiltEndToEndTest {
         assertEquals("item-42", assistedVm.itemId)
         assertSame(splitActivity.baseRepo, assistedVm.baseRepo)
         assertSame(splitActivity.splitRetained, assistedVm.splitRetained)
+        assistedVm.savedStateHandle["assisted"] = 2
+        assertEquals(2, assistedVm.savedStateHandle.get<Int>("assisted"))
         assertEquals(0, assistedVm.vmScoped.clearedCount)
         clearViewModel(assistedVm)
         assertEquals(1, assistedVm.vmScoped.clearedCount)

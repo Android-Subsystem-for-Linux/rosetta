@@ -246,10 +246,12 @@ class EmployeeTree(
     }
 
     suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee {
-        val policy = factories.get(trade).launchPolicy as? TradeLaunchPolicy.SharedSingleton<*>
-        val arguments = checkNotNull(policy?.arguments) {
+        val policy = checkNotNull(
+            factories.get(trade).launchPolicy as? TradeLaunchPolicy.SharedSingleton<*>,
+        ) {
             "Trade ${trade.value} does not declare TradeLaunchPolicy.SharedSingleton"
         }
+        val arguments = policy.arguments
         val lock = mutex.withLock { singletonLocks.getOrPut(trade) { Mutex() } }
         return lock.withLock {
             val existing = store.named(trade.value)

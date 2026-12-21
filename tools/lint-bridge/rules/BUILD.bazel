@@ -1,5 +1,7 @@
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 
 package(default_visibility = ["//tools/lint-bridge:__pkg__"])
 
@@ -17,10 +19,10 @@ kt_jvm_library(
     ],
 )
 
-kt_jvm_test(
-    name = "suspicious_implicit_coroutine_scope_receiver_access_test",
+kt_jvm_library(
+    name = "rules_tests_lib",
+    testonly = True,
     srcs = _TEST_SRCS,
-    test_class = "buildtools.lint.rules.SuspiciousImplicitCoroutineScopeReceiverAccessTest",
     deps = [
         ":coroutine_ide_rules",
         "//tools/lint-bridge:detekt_analysis",
@@ -30,7 +32,28 @@ kt_jvm_test(
     ],
 )
 
+java_test(
+    name = "suspicious_implicit_coroutine_scope_receiver_access_test",
+    size = "small",
+    test_class = "buildtools.lint.rules.SuspiciousImplicitCoroutineScopeReceiverAccessTest",
+    runtime_deps = [":rules_tests_lib"],
+)
+
 ktlint_test(
     name = "ktlint_test",
     srcs = _RULE_SRCS + _TEST_SRCS,
+)
+
+detekt_test(
+    name = "coroutine_ide_rules_detekt_test",
+    cli = "//tools/lint-bridge:detekt_cli_base",
+    config = "//bazel/lint:detekt_base.yml",
+    targets = [":coroutine_ide_rules"],
+)
+
+detekt_test(
+    name = "rules_tests_lib_detekt_test",
+    cli = "//tools/lint-bridge:detekt_cli_base",
+    config = "//bazel/lint:detekt_base.yml",
+    targets = [":rules_tests_lib"],
 )

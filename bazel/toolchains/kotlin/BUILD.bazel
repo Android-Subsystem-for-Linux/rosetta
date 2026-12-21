@@ -19,12 +19,21 @@ kt_kotlinc_options(
     x_warning_level = {
         "ASSIGNED_VALUE_IS_NEVER_READ": "error",
         "CAN_BE_VAL": "error",
+        "CAN_BE_VAL_DELAYED_INITIALIZATION": "error",
+        "CAN_BE_VAL_LATEINIT": "error",
         "REDUNDANT_MODALITY_MODIFIER": "error",
         "REDUNDANT_RETURN_UNIT_TYPE": "error",
+        "REDUNDANT_SETTER_PARAMETER_TYPE": "error",
         "REDUNDANT_SINGLE_EXPRESSION_STRING_TEMPLATE": "error",
         "REDUNDANT_VISIBILITY_MODIFIER": "error",
+        "UNREACHABLE_CODE": "error",
         "UNUSED_ANONYMOUS_PARAMETER": "error",
         "UNUSED_EXPRESSION": "error",
+        "UNUSED_LAMBDA_EXPRESSION": "error",
+        "UNUSED_VARIABLE": "error",
+        "USELESS_CALL_ON_NOT_NULL": "error",
+        "VARIABLE_INITIALIZER_IS_REDUNDANT": "error",
+        "VARIABLE_NEVER_READ": "error",
     },
 )
 

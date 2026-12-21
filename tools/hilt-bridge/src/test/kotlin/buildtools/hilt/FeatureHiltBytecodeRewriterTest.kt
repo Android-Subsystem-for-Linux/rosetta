@@ -297,6 +297,8 @@ class FeatureHiltBytecodeRewriterTest {
     companion object {
         private val recordedInjectCalls: MutableList<Pair<Any?, Any?>> = mutableListOf()
 
+        // Invoked by ASM-generated synthetic bytecode in SyntheticHiltBytecode.
+        @Suppress("unused")
         @JvmStatic
         fun recordInjectCall(baseComp: Any?, target: Any?) {
             recordedInjectCalls.add(baseComp to target)

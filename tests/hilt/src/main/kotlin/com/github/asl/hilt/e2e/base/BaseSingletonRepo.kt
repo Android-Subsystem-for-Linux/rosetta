@@ -4,6 +4,4 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class BaseSingletonRepo @Inject constructor() {
-    val id: String = "base-singleton-${System.identityHashCode(this)}"
-}
+class BaseSingletonRepo @Inject constructor()

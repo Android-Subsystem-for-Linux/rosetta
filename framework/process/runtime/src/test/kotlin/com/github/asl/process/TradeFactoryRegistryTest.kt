@@ -21,8 +21,6 @@ class TradeFactoryRegistryTest {
             environment: EmployeeEnvironment,
         ): Trade<EmptyArgument, Any> = error("unused in registry test")
 
-        override fun asClient(binder: IBinder): Any = error("unused in registry test")
-
         override fun asBinder(endpoint: Any, scope: CoroutineScope): IBinder =
             error("unused in registry test")
     }

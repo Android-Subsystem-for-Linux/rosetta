@@ -17,8 +17,6 @@ interface TradeFactory<Arguments : Parcelable, Endpoint : Any> {
 
     fun create(arguments: Arguments, environment: EmployeeEnvironment): Trade<Arguments, Endpoint>
 
-    fun asClient(binder: IBinder): Endpoint
-
     fun asBinder(endpoint: Endpoint, scope: CoroutineScope): IBinder
 
     /** Instantiates the trade and binds its endpoint under the checked factory type boundary. */

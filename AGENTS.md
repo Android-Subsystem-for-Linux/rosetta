@@ -121,7 +121,7 @@
 
 ## 4. 质量
 
-- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/python/common`、`devtools/python/cli`、`tests/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、Detekt 类型解析门禁 `*_detekt_test`、ktlint、Android Lint `-Wall -Werror`、JVM 单元测试与 `gobind` JNA 端到端宿主集成测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）、外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）以及仓库目录布局与依赖无环门禁（`//bazel/lint:repo_layout_test`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
+- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/python/common`、`devtools/python/cli`、`tests/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、Detekt 类型解析门禁 `*_detekt_test`、全仓未使用符号与只写属性门禁 `//bazel/lint:kotlin_unused_symbols_test`、ktlint、Android Lint `-Wall -Werror`、JVM 单元测试与 `gobind` JNA 端到端宿主集成测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）、外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）以及仓库目录布局与依赖无环门禁（`//bazel/lint:repo_layout_test`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
 - 手写源码的编译与 Lint 警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 

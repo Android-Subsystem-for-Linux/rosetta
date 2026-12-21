@@ -9,7 +9,7 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class SplitComponentFactoryTest {
-    private class StubActivity(val tag: String) : Activity()
+    private class StubActivity : Activity()
 
     private open class MatchingOverride(
         override val priority: Int,
@@ -53,8 +53,8 @@ class SplitComponentFactoryTest {
 
     @Test
     fun selectsHighestPriorityOverrideAndIsLazyUntilActivityLaunch() {
-        val lowActivity = StubActivity("low")
-        val highActivity = StubActivity("high")
+        val lowActivity = StubActivity()
+        val highActivity = StubActivity()
         val low = MatchingOverride(priority = 10, targetClass = TARGET, created = lowActivity)
         val high = MatchingOverride(priority = 100, targetClass = TARGET, created = highActivity)
 
@@ -75,8 +75,8 @@ class SplitComponentFactoryTest {
 
     @Test
     fun breaksPriorityTiesDeterministicallyByClassName() {
-        val alphaActivity = StubActivity("alpha")
-        val betaActivity = StubActivity("beta")
+        val alphaActivity = StubActivity()
+        val betaActivity = StubActivity()
         val factory = TestFactory(
             inMemoryFp = { "base.apk" },
             liveFp = { "base.apk" },
@@ -110,7 +110,7 @@ class SplitComponentFactoryTest {
         assertNull(factory.dispatchOverride(app, TARGET, null))
         assertEquals(1, loads)
 
-        val splitActivity = StubActivity("display")
+        val splitActivity = StubActivity()
         overrides = listOf(MatchingOverride(100, TARGET, splitActivity))
         liveFp = "base.apk\u0000split_display.apk"
 

@@ -10,8 +10,6 @@ import android.os.Looper
 import android.os.MessageQueue
 import android.os.Process
 import android.util.Log
-import androidx.core.os.ExecutorCompat
-import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.android.asCoroutineDispatcher
 
@@ -50,9 +48,5 @@ object QueuedWork {
 
     val dispatcher: CoroutineDispatcher by lazy {
         handler.asCoroutineDispatcher()
-    }
-
-    val executor: Executor by lazy {
-        ExecutorCompat.create(handler)
     }
 }

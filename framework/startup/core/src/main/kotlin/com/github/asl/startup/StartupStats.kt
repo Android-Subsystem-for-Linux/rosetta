@@ -19,10 +19,6 @@ data class StartupStats(
     val failedTasks: List<TaskRecord>
         get() = tasks.filter { it.status == TaskStatus.FAILED || it.status == TaskStatus.TIMED_OUT }
 
-    /** Tasks that completed successfully (executed or cached) during this trigger run. */
-    val succeededTasks: List<TaskRecord>
-        get() = tasks.filter { it.status == TaskStatus.SUCCEEDED || it.status == TaskStatus.CACHED }
-
     /** Returns `true` if no tasks failed or timed out during this trigger run. */
     val isAllSucceeded: Boolean
         get() = failedTasks.isEmpty()

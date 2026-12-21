@@ -4,6 +4,4 @@ import dagger.hilt.android.scopes.ViewScoped
 import javax.inject.Inject
 
 @ViewScoped
-class SplitViewState @Inject constructor() {
-    val id: String = "split-view-${System.identityHashCode(this)}"
-}
+class SplitViewState @Inject constructor()

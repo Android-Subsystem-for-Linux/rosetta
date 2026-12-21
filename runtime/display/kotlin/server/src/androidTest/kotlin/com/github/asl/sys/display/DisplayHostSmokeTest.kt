@@ -50,7 +50,13 @@ class DisplayHostSmokeTest {
                         if (event.active) imeActive.complete(event.contentPurpose)
                     }
 
-                    else -> Unit
+                    is NativeDisplayEvent.KmsActive,
+                    is NativeDisplayEvent.SurfacePresented,
+                    is NativeDisplayEvent.Clipboard,
+                    is NativeDisplayEvent.IdleInhibit,
+                    is NativeDisplayEvent.ManualImeToggle,
+                    is NativeDisplayEvent.ImeInsetsReserved,
+                    -> Unit
                 }
             }
         }

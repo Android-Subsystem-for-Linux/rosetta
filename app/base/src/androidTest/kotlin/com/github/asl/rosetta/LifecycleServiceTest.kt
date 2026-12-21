@@ -210,8 +210,8 @@ class LifecycleServiceTest {
         repeat(100) {
             assertTrue(
                 "AMS recreated the stopped Employee",
-                activityManager.runningAppProcesses.orEmpty().none {
-                    it.processName == processName && it.pid != originalPid
+                activityManager.runningAppProcesses.orEmpty().none { proc ->
+                    proc.processName == processName && proc.pid != originalPid
                 },
             )
             delay(50.milliseconds)

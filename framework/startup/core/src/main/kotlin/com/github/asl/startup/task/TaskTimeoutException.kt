@@ -10,7 +10,7 @@ class TaskTimeoutException(val taskName: String, val timeoutMs: Long, cause: Thr
         if (timeoutMs > 0L) {
             "Startup task '$taskName' timed out after ${timeoutMs}ms"
         } else {
-            "Startup task '$taskName' timed out" + (cause?.message?.let { ": $it" } ?: "")
+            "Startup task '$taskName' timed out" + cause?.message?.let { ": $it" }.orEmpty()
         },
         cause,
     )

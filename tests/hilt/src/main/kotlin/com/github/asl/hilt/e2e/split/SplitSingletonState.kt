@@ -4,6 +4,4 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class SplitSingletonState @Inject constructor() {
-    val id: String = "split-singleton-${System.identityHashCode(this)}"
-}
+class SplitSingletonState @Inject constructor()

@@ -30,9 +30,12 @@ class FeatureHiltContext(
      * Resolves base's `ActivityRetainedComponent` on demand for Splits bridging
      * `@InstallIn(ActivityRetainedComponent)` entry points.
      */
-    fun requireBaseActivityRetainedComponent(): Any = requireNotNull(
-        baseActivityRetainedComponentProvider?.invoke(),
-    ) {
-        "Base ActivityRetainedComponent is unavailable for this injection context"
+    fun requireBaseActivityRetainedComponent(): Any {
+        val provider = requireNotNull(baseActivityRetainedComponentProvider) {
+            "Base ActivityRetainedComponent is unavailable for this injection context"
+        }
+        return requireNotNull(provider()) {
+            "Base ActivityRetainedComponent is unavailable for this injection context"
+        }
     }
 }

@@ -42,14 +42,6 @@ class TaskCompute<T>(
 
     private val state = AtomicReference<State<T>>(State.Idle)
 
-    /** Returns `true` if this task has completed successfully. */
-    val isCompleted: Boolean
-        get() = state.get() is State.Completed
-
-    /** Returns `true` if this task's last attempt failed. */
-    val isFailed: Boolean
-        get() = state.get() is State.Failed
-
     /** Returns the cached output if completed, or `null` otherwise. */
     fun completedOrNull(): T? = (state.get() as? State.Completed<T>)?.outcome?.result
 

@@ -1,0 +1,74 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_MAIN_SRCS = [
+    "src/main/kotlin/buildtools/lint/unused/GeneratedBytecodeScanner.kt",
+    "src/main/kotlin/buildtools/lint/unused/KotlinReferenceCollector.kt",
+    "src/main/kotlin/buildtools/lint/unused/KotlinSymbolExtractor.kt",
+    "src/main/kotlin/buildtools/lint/unused/SymbolIndexFormat.kt",
+    "src/main/kotlin/buildtools/lint/unused/SymbolIndexerMain.kt",
+    "src/main/kotlin/buildtools/lint/unused/UnusedSymbolsAnalyzerMain.kt",
+]
+
+_TEST_SRCS = [
+    "src/test/kotlin/buildtools/lint/unused/UnusedSymbolsTest.kt",
+]
+
+kt_jvm_library(
+    name = "unused_symbols_lib",
+    srcs = _MAIN_SRCS,
+    deps = [
+        "//tools/bridge-common:bridge_common",
+        "//tools/lint-bridge:detekt_analysis",
+        "//tools/lint-bridge:detekt_runtime",
+        "@build_tools_maven//:org_ow2_asm_asm",
+    ],
+)
+
+java_binary(
+    name = "symbol_indexer",
+    main_class = "buildtools.lint.unused.SymbolIndexerMain",
+    runtime_deps = [":unused_symbols_lib"],
+)
+
+java_binary(
+    name = "unused_symbols_analyzer",
+    main_class = "buildtools.lint.unused.UnusedSymbolsAnalyzerMain",
+    runtime_deps = [":unused_symbols_lib"],
+)
+
+kt_jvm_library(
+    name = "unused_symbols_test_lib",
+    testonly = True,
+    srcs = _TEST_SRCS,
+    associates = [":unused_symbols_lib"],
+    deps = [
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "unused_symbols_test",
+    size = "small",
+    test_class = "buildtools.lint.unused.UnusedSymbolsTest",
+    runtime_deps = [":unused_symbols_test_lib"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = _MAIN_SRCS + _TEST_SRCS,
+)
+
+detekt_test(
+    name = "unused_symbols_lib_detekt_test",
+    targets = [":unused_symbols_lib"],
+)
+
+detekt_test(
+    name = "unused_symbols_test_lib_detekt_test",
+    targets = [":unused_symbols_test_lib"],
+)

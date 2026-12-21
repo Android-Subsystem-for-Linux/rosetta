@@ -37,7 +37,6 @@ class GrpcJsbServer private constructor(
         private val services = ArrayList<ServerServiceDefinition>()
         private val fallbackRegistries = ArrayList<HandlerRegistry>()
         private val interceptors = ArrayList<ServerInterceptor>()
-        private var executor: Executor? = null
 
         fun addService(service: BindableService): Builder = addService(service.bindService())
 
@@ -53,15 +52,11 @@ class GrpcJsbServer private constructor(
             interceptors += interceptor
         }
 
-        fun executor(executor: Executor): Builder = apply {
-            this.executor = executor
-        }
-
         fun build(): GrpcJsbServer = GrpcJsbServer(
             staticServices = services.toList(),
             fallbackRegistries = fallbackRegistries.toList(),
             interceptors = interceptors.toList(),
-            executor = executor ?: Dispatchers.IO.asExecutor(),
+            executor = Dispatchers.IO.asExecutor(),
         )
     }
 

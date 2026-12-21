@@ -45,7 +45,6 @@ internal class TestEngineFixture(
                 processes = processes,
                 dependencies = dependencies,
                 failurePolicy = failurePolicy,
-                timeoutMs = timeoutMs,
                 provider = { compute },
             ),
         )

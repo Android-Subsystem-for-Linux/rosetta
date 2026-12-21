@@ -34,7 +34,6 @@ import java.util.concurrent.ConcurrentHashMap
 class AndroidWebViewGrpcJsbBridge private constructor(
     private val webView: WebView,
     private val originPolicy: WebViewOriginPolicy,
-    private val requireMainFrame: Boolean,
     val transportTier: TransportTier,
     val supportsDocumentStartScript: Boolean,
     private val documentStartScripts: List<String>,
@@ -52,7 +51,6 @@ class AndroidWebViewGrpcJsbBridge private constructor(
         private var originPolicy: WebViewOriginPolicy? = null
         private var server: GrpcJsbServer? = null
         private var attributes: Attributes = Attributes.EMPTY
-        private var requireMainFrame: Boolean = true
         private val extraScripts = ArrayList<String>()
         private var documentFetcher: WebViewDocumentFetcher = WebViewDocumentFetcher.DEFAULT
         private var cookieManager: CookieManager? = null
@@ -70,15 +68,6 @@ class AndroidWebViewGrpcJsbBridge private constructor(
                 this.server = server
                 this.attributes = attributes
             }
-
-        fun requireMainFrame(required: Boolean): Builder = apply {
-            requireMainFrame = required
-        }
-
-        /** Registers an additional script executed immediately after `grpcjsb` bootstrap. */
-        fun addDocumentStartScript(script: String): Builder = apply {
-            extraScripts += script
-        }
 
         /** Loads and caches an APK asset script executed immediately after `grpcjsb` bootstrap. */
         fun addDocumentStartAsset(assetPath: String): Builder = apply {
@@ -134,7 +123,6 @@ class AndroidWebViewGrpcJsbBridge private constructor(
             return AndroidWebViewGrpcJsbBridge(
                 webView = webView,
                 originPolicy = policy,
-                requireMainFrame = requireMainFrame,
                 transportTier = tier,
                 supportsDocumentStartScript = supportsDocStart,
                 documentStartScripts = scripts,
@@ -234,7 +222,7 @@ class AndroidWebViewGrpcJsbBridge private constructor(
         isMainFrame: Boolean,
         replyProxy: JavaScriptReplyProxy,
     ) {
-        if (detached || from !== webView || (requireMainFrame && !isMainFrame) ||
+        if (detached || from !== webView || !isMainFrame ||
             !originPolicy.matches(sourceOrigin)
         ) {
             return

@@ -243,7 +243,6 @@ internal class HiltTaskModuleEmitter(
                         formatStringCollectionLiteral(model.dependencyNames, "emptyList", "listOf"),
                     )
                     add("failurePolicy = %T.%L,\n", FAILURE_POLICY, model.failurePolicy.name)
-                    add("timeoutMs = %LL,\n", model.timeoutMs)
                     add("provider = { task.get() },\n")
                     unindent()
                     add(")\n")

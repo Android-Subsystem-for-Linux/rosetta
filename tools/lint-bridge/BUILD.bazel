@@ -46,6 +46,14 @@ kt_jvm_library(
 )
 
 java_binary(
+    name = "detekt_cli_base",
+    main_class = "dev.detekt.cli.Main",
+    runtime_deps = [
+        ":detekt_analysis",
+    ],
+)
+
+java_binary(
     name = "detekt_cli",
     main_class = "dev.detekt.cli.Main",
     runtime_deps = [

@@ -30,8 +30,6 @@ class CameraTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             CameraTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): CameraControl = CameraControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: CameraControl, scope: CoroutineScope): IBinder =
             CameraControlBinder.asBinder(endpoint, scope)
     }

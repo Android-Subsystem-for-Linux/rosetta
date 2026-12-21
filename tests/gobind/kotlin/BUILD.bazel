@@ -93,3 +93,8 @@ detekt_test(
     name = "tests_detekt_test",
     targets = [":tests_lib"],
 )
+
+detekt_test(
+    name = "benchmark_lib_detekt_test",
+    targets = [":benchmark_lib"],
+)

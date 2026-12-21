@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Binder() }) {
     private class ManagedLease(
         val token: IBinder,
-        override val typeMask: Int,
+        val typeMask: Int,
         val onRevoked: (() -> Unit)?,
         private val releaseFn: suspend (ManagedLease) -> Unit,
     ) : ForegroundLease {

@@ -60,7 +60,7 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
         if (caller != Process.myUid()) {
             throw SecurityException("仅允许同 UID 进程访问资产: $caller")
         }
-        val name = uri.path?.removePrefix("/") ?: ""
+        val name = uri.path?.removePrefix("/").orEmpty()
         validateAssetName(name)
         return try {
             // ContentProvider writes its return PFD with PARCELABLE_WRITE_RETURN_VALUE, closing it.
@@ -185,7 +185,7 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
         val root = File(appContext.cacheDir, STAGING)
         val apkTag = apkFingerprint(ctx)
         val directory = File(root, apkTag)
-        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+        if (!directory.mkdirs() && !directory.isDirectory) {
             throw ErrnoException("mkdirs $directory", OsConstants.EIO)
         }
         val target = File(directory, "${sha256Hex(name)}.asset")

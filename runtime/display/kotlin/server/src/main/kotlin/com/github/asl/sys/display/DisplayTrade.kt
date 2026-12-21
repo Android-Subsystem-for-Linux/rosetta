@@ -53,9 +53,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
         override fun create(arguments: DisplayArguments, environment: EmployeeEnvironment) =
             DisplayTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): DisplayControl =
-            DisplayControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: DisplayControl, scope: CoroutineScope): IBinder =
             DisplayControlBinder.asBinder(endpoint, scope)
     }

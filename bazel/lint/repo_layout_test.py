@@ -283,6 +283,60 @@ def _check_starlark_dag_and_docs_refs(
     return bazel_packages
 
 
+def _check_kotlin_detekt_coverage(
+    starlark_manifest: dict[str, str],
+    starlark_repo_dir: Path,
+    errors: list[str],
+) -> None:
+    """Every detekt_test / kt_android_module in the repo must be registered in _KOTLIN_DETEKT_TARGETS."""
+    declared: set[str] = set()
+    registered: set[str] = set()
+
+    for staged, rel in sorted(starlark_manifest.items(), key=lambda kv: kv[1]):
+        if not rel.endswith("BUILD.bazel"):
+            continue
+        pkg = rel[: -len("BUILD.bazel")].rstrip("/")
+        text = (starlark_repo_dir / staged).read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id in ("detekt_test", "kt_android_module"):
+                    name_val = None
+                    for kw in node.keywords:
+                        if (
+                            kw.arg == "name"
+                            and isinstance(kw.value, ast.Constant)
+                            and isinstance(kw.value.value, str)
+                        ):
+                            name_val = kw.value.value
+                            break
+                    if name_val is not None:
+                        target_name = (
+                            name_val if node.func.id == "detekt_test" else f"{name_val}_detekt_test"
+                        )
+                        declared.add(f"//{pkg}:{target_name}")
+            elif (
+                rel == "bazel/lint/BUILD.bazel"
+                and isinstance(node, ast.Assign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == "_KOTLIN_DETEKT_TARGETS"
+                    for t in node.targets
+                )
+                and isinstance(node.value, ast.List)
+            ):
+                for elt in node.value.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                        registered.add(elt.value)
+
+    for missing in sorted(declared - registered):
+        errors.append(
+            f"Kotlin Detekt target '{missing}' is missing from _KOTLIN_DETEKT_TARGETS "
+            "in bazel/lint/BUILD.bazel (kotlin_unused_symbols_test)"
+        )
+    for stale in sorted(registered - declared):
+        errors.append(f"Stale target '{stale}' in _KOTLIN_DETEKT_TARGETS in bazel/lint/BUILD.bazel")
+
+
 def _check_py_target_refs(
     py_target_srcs: list[str],
     bazel_packages: set[str],
@@ -350,6 +404,7 @@ def main(argv: list[str]) -> int:
     bazel_packages = _check_starlark_dag_and_docs_refs(
         rules, starlark_manifest, starlark_repo_dir, errors
     )
+    _check_kotlin_detekt_coverage(starlark_manifest, starlark_repo_dir, errors)
     _check_py_target_refs(args.py_target_srcs, bazel_packages, errors)
 
     if errors:

@@ -94,7 +94,6 @@ class StartupTaskProcessorTest {
             val processes: Set<String>,
             val dependencies: List<String>,
             val failurePolicy: FailurePolicy,
-            val timeoutMs: Long,
             val provider: () -> TaskCompute<*>,
         )
         """.trimIndent(),

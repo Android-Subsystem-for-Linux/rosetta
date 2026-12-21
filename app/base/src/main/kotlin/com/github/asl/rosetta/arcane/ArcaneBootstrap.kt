@@ -146,7 +146,6 @@ class ArcaneBootstrap @Inject constructor(
         val boss: Boss get() = connection.boss
         val engine: EngineControl get() = connection.engine
         val docker: DockerSocketClient get() = connection.docker
-        val origin = ARCANE_ORIGIN
         val landingUrl = "$ARCANE_ORIGIN/containers"
 
         fun isAlive(): Boolean = connection.isAlive()

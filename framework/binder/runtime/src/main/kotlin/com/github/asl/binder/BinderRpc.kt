@@ -10,6 +10,9 @@ import java.util.concurrent.ConcurrentHashMap
 /** Shared wire constants, typed Parcel codecs, exception mapping, and [IBinder] extraction. */
 object BinderRpc {
     const val TX_CANCEL: Int = IBinder.FIRST_CALL_TRANSACTION
+
+    // Referenced by KSP-generated BinderRpc stubs (const val is inlined in bytecode).
+    @Suppress("unused")
     const val TX_FIRST_METHOD: Int = IBinder.FIRST_CALL_TRANSACTION + 1
 
     const val STATUS_OK: Int = 0

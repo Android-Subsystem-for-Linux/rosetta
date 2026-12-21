@@ -532,7 +532,7 @@ internal class VideoDecoderHost {
                     it.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10
                 }
 
-                else -> false
+                NativeVideoCodec.H264, NativeVideoCodec.VP8 -> false
             }
         }
     }

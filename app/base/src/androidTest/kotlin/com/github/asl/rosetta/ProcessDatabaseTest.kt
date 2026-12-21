@@ -60,7 +60,7 @@ class ProcessDatabaseTest {
 
             val description = EmployeeDescription(births[1], "birth", 1234, 10000)
             store.describe(description)
-            val executorComponent = requireNotNull(store.get(executor)?.component)
+            val executorComponent = requireNotNull(requireNotNull(store.get(executor)).component)
             store.ready(executor, executorComponent)
             database.close()
             database = BossDatabase.open(context)

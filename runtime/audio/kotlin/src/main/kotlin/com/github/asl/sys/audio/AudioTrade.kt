@@ -27,8 +27,6 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             AudioTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): AudioControl = AudioControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: AudioControl, scope: CoroutineScope): IBinder =
             AudioControlBinder.asBinder(endpoint, scope)
     }

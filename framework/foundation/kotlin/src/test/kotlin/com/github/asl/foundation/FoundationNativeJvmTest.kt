@@ -354,7 +354,7 @@ class FoundationNativeJvmTest {
                     assertEquals(-1, client.soLinger)
                     assertTrue(peer.peerCredentials().pid > 0)
 
-                    val payload = ByteArray(512) { it.toByte() }
+                    val payload = ByteArray(512) { index -> index.toByte() }
                     assertEquals(0, client.pendingOutputBytes())
                     client.getOutputStream().write(payload)
                     assertTrue(client.pendingOutputBytes() >= payload.size)

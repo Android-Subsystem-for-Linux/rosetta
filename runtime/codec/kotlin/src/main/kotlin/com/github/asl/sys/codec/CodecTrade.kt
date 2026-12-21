@@ -35,8 +35,6 @@ class CodecTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             CodecTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): CodecControl = CodecControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: CodecControl, scope: CoroutineScope): IBinder =
             CodecControlBinder.asBinder(endpoint, scope)
     }

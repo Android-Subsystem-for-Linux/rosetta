@@ -254,13 +254,6 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
 
     override fun getOOBInline(): Boolean = false
 
-    /** Stages copies of [fds] for one-shot `SCM_RIGHTS` delivery on the next write. */
-    @Throws(IOException::class)
-    fun sendFileDescriptors(fds: List<ParcelFileDescriptor>) {
-        val handle = requireConnected()
-        callNative { handle.setSendFds(fds.map { it.fd }) }
-    }
-
     /** Takes all file descriptors received via `SCM_RIGHTS` since the last call. */
     @Throws(IOException::class)
     fun takeReceivedFileDescriptors(): List<ParcelFileDescriptor> =
@@ -276,11 +269,6 @@ class UnixSocket private constructor(private val target: UnixAddress? = null) : 
     /** Returns queued outbound bytes in the kernel send buffer (`ioctl(TIOCOUTQ)`). */
     @Throws(IOException::class)
     fun pendingOutputBytes(): Int = callNative { requireConnected().pendingOutputBytes().toInt() }
-
-    /** Returns a duplicated [ParcelFileDescriptor] referencing this open socket. */
-    @Throws(IOException::class)
-    fun dupFileDescriptor(): ParcelFileDescriptor =
-        ParcelFileDescriptor.adoptFd(callNative { requireConnected().dupFd() })
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return

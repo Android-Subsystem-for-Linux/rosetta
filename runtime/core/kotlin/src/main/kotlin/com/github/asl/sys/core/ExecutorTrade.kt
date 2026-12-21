@@ -24,8 +24,6 @@ class ExecutorTrade(arguments: ExecutorArguments, environment: EmployeeEnvironme
         override fun create(arguments: ExecutorArguments, environment: EmployeeEnvironment) =
             ExecutorTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): IBinder = binder
-
         override fun asBinder(endpoint: IBinder, scope: CoroutineScope): IBinder = endpoint
     }
 

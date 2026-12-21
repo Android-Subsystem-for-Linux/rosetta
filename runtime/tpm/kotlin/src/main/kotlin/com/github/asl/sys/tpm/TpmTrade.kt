@@ -30,8 +30,6 @@ class TpmTrade(arguments: TpmArguments, environment: EmployeeEnvironment) :
         override fun create(arguments: TpmArguments, environment: EmployeeEnvironment) =
             TpmTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): TpmControl = TpmControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: TpmControl, scope: CoroutineScope): IBinder =
             TpmControlBinder.asBinder(endpoint)
     }

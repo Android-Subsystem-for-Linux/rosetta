@@ -137,7 +137,12 @@ object FeatureComponentCodegen {
 
                 HiltTier.VIEW_MODEL -> add(HILT_VM_MODULE)
 
-                else -> Unit
+                HiltTier.SINGLETON,
+                HiltTier.FRAGMENT,
+                HiltTier.VIEW,
+                HiltTier.VIEW_WITH_FRAGMENT,
+                HiltTier.SERVICE,
+                -> Unit
             }
             if (tier != HiltTier.VIEW_MODEL) {
                 FeatureModuleCodegen.emitLowerTierBridgeModule(model, tier, files)?.let(::add)

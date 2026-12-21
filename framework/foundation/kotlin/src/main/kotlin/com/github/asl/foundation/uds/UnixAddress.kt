@@ -69,9 +69,6 @@ class UnixAddress(val name: String, val namespace: Namespace = Namespace.ABSTRAC
         fun ofFilesystem(path: String): UnixAddress = UnixAddress(path, Namespace.FILESYSTEM)
 
         @JvmStatic
-        fun ofReserved(name: String): UnixAddress = UnixAddress(name, Namespace.RESERVED)
-
-        @JvmStatic
         fun ofFile(file: File): UnixAddress = ofFilesystem(file.absolutePath)
     }
 }

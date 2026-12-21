@@ -16,7 +16,6 @@ class TaskRegistration(
     val processes: Set<String> = setOf(Processes.MAIN),
     val dependencies: List<String> = emptyList(),
     val failurePolicy: FailurePolicy = FailurePolicy.FAIL_FAST,
-    val timeoutMs: Long = 0L,
     provider: () -> TaskCompute<*>,
 ) {
     private val computeLazy = lazy(provider)

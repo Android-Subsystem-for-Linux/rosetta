@@ -385,7 +385,12 @@ object FeatureContributorCodegen {
                     "getBaseServiceComponent",
                 )
 
-                else -> error("Unsupported transient tier: $tier")
+                HiltTier.SINGLETON,
+                HiltTier.ACTIVITY_RETAINED,
+                HiltTier.ACTIVITY,
+                HiltTier.VIEW_MODEL,
+                HiltTier.FRAGMENT,
+                -> error("Unsupported transient tier: $tier")
             }
         val parentClass = parentTier.componentClassName(model.packageName, model.bridgeName)
         return MethodSpec.methodBuilder(methodName)

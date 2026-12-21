@@ -3,7 +3,6 @@ package com.github.asl.sys.engine
 import android.content.Context
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.hosted.SentryArguments
@@ -380,8 +379,4 @@ internal class EngineContainerHost(
     }
 
     private fun sentry(containerID: String): SentryControl = sandbox(containerID).sentry
-
-    private companion object {
-        const val TAG = "AslEngine"
-    }
 }

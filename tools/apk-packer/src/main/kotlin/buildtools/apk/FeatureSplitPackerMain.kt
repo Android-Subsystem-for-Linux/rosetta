@@ -2,7 +2,6 @@ package buildtools.apk
 
 import buildtools.apk.ApkZipSupport.EntryData
 import buildtools.common.ArgParser
-import buildtools.common.BridgeSupport
 import com.android.tools.r8.CompilationMode
 import com.android.tools.r8.D8
 import com.android.tools.r8.D8Command

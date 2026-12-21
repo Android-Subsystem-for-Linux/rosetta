@@ -60,7 +60,7 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
             listOf(Triggers.STARTUP)
         } else {
             extractStringList(triggerAnnotation.findArg("value"))
-                .filter { it.isNotEmpty() }
+                .filter { it != Triggers.NONE }
                 .distinct()
         }
 
@@ -288,12 +288,15 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
                 when (arg.variance) {
                     Variance.STAR -> STAR
 
-                    else -> {
+                    Variance.COVARIANT,
+                    Variance.CONTRAVARIANT,
+                    Variance.INVARIANT,
+                    -> {
                         val inner = arg.type?.let(::resolveTypeName) ?: base.typeArguments[index]
                         when (arg.variance) {
                             Variance.COVARIANT -> WildcardTypeName.producerOf(inner)
                             Variance.CONTRAVARIANT -> WildcardTypeName.consumerOf(inner)
-                            else -> inner
+                            Variance.INVARIANT, Variance.STAR -> inner
                         }
                     }
                 }

@@ -1,8 +1,6 @@
 package com.github.asl.foundation.uds
 
-import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.bindings.NativeUnixServerSocket
-import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -145,14 +143,6 @@ class UnixServerSocket private constructor() : ServerSocket() {
     override fun getReuseAddress(): Boolean = reuseAddress
 
     override fun setPerformancePreferences(connectionTime: Int, latency: Int, bandwidth: Int) {}
-
-    /** Returns a duplicated [ParcelFileDescriptor] referencing this listening socket. */
-    @Throws(IOException::class)
-    fun dupFileDescriptor(): ParcelFileDescriptor {
-        if (closed.get()) throw SocketException("Socket is closed")
-        val handle = native ?: throw SocketException("Socket is not bound")
-        return ParcelFileDescriptor.adoptFd(callNative { handle.dupFd() })
-    }
 
     override fun toString(): String = "UnixServerSocket[addr=$local, closed=${closed.get()}]"
 

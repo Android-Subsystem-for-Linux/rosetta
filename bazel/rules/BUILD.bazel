@@ -72,6 +72,7 @@ exports_files([
     "hosted_abi.bzl",
     "jvm_proto.bzl",
     "jvm_proto_codegen.py",
+    "kotlin_unused_symbols.bzl",
     "ksp2.bzl",
     "kt_android.bzl",
     "mockable_jar.bzl",

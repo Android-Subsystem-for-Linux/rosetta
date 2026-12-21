@@ -87,7 +87,7 @@ class DashboardHost @Inject constructor(
 
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _surfaceState = MutableStateFlow(BrowserSurfaceState())
-    private val _viewportState = MutableStateFlow(ViewportState())
+    private val viewportState = MutableStateFlow(ViewportState())
     private val _pageFailure = MutableStateFlow<Exception?>(null)
 
     private var ui: UiHost? = null
@@ -99,7 +99,6 @@ class DashboardHost @Inject constructor(
     private var handedOver = false
 
     val surfaceState: StateFlow<BrowserSurfaceState> = _surfaceState.asStateFlow()
-    val viewportState: StateFlow<ViewportState> = _viewportState.asStateFlow()
     val pageFailure: StateFlow<Exception?> = _pageFailure.asStateFlow()
 
     var page: DashboardBridge.Frame? = null
@@ -125,7 +124,7 @@ class DashboardHost @Inject constructor(
 
     init {
         mainScope.launch {
-            _viewportState.drop(1).collect { viewport ->
+            viewportState.drop(1).collect { viewport ->
                 bridge?.sendViewport(viewport.toProto())
             }
         }
@@ -135,7 +134,7 @@ class DashboardHost @Inject constructor(
     internal fun createBrowser(context: Context): DashboardBrowser {
         browser?.let { return it }
         val activeContext = ui?.activity ?: context
-        _viewportState.update {
+        viewportState.update {
             it.copy(
                 systemDark = isNightMode(activeContext),
                 fontScale = clampFontScale(activeContext.resources.configuration.fontScale),
@@ -177,7 +176,7 @@ class DashboardHost @Inject constructor(
             session = session,
             viewportSize = browser::viewportSize,
             postVisualState = browser::postVisualStateCallback,
-            viewport = { _viewportState.value.toProto() },
+            viewport = { viewportState.value.toProto() },
             onScheme = ::onPageScheme,
             onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,
@@ -251,7 +250,7 @@ class DashboardHost @Inject constructor(
     fun onConfigurationChanged(config: Configuration) {
         browser?.onConfigurationChanged(config)
         val clamped = clampFontScale(config.fontScale)
-        _viewportState.update { it.copy(fontScale = clamped) }
+        viewportState.update { it.copy(fontScale = clamped) }
     }
 
     fun handleBack() {
@@ -269,7 +268,7 @@ class DashboardHost @Inject constructor(
         dark: Boolean,
         fontScale: Float,
     ) {
-        _viewportState.value = ViewportState(
+        viewportState.value = ViewportState(
             insets = insets,
             hinge = hinge,
             posture = posture,

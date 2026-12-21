@@ -5,6 +5,8 @@ config:
 
 style:
   active: true
+  UnusedImport:
+    active: true
   UnusedParameter:
     active: true
   UnusedPrivateClass:
@@ -17,7 +19,27 @@ style:
     active: true
   VarCouldBeVal:
     active: true
+  MayBeConstant:
+    active: true
+  OptionalAbstractKeyword:
+    active: true
+  ProtectedMemberInFinalClass:
+    active: true
+  RedundantConstructorKeyword:
+    active: true
   RedundantVisibilityModifier:
+    active: true
+  SafeCast:
+    active: true
+  UnnecessaryBracesAroundTrailingLambda:
+    active: true
+  UnnecessaryChainedSafeCall:
+    active: true
+  UnnecessaryCompanionObjectAccess:
+    active: true
+  UnnecessaryInheritance:
+    active: true
+  UseArrayLiteralsInAnnotations:
     active: true
   EqualsNullCall:
     active: true
@@ -57,11 +79,17 @@ potential-bugs:
     ignorePlatformTypes: true
   CastToNullableType:
     active: true
+  ElseCaseInsteadOfExhaustiveWhen:
+    active: true
   EqualsAlwaysReturnsTrueOrFalse:
     active: true
   EqualsWithHashCodeExist:
     active: true
+  EqualsWithHashCodeUseSameFields:
+    active: true
   ExplicitGarbageCollectionCall:
+    active: true
+  IgnoredJavaDefaultMethod:
     active: true
   IgnoredReturnValue:
     active: true
@@ -157,6 +185,9 @@ empty-blocks:
     active: true
   EmptyForBlock:
     active: true
+  EmptyFunctionBlock:
+    active: true
+    ignoreOverridden: true
   EmptyIfBlock:
     active: true
   EmptyInitBlock:
@@ -180,13 +211,51 @@ standard-library:
     active: true
   DoubleMutabilityForCollection:
     active: true
+  ForEachOnRange:
+    active: true
   IteratorHasNextCallsNextMethod:
     active: true
   IteratorNotThrowingNoSuchElementException:
     active: true
   MapGetWithNotNullAssertionOperator:
     active: true
+  RedundantHigherOrderMapUsage:
+    active: true
+  UnnecessaryAny:
+    active: true
+  UnnecessaryApply:
+    active: true
+  UnnecessaryFilter:
+    active: true
+  UnnecessaryReversed:
+    active: true
+  UseAnyOrNoneInsteadOfFind:
+    active: true
+  UseEmptyCounterpart:
+    active: true
+  UseIsNullOrEmpty:
+    active: true
+  UseOrEmpty:
+    active: true
+  UseSumOfInsteadOfFlatMapSize:
+    active: true
   UselessCallOnNotNull:
+    active: true
+
+performance:
+  active: true
+  UnnecessaryPartOfBinaryExpression:
+    active: true
+  UnnecessaryTemporaryInstantiation:
+    active: true
+  UnnecessaryTypeCasting:
+    active: true
+
+naming:
+  active: true
+  InvalidPackageDeclaration:
+    active: true
+  NoNameShadowing:
     active: true
 
 coroutines:

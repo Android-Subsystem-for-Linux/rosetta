@@ -45,9 +45,6 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             BluetoothTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): BluetoothControl =
-            BluetoothControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: BluetoothControl, scope: CoroutineScope): IBinder =
             BluetoothControlBinder.asBinder(endpoint, scope)
     }

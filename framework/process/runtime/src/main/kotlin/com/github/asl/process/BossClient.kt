@@ -79,8 +79,11 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
         suspend fun awaitBoss(): Boss =
             when (val s = state.first { it is State.Connected || it is State.Failed }) {
                 is State.Connected -> s.boss
+
                 is State.Failed -> throw IllegalStateException(s.failure.message)
-                else -> error("Unexpected terminal state: $s")
+
+                State.Disconnected, State.Connecting, State.Reconnecting ->
+                    error("Unexpected terminal state: $s")
             }
 
         override fun close() {
@@ -162,7 +165,10 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
                             }
                         }
 
-                        else -> Unit
+                        State.Disconnected,
+                        State.Connecting,
+                        State.Reconnecting,
+                        -> Unit
                     }
                 }
             }

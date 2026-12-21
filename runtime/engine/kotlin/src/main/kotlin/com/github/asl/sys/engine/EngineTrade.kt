@@ -40,8 +40,6 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
             EngineTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): EngineControl = EngineControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: EngineControl, scope: CoroutineScope): IBinder =
             EngineControlBinder.asBinder(endpoint, scope)
     }

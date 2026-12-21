@@ -46,8 +46,6 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         override fun create(arguments: SentryArguments, environment: EmployeeEnvironment) =
             SentryTrade(arguments, environment)
 
-        override fun asClient(binder: IBinder): SentryControl = SentryControlBinder.asClient(binder)
-
         override fun asBinder(endpoint: SentryControl, scope: CoroutineScope): IBinder =
             SentryControlBinder.asBinder(endpoint, scope)
     }
@@ -238,8 +236,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             children,
             executorTrade,
             ::exitedWith,
-            { Log.w(TAG, "Waiting for Boss adoption") },
-        )
+        ) { Log.w(TAG, "Waiting for Boss adoption") }
         hostAdapter?.close()
         hostAdapter = next
         return next
