@@ -482,8 +482,8 @@ func (e *bridgeEmitter) emitWireWrite(writerVar, expr string, ref *irpb.TypeRef)
 		fmt.Fprintf(&e.body, "\t%s.%s(%s)\n", wDot, lookupPrimitiveSpec(k.Primitive).writeMethod, expr)
 	case *irpb.TypeRef_Record:
 		fmt.Fprintf(&e.body, "\tgobindWriteRecord_%s(%s, %s)\n", e.recordSuffix(k.Record), writerVar, expr)
-	case *irpb.TypeRef_Handle, *irpb.TypeRef_Iface:
-		fmt.Fprintf(&e.body, "\t%s.WriteInt64(gobindrt.PutHandle(%s))\n", wDot, expr)
+	default:
+		panic(fmt.Sprintf("unsupported emitWireWrite type %T", ref.Kind))
 	}
 }
 

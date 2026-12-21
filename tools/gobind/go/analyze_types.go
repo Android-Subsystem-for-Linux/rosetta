@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/types"
 	"slices"
+	"strings"
 
 	irpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/gobind"
 )
@@ -20,6 +21,7 @@ func (a *analyzer) buildRecord(
 		Doc:    meta.doc,
 		Fields: make([]*irpb.Field, 0, st.NumFields()),
 	}
+	seenKotlinFields := map[string]bool{}
 	for i := range st.NumFields() {
 		f := st.Field(i)
 		if !f.Exported() {
@@ -37,9 +39,17 @@ func (a *analyzer) buildRecord(
 		default:
 			return nil, fmt.Errorf("record %s.%s field %s must be a primitive or //gobind:record", pkgPath, name, f.Name())
 		}
+		ktName := goToKotlinIdent(f.Name())
+		if strings.HasPrefix(ktName, "__gobind_") {
+			return nil, fmt.Errorf("record %s.%s field %q collides with reserved gobind prefix \"__gobind_\"", pkgPath, name, f.Name())
+		}
+		if seenKotlinFields[ktName] {
+			return nil, fmt.Errorf("record %s.%s has duplicate Kotlin field name %q (from Go field %q)", pkgPath, name, ktName, f.Name())
+		}
+		seenKotlinFields[ktName] = true
 		rec.Fields = append(rec.Fields, &irpb.Field{
 			GoName:     f.Name(),
-			KotlinName: goToKotlinIdent(f.Name()),
+			KotlinName: ktName,
 			Doc:        ann.fieldDocs[methodKey{recvType: name, method: f.Name()}],
 			Type:       ref,
 		})
@@ -191,6 +201,7 @@ func (a *analyzer) buildFunction(
 	}
 
 	usedDirect := map[string]bool{}
+	seenKotlinParams := map[string]bool{}
 	for i := startIdx; i < params.Len(); i++ {
 		p := params.At(i)
 		if isContextType(p.Type()) {
@@ -201,6 +212,14 @@ func (a *analyzer) buildFunction(
 			return nil, err
 		}
 		pGoName := goParamName(p.Name(), i-startIdx)
+		pKtName := goToKotlinIdent(pGoName)
+		if strings.HasPrefix(pKtName, "__gobind_") {
+			return nil, fmt.Errorf("%s: parameter %q collides with reserved gobind prefix \"__gobind_\"", desc, pGoName)
+		}
+		if seenKotlinParams[pKtName] {
+			return nil, fmt.Errorf("%s: duplicate Kotlin parameter name %q (from Go param %d %q)", desc, pKtName, i, p.Name())
+		}
+		seenKotlinParams[pKtName] = true
 		isDirect := directSet[p.Name()]
 		if isDirect {
 			if prim, ok := ref.Kind.(*irpb.TypeRef_Primitive); !ok || prim.Primitive != irpb.Primitive_BYTES {
@@ -210,7 +229,7 @@ func (a *analyzer) buildFunction(
 		}
 		fn.Params = append(fn.Params, &irpb.Param{
 			GoName:       pGoName,
-			KotlinName:   goToKotlinIdent(pGoName),
+			KotlinName:   pKtName,
 			Type:         ref,
 			DirectBuffer: isDirect,
 		})

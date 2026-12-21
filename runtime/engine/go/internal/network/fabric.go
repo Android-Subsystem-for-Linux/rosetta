@@ -199,6 +199,7 @@ type fabricPort struct {
 	mtu        uint32
 	ch         *netring.Channel
 	peerFDs    netring.RingFDs
+	stopping   atomic.Bool
 	wg         sync.WaitGroup
 }
 
@@ -206,8 +207,11 @@ func (p *fabricPort) start() {
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
-		for {
+		for !p.stopping.Load() {
 			_, ok := p.ch.RecvBatch(32, func(hdr abi.FrameHeader, frame []byte) {
+				if p.stopping.Load() {
+					return
+				}
 				p.bridge.handlePortFrame(p, hdr, frame)
 			})
 			if !ok {
@@ -217,9 +221,16 @@ func (p *fabricPort) start() {
 	}()
 }
 
-func (p *fabricPort) stop() {
+// beginStop detaches the port from its bridge and signals ring shutdown so
+// waiting goroutines abort promptly without blocking under Host.mu.
+func (p *fabricPort) beginStop() {
+	p.stopping.Store(true)
 	p.bridge.removePort(p)
 	p.ch.Shutdown()
+}
+
+// finishStop waits for the port's RX goroutine to exit and releases ring FDs.
+func (p *fabricPort) finishStop() {
 	p.wg.Wait()
 	p.ch.Release()
 	netring.CloseFDs(p.peerFDs)

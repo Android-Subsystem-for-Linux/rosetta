@@ -102,10 +102,13 @@ class LifecycleServiceTest {
         val launch = TestFixtures.executorLaunch()
         manager.reserve(launch, null, null)
         val pending = async { manager.connect(launch) }
+        val destroyed = AtomicBoolean(false)
         try {
             withTimeout(5.seconds) {
                 context.bound.await()
-                withContext(Dispatchers.Main) { service.onDestroy() }
+                withContext(Dispatchers.Main) {
+                    if (destroyed.compareAndSet(false, true)) service.onDestroy()
+                }
                 // ServiceLifecycleDispatcher posts ON_DESTROY asynchronously onto the main looper.
                 withContext(Dispatchers.Main) {}
                 assertTrue(
@@ -118,7 +121,9 @@ class LifecycleServiceTest {
             assertTrue(context.unbound)
             assertTrue(coroutineContext.job.isActive)
         } finally {
-            withContext(NonCancellable + Dispatchers.Main) { service.onDestroy() }
+            if (destroyed.compareAndSet(false, true)) {
+                withContext(NonCancellable + Dispatchers.Main) { service.onDestroy() }
+            }
             withContext(NonCancellable) {
                 pending.cancelAndJoin()
                 manager.close()

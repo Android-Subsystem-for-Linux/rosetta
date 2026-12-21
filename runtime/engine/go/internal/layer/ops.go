@@ -306,14 +306,25 @@ func (v *View) Mkfile(containerPath string, data []byte, mode os.FileMode, owner
 		return &os.PathError{Op: "mkfile", Path: cleanPath, Err: unix.ENOTDIR}
 	}
 
+	base := path.Base(cleanPath)
+	fullPath := path.Join(parentClean, base)
+	if existing, err := v.lookupNoFollow(fullPath); err == nil {
+		isDir := existing.isDir()
+		existing.close()
+		if isDir {
+			return &os.PathError{Op: "mkfile", Path: cleanPath, Err: unix.EISDIR}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
 	parentDir, parentMount, err := v.openOrCopyUpDir(parentClean, false)
 	if err != nil {
 		return err
 	}
 	defer parentDir.Close()
 
-	base := path.Base(cleanPath)
-	if err := parentDir.RemoveAll(base); err != nil {
+	if err := parentDir.Unlink(base, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return mapHostErr(err)
 	}
 	if _, err := removeWhiteout(parentDir, parentMount, base); err != nil {

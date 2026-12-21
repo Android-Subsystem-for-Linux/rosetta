@@ -105,6 +105,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		audioEnabled:     spec.Annotations[audioAnnotation] == "true",
 		displayEnabled:   spec.Annotations[displayAnnotation] == "true",
 		status:           runtime.CreatedStatus,
+		creating:         true,
 		exited:           make(chan struct{}),
 		execs:            make(map[string]*execProcess),
 	}
@@ -130,15 +131,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		t.cleanupCheckpoint()
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
-	rt.publish(ctx, runtime.TaskCreateEventTopic, &eventstypes.TaskCreate{
-		ContainerID: taskID,
-		IO: &eventstypes.TaskIO{
-			Stdin:    opts.IO.Stdin,
-			Stdout:   opts.IO.Stdout,
-			Stderr:   opts.IO.Stderr,
-			Terminal: opts.IO.Terminal,
-		},
-	})
+	t.finishCreate(ctx)
 	return t, nil
 }
 
@@ -604,12 +597,18 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "display", t.container))
 		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "tpm", t.container))
 	}
+	t.eventMu.Lock()
+	t.mu.Lock()
+	t.deleted = true
+	t.pendingExit = false
+	t.mu.Unlock()
 	rt.publish(ctx, runtime.TaskDeleteEventTopic, &eventstypes.TaskDelete{
 		ContainerID: taskID,
 		Pid:         exit.Pid,
 		ExitStatus:  exit.Status,
 		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
 	})
+	t.eventMu.Unlock()
 	return exit, nil
 }
 
@@ -669,19 +668,14 @@ func (rt *taskRuntime) exited(container string, status uint32) {
 		log.L.WithField("container", container).Warn("exit of a container without a task")
 		return
 	}
-	exit, ok := t.setExited(status, time.Now())
-	if !ok {
+	exit, publishNow := t.recordExit(status, time.Now())
+	if !publishNow {
 		return
 	}
 	t.killExecs(exit.Timestamp)
-	ctx := namespaces.WithNamespace(context.Background(), t.namespace)
-	rt.publish(ctx, runtime.TaskExitEventTopic, &eventstypes.TaskExit{
-		ContainerID: t.id,
-		ID:          t.id,
-		Pid:         exit.Pid,
-		ExitStatus:  exit.Status,
-		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
-	})
+	t.eventMu.Lock()
+	t.publishExitLocked(exit)
+	t.eventMu.Unlock()
 }
 
 func (rt *taskRuntime) publish(ctx context.Context, topic string, event events.Event) {

@@ -1,3 +1,7 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:gobind.bzl", "gobind_android_library")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
@@ -18,6 +22,7 @@ kt_android_module(
         "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     deps = [
         ":engine_gobind",
@@ -34,6 +39,46 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":engine"],
+    resource_strip_prefix = "runtime/engine/kotlin/src/test/resources",
+    resources = glob(["src/test/resources/**"]),
+    deps = [
+        ":engine_gobind",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/process",
+        "//contracts/parcel/tpm",
+        "//framework/foundation/kotlin",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+[
+    java_test(
+        name = test_name,
+        test_class = "com.github.asl.sys.engine." + cls,
+        runtime_deps = [":unit_tests_lib"],
+    )
+    for test_name, cls in [
+        ("engine_container_host_test", "EngineContainerHostTest"),
+        ("engine_trade_test", "EngineTradeTest"),
+    ]
+]
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
 )
 
 alias(

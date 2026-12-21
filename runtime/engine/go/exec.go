@@ -27,13 +27,19 @@ type execProcess struct {
 	process []byte // OCI runtime-spec Process in JSON
 	io      runtime.IO
 
-	mu      sync.Mutex
-	stdio   []int
-	pty     *terminalIO
-	session ExecSession
-	status  runtime.Status
-	exit    *runtime.Exit
-	exited  chan struct{}
+	eventMu sync.Mutex // serializes published exec events; always acquired before mu
+
+	mu            sync.Mutex
+	stdio         []int
+	pty           *terminalIO
+	session       ExecSession
+	status        runtime.Status
+	adding        bool
+	starting      bool
+	pendingExit   bool
+	exitPublished bool
+	exit          *runtime.Exit
+	exited        chan struct{}
 }
 
 var _ runtime.ExecProcess = (*execProcess)(nil)
@@ -89,6 +95,7 @@ func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runt
 		stdio:   stdio,
 		pty:     pty,
 		status:  runtime.CreatedStatus,
+		adding:  true,
 		exited:  make(chan struct{}),
 	}
 	t.mu.Lock()
@@ -110,7 +117,16 @@ func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runt
 	}
 	t.execs[id] = p
 	t.mu.Unlock()
+	p.eventMu.Lock()
 	t.runtime.publish(ctx, runtime.TaskExecAddedEventTopic, &eventstypes.TaskExecAdded{ContainerID: t.id, ExecID: id})
+	p.mu.Lock()
+	p.adding = false
+	pending := p.takePendingExitLocked()
+	p.mu.Unlock()
+	if pending != nil {
+		p.publishExitLocked(pending)
+	}
+	p.eventMu.Unlock()
 	return p, nil
 }
 
@@ -178,10 +194,11 @@ func (p *execProcess) State(context.Context) (runtime.State, error) {
 
 func (p *execProcess) Start(ctx context.Context) error {
 	p.mu.Lock()
-	if p.status != runtime.CreatedStatus || len(p.stdio) != 3 {
+	if p.starting || p.status != runtime.CreatedStatus || len(p.stdio) != 3 {
 		p.mu.Unlock()
 		return fmt.Errorf("task %s: exec %s is not created: %w", p.task.id, p.id, errdefs.ErrFailedPrecondition)
 	}
+	p.starting = true
 	stdio, pty := p.stdio, p.pty
 	p.stdio = nil
 	p.status = runtime.RunningStatus
@@ -191,10 +208,7 @@ func (p *execProcess) Start(ctx context.Context) error {
 	})
 	if err != nil {
 		closeAll(stdio)
-		if pty != nil {
-			pty.close()
-		}
-		p.exitedWith(255, time.Now())
+		p.failStart(pty)
 		return fmt.Errorf("task %s: encoding exec %s request: %w", p.task.id, p.id, err)
 	}
 	var session ExecSession
@@ -212,10 +226,7 @@ func (p *execProcess) Start(ctx context.Context) error {
 		)
 	}
 	if err != nil {
-		if pty != nil {
-			pty.close()
-		}
-		p.exitedWith(255, time.Now())
+		p.failStart(pty)
 		return fmt.Errorf("task %s: exec %s: %w", p.task.id, p.id, err)
 	}
 	p.mu.Lock()
@@ -229,10 +240,36 @@ func (p *execProcess) Start(ctx context.Context) error {
 			pty.start(session.SignalForeground)
 		}
 	}
+	p.eventMu.Lock()
 	p.task.runtime.publish(ctx, runtime.TaskExecStartedEventTopic, &eventstypes.TaskExecStarted{
 		ContainerID: p.task.id, ExecID: p.id, Pid: p.task.pidOf(),
 	})
+	p.mu.Lock()
+	p.starting = false
+	pending := p.takePendingExitLocked()
+	p.mu.Unlock()
+	if pending != nil {
+		p.publishExitLocked(pending)
+	}
+	p.eventMu.Unlock()
 	return nil
+}
+
+func (p *execProcess) failStart(pty *terminalIO) {
+	if pty != nil {
+		pty.close()
+	}
+	p.mu.Lock()
+	p.starting = false
+	pending := p.takePendingExitLocked()
+	p.mu.Unlock()
+	if pending != nil {
+		p.eventMu.Lock()
+		p.publishExitLocked(pending)
+		p.eventMu.Unlock()
+		return
+	}
+	p.exitedWith(255, time.Now())
 }
 
 // execListener carries the exit of an exec process from its container.
@@ -240,7 +277,7 @@ type execListener struct{ p *execProcess }
 
 func (l execListener) OnExit(code int32) { l.p.exitedWith(uint32(code), time.Now()) }
 
-// exitedWith records the exit once and publishes it.
+// exitedWith records the exit once and publishes it after ExecAdded/ExecStarted.
 func (p *execProcess) exitedWith(status uint32, at time.Time) {
 	pid := p.task.pidOf()
 	p.mu.Lock()
@@ -253,7 +290,33 @@ func (p *execProcess) exitedWith(status uint32, at time.Time) {
 	closeAll(p.stdio)
 	p.stdio = nil
 	close(p.exited)
+	if p.adding || p.starting {
+		p.pendingExit = true
+		p.mu.Unlock()
+		return
+	}
 	exit := p.exit
+	p.mu.Unlock()
+	p.eventMu.Lock()
+	p.publishExitLocked(exit)
+	p.eventMu.Unlock()
+}
+
+func (p *execProcess) takePendingExitLocked() *runtime.Exit {
+	if !p.pendingExit {
+		return nil
+	}
+	p.pendingExit = false
+	return p.exit
+}
+
+func (p *execProcess) publishExitLocked(exit *runtime.Exit) {
+	p.mu.Lock()
+	if p.exitPublished {
+		p.mu.Unlock()
+		return
+	}
+	p.exitPublished = true
 	p.mu.Unlock()
 	ctx := namespaces.WithNamespace(context.Background(), p.task.namespace)
 	p.task.runtime.publish(ctx, runtime.TaskExitEventTopic, &eventstypes.TaskExit{

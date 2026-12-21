@@ -212,6 +212,7 @@ func TestMaterializeReadOnlyOverlay(t *testing.T) {
 	t.Cleanup(func() { _ = host.Close() })
 
 	lower := filepath.Join(dataDir, "lower")
+	t.Cleanup(func() { _ = host.RemoveAll(lower) })
 	upper := filepath.Join(dataDir, "upper")
 	for _, d := range []string{lower, upper} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -273,5 +274,50 @@ func TestMaterializeReadOnlyOverlay(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dirSrc, "upper.txt")); err != nil || string(b) != "upper-val" {
 		t.Fatalf("staged upper.txt = %q, err=%v", b, err)
+	}
+}
+
+func TestMaterializeReadOnlyOverlayCleanedByHostRemoveAll(t *testing.T) {
+	dataDir := t.TempDir()
+	host, err := decorfs.OpenHost(dataDir)
+	if err != nil {
+		t.Fatalf("OpenHost: %v", err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+
+	lower := filepath.Join(dataDir, "lower")
+	t.Cleanup(func() { _ = host.RemoveAll(lower) })
+	if err := os.MkdirAll(lower, 0o755); err != nil {
+		t.Fatalf("MkdirAll lower: %v", err)
+	}
+	if err := layer.Apply(host, lower, bytes.NewReader(buildTestLayerTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{tar.Header{Name: "ro/", Typeflag: tar.TypeDir, Mode: 0o555}, ""},
+		{tar.Header{Name: "ro/a.txt", Typeflag: tar.TypeReg, Mode: 0o444}, "readonly-data"},
+		{tar.Header{Name: "ro/b.txt", Typeflag: tar.TypeLink, Linkname: "ro/a.txt"}, ""},
+	}))); err != nil {
+		t.Fatalf("Apply lower: %v", err)
+	}
+
+	exec := &buildkitExecutor{host: host}
+	stepDir := filepath.Join(dataDir, "step-ro")
+	stageDir := filepath.Join(stepDir, "m0")
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll stageDir: %v", err)
+	}
+	mt := mount.Mount{
+		Type:    "overlay",
+		Options: []string{"lowerdir=" + lower},
+	}
+	if _, err := exec.materializeReadOnlyOverlay(context.Background(), mt, "/ro", stageDir); err != nil {
+		t.Fatalf("materializeReadOnlyOverlay: %v", err)
+	}
+	if err := exec.host.RemoveAll(stepDir); err != nil {
+		t.Fatalf("host.RemoveAll(%s): %v", stepDir, err)
+	}
+	if _, err := os.Stat(stepDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stepDir still exists after host.RemoveAll: err=%v", err)
 	}
 }

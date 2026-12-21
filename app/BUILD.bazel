@@ -506,10 +506,30 @@ genrule(
     cmd = "for f in $(execpaths :app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
 )
 
+genrule(
+    name = "foundation_android_test_jar_file",
+    testonly = True,
+    srcs = ["//framework/foundation/kotlin:android_test_lib"],
+    outs = ["foundation_android_test_classes.jar"],
+    cmd = "for f in $(execpaths //framework/foundation/kotlin:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+)
+
+genrule(
+    name = "display_android_test_jar_file",
+    testonly = True,
+    srcs = ["//runtime/display/kotlin/server:android_test_lib"],
+    outs = ["display_android_test_classes.jar"],
+    cmd = "for f in $(execpaths //runtime/display/kotlin/server:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+)
+
 java_import(
     name = "app_android_test_jar",
     testonly = True,
-    jars = [":app_android_test_jar_file"],
+    jars = [
+        ":app_android_test_jar_file",
+        ":display_android_test_jar_file",
+        ":foundation_android_test_jar_file",
+    ],
     deps = [
         "@android_maven//:androidx_test_ext_junit",
         "@android_maven//:androidx_test_runner",

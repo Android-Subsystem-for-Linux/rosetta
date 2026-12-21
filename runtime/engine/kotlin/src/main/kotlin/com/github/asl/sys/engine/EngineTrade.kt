@@ -46,31 +46,8 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     }
 
     private val sentryTrade = environment.trades.get(SentryTrade.Factory::class.java).key
-    private val daemonReady = CompletableDeferred<Daemon>()
-    private val containers =
-        EngineContainerHost(applicationContext, sentryTrade, daemonReady, scope)
-    private val started = AtomicBoolean(false)
-
-    // Keeps dockerd and its containers running while Boss restarts.
-    override val retainSelf: Boolean = true
-
-    override val endpoint: EngineControl = object : EngineControl {
-        override suspend fun socketPath(): String = daemonReady.await().socketPath()
-
-        override suspend fun readConfig(): String = daemonReady.await().readConfig()
-
-        override suspend fun updateConfig(configJson: String) {
-            daemonReady.await().updateConfig(configJson)
-        }
-
-        override suspend fun probeRegistry(target: String): String =
-            daemonReady.await().probeRegistry(target)
-    }
-
-    override suspend fun attachHost(host: EmployeeHost) {
-        containers.attachHost(host)
-        if (daemonReady.isCancelled || !started.compareAndSet(false, true)) return
-        val daemon = try {
+    private val lifecycle: DaemonLifecycle<Daemon> = DaemonLifecycle(
+        startDaemon = {
             start(
                 File(applicationContext.dataDir, "engine").path,
                 applicationContext.dataDir.path,
@@ -78,24 +55,91 @@ class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
                 PLATFORMS,
                 containers,
             )
-        } catch (error: Throwable) {
-            daemonReady.completeExceptionally(error)
-            throw error
+        },
+        stopDaemon = { it.stop() },
+    )
+    private val containers: EngineContainerHost =
+        EngineContainerHost(applicationContext, sentryTrade, lifecycle.ready, scope)
+
+    // Keeps dockerd and its containers running while Boss restarts.
+    override val retainSelf: Boolean = true
+
+    override val endpoint: EngineControl = object : EngineControl {
+        override suspend fun socketPath(): String = lifecycle.ready.await().socketPath()
+
+        override suspend fun readConfig(): String = lifecycle.ready.await().readConfig()
+
+        override suspend fun updateConfig(configJson: String) {
+            lifecycle.ready.await().updateConfig(configJson)
         }
-        if (!daemonReady.complete(daemon)) {
-            withContext(NonCancellable) {
-                runCatching { daemon.stop() }.onFailure {}
-            }
-        }
+
+        override suspend fun probeRegistry(target: String): String =
+            lifecycle.ready.await().probeRegistry(target)
+    }
+
+    override suspend fun attachHost(host: EmployeeHost) {
+        containers.attachHost(host)
+        lifecycle.ensureStarted()
     }
 
     override suspend fun children(): List<EmployeeRef> = containers.employees()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun close() {
-        daemonReady.cancel()
-        if (daemonReady.isCompleted && !daemonReady.isCancelled) {
-            daemonReady.getCompleted().stop()
+        lifecycle.close()
+    }
+
+    /**
+     * Coordinates one-shot daemon startup against [close] so closing during an in-flight startup
+     * always waits for startup and shutdown to finish before returning.
+     */
+    internal class DaemonLifecycle<T>(
+        private val startDaemon: suspend () -> T,
+        private val stopDaemon: suspend (T) -> Unit,
+    ) {
+        val ready = CompletableDeferred<T>()
+        private val started = AtomicBoolean(false)
+        private val closing = AtomicBoolean(false)
+        private val stopped = AtomicBoolean(false)
+        private val startupDone = CompletableDeferred<Unit>()
+
+        suspend fun ensureStarted() {
+            if (closing.get() || !started.compareAndSet(false, true)) return
+            if (closing.get()) {
+                ready.cancel()
+                startupDone.complete(Unit)
+                return
+            }
+            try {
+                val daemon = startDaemon()
+                if (closing.get() || !ready.complete(daemon)) {
+                    if (stopped.compareAndSet(false, true)) {
+                        withContext(NonCancellable) {
+                            runCatching { stopDaemon(daemon) }.onFailure {}
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                ready.completeExceptionally(error)
+                throw error
+            } finally {
+                startupDone.complete(Unit)
+            }
+        }
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        suspend fun close() {
+            closing.set(true)
+            ready.cancel()
+            if (started.get()) {
+                startupDone.await()
+            }
+            if (
+                ready.isCompleted &&
+                ready.getCompletionExceptionOrNull() == null &&
+                stopped.compareAndSet(false, true)
+            ) {
+                stopDaemon(ready.getCompleted())
+            }
         }
     }
 

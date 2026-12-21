@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -512,21 +513,30 @@ object GoRuntime {
         writeOutErrorSafe(outFrame, STATUS_ERROR, t.message ?: t.javaClass.name)
     }
 
+    @OptIn(DelicateCoroutinesApi::class)
     private fun launchCallbackCore(cbId: Long, runner: suspend () -> Unit) {
         val slot = CallbackSlot()
         inFlightKotlinCalls[cbId] = slot
-        val job = callbackScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                runner()
-            } catch (e: CancellationException) {
-                completeKotlinErrorSafe(cbId, STATUS_CANCELED, e.message ?: "canceled")
-            } catch (t: Throwable) {
-                completeKotlinErrorSafe(cbId, STATUS_ERROR, t.message ?: t.javaClass.name)
-            } finally {
-                inFlightKotlinCalls.remove(cbId, slot)
+        try {
+            // ATOMIC dispatches onto Dispatchers.IO (never running user code or blocking
+            // withContext(Dispatchers.IO) fast-paths on the gobind-cb thread) while still entering
+            // runner() unconditionally on pre-cancellation so callbacks adopting FDs run finally.
+            val job = callbackScope.launch(start = CoroutineStart.ATOMIC) {
+                try {
+                    runner()
+                } catch (e: CancellationException) {
+                    completeKotlinErrorSafe(cbId, STATUS_CANCELED, e.message ?: "canceled")
+                } catch (t: Throwable) {
+                    completeKotlinErrorSafe(cbId, STATUS_ERROR, t.message ?: t.javaClass.name)
+                } finally {
+                    inFlightKotlinCalls.remove(cbId, slot)
+                }
             }
+            slot.attachJob(job)
+        } catch (t: Throwable) {
+            inFlightKotlinCalls.remove(cbId, slot)
+            throw t
         }
-        slot.attachJob(job)
     }
 
     private inline fun completeKotlinWire(

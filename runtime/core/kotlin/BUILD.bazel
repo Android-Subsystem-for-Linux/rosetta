@@ -1,3 +1,7 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:gobind.bzl", "gobind_android_library")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
@@ -26,6 +30,7 @@ kt_android_module(
         "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     exports = [
         "//contracts/parcel/hosted",
@@ -52,6 +57,45 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":core"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/process",
+        "//framework/binder/runtime",
+        "//framework/process/runtime",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+[
+    java_test(
+        name = test_name,
+        test_class = "com.github.asl.sys.core." + cls,
+        runtime_deps = [":unit_tests_lib"],
+    )
+    for test_name, cls in [
+        ("asset_file_provider_test", "AssetFileProviderTest"),
+        ("sentry_endpoint_test", "SentryEndpointTest"),
+        ("sentry_host_binder_adapter_test", "SentryHostBinderAdapterTest"),
+        ("sentry_trade_test", "SentryTradeTest"),
+    ]
+]
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
 )
 
 alias(

@@ -14,7 +14,9 @@ import (
 	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/runtime"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	_ "github.com/containerd/containerd/v2/pkg/oci" // Registers specs.LinuxResources with typeurl.
+	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
@@ -41,16 +43,22 @@ type task struct {
 	audioEnabled     bool
 	displayEnabled   bool
 
-	mu       sync.Mutex
-	stdio    []int
-	pty      *terminalIO
-	status   runtime.Status
-	starting bool
-	deleting bool
-	pid      uint32
-	exit     *runtime.Exit
-	exited   chan struct{}
-	execs    map[string]*execProcess
+	eventMu sync.Mutex // serializes published task events; always acquired before mu
+
+	mu            sync.Mutex
+	stdio         []int
+	pty           *terminalIO
+	status        runtime.Status
+	creating      bool
+	starting      bool
+	deleting      bool
+	deleted       bool
+	pendingExit   bool
+	exitPublished bool
+	pid           uint32
+	exit          *runtime.Exit
+	exited        chan struct{}
+	execs         map[string]*execProcess
 }
 
 var _ runtime.Task = (*task)(nil)
@@ -191,8 +199,10 @@ func (t *task) Start(ctx context.Context) error {
 		return fmt.Errorf("task %s: %w", t.id, err)
 	}
 	t.mu.Lock()
-	t.starting = false
 	t.pid = uint32(pid)
+	if t.exit != nil && t.exit.Pid == 0 {
+		t.exit.Pid = uint32(pid)
+	}
 	// The container can exit before Start returns.
 	exited := t.exit != nil
 	if !exited {
@@ -208,7 +218,17 @@ func (t *task) Start(ctx context.Context) error {
 			})
 		}
 	}
+	t.eventMu.Lock()
 	t.runtime.publish(ctx, runtime.TaskStartEventTopic, &eventstypes.TaskStart{ContainerID: t.id, Pid: uint32(pid)})
+	t.mu.Lock()
+	t.starting = false
+	pending := t.takePendingExitLocked()
+	t.mu.Unlock()
+	if pending != nil {
+		t.killExecs(pending.Timestamp)
+		t.publishExitLocked(pending)
+	}
+	t.eventMu.Unlock()
 	return nil
 }
 
@@ -233,11 +253,34 @@ func (t *task) Wait(ctx context.Context) (*runtime.Exit, error) {
 	}
 }
 
-// setExited records the exit once and reports whether this call did.
-func (t *task) setExited(status uint32, at time.Time) (*runtime.Exit, bool) {
+// finishCreate publishes TaskCreate and flushes any init exit that raced with Create.
+func (t *task) finishCreate(ctx context.Context) {
+	t.eventMu.Lock()
+	t.runtime.publish(ctx, runtime.TaskCreateEventTopic, &eventstypes.TaskCreate{
+		ContainerID: t.id,
+		IO: &eventstypes.TaskIO{
+			Stdin:    t.io.Stdin,
+			Stdout:   t.io.Stdout,
+			Stderr:   t.io.Stderr,
+			Terminal: t.io.Terminal,
+		},
+	})
+	t.mu.Lock()
+	t.creating = false
+	pending := t.takePendingExitLocked()
+	t.mu.Unlock()
+	if pending != nil {
+		t.killExecs(pending.Timestamp)
+		t.publishExitLocked(pending)
+	}
+	t.eventMu.Unlock()
+}
+
+// recordExit records init's exit once and reports whether the caller should
+// publish TaskExit immediately (false when deferred behind Create/Start or deleted).
+func (t *task) recordExit(status uint32, at time.Time) (*runtime.Exit, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.starting = false
 	if t.exit != nil {
 		return t.exit, false
 	}
@@ -246,7 +289,61 @@ func (t *task) setExited(status uint32, at time.Time) (*runtime.Exit, bool) {
 	closeAll(t.stdio)
 	t.stdio = nil
 	close(t.exited)
+	if t.creating || t.starting {
+		t.pendingExit = true
+		return t.exit, false
+	}
+	if t.deleted {
+		return t.exit, false
+	}
 	return t.exit, true
+}
+
+// takePendingExitLocked returns any exit deferred during Create/Start.
+// Caller must hold t.mu.
+func (t *task) takePendingExitLocked() *runtime.Exit {
+	if !t.pendingExit || t.deleted {
+		return nil
+	}
+	t.pendingExit = false
+	return t.exit
+}
+
+// publishExitLocked publishes TaskExit once unless the task was already deleted.
+// Caller must hold t.eventMu and not t.mu.
+func (t *task) publishExitLocked(exit *runtime.Exit) {
+	t.mu.Lock()
+	if t.deleted || t.exitPublished {
+		t.mu.Unlock()
+		return
+	}
+	t.exitPublished = true
+	t.mu.Unlock()
+	ctx := namespaces.WithNamespace(context.Background(), t.namespace)
+	t.runtime.publish(ctx, runtime.TaskExitEventTopic, &eventstypes.TaskExit{
+		ContainerID: t.id,
+		ID:          t.id,
+		Pid:         exit.Pid,
+		ExitStatus:  exit.Status,
+		ExitedAt:    protobuf.ToTimestamp(exit.Timestamp),
+	})
+}
+
+// setExited records the exit once without publishing TaskExit (used by failed Start and Delete).
+func (t *task) setExited(status uint32, at time.Time) *runtime.Exit {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.starting = false
+	t.pendingExit = false
+	if t.exit != nil {
+		return t.exit
+	}
+	t.exit = &runtime.Exit{Pid: t.pid, Status: status, Timestamp: at}
+	t.status = runtime.StoppedStatus
+	closeAll(t.stdio)
+	t.stdio = nil
+	close(t.exited)
+	return t.exit
 }
 
 func (t *task) beginDelete() bool {
@@ -267,8 +364,7 @@ func (t *task) abortDelete() {
 
 // exitOrNow returns the exit of a deleted task, which may not have started.
 func (t *task) exitOrNow() *runtime.Exit {
-	exit, _ := t.setExited(0, time.Now())
-	return exit
+	return t.setExited(0, time.Now())
 }
 
 func (t *task) Pause(ctx context.Context) error {

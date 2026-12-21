@@ -533,6 +533,41 @@ type (
 `,
 			wantErr: "grouped type block",
 		},
+		{
+			name: "anonymous param colliding with explicit arg0 rejected",
+			src: `package bad
+//gobind:export
+func Clash(_ string, arg0 int32) {}
+`,
+			wantErr: "duplicate Kotlin parameter name \"arg0\"",
+		},
+		{
+			name: "case-normalized duplicate Kotlin param rejected",
+			src: `package bad
+//gobind:export
+func Clash(ID string, id int32) {}
+`,
+			wantErr: "duplicate Kotlin parameter name \"id\"",
+		},
+		{
+			name: "reserved __gobind_ param prefix rejected",
+			src: `package bad
+//gobind:export
+func Clash(__gobind_frame int32) {}
+`,
+			wantErr: "reserved gobind prefix",
+		},
+		{
+			name: "duplicate normalized Kotlin record field rejected",
+			src: `package bad
+//gobind:record
+type R struct {
+	URL string
+	Url string
+}
+`,
+			wantErr: "duplicate Kotlin field name \"url\"",
+		},
 	}
 
 	for _, tc := range cases {

@@ -317,3 +317,54 @@ func TestViewCopyFromOverlay(t *testing.T) {
 		t.Fatalf("expected /replace_me to become a dir: %+v, err=%v", replaced, err)
 	}
 }
+
+func TestViewMkfileRejectsExistingDirectory(t *testing.T) {
+	host, dataDir := openTestHost(t)
+	dirs := makeLayerDirs(t, dataDir, "lower", "upper")
+	lowerDir, upperDir := dirs[0], dirs[1]
+
+	lowerTar := buildTar(t, []tarEntry{
+		{tar.Header{Name: "lowerdir/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "lowerdir/keep.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "lower-keep"},
+		{tar.Header{Name: "regular.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "v1"},
+	})
+	if err := Apply(host, lowerDir, bytes.NewReader(lowerTar)); err != nil {
+		t.Fatalf("Apply lower: %v", err)
+	}
+
+	v, err := OpenView(host, []string{upperDir, lowerDir}, true, nil)
+	if err != nil {
+		t.Fatalf("OpenView: %v", err)
+	}
+	defer v.Close()
+
+	if err := v.Mkdir("/upperdir", 0o755, false, nil, nil); err != nil {
+		t.Fatalf("Mkdir /upperdir: %v", err)
+	}
+	if err := v.Mkfile("/upperdir/keep.txt", []byte("upper-keep"), 0o644, nil, nil); err != nil {
+		t.Fatalf("Mkfile /upperdir/keep.txt: %v", err)
+	}
+
+	// Mkfile must fail with EISDIR on both upper and lower directories without removing them.
+	if err := v.Mkfile("/upperdir", []byte("bad"), 0o644, nil, nil); !errors.Is(err, unix.EISDIR) {
+		t.Fatalf("Mkfile /upperdir = %v, want EISDIR", err)
+	}
+	if got, err := v.ReadFile("/upperdir/keep.txt"); err != nil || string(got) != "upper-keep" {
+		t.Fatalf("upperdir contents corrupted: %q, err=%v", got, err)
+	}
+
+	if err := v.Mkfile("/lowerdir", []byte("bad"), 0o644, nil, nil); !errors.Is(err, unix.EISDIR) {
+		t.Fatalf("Mkfile /lowerdir = %v, want EISDIR", err)
+	}
+	if got, err := v.ReadFile("/lowerdir/keep.txt"); err != nil || string(got) != "lower-keep" {
+		t.Fatalf("lowerdir contents corrupted: %q, err=%v", got, err)
+	}
+
+	// Overwriting an existing regular file still works.
+	if err := v.Mkfile("/regular.txt", []byte("v2"), 0o644, nil, nil); err != nil {
+		t.Fatalf("Mkfile overwrite regular file: %v", err)
+	}
+	if got, err := v.ReadFile("/regular.txt"); err != nil || string(got) != "v2" {
+		t.Fatalf("ReadFile /regular.txt = %q, err=%v", got, err)
+	}
+}

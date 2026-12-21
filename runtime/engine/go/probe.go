@@ -146,11 +146,12 @@ type probeTimings struct {
 	dnsErr   error
 	dnsSeen  bool
 
-	tcpStart time.Time
-	tcpDur   time.Duration
-	tcpAddr  string
-	tcpErr   error
-	tcpSeen  bool
+	tcpStarts map[string]time.Time
+	tcpDur    time.Duration
+	tcpAddr   string
+	tcpErr    error
+	tcpOK     bool
+	tcpSeen   bool
 
 	tlsStart time.Time
 	tlsDur   time.Duration
@@ -184,19 +185,39 @@ func (p *probeTimings) trace() *httptrace.ClientTrace {
 		},
 		ConnectStart: func(_, addr string) {
 			p.mu.Lock()
-			p.tcpStart = time.Now()
-			p.tcpAddr = addr
+			if p.tcpStarts == nil {
+				p.tcpStarts = make(map[string]time.Time)
+			}
+			p.tcpStarts[addr] = time.Now()
+			if !p.tcpOK && p.tcpAddr == "" {
+				p.tcpAddr = addr
+			}
 			p.mu.Unlock()
 		},
 		ConnectDone: func(_, addr string, err error) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			p.tcpSeen = true
-			if !p.tcpStart.IsZero() {
-				p.tcpDur = time.Since(p.tcpStart)
+			var dur time.Duration
+			if start, ok := p.tcpStarts[addr]; ok {
+				dur = time.Since(start)
+				delete(p.tcpStarts, addr)
 			}
-			p.tcpAddr = addr
-			p.tcpErr = err
+			p.tcpSeen = true
+			if err == nil {
+				if !p.tcpOK {
+					p.tcpOK = true
+					p.tcpDur = dur
+					p.tcpAddr = addr
+					p.tcpErr = nil
+				}
+				return
+			}
+			// Do not let a losing Happy Eyeballs leg overwrite a winning TCP connection.
+			if !p.tcpOK {
+				p.tcpDur = dur
+				p.tcpAddr = addr
+				p.tcpErr = err
+			}
 		},
 		TLSHandshakeStart: func() {
 			p.mu.Lock()

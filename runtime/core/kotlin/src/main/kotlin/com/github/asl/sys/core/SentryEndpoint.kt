@@ -3,6 +3,7 @@ package com.github.asl.sys.core
 import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.sys.core.sentry.gobind.sentry.Sentry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -14,9 +15,10 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
 
     override fun removeListener(listener: SentryListener) = trade.removeExitListener(listener)
 
-    override suspend fun start(stdio: Array<ParcelFileDescriptor?>) = withStdio(stdio) {
-        trade.requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
-    }
+    override suspend fun start(stdio: Array<ParcelFileDescriptor?>) =
+        withDetachedStdio(stdio) { runtime, stdin, stdout, stderr ->
+            runtime.start(stdin, stdout, stderr)
+        }
 
     override suspend fun createSubcontainer(
         containerId: String,
@@ -39,14 +41,8 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         containerId: String,
         stdio: Array<ParcelFileDescriptor?>,
         listener: SentryListener?,
-    ) = withStdio(stdio) {
-        val runtime = trade.requireNative()
-        runtime.startSubcontainer(
-            containerId,
-            fdOf(stdio, 0),
-            fdOf(stdio, 1),
-            fdOf(stdio, 2),
-        )
+    ) = withDetachedStdio(stdio) { runtime, stdin, stdout, stderr ->
+        runtime.startSubcontainer(containerId, stdin, stdout, stderr)
         if (listener != null) {
             trade.tradeScope.launch {
                 val code = try {
@@ -78,8 +74,8 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
     }
 
     override suspend fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) =
-        withStdio(stdio) {
-            trade.requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+        withDetachedStdio(stdio) { runtime, stdin, stdout, stderr ->
+            runtime.restore(imagePath, stdin, stdout, stderr)
         }
 
     override fun signal(containerId: String, signo: Int, all: Boolean) {
@@ -170,7 +166,8 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         path: String,
         output: ParcelFileDescriptor,
     ): ByteArray = output.use { pfd ->
-        trade.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
+        val runtime = trade.requireNative()
+        runtime.archivePath(containerId, path, pfd.detachFd().toLong())
     }
 
     override suspend fun extractToDir(
@@ -179,7 +176,8 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         options: ByteArray,
         input: ParcelFileDescriptor,
     ): ByteArray = input.use { pfd ->
-        trade.requireNative().extractToDir(
+        val runtime = trade.requireNative()
+        runtime.extractToDir(
             containerId,
             path,
             options,
@@ -213,9 +211,9 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
             native.addNetworkInterface(config, mem.toLong(), tx.toLong(), rx.toLong())
         } finally {
             if (!transferred) {
-                if (mem >= 0) runCatching { ParcelFileDescriptor.adoptFd(mem).close() }.onFailure {}
-                if (tx >= 0) runCatching { ParcelFileDescriptor.adoptFd(tx).close() }.onFailure {}
-                if (rx >= 0) runCatching { ParcelFileDescriptor.adoptFd(rx).close() }.onFailure {}
+                closeDetachedFd(mem)
+                closeDetachedFd(tx)
+                closeDetachedFd(rx)
             }
             runCatching { ringMemFd.close() }.onFailure {}
             runCatching { txEventFd.close() }.onFailure {}
@@ -239,14 +237,8 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         containerId: String,
         request: ByteArray,
         stdio: Array<ParcelFileDescriptor?>,
-    ): ExecSessionControl = withStdio(stdio) {
-        val session = trade.requireNative().exec(
-            containerId,
-            request,
-            fdOf(stdio, 0),
-            fdOf(stdio, 1),
-            fdOf(stdio, 2),
-        )
+    ): ExecSessionControl = withDetachedStdio(stdio) { runtime, stdin, stdout, stderr ->
+        val session = runtime.exec(containerId, request, stdin, stdout, stderr)
         object : ExecSessionControl {
             override fun signal(signo: Int) {
                 runCatching { session.signal(signo.toLong()) }.onFailure {}
@@ -271,20 +263,50 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         }
     }
 
-    private fun fdOf(files: Array<ParcelFileDescriptor?>, index: Int): Long =
-        files.getOrNull(index)?.detachFd()?.toLong() ?: -1L
-
-    /** Go owns the FDs that it took; anything still attached is closed on exit. */
-    private suspend fun <Result> withStdio(
+    private suspend fun <Result> withDetachedStdio(
         stdio: Array<ParcelFileDescriptor?>,
-        action: suspend () -> Result,
-    ): Result = try {
-        action()
-    } finally {
-        closeStdio(stdio)
+        action: suspend (Sentry, Long, Long, Long) -> Result,
+    ): Result = withDetachedStdio(
+        stdio = stdio,
+        prepare = trade::requireNative,
+        closeDetached = ::closeDetachedFd,
+        action = action,
+    )
+
+    private fun closeDetachedFd(fd: Int) {
+        if (fd >= 0) runCatching { ParcelFileDescriptor.adoptFd(fd).close() }.onFailure {}
     }
 
-    private fun closeStdio(files: Array<ParcelFileDescriptor?>) {
-        files.forEach { runCatching { it?.close() }.onFailure {} }
+    internal companion object {
+        /**
+         * Detaches stdio FDs only after [prepare] succeeds and closes any already-detached FDs if
+         * a later detach throws before ownership transfers to Go.
+         */
+        suspend fun <Handle, Result> withDetachedStdio(
+            stdio: Array<ParcelFileDescriptor?>,
+            prepare: () -> Handle,
+            closeDetached: (Int) -> Unit,
+            action: suspend (Handle, Long, Long, Long) -> Result,
+        ): Result {
+            var stdin = -1
+            var stdout = -1
+            var stderr = -1
+            var transferred = false
+            return try {
+                val handle = prepare()
+                stdin = stdio.getOrNull(0)?.detachFd() ?: -1
+                stdout = stdio.getOrNull(1)?.detachFd() ?: -1
+                stderr = stdio.getOrNull(2)?.detachFd() ?: -1
+                transferred = true
+                action(handle, stdin.toLong(), stdout.toLong(), stderr.toLong())
+            } finally {
+                if (!transferred) {
+                    closeDetached(stdin)
+                    closeDetached(stdout)
+                    closeDetached(stderr)
+                }
+                stdio.forEach { runCatching { it?.close() }.onFailure {} }
+            }
+        }
     }
 }

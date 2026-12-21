@@ -14,6 +14,7 @@ type proxyCallArgs struct {
 	argsPtrExpr string
 	argsLenExpr string
 	releaseStmt string
+	handleVars  []string
 }
 
 func (e *bridgeEmitter) emitProxies() {
@@ -127,14 +128,19 @@ func (e *bridgeEmitter) emitProxyEncodeParams(m *irpb.Function) proxyCallArgs {
 	if len(m.Params) == 1 {
 		p0 := m.Params[0].Type
 		if isScalarType(p0) {
-			var arg0Expr string
 			switch k := p0.Kind.(type) {
 			case *irpb.TypeRef_Primitive:
-				arg0Expr = e.emitScalarInt64(k.Primitive, "_p0", "_arg0", "\t")
+				arg0Expr := e.emitScalarInt64(k.Primitive, "_p0", "_arg0", "\t")
+				return proxyCallArgs{arg0Expr: arg0Expr, argsPtrExpr: "nil", argsLenExpr: "0"}
 			case *irpb.TypeRef_Handle, *irpb.TypeRef_Iface:
-				arg0Expr = "gobindrt.PutHandle(_p0)"
+				e.body.WriteString("\t_h0 := gobindrt.PutHandle(_p0)\n")
+				return proxyCallArgs{
+					arg0Expr:    "_h0",
+					argsPtrExpr: "nil",
+					argsLenExpr: "0",
+					handleVars:  []string{"_h0"},
+				}
 			}
-			return proxyCallArgs{arg0Expr: arg0Expr, argsPtrExpr: "nil", argsLenExpr: "0"}
 		}
 		if isPrimitive(p0, irpb.Primitive_STRING) {
 			e.stdImports["unsafe"] = true
@@ -148,15 +154,25 @@ func (e *bridgeEmitter) emitProxyEncodeParams(m *irpb.Function) proxyCallArgs {
 		}
 	}
 
+	var handleVars []string
 	e.body.WriteString("\t_w, _relW := gobindrt.AcquireWriter()\n")
 	for i, p := range m.Params {
-		e.emitWireWrite("_w", fmt.Sprintf("_p%d", i), p.Type)
+		switch p.Type.Kind.(type) {
+		case *irpb.TypeRef_Handle, *irpb.TypeRef_Iface:
+			hVar := fmt.Sprintf("_h%d", i)
+			fmt.Fprintf(&e.body, "\t%s := gobindrt.PutHandle(_p%d)\n", hVar, i)
+			fmt.Fprintf(&e.body, "\t_w.WriteInt64(%s)\n", hVar)
+			handleVars = append(handleVars, hVar)
+		default:
+			e.emitWireWrite("_w", fmt.Sprintf("_p%d", i), p.Type)
+		}
 	}
 	return proxyCallArgs{
 		arg0Expr:    "0",
 		argsPtrExpr: "_w.Ptr()",
 		argsLenExpr: "_w.Len()",
 		releaseStmt: "_relW()",
+		handleVars:  handleVars,
 	}
 }
 
@@ -201,6 +217,9 @@ func (e *bridgeEmitter) emitProxySyncMethod(proxyName, ifaceName string, m *irpb
 	}
 	e.body.WriteString("\truntime.KeepAlive(_p)\n")
 	e.body.WriteString("\tif _status != gobindrt.StatusOK {\n")
+	for _, hVar := range callArgs.handleVars {
+		fmt.Fprintf(&e.body, "\t\tgobindrt.ReleaseHandle(%s)\n", hVar)
+	}
 	fmt.Fprintf(&e.body, "\t\t_msg := %s\n\t\tif _msg == \"\" {\n\t\t\t_msg = \"kotlin callback failed\"\n\t\t}\n", errMsgExpr)
 	if m.ReturnsError {
 		e.stdImports["errors"] = true
@@ -269,6 +288,9 @@ func (e *bridgeEmitter) emitProxyAsyncMethod(proxyName string, m *irpb.Function)
 	}
 	e.body.WriteString("\truntime.KeepAlive(_p)\n")
 	e.body.WriteString("\tif _invokeErr != nil {\n")
+	for _, hVar := range callArgs.handleVars {
+		fmt.Fprintf(&e.body, "\t\tgobindrt.ReleaseHandle(%s)\n", hVar)
+	}
 	e.body.WriteString("\t\tgobindrt.RemoveCb(_cbID)\n")
 	e.emitProxyErrReturn(m, "_invokeErr", "\t\t")
 	e.body.WriteString("\t}\n")

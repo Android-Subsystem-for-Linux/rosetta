@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -59,17 +60,13 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     private val ready = CompletableDeferred<Sentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val executorTrade = environment.trades.get(ExecutorTrade.Factory::class.java).key
-    private val listeners = BinderCallbackRegistry<SentryListener>()
-    private val exitLock = Any()
-    private var exited: Int? = null
+    private val exitCoordinator = ExitCoordinator(scope, { host })
 
     @Volatile private var host: EmployeeHost? = null
 
     @Volatile private var hostAdapter: SentryHostBinderAdapter? = null
 
     @Volatile private var native: Sentry? = null
-
-    @Volatile private var exitReportJob: Job? = null
 
     override val retainSelf: Boolean = true
 
@@ -92,7 +89,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         children.close()
         hostAdapter?.close()
         hostAdapter = null
-        listeners.clear()
+        exitCoordinator.clearListeners()
     }
 
     override suspend fun attachHost(host: EmployeeHost) {
@@ -118,14 +115,11 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     }
 
     internal fun addExitListener(listener: SentryListener) {
-        val code = synchronized(exitLock) {
-            exited.also { if (it == null) listeners.register(listener) }
-        }
-        code?.let { runCatching { listener.onExit(it) }.onFailure {} }
+        exitCoordinator.addListener(listener)
     }
 
     internal fun removeExitListener(listener: SentryListener) {
-        listeners.unregister(listener)
+        exitCoordinator.removeListener(listener)
     }
 
     internal fun currentState(): SentryState = stateOf(native)
@@ -161,7 +155,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             ready.complete(runtime)
             scope.launch {
                 runtime.waitDone()
-                exitReportJob?.join()
+                awaitExitReport(runtime)
                 environment.terminate()
             }
             stateOf(runtime)
@@ -276,25 +270,75 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         return next
     }
 
-    private fun exitedWith(code: Int) {
-        synchronized(exitLock) {
-            if (exited != null) return
-            exited = code
+    private suspend fun awaitExitReport(runtime: Sentry) {
+        exitCoordinator.awaitReport {
+            runtime.state()
+                .takeIf {
+                    ContainerStatus.forNumber(it.status.toInt()) ==
+                        ContainerStatus.CONTAINER_STOPPED
+                }
+                ?.exitCode
+                ?.toInt()
         }
-        val currentHost = host
-        exitReportJob = scope.launch {
-            // Boss keeps the code for runsc state after this process dies.
-            if (currentHost != null) {
-                try {
-                    currentHost.exited(code)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (error: Throwable) {
-                    Log.w(TAG, "Reporting exit code $code failed", error)
+    }
+
+    private fun exitedWith(code: Int) {
+        exitCoordinator.reportExit(code)
+    }
+
+    internal class ExitCoordinator(
+        private val scope: CoroutineScope,
+        private val hostProvider: () -> EmployeeHost?,
+        private val listeners: BinderCallbackRegistry<SentryListener> = BinderCallbackRegistry(),
+    ) {
+        private val lock = Any()
+        private var exited: Int? = null
+        private var reportJob: Job? = null
+
+        fun addListener(listener: SentryListener) {
+            val code = synchronized(lock) {
+                exited.also { if (it == null) listeners.register(listener) }
+            }
+            code?.let { runCatching { listener.onExit(it) }.onFailure {} }
+        }
+
+        fun removeListener(listener: SentryListener) {
+            listeners.unregister(listener)
+        }
+
+        fun clearListeners() {
+            listeners.clear()
+        }
+
+        fun reportExit(code: Int): Job {
+            val job = synchronized(lock) {
+                reportJob ?: run {
+                    exited = code
+                    val currentHost = hostProvider()
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        // Boss keeps the code for runsc state after this process dies.
+                        if (currentHost != null) {
+                            try {
+                                currentHost.exited(code)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (error: Throwable) {
+                                Log.w(TAG, "Reporting exit code $code failed", error)
+                            }
+                        }
+                        listeners.broadcast { it.onExit(code) }
+                        listeners.clear()
+                    }.also { reportJob = it }
                 }
             }
-            listeners.broadcast { it.onExit(code) }
-            listeners.clear()
+            job.start()
+            return job
+        }
+
+        suspend fun awaitReport(fallbackStoppedCode: () -> Int?) {
+            val pending = synchronized(lock) { reportJob }
+                ?: fallbackStoppedCode()?.let(::reportExit)
+            pending?.join()
         }
     }
 

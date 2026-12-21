@@ -22,6 +22,7 @@ import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class SentryHostBinderAdapter(
@@ -42,8 +43,12 @@ class SentryHostBinderAdapter(
     }
 
     override suspend fun openAssetFD(name: String): Long = withContext(Dispatchers.IO) {
+        coroutineContext.ensureActive()
         try {
-            AssetFileProvider.open(context, name).use { it.detachFd().toLong() }
+            AssetFileProvider.open(context, name).use { pfd ->
+                coroutineContext.ensureActive()
+                pfd.detachFd().toLong()
+            }
         } catch (_: FileNotFoundException) {
             -OsConstants.ENOENT.toLong()
         }

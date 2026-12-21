@@ -360,6 +360,40 @@ func Register(s Sink) {}
 			`panic("gobind: uncaught exception in Kotlin callback Sink.Pull: " + _msg)`,
 			`panic("gobind: uncaught exception in Kotlin callback Sink.Notice: " + _msg)`,
 			`panic("gobind: invalid handle returned from kotlin")`,
+			`_h0 := gobindrt.PutHandle(_p0)`,
+			`gobindrt.ReleaseHandle(_h0)`,
+		})
+	})
+
+	t.Run("proxy releases Go handle table entries on sync and async callback failures", func(t *testing.T) {
+		src := `package leak
+import "context"
+
+//gobind:object
+type Box struct{}
+
+//gobind:export
+type Listener interface { OnEvent() }
+
+//gobind:export
+type Host interface {
+	SyncMulti(tag string, b *Box, l Listener) error
+	AsyncSingle(ctx context.Context, b *Box) error
+	AsyncMulti(ctx context.Context, tag string, b *Box, l Listener) error
+}
+
+//gobind:export
+func Register(h Host) {}
+`
+		files := emitSinglePkg(t, "example.com/leak", "leak.go", src)
+		brSrc := files["gobind_bridge.go"]
+		assertContainsAll(t, "gobind_bridge.go", brSrc, []string{
+			"_h0 := gobindrt.PutHandle(_p0)",
+			"_h1 := gobindrt.PutHandle(_p1)",
+			"_h2 := gobindrt.PutHandle(_p2)",
+			"gobindrt.ReleaseHandle(_h0)",
+			"gobindrt.ReleaseHandle(_h1)",
+			"gobindrt.ReleaseHandle(_h2)",
 		})
 	})
 }

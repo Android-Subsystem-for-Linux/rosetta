@@ -157,7 +157,7 @@ func (e *buildkitExecutor) runStep(
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(stepDir) }()
+	defer func() { _ = e.host.RemoveAll(stepDir) }()
 
 	ns, err := provider.New(ctx, meta.Hostname, network.NamespaceOptions{})
 	if err != nil {

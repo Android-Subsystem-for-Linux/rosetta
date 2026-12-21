@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -152,5 +154,54 @@ func TestProbeRegistryRespectsCallerCancellation(t *testing.T) {
 	cancel()
 	if err := <-errCh; !errors.Is(err, context.Canceled) {
 		t.Fatalf("got err %v, want context.Canceled", err)
+	}
+}
+
+func TestProbeTimingsHappyEyeballsWinnerPreserved(t *testing.T) {
+	var timings probeTimings
+	tr := timings.trace()
+
+	tr.ConnectStart("tcp", "[2001:db8::1]:443")
+	tr.ConnectStart("tcp", "192.0.2.1:443")
+	// IPv4 wins first; losing IPv6 leg cancels afterward.
+	tr.ConnectDone("tcp", "192.0.2.1:443", nil)
+	tr.ConnectDone("tcp", "[2001:db8::1]:443", context.Canceled)
+
+	probeURL := &url.URL{Scheme: "https", Host: "registry.example"}
+	steps := appendTransportSteps(nil, &timings, probeURL)
+	var tcpStep *RegistryProbeStep
+	for i := range steps {
+		if steps[i].Name == "tcp" {
+			tcpStep = &steps[i]
+			break
+		}
+	}
+	if tcpStep == nil || tcpStep.Status != "ok" || tcpStep.Detail != "192.0.2.1:443" {
+		t.Fatalf("tcp step = %+v, want status=ok detail=192.0.2.1:443", tcpStep)
+	}
+	if got := classifyTransportFailure(&timings); got == "tcp" {
+		t.Fatalf("classifyTransportFailure returned tcp despite winning connection")
+	}
+
+	// Concurrent ConnectStart/ConnectDone callbacks must remain race-free.
+	var concurrent probeTimings
+	ctr := concurrent.trace()
+	var wg sync.WaitGroup
+	for _, addr := range []string{"[2001:db8::1]:443", "192.0.2.1:443", "198.51.100.1:443"} {
+		wg.Add(1)
+		go func(a string) {
+			defer wg.Done()
+			ctr.ConnectStart("tcp", a)
+			if a == "192.0.2.1:443" {
+				ctr.ConnectDone("tcp", a, nil)
+			} else {
+				ctr.ConnectDone("tcp", a, context.Canceled)
+			}
+		}(addr)
+	}
+	wg.Wait()
+	cSteps := appendTransportSteps(nil, &concurrent, probeURL)
+	if len(cSteps) != 1 || cSteps[0].Name != "tcp" || cSteps[0].Status != "ok" || cSteps[0].Detail != "192.0.2.1:443" {
+		t.Fatalf("concurrent Happy Eyeballs tcp step = %+v, want ok 192.0.2.1:443", cSteps)
 	}
 }

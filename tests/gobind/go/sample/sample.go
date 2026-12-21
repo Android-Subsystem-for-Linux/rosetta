@@ -349,6 +349,21 @@ func DriveCancelWaitsForFinally(ctx context.Context, host Host, cancelAfterMs in
 }
 
 //gobind:export
+func DrivePreCanceledHold(host Host) error {
+	subCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := host.HoldUntilCancel(subCtx, "fd-token")
+	return err
+}
+
+//gobind:export
+func DriveSyncEchoBoxFailureReleasesHandle(host Host) error {
+	b := NewBox("ephemeral", 123)
+	_, err := host.SyncEchoBox(b)
+	return err
+}
+
+//gobind:export
 func MarkFinallyDone() {
 	finallyDoneBeforeRet.Store(true)
 }

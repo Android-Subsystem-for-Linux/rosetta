@@ -200,6 +200,96 @@ func TestDeletedPairLeavesTheBridge(t *testing.T) {
 	}
 }
 
+func TestDeletePairAndCloseAbortSaturatedRingsPromptly(t *testing.T) {
+	h, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addBridge(t, h, "br0", "172.20.0.1/16", false)
+	for _, peer := range []string{"veth-a", "veth-b", "veth-c"} {
+		if err := h.addPair("br0", peer+"-host", peer, defaultMTU); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	openPeer := func(peer string) *netring.Channel {
+		t.Helper()
+		fds, _, err := h.peerLink(peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, err := netring.Open(fds, netring.RolePeer)
+		if err != nil {
+			netring.CloseFDs(fds)
+			t.Fatal(err)
+		}
+		t.Cleanup(ch.Release)
+		return ch
+	}
+	peerA := openPeer("veth-a")
+	peerB := openPeer("veth-b")
+	peerC := openPeer("veth-c")
+
+	macA := tcpip.LinkAddress("\x02\x00\x00\x00\x00\xaa")
+	macB := tcpip.LinkAddress("\x02\x00\x00\x00\x00\xbb")
+	macC := tcpip.LinkAddress("\x02\x00\x00\x00\x00\xcc")
+	makeFrame := func(src, dst tcpip.LinkAddress, payloadLen int) []byte {
+		frame := make([]byte, header.EthernetMinimumSize+payloadLen)
+		header.Ethernet(frame).Encode(&header.EthernetFields{
+			SrcAddr: src,
+			DstAddr: dst,
+			Type:    header.IPv4ProtocolNumber,
+		})
+		return frame
+	}
+
+	// Teach the bridge macB and macC without starting any consumer on peerB/peerC.
+	hdrLearn := abi.FrameHeader{FrameLen: header.EthernetMinimumSize + 46}
+	peerB.SendFrame(hdrLearn, makeFrame(macB, macA, 46))
+	peerC.SendFrame(hdrLearn, makeFrame(macC, macB, 46))
+	var macBKey, macCKey macAddr
+	copy(macBKey[:], macB)
+	copy(macCKey[:], macC)
+	vb := h.bridges["br0"]
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for vb.lookupFDB(macBKey) == nil || vb.lookupFDB(macCKey) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("bridge did not learn peer MACs")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Saturate peerB's RX ring and fill peerA's TX ring with unicast frames targeting stalled peerB.
+	flood := makeFrame(macA, macB, 512)
+	hdrFlood := abi.FrameHeader{FrameLen: uint32(len(flood))}
+	for peerA.SendFrame(hdrFlood, flood) {
+	}
+	// Saturate peerC's RX ring from peerB too before closing Host.
+	floodC := makeFrame(macB, macC, 512)
+	hdrFloodC := abi.FrameHeader{FrameLen: uint32(len(floodC))}
+	for peerB.SendFrame(hdrFloodC, floodC) {
+	}
+
+	// deletePair must abort pending frames promptly without stalling Host.mu.
+	delStart := time.Now()
+	if err := h.deletePair("veth-a"); err != nil {
+		t.Fatalf("deletePair(veth-a): %v", err)
+	}
+	if elapsed := time.Since(delStart); elapsed > 250*time.Millisecond {
+		t.Fatalf("deletePair took %v with saturated peer ring, want <= 250ms", elapsed)
+	}
+
+	// Host.Close must likewise tear down saturated remaining ports promptly.
+	closeStart := time.Now()
+	h.Close()
+	if elapsed := time.Since(closeStart); elapsed > 250*time.Millisecond {
+		t.Fatalf("Host.Close took %v with saturated peer rings, want <= 250ms", elapsed)
+	}
+	if err := h.addPair("br0", "veth-late-host", "veth-late", defaultMTU); err == nil {
+		t.Fatal("addPair succeeded after Host.Close")
+	}
+}
+
 func TestReusedAddressReachesTheNewEndpoint(t *testing.T) {
 	h := newHost(t)
 	addBridge(t, h, "br0", "172.20.0.1/16", false)

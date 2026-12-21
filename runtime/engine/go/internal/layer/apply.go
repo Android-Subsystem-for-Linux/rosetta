@@ -6,6 +6,7 @@ package layer
 
 import (
 	"archive/tar"
+	"container/list"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,9 @@ const (
 	// gVisor overlay and Linux overlayfs read it.
 	OpaqueXattr = "trusted.overlay.opaque"
 	xattrRecord = "SCHILY.xattr."
+	// maxCachedDirs bounds open O_PATH directory descriptors held during tar
+	// extraction so large layers never exhaust RLIMIT_NOFILE.
+	maxCachedDirs = 128
 )
 
 // Apply extracts the uncompressed layer tar r into dir, the directory of one
@@ -38,7 +42,12 @@ func Apply(host *decorfs.Host, dir string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	a := &applier{dirs: map[string]*decorfs.HostFile{"": root}}
+	a := &applier{
+		root:    root,
+		dirs:    make(map[string]*list.Element),
+		lru:     list.New(),
+		maxDirs: maxCachedDirs,
+	}
 	defer a.close()
 	tr := tar.NewReader(r)
 	for {
@@ -59,16 +68,60 @@ func Apply(host *decorfs.Host, dir string, r io.Reader) error {
 	})
 }
 
+type dirCacheEntry struct {
+	path string
+	file *decorfs.HostFile
+}
+
 type applier struct {
-	// dirs holds the directories created or opened so far by layer path.
-	dirs map[string]*decorfs.HostFile
+	// root stays pinned as the anchor for lazily reopening evicted directories.
+	root *decorfs.HostFile
+	// dirs maps cached non-root layer directory paths to their LRU list element.
+	dirs map[string]*list.Element
+	// lru orders cached non-root directories from most- to least-recently used.
+	lru *list.List
+	// maxDirs caps the number of cached non-root directory FDs.
+	maxDirs int
+	// pinned prevents eviction of a borrowed parent directory across nested lookups.
+	pinned string
 	// deferred holds the directory metadata applied deepest-first after contents.
 	deferred []deferredDir
 }
 
 func (a *applier) close() {
-	for _, dir := range a.dirs {
-		dir.Close()
+	for _, el := range a.dirs {
+		el.Value.(*dirCacheEntry).file.Close()
+	}
+	clear(a.dirs)
+	a.lru.Init()
+	if a.root != nil {
+		a.root.Close()
+		a.root = nil
+	}
+}
+
+func (a *applier) putDir(name string, dir *decorfs.HostFile) {
+	if old, ok := a.dirs[name]; ok {
+		old.Value.(*dirCacheEntry).file.Close()
+		a.lru.Remove(old)
+	}
+	a.dirs[name] = a.lru.PushFront(&dirCacheEntry{path: name, file: dir})
+	for a.lru.Len() > a.maxDirs {
+		evicted := false
+		for el := a.lru.Back(); el != nil; el = el.Prev() {
+			entry := el.Value.(*dirCacheEntry)
+			if entry.path == a.pinned || entry.path == name {
+				continue
+			}
+			entry.file.Close()
+			a.lru.Remove(el)
+			delete(a.dirs, entry.path)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
 	}
 }
 
@@ -83,7 +136,11 @@ func (a *applier) entry(hdr *tar.Header, r io.Reader) error {
 	if name == "" {
 		return nil
 	}
-	parent, err := a.dir(path.Dir(name))
+	parentPath := path.Dir(name)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	parent, err := a.dir(parentPath)
 	if err != nil {
 		return err
 	}
@@ -109,11 +166,13 @@ func (a *applier) entry(hdr *tar.Header, r io.Reader) error {
 		if err != nil {
 			return err
 		}
-		a.dirs[name] = file
+		a.putDir(name, file)
 		a.deferred = append(a.deferred, deferredDirFromHeader(name, hdr))
 		return setXattrs(file, hdr)
 	case tar.TypeLink:
+		a.pinned = parentPath
 		target, err := a.lookup(clean(hdr.Linkname))
+		a.pinned = ""
 		if err != nil {
 			return err
 		}
@@ -203,9 +262,10 @@ func (a *applier) replace(parent *decorfs.HostFile, name string, hdr *tar.Header
 		return true, setXattrs(existing, hdr)
 	}
 	prefix := name + "/"
-	for k, dir := range a.dirs {
+	for k, el := range a.dirs {
 		if k == name || strings.HasPrefix(k, prefix) {
-			dir.Close()
+			el.Value.(*dirCacheEntry).file.Close()
+			a.lru.Remove(el)
 			delete(a.dirs, k)
 		}
 	}
@@ -218,11 +278,12 @@ func (a *applier) replace(parent *decorfs.HostFile, name string, hdr *tar.Header
 // dir returns the directory at a layer path, creating missing directories as
 // root with mode 0755, as containerd does for a tar without parent entries.
 func (a *applier) dir(name string) (*decorfs.HostFile, error) {
-	if name == "." {
-		name = ""
+	if name == "." || name == "" {
+		return a.root, nil
 	}
-	if dir, ok := a.dirs[name]; ok {
-		return dir, nil
+	if el, ok := a.dirs[name]; ok {
+		a.lru.MoveToFront(el)
+		return el.Value.(*dirCacheEntry).file, nil
 	}
 	parent, err := a.dir(path.Dir(name))
 	if err != nil {
@@ -236,7 +297,7 @@ func (a *applier) dir(name string) (*decorfs.HostFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.dirs[name] = dir
+	a.putDir(name, dir)
 	return dir, nil
 }
 

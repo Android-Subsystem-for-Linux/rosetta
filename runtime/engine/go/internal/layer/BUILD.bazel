@@ -34,6 +34,7 @@ go_library(
 go_test(
     name = "layer_test",
     srcs = [
+        "apply_test.go",
         "export_test.go",
         "ops_test.go",
         "view_test.go",

@@ -45,7 +45,11 @@ class TradeFactoryTest {
                 TradeKey("sentry"),
                 TradeKey("executor"),
                 TradeKey("audio"),
+                TradeKey("bluetooth"),
+                TradeKey("camera"),
+                TradeKey("codec"),
                 TradeKey("display"),
+                TradeKey("tpm"),
             ),
             factories.map { it.key }.toSet(),
         )
@@ -59,7 +63,11 @@ class TradeFactoryTest {
             "libasl.core.sentry.so",
             "libasl.core.shim.so",
             "libasl.audio.so",
+            "libasl.bluetooth.so",
+            "libasl.camera.so",
+            "libasl.codec.so",
             "libasl.display.so",
+            "libasl.tpm.so",
         )) {
             assertEquals(before.contains(name), after.contains(name))
         }

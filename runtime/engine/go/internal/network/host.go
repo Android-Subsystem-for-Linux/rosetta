@@ -145,15 +145,20 @@ func (h *Host) Close() {
 	h.cancel()
 	h.proxyWG.Wait()
 	h.mu.Lock()
-	seen := make(map[*fabricPort]struct{}, len(h.ports))
+	ports := make([]*fabricPort, 0, len(h.ports)/2)
+	seen := make(map[*fabricPort]struct{}, len(h.ports)/2)
 	for _, p := range h.ports {
 		if _, ok := seen[p]; !ok {
 			seen[p] = struct{}{}
-			p.stop()
+			p.beginStop()
+			ports = append(ports, p)
 		}
 	}
 	clear(h.ports)
 	h.mu.Unlock()
+	for _, p := range ports {
+		p.finishStop()
+	}
 	h.gateway.Close()
 }
 
@@ -267,6 +272,9 @@ func (h *Host) deleteBridge(name string) error {
 func (h *Host) addPair(bridge, host, peer string, mtu uint32) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closing {
+		return fmt.Errorf("network: host closing: %w", unix.ENODEV)
+	}
 	vb, ok := h.bridges[bridge]
 	if !ok {
 		return fmt.Errorf("network: no bridge %s: %w", bridge, unix.ENODEV)
@@ -304,14 +312,16 @@ func (h *Host) addPair(bridge, host, peer string, mtu uint32) error {
 // deletePair deletes the fabric port named name.
 func (h *Host) deletePair(name string) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	p, ok := h.ports[name]
 	if !ok {
+		h.mu.Unlock()
 		return fmt.Errorf("network: no link %s: %w", name, unix.ENODEV)
 	}
 	delete(h.ports, p.host)
 	delete(h.ports, p.peer)
-	p.stop()
+	p.beginStop()
+	h.mu.Unlock()
+	p.finishStop()
 	return nil
 }
 

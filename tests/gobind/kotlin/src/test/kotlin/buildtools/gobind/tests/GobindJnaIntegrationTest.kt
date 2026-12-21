@@ -15,7 +15,9 @@ import buildtools.gobind.sample.sample.driveCancelWaitsForFinally
 import buildtools.gobind.sample.sample.driveConcurrentCallbacks
 import buildtools.gobind.sample.sample.driveHostExec
 import buildtools.gobind.sample.sample.driveHostRecordAndBox
+import buildtools.gobind.sample.sample.drivePreCanceledHold
 import buildtools.gobind.sample.sample.driveSyncCallbackString
+import buildtools.gobind.sample.sample.driveSyncEchoBoxFailureReleasesHandle
 import buildtools.gobind.sample.sample.driveSyncReentrant
 import buildtools.gobind.sample.sample.driveSyncVoidNotice
 import buildtools.gobind.sample.sample.driveThrowBeforeSuspend
@@ -46,6 +48,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -305,13 +308,20 @@ class GobindJnaIntegrationTest {
 
     @Test
     fun goCancelWaitsForFinallyAndPreservesCancelRaceSuccess() = runBlocking {
-        val undispatchedRan = AtomicBoolean(false)
+        val preludeRan = AtomicBoolean(false)
+        val callbackThreadName = AtomicReference<String>()
         val host = StubHost(
             onHold = { token ->
-                // Runs synchronously before first suspension point via CoroutineStart.UNDISPATCHED.
-                undispatchedRan.set(token == "fd-token")
+                preludeRan.set(token == "fd-token")
+                callbackThreadName.set(Thread.currentThread().name)
                 try {
-                    delay(10_000)
+                    withContext(Dispatchers.IO) {
+                        assertFalse(
+                            "Async callback withContext(Dispatchers.IO) must not run on gobind-cb",
+                            Thread.currentThread().name.startsWith("gobind-cb"),
+                        )
+                        delay(10_000)
+                    }
                     1L
                 } finally {
                     withContext(NonCancellable) {
@@ -334,7 +344,11 @@ class GobindJnaIntegrationTest {
 
         val cancelErr = runCatching { driveCancelWaitsForFinally(host, 20L) }.exceptionOrNull()
         assertTrue("expected GoException/deadline error, got $cancelErr", cancelErr != null)
-        assertTrue("UNDISPATCHED prelude must execute", undispatchedRan.get())
+        assertTrue("ATOMIC prelude must execute", preludeRan.get())
+        assertFalse(
+            "Async callback must execute off gobind-cb thread, ran on ${callbackThreadName.get()}",
+            callbackThreadName.get().orEmpty().startsWith("gobind-cb"),
+        )
         assertTrue(
             "Go must wait for Kotlin finally to complete before returning",
             finallyCompletedBeforeGoReturned(),
@@ -346,6 +360,61 @@ class GobindJnaIntegrationTest {
         val preludeErr = runCatching { driveThrowBeforeSuspend(host) }.exceptionOrNull()
         assertTrue(preludeErr is GoException)
         assertTrue(preludeErr?.message.orEmpty().contains("sync prelude boom"))
+    }
+
+    @Test
+    fun asyncCallbackRunsOffGoThreadAndHonorsPreCancellation() = runBlocking {
+        val preludeRan = AtomicBoolean(false)
+        val callbackThreadName = AtomicReference<String>()
+        val host = StubHost(
+            onHold = { token ->
+                preludeRan.set(token == "fd-token")
+                callbackThreadName.set(Thread.currentThread().name)
+                try {
+                    delay(10_000)
+                    1L
+                } finally {
+                    withContext(NonCancellable) {
+                        delay(20)
+                        buildtools.gobind.sample.sample.markFinallyDone()
+                    }
+                }
+            },
+        )
+        val preCanceledErr = runCatching { drivePreCanceledHold(host) }.exceptionOrNull()
+        assertTrue("expected cancellation error, got $preCanceledErr", preCanceledErr != null)
+        assertTrue("pre-canceled ATOMIC prelude must execute", preludeRan.get())
+        assertFalse(
+            "pre-canceled callback must run off gobind-cb, ran on ${callbackThreadName.get()}",
+            callbackThreadName.get().orEmpty().startsWith("gobind-cb"),
+        )
+        assertTrue(
+            "Go must wait for pre-canceled Kotlin finally before returning",
+            finallyCompletedBeforeGoReturned(),
+        )
+    }
+
+    @Test
+    fun syncCallbackFailureReleasesGoHandleTableEntry() = runBlocking {
+        val failingHost = StubHost(
+            onBox = { throw IllegalStateException("reject box") },
+        )
+        val before = liveBoxCount()
+        val err = assertThrows(GoException::class.java) {
+            driveSyncEchoBoxFailureReleasesHandle(failingHost)
+        }
+        assertTrue(err.message.orEmpty().contains("reject box"))
+        // ReleaseHandle runs immediately on failure, so Go GC collects the Box without JVM GC.
+        var reclaimed = false
+        repeat(40) {
+            forceGoGC()
+            if (liveBoxCount() <= before) {
+                reclaimed = true
+                return@repeat
+            }
+            delay(25)
+        }
+        assertTrue("expected failed Go->Kotlin sync callback to release Go handle", reclaimed)
     }
 
     @Test

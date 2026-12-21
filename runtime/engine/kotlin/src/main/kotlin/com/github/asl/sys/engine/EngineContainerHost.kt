@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
+import com.github.asl.foundation.ApkServiceLoader
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
@@ -24,7 +25,6 @@ import com.github.asl.sys.engine.gobind.engine.ExecSession
 import com.github.asl.sys.engine.gobind.engine.ExecSessionListener as GobindExecSessionListener
 import com.github.asl.sys.engine.gobind.engine.Host
 import java.util.Collections
-import java.util.ServiceLoader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -47,7 +47,7 @@ internal class EngineContainerHost(
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
     private val tpmCleaners: List<TpmContainerCleaner> by lazy {
-        ServiceLoader.load(TpmContainerCleaner::class.java).toList()
+        ApkServiceLoader.load(applicationContext, TpmContainerCleaner::class.java)
     }
 
     fun attachHost(host: EmployeeHost) {
