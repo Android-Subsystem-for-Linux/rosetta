@@ -49,7 +49,7 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 				return fmt.Errorf("peer died before context %d round %d", sc.cid, round)
 			}
 			atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellRunQueued)
-			if err := f.as.queue.push(sc.cid, &f.as.dead, 1, 1); err != nil {
+			if err := f.as.queue.push(sc.cid, &f.as.dead, nil, nil); err != nil {
 				return fmt.Errorf("dispatchQueue.push: %w", err)
 			}
 			cmd = hosted.DoorbellRunQueued
@@ -57,7 +57,7 @@ func (f *shimQueueFixture) round(deadline context.Context, round int, reuse stri
 		}
 	} else {
 		atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellRunQueued)
-		if err := f.as.queue.push(sc.cid, &f.as.dead, 1, 1); err != nil {
+		if err := f.as.queue.push(sc.cid, &f.as.dead, nil, nil); err != nil {
 			return fmt.Errorf("dispatchQueue.push: %w", err)
 		}
 		cmd = hosted.DoorbellRunQueued

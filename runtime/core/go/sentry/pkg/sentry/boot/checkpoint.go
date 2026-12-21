@@ -68,13 +68,7 @@ func mountFingerprint(spec *specs.Spec, sources Sources) (string, error) {
 	return string(data), err
 }
 
-// Checkpoint saves the running kernel to w. metadata is stored in the
-// statefile header next to the entries Restore checks; commit runs once the
-// statefile is complete. Unless resume is set, all tasks then exit with status
-// 0, as after runsc checkpoint. If saving or commit fails the kernel resumes.
-func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[string]string, resume bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *Runtime) validateCheckpointLocked() error {
 	if !r.started || r.exited || r.closed.Load() {
 		return fmt.Errorf("boot: 容器未运行，不能 checkpoint")
 	}
@@ -96,8 +90,42 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	if _, ok := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack); !ok {
 		return fmt.Errorf("boot: host 网络模式不支持 checkpoint")
 	}
+	return nil
+}
+
+// Checkpoint saves the running kernel to w. metadata is stored in the
+// statefile header next to the entries Restore checks; commit runs once the
+// statefile is complete. Unless resume is set, all tasks then exit with status
+// 0, as after runsc checkpoint. If saving or commit fails the kernel resumes.
+func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[string]string, resume bool) error {
+	r.mu.Lock()
+	if r.checkpointing {
+		r.mu.Unlock()
+		return fmt.Errorf("boot: checkpoint 已在进行中")
+	}
+	if err := r.validateCheckpointLocked(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
 	mounts, err := mountFingerprint(r.Spec, r.sources)
 	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	// Block new kernelIO registrations and wait for in-flight operations outside
+	// r.mu so callers holding kernelIO that acquire r.mu (e.g. ReadFile/Extract)
+	// cannot AB-BA deadlock with Checkpoint.
+	r.checkpointing = true
+	r.kernelIO.cancelLocked()
+	r.mu.Unlock()
+	r.kernelIO.wait()
+
+	r.mu.Lock()
+	defer func() {
+		r.checkpointing = false
+		r.mu.Unlock()
+	}()
+	if err := r.validateCheckpointLocked(); err != nil {
 		return err
 	}
 	header := maps.Clone(metadata)
@@ -108,7 +136,6 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	header[metadataContainer] = r.ID
 	header[metadataMounts] = mounts
 
-	r.kernelIO.stop()
 	k := r.Kernel
 	ctx := k.SupervisorContext()
 	k.Pause()
@@ -227,6 +254,10 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	if err := configureTotalMemory(spec); err != nil {
 		return nil, err
 	}
+	limitSet, err := processLimitsFor(spec)
+	if err != nil {
+		return nil, err
+	}
 	id := image.Metadata[metadataContainer]
 	k := &kernel.Kernel{Platform: plat}
 	k.SetMemoryFile(memory)
@@ -298,6 +329,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 			ipcNS:     leader.GetIPCNamespace(),
 			cgroupNS:  cgroupNS,
 			cgroup2:   leader.Cgroup2(),
+			limits:    limitSet,
 			initTG:    initTG, initTTY: initTG.TTY(),
 		},
 		Kernel: k, RootCreds: rootCreds,
@@ -308,9 +340,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}
-	if r.limits, err = r.processLimits(); err != nil {
-		return nil, err
-	}
+	r.wireAddressSpaceDeath(plat)
 	return r, nil
 }
 

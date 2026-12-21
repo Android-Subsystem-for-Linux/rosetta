@@ -95,6 +95,15 @@ func (s *mockVideoServer) handleDbus(conn *dbusmock.Conn, _, member string, body
 		}}}, nil
 	case "AttachAhbProducer":
 		return []any{uint64(77)}, nil
+	case "AttachAhbConsumer":
+		return []any{uint64(88)}, nil
+	case "LeaseFrame":
+		frameHandle, _ := body[0].(uint32)
+		bufID := uint64(1)
+		if frameHandle > 0xC0000000 {
+			bufID = uint64(frameHandle - 0xC0000000)
+		}
+		return []any{uint64(1), bufID, uint64(1)}, nil
 	case "Create", "Flush", "Destroy", "ReleaseCapture",
 		"EncCreate", "EncRegisterOutputSlot", "EncRegisterCaptureSlot",
 		"EncSetParams", "EncFlush", "EncDestroy":
@@ -189,6 +198,7 @@ func (s *mockVideoServer) emitEncOutput(conn *dbusmock.Conn, bufIdx uint32, ptsU
 
 func TestV4L2DeviceDecodeAndExportLifecycle(t *testing.T) {
 	srv := startMockKumquatServerWithCaps(t, true, false)
+	startMockKmsServer(t, filepath.Join(filepath.Dir(srv.sockPath), "kms"))
 	codecSock := filepath.Join(dbusmock.ShortTempDir(t), "video")
 	startMockVideoServer(t, codecSock, true, true)
 

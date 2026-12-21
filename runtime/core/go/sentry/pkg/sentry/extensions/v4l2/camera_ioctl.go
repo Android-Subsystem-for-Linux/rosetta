@@ -177,7 +177,7 @@ func (c *cameraFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr hos
 
 	c.mu.Lock()
 	if commit {
-		if c.streaming {
+		if c.streaming || c.starting {
 			c.mu.Unlock()
 			return linuxerr.EBUSY
 		}

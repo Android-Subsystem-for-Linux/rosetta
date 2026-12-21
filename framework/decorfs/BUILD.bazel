@@ -9,6 +9,7 @@ go_library(
         "fence_amd64.s",
         "fence_arm64.s",
         "host_create.go",
+        "host_dac.go",
         "host_file.go",
         "host_locks.go",
         "host_lookup.go",

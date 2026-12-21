@@ -267,7 +267,7 @@ func (c *Context) submit(as *AddressSpace, sc *contextSlot, ac *arch.Context64) 
 		}
 
 		atomic.StoreUint32(&raw.Doorbell, hosted.DoorbellRunQueued)
-		if err := as.queue.push(sc.cid, &as.dead, as.liveThreads.Load(), max(1, int32(as.awakeContexts.Load()))); err != nil {
+		if err := as.queue.push(sc.cid, &as.dead, &as.liveThreads, &as.awakeContexts); err != nil {
 			return 0, err
 		}
 		return hosted.DoorbellRunQueued, nil
@@ -451,7 +451,7 @@ func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool,
 }
 
 func (c *Context) sleepOnDoorbell(as *AddressSpace, sc *contextSlot, cmd uint32) error {
-	err := c.sleepOnDoorbellWithTimeout(as, sc, cmd, stuckContextTimeout, contextCheckupTimeout)
+	err := c.sleepOnDoorbellWithTimeout(as, sc, cmd, stuckContextTimeout, contextCheckupTimeout, as.alive)
 	if errors.Is(err, errStuckContext) {
 		log.TracebackAll(fmt.Sprintf("asl context cid=%d is stuck; killing executor", sc.cid))
 		as.kill()
@@ -465,7 +465,7 @@ func (c *Context) sleepOnDoorbell(as *AddressSpace, sc *contextSlot, cmd uint32)
 	return err
 }
 
-func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cmd uint32, stuckTimeout, checkupTimeout time.Duration) error {
+func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cmd uint32, stuckTimeout, checkupTimeout time.Duration, alive func() bool) error {
 	raw := sc.raw
 	sleep := contextPreemptTimeout
 	timeout := unix.NsecToTimespec(sleep.Nanoseconds())
@@ -511,23 +511,27 @@ func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cm
 		if errno == 0 {
 			continue
 		}
-		if !as.alive() {
+		if !alive() {
 			return errDeadSubprocess
 		}
-		if interruptsSent > 0 && now.After(deadline) {
+		acked := sc.isAcked()
+		if (interruptsSent > 0 || !acked) && now.After(deadline) {
 			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
 				return nil
 			}
 			return errStuckContext
 		}
-		if !sc.isAcked() {
+		if !acked {
 			as.ensureExecThread()
 			continue
 		}
 		if as.queue.isEmpty() {
-			if sleep != checkupTimeout {
-				sleep = checkupTimeout
-				timeout = unix.NsecToTimespec(sleep.Nanoseconds())
+			// Keep polling at contextPreemptTimeout so newly woken contexts are
+			// preempted within one quantum rather than waiting up to checkupTimeout.
+			// While uncontended and un-interrupted, slide the stuck deadline forward
+			// so long CPU-bound guest runs do not trip stuckTimeout.
+			if interruptsSent == 0 {
+				deadline = now.Add(stuckTimeout)
 			}
 			continue
 		}

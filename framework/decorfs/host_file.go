@@ -45,6 +45,7 @@ func (fs *Host) newFileWithStat(fd int, readonly bool, stat *unix.Statx_t) (*Hos
 	id := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
 	f := &HostFile{fs: fs, id: id, readonly: readonly, fileType: uint32(stat.Mode) & unix.S_IFMT}
 	f.fd.Store(int32(fd))
+	fs.trackOpen(id)
 	return f, nil
 }
 
@@ -56,6 +57,7 @@ func (f *HostFile) ID() (dev, ino uint64) { return f.id.dev, f.id.ino }
 func (f *HostFile) Close() {
 	if fd := f.fd.Swap(-1); fd >= 0 {
 		_ = unix.Close(int(fd))
+		f.fs.untrackOpen(f.id)
 	}
 }
 
@@ -156,24 +158,11 @@ func (f *HostFile) access(permissions uint32, operation func() error) error {
 	return f.widen(permissions, operation, operation())
 }
 
-// accessTwo runs a host operation involving two directories without locking in
-// the common case, widening both under sorted bucket locks only on EACCES/EPERM.
-func (f *HostFile) accessTwo(other *HostFile, permissions uint32, operation func() error) error {
-	err := operation()
-	if (!errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM)) || permissions == 0 {
-		return err
+func (f *HostFile) tryAccessTwoLocked(other *HostFile, operation func() error) error {
+	const permissions = unix.S_IWUSR | unix.S_IXUSR
+	if f == other || f.id == other.id {
+		return f.tryAccessLocked(permissions, operation)
 	}
-	if f == other {
-		return f.widen(permissions, operation, err)
-	}
-	if f.readonly && other.readonly {
-		return err
-	}
-	unlock, lockErr := f.fs.lockFiles(true, f, other)
-	if lockErr != nil {
-		return lockErr
-	}
-	defer unlock()
 	return f.tryAccessLocked(permissions, func() error {
 		return other.tryAccessLocked(permissions, operation)
 	})
@@ -214,11 +203,12 @@ func (f *HostFile) retryAccessLocked(permissions uint32, denied error, action fu
 		return denied
 	}
 	bucket := f.id.bucket()
-	if err := f.fs.writeDAC(bucket, f.id, added, f.locator()); err != nil {
+	loc := f.locator()
+	if err := f.fs.pushDAC(bucket, f.id, added, loc); err != nil {
 		return err
 	}
 	if err := f.chmodLocked(uint32(before.Mode)&0o7777 | added); err != nil {
-		return f.fs.failure(err, f.fs.clearDAC(bucket))
+		return f.fs.failure(err, f.fs.popDAC(bucket, f.id, added, loc))
 	}
 	f.fs.dacHook("mode-added", f.id)
 	err := action()
@@ -231,7 +221,7 @@ func (f *HostFile) retryAccessLocked(permissions uint32, denied error, action fu
 		return f.fs.failure(err, restoreErr)
 	}
 	f.fs.dacHook("mode-restored", f.id)
-	if clearErr := f.fs.clearDAC(bucket); clearErr != nil {
+	if clearErr := f.fs.popDAC(bucket, f.id, added, loc); clearErr != nil {
 		return f.fs.failure(err, clearErr)
 	}
 	return err

@@ -58,10 +58,10 @@ type LocalCodecFrameDmaBuf interface {
 
 // CPUBackingDmaBuf is implemented by dma-buf FDs backed by a host sealed
 // memfd (such as camera CPU_MEMFD capture buffers or dumb KMS buffers).
-// The returned memfd is borrowed and remains valid while the caller holds
-// a reference to the underlying vfs.FileDescription.
+// When ok is true, the returned memfd remains valid until release (if non-nil)
+// is called.
 type CPUBackingDmaBuf interface {
-	CPUMemfdBacking() (memfd int, size uint64, ok bool)
+	CPUMemfdBacking() (memfd int, size uint64, release func(), ok bool)
 }
 
 // GpuExportableDmaBuf is implemented by virtgpu PRIME dma-buf FDs so

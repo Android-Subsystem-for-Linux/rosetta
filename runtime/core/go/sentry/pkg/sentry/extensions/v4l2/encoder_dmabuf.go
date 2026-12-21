@@ -51,11 +51,12 @@ func (e *encoderFD) sendEncMmapInputLocked(s *encOutputSlot) error {
 		ptsUs:     s.ptsUs,
 	}
 	client := e.client
+	seq := s.sequence
 	s.sentHost = true
 	e.mu.Unlock()
 	err := client.queueEncInput(params)
 	e.mu.Lock()
-	if err != nil {
+	if err != nil && s.sequence == seq {
 		s.sentHost = false
 	}
 	return err
@@ -89,13 +90,16 @@ func (e *encoderFD) sendEncDmaBufInputLocked(ctx context.Context, s *encOutputSl
 		ptsUs:    s.ptsUs,
 	}
 	if gpu, ok := dmabufFile.Impl().(hostdev.GpuExportableDmaBuf); ok {
-		if _, _, hasCPU := gpu.CPUMemfdBacking(); !hasCPU {
+		if _, _, rel, hasCPU := gpu.CPUMemfdBacking(); !hasCPU {
 			s.gpuBuf = gpu
+		} else if rel != nil {
+			rel()
 		}
 	}
 	client := e.client
 	broker := e.dev.broker
 	consumerKey := e.consumerKey()
+	seq := s.sequence
 	s.sentHost = true
 	e.mu.Unlock()
 
@@ -103,8 +107,10 @@ func (e *encoderFD) sendEncDmaBufInputLocked(ctx context.Context, s *encOutputSl
 
 	e.mu.Lock()
 	if err != nil {
-		s.sentHost = false
-		s.gpuBuf = nil
+		if s.sequence == seq {
+			s.sentHost = false
+			s.gpuBuf = nil
+		}
 		return err
 	}
 	return nil
@@ -126,7 +132,10 @@ func dispatchEncDmaBufInput(
 
 	// 2. virtgpu PRIME dma-buf (3D ColorBuffer via AhbBroker or dumb buffer via CPU memfd).
 	if gpu, ok := impl.(hostdev.GpuExportableDmaBuf); ok {
-		if memfd, size, hasCPU := gpu.CPUMemfdBacking(); hasCPU {
+		if memfd, size, rel, hasCPU := gpu.CPUMemfdBacking(); hasCPU {
+			if rel != nil {
+				defer rel()
+			}
 			return sendCPUMemfdInput(client, memfd, size, params)
 		}
 		return sendGpuExportedAhbInput(client, broker, consumerKey, gpu, params)
@@ -134,7 +143,10 @@ func dispatchEncDmaBufInput(
 
 	// 3. CPU-backed dma-buf (e.g. camera CPU_MEMFD post-STREAMON EXPBUF).
 	if cpu, ok := impl.(hostdev.CPUBackingDmaBuf); ok {
-		if memfd, size, hasCPU := cpu.CPUMemfdBacking(); hasCPU {
+		if memfd, size, rel, hasCPU := cpu.CPUMemfdBacking(); hasCPU {
+			if rel != nil {
+				defer rel()
+			}
 			return sendCPUMemfdInput(client, memfd, size, params)
 		}
 	}

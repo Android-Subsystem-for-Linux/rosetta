@@ -37,6 +37,10 @@ type nativeHostFD interface {
 	HostFD() int
 }
 
+type hostFDExporter interface {
+	ExportHostFD() (int, func(bool), error)
+}
+
 // hostRightsExporter bridges outgoing guest SCM_RIGHTS FDs over a host Unix
 // socket without modifying gVisor's transport internals for each FD kind.
 type hostRightsExporter struct{}
@@ -162,6 +166,9 @@ func exportGuestFileFD(ctx context.Context, file *vfs.FileDescription) (int, fun
 		if hostFD := native.HostFD(); hostFD >= 0 {
 			return hostFD, nil, nil
 		}
+	}
+	if exporter, ok := file.Impl().(hostFDExporter); ok {
+		return exporter.ExportHostFD()
 	}
 	if pfd, ok := file.Impl().(*pipe.VFSPipeFD); ok {
 		return exportGuestPipeFD(ctx, file, pfd)

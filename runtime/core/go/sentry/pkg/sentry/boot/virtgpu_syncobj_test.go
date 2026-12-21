@@ -235,7 +235,14 @@ func TestVirtGPUSyncobjTimelineAndExecbuf(t *testing.T) {
 		t.Fatalf("TIMELINE_WAIT(WAIT_AVAILABLE, timeout=0) err = %v, want ETIME", err)
 	}
 
-	// 4. EXECBUFFER with out_syncobjs attaches async host fence to timeline point 5 without blocking.
+	// 4. Initialize virtgpu context, then EXECBUFFER with out_syncobjs attaches async host fence to timeline point 5 without blocking.
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint64(buf[700:708], 1) // CAPSET_ID
+	binary.LittleEndian.PutUint64(buf[708:716], 8)
+	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 1)
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(700)))
+	invokeIoctl(t, task, drm, mem, testIocVirtgpuCtxInit, testAddr(argOff))
+
 	copy(buf[800:804], []byte{1, 2, 3, 4})
 	binary.LittleEndian.PutUint32(buf[832:836], timelineH)
 	binary.LittleEndian.PutUint32(buf[836:840], 0)
@@ -324,6 +331,43 @@ func TestVirtGPUSyncobjTimelineAndExecbuf(t *testing.T) {
 	invokeIoctl(t, task, drm, mem, testIocSyncobjQuery, testAddr(argOff))
 	if got := binary.LittleEndian.Uint64(buf[520:528]); got != 9 {
 		t.Fatalf("QUERY(signaled after host release) = %d, want 9", got)
+	}
+
+	// 6. Timeline monotonicity: when the host has materialized an unsignaled point
+	// (point 12) and the guest signals a higher local point (point 15), sigPtr must
+	// not advance past 9 until the host signals point 12.
+	srv.mu.Lock()
+	hostSO := srv.syncobjs[hostSyncID]
+	atomic.StoreUint64((*uint64)(unsafe.Pointer(&hostSO.page[0])), 12)
+	srv.mu.Unlock()
+
+	binary.LittleEndian.PutUint32(buf[512:516], timelineH)
+	binary.LittleEndian.PutUint64(buf[520:528], 15)
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint64(buf[argOff:argOff+8], uint64(testAddr(512)))
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(520)))
+	binary.LittleEndian.PutUint32(buf[argOff+16:argOff+20], 1)
+	invokeIoctl(t, task, drm, mem, testIocSyncobjTimelineSignal, testAddr(argOff))
+
+	binary.LittleEndian.PutUint32(buf[512:516], aliasH)
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint64(buf[argOff:argOff+8], uint64(testAddr(512)))
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(520)))
+	binary.LittleEndian.PutUint32(buf[argOff+16:argOff+20], 1)
+	invokeIoctl(t, task, drm, mem, testIocSyncobjQuery, testAddr(argOff))
+	if got := binary.LittleEndian.Uint64(buf[520:528]); got != 9 {
+		t.Fatalf("QUERY(signaled while host point 12 unsignaled) = %d, want 9", got)
+	}
+
+	// Once host signals point 12, point 15 becomes signaled monotonically.
+	srv.hostSignalSyncobj(t, hostSyncID, 12)
+	clear(buf[argOff : argOff+64])
+	binary.LittleEndian.PutUint64(buf[argOff:argOff+8], uint64(testAddr(512)))
+	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(520)))
+	binary.LittleEndian.PutUint32(buf[argOff+16:argOff+20], 1)
+	invokeIoctl(t, task, drm, mem, testIocSyncobjQuery, testAddr(argOff))
+	if got := binary.LittleEndian.Uint64(buf[520:528]); got != 15 {
+		t.Fatalf("QUERY(signaled after host point 12 released) = %d, want 15", got)
 	}
 
 	// Cleanup handles cleanly.

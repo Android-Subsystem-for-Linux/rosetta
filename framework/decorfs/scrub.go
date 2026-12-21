@@ -35,7 +35,7 @@ func (r ScrubReport) Repaired() bool {
 // NeedsScrub reports whether the host state recovered from an interrupted
 // writer at open time or has not completed a full Scrub within interval.
 func (fs *Host) NeedsScrub(interval time.Duration) bool {
-	if fs.recoveredDirty {
+	if fs.recoveredDirty.Load() {
 		return true
 	}
 	last := fs.store.state.lastScrub()
@@ -165,7 +165,7 @@ func (fs *Host) Scrub(roots ...string) (ScrubReport, error) {
 	report.CapabilityCount = totalCaps
 	if len(roots) > 0 && scan != nil && len(failures) == 0 && fs.store.state.renameEpoch() == beforeRename {
 		fs.store.state.setLastScrub(time.Now().Unix())
-		fs.recoveredDirty = false
+		fs.recoveredDirty.Store(false)
 	}
 	return report, errors.Join(failures...)
 }
@@ -352,7 +352,8 @@ func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr, beforeRename
 		failures = append(failures, err)
 		return 0, 0, errors.Join(failures...)
 	}
-	bucketCaps, dirty, seenBodies := scrubBucketTableLocked(table, scan, canPrune, report)
+	activeIDs := fs.snapshotActiveIDs(idx)
+	bucketCaps, dirty, seenBodies := scrubBucketTableLocked(table, scan, activeIDs, canPrune, report)
 
 	if canPrune {
 		for _, bodyID := range scan.bodyByBucket[idx] {
@@ -427,7 +428,7 @@ func (fs *Host) scrubBucketBodiesLocked(idx uint8, scan *scrubScan, report *Scru
 	return errors.Join(failures...)
 }
 
-func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, canPrune bool, report *ScrubReport) (uint16, bool, map[fileID]struct{}) {
+func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, activeIDs map[fileID]struct{}, canPrune bool, report *ScrubReport) (uint16, bool, map[fileID]struct{}) {
 	m := table.current()
 	if m == nil {
 		return 0, false, nil
@@ -442,7 +443,9 @@ func scrubBucketTableLocked(table *bucketTable, scan *scrubScan, canPrune bool, 
 		}
 		id := fileID{dev: slot.dev, ino: slot.ino}
 		if canPrune {
-			if _, alive := scan.liveIDs[id]; !alive {
+			_, alive := scan.liveIDs[id]
+			_, open := activeIDs[id]
+			if !alive && !open {
 				m.setWaste(m.waste() + uint64(slot.blobLen))
 				m.clearSlot(i)
 				if used := m.used(); used > 0 {

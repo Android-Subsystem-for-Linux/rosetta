@@ -198,11 +198,14 @@ type cameraFD struct {
 	wq     waiter.Queue  `state:"nosave"`
 	client *cameraClient `state:"nosave"`
 
-	streaming      bool   `state:"nosave"`
-	streamMode     uint32 `state:"nosave"`
-	hasExportedBuf bool   `state:"nosave"`
-	hasCPUMmap     bool   `state:"nosave"`
-	fatalErr       error  `state:"nosave"`
+	streaming      bool          `state:"nosave"`
+	starting       bool          `state:"nosave"`
+	startDone      chan struct{} `state:"nosave"`
+	closed         bool          `state:"nosave"`
+	streamMode     uint32        `state:"nosave"`
+	hasExportedBuf bool          `state:"nosave"`
+	hasCPUMmap     bool          `state:"nosave"`
+	fatalErr       error         `state:"nosave"`
 
 	fourcc    uint32    `state:"nosave"`
 	width     uint32    `state:"nosave"`
@@ -219,6 +222,16 @@ type cameraFD struct {
 var _ vfs.FileDescriptionImpl = (*cameraFD)(nil)
 
 func (c *cameraFD) Release(ctx context.Context) {
+	c.mu.Lock()
+	c.closed = true
+	for c.starting {
+		done := c.startDone
+		c.mu.Unlock()
+		<-done
+		c.mu.Lock()
+	}
+	c.mu.Unlock()
+
 	client := c.stopStreamInternal(false)
 	if client != nil {
 		_ = client.stopStream()
@@ -243,6 +256,12 @@ func (c *cameraFD) Release(ctx context.Context) {
 
 func (c *cameraFD) stopStreamInternal(notify bool) *cameraClient {
 	c.mu.Lock()
+	for c.starting {
+		done := c.startDone
+		c.mu.Unlock()
+		<-done
+		c.mu.Lock()
+	}
 	client := c.client
 	c.client = nil
 	c.streaming = false

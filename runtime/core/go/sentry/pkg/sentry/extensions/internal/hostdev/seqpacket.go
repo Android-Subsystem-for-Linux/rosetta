@@ -243,7 +243,7 @@ func (c *SeqpacketClient) readLoop(fd int) {
 	oob := make([]byte, unix.CmsgSpace(c.cfg.MaxRecvFDs*4))
 	fdScratch := make([]int, 0, c.cfg.MaxRecvFDs)
 	for {
-		n, oobn, _, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		n, oobn, flags, _, err := unix.Recvmsg(fd, buf, oob, unix.MSG_CMSG_CLOEXEC)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
@@ -251,7 +251,12 @@ func (c *SeqpacketClient) readLoop(fd int) {
 			return
 		}
 		fds, parseErr := ParseUnixRights(oob[:oobn], fdScratch[:0])
+		if flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+			CloseFDs(fds)
+			return
+		}
 		if parseErr != nil {
+			CloseFDs(fds)
 			continue
 		}
 		if c.cfg.OnMessage != nil {

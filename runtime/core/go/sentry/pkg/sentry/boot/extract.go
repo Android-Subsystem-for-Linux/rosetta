@@ -80,21 +80,20 @@ func (r *Runtime) extractToDir(ctx context.Context, cid, rawPath string, opts *h
 		}
 		return nil, fmt.Errorf("boot: lookup %q: %w", rawPath, err)
 	}
-	readOnlyDest := destVD.Mount().ReadOnly()
-	destVD.DecRef(ctx)
-	if readOnlyDest {
+	defer destVD.DecRef(ctx)
+	if destVD.Mount().ReadOnly() {
 		return &hostedpb.FileOpResult{
 			Status: hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT,
 			Error:  "extraction destination is marked read-only",
 		}, nil
 	}
 
+	// Confine all path lookups and symlink traversals strictly beneath destVD.
 	ex := &vfsExtractor{
 		r:        r,
-		ctx:      ctx,
+		ctx:      vfs.WithRoot(ctx, destVD),
 		vfsObj:   vfsObj,
-		root:     root,
-		destPath: destCanon,
+		destRoot: destVD,
 		opts:     opts,
 	}
 	tr := tar.NewReader(rd)
@@ -128,8 +127,7 @@ type vfsExtractor struct {
 	r        *Runtime
 	ctx      context.Context
 	vfsObj   *vfs.VirtualFilesystem
-	root     vfs.VirtualDentry
-	destPath string
+	destRoot vfs.VirtualDentry
 	opts     *hostedpb.ExtractOptions
 	dirs     []deferredVFSDir
 }
@@ -142,13 +140,15 @@ func (e *vfsExtractor) extractEntry(hdr *tar.Header, r io.Reader) (*hostedpb.Fil
 	if rel == "" {
 		return nil, nil
 	}
-	targetPath := path.Join(e.destPath, rel)
+	targetPath := "/" + rel
 	parentPath := path.Dir(targetPath)
-	if err := e.vfsObj.MkdirAllAt(e.ctx, parentPath, e.root, e.r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
-		return classifyExtractErr(hdr.Name, err)
+	if parentPath != "/" {
+		if err := e.vfsObj.MkdirAllAt(e.ctx, parentPath, e.destRoot, e.r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+			return classifyExtractErr(hdr.Name, err)
+		}
 	}
 
-	pop := &vfs.PathOperation{Root: e.root, Start: e.root, Path: fspath.Parse(targetPath)}
+	pop := &vfs.PathOperation{Root: e.destRoot, Start: e.destRoot, Path: fspath.Parse(targetPath)}
 	existing, statErr := e.vfsObj.StatAt(e.ctx, e.r.RootCreds, pop, &vfs.StatOptions{Mask: linux.STATX_TYPE})
 	existed := statErr == nil
 	if statErr != nil && !linuxerr.Equals(linuxerr.ENOENT, statErr) {
@@ -215,8 +215,8 @@ func (e *vfsExtractor) createEntry(pop *vfs.PathOperation, targetPath string, hd
 			return err
 		}
 	case tar.TypeLink:
-		linkTarget := path.Join(e.destPath, strings.TrimPrefix(path.Clean("/"+hdr.Linkname), "/"))
-		targetPop := &vfs.PathOperation{Root: e.root, Start: e.root, Path: fspath.Parse(linkTarget)}
+		linkTarget := "/" + strings.TrimPrefix(path.Clean("/"+hdr.Linkname), "/")
+		targetPop := &vfs.PathOperation{Root: e.destRoot, Start: e.destRoot, Path: fspath.Parse(linkTarget)}
 		return e.vfsObj.LinkAt(e.ctx, e.r.RootCreds, targetPop, pop)
 	case tar.TypeFifo:
 		perm := linux.FileMode(hdr.Mode & 0o7777)
@@ -277,7 +277,7 @@ func (e *vfsExtractor) setModeAndTimes(pop *vfs.PathOperation, hdr *tar.Header) 
 }
 
 func (e *vfsExtractor) removeAll(guestPath string, isDir bool) error {
-	pop := &vfs.PathOperation{Root: e.root, Start: e.root, Path: fspath.Parse(guestPath)}
+	pop := &vfs.PathOperation{Root: e.destRoot, Start: e.destRoot, Path: fspath.Parse(guestPath)}
 	if !isDir {
 		return e.vfsObj.UnlinkAt(e.ctx, e.r.RootCreds, pop)
 	}
@@ -286,13 +286,13 @@ func (e *vfsExtractor) removeAll(guestPath string, isDir bool) error {
 		return err
 	}
 	type childEntry struct {
-		name  string
-		isDir bool
+		name string
+		typ  uint8
 	}
 	var children []childEntry
 	iterErr := fd.IterDirents(e.ctx, vfs.IterDirentsCallbackFunc(func(d vfs.Dirent) error {
 		if d.Name != "." && d.Name != ".." {
-			children = append(children, childEntry{name: d.Name, isDir: d.Type == linux.DT_DIR})
+			children = append(children, childEntry{name: d.Name, typ: d.Type})
 		}
 		return nil
 	}))
@@ -302,7 +302,16 @@ func (e *vfsExtractor) removeAll(guestPath string, isDir bool) error {
 	}
 	for _, ch := range children {
 		childPath := path.Join(guestPath, ch.name)
-		if err := e.removeAll(childPath, ch.isDir); err != nil {
+		childIsDir := ch.typ == linux.DT_DIR
+		if ch.typ == linux.DT_UNKNOWN {
+			childPop := &vfs.PathOperation{Root: e.destRoot, Start: e.destRoot, Path: fspath.Parse(childPath)}
+			st, err := e.vfsObj.StatAt(e.ctx, e.r.RootCreds, childPop, &vfs.StatOptions{Mask: linux.STATX_TYPE})
+			if err != nil {
+				return err
+			}
+			childIsDir = st.Mode&linux.S_IFMT == linux.S_IFDIR
+		}
+		if err := e.removeAll(childPath, childIsDir); err != nil {
 			return err
 		}
 	}
@@ -311,7 +320,7 @@ func (e *vfsExtractor) removeAll(guestPath string, isDir bool) error {
 
 func (e *vfsExtractor) finishDirs() error {
 	for _, d := range slices.Backward(e.dirs) {
-		pop := &vfs.PathOperation{Root: e.root, Start: e.root, Path: fspath.Parse(d.guestPath)}
+		pop := &vfs.PathOperation{Root: e.destRoot, Start: e.destRoot, Path: fspath.Parse(d.guestPath)}
 		if err := e.setModeAndTimes(pop, d.hdr); err != nil {
 			return err
 		}

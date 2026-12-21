@@ -45,6 +45,8 @@ type Platform struct {
 	spinBudget int32
 	waiters    fastWaiterSet
 	pool       *executorPool
+
+	onAddressSpaceDied atomic.Pointer[func(platform.AddressSpace)]
 }
 
 // New constructs a hosted asl Platform instance.
@@ -111,6 +113,24 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	}
 	p.spin.init(baseSleepTicks)
 	return p, nil
+}
+
+// SetAddressSpaceDiedCallback registers a callback invoked when an active
+// AddressSpace dies unexpectedly (Binder death), so the runtime can terminate
+// guest tasks blocked inside kernel syscalls on that dead AddressSpace.
+func (p *Platform) SetAddressSpaceDiedCallback(fn func(platform.AddressSpace)) {
+	if fn == nil {
+		p.onAddressSpaceDied.Store(nil)
+		return
+	}
+	p.onAddressSpaceDied.Store(&fn)
+}
+
+func (p *Platform) addressSpaceDiedCallback() func(platform.AddressSpace) {
+	if fn := p.onAddressSpaceDied.Load(); fn != nil {
+		return *fn
+	}
+	return nil
 }
 
 func (p *Platform) tryAcquireSpinner() bool {

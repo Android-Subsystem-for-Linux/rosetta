@@ -66,6 +66,7 @@ func (e *encoderFD) freeOutputSlotsLocked(ctx context.Context) {
 	for _, s := range e.outSlots {
 		if s.dmabufFile != nil {
 			s.dmabufFile.DecRef(ctx)
+			s.dmabufFile = nil
 		}
 		if s.obj != nil {
 			s.obj.DecRef(ctx)
@@ -268,8 +269,13 @@ func (e *encoderFD) qbufOutputLocked(
 		if dmabufFile == nil {
 			return linuxerr.EBADF
 		}
-	} else if uint64(planes[0].dataOffset)+uint64(planes[0].bytesUsed) > s.length {
-		return linuxerr.EINVAL
+	} else {
+		if uint64(planes[0].dataOffset)+uint64(planes[0].bytesUsed) > s.length {
+			return linuxerr.EINVAL
+		}
+		if len(planes) > 1 && (s.uvMmapOffset > s.length || uint64(planes[1].dataOffset)+uint64(planes[1].bytesUsed) > s.length-s.uvMmapOffset) {
+			return linuxerr.EINVAL
+		}
 	}
 
 	s.queued = true
@@ -291,15 +297,21 @@ func (e *encoderFD) qbufOutputLocked(
 	s.dmabufFDNum = dmabufFDNum
 	s.dmabufFile = dmabufFile
 	s.gpuBuf = nil
-	s.sequence = e.outSeq
+	seq := e.outSeq
+	s.sequence = seq
 	e.outSeq++
 
 	if e.streamingOutput && e.encoderCreated {
 		if err := e.sendEncOutputToHostLocked(t, s); err != nil {
-			s.queued = false
-			s.dmabufFile = nil
-			s.gpuBuf = nil
-			if dmabufFile != nil {
+			// sendEncOutputToHostLocked drops e.mu across host RPC; concurrent
+			// STREAMOFF/onEncInputDone may already have cleared and DecRef'd
+			// s.dmabufFile or re-queued the slot. Only roll back our own state.
+			if s.sequence == seq {
+				s.queued = false
+				s.gpuBuf = nil
+			}
+			if dmabufFile != nil && s.dmabufFile == dmabufFile {
+				s.dmabufFile = nil
 				dmabufFile.DecRef(t)
 			}
 			return err

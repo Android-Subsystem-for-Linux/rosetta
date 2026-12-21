@@ -44,15 +44,18 @@ type drmSyncobj struct {
 	matPtr     *uint64
 	sigPtr     *uint64
 
-	mu           sync.Mutex
-	closed       bool
-	binarySet    bool
-	binaryFences []*hostdev.HostFence
-	points       []syncobjPoint
-	fenceHooks   []*syncobjFenceHook
-	wq           waiter.Queue
-	notifyQ      waiter.Queue
-	notifyEntry  waiter.Entry
+	mu              sync.Mutex
+	closed          bool
+	binarySet       bool
+	binaryFences    []*hostdev.HostFence
+	points          []syncobjPoint
+	localMaxMat     uint64
+	hostBarrier     uint64
+	minPendingPoint atomic.Uint64
+	fenceHooks      []*syncobjFenceHook
+	wq              waiter.Queue
+	notifyQ         waiter.Queue
+	notifyEntry     waiter.Entry
 }
 
 type syncobjNotifyCB struct {
@@ -201,6 +204,22 @@ func (s *drmSyncobj) sharedSignaled() uint64 {
 	return atomic.LoadUint64(s.sigPtr)
 }
 
+func (s *drmSyncobj) hasLocalBlocker(point uint64) bool {
+	minP := s.minPendingPoint.Load()
+	return minP != 0 && minP <= point
+}
+
+func (s *drmSyncobj) updateMinPendingLocked() {
+	var minPend uint64
+	for _, pt := range s.points {
+		if !allFencesSignaled(pt.fences) {
+			minPend = pt.point
+			break
+		}
+	}
+	s.minPendingPoint.Store(minPend)
+}
+
 func (s *drmSyncobj) registerWaiter(e *waiter.Entry) {
 	s.wq.EventRegister(e)
 }
@@ -262,19 +281,35 @@ func (s *drmSyncobj) refreshLocalLocked() (droppedHooks []*syncobjFenceHook, dro
 	}
 	s.fenceHooks = keptHooks
 
-	// Advance shared signaled_point over contiguous signaled timeline entries.
-	maxSig := s.sharedSignaled()
-	for i := range s.points {
-		pt := &s.points[i]
-		if !allFencesSignaled(pt.fences) {
-			break
+	// Track any host-originated timeline point materialized beyond localMaxMat
+	// that has not yet signaled so local points cannot advance sigPtr past it.
+	sharedMat := s.sharedMaterialized()
+	sharedSig := s.sharedSignaled()
+	if sharedMat > s.localMaxMat && sharedMat > sharedSig && sharedMat > s.hostBarrier {
+		s.hostBarrier = sharedMat
+	}
+	if sharedSig >= s.hostBarrier {
+		s.hostBarrier = 0
+	}
+
+	// Advance shared signaled_point over contiguous signaled timeline entries
+	// only when no earlier unsignaled host point is pending.
+	maxSig := sharedSig
+	if s.hostBarrier == 0 {
+		for i := range s.points {
+			pt := &s.points[i]
+			if !allFencesSignaled(pt.fences) {
+				break
+			}
+			if pt.point > maxSig {
+				maxSig = pt.point
+			}
 		}
-		if pt.point > maxSig {
-			maxSig = pt.point
+		if maxSig > sharedSig {
+			atomicMaxUint64(s.sigPtr, maxSig)
 		}
 	}
 	if maxSig > 0 {
-		atomicMaxUint64(s.sigPtr, maxSig)
 		kept := s.points[:0]
 		for _, pt := range s.points {
 			if pt.point <= maxSig && allFencesSignaled(pt.fences) {
@@ -285,6 +320,7 @@ func (s *drmSyncobj) refreshLocalLocked() (droppedHooks []*syncobjFenceHook, dro
 		}
 		s.points = kept
 	}
+	s.updateMinPendingLocked()
 	if s.binarySet && allFencesSignaled(s.binaryFences) && len(s.binaryFences) > 0 {
 		droppedFences = append(droppedFences, s.binaryFences...)
 		s.binaryFences = nil
@@ -294,7 +330,7 @@ func (s *drmSyncobj) refreshLocalLocked() (droppedHooks []*syncobjFenceHook, dro
 }
 
 func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
-	if point > 0 && s.sharedSignaled() >= point {
+	if point > 0 && s.sharedSignaled() >= point && !s.hasLocalBlocker(point) {
 		return true, true
 	}
 	s.mu.Lock()
@@ -308,7 +344,7 @@ func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
 			materialized = true
 			signaled = s.sharedSignaled() >= 1
 		}
-	case s.sharedSignaled() >= point:
+	case s.sharedSignaled() >= point && !s.hasLocalBlocker(point):
 		materialized = true
 		signaled = true
 	default:
@@ -317,14 +353,16 @@ func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
 			if pt.point >= point {
 				foundLocal = true
 				materialized = true
-				signaled = true
-				for _, prev := range s.points {
-					if prev.point > pt.point {
-						break
-					}
-					if !allFencesSignaled(prev.fences) {
-						signaled = false
-						break
+				signaled = s.hostBarrier == 0
+				if signaled {
+					for _, prev := range s.points {
+						if prev.point > pt.point {
+							break
+						}
+						if !allFencesSignaled(prev.fences) {
+							signaled = false
+							break
+						}
 					}
 				}
 				break
@@ -332,7 +370,7 @@ func (s *drmSyncobj) pointStatus(point uint64) (materialized, signaled bool) {
 		}
 		if !foundLocal && s.sharedMaterialized() >= point {
 			materialized = true
-			signaled = s.sharedSignaled() >= point
+			signaled = s.sharedSignaled() >= point && !s.hasLocalBlocker(point)
 		}
 	}
 	s.mu.Unlock()
@@ -356,6 +394,9 @@ func (s *drmSyncobj) query(lastSubmitted bool) uint64 {
 	s.mu.Lock()
 	droppedHooks, droppedFences := s.refreshLocalLocked()
 	sig := s.sharedSignaled()
+	if minP := s.minPendingPoint.Load(); minP != 0 && minP <= sig {
+		sig = minP - 1
+	}
 	s.mu.Unlock()
 	unregisterHooks(droppedHooks)
 	for _, f := range droppedFences {
@@ -374,6 +415,9 @@ func (s *drmSyncobj) resetLockedConn(conn *kumquatConn) error {
 	oldPts := s.points
 	s.points = nil
 	s.binarySet = false
+	s.localMaxMat = 0
+	s.hostBarrier = 0
+	s.minPendingPoint.Store(0)
 	atomic.StoreUint64(s.matPtr, 0)
 	atomic.StoreUint64(s.sigPtr, 0)
 	s.mu.Unlock()
@@ -411,6 +455,9 @@ func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences 
 		oldBin = s.binaryFences
 		s.binaryFences = pending
 		s.binarySet = true
+		s.localMaxMat = 0
+		s.hostBarrier = 0
+		s.minPendingPoint.Store(0)
 		atomic.StoreUint64(s.matPtr, 1)
 		if len(pending) == 0 {
 			atomic.StoreUint64(s.sigPtr, 1)
@@ -418,6 +465,9 @@ func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences 
 			atomic.StoreUint64(s.sigPtr, 0)
 		}
 	} else {
+		if sharedMat := s.sharedMaterialized(); sharedMat > s.localMaxMat && sharedMat > s.sharedSignaled() && sharedMat > s.hostBarrier {
+			s.hostBarrier = sharedMat
+		}
 		idx, exact := slices.BinarySearchFunc(s.points, point, func(a syncobjPoint, target uint64) int {
 			switch {
 			case a.point < target:
@@ -434,6 +484,9 @@ func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences 
 		} else {
 			s.points = slices.Insert(s.points, idx, syncobjPoint{point: point, fences: pending})
 		}
+		if point > s.localMaxMat {
+			s.localMaxMat = point
+		}
 		atomicMaxUint64(s.matPtr, point)
 		if len(pending) == 0 {
 			droppedHooks, droppedFences := s.refreshLocalLocked()
@@ -442,6 +495,7 @@ func (s *drmSyncobj) setPointLockedConn(conn *kumquatConn, point uint64, fences 
 			unregisterHooks(droppedHooks)
 			goto afterUpdate
 		}
+		s.updateMinPendingLocked()
 	}
 	s.fenceHooks = append(s.fenceHooks, newHooks...)
 	s.mu.Unlock()
@@ -469,13 +523,14 @@ afterUpdate:
 // already signaled) or (nil, false, nil) if `point` is not materialized yet.
 // Caller must hold drmFD.mu and owns one ref on every returned *hostdev.HostFence.
 func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint64) ([]*hostdev.HostFence, bool, error) {
-	if point > 0 && s.sharedSignaled() >= point {
+	if point > 0 && s.sharedSignaled() >= point && !s.hasLocalBlocker(point) {
 		return nil, true, nil
 	}
 	s.mu.Lock()
 	droppedHooks, droppedFences := s.refreshLocalLocked()
 	var local []*hostdev.HostFence
 	found := false
+	needHost := false
 	switch {
 	case point == 0:
 		if s.binarySet {
@@ -484,7 +539,7 @@ func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint6
 		} else if s.sharedSignaled() >= 1 {
 			found = true
 		}
-	case s.sharedSignaled() >= point:
+	case s.sharedSignaled() >= point && !s.hasLocalBlocker(point):
 		found = true
 	default:
 		for _, pt := range s.points {
@@ -496,6 +551,9 @@ func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint6
 					}
 					local = append(local, filterPendingFences(prev.fences)...)
 				}
+				if s.hostBarrier > 0 {
+					needHost = true
+				}
 				break
 			}
 		}
@@ -505,27 +563,41 @@ func (s *drmSyncobj) extractPointFencesLockedConn(conn *kumquatConn, point uint6
 	for _, f := range droppedFences {
 		f.DecRef()
 	}
-	if found {
+	if found && !needHost {
 		return local, true, nil
 	}
-	if point == 0 && s.sharedMaterialized() < 1 {
-		return nil, false, nil
-	}
-	if point > 0 && s.sharedMaterialized() < point {
-		return nil, false, nil
+	if !found {
+		if point == 0 && s.sharedMaterialized() < 1 {
+			return nil, false, nil
+		}
+		if point > 0 && s.sharedMaterialized() < point {
+			return nil, false, nil
+		}
 	}
 	hostFD, available, err := conn.syncExportPoint(s.hostID, point)
-	if err != nil || !available {
-		return nil, available, err
+	if err != nil {
+		for _, f := range local {
+			f.DecRef()
+		}
+		return nil, false, err
+	}
+	if !available {
+		if found {
+			return local, true, nil
+		}
+		return nil, false, nil
 	}
 	if hostFD < 0 {
-		return nil, true, nil
+		return local, true, nil
 	}
 	hf, err := hostdev.NewHostFence(hostFD)
 	if err != nil {
+		for _, f := range local {
+			f.DecRef()
+		}
 		return nil, false, err
 	}
-	return []*hostdev.HostFence{hf}, true, nil
+	return append(local, hf), true, nil
 }
 
 // syncobjFD implements a Linux DRM syncobj guest FD exported via

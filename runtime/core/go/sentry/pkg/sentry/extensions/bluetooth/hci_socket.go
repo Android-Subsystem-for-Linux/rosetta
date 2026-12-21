@@ -172,6 +172,12 @@ func (s *hciSocket) ensureHostMgmt() (*hostdev.SeqpacketClient, *syserr.Error) {
 		client.Close()
 		return nil, syserr.ErrBadFD
 	}
+	if s.host != nil && !s.host.Closed() {
+		existing := s.host
+		s.mu.Unlock()
+		client.Close()
+		return existing, nil
+	}
 	s.host = client
 	s.mu.Unlock()
 	return client, nil

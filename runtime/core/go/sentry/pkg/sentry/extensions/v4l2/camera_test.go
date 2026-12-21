@@ -280,8 +280,10 @@ func verifyCameraRoutingModes(t *testing.T, ctx context.Context, srv *mockCamera
 		t.Fatalf("CPU_MEMFD mode=%d regCnt=%d, want CPU_MEMFD/2", srv.startMode, srv.registeredCnt)
 	}
 	srv.mu.Unlock()
-	if fd, sz, ok := camBuf.CPUMemfdBacking(); !ok || fd < 0 || sz == 0 {
+	if fd, sz, rel, ok := camBuf.CPUMemfdBacking(); !ok || fd < 0 || sz == 0 {
 		t.Fatalf("CPUMemfdBacking in CPU_MEMFD mode = (%d, %d, %v), want valid memfd", fd, sz, ok)
+	} else if rel != nil {
+		rel()
 	}
 }
 
@@ -406,4 +408,64 @@ func TestRustCameraInteropEndToEnd(t *testing.T) {
 	if !linuxerr.Equals(linuxerr.EACCES, c.fatalErr) {
 		t.Fatalf("Rust async fatalErr = %v, want EACCES", c.fatalErr)
 	}
+}
+
+func TestCameraReqBufsAndSFmtRejectedWhileStartingAndCPUBackingPinned(t *testing.T) {
+	info := CameraInfo{
+		CameraIndex: 0,
+		Name:        "Race Camera",
+		Sizes:       []CameraSize{{Width: 640, Height: 480, MaxFPS: 30}},
+	}
+	dev := NewCameraDevice("", 0, info, nil, nil)
+	c := newTestCameraFD(dev)
+	ctx := context.Background()
+
+	// While STREAMON is in progress (c.starting == true), REQBUFS and S_FMT must fail with EBUSY.
+	c.mu.Lock()
+	c.starting = true
+	c.startDone = make(chan struct{})
+	c.mu.Unlock()
+
+	buf := make([]byte, 512)
+	mem := &usermem.BytesIO{Bytes: buf}
+	hostdev.Put32(buf, 0, 2)
+	hostdev.Put32(buf, 4, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, 8, v4l2MemoryMmap)
+	if err := c.ioctlReqBufs(ctx, mem, 0); !linuxerr.Equals(linuxerr.EBUSY, err) {
+		t.Fatalf("REQBUFS while starting err = %v, want EBUSY", err)
+	}
+	clear(buf)
+	hostdev.Put32(buf, 0, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, offFormatFmt+0, 640)
+	hostdev.Put32(buf, offFormatFmt+4, 480)
+	hostdev.Put32(buf, offFormatFmt+8, pixFmtNV12)
+	if err := c.ioctlSetOrTryFmt(ctx, mem, 0, true); !linuxerr.Equals(linuxerr.EBUSY, err) {
+		t.Fatalf("S_FMT while starting err = %v, want EBUSY", err)
+	}
+	c.mu.Lock()
+	c.finishStartingLocked()
+	c.mu.Unlock()
+
+	// CPUMemfdBacking must pin cpuObj so replacing cpuObj via bindMode cannot close the FD early.
+	obj, err := allocMemfdMmapObject("asl-cam-pin", 1, 4096)
+	if err != nil {
+		t.Fatalf("allocMemfdMmapObject: %v", err)
+	}
+	defer obj.DecRef(ctx)
+	slotRef := newCameraSlotRef(0, "", nil, 640, 480, pixFmtNV12, 4096)
+	defer slotRef.decRef(ctx)
+	slotRef.bindMode(ctx, nil, false, obj, 640, 480, pixFmtNV12, 4096)
+	camBuf := &cameraDmaBufFD{slot: slotRef}
+	fd, sz, rel, ok := camBuf.CPUMemfdBacking()
+	if !ok || fd < 0 || sz != 4096 || rel == nil {
+		t.Fatalf("CPUMemfdBacking = (%d, %d, %v, %v)", fd, sz, rel != nil, ok)
+	}
+	// Replace cpuObj with nil (HW mode) while caller still holds the pinned FD.
+	slotRef.bindMode(ctx, nil, true, nil, 640, 480, pixFmtNV12, 4096)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		rel()
+		t.Fatalf("pinned memfd became invalid after bindMode replacement: %v", err)
+	}
+	rel()
 }

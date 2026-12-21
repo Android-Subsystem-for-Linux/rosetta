@@ -60,6 +60,19 @@ func (d *dmabufFD) Release(context.Context) {
 	}
 }
 
+// ExportHostFD exposes the underlying host memfd/dma-buf descriptor for
+// outgoing SCM_RIGHTS bridging over host Unix sockets.
+func (d *dmabufFD) ExportHostFD() (int, func(bool), error) {
+	if d.obj == nil || d.obj.Backing == nil {
+		return -1, nil, linuxerr.EOPNOTSUPP
+	}
+	fd := d.obj.Backing.FD()
+	if fd < 0 {
+		return -1, nil, linuxerr.EOPNOTSUPP
+	}
+	return fd, nil, nil
+}
+
 func (d *dmabufFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
 	return hostdev.StatDmaBuf(ctx, &d.file, d.obj.size, opts)
 }
@@ -176,15 +189,17 @@ func (d *dmabufFD) ioctlExportSyncFile(t *kernel.Task, io usermem.IO, addr hosta
 	})
 }
 
-func (d *dmabufFD) CPUMemfdBacking() (int, uint64, bool) {
+func (d *dmabufFD) CPUMemfdBacking() (int, uint64, func(), bool) {
 	if d.obj == nil || d.obj.kind != gemKindDumb || d.obj.Backing == nil {
-		return -1, 0, false
+		return -1, 0, nil, false
 	}
 	fd := d.obj.Backing.FD()
 	if fd < 0 {
-		return -1, 0, false
+		return -1, 0, nil, false
 	}
-	return fd, d.obj.size, true
+	obj := d.obj
+	obj.incRef()
+	return fd, obj.size, func() { obj.decRef() }, true
 }
 
 func (d *dmabufFD) ProducerKey() string {

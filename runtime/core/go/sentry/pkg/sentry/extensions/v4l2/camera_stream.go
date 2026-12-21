@@ -25,7 +25,7 @@ func (c *cameraFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarc
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.streaming {
+	if c.streaming || c.starting {
 		return linuxerr.EBUSY
 	}
 	c.freeSlotsLocked(ctx)
@@ -241,6 +241,7 @@ func (c *cameraFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostar
 	if err != nil {
 		c.mu.Lock()
 		c.fatalErr = err
+		c.finishStartingLocked()
 		c.mu.Unlock()
 		c.wq.Notify(waiter.ReadableEvents | waiter.EventErr)
 		return err
@@ -248,9 +249,34 @@ func (c *cameraFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostar
 	return c.finishStreamOn(ctx, client, startReq.mode)
 }
 
-func (c *cameraFD) prepareStreamOnLocked() (camStartParams, []*cameraSlot, bool, error) {
+type camSlotSnapshot struct {
+	index  uint32
+	length uint64
+	obj    *mmapObject
+}
+
+func (c *cameraFD) finishStartingLocked() {
+	if c.starting {
+		c.starting = false
+		if c.startDone != nil {
+			close(c.startDone)
+			c.startDone = nil
+		}
+	}
+}
+
+func (c *cameraFD) prepareStreamOnLocked() (camStartParams, []camSlotSnapshot, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for c.starting {
+		done := c.startDone
+		c.mu.Unlock()
+		<-done
+		c.mu.Lock()
+	}
+	if c.closed {
+		return camStartParams{}, nil, false, linuxerr.EBADF
+	}
 	if len(c.slots) == 0 {
 		return camStartParams{}, nil, false, linuxerr.EINVAL
 	}
@@ -286,19 +312,33 @@ func (c *cameraFD) prepareStreamOnLocked() (camStartParams, []*cameraSlot, bool,
 		numSlots:    uint32(len(c.slots)),
 	}
 	c.fatalErr = nil
-	snap := make([]*cameraSlot, len(c.slots))
-	copy(snap, c.slots)
+	snap := make([]camSlotSnapshot, len(c.slots))
+	for i, s := range c.slots {
+		if mode == camStreamModeCPUMemfd && s.obj != nil {
+			s.obj.IncRef()
+		}
+		snap[i] = camSlotSnapshot{
+			index:  s.index,
+			length: s.length,
+			obj:    s.obj,
+		}
+	}
+	c.starting = true
+	c.startDone = make(chan struct{})
 	return req, snap, false, nil
 }
 
 func (c *cameraFD) finishStreamOn(ctx context.Context, client *cameraClient, mode uint32) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.slots) == 0 {
+	if c.closed || len(c.slots) == 0 || c.streaming {
+		closed := c.closed
+		c.finishStartingLocked()
 		c.mu.Unlock()
 		_ = client.stopStream()
 		client.close()
-		c.mu.Lock()
+		if closed {
+			return linuxerr.EBADF
+		}
 		return linuxerr.EINVAL
 	}
 	c.client = client
@@ -314,18 +354,47 @@ func (c *cameraFD) finishStreamOn(ctx context.Context, client *cameraClient, mod
 			s.ref.bindMode(ctx, client, hwMode, cpuObj, c.width, c.height, c.fourcc, s.length)
 		}
 	}
+	c.finishStartingLocked()
+	var sendErr error
 	for i := 0; c.streaming && i < len(c.slots); i++ {
 		if s := c.slots[i]; s.queued && !s.sentHost {
 			if err := c.sendSlotToHostLocked(s); err != nil {
-				c.streaming = false
-				return err
+				sendErr = err
+				break
 			}
 		}
 	}
+	if sendErr != nil {
+		if c.client == client {
+			c.client = nil
+			c.streaming = false
+			for _, s := range c.slots {
+				if s.ref != nil {
+					s.ref.detachClient()
+				}
+			}
+			c.mu.Unlock()
+			_ = client.stopStream()
+			client.close()
+			return sendErr
+		}
+		c.mu.Unlock()
+		return sendErr
+	}
+	c.mu.Unlock()
 	return nil
 }
 
-func (c *cameraFD) startHostCamera(ctx context.Context, req camStartParams, slots []*cameraSlot) (*cameraClient, error) {
+func (c *cameraFD) startHostCamera(ctx context.Context, req camStartParams, slots []camSlotSnapshot) (*cameraClient, error) {
+	defer func() {
+		if req.mode == camStreamModeCPUMemfd {
+			for _, s := range slots {
+				if s.obj != nil {
+					s.obj.DecRef(ctx)
+				}
+			}
+		}
+	}()
 	client, err := dialCameraClient(ctx, c.dev.socketPath, c.dev.ensureHost, c.dev.broker, c)
 	if err != nil {
 		return nil, err

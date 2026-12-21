@@ -104,7 +104,14 @@ func (p *executorPool) fetch() (*AddressSpace, error) {
 			return as, nil
 		}
 		p.mu.Unlock()
-		as.dispose()
+		p.dispose(as)
+	}
+}
+
+func (p *executorPool) dispose(as *AddressSpace) {
+	if err := as.dispose(); err != nil {
+		p.retainMemoryFile.Store(true)
+		log.Warningf("asl executor dispose failed, retaining MemoryFile: %v", err)
 	}
 }
 
@@ -228,21 +235,13 @@ func (p *executorPool) enqueueRetire(as *AddressSpace) {
 		}
 	}
 	p.mu.Unlock()
-	as.dispose()
+	p.dispose(as)
 }
 
 func (p *executorPool) retireLoop(ch <-chan *AddressSpace, done chan<- struct{}) {
 	defer close(done)
 	for as := range ch {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					p.retainMemoryFile.Store(true)
-					log.Warningf("asl executor retire failed, retaining MemoryFile: %v", r)
-				}
-			}()
-			as.dispose()
-		}()
+		p.dispose(as)
 	}
 }
 
@@ -260,7 +259,7 @@ func (p *executorPool) beginShutdown() {
 	p.retire, p.retireDone = nil, nil
 	p.mu.Unlock()
 	for _, as := range idle {
-		as.dispose()
+		p.dispose(as)
 	}
 	if ch != nil {
 		close(ch)
@@ -286,7 +285,7 @@ func (p *executorPool) trimIdle() {
 	p.peak = p.active
 	p.mu.Unlock()
 	for _, as := range idle {
-		as.dispose()
+		p.dispose(as)
 	}
 }
 

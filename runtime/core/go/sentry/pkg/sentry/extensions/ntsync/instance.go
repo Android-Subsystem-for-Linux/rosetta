@@ -140,7 +140,16 @@ func (fd *instanceFD) wait(t *kernel.Task, io usermem.IO, addr hostarch.Addr, b 
 			clock = t.Kernel().RealtimeClock()
 		}
 		timeout := b.uint64(0)
-		err = t.BlockWithDeadlineFrom(request.wake, clock, timeout != math.MaxUint64, ktime.FromNanoseconds(int64(timeout)))
+		haveDeadline := timeout != math.MaxUint64
+		var deadline ktime.Time
+		if haveDeadline {
+			if timeout > math.MaxInt64 {
+				deadline = ktime.FromNanoseconds(math.MaxInt64)
+			} else {
+				deadline = ktime.FromNanoseconds(int64(timeout))
+			}
+		}
+		err = t.BlockWithDeadlineFrom(request.wake, clock, haveDeadline, deadline)
 	}
 	// Removing every entry also waits for a winning signaler to finish changing
 	// states. Acquisition takes precedence over a concurrent signal or timeout.

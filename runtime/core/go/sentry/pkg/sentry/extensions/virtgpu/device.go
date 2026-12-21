@@ -220,6 +220,7 @@ type drmFD struct {
 	aspectRatio     bool                    `state:"nosave"`
 	cursorHotspot   bool                    `state:"nosave"`
 	magic           uint32                  `state:"nosave"`
+	cursorMu        sync.Mutex              `state:"nosave"`
 	legacyCursorFB  uint32                  `state:"nosave"`
 
 	eventMu sync.Mutex   `state:"nosave"`

@@ -3,6 +3,7 @@
 package asl
 
 import (
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -24,10 +25,14 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 		t.Fatal("fresh dispatch queue must be empty")
 	}
 
+	var live atomic.Int32
+	var awake atomic.Uint32
+	awake.Store(1)
+
 	// Push across uint32 wrap-around boundary while consuming and releasing slots.
 	for i := range uint32(hosted.MaxContextSlots * 6) {
 		cid := i % hosted.MaxContexts
-		if err := q.push(cid, nil, 0, 1); err != nil {
+		if err := q.push(cid, nil, &live, &awake); err != nil {
 			t.Fatalf("push %d failed: %v", i, err)
 		}
 		head := atomic.LoadUint32(&raw.Head)
@@ -53,11 +58,11 @@ func TestDispatchQueuePushWrapAndFull(t *testing.T) {
 
 	// Filling all MaxContextSlots-1 entries succeeds; the next detects overflow.
 	for i := range hosted.MaxContexts {
-		if err := q.push(i, nil, 0, 1); err != nil {
+		if err := q.push(i, nil, &live, &awake); err != nil {
 			t.Fatalf("fill push %d failed: %v", i, err)
 		}
 	}
-	err := q.push(0, nil, 0, 1)
+	err := q.push(0, nil, &live, &awake)
 	if err == nil || err.Errno != unix.EPERM {
 		t.Fatalf("full push error = %v, want EPERM", err)
 	}
@@ -121,6 +126,11 @@ func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
 		}()
 	}
 
+	var liveThreads atomic.Int32
+	liveThreads.Store(consumers)
+	var awakeContexts atomic.Uint32
+	awakeContexts.Store(contexts)
+
 	var pwg sync.WaitGroup
 	for cid := range uint32(contexts) {
 		pwg.Add(1)
@@ -128,7 +138,7 @@ func TestDispatchQueueConcurrentProducersAndConsumers(t *testing.T) {
 			defer pwg.Done()
 			for range rounds {
 				ready[id].Store(1)
-				if err := q.push(id, &dead, consumers, contexts); err != nil {
+				if err := q.push(id, &dead, &liveThreads, &awakeContexts); err != nil {
 					prodErr.CompareAndSwap(nil, err)
 					dead.Store(true)
 					return
@@ -575,9 +585,14 @@ func TestDispatchQueueWakeGating(t *testing.T) {
 		t.Fatal("FastPathDisabled not propagated")
 	}
 
+	var live atomic.Int32
+	var awake atomic.Uint32
+	live.Store(2)
+	awake.Store(1)
+
 	// 2 live threads, 1 sleeping => 1 active >= 1 awake context => skip wake.
 	atomic.StoreUint32(&raw.SleepingThreads, 1)
-	if err := q.push(1, nil, 2, 1); err != nil {
+	if err := q.push(1, nil, &live, &awake); err != nil {
 		t.Fatalf("push failed: %v", err)
 	}
 	if got := atomic.LoadUint32(&raw.WakeSeq); got != 0 {
@@ -585,7 +600,8 @@ func TestDispatchQueueWakeGating(t *testing.T) {
 	}
 
 	// 2 awake contexts > 1 active => wake sleeper.
-	if err := q.push(2, nil, 2, 2); err != nil {
+	awake.Store(2)
+	if err := q.push(2, nil, &live, &awake); err != nil {
 		t.Fatalf("push failed: %v", err)
 	}
 	if got := atomic.LoadUint32(&raw.WakeSeq); got != 1 {
@@ -593,8 +609,9 @@ func TestDispatchQueueWakeGating(t *testing.T) {
 	}
 
 	// All threads sleeping (active == 0) => must wake even for 1 awake context.
+	awake.Store(1)
 	atomic.StoreUint32(&raw.SleepingThreads, 2)
-	if err := q.push(3, nil, 2, 1); err != nil {
+	if err := q.push(3, nil, &live, &awake); err != nil {
 		t.Fatalf("push failed: %v", err)
 	}
 	if got := atomic.LoadUint32(&raw.WakeSeq); got != 2 {
@@ -661,5 +678,108 @@ func TestThreadMaskBitmapReclaimsFailedSlot(t *testing.T) {
 	retry, ok := as.allocThreadIDLocked()
 	if !ok || retry != 1 {
 		t.Fatalf("realloc after id1 failure = (%d, %v), want (1, true)", retry, ok)
+	}
+}
+
+func TestAddressSpaceDeathCallbackRegistration(t *testing.T) {
+	p := &Platform{}
+	if p.addressSpaceDiedCallback() != nil {
+		t.Fatal("fresh platform should have nil death callback")
+	}
+	var got platform.AddressSpace
+	p.SetAddressSpaceDiedCallback(func(as platform.AddressSpace) {
+		got = as
+	})
+	as := &AddressSpace{platform: p}
+	cb := p.addressSpaceDiedCallback()
+	if cb == nil {
+		t.Fatal("death callback not stored")
+	}
+	cb(as)
+	if got != as {
+		t.Fatalf("callback got %v, want %v", got, as)
+	}
+	p.SetAddressSpaceDiedCallback(nil)
+	if p.addressSpaceDiedCallback() != nil {
+		t.Fatal("death callback was not cleared")
+	}
+}
+
+func TestExecutorPoolDisposeRetainsMemoryFileOnError(t *testing.T) {
+	p := newExecutorPool()
+	defer p.beginShutdown()
+
+	// Simulate an AddressSpace whose dispose recorded an unconfirmed Binder death
+	// error: pool.dispose must not panic, must mark retainMemoryFile, and must
+	// not reclaim shared protocol allocations.
+	as := &AddressSpace{
+		platform:   &Platform{pool: p},
+		disposeErr: errors.New("simulated unconfirmed binder death"),
+	}
+	as.disposeOnce.Do(func() {})
+	p.dispose(as)
+	if !p.retainMemoryFile.Load() {
+		t.Fatal("retainMemoryFile = false after failed dispose, want true")
+	}
+}
+
+func TestSleepOnDoorbellUnackedStuckTimeoutAndEmptyQueueQuantum(t *testing.T) {
+	var rawQ hosted.DispatchQueue
+	var q dispatchQueue
+	q.init(&rawQ, false)
+	slots := make([]hosted.ContextSlot, 2)
+	as := &AddressSpace{
+		platform: &Platform{nativeThreads: 1},
+		queue:    q,
+		slots:    slots,
+	}
+	as.liveThreads.Store(1)
+
+	alwaysAlive := func() bool { return true }
+
+	// 1. An unacked context stuck in the queue must trip errStuckContext after stuckTimeout.
+	sc := &contextSlot{as: as, raw: &slots[0], cid: 0}
+	atomic.StoreUint32(&sc.raw.Doorbell, hosted.DoorbellRunQueued)
+	atomic.StoreUint32(&sc.raw.OwnerTID, hosted.InvalidThreadID)
+	c := &Context{}
+	err := c.sleepOnDoorbellWithTimeout(as, sc, hosted.DoorbellRunQueued, 30*time.Millisecond, 5*time.Second, alwaysAlive)
+	if !errors.Is(err, errStuckContext) {
+		t.Fatalf("unacked sleepOnDoorbell err = %v, want errStuckContext", err)
+	}
+
+	// 2. An acked uncontended CPU-bound guest running past stuckTimeout must NOT trip errStuckContext.
+	atomic.StoreUint32(&sc.raw.Doorbell, hosted.DoorbellRunQueued)
+	atomic.StoreUint32(&sc.raw.OwnerTID, 0) // acked by thread 0
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		atomic.StoreUint32(&sc.raw.Doorbell, hosted.DoorbellDoneSyscallDetached)
+		futexWake(&sc.raw.Doorbell, 1)
+	}()
+	if err := c.sleepOnDoorbellWithTimeout(as, sc, hosted.DoorbellRunQueued, 30*time.Millisecond, 5*time.Second, alwaysAlive); err != nil {
+		t.Fatalf("uncontended acked sleepOnDoorbell err = %v, want nil", err)
+	}
+
+	// 3. When the queue starts empty, sleep must NOT back off to checkupTimeout (5s):
+	// a newly enqueued contender must trigger interrupt/return well under 5s.
+	atomic.StoreUint32(&sc.raw.Doorbell, hosted.DoorbellRunQueued)
+	atomic.StoreUint32(&sc.raw.OwnerTID, 0) // acked by thread 0
+	go func() {
+		// Let one empty-queue tick pass, then enqueue a second context.
+		time.Sleep(25 * time.Millisecond)
+		var live atomic.Int32
+		live.Store(1)
+		var awake atomic.Uint32
+		awake.Store(2)
+		_ = as.queue.push(1, &as.dead, &live, &awake)
+	}()
+	start := time.Now()
+	err = c.sleepOnDoorbellWithTimeout(as, sc, hosted.DoorbellRunQueued, 30*time.Second, 5*time.Second, alwaysAlive)
+	elapsed := time.Since(start)
+	// attachment is nil so sc.interrupt() returns unix.ESRCH as soon as the contender is observed.
+	if !errors.Is(err, unix.ESRCH) {
+		t.Fatalf("contended sleepOnDoorbell err = %v, want ESRCH from interrupt attempt", err)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("contended wake took %v (backed off to checkupTimeout), want < 500ms", elapsed)
 	}
 }

@@ -12,9 +12,11 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/socket/unix/transport"
@@ -470,6 +472,83 @@ func TestDecorFSHostFIFO(t *testing.T) {
 		}
 		if info, err := os.Stat(hostRoot + "/fifo"); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 			t.Fatalf("host FIFO: info=%v err=%v", info, err)
+		}
+	})
+}
+
+type partialFaultIO struct {
+	usermem.BytesIO
+	limit int64
+}
+
+func (p *partialFaultIO) CopyInTo(ctx context.Context, ars hostarch.AddrRangeSeq, dst safemem.Writer, opts usermem.IOOpts) (int64, error) {
+	if ars.NumBytes() > p.limit {
+		n, err := p.BytesIO.CopyInTo(ctx, ars.TakeFirst64(p.limit), dst, opts)
+		if err != nil {
+			return n, err
+		}
+		return n, linuxerr.EFAULT
+	}
+	return p.BytesIO.CopyInTo(ctx, ars, dst, opts)
+}
+
+func TestDecorFSPartialWriteClearsSUIDAndOpenCreatFollowsSymlink(t *testing.T) {
+	hostRoot := t.TempDir()
+	mountDecorFSProbe(t, hostRoot, false, true, nil, func(runtime *Runtime) {
+		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
+		fs := runtime.Kernel.VFS()
+		root := decorFSProbeRoot(t, runtime)
+
+		// 1. Partial write (n > 0 + EFAULT) must still clear SUID/SGID bits.
+		fd, err := fs.OpenAt(ctx, runtime.RootCreds, decorFSProbePath(root, "/suid"), &vfs.OpenOptions{
+			Flags: linux.O_RDWR | linux.O_CREAT | linux.O_EXCL,
+			Mode:  0o755,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fd.DecRef(ctx)
+		if err := fd.SetStat(ctx, vfs.SetStatOptions{
+			Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: 0o6755},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		src := usermem.IOSequence{
+			IO:    &partialFaultIO{BytesIO: usermem.BytesIO{Bytes: []byte("12345678")}, limit: 4},
+			Addrs: hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: 0, End: 8}),
+		}
+		n, werr := fd.Write(ctx, src, vfs.WriteOptions{})
+		if n != 4 || !linuxerr.Equals(linuxerr.EFAULT, werr) {
+			t.Fatalf("partial Write = (%d, %v), want (4, EFAULT)", n, werr)
+		}
+		st, err := fd.Stat(ctx, vfs.StatOptions{Mask: linux.STATX_MODE})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode&(linux.ModeSetUID|linux.ModeSetGID) != 0 {
+			t.Fatalf("SUID/SGID not stripped after partial write: mode=%#o", st.Mode)
+		}
+
+		// 2. O_CREAT racing with an existing symlink must follow it instead of returning ELOOP.
+		if err := os.WriteFile(hostRoot+"/target", []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("target", hostRoot+"/sym"); err != nil {
+			t.Fatal(err)
+		}
+		pop := decorFSProbePath(root, "/sym")
+		pop.FollowFinalSymlink = true
+		sfd, err := fs.OpenAt(ctx, runtime.RootCreds, pop, &vfs.OpenOptions{
+			Flags: linux.O_RDWR | linux.O_CREAT,
+			Mode:  0o600,
+		})
+		if err != nil {
+			t.Fatalf("O_CREAT open of symlink failed: %v", err)
+		}
+		defer sfd.DecRef(ctx)
+		var out [2]byte
+		if rn, rerr := sfd.Read(ctx, usermem.BytesIOSequence(out[:]), vfs.ReadOptions{}); rerr != nil || rn != 2 || string(out[:]) != "ok" {
+			t.Fatalf("read via symlink = (%d, %q, %v)", rn, out, rerr)
 		}
 	})
 }

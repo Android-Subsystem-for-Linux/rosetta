@@ -189,11 +189,12 @@ func (d *videoDmaBufFD) Seek(_ context.Context, offset int64, whence int32) (int
 	return hostdev.SeekDmaBuf(d.size, offset, whence)
 }
 
-func (d *videoDmaBufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
+func (d *videoDmaBufFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpts) error {
 	obj, err := d.ensureCPUMmapObject()
 	if err != nil {
 		return err
 	}
+	defer obj.DecRef(ctx)
 	return configureSlotMMap(opts, obj, opts.Offset)
 }
 
@@ -201,9 +202,11 @@ func (d *videoDmaBufFD) ensureCPUMmapObject() (*mmapObject, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cpuMmapObj != nil {
+		d.cpuMmapObj.IncRef()
 		return d.cpuMmapObj, nil
 	}
 	if d.cpuReady && d.fallbackObj != nil {
+		d.fallbackObj.IncRef()
 		return d.fallbackObj, nil
 	}
 	if d.frameHandle != 0 && d.client != nil && d.size > 0 {
@@ -221,9 +224,11 @@ func (d *videoDmaBufFD) ensureCPUMmapObject() (*mmapObject, error) {
 			return nil, err
 		}
 		d.cpuMmapObj = obj
+		obj.IncRef()
 		return obj, nil
 	}
 	if d.fallbackObj != nil {
+		d.fallbackObj.IncRef()
 		return d.fallbackObj, nil
 	}
 	return nil, linuxerr.ENODEV
@@ -425,17 +430,22 @@ func (d *cameraDmaBufFD) RetainBacking() func() {
 	}
 }
 
-func (d *cameraDmaBufFD) CPUMemfdBacking() (int, uint64, bool) {
+func (d *cameraDmaBufFD) CPUMemfdBacking() (int, uint64, func(), bool) {
 	d.slot.mu.Lock()
-	defer d.slot.mu.Unlock()
 	if d.slot.hwMode || d.slot.cpuObj == nil || d.slot.cpuObj.Backing == nil {
-		return -1, 0, false
+		d.slot.mu.Unlock()
+		return -1, 0, nil, false
 	}
-	fd := d.slot.cpuObj.Backing.FD()
+	obj := d.slot.cpuObj
+	fd := obj.Backing.FD()
 	if fd < 0 {
-		return -1, 0, false
+		d.slot.mu.Unlock()
+		return -1, 0, nil, false
 	}
-	return fd, d.slot.size, true
+	obj.IncRef()
+	size := d.slot.size
+	d.slot.mu.Unlock()
+	return fd, size, func() { obj.DecRef(context.Background()) }, true
 }
 
 func (d *cameraDmaBufFD) EnsureLeasedToPeer(
@@ -476,14 +486,18 @@ func (d *cameraDmaBufFD) Seek(_ context.Context, offset int64, whence int32) (in
 	return hostdev.SeekDmaBuf(d.ExternalSize(), offset, whence)
 }
 
-func (d *cameraDmaBufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
+func (d *cameraDmaBufFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpts) error {
 	d.slot.mu.Lock()
 	hwMode := d.slot.hwMode
 	obj := d.slot.cpuObj
+	if !hwMode && obj != nil {
+		obj.IncRef()
+	}
 	d.slot.mu.Unlock()
 	if hwMode || obj == nil {
 		return linuxerr.EINVAL
 	}
+	defer obj.DecRef(ctx)
 	return configureSlotMMap(opts, obj, opts.Offset)
 }
 

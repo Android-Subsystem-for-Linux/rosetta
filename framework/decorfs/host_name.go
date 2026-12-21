@@ -190,64 +190,66 @@ func (f *HostFile) unlink(name string, flags uint32, expected *fileID) error {
 		if err := f.fs.waitL2SConvert(); err != nil {
 			return err
 		}
-		seq0 := f.fs.store.state.l2sConvertSeq()
-		var stat unix.Statx_t
-		err := f.access(unix.S_IXUSR, func() error {
-			return statx.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
-		})
-		if err != nil {
-			return err
-		}
-		if uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
-			var target string
-			rlErr := f.access(unix.S_IXUSR, func() error {
-				var err error
-				target, err = readlinkAt(f.FD(), name)
-				return err
-			})
-			if errors.Is(rlErr, unix.ENOENT) {
-				return unix.ENOENT
-			}
-			if rlErr != nil && !errors.Is(rlErr, unix.EINVAL) {
-				return rlErr
-			}
-			if rlErr == nil && f.fs.private(target) {
-				retry, err := f.unlinkManagedAlias(name, target, flags, expected)
-				if retry {
-					continue
-				}
-				return err
-			}
-		}
-		childID := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
-		if expected != nil && childID != *expected {
-			return unix.ESTALE
-		}
-		if stat.Nlink > 1 {
-			// Serialize multi-hardlink native unlinks with concurrent l2s
-			// conversion so removing a native link never decrements an l2s count.
-			retry, err := f.unlinkNativeHardlink(name, flags, childID)
-			if retry {
-				continue
-			}
-			return err
-		}
-		if f.fs.store.state.l2sConvertSeq() != seq0 {
+		retry, err := f.unlinkOnce(name, flags, expected)
+		if retry {
 			continue
 		}
-		err = f.access(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return unix.Unlinkat(f.FD(), name, int(flags))
-		})
-		if err != nil {
-			return err
-		}
-		if f.fs.store.state.l2sConvertSeq() != seq0 {
-			if recErr := f.fs.reconcileUnlinkedAfterConvert(childID); recErr != nil {
-				return recErr
-			}
-		}
-		return nil
+		return err
 	}
+}
+
+// unlinkOnce holds the parent directory's exclusive bucket lease across statx
+// and unlinkat so a concurrent Link or Rename cannot replace name with a
+// managed l2s alias or another inode between inspection and removal.
+func (f *HostFile) unlinkOnce(name string, flags uint32, expected *fileID) (bool, error) {
+	unlock, err := f.fs.lockBuckets(true, f.id.bucket())
+	if err != nil {
+		return false, err
+	}
+	var stat unix.Statx_t
+	err = f.tryAccessLocked(unix.S_IXUSR, func() error {
+		return statx.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+	})
+	if err != nil {
+		unlock()
+		return false, err
+	}
+	if uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
+		var target string
+		rlErr := f.tryAccessLocked(unix.S_IXUSR, func() error {
+			var err error
+			target, err = readlinkAt(f.FD(), name)
+			return err
+		})
+		if errors.Is(rlErr, unix.ENOENT) {
+			unlock()
+			return false, unix.ENOENT
+		}
+		if rlErr != nil && !errors.Is(rlErr, unix.EINVAL) {
+			unlock()
+			return false, rlErr
+		}
+		if rlErr == nil && f.fs.private(target) {
+			unlock()
+			return f.unlinkManagedAlias(name, target, flags, expected)
+		}
+	}
+	childID := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
+	if expected != nil && childID != *expected {
+		unlock()
+		return false, unix.ESTALE
+	}
+	if stat.Nlink > 1 {
+		// Serialize multi-hardlink native unlinks with concurrent l2s
+		// conversion so removing a native link never decrements an l2s count.
+		unlock()
+		return f.unlinkNativeHardlink(name, flags, childID)
+	}
+	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		return unix.Unlinkat(f.FD(), name, int(flags))
+	})
+	unlock()
+	return false, err
 }
 
 func (f *HostFile) unlinkNativeHardlink(name string, flags uint32, childID fileID) (bool, error) {
@@ -343,24 +345,6 @@ func (fs *Host) decrementLinkLocked(row linkCount) error {
 	return nil
 }
 
-// reconcileUnlinkedAfterConvert handles the rare overlap where a first-time
-// l2s conversion started between Unlink/Rename's statx and unlinkat/renameat2.
-func (fs *Host) reconcileUnlinkedAfterConvert(id fileID) error {
-	if err := fs.waitL2SConvert(); err != nil {
-		return err
-	}
-	unlock, err := fs.lockBuckets(true, id.bucket())
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	row, found, err := fs.store.findLink(id)
-	if err != nil || !found || row.count <= 0 {
-		return err
-	}
-	return fs.decrementLinkLocked(row)
-}
-
 func (f *HostFile) renameAt(oldName string, dest *HostFile, newName string, flags uint32) error {
 	f.fs.store.state.bumpRenameEpoch()
 	defer f.fs.store.state.bumpRenameEpoch()
@@ -385,7 +369,12 @@ func (f *HostFile) Rename(oldName string, newParent *HostFile, newName string, f
 		if err := f.fs.waitL2SConvert(); err != nil {
 			return err
 		}
-		return f.accessTwo(dest, unix.S_IWUSR|unix.S_IXUSR, func() error {
+		unlock, err := f.fs.lockBuckets(true, f.id.bucket(), dest.id.bucket())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return f.tryAccessTwoLocked(dest, func() error {
 			return f.renameAt(oldName, dest, newName, flags)
 		})
 	}
@@ -393,70 +382,79 @@ func (f *HostFile) Rename(oldName string, newParent *HostFile, newName string, f
 		if err := f.fs.waitL2SConvert(); err != nil {
 			return err
 		}
-		seq0 := f.fs.store.state.l2sConvertSeq()
-		var targetStat unix.Statx_t
-		targetErr := dest.access(unix.S_IXUSR, func() error {
-			return statx.Statx(dest.FD(), newName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &targetStat)
-		})
-		if targetErr != nil && !errors.Is(targetErr, unix.ENOENT) {
-			return targetErr
-		}
-		if errors.Is(targetErr, unix.ENOENT) {
-			return f.accessTwo(dest, unix.S_IWUSR|unix.S_IXUSR, func() error {
-				return f.renameAt(oldName, dest, newName, flags)
-			})
-		}
-		if flags&unix.RENAME_NOREPLACE != 0 {
-			return unix.EEXIST
-		}
-		if f.id == dest.id && oldName == newName {
-			return nil
-		}
-		if uint32(targetStat.Mode)&unix.S_IFMT == unix.S_IFLNK {
-			var destTarget string
-			rlErr := dest.access(unix.S_IXUSR, func() error {
-				var err error
-				destTarget, err = readlinkAt(dest.FD(), newName)
-				return err
-			})
-			if errors.Is(rlErr, unix.ENOENT) {
-				continue
-			}
-			if rlErr != nil && !errors.Is(rlErr, unix.EINVAL) {
-				return rlErr
-			}
-			if rlErr == nil && f.fs.private(destTarget) {
-				retry, err := f.renameOverManagedAlias(oldName, dest, newName, destTarget, flags)
-				if retry {
-					continue
-				}
-				return err
-			}
-		}
-		targetID := fileID{unix.Mkdev(targetStat.Dev_major, targetStat.Dev_minor), targetStat.Ino}
-		if targetStat.Nlink > 1 {
-			retry, err := f.renameOverNativeHardlink(oldName, dest, newName, targetID)
-			if retry {
-				continue
-			}
-			return err
-		}
-		if f.fs.store.state.l2sConvertSeq() != seq0 {
+		retry, err := f.renameOnce(oldName, dest, newName, flags)
+		if retry {
 			continue
 		}
-		err := f.accessTwo(dest, unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return f.renameAt(oldName, dest, newName, flags)
-		})
-		if err != nil {
-			return err
-		}
-		if f.fs.store.state.l2sConvertSeq() != seq0 {
-			if recErr := f.fs.reconcileUnlinkedAfterConvert(targetID); recErr != nil {
-				return recErr
-			}
-		}
-		return nil
+		return err
 	}
+}
+
+// renameOnce holds both parent directories' exclusive bucket leases across
+// destination inspection and renameat2 so a concurrent Link or Rename cannot
+// introduce or swap a managed l2s alias at dest/newName without updating its
+// link count.
+func (f *HostFile) renameOnce(oldName string, dest *HostFile, newName string, flags uint32) (bool, error) {
+	unlock, err := f.fs.lockBuckets(true, f.id.bucket(), dest.id.bucket())
+	if err != nil {
+		return false, err
+	}
+	var targetStat unix.Statx_t
+	targetErr := dest.tryAccessLocked(unix.S_IXUSR, func() error {
+		return statx.Statx(dest.FD(), newName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &targetStat)
+	})
+	if targetErr != nil && !errors.Is(targetErr, unix.ENOENT) {
+		unlock()
+		return false, targetErr
+	}
+	if errors.Is(targetErr, unix.ENOENT) {
+		err = f.tryAccessTwoLocked(dest, func() error {
+			return f.renameAt(oldName, dest, newName, flags|unix.RENAME_NOREPLACE)
+		})
+		unlock()
+		if errors.Is(err, unix.EEXIST) && flags&unix.RENAME_NOREPLACE == 0 {
+			return true, nil
+		}
+		return false, err
+	}
+	if flags&unix.RENAME_NOREPLACE != 0 {
+		unlock()
+		return false, unix.EEXIST
+	}
+	if f.id == dest.id && oldName == newName {
+		unlock()
+		return false, nil
+	}
+	if uint32(targetStat.Mode)&unix.S_IFMT == unix.S_IFLNK {
+		var destTarget string
+		rlErr := dest.tryAccessLocked(unix.S_IXUSR, func() error {
+			var err error
+			destTarget, err = readlinkAt(dest.FD(), newName)
+			return err
+		})
+		if errors.Is(rlErr, unix.ENOENT) {
+			unlock()
+			return true, nil
+		}
+		if rlErr != nil && !errors.Is(rlErr, unix.EINVAL) {
+			unlock()
+			return false, rlErr
+		}
+		if rlErr == nil && f.fs.private(destTarget) {
+			unlock()
+			return f.renameOverManagedAlias(oldName, dest, newName, destTarget, flags)
+		}
+	}
+	targetID := fileID{unix.Mkdev(targetStat.Dev_major, targetStat.Dev_minor), targetStat.Ino}
+	if targetStat.Nlink > 1 {
+		unlock()
+		return f.renameOverNativeHardlink(oldName, dest, newName, targetID)
+	}
+	err = f.tryAccessTwoLocked(dest, func() error {
+		return f.renameAt(oldName, dest, newName, flags)
+	})
+	unlock()
+	return false, err
 }
 
 func (f *HostFile) renameOverNativeHardlink(oldName string, dest *HostFile, newName string, targetID fileID) (bool, error) {
@@ -493,10 +491,8 @@ func (f *HostFile) renameOverNativeHardlink(oldName string, dest *HostFile, newN
 	if sameInode {
 		return false, nil
 	}
-	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return dest.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return f.renameAt(oldName, dest, newName, 0)
-		})
+	err = f.tryAccessTwoLocked(dest, func() error {
+		return f.renameAt(oldName, dest, newName, 0)
 	})
 	if err != nil {
 		return false, err
@@ -558,10 +554,8 @@ func (f *HostFile) renameOverManagedAlias(oldName string, dest *HostFile, newNam
 		return false, unix.EIO
 	}
 	f.fs.store.state.bumpAttr(targetBucket)
-	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return dest.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return f.renameAt(oldName, dest, newName, flags)
-		})
+	err = f.tryAccessTwoLocked(dest, func() error {
+		return f.renameAt(oldName, dest, newName, flags)
 	})
 	if err != nil {
 		return false, err

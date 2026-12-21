@@ -3,11 +3,15 @@
 package boot
 
 import (
+	"archive/tar"
+	"bytes"
 	stdcontext "context"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +26,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostos"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -394,4 +399,202 @@ func TestTotalMemoryReporting(t *testing.T) {
 			}
 		})
 	}
+}
+
+type deathProbeAddressSpace struct {
+	platform.NoAddressSpaceIO
+}
+
+func (*deathProbeAddressSpace) MapFile(hostarch.Addr, memmap.File, memmap.FileRange, hostarch.AccessType, bool) error {
+	return nil
+}
+func (*deathProbeAddressSpace) Unmap(hostarch.Addr, uint64) {}
+func (*deathProbeAddressSpace) Release()                    {}
+func (*deathProbeAddressSpace) PreFork()                    {}
+func (*deathProbeAddressSpace) PostFork()                   {}
+func (*deathProbeAddressSpace) PrepareForPtrace(context.Context, platform.MemoryManager) error {
+	return nil
+}
+func (*deathProbeAddressSpace) UserModifiedGS(context.Context, platform.MemoryManager) error {
+	return nil
+}
+
+type deathNotifierProbePlatform struct {
+	bootProbePlatform
+	cb atomic.Pointer[func(platform.AddressSpace)]
+}
+
+func (p *deathNotifierProbePlatform) SetAddressSpaceDiedCallback(fn func(platform.AddressSpace)) {
+	if fn == nil {
+		p.cb.Store(nil)
+		return
+	}
+	p.cb.Store(&fn)
+}
+
+func TestAddressSpaceDeathCallbackWiredAndClearedOnClose(t *testing.T) {
+	plat := &deathNotifierProbePlatform{}
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/bin/true"}},
+		Root:    &specs.Root{Path: t.TempDir()},
+	}
+	sources, err := SourcesForSpec(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(plat, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := plat.cb.Load()
+	if cb == nil || *cb == nil {
+		r.Close()
+		t.Fatal("Runtime did not wire SetAddressSpaceDiedCallback")
+	}
+	// Invoking callback with an unmatched AddressSpace must be a safe no-op.
+	(*cb)(&deathProbeAddressSpace{})
+	r.Close()
+	if plat.cb.Load() != nil {
+		t.Fatal("Runtime.Close did not clear SetAddressSpaceDiedCallback")
+	}
+}
+
+func TestExtractToDirConfinesSymlinksUnderDestination(t *testing.T) {
+	rootDir := t.TempDir()
+	destDir := filepath.Join(rootDir, "dest")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/bin/true"}},
+		Root:    &specs.Root{Path: rootDir},
+	}
+	sources, err := SourcesForSpec(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Stage("extract-confine", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
+
+	// Build a tar with an absolute escape symlink and a relative "../" escape
+	// symlink, then write regular files through both.
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	entries := []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "abslink", Typeflag: tar.TypeSymlink, Linkname: "/"}},
+		{hdr: tar.Header{Name: "abslink/escaped-abs", Typeflag: tar.TypeReg, Mode: 0o644, Size: 3}, body: "abs"},
+		{hdr: tar.Header{Name: "rellink", Typeflag: tar.TypeSymlink, Linkname: "../../.."}},
+		{hdr: tar.Header{Name: "rellink/escaped-rel", Typeflag: tar.TypeReg, Mode: 0o644, Size: 3}, body: "rel"},
+	}
+	for _, e := range entries {
+		if err := tw.WriteHeader(&e.hdr); err != nil {
+			t.Fatal(err)
+		}
+		if e.body != "" {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := r.ExtractToDir(stdcontext.Background(), "/dest", nil, bytes.NewReader(archive.Bytes()))
+	if err != nil {
+		t.Fatalf("ExtractToDir: %v", err)
+	}
+	if res == nil || res.GetStatus() != 1 { // FILE_STATUS_OK
+		t.Fatalf("ExtractToDir status = %v", res)
+	}
+	// Neither file may escape above /dest into rootDir.
+	for _, outside := range []string{"escaped-abs", "escaped-rel"} {
+		if _, err := os.Stat(filepath.Join(rootDir, outside)); !os.IsNotExist(err) {
+			t.Fatalf("tar symlink escaped destination: %s exists (err=%v)", outside, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(destDir, outside)); err != nil || len(data) != 3 {
+			t.Fatalf("confined file %s missing under dest: data=%q err=%v", outside, data, err)
+		}
+	}
+}
+
+func TestCheckpointDoesNotDeadlockWithInFlightKernelIO(t *testing.T) {
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/bin/true"}},
+		Root:    &specs.Root{Path: t.TempDir()},
+	}
+	sources, err := SourcesForSpec(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(nil), t.TempDir(), sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Stage("ckpt-deadlock", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark started so Checkpoint reaches kernelIO cancellation/wait.
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
+
+	ioCtx, finish, err := r.beginKernelIO(stdcontext.Background())
+	if err != nil {
+		t.Fatalf("beginKernelIO: %v", err)
+	}
+	// In-flight kernelIO goroutine waits until Checkpoint cancels ioCtx, then
+	// acquires r.mu (just like containerMountNamespace in ReadFile/ExtractToDir)
+	// before calling finish(). Previously this caused an AB-BA deadlock.
+	ioDone := make(chan struct{})
+	go func() {
+		defer close(ioDone)
+		defer finish()
+		<-ioCtx.Done()
+		r.mu.Lock()
+		// Re-check beginKernelIOLocked rejects new I/O while checkpointing.
+		_, _, nestedErr := r.beginKernelIOLocked(stdcontext.Background())
+		r.mu.Unlock()
+		if nestedErr == nil {
+			t.Error("expected beginKernelIOLocked to fail while checkpointing")
+		}
+	}()
+
+	ckptDone := make(chan error, 1)
+	go func() {
+		var out bytes.Buffer
+		ckptDone <- r.Checkpoint(&out, func() error { return nil }, nil, true)
+	}()
+
+	select {
+	case <-ioDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AB-BA deadlock between Checkpoint and in-flight kernelIO acquiring r.mu")
+	}
+	select {
+	case <-ckptDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Checkpoint hung after in-flight kernelIO finished")
+	}
+	// Restore started=false so Close does not wait on a non-existent init task.
+	r.mu.Lock()
+	r.started = false
+	r.mu.Unlock()
 }

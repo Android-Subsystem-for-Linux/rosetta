@@ -207,6 +207,11 @@ func (c *drmFD) ioctlModeCursor(t *kernel.Task, io usermem.IO, addr hostarch.Add
 		hotY = int32(hostdev.U32At(buf[:], 32))
 	}
 
+	// Serialize legacy cursor BO replacement with commit so concurrent callers
+	// cannot swap c.legacyCursorFB out of commit order and delete the live FB.
+	c.cursorMu.Lock()
+	defer c.cursorMu.Unlock()
+
 	var newFB uint32
 	if flags&drmModeCursorBO != 0 && handle != 0 {
 		if w == 0 || h == 0 || w > kmsCursorDim || h > kmsCursorDim {

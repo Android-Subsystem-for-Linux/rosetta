@@ -5,6 +5,7 @@ package decorfs
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestQuickScrubSettlesLeasesTempTablesAndDAC(t *testing.T) {
 	if err := os.Chmod(restricted, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if err := fs.writeDAC(bucket, file.id, unix.S_IRUSR, restricted); err != nil {
+	if err := fs.writeDACRecords(bucket, []dacRecord{{id: file.id, added: unix.S_IRUSR, path: restricted}}); err != nil {
 		t.Fatal(err)
 	}
 	tempTable := fs.store.tables[bucket].path + ".new"
@@ -203,5 +204,61 @@ func TestScrubRepairsOrphansLinksSlotsCapabilitiesAndCompacts(t *testing.T) {
 	}
 	if f.fs.NeedsScrub(24 * time.Hour) {
 		t.Fatal("NeedsScrub should be false immediately after clean Scrub")
+	}
+}
+
+func TestScrubPreservesOpenUnlinkedMetadataAndConcurrentNeedsScrub(t *testing.T) {
+	data, root := t.TempDir(), t.TempDir()
+	var f fixture
+	f.open(t, data, root)
+
+	openUnlinked, dataFD, err := f.root.Create("unlinked-but-open", unix.O_RDWR, 0o600, 123, 456)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(dataFD) }()
+	if err := openUnlinked.SetXattr("user.alive", "yes", 0); err != nil {
+		openUnlinked.Close()
+		t.Fatal(err)
+	}
+	if err := f.root.Unlink("unlinked-but-open", 0); err != nil {
+		openUnlinked.Close()
+		t.Fatal(err)
+	}
+
+	// Exercise NeedsScrub concurrently with Scrub to verify recoveredDirty is race-free.
+	f.fs.recoveredDirty.Store(true)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_ = f.fs.NeedsScrub(time.Hour)
+		}
+	}()
+	if _, err := f.fs.Scrub(root); err != nil {
+		openUnlinked.Close()
+		t.Fatalf("Scrub with open unlinked file: %v", err)
+	}
+	wg.Wait()
+
+	// Metadata of the still-open unlinked HostFile must survive Scrub intact.
+	if st := f.stat(openUnlinked); st.Uid != 123 || st.Gid != 456 {
+		openUnlinked.Close()
+		t.Fatalf("open-unlinked owner lost after Scrub: uid=%d gid=%d", st.Uid, st.Gid)
+	}
+	if val, err := openUnlinked.GetXattr("user.alive", 0); err != nil || val != "yes" {
+		openUnlinked.Close()
+		t.Fatalf("open-unlinked xattr lost after Scrub: val=%q err=%v", val, err)
+	}
+
+	// Once closed, a subsequent Scrub must prune the dead slot.
+	openUnlinked.Close()
+	report, err := f.fs.Scrub(root)
+	if err != nil {
+		t.Fatalf("post-close Scrub: %v", err)
+	}
+	if report.PrunedSlots == 0 {
+		t.Fatal("expected dead slot of closed unlinked file to be pruned")
 	}
 }

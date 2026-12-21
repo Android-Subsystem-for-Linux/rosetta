@@ -119,6 +119,7 @@ type outputSlot struct {
 	sentHost   bool
 	done       bool
 	bytesUsed  uint32
+	dataOffset uint32
 	ptsUs      int64
 	flags      uint32
 	errStatus  int32

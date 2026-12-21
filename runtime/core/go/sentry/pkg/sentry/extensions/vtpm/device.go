@@ -319,10 +319,15 @@ func (fd *deviceFD) trackRMHandlesLocked(cmd, resp []byte) {
 			}
 		}
 	case tpm2.TPMCCFlushContext,
-		tpm2.TPMCCSequenceComplete,
-		tpm2.TPMCCEventSequenceComplete:
+		tpm2.TPMCCSequenceComplete:
 		if len(cmd) >= tpmFrameHeaderSize+tpmHandleSize {
 			h := binary.BigEndian.Uint32(cmd[tpmFrameHeaderSize : tpmFrameHeaderSize+tpmHandleSize])
+			delete(fd.handles, h)
+		}
+	case tpm2.TPMCCEventSequenceComplete:
+		// Handle 0 is pcrHandle (bytes 10:14); handle 1 is sequenceHandle (bytes 14:18).
+		if len(cmd) >= tpmFrameHeaderSize+2*tpmHandleSize {
+			h := binary.BigEndian.Uint32(cmd[tpmFrameHeaderSize+tpmHandleSize : tpmFrameHeaderSize+2*tpmHandleSize])
 			delete(fd.handles, h)
 		}
 	}

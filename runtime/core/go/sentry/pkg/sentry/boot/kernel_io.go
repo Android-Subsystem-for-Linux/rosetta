@@ -4,23 +4,18 @@ package boot
 
 import (
 	"context"
+	"fmt"
 	"sync"
 )
 
 // kernelIO owns external operations that lend out kernel resources without
-// holding Runtime.mu. Registration and stopping both run under Runtime.mu.
+// holding Runtime.mu. Registration and cancellation run under Runtime.mu, while
+// waiting runs outside Runtime.mu to avoid AB-BA deadlocks with callers that
+// acquire Runtime.mu inside an active kernelIO scope.
 type kernelIO struct {
 	context context.Context
 	cancel  context.CancelFunc
 	active  sync.WaitGroup
-}
-
-func (k *kernelIO) stop() {
-	if k.cancel != nil {
-		k.cancel()
-		k.active.Wait()
-		k.cancel = nil
-	}
 }
 
 func (k *kernelIO) cancelLocked() {
@@ -43,6 +38,9 @@ func (r *Runtime) beginKernelIO(caller context.Context) (context.Context, func()
 func (r *Runtime) beginKernelIOLocked(caller context.Context) (context.Context, func(), error) {
 	if err := r.requireKernelLocked(); err != nil {
 		return nil, nil, err
+	}
+	if r.checkpointing {
+		return nil, nil, fmt.Errorf("boot: 容器正在 checkpoint，暂不可执行内核 I/O")
 	}
 	k := &r.kernelIO
 	if k.cancel == nil {

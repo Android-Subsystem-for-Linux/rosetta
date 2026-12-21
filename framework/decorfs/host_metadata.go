@@ -3,10 +3,13 @@
 package decorfs
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
 	"golang.org/x/sys/unix"
 )
 
@@ -204,7 +207,12 @@ func (f *HostFile) SetStat(opts *SetStatOptions, clearPrivs bool) (uint32, error
 	if err != nil {
 		return opts.Mask, err
 	}
-	defer unlock()
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
 	var failed uint32
 	var failure error
 	changed := false
@@ -245,7 +253,21 @@ func (f *HostFile) SetStat(opts *SetStatOptions, clearPrivs bool) (uint32, error
 		}))
 	}
 	if mask := opts.Mask & (SetStatAtime | SetStatMtime); mask != 0 {
-		record(mask, f.setTimesLocked(opts))
+		timeErr := f.setTimesLocked(opts, []uint8{f.id.bucket()})
+		var orderErr bucketLockOrderError
+		if errors.As(timeErr, &orderErr) {
+			unlock()
+			locked = false
+			timeErr = f.setTimesWithAncestors(opts, orderErr.bucket)
+			var relockErr error
+			unlock, relockErr = f.fs.lockFiles(true, f)
+			if relockErr != nil {
+				record(mask, timeErr)
+				return failed | (opts.Mask & (SetStatUID | SetStatGID)), relockErr
+			}
+			locked = true
+		}
+		record(mask, timeErr)
 	}
 	if mask := opts.Mask & (SetStatUID | SetStatGID); mask != 0 {
 		uid, gid := ^uint32(0), ^uint32(0)
@@ -317,7 +339,24 @@ func (f *HostFile) ClearModePrivileges() (uint32, error) {
 	return opts.Mode, err
 }
 
-func (f *HostFile) setTimesLocked(opts *SetStatOptions) error {
+func (f *HostFile) setTimesWithAncestors(opts *SetStatOptions, extraBucket uint8) error {
+	held := []uint8{f.id.bucket(), extraBucket}
+	for {
+		unlock, err := f.fs.lockBuckets(true, held...)
+		if err != nil {
+			return err
+		}
+		err = f.setTimesLocked(opts, held)
+		unlock()
+		var orderErr bucketLockOrderError
+		if !errors.As(err, &orderErr) {
+			return err
+		}
+		held = append(held, orderErr.bucket)
+	}
+}
+
+func (f *HostFile) setTimesLocked(opts *SetStatOptions, held []uint8) error {
 	times := [2]unix.Timespec{{Nsec: unix.UTIME_OMIT}, {Nsec: unix.UTIME_OMIT}}
 	if opts.Mask&SetStatAtime != 0 {
 		times[0] = opts.Atime
@@ -325,14 +364,46 @@ func (f *HostFile) setTimesLocked(opts *SetStatOptions) error {
 	if opts.Mask&SetStatMtime != 0 {
 		times[1] = opts.Mtime
 	}
-	path, flags := f.fs.procPath(f.FD()), 0
-	if f.fileType == unix.S_IFLNK {
-		var err error
-		path, err = os.Readlink(path)
-		if err != nil {
+	procPath := f.fs.procPath(f.FD())
+	if f.fileType != unix.S_IFLNK {
+		return unix.UtimesNanoAt(unix.AT_FDCWD, procPath, times[:], 0)
+	}
+	var selfStat unix.Statx_t
+	if err := f.rawStat(f.FD(), &selfStat); err != nil {
+		return err
+	}
+	if selfStat.Nlink == 0 {
+		return unix.ENOENT
+	}
+	linkPath, err := os.Readlink(procPath)
+	if err != nil {
+		return err
+	}
+	var pathStat unix.Statx_t
+	err = f.rawStatPath(linkPath, &pathStat)
+	if err == nil {
+		return unix.UtimesNanoAt(unix.AT_FDCWD, linkPath, times[:], unix.AT_SYMLINK_NOFOLLOW)
+	}
+	if !errors.Is(err, unix.EACCES) && !errors.Is(err, unix.EPERM) {
+		return err
+	}
+	parent, err := f.fs.openRestrictedPath(filepath.Dir(linkPath), held, false)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if !slices.Contains(held, parent.id.bucket()) {
+		return bucketLockOrderError{bucket: parent.id.bucket()}
+	}
+	base := filepath.Base(linkPath)
+	return parent.tryAccessLocked(unix.S_IXUSR, func() error {
+		var st unix.Statx_t
+		if err := statx.Statx(parent.FD(), base, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &st); err != nil {
 			return err
 		}
-		flags = unix.AT_SYMLINK_NOFOLLOW
-	}
-	return unix.UtimesNanoAt(unix.AT_FDCWD, path, times[:], flags)
+		if f.id != (fileID{unix.Mkdev(st.Dev_major, st.Dev_minor), st.Ino}) {
+			return unix.ESTALE
+		}
+		return unix.UtimesNanoAt(parent.FD(), base, times[:], unix.AT_SYMLINK_NOFOLLOW)
+	})
 }

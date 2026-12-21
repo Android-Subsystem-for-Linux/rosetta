@@ -77,6 +77,12 @@ func (sf *SyncFileFD) Fences() []*HostFence {
 	return sf.fences
 }
 
+// ExportHostFD exports a host pollable FD representing all fences in this
+// sync_file for outgoing SCM_RIGHTS bridging over host Unix sockets.
+func (sf *SyncFileFD) ExportHostFD() (int, func(bool), error) {
+	return ExportFencesHostFD(sf.fences, true, nil)
+}
+
 func (sf *SyncFileFD) releaseFences() {
 	sf.mu.Lock()
 	hooked := sf.hooked

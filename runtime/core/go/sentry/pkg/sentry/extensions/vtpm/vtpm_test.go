@@ -347,3 +347,30 @@ func TestRustTpmInteropCheckpointRestore(t *testing.T) {
 	}
 	restoredFD.Release(ctx)
 }
+
+func TestEventSequenceCompleteRemovesSequenceHandleAtOffset14(t *testing.T) {
+	const (
+		pcrHandle = uint32(0x00000010)
+		seqHandle = uint32(0x80000007)
+	)
+	fd := &deviceFD{
+		isRM:    true,
+		handles: map[uint32]struct{}{seqHandle: {}},
+	}
+	var cmd [tpmFrameHeaderSize + 2*tpmHandleSize]byte
+	binary.BigEndian.PutUint16(cmd[0:2], uint16(tpm2.TPMSTSessions))
+	binary.BigEndian.PutUint32(cmd[2:6], uint32(len(cmd)))
+	binary.BigEndian.PutUint32(cmd[6:10], uint32(tpm2.TPMCCEventSequenceComplete))
+	binary.BigEndian.PutUint32(cmd[10:14], pcrHandle)
+	binary.BigEndian.PutUint32(cmd[14:18], seqHandle)
+
+	var resp [tpmFrameHeaderSize]byte
+	binary.BigEndian.PutUint16(resp[0:2], uint16(tpm2.TPMSTSessions))
+	binary.BigEndian.PutUint32(resp[2:6], uint32(len(resp)))
+	binary.BigEndian.PutUint32(resp[6:10], uint32(tpm2.TPMRCSuccess))
+
+	fd.trackRMHandlesLocked(cmd[:], resp[:])
+	if _, stillTracked := fd.handles[seqHandle]; stillTracked {
+		t.Fatalf("sequence handle %#x was not removed by TPM2_EventSequenceComplete", seqHandle)
+	}
+}

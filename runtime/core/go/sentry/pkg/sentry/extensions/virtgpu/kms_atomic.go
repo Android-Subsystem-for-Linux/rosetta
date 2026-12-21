@@ -351,41 +351,15 @@ func (c *drmFD) executeCommit(
 		return err
 	}
 
-	// Synchronously create OUT_FENCE_PTR sync_file FD before ioctl returns.
+	// Allocate the out-fence object under kms.mu, but defer guest FD table
+	// installation and io.CopyOut until after kms.mu is released so guest memory
+	// faults cannot run under kms.mu.
 	var outFence *hostdev.HostFence
-	var outGuestFD int32 = -1
 	if cand.outFencePtr != 0 {
 		outFence = hostdev.NewCompletableFence()
-		desc, err := hostdev.NewSyncFileFD(t, "kms-out", "virtio_gpu", []*hostdev.HostFence{outFence})
-		if err != nil {
-			outFence.DecRef()
-			kms.mu.Unlock()
-			runFenceCleanups(fenceCleanups, false)
-			return err
-		}
-		fdNum, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
-		desc.DecRef(t)
-		if err != nil {
-			outFence.DecRef()
-			kms.mu.Unlock()
-			runFenceCleanups(fenceCleanups, false)
-			return err
-		}
-		var fdBuf [4]byte
-		hostdev.Put32(fdBuf[:], 0, uint32(fdNum))
-		if _, err := io.CopyOut(t, cand.outFencePtr, fdBuf[:], usermem.IOOpts{}); err != nil {
-			if removed := t.FDTable().Remove(t, fdNum); removed != nil {
-				removed.DecRef(t)
-			}
-			outFence.DecRef()
-			kms.mu.Unlock()
-			runFenceCleanups(fenceCleanups, false)
-			return err
-		}
-		outGuestFD = fdNum
 	}
 
-	// Snapshot prior state for rollback if the host atomicCommit RPC fails.
+	// Snapshot prior state for rollback if guest CopyOut or host atomicCommit fails.
 	prevConnCrtcID := kms.connCrtcID
 	prevDpms := kms.dpms
 	prevLinkStatus := kms.linkStatus
@@ -423,21 +397,7 @@ func (c *drmFD) executeCommit(
 	host := kms.client
 	kms.mu.Unlock()
 
-	var wireFlags uint32
-	if allowModeset {
-		wireFlags |= kmsCommitFlagAllowModeset
-	}
-	if opts.wantEvent || outFence != nil || !opts.nonblock {
-		wireFlags |= kmsCommitFlagWantFlipEvent
-	}
-
-	var rpcErr error
-	if host != nil {
-		rpcErr = host.atomicCommit(commitID, cand.crtcActive, wireFlags, wirePlanes, fenceFDs)
-	}
-	runFenceCleanups(fenceCleanups, rpcErr == nil)
-
-	if rpcErr != nil {
+	rollback := func(outGuestFD int32) {
 		var releaseOutFence *hostdev.HostFence
 		kms.mu.Lock()
 		if kms.pendingFlip == pf {
@@ -471,6 +431,52 @@ func (c *drmFD) executeCommit(
 			releaseOutFence.Complete(-1)
 			releaseOutFence.DecRef()
 		}
+	}
+
+	var outGuestFD int32 = -1
+	if outFence != nil {
+		desc, err := hostdev.NewSyncFileFD(t, "kms-out", "virtio_gpu", []*hostdev.HostFence{outFence})
+		if err != nil {
+			runFenceCleanups(fenceCleanups, false)
+			rollback(-1)
+			return err
+		}
+		fdNum, err := t.NewFDFrom(0, desc, kernel.FDFlags{CloseOnExec: true})
+		desc.DecRef(t)
+		if err != nil {
+			runFenceCleanups(fenceCleanups, false)
+			rollback(-1)
+			return err
+		}
+		var fdBuf [4]byte
+		hostdev.Put32(fdBuf[:], 0, uint32(fdNum))
+		if _, err := io.CopyOut(t, cand.outFencePtr, fdBuf[:], usermem.IOOpts{}); err != nil {
+			if removed := t.FDTable().Remove(t, fdNum); removed != nil {
+				removed.DecRef(t)
+			}
+			runFenceCleanups(fenceCleanups, false)
+			rollback(-1)
+			return err
+		}
+		outGuestFD = fdNum
+	}
+
+	var wireFlags uint32
+	if allowModeset {
+		wireFlags |= kmsCommitFlagAllowModeset
+	}
+	if opts.wantEvent || outFence != nil || !opts.nonblock {
+		wireFlags |= kmsCommitFlagWantFlipEvent
+	}
+
+	var rpcErr error
+	if host != nil {
+		rpcErr = host.atomicCommit(commitID, cand.crtcActive, wireFlags, wirePlanes, fenceFDs)
+	}
+	runFenceCleanups(fenceCleanups, rpcErr == nil)
+
+	if rpcErr != nil {
+		rollback(outGuestFD)
 		return rpcErr
 	}
 

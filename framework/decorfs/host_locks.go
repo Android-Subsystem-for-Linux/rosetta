@@ -18,13 +18,51 @@ import (
 // Within a process, gate keeps a writer apart from readers and observations;
 // readers share the single kernel SH taken by the first of them.
 type bucket struct {
-	path    string
-	table   *bucketTable
-	file    *os.File
-	openMu  sync.Mutex
-	gate    sync.RWMutex
-	readMu  sync.Mutex
-	readers int
+	path      string
+	table     *bucketTable
+	file      *os.File
+	openMu    sync.Mutex
+	gate      sync.RWMutex
+	readMu    sync.Mutex
+	readers   int
+	dacStack  []dacRecord
+	activeMu  sync.Mutex
+	activeIDs map[fileID]int
+}
+
+func (fs *Host) trackOpen(id fileID) {
+	b := &fs.buckets[id.bucket()]
+	b.activeMu.Lock()
+	if b.activeIDs == nil {
+		b.activeIDs = make(map[fileID]int)
+	}
+	b.activeIDs[id]++
+	b.activeMu.Unlock()
+}
+
+func (fs *Host) untrackOpen(id fileID) {
+	b := &fs.buckets[id.bucket()]
+	b.activeMu.Lock()
+	if n := b.activeIDs[id]; n <= 1 {
+		delete(b.activeIDs, id)
+	} else {
+		b.activeIDs[id] = n - 1
+	}
+	b.activeMu.Unlock()
+}
+
+func (fs *Host) snapshotActiveIDs(idx uint8) map[fileID]struct{} {
+	b := &fs.buckets[idx]
+	b.activeMu.Lock()
+	defer b.activeMu.Unlock()
+	if len(b.activeIDs) == 0 {
+		return nil
+	}
+	out := make(map[fileID]struct{}, len(b.activeIDs))
+	for id := range b.activeIDs {
+		out[id] = struct{}{}
+	}
+	return out
 }
 
 func (b *bucket) open() error {

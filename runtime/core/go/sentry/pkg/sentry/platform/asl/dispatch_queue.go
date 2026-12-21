@@ -46,9 +46,11 @@ func (q *dispatchQueue) isEmpty() bool {
 // executor thread if any are committed to sleep.
 //
 // Ordering: AddUint32(&Tail, 1) (LDADDAL) + StoreUint64(&Ring, v) (STLR)
-// followed by LoadUint32(&SleepingThreads) (LDAR) forms an RCsc StoreLoad pair
-// with the executor's fetch_add(&SleepingThreads, SeqCst) -> load(&Tail, SeqCst).
-func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool, liveThreads, awakeContexts int32) *platform.ContextError {
+// followed by LoadUint32(&SleepingThreads) (LDAR) and awakeContexts.Load()
+// forms an RCsc StoreLoad pair with the executor's
+// fetch_add(&SleepingThreads, SeqCst) -> load(&Tail, SeqCst) and concurrent
+// contexts incrementing awakeContexts before pushing.
+func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool, liveThreads *atomic.Int32, awakeContexts *atomic.Uint32) *platform.ContextError {
 	next := atomic.AddUint32(&q.raw.Tail, 1)
 	head := atomic.LoadUint32(&q.raw.Head)
 	// A consumer may already have claimed our ticket (head >= next, making
@@ -72,14 +74,24 @@ func (q *dispatchQueue) push(cid uint32, dead *atomic.Bool, liveThreads, awakeCo
 	v := (uint64(idx) << hosted.RingIndexShift) | uint64(cid)
 	atomic.StoreUint64(slot, v)
 
+	live := int32(1)
+	if liveThreads != nil {
+		live = liveThreads.Load()
+	}
 	if sleeping := atomic.LoadUint32(&q.raw.SleepingThreads); sleeping > 0 {
+		// Load awakeContexts after publishing the slot and reading SleepingThreads
+		// so a concurrent context waking up observes at least one pusher seeing both.
+		awake := int32(1)
+		if awakeContexts != nil {
+			awake = max(1, int32(awakeContexts.Load()))
+		}
 		// Wake a sleeping executor thread only when fewer executor threads are
 		// currently awake than runnable guest contexts (or none are awake).
 		// Any already-awake thread checks !is_empty_seqcst() before sleeping,
 		// so skipping redundant futexWake avoids waking extra threads to contend
 		// with Sentry on ping-pong workloads.
-		active := liveThreads - int32(sleeping)
-		if active <= 0 || active < awakeContexts {
+		active := live - int32(sleeping)
+		if active <= 0 || active < awake {
 			atomic.AddUint32(&q.raw.WakeSeq, 1)
 			futexWake(&q.raw.WakeSeq, 1)
 		}

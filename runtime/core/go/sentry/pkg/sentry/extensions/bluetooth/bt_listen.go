@@ -52,6 +52,11 @@ func (s *btSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 		s.stack.closeListener(listenerID)
 		return syserr.ErrBadFD
 	}
+	if s.listening {
+		s.mu.Unlock()
+		s.stack.closeListener(listenerID)
+		return nil
+	}
 	if s.protocol == linux.BTPROTO_L2CAP && assignedPSM != 0 {
 		s.localL2.PSM = assignedPSM
 	}
@@ -60,6 +65,12 @@ func (s *btSocket) Listen(_ *kernel.Task, _ int) *syserr.Error {
 	s.mu.Unlock()
 
 	s.stack.registerListener(listenerID, s)
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		s.stack.unregisterListener(listenerID)
+	}
 	return nil
 }
 

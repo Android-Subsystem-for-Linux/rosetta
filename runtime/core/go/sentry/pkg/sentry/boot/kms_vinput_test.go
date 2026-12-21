@@ -137,6 +137,33 @@ func (s *mockKmsServer) serveConn(fd int) {
 			binary.LittleEndian.PutUint32(resp[4:8], reqID)
 			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 			s.commits <- commitID
+		case 7: // ATTACH_AHB_PRODUCER
+			var resp [16 + 8]byte
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			binary.LittleEndian.PutUint32(resp[12:16], 8)
+			binary.LittleEndian.PutUint64(resp[16:24], 77)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+		case 8: // IMPORT_EXTERNAL_AHB
+			if n < 16+48 {
+				return
+			}
+			bufID := binary.LittleEndian.Uint64(buf[16+16 : 16+24])
+			cbHandle := binary.LittleEndian.Uint32(buf[16+44 : 16+48])
+			if cbHandle == 0 {
+				cbHandle = 0xC0000000 + uint32(bufID)
+			}
+			var resp [16 + 8]byte
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			binary.LittleEndian.PutUint32(resp[12:16], 8)
+			binary.LittleEndian.PutUint32(resp[16:20], cbHandle)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
+		case 9: // RELEASE_EXTERNAL_AHB
+			var resp [16]byte
+			binary.LittleEndian.PutUint32(resp[0:4], op)
+			binary.LittleEndian.PutUint32(resp[4:8], reqID)
+			_ = unix.Sendmsg(fd, resp[:], nil, nil, 0)
 		}
 	}
 }
@@ -237,7 +264,7 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		}
 	}
 	modes, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes")
-	if err != nil || modes != "1080x2400\n" {
+	if err != nil || modes != "1080x2400\n2400x1080\n" {
 		t.Fatalf("initial sysfs modes = %q, err=%v", modes, err)
 	}
 	udevKbd, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/run/udev/data/c13:65")
@@ -275,12 +302,12 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	}
 	primaryPlaneID := binary.LittleEndian.Uint32(buf[512:516])
 
-	// GETCONNECTOR -> 1 mode (1080x2400) and valid 128-byte EDID blob.
+	// GETCONNECTOR -> 2 modes (1080x2400 + rotated 2400x1080) and valid 128-byte EDID blob.
 	clear(buf[argOff : argOff+80])
 	binary.LittleEndian.PutUint64(buf[argOff+8:argOff+16], uint64(testAddr(1024)))  // modes_ptr
 	binary.LittleEndian.PutUint64(buf[argOff+16:argOff+24], uint64(testAddr(1536))) // props_ptr
 	binary.LittleEndian.PutUint64(buf[argOff+24:argOff+32], uint64(testAddr(2048))) // prop_values_ptr
-	binary.LittleEndian.PutUint32(buf[argOff+32:argOff+36], 1)                      // count_modes
+	binary.LittleEndian.PutUint32(buf[argOff+32:argOff+36], 2)                      // count_modes
 	binary.LittleEndian.PutUint32(buf[argOff+36:argOff+40], 16)                     // count_props
 	binary.LittleEndian.PutUint32(buf[argOff+48:argOff+52], 31)                     // connector_id
 	invokeIoctl(t, task, cardFD, mem, testIocModeGetConnector, testAddr(argOff))
@@ -437,14 +464,14 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	kmsSrv.sendHotplug(t, 2400, 1080)
 	for time.Now().Before(deadline) {
 		m, _ := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes")
-		if m == "2400x1080\n" {
+		if m == "2400x1080\n1080x2400\n" {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	modes, _ = readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes")
-	if modes != "2400x1080\n" {
-		t.Fatalf("post-hotplug sysfs modes = %q, want 2400x1080", modes)
+	if modes != "2400x1080\n1080x2400\n" {
+		t.Fatalf("post-hotplug sysfs modes = %q, want 2400x1080\\n1080x2400\\n", modes)
 	}
 
 	// 5. Verify vinput /dev/input/event0..3 + real SYSFS_MAGIC + host packet injection.
@@ -456,7 +483,10 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		}
 	}
 	sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{
-		Root: root, Start: root, Path: fspath.Parse("/sys/devices/virtual/input/input0/event0"),
+		Root:               root,
+		Start:              root,
+		Path:               fspath.Parse("/sys/devices/virtual/input/input0/event0"),
+		FollowFinalSymlink: true,
 	})
 	if err != nil || sfs.Type != linux.SYSFS_MAGIC {
 		t.Fatalf("vinput StatFS = %#x, %v; want SYSFS_MAGIC", sfs.Type, err)

@@ -147,3 +147,88 @@ func TestEnsureVirtualSysfsDirMergesExisting(t *testing.T) {
 		t.Fatalf("unexpected bus symlink %q", got)
 	}
 }
+
+func TestSeqpacketClientRejectsTruncatedMessages(t *testing.T) {
+	t.Run("MSG_TRUNC", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		clientFD, serverFD := fds[0], fds[1]
+		defer func() { _ = unix.Close(serverFD) }()
+
+		msgCalled := false
+		c := NewSeqpacketClient(clientFD, SeqpacketConfig{
+			MaxRecvSize: 16,
+			MaxRecvFDs:  1,
+			OnMessage: func(_ *SeqpacketClient, _ []byte, rxFDs []int) {
+				msgCalled = true
+				CloseFDs(rxFDs)
+			},
+		})
+		defer c.Close()
+
+		go func() {
+			var req [8]byte
+			_, _, _, _, _ = unix.Recvmsg(serverFD, req[:], nil, 0)
+			oversized := make([]byte, 64)
+			_ = SendMsgRights(serverFD, oversized, unix.MSG_NOSIGNAL)
+		}()
+
+		var req [8]byte
+		if _, err := c.Call(req[:], 0); !errors.Is(err, linuxerr.EPIPE) {
+			t.Fatalf("Call on MSG_TRUNC err = %v, want EPIPE", err)
+		}
+		if msgCalled {
+			t.Fatal("OnMessage was invoked for a truncated packet")
+		}
+	})
+
+	t.Run("MSG_CTRUNC", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		clientFD, serverFD := fds[0], fds[1]
+		defer func() { _ = unix.Close(serverFD) }()
+
+		msgCalled := false
+		c := NewSeqpacketClient(clientFD, SeqpacketConfig{
+			MaxRecvSize: 64,
+			MaxRecvFDs:  1,
+			OnMessage: func(_ *SeqpacketClient, _ []byte, rxFDs []int) {
+				msgCalled = true
+				CloseFDs(rxFDs)
+			},
+		})
+		defer c.Close()
+
+		go func() {
+			var req [8]byte
+			_, _, _, _, _ = unix.Recvmsg(serverFD, req[:], nil, 0)
+			// CmsgSpace(4) is 24 bytes on 64-bit Linux (16B hdr + 8B aligned payload = 2 FDs),
+			// so send 4 FDs to guarantee MSG_CTRUNC across 32/64-bit platforms.
+			var efds [4]int
+			for i := range efds {
+				fd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+				if err != nil {
+					for j := range i {
+						_ = unix.Close(efds[j])
+					}
+					return
+				}
+				efds[i] = fd
+			}
+			_ = SendMsgRights(serverFD, []byte{1, 0, 0, 0, 9, 9}, unix.MSG_NOSIGNAL, efds[:]...)
+			CloseFDs(efds[:])
+		}()
+
+		var req [8]byte
+		if _, err := c.Call(req[:], 0); !errors.Is(err, linuxerr.EPIPE) {
+			t.Fatalf("Call on MSG_CTRUNC err = %v, want EPIPE", err)
+		}
+		if msgCalled {
+			t.Fatal("OnMessage was invoked for a control-truncated packet")
+		}
+	})
+}

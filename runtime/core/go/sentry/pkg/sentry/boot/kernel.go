@@ -131,6 +131,7 @@ type Runtime struct {
 	staged          bool
 	restored        bool
 	paused          bool
+	checkpointing   bool
 	virtgpuDev      *virtgpu.Device
 	vinputHub       *vinput.Hub
 	vtpmDev         *vtpm.Device
@@ -475,7 +476,55 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 			return nil, err
 		}
 	}
+	r.wireAddressSpaceDeath(plat)
 	return r, nil
+}
+
+type addressSpaceDeathNotifier interface {
+	SetAddressSpaceDiedCallback(func(platform.AddressSpace))
+}
+
+func (r *Runtime) wireAddressSpaceDeath(plat platform.Platform) {
+	if notifier, ok := plat.(addressSpaceDeathNotifier); ok {
+		notifier.SetAddressSpaceDiedCallback(r.killTasksOnDeadAddressSpace)
+	}
+}
+
+func (r *Runtime) clearAddressSpaceDeath() {
+	if r.Kernel == nil {
+		return
+	}
+	if notifier, ok := r.Kernel.Platform.(addressSpaceDeathNotifier); ok {
+		notifier.SetAddressSpaceDiedCallback(nil)
+	}
+}
+
+// killTasksOnDeadAddressSpace sends a forced SIGKILL to every ThreadGroup whose
+// active MemoryManager uses deadAS, waking tasks blocked inside kernel syscalls
+// when their hosted executor dies unexpectedly. Must not acquire Kernel.extMu
+// (NewAddressSpace may dispose an idle dead executor while Kernel.extMu is held).
+func (r *Runtime) killTasksOnDeadAddressSpace(deadAS platform.AddressSpace) {
+	if deadAS == nil || r.closed.Load() || r.Kernel == nil {
+		return
+	}
+	var targets []*kernel.ThreadGroup
+	for _, tg := range r.Kernel.TaskSet().Root.ThreadGroups() {
+		matched := false
+		tg.ForEachTask(func(t *kernel.Task) bool {
+			t.WithMuLocked(func(task *kernel.Task) {
+				if taskMM := task.MemoryManager(); taskMM != nil && taskMM.AddressSpace() == deadAS {
+					matched = true
+				}
+			})
+			return !matched
+		})
+		if matched {
+			targets = append(targets, tg)
+		}
+	}
+	for _, tg := range targets {
+		_ = tg.SendForcedSignal(&linux.SignalInfo{Signo: int32(linux.SIGKILL)})
+	}
 }
 
 // Close 先终止全部 task 并等待退出,再释放内核和导入的文件引用。
@@ -487,6 +536,7 @@ func (r *Runtime) Close() {
 	r.closeMu.Lock()
 	defer r.closeMu.Unlock()
 	if r.closed.CompareAndSwap(false, true) {
+		r.clearAddressSpaceDeath()
 		// 等待在途 Stage/Start/Exec/Signal 完成。closed 阻止后来的
 		// 控制调用访问释放中的 Kernel,但不持 r.mu 等待 task 退出,
 		// 让 Runtime.Wait 可以及时收取终态。

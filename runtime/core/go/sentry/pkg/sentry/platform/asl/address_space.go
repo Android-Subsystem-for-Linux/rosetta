@@ -76,6 +76,7 @@ type AddressSpace struct {
 	dead        atomic.Bool
 	deadOnce    sync.Once
 	disposeOnce sync.Once
+	disposeErr  error
 	done        chan struct{}
 	mappingMu   sync.Mutex
 
@@ -351,6 +352,9 @@ func (as *AddressSpace) interruptThread(threadID uint32) error {
 func (as *AddressSpace) watch() {
 	<-as.attachment.Done()
 	as.markDead()
+	if cb := as.platform.addressSpaceDiedCallback(); cb != nil && executorPhase(as.phase.Load()) != executorRetiring {
+		cb(as)
+	}
 	close(as.done)
 }
 
@@ -569,7 +573,7 @@ func (as *AddressSpace) Release() {
 
 func (as *AddressSpace) releaseToPool() {
 	if as.attachment == nil {
-		as.dispose()
+		as.platform.pool.dispose(as)
 		return
 	}
 	as.mappingMu.Lock()
@@ -584,7 +588,7 @@ func (as *AddressSpace) releaseToPool() {
 	as.platform.pool.enqueueRetire(as)
 }
 
-func (as *AddressSpace) dispose() {
+func (as *AddressSpace) dispose() error {
 	as.disposeOnce.Do(func() {
 		as.phase.Store(uint32(executorRetiring))
 		defer func() {
@@ -594,7 +598,10 @@ func (as *AddressSpace) dispose() {
 		}()
 		if as.attachment != nil {
 			if err := as.attachment.Close(); err != nil {
-				panic(fmt.Sprintf("asl: executor death was not confirmed; shared memory cannot be reclaimed: %v", err))
+				// Return before munmapping protocolBuf or DecRef'ing protocolRange so
+				// unconfirmed shared allocations are never reclaimed or reused.
+				as.disposeErr = fmt.Errorf("asl: executor death was not confirmed; shared memory cannot be reclaimed: %w", err)
+				return
 			}
 			<-as.done
 			<-as.reclaimDone
@@ -611,6 +618,7 @@ func (as *AddressSpace) dispose() {
 			as.protocolRange = memmap.FileRange{}
 		}
 	})
+	return as.disposeErr
 }
 
 // PreFork implements platform.AddressSpace.PreFork.

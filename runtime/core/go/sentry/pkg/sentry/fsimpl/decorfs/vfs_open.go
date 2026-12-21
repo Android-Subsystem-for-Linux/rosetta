@@ -108,10 +108,11 @@ afterTrailingSymlink:
 		switch {
 		case landlockDenied:
 			// Landlock denies creating the file, but the file may exist on
-			// the host although the lookup above did not find it. Look it up
-			// again: if it exists, open it as an existing file, which needs no
-			// LANDLOCK_ACCESS_FS_MAKE_REG.
-			child, _, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, false /* mayFollowSymlinks */, &ds)
+			// the host although the lookup above did not find it. Clear any
+			// cached negative entry and look it up again: if it exists, open it
+			// as an existing file, which needs no LANDLOCK_ACCESS_FS_MAKE_REG.
+			parent.clearNegativeChild(rp.Component())
+			child, followedSymlink, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, true /* mayFollowSymlinks */, &ds)
 			parent.opMu.Unlock()
 			if linuxerr.Equals(linuxerr.ENOENT, err) {
 				return nil, createErr
@@ -128,10 +129,21 @@ afterTrailingSymlink:
 				return nil, linuxerr.EEXIST
 			}
 
-			// Step to the file again. Since we still hold opMu for
-			// writing, there can't be a race here.
-			child, _, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, false /* mayFollowSymlinks */, &ds)
+			// Evict any cached negative entry and step to the existing file.
+			// Since we still hold opMu for writing, there can't be a race here.
+			parent.clearNegativeChild(rp.Component())
+			child, followedSymlink, err = fs.stepLocked(ctx, resolvingPathFull(rp), parent, true /* mayFollowSymlinks */, &ds)
 			parent.opMu.Unlock()
+		}
+		if followedSymlink {
+			if mustCreate {
+				return nil, linuxerr.EEXIST
+			}
+			if err != nil {
+				return nil, err
+			}
+			start = parent
+			goto afterTrailingSymlink
 		}
 	}
 	if err != nil {
@@ -154,6 +166,16 @@ afterTrailingSymlink:
 	// child is intentionally not added to ds (which would remove it from the
 	// cache) because doing so regresses performance in practice.
 	return child.open(ctx, rp, &opts)
+}
+
+// clearNegativeChild removes a cached negative dentry for name, if present.
+// Precondition: d.opMu is locked for writing.
+func (d *dentry) clearNegativeChild(name string) {
+	d.childrenMu.Lock()
+	if child, ok := d.children[name]; ok && child == nil {
+		d.removeChildEntryLocked(name)
+	}
+	d.childrenMu.Unlock()
 }
 
 // Used to log a rejected fifo open, once.

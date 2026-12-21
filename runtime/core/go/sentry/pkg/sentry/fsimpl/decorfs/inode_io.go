@@ -94,7 +94,7 @@ func (d *dentry) ensureSharedHandle(ctx context.Context, read, write, trunc bool
 		return err
 	}
 	var closing [2]int32
-	invalidate, closeFDs, err := i.installSharedHandleLocked(h, readable, writable, closing[:0])
+	invalidate, upgradeFromCache, closeFDs, err := i.installSharedHandleLocked(h, readable, writable, closing[:0])
 	if err != nil {
 		ctx.Warningf("decorfs: install FD %d with read FD %d (read=%t write=%t): %v", h.fd, i.readFD.RacyLoad(), readable, writable, err)
 		h.close(ctx)
@@ -102,15 +102,55 @@ func (d *dentry) ensureSharedHandle(ctx context.Context, read, write, trunc bool
 		return err
 	}
 	i.handleMu.Unlock()
+	defer func() {
+		for _, fd := range closeFDs {
+			_ = unix.Close(int(fd))
+		}
+	}()
 	// Mapping invalidation precedes handleMu in the lock order.
-	if invalidate {
+	if upgradeFromCache {
+		if err := i.upgradeMmapFromCache(ctx); err != nil {
+			return err
+		}
+	} else if invalidate {
 		i.mapsMu.Lock()
 		i.mappings.InvalidateAll(memmap.InvalidateOpts{})
 		i.mapsMu.Unlock()
 	}
-	for _, fd := range closeFDs {
-		_ = unix.Close(int(fd))
+	return nil
+}
+
+// upgradeMmapFromCache transitions an inode from sentry page-cache mappings
+// (mmapFD == -1) back to direct host FD mappings after readFD and writeFD are
+// unified: it invalidates active fs.mf translations, flushes dirty cached pages
+// to the host file, drops fs.mf cache allocations, and publishes mmapFD under
+// mapsMu -> handleMu -> dataMu.
+func (i *inode) upgradeMmapFromCache(ctx context.Context) error {
+	i.mapsMu.Lock()
+	defer i.mapsMu.Unlock()
+	i.handleMu.Lock()
+	defer i.handleMu.Unlock()
+	i.mappings.InvalidateAll(memmap.InvalidateOpts{})
+	fd := i.readFD.RacyLoad()
+	if fd < 0 || fd != i.writeFD.RacyLoad() || i.mmapFD.RacyLoad() >= 0 {
+		return nil
 	}
+	i.dataMu.Lock()
+	var syncErr error
+	if !i.cache.IsEmpty() {
+		h := i.writeHandle()
+		syncErr = fsutil.SyncDirtyAll(ctx, &i.cache, &i.dirty, i.size.Load(), i.fs.mf, h.writeFromBlocksAt)
+		if syncErr == nil {
+			i.cache.DropAll(i.fs.mf)
+			i.dirty.RemoveAllAndAccount()
+		}
+	}
+	i.dataMu.Unlock()
+	if syncErr != nil {
+		return syncErr
+	}
+	i.mmapFD.Store(fd)
+	i.mmapFile.SetFD(int(fd))
 	return nil
 }
 
@@ -135,15 +175,17 @@ func (d *dentry) openSharedHandleLocked(ctx context.Context, read, write, trunc 
 // installSharedHandleLocked consumes h on success. At most two descriptors
 // become redundant: h after dup3 and the old separate write descriptor.
 // Precondition: i.handleMu is locked.
-func (i *inode) installSharedHandleLocked(h handle, read, write bool, closing []int32) (bool, []int32, error) {
+func (i *inode) installSharedHandleLocked(h handle, read, write bool, closing []int32) (invalidate, upgradeFromCache bool, closeFDs []int32, err error) {
 	if read && write && (i.readFD.RacyLoad() < 0 || i.writeFD.RacyLoad() < 0 || i.readFD.RacyLoad() != i.writeFD.RacyLoad()) {
-		if i.readFD.RacyLoad() >= 0 {
+		prevReadFD := i.readFD.RacyLoad()
+		prevMmapFD := i.mmapFD.RacyLoad()
+		if prevReadFD >= 0 {
 			// Keep the descriptor number used by existing host mappings.
-			if err := unix.Dup3(int(h.fd), int(i.readFD.RacyLoad()), unix.O_CLOEXEC); err != nil {
-				return false, closing, err
+			if err := unix.Dup3(int(h.fd), int(prevReadFD), unix.O_CLOEXEC); err != nil {
+				return false, false, closing, err
 			}
 			closing = append(closing, h.fd)
-			h.fd = i.readFD.RacyLoad()
+			h.fd = prevReadFD
 		} else {
 			i.readFD.Store(h.fd)
 		}
@@ -153,31 +195,36 @@ func (i *inode) installSharedHandleLocked(h handle, read, write bool, closing []
 			}
 			i.writeFD.Store(h.fd)
 		}
-		if i.mmapFD.RacyLoad() < 0 {
+		if prevMmapFD < 0 {
+			if prevReadFD >= 0 {
+				// Defer setting mmapFD until mapsMu -> handleMu invalidates
+				// fs.mf translations and flushes/drops cached pages.
+				return false, true, closing, nil
+			}
 			i.mmapFD.Store(h.fd)
 			i.mmapFile.SetFD(int(h.fd))
 		}
-		return false, closing, nil
+		return false, false, closing, nil
 	}
 	if read && i.readFD.RacyLoad() < 0 {
 		i.readFD.Store(h.fd)
 		if i.writeFD.RacyLoad() < 0 {
 			i.mmapFD.Store(h.fd)
 			i.mmapFile.SetFD(int(h.fd))
-			return false, closing, nil
+			return false, false, closing, nil
 		}
 		i.mmapFD.Store(-1)
-		return true, closing, nil
+		return true, false, closing, nil
 	}
 	if write && i.writeFD.RacyLoad() < 0 {
 		i.writeFD.Store(h.fd)
 		if i.readFD.RacyLoad() >= 0 {
 			i.mmapFD.Store(-1)
-			return true, closing, nil
+			return true, false, closing, nil
 		}
-		return false, closing, nil
+		return false, false, closing, nil
 	}
-	return false, append(closing, h.fd), nil
+	return false, false, append(closing, h.fd), nil
 }
 
 func (d *dentry) syncHostFile(ctx context.Context, dataOnly bool) error {

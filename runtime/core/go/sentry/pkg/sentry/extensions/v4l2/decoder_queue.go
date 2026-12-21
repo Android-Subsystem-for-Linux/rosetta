@@ -42,10 +42,15 @@ func (v *videoFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarch
 		return hostdev.CopyOutStruct(ctx, io, addr, buf[:], len(buf))
 	}
 	if isCaptureType(bufType) {
-		if v.streamingCap {
-			return linuxerr.EBUSY
+		for {
+			if v.streamingCap {
+				return linuxerr.EBUSY
+			}
+			if len(v.capSlots) == 0 {
+				break
+			}
+			v.freeCaptureSlotsLocked(ctx)
 		}
-		v.freeCaptureSlotsLocked(ctx)
 		if count > 0 {
 			if err := v.allocCaptureSlotsLocked(count); err != nil {
 				return err
@@ -69,18 +74,36 @@ func (v *videoFD) freeOutputSlotsLocked(ctx context.Context) {
 }
 
 func (v *videoFD) freeCaptureSlotsLocked(ctx context.Context) {
-	for _, s := range v.capSlots {
-		if s.frameHandle != 0 && v.client != nil {
-			v.client.releaseCapture(s.index)
+	oldSlots := v.capSlots
+	client := v.client
+	var toRelease []uint32
+	for _, s := range oldSlots {
+		if s.frameHandle != 0 && client != nil {
+			toRelease = append(toRelease, s.index)
 		}
 		s.closeHostFDs()
-		if s.obj != nil {
-			s.obj.DecRef(ctx)
-		}
 	}
 	v.capSlots = nil
 	v.doneCapture = nil
 	v.captureMapped = false
+	if len(toRelease) > 0 {
+		v.mu.Unlock()
+		for _, idx := range toRelease {
+			client.releaseCapture(idx)
+		}
+		for _, s := range oldSlots {
+			if s.obj != nil {
+				s.obj.DecRef(ctx)
+			}
+		}
+		v.mu.Lock()
+		return
+	}
+	for _, s := range oldSlots {
+		if s.obj != nil {
+			s.obj.DecRef(ctx)
+		}
+	}
 }
 
 func (v *videoFD) allocOutputSlotsLocked(count uint32) error {
@@ -213,16 +236,20 @@ func (v *videoFD) qbufOutputLocked(
 	s.done = false
 	s.sentHost = false
 	s.bytesUsed = bytesUsed
+	s.dataOffset = dataOffset
 	s.ptsUs = ptsUs
 	s.flags = 0
 	if inFlags&v4l2BufFlagKeyframe != 0 {
 		s.flags |= videoInputFlagKeyframe
 	}
-	s.sequence = v.outSeq
+	seq := v.outSeq
+	s.sequence = seq
 	v.outSeq++
 	if v.streamingOutput && v.decoderCreated {
 		if err := v.sendOutputToHostLocked(ctx, s, dataOffset); err != nil {
-			s.queued = false
+			if s.sequence == seq {
+				s.queued = false
+			}
 			return err
 		}
 	}
@@ -267,13 +294,14 @@ func (v *videoFD) sendOutputToHostLocked(ctx context.Context, s *outputSlot, dat
 	obj.IncRef()
 	fd := obj.Backing.FD()
 	client := v.client
+	seq := s.sequence
 	idx, length, flags, ptsUs := s.index, s.bytesUsed, s.flags, s.ptsUs
 	s.sentHost = true
 	v.mu.Unlock()
 	err := client.queueInput(idx, dataOffset, length, flags, ptsUs, fd)
 	obj.DecRef(ctx)
 	v.mu.Lock()
-	if err != nil {
+	if err != nil && s.sequence == seq {
 		s.sentHost = false
 	}
 	return err
@@ -424,7 +452,7 @@ func (v *videoFD) ioctlStreamOn(ctx context.Context, io usermem.IO, addr hostarc
 		v.streamingOutput = true
 		for i := 0; v.streamingOutput && i < len(v.outSlots); i++ {
 			if s := v.outSlots[i]; s.queued && !s.sentHost {
-				if err := v.sendOutputToHostLocked(ctx, s, 0); err != nil {
+				if err := v.sendOutputToHostLocked(ctx, s, s.dataOffset); err != nil {
 					v.streamingOutput = false
 					return err
 				}

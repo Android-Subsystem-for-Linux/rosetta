@@ -130,11 +130,16 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 	rw := getDentryReadWriter(ctx, d, offset)
 	defer putDentryReadWriter(rw)
 	n, err := src.CopyInTo(ctx, rw)
+	if n > 0 {
+		if finishErr := fd.finishWrite(ctx, flags, offset, n); finishErr != nil {
+			if err == nil {
+				return 0, offset, finishErr
+			}
+			ctx.Warningf("decorfs: finishWrite after partial write (%d bytes, %v): %v", n, err, finishErr)
+		}
+	}
 	if err != nil {
 		return n, offset + n, err
-	}
-	if err := fd.finishWrite(ctx, flags, offset, n); err != nil {
-		return 0, offset, err
 	}
 	return n, offset + n, nil
 }
@@ -151,6 +156,13 @@ func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, 
 		// Notify any Exclusive mount aliasing this host inode that size/mtime changed.
 		d.inode.host.file.BumpAttr()
 	}
+	if mode := d.inode.mode.Load(); vfs.ClearSUIDAndSGID(mode) != mode {
+		actual, err := d.inode.host.file.ClearModePrivileges()
+		if err != nil {
+			return err
+		}
+		d.inode.mode.Store(actual)
+	}
 	if flags&(linux.O_DSYNC|linux.O_SYNC) != 0 {
 		if err := d.writeback(ctx, offset, length); err != nil {
 			return err
@@ -158,13 +170,6 @@ func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, 
 		if err := d.syncHostFile(ctx, flags&linux.O_SYNC != linux.O_SYNC); err != nil {
 			return err
 		}
-	}
-	if mode := d.inode.mode.Load(); vfs.ClearSUIDAndSGID(mode) != mode {
-		actual, err := d.inode.host.file.ClearModePrivileges()
-		if err != nil {
-			return err
-		}
-		d.inode.mode.Store(actual)
 	}
 	return nil
 }

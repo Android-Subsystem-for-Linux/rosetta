@@ -274,11 +274,11 @@ func (*stubGpuExportDmaBuf) Stat(context.Context, vfs.StatOptions) (linux.Statx,
 }
 func (*stubGpuExportDmaBuf) SetStat(context.Context, vfs.SetStatOptions) error { return nil }
 func (g *stubGpuExportDmaBuf) ProducerKey() string                             { return "display:/tmp/kms" }
-func (g *stubGpuExportDmaBuf) CPUMemfdBacking() (int, uint64, bool) {
+func (g *stubGpuExportDmaBuf) CPUMemfdBacking() (int, uint64, func(), bool) {
 	if g.cpuFD >= 0 {
-		return g.cpuFD, g.cpuSize, true
+		return g.cpuFD, g.cpuSize, nil, true
 	}
-	return -1, 0, false
+	return -1, 0, nil, false
 }
 func (*stubGpuExportDmaBuf) SnapshotImplicitWriteFenceFD() (int, error) {
 	return unix.Eventfd(1, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
@@ -361,4 +361,27 @@ func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
 		t.Fatalf("dumb memfd wire: kind=%d fds=%d, want MEMFD/1", srv.lastInputKind, srv.lastInputFDs)
 	}
 	srv.mu.Unlock()
+}
+
+func TestEncoderQBufOutputPlane1BoundsCheck(t *testing.T) {
+	dev := NewEncoderDevice("", nil, nil)
+	e := newEncoderFD(dev)
+	e.outMemory = v4l2MemoryMmap
+	e.outSlots = []*encOutputSlot{{
+		index:        0,
+		memory:       v4l2MemoryMmap,
+		length:       8192,
+		uvMmapOffset: 4096,
+	}}
+	buf := make([]byte, sizeBuffer)
+	mem := &usermem.BytesIO{Bytes: make([]byte, 256)}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	planes := []bufferPlaneData{
+		{bytesUsed: 4096, dataOffset: 0},
+		{bytesUsed: 4097, dataOffset: 0}, // exceeds s.length - s.uvMmapOffset (4096)
+	}
+	if err := e.qbufOutputLocked(nil, mem, 0, buf, v4l2BufTypeVideoOutputMplane, v4l2MemoryMmap, 0, planes, 0); !linuxerr.Equals(linuxerr.EINVAL, err) {
+		t.Fatalf("plane-1 overflow qbufOutputLocked err = %v, want EINVAL", err)
+	}
 }

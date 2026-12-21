@@ -5,6 +5,7 @@ package boot
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -331,7 +332,12 @@ func TestVirtGPURenderNodeAndSyncLifecycle(t *testing.T) {
 		"/sys/dev/char/226:128",
 		"/sys/devices/platform/virtio_gpu/drm/card0/card0-DSI-1/modes",
 	} {
-		sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(sysPath)})
+		sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{
+			Root:               root,
+			Start:              root,
+			Path:               fspath.Parse(sysPath),
+			FollowFinalSymlink: true,
+		})
 		if err != nil || sfs.Type != linux.SYSFS_MAGIC {
 			t.Fatalf("StatFSAt(%s) = %#x, %v; want SYSFS_MAGIC (%#x)", sysPath, sfs.Type, err, uint64(linux.SYSFS_MAGIC))
 		}
@@ -659,7 +665,7 @@ func readGuestTextFile(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds
 	defer fd.DecRef(ctx)
 	var out [256]byte
 	n, err := fd.Read(ctx, usermem.BytesIOSequence(out[:]), vfs.ReadOptions{})
-	if err != nil {
+	if err != nil && err != io.EOF {
 		return "", err
 	}
 	return string(out[:n]), nil
