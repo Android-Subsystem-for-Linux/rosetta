@@ -1,18 +1,15 @@
 package com.github.asl.devtools
 
-import android.content.ContentProvider
-import android.content.ContentValues
 import android.content.Context
-import android.content.pm.ProviderInfo
-import android.database.Cursor
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Binder
-import android.os.Bundle
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import com.github.asl.foundation.io.openPipe
+import com.github.asl.foundation.os.BaseContentProvider
+import com.github.asl.foundation.split.ApkServiceLoader
 import com.google.protobuf.Empty
 import io.grpc.Status
 import java.io.ByteArrayInputStream
@@ -35,79 +32,21 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
- * CLI bootstrap, host binary download, and shared Boss binding entry in `:boss` (so
- * active CLI sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains
- * strictly decoupled over public Binder RPC. All read paths hand out pipes so compressed APK assets
- * and attach results travel the same way.
+ * CLI bootstrap, host binary download, and shared Boss binding entry in `:boss` (so active CLI
+ * sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains strictly
+ * decoupled over public Binder RPC and `ProcessEndpoints`. All read paths hand out pipes so APK
+ * assets and attach results travel the same way.
  */
-class DevToolsProvider : ContentProvider() {
+class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下载与帮助") {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
-    private val extensions = DevToolsExtensionRegistry()
-    private val providerToken = Binder()
     private lateinit var application: Context
     private lateinit var connector: BossConnector
-
-    @Volatile
-    private var published = false
-
-    override fun attachInfo(context: Context?, info: ProviderInfo?) {
-        published = !info?.authority.isNullOrBlank()
-        super.attachInfo(context, info)
-    }
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
         connector = BossConnector(application, scope)
-        if (published) {
-            scope.launch {
-                runCatching {
-                    application.contentResolver.notifyChange(registryUri(application), null)
-                }.onFailure { error ->
-                    Log.w(TAG, "通知 DevTools 扩展注册表就绪失败", error)
-                }
-            }
-        }
         return true
-    }
-
-    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        val caller = Binder.getCallingUid()
-        if (caller != Process.myUid()) {
-            throw SecurityException("DevTools 扩展注册仅限同 UID 进程: $caller")
-        }
-        return when (method) {
-            METHOD_REGISTER -> {
-                val pointId = requirePointId(method, arg)
-                val binder = requireBinder(method, pointId, extras)
-                check(scope.isActive) { "Provider 已关闭" }
-                extensions.register(pointId, binder)
-                Bundle(1).apply { putBinder(EXTRA_PROVIDER, providerToken) }
-            }
-
-            METHOD_UNREGISTER -> {
-                val pointId = requirePointId(method, arg)
-                val binder = requireBinder(method, pointId, extras)
-                extensions.unregister(pointId, binder)
-                Bundle.EMPTY
-            }
-
-            else -> throw UnsupportedOperationException("未知 DevToolsProvider call 方法: $method")
-        }
-    }
-
-    fun <T : Any> findExtension(point: DevToolsExtensionPoint<T>): T? = extensions.find(point)
-
-    private fun requirePointId(method: String, arg: String?): String =
-        requireNotNull(arg?.takeIf(String::isNotBlank)) {
-            "DevTools call($method) 缺少扩展点 id"
-        }
-
-    private fun requireBinder(method: String, pointId: String, extras: Bundle?): IBinder {
-        val payload = requireNotNull(extras) { "DevTools call($method) 缺少参数 Bundle: $pointId" }
-        return requireNotNull(payload.getBinder(EXTRA_BINDER)) {
-            "DevTools call($method) 缺少扩展 Binder: $pointId"
-        }
     }
 
     // Synchronous Provider boundary; validate Binder identity before entering the process scope.
@@ -150,8 +89,8 @@ class DevToolsProvider : ContentProvider() {
         return openPipe(scope, ByteArrayInputStream(result.toByteArray()))
     }
 
-    // The Fat APE host binary stays compressed in the APK, so it is read as a stream and
-    // written into a fresh pipe: no cache, no shared offset, one open per download.
+    // The Fat APE host binary is streamed through a fresh pipe per download (refreshing
+    // AssetManager on miss in case split_devtools was installed after :boss started).
     private fun hostBinary(uri: Uri): ParcelFileDescriptor {
         val segments = uri.pathSegments
         require(
@@ -165,21 +104,36 @@ class DevToolsProvider : ContentProvider() {
         val asset = try {
             application.assets.open(path)
         } catch (error: FileNotFoundException) {
-            throw FileNotFoundException("APK 缺少 $path: ${error.message}")
-                .apply { initCause(error) }
+            val refreshed = ApkServiceLoader.freshPackageContext(application)
+            if (refreshed === application) {
+                throw FileNotFoundException("APK 缺少 $path: ${error.message}")
+                    .apply { initCause(error) }
+            }
+            try {
+                refreshed.assets.open(path)
+            } catch (retryError: FileNotFoundException) {
+                throw FileNotFoundException("APK 缺少 $path: ${retryError.message}")
+                    .apply { initCause(retryError) }
+            }
         }
         return openPipe(scope, asset)
     }
 
     // The adb surface is also read by people, not only by devtools: `/help` repeats the paths
     // the dispatch above accepts, so a shell caller can use them without the binary in hand. Its
-    // text is a string resource, so it follows the device locale like the rest of the app.
+    // text is a string resource in split_devtools, following the device locale natively.
     private fun help(uri: Uri): ParcelFileDescriptor {
         require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
             "非法帮助路径: ${uri.path}"
         }
         val authority = authority(application)
-        val text = application.getString(R.string.devtools_provider_help, authority)
+        val text = try {
+            application.getString(R.string.devtools_provider_help, authority)
+        } catch (error: Resources.NotFoundException) {
+            val refreshed = ApkServiceLoader.freshPackageContext(application)
+            if (refreshed === application) throw error
+            refreshed.getString(R.string.devtools_provider_help, authority)
+        }
         return openPipe(scope, text.toByteArray().inputStream())
     }
 
@@ -203,7 +157,7 @@ class DevToolsProvider : ContentProvider() {
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = DevToolsSession(connector, extensions, port, token)
+                val session = DevToolsSession(application, connector, port, token)
                 try {
                     session.run(remaining)
                     return
@@ -225,47 +179,12 @@ class DevToolsProvider : ContentProvider() {
 
     override fun shutdown() {
         scope.cancel("Provider 已关闭")
-        extensions.close()
         if (::connector.isInitialized) connector.close()
         super.shutdown()
     }
 
-    override fun query(
-        uri: Uri,
-        projection: Array<out String>?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-        sortOrder: String?,
-    ): Cursor = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
-
-    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
-
-    override fun insert(uri: Uri, values: ContentValues?): Uri =
-        throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
-
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
-        throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
-
-    override fun update(
-        uri: Uri,
-        values: ContentValues?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-    ): Int = throw UnsupportedOperationException("仅支持接入回执、宿主下载与帮助")
-
     companion object {
-        const val METHOD_REGISTER = "register_extension"
-        const val METHOD_UNREGISTER = "unregister_extension"
-        const val EXTRA_BINDER = "binder"
-        const val EXTRA_PROVIDER = "provider"
-
         fun authority(context: Context): String = "${context.packageName}.devtools"
-
-        fun registryUri(context: Context): Uri = Uri.Builder()
-            .scheme("content")
-            .authority(authority(context))
-            .path("/extensions")
-            .build()
 
         private val STARTUP_TIMEOUT = 90.seconds
         private val RETRY_DELAY = 0.25.seconds

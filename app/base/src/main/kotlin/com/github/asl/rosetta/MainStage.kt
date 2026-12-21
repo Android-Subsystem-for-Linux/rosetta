@@ -17,9 +17,7 @@ import androidx.core.splashscreen.SplashScreen
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.lifecycleScope
-import com.github.asl.devtools.DevToolsExtensions
-import com.github.asl.devtools.DisplayExtension
+import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.dashboard.DashboardScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardSnapshot
@@ -45,7 +43,7 @@ class MainStage @Inject constructor(
     private var model: MainViewModel? = null
     private var displayExtension: DisplayStageExtension? = null
     private var dashboardContainer: FrameLayout? = null
-    private var devToolsRegistration: AutoCloseable? = null
+    private var stageContributions: List<AutoCloseable> = emptyList()
 
     val isDashboardReady: Boolean get() = host.isReady
 
@@ -82,18 +80,18 @@ class MainStage @Inject constructor(
         }
         root.addView(compose)
         displayExtension?.syncSurfaceActive(model.display.value != null)
-        devToolsRegistration?.close()
-        devToolsRegistration = DevToolsExtensions.register(
-            context = activity,
-            point = DisplayExtension.POINT,
-            impl = devToolsDisplayExtension,
-            scope = activity.lifecycleScope,
-        )
+        stageContributions.forEach(AutoCloseable::close)
+        stageContributions = ApkServiceLoader.load(
+            activity.applicationContext,
+            MainStageContributor::class.java,
+        ).map { contributor ->
+            contributor.onAttach(activity, displayRouter)
+        }
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
-        devToolsRegistration?.close()
-        devToolsRegistration = null
+        stageContributions.forEach(AutoCloseable::close)
+        stageContributions = emptyList()
         displayExtension?.dispose()
         displayExtension = null
         host.setPaused(false)
@@ -101,8 +99,8 @@ class MainStage @Inject constructor(
         dashboardContainer = null
     }
 
-    private val devToolsDisplayExtension = object : DisplayExtension {
-        override suspend fun open(containerId: String, containerName: String) {
+    private val displayRouter = object : MainStageContributor.DisplayRouter {
+        override suspend fun openImmediate(containerId: String, containerName: String) {
             val id = containerId.trim()
             require(id.isNotEmpty()) { "display open 缺少 container_id" }
             val ext = displayExtension ?: throw FeatureNotInstalledException(
@@ -114,7 +112,7 @@ class MainStage @Inject constructor(
             ext.openImmediate(vm, id, containerName.trim(), surface.dark, surface.oled)
         }
 
-        override suspend fun close() {
+        override suspend fun closeImmediate() {
             val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
             displayExtension?.closeImmediate(vm, host.surfaceState.value.dark)
         }

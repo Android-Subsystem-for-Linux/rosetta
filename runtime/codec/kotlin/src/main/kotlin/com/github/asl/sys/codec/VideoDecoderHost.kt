@@ -7,7 +7,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
 import android.view.Surface
-import com.github.asl.foundation.QueuedWork
+import com.github.asl.foundation.os.QueuedWork
 import com.github.asl.foundation.sys.LibAndroid
 import com.github.asl.sys.codec.bindings.NativeCodecSession
 import com.github.asl.sys.codec.bindings.NativeVideoCodec

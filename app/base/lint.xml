@@ -8,8 +8,8 @@
     <issue id="VectorRaster">
         <ignore path="src/main/res/drawable-v31/mascot_splash_vector.xml" />
     </issue>
-    <!-- 留在 base 的显示 HUD 图标/文案与动态特性标题资源由 app/display 或 Split 清单消费。 -->
+    <!-- 留在 base 的动态特性标题资源由各 Split APK 清单 dist:title 消费。 -->
     <issue id="UnusedResources">
-        <ignore regexp="The resource `R\.(drawable\.ic_display_|string\.(display_|feature_))[^`]+` appears to be unused" />
+        <ignore regexp="The resource `R\.string\.feature_[^`]+` appears to be unused" />
     </issue>
 </lint>

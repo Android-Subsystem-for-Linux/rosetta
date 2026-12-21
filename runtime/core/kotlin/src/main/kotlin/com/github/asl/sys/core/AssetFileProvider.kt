@@ -1,12 +1,9 @@
 package com.github.asl.sys.core
 
-import android.content.ContentProvider
 import android.content.ContentResolver
-import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.AssetFileDescriptor
-import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.FileUtils
@@ -19,8 +16,9 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.util.AtomicFile
-import com.github.asl.foundation.ApkServiceLoader
 import com.github.asl.foundation.io.openProxyFd
+import com.github.asl.foundation.os.BaseContentProvider
+import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -36,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * APK-fingerprinted cache fallback via [AtomicFile]) from `:boss` so every Sentry/executor shares
  * one kernel inode and page cache while keeping `framework/process` purely about scheduling.
  */
-class AssetFileProvider : ContentProvider() {
+class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件") {
     private val opened = ConcurrentHashMap<String, CompletableFuture<ParcelFileDescriptor>>()
     private val reportedFallback = AtomicBoolean()
     private val closed = AtomicBoolean()
@@ -88,29 +86,6 @@ class AssetFileProvider : ContentProvider() {
         }
         super.shutdown()
     }
-
-    override fun query(
-        uri: Uri,
-        projection: Array<out String>?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-        sortOrder: String?,
-    ): Cursor = throw UnsupportedOperationException("仅支持只读打开资产文件")
-
-    override fun getType(uri: Uri): String = throw UnsupportedOperationException("仅支持只读打开资产文件")
-
-    override fun insert(uri: Uri, values: ContentValues?): Uri =
-        throw UnsupportedOperationException("仅支持只读打开资产文件")
-
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
-        throw UnsupportedOperationException("仅支持只读打开资产文件")
-
-    override fun update(
-        uri: Uri,
-        values: ContentValues?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-    ): Int = throw UnsupportedOperationException("仅支持只读打开资产文件")
 
     // Single-flight creator per name; failed creates are evicted so later requests can retry.
     // Must complete pending future and evict on any failure so concurrent waiters never hang.

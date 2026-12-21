@@ -59,7 +59,7 @@ kt_android_module(
     exports = [
         ":driver_api",
         "//contracts/parcel/hosted",
-        "//contracts/proto:proto_jvm",
+        "//contracts/proto:hosted_jvm",
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",
         "//framework/process/runtime",
@@ -70,7 +70,7 @@ kt_android_module(
         ":shim_uniffi",
         "//contracts/parcel/hosted",
         "//contracts/parcel/process",
-        "//contracts/proto:proto_jvm",
+        "//contracts/proto:hosted_jvm",
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",
         "//framework/process/runtime",

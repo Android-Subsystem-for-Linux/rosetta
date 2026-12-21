@@ -57,7 +57,7 @@ devtools=bazel-bin/devtools/python/cli/devtools
 
 ### 直接下载宿主 CLI
 
-不构建仓库也能取得与设备上 APK 同版本的 `devtools`。APK 的 `assets/host/devtools` 是单一跨平台（macOS / Linux / Windows，x86_64 + aarch64）Fat APE 可执行文件，不再区分系统与架构路径：
+不构建仓库也能取得与设备上 APK 同版本的 `devtools`（需安装全量单包或 `split_devtools` 分包）。APK 的 `assets/host/devtools` 是单一跨平台（macOS / Linux / Windows，x86_64 + aarch64）Fat APE 可执行文件，不再区分系统与架构路径：
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \

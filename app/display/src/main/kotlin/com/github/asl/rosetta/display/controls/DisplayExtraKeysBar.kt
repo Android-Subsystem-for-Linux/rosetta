@@ -34,8 +34,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.EvdevKeys
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 
 /**

@@ -1,6 +1,6 @@
 package com.github.asl.grpcjsb
 
-import com.github.asl.foundation.SplitServiceCache
+import com.github.asl.foundation.split.SplitServiceCache
 import com.github.asl.grpcjsb.proto.ClientFrame
 import com.github.asl.grpcjsb.proto.MetadataEntry
 import com.github.asl.grpcjsb.proto.ServerFrame

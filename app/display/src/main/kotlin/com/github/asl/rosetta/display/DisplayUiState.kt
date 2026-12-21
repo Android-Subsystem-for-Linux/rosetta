@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.res.stringResource
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.sys.display.client.DisplayClient
 import com.github.asl.sys.display.client.TouchMode

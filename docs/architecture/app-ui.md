@@ -8,12 +8,12 @@
 
 ## 界面结构与三层视图栈
 
-`app/`（`base.apk`）在 `AndroidManifest.xml` 中配置框架通用的 `com.github.asl.foundation.SplitComponentFactory` 并仅声明唯一入口 Activity `MainActivity`（`MAIN/LAUNCHER`、`launchMode="singleTop"`、`Theme.Rosetta.Starting` 与 `<meta-data android:name="android.app.lib_name" android:value="asl.display.client" />`）：
+`app/`（`base.apk`）在 `AndroidManifest.xml` 中配置框架通用的 `com.github.asl.foundation.split.SplitComponentFactory` 并仅声明唯一入口 Activity `MainActivity`（`MAIN/LAUNCHER`、`launchMode="singleTop"`、`Theme.Rosetta.Starting` 与 `<meta-data android:name="android.app.lib_name" android:value="asl.display.client" />`）：
 
 - **零跳转分包实例化（`SplitComponentFactory` + `ActivityOverride` SPI）**：AMS 启动 `MainActivity` 前，`SplitComponentFactory.instantiateActivity` 经 `SplitServiceCache` 按 `priority` 降序询问已安装的 `ActivityOverride` SPI 提供者：
   - **已安装 `split_display`（含全量单包）**：`app/display/` 注册的 `DisplayActivityOverride`（`priority = 100`）直接返回 `DisplayDashboardActivity()`（`@AndroidEntryPoint : DisplayActivity()`，由 `framework/hilt` 的 `FeatureHiltBridge` 注入 `base` 与 `display` 依赖并由 `GameActivity` 自动读取 `MainActivity` 清单中的 `android.app.lib_name`），全程零反射、零二次 `startActivity` 跳转、100% 保留冷启 `SplashScreen` 延续；
   - **未安装 `split_display`**：无人接管并自动回落到 `base.apk` 内的 `MainActivity`（`@AndroidEntryPoint : ComponentActivity()`，不读取 `lib_name`），仅挂载仪表盘 WebView 与透明 Compose 覆盖层，同样原生延续 `SplashScreen`。
-- **状态与 Boss 连接**：显示目标的容器 ID、名称和主题存于 `MainViewModel` 的 `SavedStateHandle`（与 `MainStage`、`WindowSystemBars` 一同留在 `base` 并由 `BaseSingletonBridge`/`BaseActivityBridge` 向 `app/display` 暴露）；主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用 `framework/process/runtime` 提供的 `@Singleton BossClient` 引用计数 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 租约连接 `:boss`（确保前台 `top-app` 调度组与能力双跳继承）；`DisplayClient` 内部经 `DeathHandle`（`binder.linkDeathHandle`）感知 `display:<containerId>` 死亡并即时清理会话。`MainStage` 在 `attach` 时向 `:boss` 注册 `DisplayExtension`（供宿主机 `devtools display open/close` 远程驱动显示页；未安装 `split_display` 时 `open` 直接抛出 `FeatureNotInstalledException`）。
+- **状态与 Boss 连接**：显示目标的容器 ID、名称和主题存于 `MainViewModel` 的 `SavedStateHandle`（与 `MainStage`、`WindowSystemBars` 一同留在 `base` 并由 `BaseSingletonBridge`/`BaseActivityBridge` 向 `app/display` 暴露）；主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用 `framework/process/runtime` 提供的 `@Singleton BossClient` 引用计数 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 租约连接 `:boss`（确保前台 `top-app` 调度组与能力双跳继承）；`DisplayClient` 内部经 `DeathHandle`（`binder.linkDeathHandle`）感知 `display:<containerId>` 死亡并即时清理会话。`MainStage` 在 `attach` 时经 `ApkServiceLoader` 挂载可选 `MainStageContributor` SPI（装有 `split_devtools` 时由 `app/devtools` 的 `DevToolsStageContributor` 通过 `ProcessEndpoints` 向 `:boss` 注册 `DisplayExtension`，供宿主机 `devtools display open/close` 远程驱动显示页；未安装 `split_display` 时 `open` 直接抛出 `FeatureNotInstalledException`）。
 - **常驻视图栈**（由实现 `DefaultLifecycleObserver` 的 `@ActivityScoped MainStage` 统一维护，装有 `split_display` 时经 `@Binds` 注入的 `DisplayStageExtension` 接入显示底层与 HUD）：
 
 | 层次 | 视图载体 | 职责 |
@@ -39,7 +39,8 @@ flowchart LR
 
 | Kotlin / Rust 模块 | 归属包 | 职责 |
 |---|---|---|
-| `app`、`app.di` | `base` | 进程与 `MainActivity : ComponentActivity()` 壳、`MainStage`、`MainStageHost`、`DisplayStageExtension` 契约、`MainViewModel`、Hilt 模块（`ActivityModule`、`AppModule`）与跨 Split 入口点 `BaseSingletonBridge` / `BaseActivityBridge` |
+| `app`、`app.di` | `base` | 进程与 `MainActivity : ComponentActivity()` 壳、`MainStage`、`MainStageHost`、`MainStageContributor` SPI、`DisplayStageExtension` 契约、`MainViewModel`、Hilt 模块（`ActivityModule`、`AppModule`）与跨 Split 入口点 `BaseSingletonBridge` / `BaseActivityBridge` |
+| `app/devtools` | `split_devtools` | `DevToolsStageContributor`（`@AutoService(MainStageContributor::class)`，经 `ProcessEndpoints` 将 `MainStage` 注册为 `DisplayExtension` 跨进程端点） |
 | `app.arcane` | `base` | 容器引导、AndroidKeyStore 凭据加密（`ArcaneCredentials`）和基于共享 `OkHttpClient` 派生的本地 Docker API 通信（`DockerSocketClient`） |
 | `app/base`（`app.dashboard`、`app.dashboard.launch`、`app/base/ts`） | `base` | `@ActivityScoped` 的 `DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot`、常驻网页桥（基于 `framework/grpcjsb` `GrpcJsbServer` 暴露 `asl.dashboard.{DashboardService,DashboardHostService}`，并经 `SplitHandlerRegistry.discover` 与强类型 `DashboardServiceContributor : GrpcJsbServiceSpi` 自动挂载 Split 扩展 gRPC 服务；未装 `split_display` 时 `OpenDisplay` 返回 `FAILED_PRECONDITION`，`DisplayBridgeService` 返回 `UNIMPLEMENTED`）、TypeScript 壳脚本（`assets/dashboard/shell_bridge.js`，通过 `@asl/grpcjsb` 消费框架）与启动/恢复覆盖层 |
 | `app.preferences`、`app.ui`、`app.ui.theme` | `base` | `AppPreferences`、`TouchModifiers`、`UiMotion`、`WindowSystemBars` 与共享 `RosettaTheme` |
@@ -130,6 +131,6 @@ flowchart TB
 
 ## 启动页素材管线
 
-角色原图归档在 `app/artwork/`。Bazel（`//app/base:splash_portraits`）在构建期按 288 dp 画布将 `app/artwork/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/base/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对留在 `base` 供 `app/display` 与 Split 清单消费的 `ic_display_*` / `display_*` / `feature_*_title` 资源配置精准 `UnusedResources` 豁免。
+角色原图归档在 `app/artwork/`。Bazel（`//app/base:splash_portraits`）在构建期按 288 dp 画布将 `app/artwork/mascot-splash-still.png` 逐级采样为 ldpi～xxxhdpi 六种密度的 `mascot_splash_still.png`；受早期设备硬件矢量绘制开销限制，API 29–30 直接显示静态肖像，API 31+ 播放原生 AVD。[App Lint 配置](../../app/base/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对留在 `base` 供 Split 清单 `dist:title` 消费的 `feature_*_title` 资源配置精准 `UnusedResources` 豁免（显示 HUD 的 `ic_display_*` 图标与 `display_*` 多语言文案直接归属 `app/display/src/main/res/` 并随 `split_display` 独立打包为 `--package-id 0x81` 的 `resources.arsc`）。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [迁移与启动主题](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。

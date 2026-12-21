@@ -19,6 +19,12 @@
             android:permission="android.permission.DUMP"
             android:foregroundServiceType="specialUse" />
 
+        <provider
+            android:name=".ProcessEndpointProvider"
+            android:authorities="${applicationId}.endpoints"
+            android:process=":boss"
+            android:exported="false" />
+
     </application>
 
 </manifest>

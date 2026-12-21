@@ -8,6 +8,21 @@ package(default_visibility = ["//app:__pkg__"])
 
 _SRCS = glob(["src/main/kotlin/**/*.kt"])
 
+_RES = glob(["src/main/res/**"])
+
+filegroup(
+    name = "res_files",
+    srcs = _RES,
+    visibility = ["//app:__pkg__"],
+)
+
+android_library(
+    name = "display_res",
+    custom_package = "com.github.asl.rosetta.display",
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = _RES,
+)
+
 _DEPS = [
     "//app/base:app_base_lib",
     "//contracts/parcel/display",
@@ -51,7 +66,7 @@ ksp2_kt_android_library(
         "@build_tools_maven//:com_google_dagger_hilt_compiler",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
-    deps = _DEPS,
+    deps = [":display_res"] + _DEPS,
 )
 
 hilt_feature_bridge(
@@ -74,16 +89,20 @@ hilt_transform(
     feature_injector_hook = "com/github/asl/hilt/FeatureHiltBridge#inject",
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
     transform_deps = [":display_impl"],
-    deps = [":display_hilt_bridge"] + _DEPS,
+    deps = [
+        ":display_hilt_bridge",
+        ":display_res",
+    ] + _DEPS,
 )
 
 android_library(
     name = "display",
-    custom_package = "com.github.asl.rosetta.display",
+    custom_package = "com.github.asl.rosetta.display.api",
     visibility = ["//visibility:public"],
     exports = [
         ":display_hilt_bridge",
         ":display_impl_ksp_resources",
+        ":display_res",
         ":display_transformed",
     ] + _DEPS,
 )
@@ -92,7 +111,12 @@ android_lint_test(
     name = "display_lint_test",
     srcs = _SRCS,
     library = True,
-    deps = [":display"] + _DEPS,
+    manifest = "src/main/AndroidManifest.xml",
+    resource_files = _RES,
+    deps = [
+        ":display",
+        ":display_res",
+    ] + _DEPS,
 )
 
 ktlint_test(

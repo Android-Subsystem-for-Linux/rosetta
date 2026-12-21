@@ -114,15 +114,15 @@ sequenceDiagram
 
 ## 宿主工具资产与 UI 字体
 
-- **`assets/host/devtools`**：与 `core.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 重打包，ZIP `STORED` 不二次压缩打入 APK，不进入 EROFS 镜像、`go:embed` 或容器 `/mnt/asl/`）。
+- **`assets/host/devtools`**：与 `core.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 重打包，ZIP `STORED` 不二次压缩打入可选 `split_devtools` 与全量单包，基础 `base.apk` 禁含 `host/` 资产，不进入 EROFS 镜像、`go:embed` 或容器 `/mnt/asl/`）。
 - **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 6 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩；许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 EROFS 镜像或容器。
 - **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接运行时）、`assets/dashboard/shell_bridge.js`（仪表盘壳脚本）与 `assets/licenses/`（第三方开源许可证归档）。
 
-`DevToolsProvider`（`:boss` 进程）提供三条路由：
+`DevToolsProvider`（`:boss` 进程，归属可选 `split_devtools`）提供三条路由：
 
-- `/host/devtools`：经 `AssetManager.open` 流式写入新管道供宿主机拉取（无缓存 FD 或暂存文件；Windows 拉取后另存为 `devtools.exe`）；
+- `/host/devtools`：经 `AssetManager.open` 流式写入新管道供宿主机拉取（未命中时经 `ApkServiceLoader.freshPackageContext` 刷新 `AssetManager` 重试；无缓存 FD 或暂存文件；Windows 拉取后另存为 `devtools.exe`）；
 - `/attach/<port>/<token>`：runsc 接入握手，见[启动握手与流协议](../devtools/protocol.md)；
-- `/help`：按设备语言返回 `devtools/kotlin` 字符串资源 `devtools_provider_help`：
+- `/help`：按设备语言返回 `devtools/kotlin/src/main/res/values*/strings.xml` 中的 `devtools_provider_help` 字符串资源（分包模式下由 `pack_feature_split` 以 `--package-id 0x80` 编译打包进 `split_devtools` 独立 `resources.arsc`）：
 
 ```sh
 adb shell -T content read --uri content://com.github.asl.rosetta.devtools/help

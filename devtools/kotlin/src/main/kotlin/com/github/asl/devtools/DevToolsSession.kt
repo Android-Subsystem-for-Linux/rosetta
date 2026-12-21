@@ -1,13 +1,14 @@
 package com.github.asl.devtools
 
+import android.content.Context
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
-import com.github.asl.foundation.QueuedWork
 import com.github.asl.foundation.io.SharedReadableChannel
+import com.github.asl.foundation.os.QueuedWork
 import com.github.asl.process.Boss
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
@@ -58,8 +59,8 @@ import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
 internal class DevToolsSession(
+    private val context: Context,
     private val connector: BossConnector,
-    private val extensions: DevToolsExtensionRegistry,
     private val port: Int,
     private val token: String,
 ) {
@@ -121,8 +122,8 @@ internal class DevToolsSession(
                         monitorTransport(channel)
                         command = this@coroutineScope.launch {
                             val code = DevToolsCommand(
+                                context,
                                 boss,
-                                extensions,
                                 this@DevToolsSession,
                             ).execute(frame.start)
                             finish(code)

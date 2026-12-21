@@ -6,21 +6,23 @@
 
 **宿主机 CLI `devtools` 是基于 Cosmopolitan Python（`cosmo-python`）与纯 Python 源码重打包而成的单一双架构 Fat APE（Actually Portable Executable），在 macOS、Linux 与 Windows（x86_64 / arm64）上以同一二进制文件运行，提供 `devtools docker`、`devtools runsc` 与 `devtools display` 三个二级命令。**
 
-Android 侧 `devtools/kotlin` 的 `DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），对外提供 `/host/devtools` 资产下载、`/help`、`/attach` 认证 `DevToolsEdge` gRPC 会话与同 UID `ContentProvider.call()` 跨进程扩展点注册表；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`/`SentryControl`/`ExecSessionControl` 与已注册的 `@BinderService` 扩展点（如主进程注册的 `DisplayExtension`）协作。
+Android 侧 `devtools/kotlin` 与 `assets/host/devtools` 随可选动态特性分包 `split_devtools`（及全量单包）分发，未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与宿主 Fat APE。`DevToolsProvider` 运行在 `:boss` 进程以复用唯一 FGS 生命周期（免受 Android 14+ Cached App Freezer 冻结），仅对外提供 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话；代码上零 Hilt 耦合，不访问 `EmployeeTree`/Room 或 Boss 私有作用域，仅经公开 `Boss`/`SentryControl`/`ExecSessionControl` 与 `framework/process/runtime` 的通用跨进程端点注册中心（`ProcessEndpoints`，如 `app/devtools` 经 `MainStageContributor` 注册的 `DisplayExtension`）协作。
 
 ```mermaid
 flowchart TB
     CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc / display（DevToolsEdge gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
     subgraph Phone["Android 设备"]
-        P["DevToolsProvider<br/>（:boss 进程）"]
+        P["DevToolsProvider<br/>（:boss · split_devtools）"]
+        EP["ProcessEndpointProvider<br/>（:boss · 非导出 · framework/process）"]
         S["BossService<br/>（:boss 唯一 FGS）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
         Eng["EngineTrade<br/>dockerd + containerd"]
-        App["主进程宿主<br/>DisplayExtension (@BinderService)"]
+        App["主进程宿主 + DevToolsStageContributor<br/>DisplayExtension (@BinderService)"]
         P -->|"Boss"| S
         P -->|"SentryControl"| W
-        App -->|"call() 注册扩展 Binder"| P
-        P -->|"DisplayExtension 协程 RPC"| App
+        App -->|"ProcessEndpoints.register"| EP
+        P -->|"ProcessEndpoints.invoke"| EP
+        EP -.->|"DisplayExtension 协程 RPC"| App
         S --> W
         S --> Eng
     end
@@ -35,7 +37,7 @@ flowchart TB
 
 ## 宿主 Fat APE 运行时架构
 
-`devtools/python/cli/` 由 Bazel（`//devtools/python/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（ZIP `STORED` 不二次压缩）打入 APK，宿主机可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
+`devtools/python/cli/` 由 Bazel（`//devtools/python/cli:devtools`）经 `//bazel/rules:cosmo_python.bzl` 将固定版本的 `metaist/cosmo-python` 底座与纯 Python 依赖/源码确定性重打包为单一双架构（`x86_64` + `aarch64`）Fat APE，并作为 `assets/host/devtools`（ZIP `STORED` 不二次压缩）打入可选 `split_devtools`（全量单包一并聚合），宿主机在安装 `split_devtools` 后可通过 `adb shell content read` 直接拉取运行，见[宿主工具资产](../kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 
 | 层 | 源码位置 | 职责 |
 |---|---|---|
@@ -57,7 +59,7 @@ flowchart TB
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话发送强类型 `Display` 命令（`open` / `close`）：
 
 - `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 拉起前台页面（豁免 Android 后台启动限制；装有 `split_display` 时由 `SplitComponentFactory` 经 `ActivityOverride` SPI 直接实例化 `DisplayDashboardActivity`，未安装时回落 `base` 的 `MainActivity`），再经 `DevToolsEdge` 将命令交给 `:boss` 内的 `DevToolsCommand`；
-- `DevToolsCommand` 经 `DevToolsExtensionRegistry` 协程调用主进程 `MainStage` 注册的 `DisplayExtension`（未安装 `split_display` 时 `open` 直接返回 `FeatureNotInstalledException`；跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程扩展点](protocol.md#跨进程扩展点devtoolsextensionregistry)）。
+- `DevToolsCommand` 经 `framework/process/runtime` 的 `ProcessEndpoints` 协程调用由 `app/devtools`（`DevToolsStageContributor`）在主进程 `MainStage` 注册的 `DisplayExtension`（未安装 `split_display` 时 `open` 直接返回 `FeatureNotInstalledException`；跨进程注册、死亡摘除与 `:boss` 重启自愈机制见[跨进程端点注册](protocol.md#跨进程端点注册processendpoints)）。
 
 ---
 

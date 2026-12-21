@@ -28,7 +28,7 @@ kt_android_module(
         ":engine_gobind",
         "//contracts/parcel/hosted",
         "//contracts/parcel/process",
-        "//contracts/proto:proto_jvm",
+        "//contracts/proto:hosted_jvm",
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",
         "//framework/process/runtime",

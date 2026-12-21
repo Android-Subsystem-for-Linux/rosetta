@@ -1,7 +1,7 @@
 // Sole sanctioned fallback HandlerThread when android.app.QueuedWork reflection is unavailable.
 @file:Suppress("ForbiddenImport")
 
-package com.github.asl.foundation
+package com.github.asl.foundation.os
 
 import android.annotation.SuppressLint
 import android.os.Handler

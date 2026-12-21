@@ -1,7 +1,7 @@
 package com.github.asl.grpcjsb
 
 import android.content.Context
-import com.github.asl.foundation.SplitServiceCache
+import com.github.asl.foundation.split.SplitServiceCache
 import io.grpc.BindableService
 import io.grpc.HandlerRegistry
 import io.grpc.ServerMethodDefinition

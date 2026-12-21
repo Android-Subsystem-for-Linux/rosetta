@@ -1,4 +1,4 @@
-package com.github.asl.foundation
+package com.github.asl.foundation.os
 
 import android.content.Context
 import android.content.pm.PackageManager

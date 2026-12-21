@@ -38,7 +38,12 @@ class FeatureSplitPackerTest {
             targetSdk = 37,
             titleResource = "@string/feature_smoke_title",
             hasCode = true,
-            componentsXml = """<activity android:name="com.example.demo.SmokeActivity" />""",
+            componentsXml = listOf(
+                """<activity android:name="com.example.demo.SmokeActivity" />""",
+                """<provider android:name="com.example.demo.SmokeProvider" """ +
+                    """android:authorities="${'$'}{applicationId}.smoke" """ +
+                    """android:exported="false" />""",
+            ).joinToString("\n"),
         )
         assertTrue(xml.contains("""package="com.example.demo""""))
         assertTrue(xml.contains("""split="smoke""""))
@@ -49,6 +54,22 @@ class FeatureSplitPackerTest {
         assertTrue(xml.contains("""<dist:on-demand />"""))
         assertTrue(xml.contains("""<application android:hasCode="true">"""))
         assertTrue(xml.contains("""SmokeActivity"""))
+        assertTrue(xml.contains("""android:authorities="com.example.demo.smoke""""))
+        assertFalse(xml.contains("\${applicationId}"))
+    }
+
+    @Test
+    fun parseResourcePackageIdValidatesFeatureSplitRange() {
+        assertEquals(0x80, FeatureSplitResources.parsePackageId("0x80"))
+        assertEquals(0xfe, FeatureSplitResources.parsePackageId("0xFE"))
+        assertTrue(
+            runCatching { FeatureSplitResources.parsePackageId("0x7f") }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(
+            runCatching { FeatureSplitResources.parsePackageId("0xff") }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
     }
 
     @Test

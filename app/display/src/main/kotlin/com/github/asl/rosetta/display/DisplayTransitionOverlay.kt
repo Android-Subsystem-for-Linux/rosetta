@@ -20,7 +20,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.Insets
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
 import com.github.asl.rosetta.ui.TouchModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.UiMotion

@@ -1,4 +1,4 @@
-package com.github.asl.devtools
+package com.github.asl.process
 
 import android.os.DeadObjectException
 import android.os.IBinder
@@ -16,15 +16,16 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * In-process registry of cross-process `@BinderService` extensions owned by [DevToolsProvider].
+ * In-process registry of cross-process same-UID `@BinderService` endpoints hosted by
+ * [ProcessEndpointProvider].
  *
- * Preserves registration order per extension point so Activity recreation (new `onCreate` before
- * old `onDestroy`) never drops the active instance, and automatically evicts dead contributors via
+ * Preserves registration order per endpoint so Activity recreation (new `onCreate` before old
+ * `onDestroy`) never drops the active instance, and automatically evicts dead contributors via
  * [IBinder.linkToDeath].
  */
-internal class DevToolsExtensionRegistry {
+class ProcessEndpointRegistry {
     private class Entry(
-        val pointId: String,
+        val endpointId: String,
         val binder: IBinder,
         val descriptor: String,
         onDied: (Entry) -> Unit,
@@ -33,121 +34,126 @@ internal class DevToolsExtensionRegistry {
     }
 
     private val lock = Any()
-    private val points = HashMap<String, LinkedHashMap<IBinder, Entry>>()
+    private val endpoints = HashMap<String, LinkedHashMap<IBinder, Entry>>()
     private val revision = MutableStateFlow(0L)
     private var closed = false
 
-    fun register(pointId: String, binder: IBinder) {
-        require(pointId.isNotBlank()) { "扩展点 id 不能为空" }
+    fun register(endpointId: String, binder: IBinder) {
+        require(endpointId.isNotBlank()) { "端点 id 不能为空" }
         val descriptor = try {
             binder.interfaceDescriptor
         } catch (error: RemoteException) {
-            throw IllegalStateException("扩展点 $pointId 贡献者已失效", error)
+            throw IllegalStateException("端点 $endpointId 贡献者已失效", error)
         }
-        require(!descriptor.isNullOrBlank()) { "扩展点 $pointId 缺少 Binder 接口描述符" }
+        require(!descriptor.isNullOrBlank()) { "端点 $endpointId 缺少 Binder 接口描述符" }
 
         synchronized(lock) {
-            check(!closed) { "DevTools 扩展注册表已关闭" }
-            val bucket = points.getOrPut(pointId) { LinkedHashMap() }
+            check(!closed) { "进程端点注册表已关闭" }
+            val bucket = endpoints.getOrPut(endpointId) { LinkedHashMap() }
             val existingDescriptor = bucket.values.firstOrNull()?.descriptor
             if (existingDescriptor != null && existingDescriptor != descriptor) {
                 throw IllegalArgumentException(
-                    "扩展点 $pointId 接口不匹配: 已注册 $existingDescriptor，收到 $descriptor",
+                    "端点 $endpointId 接口不匹配: 已注册 $existingDescriptor，收到 $descriptor",
                 )
             }
             bucket.remove(binder)?.death?.close()
             val entry = try {
-                Entry(pointId, binder, descriptor, ::onEntryDied)
+                Entry(endpointId, binder, descriptor, ::onEntryDied)
             } catch (error: RemoteException) {
-                if (bucket.isEmpty()) points.remove(pointId)
-                throw IllegalStateException("扩展点 $pointId 贡献者已退出", error)
+                if (bucket.isEmpty()) endpoints.remove(endpointId)
+                throw IllegalStateException("端点 $endpointId 贡献者已退出", error)
             }
             bucket[binder] = entry
             revision.value += 1
         }
     }
 
-    fun unregister(pointId: String, binder: IBinder): Boolean {
+    fun unregister(endpointId: String, binder: IBinder): Boolean {
         synchronized(lock) {
-            val bucket = points[pointId] ?: return false
+            val bucket = endpoints[endpointId] ?: return false
             val removed = bucket.remove(binder) ?: return false
             removed.death.close()
-            if (bucket.isEmpty()) points.remove(pointId)
+            if (bucket.isEmpty()) endpoints.remove(endpointId)
             revision.value += 1
             return true
         }
     }
 
-    fun <T : Any> find(point: DevToolsExtensionPoint<T>): T? =
-        latestAliveEntry(point)?.let { point.asClient(it.binder) }
+    fun findBinder(endpointId: String): IBinder? {
+        require(endpointId.isNotBlank()) { "端点 id 不能为空" }
+        return latestAliveEntry(endpointId, expectedDescriptor = null)?.binder
+    }
+
+    fun <T : Any> find(endpoint: ProcessEndpoint<T>): T? =
+        latestAliveEntry(endpoint.id, endpoint.descriptor)?.let { endpoint.asClient(it.binder) }
 
     suspend fun <T : Any, R> invoke(
-        point: DevToolsExtensionPoint<T>,
+        endpoint: ProcessEndpoint<T>,
         waitTimeout: Duration = DEFAULT_WAIT_TIMEOUT,
         callTimeout: Duration = DEFAULT_CALL_TIMEOUT,
         block: suspend (T) -> R,
     ): R {
-        var entry = awaitEntry(point, waitTimeout)
+        var entry = awaitEntry(endpoint, waitTimeout)
         repeat(MAX_CALL_ATTEMPTS) { attempt ->
-            val client = point.asClient(entry.binder)
+            val client = endpoint.asClient(entry.binder)
             try {
                 return withTimeout(callTimeout) { block(client) }
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                error("devtools 扩展点 ${point.id} 调用超时（$callTimeout）")
+                error("进程端点 ${endpoint.id} 调用超时（$callTimeout）")
             } catch (error: DeadObjectException) {
                 evictEntry(entry)
                 if (attempt + 1 < MAX_CALL_ATTEMPTS) {
-                    val replacement = latestAliveEntry(point)
+                    val replacement = latestAliveEntry(endpoint.id, endpoint.descriptor)
                     if (replacement != null) {
                         entry = replacement
                         return@repeat
                     }
                 }
-                throw IllegalStateException("devtools 扩展点 ${point.id} 所在进程已退出", error)
+                throw IllegalStateException("进程端点 ${endpoint.id} 所在进程已退出", error)
             }
         }
-        error("devtools 扩展点 ${point.id} 调用失败")
+        error("进程端点 ${endpoint.id} 调用失败")
     }
 
     fun close() {
         synchronized(lock) {
             if (closed) return
             closed = true
-            for (bucket in points.values) {
+            for (bucket in endpoints.values) {
                 for (entry in bucket.values) {
                     entry.death.close()
                 }
             }
-            points.clear()
+            endpoints.clear()
             revision.value += 1
         }
     }
 
     private suspend fun <T : Any> awaitEntry(
-        point: DevToolsExtensionPoint<T>,
+        endpoint: ProcessEndpoint<T>,
         timeout: Duration,
     ): Entry {
-        latestAliveEntry(point)?.let { return it }
+        latestAliveEntry(endpoint.id, endpoint.descriptor)?.let { return it }
         val found = withTimeoutOrNull(timeout) {
             var resolved: Entry? = null
             revision.first {
                 synchronized(lock) {
-                    check(!closed) { "DevTools 扩展注册表已关闭" }
+                    check(!closed) { "进程端点注册表已关闭" }
                 }
-                resolved = latestAliveEntry(point)
+                resolved = latestAliveEntry(endpoint.id, endpoint.descriptor)
                 resolved != null
             }
             resolved
         }
         return checkNotNull(found) {
-            "devtools 扩展点 ${point.id} 未注册（宿主进程未就绪或页面未打开）"
+            "进程端点 ${endpoint.id} 未注册（宿主进程未就绪或页面未打开）"
         }
     }
 
-    private fun <T : Any> latestAliveEntry(point: DevToolsExtensionPoint<T>): Entry? {
+    private fun latestAliveEntry(endpointId: String, expectedDescriptor: String?): Entry? {
         synchronized(lock) {
-            val bucket = points[point.id] ?: return null
+            val bucket = endpoints[endpointId] ?: return null
             val iterator = bucket.values.iterator()
             var latest: Entry? = null
             while (iterator.hasNext()) {
@@ -157,12 +163,14 @@ internal class DevToolsExtensionRegistry {
                     iterator.remove()
                     continue
                 }
-                check(entry.descriptor == point.descriptor) {
-                    "扩展点 ${point.id} 接口不匹配: 期望 ${point.descriptor}，实际 ${entry.descriptor}"
+                if (expectedDescriptor != null) {
+                    check(entry.descriptor == expectedDescriptor) {
+                        "端点 $endpointId 接口不匹配: 期望 $expectedDescriptor，实际 ${entry.descriptor}"
+                    }
                 }
                 latest = entry
             }
-            if (bucket.isEmpty()) points.remove(point.id)
+            if (bucket.isEmpty()) endpoints.remove(endpointId)
             return latest
         }
     }
@@ -173,11 +181,11 @@ internal class DevToolsExtensionRegistry {
 
     private fun evictEntry(entry: Entry) {
         synchronized(lock) {
-            val bucket = points[entry.pointId] ?: return
+            val bucket = endpoints[entry.endpointId] ?: return
             if (bucket[entry.binder] !== entry) return
             bucket.remove(entry.binder)
             entry.death.close()
-            if (bucket.isEmpty()) points.remove(entry.pointId)
+            if (bucket.isEmpty()) endpoints.remove(entry.endpointId)
             revision.value += 1
         }
     }

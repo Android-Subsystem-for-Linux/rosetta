@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
-import com.github.asl.foundation.RuntimePermission
+import com.github.asl.foundation.os.RuntimePermission
 import com.google.auto.service.AutoService
 
 /**

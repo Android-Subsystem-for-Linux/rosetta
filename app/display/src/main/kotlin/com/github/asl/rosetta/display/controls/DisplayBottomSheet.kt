@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.github.asl.rosetta.R
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 

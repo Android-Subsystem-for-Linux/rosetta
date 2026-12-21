@@ -5,7 +5,7 @@ import androidx.lifecycle.viewmodel.CreationExtras
 
 /**
  * SPI implemented by generated Split APK Hilt bridge contributors and discovered at runtime via
- * [com.github.asl.foundation.ApkServiceLoader].
+ * [com.github.asl.foundation.split.ApkServiceLoader].
  */
 interface FeatureHiltContributor {
     /**

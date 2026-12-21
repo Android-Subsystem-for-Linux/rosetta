@@ -1,5 +1,6 @@
 package com.github.asl.devtools
 
+import android.content.Context
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
@@ -15,6 +16,7 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.process.Boss
+import com.github.asl.process.ProcessEndpoints
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -50,8 +52,8 @@ import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
 internal class DevToolsCommand(
+    private val context: Context,
     private val boss: Boss,
-    private val extensions: DevToolsExtensionRegistry,
     private val session: DevToolsSession,
 ) {
 
@@ -209,13 +211,13 @@ internal class DevToolsCommand(
         when (request.operationCase) {
             Display.OperationCase.OPEN -> {
                 val open = request.open
-                extensions.invoke(DisplayExtension.POINT) {
+                ProcessEndpoints.invoke(context, DisplayExtension.POINT) {
                     it.open(open.containerId, open.containerName)
                 }
             }
 
             Display.OperationCase.CLOSE ->
-                extensions.invoke(DisplayExtension.POINT) { it.close() }
+                ProcessEndpoints.invoke(context, DisplayExtension.POINT) { it.close() }
 
             Display.OperationCase.OPERATION_NOT_SET, null ->
                 error("devtools display: 缺少操作类型")

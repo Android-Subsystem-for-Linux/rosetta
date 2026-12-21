@@ -1,7 +1,7 @@
 package com.github.asl.process
 
 import android.content.Context
-import com.github.asl.foundation.SplitServiceCache
+import com.github.asl.foundation.split.SplitServiceCache
 import com.github.asl.parcel.process.TradeKey
 
 /**

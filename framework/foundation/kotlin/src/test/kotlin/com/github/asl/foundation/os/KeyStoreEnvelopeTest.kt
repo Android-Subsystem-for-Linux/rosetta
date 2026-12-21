@@ -1,4 +1,4 @@
-package com.github.asl.foundation
+package com.github.asl.foundation.os
 
 import java.security.GeneralSecurityException
 import java.security.SecureRandom

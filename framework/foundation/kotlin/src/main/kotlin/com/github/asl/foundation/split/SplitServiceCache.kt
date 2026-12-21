@@ -1,4 +1,4 @@
-package com.github.asl.foundation
+package com.github.asl.foundation.split
 
 import android.content.Context
 

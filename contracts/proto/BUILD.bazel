@@ -81,14 +81,24 @@ go_library(
     ],
 )
 
-jvm_grpc_kotlin_proto_library(
-    name = "proto_jvm",
+jvm_proto_library(
+    name = "hosted_jvm",
     srcs = [
-        "asl/devtools/edge.proto",
         "asl/hosted/bindings.proto",
         "asl/hosted/executor.proto",
         "asl/hosted/trace.proto",
     ],
+)
+
+jvm_grpc_kotlin_proto_library(
+    name = "devtools_jvm",
+    srcs = ["asl/devtools/edge.proto"],
+    import_protos = [
+        "asl/hosted/bindings.proto",
+        "asl/hosted/trace.proto",
+    ],
+    exports = [":hosted_jvm"],
+    deps = [":hosted_jvm"],
 )
 
 go_proto_gen(

@@ -7,7 +7,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
-import com.github.asl.foundation.RuntimePermissionRegistry
+import com.github.asl.foundation.os.RuntimePermissionRegistry
 import com.github.asl.startup.StartupListener
 import dagger.Module
 import dagger.Provides

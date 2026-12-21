@@ -6,15 +6,16 @@
 
 ```mermaid
 flowchart TB
-    App["app/（打包与审计中心）· 7 Split / AAB / 单包 · app/arcane · app/artwork"] --> AppBase["app/base/（base.apk）· 产品入口<br/>@HiltAndroidApp · MainActivity · Dashboard"]
+    App["app/（打包与审计中心）· 8 Split / AAB / 单包 · app/arcane · app/artwork"] --> AppBase["app/base/（base.apk）· 产品入口<br/>@HiltAndroidApp · MainActivity · Dashboard"]
     AppBase --> Core
     AppBase --> Engine["runtime/engine/{go,kotlin}<br/>EngineTrade · dockerd · containerd · libasl.engine.so"]
-    AppBase --> DevTools["devtools/{kotlin,python/{common,cli}}<br/>DevToolsProvider（:boss） · Fat APE CLI"]
     AppBase --> Startup["framework/startup<br/>并发启动 DAG 框架"]
+    AppDevTools["app/devtools/（split_devtools）<br/>DevToolsStageContributor（MainStageContributor SPI）"] --> AppBase
+    AppDevTools --> DevTools["devtools/{kotlin,python/{common,cli}}<br/>DevToolsProvider（:boss） · Fat APE CLI"]
     AppDisplay["app/display/（split_display）<br/>DisplayActivityOverride · DisplayDashboardActivity · HUD"] --> AppBase
     AppDisplay --> DispClient["runtime/display/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient · libasl.display.client.so"]
     AppDisplay --> Display["runtime/display/{kotlin,rust}/server + guest/graphics<br/>DisplayTrade · KMS · evdev · Kumquat"]
-    App -. "可选 Split 打包聚合" .-> AppDisplay
+    App -. "可选 Split 打包聚合" .-> AppDisplay & AppDevTools
     App -. "可选媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}/{kotlin,rust}<br/>AudioTrade · CodecTrade · CameraTrade"]
     App -. "可选外设 Split" .-> DevExt["runtime/{bluetooth,tpm}/{kotlin,rust}<br/>BluetoothTrade · TpmTrade"]
     Engine --> Core
@@ -92,24 +93,25 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `app/` | Bazel 打包与审计 | 顶层分发打包中心：纯清单权限聚合（`feature_permissions`）、`BossService` FGS 聚合（`boss_fgs_manifest`）、Baseline/Startup Profile（`app/profiles/`）、7 模块 AAB / 7 Split APK / 单包 APK / `rosetta_android_test` 打包、产物导出与全矩阵审计门禁（保持 `//app:rosetta_*` 外部坐标稳定） |
-| `app/base/` | Kotlin（Compose / Hilt）、TypeScript | `base.apk` 壳层（零 6 扩展代码依赖）：唯一清单入口 `MainActivity`（经 `SplitComponentFactory` 按 `ActivityOverride` SPI 在装有 `split_display` 时直出 `DisplayDashboardActivity`，缺失时原生回落 `MainActivity`）、`MainStage`、仪表盘 WebView（`DashboardHost` + `framework/grpcjsb` `GrpcJsbServer` 承载 `DashboardService` / `DashboardHostService` 与 `SplitHandlerRegistry` / `DashboardServiceContributor`、TypeScript `app/base/ts/` 消费 `@asl/grpcjsb` 编出 `assets/dashboard/shell_bridge.js`）、`DashboardStartupTasks`、统一权限弹窗、DataStore、静态资源/Haze AAR 与单测/仪器测试；核心框架不感知 Arcane |
-| `app/display/` | Kotlin（Compose / Hilt） | 打包进 `split_display` 的显示前端子包：提供 `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`（经 `hilt_feature_bridge` + `FeatureHiltBridge` 对接 `base` 的 `BaseSingletonBridge`/`BaseActivityBridge`）、`DisplayStageExtensionImpl`（`@Binds`）、`DisplayBridgeServiceImpl` + `DisplayGrpcServiceContributor`（实现 `DashboardServiceContributor` SPI 暴露 `asl.dashboard.DisplayBridgeService`）、`DisplayPreferences`、转场状态机与悬浮 HUD |
+| `app/` | Bazel 打包与审计 | 顶层分发打包中心：纯清单权限聚合（`feature_permissions`）、`BossService` FGS 聚合（`boss_fgs_manifest`）、Baseline/Startup Profile（`app/profiles/`）、8 模块 AAB / `base` + 7 Split APK / 单包 APK / `rosetta_android_test` 打包、产物导出与全矩阵审计门禁（保持 `//app:rosetta_*` 外部坐标稳定） |
+| `app/base/` | Kotlin（Compose / Hilt）、TypeScript | `base.apk` 壳层（零 7 扩展代码依赖）：唯一清单入口 `MainActivity`（经 `SplitComponentFactory` 按 `ActivityOverride` SPI 在装有 `split_display` 时直出 `DisplayDashboardActivity`，缺失时原生回落 `MainActivity`）、`MainStage`（经 `MainStageContributor` SPI 按需挂载可选扩展）、仪表盘 WebView（`DashboardHost` + `framework/grpcjsb` `GrpcJsbServer` 承载 `DashboardService` / `DashboardHostService` 与 `SplitHandlerRegistry` / `DashboardServiceContributor`、TypeScript `app/base/ts/` 消费 `@asl/grpcjsb` 编出 `assets/dashboard/shell_bridge.js`）、`DashboardStartupTasks`、统一权限弹窗、DataStore、静态资源/Haze AAR 与单测/仪器测试；核心框架不感知 Arcane |
+| `app/devtools/` | Kotlin | 打包进 `split_devtools` 的轻量桥接模块（零 Hilt）：提供 `@AutoService(MainStageContributor::class)` `DevToolsStageContributor`，经 `framework/process/runtime` 的 `ProcessEndpoints` 将主进程 `MainStage` 注册为 `DisplayExtension` 端点 |
+| `app/display/` | Kotlin（Compose / Hilt） | 打包进 `split_display` 的显示前端子包（含独立 `res/` 多语言文案与矢量图标，按分包资源 ID `0x81` 打包）：提供 `DisplayActivityOverride` SPI、`@AndroidEntryPoint DisplayDashboardActivity`（经 `hilt_feature_bridge` + `FeatureHiltBridge` 对接 `base` 的 `BaseSingletonBridge`/`BaseActivityBridge`）、`DisplayStageExtensionImpl`（`@Binds`）、`DisplayBridgeServiceImpl` + `DisplayGrpcServiceContributor`（实现 `DashboardServiceContributor` SPI 暴露 `asl.dashboard.DisplayBridgeService`）、`DisplayPreferences`、转场状态机与悬浮 HUD |
 | `app/arcane/` | Bazel OCI | 通过 `local_path_override` 消费 fork 原生 Bazel 目标 `@arcane//backend/cmd:arcane`，经只读 `frontend_overlay` 将 `framework/grpcjsb/ts` 与生成的 TS Proto 注入构建沙箱，封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/artwork/` | SVG / PNG | App 启动图标、主题图标与自适应前景矢量源文件（构建期生成 Android 资源，不再驻留 `docs/`） |
 | `app/benchmark/` | Kotlin（Macrobenchmark） | Baseline/Startup Profile 生成器与冷启动基准，产出 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
-| `devtools/python/{common,cli}/` | Python | 开发者宿主工具：`common` 承载 `devtools/python/cli` 与 `tests/device` 复用的跨平台检测、ADB 与 HTTP/2 `CONNECT` 底座；`cli` 基于 `cosmo-python` + 根 `uv` Workspace 打包双架构纯 Python Fat APE（`docker` / `runsc` / `display`） |
-| `devtools/kotlin/` | Kotlin | 驻留 `:boss` 的 `DevToolsProvider` 与跨进程 `@BinderService` 扩展点机制（`DevToolsExtensionRegistry`），仅依赖 `runtime/core/kotlin` 公开契约 |
+| `devtools/python/{common,cli}/` | Python | 开发者宿主工具：`common` 承载 `devtools/python/cli` 与 `tests/device` 复用的跨平台检测、ADB 与 HTTP/2 `CONNECT` 底座；`cli` 基于 `cosmo-python` + 根 `uv` Workspace 打包双架构纯 Python Fat APE（`docker` / `runsc` / `display`），作为 `assets/host/devtools` 打入可选 `split_devtools`（全量单包一并聚合） |
+| `devtools/kotlin/` | Kotlin | 归属可选 `split_devtools` 的 `:boss` 调试入口 `DevToolsProvider`（`/host/devtools`、`/attach`、`/help`，含独立 `res/` 多语言 `/help` 文案，按分包资源 ID `0x80` 打包）、`DevToolsSession`/`DevToolsCommand`/`BossConnector` 与 `DisplayExtension` 契约，经 `framework/process/runtime` `ProcessEndpoints` 与 `runtime/core/kotlin` 公开契约协作 |
 
 ### 2. 通用框架与外部原生绑定（`framework/`、`bindings/`、`contracts/`）
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `framework/foundation/{go,kotlin,rust/{core,jvm}}/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin`（`com.github.asl.foundation`）与 `rust/jvm`（零 Tokio `libasl.foundation.jvm.so`，UniFFI 0.33）提供双路 `ApkServiceLoader`（合并 `META-INF/services/` 与 Split 独占 `assets/asl-services/<module>/`，支持 `splitSourceDirs` 指纹刷新）、`SplitServiceCache<T>`、通用 `SplitComponentFactory` + `ActivityOverride` SPI、`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`SystemCleaner`、`.sys`（JNA `LibAndroid`/`LibBinderNdk`）、`.io` 共享内存通道与 `.uds` Rust AF_UNIX Socket；`go/{logcat,proctitle}` 提供 Android `liblog`、`stdioinit` 与宿主进程显示名；`rust/core`（`asl_foundation`，纯 `std`、`#![forbid(unsafe_code)]`）提供宿客共享的不中毒锁原语 |
+| `framework/foundation/{go,kotlin,rust/{core,jvm}}/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin`（`com.github.asl.foundation.*`）与 `rust/jvm`（零 Tokio `libasl.foundation.jvm.so`，UniFFI 0.33）按子包提供 `.split`（双路 `ApkServiceLoader`、`SplitServiceCache<T>`、通用 `SplitComponentFactory` + `ActivityOverride` SPI）、`.os`（抽象 `BaseContentProvider`、`RuntimePermission`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`SystemCleaner`）、`.sys`（JNA `LibAndroid`/`LibBinderNdk`）、`.io` 共享内存通道与 `.uds` Rust AF_UNIX Socket；`go/{logcat,proctitle}` 提供 Android `liblog`、`stdioinit` 与宿主进程显示名；`rust/core`（`asl_foundation`，纯 `std`、`#![forbid(unsafe_code)]`）提供宿客共享的不中毒锁原语 |
 | `framework/binder/` | Kotlin | 通用 Kotlin 协程 Binder RPC 框架（`annotations` / `ksp` / `runtime`）：纯 Kotlin `@BinderService` / `@Oneway` 接口，KSP2 生成强类型 `Proxy`/`Stub`；进程级单例 `BinderReplyRouter` 多路复用 `suspend` 回包、双向 `TX_CANCEL` 与 `BinderCallbackRegistry` |
 | `framework/hilt/` | Kotlin | 跨 Split APK 全组件 Hilt 2.61 桥接运行时（`com.github.asl.hilt`）：提供 `FeatureHiltContributor` SPI、`FeatureHiltBridge`（`inject` / `wrapViewModelFactory`）、`FeatureHiltContext` / `FeatureHiltViewModelContext`、`ApplicationContextEntryPoint` 与 `RetainedLifecycleEntryPoint`，配合 `tools/hilt-bridge` 让 Split 内原生使用全部 `@AndroidEntryPoint`、`@HiltViewModel` 与作用域 |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由、单飞缓存与传递失效 |
-| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖）提供 `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、`EmployeeHostBridge`、`TradeLaunchPolicy`、进程树、Room（`boss.db`）与 SPI 注册表 |
+| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖）提供 `BossService`、`BossClient`、`BossFgsController`、`EmployeeService`、`EmployeeHostBridge`、`TradeLaunchPolicy`、进程树、Room（`boss.db`）、SPI 注册表，以及通用同 UID 跨进程 `@BinderService` 端点注册中心（`:boss` 非导出 `ProcessEndpointProvider`、`ProcessEndpointRegistry`、`ProcessEndpoint`、`ProcessEndpoints`） |
 | `framework/gobind/{go,kotlin}/` | Go、Kotlin | 跨语言 Go ↔ Kotlin 共享双端运行时：`kotlin` 提供全 APK 唯一的 `GoRuntime`（JNA 5-callback、单进程单 Go 库加载守卫）、8 槽有界无锁池 `GoCallFrame`、`GoBufferWriter`/`GoBufferReader` 与 `GoException`；`go`（`package gobindrt`）提供 LP64 C ABI 垫片、`sync.Pool` 帧池与原生字节序编解码 |
 | `framework/grpcjsb/{kotlin,ts}/` | Kotlin、TypeScript | 通用 WebView gRPC 桥接框架：基于 `contracts/proto/grpcjsb/frame.proto` 多路复用帧（含截止期传播），TS 侧拆分零帧协议依赖的 `@asl/grpcjsb` 客户端库（`GrpcJsbChannel` + `GrpcJsbTransport`）与唯一共享 `bootstrap.js` 线协议运行时；Kotlin 侧拆分纯公开 API `GrpcJsbServer : io.grpc.Server` / 泛型 `SplitHandlerRegistry`（`GrpcJsbServiceSpi`）与 `.webview` 三级自适应 `AndroidWebViewGrpcJsbBridge`（统一 `WebViewOriginPolicy`、资产脚本缓存与 `<head>` 回退注入） |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主文件系统存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与 `internal/statx` API 29 回退），供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用 |
@@ -145,7 +147,7 @@ flowchart TB
 
 | 层 | 内容 |
 |---|---|
-| 通用框架与契约层（`framework/{foundation/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*`） | 承载通用 Android / JVM 基础底座（`com.github.asl.foundation` 的双路 `ApkServiceLoader`/`SplitServiceCache`/`SplitComponentFactory`/`ActivityOverride`/`KeyStoreEnvelope`/`RuntimePermissionRegistry`/`QueuedWork`/`SystemCleaner`、`.sys` JNA NDK 互操作、`.io` `IoUtils` 与共享内存 NIO 通道及 `.uds` Rust AF_UNIX Socket）、`framework/hilt` 跨 Split 全组件 Hilt 桥接运行时、3 套中立 Parcel 契约、`@BinderService` 协程 Binder RPC 框架、基于 `LifecycleService` 的 `BossService`/`EmployeeService`、`BossFgsController`、进程树、Room 存储、SPI 注册表与 `StartupEngine` |
+| 通用框架与契约层（`framework/{foundation/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*`） | 承载通用 Android / JVM 基础底座（`com.github.asl.foundation` 的 `.split` 双路 `ApkServiceLoader`/`SplitServiceCache`/`SplitComponentFactory`/`ActivityOverride`、`.os` `BaseContentProvider`/`KeyStoreEnvelope`/`RuntimePermission`/`RuntimePermissionRegistry`/`QueuedWork`/`SystemCleaner`、`.sys` JNA NDK 互操作、`.io` `IoUtils` 与共享内存 NIO 通道及 `.uds` Rust AF_UNIX Socket）、`framework/hilt` 跨 Split 全组件 Hilt 桥接运行时、3 套中立 Parcel 契约、`@BinderService` 协程 Binder RPC 框架、基于 `LifecycleService` 的 `BossService`/`EmployeeService`、`BossFgsController`、进程树、Room 存储、SPI 注册表与 `StartupEngine` |
 | 扩展点 | `Trade`/`TradeFactory`（经密封 `TradeLaunchPolicy` 支持 `OnDemand`/`Persistent`/`SharedSingleton`），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton TradeFactoryRegistry` |
 | 子系统工种层（`runtime/{core,engine,audio,bluetooth,camera,codec,tpm}/kotlin` 与 `runtime/display/kotlin/server`） | 9 类工种（`SentryTrade`、`ExecutorTrade`、`EngineTrade`、`AudioTrade`、`BluetoothTrade`、`CameraTrade`、`CodecTrade`、`DisplayTrade`、`TpmTrade`）及各自 `@BinderService` 接口；`runtime/engine/kotlin` 单向消费 `runtime/core/kotlin` 公开 `SentryControl` 契约，下游外设/媒体外挂工种与 `runtime/core/kotlin` 互不依赖；前台客户端 `runtime/display/kotlin/client` 独立于服务端模块 |
 | 记录层（`framework/process/runtime`） | Boss 的 `EmployeeStore`/`EmployeeDao` 保存公共出生快照与 Employee 父子关系；框架不强制 Trade 依赖 `BossDatabase` |

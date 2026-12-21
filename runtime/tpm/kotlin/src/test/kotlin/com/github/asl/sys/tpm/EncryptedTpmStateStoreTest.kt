@@ -1,6 +1,6 @@
 package com.github.asl.sys.tpm
 
-import com.github.asl.foundation.KeyStoreEnvelope
+import com.github.asl.foundation.os.KeyStoreEnvelope
 import java.io.File
 import java.nio.file.Files
 import java.security.SecureRandom

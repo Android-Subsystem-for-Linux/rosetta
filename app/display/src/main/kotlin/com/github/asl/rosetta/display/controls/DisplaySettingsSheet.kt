@@ -36,8 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.sys.display.client.TouchMode

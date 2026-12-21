@@ -28,9 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
 import com.github.asl.rosetta.display.EvdevKeys
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 
 /**

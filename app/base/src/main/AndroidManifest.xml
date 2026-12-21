@@ -7,7 +7,7 @@
     <application
         android:name="com.github.asl.rosetta.RosettaApplication"
         android:allowBackup="true"
-        android:appComponentFactory="com.github.asl.foundation.SplitComponentFactory"
+        android:appComponentFactory="com.github.asl.foundation.split.SplitComponentFactory"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:extractNativeLibs="false"
         android:fullBackupContent="@xml/backup_rules"

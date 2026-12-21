@@ -53,7 +53,6 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.github.asl.rosetta.MainViewModel
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.controls.DisplayConnectionOverlay
 import com.github.asl.rosetta.display.controls.DisplayControlHub
 import com.github.asl.rosetta.display.controls.DisplayExtraKeysBar

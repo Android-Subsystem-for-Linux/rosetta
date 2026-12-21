@@ -2,7 +2,7 @@ package com.github.asl.sys.core
 
 import android.content.Context
 import android.util.Log
-import com.github.asl.foundation.SplitServiceCache
+import com.github.asl.foundation.split.SplitServiceCache
 
 /**
  * Discovers installed [ContainerDriver] SPI contributors via [SplitServiceCache], automatically

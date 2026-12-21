@@ -31,8 +31,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.github.asl.rosetta.R
+import com.github.asl.rosetta.R as BaseR
 import com.github.asl.rosetta.display.DisplayUiState
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.sys.display.client.TouchMode
@@ -103,7 +104,7 @@ internal object DisplayControlHub {
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = state.containerName.ifBlank { stringResource(R.string.app_name) },
+                    text = state.containerName.ifBlank { stringResource(BaseR.string.app_name) },
                     color = tokens.ink,
                     fontSize = 15.sp,
                     letterSpacing = (-0.01).em,

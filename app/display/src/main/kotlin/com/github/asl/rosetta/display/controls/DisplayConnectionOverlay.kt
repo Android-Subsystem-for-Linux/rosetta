@@ -29,7 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.github.asl.rosetta.R
+import com.github.asl.rosetta.R as BaseR
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.TouchModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
@@ -182,7 +183,7 @@ internal object DisplayConnectionOverlay {
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = stringResource(R.string.action_retry),
+                                text = stringResource(BaseR.string.action_retry),
                                 color = Color(0xFF241B2B),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,

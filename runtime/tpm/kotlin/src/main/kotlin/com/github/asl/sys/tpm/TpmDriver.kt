@@ -2,7 +2,7 @@ package com.github.asl.sys.tpm
 
 import android.content.Context
 import android.util.Log
-import com.github.asl.foundation.KeyStoreEnvelope
+import com.github.asl.foundation.os.KeyStoreEnvelope
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.core.DriverPlan

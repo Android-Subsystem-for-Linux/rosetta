@@ -226,7 +226,8 @@ object AabPackerMain {
                     StandardCharsets.UTF_8,
                 ).use { zos ->
                     zos.setLevel(Deflater.NO_COMPRESSION)
-                    copyProtoEntries(protoZf, zos, includeEmptyResources = isBase)
+                    val hasResourcesArsc = apkZf.getEntry("resources.arsc") != null
+                    copyProtoEntries(protoZf, zos, includeResources = isBase || hasResourcesArsc)
                     val apkNames = apkZf.entries().asSequence()
                         .filter { !it.isDirectory }
                         .map { it.name }
@@ -264,7 +265,7 @@ object AabPackerMain {
     private fun copyProtoEntries(
         protoZf: ZipFile,
         zos: ZipOutputStream,
-        includeEmptyResources: Boolean,
+        includeResources: Boolean,
     ) {
         val names = protoZf.entries().asSequence()
             .filter { !it.isDirectory }
@@ -274,7 +275,7 @@ object AabPackerMain {
         val hasResEntries = names.any { it.startsWith("res/") }
         for (name in names) {
             val ze = protoZf.getEntry(name)
-            val includeResourcesPb = includeEmptyResources || (hasResEntries && ze.size > 0L)
+            val includeResourcesPb = includeResources || (hasResEntries && ze.size > 0L)
             val dest = when {
                 name == "AndroidManifest.xml" -> "manifest/AndroidManifest.xml"
                 name == "resources.pb" && includeResourcesPb -> "resources.pb"

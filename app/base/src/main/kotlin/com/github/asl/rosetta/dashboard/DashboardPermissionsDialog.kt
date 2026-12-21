@@ -58,9 +58,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Live runtime-permission overview dialog driven by framework [com.github.asl.foundation.RuntimePermission]
- * SPI contributors. Displays every applicable permission and its current Android grant state,
- * delegating all granting and revocation to Android's native permission prompts and System Settings.
+ * Live runtime-permission overview dialog driven by framework
+ * [com.github.asl.foundation.os.RuntimePermission] SPI contributors. Displays every applicable
+ * permission and its current Android grant state, delegating all granting and revocation to
+ * Android's native permission prompts and System Settings.
  */
 internal object DashboardPermissionsDialog {
     private const val TAG = "DashboardPermissions"

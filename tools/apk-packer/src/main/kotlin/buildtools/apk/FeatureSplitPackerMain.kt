@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.TreeMap
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -53,6 +52,9 @@ object FeatureSplitPackerMain {
         val spiAssetPrefix: String,
         val release: Boolean,
         val manifestComponentsFile: Path?,
+        val resourcePackage: String,
+        val resourcePackageId: Int,
+        val resourceFiles: Map<String, Path>,
         val baseJars: List<Path>,
         val featureJars: List<Path>,
         val abiFilters: Set<String>,
@@ -90,11 +92,6 @@ object FeatureSplitPackerMain {
 
         val workDir = Files.createTempDirectory("feature-split-packer-")
         try {
-            val hasDex = if (scan.programJarsWithClasses.isNotEmpty()) {
-                compileDex(cfg, scan.programJarsWithClasses, workDir, entries)
-            } else {
-                false
-            }
             val badging = ApkZipSupport.runProcessCapture(
                 "aapt2 dump badging",
                 workDir.resolve("badging.err"),
@@ -107,6 +104,8 @@ object FeatureSplitPackerMain {
             val componentsXml = cfg.manifestComponentsFile?.let {
                 Files.readString(it, StandardCharsets.UTF_8).trim()
             }.orEmpty()
+            val hasResources = cfg.resourceFiles.isNotEmpty()
+            val hasCode = scan.programJarsWithClasses.isNotEmpty() || hasResources
             val manifestXmlPath = workDir.resolve("AndroidManifest.xml")
             Files.writeString(
                 manifestXmlPath,
@@ -116,15 +115,52 @@ object FeatureSplitPackerMain {
                     minSdk = cfg.signing.minSdk,
                     targetSdk = cfg.targetSdk,
                     titleResource = cfg.titleResource,
-                    hasCode = hasDex,
+                    hasCode = hasCode,
                     componentsXml = componentsXml,
                 ),
                 StandardCharsets.UTF_8,
             )
 
+            val compiledResZip = if (hasResources) {
+                FeatureSplitResources.compile(cfg.aapt2Bin, cfg.resourceFiles, workDir)
+            } else {
+                null
+            }
+            val rJavaDir = if (hasResources) workDir.resolve("r-java") else null
             val linkedApk = workDir.resolve("linked.apk")
-            linkManifest(cfg, manifestXmlPath, linkedApk)
-            ingestLinkedManifest(linkedApk, entries)
+            FeatureSplitResources.link(
+                aapt2Bin = cfg.aapt2Bin,
+                baseApk = cfg.baseApk,
+                androidJar = cfg.androidJar,
+                manifestXml = manifestXmlPath,
+                minSdk = cfg.signing.minSdk,
+                targetSdk = cfg.targetSdk,
+                resourcePackage = cfg.resourcePackage,
+                resourcePackageId = cfg.resourcePackageId,
+                compiledResZip = compiledResZip,
+                rJavaDir = rJavaDir,
+                linkedApk = linkedApk,
+            )
+            FeatureSplitResources.ingestLinkedApk(
+                linkedApk,
+                entries,
+                hasCompiledResources = hasResources,
+            )
+
+            val rJar = if (rJavaDir != null) {
+                FeatureSplitResources.compileGeneratedRJar(cfg.splitName, rJavaDir, workDir)
+            } else {
+                null
+            }
+            val programJars = if (rJar != null) {
+                assertNoClassOverlap(cfg.splitName, cfg.baseJars, listOf(rJar))
+                scan.programJarsWithClasses + listOf(rJar)
+            } else {
+                scan.programJarsWithClasses
+            }
+            if (programJars.isNotEmpty()) {
+                compileDex(cfg, programJars, workDir, entries)
+            }
 
             val unaligned = workDir.resolve("unaligned.apk")
             ApkZipSupport.writeDeterministicZip(entries, unaligned)
@@ -147,6 +183,15 @@ object FeatureSplitPackerMain {
         val spiPrefix = parser.string("--spi-asset-prefix", "services").trim('/')
         require(spiPrefix.isNotEmpty()) { "--spi-asset-prefix must not be empty" }
 
+        val resourcePackage = parser.string("--resource-package", "")
+        val resourcePackageId = FeatureSplitResources.parsePackageId(
+            parser.string("--resource-package-id", "0x80"),
+        )
+        val resourceFiles = parser.keyPaths("--resource-file")
+        require(resourceFiles.isEmpty() || resourcePackage.isNotEmpty()) {
+            "--resource-file requires --resource-package"
+        }
+
         val cfg = CliConfig(
             splitName = splitName,
             baseApk = parser.requirePath("--base-apk"),
@@ -165,6 +210,9 @@ object FeatureSplitPackerMain {
             spiAssetPrefix = spiPrefix,
             release = parser.hasSwitch("--release"),
             manifestComponentsFile = parser.path("--manifest-components-file"),
+            resourcePackage = resourcePackage,
+            resourcePackageId = resourcePackageId,
+            resourceFiles = resourceFiles,
             baseJars = parser.paths("--base-jar"),
             featureJars = parser.paths("--feature-jar"),
             abiFilters = parser.strings("--abi-filter").toCollection(LinkedHashSet()),
@@ -212,10 +260,11 @@ object FeatureSplitPackerMain {
                 append("\n    android:versionName=\"${escapeXmlAttr(meta.versionName)}\"")
             }
         }
-        val appBlock = if (componentsXml.isBlank()) {
+        val expandedComponents = componentsXml.replace("\${applicationId}", meta.packageName)
+        val appBlock = if (expandedComponents.isBlank()) {
             "    <application android:hasCode=\"$hasCode\" />"
         } else {
-            val indented = componentsXml.lines().joinToString("\n") { line ->
+            val indented = expandedComponents.lines().joinToString("\n") { line ->
                 if (line.isBlank()) "" else "        $line"
             }
             "    <application android:hasCode=\"$hasCode\">\n$indented\n    </application>"
@@ -402,52 +451,6 @@ object FeatureSplitPackerMain {
             entries[dex.fileName.toString()] = EntryData(Files.readAllBytes(dex), stored = true)
         }
         return true
-    }
-
-    private fun linkManifest(cfg: CliConfig, manifestXml: Path, linkedApk: Path) {
-        BridgeSupport.runProcessChecked(
-            "aapt2 link feature manifest",
-            cfg.aapt2Bin.toAbsolutePath().toString(),
-            "link",
-            "-I",
-            cfg.baseApk.toAbsolutePath().toString(),
-            "-I",
-            cfg.androidJar.toAbsolutePath().toString(),
-            "--manifest",
-            manifestXml.toAbsolutePath().toString(),
-            "--min-sdk-version",
-            cfg.signing.minSdk.toString(),
-            "--target-sdk-version",
-            cfg.targetSdk.toString(),
-            "-o",
-            linkedApk.toAbsolutePath().toString(),
-        )
-    }
-
-    private fun ingestLinkedManifest(linkedApk: Path, entries: TreeMap<String, EntryData>) {
-        ZipFile(linkedApk.toFile()).use { zf ->
-            val hasResEntries = zf.entries().asSequence()
-                .any { !it.isDirectory && it.name.startsWith("res/") }
-            val manifestEntry = requireNotNull(zf.getEntry("AndroidManifest.xml")) {
-                "aapt2 link output missing AndroidManifest.xml: $linkedApk"
-            }
-            entries["AndroidManifest.xml"] = EntryData(
-                zf.getInputStream(manifestEntry).use { it.readAllBytes() },
-                stored = false,
-            )
-            if (hasResEntries) {
-                for (ze in zf.entries().asIterator()) {
-                    if (ze.isDirectory) continue
-                    if (ze.name == "resources.arsc" || ze.name.startsWith("res/")) {
-                        val stored = ze.name == "resources.arsc" || ze.method == ZipEntry.STORED
-                        entries[ze.name] = EntryData(
-                            zf.getInputStream(ze).use { it.readAllBytes() },
-                            stored = stored,
-                        )
-                    }
-                }
-            }
-        }
     }
 
     private fun readBaseLibEntries(baseApk: Path): Set<String> =

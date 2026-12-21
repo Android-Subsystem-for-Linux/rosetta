@@ -53,6 +53,7 @@ _FEATURE_RUNTIME_DEPS = [
 ]
 
 _FEATURE_PACK_DEPS = [
+    "//app/devtools:devtools",
     "//app/display:display",
     "//runtime/audio/kotlin",
     "//runtime/bluetooth/kotlin",
@@ -120,7 +121,6 @@ _BASE_NATIVE_LIBS = {
 _BASE_STORED_ASSET_FILES = {
     "//app/arcane:ui_image_json": "ui-image.json",
     "//app/arcane:ui_image_tar": "ui-image.tar",
-    "//devtools/python/cli:devtools": "host/devtools",
     "//guest:core_erofs": "core.erofs",
 }
 
@@ -143,6 +143,9 @@ _FEATURE_SPLITS = [
         "name": "display",
         "title_resource": "@string/feature_display_title",
         "feature_deps": ["//app/display:display"],
+        "resource_files": ["//app/display:res_files"],
+        "resource_package": "com.github.asl.rosetta.display",
+        "resource_package_id": "0x81",
         "native_libs": {
             "//bindings/adrenotools:libadrenotools_so": "arm64-v8a/libadrenotools.so",
             "//bindings/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
@@ -162,7 +165,7 @@ _FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/display/com.github.asl.foundation.ActivityOverride",
+            "assets/asl-services/display/com.github.asl.foundation.split.ActivityOverride",
             "assets/asl-services/display/com.github.asl.hilt.FeatureHiltContributor",
             "assets/asl-services/display/com.github.asl.process.TradeFactory",
             "assets/asl-services/display/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
@@ -191,7 +194,7 @@ _FEATURE_SPLITS = [
             "//runtime/audio/assets:licenses_tree": "",
         },
         "required_entries": [
-            "assets/asl-services/audio/com.github.asl.foundation.RuntimePermission",
+            "assets/asl-services/audio/com.github.asl.foundation.os.RuntimePermission",
             "assets/asl-services/audio/com.github.asl.process.TradeFactory",
             "assets/asl-services/audio/com.github.asl.sys.core.ContainerDriver",
         ],
@@ -224,7 +227,7 @@ _FEATURE_SPLITS = [
         "compressed_asset_files": {},
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/camera/com.github.asl.foundation.RuntimePermission",
+            "assets/asl-services/camera/com.github.asl.foundation.os.RuntimePermission",
             "assets/asl-services/camera/com.github.asl.process.TradeFactory",
             "assets/asl-services/camera/com.github.asl.sys.core.ContainerDriver",
             "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -245,7 +248,7 @@ _FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/bluetooth/com.github.asl.foundation.RuntimePermission",
+            "assets/asl-services/bluetooth/com.github.asl.foundation.os.RuntimePermission",
             "assets/asl-services/bluetooth/com.github.asl.process.TradeFactory",
             "assets/asl-services/bluetooth/com.github.asl.sys.core.ContainerDriver",
         ],
@@ -268,6 +271,25 @@ _FEATURE_SPLITS = [
         "required_entries": [
             "assets/asl-services/tpm/com.github.asl.process.TradeFactory",
             "assets/asl-services/tpm/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "devtools",
+        "title_resource": "@string/feature_devtools_title",
+        "feature_deps": ["//app/devtools:devtools"],
+        "manifest_components": '<provider android:name="com.github.asl.devtools.DevToolsProvider" android:authorities="${applicationId}.devtools" android:process=":boss" android:exported="true" android:permission="android.permission.DUMP" />',
+        "resource_files": ["//devtools/kotlin:res_files"],
+        "resource_package": "com.github.asl.devtools",
+        "resource_package_id": "0x80",
+        "native_libs": {},
+        "stored_asset_files": {
+            "//devtools/python/cli:devtools": "host/devtools",
+        },
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/devtools/com.github.asl.rosetta.MainStageContributor",
+            "assets/host/devtools",
         ],
     },
 ]
@@ -379,7 +401,7 @@ _APK_VARIANTS = [
     for v in _APK_VARIANTS
 ]
 
-# --- 6 Dynamic Feature Split APKs & 7-Module AABs (debug + release) ---
+# --- 7 Dynamic Feature Split APKs & 8-Module AABs (debug + release) ---
 
 [
     pack_feature_split(
@@ -397,7 +419,11 @@ _APK_VARIANTS = [
         build_mode = mode,
         compressed_asset_files = s["compressed_asset_files"],
         feature_deps = s["feature_deps"],
+        manifest_components = s.get("manifest_components", None),
         native_libs = s["native_libs"],
+        resource_files = s.get("resource_files", []),
+        resource_package = s.get("resource_package", ""),
+        resource_package_id = s.get("resource_package_id", "0x80"),
         spi_asset_prefix = "asl-services",
         split_name = s["name"],
         stored_asset_dirs = s["stored_asset_dirs"],
@@ -528,15 +554,16 @@ pack_apk(
 # --- Invariant-driven APK / Split / AAB contract audits ---
 
 _BASE_REQUIRED_ENTRIES = [
-    "META-INF/services/com.github.asl.foundation.RuntimePermission",
+    "META-INF/services/com.github.asl.foundation.os.RuntimePermission",
     "META-INF/services/com.github.asl.process.TradeFactory",
     "assets/dashboard/shell_bridge.js",
     "assets/grpcjsb/bootstrap.js",
 ]
 
 _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
-    "META-INF/services/com.github.asl.foundation.ActivityOverride",
+    "META-INF/services/com.github.asl.foundation.split.ActivityOverride",
     "META-INF/services/com.github.asl.hilt.FeatureHiltContributor",
+    "META-INF/services/com.github.asl.rosetta.MainStageContributor",
     "META-INF/services/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
     "META-INF/services/com.github.asl.sys.core.ContainerDriver",
     "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -550,6 +577,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
         fgs_manifests = [":boss_fgs_manifest_info"],
         forbidden_asset_prefixes = [
             "features/",
+            "host/",
             "mnt/",
         ],
         forbidden_entries = _FORBIDDEN_BASE_ENTRIES,

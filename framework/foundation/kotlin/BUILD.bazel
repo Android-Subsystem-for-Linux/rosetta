@@ -63,31 +63,31 @@ kt_jvm_library(
 
 java_test(
     name = "apk_service_loader_test",
-    test_class = "com.github.asl.foundation.ApkServiceLoaderTest",
+    test_class = "com.github.asl.foundation.split.ApkServiceLoaderTest",
     runtime_deps = [":unit_tests_lib"],
 )
 
 java_test(
     name = "keystore_envelope_test",
-    test_class = "com.github.asl.foundation.KeyStoreEnvelopeTest",
+    test_class = "com.github.asl.foundation.os.KeyStoreEnvelopeTest",
     runtime_deps = [":unit_tests_lib"],
 )
 
 java_test(
     name = "runtime_permission_registry_test",
-    test_class = "com.github.asl.foundation.RuntimePermissionRegistryTest",
+    test_class = "com.github.asl.foundation.os.RuntimePermissionRegistryTest",
     runtime_deps = [":unit_tests_lib"],
 )
 
 java_test(
     name = "split_component_factory_test",
-    test_class = "com.github.asl.foundation.SplitComponentFactoryTest",
+    test_class = "com.github.asl.foundation.split.SplitComponentFactoryTest",
     runtime_deps = [":unit_tests_lib"],
 )
 
 java_test(
     name = "system_cleaner_test",
-    test_class = "com.github.asl.foundation.SystemCleanerTest",
+    test_class = "com.github.asl.foundation.os.SystemCleanerTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

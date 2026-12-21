@@ -109,7 +109,6 @@ _APP_BASE_CODE_DEPS = [
     "//contracts/parcel/hosted",
     "//contracts/parcel/process",
     "//contracts/proto:dashboard_jvm",
-    "//devtools/kotlin",
     "//framework/binder/runtime",
     "//framework/foundation/kotlin",
     "//framework/grpcjsb/kotlin",
@@ -202,7 +201,7 @@ ksp2_kt_android_library(
     deps = [":app_res"] + _APP_BASE_CODE_DEPS,
 )
 
-# Pass 2: Base-only Hilt aggregation (strictly excludes all 6 feature modules so both fat and
+# Pass 2: Base-only Hilt aggregation (strictly excludes all 7 feature modules so both fat and
 # split APKs execute the exact same FeatureHiltBridge runtime path).
 hilt_aggregate(
     name = "app_hilt_agg",
@@ -254,6 +253,7 @@ android_library(
     custom_package = "com.github.asl.rosetta.base_lib",
     visibility = [
         "//app:__pkg__",
+        "//app/devtools:__pkg__",
         "//app/display:__pkg__",
     ],
     exports = [
@@ -279,6 +279,7 @@ android_library(
 
 _ANDROID_TEST_EXTRA_DEPS = [
     "//contracts/parcel/display",
+    "//devtools/kotlin",
     "//runtime/display/kotlin/server",
     "@android_maven//:androidx_test_ext_junit",
     "@android_maven//:androidx_test_runner",

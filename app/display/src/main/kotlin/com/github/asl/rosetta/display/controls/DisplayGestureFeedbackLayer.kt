@@ -45,8 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayUiState
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.client.TouchVisual

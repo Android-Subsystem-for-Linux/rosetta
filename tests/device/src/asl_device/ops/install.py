@@ -12,7 +12,15 @@ from ..core.stats import copy_file
 from .instrument import verify_junit_ok
 
 _BASELINE_REMOTE_DIR = "/sdcard/Android/media/com.github.asl.rosetta.baselineprofile"
-SPLIT_FEATURES: tuple[str, ...] = ("display", "audio", "codec", "camera", "bluetooth", "tpm")
+SPLIT_FEATURES: tuple[str, ...] = (
+    "display",
+    "audio",
+    "codec",
+    "camera",
+    "bluetooth",
+    "tpm",
+    "devtools",
+)
 
 
 def parse_install_features(raw: str) -> list[str]:

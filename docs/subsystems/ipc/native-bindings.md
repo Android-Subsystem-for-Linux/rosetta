@@ -199,7 +199,7 @@ flowchart TB
 ```
 
 - **Go（`//contracts/proto:hosted_go`）**：Bazel 通过 `//bazel/rules:go_proto.bzl` 直接调用固定版本 `protoc` 与 `protoc-gen-go` 生成 `contracts/proto/asl/hosted` Go 代码喂给 `rules_go`，由 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用。
-- **JVM / Kotlin（`//contracts/proto:proto_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件生成 `JavaInfo` 绑定，供 `//runtime/core/kotlin` 与 `//devtools/kotlin` 消费。
+- **JVM / Kotlin（`//contracts/proto:hosted_jvm` 与 `//contracts/proto:devtools_jvm`）**：`//bazel/rules:jvm_proto.bzl` 复用仓库唯一 `protoc`、gRPC Java 与 gRPC Kotlin 插件分别生成纯 Protobuf `hosted_jvm`（供 `base` 的 `//contracts/parcel/hosted`、`//runtime/core/kotlin`、`//runtime/engine/kotlin` 消费，零 gRPC 传递依赖）与含 gRPC Stub 的 `devtools_jvm`（仅供可选 `split_devtools` 的 `//devtools/kotlin` 消费）。
 - **Python（`devtools/python/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `SandboxOptions` 原始描述符（`sandbox_options.binpb`），单次调用唯一 `@protobuf//:protoc` 与 `grpclib.plugin.main`，同时传入 `//contracts/proto:all_protos` 与 `--descriptor_set_in`，一次性产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`（`DevToolsEdgeBase`/`DevToolsEdgeStub`），供 Fat APE 与 `mypy --strict` 消费。
 - **Rust**：`framework/foundation/rust/jvm` 与 `runtime/core/rust` 的 `build.rs` 调用 `prost-build` 并通过环境变量 `PROTOC` 使用 Bazel 提供的唯一预编译 `protoc`（禁止 `protoc-bin-vendored`），运行时只依赖 `prost`，不将 `protoc` 放进 APK。
 

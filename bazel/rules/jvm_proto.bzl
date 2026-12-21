@@ -42,7 +42,12 @@ def _jvm_proto_codegen_impl(ctx):
         progress_message = ("Generating Java + gRPC Kotlin protos for %{label}" if with_grpc else "Generating Java protos for %{label}"),
         executable = py3.executable,
         arguments = [args],
-        inputs = depset([ctx.file._script, ctx.file._pack_zip] + proto_files + ctx.files._wkt_protos),
+        inputs = depset(
+            [ctx.file._script, ctx.file._pack_zip] +
+            proto_files +
+            ctx.files.import_protos +
+            ctx.files._wkt_protos,
+        ),
         tools = tools,
         outputs = outputs,
         env = {"PYTHONPATH": "."},
@@ -62,6 +67,7 @@ _jvm_proto_codegen = rule(
     implementation = _jvm_proto_codegen_impl,
     attrs = EXEC_PYTHON_ATTR | PROTOC_COMMON_ATTRS | {
         "srcs": attr.label_list(allow_files = [".proto"], mandatory = True),
+        "import_protos": attr.label_list(allow_files = [".proto"]),
         "import_root": attr.string(default = ""),
         "grpc": attr.bool(default = False),
         "grpc_java": attr.label(executable = True, cfg = "exec"),
@@ -99,6 +105,7 @@ def jvm_proto_library(name, srcs, import_root = "", testonly = False, visibility
 def jvm_grpc_kotlin_proto_library(
         name,
         srcs,
+        import_protos = [],
         import_root = "",
         deps = [],
         exports = [],
@@ -113,6 +120,7 @@ def jvm_grpc_kotlin_proto_library(
     _jvm_proto_codegen(
         name = gen,
         srcs = srcs,
+        import_protos = import_protos,
         import_root = import_root,
         grpc = True,
         grpc_java = Label("//bazel/toolchains/grpc:protoc_gen_grpc_java"),

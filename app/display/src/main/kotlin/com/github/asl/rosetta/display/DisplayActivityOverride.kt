@@ -2,7 +2,7 @@ package com.github.asl.rosetta.display
 
 import android.app.Activity
 import android.content.Intent
-import com.github.asl.foundation.ActivityOverride
+import com.github.asl.foundation.split.ActivityOverride
 import com.github.asl.rosetta.MainActivity
 import com.google.auto.service.AutoService
 

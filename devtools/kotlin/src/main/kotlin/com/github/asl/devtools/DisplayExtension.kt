@@ -1,8 +1,9 @@
 package com.github.asl.devtools
 
 import com.github.asl.binder.annotations.BinderService
+import com.github.asl.process.ProcessEndpoint
 
-/** Extension point implemented by the host UI process to route full-screen container display. */
+/** Endpoint implemented by the host UI process to route full-screen container display. */
 @BinderService
 interface DisplayExtension {
     suspend fun open(containerId: String, containerName: String)
@@ -10,7 +11,7 @@ interface DisplayExtension {
     suspend fun close()
 
     companion object {
-        val POINT: DevToolsExtensionPoint<DisplayExtension> = DevToolsExtensionPoint(
+        val POINT: ProcessEndpoint<DisplayExtension> = ProcessEndpoint(
             id = "display",
             descriptor = DisplayExtensionBinder.DESCRIPTOR,
             asClient = DisplayExtensionBinder::asClient,

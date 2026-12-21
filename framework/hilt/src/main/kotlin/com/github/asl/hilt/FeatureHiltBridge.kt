@@ -10,8 +10,8 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
-import com.github.asl.foundation.ApkServiceLoader
-import com.github.asl.foundation.SplitServiceCache
+import com.github.asl.foundation.split.ApkServiceLoader
+import com.github.asl.foundation.split.SplitServiceCache
 import dagger.hilt.EntryPoints
 import dagger.hilt.android.ActivityRetainedLifecycle
 import dagger.hilt.android.components.ActivityRetainedComponent

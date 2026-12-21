@@ -10,11 +10,11 @@ kt_android_module(
     enable_serialization = True,
     manifest = None,
     exports = [
-        "//contracts/proto:proto_jvm",
+        "//contracts/proto:hosted_jvm",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
     deps = [
-        "//contracts/proto:proto_jvm",
+        "//contracts/proto:hosted_jvm",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
     ],
 )

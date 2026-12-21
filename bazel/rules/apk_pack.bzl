@@ -233,6 +233,20 @@ def _pack_feature_split_impl(ctx):
     args.add_all(ctx.attr.abi_filters, before_each = "--abi-filter")
     args.add_all(feature_aar_native_zips, before_each = "--aar-native-libs-zip")
 
+    if ctx.files.resource_files:
+        if not ctx.attr.resource_package:
+            fail("pack_feature_split %s with resource_files must set resource_package" % ctx.label)
+        args.add("--resource-package", ctx.attr.resource_package)
+        args.add("--resource-package-id", ctx.attr.resource_package_id)
+        for rf in ctx.files.resource_files:
+            marker = "/res/"
+            idx = rf.path.find(marker)
+            if idx < 0:
+                fail("pack_feature_split %s resource_file %s is not under a res/ directory" % (ctx.label, rf.path))
+            rel = rf.path[idx + len(marker):]
+            args.add("--resource-file", "%s=%s" % (rel, rf.path))
+            extra_inputs.append(rf)
+
     packed = _append_asset_and_lib_args(ctx, args, extra_inputs)
     expected_native_libs = list(packed.native_libs)
     default_abi = ctx.attr.abi_filters[0] if ctx.attr.abi_filters else "arm64-v8a"
@@ -287,6 +301,9 @@ _pack_feature_split_raw = rule(
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
         "native_lib_files": attr.label_list(allow_files = [".so"]),
         "native_libs": attr.label_keyed_string_dict(allow_files = True),
+        "resource_files": attr.label_list(allow_files = True),
+        "resource_package": attr.string(default = ""),
+        "resource_package_id": attr.string(default = "0x80"),
         "spi_asset_prefix": attr.string(default = "services"),
         "split_name": attr.string(mandatory = True),
         "store_pass": attr.string(default = ""),

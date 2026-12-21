@@ -1,7 +1,7 @@
 package com.github.asl.rosetta.dashboard
 
-import com.github.asl.foundation.RuntimePermission
-import com.github.asl.foundation.RuntimePermissionRegistry
+import com.github.asl.foundation.os.RuntimePermission
+import com.github.asl.foundation.os.RuntimePermissionRegistry
 
 /**
  * Tracks live Android runtime permission states, detects newly granted capabilities across both

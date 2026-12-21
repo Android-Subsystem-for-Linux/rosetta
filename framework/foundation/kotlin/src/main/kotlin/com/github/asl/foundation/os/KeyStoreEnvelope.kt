@@ -1,4 +1,4 @@
-package com.github.asl.foundation
+package com.github.asl.foundation.os
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties

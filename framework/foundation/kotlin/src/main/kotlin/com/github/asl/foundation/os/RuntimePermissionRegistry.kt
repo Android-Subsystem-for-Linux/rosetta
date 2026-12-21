@@ -1,6 +1,7 @@
-package com.github.asl.foundation
+package com.github.asl.foundation.os
 
 import android.content.Context
+import com.github.asl.foundation.split.SplitServiceCache
 
 /**
  * Discovers and orders all [RuntimePermission] SPI contributors bundled in the APK and installed

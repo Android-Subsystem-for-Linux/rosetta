@@ -35,9 +35,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayModifiers
 import com.github.asl.rosetta.display.DisplayModifiers.clampedOverlayDrag
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay

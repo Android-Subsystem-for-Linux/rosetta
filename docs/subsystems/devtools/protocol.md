@@ -93,12 +93,12 @@ stateDiagram-v2
 | 进程与调试（`exec`/`ps`/`debug`/`profile`/`trace`） | `exec` 复用 `bindings.proto` 的 `ExecRequest`（CLI 填 `overrides` 保留空格与空参数）；`ps` 的 `format`（`TABLE`/`JSON`）未指定或未知报错；`profile --output` 留宿主机写文件；`trace` 复用 `TraceCreateRequest` |
 | 指标与文件（`usage`/`events`/`read-control`/`write-control`/`update`/`read`/`metric-metadata`/`export-metrics`） | `update` 要求正数 `limit`、`read` 要求非负 `offset`/`size`、`events` 要求正数 `interval_seconds` |
 | 网络与能力查询（`port-forward`/`list`/`features`/`help platforms`/`cpu-features`/`help syscalls`） | `port-forward` 只传 `container_id` 与 guest TCP `port`（本机监听地址与 `--stream` 留宿主机）；`list` 的 `format`（`TEXT`/`JSON`/`IDS`）与 `help syscalls` 的 `format`（`TABLE`/`CSV`/`JSON`，`--filename` 留宿主机写文件）同上严格校验 |
-| 显示控制（`display`：`open` / `close`） | 经下方 `DevToolsExtensionRegistry` 调用主进程注册的 `DisplayExtension` |
+| 显示控制（`display`：`open` / `close`） | 经下方 `ProcessEndpoints` 调用主进程注册的 `DisplayExtension` |
 
-### 跨进程扩展点（`DevToolsExtensionRegistry`）
+### 跨进程端点注册（`ProcessEndpoints`）
 
-- **注册与自愈**：同 UID 进程（如主进程 `MainStage`）经 `DevToolsExtensions.register` 通过 unstable `ContentProviderClient.call()` 向 `:boss` 的 `DevToolsProvider` 注册强类型 `@BinderService` 扩展（当前为 `DisplayExtension`），服务端校验 `CallingUid == myUid` 与 `interfaceDescriptor` 并经 `DeathHandle` 挂接 `IBinder.linkToDeath` 自动摘除死进程；客户端同时通过 `ContentObserver` + `pingBinder()` 在 `:boss` 重启后自愈补注册，无需额外导出 Activity、清单组件或有序广播。
-- **调用与容错**：`DevToolsCommand` 经 `DevToolsExtensionRegistry.invoke` 发起 `framework/binder` 协程 RPC（支持取消传播、冷启动短等待 3 s、调用超时 10 s 与 `DeadObjectException` 失效摘除后最多重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机。
+- **注册与自愈**：`framework/process/runtime` 提供通用的同 UID 跨进程 `@BinderService` 端点注册中心（非导出 `:boss` `ProcessEndpointProvider`，`authorities="${applicationId}.endpoints"`，`ProcessEndpointRegistry`、`ProcessEndpoint<T>` 与 `ProcessEndpoints`），随 `base.apk` 分发。同 UID 进程（如装有 `split_devtools` 时主进程 `MainStage` 经 `MainStageContributor` SPI 加载的 `app/devtools` `DevToolsStageContributor`）经 `ProcessEndpoints.register` 通过 unstable `ContentProviderClient.call()` 向 `:boss` 注册强类型 `@BinderService` 端点（当前为 `DisplayExtension`），服务端校验 `CallingUid == myUid` 与 `interfaceDescriptor` 并经 `DeathHandle` 挂接 `IBinder.linkToDeath` 自动摘除死进程；客户端同时通过 `ContentObserver` + `pingBinder()` 在 `:boss` 重启后自愈补注册，无需额外导出 Activity、清单组件或有序广播。
+- **调用与容错**：`DevToolsCommand` 经 `ProcessEndpoints.invoke` 发起 `framework/binder` 协程 RPC（`:boss` 进程内直读本地注册表，支持取消传播、冷启动短等待 3 s、调用超时 10 s 与 `DeadObjectException` 失效摘除后最多重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机。
 
 ---
 

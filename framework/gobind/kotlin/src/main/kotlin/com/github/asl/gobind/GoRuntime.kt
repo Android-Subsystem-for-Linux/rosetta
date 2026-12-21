@@ -1,6 +1,6 @@
 package com.github.asl.gobind
 
-import com.github.asl.foundation.SystemCleaner
+import com.github.asl.foundation.os.SystemCleaner
 import com.sun.jna.Callback
 import com.sun.jna.CallbackReference
 import com.sun.jna.CallbackThreadInitializer

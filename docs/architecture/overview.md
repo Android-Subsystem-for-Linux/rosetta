@@ -32,8 +32,9 @@ flowchart TB
 
 | 分类 | 工种 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
-| **控制面（`:boss`）** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、组件压力与插件化动态 FGS 租约；不认识容器或业务资产 |
-| **控制面（`:boss`）** | `DevToolsProvider` / `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 分别负责宿主 CLI 接入/扩展点与按名缓存单 FD 的多 EROFS（`core.erofs` + `features/*.erofs`）只读分发，与 `framework/process` 解耦 |
+| **控制面（`:boss`）** | `BossService` / `ProcessEndpointProvider` | `base` | 唯一 FGS（`:boss`）与非导出同 UID 端点注册表 | 通用 Employee 进程树、父死子停级联回收、组件压力、插件化动态 FGS 租约与同 UID 跨进程 `@BinderService` 端点注册/自愈发现；不认识容器或业务资产 |
+| **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 按名缓存单 FD 的多 EROFS（`core.erofs` + `features/*.erofs`）只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
+| **调试入口（可选）** | `DevToolsProvider` | `split_devtools` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 宿主 CLI Fat APE（`assets/host/devtools`）下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话入口，经 `ProcessEndpoints` 与公开 Binder RPC 协作 |
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻，`retainSelf=true`） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥；为每个容器 task 派生 `sentry` 子进程，见[容器引擎](../subsystems/engine/overview.md) |
 | **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs`；经 `ContainerDriverRegistry` SPI 按需编排 6 类可选扩展 |
 | **核心执行** | `executor` | `base` | `OnDemand`（`sentry` 子进程，`retainSelf=false`） | 承载一个 guest 地址空间的 `platform/asl` 执行端 `shim`；空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
@@ -44,7 +45,7 @@ flowchart TB
 | **硬件外设（可选）** | `bluetooth` | `split_bluetooth` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 基于公开 Android SDK + BlueZ 5.88 LGPL 与 `libasl.bluetooth.so` 的多容器蓝牙桥接（P2P D-Bus + `SCM_RIGHTS` `SOCK_SEQPACKET` + UniFFI `BluetoothHost`），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | **硬件外设（可选）** | `tpm` | `split_tpm` | `OnDemand`（`sentry` 具名子进程 `tpm:<id>`，`retainSelf=true`） | 每容器独立软件 TPM 2.0（`libtpms` + AndroidKeyStore 静态加密与热快照），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 
-上述 6 个可选扩展（`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`）在 7 模块 `.aab` 与按需 Split APK 分发时独立下发；未安装对应 Split APK 时，请求其 `dev.asl.*` 标签或显示打开入口会明确抛出 `FeatureNotInstalledException`（`UnsupportedOperationException` 子类），未请求这些标签的基础容器与仪表盘零受影响。
+上述 7 个可选扩展（`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`devtools`）在 8 模块 `.aab` 与按需 Split APK 分发时独立下发；未安装对应 Split APK 时，请求其 `dev.asl.*` 标签或显示打开入口会明确抛出 `FeatureNotInstalledException`（`UnsupportedOperationException` 子类），未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（宿主机已有二进制时 `devtools docker` 仍可直连 `EngineTrade`），基础容器与仪表盘零受影响。
 
 其中 `engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），其余外挂工种保持原 AMS 组件名；所有工种的 AMS 组件名与 Boss 身份保持不变，见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新工种实现 `Trade` 与标注 `@AutoService(TradeFactory::class)` 的 Factory 即可自动发现接入，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
 

@@ -1,4 +1,4 @@
-package com.github.asl.foundation
+package com.github.asl.foundation.os
 
 import java.lang.ref.Reference
 import java.util.concurrent.CountDownLatch

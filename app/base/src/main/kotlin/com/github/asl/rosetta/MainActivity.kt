@@ -12,7 +12,7 @@ import javax.inject.Inject
 
 /**
  * Sole manifest launcher Activity in `base`. When the optional `display` Split APK is installed,
- * [com.github.asl.foundation.SplitComponentFactory] instantiates `DisplayDashboardActivity`
+ * [com.github.asl.foundation.split.SplitComponentFactory] instantiates `DisplayDashboardActivity`
  * directly via `ActivityOverride` SPI; otherwise Android falls back to this base Dashboard Activity.
  */
 @AndroidEntryPoint

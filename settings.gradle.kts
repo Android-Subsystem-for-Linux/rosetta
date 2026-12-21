@@ -27,6 +27,7 @@ bazelIde.configure {
         "//app/base:app_impl",
         "//app/base:app_hilt_components",
         "//app/base:app_android_test_lib",
+        "//app/devtools:devtools",
         "//app/display:display",
         "//app/benchmark:benchmark_lib",
         "//framework/binder/ksp:ksp",

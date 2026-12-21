@@ -12,7 +12,7 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
 import androidx.core.util.AtomicFile
-import com.github.asl.foundation.QueuedWork
+import com.github.asl.foundation.os.QueuedWork
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileNotFoundException

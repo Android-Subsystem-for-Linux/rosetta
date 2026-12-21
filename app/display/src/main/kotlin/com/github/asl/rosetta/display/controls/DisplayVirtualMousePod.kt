@@ -50,10 +50,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.DisplayModifiers
 import com.github.asl.rosetta.display.DisplayModifiers.clampedOverlayDrag
 import com.github.asl.rosetta.display.EvdevKeys
+import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.rosetta.ui.theme.RosettaTheme.scaleOf

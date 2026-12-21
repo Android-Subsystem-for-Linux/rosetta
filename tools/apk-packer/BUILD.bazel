@@ -40,7 +40,10 @@ kt_jvm_binary(
 
 kt_jvm_library(
     name = "feature_split_packer_lib",
-    srcs = ["src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt"],
+    srcs = [
+        "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
+        "src/main/kotlin/buildtools/apk/FeatureSplitResources.kt",
+    ],
     deps = [
         ":apk_zip_support",
         "//tools/bridge-common:bridge_common",
@@ -101,6 +104,7 @@ ktlint_test(
         "src/main/kotlin/buildtools/apk/ApkPackerMain.kt",
         "src/main/kotlin/buildtools/apk/ApkZipSupport.kt",
         "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
+        "src/main/kotlin/buildtools/apk/FeatureSplitResources.kt",
         "src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt",
         "src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt",
     ],
