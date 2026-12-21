@@ -1,12 +1,18 @@
 //! High-level zero-per-frame-allocation Android camera `YUV_420_888` conversion pipeline:
-//! Android420 -> rotation -> aspect-preserving center crop -> `I420Scale` -> optional horizontal
-//! mirror -> packed `NV12` / `YU12` / `YUYV`.
+//! fused pre-crop + `Android420ToI420Rotate` + dihedral mirror folding + `I420Scale` + in-place
+//! mirror + packed `NV12` / `YU12` / `YUYV`.
+
+mod pipeline;
 
 use crate::i420::{
-    I420Planes, I420PlanesMut, RotationMode, ScaleFilter, android420_to_i420, i420_copy,
-    i420_mirror, i420_rotate, i420_scale, i420_to_nv12, i420_to_yuy2,
+    I420Planes, I420PlanesMut, RotationMode, ScaleFilter, android420_to_i420_rotate, i420_rotate,
+    supports_fused_android_rotate,
 };
-use crate::{CropRect, YuvPlane};
+use crate::{CropRect, YuvPlane, plane_bounds};
+
+use pipeline::{
+    borrow_planar_i420_crop, convert_unscaled_aligned, map_crop_to_src, scale_mirror_encode,
+};
 
 /// Packed or planar V4L2 camera output pixel format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +172,7 @@ pub fn compute_center_crop(src_w: usize, src_h: usize, dst_w: usize, dst_h: usiz
 }
 
 #[derive(Default)]
-struct I420ScratchBuf {
+pub(super) struct I420ScratchBuf {
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
@@ -175,7 +181,11 @@ struct I420ScratchBuf {
 }
 
 impl I420ScratchBuf {
-    fn prepare(&mut self, width: usize, height: usize) -> Result<I420PlanesMut<'_>, String> {
+    pub(super) fn prepare(
+        &mut self,
+        width: usize,
+        height: usize,
+    ) -> Result<I420PlanesMut<'_>, String> {
         let uv_w = width.div_ceil(2);
         let uv_h = height.div_ceil(2);
         let y_len = width
@@ -207,7 +217,7 @@ impl I420ScratchBuf {
         })
     }
 
-    fn as_cropped(&self, crop: CropRect) -> I420Planes<'_> {
+    pub(super) fn as_cropped(&self, crop: CropRect) -> I420Planes<'_> {
         let stride_y = self.width;
         let stride_uv = self.width.div_ceil(2);
         let y_off = crop.y * stride_y + crop.x;
@@ -224,7 +234,7 @@ impl I420ScratchBuf {
         }
     }
 
-    fn as_full(&self) -> I420Planes<'_> {
+    pub(super) fn as_full(&self) -> I420Planes<'_> {
         self.as_cropped(CropRect {
             x: 0,
             y: 0,
@@ -232,16 +242,31 @@ impl I420ScratchBuf {
             height: self.height,
         })
     }
+
+    pub(super) fn as_full_mut(&mut self) -> I420PlanesMut<'_> {
+        let uv_w = self.width.div_ceil(2);
+        let y_len = self.width * self.height;
+        let uv_len = uv_w * self.height.div_ceil(2);
+        I420PlanesMut {
+            y: &mut self.y[..y_len],
+            stride_y: self.width,
+            u: &mut self.u[..uv_len],
+            stride_u: uv_w,
+            v: &mut self.v[..uv_len],
+            stride_v: uv_w,
+            width: self.width,
+            height: self.height,
+        }
+    }
 }
 
 /// Reusable intermediate I420 scratch buffers for zero-per-frame-allocation camera conversion.
-/// Buffers grow lazily on the first frame (or resolution change) and are reused across frames.
+/// Buffers grow lazily on the first frame (or resolution change) and are reused across frames;
+/// direct 1-pass paths leave both buffers unallocated.
 #[derive(Default)]
 pub struct CameraConvertScratch {
-    unpacked: I420ScratchBuf,
-    rotated: I420ScratchBuf,
-    scaled: I420ScratchBuf,
-    mirrored: I420ScratchBuf,
+    pub(super) primary: I420ScratchBuf,
+    pub(super) secondary: I420ScratchBuf,
 }
 
 impl CameraConvertScratch {
@@ -250,78 +275,65 @@ impl CameraConvertScratch {
     }
 
     #[cfg(test)]
-    pub(crate) fn capacities(&self) -> [usize; 4] {
-        [
-            self.unpacked.y.capacity(),
-            self.rotated.y.capacity(),
-            self.scaled.y.capacity(),
-            self.mirrored.y.capacity(),
-        ]
+    pub(crate) fn capacities(&self) -> [usize; 2] {
+        [self.primary.y.capacity(), self.secondary.y.capacity()]
     }
 }
 
-fn encode_i420_output(
-    src: &I420Planes<'_>,
-    format: OutputPixelFormat,
-    layout: ConvertedFrameLayout,
-    dst: &mut [u8],
+fn validate_full_source_planes(
+    y: YuvPlane,
+    u: YuvPlane,
+    v: YuvPlane,
+    src_width: usize,
+    src_height: usize,
 ) -> Result<(), String> {
-    match format {
-        OutputPixelFormat::Nv12 => {
-            let (dst_y, dst_uv) = dst[..layout.bytes_written].split_at_mut(layout.uv_offset);
-            i420_to_nv12(src, dst_y, layout.stride_y, dst_uv, layout.stride_uv)
-        }
-        OutputPixelFormat::Yu12 => {
-            let chroma_len = layout.stride_uv * src.height.div_ceil(2);
-            let (dst_y, rest) = dst[..layout.bytes_written].split_at_mut(layout.uv_offset);
-            let (dst_u, dst_v) = rest.split_at_mut(chroma_len);
-            let mut out = I420PlanesMut {
-                y: dst_y,
-                stride_y: layout.stride_y,
-                u: dst_u,
-                stride_u: layout.stride_uv,
-                v: dst_v,
-                stride_v: layout.stride_uv,
-                width: src.width,
-                height: src.height,
-            };
-            i420_copy(src, &mut out)
-        }
-        OutputPixelFormat::Yuyv => {
-            i420_to_yuy2(src, &mut dst[..layout.bytes_written], layout.stride_y)
-        }
+    if y.pixel_stride != 1 {
+        return Err(format!("unsupported Y pixel stride {}", y.pixel_stride));
     }
+    if u.pixel_stride == 0 || u.pixel_stride != v.pixel_stride {
+        return Err(format!(
+            "mismatched UV pixel strides u={} v={}",
+            u.pixel_stride, v.pixel_stride
+        ));
+    }
+    let uv_w = src_width.div_ceil(2);
+    let uv_h = src_height.div_ceil(2);
+    let _ = plane_bounds(y, 0, 0, src_width, src_height, "Y")?;
+    let _ = plane_bounds(u, 0, 0, uv_w, uv_h, "U")?;
+    let _ = plane_bounds(v, 0, 0, uv_w, uv_h, "V")?;
+    Ok(())
 }
 
-fn mirror_and_encode(
-    src: &I420Planes<'_>,
-    config: CameraConvertConfig,
-    layout: ConvertedFrameLayout,
-    mirrored: &mut I420ScratchBuf,
-    dst: &mut [u8],
+pub(super) unsafe fn android420_rotate_into_primary(
+    y: YuvPlane,
+    u: YuvPlane,
+    v: YuvPlane,
+    src_crop: CropRect,
+    rot: RotationMode,
+    flip_v: bool,
+    scratch: &mut CameraConvertScratch,
 ) -> Result<(), String> {
-    if !config.mirror_horizontal {
-        return encode_i420_output(src, config.output_format, layout, dst);
+    let (out_w, out_h) = rot.rotated_dims(src_crop.width, src_crop.height);
+    if rot == RotationMode::Rotate0 || supports_fused_android_rotate(u, v) {
+        let mut dst_i420 = scratch.primary.prepare(out_w, out_h)?;
+        // SAFETY: Caller upholds source-plane validity; `primary` is disjoint from input.
+        return unsafe { android420_to_i420_rotate(y, u, v, src_crop, rot, flip_v, &mut dst_i420) };
     }
-    if config.output_format == OutputPixelFormat::Yu12 {
-        let chroma_len = layout.stride_uv * config.dst_height.div_ceil(2);
-        let (dst_y, rest) = dst[..layout.bytes_written].split_at_mut(layout.uv_offset);
-        let (dst_u, dst_v) = rest.split_at_mut(chroma_len);
-        let mut out = I420PlanesMut {
-            y: dst_y,
-            stride_y: layout.stride_y,
-            u: dst_u,
-            stride_u: layout.stride_uv,
-            v: dst_v,
-            stride_v: layout.stride_uv,
-            width: config.dst_width,
-            height: config.dst_height,
-        };
-        return i420_mirror(src, &mut out);
+    let mut unpacked = scratch.secondary.prepare(src_crop.width, src_crop.height)?;
+    // SAFETY: Caller upholds source-plane validity; `secondary` is disjoint from input.
+    unsafe {
+        android420_to_i420_rotate(
+            y,
+            u,
+            v,
+            src_crop,
+            RotationMode::Rotate0,
+            flip_v,
+            &mut unpacked,
+        )?;
     }
-    let mut mirror_dst = mirrored.prepare(config.dst_width, config.dst_height)?;
-    i420_mirror(src, &mut mirror_dst)?;
-    encode_i420_output(&mirrored.as_full(), config.output_format, layout, dst)
+    let mut rotated = scratch.primary.prepare(out_w, out_h)?;
+    i420_rotate(&scratch.secondary.as_full(), &mut rotated, rot)
 }
 
 /// Converts an Android camera `YUV_420_888` frame through rotation -> aspect-preserving center
@@ -333,7 +345,7 @@ fn mirror_and_encode(
 ///
 /// # Safety
 /// `y.ptr`, `u.ptr`, and `v.ptr` must uphold the same validity and backing-allocation invariants
-/// as [`android420_to_i420`], and must not overlap `dst`.
+/// as [`crate::android420_to_i420`], and must not overlap `dst`.
 pub unsafe fn convert_android_yuv420_to_output(
     y: YuvPlane,
     u: YuvPlane,
@@ -358,42 +370,76 @@ pub unsafe fn convert_android_yuv420_to_output(
             layout.bytes_written
         ));
     }
-
-    let src_crop = CropRect {
-        x: 0,
-        y: 0,
-        width: config.src_width,
-        height: config.src_height,
-    };
-    let mut unpacked_dst = scratch
-        .unpacked
-        .prepare(config.src_width, config.src_height)?;
-    // SAFETY: Caller upholds source plane validity; `unpacked_dst` is disjoint from input planes.
-    unsafe { android420_to_i420(y, u, v, src_crop, &mut unpacked_dst)? };
+    validate_full_source_planes(y, u, v, config.src_width, config.src_height)?;
 
     let (rot_w, rot_h) = config
         .rotation
         .rotated_dims(config.src_width, config.src_height);
-    let rotated_ref = if config.rotation == RotationMode::Rotate0 {
-        &scratch.unpacked
-    } else {
-        let mut rot_dst = scratch.rotated.prepare(rot_w, rot_h)?;
-        i420_rotate(&scratch.unpacked.as_full(), &mut rot_dst, config.rotation)?;
-        &scratch.rotated
-    };
+    let rot_crop = compute_center_crop(rot_w, rot_h, config.dst_width, config.dst_height);
+    let needs_scale = rot_crop.width != config.dst_width || rot_crop.height != config.dst_height;
+    let pre_crop = map_crop_to_src(
+        rot_crop,
+        config.src_width,
+        config.src_height,
+        config.rotation,
+    );
 
-    let crop = compute_center_crop(rot_w, rot_h, config.dst_width, config.dst_height);
-    let cropped = rotated_ref.as_cropped(crop);
-    let scaled_view = if crop.width == config.dst_width && crop.height == config.dst_height {
-        cropped
-    } else {
-        let mut scaled_dst = scratch
-            .scaled
-            .prepare(config.dst_width, config.dst_height)?;
-        i420_scale(&cropped, &mut scaled_dst, config.filter)?;
-        scratch.scaled.as_full()
-    };
+    if !needs_scale && let Some(src_crop) = pre_crop {
+        // SAFETY: Source planes were validated above and are disjoint from `scratch` and `dst`.
+        unsafe {
+            convert_unscaled_aligned(y, u, v, src_crop, config, layout, scratch, dst)?;
+        }
+        return Ok(layout);
+    }
 
-    mirror_and_encode(&scaled_view, config, layout, &mut scratch.mirrored, dst)?;
+    // Direct zero-copy planar I420 borrow on `Rotate0` skips unpacking entirely.
+    if config.rotation == RotationMode::Rotate0 {
+        // SAFETY: Source planes were validated above and stay live for `scale_mirror_encode`.
+        if let Some(src_i420) = unsafe { borrow_planar_i420_crop(y, u, v, rot_crop)? } {
+            scale_mirror_encode(
+                &src_i420,
+                needs_scale,
+                config,
+                layout,
+                &mut scratch.secondary,
+                dst,
+            )?;
+            return Ok(layout);
+        }
+    }
+
+    let (src_crop, crop_in_primary) = match pre_crop {
+        Some(sc) => (
+            sc,
+            CropRect {
+                x: 0,
+                y: 0,
+                width: rot_crop.width,
+                height: rot_crop.height,
+            },
+        ),
+        None => (
+            CropRect {
+                x: 0,
+                y: 0,
+                width: config.src_width,
+                height: config.src_height,
+            },
+            rot_crop,
+        ),
+    };
+    // SAFETY: Source planes were validated above and are disjoint from `scratch`.
+    unsafe {
+        android420_rotate_into_primary(y, u, v, src_crop, config.rotation, false, scratch)?;
+    }
+    let cropped_view = scratch.primary.as_cropped(crop_in_primary);
+    scale_mirror_encode(
+        &cropped_view,
+        needs_scale,
+        config,
+        layout,
+        &mut scratch.secondary,
+        dst,
+    )?;
     Ok(layout)
 }

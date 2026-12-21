@@ -28,12 +28,19 @@ impl Drop for OwnedBackendBuffer {
     }
 }
 
+pub(super) struct DumbSlot {
+    pub(super) buf: Arc<OwnedBackendBuffer>,
+    /// Union of FB regions modified in `memfd` since this AHB slot was last uploaded.
+    /// `None` means the slot matches `memfd`.
+    pub(super) pending_damage: Option<PixelRect>,
+}
+
 pub(super) enum FbBacking {
     Dumb {
         memfd: OwnedFd,
         pitch: u32,
         offset: u32,
-        ring: [Option<Arc<OwnedBackendBuffer>>; DUMB_RING_SLOTS],
+        ring: Box<[Option<DumbSlot>; DUMB_RING_SLOTS]>,
         next_slot: usize,
     },
     External {
@@ -131,7 +138,7 @@ impl ServerState {
                     memfd: fds.remove(0),
                     pitch: req.pitch,
                     offset: req.offset,
-                    ring: std::array::from_fn(|_| None),
+                    ring: Box::new(std::array::from_fn(|_| None)),
                     next_slot: 0,
                 }
             }
@@ -168,12 +175,8 @@ impl ServerState {
         }
     }
 
-    fn acquire_fb_buffer(
-        &mut self,
-        fb_id: u32,
-    ) -> Result<(Arc<OwnedBackendBuffer>, u32, u32, u32), u32> {
-        let pinned_handles: Vec<u32> = self
-            .current_displayed
+    fn pinned_handles(&self) -> Vec<u32> {
+        self.current_displayed
             .iter()
             .map(|b| b.cb_handle)
             .chain(
@@ -186,7 +189,15 @@ impl ServerState {
                     .iter()
                     .flat_map(|f| f.buffers.iter().map(|b| b.cb_handle)),
             )
-            .collect();
+            .collect()
+    }
+
+    fn acquire_fb_buffer(
+        &mut self,
+        fb_id: u32,
+        new_damage: Option<PixelRect>,
+    ) -> Result<(Arc<OwnedBackendBuffer>, u32, u32, u32), u32> {
+        let pinned_handles = self.pinned_handles();
 
         let Some(fb) = self.fbs.get_mut(&fb_id) else {
             return Err(libc::ENOENT as u32);
@@ -201,6 +212,9 @@ impl ServerState {
                 ring,
                 next_slot,
             } => {
+                if let Some(dmg) = new_damage {
+                    mark_dumb_ring_dirty(ring, dmg);
+                }
                 let slot_idx = pick_free_dumb_slot(ring, *next_slot, &pinned_handles);
                 *next_slot = (slot_idx + 1) % DUMB_RING_SLOTS;
                 if ring[slot_idx].is_none() {
@@ -210,28 +224,28 @@ impl ServerState {
                     else {
                         return Err(libc::ENOMEM as u32);
                     };
-                    ring[slot_idx] = Some(Arc::new(OwnedBackendBuffer {
-                        backend: Arc::clone(&self.backend),
-                        cb_handle: cb,
-                    }));
+                    ring[slot_idx] = Some(DumbSlot {
+                        buf: Arc::new(OwnedBackendBuffer {
+                            backend: Arc::clone(&self.backend),
+                            cb_handle: cb,
+                        }),
+                        pending_damage: Some(full_fb_rect(width, height)),
+                    });
                 }
-                let buf = Arc::clone(ring[slot_idx].as_ref().expect("initialized above"));
-                let rect = PixelRect {
-                    x: 0,
-                    y: 0,
-                    width: width as usize,
-                    height: height as usize,
-                };
-                let src = ShmFdSource {
-                    fd: memfd.as_fd(),
-                    base_offset: *offset as usize,
-                    src_stride: *pitch as usize,
-                };
-                if let Err(err) = self.backend.upload_2d_buffer(buf.cb_handle, rect, src) {
-                    warn!("KmsServer dumb FB upload failed for fb={fb_id}: {err:?}");
-                    return Err(libc::EIO as u32);
+                let slot = ring[slot_idx].as_mut().expect("initialized above");
+                if let Some(rect) = slot.pending_damage {
+                    let src = ShmFdSource {
+                        fd: memfd.as_fd(),
+                        base_offset: *offset as usize,
+                        src_stride: *pitch as usize,
+                    };
+                    if let Err(err) = self.backend.upload_2d_buffer(slot.buf.cb_handle, rect, src) {
+                        warn!("KmsServer dumb FB upload failed for fb={fb_id}: {err:?}");
+                        return Err(libc::EIO as u32);
+                    }
+                    slot.pending_damage = None;
                 }
-                Ok((buf, width, height, fourcc))
+                Ok((Arc::clone(&slot.buf), width, height, fourcc))
             }
         }
     }
@@ -295,11 +309,41 @@ impl ServerState {
         fds: &[OwnedFd],
         wait_fds: &mut Vec<OwnedFd>,
     ) -> Result<(SavedPlaneSpec, Option<PixelRect>, Option<OwnedFd>), u32> {
-        let is_dumb = matches!(
-            self.fbs.get(&plane.fb_id).map(|f| &f.backing),
-            Some(FbBacking::Dumb { .. })
-        );
-        let (buf, fb_w, fb_h, fourcc) = self.acquire_fb_buffer(plane.fb_id)?;
+        let Some(fb) = self.fbs.get(&plane.fb_id) else {
+            return Err(libc::ENOENT as u32);
+        };
+        let (fb_w, fb_h) = (fb.width, fb.height);
+        let full = full_fb_rect(fb_w, fb_h);
+        let is_dumb = matches!(fb.backing, FbBacking::Dumb { .. });
+
+        // `FB_DAMAGE_CLIPS` is relative to the previous framebuffer on this plane; only treat it
+        // as an incremental delta for a dumb FB when the exact same `fb_id` is currently displayed
+        // with no in-flight commit changing it.
+        let prev_cb_if_same_fb = (is_dumb && self.in_flight.is_none() && !plane.damage.is_empty())
+            .then(|| {
+                self.last_active_planes
+                    .iter()
+                    .find(|p| p.plane_idx == plane.plane_idx && p.fb_id == plane.fb_id)
+                    .map(|p| p.buf.cb_handle)
+            })
+            .flatten();
+
+        let (dumb_new_damage, damage_rect) = if !is_dumb {
+            (None, merge_damage_rects(&plane.damage, fb_w, fb_h))
+        } else if let Some(prev_cb) = prev_cb_if_same_fb {
+            let delta = merge_damage_rects(&plane.damage, fb_w, fb_h);
+            let prior = self.displayed_dumb_damage(plane.fb_id, prev_cb);
+            let surface_dmg = match (prior, delta) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (a, b) => a.or(b),
+            }
+            .filter(|&r| r != full);
+            (delta, surface_dmg)
+        } else {
+            (Some(full), None)
+        };
+
+        let (buf, _, _, fourcc) = self.acquire_fb_buffer(plane.fb_id, dumb_new_damage)?;
         let sync_fence = extract_plane_fence(plane.fence_idx, fds, wait_fds);
         let alpha = (plane.alpha.min(0xffff) as f32) / 65535.0;
         let blend_mode = if plane.plane_idx == 0
@@ -309,11 +353,6 @@ impl ServerState {
             ASL_BLEND_NONE
         } else {
             ASL_BLEND_PREMULTIPLIED
-        };
-        let damage_rect = if is_dumb {
-            None
-        } else {
-            merge_damage_rects(&plane.damage, fb_w, fb_h)
         };
         let spec = SavedPlaneSpec {
             plane_idx: plane.plane_idx,
@@ -334,25 +373,72 @@ impl ServerState {
         Ok((spec, damage_rect, sync_fence))
     }
 
+    fn displayed_dumb_damage(&self, fb_id: u32, cb_handle: u32) -> Option<PixelRect> {
+        let FbBacking::Dumb { ring, .. } = &self.fbs.get(&fb_id)?.backing else {
+            return None;
+        };
+        ring.iter()
+            .flatten()
+            .find(|s| s.buf.cb_handle == cb_handle)
+            .and_then(|s| s.pending_damage)
+    }
+
     pub(super) fn handle_dirty_fb(&mut self, req: &DirtyFbRequest) -> u32 {
-        if !self.fbs.contains_key(&req.fb_id) {
+        let Some(fb) = self.fbs.get_mut(&req.fb_id) else {
             return libc::ENOENT as u32;
-        }
+        };
+        let full = full_fb_rect(fb.width, fb.height);
+        let requested_damage = if req.rects.is_empty() {
+            Some(full)
+        } else {
+            merge_damage_rects(&req.rects, fb.width, fb.height)
+        };
+        let Some(dirty_rect) = requested_damage else {
+            return 0;
+        };
+
+        // Accumulate into every allocated dumb-ring slot BEFORE checking attach/in-flight state
+        // so skipped `DIRTY_FB` calls never lose modified pixels on subsequent uploads.
+        let is_dumb = if let FbBacking::Dumb { ring, .. } = &mut fb.backing {
+            mark_dumb_ring_dirty(ring, dirty_rect);
+            true
+        } else {
+            false
+        };
+
         let is_active = self.last_active_planes.iter().any(|p| p.fb_id == req.fb_id);
         if !is_active || !self.attached || self.in_flight.is_some() {
             return 0;
         }
-        let Ok((new_buf, _, _, _)) = self.acquire_fb_buffer(req.fb_id) else {
+
+        // For dumb FBs, the currently displayed slot's `pending_damage` (already including
+        // `dirty_rect`) is the exact union of pixels changed since SurfaceFlinger's last frame.
+        let plane_damages: Vec<Option<PixelRect>> = self
+            .last_active_planes
+            .iter()
+            .map(|p| {
+                if p.fb_id != req.fb_id {
+                    None
+                } else if is_dumb {
+                    self.displayed_dumb_damage(req.fb_id, p.buf.cb_handle)
+                        .filter(|&r| r != full)
+                } else {
+                    (dirty_rect != full).then_some(dirty_rect)
+                }
+            })
+            .collect();
+
+        let Ok((new_buf, _, _, _)) = self.acquire_fb_buffer(req.fb_id, None) else {
             return libc::EIO as u32;
         };
         let mut new_displayed = Vec::with_capacity(self.last_active_planes.len());
         let mut layers = Vec::with_capacity(self.last_active_planes.len());
-        for plane in &mut self.last_active_planes {
+        for (plane, dmg) in self.last_active_planes.iter_mut().zip(plane_damages) {
             if plane.fb_id == req.fb_id {
                 plane.buf = Arc::clone(&new_buf);
             }
             new_displayed.push(Arc::clone(&plane.buf));
-            layers.push(plane.to_layer(None, None));
+            layers.push(plane.to_layer(dmg, None));
         }
         let seq = self.alloc_frame_seq();
         let displaced = std::mem::replace(&mut self.current_displayed, new_displayed);
@@ -383,18 +469,51 @@ fn extract_plane_fence(
     }
 }
 
+fn full_fb_rect(width: u32, height: u32) -> PixelRect {
+    PixelRect {
+        x: 0,
+        y: 0,
+        width: width as usize,
+        height: height as usize,
+    }
+}
+
+fn mark_dumb_ring_dirty(ring: &mut [Option<DumbSlot>; DUMB_RING_SLOTS], damage: PixelRect) {
+    for slot in ring.iter_mut().flatten() {
+        slot.pending_damage = Some(match slot.pending_damage {
+            Some(prev) => prev.union(damage),
+            None => damage,
+        });
+    }
+}
+
 fn pick_free_dumb_slot(
-    ring: &[Option<Arc<OwnedBackendBuffer>>; DUMB_RING_SLOTS],
+    ring: &[Option<DumbSlot>; DUMB_RING_SLOTS],
     start: usize,
     pinned: &[u32],
 ) -> usize {
+    let mut best_allocated: Option<(usize, usize)> = None;
+    let mut first_empty: Option<usize> = None;
     for i in 0..DUMB_RING_SLOTS {
         let idx = (start + i) % DUMB_RING_SLOTS;
         match &ring[idx] {
-            None => return idx,
-            Some(buf) if !pinned.contains(&buf.cb_handle) => return idx,
-            Some(_) => {}
+            Some(slot) if !pinned.contains(&slot.buf.cb_handle) => {
+                let area = slot
+                    .pending_damage
+                    .map_or(0, |r| r.width.saturating_mul(r.height));
+                if best_allocated.is_none_or(|(_, best)| area < best) {
+                    best_allocated = Some((idx, area));
+                }
+            }
+            None if first_empty.is_none() => first_empty = Some(idx),
+            _ => {}
         }
+    }
+    if let Some((idx, _)) = best_allocated {
+        return idx;
+    }
+    if let Some(idx) = first_empty {
+        return idx;
     }
     start % DUMB_RING_SLOTS
 }

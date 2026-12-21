@@ -237,12 +237,21 @@ pub unsafe extern "C" fn asl_gbm_surface_get_info(
     0
 }
 
+/// Acquires a back buffer slot for `libasl.graphics.egl.so`.
+///
+/// When `imported_mask` has bit `slot_idx` set, the caller already holds an imported PRIME handle
+/// for that immutable slot BO, so `fd_out` is set to `-1` without calling `gbm_bo_get_fd`.
+///
+/// # Safety
+/// `surface`, `slot_out`, and `fd_out` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn asl_gbm_surface_acquire_back_fd(
+pub unsafe extern "C" fn asl_gbm_surface_acquire_back(
     surface: *mut gbm_surface,
+    imported_mask: u32,
     slot_out: *mut u32,
+    fd_out: *mut c_int,
 ) -> c_int {
-    if surface.is_null() || slot_out.is_null() {
+    if surface.is_null() || slot_out.is_null() || fd_out.is_null() {
         return -1;
     }
     // SAFETY: `surface` is a live `gbm_surface*`.
@@ -281,19 +290,28 @@ pub unsafe extern "C" fn asl_gbm_surface_acquire_back_fd(
             return -1;
         };
 
-    let bo_ptr = inner.slots[idx].bo;
-    // SAFETY: exports a fresh caller-owned PRIME dma-buf FD for `libasl.graphics.egl.so`.
-    let fd = unsafe { gbm_bo_get_fd(bo_ptr) };
-    if fd < 0 {
-        return -1;
-    }
+    let already_imported = idx < u32::BITS as usize && (imported_mask & (1u32 << idx)) != 0;
+    let fd = if already_imported {
+        -1
+    } else {
+        let bo_ptr = inner.slots[idx].bo;
+        // SAFETY: exports a fresh caller-owned PRIME dma-buf FD for `libasl.graphics.egl.so`.
+        let exported = unsafe { gbm_bo_get_fd(bo_ptr) };
+        if exported < 0 {
+            return -1;
+        }
+        exported
+    };
     if from_front_queue {
         let _ = inner.front_queue.pop_front();
     }
     inner.slots[idx].state = SlotState::Back;
-    // SAFETY: `slot_out` was checked non-null above.
-    unsafe { *slot_out = idx as u32 };
-    fd
+    // SAFETY: `slot_out` and `fd_out` were checked non-null above.
+    unsafe {
+        *slot_out = idx as u32;
+        *fd_out = fd;
+    }
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -445,16 +463,66 @@ mod tests {
             assert_eq!(unsafe { asl_gbm_surface_present_slot(surf, slot) }, 0);
         }
         let mut out_slot = u32::MAX;
+        let mut out_fd = -99;
         // On non-Linux host (or failed PRIME export), `gbm_bo_get_fd` returns -1; the ring slot
         // must remain in `front_queue` rather than being lost permanently.
         assert_eq!(
-            unsafe { asl_gbm_surface_acquire_back_fd(surf, &mut out_slot) },
+            unsafe { asl_gbm_surface_acquire_back(surf, 0, &mut out_slot, &mut out_fd) },
             -1
         );
         for _ in 0..SURFACE_RING_CAPACITY {
             assert!(!unsafe { gbm_surface_lock_front_buffer(surf) }.is_null());
         }
         assert!(unsafe { gbm_surface_lock_front_buffer(surf) }.is_null());
+        unsafe { gbm_surface_destroy(surf) };
+    }
+
+    #[test]
+    fn acquire_back_skips_prime_export_for_already_imported_slots() {
+        let mut dev = fake_device();
+        let surf = unsafe {
+            gbm_surface_create(
+                &mut dev,
+                640,
+                480,
+                drm::DRM_FORMAT_ARGB8888,
+                drm::GBM_BO_USE_LINEAR,
+            )
+        };
+        assert!(!surf.is_null());
+        {
+            let s = unsafe { &*surf };
+            let mut inner = s.inner.lock().unwrap();
+            inner.slots.push(SurfaceSlot {
+                bo: fake_bo(&mut dev, 1),
+                state: SlotState::Free,
+            });
+            inner.slots.push(SurfaceSlot {
+                bo: fake_bo(&mut dev, 2),
+                state: SlotState::Free,
+            });
+        }
+
+        // Slot 0 marked imported -> acquires cleanly without invoking `gbm_bo_get_fd`.
+        let (mut slot, mut fd) = (u32::MAX, 42);
+        assert_eq!(
+            unsafe { asl_gbm_surface_acquire_back(surf, 1 << 0, &mut slot, &mut fd) },
+            0
+        );
+        assert_eq!((slot, fd), (0, -1));
+
+        // Slot 1 not in `imported_mask` -> attempts `gbm_bo_get_fd`, which returns -1 on fake BO.
+        assert_eq!(
+            unsafe { asl_gbm_surface_acquire_back(surf, 1 << 0, &mut slot, &mut fd) },
+            -1
+        );
+
+        // Once slot 1 is also in `imported_mask`, it acquires with `fd == -1`.
+        assert_eq!(
+            unsafe { asl_gbm_surface_acquire_back(surf, (1 << 0) | (1 << 1), &mut slot, &mut fd) },
+            0
+        );
+        assert_eq!((slot, fd), (1, -1));
         unsafe { gbm_surface_destroy(surf) };
     }
 

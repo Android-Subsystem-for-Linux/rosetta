@@ -144,14 +144,14 @@ impl HwStreamFactory<MockTransport> for MockHwFactory {
         on_frame: HwFrameSink<MockTransport>,
     ) -> Result<Box<dyn HwStreamHandle>, String> {
         let pool_id = alloc_pool_id();
-        let handles: Vec<MockAhbHandle> = (0..HW_POOL_SLOTS)
-            .map(|i| MockAhbHandle {
+        let (width, height) = (params.width, params.height);
+        let pool = UprightPool::new(pool_id, HW_POOL_SLOTS, width, height, move |i| {
+            Ok(MockAhbHandle {
                 token: 1000 + i as u64,
-                width: params.width,
-                height: params.height,
+                width,
+                height,
             })
-            .collect();
-        let pool = UprightPool::new(pool_id, handles, params.width, params.height);
+        });
         let state = Arc::new(MockHwState {
             pool: Arc::clone(&pool),
             on_frame,

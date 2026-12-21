@@ -13,14 +13,14 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 type GetInfoFn = unsafe extern "C" fn(*mut c_void, *mut u32, *mut u32, *mut u32, *mut u32) -> c_int;
-type AcquireBackFdFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> c_int;
+type AcquireBackFn = unsafe extern "C" fn(*mut c_void, u32, *mut u32, *mut c_int) -> c_int;
 type PresentSlotFn = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
 type CancelSlotFn = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
 
 struct GbmBridge {
     _lib: Option<Library>,
     get_info: GetInfoFn,
-    acquire_back_fd: AcquireBackFdFn,
+    acquire_back: AcquireBackFn,
     present_slot: PresentSlotFn,
     cancel_slot: CancelSlotFn,
 }
@@ -47,7 +47,7 @@ impl GbmBridge {
         let loaded_in_process = unsafe {
             let get_info = this.get::<GetInfoFn>(b"asl_gbm_surface_get_info\0").ok();
             let acquire = this
-                .get::<AcquireBackFdFn>(b"asl_gbm_surface_acquire_back_fd\0")
+                .get::<AcquireBackFn>(b"asl_gbm_surface_acquire_back\0")
                 .ok();
             let present = this
                 .get::<PresentSlotFn>(b"asl_gbm_surface_present_slot\0")
@@ -59,7 +59,7 @@ impl GbmBridge {
                 (Some(g), Some(a), Some(p), Some(c)) => Some(Self {
                     _lib: None,
                     get_info: *g,
-                    acquire_back_fd: *a,
+                    acquire_back: *a,
                     present_slot: *p,
                     cancel_slot: *c,
                 }),
@@ -74,11 +74,11 @@ impl GbmBridge {
             .or_else(|_| unsafe { Library::new("libgbm.so.1") })
             .map_err(|e| format!("failed to load libasl.graphics.gbm.so: {e}"))?;
         // SAFETY: Symbol signatures match `guest/graphics/gbm/src/surface.rs` exports.
-        let (get_info, acquire_back_fd, present_slot, cancel_slot) = unsafe {
+        let (get_info, acquire_back, present_slot, cancel_slot) = unsafe {
             (
                 *lib.get::<GetInfoFn>(b"asl_gbm_surface_get_info\0")
                     .map_err(|e| e.to_string())?,
-                *lib.get::<AcquireBackFdFn>(b"asl_gbm_surface_acquire_back_fd\0")
+                *lib.get::<AcquireBackFn>(b"asl_gbm_surface_acquire_back\0")
                     .map_err(|e| e.to_string())?,
                 *lib.get::<PresentSlotFn>(b"asl_gbm_surface_present_slot\0")
                     .map_err(|e| e.to_string())?,
@@ -89,7 +89,7 @@ impl GbmBridge {
         Ok(Self {
             _lib: Some(lib),
             get_info,
-            acquire_back_fd,
+            acquire_back,
             present_slot,
             cancel_slot,
         })
@@ -166,24 +166,46 @@ impl GbmWindow {
         native: &mut native::Window,
         slots: &mut HashMap<u32, native::Buffer>,
     ) -> Result<u32> {
+        let imported_mask = slots
+            .keys()
+            .filter(|&&idx| idx < u32::BITS)
+            .fold(0u32, |mask, &idx| mask | (1u32 << idx));
         let mut slot_idx = 0u32;
-        // SAFETY: `surface` is live; returns caller-owned PRIME dma-buf FD on success.
-        let raw_fd = unsafe { (bridge.acquire_back_fd)(surface, &mut slot_idx) };
-        if raw_fd < 0 {
+        let mut raw_fd = -1;
+        // SAFETY: `surface` is live; returns 0 on success with `raw_fd == -1` when `slot_idx` was
+        // already set in `imported_mask`, or a fresh caller-owned PRIME dma-buf FD otherwise.
+        let rc =
+            unsafe { (bridge.acquire_back)(surface, imported_mask, &mut slot_idx, &mut raw_fd) };
+        if rc != 0 {
             return Err("gbm_surface has no free back buffers".into());
         }
-        // SAFETY: `asl_gbm_surface_acquire_back_fd` transfers ownership of `raw_fd`.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-        if let std::collections::hash_map::Entry::Vacant(e) = slots.entry(slot_idx) {
-            let buf = match native.import_fd(width, height, format, fd) {
-                Ok(buf) => buf,
-                Err(err) => {
+        match slots.entry(slot_idx) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                if raw_fd >= 0 {
+                    // SAFETY: closes unexpected fresh FD if `slot_idx >= 32` exceeded `imported_mask`.
+                    let _ = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                if raw_fd < 0 {
                     // SAFETY: `slot_idx` was just acquired as `Back` on live `surface`.
                     unsafe { (bridge.cancel_slot)(surface, slot_idx) };
-                    return Err(err.into());
+                    return Err(
+                        format!("gbm_surface slot {slot_idx} acquired without PRIME fd").into(),
+                    );
                 }
-            };
-            e.insert(buf);
+                // SAFETY: `asl_gbm_surface_acquire_back` transfers ownership of `raw_fd`.
+                let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+                let buf = match native.import_fd(width, height, format, fd) {
+                    Ok(buf) => buf,
+                    Err(err) => {
+                        // SAFETY: `slot_idx` was just acquired as `Back` on live `surface`.
+                        unsafe { (bridge.cancel_slot)(surface, slot_idx) };
+                        return Err(err.into());
+                    }
+                };
+                e.insert(buf);
+            }
         }
         Ok(slot_idx)
     }

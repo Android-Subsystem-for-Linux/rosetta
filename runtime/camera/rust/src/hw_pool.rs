@@ -66,10 +66,21 @@ struct UprightSlot<H> {
     last_release_fence: Option<OwnedFd>,
 }
 
-/// Pre-allocated pool of upright target buffers shared across all `HW_AHB` subscribers of a camera.
+type SlotAllocator<H> = Box<dyn Fn(usize) -> Result<H, String> + Send + Sync>;
+
+struct PoolInner<H> {
+    slots: Vec<UprightSlot<H>>,
+    allocating: usize,
+}
+
+/// Lazily allocated pool of upright target buffers shared across all `HW_AHB` subscribers of a camera.
 pub struct UprightPool<T: AhbTransport> {
     pool_id: u64,
-    slots: Mutex<Vec<UprightSlot<T::Handle>>>,
+    max_slots: usize,
+    width: u32,
+    height: u32,
+    alloc_handle: SlotAllocator<T::Handle>,
+    inner: Mutex<PoolInner<T::Handle>>,
 }
 
 /// Write ticket granting exclusive GPU write access to one free slot of [`UprightPool`].
@@ -83,26 +94,23 @@ pub struct AcquiredWriteSlot<T: AhbTransport> {
 }
 
 impl<T: AhbTransport> UprightPool<T> {
-    pub fn new(pool_id: u64, handles: Vec<T::Handle>, width: u32, height: u32) -> Arc<Self> {
-        let slots = handles
-            .into_iter()
-            .enumerate()
-            .map(|(idx, handle)| UprightSlot {
-                buf_id: idx as u64,
-                handle,
-                width,
-                height,
-                frame_gen: 0,
-                writing: false,
-                client_refs: 0,
-                in_flight_leases: 0,
-                acquire_fence: None,
-                last_release_fence: None,
-            })
-            .collect();
+    pub fn new(
+        pool_id: u64,
+        max_slots: usize,
+        width: u32,
+        height: u32,
+        alloc_handle: impl Fn(usize) -> Result<T::Handle, String> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             pool_id,
-            slots: Mutex::new(slots),
+            max_slots,
+            width,
+            height,
+            alloc_handle: Box::new(alloc_handle),
+            inner: Mutex::new(PoolInner {
+                slots: Vec::with_capacity(max_slots),
+                allocating: 0,
+            }),
         })
     }
 
@@ -111,38 +119,84 @@ impl<T: AhbTransport> UprightPool<T> {
     }
 
     pub fn slot_buf_ids(&self) -> Vec<u64> {
-        lock_unpoison(&self.slots)
+        lock_unpoison(&self.inner)
+            .slots
             .iter()
             .map(|s| s.buf_id)
             .collect()
     }
 
-    /// Claims the least-recently-used free slot (`!writing && client_refs == 0 && in_flight_leases == 0`).
-    pub fn try_acquire_write_slot(&self) -> Option<AcquiredWriteSlot<T>> {
-        let mut slots = lock_unpoison(&self.slots);
-        let idx = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.writing && s.client_refs == 0 && s.in_flight_leases == 0)
-            .min_by_key(|(_, s)| s.frame_gen)
-            .map(|(i, _)| i)?;
-        let slot = &mut slots[idx];
-        slot.writing = true;
-        slot.acquire_fence = None;
-        Some(AcquiredWriteSlot {
-            slot_idx: idx,
-            buf_id: slot.buf_id,
-            handle: slot.handle.clone(),
-            width: slot.width,
-            height: slot.height,
-            last_release_fence: slot.last_release_fence.take(),
-        })
+    /// Claims the least-recently-used free slot (`!writing && client_refs == 0 && in_flight_leases == 0`),
+    /// or lazily allocates a new slot outside the pool lock if fewer than `max_slots` exist.
+    pub fn try_acquire_write_slot(&self) -> Result<Option<AcquiredWriteSlot<T>>, String> {
+        let alloc_idx = {
+            let mut inner = lock_unpoison(&self.inner);
+            if let Some(idx) = inner
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.writing && s.client_refs == 0 && s.in_flight_leases == 0)
+                .min_by_key(|(_, s)| s.frame_gen)
+                .map(|(i, _)| i)
+            {
+                let slot = &mut inner.slots[idx];
+                slot.writing = true;
+                slot.acquire_fence = None;
+                return Ok(Some(AcquiredWriteSlot {
+                    slot_idx: idx,
+                    buf_id: slot.buf_id,
+                    handle: slot.handle.clone(),
+                    width: slot.width,
+                    height: slot.height,
+                    last_release_fence: slot.last_release_fence.take(),
+                }));
+            }
+            let total = inner.slots.len() + inner.allocating;
+            if total >= self.max_slots {
+                return Ok(None);
+            }
+            inner.allocating += 1;
+            total
+        };
+
+        let handle = match (self.alloc_handle)(alloc_idx) {
+            Ok(h) => h,
+            Err(err) => {
+                lock_unpoison(&self.inner).allocating -= 1;
+                return Err(err);
+            }
+        };
+
+        let mut inner = lock_unpoison(&self.inner);
+        inner.allocating -= 1;
+        let slot_idx = inner.slots.len();
+        let buf_id = slot_idx as u64;
+        inner.slots.push(UprightSlot {
+            buf_id,
+            handle: handle.clone(),
+            width: self.width,
+            height: self.height,
+            frame_gen: 0,
+            writing: true,
+            client_refs: 0,
+            in_flight_leases: 0,
+            acquire_fence: None,
+            last_release_fence: None,
+        });
+        Ok(Some(AcquiredWriteSlot {
+            slot_idx,
+            buf_id,
+            handle,
+            width: self.width,
+            height: self.height,
+            last_release_fence: None,
+        }))
     }
 
     /// Cancels an acquired write ticket if blitting failed before producing a valid frame.
     pub fn abort_write_slot(&self, slot_idx: usize, restore_fence: Option<OwnedFd>) {
-        let mut slots = lock_unpoison(&self.slots);
-        if let Some(slot) = slots.get_mut(slot_idx) {
+        let mut inner = lock_unpoison(&self.inner);
+        if let Some(slot) = inner.slots.get_mut(slot_idx) {
             slot.writing = false;
             if let Some(fence) = restore_fence {
                 slot.last_release_fence = Some(fence);
@@ -157,8 +211,8 @@ impl<T: AhbTransport> UprightPool<T> {
         acquire_fence: Option<OwnedFd>,
     ) -> HwFrameRef<T> {
         let (buf_id, frame_gen, width, height) = {
-            let mut slots = lock_unpoison(&self.slots);
-            let slot = &mut slots[slot_idx];
+            let mut inner = lock_unpoison(&self.inner);
+            let slot = &mut inner.slots[slot_idx];
             slot.writing = false;
             slot.frame_gen = slot.frame_gen.wrapping_add(1).max(1);
             slot.client_refs += 1;
@@ -179,15 +233,15 @@ impl<T: AhbTransport> UprightPool<T> {
     }
 
     fn inc_client_ref(&self, slot_idx: usize) {
-        let mut slots = lock_unpoison(&self.slots);
-        if let Some(slot) = slots.get_mut(slot_idx) {
+        let mut inner = lock_unpoison(&self.inner);
+        if let Some(slot) = inner.slots.get_mut(slot_idx) {
             slot.client_refs += 1;
         }
     }
 
     fn dec_client_ref(&self, slot_idx: usize) {
-        let mut slots = lock_unpoison(&self.slots);
-        if let Some(slot) = slots.get_mut(slot_idx) {
+        let mut inner = lock_unpoison(&self.inner);
+        if let Some(slot) = inner.slots.get_mut(slot_idx) {
             slot.client_refs = slot.client_refs.saturating_sub(1);
         }
     }
@@ -197,8 +251,8 @@ impl<T: AhbTransport> UprightPool<T> {
         slot_idx: usize,
         expected_gen: u64,
     ) -> Option<(T::Handle, Option<OwnedFd>)> {
-        let mut slots = lock_unpoison(&self.slots);
-        let slot = slots.get_mut(slot_idx)?;
+        let mut inner = lock_unpoison(&self.inner);
+        let slot = inner.slots.get_mut(slot_idx)?;
         if slot.frame_gen != expected_gen {
             return None;
         }
@@ -211,8 +265,8 @@ impl<T: AhbTransport> UprightPool<T> {
     }
 
     fn dup_acquire_fence(&self, slot_idx: usize, expected_gen: u64) -> Option<OwnedFd> {
-        let slots = lock_unpoison(&self.slots);
-        let slot = slots.get(slot_idx)?;
+        let inner = lock_unpoison(&self.inner);
+        let slot = inner.slots.get(slot_idx)?;
         if slot.frame_gen != expected_gen {
             return None;
         }
@@ -225,8 +279,8 @@ impl<T: AhbTransport> UprightPool<T> {
         let mut pending = release_fence;
         loop {
             let to_merge = {
-                let mut slots = lock_unpoison(&self.slots);
-                let Some(slot) = slots.get_mut(slot_idx) else {
+                let mut inner = lock_unpoison(&self.inner);
+                let Some(slot) = inner.slots.get_mut(slot_idx) else {
                     return;
                 };
                 match pending.take() {
@@ -245,7 +299,7 @@ impl<T: AhbTransport> UprightPool<T> {
                     }
                 }
             };
-            // Merge/wait strictly outside `self.slots` lock so fallback polling never blocks
+            // Merge/wait strictly outside `self.inner` lock so fallback polling never blocks
             // concurrent pool queries or acquisitions.
             pending = Some(merge_fences_or_wait(
                 to_merge.0,
@@ -258,7 +312,8 @@ impl<T: AhbTransport> UprightPool<T> {
     /// Reads whether a slot has an attached `last_release_fence` (host test helper).
     #[cfg(test)]
     pub fn has_last_release_fence(&self, slot_idx: usize) -> bool {
-        lock_unpoison(&self.slots)
+        lock_unpoison(&self.inner)
+            .slots
             .get(slot_idx)
             .is_some_and(|s| s.last_release_fence.is_some())
     }
@@ -266,9 +321,16 @@ impl<T: AhbTransport> UprightPool<T> {
     /// Returns `(client_refs, in_flight_leases)` for `slot_idx` (host test helper).
     #[cfg(test)]
     pub fn slot_counts(&self, slot_idx: usize) -> (usize, usize) {
-        lock_unpoison(&self.slots)
+        lock_unpoison(&self.inner)
+            .slots
             .get(slot_idx)
             .map_or((0, 0), |s| (s.client_refs, s.in_flight_leases))
+    }
+
+    /// Returns the number of slots actually allocated so far (host test helper).
+    #[cfg(test)]
+    pub fn allocated_slots(&self) -> usize {
+        lock_unpoison(&self.inner).slots.len()
     }
 }
 

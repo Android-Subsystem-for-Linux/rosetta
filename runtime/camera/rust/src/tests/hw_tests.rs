@@ -2,6 +2,7 @@
 //! lease generations, release-fence merging, buffer unregistration, and passthrough fence forwarding.
 
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 use rustix::pipe::pipe;
 use zbus::OwnedFd as ZbusOwnedFd;
 
-use crate::hw_pool::{HwFrameRef, HwLeaseTracker, PassthroughFrame};
+use crate::hw_pool::{HW_POOL_SLOTS, HwFrameRef, HwLeaseTracker, PassthroughFrame, UprightPool};
 use crate::protocol::CameraHost;
 use crate::server::{CameraServer, HwStreamFactory};
 
@@ -76,7 +77,11 @@ async fn hw_ahb_pool_fanout_multi_lease_and_release_fence_roundtrip() {
         vec![(90, false), (180, false)]
     );
 
-    let ticket = hw_state.pool.try_acquire_write_slot().expect("free slot");
+    let ticket = hw_state
+        .pool
+        .try_acquire_write_slot()
+        .expect("alloc slot")
+        .expect("free slot");
     assert_eq!(ticket.slot_idx, 0);
     let (acq_r, _acq_w) = pipe().expect("acq pipe");
     let frame_ref = hw_state.pool.commit_write_slot(0, Some(acq_r));
@@ -354,4 +359,62 @@ async fn force_stop_all_streams_clears_zombie_entries_so_restart_rebinds_host() 
 
     p2.stop_stream().await.expect("stop");
     server.shutdown().await;
+}
+
+#[test]
+fn upright_pool_allocates_lazily_reuses_freed_slots_caps_at_max_and_recovers_on_error() {
+    let alloc_count = Arc::new(AtomicUsize::new(0));
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let alloc_cb = Arc::clone(&alloc_count);
+    let fail_cb = Arc::clone(&fail_next);
+
+    let pool = UprightPool::<MockTransport>::new(42, HW_POOL_SLOTS, 1280, 720, move |idx| {
+        if fail_cb.swap(false, Ordering::AcqRel) {
+            return Err(format!("simulated alloc failure at {idx}"));
+        }
+        let n = alloc_cb.fetch_add(1, Ordering::AcqRel);
+        Ok(MockAhbHandle {
+            token: 2000 + n as u64,
+            width: 1280,
+            height: 720,
+        })
+    });
+
+    // Zero upfront allocations on stream start (passthrough streams stay at 0).
+    assert_eq!(alloc_count.load(Ordering::Acquire), 0);
+    assert_eq!(pool.allocated_slots(), 0);
+    assert!(pool.slot_buf_ids().is_empty());
+
+    // Failure leaves capacity intact for subsequent retries.
+    fail_next.store(true, Ordering::Release);
+    assert!(pool.try_acquire_write_slot().is_err());
+    assert_eq!(pool.allocated_slots(), 0);
+
+    // First blit allocates slot 0; releasing its frame ref lets the next blit reuse slot 0.
+    let t0 = pool.try_acquire_write_slot().unwrap().expect("slot 0");
+    assert_eq!((t0.slot_idx, t0.buf_id, pool.allocated_slots()), (0, 0, 1));
+    let f0 = pool.commit_write_slot(t0.slot_idx, None);
+    drop(f0);
+
+    let t0_reused = pool.try_acquire_write_slot().unwrap().expect("reuse 0");
+    assert_eq!(t0_reused.slot_idx, 0);
+    assert_eq!(alloc_count.load(Ordering::Acquire), 1);
+
+    // Pinning all `HW_POOL_SLOTS` grows lazily up to the cap and then returns `Ok(None)`.
+    let mut pinned = vec![pool.commit_write_slot(t0_reused.slot_idx, None)];
+    for expected in 1..HW_POOL_SLOTS {
+        let t = pool.try_acquire_write_slot().unwrap().expect("new slot");
+        assert_eq!(t.slot_idx, expected);
+        assert_eq!(pool.allocated_slots(), expected + 1);
+        pinned.push(pool.commit_write_slot(t.slot_idx, None));
+    }
+    assert_eq!(alloc_count.load(Ordering::Acquire), HW_POOL_SLOTS);
+    assert!(pool.try_acquire_write_slot().unwrap().is_none());
+
+    // Dropping one pinned frame frees it without further allocations.
+    drop(pinned.remove(1));
+    let reused = pool.try_acquire_write_slot().unwrap().expect("freed slot");
+    assert_eq!(reused.slot_idx, 1);
+    assert_eq!(alloc_count.load(Ordering::Acquire), HW_POOL_SLOTS);
+    pool.abort_write_slot(reused.slot_idx, None);
 }

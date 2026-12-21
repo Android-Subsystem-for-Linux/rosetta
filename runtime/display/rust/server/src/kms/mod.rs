@@ -15,6 +15,8 @@ mod agent_input_tests;
 #[cfg(test)]
 mod ahb_tests;
 #[cfg(test)]
+mod dirty_fb_tests;
+#[cfg(test)]
 mod orientation_tests;
 #[cfg(test)]
 mod tests;

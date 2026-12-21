@@ -128,13 +128,16 @@ impl StoredFrame {
         self.release_fence.lock_unpoison().is_some()
     }
 
-    /// Waits for `acquire_fence` and writes NV12 matching the coded frame surface directly into a
-    /// sealed capture `memfd`.
     #[cfg(target_os = "android")]
-    pub fn copy_nv12_to_fd(
+    fn with_nv12_planes<R>(
         &self,
-        dst_fd: BorrowedFd<'_>,
-    ) -> Result<crate::nv12_fd::WrittenNv12Layout, String> {
+        f: impl FnOnce(
+            asl_libyuv::YuvPlane,
+            asl_libyuv::YuvPlane,
+            asl_libyuv::YuvPlane,
+            CropRect,
+        ) -> Result<R, String>,
+    ) -> Result<R, String> {
         if !self.meta.cpu_readable {
             return Err(
                 "video frame was decoded in zero-copy PRIVATE mode (not CPU-readable)".to_owned(),
@@ -161,19 +164,58 @@ impl StoredFrame {
             width: (right - left).max(1) as usize,
             height: (bottom - top).max(1) as usize,
         };
-        // SAFETY: `guard` keeps `img` alive for the entire call; planes belong to `AImage` and do
-        // not alias the destination capture `memfd`.
-        unsafe {
-            crate::nv12_fd::write_nv12_coded_to_sealed_fd(
-                y_plane,
-                u_plane,
-                v_plane,
-                self.meta.width as usize,
-                self.meta.height as usize,
-                crop,
-                dst_fd,
-            )
-        }
+        f(y_plane, u_plane, v_plane, crop)
+    }
+
+    /// Waits for `acquire_fence` and writes NV12 matching the coded frame surface directly into a
+    /// sealed capture `memfd`.
+    #[cfg(target_os = "android")]
+    pub fn copy_nv12_to_fd(
+        &self,
+        dst_fd: BorrowedFd<'_>,
+    ) -> Result<crate::nv12_fd::WrittenNv12Layout, String> {
+        self.with_nv12_planes(|y_plane, u_plane, v_plane, crop| {
+            // SAFETY: `with_nv12_planes` keeps `AImage` locked and alive for the entire closure;
+            // source planes do not alias `dst_fd`.
+            unsafe {
+                crate::nv12_fd::write_nv12_coded_to_sealed_fd(
+                    y_plane,
+                    u_plane,
+                    v_plane,
+                    self.meta.width as usize,
+                    self.meta.height as usize,
+                    crop,
+                    dst_fd,
+                )
+            }
+        })
+    }
+
+    /// Waits for `acquire_fence` and writes coded NV12 into `dst_fd` via a per-decoder
+    /// [`crate::nv12_fd::CaptureMmapCache`], avoiding per-frame `mmap`/`munmap` churn.
+    #[cfg(target_os = "android")]
+    pub fn copy_nv12_to_cached_fd(
+        &self,
+        cache: &crate::nv12_fd::CaptureMmapCache,
+        cap_index: u32,
+        dst_fd: BorrowedFd<'_>,
+    ) -> Result<crate::nv12_fd::WrittenNv12Layout, String> {
+        self.with_nv12_planes(|y_plane, u_plane, v_plane, crop| {
+            // SAFETY: `with_nv12_planes` keeps `AImage` locked and alive for the entire closure;
+            // caller holds exclusive V4L2 capture ownership for `cap_index`.
+            unsafe {
+                cache.write_nv12_coded(
+                    cap_index,
+                    y_plane,
+                    u_plane,
+                    v_plane,
+                    self.meta.width as usize,
+                    self.meta.height as usize,
+                    crop,
+                    dst_fd,
+                )
+            }
+        })
     }
 }
 

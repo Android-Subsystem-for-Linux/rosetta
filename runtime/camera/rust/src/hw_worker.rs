@@ -119,11 +119,12 @@ impl AndroidHwStream {
         );
         let window_ptr = reader.window()?.as_ptr() as usize as u64;
 
-        let upright_handles = allocate_upright_ahbs(cfg.dst_width, cfg.dst_height)?;
         let pool_id = alloc_pool_id();
         let passthrough_pool_id = alloc_pool_id();
-        let upright_pool =
-            UprightPool::new(pool_id, upright_handles, cfg.dst_width, cfg.dst_height);
+        let (dst_w, dst_h) = (cfg.dst_width, cfg.dst_height);
+        let upright_pool = UprightPool::new(pool_id, HW_POOL_SLOTS, dst_w, dst_h, move |idx| {
+            allocate_upright_ahb(idx, dst_w, dst_h)
+        });
         let transform = Arc::new(HwTransformState::new(
             cfg.initial_rotation_deg,
             cfg.initial_mirror_h,
@@ -189,19 +190,12 @@ impl Drop for AndroidHwStream {
     }
 }
 
-fn allocate_upright_ahbs(width: u32, height: u32) -> Result<Vec<OwnedAhb>, String> {
+fn allocate_upright_ahb(idx: usize, width: u32, height: u32) -> Result<OwnedAhb, String> {
     let base_usage = USAGE_GPU_SAMPLED | USAGE_GPU_FB;
     let overlay_usage = base_usage | USAGE_OVERLAY;
-    let mut handles = Vec::with_capacity(HW_POOL_SLOTS);
-    for idx in 0..HW_POOL_SLOTS {
-        let ahb = OwnedAhb::allocate(width, height, FORMAT_RGBA8888, overlay_usage)
-            .or_else(|_| OwnedAhb::allocate(width, height, FORMAT_RGBA8888, base_usage))
-            .map_err(|e| {
-                format!("AHardwareBuffer_allocate upright slot {idx} ({width}x{height}): {e}")
-            })?;
-        handles.push(ahb);
-    }
-    Ok(handles)
+    OwnedAhb::allocate(width, height, FORMAT_RGBA8888, overlay_usage)
+        .or_else(|_| OwnedAhb::allocate(width, height, FORMAT_RGBA8888, base_usage))
+        .map_err(|e| format!("AHardwareBuffer_allocate upright slot {idx} ({width}x{height}): {e}"))
 }
 
 struct WorkerContext {
@@ -307,11 +301,20 @@ fn blit_into_upright_slot(
     ts_ns: i64,
     blitter: &mut Option<EglBlitter>,
 ) {
-    let Some(ticket) = ctx.upright_pool.try_acquire_write_slot() else {
-        // All 4 upright slots are pinned by clients/consumers; return camera image immediately.
-        let acq = image.take_acquire_fence();
-        image.delete_async(acq);
-        return;
+    let ticket = match ctx.upright_pool.try_acquire_write_slot() {
+        Ok(Some(ticket)) => ticket,
+        Ok(None) => {
+            // All upright slots are pinned by clients/consumers; return camera image immediately.
+            let acq = image.take_acquire_fence();
+            image.delete_async(acq);
+            return;
+        }
+        Err(err) => {
+            warn!("camera {} {err}", ctx.camera_index);
+            let acq = image.take_acquire_fence();
+            image.delete_async(acq);
+            return;
+        }
     };
     let Ok(src_ahb) = image.hardware_buffer() else {
         ctx.upright_pool
