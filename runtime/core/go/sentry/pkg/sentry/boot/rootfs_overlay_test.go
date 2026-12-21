@@ -1,4 +1,4 @@
-//go:build android && arm64
+//go:build (linux || android) && arm64
 
 package boot
 

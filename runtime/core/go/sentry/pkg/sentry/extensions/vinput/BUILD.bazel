@@ -31,10 +31,11 @@ go_library(
         ":vinput_state_autogen",  # keep
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/vinput",
-    target_compatible_with = [
-        "@platforms//os:android",
-        "@platforms//cpu:aarch64",
-    ],
+    target_compatible_with = select({
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     visibility = ["//runtime/core/go/sentry:__subpackages__"],
     deps = [
         "//runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev",

@@ -481,6 +481,19 @@ deb_packages.members(
     },
 )
 
+# Prebuilt static-pie Linux x86_64 QEMU 11.1.1 user-mode emulator for running ARM64 tests on x86_64 Linux/RBE.
+deb_packages.members(
+    name = "qemu_user_linux_x86_64",
+    executable_prefixes = ["bin/"],
+    members = {
+        "qemu-user-11.1.1+ds-1.deb!usr/bin/qemu-aarch64": "bin/qemu-aarch64",
+        "qemu-user-11.1.1+ds-1.deb!usr/share/doc/qemu-user/copyright": "licenses/qemu-user",
+    },
+    urls = {
+        "qemu-user-11.1.1+ds-1.deb": _DEBIAN_2026 + "/q/qemu/qemu-user_11.1.1%2Bds-1_amd64.deb",
+    },
+)
+
 # Prebuilt ARM64 iperf3 3.20 + netperf 2.7.0 payload for //tools/device -- netbench
 # (shares @guest_glibc runtime loader/libc on both Android native and container paths).
 deb_packages.members(
@@ -525,6 +538,17 @@ deb_packages.sysroot(
             "usr/lib/llvm-18/lib/libc++.so.1.0",
             "usr/lib/llvm-18/lib/libc++abi.so.1.0",
             "usr/lib/llvm-18/lib/libunwind.so.1.0",
+        ],
+        "glibc_runtime_libs": [
+            "lib/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/libc.so.6",
+            "usr/lib/aarch64-linux-gnu/libdl.so.2",
+            "usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
+            "usr/lib/aarch64-linux-gnu/libm.so.6",
+            "usr/lib/aarch64-linux-gnu/libpthread.so.0",
+            "usr/lib/aarch64-linux-gnu/libresolv.so.2",
+            "usr/lib/aarch64-linux-gnu/librt.so.1",
         ],
         "cxx_license": ["usr/share/doc/libc++1-18/copyright"],
         "wayland_license": ["usr/share/doc/libwayland-client0/copyright"],
@@ -728,6 +752,7 @@ use_repo(
     "linux_arm64_gnu_sysroot",
     "linux_arm64_musl_sysroot",
     "linux_x86_64_gnu_sysroot",
+    "qemu_user_linux_x86_64",
     "upstream_rootfs_arm64",
     "upstream_rootfs_x86_64",
 )

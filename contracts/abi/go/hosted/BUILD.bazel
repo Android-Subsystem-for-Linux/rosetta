@@ -1,5 +1,6 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 
 go_library(
     name = "hosted",
@@ -17,6 +18,13 @@ go_test(
     srcs = ["wire_test.go"],
     embed = [":hosted"],
     target_compatible_with = ["@platforms//cpu:aarch64"],
+)
+
+qemu_aarch64_test(
+    name = "hosted_qemu_test",
+    size = "small",
+    src = ":hosted_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
 )
 
 golangci_lint_test(

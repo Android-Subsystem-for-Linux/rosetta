@@ -83,6 +83,7 @@ exports_files([
     "protoc.bzl",
     "py_proto_codegen.py",
     "py_toolchain.bzl",
+    "qemu_test.bzl",
     "remote_deps.bzl",
     "repo_facts.bzl",
     "splash_portraits.bzl",

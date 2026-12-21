@@ -4,6 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_libr
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:hosted_abi.bzl", "hosted_abi_rs")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
 
 package(default_visibility = ["//visibility:public"])
@@ -133,8 +134,17 @@ _ANDROID_ONLY_LINK_DEPS = [
     "//contracts/aidl/executor:executor_ndk_aidl",
 ]
 
+config_setting(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
 _PLATFORM_DEPS = select({
     "@platforms//os:android": _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+    ":linux_arm64": _AARCH64_LINUX_ANDROID_DEPS,
     "//conditions:default": [],
 })
 
@@ -196,6 +206,55 @@ rust_test(
     # runtime/tests.rs 以 #[path] 复用集成测试的寄存器占用表。
     compile_data = ["tests/support/registers.rs"],
     crate = ":shim",
+)
+
+# Runs the in-process ARM64 DBT execution, SHC3 persistent cache, and memory/file tests under
+# prebuilt static qemu-aarch64 on Linux x86_64 / RBE. Tests requiring subprocess self-reexec,
+# process_vm_readv (ENOSYS in qemu-user), ptrace, seccomp, or real EL0 cache/LSE hardware
+# remain covered on real Android ARM64 devices (`tools/device -- shim`).
+qemu_aarch64_test(
+    name = "shim_qemu_test",
+    size = "medium",
+    src = ":shim_unit_test",
+    compilation_mode = "opt",
+    test_args = [
+        "--test-threads=1",
+        "runtime::asm::tests",
+        "runtime::cache::codec",
+        "runtime::cache::tests",
+        "runtime::context::tests",
+        "runtime::files::tests::lifetime",
+        "runtime::files::tests::rights::access_rights",
+        "runtime::files::tests::rights::mutable_file_status",
+        "runtime::files::tests::transaction",
+        "runtime::hosted::code::tests",
+        "runtime::hosted::descriptors",
+        "runtime::memory::address_space::tests::files",
+        "runtime::memory::address_space::tests::permissions",
+        "runtime::memory::address_space::tests::projection",
+        "runtime::memory::address_space::tests::protocol",
+        "runtime::memory::address_space::tests::watch",
+        "runtime::memory::ledger::tests",
+        "runtime::memory::reservation::tests::files",
+        "runtime::signal::recovery::tests",
+        "runtime::tests::address_space",
+        "runtime::tests::arena",
+        "runtime::tests::call_region",
+        "runtime::tests::counter",
+        "runtime::tests::execution",
+        "runtime::tests::faults",
+        "runtime::tests::protocol_geometry",
+        "runtime::tests::pstate",
+        "runtime::tests::regions",
+        "runtime::tests::registers",
+        "runtime::tests::signal_info",
+        "runtime::tests::structure",
+        "runtime::tests::target",
+        "runtime::tests::undefined",
+        "runtime::tests::x64_",
+        "runtime::tests::x87_",
+    ],
+    use_gnu_sysroot = True,
 )
 
 rust_clippy_test(

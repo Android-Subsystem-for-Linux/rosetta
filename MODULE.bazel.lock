@@ -995,6 +995,7 @@
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/musl/musl_1.2.6-1_arm64.deb": "979b5000df1c8e35a6048eaedbadf1e57b7eb231b9ed395690ec46e19283e1eb",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb": "14682d1f6e35df22df0fe1eb2c09418aff0e29e2ea5a7bc0aa1bcd37192ba5a7",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/o/openssl/libssl3t64_3.6.4-1_arm64.deb": "0ec6c214a09d3696774c003e1f95045f02869eed87ecf610a4d4a91c73aacf22",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/q/qemu/qemu-user_11.1.1%2Bds-1_amd64.deb": "24659b853102d7f00ea28c30d266fbb28a231d0d3795112e52080c5a7b52bc49",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/z/zlib/zlib1g_1.3.dfsg%2Breally1.3.2-3_arm64.deb": "a77a1a137da4f6e440fa638b00a60dc3d7124e9678402ea5335bc02e75bf267e",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/non-free/n/netperf/netperf_2.7.0-0.1_arm64.deb": "a43bf5db69ca7b33d6986d44905c017381ed906331e23fbf3d4b9814ad394292"
     },
