@@ -23,7 +23,7 @@ mod wake;
 uniffi::setup_scaffolding!();
 
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
-pub use activity::{FocusMode, PlaybackActivity};
+pub use activity::{CaptureDemand, FocusMode, PlaybackActivity};
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 pub use api::{AudioCallbacks, AudioError, AudioServer};
 
@@ -31,8 +31,8 @@ pub use api::{AudioCallbacks, AudioError, AudioServer};
 mod api {
     use crate::{
         activity::{
-            self, ActivityReceiver, CaptureAuth, FocusMode, FocusState, PlaybackActivity,
-            ServerActivity,
+            self, ActivityReceiver, CaptureAuth, CaptureDemand, CaptureDemandReceiver, FocusMode,
+            FocusState, PlaybackActivity, ServerActivity,
         },
         endpoint::Endpoint,
         pulse::Server,
@@ -51,7 +51,6 @@ mod api {
     #[uniffi::export(with_foreign)]
     pub trait AudioCallbacks: Send + Sync {
         fn has_record_audio_permission(&self) -> bool;
-        fn on_capture_demand(&self, active: bool);
     }
 
     struct RunningAudio {
@@ -73,6 +72,7 @@ mod api {
         server_activity: Arc<ServerActivity>,
         running: Arc<Mutex<Option<RunningAudio>>>,
         activity: Mutex<ActivityReceiver>,
+        capture_demand: Mutex<CaptureDemandReceiver>,
     }
 
     #[uniffi::export(async_runtime = "tokio")]
@@ -89,6 +89,8 @@ mod api {
             let server_activity = Arc::new(ServerActivity::new());
             let server_activity_for_server = Arc::clone(&server_activity);
             let (activity_tx, activity_rx) = activity::channel(Arc::clone(&server_activity));
+            let (capture_demand_tx, capture_demand_rx) =
+                activity::capture_channel(Arc::clone(&server_activity));
             let (running, playback_wake, capture_wake) = task::spawn_blocking(move || {
                 let path = CString::new(path).map_err(|error| {
                     AudioError::Os(format!("invalid audio socket path: {error}"))
@@ -105,6 +107,7 @@ mod api {
                 let server = Server::start(
                     &path,
                     activity_tx,
+                    capture_demand_tx,
                     server_activity_for_server,
                     focus_for_server,
                     Arc::clone(&playback_wake),
@@ -139,6 +142,7 @@ mod api {
                 server_activity,
                 running: Arc::new(Mutex::new(Some(running))),
                 activity: Mutex::new(activity_rx),
+                capture_demand: Mutex::new(capture_demand_rx),
             }))
         }
 
@@ -152,6 +156,12 @@ mod api {
         /// observed state, returning `None` once the server shuts down.
         pub async fn next_activity(&self) -> Option<PlaybackActivity> {
             self.activity.lock().await.next().await
+        }
+
+        /// Suspends until capture demand or activation generation changes from the last observed
+        /// state, returning `None` once the server shuts down.
+        pub async fn next_capture_demand(&self) -> Option<CaptureDemand> {
+            self.capture_demand.lock().await.next().await
         }
 
         /// Applies the Android audio focus mode lock-free without blocking caller threads or

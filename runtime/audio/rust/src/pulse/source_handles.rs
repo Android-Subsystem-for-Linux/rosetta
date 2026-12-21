@@ -4,7 +4,7 @@ use super::{
     ffi::*,
     sink_handles::{HookSlot, Pinned},
 };
-use crate::{AudioCallbacks, activity::CaptureAuth, wake::WakeEvent};
+use crate::{AudioCallbacks, wake::WakeEvent};
 use std::{ffi::c_void, mem::MaybeUninit, ptr::NonNull, sync::Arc};
 
 pub(super) struct PaSourceHandle(NonNull<pa_source>);
@@ -66,7 +66,6 @@ impl Drop for PaSourceHandle {
 
 struct SourceHookContext {
     source: *mut pa_source,
-    auth: Arc<CaptureAuth>,
     wake: Arc<WakeEvent>,
     callbacks: Arc<dyn AudioCallbacks>,
 }
@@ -84,13 +83,11 @@ impl SourceOutputHooks {
     pub(super) unsafe fn connect(
         core: NonNull<pa_core>,
         source: *mut pa_source,
-        auth: Arc<CaptureAuth>,
         wake: Arc<WakeEvent>,
         callbacks: Arc<dyn AudioCallbacks>,
     ) -> Result<Self, i32> {
         let context = Pinned::new(SourceHookContext {
             source,
-            auth,
             wake,
             callbacks,
         });
@@ -122,17 +119,17 @@ impl SourceOutputHooks {
         let put = connect_slot(
             pa_core_hook_PA_CORE_HOOK_SOURCE_OUTPUT_PUT,
             pa_hook_priority_PA_HOOK_LATE,
-            Some(Self::on_put),
+            Some(Self::on_running),
         )?;
         let state_changed = connect_slot(
             pa_core_hook_PA_CORE_HOOK_SOURCE_OUTPUT_STATE_CHANGED,
             pa_hook_priority_PA_HOOK_LATE,
-            Some(Self::on_activated),
+            Some(Self::on_running),
         )?;
         let move_finish = connect_slot(
             pa_core_hook_PA_CORE_HOOK_SOURCE_OUTPUT_MOVE_FINISH,
             pa_hook_priority_PA_HOOK_LATE,
-            Some(Self::on_activated),
+            Some(Self::on_running),
         )?;
         Ok(Self {
             _slots: [fixate, put, state_changed, move_finish],
@@ -158,6 +155,8 @@ impl SourceOutputHooks {
             if (*data.as_ptr()).source != ctx.source {
                 return pa_hook_result_PA_HOOK_OK;
             }
+            // `_FIXATE` must synchronously return `PA_HOOK_CANCEL` (`-PA_ERR_ACCESS`) so
+            // unauthorized clients fail immediately without a stale cached permission decision.
             if !ctx.callbacks.has_record_audio_permission() {
                 return pa_hook_result_PA_HOOK_CANCEL;
             }
@@ -165,7 +164,7 @@ impl SourceOutputHooks {
         pa_hook_result_PA_HOOK_OK
     }
 
-    unsafe extern "C" fn on_put(
+    unsafe extern "C" fn on_running(
         _: *mut c_void,
         call_data: *mut c_void,
         userdata: *mut c_void,
@@ -184,34 +183,6 @@ impl SourceOutputHooks {
             if (*raw).source == ctx.source
                 && (*raw).state == pa_source_output_state_PA_SOURCE_OUTPUT_RUNNING
             {
-                ctx.wake.signal();
-            }
-        }
-        pa_hook_result_PA_HOOK_OK
-    }
-
-    unsafe extern "C" fn on_activated(
-        _: *mut c_void,
-        call_data: *mut c_void,
-        userdata: *mut c_void,
-    ) -> pa_hook_result_t {
-        let Some(output) = NonNull::new(call_data.cast::<pa_source_output>()) else {
-            return pa_hook_result_PA_HOOK_OK;
-        };
-        let Some(context) = NonNull::new(userdata.cast::<SourceHookContext>()) else {
-            return pa_hook_result_PA_HOOK_OK;
-        };
-        // SAFETY: PA invokes core hooks on the mainloop with a valid `pa_source_output`, and
-        // `SourceOutputHooks` disconnects all slots before freeing `SourceHookContext`.
-        unsafe {
-            let ctx = context.as_ref();
-            let raw = output.as_ptr();
-            if (*raw).source == ctx.source
-                && (*raw).state == pa_source_output_state_PA_SOURCE_OUTPUT_RUNNING
-            {
-                if !ctx.callbacks.has_record_audio_permission() {
-                    let _ = ctx.auth.set_authorized(false);
-                }
                 ctx.wake.signal();
             }
         }

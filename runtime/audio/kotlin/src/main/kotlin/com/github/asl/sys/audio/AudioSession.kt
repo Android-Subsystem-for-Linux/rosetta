@@ -38,8 +38,6 @@ internal class AudioSession private constructor(
     private val server: AudioServer,
     private val environment: EmployeeEnvironment,
     private val hasRecordPermission: () -> Boolean,
-    private val captureDemandActive: AtomicBoolean,
-    private val captureEvents: Channel<CaptureEvent>,
 ) : ManagedSessionTrade.Session {
     private sealed interface Event {
         data class Demand(val activity: PlaybackActivity) : Event
@@ -132,6 +130,8 @@ internal class AudioSession private constructor(
         environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
     )
     private val events = Channel<Event>(Channel.UNLIMITED)
+    private val captureDemandActive = AtomicBoolean(false)
+    private val captureEvents = Channel<CaptureEvent>(Channel.UNLIMITED)
 
     init {
         scope.launch {
@@ -146,6 +146,21 @@ internal class AudioSession private constructor(
                 Log.w(AudioTrade.TAG, "Audio activity loop failed", error)
             } finally {
                 events.close()
+            }
+        }
+        scope.launch {
+            try {
+                while (true) {
+                    val demand = server.nextCaptureDemand() ?: break
+                    captureDemandActive.set(demand.active)
+                    captureEvents.send(CaptureEvent.Demand(demand.active))
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Log.w(AudioTrade.TAG, "Audio capture demand loop failed", error)
+            } finally {
+                captureEvents.close()
             }
         }
         scope.launch { runFocusActor() }
@@ -396,19 +411,12 @@ internal class AudioSession private constructor(
             environment: EmployeeEnvironment,
         ): AudioSession {
             val appContext = environment.context.applicationContext
-            val captureDemandActive = AtomicBoolean(false)
-            val captureEvents = Channel<CaptureEvent>(Channel.UNLIMITED)
             val hasRecordPermission = {
                 appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
             }
             val callbacks = object : AudioCallbacks {
                 override fun hasRecordAudioPermission(): Boolean = hasRecordPermission()
-
-                override fun onCaptureDemand(active: Boolean) {
-                    captureDemandActive.set(active)
-                    captureEvents.trySend(CaptureEvent.Demand(active))
-                }
             }
             val server = AudioServer.open(path.absolutePath, callbacks)
             return try {
@@ -418,11 +426,8 @@ internal class AudioSession private constructor(
                     server = server,
                     environment = environment,
                     hasRecordPermission = hasRecordPermission,
-                    captureDemandActive = captureDemandActive,
-                    captureEvents = captureEvents,
                 )
             } catch (error: Throwable) {
-                captureEvents.close()
                 withContext(NonCancellable) {
                     server.shutdown()
                     server.close()

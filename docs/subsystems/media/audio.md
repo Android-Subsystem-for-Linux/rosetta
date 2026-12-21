@@ -30,7 +30,7 @@ flowchart TB
         OboeIn --> CapRing --> Source --> PA
         Sink -.->|"watch / FocusState"| FocusAct
         PA -.->|"hasRecordAudioPermission"| CapAct
-        Source -.->|"onCaptureDemand / CaptureAuth"| CapAct
+        Source -.->|"watch / CaptureDemand"| CapAct
     end
     UDS --> PA
     OboeOut --> AF["Android audioserver / AudioFlinger"]
@@ -77,7 +77,7 @@ flowchart TB
 - **专用无锁 `CaptureRing` 与动态唤醒**：Oboe 输入回调支持动态声道数查询（单声道直拷，多声道均权下混，`i16` 按 `1 / 32768` 转 `f32`），溢出时丢弃最新样本并计数 overrun，绝不阻塞实时线程；`asl-source` 按 `pa_source_get_requested_latency_within_thread` 动态调整唤醒水线，在消费前用 `skip_excess` 截断超额旧帧防止延迟永久漂移，初始硬件延迟取 `raw_burst / device_rate` 并经 8 次回调预热后按范围过滤校准。
 - **零拷贝池子切片投递**：`PostBuffer` 持有单块 `pa_memblock_new(pool, usize::MAX)`（约 64 KiB），每次 `pa_source_post` 直接将环内样本读入当前 `chunk.index` 偏移并推进索引，仅在剩余字节不足时分配新块，停止或析构时立即 `pa_memblock_unref`，避免每 4 ms 突发分配池块或触发 `pa_memblock_unref_fixed` 拷贝。
 - **权限门禁与 `asl_output.monitor` 隔离**：`MicrophonePermission`（`@AutoService(RuntimePermission::class)`、`id = "microphone"`、`order = 300`）向统一权限框架声明 `RECORD_AUDIO`（manifest 同时声明 `FOREGROUND_SERVICE_MICROPHONE` 与 `android.hardware.microphone required="false"`）。`PA_CORE_HOOK_SOURCE_OUTPUT_{FIXATE,PUT,STATE_CHANGED,MOVE_FINISH}` 在每个回调入口严格过滤 `source == asl_input`，完全不干涉 `asl_output.monitor` 环回录制；`_FIXATE` 实时回调 Kotlin `hasRecordAudioPermission()`，未授权时直接返回 `PA_HOOK_CANCEL`（`-PA_ERR_ACCESS`），使 `parec`/`arecord` 立即收到 `Access denied` 而非挂起，且运行时 `pm grant` 或系统设置开关立即生效、无缓存陈旧问题。
-- **独立采集 Actor 与 `BossService` 麦克风 FGS 租约**：采集生命周期与 `FocusStateMachine` 完全隔离（录音不申请 `USAGE_MEDIA` 焦点，不受播放焦点丢失影响）。`asl_input` 需求上升沿经 `onCaptureDemand(true)` 通知采集 Actor；API 30+ 经 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_MICROPHONE, onRevoked = ...)` 向 `BossService` 租用麦克风前台服务类型（`runtime/audio/kotlin/BUILD.bazel` 通过 `service_fgs_types` 自动聚合到 `BossService` 清单），API 29 仅校验 `RECORD_AUDIO`。若冷后台被系统拒绝 FGS 或 Boss 重启后 `onRevoked` 触发，`setCaptureAuthorized(false)` 立即关闭 Oboe 输入流并经 `outq` 在主循环上下文调用 `pa_source_output_kill` 断开 `asl_input` 上全部客体流，绝不让 `asl_input` 滞留 `RUNNING` 空转。
+- **独立采集 Actor 与 `BossService` 麦克风 FGS 租约**：采集生命周期与 `FocusStateMachine` 完全隔离（录音不申请 `USAGE_MEDIA` 焦点，不受播放焦点丢失影响）。`asl_input` 需求变化经 `watch` 通道（`CaptureDemand { active, generation }`）与 `AudioServer.nextCaptureDemand()` 异步通知采集 Actor，实时线程 `asl-source` 零 JNI/ART 回调；API 30+ 经 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_MICROPHONE, onRevoked = ...)` 向 `BossService` 租用麦克风前台服务类型（`runtime/audio/kotlin/BUILD.bazel` 通过 `service_fgs_types` 自动聚合到 `BossService` 清单），API 29 仅校验 `RECORD_AUDIO`。若冷后台被系统拒绝 FGS 或 Boss 重启后 `onRevoked` 触发，`setCaptureAuthorized(false)` 立即关闭 Oboe 输入流并经 `outq` 在主循环上下文调用 `pa_source_output_kill` 断开 `asl_input` 上全部客体流，绝不让 `asl_input` 滞留 `RUNNING` 空转。
 
 ## 容器接入与客体客户端配置
 

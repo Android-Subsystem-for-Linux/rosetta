@@ -6,7 +6,7 @@ mod source_handles;
 
 use crate::{
     AudioCallbacks,
-    activity::{ActivitySender, CaptureAuth, FocusState, ServerActivity},
+    activity::{ActivitySender, CaptureAuth, CaptureDemandSender, FocusState, ServerActivity},
     wake::WakeEvent,
 };
 use asl_pulseaudio::sys as ffi;
@@ -332,6 +332,7 @@ impl Server {
     pub(crate) fn start(
         path: &CStr,
         activity: ActivitySender,
+        capture_demand: CaptureDemandSender,
         server_activity: Arc<ServerActivity>,
         focus: Arc<FocusState>,
         playback_wake: Arc<WakeEvent>,
@@ -353,7 +354,7 @@ impl Server {
         let source = unsafe {
             Source::new(
                 core.ptr(),
-                Arc::clone(&server_activity),
+                capture_demand,
                 capture_auth,
                 capture_wake,
                 callbacks,

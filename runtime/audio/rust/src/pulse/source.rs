@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     AudioCallbacks,
-    activity::{CaptureAuth, CaptureAuthMode, ServerActivity},
+    activity::{CaptureAuth, CaptureAuthMode, CaptureDemand, CaptureDemandSender},
     capture_ring,
     input::{Capture, CaptureOpenState, CapturePumpResult, OpenedInput},
     policy::frames_to_usec,
@@ -120,9 +120,8 @@ struct SourceIo {
     source: PaSourceHandle,
     poll: RtPoll,
     wake: Arc<WakeEvent>,
-    server_activity: Arc<ServerActivity>,
     auth: Arc<CaptureAuth>,
-    callbacks: Arc<dyn AudioCallbacks>,
+    capture_demand: Cell<Option<CaptureDemandSender>>,
     live_latency: RefCell<LiveCaptureLatency>,
     requested_us: Cell<u64>,
 }
@@ -138,7 +137,7 @@ impl Source {
     /// Caller holds `core`'s mainloop lock and `core` outlives `Source`.
     pub(super) unsafe fn new(
         core: NonNull<pa_core>,
-        server_activity: Arc<ServerActivity>,
+        capture_demand: CaptureDemandSender,
         auth: Arc<CaptureAuth>,
         wake: Arc<WakeEvent>,
         callbacks: Arc<dyn AudioCallbacks>,
@@ -152,22 +151,15 @@ impl Source {
         // SAFETY: Caller holds `core`'s mainloop lock; `hooks` drops before `source` unlinks and
         // before `core` drops.
         let hooks = unsafe {
-            SourceOutputHooks::connect(
-                core,
-                source.as_ptr(),
-                Arc::clone(&auth),
-                Arc::clone(&wake),
-                Arc::clone(&callbacks),
-            )?
+            SourceOutputHooks::connect(core, source.as_ptr(), Arc::clone(&wake), callbacks)?
         };
         let io = Pinned::new(SourceIo {
             mq,
             source,
             poll,
             wake,
-            server_activity,
             auth,
-            callbacks,
+            capture_demand: Cell::new(Some(capture_demand)),
             live_latency: RefCell::new(LiveCaptureLatency::default()),
             requested_us: Cell::new(u64::MAX),
         });
@@ -315,16 +307,27 @@ impl SourceIo {
         let io = unsafe { io_ptr.as_ref() };
         // SAFETY: Stores this thread's message queue in PA TLS until thread exit.
         unsafe { pa_thread_mq_install(io.mq.as_ptr()) };
+        let mut capture_demand = io.capture_demand.take();
         let mut capture = Capture::new(RATE, Arc::clone(&io.wake));
         let mut post_buf = PostBuffer::new();
-        let mut demand = false;
-        let result = io.run(&mut capture, &mut post_buf, &mut demand);
+        let mut demand = CaptureDemand::IDLE;
+        let result = io.run(
+            &mut capture,
+            &mut post_buf,
+            &mut demand,
+            capture_demand.as_mut(),
+        );
         capture.stop();
         post_buf.reset();
         io.on_device_closed();
-        if demand {
-            io.server_activity.set_capture_active(false);
-            io.callbacks.on_capture_demand(false);
+        if let Some(mut capture_demand) = capture_demand {
+            if demand.active {
+                capture_demand.set(CaptureDemand {
+                    active: false,
+                    generation: demand.generation,
+                });
+            }
+            capture_demand.close();
         }
         if let Err(error) = result {
             let _ = writeln!(std::io::stderr().lock(), "asl audio input: {error}");
@@ -349,14 +352,21 @@ impl SourceIo {
         &self,
         capture: &mut Capture,
         post_buf: &mut PostBuffer,
-        demand: &mut bool,
+        demand: &mut CaptureDemand,
+        mut capture_demand: Option<&mut CaptureDemandSender>,
     ) -> Result<(), String> {
         // SAFETY: `self.poll` outlives `_wake_item`, which drops before `run` returns.
         let _wake_item = unsafe { WakePollItem::attach(&self.poll, Arc::clone(&self.wake))? };
         let mut kill_posted = false;
         loop {
             self.wake.clear_signal();
-            let interval = self.step(capture, post_buf, demand, &mut kill_posted);
+            let interval = self.step(
+                capture,
+                post_buf,
+                demand,
+                capture_demand.as_deref_mut(),
+                &mut kill_posted,
+            );
             // SAFETY: The queue, wake item, and timer belong to the same live poll.
             let result = unsafe {
                 if let Some(delay) = interval {
@@ -380,7 +390,8 @@ impl SourceIo {
         &self,
         capture: &mut Capture,
         post_buf: &mut PostBuffer,
-        demand: &mut bool,
+        demand: &mut CaptureDemand,
+        capture_demand: Option<&mut CaptureDemandSender>,
         kill_posted: &mut bool,
     ) -> Option<Duration> {
         let raw_source = self.source.as_ptr();
@@ -392,18 +403,21 @@ impl SourceIo {
             self.close_device(capture, post_buf);
             *kill_posted = false;
             self.auth.reset_for_idle();
-            if *demand {
-                *demand = false;
-                self.server_activity.set_capture_active(false);
-                self.callbacks.on_capture_demand(false);
+            if demand.active {
+                demand.active = false;
+                if let Some(capture_demand) = capture_demand {
+                    capture_demand.set(*demand);
+                }
             }
             return None;
         }
 
-        if !*demand {
-            *demand = true;
-            self.server_activity.set_capture_active(true);
-            self.callbacks.on_capture_demand(true);
+        if !demand.active {
+            demand.active = true;
+            demand.generation = demand.generation.wrapping_add(1);
+            if let Some(capture_demand) = capture_demand {
+                capture_demand.set(*demand);
+            }
         }
 
         let auth_mode = self.auth.mode();

@@ -169,6 +169,26 @@ impl PlaybackActivity {
     };
 }
 
+/// Latest capture demand together with a monotonic activation generation so a rapid
+/// `active -> idle -> active` transition (which resets `CaptureAuth` to `Unauthorized`) never
+/// coalesces away re-authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    all(target_os = "android", feature = "pulse-server"),
+    derive(uniffi::Record)
+)]
+pub struct CaptureDemand {
+    pub active: bool,
+    pub generation: u64,
+}
+
+impl CaptureDemand {
+    pub(crate) const IDLE: Self = Self {
+        active: false,
+        generation: 0,
+    };
+}
+
 /// Lock-free server idle state shared across the PulseAudio mainloop (client hooks), sink I/O
 /// thread (playback demand including tail draining), and source I/O thread (capture demand).
 pub(crate) struct ServerActivity {
@@ -205,36 +225,83 @@ impl ServerActivity {
     }
 }
 
-/// Latest-state playback demand sender owned by the PA sink thread.
-pub(crate) struct ActivitySender {
-    tx: Option<watch::Sender<PlaybackActivity>>,
+pub(crate) trait DemandState: Copy + Eq {
+    const IDLE: Self;
+    fn is_active(self) -> bool;
+    fn set_server_active(server: &ServerActivity, active: bool);
+}
+
+impl DemandState for PlaybackActivity {
+    const IDLE: Self = Self::IDLE;
+
+    fn is_active(self) -> bool {
+        self.active
+    }
+
+    fn set_server_active(server: &ServerActivity, active: bool) {
+        server.set_playback_active(active);
+    }
+}
+
+impl DemandState for CaptureDemand {
+    const IDLE: Self = Self::IDLE;
+
+    fn is_active(self) -> bool {
+        self.active
+    }
+
+    fn set_server_active(server: &ServerActivity, active: bool) {
+        server.set_capture_active(active);
+    }
+}
+
+/// Latest-state demand sender owned by a PA audio I/O thread (`asl-sink` or `asl-source`).
+pub(crate) struct DemandSender<T: DemandState> {
+    tx: Option<watch::Sender<T>>,
     server: Arc<ServerActivity>,
 }
 
-/// Async receiver delivering coalesced playback demand transitions and draining the final edge
-/// before closing with `None`.
-pub(crate) struct ActivityReceiver {
-    rx: watch::Receiver<PlaybackActivity>,
-    delivered: PlaybackActivity,
+/// Async receiver delivering coalesced demand transitions and draining the final edge before
+/// closing with `None`.
+pub(crate) struct DemandReceiver<T: DemandState> {
+    rx: watch::Receiver<T>,
+    delivered: T,
 }
 
+pub(crate) type ActivitySender = DemandSender<PlaybackActivity>;
+pub(crate) type ActivityReceiver = DemandReceiver<PlaybackActivity>;
+pub(crate) type CaptureDemandSender = DemandSender<CaptureDemand>;
+pub(crate) type CaptureDemandReceiver = DemandReceiver<CaptureDemand>;
+
 pub(crate) fn channel(server: Arc<ServerActivity>) -> (ActivitySender, ActivityReceiver) {
-    let (tx, rx) = watch::channel(PlaybackActivity::IDLE);
+    demand_channel(server)
+}
+
+pub(crate) fn capture_channel(
+    server: Arc<ServerActivity>,
+) -> (CaptureDemandSender, CaptureDemandReceiver) {
+    demand_channel(server)
+}
+
+fn demand_channel<T: DemandState>(
+    server: Arc<ServerActivity>,
+) -> (DemandSender<T>, DemandReceiver<T>) {
+    let (tx, rx) = watch::channel(T::IDLE);
     (
-        ActivitySender {
+        DemandSender {
             tx: Some(tx),
             server,
         },
-        ActivityReceiver {
+        DemandReceiver {
             rx,
-            delivered: PlaybackActivity::IDLE,
+            delivered: T::IDLE,
         },
     )
 }
 
-impl ActivitySender {
-    pub(crate) fn set(&mut self, next: PlaybackActivity) {
-        self.server.set_playback_active(next.active);
+impl<T: DemandState> DemandSender<T> {
+    pub(crate) fn set(&mut self, next: T) {
+        T::set_server_active(&self.server, next.is_active());
         if let Some(tx) = &self.tx {
             tx.send_if_modified(|current| {
                 if *current == next {
@@ -248,19 +315,19 @@ impl ActivitySender {
     }
 
     pub(crate) fn close(&mut self) {
-        self.server.set_playback_active(false);
+        T::set_server_active(&self.server, false);
         self.tx.take();
     }
 }
 
-impl Drop for ActivitySender {
+impl<T: DemandState> Drop for DemandSender<T> {
     fn drop(&mut self) {
-        self.server.set_playback_active(false);
+        T::set_server_active(&self.server, false);
     }
 }
 
-impl ActivityReceiver {
-    pub(crate) async fn next(&mut self) -> Option<PlaybackActivity> {
+impl<T: DemandState> DemandReceiver<T> {
+    pub(crate) async fn next(&mut self) -> Option<T> {
         let delivered = self.delivered;
         match self.rx.wait_for(|&state| state != delivered).await {
             Ok(guard) => {
@@ -341,6 +408,46 @@ mod tests {
         let (mut tx, mut rx) = channel(Arc::clone(&server));
         tx.close();
         assert!(server.is_idle());
+        assert_eq!(rx.next().await, None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn capture_demand_preserves_generation_across_rapid_reactivation_and_drains_on_close() {
+        let server = Arc::new(ServerActivity::new());
+        let (mut tx, mut rx) = capture_channel(Arc::clone(&server));
+        assert!(server.is_idle());
+
+        let first = CaptureDemand {
+            active: true,
+            generation: 1,
+        };
+        tx.set(first);
+        assert!(!server.is_idle());
+        assert_eq!(rx.next().await, Some(first));
+
+        // Rapid idle -> active bumps generation so re-authorization is never coalesced away.
+        tx.set(CaptureDemand {
+            active: false,
+            generation: 1,
+        });
+        assert!(server.is_idle());
+        let second = CaptureDemand {
+            active: true,
+            generation: 2,
+        };
+        tx.set(second);
+        assert!(!server.is_idle());
+        assert_eq!(rx.next().await, Some(second));
+
+        // Shutdown flushes the trailing inactive edge before closing with None.
+        let stopped = CaptureDemand {
+            active: false,
+            generation: 2,
+        };
+        tx.set(stopped);
+        tx.close();
+        assert!(server.is_idle());
+        assert_eq!(rx.next().await, Some(stopped));
         assert_eq!(rx.next().await, None);
     }
 
