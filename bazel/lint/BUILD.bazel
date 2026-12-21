@@ -99,7 +99,6 @@ _RUST_2024_TARGETS = [
     "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",
     "//tools/rust-build-support:rust_srcs",
-    "//tools/shim-cache-dict:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",
 ]

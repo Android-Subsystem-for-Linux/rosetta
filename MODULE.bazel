@@ -1006,7 +1006,6 @@ crate.from_cargo(
         "//tests/graphics:Cargo.toml",
         "//tools/abi-codegen:Cargo.toml",
         "//tools/rust-build-support:Cargo.toml",
-        "//tools/shim-cache-dict:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
         "//tools/xta64-bindings:Cargo.toml",
     ],

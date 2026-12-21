@@ -35,7 +35,6 @@ members = [
     "tests/graphics",
     "tools/abi-codegen",
     "tools/rust-build-support",
-    "tools/shim-cache-dict",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
 ]
@@ -61,7 +60,6 @@ asl-oboe = { path = "bindings/oboe" }
 asl-pulseaudio = { path = "bindings/pulseaudio" }
 asl-zstd = { path = "bindings/zstd" }
 rust-build-support = { path = "tools/rust-build-support" }
-shim = { path = "runtime/core/rust" }
 
 [profile.dev]
 opt-level = 2

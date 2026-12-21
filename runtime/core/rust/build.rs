@@ -55,7 +55,7 @@ fn main() {
     }
 
     // 文件内容和相对路径均属于身份；目录登记保证新增/删除职责文件不会漏算。
-    // 测试不决定机器码或执行 ABI，不能因测试拆分使真实编译产物失效。
+    // 测试与离线工具（src/bin）不决定机器码或执行 ABI，不能因它们变动使真实编译产物失效。
     let mut paths = vec![
         root.join("Cargo.toml"),
         workspace.join("Cargo.lock"),
@@ -138,7 +138,7 @@ fn collect_sources(directory: &Path, paths: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("compiler directory") {
         let path = entry.expect("source entry").path();
         let name = path.file_name().expect("source name");
-        if name == "tests" || name == "tests.rs" {
+        if name == "tests" || name == "tests.rs" || name == "bin" {
             continue;
         }
         if path.is_dir() {

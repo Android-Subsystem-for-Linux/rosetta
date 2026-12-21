@@ -38,7 +38,10 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
-_SHIM_SRCS = glob(["src/**/*.rs"])
+_SHIM_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/bin/**"],
+)
 
 _SHIM_ASM = glob(["src/**/*.S"])
 
@@ -51,6 +54,7 @@ _SHIM_FINGERPRINT_SRCS = glob(
         "src/**/*.zstd",
     ],
     exclude = [
+        "src/bin/**",
         "src/**/tests/**",
         "src/**/tests.rs",
     ],
@@ -257,10 +261,23 @@ qemu_aarch64_test(
     use_gnu_sysroot = True,
 )
 
+rust_binary(
+    name = "shim_cache_dict",
+    srcs = ["src/bin/shim_cache_dict.rs"],
+    edition = "2024",
+    deps = [
+        ":shim",
+        "//bindings/zstd:asl_zstd_dict",
+        "@crates//:clap",
+        "@crates//:goblin",
+    ],
+)
+
 rust_clippy_test(
     name = "shim_clippy_host_test",
     targets = [
         ":shim",
+        ":shim_cache_dict",
         ":shim_unit_test",
     ],
 )

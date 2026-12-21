@@ -90,7 +90,6 @@
   ],
   "allowed_dep_edges": [
     ["tools/device/BUILD.bazel", "//devtools/python/cli:devtools"],
-    ["tools/device/BUILD.bazel", "//devtools/python/common"],
-    ["tools/shim-cache-dict/BUILD.bazel", "//runtime/core/rust:shim"]
+    ["tools/device/BUILD.bazel", "//devtools/python/common"]
   ]
 }

@@ -24,7 +24,7 @@
 ## DBT 持久缓存
 
 - DBT 持久缓存是 `code_cache/shim/` 下按代追加的共享 `mmap` 表与数据文件（`SHC3`：`meta` + `<代>.table` + `<代>.data`），由 shim 的 Rust 代码直接读写，不经 Kotlin，供同一 App 的 executor 按源码与编译条件无锁零拷贝复用；冷入口支持 `Block::scan` 前置 16 B 前缀快速探测与精确键校验，后台写入用目录 `flock` 串行化并两代分段淘汰。
-- `build.rs` 的编译器指纹决定磁盘缓存 group：新增或移动发射器相关源码（含 `.rs`、`.S` 与 `dict.zstd`）时，确认它们仍被指纹覆盖；只服务测试的 `tests` 目录或 `tests.rs` 文件不进入指纹。
+- `build.rs` 的编译器指纹决定磁盘缓存 group：新增或移动发射器相关源码（含 `.rs`、`.S` 与 `dict.zstd`）时，确认它们仍被指纹覆盖；只服务测试的 `tests` 目录、`tests.rs` 文件与 `src/bin` 离线工具（如 `shim_cache_dict.rs`）不进入指纹。
 
 ## 验证
 

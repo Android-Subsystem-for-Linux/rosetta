@@ -1697,11 +1697,13 @@ dependencies = [
  "asl-abi-shim",
  "asl-mimalloc",
  "asl-zstd",
+ "clap",
  "cxx",
  "cxx-build",
  "dynasm",
  "dynasmrt",
  "foldhash 0.2.0",
+ "goblin",
  "libc",
  "linux-raw-sys",
  "log",
@@ -1718,16 +1720,6 @@ dependencies = [
  "yaxpeax-arm",
  "yaxpeax-x86",
  "zerocopy",
-]
-
-[[package]]
-name = "shim-cache-dict"
-version = "0.1.0"
-dependencies = [
- "asl-zstd",
- "clap",
- "goblin",
- "shim",
 ]
 
 [[package]]

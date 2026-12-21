@@ -7,9 +7,15 @@ publish = false
 
 [features]
 emission = []
+dict-tool = ["dep:clap", "dep:goblin", "asl-zstd/dict-builder"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "shim-cache-dict"
+path = "src/bin/shim_cache_dict.rs"
+required-features = ["dict-tool"]
 
 [dependencies]
 asl-abi-shim = { workspace = true }
@@ -29,6 +35,8 @@ dynasmrt = "=5.1.0"
 serde = { version = "1", features = ["derive", "rc"] }
 postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
 prost = "=0.14.6"
+clap = { version = "4", default-features = false, features = ["std", "help", "usage"], optional = true }
+goblin = { version = "0.8", default-features = false, features = ["elf64", "std"], optional = true }
 
 # 运行时（src/runtime）只在 aarch64 Android/Linux 上编译。
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "android", target_os = "linux")))'.dependencies]
@@ -48,3 +56,8 @@ uniffi = { version = "=0.33.0", default-features = false, features = ["macro-sca
 cxx-build = "1.0"
 prost-build = "=0.14.6"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# 让 rules_rust crate_universe（默认只解算非可选依赖）暴露 dict-tool 所需的 @crates//:{clap,goblin}。
+[dev-dependencies]
+clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
+goblin = { version = "0.8", default-features = false, features = ["elf64", "std"] }
