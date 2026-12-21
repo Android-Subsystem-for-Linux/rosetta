@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -210,7 +211,7 @@ internal object DisplayFloatingHandle {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = DisplayIcons.ControlHub,
+                painter = painterResource(R.drawable.ic_display_control_hub),
                 contentDescription = null,
                 tint = if (hasActiveIndicator) tokens.primary else tokens.ink,
                 modifier = Modifier.size(20.dp),

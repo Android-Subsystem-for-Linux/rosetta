@@ -1,31 +1,23 @@
 package com.github.asl.rosetta.display.controls
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,7 +65,7 @@ internal object DisplayQuickBar {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 QuickButton(
-                    icon = DisplayIcons.Shortcuts,
+                    iconRes = R.drawable.ic_display_shortcuts,
                     label = stringResource(R.string.display_quick_overview),
                     active = false,
                     modifier = Modifier.weight(1f),
@@ -83,7 +75,7 @@ internal object DisplayQuickBar {
                     },
                 )
                 QuickButton(
-                    icon = DisplayIcons.ArrowBack,
+                    iconRes = R.drawable.ic_display_arrow_back,
                     label = stringResource(R.string.display_back_action_esc),
                     active = false,
                     modifier = Modifier.weight(1f),
@@ -93,7 +85,7 @@ internal object DisplayQuickBar {
                     },
                 )
                 QuickButton(
-                    icon = DisplayIcons.Keyboard,
+                    iconRes = R.drawable.ic_display_keyboard,
                     label = stringResource(R.string.display_action_keyboard),
                     active = state.client.keyboardOpen,
                     modifier = Modifier.weight(1f),
@@ -103,7 +95,7 @@ internal object DisplayQuickBar {
                     },
                 )
                 QuickButton(
-                    icon = DisplayIcons.TouchPointer,
+                    iconRes = R.drawable.ic_display_touch_pointer,
                     label = stringResource(R.string.display_quick_right),
                     contentDescription = stringResource(R.string.display_quick_right_click),
                     active = state.client.oneShotRightClick,
@@ -114,7 +106,7 @@ internal object DisplayQuickBar {
                     },
                 )
                 QuickButton(
-                    icon = DisplayIcons.Exit,
+                    iconRes = R.drawable.ic_display_exit,
                     label = stringResource(R.string.display_quick_exit),
                     contentDescription = stringResource(R.string.display_close),
                     active = false,
@@ -128,7 +120,7 @@ internal object DisplayQuickBar {
                     },
                 )
                 QuickButton(
-                    icon = DisplayIcons.ControlHub,
+                    iconRes = R.drawable.ic_display_control_hub,
                     label = stringResource(R.string.display_quick_more),
                     active = false,
                     modifier = Modifier.weight(1f),
@@ -140,7 +132,7 @@ internal object DisplayQuickBar {
 
     @Composable
     private fun QuickButton(
-        icon: ImageVector,
+        @DrawableRes iconRes: Int,
         label: String,
         active: Boolean,
         onClick: () -> Unit,
@@ -151,17 +143,14 @@ internal object DisplayQuickBar {
         borderOverride: Color? = null,
     ) {
         DisplayControlPrimitives.IconActionTile(
-            icon = icon,
+            iconRes = iconRes,
             label = label,
             active = active,
             onClick = onClick,
             modifier = modifier,
             shape = RosettaTheme.Shapes.lg,
             pressedScale = 0.94f,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 3.dp,
-                vertical = 7.dp,
-            ),
+            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 7.dp),
             iconSize = 18.dp,
             iconLabelSpacing = 3.dp,
             fontSize = 10.sp,

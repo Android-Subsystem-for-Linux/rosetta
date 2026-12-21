@@ -1,5 +1,6 @@
 package com.github.asl.rosetta.display.controls
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -19,7 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -76,7 +77,7 @@ internal object DisplayBottomSheet {
         val tokens = RosettaTheme.tokens
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             HeaderIconButton(
-                icon = DisplayIcons.ArrowBack,
+                iconRes = R.drawable.ic_display_arrow_back,
                 contentDescription = stringResource(R.string.display_back),
                 iconSize = 16.dp,
                 onClick = onBack,
@@ -105,7 +106,7 @@ internal object DisplayBottomSheet {
 
     @Composable
     fun HeaderIconButton(
-        icon: ImageVector,
+        @DrawableRes iconRes: Int,
         contentDescription: String,
         iconSize: Dp,
         onClick: () -> Unit,
@@ -122,7 +123,7 @@ internal object DisplayBottomSheet {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = icon,
+                painter = painterResource(iconRes),
                 contentDescription = contentDescription,
                 tint = tokens.ink,
                 modifier = Modifier.size(iconSize),

@@ -1,10 +1,10 @@
 package com.github.asl.rosetta.display.controls
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,12 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -45,17 +42,17 @@ internal object DisplayControlHub {
     private val MODES = listOf(
         Triple(
             TouchMode.TOUCHPAD,
-            DisplayIcons.Trackpad,
+            R.drawable.ic_display_trackpad,
             R.string.display_mode_pad,
         ),
         Triple(
             TouchMode.TOUCH_POINTER,
-            DisplayIcons.TouchPointer,
+            R.drawable.ic_display_touch_pointer,
             R.string.display_mode_pointer,
         ),
         Triple(
             TouchMode.MULTITOUCH,
-            DisplayIcons.Multitouch,
+            R.drawable.ic_display_multitouch,
             R.string.display_mode_multitouch,
         ),
     )
@@ -131,7 +128,7 @@ internal object DisplayControlHub {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = DisplayIcons.Exit,
+                    painter = painterResource(R.drawable.ic_display_exit),
                     contentDescription = null,
                     tint = tokens.dangerInk,
                     modifier = Modifier.size(14.dp),
@@ -146,7 +143,7 @@ internal object DisplayControlHub {
             }
             Spacer(Modifier.width(6.dp))
             DisplayBottomSheet.HeaderIconButton(
-                icon = DisplayIcons.Close,
+                iconRes = R.drawable.ic_display_close,
                 contentDescription = stringResource(R.string.display_done),
                 iconSize = 15.dp,
                 onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
@@ -157,8 +154,8 @@ internal object DisplayControlHub {
     @Composable
     private fun ModeSwitcher(current: TouchMode, onSelect: (TouchMode) -> Unit) {
         DisplayControlPrimitives.SegmentedRow(
-            options = MODES.map { (mode, icon, labelRes) ->
-                DisplayControlPrimitives.SegmentOption(mode, stringResource(labelRes), icon)
+            options = MODES.map { (mode, iconRes, labelRes) ->
+                DisplayControlPrimitives.SegmentOption(mode, stringResource(labelRes), iconRes)
             },
             selected = current,
             onSelect = onSelect,
@@ -167,10 +164,7 @@ internal object DisplayControlHub {
             itemShape = RosettaTheme.Shapes.lg,
             containerPadding = 4.dp,
             spacing = 4.dp,
-            itemPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 6.dp,
-                vertical = 9.dp,
-            ),
+            itemPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp),
             fontSize = 12.5.sp,
             hapticFeedback = true,
         )
@@ -198,8 +192,8 @@ internal object DisplayControlHub {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ActionTile(
-                    icon = DisplayIcons.Keyboard,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_keyboard,
                     label = stringResource(R.string.display_action_keyboard),
                     active = state.client.keyboardOpen,
                     onClick = {
@@ -208,8 +202,8 @@ internal object DisplayControlHub {
                     },
                     modifier = Modifier.weight(1f),
                 )
-                ActionTile(
-                    icon = DisplayIcons.Mouse,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_mouse,
                     label = stringResource(R.string.display_action_mouse),
                     active = state.prefs.showVirtualMouse,
                     onClick = {
@@ -218,15 +212,15 @@ internal object DisplayControlHub {
                     },
                     modifier = Modifier.weight(1f),
                 )
-                ActionTile(
-                    icon = DisplayIcons.Shortcuts,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_shortcuts,
                     label = stringResource(R.string.display_action_shortcuts),
                     active = false,
                     onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.SHORTCUTS) },
                     modifier = Modifier.weight(1f),
                 )
-                ActionTile(
-                    icon = DisplayIcons.Rotate,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_rotate,
                     label = orientLabel,
                     active = state.prefs.orientation != DisplayPreferences.OrientationMode.AUTO,
                     onClick = actions::onCycleOrientation,
@@ -242,8 +236,13 @@ internal object DisplayControlHub {
                 } else {
                     R.string.display_action_zoom_in
                 }
-                ActionTile(
-                    icon = if (zoomed) DisplayIcons.ZoomReset else DisplayIcons.ZoomIn,
+                val zoomIconRes = if (zoomed) {
+                    R.drawable.ic_display_zoom_reset
+                } else {
+                    R.drawable.ic_display_zoom_in
+                }
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = zoomIconRes,
                     label = stringResource(zoomLabelRes),
                     active = zoomed,
                     onClick = {
@@ -252,8 +251,8 @@ internal object DisplayControlHub {
                     },
                     modifier = Modifier.weight(1f),
                 )
-                ActionTile(
-                    icon = DisplayIcons.DragLock,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_drag_lock,
                     label = stringResource(R.string.display_action_drag_lock),
                     active = state.client.dragLocked,
                     onClick = {
@@ -262,8 +261,8 @@ internal object DisplayControlHub {
                     },
                     modifier = Modifier.weight(1f),
                 )
-                ActionTile(
-                    icon = DisplayIcons.Clipboard,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_clipboard,
                     label = stringResource(R.string.display_action_paste),
                     active = false,
                     onClick = {
@@ -272,8 +271,8 @@ internal object DisplayControlHub {
                     },
                     modifier = Modifier.weight(1f),
                 )
-                ActionTile(
-                    icon = DisplayIcons.Settings,
+                DisplayControlPrimitives.IconActionTile(
+                    iconRes = R.drawable.ic_display_settings,
                     label = stringResource(R.string.display_action_settings),
                     active = false,
                     onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.SETTINGS) },
@@ -281,22 +280,5 @@ internal object DisplayControlHub {
                 )
             }
         }
-    }
-
-    @Composable
-    private fun ActionTile(
-        icon: ImageVector,
-        label: String,
-        active: Boolean,
-        onClick: () -> Unit,
-        modifier: Modifier = Modifier,
-    ) {
-        DisplayControlPrimitives.IconActionTile(
-            icon = icon,
-            label = label,
-            active = active,
-            onClick = onClick,
-            modifier = modifier,
-        )
     }
 }

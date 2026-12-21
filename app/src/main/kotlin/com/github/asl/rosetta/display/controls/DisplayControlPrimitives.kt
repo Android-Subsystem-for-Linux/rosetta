@@ -1,5 +1,6 @@
 package com.github.asl.rosetta.display.controls
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -21,9 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,7 +36,11 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
 
 /** Shared Compose building blocks for the Display HUD controls and bottom sheets. */
 internal object DisplayControlPrimitives {
-    data class SegmentOption<T>(val value: T, val label: String, val icon: ImageVector? = null)
+    data class SegmentOption<T>(
+        val value: T,
+        val label: String,
+        @param:DrawableRes val iconRes: Int? = null,
+    )
 
     @Composable
     fun <T> SegmentedRow(
@@ -79,9 +84,9 @@ internal object DisplayControlPrimitives {
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (option.icon != null) {
+                    if (option.iconRes != null) {
                         Icon(
-                            imageVector = option.icon,
+                            painter = painterResource(option.iconRes),
                             contentDescription = null,
                             tint = if (active) tokens.onPrimary else tokens.inkMuted,
                             modifier = Modifier.size(16.dp),
@@ -146,7 +151,7 @@ internal object DisplayControlPrimitives {
 
     @Composable
     fun IconActionTile(
-        icon: ImageVector,
+        @DrawableRes iconRes: Int,
         label: String,
         active: Boolean,
         onClick: () -> Unit,
@@ -187,7 +192,7 @@ internal object DisplayControlPrimitives {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
-                imageVector = icon,
+                painter = painterResource(iconRes),
                 contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(iconSize),

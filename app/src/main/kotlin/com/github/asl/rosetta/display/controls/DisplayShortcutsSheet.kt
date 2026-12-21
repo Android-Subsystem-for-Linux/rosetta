@@ -1,13 +1,11 @@
 package com.github.asl.rosetta.display.controls
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,7 +26,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.asl.rosetta.R
@@ -98,7 +95,7 @@ internal object DisplayShortcutsSheet {
                 onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
             ) {
                 DisplayBottomSheet.HeaderIconButton(
-                    icon = DisplayIcons.Close,
+                    iconRes = R.drawable.ic_display_close,
                     contentDescription = stringResource(R.string.display_done),
                     iconSize = 15.dp,
                     onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
@@ -131,7 +128,7 @@ internal object DisplayShortcutsSheet {
             selected = selected,
             onSelect = onSelect,
             containerColor = RosettaTheme.tokens.surfaceSubtle,
-            itemPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 7.dp),
+            itemPadding = PaddingValues(vertical = 7.dp),
         )
     }
 
@@ -190,7 +187,7 @@ internal object DisplayShortcutsSheet {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for ((label, code) in EvdevKeys.MODIFIER_KEYS) {
-                    PadKey(
+                    DisplayControlPrimitives.KeyCap(
                         label = label,
                         active = code in stickyModifiers,
                         onClick = { actions.onToggleStickyModifier(code) },
@@ -202,19 +199,19 @@ internal object DisplayShortcutsSheet {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                PadKey("Esc", false, {
+                DisplayControlPrimitives.KeyCap("Esc", false, {
                     actions.onSendKeyTap(EvdevKeys.KEY_ESC)
                 }, Modifier.weight(1f))
-                PadKey("Tab", false, {
+                DisplayControlPrimitives.KeyCap("Tab", false, {
                     actions.onSendKeyTap(EvdevKeys.KEY_TAB)
                 }, Modifier.weight(1f))
-                PadKey("Bksp", false, {
+                DisplayControlPrimitives.KeyCap("Bksp", false, {
                     actions.onSendKeyTap(EvdevKeys.KEY_BACKSPACE)
                 }, Modifier.weight(1f))
-                PadKey("Del", false, {
+                DisplayControlPrimitives.KeyCap("Del", false, {
                     actions.onSendKeyTap(EvdevKeys.KEY_DELETE)
                 }, Modifier.weight(1f))
-                PadKey(
+                DisplayControlPrimitives.KeyCap(
                     label = "↵",
                     active = false,
                     onClick = { actions.onSendKeyTap(EvdevKeys.KEY_ENTER) },
@@ -233,18 +230,18 @@ internal object DisplayShortcutsSheet {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PadKey("Home", false, {
+                        DisplayControlPrimitives.KeyCap("Home", false, {
                             actions.onSendKeyTap(EvdevKeys.KEY_HOME)
                         }, Modifier.weight(1f))
-                        PadKey("PgUp", false, {
+                        DisplayControlPrimitives.KeyCap("PgUp", false, {
                             actions.onSendKeyTap(EvdevKeys.KEY_PAGEUP)
                         }, Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PadKey("End", false, {
+                        DisplayControlPrimitives.KeyCap("End", false, {
                             actions.onSendKeyTap(EvdevKeys.KEY_END)
                         }, Modifier.weight(1f))
-                        PadKey("PgDn", false, {
+                        DisplayControlPrimitives.KeyCap("PgDn", false, {
                             actions.onSendKeyTap(EvdevKeys.KEY_PAGEDOWN)
                         }, Modifier.weight(1f))
                     }
@@ -254,7 +251,7 @@ internal object DisplayShortcutsSheet {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    PadKey(
+                    DisplayControlPrimitives.KeyCap(
                         label = "↑",
                         active = false,
                         onClick = { actions.onSendKeyTap(EvdevKeys.KEY_UP) },
@@ -262,21 +259,21 @@ internal object DisplayShortcutsSheet {
                         contentDescription = stringResource(R.string.display_key_up_cd),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PadKey(
+                        DisplayControlPrimitives.KeyCap(
                             label = "←",
                             active = false,
                             onClick = { actions.onSendKeyTap(EvdevKeys.KEY_LEFT) },
                             modifier = Modifier.weight(1f),
                             contentDescription = stringResource(R.string.display_key_left_cd),
                         )
-                        PadKey(
+                        DisplayControlPrimitives.KeyCap(
                             label = "↓",
                             active = false,
                             onClick = { actions.onSendKeyTap(EvdevKeys.KEY_DOWN) },
                             modifier = Modifier.weight(1f),
                             contentDescription = stringResource(R.string.display_key_down_cd),
                         )
-                        PadKey(
+                        DisplayControlPrimitives.KeyCap(
                             label = "→",
                             active = false,
                             onClick = { actions.onSendKeyTap(EvdevKeys.KEY_RIGHT) },
@@ -298,7 +295,7 @@ internal object DisplayShortcutsSheet {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for ((label, code) in row) {
-                        PadKey(
+                        DisplayControlPrimitives.KeyCap(
                             label = label,
                             active = false,
                             onClick = { actions.onSendKeyTap(code) },
@@ -308,24 +305,5 @@ internal object DisplayShortcutsSheet {
                 }
             }
         }
-    }
-
-    @Composable
-    private fun PadKey(
-        label: String,
-        active: Boolean,
-        onClick: () -> Unit,
-        modifier: Modifier = Modifier,
-        fontSize: TextUnit = 12.sp,
-        contentDescription: String? = null,
-    ) {
-        DisplayControlPrimitives.KeyCap(
-            label = label,
-            active = active,
-            onClick = onClick,
-            modifier = modifier,
-            fontSize = fontSize,
-            contentDescription = contentDescription,
-        )
     }
 }

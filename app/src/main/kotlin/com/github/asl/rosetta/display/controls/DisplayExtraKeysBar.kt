@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absolutePadding
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,14 +28,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.display.EvdevKeys
@@ -189,7 +186,7 @@ internal object DisplayExtraKeysBar {
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = DisplayIcons.KeyboardHide,
+                        painter = painterResource(R.drawable.ic_display_keyboard_hide),
                         contentDescription = stringResource(R.string.display_hide_keyboard_cd),
                         tint = tokens.ink,
                         modifier = Modifier.size(18.dp),
@@ -213,10 +210,7 @@ internal object DisplayExtraKeysBar {
             shape = KeyShape,
             minWidth = 36.dp,
             minHeight = 36.dp,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 10.dp,
-                vertical = 6.dp,
-            ),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             pressedScale = 0.94f,
             contentDescription = contentDescription,
         )

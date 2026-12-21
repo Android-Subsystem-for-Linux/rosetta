@@ -38,6 +38,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -160,7 +161,7 @@ internal object DisplayVirtualMousePod {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = DisplayIcons.DragHandle,
+                    painter = painterResource(R.drawable.ic_display_drag_handle),
                     contentDescription = null,
                     tint = tokens.inkMuted,
                     modifier = Modifier.size(18.dp),
@@ -191,7 +192,7 @@ internal object DisplayVirtualMousePod {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = DisplayIcons.DragLock,
+                    painter = painterResource(R.drawable.ic_display_drag_lock),
                     contentDescription = stringResource(R.string.display_action_drag_lock),
                     tint = if (dragLocked) tokens.onPrimary else tokens.ink,
                     modifier = Modifier.size(17.dp),

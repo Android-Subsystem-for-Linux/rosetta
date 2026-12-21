@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,7 +91,7 @@ internal object DisplayConnectionOverlay {
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = DisplayIcons.Close,
+                            painter = painterResource(R.drawable.ic_display_close),
                             contentDescription = null,
                             tint = DangerBadgeInk,
                             modifier = Modifier.size(20.dp),
@@ -149,7 +150,7 @@ internal object DisplayConnectionOverlay {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = DisplayIcons.ArrowBack,
+                            painter = painterResource(R.drawable.ic_display_arrow_back),
                             contentDescription = null,
                             tint = tokens.glassDarkInk,
                             modifier = Modifier.size(16.dp),
@@ -174,7 +175,7 @@ internal object DisplayConnectionOverlay {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = DisplayIcons.Refresh,
+                                painter = painterResource(R.drawable.ic_display_refresh),
                                 contentDescription = null,
                                 tint = Color(0xFF241B2B),
                                 modifier = Modifier.size(16.dp),

@@ -1,5 +1,6 @@
 package com.github.asl.rosetta.display.controls
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -36,8 +37,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -258,14 +259,14 @@ internal object DisplayGestureFeedbackLayer {
         ) {
             if (oneShotRightClick) {
                 PrimaryBannerPill(
-                    icon = DisplayIcons.TouchPointer,
+                    iconRes = R.drawable.ic_display_touch_pointer,
                     text = stringResource(R.string.display_one_shot_right_banner),
                     onClick = onCancelOneShotRightClick,
                 )
             }
             if (dragLocked) {
                 PrimaryBannerPill(
-                    icon = DisplayIcons.DragLock,
+                    iconRes = R.drawable.ic_display_drag_lock,
                     text = stringResource(R.string.display_drag_lock_banner),
                     onClick = onReleaseDragLock,
                 )
@@ -287,7 +288,7 @@ internal object DisplayGestureFeedbackLayer {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = DisplayIcons.ZoomReset,
+                        painter = painterResource(R.drawable.ic_display_zoom_reset),
                         contentDescription = null,
                         tint = tokens.primary,
                         modifier = Modifier.size(14.dp),
@@ -306,7 +307,7 @@ internal object DisplayGestureFeedbackLayer {
     }
 
     @Composable
-    private fun PrimaryBannerPill(icon: ImageVector, text: String, onClick: () -> Unit) {
+    private fun PrimaryBannerPill(@DrawableRes iconRes: Int, text: String, onClick: () -> Unit) {
         val tokens = RosettaTheme.tokens
         Row(
             modifier = Modifier
@@ -317,7 +318,7 @@ internal object DisplayGestureFeedbackLayer {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = icon,
+                painter = painterResource(iconRes),
                 contentDescription = null,
                 tint = tokens.onPrimary,
                 modifier = Modifier.size(14.dp),

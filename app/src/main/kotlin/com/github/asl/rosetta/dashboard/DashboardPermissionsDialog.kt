@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,7 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +51,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.display.controls.DisplayIcons.strokeIcon
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import kotlin.time.Duration.Companion.seconds
@@ -66,131 +66,36 @@ internal object DashboardPermissionsDialog {
     private const val TAG = "DashboardPermissions"
 
     private data class Presentation(
-        val icon: ImageVector,
+        @param:DrawableRes val iconRes: Int,
         @param:StringRes val titleRes: Int,
         @param:StringRes val descriptionRes: Int,
     )
 
     private data class RowEntry(val item: PermissionStateTracker.Item, val ui: Presentation)
 
-    private val ShieldIcon by lazy {
-        strokeIcon("PermissionsShield") {
-            moveTo(12f, 3f)
-            lineTo(19f, 6f)
-            verticalLineTo(11.5f)
-            curveTo(19f, 16.2f, 15.9f, 19.8f, 12f, 21f)
-            curveTo(8.1f, 19.8f, 5f, 16.2f, 5f, 11.5f)
-            verticalLineTo(6f)
-            close()
-            moveTo(9.2f, 12.1f)
-            lineTo(11.1f, 14f)
-            lineTo(15f, 9.8f)
-        }
-    }
-
-    private val CheckIcon by lazy {
-        strokeIcon("PermissionCheck", size = 12.dp, strokeWidth = 2.6f) {
-            moveTo(5f, 12.5f)
-            lineTo(9.8f, 17.2f)
-            lineTo(19f, 7.2f)
-        }
-    }
-
-    private val ChevronRightIcon by lazy {
-        strokeIcon("PermissionChevronRight", size = 16.dp, strokeWidth = 2.1f) {
-            moveTo(9f, 6f)
-            lineTo(15f, 12f)
-            lineTo(9f, 18f)
-        }
-    }
-
     // Keyed by contributor ID strings so optional runtime modules remain decoupled from app code.
-    private val Presentations by lazy {
-        val bell = strokeIcon("NotificationBell") {
-            moveTo(6f, 10f)
-            curveTo(6f, 6.7f, 8.7f, 4f, 12f, 4f)
-            curveTo(15.3f, 4f, 18f, 6.7f, 18f, 10f)
-            verticalLineTo(14.5f)
-            lineTo(19.8f, 17.2f)
-            curveTo(20.1f, 17.7f, 19.7f, 18.3f, 19.1f, 18.3f)
-            horizontalLineTo(4.9f)
-            curveTo(4.3f, 18.3f, 3.9f, 17.7f, 4.2f, 17.2f)
-            lineTo(6f, 14.5f)
-            close()
-            moveTo(9.8f, 18.5f)
-            curveTo(10.2f, 19.8f, 11.1f, 20.5f, 12f, 20.5f)
-            curveTo(12.9f, 20.5f, 13.8f, 19.8f, 14.2f, 18.5f)
-        }
-        val bluetooth = strokeIcon("BluetoothSymbol") {
-            moveTo(6.5f, 6.5f)
-            lineTo(17.5f, 17.5f)
-            lineTo(12f, 22f)
-            verticalLineTo(2f)
-            lineTo(17.5f, 6.5f)
-            lineTo(6.5f, 17.5f)
-        }
-        val microphone = strokeIcon("MicrophoneSymbol") {
-            moveTo(12f, 3f)
-            curveTo(10.3f, 3f, 9f, 4.3f, 9f, 6f)
-            verticalLineTo(11f)
-            curveTo(9f, 12.7f, 10.3f, 14f, 12f, 14f)
-            curveTo(13.7f, 14f, 15f, 12.7f, 15f, 11f)
-            verticalLineTo(6f)
-            curveTo(15f, 4.3f, 13.7f, 3f, 12f, 3f)
-            close()
-            moveTo(6f, 11f)
-            curveTo(6f, 14.3f, 8.7f, 17f, 12f, 17f)
-            curveTo(15.3f, 17f, 18f, 14.3f, 18f, 11f)
-            moveTo(12f, 17f)
-            verticalLineTo(21f)
-            moveTo(8.5f, 21f)
-            horizontalLineTo(15.5f)
-        }
-        val camera = strokeIcon("CameraSymbol") {
-            moveTo(4f, 7.5f)
-            horizontalLineTo(7.2f)
-            lineTo(8.8f, 5f)
-            horizontalLineTo(15.2f)
-            lineTo(16.8f, 7.5f)
-            horizontalLineTo(20f)
-            curveTo(20.6f, 7.5f, 21f, 7.9f, 21f, 8.5f)
-            verticalLineTo(18f)
-            curveTo(21f, 18.6f, 20.6f, 19f, 20f, 19f)
-            horizontalLineTo(4f)
-            curveTo(3.4f, 19f, 3f, 18.6f, 3f, 18f)
-            verticalLineTo(8.5f)
-            curveTo(3f, 7.9f, 3.4f, 7.5f, 4f, 7.5f)
-            close()
-            moveTo(12f, 9.8f)
-            curveTo(10.1f, 9.8f, 8.5f, 11.4f, 8.5f, 13.3f)
-            curveTo(8.5f, 15.2f, 10.1f, 16.8f, 12f, 16.8f)
-            curveTo(13.9f, 16.8f, 15.5f, 15.2f, 15.5f, 13.3f)
-            curveTo(15.5f, 11.4f, 13.9f, 9.8f, 12f, 9.8f)
-            close()
-        }
-        mapOf(
-            "notifications" to Presentation(
-                bell,
-                R.string.permission_notifications_title,
-                R.string.permission_notifications_message,
-            ),
-            "bluetooth" to Presentation(
-                bluetooth,
-                R.string.permission_bluetooth_title,
-                R.string.permission_bluetooth_message,
-            ),
-            "microphone" to Presentation(
-                microphone,
-                R.string.permission_microphone_title,
-                R.string.permission_microphone_message,
-            ),
-            "camera" to Presentation(
-                camera,
-                R.string.permission_camera_title,
-                R.string.permission_camera_message,
-            ),
-        )
-    }
+    private val Presentations = mapOf(
+        "notifications" to Presentation(
+            R.drawable.ic_permission_notifications,
+            R.string.permission_notifications_title,
+            R.string.permission_notifications_message,
+        ),
+        "bluetooth" to Presentation(
+            R.drawable.ic_permission_bluetooth,
+            R.string.permission_bluetooth_title,
+            R.string.permission_bluetooth_message,
+        ),
+        "microphone" to Presentation(
+            R.drawable.ic_permission_microphone,
+            R.string.permission_microphone_title,
+            R.string.permission_microphone_message,
+        ),
+        "camera" to Presentation(
+            R.drawable.ic_permission_camera,
+            R.string.permission_camera_title,
+            R.string.permission_camera_message,
+        ),
+    )
 
     @Composable
     fun Host(
@@ -360,7 +265,7 @@ internal object DashboardPermissionsDialog {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconTile(
-                icon = ShieldIcon,
+                iconRes = R.drawable.ic_permission_shield,
                 tileSize = 42.dp,
                 iconSize = 20.dp,
                 shape = RosettaTheme.Shapes.lg,
@@ -438,7 +343,7 @@ internal object DashboardPermissionsDialog {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconTile(
-                icon = entry.ui.icon,
+                iconRes = entry.ui.iconRes,
                 tileSize = 34.dp,
                 iconSize = 18.dp,
                 shape = RosettaTheme.Shapes.md,
@@ -472,7 +377,7 @@ internal object DashboardPermissionsDialog {
             if (state != PermissionStateTracker.GrantState.GRANTED) {
                 Spacer(Modifier.width(6.dp))
                 Icon(
-                    imageVector = ChevronRightIcon,
+                    painter = painterResource(R.drawable.ic_permission_chevron_right),
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = tokens.inkMuted,
@@ -496,7 +401,7 @@ internal object DashboardPermissionsDialog {
         ) {
             if (state == PermissionStateTracker.GrantState.GRANTED) {
                 Icon(
-                    imageVector = CheckIcon,
+                    painter = painterResource(R.drawable.ic_permission_check),
                     contentDescription = null,
                     modifier = Modifier.size(11.dp),
                     tint = accent,
@@ -514,7 +419,7 @@ internal object DashboardPermissionsDialog {
 
     @Composable
     private fun IconTile(
-        icon: ImageVector,
+        @DrawableRes iconRes: Int,
         tileSize: Dp,
         iconSize: Dp,
         shape: Shape,
@@ -529,7 +434,7 @@ internal object DashboardPermissionsDialog {
                 .border(1.dp, borderColor, shape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, Modifier.size(iconSize), tint = tint)
+            Icon(painterResource(iconRes), null, Modifier.size(iconSize), tint = tint)
         }
     }
 
