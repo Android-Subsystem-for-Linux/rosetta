@@ -5,14 +5,54 @@ package decorfs
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+// TestMain strips CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH when running as UID 0
+// (e.g. inside RBE containers) so mode-0000 DAC checks fail with EACCES as on
+// non-root hosts while retaining UID 0 ownership of TEST_TMPDIR.
+func TestMain(m *testing.M) {
+	if os.Geteuid() == 0 {
+		if err := dropDACCapabilities(); err != nil {
+			fmt.Fprintf(os.Stderr, "decorfs TestMain: drop DAC capabilities: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func dropDACCapabilities() error {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &data[0]); err != nil {
+		return err
+	}
+	const dacMask = (uint32(1) << unix.CAP_DAC_OVERRIDE) | (uint32(1) << unix.CAP_DAC_READ_SEARCH)
+	if (data[0].Effective|data[0].Permitted)&dacMask == 0 {
+		return nil
+	}
+	data[0].Effective &^= dacMask
+	data[0].Permitted &^= dacMask
+	_, _, errno := syscall.AllThreadsSyscall(
+		unix.SYS_CAPSET,
+		uintptr(unsafe.Pointer(&hdr)),
+		uintptr(unsafe.Pointer(&data[0])),
+		0,
+	)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
 
 func testCapValue() string {
 	var raw [20]byte

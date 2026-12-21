@@ -142,6 +142,10 @@ impl DataView {
         })
     }
 
+    pub(super) fn capacity(&self) -> usize {
+        self.mmap.len()
+    }
+
     /// 返回 `[offset .. offset + len)` 的只读切片，前提是已发布尾部 `published_tail` 与
     /// 映射容量均完整覆盖该区间。
     pub(super) fn slice(&self, offset: usize, len: usize, published_tail: u64) -> Option<&[u8]> {

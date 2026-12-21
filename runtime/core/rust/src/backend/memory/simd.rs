@@ -89,13 +89,13 @@ impl Compiler {
                 (operand, fields)
             }
         };
-        let layout = self.access_layout(crate::recovery::Bindings::new(), &operand);
+        let layout = self.access_layout(Vec::new(), &operand);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         // 成对指令保留一次原生 LDP/STP，不拆成两次独立 guest 访存。
         self.code.push_u32(operand.fields | fields);
         // Q 寄存器就是当前架构值；原生 scalar load 同时清零目标高位，
         // 不另造向量 shadow。成功后的信号恢复不重新读取 guest 内存。
-        let mut bindings: crate::recovery::Bindings = operand.committed_bindings().collect();
+        let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         self.commit_base(instruction, &operand, &mut bindings)?;
         self.a64_mapped_base = operand.cached_base;

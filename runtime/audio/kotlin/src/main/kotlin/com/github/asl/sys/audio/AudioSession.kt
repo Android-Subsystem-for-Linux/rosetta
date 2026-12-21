@@ -48,83 +48,13 @@ internal class AudioSession private constructor(
     private sealed interface CaptureEvent {
         data class Demand(val active: Boolean) : CaptureEvent
 
-        data class Revoked(val token: CaptureLeaseToken) : CaptureEvent
+        data class Revoked(val token: Any) : CaptureEvent
     }
 
-    internal class CaptureLeaseToken {
-        val revoked = AtomicBoolean(false)
-    }
+    private class ActiveCaptureLease(val token: Any, val lease: ForegroundLease)
 
-    /**
-     * Serializes microphone FGS lease authorization against asynchronous [onRevoked] callbacks so
-     * an in-flight lease acquisition can never overwrite a concurrent revocation back to `true`.
-     */
-    internal class CaptureAuthGate(private val applyAuthorized: (Boolean) -> Unit) {
-        private val lock = Any()
-        private var activeToken: CaptureLeaseToken? = null
-
-        fun onRevoked(token: CaptureLeaseToken) {
-            synchronized(lock) {
-                token.revoked.set(true)
-                if (activeToken === token || activeToken == null) {
-                    activeToken = null
-                    applyAuthorized(false)
-                }
-            }
-        }
-
-        fun tryAuthorize(token: CaptureLeaseToken, stillDemanded: () -> Boolean): Boolean =
-            synchronized(lock) {
-                if (token.revoked.get() || !stillDemanded()) {
-                    if (token.revoked.get() && activeToken == null) {
-                        applyAuthorized(false)
-                    }
-                    false
-                } else {
-                    activeToken = token
-                    applyAuthorized(true)
-                    true
-                }
-            }
-
-        fun reaffirmIfActive(token: CaptureLeaseToken): Boolean = synchronized(lock) {
-            if (activeToken === token && !token.revoked.get()) {
-                applyAuthorized(true)
-                true
-            } else {
-                false
-            }
-        }
-
-        fun onActorRevoked(token: CaptureLeaseToken) {
-            synchronized(lock) {
-                token.revoked.set(true)
-                if (activeToken === token) {
-                    activeToken = null
-                    applyAuthorized(false)
-                }
-            }
-        }
-
-        fun clearActive(token: CaptureLeaseToken) {
-            synchronized(lock) {
-                if (activeToken === token) {
-                    activeToken = null
-                }
-            }
-        }
-
-        fun setDirect(authorized: Boolean) {
-            synchronized(lock) {
-                if (!authorized) {
-                    activeToken = null
-                }
-                applyAuthorized(authorized)
-            }
-        }
-    }
-
-    private class ActiveCaptureLease(val token: CaptureLeaseToken, val lease: ForegroundLease)
+    private val captureAuthLock = Any()
+    private var activeCaptureToken: Any? = null
 
     private val scope = CoroutineScope(
         environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
@@ -212,15 +142,16 @@ internal class AudioSession private constructor(
         }
     }
 
+    private fun applyCaptureAuthorizedLocked(authorized: Boolean) {
+        try {
+            server.setCaptureAuthorized(authorized)
+        } catch (error: Exception) {
+            Log.w(AudioTrade.TAG, "Applying capture authorization=$authorized failed", error)
+        }
+    }
+
     private suspend fun runCaptureActor() {
         var activeLease: ActiveCaptureLease? = null
-        val authGate = CaptureAuthGate { authorized ->
-            try {
-                server.setCaptureAuthorized(authorized)
-            } catch (error: Exception) {
-                Log.w(AudioTrade.TAG, "Applying capture authorization=$authorized failed", error)
-            }
-        }
 
         try {
             for (event in captureEvents) {
@@ -229,21 +160,27 @@ internal class AudioSession private constructor(
                         if (activeLease?.token === event.token) {
                             activeLease = null
                         }
-                        authGate.onActorRevoked(event.token)
+                        synchronized(captureAuthLock) {
+                            if (activeCaptureToken === event.token) {
+                                activeCaptureToken = null
+                                applyCaptureAuthorizedLocked(false)
+                            }
+                        }
                     }
 
                     is CaptureEvent.Demand -> handleCaptureDemand(
                         active = event.active,
                         currentLease = activeLease,
                         setLease = { activeLease = it },
-                        authGate = authGate,
                     )
                 }
             }
         } finally {
             withContext(NonCancellable) {
                 activeLease?.let {
-                    authGate.clearActive(it.token)
+                    synchronized(captureAuthLock) {
+                        if (activeCaptureToken === it.token) activeCaptureToken = null
+                    }
                     it.lease.release()
                 }
             }
@@ -254,12 +191,13 @@ internal class AudioSession private constructor(
         active: Boolean,
         currentLease: ActiveCaptureLease?,
         setLease: (ActiveCaptureLease?) -> Unit,
-        authGate: CaptureAuthGate,
     ) {
         if (!active) {
             if (!captureDemandActive.get() && currentLease != null) {
                 setLease(null)
-                authGate.clearActive(currentLease.token)
+                synchronized(captureAuthLock) {
+                    if (activeCaptureToken === currentLease.token) activeCaptureToken = null
+                }
                 currentLease.lease.release()
             }
             return
@@ -268,37 +206,64 @@ internal class AudioSession private constructor(
         if (!hasRecordPermission()) {
             if (currentLease != null) {
                 setLease(null)
-                authGate.clearActive(currentLease.token)
                 currentLease.lease.release()
             }
-            authGate.setDirect(false)
+            synchronized(captureAuthLock) {
+                activeCaptureToken = null
+                applyCaptureAuthorizedLocked(false)
+            }
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            authGate.setDirect(true)
+            synchronized(captureAuthLock) { applyCaptureAuthorizedLocked(true) }
             return
         }
         if (currentLease != null) {
-            if (authGate.reaffirmIfActive(currentLease.token)) {
-                return
+            val stillActive = synchronized(captureAuthLock) {
+                if (activeCaptureToken === currentLease.token) {
+                    applyCaptureAuthorizedLocked(true)
+                    true
+                } else {
+                    false
+                }
             }
+            if (stillActive) return
             setLease(null)
             currentLease.lease.release()
         }
-        val token = CaptureLeaseToken()
+        val token = Any()
+        var revoked = false
         val lease = environment.acquireForegroundService(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
             onRevoked = {
-                authGate.onRevoked(token)
+                synchronized(captureAuthLock) {
+                    revoked = true
+                    if (activeCaptureToken === token || activeCaptureToken == null) {
+                        activeCaptureToken = null
+                        applyCaptureAuthorizedLocked(false)
+                    }
+                }
                 captureEvents.trySend(CaptureEvent.Revoked(token))
             },
         )
         if (lease == null) {
             Log.w(AudioTrade.TAG, "Microphone foreground service lease denied")
-            authGate.setDirect(false)
+            synchronized(captureAuthLock) {
+                activeCaptureToken = null
+                applyCaptureAuthorizedLocked(false)
+            }
             return
         }
-        if (!authGate.tryAuthorize(token) { captureDemandActive.get() }) {
+        val authorized = synchronized(captureAuthLock) {
+            if (revoked || !captureDemandActive.get()) {
+                false
+            } else {
+                activeCaptureToken = token
+                applyCaptureAuthorizedLocked(true)
+                true
+            }
+        }
+        if (!authorized) {
             lease.release()
             return
         }

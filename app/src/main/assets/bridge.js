@@ -33,21 +33,13 @@
 		}
 	})();
 
-	var legacyToken =
-		typeof window.__rosettaLegacyToken === 'string' ? window.__rosettaLegacyToken : '';
-	try {
-		delete window.__rosettaLegacyToken;
-	} catch (e) {}
-
 	var bridge = window.rosettaBridge;
 	if (!bridge && window.__rosettaNative) {
-		if (window !== window.top || !legacyToken) return;
-		var nativeBridge = window.__rosettaNative;
 		var listeners = [];
 		bridge = {
 			onmessage: null,
 			postMessage: function (data) {
-				nativeBridge.postMessage(legacyToken, String(data));
+				window.__rosettaNative.postMessage(String(data));
 			},
 			addEventListener: function (type, fn) {
 				if (type === 'message' && typeof fn === 'function' && listeners.indexOf(fn) === -1) {
@@ -111,49 +103,21 @@
 				var target = parseScheme(query);
 				if (!target) return nativeMatchMedia(query);
 				var listeners = [];
-				var onchangeFn = null;
-				var entry = { mql: null, listeners: listeners };
-				function syncRegistration() {
-					var active = listeners.length > 0 || onchangeFn !== null;
-					var idx = queries.indexOf(entry);
-					if (active && idx === -1) {
-						queries.push(entry);
-					} else if (!active && idx !== -1) {
-						queries.splice(idx, 1);
-					}
-				}
-				function indexOfListener(fn) {
-					for (var k = 0; k < listeners.length; k++) {
-						if (listeners[k].fn === fn) return k;
-					}
-					return -1;
-				}
 				var mql = {
 					media: String(query),
 					get matches() {
 						return target === 'dark' ? currentDark : !currentDark;
 					},
-					get onchange() {
-						return onchangeFn;
-					},
-					set onchange(fn) {
-						onchangeFn = typeof fn === 'function' ? fn : null;
-						syncRegistration();
-					},
-					addEventListener: function (type, fn, options) {
-						if (type === 'change' && typeof fn === 'function' && indexOfListener(fn) === -1) {
-							var once = !!(options && typeof options === 'object' && options.once);
-							listeners.push({ fn: fn, once: once });
-							syncRegistration();
+					onchange: null,
+					addEventListener: function (type, fn) {
+						if (type === 'change' && typeof fn === 'function' && listeners.indexOf(fn) === -1) {
+							listeners.push(fn);
 						}
 					},
 					removeEventListener: function (type, fn) {
 						if (type !== 'change') return;
-						var idx = indexOfListener(fn);
-						if (idx !== -1) {
-							listeners.splice(idx, 1);
-							syncRegistration();
-						}
+						var idx = listeners.indexOf(fn);
+						if (idx !== -1) listeners.splice(idx, 1);
 					},
 					addListener: function (fn) {
 						mql.addEventListener('change', fn);
@@ -162,24 +126,20 @@
 						mql.removeEventListener('change', fn);
 					}
 				};
-				entry.mql = mql;
+				queries.push({ mql: mql, listeners: listeners });
 				return mql;
 			};
 			systemScheme = function (nextDark) {
 				var darkVal = !!nextDark;
 				if (darkVal === currentDark) return;
 				currentDark = darkVal;
-				var snapshot = queries.slice();
-				for (var i = 0; i < snapshot.length; i++) {
-					var entry = snapshot[i];
+				for (var i = 0; i < queries.length; i++) {
+					var entry = queries[i];
 					var mql = entry.mql;
 					var evt = createChangeEvent(mql);
 					if (typeof mql.onchange === 'function') mql.onchange.call(mql, evt);
 					var copy = entry.listeners.slice();
-					for (var j = 0; j < copy.length; j++) {
-						if (copy[j].once) mql.removeEventListener('change', copy[j].fn);
-						copy[j].fn.call(mql, evt);
-					}
+					for (var j = 0; j < copy.length; j++) copy[j].call(mql, evt);
 				}
 			};
 		})();

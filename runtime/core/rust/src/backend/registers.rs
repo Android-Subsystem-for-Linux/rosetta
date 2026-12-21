@@ -209,11 +209,10 @@ impl Compiler {
         value: Location,
     ) {
         let layout = self.layout(Layout {
-            bindings: [Binding {
+            bindings: vec![Binding {
                 register: destination,
                 location: value,
-            }]
-            .into(),
+            }],
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

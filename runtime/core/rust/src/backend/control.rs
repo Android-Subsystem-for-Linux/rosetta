@@ -124,11 +124,10 @@ impl Compiler {
                 target => target,
             };
             let layout = self.layout(Layout {
-                bindings: [Binding {
+                bindings: vec![Binding {
                     register: Register::Gpr(30),
                     location: Location::GuestPc(instruction.next_pc()),
-                }]
-                .into(),
+                }],
                 complete_binary: None,
                 ..Layout::default()
             });

@@ -60,7 +60,10 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     private val ready = CompletableDeferred<Sentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val executorTrade = environment.trades.get(ExecutorTrade.Factory::class.java).key
-    private val exitCoordinator = ExitCoordinator(scope, { host })
+    private val listeners = BinderCallbackRegistry<SentryListener>()
+    private val exitLock = Any()
+    private var exited: Int? = null
+    private var exitReportJob: Job? = null
 
     @Volatile private var host: EmployeeHost? = null
 
@@ -89,7 +92,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         children.close()
         hostAdapter?.close()
         hostAdapter = null
-        exitCoordinator.clearListeners()
+        listeners.clear()
     }
 
     override suspend fun attachHost(host: EmployeeHost) {
@@ -115,11 +118,14 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     }
 
     internal fun addExitListener(listener: SentryListener) {
-        exitCoordinator.addListener(listener)
+        val code = synchronized(exitLock) {
+            exited.also { if (it == null) listeners.register(listener) }
+        }
+        code?.let { runCatching { listener.onExit(it) }.onFailure {} }
     }
 
     internal fun removeExitListener(listener: SentryListener) {
-        exitCoordinator.removeListener(listener)
+        listeners.unregister(listener)
     }
 
     internal fun currentState(): SentryState = stateOf(native)
@@ -155,7 +161,16 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             ready.complete(runtime)
             scope.launch {
                 runtime.waitDone()
-                awaitExitReport(runtime)
+                val pending = synchronized(exitLock) { exitReportJob }
+                    ?: runtime.state()
+                        .takeIf {
+                            ContainerStatus.forNumber(it.status.toInt()) ==
+                                ContainerStatus.CONTAINER_STOPPED
+                        }
+                        ?.exitCode
+                        ?.toInt()
+                        ?.let(::reportExit)
+                pending?.join()
                 environment.terminate()
             }
             stateOf(runtime)
@@ -270,76 +285,33 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         return next
     }
 
-    private suspend fun awaitExitReport(runtime: Sentry) {
-        exitCoordinator.awaitReport {
-            runtime.state()
-                .takeIf {
-                    ContainerStatus.forNumber(it.status.toInt()) ==
-                        ContainerStatus.CONTAINER_STOPPED
-                }
-                ?.exitCode
-                ?.toInt()
-        }
-    }
-
     private fun exitedWith(code: Int) {
-        exitCoordinator.reportExit(code)
+        reportExit(code)
     }
 
-    internal class ExitCoordinator(
-        private val scope: CoroutineScope,
-        private val hostProvider: () -> EmployeeHost?,
-        private val listeners: BinderCallbackRegistry<SentryListener> = BinderCallbackRegistry(),
-    ) {
-        private val lock = Any()
-        private var exited: Int? = null
-        private var reportJob: Job? = null
-
-        fun addListener(listener: SentryListener) {
-            val code = synchronized(lock) {
-                exited.also { if (it == null) listeners.register(listener) }
-            }
-            code?.let { runCatching { listener.onExit(it) }.onFailure {} }
-        }
-
-        fun removeListener(listener: SentryListener) {
-            listeners.unregister(listener)
-        }
-
-        fun clearListeners() {
-            listeners.clear()
-        }
-
-        fun reportExit(code: Int): Job {
-            val job = synchronized(lock) {
-                reportJob ?: run {
-                    exited = code
-                    val currentHost = hostProvider()
-                    scope.launch(start = CoroutineStart.LAZY) {
-                        // Boss keeps the code for runsc state after this process dies.
-                        if (currentHost != null) {
-                            try {
-                                currentHost.exited(code)
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (error: Throwable) {
-                                Log.w(TAG, "Reporting exit code $code failed", error)
-                            }
+    private fun reportExit(code: Int): Job {
+        val job = synchronized(exitLock) {
+            exitReportJob ?: run {
+                exited = code
+                val currentHost = host
+                scope.launch(start = CoroutineStart.LAZY) {
+                    // Boss keeps the code for runsc state after this process dies.
+                    if (currentHost != null) {
+                        try {
+                            currentHost.exited(code)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (error: Throwable) {
+                            Log.w(TAG, "Reporting exit code $code failed", error)
                         }
-                        listeners.broadcast { it.onExit(code) }
-                        listeners.clear()
-                    }.also { reportJob = it }
-                }
+                    }
+                    listeners.broadcast { it.onExit(code) }
+                    listeners.clear()
+                }.also { exitReportJob = it }
             }
-            job.start()
-            return job
         }
-
-        suspend fun awaitReport(fallbackStoppedCode: () -> Int?) {
-            val pending = synchronized(lock) { reportJob }
-                ?: fallbackStoppedCode()?.let(::reportExit)
-            pending?.join()
-        }
+        job.start()
+        return job
     }
 
     private fun stateOf(runtime: Sentry?): SentryState {

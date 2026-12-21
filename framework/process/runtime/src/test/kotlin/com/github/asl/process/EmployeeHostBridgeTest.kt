@@ -133,52 +133,6 @@ class EmployeeHostBridgeTest {
     }
 
     @Test
-    fun acquireRetriesAcrossConsecutiveBossRestartsWithoutLeaking() = runTest {
-        val bridge = EmployeeHostBridge(tokenFactory = { StubBinder() })
-        val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        val host1Entered = CompletableDeferred<Unit>()
-        val host1Gate = CompletableDeferred<Unit>()
-        val host2Entered = CompletableDeferred<Unit>()
-        val host2Gate = CompletableDeferred<Unit>()
-
-        val host1 = RecordingHost(
-            onAcquire = { _, _ ->
-                host1Entered.complete(Unit)
-                host1Gate.await()
-            },
-        )
-        val host2 = RecordingHost(
-            onAcquire = { _, _ ->
-                host2Entered.complete(Unit)
-                host2Gate.await()
-            },
-        )
-        val host3 = RecordingHost()
-
-        bridge.onHostAttached(host1)
-        val acquireDeferred = async { bridge.acquireForegroundService(mic) }
-        host1Entered.await()
-
-        // First Boss restart while acquire on host1 is still in flight.
-        bridge.onHostAttached(host2)
-        host1Gate.complete(Unit)
-        host2Entered.await()
-
-        // Second consecutive Boss restart before host2 acquire completes.
-        bridge.onHostAttached(host3)
-        host2Gate.complete(Unit)
-
-        val lease = acquireDeferred.await()
-        assertNotNull(lease)
-        assertEquals(1, host1.released.size)
-        assertEquals(1, host2.released.size)
-        assertEquals(listOf(mic), host3.acquired.map { it.second })
-
-        checkNotNull(lease).release()
-        assertEquals(1, host3.released.size)
-    }
-
-    @Test
     fun concurrentReleaseDuringHostReplayReleasesReplayedToken() = runTest {
         val bridge = EmployeeHostBridge(tokenFactory = { StubBinder() })
         val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE

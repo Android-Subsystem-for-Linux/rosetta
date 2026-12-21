@@ -14,7 +14,6 @@ libc = "0.2"
 log = "0.4"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
-zerocopy = { version = "0.8", features = ["derive"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 asl-libyuv = { workspace = true }

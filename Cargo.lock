@@ -428,7 +428,6 @@ dependencies = [
  "ndk-sys",
  "rustix",
  "tokio",
- "zerocopy",
 ]
 
 [[package]]

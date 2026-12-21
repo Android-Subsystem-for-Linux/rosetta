@@ -76,34 +76,8 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
     @Volatile
     private var nativeSession: NativeDisplaySession? = null
 
-    private val surfaceTracker = SurfaceGenerationTracker()
-
-    internal class SurfaceGenerationTracker {
-        private var attachedGeneration: Long = -1L
-        private var detachedWatermark: Long = -1L
-
-        fun canAttach(generation: Long): Boolean =
-            generation > detachedWatermark && generation >= attachedGeneration
-
-        fun markAttached(generation: Long) {
-            attachedGeneration = generation
-        }
-
-        fun recordDetach(generation: Long): Boolean {
-            if (generation > detachedWatermark) {
-                detachedWatermark = generation
-            }
-            if (attachedGeneration != -1L && generation >= attachedGeneration) {
-                attachedGeneration = -1L
-                return true
-            }
-            return false
-        }
-
-        fun attachedGeneration(): Long = attachedGeneration
-
-        fun detachedWatermark(): Long = detachedWatermark
-    }
+    private var surfaceGeneration: Long = -1L
+    private var detachedWatermark: Long = -1L
 
     // Keeps the container's display employee alive across Boss restarts while SentryTrade owns it.
     override val retainSelf: Boolean = true
@@ -138,12 +112,11 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
                     val session = checkNotNull(activeSession()) {
                         "Display session unavailable for $containerId"
                     }
-                    if (!surfaceTracker.canAttach(generation)) {
+                    if (generation <= detachedWatermark || generation < surfaceGeneration) {
                         Log.i(
                             TAG,
-                            "Ignoring stale attachSurface(gen=$generation, attached=" +
-                                "${surfaceTracker.attachedGeneration()}, detachedWatermark=" +
-                                "${surfaceTracker.detachedWatermark()})",
+                            "Ignoring stale attachSurface(gen=$generation, " +
+                                "attached=$surfaceGeneration, detachedWatermark=$detachedWatermark)",
                         )
                         return@withLock
                     }
@@ -174,7 +147,7 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
                         }
                         throw CancellationException("attachSurface cancelled during native attach")
                     }
-                    surfaceTracker.markAttached(generation)
+                    surfaceGeneration = generation
                     updateState {
                         copy(
                             surfaceAttached = true,
@@ -191,15 +164,18 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
 
         override suspend fun detachSurface(generation: Long) {
             surfaceMutex.withLock {
-                if (!surfaceTracker.recordDetach(generation)) {
+                if (generation > detachedWatermark) {
+                    detachedWatermark = generation
+                }
+                if (surfaceGeneration == -1L || generation < surfaceGeneration) {
                     Log.i(
                         TAG,
                         "Recording detachSurface tombstone without detach(gen=$generation, " +
-                            "attached=${surfaceTracker.attachedGeneration()}, " +
-                            "detachedWatermark=${surfaceTracker.detachedWatermark()})",
+                            "attached=$surfaceGeneration, detachedWatermark=$detachedWatermark)",
                     )
                     return@withLock
                 }
+                surfaceGeneration = -1L
                 activeSession()?.detachWindow()
                 updateState { copy(surfaceAttached = false, firstFramePresented = false) }
             }

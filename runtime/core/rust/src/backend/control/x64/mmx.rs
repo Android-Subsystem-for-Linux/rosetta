@@ -40,10 +40,10 @@ impl Compiler {
             } => {
                 self.mmx_load_registers(1 << source);
                 self.vector_move(24 + destination, 24 + source, SimdWidth::Double)?;
-                self.mmx_publish(instruction, Some(destination), false, None)
+                self.mmx_publish(instruction, Some(destination), false, Vec::new())
             }
             MmxOperation::Vector(operation) => self.mmx_vector(instruction, operation),
-            MmxOperation::Empty => self.mmx_publish(instruction, None, true, None),
+            MmxOperation::Empty => self.mmx_publish(instruction, None, true, Vec::new()),
         }
     }
 
@@ -80,7 +80,7 @@ impl Compiler {
         };
         self.code
             .push_u32(0x9e67_0000 | (u32::from(source) << 5) | (24 + u32::from(destination)));
-        self.mmx_publish(instruction, Some(destination), false, None)
+        self.mmx_publish(instruction, Some(destination), false, Vec::new())
     }
 
     fn mmx_store(
@@ -102,11 +102,11 @@ impl Compiler {
                         Width::Word
                     },
                 )?;
-                let binding = Binding {
+                let bindings = vec![Binding {
                     register,
                     location: Location::Hardware(23),
-                };
-                self.mmx_publish(instruction, None, false, Some(binding))
+                }];
+                self.mmx_publish(instruction, None, false, bindings)
             }
             Operand::Memory(address) => {
                 let bytes = width.bits() / 8;
@@ -120,7 +120,7 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
                     _ => return Err(CompileError::Unsupported("MMX store width")),
                 }
-                self.mmx_publish(instruction, None, false, None)
+                self.mmx_publish(instruction, None, false, Vec::new())
             }
             Operand::Value(Value::Immediate(_) | Value::GuestPc(_)) => {
                 Err(CompileError::Unsupported("MMX immediate destination"))
@@ -224,7 +224,7 @@ impl Compiler {
         } else {
             self.vector(instruction, operation)?;
         }
-        self.mmx_publish(instruction, Some(destination), false, None)
+        self.mmx_publish(instruction, Some(destination), false, Vec::new())
     }
 
     fn mmx_source_register(
@@ -323,7 +323,7 @@ impl Compiler {
         instruction: &Instruction,
         destination: Option<u8>,
         empty: bool,
-        binding: Option<Binding>,
+        bindings: Vec<Binding>,
     ) -> Result<(), CompileError> {
         let saved_vectors = if let Some(destination) = destination {
             let offset = Frame::Q + 15 * 16;
@@ -335,7 +335,7 @@ impl Compiler {
             0
         };
         let layout = self.layout(Layout {
-            bindings: binding.into_iter().collect(),
+            bindings,
             saved_vectors,
             complete_mmx: Some(MmxCompletion { destination, empty }),
             ..Layout::default()

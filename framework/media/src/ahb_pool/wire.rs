@@ -2,13 +2,10 @@
 
 use std::ffi::c_int;
 use std::io;
-use std::mem::size_of;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
 use rustix::pipe::pipe;
-use zerocopy::little_endian::{I32, U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::sync_fence::poll_fd_deadline;
 
@@ -24,66 +21,10 @@ pub const MAX_CTRL_MSG_LEN: usize = 64;
 /// Exact byte length of a serialized [`AhbReplyMsg`] on the `SOCK_SEQPACKET` control channel.
 pub const REPLY_MSG_LEN: usize = 32;
 
-const CTRL_FRAME_LEN: usize = 60;
-const CTRL_UNREGISTER_LEN: usize = 32;
-
 const CTRL_TAG_FRAME: u32 = 1;
 const CTRL_TAG_UNREGISTER: u32 = 2;
 const REPLY_TAG_RELEASE: u32 = 1;
 const FLAG_HAS_FENCE: u32 = 1 << 0;
-
-#[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
-#[repr(C)]
-struct SideHeaderWire {
-    magic: U32,
-    pool_id: U64,
-    buf_id: U64,
-    reg_seq: U64,
-    width: U32,
-    height: U32,
-    format: U32,
-    usage: U64,
-}
-
-#[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
-#[repr(C)]
-struct FrameCtrlWire {
-    _tag: U32,
-    flags: U32,
-    pool_id: U64,
-    buf_id: U64,
-    reg_seq: U64,
-    generation: U64,
-    crop: [I32; 4],
-    dataspace: I32,
-}
-
-#[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
-#[repr(C)]
-struct UnregisterCtrlWire {
-    _tag: U32,
-    _reserved: U32,
-    pool_id: U64,
-    buf_id: U64,
-    reg_seq: U64,
-}
-
-#[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
-#[repr(C)]
-struct ReleaseReplyWire {
-    tag: U32,
-    flags: U32,
-    pool_id: U64,
-    buf_id: U64,
-    generation: U64,
-}
-
-const _: () = assert!(size_of::<SideHeaderWire>() == SIDE_HEADER_LEN);
-const _: () = assert!(size_of::<FrameCtrlWire>() == CTRL_FRAME_LEN);
-const _: () = assert!(size_of::<UnregisterCtrlWire>() == CTRL_UNREGISTER_LEN);
-const _: () = assert!(size_of::<ReleaseReplyWire>() == REPLY_MSG_LEN);
-const _: () = assert!(CTRL_FRAME_LEN <= MAX_CTRL_MSG_LEN);
-const _: () = assert!(CTRL_UNREGISTER_LEN <= MAX_CTRL_MSG_LEN);
 
 /// Fixed 48-byte header written immediately before `transport.send_handle(side_fd, &handle)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,29 +42,28 @@ pub struct AhbSideHeader {
 
 impl AhbSideHeader {
     pub fn encode(&self) -> [u8; SIDE_HEADER_LEN] {
-        zerocopy::transmute!(SideHeaderWire {
-            magic: U32::new(self.magic),
-            pool_id: U64::new(self.pool_id),
-            buf_id: U64::new(self.buf_id),
-            reg_seq: U64::new(self.reg_seq),
-            width: U32::new(self.width),
-            height: U32::new(self.height),
-            format: U32::new(self.format),
-            usage: U64::new(self.usage),
-        })
+        let mut out = [0u8; SIDE_HEADER_LEN];
+        out[0..4].copy_from_slice(&self.magic.to_le_bytes());
+        out[4..12].copy_from_slice(&self.pool_id.to_le_bytes());
+        out[12..20].copy_from_slice(&self.buf_id.to_le_bytes());
+        out[20..28].copy_from_slice(&self.reg_seq.to_le_bytes());
+        out[28..32].copy_from_slice(&self.width.to_le_bytes());
+        out[32..36].copy_from_slice(&self.height.to_le_bytes());
+        out[36..40].copy_from_slice(&self.format.to_le_bytes());
+        out[40..48].copy_from_slice(&self.usage.to_le_bytes());
+        out
     }
 
     pub fn decode(bytes: &[u8; SIDE_HEADER_LEN]) -> Self {
-        let wire: &SideHeaderWire = zerocopy::transmute_ref!(bytes);
         Self {
-            magic: wire.magic.get(),
-            pool_id: wire.pool_id.get(),
-            buf_id: wire.buf_id.get(),
-            reg_seq: wire.reg_seq.get(),
-            width: wire.width.get(),
-            height: wire.height.get(),
-            format: wire.format.get(),
-            usage: wire.usage.get(),
+            magic: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            pool_id: read_u64_le(&bytes[4..12]),
+            buf_id: read_u64_le(&bytes[12..20]),
+            reg_seq: read_u64_le(&bytes[20..28]),
+            width: u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]),
+            height: u32::from_le_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]),
+            format: u32::from_le_bytes([bytes[36], bytes[37], bytes[38], bytes[39]]),
+            usage: read_u64_le(&bytes[40..48]),
         }
     }
 }
@@ -159,70 +99,84 @@ impl AhbCtrlMsg {
                 dataspace,
                 has_acquire_fence,
             } => {
-                let wire = FrameCtrlWire {
-                    _tag: U32::new(CTRL_TAG_FRAME),
-                    flags: U32::new(if has_acquire_fence { FLAG_HAS_FENCE } else { 0 }),
-                    pool_id: U64::new(pool_id),
-                    buf_id: U64::new(buf_id),
-                    reg_seq: U64::new(reg_seq),
-                    generation: U64::new(generation),
-                    crop: crop.map(I32::new),
-                    dataspace: I32::new(dataspace),
-                };
-                out[..CTRL_FRAME_LEN].copy_from_slice(wire.as_bytes());
-                CTRL_FRAME_LEN
+                let flags = if has_acquire_fence { FLAG_HAS_FENCE } else { 0 };
+                out[0..4].copy_from_slice(&CTRL_TAG_FRAME.to_le_bytes());
+                out[4..8].copy_from_slice(&flags.to_le_bytes());
+                out[8..16].copy_from_slice(&pool_id.to_le_bytes());
+                out[16..24].copy_from_slice(&buf_id.to_le_bytes());
+                out[24..32].copy_from_slice(&reg_seq.to_le_bytes());
+                out[32..40].copy_from_slice(&generation.to_le_bytes());
+                out[40..44].copy_from_slice(&crop[0].to_le_bytes());
+                out[44..48].copy_from_slice(&crop[1].to_le_bytes());
+                out[48..52].copy_from_slice(&crop[2].to_le_bytes());
+                out[52..56].copy_from_slice(&crop[3].to_le_bytes());
+                out[56..60].copy_from_slice(&dataspace.to_le_bytes());
+                60
             }
             Self::Unregister {
                 pool_id,
                 buf_id,
                 reg_seq,
             } => {
-                let wire = UnregisterCtrlWire {
-                    _tag: U32::new(CTRL_TAG_UNREGISTER),
-                    _reserved: U32::ZERO,
-                    pool_id: U64::new(pool_id),
-                    buf_id: U64::new(buf_id),
-                    reg_seq: U64::new(reg_seq),
-                };
-                out[..CTRL_UNREGISTER_LEN].copy_from_slice(wire.as_bytes());
-                CTRL_UNREGISTER_LEN
+                out[0..4].copy_from_slice(&CTRL_TAG_UNREGISTER.to_le_bytes());
+                out[4..8].copy_from_slice(&0u32.to_le_bytes());
+                out[8..16].copy_from_slice(&pool_id.to_le_bytes());
+                out[16..24].copy_from_slice(&buf_id.to_le_bytes());
+                out[24..32].copy_from_slice(&reg_seq.to_le_bytes());
+                32
             }
         }
     }
 
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        let Ok((tag, _)) = U32::ref_from_prefix(bytes) else {
-            return Err(invalid_data(format!(
-                "short AHB ctrl message ({} bytes)",
-                bytes.len()
-            )));
-        };
-        match tag.get() {
+        if bytes.len() < 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("short AHB ctrl message ({} bytes)", bytes.len()),
+            ));
+        }
+        let tag = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        match tag {
             CTRL_TAG_FRAME => {
-                let wire = FrameCtrlWire::ref_from_bytes(bytes).map_err(|_| {
-                    invalid_data(format!("invalid AHB Frame msg size {}", bytes.len()))
-                })?;
+                if bytes.len() != 60 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid AHB Frame msg size {}", bytes.len()),
+                    ));
+                }
+                let flags = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
                 Ok(Self::Frame {
-                    pool_id: wire.pool_id.get(),
-                    buf_id: wire.buf_id.get(),
-                    reg_seq: wire.reg_seq.get(),
-                    generation: wire.generation.get(),
-                    crop: wire.crop.map(I32::get),
-                    dataspace: wire.dataspace.get(),
-                    has_acquire_fence: (wire.flags.get() & FLAG_HAS_FENCE) != 0,
+                    pool_id: read_u64_le(&bytes[8..16]),
+                    buf_id: read_u64_le(&bytes[16..24]),
+                    reg_seq: read_u64_le(&bytes[24..32]),
+                    generation: read_u64_le(&bytes[32..40]),
+                    crop: [
+                        read_i32_le(&bytes[40..44]),
+                        read_i32_le(&bytes[44..48]),
+                        read_i32_le(&bytes[48..52]),
+                        read_i32_le(&bytes[52..56]),
+                    ],
+                    dataspace: read_i32_le(&bytes[56..60]),
+                    has_acquire_fence: (flags & FLAG_HAS_FENCE) != 0,
                 })
             }
             CTRL_TAG_UNREGISTER => {
-                let wire = UnregisterCtrlWire::ref_from_bytes(bytes).map_err(|_| {
-                    invalid_data(format!("invalid AHB Unregister msg size {}", bytes.len()))
-                })?;
+                if bytes.len() != 32 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid AHB Unregister msg size {}", bytes.len()),
+                    ));
+                }
                 Ok(Self::Unregister {
-                    pool_id: wire.pool_id.get(),
-                    buf_id: wire.buf_id.get(),
-                    reg_seq: wire.reg_seq.get(),
+                    pool_id: read_u64_le(&bytes[8..16]),
+                    buf_id: read_u64_le(&bytes[16..24]),
+                    reg_seq: read_u64_le(&bytes[24..32]),
                 })
             }
-            other => Err(invalid_data(format!("unknown AHB ctrl tag {other}"))),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown AHB ctrl tag {other}"),
+            )),
         }
     }
 }
@@ -246,33 +200,46 @@ impl AhbReplyMsg {
             generation,
             has_release_fence,
         } = *self;
-        zerocopy::transmute!(ReleaseReplyWire {
-            tag: U32::new(REPLY_TAG_RELEASE),
-            flags: U32::new(if has_release_fence { FLAG_HAS_FENCE } else { 0 }),
-            pool_id: U64::new(pool_id),
-            buf_id: U64::new(buf_id),
-            generation: U64::new(generation),
-        })
+        let flags = if has_release_fence { FLAG_HAS_FENCE } else { 0 };
+        let mut out = [0u8; REPLY_MSG_LEN];
+        out[0..4].copy_from_slice(&REPLY_TAG_RELEASE.to_le_bytes());
+        out[4..8].copy_from_slice(&flags.to_le_bytes());
+        out[8..16].copy_from_slice(&pool_id.to_le_bytes());
+        out[16..24].copy_from_slice(&buf_id.to_le_bytes());
+        out[24..32].copy_from_slice(&generation.to_le_bytes());
+        out
     }
 
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        let wire = ReleaseReplyWire::ref_from_bytes(bytes)
-            .map_err(|_| invalid_data(format!("invalid AHB reply size {}", bytes.len())))?;
-        let tag = wire.tag.get();
-        if tag != REPLY_TAG_RELEASE {
-            return Err(invalid_data(format!("unknown AHB reply tag {tag}")));
+        if bytes.len() != REPLY_MSG_LEN {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid AHB reply size {}", bytes.len()),
+            ));
         }
+        let tag = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if tag != REPLY_TAG_RELEASE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown AHB reply tag {tag}"),
+            ));
+        }
+        let flags = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
         Ok(Self::Release {
-            pool_id: wire.pool_id.get(),
-            buf_id: wire.buf_id.get(),
-            generation: wire.generation.get(),
-            has_release_fence: (wire.flags.get() & FLAG_HAS_FENCE) != 0,
+            pool_id: read_u64_le(&bytes[8..16]),
+            buf_id: read_u64_le(&bytes[16..24]),
+            generation: read_u64_le(&bytes[24..32]),
+            has_release_fence: (flags & FLAG_HAS_FENCE) != 0,
         })
     }
 }
 
-fn invalid_data(msg: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg)
+fn read_u64_le(s: &[u8]) -> u64 {
+    u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+}
+
+fn read_i32_le(s: &[u8]) -> i32 {
+    i32::from_le_bytes([s[0], s[1], s[2], s[3]])
 }
 
 pub(crate) fn make_wakeup_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
@@ -440,48 +407,4 @@ pub(crate) fn read_side_header_with_timeout(
         }
     }
     Ok(Some(buf))
-}
-
-#[cfg(test)]
-mod layout_tests {
-    use std::mem::{align_of, offset_of};
-
-    use super::{FrameCtrlWire, ReleaseReplyWire, SideHeaderWire, UnregisterCtrlWire};
-
-    #[test]
-    fn wire_structs_have_unaligned_packed_offsets() {
-        assert_eq!(align_of::<SideHeaderWire>(), 1);
-        assert_eq!(offset_of!(SideHeaderWire, magic), 0);
-        assert_eq!(offset_of!(SideHeaderWire, pool_id), 4);
-        assert_eq!(offset_of!(SideHeaderWire, buf_id), 12);
-        assert_eq!(offset_of!(SideHeaderWire, reg_seq), 20);
-        assert_eq!(offset_of!(SideHeaderWire, width), 28);
-        assert_eq!(offset_of!(SideHeaderWire, height), 32);
-        assert_eq!(offset_of!(SideHeaderWire, format), 36);
-        assert_eq!(offset_of!(SideHeaderWire, usage), 40);
-
-        assert_eq!(align_of::<FrameCtrlWire>(), 1);
-        assert_eq!(offset_of!(FrameCtrlWire, _tag), 0);
-        assert_eq!(offset_of!(FrameCtrlWire, flags), 4);
-        assert_eq!(offset_of!(FrameCtrlWire, pool_id), 8);
-        assert_eq!(offset_of!(FrameCtrlWire, buf_id), 16);
-        assert_eq!(offset_of!(FrameCtrlWire, reg_seq), 24);
-        assert_eq!(offset_of!(FrameCtrlWire, generation), 32);
-        assert_eq!(offset_of!(FrameCtrlWire, crop), 40);
-        assert_eq!(offset_of!(FrameCtrlWire, dataspace), 56);
-
-        assert_eq!(align_of::<UnregisterCtrlWire>(), 1);
-        assert_eq!(offset_of!(UnregisterCtrlWire, _tag), 0);
-        assert_eq!(offset_of!(UnregisterCtrlWire, _reserved), 4);
-        assert_eq!(offset_of!(UnregisterCtrlWire, pool_id), 8);
-        assert_eq!(offset_of!(UnregisterCtrlWire, buf_id), 16);
-        assert_eq!(offset_of!(UnregisterCtrlWire, reg_seq), 24);
-
-        assert_eq!(align_of::<ReleaseReplyWire>(), 1);
-        assert_eq!(offset_of!(ReleaseReplyWire, tag), 0);
-        assert_eq!(offset_of!(ReleaseReplyWire, flags), 4);
-        assert_eq!(offset_of!(ReleaseReplyWire, pool_id), 8);
-        assert_eq!(offset_of!(ReleaseReplyWire, buf_id), 16);
-        assert_eq!(offset_of!(ReleaseReplyWire, generation), 24);
-    }
 }

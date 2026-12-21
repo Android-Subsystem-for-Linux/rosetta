@@ -27,7 +27,7 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.code
             .push_u32(word & !((31 << 16) | (31 << 5)) | (rm << 16) | (rn << 5));
-        let mut bindings: crate::recovery::Bindings = operand.committed_bindings().collect();
+        let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         self.commit_base(instruction, &operand, &mut bindings)
     }

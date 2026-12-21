@@ -471,7 +471,7 @@ func (m *mapping) receive() {
 				m.nat.deliver(m, peer, batch.payload(i), receivedTTL(batch.oob(i)))
 			}
 		}
-		putRecvBatch(batch)
+		recvBatchPool.Put(batch)
 	}
 }
 

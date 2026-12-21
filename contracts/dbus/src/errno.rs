@@ -180,38 +180,3 @@ pub fn vec_to_opt_fd(mut fds: Vec<ZbusOwnedFd>) -> Result<Option<OwnedFd>> {
     }
     Ok(fds.pop().map(OwnedFd::from))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn errno_to_dbus_formats_positive_negative_zero_and_unknown_errnos() {
-        let pos = errno_to_dbus(Errno::EBUSY);
-        assert_eq!(pos.error_name(), "dev.asl.Error.EBUSY");
-        assert_eq!(pos.errno(), Errno::EBUSY);
-        assert_eq!(pos.description(), Some("EBUSY (16)"));
-
-        let neg = errno_to_dbus(Errno::new(-Errno::EBUSY.into_raw()));
-        assert_eq!(neg.error_name(), "dev.asl.Error.EBUSY");
-        assert_eq!(neg.errno(), Errno::EBUSY);
-        assert_eq!(neg.description(), Some("EBUSY (16)"));
-
-        let zero = errno_to_dbus(Errno::new(0));
-        assert_eq!(zero.error_name(), "dev.asl.Error.EIO");
-        assert_eq!(zero.errno(), Errno::EIO);
-        assert_eq!(zero.description(), Some("EIO (5)"));
-
-        let unknown_neg = errno_to_dbus(Errno::new(-250));
-        assert_eq!(unknown_neg.error_name(), "dev.asl.Error.E250");
-        assert_eq!(unknown_neg.errno(), Errno::new(250));
-        assert_eq!(unknown_neg.description(), Some("ERRNO (250)"));
-
-        let min_i32 = errno_to_dbus(Errno::new(i32::MIN));
-        assert_eq!(min_i32.errno(), Errno::new(i32::MAX));
-        assert_eq!(
-            min_i32.description(),
-            Some(format!("ERRNO ({})", i32::MAX).as_str())
-        );
-    }
-}

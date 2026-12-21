@@ -39,20 +39,6 @@ class DashboardPrompts @Inject constructor(
     private val httpClient = baseHttpClient.newBuilder()
         .connectTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .addNetworkInterceptor { chain ->
-            val request = chain.request()
-            if (request.header("Cookie") != null &&
-                !ArcaneBootstrap.isSameOrigin(
-                    request.url.scheme,
-                    request.url.host,
-                    request.url.port,
-                )
-            ) {
-                chain.proceed(request.newBuilder().removeHeader("Cookie").build())
-            } else {
-                chain.proceed(request)
-            }
-        }
         .build()
 
     /** A download waiting for the user to pick where it goes. */

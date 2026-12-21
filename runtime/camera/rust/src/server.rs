@@ -502,12 +502,6 @@ impl<T: AhbTransport> CameraServer<T> {
         self.shared.force_stop_streams_up_to(max_gen, error).await;
     }
 
-    pub async fn force_stop_all_streams(&self, error: CameraError) {
-        self.shared
-            .force_stop_streams_up_to(u64::MAX, Some(error))
-            .await;
-    }
-
     pub fn active_stream_count(&self) -> u32 {
         self.shared.active_streams.load(Ordering::Acquire)
     }

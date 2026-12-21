@@ -49,16 +49,8 @@ mod android {
                 type OutputCallback;
                 type InputCallback;
 
-                fn on_audio_ready_f32(
-                    self: &OutputCallback,
-                    output: &mut [f32],
-                    channels: i32,
-                ) -> bool;
-                fn on_audio_ready_i16(
-                    self: &OutputCallback,
-                    output: &mut [i16],
-                    channels: i32,
-                ) -> bool;
+                fn on_audio_ready_f32(self: &OutputCallback, output: &mut [f32]) -> bool;
+                fn on_audio_ready_i16(self: &OutputCallback, output: &mut [i16]) -> bool;
                 fn on_error_after_close(self: &OutputCallback, error_code: i32);
 
                 fn on_audio_ready_f32(self: &InputCallback, input: &[f32], channels: i32) -> bool;
@@ -111,11 +103,11 @@ mod android {
     use bridge::ffi;
 
     pub trait CallbackHandler: Send + Sync + 'static {
-        fn on_audio_ready_f32(&self, _output: &mut [f32], _channels: usize) -> bool {
+        fn on_audio_ready_f32(&self, _output: &mut [[f32; 2]]) -> bool {
             false
         }
 
-        fn on_audio_ready_i16(&self, _output: &mut [i16], _channels: usize) -> bool {
+        fn on_audio_ready_i16(&self, _output: &mut [[i16; 2]]) -> bool {
             false
         }
 
@@ -127,14 +119,14 @@ mod android {
     }
 
     impl OutputCallback {
-        fn on_audio_ready_f32(&self, output: &mut [f32], channels: i32) -> bool {
+        fn on_audio_ready_f32(&self, output: &mut [f32]) -> bool {
             self.handler
-                .on_audio_ready_f32(output, usize::try_from(channels).unwrap_or(0))
+                .on_audio_ready_f32(output.as_chunks_mut::<2>().0)
         }
 
-        fn on_audio_ready_i16(&self, output: &mut [i16], channels: i32) -> bool {
+        fn on_audio_ready_i16(&self, output: &mut [i16]) -> bool {
             self.handler
-                .on_audio_ready_i16(output, usize::try_from(channels).unwrap_or(0))
+                .on_audio_ready_i16(output.as_chunks_mut::<2>().0)
         }
 
         fn on_error_after_close(&self, error_code: i32) {

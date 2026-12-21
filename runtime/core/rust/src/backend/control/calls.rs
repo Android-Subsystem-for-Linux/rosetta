@@ -40,11 +40,10 @@ impl Compiler {
         label: DynamicLabel,
     ) {
         let layout = self.layout(Layout {
-            bindings: [Binding {
+            bindings: vec![Binding {
                 register: Register::Gpr(30),
                 location: Location::GuestPc(instruction.next_pc()),
-            }]
-            .into(),
+            }],
             ..Layout::default()
         });
         // BL has no memory effect: recovery may complete it before any MOVK,

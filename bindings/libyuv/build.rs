@@ -17,7 +17,7 @@ fn main() {
         .default_enum_style(bindgen::EnumVariation::Consts)
         .prepend_enum_name(false)
         .allowlist_function(
-            "ARGBToABGR|Android420ToI420|Android420ToI420Rotate|I420Copy|I420Mirror|I420Rotate|I420Scale|I420ToNV12|I420ToYUY2|MergeUVPlane|NV12Copy|NV12Mirror|NV12ToNV21",
+            "ARGBToABGR|Android420ToI420|I420Copy|I420Mirror|I420Rotate|I420Scale|I420ToNV12|I420ToYUY2|MergeUVPlane|NV12Copy|NV12ToNV21",
         )
         .allowlist_type("RotationMode|FilterMode");
     rust_build_support::write_bindings(builder, "libyuv_sys.rs", "libyuv");

@@ -101,7 +101,7 @@ impl Compiler {
         };
         let address = plt.address();
         let adrp_done = self.layout(Layout {
-            bindings: [page].into(),
+            bindings: vec![page],
             ..Layout::default()
         });
         if let Some(target) = self.reads.u64_at(address) {
@@ -124,14 +124,13 @@ impl Compiler {
         self.checkpoint(Pc::Guest(load.pc), adrp_done, true);
         self.code.push_u32(0xf870_6b71);
         let loaded = self.layout(Layout {
-            bindings: [
+            bindings: vec![
                 page,
                 Binding {
                     register: Register::Gpr(17),
                     location: Location::Hardware(17),
                 },
-            ]
-            .into(),
+            ],
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(add.pc), loaded, false);

@@ -94,6 +94,10 @@ impl FdSlot {
         self.closed.load(Ordering::Acquire)
     }
 
+    pub(crate) fn notify(&self) {
+        self.wake.notify();
+    }
+
     pub(crate) fn close(&self) -> bool {
         if self.closed.swap(true, Ordering::AcqRel) {
             return false;
@@ -129,20 +133,6 @@ impl FdSlot {
     ) -> Result<WaitOutcome, UnixSocketError> {
         self.wake
             .wait_fd(fd, flags, deadline, &self.closed)
-            .map_err(|e| UnixSocketError::from_errno(op, e))
-    }
-
-    pub(crate) fn wait_with_extra(
-        &self,
-        fd: BorrowedFd<'_>,
-        flags: PollFlags,
-        deadline: Option<Instant>,
-        extra_wake: &WakeEvent,
-        extra_flag: &AtomicBool,
-        op: &str,
-    ) -> Result<WaitOutcome, UnixSocketError> {
-        self.wake
-            .wait_fd_or(fd, flags, deadline, &self.closed, extra_wake, extra_flag)
             .map_err(|e| UnixSocketError::from_errno(op, e))
     }
 

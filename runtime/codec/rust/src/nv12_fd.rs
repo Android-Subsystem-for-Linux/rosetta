@@ -1,19 +1,13 @@
 //! Zero-staging `MAP_SHARED` NV12 frame writer targeting kernel-sealed capture `memfd` descriptors,
 //! built on `asl_media::mmap::RawMmap` and `asl_libyuv::android420_to_nv12_ptr`.
 
-use std::collections::HashMap;
 use std::os::fd::BorrowedFd;
 use std::ptr;
-use std::sync::{Arc, Mutex};
 
-use asl_foundation::sync::MutexUnpoisonExt;
 use asl_libyuv::{CropRect, YuvPlane, android420_to_nv12_ptr};
 use asl_media::mmap::RawMmap;
 use rustix::fs::fstat;
 use rustix::mm::ProtFlags;
-
-const MAX_CACHED_CAPTURE_SLOTS: usize = 32;
-const MAX_CACHED_CAPTURE_MAP_BYTES: usize = 64 * 1024 * 1024;
 
 /// Exact NV12 buffer layout written into a capture `memfd`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,34 +132,54 @@ fn layout_from_dims(
     })
 }
 
-#[derive(Clone, Copy)]
-struct YuvSource {
+/// Validates `dst_fd` via `RawMmap::map_sealed_memfd` and writes NV12 matching the negotiated coded
+/// surface `(coded_width, coded_height)` so `uv_offset = coded_width * coded_height` aligns with
+/// V4L2 `G_FMT` / `G_SELECTION(COMPOSE)` (preventing vertical chroma shift on e.g. 1920x1080 in
+/// 1920x1088).
+///
+/// When `dst_fd` is smaller than the full coded surface (a pre-`SourceChange` capture slot sized
+/// to cropped dimensions), falls back to packed cropped NV12 and sets `cropped_to_origin = true`.
+///
+/// # Safety
+/// `y.ptr`, `u.ptr`, and `v.ptr` must uphold the source-plane readability and backing-allocation
+/// preconditions of [`asl_libyuv::android420_to_nv12_ptr`] for the duration of the call, and
+/// must not alias the memory backed by `dst_fd`.
+pub unsafe fn write_nv12_coded_to_sealed_fd(
     y: YuvPlane,
     u: YuvPlane,
     v: YuvPlane,
-}
-
-unsafe fn write_nv12_coded_to_mapped_ptr(
-    src: YuvSource,
-    coded_dims: Nv12PlaneDims,
-    crop_dims: Nv12PlaneDims,
+    coded_width: usize,
+    coded_height: usize,
     crop: CropRect,
-    dst_ptr: *mut u8,
-    dst_size: usize,
+    dst_fd: BorrowedFd<'_>,
 ) -> Result<WrittenNv12Layout, String> {
-    if dst_size >= coded_dims.total {
+    let crop_dims = compute_nv12_dims(crop.width, crop.height)?;
+    let eff_coded_w = coded_width.max(crop.x.saturating_add(crop.width));
+    let eff_coded_h = coded_height.max(crop.y.saturating_add(crop.height));
+    let coded_dims = compute_nv12_dims(eff_coded_w, eff_coded_h)?;
+
+    let stat = fstat(dst_fd).map_err(|e| format!("fstat sealed capture fd: {e}"))?;
+    let fd_size = usize::try_from(stat.st_size).unwrap_or(0);
+
+    if fd_size >= coded_dims.total {
+        // SAFETY: `map_sealed_memfd` verifies `F_SEAL_SHRINK | F_SEAL_GROW` and size >= `total`.
+        let map = unsafe {
+            RawMmap::map_sealed_memfd(dst_fd, coded_dims.total, ProtFlags::READ | ProtFlags::WRITE)
+        }
+        .map_err(|e| format!("map sealed capture fd ({} bytes): {e}", coded_dims.total))?;
+
         let full_rect = CropRect {
             x: 0,
             y: 0,
             width: coded_dims.width,
             height: coded_dims.height,
         };
-        if planes_cover_rect(src.y, src.u, src.v, full_rect) {
+        if planes_cover_rect(y, u, v, full_rect) {
             // Fast zero-staging path: source planes span the full coded surface.
-            // SAFETY: `dst_ptr` covers `coded_dims.total` writable bytes and `full_rect` was
-            // verified against source plane lengths above.
+            // SAFETY: `map.as_mut_ptr()` covers `coded_dims.total` writable bytes and `full_rect`
+            // was verified against source plane lengths above.
             unsafe {
-                android420_to_nv12_ptr(src.y, src.u, src.v, full_rect, dst_ptr, coded_dims.total)?;
+                android420_to_nv12_ptr(y, u, v, full_rect, map.as_mut_ptr(), coded_dims.total)?;
             }
         } else {
             // Source planes only cover the active crop; scatter into coded coordinates so
@@ -174,17 +188,11 @@ unsafe fn write_nv12_coded_to_mapped_ptr(
             // SAFETY: `staged` covers `crop_dims.total` writable bytes; caller guarantees source
             // planes cover `crop`.
             unsafe {
-                android420_to_nv12_ptr(
-                    src.y,
-                    src.u,
-                    src.v,
-                    crop,
-                    staged.as_mut_ptr(),
-                    crop_dims.total,
-                )?;
+                android420_to_nv12_ptr(y, u, v, crop, staged.as_mut_ptr(), crop_dims.total)?;
             }
+            let dst_ptr = map.as_mut_ptr();
             // SAFETY: Write through raw pointers (avoiding `&mut [u8]` on `MAP_SHARED` memory);
-            // all offsets stay strictly within `coded_dims.total <= dst_size`.
+            // all offsets stay strictly within `coded_dims.total <= map.len()`.
             unsafe {
                 ptr::write_bytes(dst_ptr, 0, coded_dims.total);
                 for r in 0..crop_dims.height {
@@ -215,227 +223,208 @@ unsafe fn write_nv12_coded_to_mapped_ptr(
         return layout_from_dims(coded_dims, false);
     }
 
-    if dst_size < crop_dims.total {
-        return Err(format!(
-            "capture memfd too small: {dst_size} < {}",
-            crop_dims.total
-        ));
-    }
-
     // Pre-SourceChange undersized capture slot fallback: pack tightly at cropped geometry.
-    // SAFETY: `dst_ptr` covers `crop_dims.total` writable bytes; caller guarantees valid source
-    // planes disjoint from `dst_ptr`.
+    // SAFETY: `map_sealed_memfd` verifies `F_SEAL_SHRINK | F_SEAL_GROW` and size >= `total`.
+    let map = unsafe {
+        RawMmap::map_sealed_memfd(dst_fd, crop_dims.total, ProtFlags::READ | ProtFlags::WRITE)
+    }
+    .map_err(|e| format!("map sealed capture fd ({} bytes): {e}", crop_dims.total))?;
+
+    // SAFETY: `map.as_mut_ptr()` covers `crop_dims.total` writable bytes; caller guarantees valid
+    // source planes disjoint from `dst_fd`.
     unsafe {
-        android420_to_nv12_ptr(src.y, src.u, src.v, crop, dst_ptr, crop_dims.total)?;
+        android420_to_nv12_ptr(y, u, v, crop, map.as_mut_ptr(), crop_dims.total)?;
     }
     layout_from_dims(crop_dims, true)
 }
 
-/// Validates `dst_fd` via `RawMmap::map_sealed_memfd` and writes NV12 matching the negotiated coded
-/// surface `(coded_width, coded_height)` so `uv_offset = coded_width * coded_height` aligns with
-/// V4L2 `G_FMT` / `G_SELECTION(COMPOSE)` (preventing vertical chroma shift on e.g. 1920x1080 in
-/// 1920x1088).
-///
-/// When `dst_fd` is smaller than the full coded surface (a pre-`SourceChange` capture slot sized
-/// to cropped dimensions), falls back to packed cropped NV12 and sets `cropped_to_origin = true`.
-///
-/// # Safety
-/// `y.ptr`, `u.ptr`, and `v.ptr` must uphold the source-plane readability and backing-allocation
-/// preconditions of [`asl_libyuv::android420_to_nv12_ptr`] for the duration of the call, and
-/// must not alias the memory backed by `dst_fd`.
-pub unsafe fn write_nv12_coded_to_sealed_fd(
-    y: YuvPlane,
-    u: YuvPlane,
-    v: YuvPlane,
-    coded_width: usize,
-    coded_height: usize,
-    crop: CropRect,
-    dst_fd: BorrowedFd<'_>,
-) -> Result<WrittenNv12Layout, String> {
-    let crop_dims = compute_nv12_dims(crop.width, crop.height)?;
-    let eff_coded_w = coded_width.max(crop.x.saturating_add(crop.width));
-    let eff_coded_h = coded_height.max(crop.y.saturating_add(crop.height));
-    let coded_dims = compute_nv12_dims(eff_coded_w, eff_coded_h)?;
-
-    let stat = fstat(dst_fd).map_err(|e| format!("fstat sealed capture fd: {e}"))?;
-    let fd_size = usize::try_from(stat.st_size).unwrap_or(0);
-    let map_len = if fd_size >= coded_dims.total {
-        coded_dims.total
-    } else {
-        crop_dims.total
-    };
-
-    // SAFETY: `map_sealed_memfd` verifies `F_SEAL_SHRINK | F_SEAL_GROW` and size >= `map_len`.
-    let map =
-        unsafe { RawMmap::map_sealed_memfd(dst_fd, map_len, ProtFlags::READ | ProtFlags::WRITE) }
-            .map_err(|e| format!("map sealed capture fd ({map_len} bytes): {e}"))?;
-
-    // SAFETY: `map` covers `map_len` writable bytes and is disjoint from source planes.
-    unsafe {
-        write_nv12_coded_to_mapped_ptr(
-            YuvSource { y, u, v },
-            coded_dims,
-            crop_dims,
-            crop,
-            map.as_mut_ptr(),
-            map.len(),
-        )
-    }
-}
-
-struct CachedCaptureSlot {
-    dev: i128,
-    ino: i128,
-    size: usize,
-    map: RawMmap,
-}
-
-/// Bounded per-decoder cache of `MAP_SHARED` mappings for V4L2 capture `memfd` slots.
-///
-/// Sentry reuses the same sealed `memfd` inode across `QBUF` cycles for each `cap_index`;
-/// keeping the VMA mapped eliminates per-frame `fcntl(F_GET_SEALS)` + `mmap`/`munmap` TLB
-/// shootdowns while still validating `(st_dev, st_ino, st_size)` on every frame so `SourceChange`
-/// reallocations replace the cached VMA transparently.
-#[derive(Default)]
-pub struct CaptureMmapCache {
-    slots: Mutex<HashMap<u32, Arc<CachedCaptureSlot>>>,
-}
-
-impl CaptureMmapCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn remove(&self, cap_index: u32) {
-        let old = self.slots.lock_unpoison().remove(&cap_index);
-        drop(old);
-    }
-
-    pub fn clear(&self) {
-        let drained: Vec<Arc<CachedCaptureSlot>> = self
-            .slots
-            .lock_unpoison()
-            .drain()
-            .map(|(_, slot)| slot)
-            .collect();
-        drop(drained);
-    }
-
-    fn get_or_map(
-        &self,
-        cap_index: u32,
-        dst_fd: BorrowedFd<'_>,
-        dev: i128,
-        ino: i128,
-        fd_size: usize,
-    ) -> Result<Option<Arc<CachedCaptureSlot>>, String> {
-        if fd_size == 0 || fd_size > MAX_CACHED_CAPTURE_MAP_BYTES {
-            return Ok(None);
-        }
-        {
-            let guard = self.slots.lock_unpoison();
-            if let Some(existing) = guard.get(&cap_index) {
-                if existing.dev == dev && existing.ino == ino && existing.size == fd_size {
-                    return Ok(Some(Arc::clone(existing)));
-                }
-            } else if guard.len() >= MAX_CACHED_CAPTURE_SLOTS {
-                return Ok(None);
-            }
-        }
-        // SAFETY: `map_sealed_memfd` validates `F_SEAL_SHRINK | F_SEAL_GROW` and size >= `fd_size`;
-        // keeping `RawMmap` alive pins the kernel shmem inode so `(st_dev, st_ino)` cannot be
-        // recycled while cached, and Linux seals are monotonic (cannot be removed).
-        let map = unsafe {
-            RawMmap::map_sealed_memfd(dst_fd, fd_size, ProtFlags::READ | ProtFlags::WRITE)
-        }
-        .map_err(|e| format!("map sealed capture fd ({fd_size} bytes): {e}"))?;
-        let entry = Arc::new(CachedCaptureSlot {
-            dev,
-            ino,
-            size: fd_size,
-            map,
-        });
-        let replaced = {
-            let mut guard = self.slots.lock_unpoison();
-            if !guard.contains_key(&cap_index) && guard.len() >= MAX_CACHED_CAPTURE_SLOTS {
-                return Ok(Some(entry));
-            }
-            guard.insert(cap_index, Arc::clone(&entry))
-        };
-        drop(replaced);
-        Ok(Some(entry))
-    }
-
-    /// Writes coded NV12 into `dst_fd` for capture slot `cap_index`, reusing the cached VMA when
-    /// `(st_dev, st_ino, st_size)` matches.
-    ///
-    /// # Safety
-    /// Same source-plane and disjointness preconditions as [`write_nv12_coded_to_sealed_fd`];
-    /// caller must hold exclusive V4L2 slot ownership for `cap_index` during the write.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors write_nv12_coded_to_sealed_fd with cap_index slot cache key"
-    )]
-    pub unsafe fn write_nv12_coded(
-        &self,
-        cap_index: u32,
-        y: YuvPlane,
-        u: YuvPlane,
-        v: YuvPlane,
-        coded_width: usize,
-        coded_height: usize,
-        crop: CropRect,
-        dst_fd: BorrowedFd<'_>,
-    ) -> Result<WrittenNv12Layout, String> {
-        let crop_dims = compute_nv12_dims(crop.width, crop.height)?;
-        let eff_coded_w = coded_width.max(crop.x.saturating_add(crop.width));
-        let eff_coded_h = coded_height.max(crop.y.saturating_add(crop.height));
-        let coded_dims = compute_nv12_dims(eff_coded_w, eff_coded_h)?;
-
-        let stat = fstat(dst_fd).map_err(|e| format!("fstat sealed capture fd: {e}"))?;
-        let fd_size = usize::try_from(stat.st_size).unwrap_or(0);
-        if fd_size < crop_dims.total {
-            return Err(format!(
-                "capture memfd too small: {fd_size} < {}",
-                crop_dims.total
-            ));
-        }
-
-        let dev = i128::from(stat.st_dev);
-        let ino = i128::from(stat.st_ino);
-        if let Some(slot) = self.get_or_map(cap_index, dst_fd, dev, ino, fd_size)? {
-            // SAFETY: `slot` keeps `slot.map` mapped for the entire call; `slot.size == fd_size`
-            // and caller holds exclusive slot ownership.
-            return unsafe {
-                write_nv12_coded_to_mapped_ptr(
-                    YuvSource { y, u, v },
-                    coded_dims,
-                    crop_dims,
-                    crop,
-                    slot.map.as_mut_ptr(),
-                    slot.size,
-                )
-            };
-        }
-
-        // SAFETY: Fallback for oversized or uncached slots upholds identical preconditions.
-        unsafe { write_nv12_coded_to_sealed_fd(y, u, v, coded_width, coded_height, crop, dst_fd) }
-    }
-
-    #[cfg(test)]
-    fn cached_ptr(&self, cap_index: u32) -> Option<usize> {
-        self.slots
-            .lock_unpoison()
-            .get(&cap_index)
-            .map(|s| s.map.as_ptr() as usize)
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.slots.lock_unpoison().len()
-    }
-}
-
 #[cfg(test)]
-#[path = "nv12_fd_tests.rs"]
-mod tests;
+mod tests {
+    use std::os::fd::{AsFd, OwnedFd};
+
+    use asl_libyuv::{CropRect, YuvPlane};
+    use asl_media::mmap::RawMmap;
+    use rustix::mm::ProtFlags;
+
+    use super::write_nv12_coded_to_sealed_fd;
+
+    fn make_sealed_fd(size: u64) -> OwnedFd {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
+            let fd = memfd_create(
+                "asl-nv12-test",
+                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+            )
+            .expect("memfd_create");
+            ftruncate(&fd, size).expect("ftruncate");
+            fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW).expect("seals");
+            fd
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("asl-nv12-test-{}-{id}.tmp", std::process::id()));
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .expect("create temp file");
+            let _ = std::fs::remove_file(&path);
+            file.set_len(size).expect("set_len");
+            file.into()
+        }
+    }
+
+    #[test]
+    fn nv12_1080p_in_1088_coded_surface_keeps_chroma_aligned_at_coded_uv_offset() {
+        let coded_w = 1920usize;
+        let coded_h = 1088usize;
+        let crop_h = 1080usize;
+        let coded_total = coded_w * coded_h * 3 / 2;
+
+        // Distinct row-tagged Y and UV planes so any 16-row (8 UV-row) shift is immediately caught.
+        let mut y_src = vec![0u8; coded_w * coded_h];
+        for row in 0..coded_h {
+            y_src[row * coded_w..(row + 1) * coded_w].fill((row % 251) as u8);
+        }
+        let uv_w = coded_w / 2;
+        let uv_h = coded_h / 2;
+        let mut u_src = vec![0u8; uv_w * uv_h];
+        let mut v_src = vec![0u8; uv_w * uv_h];
+        for row in 0..uv_h {
+            u_src[row * uv_w..(row + 1) * uv_w].fill(((row * 3 + 17) % 251) as u8);
+            v_src[row * uv_w..(row + 1) * uv_w].fill(((row * 5 + 41) % 251) as u8);
+        }
+
+        let y_plane = YuvPlane {
+            ptr: y_src.as_ptr(),
+            len: y_src.len(),
+            row_stride: coded_w,
+            pixel_stride: 1,
+        };
+        let u_plane = YuvPlane {
+            ptr: u_src.as_ptr(),
+            len: u_src.len(),
+            row_stride: uv_w,
+            pixel_stride: 1,
+        };
+        let v_plane = YuvPlane {
+            ptr: v_src.as_ptr(),
+            len: v_src.len(),
+            row_stride: uv_w,
+            pixel_stride: 1,
+        };
+        let crop = CropRect {
+            x: 0,
+            y: 0,
+            width: coded_w,
+            height: crop_h,
+        };
+
+        // 1. Full coded-size capture fd (normal V4L2 ReadFrame / post-SourceChange path).
+        let fd = make_sealed_fd(coded_total as u64);
+        // SAFETY: `y_src`/`u_src`/`v_src` live for the call and are disjoint from `fd`.
+        let layout = unsafe {
+            write_nv12_coded_to_sealed_fd(
+                y_plane,
+                u_plane,
+                v_plane,
+                coded_w,
+                coded_h,
+                crop,
+                fd.as_fd(),
+            )
+        }
+        .expect("write coded NV12");
+        assert_eq!(layout.width, 1920);
+        assert_eq!(layout.height, 1088);
+        assert_eq!(layout.stride_y, 1920);
+        assert_eq!(layout.stride_uv, 1920);
+        assert_eq!(layout.uv_offset, (1920 * 1088) as u32);
+        assert!(!layout.cropped_to_origin);
+
+        // SAFETY: Reading back from test fd after writer unmapped.
+        let map = unsafe { RawMmap::map_sealed_memfd(fd.as_fd(), coded_total, ProtFlags::READ) }
+            .expect("mmap coded");
+        let bytes = map.as_slice();
+        // Verify row 0 and last visible row (1079) luma and corresponding UV rows (0 and 539)
+        // sit at exact `uv_offset = 1920 * 1088` with zero vertical chroma shift.
+        assert_eq!(bytes[0], 0);
+        assert_eq!(bytes[1079 * coded_w], (1079 % 251) as u8);
+        let uv_base = coded_w * coded_h;
+        assert_eq!(bytes[uv_base], 17);
+        assert_eq!(bytes[uv_base + 1], 41);
+        let uv_row_539 = uv_base + 539 * coded_w;
+        assert_eq!(bytes[uv_row_539], ((539 * 3 + 17) % 251) as u8);
+        assert_eq!(bytes[uv_row_539 + 1], ((539 * 5 + 41) % 251) as u8);
+
+        // 2. Source planes only sized to cropped 1920x1080 into 1920x1088 coded fd (scatter path).
+        let y_crop_plane = YuvPlane {
+            ptr: y_src.as_ptr(),
+            len: coded_w * crop_h,
+            row_stride: coded_w,
+            pixel_stride: 1,
+        };
+        let u_crop_plane = YuvPlane {
+            ptr: u_src.as_ptr(),
+            len: uv_w * (crop_h / 2),
+            row_stride: uv_w,
+            pixel_stride: 1,
+        };
+        let v_crop_plane = YuvPlane {
+            ptr: v_src.as_ptr(),
+            len: uv_w * (crop_h / 2),
+            row_stride: uv_w,
+            pixel_stride: 1,
+        };
+        let fd_scatter = make_sealed_fd(coded_total as u64);
+        // SAFETY: Source buffers are valid for cropped lengths and disjoint from `fd_scatter`.
+        let scatter_layout = unsafe {
+            write_nv12_coded_to_sealed_fd(
+                y_crop_plane,
+                u_crop_plane,
+                v_crop_plane,
+                coded_w,
+                coded_h,
+                crop,
+                fd_scatter.as_fd(),
+            )
+        }
+        .expect("write scattered NV12");
+        assert_eq!(scatter_layout, layout);
+        // SAFETY: Reading back from test fd after writer unmapped.
+        let map_s =
+            unsafe { RawMmap::map_sealed_memfd(fd_scatter.as_fd(), coded_total, ProtFlags::READ) }
+                .expect("mmap scatter");
+        let sbytes = map_s.as_slice();
+        assert_eq!(sbytes[uv_base], 17);
+        assert_eq!(sbytes[uv_base + 1], 41);
+        assert_eq!(sbytes[uv_row_539], ((539 * 3 + 17) % 251) as u8);
+        assert_eq!(sbytes[uv_row_539 + 1], ((539 * 5 + 41) % 251) as u8);
+
+        // 3. Undersized pre-SourceChange capture fd (sized for 1920x1080) falls back cleanly.
+        let cropped_total = coded_w * crop_h * 3 / 2;
+        let fd_small = make_sealed_fd(cropped_total as u64);
+        // SAFETY: Source buffers are valid and disjoint from `fd_small`.
+        let small_layout = unsafe {
+            write_nv12_coded_to_sealed_fd(
+                y_plane,
+                u_plane,
+                v_plane,
+                coded_w,
+                coded_h,
+                crop,
+                fd_small.as_fd(),
+            )
+        }
+        .expect("write fallback cropped NV12");
+        assert_eq!(small_layout.width, 1920);
+        assert_eq!(small_layout.height, 1080);
+        assert_eq!(small_layout.uv_offset, (1920 * 1080) as u32);
+        assert!(small_layout.cropped_to_origin);
+    }
+}

@@ -63,13 +63,13 @@ impl Compiler {
                 self.x64_stack_store(instruction, bytes, 23);
                 self.x64_stack_checkpoint(
                     instruction,
-                    Binding {
+                    vec![Binding {
                         register: Register::Gpr(4),
                         location: Location::Displaced {
                             hardware: 4,
                             delta: i64::from(bytes),
                         },
-                    },
+                    }],
                 );
                 dynasm!(self.code; .arch aarch64; add x4, x4, u32::from(bytes));
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -120,14 +120,13 @@ impl Compiler {
             add x4, x4, u32::from(bytes)
         );
         let before = self.layout(Layout {
-            bindings: [Binding {
+            bindings: vec![Binding {
                 register: Register::Gpr(4),
                 location: Location::Displaced {
                     hardware: 4,
                     delta: -i64::from(bytes),
                 },
-            }]
-            .into(),
+            }],
             preserve_deferred: true,
             ..Layout::default()
         });
@@ -178,13 +177,13 @@ impl Compiler {
                 .push_u32(0xf860_6800 | (4 << 16) | (27 << 5) | u32::from(target));
             self.x64_stack_checkpoint(
                 instruction,
-                Binding {
+                vec![Binding {
                     register: Register::Gpr(4),
                     location: Location::Displaced {
                         hardware: 4,
                         delta: 8,
                     },
-                },
+                }],
             );
             dynasm!(self.code; .arch aarch64; add x4, x4, 8);
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -227,19 +226,19 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; add x4, XSP(base), u32::from(bytes));
         self.x64_stack_checkpoint(
             instruction,
-            Binding {
+            vec![Binding {
                 register: destination,
                 location,
-            },
+            }],
         );
         self.write(destination, 23, width)?;
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 
-    fn x64_stack_checkpoint(&mut self, instruction: &Instruction, binding: Binding) {
+    fn x64_stack_checkpoint(&mut self, instruction: &Instruction, bindings: Vec<Binding>) {
         let layout = self.layout(Layout {
-            bindings: [binding].into(),
+            bindings,
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

@@ -3,16 +3,13 @@
 package gateway
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"runtime"
 	"testing"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -351,8 +348,8 @@ func TestRecvMMsgPreservesTTL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	batch := getRecvBatch()
-	defer putRecvBatch(batch)
+	batch := recvBatchPool.Get().(*mmsgRecvBatch)
+	defer recvBatchPool.Put(batch)
 	deadline := time.Now().Add(testTimeout)
 	for {
 		n, errno := batch.recv(fd)
@@ -373,155 +370,5 @@ func TestRecvMMsgPreservesTTL(t *testing.T) {
 			t.Fatalf("receivedTTL=%d, want 41 (42 - 1)", ttl)
 		}
 		return
-	}
-}
-
-func countResidentPages(t *testing.T, mem []byte) int {
-	t.Helper()
-	if recvPageSize <= 0 || len(mem) == 0 {
-		return 0
-	}
-	pages := (len(mem) + recvPageSize - 1) / recvPageSize
-	vec := make([]byte, pages)
-	// SAFETY: mem is page-aligned mmap storage and vec has one byte per page.
-	_, _, errno := unix.Syscall(
-		unix.SYS_MINCORE,
-		uintptr(unsafe.Pointer(&mem[0])),
-		uintptr(len(mem)),
-		uintptr(unsafe.Pointer(&vec[0])),
-	)
-	runtime.KeepAlive(mem)
-	runtime.KeepAlive(vec)
-	if errno != 0 {
-		t.Skipf("mincore unavailable: %v", errno)
-	}
-	resident := 0
-	for _, b := range vec {
-		if b&1 != 0 {
-			resident++
-		}
-	}
-	return resident
-}
-
-func TestRecvMMsgLargeDatagramAndLazyPages(t *testing.T) {
-	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rx.Close() }()
-	TuneUDPSocketBuffers(rx)
-	tx, err := net.DialUDP("udp4", nil, rx.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Close() }()
-	TuneUDPSocketBuffers(tx)
-
-	// 1. Fresh demand-paged batch faults zero pages before receiving.
-	batch := recvBatchPool.New().(*mmsgRecvBatch)
-	if !batch.mmapped {
-		t.Fatal("expected mmapped receive batch")
-	}
-	if got := countResidentPages(t, batch.data); got != 0 {
-		t.Fatalf("fresh batch resident pages = %d, want 0", got)
-	}
-
-	raw, err := rx.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	recvOne := func(want []byte) {
-		t.Helper()
-		if _, err := tx.Write(want); err != nil {
-			t.Fatalf("write %d bytes: %v", len(want), err)
-		}
-		var n int
-		var recvErr unix.Errno
-		if err := raw.Read(func(fd uintptr) bool {
-			n, recvErr = batch.recv(int(fd))
-			return recvErr != unix.EAGAIN && recvErr != unix.EWOULDBLOCK
-		}); err != nil || recvErr != 0 || n != 1 {
-			t.Fatalf("recv %d bytes: n=%d err=%v errno=%v", len(want), n, err, recvErr)
-		}
-		if got := batch.payload(0); !bytes.Equal(got, want) {
-			t.Fatalf("payload len=%d, want len=%d (truncated or corrupted)", len(got), len(want))
-		}
-	}
-
-	// 2. Small packet faults only page 0 of slot 0 (zero tail pages, zero other slots).
-	small := bytes.Repeat([]byte{0x42}, 1200)
-	recvOne(small)
-	if got := countResidentPages(t, batch.data); got != 1 {
-		t.Fatalf("resident pages after 1200B packet = %d, want 1", got)
-	}
-	if batch.oversizedMask != 0 {
-		t.Fatalf("oversizedMask = %#x after 1200B packet, want 0", batch.oversizedMask)
-	}
-
-	// 3. Oversized 4 KiB and 60 KiB UDP datagrams arrive intact without truncation,
-	// and putRecvBatch releases tail pages via MADV_DONTNEED.
-	for _, size := range []int{4096, 60000} {
-		large := make([]byte, size)
-		for i := range large {
-			large[i] = byte(i*31 + 7)
-		}
-		recvOne(large)
-		if recvPageSize < recvSlotStride && size > recvPageSize && batch.oversizedMask != 1 {
-			t.Fatalf("oversizedMask = %#x after %dB packet, want 0x1", batch.oversizedMask, size)
-		}
-		batch.releaseOversizedPages()
-		if batch.oversizedMask != 0 {
-			t.Fatalf("oversizedMask not cleared by releaseOversizedPages: %#x", batch.oversizedMask)
-		}
-		if recvPageSize < recvSlotStride {
-			tail := batch.data[recvPageSize:recvSlotStride]
-			if got := countResidentPages(t, tail); got != 0 {
-				t.Fatalf("tail pages still resident after releaseOversizedPages (%dB): %d", size, got)
-			}
-		}
-	}
-	putRecvBatch(batch)
-}
-
-func BenchmarkRecvBatchColdAlloc(b *testing.B) {
-	b.ReportAllocs()
-	for range b.N {
-		batch := recvBatchPool.New().(*mmsgRecvBatch)
-		_ = batch
-	}
-}
-
-func BenchmarkRecvMMsgLoopbackBurst(b *testing.B) {
-	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer func() { _ = rx.Close() }()
-	TuneUDPSocketBuffers(rx)
-	tx, err := net.DialUDP("udp4", nil, rx.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer func() { _ = tx.Close() }()
-	TuneUDPSocketBuffers(tx)
-
-	reader := NewUDPBatchReader(rx, nil)
-	payload := make([]byte, 1200)
-	b.SetBytes(int64(len(payload) * mmsgBatchSize))
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		for range mmsgBatchSize {
-			if _, err := tx.Write(payload); err != nil {
-				b.Fatal(err)
-			}
-		}
-		got := 0
-		for got < mmsgBatchSize {
-			if err := reader(func(UDPPacket) { got++ }); err != nil {
-				b.Fatal(err)
-			}
-		}
 	}
 }

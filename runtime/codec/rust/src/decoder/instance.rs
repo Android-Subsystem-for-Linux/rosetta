@@ -15,7 +15,6 @@ use tokio::sync::mpsc;
 
 use crate::decoder::bridge::NativeVideoCommand;
 use crate::decoder::reader::DecoderImageReader;
-use crate::nv12_fd::CaptureMmapCache;
 use crate::protocol::{ColorMeta, OutputReadyPayload};
 use crate::quota::InstancePermit;
 use crate::server::CodecSignal;
@@ -108,7 +107,6 @@ pub struct DecoderInstance {
     pub in_flight_images: Arc<AtomicUsize>,
     pub signal_tx: mpsc::UnboundedSender<CodecSignal>,
     pub state: Mutex<DecoderState>,
-    pub capture_mmaps: CaptureMmapCache,
     pub bridge: Arc<CommandBridge<NativeVideoCommand, Result<(), String>>>,
     pub frame_store: Arc<LocalFrameStore>,
     pub _permit: InstancePermit,
@@ -349,17 +347,10 @@ impl DecoderInstance {
         let img_w = frame.meta.width;
         let img_h = frame.meta.height;
         if let Some(ref cpu_fd) = awaiting.cpu_memfd {
-            let layout = match frame.copy_nv12_to_cached_fd(
-                &self.capture_mmaps,
-                awaiting.cap_index,
-                cpu_fd.as_fd(),
-            ) {
+            let layout = match frame.copy_nv12_to_fd(cpu_fd.as_fd()) {
                 Ok(layout) => layout,
                 Err(err) => {
-                    warn!(
-                        "video decoder {}: copy_nv12_to_cached_fd failed: {err}",
-                        self.id
-                    );
+                    warn!("video decoder {}: copy_nv12_to_fd failed: {err}", self.id);
                     drop(frame);
                     if self.state.lock_unpoison().generation != generation {
                         return Ok(None);
@@ -479,7 +470,6 @@ impl DecoderInstance {
         for h in handles {
             self.frame_store.release(h, None);
         }
-        self.capture_mmaps.clear();
     }
 
     pub fn unregister_pool_buffers(&self, broker: &AhbLeaseBroker<AndroidAhbTransport>) {

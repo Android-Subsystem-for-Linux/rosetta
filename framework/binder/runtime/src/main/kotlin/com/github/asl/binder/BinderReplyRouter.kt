@@ -142,7 +142,9 @@ internal object BinderReplyRouter : Binder(REPLY_ROUTER_DESCRIPTOR) {
     internal fun <T> completeReply(cont: CancellableContinuation<T>, outcome: Result<T>) {
         outcome.fold(
             onSuccess = { value ->
-                cont.resume(value) { _, leaked, _ -> closeLeakedResource(leaked) }
+                cont.resume(value) { _, leaked, _ ->
+                    (leaked as? AutoCloseable)?.let { runCatching { it.close() }.onFailure {} }
+                }
             },
             onFailure = { error ->
                 if (cont.isActive) {
@@ -150,14 +152,6 @@ internal object BinderReplyRouter : Binder(REPLY_ROUTER_DESCRIPTOR) {
                 }
             },
         )
-    }
-
-    internal fun closeLeakedResource(value: Any?) {
-        when (value) {
-            is AutoCloseable -> runCatching { value.close() }.onFailure {}
-            is Array<*> -> value.forEach(::closeLeakedResource)
-            is Iterable<*> -> value.forEach(::closeLeakedResource)
-        }
     }
 
     private fun sendCancel(target: IBinder, descriptor: String, callId: Long) {

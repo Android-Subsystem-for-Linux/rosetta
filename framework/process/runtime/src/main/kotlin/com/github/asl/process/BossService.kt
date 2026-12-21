@@ -25,7 +25,6 @@ import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -43,37 +42,12 @@ class BossService : LifecycleService() {
 
     @Inject lateinit var trades: TradeFactoryRegistry
 
-    internal class ShutdownChain(private val dispatcher: CoroutineDispatcher = Dispatchers.IO) {
-        private val lock = Any()
-        private var pending: Job? = null
-
-        fun currentPending(): Job? = synchronized(lock) { pending }
-
-        fun enqueue(scope: CoroutineScope, block: suspend () -> Unit): Job = synchronized(lock) {
-            val previous = pending
-            val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                withContext(NonCancellable + dispatcher) {
-                    previous?.join()
-                    block()
-                }
-            }
-            pending = job
-            job.invokeOnCompletion {
-                synchronized(lock) {
-                    if (pending === job) pending = null
-                }
-            }
-            job
-        }
-    }
-
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val fgsController by lazy {
         BossFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
     }
     private val tree = CompletableDeferred<EmployeeTree>()
     private val cleanedUp = AtomicBoolean(false)
-    private val shutdownLock = Any()
     private lateinit var employees: EmployeeManager
     private var startJob: Job? = null
     private var shutdownJob: Job? = null
@@ -84,7 +58,7 @@ class BossService : LifecycleService() {
     @Suppress("TooGenericExceptionCaught")
     override fun onCreate() {
         super.onCreate()
-        val priorShutdown = shutdownChain.currentPending()
+        val priorShutdown = synchronized(shutdownLock) { pendingShutdown }
         startJob = scope.launch {
             try {
                 priorShutdown?.join()
@@ -244,13 +218,24 @@ class BossService : LifecycleService() {
         super.onDestroy()
     }
 
-    private fun triggerShutdown(awaitStartup: Boolean): Job = synchronized(shutdownLock) {
-        shutdownJob?.let { return it }
-        val job = shutdownChain.enqueue(lifecycleScope) {
-            closeManagers(awaitStartup = awaitStartup)
+    private fun triggerShutdown(awaitStartup: Boolean) {
+        synchronized(shutdownLock) {
+            if (shutdownJob != null) return
+            val previous = pendingShutdown
+            val job = lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    previous?.join()
+                    closeManagers(awaitStartup = awaitStartup)
+                }
+            }
+            shutdownJob = job
+            pendingShutdown = job
+            job.invokeOnCompletion {
+                synchronized(shutdownLock) {
+                    if (pendingShutdown === job) pendingShutdown = null
+                }
+            }
         }
-        shutdownJob = job
-        job
     }
 
     private suspend fun closeManagers(awaitStartup: Boolean) {
@@ -285,7 +270,8 @@ class BossService : LifecycleService() {
     }
 
     companion object {
-        private val shutdownChain = ShutdownChain()
+        private val shutdownLock = Any()
+        private var pendingShutdown: Job? = null
         private val SHUTDOWN_TIMEOUT = 30.seconds
         private const val TAG = "BossService"
         private const val ID = 0x7201

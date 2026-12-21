@@ -10,8 +10,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -36,30 +34,10 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
         fun markRevoked(): Boolean = released.compareAndSet(false, true)
     }
 
-    private sealed interface AcquireDecision {
-        data class Granted(val lease: ManagedLease) : AcquireDecision
-
-        data object Denied : AcquireDecision
-
-        data class Closed(val releaseOld: Boolean) : AcquireDecision
-
-        data class Retry(val nextHost: EmployeeHost, val nextGen: Long, val releaseOld: Boolean) :
-            AcquireDecision
-    }
-
-    private sealed interface ReplayAction {
-        data object Keep : ReplayAction
-
-        data object Revoke : ReplayAction
-
-        data class ReleaseIfReplayed(val replayed: Boolean) : ReplayAction
-    }
-
+    private val lock = Any()
     private val hostReady = CompletableDeferred<EmployeeHost>()
-    private val leaseMutex = Mutex()
     private val activeLeases = LinkedHashSet<ManagedLease>()
     private var currentHost: EmployeeHost? = null
-    private var hostGeneration = 0L
     private var closed = false
 
     suspend fun acquireForegroundService(
@@ -67,60 +45,84 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
         onRevoked: (() -> Unit)? = null,
     ): ForegroundLease? {
         require(typeMask != 0) { "Foreground service typeMask must be non-zero" }
-        val token = tokenFactory()
-        var target = awaitHostSnapshot() ?: return null
+        val host = synchronized(lock) {
+            if (closed) return null
+            currentHost
+        } ?: try {
+            hostReady.await()
+        } catch (cancel: CancellationException) {
+            if (currentCoroutineContext().isActive) return null
+            throw cancel
+        }
 
-        while (true) {
-            val (targetHost, targetGen) = target
-            val granted = try {
-                targetHost.acquireForegroundService(token, typeMask)
-            } catch (cancel: CancellationException) {
-                releaseTokenBestEffort(targetHost, token, typeMask)
-                throw cancel
-            } catch (error: Throwable) {
-                Log.w(TAG, "acquireForegroundService(0x${typeMask.toString(16)}) failed", error)
+        val token = tokenFactory()
+        val granted = try {
+            host.acquireForegroundService(token, typeMask)
+        } catch (cancel: CancellationException) {
+            releaseTokenBestEffort(host, token, typeMask)
+            throw cancel
+        } catch (error: Throwable) {
+            Log.w(TAG, "acquireForegroundService(0x${typeMask.toString(16)}) failed", error)
+            false
+        }
+        if (!granted) return null
+
+        val lease = ManagedLease(token, typeMask, onRevoked, ::releaseLease)
+        var replayHost: EmployeeHost? = null
+        val wasClosed = synchronized(lock) {
+            if (closed) {
+                true
+            } else {
+                activeLeases += lease
+                val latest = currentHost
+                if (latest != null && latest !== host) {
+                    replayHost = latest
+                }
                 false
             }
+        }
+        if (wasClosed) {
+            releaseTokenBestEffort(host, token, typeMask)
+            return null
+        }
 
-            when (val decision = commitAcquire(targetGen, granted, token, typeMask, onRevoked)) {
-                is AcquireDecision.Closed -> {
-                    if (decision.releaseOld) releaseTokenBestEffort(targetHost, token, typeMask)
-                    return null
-                }
-
-                AcquireDecision.Denied -> return null
-
-                is AcquireDecision.Granted -> {
-                    if (!currentCoroutineContext().isActive) {
-                        decision.lease.release()
-                        currentCoroutineContext().ensureActive()
-                    }
-                    return decision.lease
-                }
-
-                is AcquireDecision.Retry -> {
-                    if (decision.releaseOld) releaseTokenBestEffort(targetHost, token, typeMask)
-                    currentCoroutineContext().ensureActive()
-                    target = decision.nextHost to decision.nextGen
-                }
+        val switched = replayHost
+        if (switched != null) {
+            releaseTokenBestEffort(host, token, typeMask)
+            val replayed = try {
+                switched.acquireForegroundService(token, typeMask)
+            } catch (cancel: CancellationException) {
+                synchronized(lock) { activeLeases.remove(lease) }
+                lease.markRevoked()
+                releaseTokenBestEffort(switched, token, typeMask)
+                throw cancel
+            } catch (_: Throwable) {
+                false
+            }
+            if (!replayed || synchronized(lock) { closed || lease !in activeLeases }) {
+                synchronized(lock) { activeLeases.remove(lease) }
+                lease.markRevoked()
+                if (replayed) releaseTokenBestEffort(switched, token, typeMask)
+                return null
             }
         }
+
+        if (!currentCoroutineContext().isActive) {
+            lease.release()
+            currentCoroutineContext().ensureActive()
+        }
+        return lease
     }
 
     suspend fun onHostAttached(newHost: EmployeeHost) {
-        val (gen, toReplay) = leaseMutex.withLock {
+        val toReplay = synchronized(lock) {
             if (closed) return
-            val nextGen = ++hostGeneration
             currentHost = newHost
             hostReady.complete(newHost)
-            nextGen to activeLeases.toList()
+            activeLeases.toList()
         }
         for (lease in toReplay) {
-            val stillRelevant = leaseMutex.withLock {
-                !closed && hostGeneration == gen && lease in activeLeases
-            }
-            if (!stillRelevant) continue
-
+            if (synchronized(lock) { closed || lease !in activeLeases }) continue
             val replayed = try {
                 newHost.acquireForegroundService(lease.token, lease.typeMask)
             } catch (cancel: CancellationException) {
@@ -134,111 +136,35 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
                 )
                 false
             }
-
-            when (val action = settleReplay(gen, lease, replayed)) {
-                ReplayAction.Keep -> Unit
-
-                ReplayAction.Revoke -> {
-                    if (lease.markRevoked()) {
-                        lease.onRevoked?.invoke()
-                    }
+            if (replayed) {
+                if (synchronized(lock) { closed || lease !in activeLeases }) {
+                    releaseTokenBestEffort(newHost, lease.token, lease.typeMask)
                 }
-
-                is ReplayAction.ReleaseIfReplayed -> {
-                    if (action.replayed) {
-                        releaseTokenBestEffort(newHost, lease.token, lease.typeMask)
-                    }
+            } else {
+                val removed = synchronized(lock) { activeLeases.remove(lease) }
+                if (removed && lease.markRevoked()) {
+                    lease.onRevoked?.invoke()
                 }
             }
         }
     }
 
     suspend fun releaseAll() {
-        val (host, remaining) = withContext(NonCancellable) {
-            leaseMutex.withLock {
-                closed = true
-                hostReady.cancel()
-                currentHost to activeLeases.toList().also { activeLeases.clear() }
-            }
+        val (host, remaining) = synchronized(lock) {
+            closed = true
+            hostReady.cancel()
+            currentHost to activeLeases.toList().also { activeLeases.clear() }
         }
         if (host == null) return
-        withContext(NonCancellable) {
-            for (lease in remaining) {
-                lease.markRevoked()
-                releaseTokenBestEffort(host, lease.token, lease.typeMask)
-            }
-        }
-    }
-
-    private suspend fun awaitHostSnapshot(): Pair<EmployeeHost, Long>? {
-        while (true) {
-            val snapshot = leaseMutex.withLock {
-                if (closed) return null
-                currentHost?.let { it to hostGeneration }
-            }
-            if (snapshot != null) return snapshot
-            try {
-                hostReady.await()
-            } catch (cancel: CancellationException) {
-                if (currentCoroutineContext().isActive) return null
-                throw cancel
-            }
-        }
-    }
-
-    private suspend fun commitAcquire(
-        targetGen: Long,
-        granted: Boolean,
-        token: IBinder,
-        typeMask: Int,
-        onRevoked: (() -> Unit)?,
-    ): AcquireDecision = withContext(NonCancellable) {
-        leaseMutex.withLock {
-            when {
-                closed -> AcquireDecision.Closed(granted)
-
-                hostGeneration != targetGen -> AcquireDecision.Retry(
-                    nextHost = checkNotNull(currentHost),
-                    nextGen = hostGeneration,
-                    releaseOld = granted,
-                )
-
-                !granted -> AcquireDecision.Denied
-
-                else -> {
-                    val lease = ManagedLease(token, typeMask, onRevoked, ::releaseLease)
-                    activeLeases += lease
-                    AcquireDecision.Granted(lease)
-                }
-            }
-        }
-    }
-
-    private suspend fun settleReplay(
-        gen: Long,
-        lease: ManagedLease,
-        replayed: Boolean,
-    ): ReplayAction = withContext(NonCancellable) {
-        leaseMutex.withLock {
-            when {
-                closed || hostGeneration != gen || lease !in activeLeases ->
-                    ReplayAction.ReleaseIfReplayed(replayed)
-
-                replayed -> ReplayAction.Keep
-
-                else -> {
-                    activeLeases.remove(lease)
-                    ReplayAction.Revoke
-                }
-            }
+        for (lease in remaining) {
+            lease.markRevoked()
+            releaseTokenBestEffort(host, lease.token, lease.typeMask)
         }
     }
 
     private suspend fun releaseLease(lease: ManagedLease) {
-        val host = withContext(NonCancellable) {
-            leaseMutex.withLock {
-                if (!activeLeases.remove(lease)) null else currentHost
-            }
+        val host = synchronized(lock) {
+            if (!activeLeases.remove(lease)) null else currentHost
         } ?: return
         releaseTokenBestEffort(host, lease.token, lease.typeMask)
     }

@@ -9,7 +9,6 @@ go_library(
         "fence_amd64.s",
         "fence_arm64.s",
         "host_create.go",
-        "host_dac.go",
         "host_file.go",
         "host_locks.go",
         "host_lookup.go",
@@ -40,6 +39,7 @@ go_library(
 
 go_test(
     name = "decorfs_test",
+    size = "small",
     srcs = [
         "buckets_test.go",
         "concurrency_test.go",
@@ -50,23 +50,6 @@ go_test(
         "performance_test.go",
         "revalidate_test.go",
         "scrub_test.go",
-        "state_page_test.go",
-    ],
-    embed = [":decorfs"],
-    # RBE containers run as UID 0 (CAP_DAC_OVERRIDE), bypassing mode-0000 DAC checks in concurrency_test.go.
-    target_compatible_with = select({
-        "//bazel/platforms:is_rbe": ["@platforms//:incompatible"],
-        "@platforms//os:linux": [],
-        "@platforms//os:android": ["@platforms//cpu:aarch64"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    deps = ["@org_golang_x_sys//unix"],
-)
-
-go_test(
-    name = "metadata_table_test",
-    srcs = [
-        "metadata_table_test.go",
         "state_page_test.go",
     ],
     embed = [":decorfs"],

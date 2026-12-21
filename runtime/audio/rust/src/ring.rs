@@ -46,18 +46,11 @@ const fn unpack(state: u64) -> (u32, u32) {
 /// Sample formats directly readable from the stereo `f32` ring buffer.
 pub(crate) trait Sample: Copy + Default + Send + Sync + 'static {
     fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [[Self; 2]]);
-    fn copy_mono_from_stereo(src: &[[f32; 2]], dst: &mut [Self]);
 }
 
 impl Sample for f32 {
     fn copy_from_stereo(src: &[[f32; 2]], dst: &mut [[Self; 2]]) {
         dst.copy_from_slice(src);
-    }
-
-    fn copy_mono_from_stereo(src: &[[f32; 2]], dst: &mut [Self]) {
-        for (out, &[left, right]) in dst.iter_mut().zip(src) {
-            *out = (left + right) * 0.5;
-        }
     }
 }
 
@@ -69,12 +62,6 @@ impl Sample for i16 {
                 (left * 32768.0).round() as i16,
                 (right * 32768.0).round() as i16,
             ];
-        }
-    }
-
-    fn copy_mono_from_stereo(src: &[[f32; 2]], dst: &mut [Self]) {
-        for (out, &[left, right]) in dst.iter_mut().zip(src) {
-            *out = (((left + right) * 0.5) * 32768.0).round() as i16;
         }
     }
 }
@@ -234,68 +221,14 @@ impl Consumer {
     /// Copies available frames into `output`, zero-fills any tail shortfall, and returns
     /// `(filled_frames, remaining_frames_after_read)`.
     pub(crate) fn read<T: Sample>(&mut self, output: &mut [[T; 2]]) -> (usize, usize) {
-        let Some((start, count, remaining)) = self.claim_frames(output.len()) else {
-            output.fill([T::default(); 2]);
-            return (0, 0);
-        };
-        let (filled, missing) = output.split_at_mut(count);
-        self.copy_claimed(start, count, |src, offset| {
-            let len = src.len();
-            T::copy_from_stereo(src, &mut filled[offset..offset + len]);
-        });
-        missing.fill([T::default(); 2]);
-        (count, remaining)
-    }
-
-    /// Reads interleaved output samples for `channels` (stereo passthrough or mono downmix),
-    /// returning `Some((total_frames, filled_frames, remaining_frames))` or `None` after
-    /// zero-filling `output` when `channels` is unsupported or `output.len()` is misaligned.
-    pub(crate) fn read_interleaved<T: Sample>(
-        &mut self,
-        output: &mut [T],
-        channels: usize,
-    ) -> Option<(usize, usize, usize)> {
-        match channels {
-            2 if output.len().is_multiple_of(2) => {
-                let stereo = output.as_chunks_mut::<2>().0;
-                let total = stereo.len();
-                let (filled, remaining) = self.read(stereo);
-                Some((total, filled, remaining))
-            }
-            1 => {
-                let total = output.len();
-                let (filled, remaining) = self.read_mono(output);
-                Some((total, filled, remaining))
-            }
-            _ => {
-                output.fill(T::default());
-                None
-            }
-        }
-    }
-
-    fn read_mono<T: Sample>(&mut self, output: &mut [T]) -> (usize, usize) {
-        let Some((start, count, remaining)) = self.claim_frames(output.len()) else {
-            output.fill(T::default());
-            return (0, 0);
-        };
-        let (filled, missing) = output.split_at_mut(count);
-        self.copy_claimed(start, count, |src, offset| {
-            let len = src.len();
-            T::copy_mono_from_stereo(src, &mut filled[offset..offset + len]);
-        });
-        missing.fill(T::default());
-        (count, remaining)
-    }
-
-    fn claim_frames(&mut self, max_frames: usize) -> Option<(u32, usize, usize)> {
         let mut cur = self.inner.state.0.load(Ordering::Acquire);
-        loop {
+        let (start, count, remaining) = loop {
             let (written, read_end) = unpack(cur);
             let available = written.wrapping_sub(read_end) as usize;
-            let count = available.min(max_frames);
+            let count = available.min(output.len());
             if count == 0 {
-                return None;
+                output.fill([T::default(); 2]);
+                return (0, 0);
             }
             let next = pack(written, read_end.wrapping_add(count as u32));
             match self.inner.state.0.compare_exchange_weak(
@@ -304,17 +237,17 @@ impl Consumer {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Some((read_end, count, available - count)),
+                Ok(_) => break (read_end, count, available - count),
                 Err(observed) => cur = observed,
             }
-        }
-    }
+        };
 
-    fn copy_claimed(&mut self, start: u32, count: usize, mut copy: impl FnMut(&[[f32; 2]], usize)) {
+        let (filled, missing) = output.split_at_mut(count);
         let capacity = self.inner.frames.len();
         let head = (start as usize) & (capacity - 1);
         let first_len = count.min(capacity - head);
         let second_len = count - first_len;
+        let (out_first, out_second) = filled.split_at_mut(first_len);
 
         // SAFETY: The `AcqRel` CAS synchronized with `Producer::write_with`'s `Release` and
         // advanced `read_end` past `[start, start + count)`, so `Producer::rewind` cannot retreat
@@ -323,7 +256,7 @@ impl Consumer {
             let seg = &self.inner.frames[head..head + first_len];
             slice::from_raw_parts(seg.as_ptr().cast::<[f32; 2]>(), first_len)
         };
-        copy(src_first, 0);
+        T::copy_from_stereo(src_first, out_first);
 
         if second_len > 0 {
             // SAFETY: Same synchronization and full-segment provenance for `[0..second_len]`.
@@ -331,13 +264,15 @@ impl Consumer {
                 let seg = &self.inner.frames[..second_len];
                 slice::from_raw_parts(seg.as_ptr().cast::<[f32; 2]>(), second_len)
             };
-            copy(src_second, first_len);
+            T::copy_from_stereo(src_second, out_second);
         }
 
         self.inner
             .read_done
             .0
             .store(start.wrapping_add(count as u32), Ordering::Release);
+        missing.fill([T::default(); 2]);
+        (count, remaining)
     }
 }
 
@@ -396,33 +331,6 @@ mod tests {
         assert_eq!(rest, [[3., -3.], [4., -4.], [5., -5.], [0., 0.]]);
         assert_eq!(producer.queued(), 0);
         assert_eq!(observer.queued(), 0);
-    }
-
-    #[test]
-    fn read_interleaved_downmixes_mono_and_rejects_invalid_channels_without_overflow() {
-        let (mut producer, mut consumer, _) = channel(4);
-        assert_eq!(
-            write_slice(&mut producer, &[1.0, -0.5, 0.25, 0.75, -1.0, -1.0]),
-            3
-        );
-
-        let mut mono_f32 = [9.0f32; 4];
-        assert_eq!(consumer.read_interleaved(&mut mono_f32, 1), Some((4, 3, 0)));
-        assert_eq!(mono_f32, [0.25, 0.5, -1.0, 0.0]);
-
-        assert_eq!(write_slice(&mut producer, &[1.0, 0.0, -1.0, -1.0]), 2);
-        let mut mono_i16 = [123i16; 3];
-        assert_eq!(consumer.read_interleaved(&mut mono_i16, 1), Some((3, 2, 0)));
-        assert_eq!(mono_i16, [16384, -32768, 0]);
-
-        assert_eq!(write_slice(&mut producer, &[0.5, -0.5]), 1);
-        let mut bad_ch = [7.0f32; 4];
-        assert_eq!(consumer.read_interleaved(&mut bad_ch, 4), None);
-        assert_eq!(bad_ch, [0.0; 4]);
-
-        let mut odd_stereo = [7.0f32; 3];
-        assert_eq!(consumer.read_interleaved(&mut odd_stereo, 2), None);
-        assert_eq!(odd_stereo, [0.0; 3]);
     }
 
     #[test]

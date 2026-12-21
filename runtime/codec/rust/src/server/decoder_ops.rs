@@ -13,7 +13,6 @@ use tokio::sync::mpsc;
 use crate::decoder::bridge::NativeVideoCommand;
 use crate::decoder::instance::{DecoderInstance, DecoderState, PendingInput, QueuedCapture};
 use crate::decoder::reader::DecoderImageReader;
-use crate::nv12_fd::CaptureMmapCache;
 use crate::protocol::{
     ColorMeta, FOURCC_NV12, FOURCC_P010, NativeVideoCodec, VIDEO_CREATE_FLAG_10BIT,
     VIDEO_CREATE_FLAG_CPU_READABLE, VIDEO_INPUT_FLAG_EOS,
@@ -181,7 +180,6 @@ fn build_decoder_instance(
             eos_pending: false,
             eos_sent: false,
         }),
-        capture_mmaps: CaptureMmapCache::new(),
         bridge: Arc::clone(&shared.bridge),
         frame_store: Arc::clone(&shared.frame_store),
         _permit: permit,
@@ -247,13 +245,11 @@ pub(super) fn release_capture_slot(
         for h in handles {
             frame_store.release(h, None);
         }
-        inst.capture_mmaps.clear();
     } else {
         let handle = inst.state.lock_unpoison().active_handles.remove(&cap_index);
         if let Some(h) = handle {
             frame_store.release(h, None);
         }
-        inst.capture_mmaps.remove(cap_index);
     }
 }
 

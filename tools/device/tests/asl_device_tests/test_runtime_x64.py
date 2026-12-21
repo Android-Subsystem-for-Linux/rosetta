@@ -1,36 +1,14 @@
-"""Regression tests for gotest exit-code clamping and box64 staging cleanup."""
+"""Regression tests for box64 staging cleanup."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 from unittest import mock
 
 import pytest
 
-from asl_device.core.context import DeviceContext, ExitCodeError
-from asl_device.runtime.gotest import run_go_tests
+from asl_device.core.context import DeviceContext
 from asl_device.x64.box64 import Box64Test, _staged_box64
-
-
-def test_run_go_tests_clamps_256_failures_to_exit_code_1(tmp_path: Path) -> None:
-    targets = [f"fake_target_{i}" for i in range(256)]
-    ctx = mock.MagicMock(spec=DeviceContext)
-    ctx.report = str(tmp_path)
-
-    @contextmanager
-    def _fake_workspace(_ctx: DeviceContext) -> Any:
-        yield mock.MagicMock()
-
-    with (
-        mock.patch("asl_device.runtime.gotest.bazel_query", return_value=targets),
-        mock.patch("asl_device.runtime.gotest.bazel_build_outputs", return_value=({}, {})),
-        mock.patch("asl_device.runtime.gotest.DeviceWorkspace.open", side_effect=_fake_workspace),
-    ):
-        with pytest.raises(ExitCodeError) as exc_info:
-            run_go_tests(ctx, run_filter="", as_root=False)
-    assert exc_info.value.code == 1
 
 
 def test_staged_box64_cleans_up_private_dir_on_exception(tmp_path: Path) -> None:

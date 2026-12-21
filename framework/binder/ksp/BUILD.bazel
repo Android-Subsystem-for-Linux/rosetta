@@ -1,4 +1,4 @@
-load("@rules_java//java:defs.bzl", "java_import", "java_test")
+load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
@@ -43,22 +43,6 @@ kt_jvm_library(
     deps = _DEPS + [":ksp_resources"],
 )
 
-kt_jvm_library(
-    name = "unit_tests_lib",
-    testonly = True,
-    srcs = glob(["src/test/kotlin/**/*.kt"]),
-    associates = [":ksp"],
-    deps = _DEPS + [
-        "@android_maven//:junit_junit",
-    ],
-)
-
-java_test(
-    name = "binder_code_gen_test",
-    test_class = "com.github.asl.binder.ksp.BinderCodeGenTest",
-    runtime_deps = [":unit_tests_lib"],
-)
-
 ktlint_test(
     name = "ktlint_test",
     srcs = glob(["src/**/*.kt"]),
@@ -67,9 +51,4 @@ ktlint_test(
 detekt_test(
     name = "ksp_detekt_test",
     targets = [":ksp"],
-)
-
-detekt_test(
-    name = "unit_tests_lib_detekt_test",
-    targets = [":unit_tests_lib"],
 )

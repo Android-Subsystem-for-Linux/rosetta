@@ -85,11 +85,11 @@ func TestSetStatTruncateClearsPrivilegesAndPreservesTimeSentinels(t *testing.T) 
 	}
 }
 
-func TestSetStatTimesOnUnlinkedAndRestrictedSymlink(t *testing.T) {
+func TestSetStatTimesOnUnlinkedSymlink(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())
 
-	// 1. Setting timestamps on an unlinked symlink must return ENOENT and never
+	// Setting timestamps on an unlinked symlink must return ENOENT and never
 	// touch an unrelated file named "<link> (deleted)".
 	if err := os.Symlink("target", filepath.Join(f.path, "ephemeral")); err != nil {
 		t.Fatal(err)
@@ -119,33 +119,5 @@ func TestSetStatTimesOnUnlinkedAndRestrictedSymlink(t *testing.T) {
 	}
 	if !decoyAfter.ModTime().Equal(decoyBefore.ModTime()) {
 		t.Fatalf("decoy file mtime was modified by unlinked symlink SetStat")
-	}
-
-	// 2. Setting timestamps on a symlink inside a restricted (0000) directory must succeed.
-	restrictedDir := filepath.Join(f.path, "restricted")
-	if err := os.Mkdir(restrictedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(restrictedDir, 0o700) })
-	if err := os.Symlink("dest", filepath.Join(restrictedDir, "sym")); err != nil {
-		t.Fatal(err)
-	}
-	dir := f.lookup("restricted")
-	sym, err := dir.Lookup("sym")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sym.Close()
-	if err := dir.Chmod(0); err != nil {
-		t.Fatal(err)
-	}
-	wantMtime := unix.Timespec{Sec: 1700000456, Nsec: 789000}
-	symOpts := SetStatOptions{Mask: SetStatMtime, Mtime: wantMtime}
-	if failed, err := sym.SetStat(&symOpts, false); failed != 0 || err != nil {
-		t.Fatalf("SetStat mtime on symlink in 0000 dir failed=%#x err=%v", failed, err)
-	}
-	afterSym := f.stat(sym)
-	if afterSym.Mtime.Sec != wantMtime.Sec || int64(afterSym.Mtime.Nsec) != wantMtime.Nsec {
-		t.Fatalf("symlink mtime = %+v, want %+v", afterSym.Mtime, wantMtime)
 	}
 }

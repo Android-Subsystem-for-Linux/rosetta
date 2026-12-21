@@ -4,7 +4,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
-import com.github.asl.sys.bluetooth.bindings.NativeAdvertiseData
 import com.github.asl.sys.bluetooth.bindings.NativeGattDatabase
 import com.github.asl.sys.bluetooth.bindings.NativeGattServerRequest
 import com.github.asl.sys.bluetooth.bindings.NativeGattService
@@ -16,7 +15,6 @@ import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -383,7 +381,7 @@ class GattPeripheralManagerTest {
     }
 
     @Test
-    fun classifiesAndroid15ClassicAndLeDeviceTypesAndNonScannableScanResponse() {
+    fun classifiesAndroid15ClassicAndLeDeviceTypes() {
         // Android 15+ Classic BR/EDR device reports ADDRESS_TYPE_PUBLIC -> must stay ADDR_TYPE_BREDR.
         assertEquals(
             AdapterMonitor.ADDR_TYPE_BREDR,
@@ -419,38 +417,6 @@ class GattPeripheralManagerTest {
                 deviceType = BluetoothDevice.DEVICE_TYPE_CLASSIC,
                 addressType = null,
             ),
-        )
-
-        // Non-connectable, non-scannable advertising must pass null scanResponse to Android.
-        val emptyAd = NativeAdvertiseData(
-            serviceUuids = emptyList(),
-            serviceData = emptyList(),
-            manufacturerData = emptyList(),
-            includeDeviceName = false,
-            includeTxPower = false,
-        )
-        assertNull(
-            BleAdvertisingManager.selectScanResponse(
-                connectable = false,
-                scannable = false,
-                scanRspData = emptyAd,
-            ) { "built" },
-        )
-        assertEquals(
-            "built",
-            BleAdvertisingManager.selectScanResponse(
-                connectable = false,
-                scannable = true,
-                scanRspData = emptyAd,
-            ) { "built" },
-        )
-        assertEquals(
-            "built",
-            BleAdvertisingManager.selectScanResponse(
-                connectable = true,
-                scannable = false,
-                scanRspData = emptyAd,
-            ) { "built" },
         )
     }
 }

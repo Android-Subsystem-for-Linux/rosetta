@@ -14,6 +14,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"github.com/containerd/errdefs"
 	"github.com/moby/go-archive"
+	"golang.org/x/sys/unix"
 )
 
 type tarEntry struct {
@@ -297,5 +298,93 @@ func TestViewArchiveAndExtractWithMountsAndOverwriteRules(t *testing.T) {
 	}
 	if got, err := view.ReadFile("/sub"); err != nil || string(got) != "now-a-file" {
 		t.Fatalf("overwritten /sub = (%q, %v)", got, err)
+	}
+}
+
+func TestViewReadDirEntriesAndResolveEdgeCases(t *testing.T) {
+	host, dataDir := openTestHost(t)
+	dirs := makeLayerDirs(t, dataDir, "l2", "l1", "l0", "mnt", "nested")
+	l2, l1, l0, mntDir, nestedDir := dirs[0], dirs[1], dirs[2], dirs[3], dirs[4]
+
+	if err := os.WriteFile(filepath.Join(mntDir, "m.txt"), []byte("mnt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "n.txt"), []byte("nested"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Apply(host, l2, bytes.NewReader(buildTar(t, []tarEntry{
+		{tar.Header{Name: "d/sub/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "d/sub/base.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "base"},
+		{tar.Header{Name: "d/sub/shadow_dir/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "d/sub/shadow_dir/deep.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "deep"},
+		{tar.Header{Name: "d/sub/shadow_file", Typeflag: tar.TypeReg, Mode: 0o644}, "file"},
+		{tar.Header{Name: "d/sub/wh.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "wh"},
+	}))); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(host, l1, bytes.NewReader(buildTar(t, []tarEntry{
+		{tar.Header{Name: "d/sub/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "d/sub/shadow_dir", Typeflag: tar.TypeReg, Mode: 0o644}, "now-file"},
+		{tar.Header{Name: "d/sub/shadow_file/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "d/sub/shadow_file/in.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "inside"},
+		{tar.Header{Name: "d/sub/.wh.wh.txt", Typeflag: tar.TypeReg, Mode: 0}, ""},
+	}))); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(host, l0, bytes.NewReader(buildTar(t, []tarEntry{
+		{tar.Header{Name: "d/sub/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "d/sub/rel", Typeflag: tar.TypeSymlink, Linkname: "base.txt"}, ""},
+		{tar.Header{Name: "d/sub/loopA", Typeflag: tar.TypeSymlink, Linkname: "loopB"}, ""},
+		{tar.Header{Name: "d/sub/loopB", Typeflag: tar.TypeSymlink, Linkname: "loopA"}, ""},
+		{tar.Header{Name: "d/sub/abs", Typeflag: tar.TypeSymlink, Linkname: "/d/sub/mount/sub/n.txt"}, ""},
+	}))); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := OpenView(host, []string{l0, l1, l2}, true, []Mount{
+		{Destination: "/d/sub/mount", Source: mntDir},
+		{Destination: "/d/sub/mount/sub", Source: nestedDir},
+	})
+	if err != nil {
+		t.Fatalf("OpenView: %v", err)
+	}
+	defer v.Close()
+
+	entries, err := v.ReadDirEntries("/d/sub")
+	if err != nil {
+		t.Fatalf("ReadDirEntries /d/sub: %v", err)
+	}
+	gotNames := make([]string, len(entries))
+	byName := make(map[string]*EntryInfo, len(entries))
+	for i, e := range entries {
+		gotNames[i] = e.Name
+		byName[e.Name] = e
+	}
+	wantNames := []string{"abs", "base.txt", "loopA", "loopB", "mount", "rel", "shadow_dir", "shadow_file"}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("ReadDirEntries names = %v, want %v", gotNames, wantNames)
+	}
+	if !byName["shadow_dir"].IsRegular() || !byName["shadow_file"].IsDir() || !byName["mount"].IsDir() {
+		t.Fatalf("unexpected entry kinds: shadow_dir=%+v shadow_file=%+v mount=%+v", byName["shadow_dir"], byName["shadow_file"], byName["mount"])
+	}
+
+	if got, err := v.ReadFile("/d/sub/rel"); err != nil || string(got) != "base" {
+		t.Fatalf("ReadFile rel = (%q, %v)", got, err)
+	}
+	if got, err := v.ReadFile("/d/sub/abs"); err != nil || string(got) != "nested" {
+		t.Fatalf("ReadFile abs nested mount = (%q, %v)", got, err)
+	}
+	if got, err := v.ReadFile("/d/sub/../../d/sub/mount/m.txt"); err != nil || string(got) != "mnt" {
+		t.Fatalf("ReadFile .. across mount = (%q, %v)", got, err)
+	}
+	if _, err := v.StatRaw("/d/sub/base.txt/", true); !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("StatRaw file with trailing slash = %v, want ENOTDIR", err)
+	}
+	if _, err := v.StatRaw("/d/sub/base.txt/..", false); !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("StatRaw /file/.. = %v, want ENOTDIR", err)
+	}
+	if _, err := v.StatRaw("/d/sub/loopA", true); !errors.Is(err, unix.ELOOP) {
+		t.Fatalf("StatRaw symlink loop = %v, want ELOOP", err)
 	}
 }

@@ -3,7 +3,7 @@
 use super::{CompileError, Compiler, MemoryOperand};
 use crate::{
     ir::*,
-    recovery::{Binding, Bindings, Layout, Location, Pc},
+    recovery::{Binding, Layout, Location, Pc},
 };
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
@@ -18,7 +18,7 @@ impl Compiler {
             0
         } else {
             self.layout(Layout {
-                bindings: Bindings::from_slice(bindings),
+                bindings: bindings.to_vec(),
                 complete_binary: None,
                 ..Layout::default()
             })
@@ -30,7 +30,7 @@ impl Compiler {
         &mut self,
         instruction: &Instruction,
         operand: &MemoryOperand,
-        bindings: &mut Bindings,
+        bindings: &mut Vec<Binding>,
     ) -> Result<(), CompileError> {
         if let Some((register, hardware, delta)) = operand.advance_after {
             // 后索引：访存已完成，Displaced 绑定持续到这条 ADD 执行为止。

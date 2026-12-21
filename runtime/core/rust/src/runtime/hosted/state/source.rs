@@ -7,8 +7,7 @@ use super::*;
 use crate::{
     frontend::{Block, DecodeError, MAX_SOURCE_BYTES, Scan},
     runtime::{
-        Cache, Executable, ExecutionThread, Fault, JumpTables, Stop,
-        cache::{FAST_PREFIX_BYTES, MIN_INSTRUCTIONS},
+        Cache, Executable, ExecutionThread, Fault, JumpTables, Stop, cache::FAST_PREFIX_BYTES,
     },
     source::{Isa, Source},
 };
@@ -22,13 +21,6 @@ struct Conditions {
     revision: u64,
     /// 可以查询持久缓存：编译条件是 attach 的那组，入口页也没有被改写过。
     persistent: bool,
-}
-
-/// 预扫描从入口页拷贝的原始前缀字节（栈上最多 16 B）。
-struct PrescanPrefix {
-    bytes: [u8; FAST_PREFIX_BYTES],
-    len: usize,
-    page_rem: usize,
 }
 
 pub(super) enum Entry {
@@ -97,9 +89,9 @@ impl State {
             persistent: compile == code.target && !code.rewritten_page(pc),
         };
         drop(code);
-        if let Some(prescan) = Self::prescan_prefix(&space, pc, page, isa, &conditions)? {
+        if let Some(key) = Self::prescan_fast_key(&space, pc, page, isa, &conditions)? {
             drop(space);
-            if let Some(entry) = self.try_fast_cached_entry(isa, pc, &prescan, &conditions, base)? {
+            if let Some(entry) = self.try_fast_cached_entry(isa, pc, key, &conditions, base)? {
                 return Ok(entry);
             }
             space = self.space.lock().expect("hosted address space poisoned");
@@ -111,21 +103,21 @@ impl State {
         self.compile_source(source, pc, &conditions, base)
     }
 
-    /// 预扫描入口前缀字节；若不满足持久缓存条件、命中执行映像或可能进入折叠路径则返回 `None`。
-    fn prescan_prefix(
+    /// 预扫描入口前缀并生成快速探测键；若不满足持久缓存条件、命中执行映像或可能进入折叠路径则返回 `None`。
+    fn prescan_fast_key(
         space: &AddressSpace,
         pc: u64,
         page: u64,
         isa: Isa,
         conditions: &Conditions,
-    ) -> io::Result<Option<PrescanPrefix>> {
+    ) -> io::Result<Option<u64>> {
         if !conditions.persistent || space.is_execution_mapping(pc)? {
             return Ok(None);
         }
         let page_rem = (page + AddressSpace::PAGE_SIZE - pc) as usize;
         let want = FAST_PREFIX_BYTES.min(page_rem);
-        let mut bytes = [0u8; FAST_PREFIX_BYTES];
-        let Ok(mut got) = space.read_code_into(pc, &mut bytes[..want]) else {
+        let mut prefix = [0u8; FAST_PREFIX_BYTES];
+        let Ok(mut got) = space.read_code_into(pc, &mut prefix[..want]) else {
             return Ok(None);
         };
         if isa == Isa::A64 {
@@ -135,14 +127,11 @@ impl State {
         if got < min_bytes {
             return Ok(None);
         }
-        if Self::may_fold_prefix(isa, &bytes[..got]) {
+        let slice = &prefix[..got];
+        if Self::may_fold_prefix(isa, slice) {
             return Ok(None);
         }
-        Ok(Some(PrescanPrefix {
-            bytes,
-            len: got,
-            page_rem,
-        }))
+        Ok(Some(Cache::fast_key(isa, pc, slice)))
     }
 
     /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3`、`JMP/CALL [m64]` 或 CET `ENDBR64`）。
@@ -212,24 +201,14 @@ impl State {
         &self,
         isa: Isa,
         pc: u64,
-        prescan: &PrescanPrefix,
+        fast_key: u64,
         conditions: &Conditions,
         base: u64,
     ) -> io::Result<Option<Entry>> {
-        let slice = &prescan.bytes[..prescan.len];
-        let fast_key = Cache::fast_key(isa, pc, slice);
-        let features = conditions.target.guest_a64();
-        let fallback = || {
-            Block::short_prefix_len(isa, pc, slice, prescan.page_rem, features, MIN_INSTRUCTIONS)
-                .map(|short_len| Cache::fast_key(isa, pc, &slice[..short_len]))
-        };
-        let Some(prepared) =
-            self.translator
-                .try_fast_cached(isa, pc, fast_key, fallback, |specs| {
-                    let space = self.space.lock().expect("hosted address space poisoned");
-                    Self::read_candidate_segments(&space, pc, isa, specs)
-                })
-        else {
+        let Some(prepared) = self.translator.try_fast_cached(isa, pc, fast_key, |specs| {
+            let space = self.space.lock().expect("hosted address space poisoned");
+            Self::read_candidate_segments(&space, pc, isa, specs)
+        }) else {
             return Ok(None);
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");

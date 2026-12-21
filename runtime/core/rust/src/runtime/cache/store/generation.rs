@@ -1,6 +1,6 @@
 //! `SHC3` 单代共享 `mmap` 存储：开放寻址哈希表、只追加数据区与无锁探测。
 
-use super::super::mmap::{DataView, TableHeader, TableView};
+use super::super::mmap::{DataView, TableView};
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -20,11 +20,6 @@ const TABLE_MAGIC: u64 = u64::from_le_bytes(*b"SHC3TABL");
 const RECORD_MAGIC: u32 = u32::from_le_bytes(*b"SHC3");
 const MIN_TABLE_SLOTS: usize = 64;
 const MAX_PROBES: usize = 64;
-
-const _: () = assert!(core::mem::offset_of!(TableHeader, magic) == 0);
-const _: () = assert!(core::mem::offset_of!(TableHeader, data_tail) == 8);
-const _: () = assert!(core::mem::offset_of!(TableHeader, count) == 16);
-const _: () = assert!(core::mem::offset_of!(TableHeader, slot_mask) == 24);
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable)]
 #[repr(C)]
@@ -92,8 +87,11 @@ pub(super) enum AppendOutcome {
 }
 
 pub(in crate::runtime::cache) struct Generation {
+    number: u64,
     table: TableView,
     data: DataView,
+    /// 仅写者保留可写数据文件 FD；读者在 `mmap` 后立即关闭 FD。
+    data_file: Option<File>,
 }
 
 impl Generation {
@@ -101,24 +99,80 @@ impl Generation {
         directory.join(format!("{number:016}.{suffix}"))
     }
 
-    /// 读者打开只读视图：映射表与数据文件后立即关闭 FD。
-    pub(super) fn open_readonly(
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub(super) fn into_readonly(mut self) -> Self {
+        self.data_file = None;
+        self
+    }
+
+    pub(super) fn create_fresh(directory: &Path, number: u64, budget: Budget) -> io::Result<Self> {
+        let slots = budget.table_slots();
+        let table_bytes = TableView::required_bytes(slots)?;
+        let table_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(Self::path(directory, number, "table"))?;
+        table_file.set_len(table_bytes as u64)?;
+        let data_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(Self::path(directory, number, "data"))?;
+
+        let table = TableView::map(&table_file, slots, true)?;
+        let header = table.header();
+        header.data_tail.store(0, Ordering::Relaxed);
+        header.count.store(0, Ordering::Relaxed);
+        header
+            .slot_mask
+            .store((slots - 1) as u64, Ordering::Relaxed);
+        header.magic.store(TABLE_MAGIC, Ordering::Release);
+
+        let capacity = usize::try_from(budget.half_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "data capacity overflow"))?;
+        let data = DataView::map_readonly(&data_file, capacity)?;
+        Ok(Self {
+            number,
+            table,
+            data,
+            data_file: Some(data_file),
+        })
+    }
+
+    pub(super) fn open(
         directory: &Path,
         number: u64,
         budget: Budget,
+        writable: bool,
     ) -> io::Result<Option<Self>> {
-        let table_file = match File::open(Self::path(directory, number, "table")) {
+        let table_path = Self::path(directory, number, "table");
+        let data_path = Self::path(directory, number, "data");
+        let table_file = match OpenOptions::new()
+            .read(true)
+            .write(writable)
+            .open(&table_path)
+        {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let data_file = match File::open(Self::path(directory, number, "data")) {
+        let data_file = match OpenOptions::new()
+            .read(true)
+            .write(writable)
+            .open(&data_path)
+        {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let slots = budget.table_slots();
-        let Ok(table) = TableView::map(&table_file, slots, false) else {
+        let Ok(table) = TableView::map(&table_file, slots, writable) else {
             return Ok(None);
         };
         let header = table.header();
@@ -136,37 +190,12 @@ impl Generation {
         let capacity = usize::try_from(budget.half_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "data capacity overflow"))?;
         let data = DataView::map_readonly(&data_file, capacity)?;
-        Ok(Some(Self { table, data }))
-    }
-
-    /// 无需 `mmap` 核对上一代文件是否有效，供写者决定保留边界而免去 144 MiB 映射。
-    pub(super) fn is_valid(directory: &Path, number: u64, budget: Budget) -> io::Result<bool> {
-        let table_file = match File::open(Self::path(directory, number, "table")) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        let data_file = match File::open(Self::path(directory, number, "data")) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-        };
-        let slots = budget.table_slots();
-        let required = TableView::required_bytes(slots)?;
-        if table_file.metadata()?.len() < required as u64 {
-            return Ok(false);
-        }
-        let mut raw = [0u8; 32];
-        if table_file.read_exact_at(&mut raw, 0).is_err() {
-            return Ok(false);
-        }
-        let magic = u64::from_ne_bytes(raw[0..8].try_into().expect("8 bytes"));
-        let published_tail = u64::from_ne_bytes(raw[8..16].try_into().expect("8 bytes"));
-        let slot_mask = u64::from_ne_bytes(raw[24..32].try_into().expect("8 bytes"));
-        if magic != TABLE_MAGIC || slot_mask != (slots - 1) as u64 {
-            return Ok(false);
-        }
-        Ok(published_tail <= data_file.metadata()?.len())
+        Ok(Some(Self {
+            number,
+            table,
+            data,
+            data_file: writable.then_some(data_file),
+        }))
     }
 
     pub(super) fn remove(directory: &Path, number: u64) -> io::Result<()> {
@@ -179,9 +208,12 @@ impl Generation {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn count(&self) -> usize {
         self.table.header().count.load(Ordering::Acquire) as usize
+    }
+
+    fn data_tail(&self) -> u64 {
+        self.table.header().data_tail.load(Ordering::Acquire)
     }
 
     fn read_record(&self, loc: u64) -> Option<(u128, &[u8])> {
@@ -245,109 +277,6 @@ impl Generation {
             visit(stored_key, payload);
         }
     }
-}
-
-/// 写者持有的单代句柄：仅映射可写哈希表并保留数据文件 FD 做 `pwrite`，不映射 128 MiB 数据区。
-pub(super) struct WriteGeneration {
-    number: u64,
-    table: TableView,
-    data_file: File,
-    data_capacity: u64,
-}
-
-impl WriteGeneration {
-    pub(super) fn number(&self) -> u64 {
-        self.number
-    }
-
-    pub(super) fn create_fresh(directory: &Path, number: u64, budget: Budget) -> io::Result<Self> {
-        let capacity = usize::try_from(budget.half_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "data capacity overflow"))?;
-        let slots = budget.table_slots();
-        let table_bytes = TableView::required_bytes(slots)?;
-        let table_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(Generation::path(directory, number, "table"))?;
-        table_file.set_len(table_bytes as u64)?;
-        let data_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(Generation::path(directory, number, "data"))?;
-
-        let table = TableView::map(&table_file, slots, true)?;
-        let header = table.header();
-        header.data_tail.store(0, Ordering::Relaxed);
-        header.count.store(0, Ordering::Relaxed);
-        header
-            .slot_mask
-            .store((slots - 1) as u64, Ordering::Relaxed);
-        header.magic.store(TABLE_MAGIC, Ordering::Release);
-
-        Ok(Self {
-            number,
-            table,
-            data_file,
-            data_capacity: capacity as u64,
-        })
-    }
-
-    pub(super) fn open(directory: &Path, number: u64, budget: Budget) -> io::Result<Option<Self>> {
-        let capacity = usize::try_from(budget.half_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "data capacity overflow"))?;
-        let table_file = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(Generation::path(directory, number, "table"))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let data_file = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(Generation::path(directory, number, "data"))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let slots = budget.table_slots();
-        let Ok(table) = TableView::map(&table_file, slots, true) else {
-            return Ok(None);
-        };
-        let header = table.header();
-        if header.magic.load(Ordering::Acquire) != TABLE_MAGIC
-            || header.slot_mask.load(Ordering::Relaxed) != (slots - 1) as u64
-        {
-            return Ok(None);
-        }
-        let file_len = data_file.metadata()?.len();
-        let published_tail = header.data_tail.load(Ordering::Acquire);
-        if published_tail > file_len {
-            // 数据文件被外部截断时触发新代重建，防止读者越界 SIGBUS。
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            number,
-            table,
-            data_file,
-            data_capacity: capacity as u64,
-        }))
-    }
-
-    fn count(&self) -> usize {
-        self.table.header().count.load(Ordering::Acquire) as usize
-    }
-
-    fn data_tail(&self) -> u64 {
-        self.table.header().data_tail.load(Ordering::Acquire)
-    }
 
     /// 查找空闲槽位；表探测满时返回 `None`；已存在相同精确键返回 `Some(None)`。
     fn find_free_slot(&self, exact_key: u128, fast_key: u64) -> Option<Option<usize>> {
@@ -395,13 +324,20 @@ impl WriteGeneration {
         let new_tail = offset
             .checked_add((HEADER_BYTES + payload.len()) as u64)
             .ok_or_else(|| io::Error::other("data offset overflow"))?;
-        if new_tail > self.data_capacity || self.count() >= budget.half_packages() {
+        if new_tail > budget.half_bytes()
+            || new_tail > self.data.capacity() as u64
+            || self.count() >= budget.half_packages()
+        {
             return Ok(AppendOutcome::GenerationFull);
         }
         let Some(loc) = pack_loc(offset, len) else {
             return Ok(AppendOutcome::GenerationFull);
         };
 
+        let file = self
+            .data_file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("read-only generation cannot append"))?;
         let header = RecordHeader {
             magic: U32::new(RECORD_MAGIC),
             len: U32::new(len),
@@ -410,7 +346,7 @@ impl WriteGeneration {
         let mut record = Vec::with_capacity(HEADER_BYTES + payload.len());
         record.extend_from_slice(header.as_bytes());
         record.extend_from_slice(payload);
-        self.data_file.write_all_at(&record, offset)?;
+        file.write_all_at(&record, offset)?;
 
         // 先发布 data_tail，再发布槽位非原子字段，最后以 key_lo Release 公开给无锁读者。
         let header = self.table.header();

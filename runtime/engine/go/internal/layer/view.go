@@ -408,6 +408,28 @@ func (v *View) Stat(containerPath string) (*StatInfo, error) {
 	}, nil
 }
 
+// CopyDir copies the merged directory at srcPath into destDir if destDir is
+// currently empty, preserving decorfs virtual owners, modes, xattrs and links.
+func (v *View) CopyDir(srcPath, destDir string) error {
+	existing, err := os.ReadDir(destDir)
+	if err != nil {
+		return err
+	}
+	if len(existing) != 0 {
+		return nil
+	}
+	pr, pw := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- v.ExportDirContents(srcPath, pw)
+		_ = pw.Close()
+	}()
+	applyErr := Apply(v.host, destDir, pr)
+	_ = pr.Close()
+	exportErr := <-errCh
+	return errors.Join(applyErr, exportErr)
+}
+
 func splitSegments(p string) []string {
 	raw := strings.Split(p, "/")
 	out := make([]string, 0, len(raw))
@@ -453,4 +475,24 @@ func UnixModeToFileMode(m uint32) os.FileMode {
 		fm |= os.ModeSticky
 	}
 	return fm
+}
+
+func isOverlayXattr(name string) bool {
+	return strings.HasPrefix(name, "trusted.overlay.") || strings.HasPrefix(name, "user.overlay.")
+}
+
+func copyDirectXattrs(src, dst *decorfs.HostFile) error {
+	attrs, err := src.AllXattrs()
+	if err != nil || len(attrs) == 0 {
+		return err
+	}
+	for name, val := range attrs {
+		if isOverlayXattr(name) {
+			continue
+		}
+		if err := dst.SetXattr(name, val, 0); err != nil && !errors.Is(err, unix.EOPNOTSUPP) {
+			return err
+		}
+	}
+	return nil
 }

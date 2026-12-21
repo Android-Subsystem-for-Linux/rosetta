@@ -12,7 +12,6 @@ mod generation;
 
 #[cfg(not(test))]
 use generation::Generation;
-use generation::WriteGeneration;
 pub(super) use generation::{Budget, MAX_PACKAGE};
 #[cfg(test)]
 pub(super) use generation::{Generation, HEADER_BYTES};
@@ -28,30 +27,11 @@ use std::{
 
 const META_MAGIC: u64 = u64::from_le_bytes(*b"SHC3META");
 
-fn meta_path(directory: &Path) -> PathBuf {
-    directory.join("meta")
-}
-
-fn prune_stale_files(directory: &Path, oldest_keep: u64) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        let name = entry?.file_name();
-        let Some((number, suffix)) = name.to_str().and_then(|name| name.split_once('.')) else {
-            continue;
-        };
-        if matches!(suffix, "table" | "data" | "index")
-            && let Ok(gen_num) = number.parse::<u64>()
-            && gen_num < oldest_keep
-        {
-            Generation::remove(directory, gen_num)?;
-        }
-    }
-    Ok(())
-}
-
-/// 一组编译条件的跨进程共享只读 `mmap` 视图（当前代 + 可选上一代）。
+/// 一组编译条件的跨进程共享 `mmap` 存储（当前代 + 可选上一代）。
 pub(super) struct MappedStore {
     directory: PathBuf,
     budget: Budget,
+    writable: bool,
     meta: MetaView,
     meta_id: (u64, u64),
     mapped_gen: u64,
@@ -60,8 +40,12 @@ pub(super) struct MappedStore {
 }
 
 impl MappedStore {
+    fn meta_path(directory: &Path) -> PathBuf {
+        directory.join("meta")
+    }
+
     pub(super) fn meta_stat(directory: &Path) -> Option<(u64, u64)> {
-        let stat = fs::metadata(meta_path(directory)).ok()?;
+        let stat = fs::metadata(Self::meta_path(directory)).ok()?;
         Some((stat.dev(), stat.ino()))
     }
 
@@ -77,7 +61,7 @@ impl MappedStore {
 
     /// 读者同步打开：若目录或 `meta` 尚未初始化返回 `Ok(None)`，绝不扫描历史索引。
     pub(super) fn open_readonly(directory: &Path, budget: Budget) -> io::Result<Option<Self>> {
-        let meta_file = match File::open(meta_path(directory)) {
+        let meta_file = match File::open(Self::meta_path(directory)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -95,24 +79,113 @@ impl MappedStore {
         if current_gen == 0 {
             return Ok(None);
         }
-        let Some(current) = Generation::open_readonly(directory, current_gen, budget)? else {
+        let Some(current) = Generation::open(directory, current_gen, budget, false)? else {
             return Ok(None);
         };
         let previous_gen = current_gen.saturating_sub(1);
         let previous = if previous_gen > 0 {
-            Generation::open_readonly(directory, previous_gen, budget)?
+            Generation::open(directory, previous_gen, budget, false)?
         } else {
             None
         };
         Ok(Some(Self {
             directory: directory.to_path_buf(),
             budget,
+            writable: false,
             meta,
             meta_id,
             mapped_gen: current_gen,
             current,
             previous,
         }))
+    }
+
+    /// 写者在持有目录 `flock` 下打开或初始化存储，并清理遗留旧代文件。
+    pub(super) fn open_writable(directory: &Path, budget: Budget) -> io::Result<Self> {
+        fs::create_dir_all(directory)?;
+        let meta_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(Self::meta_path(directory))?;
+        if meta_file.metadata()?.len() < META_FILE_BYTES as u64 {
+            meta_file.set_len(META_FILE_BYTES as u64)?;
+        }
+        let stat = meta_file.metadata()?;
+        let meta_id = (stat.dev(), stat.ino());
+        let meta = MetaView::map(&meta_file, true)?;
+        let page = meta.page();
+
+        let valid_meta = page.magic.load(Ordering::Acquire) == META_MAGIC;
+        let prev_gen = if valid_meta {
+            let current_gen = page.current_gen.load(Ordering::Acquire);
+            if current_gen != 0
+                && let Some(current) = Generation::open(directory, current_gen, budget, true)?
+            {
+                let previous_gen = current_gen.saturating_sub(1);
+                let previous = if previous_gen > 0 {
+                    Generation::open(directory, previous_gen, budget, false)?
+                } else {
+                    None
+                };
+                let oldest = previous.as_ref().map_or(current_gen, Generation::number);
+                Self::prune_stale_files(directory, oldest)?;
+                return Ok(Self {
+                    directory: directory.to_path_buf(),
+                    budget,
+                    writable: true,
+                    meta,
+                    meta_id,
+                    mapped_gen: current_gen,
+                    current,
+                    previous,
+                });
+            }
+            current_gen
+        } else {
+            0
+        };
+
+        // 全新目录、旧格式残留或当前代打开失败：清理旧文件并单调递增代号，
+        // 避免原地回退到 1 导致已映射旧第 1 代的只读进程永久失步。
+        let next_gen = prev_gen
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("persistent cache generation overflow"))?;
+        Self::prune_stale_files(directory, u64::MAX)?;
+        let current = Generation::create_fresh(directory, next_gen, budget)?;
+        if valid_meta {
+            page.current_gen.store(next_gen, Ordering::Release);
+        } else {
+            page.current_gen.store(next_gen, Ordering::Relaxed);
+            page.magic.store(META_MAGIC, Ordering::Release);
+        }
+        Ok(Self {
+            directory: directory.to_path_buf(),
+            budget,
+            writable: true,
+            meta,
+            meta_id,
+            mapped_gen: next_gen,
+            current,
+            previous: None,
+        })
+    }
+
+    fn prune_stale_files(directory: &Path, oldest_keep: u64) -> io::Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let name = entry?.file_name();
+            let Some((number, suffix)) = name.to_str().and_then(|name| name.split_once('.')) else {
+                continue;
+            };
+            if matches!(suffix, "table" | "data" | "index")
+                && let Ok(gen_num) = number.parse::<u64>()
+                && gen_num < oldest_keep
+            {
+                Generation::remove(directory, gen_num)?;
+            }
+        }
+        Ok(())
     }
 
     /// 零 syscall 检测其他进程是否已完成代际轮换或重建。
@@ -125,12 +198,14 @@ impl MappedStore {
         self.meta_id
     }
 
-    /// 在短写锁下追平最新代际只读映射。
+    /// 在短写锁下追平最新代际映射；不改变读写角色。
     pub(super) fn remap(&mut self) -> io::Result<()> {
         if !self.needs_remap() {
             return Ok(());
         }
-        if let Some(fresh) = Self::open_readonly(&self.directory, self.budget)? {
+        if self.writable {
+            *self = Self::open_writable(&self.directory, self.budget)?;
+        } else if let Some(fresh) = Self::open_readonly(&self.directory, self.budget)? {
             *self = fresh;
         }
         Ok(())
@@ -156,107 +231,11 @@ impl MappedStore {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.current.count() + self.previous.as_ref().map_or(0, Generation::count)
-    }
-}
-
-/// 后台写者专用存储句柄：仅映射 `meta`（4 KiB）与 `current.table`（16 MiB），
-/// 数据追加经 `pwrite` 完成、上一代仅保留代号，省去 272 MiB 冗余 VA 映射。
-pub(super) struct StoreWriter {
-    directory: PathBuf,
-    budget: Budget,
-    meta: MetaView,
-    meta_id: (u64, u64),
-    mapped_gen: u64,
-    current: WriteGeneration,
-    previous_gen: Option<u64>,
-}
-
-impl StoreWriter {
-    /// 写者在持有目录 `flock` 下打开或初始化存储，并清理遗留旧代文件。
-    pub(super) fn open(directory: &Path, budget: Budget) -> io::Result<Self> {
-        fs::create_dir_all(directory)?;
-        let meta_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(meta_path(directory))?;
-        if meta_file.metadata()?.len() < META_FILE_BYTES as u64 {
-            meta_file.set_len(META_FILE_BYTES as u64)?;
-        }
-        let stat = meta_file.metadata()?;
-        let meta_id = (stat.dev(), stat.ino());
-        let meta = MetaView::map(&meta_file, true)?;
-        let page = meta.page();
-
-        let valid_meta = page.magic.load(Ordering::Acquire) == META_MAGIC;
-        let prev_gen = if valid_meta {
-            let current_gen = page.current_gen.load(Ordering::Acquire);
-            if current_gen != 0
-                && let Some(current) = WriteGeneration::open(directory, current_gen, budget)?
-            {
-                let candidate = current_gen.saturating_sub(1);
-                let previous_gen = (candidate > 0
-                    && Generation::is_valid(directory, candidate, budget)?)
-                .then_some(candidate);
-                let oldest = previous_gen.unwrap_or(current_gen);
-                prune_stale_files(directory, oldest)?;
-                return Ok(Self {
-                    directory: directory.to_path_buf(),
-                    budget,
-                    meta,
-                    meta_id,
-                    mapped_gen: current_gen,
-                    current,
-                    previous_gen,
-                });
-            }
-            current_gen
-        } else {
-            0
-        };
-
-        // 全新目录、旧格式残留或当前代打开失败：清理旧文件并单调递增代号，
-        // 避免原地回退到 1 导致已映射旧第 1 代的只读进程永久失步。
-        let next_gen = prev_gen
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("persistent cache generation overflow"))?;
-        prune_stale_files(directory, u64::MAX)?;
-        let current = WriteGeneration::create_fresh(directory, next_gen, budget)?;
-        if valid_meta {
-            page.current_gen.store(next_gen, Ordering::Release);
-        } else {
-            page.current_gen.store(next_gen, Ordering::Relaxed);
-            page.magic.store(META_MAGIC, Ordering::Release);
-        }
-        Ok(Self {
-            directory: directory.to_path_buf(),
-            budget,
-            meta,
-            meta_id,
-            mapped_gen: next_gen,
-            current,
-            previous_gen: None,
-        })
-    }
-
-    #[inline]
-    fn needs_remap(&self) -> bool {
-        self.meta.page().current_gen.load(Ordering::Acquire) != self.mapped_gen
-    }
-
-    pub(super) fn meta_id(&self) -> (u64, u64) {
-        self.meta_id
-    }
-
     /// 写者在持有目录 `flock` 下核对目录是否被重建或轮换，必要时重映射。
     fn sync_writer(&mut self) -> io::Result<()> {
-        let meta_changed = MappedStore::meta_stat(&self.directory) != Some(self.meta_id);
-        if meta_changed || self.needs_remap() {
-            *self = Self::open(&self.directory, self.budget)?;
+        let meta_changed = Self::meta_stat(&self.directory) != Some(self.meta_id);
+        if !self.writable || meta_changed || self.needs_remap() {
+            *self = Self::open_writable(&self.directory, self.budget)?;
         }
         Ok(())
     }
@@ -267,11 +246,12 @@ impl StoreWriter {
             .number()
             .checked_add(1)
             .ok_or_else(|| io::Error::other("persistent cache generation overflow"))?;
-        let fresh = WriteGeneration::create_fresh(&self.directory, next_gen, self.budget)?;
-        let old_previous = self.previous_gen.take();
-        let demoted_gen = self.current.number();
-        self.current = fresh;
-        self.previous_gen = Some(demoted_gen);
+        let fresh = Generation::create_fresh(&self.directory, next_gen, self.budget)?;
+        let old_previous = self.previous.take();
+
+        // 切换为只读句柄（不再向旧代追加），复用已有映射或按只读方式接管。
+        let demoted = std::mem::replace(&mut self.current, fresh).into_readonly();
+        self.previous = Some(demoted);
 
         self.meta
             .page()
@@ -280,7 +260,7 @@ impl StoreWriter {
         self.mapped_gen = next_gen;
 
         if let Some(dropped) = old_previous {
-            Generation::remove(&self.directory, dropped)?;
+            Generation::remove(&self.directory, dropped.number())?;
         }
         Ok(())
     }
@@ -303,5 +283,10 @@ impl StoreWriter {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.current.count() + self.previous.as_ref().map_or(0, Generation::count)
     }
 }

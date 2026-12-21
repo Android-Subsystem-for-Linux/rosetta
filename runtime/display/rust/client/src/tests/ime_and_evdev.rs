@@ -818,23 +818,3 @@ fn ime_batch_cancels_stale_sentinel_reset_when_fresh_text_arrives() {
     );
     assert!(needs_reset_empty);
 }
-
-#[test]
-fn session_token_guard_ignores_stale_instance_release_after_recreation() {
-    let guard = crate::types::SessionTokenGuard::new();
-    let old_token = guard.claim();
-    assert!(guard.is_active(old_token));
-
-    // Activity recreated: new instance claims a newer generation token before old onDestroy runs.
-    let new_token = guard.claim();
-    assert!(!guard.is_active(old_token));
-    assert!(guard.is_active(new_token));
-
-    // Old instance teardown must be a no-op and keep new instance active.
-    assert!(!guard.release_if_active(old_token));
-    assert!(guard.is_active(new_token));
-
-    // New instance teardown releases cleanly.
-    assert!(guard.release_if_active(new_token));
-    assert!(!guard.is_active(new_token));
-}

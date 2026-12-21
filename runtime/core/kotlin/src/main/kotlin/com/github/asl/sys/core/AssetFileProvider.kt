@@ -195,7 +195,9 @@ class AssetFileProvider : ContentProvider() {
         val root = File(appContext.cacheDir, STAGING)
         val apkTag = apkFingerprint()
         val directory = File(root, apkTag)
-        ensureDirectory(directory)
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+            throw ErrnoException("mkdirs $directory", OsConstants.EIO)
+        }
         val target = File(directory, "${sha256Hex(name)}.asset")
         val expectedLength = appContext.assets.openFd(name).use { it.length }
         if (!target.isFile || target.length() != expectedLength) {
@@ -344,12 +346,6 @@ class AssetFileProvider : ContentProvider() {
                 checkNotNull(provider.openFile(target, "r")) {
                     "AssetFileProvider returned null FD for $name"
                 }
-            }
-        }
-
-        internal fun ensureDirectory(directory: File) {
-            if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
-                throw ErrnoException("mkdirs $directory", OsConstants.EIO)
             }
         }
 

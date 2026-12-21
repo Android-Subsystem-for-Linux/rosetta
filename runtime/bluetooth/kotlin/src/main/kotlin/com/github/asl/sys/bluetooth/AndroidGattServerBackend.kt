@@ -368,7 +368,7 @@ internal class AndroidGattServerBackend(
          */
         fun deriveCharPermissions(properties: Int, bluezPermissions: Int): Int {
             if (bluezPermissions != 0) {
-                return translateBluezCharPermissions(bluezPermissions)
+                return translateBluezPermissions(bluezPermissions)
             }
             var perms = 0
             if (properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) {
@@ -383,39 +383,16 @@ internal class AndroidGattServerBackend(
             return perms
         }
 
-        fun deriveDescPermissions(bluezPermissions: Int): Int {
-            if (bluezPermissions == 0) return DEFAULT_DESC_PERMS
-            var perms = 0
-            perms = perms or when {
-                bluezPermissions and (BT_ATT_PERM_READ_AUTHEN or BT_ATT_PERM_READ_SECURE) != 0 ->
-                    BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED_MITM
-
-                bluezPermissions and BT_ATT_PERM_READ_ENCRYPT != 0 ->
-                    BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED
-
-                bluezPermissions and BT_ATT_PERM_READ != 0 ->
-                    BluetoothGattDescriptor.PERMISSION_READ
-
-                else -> 0
-            }
-            perms = perms or when {
-                bluezPermissions and (BT_ATT_PERM_WRITE_AUTHEN or BT_ATT_PERM_WRITE_SECURE) != 0 ->
-                    BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED_MITM
-
-                bluezPermissions and BT_ATT_PERM_WRITE_ENCRYPT != 0 ->
-                    BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
-
-                bluezPermissions and BT_ATT_PERM_WRITE != 0 ->
-                    BluetoothGattDescriptor.PERMISSION_WRITE
-
-                else -> 0
-            }
-            return perms
+        fun deriveDescPermissions(bluezPermissions: Int): Int = if (bluezPermissions == 0) {
+            DEFAULT_DESC_PERMS
+        } else {
+            translateBluezPermissions(bluezPermissions)
         }
 
-        private fun translateBluezCharPermissions(bluezPermissions: Int): Int {
-            var perms = 0
-            perms = perms or when {
+        // Android `BluetoothGattCharacteristic.PERMISSION_*` and `BluetoothGattDescriptor.PERMISSION_*`
+        // share identical bitmask values for read/write/encrypted/MITM permissions.
+        private fun translateBluezPermissions(bluezPermissions: Int): Int {
+            val read = when {
                 bluezPermissions and (BT_ATT_PERM_READ_AUTHEN or BT_ATT_PERM_READ_SECURE) != 0 ->
                     BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM
 
@@ -427,7 +404,7 @@ internal class AndroidGattServerBackend(
 
                 else -> 0
             }
-            perms = perms or when {
+            val write = when {
                 bluezPermissions and (BT_ATT_PERM_WRITE_AUTHEN or BT_ATT_PERM_WRITE_SECURE) != 0 ->
                     BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM
 
@@ -439,7 +416,7 @@ internal class AndroidGattServerBackend(
 
                 else -> 0
             }
-            return perms
+            return read or write
         }
     }
 }

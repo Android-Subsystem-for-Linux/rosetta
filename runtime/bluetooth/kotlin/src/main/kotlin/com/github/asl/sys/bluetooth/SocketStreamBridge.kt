@@ -10,8 +10,6 @@ import com.github.asl.sys.bluetooth.bindings.NativeStreamHandleInterface
 import com.github.asl.sys.bluetooth.bindings.NativeStreamReady
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -27,54 +25,27 @@ import kotlinx.coroutines.withContext
  * on API 29+) directly to first-class UniFFI [NativeStreamHandleInterface] relays, keeping all
  * raw Unix FD ownership strictly inside Rust.
  */
-internal class SocketStreamBridge(private val transport: Transport) {
-    constructor(
-        context: Context,
-        adapterProvider: () -> BluetoothAdapter?,
-    ) : this(AndroidTransport(context, adapterProvider))
-
-    internal interface StreamChannel : Closeable {
-        val peerAddress: String
-        val peerAddressType: UByte
-        val maxReceivePacketSize: Int
-        val inputStream: InputStream
-        val outputStream: OutputStream
-
-        fun connect()
-    }
-
-    internal interface ServerChannel : Closeable {
-        val psm: Int
-
-        fun accept(): StreamChannel
-    }
-
-    internal interface Transport {
-        fun createClientChannel(
-            transport: UByte,
-            address: String,
-            uuid: String,
-            psm: UInt,
-            secure: Boolean,
-        ): StreamChannel
-
-        fun openServerChannel(
-            transport: UByte,
-            uuid: String,
-            serviceName: String,
-            secure: Boolean,
-        ): ServerChannel
-    }
-
+internal class SocketStreamBridge(
+    private val context: Context,
+    private val adapterProvider: () -> BluetoothAdapter?,
+) {
     private class InFlightOpen(val sessionId: String) {
         var cancelled: Boolean = false
     }
 
-    private data class ListenerEntry(val sessionId: String, val server: ServerChannel)
+    private data class ListenerEntry(val sessionId: String, val server: BluetoothServerSocket)
 
-    private data class PendingSocket(val sessionId: String, val socket: StreamChannel)
+    private data class PendingSocket(
+        val sessionId: String,
+        val socket: BluetoothSocket,
+        val isLe: Boolean,
+    )
 
-    private class ActiveSocket(val sessionId: String, val socket: StreamChannel)
+    private class ActiveSocket(
+        val sessionId: String,
+        val socket: BluetoothSocket,
+        val isLe: Boolean,
+    )
 
     private val stateLock = Any()
     private var closed = false
@@ -84,6 +55,7 @@ internal class SocketStreamBridge(private val transport: Transport) {
     private val pendingAccepted = HashMap<ULong, PendingSocket>()
     private val activeSockets = HashSet<ActiveSocket>()
 
+    @SuppressLint("MissingPermission") // Checked in createClientSocket.
     suspend fun openStream(
         sessionId: String,
         transport: UByte,
@@ -95,15 +67,10 @@ internal class SocketStreamBridge(private val transport: Transport) {
         scope: CoroutineScope,
     ): NativeStreamReady {
         val token = beginInFlightOpen(sessionId)
+        val isLe = transport == TRANSPORT_L2CAP_LE
         val socket = try {
             withContext(Dispatchers.IO) {
-                this@SocketStreamBridge.transport.createClientChannel(
-                    transport = transport,
-                    address = address,
-                    uuid = uuid,
-                    psm = psm,
-                    secure = secure,
-                )
+                createClientSocket(isLe, address, uuid, psm, secure)
             }
         } catch (error: Throwable) {
             finishInFlightOpen(token)
@@ -113,7 +80,7 @@ internal class SocketStreamBridge(private val transport: Transport) {
 
         // Register the unconnected socket under `stateLock` BEFORE blocking in `connect()` so
         // `releaseSession()` or `close()` immediately aborts `connect()` and never leaks it.
-        val entry = ActiveSocket(sessionId, socket)
+        val entry = ActiveSocket(sessionId, socket, isLe)
         val registered = synchronized(stateLock) {
             inFlightOpens.remove(token)
             if (closed || token.cancelled) {
@@ -166,14 +133,10 @@ internal class SocketStreamBridge(private val transport: Transport) {
         ) -> Unit,
     ): UInt {
         val token = beginInFlightOpen(sessionId)
+        val isLe = transport == TRANSPORT_L2CAP_LE
         val server = try {
             withContext(Dispatchers.IO) {
-                this@SocketStreamBridge.transport.openServerChannel(
-                    transport = transport,
-                    uuid = uuid,
-                    serviceName = serviceName,
-                    secure = secure,
-                )
+                openServerSocket(isLe, uuid, serviceName, secure)
             }
         } catch (error: Throwable) {
             finishInFlightOpen(token)
@@ -195,7 +158,7 @@ internal class SocketStreamBridge(private val transport: Transport) {
             throw IOException("Session $sessionId released before listener start")
         }
 
-        val assignedPsm = if (transport == TRANSPORT_L2CAP_LE) server.psm.coerceAtLeast(0) else 0
+        val assignedPsm = if (isLe) server.psm.coerceAtLeast(0) else 0
         scope.launch(Dispatchers.IO) {
             try {
                 while (true) {
@@ -209,7 +172,7 @@ internal class SocketStreamBridge(private val transport: Transport) {
                         if (closed || activeListeners[listenerId] !== entry) {
                             false
                         } else {
-                            pendingAccepted[incomingId] = PendingSocket(sessionId, accepted)
+                            pendingAccepted[incomingId] = PendingSocket(sessionId, accepted, isLe)
                             true
                         }
                     }
@@ -222,8 +185,8 @@ internal class SocketStreamBridge(private val transport: Transport) {
                         onIncoming(
                             listenerId,
                             incomingId,
-                            accepted.peerAddress,
-                            accepted.peerAddressType,
+                            accepted.remoteDevice.address.uppercase(Locale.US),
+                            peerAddressType(accepted, isLe),
                             mtu.toUInt(),
                         )
                     } catch (error: Throwable) {
@@ -279,7 +242,7 @@ internal class SocketStreamBridge(private val transport: Transport) {
                 stream.closeStream()
                 error("Session mismatch or closed on incoming stream $incomingId")
             }
-            ActiveSocket(sessionId, pending.socket).also { activeSockets.add(it) }
+            ActiveSocket(sessionId, pending.socket, pending.isLe).also { activeSockets.add(it) }
         }
         startStreamPump(entry, stream, scope)
     }
@@ -335,12 +298,6 @@ internal class SocketStreamBridge(private val transport: Transport) {
         toClose.forEach { closeQuietly(it) }
     }
 
-    internal fun activeSocketCount(): Int = synchronized(stateLock) { activeSockets.size }
-
-    internal fun pendingSocketCount(): Int = synchronized(stateLock) { pendingAccepted.size }
-
-    internal fun activeListenerCount(): Int = synchronized(stateLock) { activeListeners.size }
-
     private fun beginInFlightOpen(sessionId: String): InFlightOpen = synchronized(stateLock) {
         if (closed) throw IOException("SocketStreamBridge closed")
         InFlightOpen(sessionId).also { inFlightOpens.add(it) }
@@ -365,8 +322,8 @@ internal class SocketStreamBridge(private val transport: Transport) {
         val mtu = socket.maxReceivePacketSize.takeIf { it > 0 } ?: DEFAULT_L2CAP_MTU
         val ready = NativeStreamReady(
             mtu = mtu.toUInt(),
-            peerAddress = socket.peerAddress,
-            peerAddressType = socket.peerAddressType,
+            peerAddress = socket.remoteDevice.address.uppercase(Locale.US),
+            peerAddressType = peerAddressType(socket, entry.isLe),
         )
 
         val readerJob = scope.launch(Dispatchers.IO) {
@@ -409,125 +366,75 @@ internal class SocketStreamBridge(private val transport: Transport) {
         return ready
     }
 
+    @SuppressLint("MissingPermission") // Checked via requireConnectPermission.
+    private fun createClientSocket(
+        isLe: Boolean,
+        address: String,
+        uuid: String,
+        psm: UInt,
+        secure: Boolean,
+    ): BluetoothSocket {
+        requireConnectPermission()
+        val device = requireAdapter().getRemoteDevice(address.uppercase(Locale.US))
+        return if (isLe) {
+            if (secure) {
+                device.createL2capChannel(psm.toInt())
+            } else {
+                device.createInsecureL2capChannel(psm.toInt())
+            }
+        } else {
+            val parsedUuid = UUID.fromString(uuid.ifBlank { SPP_UUID })
+            if (secure) {
+                device.createRfcommSocketToServiceRecord(parsedUuid)
+            } else {
+                device.createInsecureRfcommSocketToServiceRecord(parsedUuid)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission") // Checked via requireConnectPermission.
+    private fun openServerSocket(
+        isLe: Boolean,
+        uuid: String,
+        serviceName: String,
+        secure: Boolean,
+    ): BluetoothServerSocket {
+        requireConnectPermission()
+        val adapter = requireAdapter()
+        return if (isLe) {
+            if (secure) {
+                adapter.listenUsingL2capChannel()
+            } else {
+                adapter.listenUsingInsecureL2capChannel()
+            }
+        } else {
+            val parsedUuid = UUID.fromString(uuid.ifBlank { SPP_UUID })
+            val name = serviceName.ifBlank { "ASL Serial" }
+            if (secure) {
+                adapter.listenUsingRfcommWithServiceRecord(name, parsedUuid)
+            } else {
+                adapter.listenUsingInsecureRfcommWithServiceRecord(name, parsedUuid)
+            }
+        }
+    }
+
+    private fun peerAddressType(socket: BluetoothSocket, isLe: Boolean): UByte = if (isLe) {
+        AdapterMonitor.resolveAddressType(socket.remoteDevice)
+    } else {
+        AdapterMonitor.ADDR_TYPE_BREDR
+    }
+
+    private fun requireConnectPermission() {
+        check(BluetoothPermissions.hasConnectPermission(context)) {
+            "BLUETOOTH_CONNECT not granted"
+        }
+    }
+
+    private fun requireAdapter(): BluetoothAdapter =
+        checkNotNull(adapterProvider()) { "BluetoothAdapter unavailable" }
+
     private fun closeQuietly(resource: Closeable?) {
         runCatching { resource?.close() }.onFailure {}
-    }
-
-    private class AndroidStreamChannel(
-        private val socket: BluetoothSocket,
-        private val isLeTransport: Boolean,
-    ) : StreamChannel {
-        override val peerAddress: String
-            get() = socket.remoteDevice.address.uppercase(Locale.US)
-
-        override val peerAddressType: UByte
-            get() = if (isLeTransport) {
-                AdapterMonitor.resolveAddressType(socket.remoteDevice)
-            } else {
-                AdapterMonitor.ADDR_TYPE_BREDR
-            }
-
-        override val maxReceivePacketSize: Int
-            get() = socket.maxReceivePacketSize
-
-        override val inputStream: InputStream
-            get() = socket.inputStream
-
-        override val outputStream: OutputStream
-            get() = socket.outputStream
-
-        @SuppressLint("MissingPermission") // Caller verified BLUETOOTH_CONNECT.
-        override fun connect() {
-            socket.connect()
-        }
-
-        override fun close() {
-            socket.close()
-        }
-    }
-
-    private class AndroidServerChannel(
-        private val server: BluetoothServerSocket,
-        private val isLeTransport: Boolean,
-    ) : ServerChannel {
-        override val psm: Int
-            get() = server.psm
-
-        override fun accept(): StreamChannel = AndroidStreamChannel(server.accept(), isLeTransport)
-
-        override fun close() {
-            server.close()
-        }
-    }
-
-    private class AndroidTransport(
-        private val context: Context,
-        private val adapterProvider: () -> BluetoothAdapter?,
-    ) : Transport {
-        @SuppressLint("MissingPermission") // Checked via requireConnectPermission.
-        override fun createClientChannel(
-            transport: UByte,
-            address: String,
-            uuid: String,
-            psm: UInt,
-            secure: Boolean,
-        ): StreamChannel {
-            requireConnectPermission()
-            val device = requireAdapter().getRemoteDevice(address.uppercase(Locale.US))
-            val isLe = transport == TRANSPORT_L2CAP_LE
-            val socket = if (isLe) {
-                if (secure) {
-                    device.createL2capChannel(psm.toInt())
-                } else {
-                    device.createInsecureL2capChannel(psm.toInt())
-                }
-            } else {
-                val parsedUuid = UUID.fromString(uuid.ifBlank { SPP_UUID })
-                if (secure) {
-                    device.createRfcommSocketToServiceRecord(parsedUuid)
-                } else {
-                    device.createInsecureRfcommSocketToServiceRecord(parsedUuid)
-                }
-            }
-            return AndroidStreamChannel(socket, isLe)
-        }
-
-        @SuppressLint("MissingPermission") // Checked via requireConnectPermission.
-        override fun openServerChannel(
-            transport: UByte,
-            uuid: String,
-            serviceName: String,
-            secure: Boolean,
-        ): ServerChannel {
-            requireConnectPermission()
-            val adapter = requireAdapter()
-            val isLe = transport == TRANSPORT_L2CAP_LE
-            val server = if (isLe) {
-                if (secure) {
-                    adapter.listenUsingL2capChannel()
-                } else {
-                    adapter.listenUsingInsecureL2capChannel()
-                }
-            } else {
-                val parsedUuid = UUID.fromString(uuid.ifBlank { SPP_UUID })
-                val name = serviceName.ifBlank { "ASL Serial" }
-                if (secure) {
-                    adapter.listenUsingRfcommWithServiceRecord(name, parsedUuid)
-                } else {
-                    adapter.listenUsingInsecureRfcommWithServiceRecord(name, parsedUuid)
-                }
-            }
-            return AndroidServerChannel(server, isLe)
-        }
-
-        private fun requireConnectPermission() {
-            check(BluetoothPermissions.hasConnectPermission(context)) {
-                "BLUETOOTH_CONNECT not granted"
-            }
-        }
-
-        private fun requireAdapter(): BluetoothAdapter =
-            checkNotNull(adapterProvider()) { "BluetoothAdapter unavailable" }
     }
 
     private companion object {

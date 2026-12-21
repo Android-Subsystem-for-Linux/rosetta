@@ -59,17 +59,11 @@ kt_jvm_library(
     ],
 )
 
-[
-    java_test(
-        name = test_name,
-        test_class = "com.github.asl.sys.engine." + cls,
-        runtime_deps = [":unit_tests_lib"],
-    )
-    for test_name, cls in [
-        ("engine_container_host_test", "EngineContainerHostTest"),
-        ("engine_trade_test", "EngineTradeTest"),
-    ]
-]
+java_test(
+    name = "engine_container_host_test",
+    test_class = "com.github.asl.sys.engine.EngineContainerHostTest",
+    runtime_deps = [":unit_tests_lib"],
+)
 
 ktlint_test(
     name = "test_ktlint_test",

@@ -54,7 +54,7 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
     let shifted = 0x90_0000u64;
     let delta = shifted - origin;
     let layout = Layout {
-        bindings: [
+        bindings: vec![
             Binding {
                 register: Register::Gpr(30),
                 location: Location::GuestPc(origin + 0x14),
@@ -63,9 +63,8 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
                 register: Register::Gpr(0),
                 location: Location::Constant(0xdead_beef),
             },
-        ]
-        .into(),
-        tls: [(Tls::Fs, Location::GuestPc(origin - 0x40))].into(),
+        ],
+        tls: vec![(Tls::Fs, Location::GuestPc(origin - 0x40))],
         saved_vectors: 0b101,
         complete_binary: Some(Box::new(BinaryCompletion {
             kind: Binary::Add,
@@ -177,11 +176,10 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
 
     // 编码侧相对偏移超出 i64 范围同样对称报错。
     let overflow_layout = Layout {
-        bindings: [Binding {
+        bindings: vec![Binding {
             register: Register::Gpr(0),
             location: Location::GuestPc(u64::MAX),
-        }]
-        .into(),
+        }],
         ..Layout::default()
     };
     let single_point = [StatePoint {

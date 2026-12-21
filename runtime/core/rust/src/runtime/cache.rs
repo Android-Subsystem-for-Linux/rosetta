@@ -259,14 +259,12 @@ impl Cache {
 
     /// `Block::scan` 前置快速查询：先在短 `reader` 读锁内探测并拷贝匹配 `fast_key` 的
     /// 候选压缩载荷，释放 `reader` 锁后再解码并调用 `read_segments` 校验 128 位精确键，
-    /// 避免 `reader` 与 `AddressSpace` 形成嵌套锁序；满前缀未命中时惰性求值短块前缀键
-    /// `fallback_fast_key` 并再探测一次，使 `< 16 B` 短块同样命中预扫描快路径。
+    /// 避免 `reader` 与 `AddressSpace` 形成嵌套锁序。
     pub(super) fn candidate_fast(
         &self,
         isa: Isa,
         entry: u64,
         fast_key: u64,
-        fallback_fast_key: impl FnOnce() -> Option<u64>,
         mut read_segments: impl FnMut(&[(i64, u32)]) -> Option<Source>,
     ) -> Option<MaterializedPackage> {
         let active = self.active.as_ref()?;
@@ -274,27 +272,12 @@ impl Cache {
             Self::note_hit(active);
             return Some(hit);
         }
-        let fallback = fallback_fast_key().filter(|&key| key != fast_key);
-        if let Some(key) = fallback
-            && let Some(hit) = Self::probe_fast_once(active, isa, entry, key, &mut read_segments)
+        if Self::note_miss(active)
+            && let Some(hit) =
+                Self::probe_fast_once(active, isa, entry, fast_key, &mut read_segments)
         {
             Self::note_hit(active);
             return Some(hit);
-        }
-        if Self::note_miss(active) {
-            if let Some(hit) =
-                Self::probe_fast_once(active, isa, entry, fast_key, &mut read_segments)
-            {
-                Self::note_hit(active);
-                return Some(hit);
-            }
-            if let Some(key) = fallback
-                && let Some(hit) =
-                    Self::probe_fast_once(active, isa, entry, key, &mut read_segments)
-            {
-                Self::note_hit(active);
-                return Some(hit);
-            }
         }
         None
     }

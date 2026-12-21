@@ -254,6 +254,8 @@ func (s *stateFile) l2sConverting() uint32 { return s.load32(stateOffL2SConverti
 
 func (s *stateFile) setL2SConverting(value uint32) { s.store32(stateOffL2SConverting, value) }
 
+func (s *stateFile) l2sConvertSeq() uint32 { return s.load32(stateOffL2SConvertSeq) }
+
 func (s *stateFile) bumpL2SConvertSeq() { s.add32(stateOffL2SConvertSeq, 1) }
 
 func (s *stateFile) renameEpoch() uint32 { return s.load32(stateOffRenameEpoch) }

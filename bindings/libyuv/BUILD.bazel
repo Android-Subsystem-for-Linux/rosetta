@@ -25,7 +25,6 @@ android_elf_audit(
     required_exports = [
         "ARGBToABGR",
         "Android420ToI420",
-        "Android420ToI420Rotate",
         "I420Copy",
         "I420Mirror",
         "I420Rotate",
@@ -34,7 +33,6 @@ android_elf_audit(
         "I420ToYUY2",
         "MergeUVPlane",
         "NV12Copy",
-        "NV12Mirror",
         "NV12ToNV21",
     ],
     target_compatible_with = _ANDROID_ARM64,

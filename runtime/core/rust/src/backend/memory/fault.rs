@@ -3,7 +3,7 @@
 use super::{CompileError, Compiler, MemoryOperand};
 use crate::{
     ir::*,
-    recovery::{Binding, Bindings, Location},
+    recovery::{Binding, Location},
     source::Isa,
 };
 
@@ -13,9 +13,9 @@ impl Compiler {
         destinations: &[Register],
         address: MemoryAddress,
         operand: &MemoryOperand,
-    ) -> Result<Bindings, CompileError> {
+    ) -> Result<Vec<Binding>, CompileError> {
         if self.isa != Isa::A64 {
-            return Ok(Bindings::new());
+            return Ok(Vec::new());
         }
         let (base, index) = match address {
             MemoryAddress::Offset(address) => (
@@ -27,7 +27,7 @@ impl Compiler {
             ),
             MemoryAddress::Indexed { base, .. } => (Some(base), None),
         };
-        let mut bindings = Bindings::new();
+        let mut bindings = Vec::new();
         for register in destinations.iter().copied() {
             let Some(hardware) = self.hardware_register(register) else {
                 continue; // 未驻留保留寄存器与向量 lane 经 x17 中转，原值仍在 Frame/lane。

@@ -130,95 +130,6 @@ fn validate_i420_dst(dst: &I420PlanesMut<'_>, label: &str) -> Result<(), String>
     validate_slice_plane(dst.v.len(), dst.stride_v, uv_w, uv_h, label)
 }
 
-/// Returns whether `libyuv::Android420ToI420Rotate` natively supports non-zero rotation for
-/// `(u, v)` (planar I420 or interleaved semi-planar NV12/NV21).
-pub(crate) fn supports_fused_android_rotate(u: YuvPlane, v: YuvPlane) -> bool {
-    if u.pixel_stride == 1 && v.pixel_stride == 1 {
-        return true;
-    }
-    u.pixel_stride == 2
-        && v.pixel_stride == 2
-        && u.row_stride == v.row_stride
-        && (u.ptr.wrapping_add(1) == v.ptr || v.ptr.wrapping_add(1) == u.ptr)
-}
-
-/// Converts cropped Android `YUV_420_888` planes directly into rotated (and optionally vertically
-/// flipped) planar I420 in a single pass via `libyuv::Android420ToI420Rotate`.
-///
-/// For `mode != RotationMode::Rotate0`, `supports_fused_android_rotate(u, v)` must be true.
-pub(crate) unsafe fn android420_to_i420_rotate(
-    y: YuvPlane,
-    u: YuvPlane,
-    v: YuvPlane,
-    crop: CropRect,
-    mode: RotationMode,
-    flip_vertical: bool,
-    dst: &mut I420PlanesMut<'_>,
-) -> Result<(), String> {
-    let (exp_w, exp_h) = mode.rotated_dims(crop.width, crop.height);
-    if dst.width != exp_w || dst.height != exp_h {
-        return Err(format!(
-            "Android420ToI420Rotate({mode:?}) expected dst {exp_w}x{exp_h}, got {}x{}",
-            dst.width, dst.height
-        ));
-    }
-    if y.pixel_stride != 1 {
-        return Err(format!("unsupported Y pixel stride {}", y.pixel_stride));
-    }
-    if u.pixel_stride == 0 || u.pixel_stride != v.pixel_stride {
-        return Err(format!(
-            "mismatched UV pixel strides u={} v={}",
-            u.pixel_stride, v.pixel_stride
-        ));
-    }
-    validate_i420_dst(dst, "Android420ToI420Rotate dst")?;
-
-    let uv_w = crop.width.div_ceil(2);
-    let uv_h = crop.height.div_ceil(2);
-    let y_off = plane_bounds(y, crop.x, crop.y, crop.width, crop.height, "Y")?;
-    let u_off = plane_bounds(u, crop.x / 2, crop.y / 2, uv_w, uv_h, "U")?;
-    let v_off = plane_bounds(v, crop.x / 2, crop.y / 2, uv_w, uv_h, "V")?;
-
-    let height_pos = to_c_int(crop.height, "height")?;
-    let signed_height = if flip_vertical {
-        height_pos
-            .checked_neg()
-            .ok_or_else(|| format!("libyuv height={height_pos} negation overflow"))?
-    } else {
-        height_pos
-    };
-
-    // SAFETY: Offsets and plane lengths were validated above; caller upholds pointer validity.
-    let (src_y, src_u, src_v) = unsafe { (y.ptr.add(y_off), u.ptr.add(u_off), v.ptr.add(v_off)) };
-    // SAFETY: Source and rotated destination planes and strides were validated above.
-    let rc = unsafe {
-        sys::Android420ToI420Rotate(
-            src_y,
-            to_c_int(y.row_stride, "y_row_stride")?,
-            src_u,
-            to_c_int(u.row_stride, "u_row_stride")?,
-            src_v,
-            to_c_int(v.row_stride, "v_row_stride")?,
-            to_c_int(u.pixel_stride, "uv_pixel_stride")?,
-            dst.y.as_mut_ptr(),
-            to_c_int(dst.stride_y, "dst_stride_y")?,
-            dst.u.as_mut_ptr(),
-            to_c_int(dst.stride_u, "dst_stride_u")?,
-            dst.v.as_mut_ptr(),
-            to_c_int(dst.stride_v, "dst_stride_v")?,
-            to_c_int(crop.width, "width")?,
-            signed_height,
-            mode.to_sys(),
-        )
-    };
-    if rc != 0 {
-        return Err(format!(
-            "libyuv::Android420ToI420Rotate({mode:?}) failed (rc={rc})"
-        ));
-    }
-    Ok(())
-}
-
 /// Converts cropped Android `YUV_420_888` planes (`Y`, `U`, `V` with planar I420, semi-planar
 /// NV12/NV21 including Android's `uv_size - 1` trailing-byte omission, or arbitrary chroma pixel
 /// stride) into planar I420.
@@ -236,8 +147,55 @@ pub unsafe fn android420_to_i420(
     crop: CropRect,
     dst: &mut I420PlanesMut<'_>,
 ) -> Result<(), String> {
-    // SAFETY: Caller upholds all source-plane validity and non-overlap preconditions.
-    unsafe { android420_to_i420_rotate(y, u, v, crop, RotationMode::Rotate0, false, dst) }
+    if crop.width != dst.width || crop.height != dst.height {
+        return Err(format!(
+            "Android420ToI420 crop {}x{} != dst {}x{}",
+            crop.width, crop.height, dst.width, dst.height
+        ));
+    }
+    if y.pixel_stride != 1 {
+        return Err(format!("unsupported Y pixel stride {}", y.pixel_stride));
+    }
+    if u.pixel_stride == 0 || u.pixel_stride != v.pixel_stride {
+        return Err(format!(
+            "mismatched UV pixel strides u={} v={}",
+            u.pixel_stride, v.pixel_stride
+        ));
+    }
+    validate_i420_dst(dst, "Android420ToI420 dst")?;
+
+    let uv_w = crop.width.div_ceil(2);
+    let uv_h = crop.height.div_ceil(2);
+    let y_off = plane_bounds(y, crop.x, crop.y, crop.width, crop.height, "Y")?;
+    let u_off = plane_bounds(u, crop.x / 2, crop.y / 2, uv_w, uv_h, "U")?;
+    let v_off = plane_bounds(v, crop.x / 2, crop.y / 2, uv_w, uv_h, "V")?;
+
+    // SAFETY: Offsets and plane lengths were validated above; caller upholds pointer validity.
+    let (src_y, src_u, src_v) = unsafe { (y.ptr.add(y_off), u.ptr.add(u_off), v.ptr.add(v_off)) };
+    // SAFETY: Source and destination planes and strides were validated above.
+    let rc = unsafe {
+        sys::Android420ToI420(
+            src_y,
+            to_c_int(y.row_stride, "y_row_stride")?,
+            src_u,
+            to_c_int(u.row_stride, "u_row_stride")?,
+            src_v,
+            to_c_int(v.row_stride, "v_row_stride")?,
+            to_c_int(u.pixel_stride, "uv_pixel_stride")?,
+            dst.y.as_mut_ptr(),
+            to_c_int(dst.stride_y, "dst_stride_y")?,
+            dst.u.as_mut_ptr(),
+            to_c_int(dst.stride_u, "dst_stride_u")?,
+            dst.v.as_mut_ptr(),
+            to_c_int(dst.stride_v, "dst_stride_v")?,
+            to_c_int(crop.width, "width")?,
+            to_c_int(crop.height, "height")?,
+        )
+    };
+    if rc != 0 {
+        return Err(format!("libyuv::Android420ToI420 failed (rc={rc})"));
+    }
+    Ok(())
 }
 
 /// Copies planar I420 planes using `libyuv::I420Copy`.
@@ -383,31 +341,6 @@ pub fn i420_mirror(src: &I420Planes<'_>, dst: &mut I420PlanesMut<'_>) -> Result<
     };
     if rc != 0 {
         return Err(format!("libyuv::I420Mirror failed (rc={rc})"));
-    }
-    Ok(())
-}
-
-/// Mirrors planar I420 horizontally in place using `libyuv::I420Mirror` (`MirrorPlane` explicitly
-/// dispatches `MirrorPlaneBytesInPlace` when `src == dst` and strides match).
-pub(crate) fn i420_mirror_in_place(buf: &mut I420PlanesMut<'_>) -> Result<(), String> {
-    validate_i420_dst(buf, "I420Mirror in-place")?;
-    let sy = to_c_int(buf.stride_y, "stride_y")?;
-    let su = to_c_int(buf.stride_u, "stride_u")?;
-    let sv = to_c_int(buf.stride_v, "stride_v")?;
-    let w = to_c_int(buf.width, "width")?;
-    let h = to_c_int(buf.height, "height")?;
-    let y_ptr = buf.y.as_mut_ptr();
-    let u_ptr = buf.u.as_mut_ptr();
-    let v_ptr = buf.v.as_mut_ptr();
-    // SAFETY: `buf` planes were bounds-checked above; `libyuv::I420Mirror` -> `MirrorPlane`
-    // explicitly handles in-place mirroring when `src == dst` with identical strides.
-    let rc = unsafe {
-        sys::I420Mirror(
-            y_ptr, sy, u_ptr, su, v_ptr, sv, y_ptr, sy, u_ptr, su, v_ptr, sv, w, h,
-        )
-    };
-    if rc != 0 {
-        return Err(format!("libyuv::I420Mirror(in-place) failed (rc={rc})"));
     }
     Ok(())
 }
