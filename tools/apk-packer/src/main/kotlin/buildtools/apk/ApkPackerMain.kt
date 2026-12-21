@@ -49,7 +49,7 @@ object ApkPackerMain {
         val replaceDex = cfg.dexZip != null
 
         ingestBaseApk(cfg.baseApk, replaceDex, cfg.abiFilters, entries, services)
-        cfg.dexZip?.let { ingestDexZip(it, entries) }
+        cfg.dexZip?.let { ApkZipSupport.ingestDexZip(it, entries) }
         mergeServices(cfg.resourceJars, services, entries)
         ApkZipSupport.ingestAssets(
             cfg.storedAssets,
@@ -132,17 +132,6 @@ object ApkPackerMain {
                     name.endsWith(".so") ||
                     ze.method == ZipEntry.STORED
                 entries[name] = EntryData(data, stored)
-            }
-        }
-    }
-
-    private fun ingestDexZip(dexZip: Path, entries: TreeMap<String, EntryData>) {
-        ZipFile(dexZip.toFile()).use { zf ->
-            for (ze in zf.entries().asIterator()) {
-                if (!ze.isDirectory && ze.name.endsWith(".dex")) {
-                    entries[ze.name] =
-                        EntryData(zf.getInputStream(ze).use { it.readAllBytes() }, true)
-                }
             }
         }
     }

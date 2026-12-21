@@ -51,6 +51,8 @@ object FeatureSplitPackerMain {
         val titleResource: String,
         val spiAssetPrefix: String,
         val release: Boolean,
+        val dexZip: Path?,
+        val linkedResourcesApk: Path?,
         val manifestComponentsFile: Path?,
         val resourcePackage: String,
         val resourcePackageId: Int,
@@ -92,74 +94,19 @@ object FeatureSplitPackerMain {
 
         val workDir = Files.createTempDirectory("feature-split-packer-")
         try {
-            val badging = ApkZipSupport.runProcessCapture(
-                "aapt2 dump badging",
-                workDir.resolve("badging.err"),
-                cfg.aapt2Bin.toAbsolutePath().toString(),
-                "dump",
-                "badging",
-                cfg.baseApk.toAbsolutePath().toString(),
-            )
-            val baseMeta = parseBaseApkMetadata(badging)
-            val componentsXml = cfg.manifestComponentsFile?.let {
-                Files.readString(it, StandardCharsets.UTF_8).trim()
-            }.orEmpty()
-            val hasResources = cfg.resourceFiles.isNotEmpty()
-            val hasCode = scan.programJarsWithClasses.isNotEmpty() || hasResources
-            val manifestXmlPath = workDir.resolve("AndroidManifest.xml")
-            Files.writeString(
-                manifestXmlPath,
-                buildFeatureManifestXml(
-                    meta = baseMeta,
-                    splitName = cfg.splitName,
-                    minSdk = cfg.signing.minSdk,
-                    targetSdk = cfg.targetSdk,
-                    titleResource = cfg.titleResource,
-                    hasCode = hasCode,
-                    componentsXml = componentsXml,
-                ),
-                StandardCharsets.UTF_8,
-            )
-
-            val compiledResZip = if (hasResources) {
-                FeatureSplitResources.compile(cfg.aapt2Bin, cfg.resourceFiles, workDir)
+            val rJar = assembleManifestAndResources(cfg, scan, workDir, entries)
+            if (cfg.dexZip != null) {
+                ApkZipSupport.ingestDexZip(cfg.dexZip, entries)
             } else {
-                null
-            }
-            val rJavaDir = if (hasResources) workDir.resolve("r-java") else null
-            val linkedApk = workDir.resolve("linked.apk")
-            FeatureSplitResources.link(
-                aapt2Bin = cfg.aapt2Bin,
-                baseApk = cfg.baseApk,
-                androidJar = cfg.androidJar,
-                manifestXml = manifestXmlPath,
-                minSdk = cfg.signing.minSdk,
-                targetSdk = cfg.targetSdk,
-                resourcePackage = cfg.resourcePackage,
-                resourcePackageId = cfg.resourcePackageId,
-                compiledResZip = compiledResZip,
-                rJavaDir = rJavaDir,
-                linkedApk = linkedApk,
-            )
-            FeatureSplitResources.ingestLinkedApk(
-                linkedApk,
-                entries,
-                hasCompiledResources = hasResources,
-            )
-
-            val rJar = if (rJavaDir != null) {
-                FeatureSplitResources.compileGeneratedRJar(cfg.splitName, rJavaDir, workDir)
-            } else {
-                null
-            }
-            val programJars = if (rJar != null) {
-                assertNoClassOverlap(cfg.splitName, cfg.baseJars, listOf(rJar))
-                scan.programJarsWithClasses + listOf(rJar)
-            } else {
-                scan.programJarsWithClasses
-            }
-            if (programJars.isNotEmpty()) {
-                compileDex(cfg, programJars, workDir, entries)
+                val programJars = if (rJar != null) {
+                    assertNoClassOverlap(cfg.splitName, cfg.baseJars, listOf(rJar))
+                    scan.programJarsWithClasses + listOf(rJar)
+                } else {
+                    scan.programJarsWithClasses
+                }
+                if (programJars.isNotEmpty()) {
+                    compileDex(cfg, programJars, workDir, entries)
+                }
             }
 
             val unaligned = workDir.resolve("unaligned.apk")
@@ -169,6 +116,79 @@ object FeatureSplitPackerMain {
             ApkZipSupport.signApk(aligned, cfg.outApk, cfg.signing)
         } finally {
             workDir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun assembleManifestAndResources(
+        cfg: CliConfig,
+        scan: ClassScanResult,
+        workDir: Path,
+        entries: TreeMap<String, EntryData>,
+    ): Path? {
+        cfg.linkedResourcesApk?.let { prelinked ->
+            FeatureSplitResources.ingestLinkedApk(
+                prelinked,
+                entries,
+                hasCompiledResources = true,
+            )
+            return null
+        }
+        val badging = ApkZipSupport.runProcessCapture(
+            "aapt2 dump badging",
+            workDir.resolve("badging.err"),
+            cfg.aapt2Bin.toAbsolutePath().toString(),
+            "dump",
+            "badging",
+            cfg.baseApk.toAbsolutePath().toString(),
+        )
+        val baseMeta = parseBaseApkMetadata(badging)
+        val componentsXml = cfg.manifestComponentsFile?.let {
+            Files.readString(it, StandardCharsets.UTF_8).trim()
+        }.orEmpty()
+        val hasResources = cfg.resourceFiles.isNotEmpty()
+        val hasCode = cfg.dexZip != null || scan.programJarsWithClasses.isNotEmpty() || hasResources
+        val manifestXmlPath = workDir.resolve("AndroidManifest.xml")
+        Files.writeString(
+            manifestXmlPath,
+            buildFeatureManifestXml(
+                meta = baseMeta,
+                splitName = cfg.splitName,
+                minSdk = cfg.signing.minSdk,
+                targetSdk = cfg.targetSdk,
+                titleResource = cfg.titleResource,
+                hasCode = hasCode,
+                componentsXml = componentsXml,
+            ),
+            StandardCharsets.UTF_8,
+        )
+
+        val compiledResZip = if (hasResources) {
+            FeatureSplitResources.compile(cfg.aapt2Bin, cfg.resourceFiles, workDir)
+        } else {
+            null
+        }
+        val rJavaDir = if (hasResources) workDir.resolve("r-java") else null
+        val linkedApk = workDir.resolve("linked.apk")
+        FeatureSplitResources.link(
+            aapt2Bin = cfg.aapt2Bin,
+            baseApk = cfg.baseApk,
+            androidJar = cfg.androidJar,
+            manifestXml = manifestXmlPath,
+            minSdk = cfg.signing.minSdk,
+            targetSdk = cfg.targetSdk,
+            resourcePackage = cfg.resourcePackage,
+            resourcePackageId = cfg.resourcePackageId,
+            compiledResZip = compiledResZip,
+            rJavaDir = rJavaDir,
+            linkedApk = linkedApk,
+        )
+        FeatureSplitResources.ingestLinkedApk(
+            linkedApk,
+            entries,
+            hasCompiledResources = hasResources,
+        )
+        return rJavaDir?.let {
+            FeatureSplitResources.compileGeneratedRJar(cfg.splitName, it, workDir)
         }
     }
 
@@ -183,13 +203,21 @@ object FeatureSplitPackerMain {
         val spiPrefix = parser.string("--spi-asset-prefix", "services").trim('/')
         require(spiPrefix.isNotEmpty()) { "--spi-asset-prefix must not be empty" }
 
+        val dexZip = parser.path("--dex-zip")
+        val linkedResourcesApk = parser.path("--linked-resources-apk")
         val resourcePackage = parser.string("--resource-package", "")
         val resourcePackageId = FeatureSplitResources.parsePackageId(
             parser.string("--resource-package-id", "0x80"),
         )
         val resourceFiles = parser.keyPaths("--resource-file")
+        require(linkedResourcesApk == null || resourceFiles.isEmpty()) {
+            "--linked-resources-apk cannot be combined with --resource-file"
+        }
         require(resourceFiles.isEmpty() || resourcePackage.isNotEmpty()) {
             "--resource-file requires --resource-package"
+        }
+        require(dexZip == null || resourceFiles.isEmpty()) {
+            "--dex-zip with feature resources requires --linked-resources-apk (link resources before R8)"
         }
 
         val cfg = CliConfig(
@@ -209,6 +237,8 @@ object FeatureSplitPackerMain {
             titleResource = titleResource,
             spiAssetPrefix = spiPrefix,
             release = parser.hasSwitch("--release"),
+            dexZip = dexZip,
+            linkedResourcesApk = linkedResourcesApk,
             manifestComponentsFile = parser.path("--manifest-components-file"),
             resourcePackage = resourcePackage,
             resourcePackageId = resourcePackageId,

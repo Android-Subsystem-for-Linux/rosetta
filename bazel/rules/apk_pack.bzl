@@ -217,6 +217,13 @@ def _pack_feature_split_impl(ctx):
 
     extra_inputs = [ctx.file.base_apk, android_sdk.android_jar, ctx.file.keystore]
 
+    if ctx.file.dex_zip:
+        args.add("--dex-zip", ctx.file.dex_zip.path)
+        extra_inputs.append(ctx.file.dex_zip)
+    if ctx.file.linked_resources_apk:
+        args.add("--linked-resources-apk", ctx.file.linked_resources_apk.path)
+        extra_inputs.append(ctx.file.linked_resources_apk)
+
     if ctx.file.manifest_components_file and ctx.attr.manifest_components_xml:
         fail("pack_feature_split %s cannot set both manifest_components_file and manifest_components_xml" % ctx.label)
     if ctx.file.manifest_components_file:
@@ -233,7 +240,7 @@ def _pack_feature_split_impl(ctx):
     args.add_all(ctx.attr.abi_filters, before_each = "--abi-filter")
     args.add_all(feature_aar_native_zips, before_each = "--aar-native-libs-zip")
 
-    if ctx.files.resource_files:
+    if ctx.files.resource_files and not ctx.file.linked_resources_apk:
         if not ctx.attr.resource_package:
             fail("pack_feature_split %s with resource_files must set resource_package" % ctx.label)
         args.add("--resource-package", ctx.attr.resource_package)
@@ -289,6 +296,7 @@ _pack_feature_split_raw = rule(
         "base_deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "build_mode": attr.string(default = "debug", values = ["debug", "release"]),
         "compressed_asset_files": attr.label_keyed_string_dict(allow_files = True),
+        "dex_zip": attr.label(allow_single_file = [".zip"]),
         "feature_deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "keystore": attr.label(
             default = Label("@rules_android//tools/android:debug_keystore"),
@@ -296,6 +304,7 @@ _pack_feature_split_raw = rule(
         ),
         "keystore_alias": attr.string(default = "androiddebugkey"),
         "keystore_pass": attr.string(default = "android"),
+        "linked_resources_apk": attr.label(allow_single_file = [".apk"]),
         "manifest_components_file": attr.label(allow_single_file = [".xml"]),
         "manifest_components_xml": attr.string(default = ""),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
@@ -322,6 +331,97 @@ _pack_feature_split_raw = rule(
     },
     toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
 )
+
+def _link_feature_resources_impl(ctx):
+    android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
+    out_linked_apk = ctx.actions.declare_file(ctx.attr.name + "_linked.apk")
+    out_r_jar = ctx.actions.declare_file(ctx.attr.name + "_r.jar")
+
+    args = ctx.actions.args()
+    args.use_param_file("@%s", use_always = True)
+    args.set_param_file_format("multiline")
+    args.add("--split-name", ctx.attr.split_name)
+    args.add("--base-apk", ctx.file.base_apk.path)
+    args.add("--android-jar", android_sdk.android_jar.path)
+    args.add("--aapt2", android_sdk.aapt2.executable.path)
+    args.add("--min-sdk", str(ctx.attr.min_sdk))
+    args.add("--target-sdk", str(ctx.attr.target_sdk))
+    args.add("--title-resource", ctx.attr.title_resource)
+    args.add("--resource-package", ctx.attr.resource_package)
+    args.add("--resource-package-id", ctx.attr.resource_package_id)
+
+    extra_inputs = [ctx.file.base_apk, android_sdk.android_jar]
+    if ctx.file.manifest_components_file and ctx.attr.manifest_components_xml:
+        fail("link_feature_resources %s cannot set both manifest_components_file and manifest_components_xml" % ctx.label)
+    if ctx.file.manifest_components_file:
+        args.add("--manifest-components-file", ctx.file.manifest_components_file.path)
+        extra_inputs.append(ctx.file.manifest_components_file)
+    elif ctx.attr.manifest_components_xml:
+        components_file = ctx.actions.declare_file(ctx.attr.name + "_manifest_components.xml")
+        ctx.actions.write(output = components_file, content = ctx.attr.manifest_components_xml)
+        args.add("--manifest-components-file", components_file.path)
+        extra_inputs.append(components_file)
+
+    for rf in ctx.files.resource_files:
+        marker = "/res/"
+        idx = rf.path.find(marker)
+        if idx < 0:
+            fail("link_feature_resources %s resource_file %s is not under a res/ directory" % (ctx.label, rf.path))
+        rel = rf.path[idx + len(marker):]
+        args.add("--resource-file", "%s=%s" % (rel, rf.path))
+        extra_inputs.append(rf)
+
+    args.add("--out-linked-apk", out_linked_apk.path)
+    args.add("--out-r-jar", out_r_jar.path)
+
+    ctx.actions.run(
+        mnemonic = "FeatureSplitLinkResources",
+        progress_message = "Linking feature split '%s' resources for %%{label}" % ctx.attr.split_name,
+        executable = ctx.executable._feature_split_resources,
+        tools = [android_sdk.aapt2],
+        arguments = [args],
+        inputs = depset(extra_inputs),
+        outputs = [out_linked_apk, out_r_jar],
+    )
+    return [
+        DefaultInfo(files = depset([out_linked_apk, out_r_jar])),
+        OutputGroupInfo(
+            linked_apk = depset([out_linked_apk]),
+            r_jar = depset([out_r_jar]),
+        ),
+    ]
+
+_link_feature_resources_rule = rule(
+    implementation = _link_feature_resources_impl,
+    attrs = {
+        "base_apk": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "manifest_components_file": attr.label(allow_single_file = [".xml"]),
+        "manifest_components_xml": attr.string(default = ""),
+        "min_sdk": attr.int(default = ANDROID_MIN_SDK),
+        "resource_files": attr.label_list(allow_files = True, mandatory = True),
+        "resource_package": attr.string(mandatory = True),
+        "resource_package_id": attr.string(default = "0x80"),
+        "split_name": attr.string(mandatory = True),
+        "target_sdk": attr.int(default = ANDROID_TARGET_SDK),
+        "title_resource": attr.string(mandatory = True),
+        "_feature_split_resources": attr.label(
+            default = Label("//tools/apk-packer:feature_split_resources"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
+)
+
+def link_feature_resources(name, manifest_components = None, **kwargs):
+    """Links a feature split's resources once into `linked_apk` and `r_jar` output groups."""
+    raw_kwargs = dict(kwargs)
+    if manifest_components != None:
+        if type(manifest_components) == "string" and "<" in manifest_components:
+            raw_kwargs["manifest_components_xml"] = manifest_components
+        else:
+            raw_kwargs["manifest_components_file"] = manifest_components
+    _link_feature_resources_rule(name = name, **raw_kwargs)
 
 def _expose_apk_impl(ctx):
     src = ctx.attr.src

@@ -1,7 +1,7 @@
 load("@rules_android//android:rules.bzl", "android_binary", "android_library")
 load("@rules_java//java:defs.bzl", "java_import")
 load("//bazel/rules:apk_audit.bzl", "aab_audit_test", "apk_audit_test")
-load("//bazel/rules:apk_pack.bzl", "pack_aab", "pack_apk", "pack_feature_split")
+load("//bazel/rules:apk_pack.bzl", "link_feature_resources", "pack_aab", "pack_apk", "pack_feature_split")
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
 load("//bazel/rules:fgs_manifest.bzl", "merged_fgs_manifest")
@@ -324,6 +324,44 @@ _AAB_FEATURE_REQUIRED_ENTRIES = []
     for s in _FEATURE_SPLITS
 ]
 
+# --- Release Feature Split Resources & Joint Closed-World R8 (`--feature`) ---
+
+_RELEASE_R8_FEATURE_DEPS = {}
+
+_RELEASE_R8_FEATURE_R_JARS = {}
+
+[
+    (
+        _RELEASE_R8_FEATURE_DEPS.update({dep: s["name"] for dep in s["feature_deps"]}),
+        (
+            link_feature_resources(
+                name = "rosetta_release_split_%s_res" % s["name"],
+                base_apk = ":app_base.apk",
+                manifest_components = s.get("manifest_components", None),
+                resource_files = s["resource_files"],
+                resource_package = s["resource_package"],
+                resource_package_id = s["resource_package_id"],
+                split_name = s["name"],
+                title_resource = s["title_resource"],
+            ),
+            filegroup(
+                name = "rosetta_release_split_%s_linked_res" % s["name"],
+                srcs = [":rosetta_release_split_%s_res" % s["name"]],
+                output_group = "linked_apk",
+            ),
+            filegroup(
+                name = "rosetta_release_split_%s_r_jar" % s["name"],
+                srcs = [":rosetta_release_split_%s_res" % s["name"]],
+                output_group = "r_jar",
+            ),
+            _RELEASE_R8_FEATURE_R_JARS.update({
+                ":rosetta_release_split_%s_r_jar" % s["name"]: s["name"],
+            }),
+        ) if s.get("resource_files", []) else None,
+    )
+    for s in _FEATURE_SPLITS
+]
+
 # --- Base Split APKs & Monolithic single-file APKs (debug + release) ---
 
 _APK_VARIANTS = [
@@ -337,9 +375,8 @@ _APK_VARIANTS = [
         "stored_asset_files": _BASE_STORED_ASSET_FILES,
         "compressed_asset_files": _BASE_COMPRESSED_ASSET_FILES,
         "stored_asset_dirs": {},
-        # Dynamic feature splits are D8-compiled separately and subclass base types (e.g. io.grpc.*),
-        # so base is open-world and cannot safely run closed-world R8 whole-program optimizations.
-        "r8_optimize": False,
+        "r8_feature_deps": _RELEASE_R8_FEATURE_DEPS,
+        "r8_feature_r_jars": _RELEASE_R8_FEATURE_R_JARS,
     },
     {
         "suffix": "",
@@ -351,7 +388,8 @@ _APK_VARIANTS = [
         "stored_asset_files": _ALL_STORED_ASSET_FILES,
         "compressed_asset_files": _ALL_COMPRESSED_ASSET_FILES,
         "stored_asset_dirs": _ALL_STORED_ASSET_DIRS,
-        "r8_optimize": True,
+        "r8_feature_deps": {},
+        "r8_feature_r_jars": {},
     },
 ]
 
@@ -375,8 +413,9 @@ _APK_VARIANTS = [
             name = "rosetta_release%s_dex" % v["suffix"],
             baseline_profile = "profiles/baseline-prof.txt",
             deploy_jar = v["binary"] + "_deploy.jar",
+            feature_deps = v["r8_feature_deps"],
+            feature_r_jars = v["r8_feature_r_jars"],
             minify = False,
-            optimize = v["r8_optimize"],
             startup_profile = "profiles/startup-prof.txt",
             thread_count = 8,
             deps = v["deps"],
@@ -409,6 +448,15 @@ _APK_VARIANTS = [
 # --- 7 Dynamic Feature Split APKs & 8-Module AABs (debug + release) ---
 
 [
+    filegroup(
+        name = "rosetta_release_split_%s_dex" % s["name"],
+        srcs = [":rosetta_release_base_dex"],
+        output_group = "feature_%s" % s["name"],
+    )
+    for s in _FEATURE_SPLITS
+]
+
+[
     pack_feature_split(
         name = "rosetta_%s_split_%s" % (
             mode,
@@ -423,10 +471,12 @@ _APK_VARIANTS = [
         base_deps = ["//app/base:app_base_lib"],
         build_mode = mode,
         compressed_asset_files = s["compressed_asset_files"],
+        dex_zip = (":rosetta_release_split_%s_dex" % s["name"]) if mode == "release" else None,
         feature_deps = s["feature_deps"],
+        linked_resources_apk = (":rosetta_release_split_%s_linked_res" % s["name"]) if (mode == "release" and s.get("resource_files", [])) else None,
         manifest_components = s.get("manifest_components", None),
         native_libs = s["native_libs"],
-        resource_files = s.get("resource_files", []),
+        resource_files = [] if (mode == "release" and s.get("resource_files", [])) else s.get("resource_files", []),
         resource_package = s.get("resource_package", ""),
         resource_package_id = s.get("resource_package_id", "0x80"),
         spi_asset_prefix = "asl-services",

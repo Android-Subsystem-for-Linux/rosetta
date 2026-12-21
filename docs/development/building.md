@@ -163,7 +163,7 @@ flowchart TB
 
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
-| DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}`（闭世界单包启用全程序优化，开放世界分包 `base` 设 `optimize = False` / `-dontoptimize` 以防跨 Split 子类被误去虚化） |
+| DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}`（分包 Release 经 R8 `--feature` 联合闭世界编译 `base` 与全部 7 个 Split 并共享 `link_feature_resources` 产出的分包 `R.jar`） |
 | `libasl.engine.so`、`libasl.core.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
 | 9 个自研宿主 Rust `.so`（`libasl.{foundation.jvm,core.shim,audio,bluetooth,camera,codec,display,display.client,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（`rules_rust` 默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |

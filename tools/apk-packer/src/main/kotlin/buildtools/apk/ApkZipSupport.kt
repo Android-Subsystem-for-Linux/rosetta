@@ -10,6 +10,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.TreeMap
 import java.util.zip.Deflater
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /** Shared ZIP assembly, asset ingestion, 16 KB alignment, and apksig v2/v3 helpers. */
@@ -50,6 +51,17 @@ object ApkZipSupport {
                 val full = if (prefix.isEmpty()) rel else "$prefix/$rel"
                 val zipPath = if (full.startsWith("assets/")) full else "assets/$full"
                 entries[zipPath] = EntryData(Files.readAllBytes(file), stored = true)
+            }
+        }
+    }
+
+    fun ingestDexZip(dexZip: Path, entries: TreeMap<String, EntryData>) {
+        ZipFile(dexZip.toFile()).use { zf ->
+            for (ze in zf.entries().asIterator()) {
+                if (!ze.isDirectory && ze.name.endsWith(".dex")) {
+                    entries[ze.name] =
+                        EntryData(zf.getInputStream(ze).use { it.readAllBytes() }, stored = true)
+                }
             }
         }
     }
