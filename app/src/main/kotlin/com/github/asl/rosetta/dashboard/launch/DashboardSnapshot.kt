@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
-import com.github.asl.foundation.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
@@ -19,7 +18,6 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
         private var bitmap: Bitmap? = null
         private var closed = false
 
-        @Synchronized
         fun complete(result: Bitmap?) {
             if (closed) {
                 result?.recycle()
@@ -28,7 +26,6 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
             }
         }
 
-        @Synchronized
         fun consume(): Bitmap? {
             closed = true
             val result = bitmap
@@ -62,7 +59,7 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
         if (snapshot != null) return
         val pending = PendingSnapshot()
         snapshot = pending
-        host.capturePixels(activity.window, QueuedWork.handler, pending::complete)
+        host.capturePixels(activity.window, pending::complete)
     }
 
     fun consume(): Bitmap? {

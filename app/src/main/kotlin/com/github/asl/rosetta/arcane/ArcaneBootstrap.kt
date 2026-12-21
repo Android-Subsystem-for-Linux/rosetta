@@ -22,8 +22,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -329,9 +331,11 @@ class ArcaneBootstrap @Inject constructor(
     }
 
     private suspend fun awaitEngine(boss: Boss): EngineControl = withTimeout(ENGINE_TIMEOUT) {
+        var interval = POLL_INITIAL_INTERVAL
         var endpoint = boss.find(ENGINE_TRADE_NAME)?.endpoint
         while (endpoint == null) {
-            delay(POLL_INTERVAL)
+            delay(interval)
+            interval = nextPollInterval(interval)
             endpoint = boss.find(ENGINE_TRADE_NAME)?.endpoint
         }
         EngineControlBinder.asClient(endpoint)
@@ -345,6 +349,7 @@ class ArcaneBootstrap @Inject constructor(
     private suspend fun awaitContainerInspect(
         docker: DockerSocketClient,
     ): DockerSocketClient.Response = withTimeout(ENGINE_TIMEOUT) {
+        var interval = POLL_INITIAL_INTERVAL
         var response: DockerSocketClient.Response? = null
         while (response == null) {
             response = try {
@@ -352,7 +357,10 @@ class ArcaneBootstrap @Inject constructor(
             } catch (_: IOException) {
                 null
             }
-            if (response == null) delay(POLL_INTERVAL)
+            if (response == null) {
+                delay(interval)
+                interval = nextPollInterval(interval)
+            }
         }
         response
     }
@@ -526,15 +534,19 @@ class ArcaneBootstrap @Inject constructor(
     private suspend fun awaitArcaneHealth(docker: DockerSocketClient) =
         withTimeout(ARCANE_START_TIMEOUT) {
             val request = Request.Builder().url("$ARCANE_ORIGIN/api/health").get().build()
-            var checks = 0
+            var lastLivenessCheck = TimeSource.Monotonic.markNow()
+            var interval = POLL_INITIAL_INTERVAL
             while (true) {
                 val healthy = runCatching {
                     healthHttpClient.newCall(request).execute().use { it.isSuccessful }
                 }.getOrDefault(false)
                 if (healthy) return@withTimeout
-                checks++
-                if (checks % HEALTH_LIVENESS_INTERVAL == 0) checkContainerStillRunning(docker)
-                delay(POLL_INTERVAL)
+                if (lastLivenessCheck.elapsedNow() >= HEALTH_LIVENESS_INTERVAL) {
+                    checkContainerStillRunning(docker)
+                    lastLivenessCheck = TimeSource.Monotonic.markNow()
+                }
+                delay(interval)
+                interval = nextPollInterval(interval)
             }
         }
 
@@ -606,10 +618,14 @@ class ArcaneBootstrap @Inject constructor(
         private const val SECRET_FILE_ADMIN_PASSWORD = "admin_password"
         private const val IMAGE_META_ASSET = "ui-image.json"
         private const val IMAGE_TAR_ASSET = "ui-image.tar"
-        private const val HEALTH_LIVENESS_INTERVAL = 100
-        private val POLL_INTERVAL = 25.milliseconds
+        private val HEALTH_LIVENESS_INTERVAL = 2_500.milliseconds
+        private val POLL_INITIAL_INTERVAL = 25.milliseconds
+        private val POLL_MAX_INTERVAL = 250.milliseconds
         private val ENGINE_TIMEOUT = 45.seconds
         private val ARCANE_START_TIMEOUT = 120.seconds
         private val REQUEST_TIMEOUT = 10.seconds
+
+        private fun nextPollInterval(current: Duration): Duration =
+            (current * 2).coerceAtMost(POLL_MAX_INTERVAL)
     }
 }

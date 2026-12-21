@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -250,8 +251,13 @@ internal object DisplayGestureFeedbackLayer {
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
-        val zoom = zoomState.floatValue
-        if (!dragLocked && !oneShotRightClick && zoom <= 1.02f) return
+        val zoomBadge by remember(zoomState) {
+            derivedStateOf {
+                val zoom = zoomState.floatValue
+                if (zoom > 1.02f) String.format(Locale.US, "%.1f×", zoom) else null
+            }
+        }
+        if (!dragLocked && !oneShotRightClick && zoomBadge == null) return
         FlowRow(
             modifier = modifier,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -271,8 +277,8 @@ internal object DisplayGestureFeedbackLayer {
                     onClick = onReleaseDragLock,
                 )
             }
-            if (zoom > 1.02f) {
-                val pct = String.format(Locale.US, "%.1f×", zoom)
+            val pct = zoomBadge
+            if (pct != null) {
                 Row(
                     modifier = Modifier
                         .elevatedSurface(

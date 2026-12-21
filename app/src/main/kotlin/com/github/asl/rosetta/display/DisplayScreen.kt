@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,9 +35,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -67,7 +71,6 @@ import com.github.asl.sys.display.client.DisplayActivity
 import com.github.asl.sys.display.client.ImeViewport
 import com.github.asl.sys.display.client.SafeInsets
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Transparent Compose remote-control HUD layered directly above [DisplayActivity]'s hardware
@@ -181,65 +184,18 @@ internal object DisplayScreen {
             val extraKeysVisible = cs.isConnectedAndReady && cs.keyboardOpen
             val effectiveExtraKeysHeightPx = if (extraKeysVisible) extraKeysHeightPx else 0
             val occludedBottomPx = imeBottomPx + effectiveExtraKeysHeightPx
-            val hasCursorRect = ds.imeHasCursorRect
-            val rawCursorTop = ds.imeCursorY
-            val rawCursorBottom = ds.imeCursorY + ds.imeCursorHeight
-            val cursorTopAnim = remember { Animatable(0f) }
-            val cursorBottomAnim = remember { Animatable(0f) }
-            var hadCursorRect by remember { mutableStateOf(false) }
-            LaunchedEffect(hasCursorRect, rawCursorTop, rawCursorBottom, occludedBottomPx > 0) {
-                if (!hasCursorRect) {
-                    hadCursorRect = false
-                    return@LaunchedEffect
-                }
-                val animate = hadCursorRect && occludedBottomPx > 0
-                hadCursorRect = true
-                if (animate) {
-                    launch { cursorTopAnim.animateTo(rawCursorTop, tween(durationMillis = 120)) }
-                    launch {
-                        cursorBottomAnim.animateTo(rawCursorBottom, tween(durationMillis = 120))
-                    }
-                } else {
-                    cursorTopAnim.snapTo(rawCursorTop)
-                    cursorBottomAnim.snapTo(rawCursorBottom)
-                }
-            }
-            val occludedBottomFrac = if (rootHeight > 0 && occludedBottomPx > 0) {
-                (occludedBottomPx.toFloat() / rootHeight.toFloat()).coerceIn(0f, 0.95f)
-            } else {
-                0f
-            }
-            LaunchedEffect(occludedBottomFrac, imeBottomPx > 0) {
-                if (occludedBottomFrac > 0f) {
-                    // Wait slightly longer before reporting an ExtraKeysBar-only occlusion so
-                    // compositors using layer-shell exclusive zones (Phosh) do not resize twice
-                    // while Android's soft keyboard is still starting its slide-up animation.
-                    delay(if (imeBottomPx > 0) 80L else 220L)
-                }
-                onImeOcclusionChanged(occludedBottomFrac)
-            }
-            LaunchedEffect(
-                rootHeight,
-                occludedBottomPx,
-                cutoutInsets.top,
-                hasCursorRect,
-                ds.imeInsetsReserved,
-                cursorTopAnim.value,
-                cursorBottomAnim.value,
-            ) {
-                onImeViewportChanged(
-                    ImeViewport(
-                        occludedBottomPx = occludedBottomPx,
-                        cutoutTopPx = cutoutInsets.top,
-                        cursor = if (hasCursorRect) {
-                            CursorSpan(top = cursorTopAnim.value, bottom = cursorBottomAnim.value)
-                        } else {
-                            null
-                        },
-                        insetsReserved = ds.imeInsetsReserved,
-                    ),
-                )
-            }
+            ImeViewportSync(
+                rootHeight = rootHeight,
+                occludedBottomPx = occludedBottomPx,
+                imeBottomPx = imeBottomPx,
+                cutoutTopPx = cutoutInsets.top,
+                hasCursorRect = ds.imeHasCursorRect,
+                rawCursorTop = ds.imeCursorY,
+                rawCursorBottom = ds.imeCursorY + ds.imeCursorHeight,
+                imeInsetsReserved = ds.imeInsetsReserved,
+                onImeOcclusionChanged = onImeOcclusionChanged,
+                onImeViewportChanged = onImeViewportChanged,
+            )
             val handleSafeInsets = Insets.of(
                 hudSafeInsets.left,
                 hudSafeInsets.top,
@@ -363,6 +319,89 @@ internal object DisplayScreen {
                     )
                 }
             }
+        }
+    }
+
+    private const val CURSOR_ANIM_MS = 120
+
+    @Composable
+    private fun ImeViewportSync(
+        rootHeight: Int,
+        occludedBottomPx: Int,
+        imeBottomPx: Int,
+        cutoutTopPx: Int,
+        hasCursorRect: Boolean,
+        rawCursorTop: Float,
+        rawCursorBottom: Float,
+        imeInsetsReserved: Boolean,
+        onImeOcclusionChanged: (Float) -> Unit,
+        onImeViewportChanged: (ImeViewport) -> Unit,
+    ) {
+        val cursorAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+        val hadCursorRect = remember { BooleanArray(1) }
+        val latestOnImeOcclusionChanged by rememberUpdatedState(onImeOcclusionChanged)
+        val latestOnImeViewportChanged by rememberUpdatedState(onImeViewportChanged)
+
+        LaunchedEffect(hasCursorRect, rawCursorTop, rawCursorBottom, occludedBottomPx > 0) {
+            if (!hasCursorRect) {
+                hadCursorRect[0] = false
+                return@LaunchedEffect
+            }
+            val animate = hadCursorRect[0] && occludedBottomPx > 0
+            hadCursorRect[0] = true
+            val target = Offset(rawCursorTop, rawCursorBottom)
+            if (animate) {
+                cursorAnim.animateTo(target, tween(durationMillis = CURSOR_ANIM_MS))
+            } else {
+                cursorAnim.snapTo(target)
+            }
+        }
+
+        val occludedBottomFrac = if (rootHeight > 0 && occludedBottomPx > 0) {
+            (occludedBottomPx.toFloat() / rootHeight.toFloat()).coerceIn(0f, 0.95f)
+        } else {
+            0f
+        }
+        LaunchedEffect(occludedBottomFrac, imeBottomPx > 0) {
+            if (occludedBottomFrac > 0f) {
+                // Wait slightly longer before reporting an ExtraKeysBar-only occlusion so
+                // compositors using layer-shell exclusive zones (Phosh) do not resize twice
+                // while Android's soft keyboard is still starting its slide-up animation.
+                delay(if (imeBottomPx > 0) 80L else 220L)
+            }
+            latestOnImeOcclusionChanged(occludedBottomFrac)
+        }
+
+        // Observe cursorAnim via snapshotFlow so per-frame cursor motion never recomposes the HUD.
+        LaunchedEffect(
+            rootHeight,
+            occludedBottomPx,
+            cutoutTopPx,
+            hasCursorRect,
+            imeInsetsReserved,
+        ) {
+            if (!hasCursorRect) {
+                latestOnImeViewportChanged(
+                    ImeViewport(
+                        occludedBottomPx = occludedBottomPx,
+                        cutoutTopPx = cutoutTopPx,
+                        cursor = null,
+                        insetsReserved = imeInsetsReserved,
+                    ),
+                )
+                return@LaunchedEffect
+            }
+            snapshotFlow { cursorAnim.value }
+                .collect { span ->
+                    latestOnImeViewportChanged(
+                        ImeViewport(
+                            occludedBottomPx = occludedBottomPx,
+                            cutoutTopPx = cutoutTopPx,
+                            cursor = CursorSpan(top = span.x, bottom = span.y),
+                            insetsReserved = imeInsetsReserved,
+                        ),
+                    )
+                }
         }
     }
 

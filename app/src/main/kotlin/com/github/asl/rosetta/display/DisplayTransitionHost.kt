@@ -15,7 +15,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.lifecycle.lifecycleScope
-import com.github.asl.foundation.QueuedWork
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.WindowSystemBars
@@ -219,7 +218,7 @@ class DisplayTransitionHost @Inject constructor(
     private suspend fun captureDashboardPixels(): Bitmap? =
         withTimeoutOrNull(PIXEL_COPY_TIMEOUT_MS.milliseconds) {
             suspendCancellableCoroutine { cont ->
-                host.capturePixels(activity.window, QueuedWork.handler) { bmp ->
+                host.capturePixels(activity.window) { bmp ->
                     if (cont.isActive) cont.resume(bmp) else bmp?.recycle()
                 }
             }

@@ -174,6 +174,7 @@ class DashboardBrowser(
     private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
     private var state: Bundle? = null
+    private var stateDirty = false
     private var lastUrl: String? = null
     private var stage = Stage.Blank
     private var restorePending = false
@@ -182,6 +183,7 @@ class DashboardBrowser(
     private var readyVisualStateRequest = 0L
     private var unresponsiveWatchdog: Runnable? = null
     private var lastConfig: ConfigFingerprint? = null
+    private val saveStateRunnable = Runnable { flushPendingStateSave() }
 
     private val renderProcessClient = object : WebViewRenderProcessClient() {
         override fun onRenderProcessUnresponsive(
@@ -277,6 +279,7 @@ class DashboardBrowser(
     }
 
     private fun recreateForDensityChange(current: WebView) {
+        cancelPendingStateSave()
         val currentUrl = current.url?.takeIf { it.isNotBlank() } ?: lastUrl
         val saved = Bundle().also(current::saveState)
         state = saved
@@ -351,9 +354,9 @@ class DashboardBrowser(
 
     /**
      * Captures the currently attached [WebView]'s rendered surface via [PixelCopy] into an
-     * `ARGB_8888` bitmap and invokes [onResult] on [handler] (or with `null` if unavailable).
+     * `ARGB_8888` bitmap and invokes [onResult] on the main thread (or with `null` if unavailable).
      */
-    fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
+    fun capturePixels(window: Window, onResult: (Bitmap?) -> Unit) {
         val current = view ?: return onResult(null)
         val width = current.width
         val height = current.height
@@ -379,7 +382,7 @@ class DashboardBrowser(
                         onResult(null)
                     }
                 },
-                handler,
+                mainHandler,
             )
         } catch (error: IllegalArgumentException) {
             bitmap.recycle()
@@ -401,6 +404,7 @@ class DashboardBrowser(
     fun load(url: String, page: DashboardBridge, freshSession: Boolean = false) {
         loadGeneration++
         restorePending = false
+        cancelPendingStateSave()
         state = null
         lastUrl = url
         onBackStack(false)
@@ -501,6 +505,7 @@ class DashboardBrowser(
     }
 
     private fun discardView() {
+        cancelPendingStateSave()
         val old = view ?: return
         view = null
         legacyBridgeToken = null
@@ -528,7 +533,10 @@ class DashboardBrowser(
     private fun applySurfaceState(target: WebView, state: DashboardHost.BrowserSurfaceState) {
         applyBackgroundColor(target, state)
         applyInteractive(target, state.interactive)
-        if (state.paused) cancelUnresponsiveWatchdog()
+        if (state.paused) {
+            cancelUnresponsiveWatchdog()
+            flushPendingStateSave()
+        }
         pauseApplier.apply(state.paused, target)
     }
 
@@ -611,13 +619,37 @@ class DashboardBrowser(
     }
 
     /**
-     * A dead WebView cannot be asked for its history, so save state at each navigation update.
+     * A dead WebView cannot be asked for its history; invalidate any stale bundle immediately so
+     * [lastUrl] stays authoritative, and debounce [WebView.saveState] until navigation settles
+     * (or flush immediately on [onStop] / pause) to keep SPA transitions off the main-thread path.
      */
     override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
         if (view !== this.view || stage == Stage.Blank) return
         if (!url.isNullOrBlank()) lastUrl = url
         onBackStack(view.canGoBack())
-        state = Bundle().also(view::saveState)
+        state = null
+        stateDirty = true
+        scheduleStateSave()
+    }
+
+    private fun scheduleStateSave() {
+        mainHandler.removeCallbacks(saveStateRunnable)
+        if (stateDirty && stage == Stage.Showing && view != null) {
+            mainHandler.postDelayed(saveStateRunnable, SAVE_STATE_DEBOUNCE_MS)
+        }
+    }
+
+    private fun cancelPendingStateSave() {
+        mainHandler.removeCallbacks(saveStateRunnable)
+        stateDirty = false
+    }
+
+    private fun flushPendingStateSave() {
+        mainHandler.removeCallbacks(saveStateRunnable)
+        if (!stateDirty || stage != Stage.Showing) return
+        val current = view ?: return
+        stateDirty = false
+        state = Bundle().also(current::saveState)
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -670,6 +702,7 @@ class DashboardBrowser(
                     }
                     stage = Stage.Showing
                     onPainted()
+                    scheduleStateSave()
                 }
             },
         )
@@ -743,6 +776,10 @@ class DashboardBrowser(
         if (restorePending) restore(loadGeneration)
     }
 
+    override fun onStop(owner: LifecycleOwner) {
+        flushPendingStateSave()
+    }
+
     private inner class LegacyChannel(private val owner: WebView) : DashboardBridge.HostChannel {
         override fun postMessage(message: String) {
             if (owner !== view) return
@@ -791,6 +828,7 @@ class DashboardBrowser(
         const val FONT_URL_PREFIX = "/__rosetta_fonts/"
         const val FONT_ASSET_DIR = "fonts/harmonyos-sans"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L
+        const val SAVE_STATE_DEBOUNCE_MS = 500L
 
         val BUNDLED_FONT_FILES = setOf(
             "HarmonyOS_Sans_SC_Regular.ttf",

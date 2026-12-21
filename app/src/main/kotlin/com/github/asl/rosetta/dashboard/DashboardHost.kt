@@ -3,7 +3,6 @@ package com.github.asl.rosetta.dashboard
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.os.Handler
 import android.util.Log
 import android.view.Window
 import android.widget.FrameLayout
@@ -235,9 +234,9 @@ class DashboardHost @Inject constructor(
 
     fun consumePageFailure(): Exception? = _pageFailure.getAndUpdate { null }
 
-    fun capturePixels(window: Window, handler: Handler, onResult: (Bitmap?) -> Unit) {
+    fun capturePixels(window: Window, onResult: (Bitmap?) -> Unit) {
         val activeBrowser = browser ?: return onResult(null)
-        activeBrowser.capturePixels(window, handler, onResult)
+        activeBrowser.capturePixels(window, onResult)
     }
 
     suspend fun awaitVisualStateReady(timeoutMs: Long) {
