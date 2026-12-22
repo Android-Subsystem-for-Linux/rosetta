@@ -68,7 +68,6 @@ pub fn run_wayland_bridge(
         .roundtrip(&mut state)
         .context("wayland initial roundtrip")?;
     state.bind_seat_protocols(&qh);
-    state.report_safe_area_support();
     let _ = conn.flush();
 
     loop {
@@ -228,16 +227,6 @@ impl WlState {
         ) {
             let _ = self.host_tx.send(make_ime_insets_state(reserved));
         }
-    }
-
-    /// Reports once, after the initial registry roundtrip, whether this compositor lets the agent
-    /// reserve the host safe area so the host can fall back to shrinking the output.
-    fn report_safe_area_support(&self) {
-        let supported = self.safe_zones.has_layer_shell()
-            && self.cursor_probe.has_compositor()
-            && self.cursor_probe.has_viewporter()
-            && self.cursor_probe.has_shm();
-        let _ = self.host_tx.send(GuestMessage::SafeAreaSupport(supported));
     }
 
     fn bind_seat_protocols(&mut self, qh: &QueueHandle<Self>) {

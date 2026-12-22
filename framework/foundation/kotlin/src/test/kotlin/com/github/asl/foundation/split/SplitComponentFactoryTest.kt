@@ -118,6 +118,26 @@ class SplitComponentFactoryTest {
         assertEquals(2, loads)
     }
 
+    @Test
+    fun freshFactoryInstanceAfterApplicationInfoUpdateStillDispatchesOverrides() {
+        val prev = SplitComponentFactory.processApplication
+        try {
+            val activity = StubActivity()
+            SplitComponentFactory.processApplication = Application()
+            val refreshedFactory = TestFactory(
+                inMemoryFp = { "base.apk" },
+                liveFp = { "base.apk" },
+                provider = { listOf(MatchingOverride(100, TARGET, activity)) },
+            )
+            assertSame(
+                activity,
+                refreshedFactory.instantiateActivity(javaClass.classLoader!!, TARGET, null),
+            )
+        } finally {
+            SplitComponentFactory.processApplication = prev
+        }
+    }
+
     private companion object {
         const val TARGET = "com.example.MainActivity"
     }

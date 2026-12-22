@@ -10,7 +10,6 @@ import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.parcel.display.DisplayState
-import com.github.asl.parcel.display.SafeAreaSupport
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.Trade
@@ -337,16 +336,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
 
             is NativeDisplayEvent.ImeInsetsReserved ->
                 updateState { copy(imeInsetsReserved = event.reserved) }
-
-            is NativeDisplayEvent.SafeAreaSupport -> updateState {
-                copy(
-                    safeAreaSupport = when (event.supported) {
-                        null -> SafeAreaSupport.UNKNOWN
-                        true -> SafeAreaSupport.SUPPORTED
-                        false -> SafeAreaSupport.UNSUPPORTED
-                    },
-                )
-            }
         }
     }
 

@@ -1,10 +1,12 @@
 package com.github.asl.sys.display.client
 
+import android.graphics.Color
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
 import android.widget.FrameLayout
 import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
 import java.util.concurrent.CopyOnWriteArrayList
@@ -49,22 +51,25 @@ open class DisplayActivity : GameActivity() {
     val windowEdges: StateFlow<WindowEdges?> = _windowEdges.asStateFlow()
 
     /**
-     * Margins between the window and the display surface. Touches inside the margins never reach
-     * the surface, and the surface (and therefore the guest output) shrinks by the margin sizes.
+     * When `true`, [mSurfaceView] is inset by the display cutout synchronously on every insets
+     * dispatch so the surface lays out once at the unobstructed rectangle (no intermediate resize
+     * or double guest modeset on rotation).
      */
-    var displaySurfaceMargins: Insets = Insets.NONE
+    var avoidDisplayCutout: Boolean = false
         set(value) {
             if (field == value) return
             field = value
-            val surface = mSurfaceView ?: return
-            val params = surface.layoutParams as FrameLayout.LayoutParams
-            params.setMargins(value.left, value.top, value.right, value.bottom)
-            surface.layoutParams = params
+            applySurfaceMargins()
         }
+
+    /** Currently applied margins between the window and the display surface. */
+    var displaySurfaceMargins: Insets = Insets.NONE
+        private set
 
     /**
      * Toggles visibility and focusability of the underlying display surface so touch and key
-     * events route to the native display engine only while a session is active.
+     * events route to the native display engine only while a session is active. Paints the root
+     * black while active so cutout margins never reveal the Activity's light theme background.
      */
     var isDisplaySurfaceActive: Boolean
         get() = mSurfaceView?.visibility == View.VISIBLE
@@ -74,8 +79,10 @@ open class DisplayActivity : GameActivity() {
             surface.isFocusable = active
             surface.isFocusableInTouchMode = active
             if (active) {
+                displayRoot.setBackgroundColor(Color.BLACK)
                 surface.requestFocus()
             } else {
+                displayRoot.background = null
                 surface.clearFocus()
             }
         }
@@ -116,6 +123,7 @@ open class DisplayActivity : GameActivity() {
             systemGestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures()),
             mandatoryGestures = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()),
         )
+        applySurfaceMargins()
         return result
     }
 
@@ -136,6 +144,20 @@ open class DisplayActivity : GameActivity() {
         }
         _displaySurface.value = null
         super.surfaceDestroyed(holder)
+    }
+
+    private fun applySurfaceMargins() {
+        val cutout = _windowEdges.value?.cutout
+            ?: ViewCompat.getRootWindowInsets(displayRoot)
+                ?.getInsets(WindowInsetsCompat.Type.displayCutout())
+            ?: Insets.NONE
+        val target = if (avoidDisplayCutout) cutout else Insets.NONE
+        if (displaySurfaceMargins == target) return
+        displaySurfaceMargins = target
+        val surface = mSurfaceView ?: return
+        val params = surface.layoutParams as FrameLayout.LayoutParams
+        params.setMargins(target.left, target.top, target.right, target.bottom)
+        surface.layoutParams = params
     }
 
     private fun publishSurface(surface: Surface, width: Int, height: Int) {

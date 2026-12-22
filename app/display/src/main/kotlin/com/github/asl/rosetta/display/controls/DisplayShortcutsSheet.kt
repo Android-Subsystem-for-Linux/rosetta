@@ -2,6 +2,7 @@ package com.github.asl.rosetta.display.controls
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -84,36 +85,47 @@ internal object DisplayShortcutsSheet {
     ) {
         var selectedTab by remember { mutableIntStateOf(0) }
 
-        DisplayBottomSheet.Container(
-            maxWidth = 460.dp,
-            maxHeight = 440.dp,
-            onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-            modifier = modifier,
+        BoxWithConstraints(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.BottomCenter,
         ) {
-            DisplayBottomSheet.SubHeader(
-                title = stringResource(R.string.display_shortcuts_title),
-                onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
-            ) {
-                DisplayBottomSheet.HeaderIconButton(
-                    iconRes = R.drawable.ic_display_close,
-                    contentDescription = stringResource(R.string.display_done),
-                    iconSize = 15.dp,
-                    onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                )
+            val landscapeCompact = maxWidth >= 560.dp && maxHeight < 480.dp
+            val maxCardHeight = if (landscapeCompact) {
+                (maxHeight * 0.90f).coerceAtLeast(220.dp)
+            } else {
+                440.dp
             }
-            Spacer(Modifier.height(10.dp))
-            TabBar(selectedTab) { selectedTab = it }
-            Spacer(Modifier.height(12.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 216.dp)
-                    .verticalScroll(rememberScrollState()),
+            DisplayBottomSheet.Container(
+                maxWidth = if (landscapeCompact) 600.dp else 460.dp,
+                maxHeight = maxCardHeight,
+                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                bottomPadding = if (landscapeCompact) 12.dp else 16.dp,
             ) {
-                when (selectedTab) {
-                    0 -> CombosGrid(actions)
-                    1 -> NavPad(state.client.stickyModifiers, actions)
-                    else -> FunctionGrid(actions)
+                DisplayBottomSheet.SubHeader(
+                    title = stringResource(R.string.display_shortcuts_title),
+                    onBack = { actions.onOpenPanel(DisplayUiState.ActivePanel.HUB) },
+                ) {
+                    DisplayBottomSheet.HeaderIconButton(
+                        iconRes = R.drawable.ic_display_close,
+                        contentDescription = stringResource(R.string.display_done),
+                        iconSize = 15.dp,
+                        onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                    )
+                }
+                Spacer(Modifier.height(if (landscapeCompact) 8.dp else 10.dp))
+                TabBar(selectedTab) { selectedTab = it }
+                Spacer(Modifier.height(if (landscapeCompact) 8.dp else 12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (landscapeCompact) 120.dp else 216.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    when (selectedTab) {
+                        0 -> CombosGrid(actions)
+                        1 -> NavPad(state.client.stickyModifiers, actions)
+                        else -> FunctionGrid(actions)
+                    }
                 }
             }
         }

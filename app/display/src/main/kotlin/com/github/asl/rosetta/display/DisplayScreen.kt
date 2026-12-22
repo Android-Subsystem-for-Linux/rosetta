@@ -44,14 +44,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.display.controls.DisplayConnectionOverlay
 import com.github.asl.rosetta.display.controls.DisplayControlHub
@@ -140,27 +137,19 @@ internal object DisplayScreen {
             val imeBottomPx = WindowInsets.ime.getBottom(density)
             val navInsets = WindowInsets.navigationBars
             val gestureInsets = WindowInsets.mandatorySystemGestures
-            val rootView = LocalView.current
-            val persistentNav = ViewCompat.getRootWindowInsets(rootView)
-                ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
-                ?: Insets.NONE
+            // In immersive mode, hidden 3-button bars still report ~47 dp in ignoring-visibility
+            // and mandatory-gesture insets; cap the bottom gesture pad to 24 dp so sheets clear
+            // the gesture bar while landscape orbs stay docked to the screen edge.
+            val bottomGesturePadPx = gestureInsets.getBottom(density)
+                .coerceAtMost(with(density) { 24.dp.roundToPx() })
             val hudSafeInsets = Insets.of(
-                maxOf(
-                    cutoutInsets.left,
-                    navInsets.getLeft(density, layoutDirection),
-                    persistentNav.left,
-                ),
+                maxOf(cutoutInsets.left, navInsets.getLeft(density, layoutDirection)),
                 cutoutInsets.top,
-                maxOf(
-                    cutoutInsets.right,
-                    navInsets.getRight(density, layoutDirection),
-                    persistentNav.right,
-                ),
+                maxOf(cutoutInsets.right, navInsets.getRight(density, layoutDirection)),
                 maxOf(
                     cutoutInsets.bottom,
                     navInsets.getBottom(density),
-                    gestureInsets.getBottom(density),
-                    persistentNav.bottom,
+                    bottomGesturePadPx,
                     imeBottomPx,
                 ),
             )

@@ -22,14 +22,16 @@ open class SplitComponentFactory : AppComponentFactory() {
     override fun instantiateApplication(cl: ClassLoader, className: String): Application =
         super.instantiateApplication(cl, className).also { app ->
             application = app
+            processApplication = app
         }
 
     override fun instantiateActivity(
         cl: ClassLoader,
         className: String,
         intent: Intent?,
-    ): Activity = application?.let { dispatchOverride(it, className, intent) }
-        ?: super.instantiateActivity(cl, className, intent)
+    ): Activity = (application ?: processApplication)?.let { app ->
+        dispatchOverride(app, className, intent)
+    } ?: super.instantiateActivity(cl, className, intent)
 
     internal fun dispatchOverride(
         app: Application,
@@ -66,6 +68,12 @@ open class SplitComponentFactory : AppComponentFactory() {
     )
 
     internal companion object {
+        // Android's `LoadedApk.updateApplicationInfo()` (e.g. when a system RRO overlay changes on
+        // a navigation-mode switch) constructs a fresh `AppComponentFactory` without re-invoking
+        // `instantiateApplication`; keeping the process-wide reference lets overrides keep working.
+        @Volatile
+        internal var processApplication: Application? = null
+
         fun sortOverrides(overrides: List<ActivityOverride>): List<ActivityOverride> =
             overrides.sortedWith(
                 compareByDescending<ActivityOverride> { it.priority }

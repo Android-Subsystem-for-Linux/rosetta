@@ -21,7 +21,6 @@ struct StickyGuestState {
     idle_inhibit: Option<bool>,
     output_manager: Option<bool>,
     ime_insets: Option<bool>,
-    safe_area_support: Option<bool>,
     pending_msg: Option<GuestMessage>,
 }
 
@@ -32,7 +31,6 @@ impl StickyGuestState {
             GuestMessage::IdleInhibit(v) => self.idle_inhibit = Some(*v),
             GuestMessage::OutputManagerState(v) => self.output_manager = Some(*v),
             GuestMessage::ImeInsetsState(v) => self.ime_insets = Some(*v),
-            GuestMessage::SafeAreaSupport(v) => self.safe_area_support = Some(*v),
             GuestMessage::ClipboardChanged(_) | GuestMessage::ManualImeToggle(_) => {}
         }
     }
@@ -49,9 +47,6 @@ impl StickyGuestState {
         }
         if let Some(v) = self.ime_insets {
             proxy.report_ime_insets(v).await?;
-        }
-        if let Some(v) = self.safe_area_support {
-            proxy.report_safe_area_support(v).await?;
         }
         if let Some(msg) = self.pending_msg.take()
             && let Err(err) = dispatch_guest_msg(proxy, msg.clone()).await
@@ -264,6 +259,5 @@ async fn dispatch_guest_msg(proxy: &DisplayAgentProxy<'_>, msg: GuestMessage) ->
         GuestMessage::ManualImeToggle(v) => proxy.toggle_manual_ime(v).await,
         GuestMessage::OutputManagerState(v) => proxy.report_output_manager(v).await,
         GuestMessage::ImeInsetsState(v) => proxy.report_ime_insets(v).await,
-        GuestMessage::SafeAreaSupport(v) => proxy.report_safe_area_support(v).await,
     }
 }

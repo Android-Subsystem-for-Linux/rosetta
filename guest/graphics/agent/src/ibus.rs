@@ -84,9 +84,6 @@ pub async fn run_gnome_display_bridge(
         ) -> zbus::Result<()>;
     }
 
-    // Mutter offers no client protocol to reserve screen edges, so the host must keep the guest
-    // output clear of cutouts itself.
-    let _ = host_tx.send(GuestMessage::SafeAreaSupport(false));
     let conn = Builder::session()
         .name("org.asl.DisplayBridge")
         .serve_at(

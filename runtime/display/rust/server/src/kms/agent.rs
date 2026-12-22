@@ -75,7 +75,6 @@ struct AgentState {
     inhibit_clients: PresenceSet,
     output_mgr_clients: PresenceSet,
     ime_insets_clients: PresenceSet,
-    safe_area_reports: HashMap<u64, bool>,
     last_display_config: Option<DisplayConfig>,
     last_ime_occlusion: f32,
     last_safe_area: SafeArea,
@@ -84,14 +83,6 @@ struct AgentState {
 impl AgentState {
     fn snapshot_senders(&self) -> Vec<mpsc::UnboundedSender<AgentSignal>> {
         self.clients.values().cloned().collect()
-    }
-
-    /// Any desktop agent that reserves the safe area wins; helper agents (IBus engine, KWin input
-    /// method) never report and do not count.
-    fn safe_area_support(&self) -> Option<bool> {
-        let mut reports = self.safe_area_reports.values();
-        let first = *reports.next()?;
-        Some(first || reports.any(|&supported| supported))
     }
 }
 
@@ -227,19 +218,6 @@ impl DisplayAgentService for AgentClient {
             self.events.on_ime_insets_reserved(next);
         }
     }
-
-    async fn report_safe_area_support(&self, supported: bool) {
-        let changed = {
-            let mut guard = self.state.lock_unpoison();
-            let prev = guard.safe_area_support();
-            guard.safe_area_reports.insert(self.client_id, supported);
-            let next = guard.safe_area_support();
-            (prev != next).then_some(next)
-        };
-        if let Some(next) = changed {
-            self.events.on_safe_area_support(next);
-        }
-    }
 }
 
 impl ClientHandler for AgentHandler {
@@ -280,13 +258,9 @@ impl ClientHandler for AgentHandler {
             task.abort();
         }
         let client_id = guard.client_id;
-        let (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets, safe_area) = {
+        let (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets) = {
             let mut st = self.state.lock_unpoison();
             st.clients.remove(&client_id);
-            let prev_safe_area = st.safe_area_support();
-            st.safe_area_reports.remove(&client_id);
-            let next_safe_area = st.safe_area_support();
-            let safe_area = (prev_safe_area != next_safe_area).then_some(next_safe_area);
             let clear_ime = if st.ime_owner == Some(client_id) {
                 st.ime_owner = None;
                 true
@@ -296,13 +270,7 @@ impl ClientHandler for AgentHandler {
             let clear_inhibit = st.inhibit_clients.remove_cleared(client_id);
             let clear_output_mgr = st.output_mgr_clients.remove_cleared(client_id);
             let clear_ime_insets = st.ime_insets_clients.remove_cleared(client_id);
-            (
-                clear_ime,
-                clear_inhibit,
-                clear_output_mgr,
-                clear_ime_insets,
-                safe_area,
-            )
+            (clear_ime, clear_inhibit, clear_output_mgr, clear_ime_insets)
         };
         if clear_ime {
             self.events
@@ -316,9 +284,6 @@ impl ClientHandler for AgentHandler {
         }
         if clear_ime_insets {
             self.events.on_ime_insets_reserved(false);
-        }
-        if let Some(next) = safe_area {
-            self.events.on_safe_area_support(next);
         }
     }
 }

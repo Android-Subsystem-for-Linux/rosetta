@@ -59,6 +59,12 @@ java_test(
     runtime_deps = [":unit_tests_lib"],
 )
 
+java_test(
+    name = "display_edge_tracker_test",
+    test_class = "com.github.asl.sys.display.client.DisplayEdgeTrackerTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
 ktlint_test(
     name = "test_ktlint_test",
     srcs = glob(["src/test/kotlin/**/*.kt"]),

@@ -1,11 +1,11 @@
 //! Transparent zero-input `zwlr_layer_surface_v1` exclusive zones that keep desktop shells and
-//! maximized windows out of the host safe area: the Android display cutout plus the bands where
-//! Android system gestures start.
+//! maximized windows out of the host safe area (the Android display cutout when the surface
+//! extends edge-to-edge).
 //!
 //! Zones live in the `overlay` layer because wlroots and KWin arrange exclusive zones layer by
-//! layer starting from `overlay`, so shell panels in the `top` layer (Phosh's status bar and home
-//! bar) are placed inside the remaining area instead of under the camera hole or gesture bar.
-//! Fullscreen windows ignore exclusive zones and still cover the whole output.
+//! layer starting from `overlay`, so shell panels in the `top` layer (Phosh's status bar) are
+//! placed inside the remaining area instead of under the camera hole. Fullscreen windows ignore
+//! exclusive zones and still cover the whole output.
 
 use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -108,10 +108,6 @@ impl SafeZones {
             mode: (0, 0),
             zones: [None, None, None, None],
         }
-    }
-
-    pub(crate) fn has_layer_shell(&self) -> bool {
-        self.layer_shell.is_some()
     }
 
     pub(crate) fn set_layer_shell(&mut self, shell: ZwlrLayerShellV1) {

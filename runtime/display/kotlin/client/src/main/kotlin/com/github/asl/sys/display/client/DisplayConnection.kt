@@ -311,7 +311,6 @@ internal class DisplayConnection(
 
     private suspend fun attachDiscoveredEndpoint(boss: Boss, found: DisplayControl) {
         val binder = BinderRpc.binderOf(found)
-        val insets = lastSafeArea
         var pfd: ParcelFileDescriptor? = null
         var deathHandle: DeathHandle? = null
         var listenerRegistered = false
@@ -334,12 +333,6 @@ internal class DisplayConnection(
                 found.registerListener(listener)
                 listenerRegistered = true
                 pfd = found.openInputChannel()
-                found.updateSafeArea(
-                    insets.top,
-                    insets.bottom,
-                    insets.left,
-                    insets.right,
-                )
                 found.state()
             }
             if ((connectionPhase as? ConnectionPhase.Bound)?.boss !== boss) {
@@ -355,6 +348,10 @@ internal class DisplayConnection(
                 deathHandle = ownedHandle,
             )
             handedOff = true
+            // Push the latest safe area on Main after `connectionPhase` becomes Connected so any
+            // update from `DisplayEdgeTracker` during IO setup cannot be lost.
+            val insets = lastSafeArea
+            send { it.updateSafeArea(insets.top, insets.bottom, insets.left, insets.right) }
             client.onDisplayStateChanged(initialState)
             client.onConnectionAttached(channel)
             client.onUnavailableChanged(null)

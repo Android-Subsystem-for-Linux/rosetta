@@ -90,8 +90,8 @@
     <string name="display_orient_land">横屏</string>
     <string name="display_orient_port">竖屏</string>
     <string name="display_cutout_label">挖孔区域</string>
-    <string name="display_cutout_extend">铺满</string>
-    <string name="display_cutout_avoid">避开</string>
+    <string name="display_cutout_extend">铺满屏幕</string>
+    <string name="display_cutout_avoid">避开挖孔</string>
     <string name="display_gesture_move_k">单指滑动</string>
     <string name="display_gesture_move_v">移动光标（触控板模式）</string>
     <string name="display_gesture_left_k">单指轻点</string>

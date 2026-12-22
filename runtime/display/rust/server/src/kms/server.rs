@@ -95,7 +95,6 @@ pub trait KmsEvents: Send + Sync + 'static {
     fn on_idle_inhibit(&self, inhibited: bool);
     fn on_manual_ime_toggle(&self, show: bool);
     fn on_ime_insets_reserved(&self, reserved: bool);
-    fn on_safe_area_support(&self, supported: Option<bool>);
 }
 
 pub struct KmsSenders {

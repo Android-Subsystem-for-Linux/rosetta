@@ -128,10 +128,6 @@ pub enum NativeDisplayEvent {
     ImeInsetsReserved {
         reserved: bool,
     },
-    /// Whether the guest desktop reserves the host safe area; `None` until an agent reports.
-    SafeAreaSupport {
-        supported: Option<bool>,
-    },
 }
 
 #[derive(uniffi::Object)]

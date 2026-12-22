@@ -75,12 +75,14 @@ internal object DisplaySettingsSheet {
             modifier = modifier.fillMaxWidth(),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            val maxCardHeight = (maxHeight * 0.84f).coerceAtLeast(240.dp)
+            val landscapeTwoCol = maxWidth >= 560.dp && maxHeight < 480.dp
+            val maxCardHeight = (maxHeight * if (landscapeTwoCol) 0.90f else 0.84f)
+                .coerceAtLeast(240.dp)
             DisplayBottomSheet.Container(
-                maxWidth = 520.dp,
+                maxWidth = if (landscapeTwoCol) 680.dp else 520.dp,
                 maxHeight = maxCardHeight,
                 onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                bottomPadding = 14.dp,
+                bottomPadding = if (landscapeTwoCol) 12.dp else 14.dp,
             ) {
                 val tokens = RosettaTheme.tokens
                 DisplayBottomSheet.SubHeader(
@@ -103,18 +105,43 @@ internal object DisplaySettingsSheet {
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    DisplaySection(state, zoomState, actions)
-                    InputSection(state, actions)
-                    GesturesSection()
-                    SessionSection(state)
-                    Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(if (landscapeTwoCol) 10.dp else 12.dp))
+                if (landscapeTwoCol) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            DisplaySection(state, zoomState, actions)
+                            GesturesSection()
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            InputSection(state, actions)
+                            SessionSection(state)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DisplaySection(state, zoomState, actions)
+                        InputSection(state, actions)
+                        GesturesSection()
+                        SessionSection(state)
+                        Spacer(Modifier.height(2.dp))
+                    }
                 }
             }
         }
@@ -176,11 +203,10 @@ internal object DisplaySettingsSheet {
             FieldLabel(stringResource(R.string.display_cutout_label))
             SegmentedChoiceRow(
                 options = listOf(
-                    DisplayClient.CutoutMode.AUTO to stringResource(R.string.display_auto),
-                    DisplayClient.CutoutMode.EXTEND to
-                        stringResource(R.string.display_cutout_extend),
                     DisplayClient.CutoutMode.AVOID to
                         stringResource(R.string.display_cutout_avoid),
+                    DisplayClient.CutoutMode.EXTEND to
+                        stringResource(R.string.display_cutout_extend),
                 ),
                 selected = state.prefs.cutoutMode,
                 onSelect = actions::onSelectCutoutMode,

@@ -53,8 +53,8 @@ pub struct ImeOcclusion {
     pub bottom_fraction: f32,
 }
 
-/// Host safe area in display-mode pixels measured inward from each output edge: the display
-/// cutout plus the bands where Android system gestures start.
+/// Host safe area in display-mode pixels measured inward from each output edge (the physical
+/// display cutout when the surface extends edge-to-edge).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SafeArea {
     pub top: u32,
@@ -79,7 +79,6 @@ pub enum GuestMessage {
     ManualImeToggle(bool),
     OutputManagerState(bool),
     ImeInsetsState(bool),
-    SafeAreaSupport(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +109,6 @@ pub trait DisplayAgentService: Send + Sync + 'static {
     async fn toggle_manual_ime(&self, show: bool);
     async fn report_output_manager(&self, active: bool);
     async fn report_ime_insets(&self, reserved: bool);
-    async fn report_safe_area_support(&self, supported: bool);
 }
 
 /// Thin `zbus` interface adapter delegating to [`DisplayAgentService`].
@@ -207,10 +205,6 @@ pub mod wire {
 
         async fn report_ime_insets(&self, reserved: bool) {
             self.svc().report_ime_insets(reserved).await;
-        }
-
-        async fn report_safe_area_support(&self, supported: bool) {
-            self.svc().report_safe_area_support(supported).await;
         }
 
         #[zbus(signal)]

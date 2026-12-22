@@ -86,12 +86,6 @@ impl KmsEvents for KmsEventChannel {
             .0
             .send(NativeDisplayEvent::ImeInsetsReserved { reserved });
     }
-
-    fn on_safe_area_support(&self, supported: Option<bool>) {
-        let _ = self
-            .0
-            .send(NativeDisplayEvent::SafeAreaSupport { supported });
-    }
 }
 
 /// Callback invoked by gfxstream when a guest GLES context imports an external AHB dmabuf

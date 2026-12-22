@@ -56,7 +56,6 @@ class DisplayHostSmokeTest {
                     is NativeDisplayEvent.IdleInhibit,
                     is NativeDisplayEvent.ManualImeToggle,
                     is NativeDisplayEvent.ImeInsetsReserved,
-                    is NativeDisplayEvent.SafeAreaSupport,
                     -> Unit
                 }
             }

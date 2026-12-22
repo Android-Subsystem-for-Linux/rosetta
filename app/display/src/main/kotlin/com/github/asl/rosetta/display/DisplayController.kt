@@ -54,6 +54,7 @@ internal class DisplayController(
         activity = activity,
         containerId = target.containerId,
         initialScale = uiState.resolvedScale,
+        initialCutoutMode = uiState.prefs.cutoutMode,
     )
     private val actions = createActions()
     private val zoomState = mutableFloatStateOf(1.0f)

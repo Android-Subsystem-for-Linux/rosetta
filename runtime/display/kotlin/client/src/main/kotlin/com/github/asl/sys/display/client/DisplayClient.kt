@@ -20,8 +20,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -42,6 +40,7 @@ class DisplayClient(
     containerId: String,
     initialScale: Float =
         DisplayMetrics.defaultHiDpiScale(activity.resources.displayMetrics.density),
+    initialCutoutMode: CutoutMode = CutoutMode.AVOID,
     bossClient: BossClient = BossClient.from(activity),
 ) : AutoCloseable {
     enum class UnavailableReason { BIND_FAILED, NOT_FOUND, DISCONNECTED }
@@ -50,14 +49,11 @@ class DisplayClient(
 
     /** How the guest output relates to display cutouts. */
     enum class CutoutMode {
-        /** [EXTEND] when the guest desktop honors the safe area, otherwise [AVOID]. */
-        AUTO,
+        /** Shrink the surface by the cutout insets so no part of the desktop sits under a cutout. */
+        AVOID,
 
         /** Fill the whole window and report the cutout to the guest as a safe area. */
         EXTEND,
-
-        /** Shrink the guest output so no part of it sits under a cutout. */
-        AVOID,
     }
 
     data class State(
@@ -128,11 +124,14 @@ class DisplayClient(
 
     var autoShowKeyboard: Boolean = true
 
-    private val cutoutModeFlow = MutableStateFlow(CutoutMode.AUTO)
+    private val cutoutModeFlow = MutableStateFlow(initialCutoutMode)
     var cutoutMode: CutoutMode
         get() = cutoutModeFlow.value
         set(value) {
             cutoutModeFlow.value = value
+            if (started && !closed) {
+                activity.avoidDisplayCutout = value == CutoutMode.AVOID
+            }
         }
 
     private val connection = DisplayConnection(
@@ -166,6 +165,7 @@ class DisplayClient(
         if (started || closed) return
         started = true
         input.setDisplayActive(true)
+        activity.avoidDisplayCutout = cutoutMode == CutoutMode.AVOID
         applyRotationAnimation(WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE)
         activity.lifecycle.addObserver(lifecycleObserver)
         surfaceDestroyHandle = activity.addOnBeforeSurfaceDestroyedListener {
@@ -176,11 +176,7 @@ class DisplayClient(
         }
         startInputEventLoop()
         startSurfaceObserver()
-        edgeTracker.start(
-            scope = scope,
-            mode = cutoutModeFlow,
-            support = _state.map { it.display.safeAreaSupport }.distinctUntilChanged(),
-        )
+        edgeTracker.start(scope = scope, mode = cutoutModeFlow)
         connection.start()
     }
 
@@ -273,6 +269,17 @@ class DisplayClient(
                 if (slot == null) {
                     connection.onSurfaceDestroyed()
                 } else {
+                    // Skip intermediate surface sizes emitted while cutout margins are still
+                    // taking effect so the guest never receives a throwaway modeset.
+                    val margins = activity.displaySurfaceMargins
+                    val root = activity.displayRoot
+                    val sizePending = root.width > 0 && root.height > 0 && (
+                        slot.width + margins.left + margins.right != root.width ||
+                            slot.height + margins.top + margins.bottom != root.height
+                        )
+                    if (sizePending) {
+                        return@collect
+                    }
                     val density = activity.resources.displayMetrics.density
                     input.setViewMetrics(slot.width, slot.height, density)
                     if (connection.onSurfaceAvailable(slot.surface, slot.width, slot.height)) {

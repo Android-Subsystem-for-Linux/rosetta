@@ -93,8 +93,9 @@ fn process_motion_event(ev: &sys::GameActivityMotionEvent) {
     let sample = MotionSample {
         action: action_masked,
         action_index,
-        // `GameActivityMotionEvent_fromJava` scales `eventTime` to nanoseconds.
-        time_ms: ev.eventTime / 1_000_000,
+        // `GameActivity`'s `onTouchEvent_native` stores Java `MotionEvent.getEventTime()` (ms)
+        // verbatim in `eventTime`, matching `historicalEventTimesMillis` and `monotonic_ms()`.
+        time_ms: ev.eventTime,
         points: &points[..count],
     };
     RuntimeState::global().with_engine(|engine, pkts, ui| {
@@ -126,8 +127,8 @@ fn process_pointer_motion(ev: &sys::GameActivityMotionEvent, action_masked: i32)
     };
     let mouse_ev = PointerMotionEvent {
         action: action_masked,
-        // `GameActivityMotionEvent_fromJava` scales `eventTime` to nanoseconds.
-        time_ms: ev.eventTime / 1_000_000,
+        // `GameActivityMotionEvent.eventTime` is already in milliseconds (see `process_motion_event`).
+        time_ms: ev.eventTime,
         x,
         y,
         vscroll,

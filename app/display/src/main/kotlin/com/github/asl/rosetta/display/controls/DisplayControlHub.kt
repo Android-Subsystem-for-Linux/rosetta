@@ -3,6 +3,7 @@ package com.github.asl.rosetta.display.controls
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -68,18 +69,48 @@ internal object DisplayControlHub {
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
-        DisplayBottomSheet.Container(
-            maxWidth = 440.dp,
-            maxHeight = 470.dp,
-            onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-            modifier = modifier,
+        BoxWithConstraints(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.BottomCenter,
         ) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                HubHeader(state, actions)
-                Spacer(Modifier.height(14.dp))
-                ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
-                Spacer(Modifier.height(12.dp))
-                ActionGrid(state, zoomState, actions)
+            val landscapeCompact = maxWidth >= 560.dp && maxHeight < 480.dp
+            val maxCardHeight = if (landscapeCompact) {
+                (maxHeight * 0.90f).coerceAtLeast(220.dp)
+            } else {
+                470.dp
+            }
+            DisplayBottomSheet.Container(
+                maxWidth = if (landscapeCompact) 660.dp else 440.dp,
+                maxHeight = maxCardHeight,
+                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+                bottomPadding = if (landscapeCompact) 12.dp else 16.dp,
+            ) {
+                if (landscapeCompact) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        HubHeader(state, actions)
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(modifier = Modifier.weight(0.95f)) {
+                                ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
+                            }
+                            Column(modifier = Modifier.weight(1.35f)) {
+                                ActionGrid(state, zoomState, actions)
+                            }
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        HubHeader(state, actions)
+                        Spacer(Modifier.height(14.dp))
+                        ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
+                        Spacer(Modifier.height(12.dp))
+                        ActionGrid(state, zoomState, actions)
+                    }
+                }
             }
         }
     }
