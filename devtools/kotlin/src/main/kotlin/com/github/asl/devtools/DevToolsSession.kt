@@ -6,6 +6,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.foundation.os.QueuedWork
 import com.github.asl.process.Boss
@@ -59,6 +60,7 @@ import kotlinx.coroutines.withTimeout
 /** One authenticated CLI stream and its command/stdio children. */
 internal class DevToolsSession(
     private val connector: BossConnector,
+    private val discovery: BinderDiscovery,
     private val port: Int,
     private val token: String,
 ) {
@@ -121,6 +123,7 @@ internal class DevToolsSession(
                         command = this@coroutineScope.launch {
                             val code = DevToolsCommand(
                                 boss,
+                                discovery,
                                 this@DevToolsSession,
                             ).execute(frame.start)
                             finish(code)

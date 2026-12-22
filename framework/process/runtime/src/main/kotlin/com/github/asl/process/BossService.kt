@@ -46,7 +46,6 @@ class BossService : LifecycleService() {
     private val fgsController by lazy {
         BossFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
     }
-    private val endpoints = EndpointRegistry()
     private val tree = CompletableDeferred<EmployeeTree>()
     private val cleanedUp = AtomicBoolean(false)
     private lateinit var employees: EmployeeManager
@@ -201,17 +200,6 @@ class BossService : LifecycleService() {
                 override suspend fun stopEmployee(id: EmployeeId) {
                     tree.await().stop(id)
                 }
-
-                override suspend fun registerEndpoint(name: String, binder: IBinder) {
-                    endpoints.register(name, binder)
-                }
-
-                override suspend fun unregisterEndpoint(name: String, binder: IBinder) {
-                    endpoints.unregister(name, binder)
-                }
-
-                override suspend fun awaitEndpoint(name: String, timeoutMs: Long): IBinder? =
-                    endpoints.await(name, timeoutMs)
             },
             scope,
         )
@@ -225,7 +213,6 @@ class BossService : LifecycleService() {
     }
 
     override fun onDestroy() {
-        endpoints.close()
         fgsController.close()
         triggerShutdown(awaitStartup = true)
         super.onDestroy()

@@ -7,6 +7,7 @@ import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
+import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.foundation.io.openPipe
 import com.github.asl.foundation.os.BaseContentProvider
 import com.github.asl.foundation.split.ApkServiceLoader
@@ -42,10 +43,12 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
     private lateinit var application: Context
     private lateinit var connector: BossConnector
+    private lateinit var discovery: BinderDiscovery
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
         connector = BossConnector(application, scope)
+        discovery = BinderDiscovery.get(application)
         return true
     }
 
@@ -157,7 +160,7 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = DevToolsSession(connector, port, token)
+                val session = DevToolsSession(connector, discovery, port, token)
                 try {
                     session.run(remaining)
                     return

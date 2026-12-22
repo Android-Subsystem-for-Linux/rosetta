@@ -7,7 +7,6 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.binder.BinderRpc
-import com.github.asl.binder.BinderServiceDescriptor
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -16,22 +15,10 @@ import dagger.hilt.components.SingletonComponent
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Shared client binding to [BossService]. Holds one
@@ -117,65 +104,6 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
         return lease
     }
 
-    /**
-     * Publishes [impl] under [name] in [BossService]'s endpoint registry for the lifetime of the
-     * returned handle (or [scope]), re-registering automatically across `:boss` restarts without
-     * starting the foreground service.
-     */
-    // Cross-process boundary: `:boss` crashes surface as runtime errors and recover on reconnect.
-    @Suppress("TooGenericExceptionCaught")
-    fun <T : Any> publishEndpoint(
-        scope: CoroutineScope,
-        service: BinderServiceDescriptor<T>,
-        impl: T,
-        name: String = service.descriptor,
-    ): AutoCloseable {
-        if (!scope.isActive) return AutoCloseable {}
-        val binder = service.asBinder(impl, scope)
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
-            val lease = acquire(startForeground = false)
-            lease.use { lease ->
-                lease.state.collectLatest { current ->
-                    when (current) {
-                        is State.Connected -> {
-                            try {
-                                current.boss.registerEndpoint(name, binder)
-                                awaitCancellation()
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (error: Exception) {
-                                Log.w(TAG, "注册进程端点 $name 失败", error)
-                            } finally {
-                                if (BinderRpc.binderOf(current.boss).isBinderAlive) {
-                                    withContext(NonCancellable) {
-                                        runCatching {
-                                            current.boss.unregisterEndpoint(name, binder)
-                                        }.onFailure { error ->
-                                            Log.w(TAG, "注销进程端点 $name 失败", error)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        is State.Failed -> {
-                            if (current.failure == Failure.BINDING_DIED) {
-                                delay(ENDPOINT_RETRY_DELAY)
-                                lease.retry(startForeground = false)
-                            }
-                        }
-
-                        State.Disconnected,
-                        State.Connecting,
-                        State.Reconnecting,
-                        -> Unit
-                    }
-                }
-            }
-        }
-        return AutoCloseable { job.cancel() }
-    }
-
     private fun ensureBoundLocked() {
         val current = _state.value
         if (current is State.Connected && BinderRpc.binderOf(current.boss).isBinderAlive) return
@@ -232,7 +160,6 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
 
     companion object {
         private const val TAG = "BossClient"
-        private val ENDPOINT_RETRY_DELAY = 250.milliseconds
         private const val BIND_FLAGS =
             Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES
 

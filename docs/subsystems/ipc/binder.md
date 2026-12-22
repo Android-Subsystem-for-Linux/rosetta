@@ -43,7 +43,7 @@ flowchart TB
 | `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体工种 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
 | `BluetoothControl` | App / Sentry / 测试 → `BluetoothTrade` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（用户授予权限后即时刷新适配器状态） |
 | `TpmControl` | Sentry / 测试 → `TpmTrade` | 同步：`socketPath()`（返回 `<dataDir>/run/tpm/<hex16>/tpm`） |
-| `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `DevToolsProvider.call()` 注册的跨进程扩展点，详见[跨进程扩展点](../devtools/protocol.md#跨进程扩展点devtoolsextensionregistry) |
+| `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `framework/binder/discovery`（`BinderDiscovery`）无中心广播发现，详见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |
 
 `EmployeeControl` 只承载进程层公共动作，不接受 trade 字符串或通用命令；`EmployeeConnection` 携带业务 `IBinder`，再由 `TradeFactory.asClient` / `asBinder` 在工种边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 
@@ -81,6 +81,18 @@ sequenceDiagram
 - **FD 自动移交与迟到关闭**：服务端写回结果时统一传入 `Parcelable.PARCELABLE_WRITE_RETURN_VALUE`，使返回 `ParcelFileDescriptor`、`SharedReadableChannel`/`SharedWritableChannel` 等 FD 载荷在写出 `Parcel` 后自动关闭发送端句柄；客户端在 `BinderReplyRouter.onTransact` 返回前同步完成反序列化保证句柄有效。KSP 编译期强制要求携带 `ParcelFileDescriptor` 的 `suspend` 返回类型实现 `Closeable`，使调用方已取消时 `BinderReplyRouter` 能自动关闭迟到回包中的 FD。
 - **异常映射**：`BinderRpc` 统一编解码 6 类标准运行时异常（`IllegalArgumentException`、`IllegalStateException`、`SecurityException`、`UnsupportedOperationException`（含其子类 `FeatureNotInstalledException`，缺失可选 Split APK 时跨进程透传消息）、`NullPointerException`、`BadParcelableException`），其余异常（含服务端退出导致的 `CancellationException`）统一映射为 `IllegalStateException`，避免静默中止调用方协程树。
 - **回调注册表（`BinderCallbackRegistry<T>`）**：取代仅面向 `IInterface` 的 `RemoteCallbackList`，按底层 `IBinder` 索引回调并自动在远端死亡时摘除；需配对 `register`/`unregister` 的回调通过 `<Listener>Binder.bind(impl)` 固定单个 `Stub` 实例身份。
+
+---
+
+## 去中心化跨进程服务发现（`framework/binder/discovery`）
+
+`framework/binder/discovery`（包 `com.github.asl.binder.discovery`）作为与 `runtime` 并列的独立子模块（避免向全仓工种依赖的纯 RPC `runtime` 引入 `framework/foundation/kotlin`），提供零 Manifest 组件、无中心 Broker、零 Hilt 依赖的同 UID 动态 `@BinderService` 端点发现：
+
+- **公开接口（`BinderDiscovery.get(context)`）**：提供 `publish(scope, service, impl, name = service.descriptor): AutoCloseable`、`await(service, name, timeout)` 与 `invoke(service, name, waitTimeout, callTimeout, block)`（消费端直接消费 KSP 生成的 `BinderServiceDescriptor<T>`，超时均采用 `kotlin.time.Duration`）。
+- **角色分离懒注册与零启动成本**：首次 `publish` 注册 `QUERY` 动态接收器，首次 `await`/`invoke` 注册 `PUBLISHED`/`UNPUBLISHED` 动态接收器，全部采用 `ContextCompat.registerReceiver(..., QueuedWork.handler, RECEIVER_NOT_EXPORTED)`（API 29–32 依赖 `androidx.core` 自动合并的 `${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 签名权限）；未参与发现的 `:employee*` 进程零注册、零唤醒。所有广播均携带显式 `package`、`FLAG_RECEIVER_FOREGROUND` 与嵌套 `Bundle`（纯原语 + `Bundle.putBinder`，零自定义 `Parcelable` 与 Split `ClassLoader` 风险）。
+- **单播查询与无阻塞因果栅栏**：缓存未命中时触发无父 `Job` 的单飞 `ACTION_QUERY`（1 条不调用 `abortBroadcast()` 的 `sendOrderedBroadcast`），携带每轮新建的内部同步 `@BinderService` 回调 `DiscoverySnapshotSink`。发布端在 `QueuedWork.handler` 短锁拍快照后通过 `goAsync()` 切至 `Dispatchers.IO` 调用 `DiscoverySnapshotSink.deliver(...)` 并于 `finally` 调 `pending.finish()`——既不阻塞共享 `QueuedWork.handler`（避免触发系统 `Activity.onStop()` 的主线程 `QueuedWork.waitToFinish()` ANR），又保证 AMS 触发 `resultReceiver` 前全部健康发布端快照已入表；栅栏另配 2 s 安全定时器防冻结进程拖死，且 `timeout > 0` 路径非阻塞触发查询直接等 `revision` 唤醒，不被冻结 peer 拖慢或击穿短超时。
+- **一致性与生命周期保障（`DiscoveryStore`）**：发布端经专用 `publishLock` 串行本地表与出站广播保证 FIFO，释放锁后再挂 `Job.invokeOnCompletion`；消费端按 `PeerId(pid, epoch)` 与单调序号维护同 peer 严格升序桶（应对 Activity 重建新 `onCreate` 先于旧 `onDestroy` 及乱序快照）、以 `queryId` 原子门禁与在途 `tombstones` 防止乱序快照复活僵尸端点（全部查询结束后清空，稳态内存 O(0)）、入桶仅验线协议 `descriptor`（零跨进程 IPC）并在调用协程做权威 `binder.interfaceDescriptor` 校验，远端条目统一挂接 `DeathHandle` 自动剔除并在死 peer 清空后回收状态。
+- **Android 14+ Cached App Freezer 边界**：若发布端进程退后台已被冻结而消费端才首次冷启动发 `QUERY`，系统 ModernBroadcastQueue 可能延迟投递上下文广播直至解冻（触发 2 s 栅栏超时）；需要后台无 FGS 保活常驻响应的能力仍应作为 `Trade` 经 `BossService` 托管。
 
 ---
 

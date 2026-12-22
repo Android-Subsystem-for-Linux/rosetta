@@ -31,6 +31,8 @@ bazelIde.configure {
         "//app/devtools:devtools",
         "//app/display:display",
         "//app/benchmark:benchmark_lib",
+        "//framework/binder/discovery:unit_tests_lib",
+        "//framework/binder/discovery:android_test_lib",
         "//framework/binder/ksp:ksp",
         "//framework/binder/runtime:unit_tests_lib",
         "//framework/foundation/kotlin:unit_tests_lib",

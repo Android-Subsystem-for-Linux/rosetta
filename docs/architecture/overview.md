@@ -32,7 +32,7 @@ flowchart TB
 
 | 分类 | 工种 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
-| **控制面（`:boss`）** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、组件压力、插件化动态 FGS 租约与同 UID 跨进程 `@BinderService` 端点注册/自愈发现（`EndpointRegistry`）；不认识容器或业务资产 |
+| **控制面（`:boss`）** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、组件压力与插件化动态 FGS 租约；不认识容器、业务资产或通用服务发现 |
 | **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 按名缓存单 FD 的多 EROFS（`core.erofs` + `features/*.erofs`）只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
 | **调试入口（可选）** | `DevToolsProvider` | `split_devtools` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 宿主 CLI Fat APE（`assets/host/devtools`）下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话入口，经公开 `Boss` Binder RPC 协作 |
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻，`retainSelf=true`） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥；为每个容器 task 派生 `sentry` 子进程，见[容器引擎](../subsystems/engine/overview.md) |
@@ -91,7 +91,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 边界 | 机制 | 契约 |
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
-| 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；大块数据走 `SharedReadableChannel`/`SharedWritableChannel` | [Binder RPC 与共享字节通道](../subsystems/ipc/binder.md) |
+| 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；无 Broker 同 UID 端点发现由 `framework/binder/discovery`（`BinderDiscovery`）经动态广播与同步快照回传承载；大块数据走 `SharedReadableChannel`/`SharedWritableChannel` | [Binder RPC 与共享字节通道](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | 双 Action `gobind`（`tools/gobind/{go,kotlin}` + Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0）与全 APK 唯一 `framework/gobind` 纯 Kotlin 运行时（`GoRuntime` 懒加载并委托 `AppGlobals.cleaner` 回收）；原生 `context.Context` ↔ `suspend` 双向协程与 `//gobind:record` 值类型；`engine`（`libasl.engine.so`）与 `sentry`（`libasl.core.sentry.so`）独立构建加载；跨语言集合结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
 | Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **9 个**宿主 Rust 库：4 个零 Tokio 同步导出（`foundation/rust/jvm`、`core/rust`、`display/rust/client`、`tpm/rust`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 采样压力）、线程创建、映射 FD 交付、进程名与优先级正向降权统一走 `contracts/aidl/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/go/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |

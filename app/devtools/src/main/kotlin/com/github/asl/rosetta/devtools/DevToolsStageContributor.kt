@@ -2,14 +2,14 @@ package com.github.asl.rosetta.devtools
 
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.devtools.DisplayExtension
 import com.github.asl.devtools.DisplayExtensionBinder
-import com.github.asl.process.BossClient
 import com.github.asl.rosetta.MainStageContributor
 import com.google.auto.service.AutoService
 
 /**
- * Bridges [MainStageContributor] to [DisplayExtension] via [BossClient.publishEndpoint] whenever
+ * Bridges [MainStageContributor] to [DisplayExtension] via [BinderDiscovery.publish] whenever
  * `split_devtools` is installed.
  */
 @AutoService(MainStageContributor::class)
@@ -17,7 +17,7 @@ class DevToolsStageContributor : MainStageContributor {
     override fun onAttach(
         activity: ComponentActivity,
         display: MainStageContributor.DisplayRouter,
-    ): AutoCloseable = BossClient.from(activity).publishEndpoint(
+    ): AutoCloseable = BinderDiscovery.get(activity).publish(
         scope = activity.lifecycleScope,
         service = DisplayExtensionBinder,
         impl = object : DisplayExtension {

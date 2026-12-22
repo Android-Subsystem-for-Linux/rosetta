@@ -344,6 +344,14 @@ genrule(
 )
 
 genrule(
+    name = "binder_discovery_android_test_jar_file",
+    testonly = True,
+    srcs = ["//framework/binder/discovery:android_test_lib"],
+    outs = ["binder_discovery_android_test_classes.jar"],
+    cmd = "for f in $(execpaths //framework/binder/discovery:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+)
+
+genrule(
     name = "foundation_android_test_jar_file",
     testonly = True,
     srcs = ["//framework/foundation/kotlin:android_test_lib"],
@@ -364,6 +372,7 @@ java_import(
     testonly = True,
     jars = [
         ":app_android_test_jar_file",
+        ":binder_discovery_android_test_jar_file",
         ":display_android_test_jar_file",
         ":foundation_android_test_jar_file",
     ],

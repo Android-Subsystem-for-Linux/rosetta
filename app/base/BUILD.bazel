@@ -280,6 +280,7 @@ android_library(
 _ANDROID_TEST_EXTRA_DEPS = [
     "//contracts/parcel/display",
     "//devtools/kotlin",
+    "//framework/binder/discovery",
     "//runtime/display/kotlin/server",
     "@android_maven//:androidx_test_ext_junit",
     "@android_maven//:androidx_test_runner",

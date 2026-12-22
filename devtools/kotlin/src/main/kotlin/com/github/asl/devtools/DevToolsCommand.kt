@@ -7,6 +7,7 @@ import android.util.Log
 import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
+import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
@@ -15,7 +16,6 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.process.Boss
-import com.github.asl.process.invokeEndpoint
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -50,7 +50,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
-internal class DevToolsCommand(private val boss: Boss, private val session: DevToolsSession) {
+internal class DevToolsCommand(
+    private val boss: Boss,
+    private val discovery: BinderDiscovery,
+    private val session: DevToolsSession,
+) {
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
@@ -206,13 +210,13 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
         when (request.operationCase) {
             Display.OperationCase.OPEN -> {
                 val open = request.open
-                boss.invokeEndpoint(DisplayExtensionBinder) {
+                discovery.invoke(DisplayExtensionBinder) {
                     it.open(open.containerId, open.containerName)
                 }
             }
 
             Display.OperationCase.CLOSE ->
-                boss.invokeEndpoint(DisplayExtensionBinder) { it.close() }
+                discovery.invoke(DisplayExtensionBinder) { it.close() }
 
             Display.OperationCase.OPERATION_NOT_SET, null ->
                 error("devtools display: 缺少操作类型")

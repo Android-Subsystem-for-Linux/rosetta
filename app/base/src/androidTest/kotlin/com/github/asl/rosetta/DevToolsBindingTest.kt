@@ -13,18 +13,19 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.binder.BinderRpc
+import com.github.asl.binder.BinderServiceDescriptor
+import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.devtools.AttachResult
 import com.github.asl.devtools.BossConnector
 import com.github.asl.devtools.DevToolsProvider
 import com.github.asl.devtools.DisplayExtension
 import com.github.asl.devtools.DisplayExtensionBinder
-import com.github.asl.process.BossClient
 import com.github.asl.process.BossService
-import com.github.asl.process.invokeEndpoint
 import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -116,9 +117,9 @@ class DevToolsBindingTest {
     }
 
     @Test
-    fun bossClientPublishesAndBossInvokesCrossProcessEndpoint() = runBlocking(Dispatchers.IO) {
+    fun binderDiscoveryPublishesAndInvokesDisplayExtension() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val client = BossClient.from(app)
+        val discovery = BinderDiscovery.get(app)
         val endpointName = "test.display.${UUID.randomUUID()}"
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val lastOpen = AtomicReference<Pair<String, String>?>(null)
@@ -143,18 +144,22 @@ class DevToolsBindingTest {
         }
         var firstHandle: AutoCloseable? = null
         var secondHandle: AutoCloseable? = null
-        val lease = client.acquire(startForeground = false)
         try {
-            val boss = withTimeout(10.seconds) { lease.awaitBoss() }
-            assertNull(boss.awaitEndpoint(endpointName, 0L))
+            assertNull(
+                discovery.await(
+                    DisplayExtensionBinder,
+                    name = endpointName,
+                    timeout = Duration.ZERO,
+                ),
+            )
 
-            firstHandle = client.publishEndpoint(
+            firstHandle = discovery.publish(
                 scope = scope,
                 service = DisplayExtensionBinder,
                 impl = firstImpl,
                 name = endpointName,
             )
-            boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+            discovery.invoke(DisplayExtensionBinder, name = endpointName) {
                 it.open("cid-1", "desktop")
                 it.close()
             }
@@ -162,7 +167,7 @@ class DevToolsBindingTest {
             assertEquals(1, closes.get())
 
             val invalidOpen = runCatching {
-                boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+                discovery.invoke(DisplayExtensionBinder, name = endpointName) {
                     it.open("", "")
                 }
             }.exceptionOrNull()
@@ -172,8 +177,20 @@ class DevToolsBindingTest {
             )
 
             // Reject a conflicting Binder interface under an occupied endpoint name.
+            val otherService = object : BinderServiceDescriptor<Any> {
+                override val descriptor: String = "com.example.Other"
+
+                override fun asClient(binder: android.os.IBinder): Any = binder
+
+                override fun asBinder(impl: Any, scope: CoroutineScope): Binder = Binder(descriptor)
+            }
             val mismatchError = runCatching {
-                boss.registerEndpoint(endpointName, Binder("com.example.Other"))
+                discovery.publish(
+                    scope = scope,
+                    service = otherService,
+                    impl = Any(),
+                    name = endpointName,
+                )
             }.exceptionOrNull()
             assertTrue(
                 "expected IllegalArgumentException, got $mismatchError",
@@ -181,33 +198,33 @@ class DevToolsBindingTest {
             )
 
             // Activity recreation order: replacement publishes before original closes.
-            secondHandle = client.publishEndpoint(
+            secondHandle = discovery.publish(
                 scope = scope,
                 service = DisplayExtensionBinder,
                 impl = secondImpl,
                 name = endpointName,
             )
-            awaitSuspend {
-                runCatching {
-                    boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
-                        it.open("cid-2", "")
-                    }
-                    secondOpens.get() > 0
-                }.getOrDefault(false)
+            discovery.invoke(DisplayExtensionBinder, name = endpointName) {
+                it.open("cid-2", "")
             }
             firstHandle.close()
             firstHandle.close()
-            boss.invokeEndpoint(DisplayExtensionBinder, name = endpointName) {
+            discovery.invoke(DisplayExtensionBinder, name = endpointName) {
                 it.open("cid-3", "")
             }
-            assertTrue(secondOpens.get() >= 2)
+            assertEquals(2, secondOpens.get())
 
             secondHandle.close()
-            awaitSuspend { boss.awaitEndpoint(endpointName, 0L) == null }
+            assertNull(
+                discovery.await(
+                    DisplayExtensionBinder,
+                    name = endpointName,
+                    timeout = Duration.ZERO,
+                ),
+            )
         } finally {
             firstHandle?.close()
             secondHandle?.close()
-            lease.close()
             scope.cancel()
         }
     }
@@ -336,10 +353,6 @@ class DevToolsBindingTest {
 
     private suspend fun await(condition: () -> Boolean) = withTimeout(15.seconds) {
         while (!withContext(Dispatchers.Main) { condition() }) delay(0.01.seconds)
-    }
-
-    private suspend fun awaitSuspend(condition: suspend () -> Boolean) = withTimeout(15.seconds) {
-        while (!condition()) delay(0.01.seconds)
     }
 
     private class BindingContext(

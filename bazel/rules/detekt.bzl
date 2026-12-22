@@ -81,7 +81,13 @@ def _detekt_test_impl(ctx):
     for plugin in plugins:
         for option in plugin.options:
             compiler_args.extend(["-P", "plugin:%s:%s=%s" % (plugin.id, option.key, option.value)])
-    friends = depset(transitive = [t[KtJvmInfo].module_jars for t in ctx.attr.targets])
+    friends = depset(
+        compiled_jars,
+        transitive = [t[KtJvmInfo].module_jars for t in ctx.attr.targets] + [
+            t[JavaInfo].compile_jars
+            for t in ctx.attr.targets
+        ],
+    )
     friends_list = friends.to_list()
     if friends_list:
         compiler_args.append("-Xfriend-paths=" + ",".join([f.short_path for f in friends_list]))

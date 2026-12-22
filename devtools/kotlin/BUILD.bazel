@@ -19,6 +19,7 @@ kt_android_module(
         "//contracts/parcel/hosted",
         "//contracts/parcel/process",
         "//contracts/proto:devtools_jvm",
+        "//framework/binder/discovery",
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",
         "//framework/process/runtime",

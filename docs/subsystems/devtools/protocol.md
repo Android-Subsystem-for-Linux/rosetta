@@ -93,12 +93,12 @@ stateDiagram-v2
 | 进程与调试（`exec`/`ps`/`debug`/`profile`/`trace`） | `exec` 复用 `bindings.proto` 的 `ExecRequest`（CLI 填 `overrides` 保留空格与空参数）；`ps` 的 `format`（`TABLE`/`JSON`）未指定或未知报错；`profile --output` 留宿主机写文件；`trace` 复用 `TraceCreateRequest` |
 | 指标与文件（`usage`/`events`/`read-control`/`write-control`/`update`/`read`/`metric-metadata`/`export-metrics`） | `update` 要求正数 `limit`、`read` 要求非负 `offset`/`size`、`events` 要求正数 `interval_seconds` |
 | 网络与能力查询（`port-forward`/`list`/`features`/`help platforms`/`cpu-features`/`help syscalls`） | `port-forward` 只传 `container_id` 与 guest TCP `port`（本机监听地址与 `--stream` 留宿主机）；`list` 的 `format`（`TEXT`/`JSON`/`IDS`）与 `help syscalls` 的 `format`（`TABLE`/`CSV`/`JSON`，`--filename` 留宿主机写文件）同上严格校验 |
-| 显示控制（`display`：`open` / `close`） | 经 `Boss.invokeEndpoint(DisplayExtensionBinder)` 调用主进程注册的 `DisplayExtension` |
+| 显示控制（`display`：`open` / `close`） | 经 `BinderDiscovery.invoke(DisplayExtensionBinder)` 调用主进程发布的 `DisplayExtension` |
 
-### 跨进程端点注册（`Boss` Endpoint）
+### 跨进程端点发现（`BinderDiscovery`）
 
-- **注册与自愈**：`framework/binder` 生成的每个 `*Binder` 均实现 `BinderServiceDescriptor<T>`；`Boss` 提供 `registerEndpoint` / `unregisterEndpoint` / `awaitEndpoint` 三个挂起方法，由 `BossService` 持有纯内存 `EndpointRegistry` 直接响应（不等待 `tree.await()`，按注册顺序保活应对 Activity 重建、校验 `interfaceDescriptor`、经 `DeathHandle` 挂接 `IBinder.linkToDeath` 自动摘除死进程并在 `onDestroy()` 首行关闭）。同 UID 进程（如装有 `split_devtools` 时主进程 `MainStage` 经 `MainStageContributor` SPI 加载的 `app/devtools` `DevToolsStageContributor`）经 `BossClient.publishEndpoint(scope, DisplayExtensionBinder, impl)` 以 `startForeground = false` 复用现有 `BossClient` 租约注册，经 `collectLatest` 在 `:boss` 重启后自愈补注册，取消或销毁时先 `NonCancellable` 注销再释放租约，零额外 Manifest `<provider>` 或导出组件。
-- **调用与容错**：`DevToolsCommand` 经 `boss.invokeEndpoint(DisplayExtensionBinder)` 发起 `framework/binder` 协程 RPC（支持取消传播、冷启动短等待 3 s、调用超时 10 s 与 `DeadObjectException` 失效摘除后最多重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机。
+- **去中心化发布与发现**：`framework/binder` 生成的每个 `*Binder` 均实现 `BinderServiceDescriptor<T>`；跨进程端点发现由独立的 `framework/binder/discovery`（`BinderDiscovery`，详见[去中心化跨进程服务发现](../ipc/binder.md#去中心化跨进程服务发现frameworkbinderdiscovery)）承载，与 `BossService` 完全解耦且零额外 Manifest 组件。装有 `split_devtools` 时主进程 `MainStage` 经 `MainStageContributor` SPI 加载 `app/devtools` 的 `DevToolsStageContributor`，调用 `BinderDiscovery.get(activity).publish(activity.lifecycleScope, DisplayExtensionBinder, impl)` 同步发布端点并在 `lifecycleScope` 取消或销毁时自动注销，不触发 `:boss` 绑定或启动。
+- **调用与容错**：`DevToolsCommand` 经 `discovery.invoke(DisplayExtensionBinder)` 发起 `framework/binder` 协程 RPC（支持冷启动单飞 `ACTION_QUERY` 快照发现、推送唤醒、取消传播、默认等待 3 s、调用超时 10 s、同 peer 按 `instanceSeq` 保活应对 Activity 重建、`DeathHandle` 自动剔除与 `DeadObjectException` 强制复查替身重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机；其中 `display open` 先由宿主机 `am start -W MainActivity` 保证主进程处于前台，`display close` 不拉起页面（若主进程已在后台被系统冻结，缓存未命中或重试将在 2 s 查询栅栏后返回失败）。
 
 ---
 
