@@ -86,8 +86,8 @@ java_test(
 )
 
 java_test(
-    name = "system_cleaner_test",
-    test_class = "com.github.asl.foundation.os.SystemCleanerTest",
+    name = "app_globals_test",
+    test_class = "com.github.asl.foundation.os.AppGlobalsTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

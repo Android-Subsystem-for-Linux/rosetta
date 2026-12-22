@@ -2,8 +2,8 @@ package com.github.asl.foundation.split
 
 import android.app.Activity
 import android.app.AppComponentFactory
-import android.app.Application
 import android.content.Intent
+import com.github.asl.foundation.os.AppGlobals
 
 /**
  * Generic [AppComponentFactory] dispatching [Activity] instantiation through [ActivityOverride]
@@ -14,31 +14,17 @@ open class SplitComponentFactory : AppComponentFactory() {
     private val cacheLock = Any()
 
     @Volatile
-    internal var application: Application? = null
-
-    @Volatile
     private var overridesCache: SplitServiceCache<List<ActivityOverride>>? = null
-
-    override fun instantiateApplication(cl: ClassLoader, className: String): Application =
-        super.instantiateApplication(cl, className).also { app ->
-            application = app
-            processApplication = app
-        }
 
     override fun instantiateActivity(
         cl: ClassLoader,
         className: String,
         intent: Intent?,
-    ): Activity = (application ?: processApplication)?.let { app ->
-        dispatchOverride(app, className, intent)
-    } ?: super.instantiateActivity(cl, className, intent)
+    ): Activity = dispatchOverride(className, intent)
+        ?: super.instantiateActivity(cl, className, intent)
 
-    internal fun dispatchOverride(
-        app: Application,
-        className: String,
-        intent: Intent?,
-    ): Activity? {
-        val cache = resolveOverrides(app)
+    internal fun dispatchOverride(className: String, intent: Intent?): Activity? {
+        val cache = resolveOverrides()
         val initial = cache.get(checkLive = false)
         for (override in initial) {
             override.instantiate(className, intent)?.let { return it }
@@ -52,28 +38,21 @@ open class SplitComponentFactory : AppComponentFactory() {
         return null
     }
 
-    private fun resolveOverrides(app: Application): SplitServiceCache<List<ActivityOverride>> {
+    private fun resolveOverrides(): SplitServiceCache<List<ActivityOverride>> {
         overridesCache?.let { return it }
         return synchronized(cacheLock) {
-            overridesCache ?: createOverridesCache(app).also { overridesCache = it }
+            overridesCache ?: createOverridesCache().also { overridesCache = it }
         }
     }
 
-    protected open fun createOverridesCache(
-        app: Application,
-    ): SplitServiceCache<List<ActivityOverride>> = SplitServiceCache.discover(
-        context = app,
-        service = ActivityOverride::class.java,
-        transform = ::sortOverrides,
-    )
+    protected open fun createOverridesCache(): SplitServiceCache<List<ActivityOverride>> =
+        SplitServiceCache.discover(
+            context = AppGlobals.application,
+            service = ActivityOverride::class.java,
+            transform = ::sortOverrides,
+        )
 
     internal companion object {
-        // Android's `LoadedApk.updateApplicationInfo()` (e.g. when a system RRO overlay changes on
-        // a navigation-mode switch) constructs a fresh `AppComponentFactory` without re-invoking
-        // `instantiateApplication`; keeping the process-wide reference lets overrides keep working.
-        @Volatile
-        internal var processApplication: Application? = null
-
         fun sortOverrides(overrides: List<ActivityOverride>): List<ActivityOverride> =
             overrides.sortedWith(
                 compareByDescending<ActivityOverride> { it.priority }

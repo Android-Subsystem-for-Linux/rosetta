@@ -42,7 +42,7 @@ flowchart TB
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |
-| `gobind` / `UniFFI` | Kotlin ↔ Go 双 Action 绑定管线（Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0，支持原生 `context.Context` ↔ `suspend` 双向协程、`//gobind:record` 值类型与 `//gobind:direct` 零拷贝，共享 `//framework/gobind/{go,kotlin}` 与 `SystemCleaner`）/ Kotlin ↔ Rust 绑定生成器（9 个宿主库：`foundation/rust/jvm`/`core/rust`/`display/rust/client`/`tpm/rust` 为零 Tokio 同步导出，`audio`/`bluetooth`/`camera`/`codec`/`display/rust/server` 为 Tokio 异步导出） |
+| `gobind` / `UniFFI` | Kotlin ↔ Go 双 Action 绑定管线（Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0，支持原生 `context.Context` ↔ `suspend` 双向协程、`//gobind:record` 值类型与 `//gobind:direct` 零拷贝，共享 `//framework/gobind/{go,kotlin}` 与 `AppGlobals.cleaner`）/ Kotlin ↔ Rust 绑定生成器（9 个宿主库：`foundation/rust/jvm`/`core/rust`/`display/rust/client`/`tpm/rust` 为零 Tokio 同步导出，`audio`/`bluetooth`/`camera`/`codec`/`display/rust/server` 为 Tokio 异步导出） |
 | gRPC / Protobuf | 远程调用框架 / 结构化消息的定义与编码方式；schema 单源维护在 `contracts/proto/`（ASL 运行期在 `asl/`，通用 `gobind` IR 在 `gobind/ir.proto`），见 [Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约) |
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |

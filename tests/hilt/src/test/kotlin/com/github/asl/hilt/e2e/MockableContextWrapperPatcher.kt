@@ -13,14 +13,22 @@ import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 
 /**
- * Test-only bytecode patcher producing a single-class JAR for `android.content.ContextWrapper`
- * derived from `mockable_android_jar` that retains its `base` [android.content.Context] and
- * forwards `getBaseContext()` / `getApplicationContext()`. Required on pure JVM so Hilt's `final`
- * `ViewComponentManager.FragmentContextWrapper` preserves its host Activity/Application chain.
+ * Test-only bytecode patcher producing a minimal runtime override JAR derived from
+ * `mockable_android_jar`:
+ * - `android.content.ContextWrapper`: retains its `base` [android.content.Context] and forwards
+ *   `getBaseContext()` / `getApplicationContext()` so Hilt's `final`
+ *   `ViewComponentManager.FragmentContextWrapper` preserves its host Activity/Application chain.
+ * - `android.view.inspector.WindowInspector` & `android.app.ActivityThread`: supply a headless
+ *   window list and process `Application` so `AppGlobals.application` runs its real resolution path
+ *   under pure JVM tests.
  */
 object MockableContextWrapperPatcher {
     private const val OWNER = "android/content/ContextWrapper"
     private const val CONTEXT_DESC = "Landroid/content/Context;"
+    private const val APPLICATION_OWNER = "android/app/Application"
+    private const val APPLICATION_DESC = "Landroid/app/Application;"
+    private const val ACTIVITY_THREAD_OWNER = "android/app/ActivityThread"
+    private const val WINDOW_INSPECTOR_OWNER = "android/view/inspector/WindowInspector"
     private const val FIELD_NAME = "mTestBase"
 
     @JvmStatic
@@ -43,6 +51,12 @@ object MockableContextWrapperPatcher {
         JarOutputStream(Files.newOutputStream(outputJar)).use { jos ->
             jos.putNextEntry(JarEntry("$OWNER.class"))
             jos.write(patched)
+            jos.closeEntry()
+            jos.putNextEntry(JarEntry("$WINDOW_INSPECTOR_OWNER.class"))
+            jos.write(emitWindowInspector())
+            jos.closeEntry()
+            jos.putNextEntry(JarEntry("$ACTIVITY_THREAD_OWNER.class"))
+            jos.write(emitActivityThread())
             jos.closeEntry()
         }
     }
@@ -152,5 +166,81 @@ object MockableContextWrapperPatcher {
         mv.visitInsn(Opcodes.ARETURN)
         mv.visitMaxs(0, 0)
         mv.visitEnd()
+    }
+
+    private fun emitWindowInspector(): ByteArray {
+        val cw = ClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+        cw.visit(
+            Opcodes.V17,
+            Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL,
+            WINDOW_INSPECTOR_OWNER,
+            null,
+            "java/lang/Object",
+            null,
+        )
+        val mv = cw.visitMethod(
+            Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC,
+            "getGlobalWindowViews",
+            "()Ljava/util/List;",
+            null,
+            null,
+        )
+        mv.visitCode()
+        mv.visitMethodInsn(
+            Opcodes.INVOKESTATIC,
+            "java/util/Collections",
+            "emptyList",
+            "()Ljava/util/List;",
+            false,
+        )
+        mv.visitInsn(Opcodes.ARETURN)
+        mv.visitMaxs(0, 0)
+        mv.visitEnd()
+        cw.visitEnd()
+        return cw.toByteArray()
+    }
+
+    private fun emitActivityThread(): ByteArray {
+        val cw = ClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
+        cw.visit(
+            Opcodes.V17,
+            Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL,
+            ACTIVITY_THREAD_OWNER,
+            null,
+            "java/lang/Object",
+            null,
+        )
+        cw.visitField(
+            Opcodes.ACC_PRIVATE or Opcodes.ACC_STATIC or Opcodes.ACC_FINAL,
+            "APP",
+            APPLICATION_DESC,
+            null,
+            null,
+        ).visitEnd()
+
+        val clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null)
+        clinit.visitCode()
+        clinit.visitTypeInsn(Opcodes.NEW, APPLICATION_OWNER)
+        clinit.visitInsn(Opcodes.DUP)
+        clinit.visitMethodInsn(Opcodes.INVOKESPECIAL, APPLICATION_OWNER, "<init>", "()V", false)
+        clinit.visitFieldInsn(Opcodes.PUTSTATIC, ACTIVITY_THREAD_OWNER, "APP", APPLICATION_DESC)
+        clinit.visitInsn(Opcodes.RETURN)
+        clinit.visitMaxs(0, 0)
+        clinit.visitEnd()
+
+        val mv = cw.visitMethod(
+            Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC,
+            "currentApplication",
+            "()$APPLICATION_DESC",
+            null,
+            null,
+        )
+        mv.visitCode()
+        mv.visitFieldInsn(Opcodes.GETSTATIC, ACTIVITY_THREAD_OWNER, "APP", APPLICATION_DESC)
+        mv.visitInsn(Opcodes.ARETURN)
+        mv.visitMaxs(0, 0)
+        mv.visitEnd()
+        cw.visitEnd()
+        return cw.toByteArray()
     }
 }

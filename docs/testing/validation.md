@@ -44,7 +44,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Boss 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
 | 空闲 stub | 只在本 sentry 复用，按自适应目标 `ceil(peak / 2)`（下限 1、上限 8，45 s / 90 s 空闲回收）保留并按原 Employee ID/Binder 复用；超出目标归还时立即退役；借出与归还不写 Room、不调 Binder |
 | 宿主 DevTools / Provider | API 29 / API 36 shell 冷启动（gRPC `StartBoss` 拉起 FGS）、`:boss` 共享绑定与死绑定重绑、迟到回调、初始化失败；业务 `Start` 首次发送前后断线边界；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
-| 原生参数与异步边界 | 集合与引导消息使用同源 Protobuf；`framework/binder`（`BinderReplyRouter` / `TX_CANCEL`） / `gobind`（JNA + 双向 `context.Context` ↔ `suspend` + `SystemCleaner`） / Tokio UniFFI 取消穿透与 FD 零泄漏；FD 缺项、重复或部分交接失败时全部回收 |
+| 原生参数与异步边界 | 集合与引导消息使用同源 Protobuf；`framework/binder`（`BinderReplyRouter` / `TX_CANCEL`） / `gobind`（JNA + 双向 `context.Context` ↔ `suspend` + `AppGlobals.cleaner`） / Tokio UniFFI 取消穿透与 FD 零泄漏；FD 缺项、重复或部分交接失败时全部回收 |
 | 协程 / Room | `lifecycleScope` 为根；EmployeeManager 共用父 Job；锁内没有 Binder、I/O 或等待；阻塞 Binder RPC 走 `@BinderService` `suspend fun`，不占 Binder 线程 |
 | memfd | 跨 Employee 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
 | 执行端信号 | API 29 / API 36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../subsystems/ipc/executor-channel.md#执行端信号-pipe) |

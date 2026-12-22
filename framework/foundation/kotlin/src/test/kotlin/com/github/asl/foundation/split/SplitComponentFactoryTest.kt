@@ -1,7 +1,6 @@
 package com.github.asl.foundation.split
 
 import android.app.Activity
-import android.app.Application
 import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -39,9 +38,7 @@ class SplitComponentFactoryTest {
         var cacheCreated = 0
             private set
 
-        override fun createOverridesCache(
-            app: Application,
-        ): SplitServiceCache<List<ActivityOverride>> {
+        override fun createOverridesCache(): SplitServiceCache<List<ActivityOverride>> {
             cacheCreated++
             return SplitServiceCache.dynamic(
                 inMemoryFingerprint = inMemoryFp,
@@ -65,7 +62,6 @@ class SplitComponentFactoryTest {
         )
         assertEquals(0, factory.cacheCreated)
 
-        factory.application = Application()
         val instantiated = factory.instantiateActivity(javaClass.classLoader!!, TARGET, null)
         assertSame(highActivity, instantiated)
         assertEquals(1, factory.cacheCreated)
@@ -88,7 +84,7 @@ class SplitComponentFactoryTest {
             },
         )
 
-        val instantiated = factory.dispatchOverride(Application(), TARGET, null)
+        val instantiated = factory.dispatchOverride(TARGET, null)
         assertSame(alphaActivity, instantiated)
     }
 
@@ -105,37 +101,30 @@ class SplitComponentFactoryTest {
                 overrides
             },
         )
-        val app = Application()
 
-        assertNull(factory.dispatchOverride(app, TARGET, null))
+        assertNull(factory.dispatchOverride(TARGET, null))
         assertEquals(1, loads)
 
         val splitActivity = StubActivity()
         overrides = listOf(MatchingOverride(100, TARGET, splitActivity))
         liveFp = "base.apk\u0000split_display.apk"
 
-        assertSame(splitActivity, factory.dispatchOverride(app, TARGET, null))
+        assertSame(splitActivity, factory.dispatchOverride(TARGET, null))
         assertEquals(2, loads)
     }
 
     @Test
     fun freshFactoryInstanceAfterApplicationInfoUpdateStillDispatchesOverrides() {
-        val prev = SplitComponentFactory.processApplication
-        try {
-            val activity = StubActivity()
-            SplitComponentFactory.processApplication = Application()
-            val refreshedFactory = TestFactory(
-                inMemoryFp = { "base.apk" },
-                liveFp = { "base.apk" },
-                provider = { listOf(MatchingOverride(100, TARGET, activity)) },
-            )
-            assertSame(
-                activity,
-                refreshedFactory.instantiateActivity(javaClass.classLoader!!, TARGET, null),
-            )
-        } finally {
-            SplitComponentFactory.processApplication = prev
-        }
+        val activity = StubActivity()
+        val refreshedFactory = TestFactory(
+            inMemoryFp = { "base.apk" },
+            liveFp = { "base.apk" },
+            provider = { listOf(MatchingOverride(100, TARGET, activity)) },
+        )
+        assertSame(
+            activity,
+            refreshedFactory.instantiateActivity(javaClass.classLoader!!, TARGET, null),
+        )
     }
 
     private companion object {

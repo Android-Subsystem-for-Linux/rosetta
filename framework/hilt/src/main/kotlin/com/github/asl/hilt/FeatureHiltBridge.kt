@@ -1,15 +1,14 @@
 package com.github.asl.hilt
 
 import android.app.Activity
-import android.app.Application
 import android.app.Service
 import android.content.BroadcastReceiver
-import android.content.Context
 import android.view.View
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.foundation.split.SplitServiceCache
 import dagger.hilt.EntryPoints
@@ -32,8 +31,7 @@ object FeatureHiltBridge {
     private var cache: SplitServiceCache<List<FeatureHiltContributor>>? = null
 
     @Volatile
-    private var testCacheFactory: ((Context) -> SplitServiceCache<List<FeatureHiltContributor>>)? =
-        null
+    private var testCacheFactory: (() -> SplitServiceCache<List<FeatureHiltContributor>>)? = null
 
     private val retainedComponentManagerField: Field? by lazy {
         try {
@@ -49,7 +47,7 @@ object FeatureHiltBridge {
     @JvmStatic
     fun inject(baseComponent: Any, target: Any) {
         val context = resolveContext(baseComponent, target)
-        val handled = dispatchWithRefresh(context.application) { contributor ->
+        val handled = dispatchWithRefresh { contributor ->
             contributor.inject(context, target).takeIf { it }
         }
         check(handled != null) {
@@ -71,7 +69,7 @@ object FeatureHiltBridge {
         val vmContext = resolveViewModelContext(owner, baseComponent)
         return object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
-                val created = dispatchWithRefresh(vmContext.application) { contributor ->
+                val created = dispatchWithRefresh { contributor ->
                     contributor.createViewModel(vmContext, modelClass, extras)
                 }
                 return if (created != null) {
@@ -87,18 +85,22 @@ object FeatureHiltBridge {
     }
 
     internal fun configureForTest(
-        inMemoryFingerprint: (Context) -> String = ApkServiceLoader::inMemorySplitFingerprint,
-        liveFingerprint: (Context) -> String = ApkServiceLoader::splitFingerprint,
-        loader: (Context) -> List<FeatureHiltContributor> = { context ->
-            ApkServiceLoader.load(context, FeatureHiltContributor::class.java)
+        inMemoryFingerprint: () -> String = {
+            ApkServiceLoader.inMemorySplitFingerprint(AppGlobals.application)
+        },
+        liveFingerprint: () -> String = {
+            ApkServiceLoader.splitFingerprint(AppGlobals.application)
+        },
+        loader: () -> List<FeatureHiltContributor> = {
+            ApkServiceLoader.load(AppGlobals.application, FeatureHiltContributor::class.java)
         },
     ) {
         synchronized(lock) {
-            testCacheFactory = { appContext ->
+            testCacheFactory = {
                 SplitServiceCache.dynamic(
-                    inMemoryFingerprint = { inMemoryFingerprint(appContext) },
-                    liveFingerprint = { liveFingerprint(appContext) },
-                    loader = { loader(appContext) },
+                    inMemoryFingerprint = inMemoryFingerprint,
+                    liveFingerprint = liveFingerprint,
+                    loader = loader,
                 )
             }
             cache = null
@@ -112,11 +114,8 @@ object FeatureHiltBridge {
         }
     }
 
-    private inline fun <R : Any> dispatchWithRefresh(
-        application: Application,
-        action: (FeatureHiltContributor) -> R?,
-    ): R? {
-        val activeCache = resolveCache(application)
+    private inline fun <R : Any> dispatchWithRefresh(action: (FeatureHiltContributor) -> R?): R? {
+        val activeCache = resolveCache()
         val initial = activeCache.get(checkLive = false)
         for (contributor in initial) {
             action(contributor)?.let { return it }
@@ -130,15 +129,12 @@ object FeatureHiltBridge {
         return null
     }
 
-    private fun resolveCache(
-        application: Application,
-    ): SplitServiceCache<List<FeatureHiltContributor>> {
+    private fun resolveCache(): SplitServiceCache<List<FeatureHiltContributor>> {
         cache?.let { return it }
         return synchronized(lock) {
             cache ?: run {
-                val appContext = application.applicationContext ?: application
-                val created = testCacheFactory?.invoke(appContext) ?: SplitServiceCache.discover(
-                    context = appContext,
+                val created = testCacheFactory?.invoke() ?: SplitServiceCache.discover(
+                    context = AppGlobals.application,
                     service = FeatureHiltContributor::class.java,
                     transform = { it },
                 )

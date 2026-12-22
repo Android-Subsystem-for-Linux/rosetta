@@ -1,6 +1,6 @@
 package com.github.asl.gobind
 
-import com.github.asl.foundation.os.SystemCleaner
+import com.github.asl.foundation.os.AppGlobals
 import com.sun.jna.Callback
 import com.sun.jna.CallbackReference
 import com.sun.jna.CallbackThreadInitializer
@@ -30,7 +30,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  *
  * Enforces the Go `c-shared` single-library-per-process constraint, manages the 5 static JNA
  * callbacks and bidirectional `context.Context` <-> `suspend` cancellation tables, and delegates
- * GC fallback cleanup of Go handles to [SystemCleaner].
+ * GC fallback cleanup of Go handles to [AppGlobals.cleaner].
  */
 object GoRuntime {
     const val STATUS_OK: Int = 0
@@ -329,7 +329,7 @@ object GoRuntime {
             val h = handleRef.getAndSet(0L)
             if (h != 0L) NativeBridge.gobind_release_handle(h)
         }
-        val cleanable = SystemCleaner.register(target, action)
+        val cleanable = AppGlobals.cleaner.register(target, action)
         return Runnable { cleanable.clean() }
     }
 
