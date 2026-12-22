@@ -10,10 +10,6 @@ use crate::{
 use dynasm::dynasm;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(super) fn reserved(index: u8) -> bool {
         matches!(index, 16 | 17 | 18 | 27 | 28)

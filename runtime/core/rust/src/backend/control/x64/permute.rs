@@ -2,10 +2,6 @@
 use super::*;
 use crate::helpers::HelperId;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_permute(
         &mut self,

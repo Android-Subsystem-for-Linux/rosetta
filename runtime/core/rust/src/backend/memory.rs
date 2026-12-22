@@ -125,10 +125,6 @@ impl Access {
     }
 }
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     fn memory_base(
         &mut self,

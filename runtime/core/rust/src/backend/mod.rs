@@ -1,5 +1,17 @@
 //! 共享 A64 后端：编译驱动和恢复布局登记，具体发射按职责分模块。
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::useless_conversion,
+    reason = "dynasm dynamic register operands generate identity Into conversions"
+)]
+#![expect(
+    clippy::too_many_arguments,
+    reason = "code-generation emitters pass explicit decoded operands without artificial wrapper structs"
+)]
+#![expect(
+    clippy::identity_op,
+    reason = "dynasm immediate and bit-width operands expand fixed zero/identity ops"
+)]
 
 mod a64;
 mod aliases;

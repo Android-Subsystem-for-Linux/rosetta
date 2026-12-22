@@ -118,6 +118,127 @@ def _dedupe_mapped_srcs(mapped_list):
         out.append([item.file.path, item.rel])
     return out
 
+CosmoLayerInfo = provider(
+    doc = "Precompiled deterministic site-packages ZIP layer for cosmo_python_binary.",
+    fields = {
+        "archive": "File: precompiled site-packages ZIP archive",
+        "base": "File: stripped cosmo-python base APE used to compile bytecode",
+    },
+)
+
+_DEFAULT_STRIP_STDLIB_PREFIXES = [
+    "config-3.",
+    "ensurepip/",
+    "idlelib/",
+    "lib2to3/",
+    "pydoc_data/",
+    "site-packages/pip",
+    "test/",
+    "tkinter/",
+    "turtledemo/",
+    "turtle.py",
+    "turtle.pyc",
+]
+
+def _cosmo_python_base_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
+    manifest = ctx.actions.declare_file(ctx.attr.name + ".base_manifest.json")
+    py3 = resolve_exec_py3(ctx)
+    spec = {
+        "base": ctx.file.base.path,
+        "output": out.path,
+        "strip_stdlib_prefixes": list(ctx.attr.strip_stdlib_prefixes),
+    }
+    ctx.actions.write(output = manifest, content = json.encode(spec))
+    ctx.actions.run(
+        executable = py3.executable,
+        arguments = [ctx.file._script.path, "base", manifest.path],
+        inputs = [ctx.file._script, ctx.file.base, manifest],
+        tools = [py3.files],
+        outputs = [out],
+        mnemonic = "CosmoPythonBase",
+        progress_message = "Stripping Cosmopolitan Python base %s" % ctx.label,
+    )
+    return [DefaultInfo(files = depset([out]), executable = out)]
+
+cosmo_python_base = rule(
+    implementation = _cosmo_python_base_impl,
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        base = attr.label(mandatory = True, allow_single_file = True),
+        out = attr.string(default = ""),
+        strip_stdlib_prefixes = attr.string_list(default = _DEFAULT_STRIP_STDLIB_PREFIXES),
+        _script = attr.label(
+            default = Label("//bazel/rules:pack_cosmo_ape.py"),
+            allow_single_file = True,
+        ),
+    ),
+    executable = True,
+)
+
+def _cosmo_python_layer_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.name + ".cosmo_layer.zip")
+    manifest = ctx.actions.declare_file(ctx.attr.name + ".layer_manifest.json")
+    py3 = resolve_exec_py3(ctx)
+
+    src_prefix = _pkg_import_prefix(ctx.label, ctx.attr.src_strip_prefix)
+    closure = _collect_py_cosmo_closure(
+        ctx.attr.deps,
+        direct_srcs = ctx.files.srcs,
+        src_prefix = src_prefix,
+        site_packages = ctx.files.site_packages,
+        site_package_roots = ctx.files.site_package_roots,
+        generated_dirs = ctx.files.generated_dirs,
+    )
+    spec = {
+        "base": ctx.file.base.path,
+        "output": out.path,
+        "srcs": _dedupe_mapped_srcs(closure.mapped_srcs.to_list()),
+        "site_package_roots": dedupe([f.dirname for f in closure.site_package_roots.to_list()]),
+        "generated_dirs": dedupe([f.path for f in closure.generated_dirs.to_list()]),
+    }
+    ctx.actions.write(output = manifest, content = json.encode(spec))
+    inputs = depset(
+        direct = [ctx.file._script, ctx.file.base, manifest],
+        transitive = [
+            closure.srcs,
+            closure.site_packages,
+            closure.site_package_roots,
+            closure.generated_dirs,
+        ],
+    )
+    ctx.actions.run(
+        executable = py3.executable,
+        arguments = [ctx.file._script.path, "layer", manifest.path],
+        inputs = inputs,
+        tools = [py3.files],
+        outputs = [out],
+        mnemonic = "CosmoPythonLayer",
+        progress_message = "Precompiling Cosmopolitan Python layer %s" % ctx.label,
+    )
+    return [
+        DefaultInfo(files = depset([out])),
+        CosmoLayerInfo(archive = out, base = ctx.file.base),
+    ]
+
+cosmo_python_layer = rule(
+    implementation = _cosmo_python_layer_impl,
+    attrs = dict(
+        EXEC_PYTHON_ATTR,
+        base = attr.label(mandatory = True, allow_single_file = True),
+        srcs = attr.label_list(default = [], allow_files = True),
+        src_strip_prefix = attr.string(default = ""),
+        deps = attr.label_list(default = [], providers = [PyCosmoInfo]),
+        site_packages = attr.label_list(default = [], allow_files = True),
+        site_package_roots = attr.label_list(default = [], allow_files = True),
+        generated_dirs = attr.label_list(default = [], allow_files = True),
+        _script = attr.label(
+            default = Label("//bazel/rules:pack_cosmo_ape.py"),
+            allow_single_file = True,
+        ),
+    ),
+)
+
 def _cosmo_python_binary_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
     manifest = ctx.actions.declare_file(ctx.attr.name + ".pack_manifest.json")
@@ -139,11 +260,13 @@ def _cosmo_python_binary_impl(ctx):
     mapped_srcs = _dedupe_mapped_srcs(closure.mapped_srcs.to_list())
     site_root_dirs = dedupe([f.dirname for f in closure.site_package_roots.to_list()])
     gen_dir_paths = dedupe([f.path for f in closure.generated_dirs.to_list()])
+    layer_archives = [layer[CosmoLayerInfo].archive for layer in ctx.attr.layers]
 
     spec = {
         "base": ctx.file.base.path,
         "output": out.path,
         "entry_module": ctx.attr.entry_module,
+        "layers": [f.path for f in layer_archives],
         "srcs": mapped_srcs,
         "site_package_roots": site_root_dirs,
         "generated_dirs": gen_dir_paths,
@@ -158,7 +281,7 @@ def _cosmo_python_binary_impl(ctx):
             ctx.file._script,
             ctx.file.base,
             manifest,
-        ] + ([ctx.file.revision_file] if ctx.file.revision_file else []),
+        ] + layer_archives + ([ctx.file.revision_file] if ctx.file.revision_file else []),
         transitive = [
             closure.srcs,
             closure.site_packages,
@@ -169,7 +292,7 @@ def _cosmo_python_binary_impl(ctx):
 
     ctx.actions.run(
         executable = py3.executable,
-        arguments = [ctx.file._script.path, manifest.path],
+        arguments = [ctx.file._script.path, "pack", manifest.path],
         inputs = inputs,
         tools = [py3.files],
         outputs = [out],
@@ -187,6 +310,7 @@ cosmo_python_binary = rule(
         EXEC_PYTHON_ATTR,
         base = attr.label(mandatory = True, allow_single_file = True),
         entry_module = attr.string(mandatory = True),
+        layers = attr.label_list(default = [], providers = [CosmoLayerInfo]),
         srcs = attr.label_list(default = [], allow_files = True),
         src_strip_prefix = attr.string(default = ""),
         extra_srcs = attr.label_list(default = [], allow_files = True),
@@ -198,19 +322,7 @@ cosmo_python_binary = rule(
         revision_file = attr.label(allow_single_file = True),
         revision_module = attr.string(default = ""),
         out = attr.string(default = ""),
-        strip_stdlib_prefixes = attr.string_list(default = [
-            "config-3.",
-            "ensurepip/",
-            "idlelib/",
-            "lib2to3/",
-            "pydoc_data/",
-            "site-packages/pip",
-            "test/",
-            "tkinter/",
-            "turtledemo/",
-            "turtle.py",
-            "turtle.pyc",
-        ]),
+        strip_stdlib_prefixes = attr.string_list(default = []),
         _script = attr.label(
             default = Label("//bazel/rules:pack_cosmo_ape.py"),
             allow_single_file = True,

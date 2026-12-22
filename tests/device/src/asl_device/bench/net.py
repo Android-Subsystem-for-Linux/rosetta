@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import time
@@ -193,10 +194,8 @@ class NetBenchRunner:
             f"if [ -f {pid_file} ]; then for p in $(cat {pid_file}); do "
             f"kill $p 2>/dev/null || true; done; rm -f {pid_file}; fi"
         )
-        try:
+        with contextlib.suppress(Exception):
             self.ws.adb.shell("sh", "-c", script)
-        except Exception:
-            pass
         time.sleep(0.2)
 
     def native_exec(self) -> NetBenchExecFn:

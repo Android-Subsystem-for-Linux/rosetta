@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 
 from devtools_common.subprocess_util import shell_quote
@@ -58,10 +59,8 @@ def _run_one_go_test(
                 stderr=log_fh,
             )
     finally:
-        try:
+        with contextlib.suppress(Exception):
             ws.adb.output("shell", "rm", "-f", ws.path(name))
-        except Exception:
-            pass
 
 
 def run_go_tests(ctx: DeviceContext, *, run_filter: str, as_root: bool) -> None:

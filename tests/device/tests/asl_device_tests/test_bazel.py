@@ -68,7 +68,7 @@ def test_bazel_build_args() -> None:
 
 def test_verify_bazel_version_output() -> None:
     verify_bazel_version_output("/usr/bin/bazel", "bazel 9.3.3\n", "9.3.3")
-    with pytest.raises(RuntimeError, match="want 9.3.3"):
+    with pytest.raises(RuntimeError, match=r"want 9\.3\.3"):
         verify_bazel_version_output("/opt/homebrew/bin/bazel", "bazel 8.3.1\n", "9.3.3")
 
 

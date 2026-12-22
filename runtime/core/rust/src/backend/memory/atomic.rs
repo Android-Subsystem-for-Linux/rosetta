@@ -70,10 +70,6 @@ impl Compiler {
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "A64 LSE atomic RMW encoding takes kind, width, A/R bits, and three registers"
-    )]
     pub(in crate::backend) fn emit_ldop(
         &mut self,
         kind: Rmw,
@@ -97,10 +93,6 @@ impl Compiler {
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "CAS keeps its three architectural registers, width, and independent A/R bits explicit"
-    )]
     pub(in crate::backend) fn compare_swap(
         &mut self,
         instruction: &Instruction,

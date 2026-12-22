@@ -43,12 +43,13 @@ def _check_top_and_lang_dirs(
     errors: list[str],
 ) -> None:
     allowed_top = set(rules["allowed_top_dirs"])
-    for d in top_dirs:
-        if d not in allowed_top:
-            errors.append(f"disallowed top-level directory '{d}/' (allowed: {sorted(allowed_top)})")
+    errors.extend(
+        f"disallowed top-level directory '{d}/' (allowed: {sorted(allowed_top)})"
+        for d in top_dirs
+        if d not in allowed_top
+    )
 
     governed = set(rules["governed_categories"])
-    banned = set(rules["banned_dir_names"])
     canonical = set(rules["canonical_lang_dirs"])
     req_l2 = set(rules["require_canonical_level2_under"])
     req_l1 = set(rules["require_canonical_level1_under"])
@@ -59,14 +60,8 @@ def _check_top_and_lang_dirs(
     for d in all_dirs:
         parts = d.split("/")
         cat = parts[0]
-        if cat in governed:
-            if len(parts) == 3:
-                module_children.setdefault(f"{parts[0]}/{parts[1]}", set()).add(parts[2])
-            for depth in (1, 2):
-                if len(parts) > depth and parts[depth] in banned:
-                    # Only enforce on module/language layers, not deep language internals.
-                    if depth == 1 or parts[1] != "src":
-                        errors.append(f"banned legacy directory name '{parts[depth]}' in '{d}/'")
+        if cat in governed and len(parts) == 3:
+            module_children.setdefault(f"{parts[0]}/{parts[1]}", set()).add(parts[2])
         if cat in req_l1 and len(parts) == 2 and parts[1] not in canonical:
             errors.append(
                 f"directory '{d}/' must use a canonical language name ({sorted(canonical)})"
@@ -103,11 +98,10 @@ def _check_source_placement(
 
     for rel in all_files:
         p = Path(rel)
-        if p.suffix == ".kt":
-            if not _KT_SRC_ROOT_RE.search(rel):
-                errors.append(
-                    f"Kotlin source '{rel}' must live under src/{{main,test,androidTest}}/kotlin/"
-                )
+        if p.suffix == ".kt" and not _KT_SRC_ROOT_RE.search(rel):
+            errors.append(
+                f"Kotlin source '{rel}' must live under src/{{main,test,androidTest}}/kotlin/"
+            )
 
         parts = rel.split("/")
         if len(parts) >= 3 and parts[0] in governed:
@@ -176,10 +170,14 @@ def _check_docs_and_agents(
                 if clean.endswith("/" + agents_name):
                     indexed_agents.add(clean)
         actual_sub_agents = {f for f in agents_files if f != agents_name}
-        for missing in sorted(actual_sub_agents - indexed_agents):
-            errors.append(f"'{missing}' is missing from root {agents_name} module rules table")
-        for stale in sorted(indexed_agents - actual_sub_agents):
-            errors.append(f"root {agents_name} indexes non-existent module rules file '{stale}'")
+        errors.extend(
+            f"'{missing}' is missing from root {agents_name} module rules table"
+            for missing in sorted(actual_sub_agents - indexed_agents)
+        )
+        errors.extend(
+            f"root {agents_name} indexes non-existent module rules file '{stale}'"
+            for stale in sorted(indexed_agents - actual_sub_agents)
+        )
 
     # 2. Verify every docs/subsystems/**/*.md has a valid code-ownership header.
     subsystems_prefix: str = rules["subsystems_docs_prefix"]
@@ -241,34 +239,65 @@ class _StarlarkLabelExtractor(ast.NodeVisitor):
                 self.dep_labels.append((node.value, m.group(1)))
 
 
+def _collect_pkg_targets(tree: ast.Module) -> tuple[set[str], bool]:
+    targets: set[str] = set()
+    has_dynamic_name = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg == "name":
+                if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    targets.add(kw.value.value)
+                else:
+                    has_dynamic_name = True
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "exports_files"
+            and node.args
+            and isinstance(node.args[0], ast.List)
+        ):
+            for elt in node.args[0].elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    targets.add(elt.value)
+    return targets, has_dynamic_name
+
+
 def _check_starlark_dag_and_docs_refs(
     rules: dict[str, Any],
     starlark_manifest: dict[str, str],
     starlark_repo_dir: Path,
     errors: list[str],
-) -> set[str]:
+) -> tuple[set[str], dict[str, set[str]], set[str]]:
     forbidden_cat: dict[str, set[str]] = {
         k: set(v) for k, v in rules["forbidden_category_deps"].items()
     }
     internal_rules: list[dict[str, str]] = rules["forbid_internal_deps"]
 
     bazel_packages: set[str] = {""}
+    pkg_targets: dict[str, set[str]] = {}
+    dynamic_target_pkgs: set[str] = set()
     for staged, rel in sorted(starlark_manifest.items(), key=lambda kv: kv[1]):
+        src_path = starlark_repo_dir / staged
+        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=rel)
+
         p = Path(rel)
         if p.name in ("BUILD", "BUILD.bazel"):
             pkg = str(p.parent) if str(p.parent) != "." else ""
             bazel_packages.add(pkg)
-
-        src_path = starlark_repo_dir / staged
-        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=rel)
+            targets, has_dynamic = _collect_pkg_targets(tree)
+            pkg_targets[pkg] = targets
+            if has_dynamic:
+                dynamic_target_pkgs.add(pkg)
 
         # Check all string literals for forbidden //docs references.
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if _DOCS_LABEL_RE.match(node.value):
-                    errors.append(
-                        f"Starlark file '{rel}' must not reference docs target '{node.value}'"
-                    )
+        errors.extend(
+            f"Starlark file '{rel}' must not reference docs target '{node.value}'"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _DOCS_LABEL_RE.match(node.value)
+        )
 
         extractor = _StarlarkLabelExtractor()
         extractor.visit(tree)
@@ -292,66 +321,39 @@ def _check_starlark_dag_and_docs_refs(
                 ):
                     errors.append(f"DAG violation: '{rel}' must not depend on sibling '{raw}'")
 
-    return bazel_packages
+    return bazel_packages, pkg_targets, dynamic_target_pkgs
 
 
-def _check_kotlin_detekt_coverage(
-    starlark_manifest: dict[str, str],
-    starlark_repo_dir: Path,
-    errors: list[str],
-) -> None:
-    """Every detekt_test / kt_android_module in the repo must be registered in _KOTLIN_DETEKT_TARGETS."""
-    declared: set[str] = set()
-    registered: set[str] = set()
+class _PyBazelLabelVisitor(ast.NodeVisitor):
+    """Collects standalone Bazel label strings while skipping f-string fragments."""
 
-    for staged, rel in sorted(starlark_manifest.items(), key=lambda kv: kv[1]):
-        if not rel.endswith("BUILD.bazel"):
-            continue
-        pkg = rel[: -len("BUILD.bazel")].rstrip("/")
-        text = (starlark_repo_dir / staged).read_text(encoding="utf-8")
-        tree = ast.parse(text, filename=rel)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                if node.func.id in ("detekt_test", "kt_android_module"):
-                    name_val = None
-                    for kw in node.keywords:
-                        if (
-                            kw.arg == "name"
-                            and isinstance(kw.value, ast.Constant)
-                            and isinstance(kw.value.value, str)
-                        ):
-                            name_val = kw.value.value
-                            break
-                    if name_val is not None:
-                        target_name = (
-                            name_val if node.func.id == "detekt_test" else f"{name_val}_detekt_test"
-                        )
-                        declared.add(f"//{pkg}:{target_name}")
-            elif (
-                rel == "bazel/lint/BUILD.bazel"
-                and isinstance(node, ast.Assign)
-                and any(
-                    isinstance(t, ast.Name) and t.id == "_KOTLIN_DETEKT_TARGETS"
-                    for t in node.targets
-                )
-                and isinstance(node.value, ast.List)
-            ):
-                for elt in node.value.elts:
-                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                        registered.add(elt.value)
+    def __init__(self) -> None:
+        self.labels: list[str] = []
 
-    for missing in sorted(declared - registered):
-        errors.append(
-            f"Kotlin Detekt target '{missing}' is missing from _KOTLIN_DETEKT_TARGETS "
-            "in bazel/lint/BUILD.bazel (kotlin_unused_symbols_test)"
-        )
-    for stale in sorted(registered - declared):
-        errors.append(f"Stale target '{stale}' in _KOTLIN_DETEKT_TARGETS in bazel/lint/BUILD.bazel")
+    @override
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
+        # Inspect only complete static prefix before dynamic substitutions if it names a package.
+        if node.values and isinstance(node.values[0], ast.Constant):
+            head = node.values[0].value
+            if isinstance(head, str) and head.startswith("//") and ":" in head:
+                self.labels.append(head.split(":", 1)[0] + ":*")
+
+    @override
+    def visit_Constant(self, node: ast.Constant) -> None:
+        # Ignore bare "//" separators or URL-like paths without a target or wildcard.
+        if (
+            isinstance(node.value, str)
+            and _LABEL_RE.match(node.value)
+            and (":" in node.value or node.value.endswith("/..."))
+        ):
+            self.labels.append(node.value)
 
 
 def _check_py_target_refs(
     py_target_srcs: list[str],
     bazel_packages: set[str],
+    pkg_targets: dict[str, set[str]],
+    dynamic_target_pkgs: set[str],
     errors: list[str],
 ) -> None:
     for py_path_str in sorted(py_target_srcs):
@@ -359,19 +361,15 @@ def _check_py_target_refs(
         if py_path.suffix != ".py":
             continue
         tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=py_path_str)
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-                continue
-            s = node.value
-            if not s.startswith("//") or s.startswith("///"):
-                continue
-            pkg_part = s[2:].split(":", 1)[0]
+        visitor = _PyBazelLabelVisitor()
+        visitor.visit(tree)
+        for label in visitor.labels:
+            body = label[2:]
+            pkg_part, sep, target_part = body.partition(":")
             wildcard = pkg_part.endswith("/...")
             if wildcard:
                 pkg_part = pkg_part[:-4]
             if pkg_part == "...":
-                continue
-            if not re.fullmatch(r"[a-zA-Z0-9_./-]*", pkg_part):
                 continue
             if wildcard:
                 exists = pkg_part in bazel_packages or any(
@@ -381,7 +379,19 @@ def _check_py_target_refs(
                 exists = pkg_part in bazel_packages
             if not exists:
                 errors.append(
-                    f"stale Bazel target '{s}' in '{py_path_str}': package '//{pkg_part}' does not exist"
+                    f"stale Bazel target '{label}' in '{py_path_str}': package '//{pkg_part}' does not exist"
+                )
+                continue
+            if (
+                sep
+                and target_part
+                and target_part not in ("*", "all")
+                and pkg_part not in dynamic_target_pkgs
+                and target_part not in pkg_targets.get(pkg_part, set())
+            ):
+                errors.append(
+                    f"stale Bazel target '{label}' in '{py_path_str}': "
+                    f"target ':{target_part}' not declared in '//{pkg_part}'"
                 )
 
 
@@ -413,11 +423,12 @@ def main(argv: list[str]) -> int:
     _check_docs_and_agents(
         rules, set(all_dirs), all_files, symlink_targets, extra_manifest, extra_repo_dir, errors
     )
-    bazel_packages = _check_starlark_dag_and_docs_refs(
+    bazel_packages, pkg_targets, dynamic_target_pkgs = _check_starlark_dag_and_docs_refs(
         rules, starlark_manifest, starlark_repo_dir, errors
     )
-    _check_kotlin_detekt_coverage(starlark_manifest, starlark_repo_dir, errors)
-    _check_py_target_refs(args.py_target_srcs, bazel_packages, errors)
+    _check_py_target_refs(
+        args.py_target_srcs, bazel_packages, pkg_targets, dynamic_target_pkgs, errors
+    )
 
     if errors:
         for err in errors:

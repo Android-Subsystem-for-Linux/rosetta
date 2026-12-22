@@ -38,7 +38,7 @@ def parse_go_duration_nanos(raw: str) -> int:
     total = Decimal(0)
     for num_str, unit in _GO_DURATION_PART.findall(body):
         total += Decimal(num_str) * _UNIT_NANOS[unit]
-    nanos = int(round(total))
+    nanos = round(total)
     return -nanos if neg else nanos
 
 

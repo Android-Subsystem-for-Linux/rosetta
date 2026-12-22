@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import selectors
 import sys
@@ -73,10 +74,8 @@ class _AsyncStdinInput:
                 self._wake_r = -1
                 self._wake_w = -1
                 for pfd in (wake_r, wake_w):
-                    try:
+                    with contextlib.suppress(OSError):
                         os.close(pfd)
-                    except OSError:
-                        pass
                 raise
             return True
 
@@ -85,10 +84,8 @@ class _AsyncStdinInput:
         queue = self._queue
         if loop is None or queue is None:
             return
-        try:
+        with contextlib.suppress(RuntimeError):
             loop.call_soon_threadsafe(queue.put_nowait, data)
-        except RuntimeError:
-            pass
 
     def _run_reader(self) -> None:
         assert self._fd is not None
@@ -127,10 +124,8 @@ class _AsyncStdinInput:
                 if not chunk:
                     return
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 sel.close()
-            except Exception:
-                pass
             self._close_wake_read()
 
     def _close_wake_read(self) -> None:
@@ -138,10 +133,8 @@ class _AsyncStdinInput:
             r_fd = self._wake_r
             self._wake_r = -1
         if r_fd >= 0:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(r_fd)
-            except OSError:
-                pass
 
     def _is_closed(self) -> bool:
         return self._closed
@@ -169,14 +162,10 @@ class _AsyncStdinInput:
             return
         self._slots.release()
         if w_fd >= 0:
-            try:
+            with contextlib.suppress(OSError):
                 os.write(w_fd, b"\x01")
-            except OSError:
-                pass
-            try:
+            with contextlib.suppress(OSError):
                 os.close(w_fd)
-            except OSError:
-                pass
         self._enqueue(b"")
 
 
@@ -298,12 +287,13 @@ async def _run_session_to_file(
     cancel: CancelToken,
     retained_id: str | None,
 ) -> int:
-    try:
-        fp = open(file_path, "wb")
-    except OSError as exc:
-        raise DevToolsError(f"runsc: {message_of(exc)}") from exc
+    from contextlib import ExitStack
 
-    with fp:
+    with ExitStack() as stack:
+        try:
+            fp = stack.enter_context(open(file_path, "wb"))
+        except OSError as exc:
+            raise DevToolsError(f"runsc: {message_of(exc)}") from exc
 
         def _write(data: bytes) -> None:
             fp.write(data)

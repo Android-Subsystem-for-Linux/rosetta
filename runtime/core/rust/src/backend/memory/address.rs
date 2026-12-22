@@ -85,10 +85,6 @@ pub(super) const fn pair_fields(scaled_offset: i64, mode: u32, rn: u32) -> u32 {
     PAIR_BASE | (mode << 23) | (((scaled_offset as u32) & 127) << 15) | (rn << 5)
 }
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     /// x16 = guest 有效地址。
     pub(in crate::backend) fn address(

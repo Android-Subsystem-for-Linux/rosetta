@@ -167,10 +167,6 @@ impl NativeCodecSession {
         }
     }
 
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "UniFFI exported signature takes String by value"
-    )]
     pub fn video_on_error(&self, decoder_id: u64, generation: u64, reason: String) {
         if let Some(srv) = self.server() {
             srv.on_error(decoder_id, generation, &reason);

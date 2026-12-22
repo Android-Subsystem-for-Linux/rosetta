@@ -1,10 +1,6 @@
 //! BSWAP/MOVBE：真实字节序转换、内存故障与单目的提交。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_byteswap(
         &mut self,

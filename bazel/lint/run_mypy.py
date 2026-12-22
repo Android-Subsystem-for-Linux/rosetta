@@ -116,7 +116,7 @@ def main() -> int:
             and not any(entry.endswith("-stubs") for entry in os.listdir(d))
         ]
         mypy_paths = _dedupe(
-            generated_dirs + [stubs_dir] + untyped_overridden + typed_dev_dirs + import_roots
+            [*generated_dirs, stubs_dir, *untyped_overridden, *typed_dev_dirs, *import_roots]
         )
 
         runner = (

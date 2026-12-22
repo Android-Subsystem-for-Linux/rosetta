@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -173,9 +174,11 @@ def parse_bep_outputs(root: str, bep_path: str) -> tuple[dict[str, list[str]], l
                 set_ids: list[str] = []
                 for og in tc_body.get("outputGroup", []):
                     if isinstance(og, dict) and og.get("name") == "default":
-                        for fs in og.get("fileSets", []):
-                            if isinstance(fs, dict) and fs.get("id"):
-                                set_ids.append(str(fs["id"]))
+                        set_ids.extend(
+                            str(fs["id"])
+                            for fs in og.get("fileSets", [])
+                            if isinstance(fs, dict) and fs.get("id")
+                        )
                 completed.append((label, set_ids))
 
     by_target: dict[str, list[str]] = {}
@@ -268,10 +271,8 @@ def bazel_build_outputs(
             raise RuntimeError(f"bazel build {' '.join(targets)} produced no output files")
         return by_target, paths
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(bep_path)
-        except OSError:
-            pass
 
 
 def bazel_build(ctx: DeviceContext, config: str, *targets: str) -> list[str]:

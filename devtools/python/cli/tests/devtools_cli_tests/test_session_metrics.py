@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -52,10 +53,8 @@ async def _http_get(port: int, req_path: str) -> tuple[int, str]:
         raw_bytes = await reader.read()
     finally:
         writer.close()
-        try:
+        with contextlib.suppress(OSError):
             await writer.wait_closed()
-        except OSError:
-            pass
     raw = raw_bytes.decode("utf-8", errors="replace")
     sep = raw.find("\r\n\r\n")
     head = raw[:sep] if sep >= 0 else raw
@@ -364,9 +363,11 @@ class SessionMetricsTest(unittest.TestCase):
                     write_stderr=lambda _: None,
                 )
             )
-            with mock.patch.object(session, "start_server", side_effect=OSError("bind failed")):
-                with self.assertRaises(OSError):
-                    await session.run(CancelToken())
+            with (
+                mock.patch.object(session, "start_server", side_effect=OSError("bind failed")),
+                self.assertRaises(OSError),
+            ):
+                await session.run(CancelToken())
             self.assertTrue(mock_in.closed)
 
         run_poll(_scenario())

@@ -6,10 +6,6 @@ use crate::ir::*;
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     /// `hardware` 是已读出的逻辑基址；必须在借用寄存器之前检查。
     pub(super) fn check_sp(&mut self, base: Value, hardware: u8, instruction: &Instruction) {

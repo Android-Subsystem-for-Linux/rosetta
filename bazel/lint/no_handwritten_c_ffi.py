@@ -112,19 +112,18 @@ def _tokenize_rust(source: str) -> list[Token]:
             chars: list[str] = []
             while i < n:
                 c = source[i]
-                if c == "\\":
-                    if i + 1 < n:
-                        nxt = source[i + 1]
-                        if nxt == "\n":
-                            line += 1
-                        elif nxt == "n":
-                            chars.append("\n")
-                        elif nxt == "t":
-                            chars.append("\t")
-                        else:
-                            chars.append(nxt)
-                        i += 2
-                        continue
+                if c == "\\" and i + 1 < n:
+                    nxt = source[i + 1]
+                    if nxt == "\n":
+                        line += 1
+                    elif nxt == "n":
+                        chars.append("\n")
+                    elif nxt == "t":
+                        chars.append("\t")
+                    else:
+                        chars.append(nxt)
+                    i += 2
+                    continue
                 if c == '"':
                     i += 1
                     break

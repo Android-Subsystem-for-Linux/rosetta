@@ -29,10 +29,6 @@ pub struct NativeUnixServerSocket {
 #[uniffi::export]
 impl NativeUnixServerSocket {
     #[uniffi::constructor]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "UniFFI record parameters cross FFI by value"
-    )]
     pub fn bind_and_listen(
         address: NativeUnixAddress,
         backlog: i32,

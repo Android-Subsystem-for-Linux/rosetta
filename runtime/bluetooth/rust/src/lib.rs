@@ -113,20 +113,12 @@ mod android_api {
             }))
         }
 
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "UniFFI record ABI requires owned values"
-        )]
         pub fn push_adapter_changed(&self, info: NativeAdapterInfo) {
             if let Some(srv) = self.current_server() {
                 srv.push_adapter_changed(&info);
             }
         }
 
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "UniFFI record ABI requires owned values"
-        )]
         pub fn push_device_found(&self, session_id: &str, event: NativeDeviceFound) {
             if let Some(srv) = self.current_server() {
                 srv.push_device_found(session_id, &event);

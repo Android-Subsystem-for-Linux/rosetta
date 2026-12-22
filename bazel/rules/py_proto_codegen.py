@@ -50,9 +50,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="protoc-grpclib-") as tmp:
         plugin_path = _write_grpclib_plugin(tmp, py_exe, roots)
-        cmd: list[str] = [args.protoc]
-        for inc in args.include:
-            cmd.append(f"-I{inc}")
+        cmd: list[str] = [args.protoc, *(f"-I{inc}" for inc in args.include)]
         if args.descriptor_set_in:
             cmd.append(f"--descriptor_set_in={args.descriptor_set_in}")
         cmd.extend(

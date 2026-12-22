@@ -364,10 +364,10 @@ def format_netbench_summary(
         for name in sorted(profiles):
             prof = profiles[name]
             lines.append(f"- **{name}** ({prof.recv_mbps:.1f} Mbps, {prof.wall_s:.2f}s):")
-            for proc in prof.procs[:6]:
-                lines.append(
-                    f"  - `pid={proc.pid} {proc.comm}`: total={proc.total_pct:.1f}% "
-                    f"(user={proc.user_pct:.1f}%, sys={proc.sys_pct:.1f}%)"
-                )
+            lines.extend(
+                f"  - `pid={proc.pid} {proc.comm}`: total={proc.total_pct:.1f}% "
+                f"(user={proc.user_pct:.1f}%, sys={proc.sys_pct:.1f}%)"
+                for proc in prof.procs[:6]
+            )
         out += "\n" + "\n".join(lines)
     return out

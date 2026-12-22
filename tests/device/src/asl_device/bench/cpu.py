@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -402,12 +403,10 @@ class CPUBenchRunner:
         failed = rc != 0 or timed_out
         if ":" in side:
             hosted: dict[str, Any] = {}
-            try:
+            with contextlib.suppress(Exception):
                 hosted = json.loads(
                     self._read_remote("result.json").decode("utf-8", errors="replace")
                 )
-            except Exception:
-                pass
             record["hosted"] = hosted
             guest_exit = hosted.get("guest_exit")
             if guest_exit is None or float(guest_exit) != 0:

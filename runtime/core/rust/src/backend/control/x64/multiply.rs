@@ -1,14 +1,6 @@
 //! x64 整数乘法：完整高低积、单/双目的提交与按需 CF/OF。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
-#[expect(
-    clippy::identity_op,
-    reason = "dynasm immediate operands generate constant arithmetic"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_multiply(
         &mut self,

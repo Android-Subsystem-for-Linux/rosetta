@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@workspace_starlark//:kotlin_detekt_targets.bzl", "KOTLIN_DETEKT_TARGETS")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load("//bazel/rules:kotlin_unused_symbols.bzl", "kotlin_unused_symbols_test")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
@@ -41,6 +42,14 @@ py_test(
     ],
 )
 
+py_library(
+    name = "dep_lint_lib",
+    srcs = [
+        "android_versions_sync.py",
+        "dep_policy.py",
+    ],
+)
+
 py_test(
     name = "no_duplicate_deps",
     size = "small",
@@ -65,6 +74,7 @@ py_test(
         "//bazel/toolchains:go.MODULE.bazel",
         "//bazel/toolchains/rust:rust.MODULE.bazel",
     ],
+    deps = [":dep_lint_lib"],
 )
 
 _RUST_2024_TARGETS = [
@@ -198,6 +208,8 @@ golangci_lint_test(
 py_library(
     name = "lint_scripts_lib",
     srcs = [
+        "android_versions_sync.py",
+        "dep_policy.py",
         "no_duplicate_deps.py",
         "repo_layout_test.py",
     ],
@@ -211,6 +223,8 @@ py_test(
 )
 
 _PY_SCRIPT_TARGETS = [
+    ":android_versions_sync.py",
+    ":dep_policy.py",
     ":format.py",
     ":lint_scripts_test.py",
     ":no_duplicate_deps.py",
@@ -261,96 +275,8 @@ genrule(
     cmd = "awk '/^coroutines-ide:/{exit} {print}' $< > $@",
 )
 
-_KOTLIN_DETEKT_TARGETS = [
-    "//app/base:app_android_test_lib_detekt_test",
-    "//app/base:app_detekt_test",
-    "//app/base:app_unit_tests_lib_detekt_test",
-    "//app/benchmark:benchmark_detekt_test",
-    "//app/devtools:devtools_detekt_test",
-    "//app/display:display_detekt_test",
-    "//contracts/parcel/display:display_detekt_test",
-    "//contracts/parcel/hosted:hosted_detekt_test",
-    "//contracts/parcel/process:process_detekt_test",
-    "//devtools/kotlin:devtools_detekt_test",
-    "//framework/binder/annotations:annotations_detekt_test",
-    "//framework/binder/discovery:android_test_lib_detekt_test",
-    "//framework/binder/discovery:discovery_detekt_test",
-    "//framework/binder/discovery:unit_tests_lib_detekt_test",
-    "//framework/binder/ksp:ksp_detekt_test",
-    "//framework/binder/runtime:runtime_detekt_test",
-    "//framework/binder/runtime:unit_tests_lib_detekt_test",
-    "//framework/foundation/kotlin:android_test_lib_detekt_test",
-    "//framework/foundation/kotlin:foundation_detekt_test",
-    "//framework/foundation/kotlin:unit_tests_lib_detekt_test",
-    "//framework/gobind/kotlin:gobind_detekt_test",
-    "//framework/gobind/kotlin:unit_tests_lib_detekt_test",
-    "//framework/grpcjsb/kotlin:grpcjsb_detekt_test",
-    "//framework/grpcjsb/kotlin:unit_tests_lib_detekt_test",
-    "//framework/hilt:hilt_detekt_test",
-    "//framework/hilt:unit_tests_lib_detekt_test",
-    "//framework/process/annotations:annotations_detekt_test",
-    "//framework/process/ksp:ksp_detekt_test",
-    "//framework/process/ksp:process_manifest_test_lib_detekt_test",
-    "//framework/process/runtime:runtime_detekt_test",
-    "//framework/process/runtime:unit_tests_lib_detekt_test",
-    "//framework/startup/annotations:annotations_detekt_test",
-    "//framework/startup/core:core_detekt_test",
-    "//framework/startup/core:unit_tests_lib_detekt_test",
-    "//framework/startup/hilt:hilt_detekt_test",
-    "//framework/startup/ksp:ksp_detekt_test",
-    "//framework/startup/ksp:startup_task_processor_test_detekt_test",
-    "//runtime/audio/kotlin:audio_detekt_test",
-    "//runtime/audio/kotlin:unit_tests_lib_detekt_test",
-    "//runtime/bluetooth/kotlin:bluetooth_detekt_test",
-    "//runtime/bluetooth/kotlin:unit_tests_lib_detekt_test",
-    "//runtime/camera/kotlin:camera_detekt_test",
-    "//runtime/camera/kotlin:unit_tests_lib_detekt_test",
-    "//runtime/codec/kotlin:codec_detekt_test",
-    "//runtime/codec/kotlin:unit_tests_lib_detekt_test",
-    "//runtime/core/kotlin:core_detekt_test",
-    "//runtime/core/kotlin:driver_api_detekt_test",
-    "//runtime/core/kotlin:unit_tests_lib_detekt_test",
-    "//runtime/display/kotlin/client:client_detekt_test",
-    "//runtime/display/kotlin/client:unit_tests_lib_detekt_test",
-    "//runtime/display/kotlin/server:android_test_lib_detekt_test",
-    "//runtime/display/kotlin/server:display_detekt_test",
-    "//runtime/display/kotlin/server:unit_tests_lib_detekt_test",
-    "//runtime/engine/kotlin:engine_detekt_test",
-    "//runtime/engine/kotlin:unit_tests_lib_detekt_test",
-    "//runtime/tpm/kotlin:tpm_detekt_test",
-    "//runtime/tpm/kotlin:unit_tests_lib_detekt_test",
-    "//tests/gobind/kotlin:benchmark_lib_detekt_test",
-    "//tests/gobind/kotlin:tests_detekt_test",
-    "//tests/hilt:base_detekt_test",
-    "//tests/hilt:e2e_test_detekt_test",
-    "//tests/hilt:split_detekt_test",
-    "//tests/split-smoke:base_lib_detekt_test",
-    "//tests/split-smoke:smoke_feature_lib_detekt_test",
-    "//tools/apk-packer:aab_packer_detekt_test",
-    "//tools/apk-packer:apk_packer_detekt_test",
-    "//tools/apk-packer:apk_zip_support_detekt_test",
-    "//tools/apk-packer:feature_split_packer_detekt_test",
-    "//tools/apk-packer:feature_split_packer_test_detekt_test",
-    "//tools/apk-packer:splash_portraits_detekt_test",
-    "//tools/bridge-common:bridge_common_detekt_test",
-    "//tools/gobind/kotlin:codegen_detekt_test",
-    "//tools/gobind/kotlin:codegen_test_detekt_test",
-    "//tools/hilt-bridge:hilt_aggregate_detekt_test",
-    "//tools/hilt-bridge:hilt_bridge_lib_detekt_test",
-    "//tools/hilt-bridge:hilt_feature_bridge_detekt_test",
-    "//tools/hilt-bridge:hilt_transform_detekt_test",
-    "//tools/hilt-bridge:unit_tests_lib_detekt_test",
-    "//tools/ksp2-bridge:ksp2_bridge_detekt_test",
-    "//tools/lint-bridge/rules:coroutine_ide_rules_detekt_test",
-    "//tools/lint-bridge/rules:rules_tests_lib_detekt_test",
-    "//tools/lint-bridge/unused-symbols:unused_symbols_lib_detekt_test",
-    "//tools/lint-bridge/unused-symbols:unused_symbols_test_lib_detekt_test",
-    "//tools/lint-bridge:lint_bridge_detekt_test",
-    "//tools/lint-bridge:mockable_jar_detekt_test",
-]
-
 kotlin_unused_symbols_test(
     name = "kotlin_unused_symbols_test",
     size = "small",
-    detekt_tests = _KOTLIN_DETEKT_TARGETS,
+    detekt_tests = KOTLIN_DETEKT_TARGETS,
 )

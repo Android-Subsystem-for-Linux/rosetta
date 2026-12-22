@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 from types import TracebackType
@@ -61,10 +62,8 @@ class DeviceWorkspace:
 
     def close(self) -> None:
         if self._owned and self.dir:
-            try:
+            with contextlib.suppress(Exception):
                 self.adb.shell("rm", "-rf", self.dir)
-            except Exception:
-                pass
 
     def path(self, name: str) -> str:
         return f"{self.dir}/{name}"

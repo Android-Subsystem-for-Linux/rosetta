@@ -24,14 +24,48 @@ from .policy import TargetPolicy, UpstreamPlan, UpstreamPolicy, load_upstream_po
 from .rootfs import stage_upstream_rootfs, upstream_aux_guest_path, upstream_rootfs_guest_path
 from .shard import ShardExecutor, TargetReport
 
-ALL_CAPABILITIES: tuple[str, ...] = tuple(
-    """CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_BLOCK_SUSPEND
-    CAP_BPF CAP_CHECKPOINT_RESTORE CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID
-    CAP_IPC_LOCK CAP_IPC_OWNER CAP_KILL CAP_LEASE CAP_LINUX_IMMUTABLE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
-    CAP_MKNOD CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_BROADCAST CAP_NET_RAW CAP_PERFMON CAP_SETFCAP
-    CAP_SETGID CAP_SETPCAP CAP_SETUID CAP_SYSLOG CAP_SYS_ADMIN CAP_SYS_BOOT CAP_SYS_CHROOT CAP_SYS_MODULE
-    CAP_SYS_NICE CAP_SYS_PACCT CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_RESOURCE CAP_SYS_TIME
-    CAP_SYS_TTY_CONFIG CAP_WAKE_ALARM""".split()
+ALL_CAPABILITIES: tuple[str, ...] = (
+    "CAP_AUDIT_CONTROL",
+    "CAP_AUDIT_READ",
+    "CAP_AUDIT_WRITE",
+    "CAP_BLOCK_SUSPEND",
+    "CAP_BPF",
+    "CAP_CHECKPOINT_RESTORE",
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_DAC_READ_SEARCH",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_IPC_LOCK",
+    "CAP_IPC_OWNER",
+    "CAP_KILL",
+    "CAP_LEASE",
+    "CAP_LINUX_IMMUTABLE",
+    "CAP_MAC_ADMIN",
+    "CAP_MAC_OVERRIDE",
+    "CAP_MKNOD",
+    "CAP_NET_ADMIN",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_NET_BROADCAST",
+    "CAP_NET_RAW",
+    "CAP_PERFMON",
+    "CAP_SETFCAP",
+    "CAP_SETGID",
+    "CAP_SETPCAP",
+    "CAP_SETUID",
+    "CAP_SYSLOG",
+    "CAP_SYS_ADMIN",
+    "CAP_SYS_BOOT",
+    "CAP_SYS_CHROOT",
+    "CAP_SYS_MODULE",
+    "CAP_SYS_NICE",
+    "CAP_SYS_PACCT",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_RAWIO",
+    "CAP_SYS_RESOURCE",
+    "CAP_SYS_TIME",
+    "CAP_SYS_TTY_CONFIG",
+    "CAP_WAKE_ALARM",
 )
 
 _PAGE_SIZE_RE = re.compile(r"(?m)^KernelPageSize:\s+4 kB$")
@@ -43,8 +77,8 @@ _OATDUMP_FILTER_RE = re.compile(r"(?m)^compiler-filter = (\S+)\s*$")
 
 def _count_online_cpus(online: str) -> int:
     cpus = 0
-    for span in online.split(","):
-        span = span.strip()
+    for raw_span in online.split(","):
+        span = raw_span.strip()
         if not span:
             continue
         if "-" in span:
@@ -109,8 +143,9 @@ class UpstreamRun:
             if not self.bin_dir and not self.targets:
                 build_targets.append(bins_target)
             elif not self.bin_dir:
-                for name in self.targets:
-                    build_targets.append(f"@gvisor_upstream_tests//:{self.arch}_{name}")
+                build_targets.extend(
+                    f"@gvisor_upstream_tests//:{self.arch}_{name}" for name in self.targets
+                )
         by_target, _ = bazel_build_outputs(self.ctx, "", *build_targets)
         policy_path = first_target_output(by_target, policy_target)
         self.upstream = load_upstream_policy_file(policy_path)

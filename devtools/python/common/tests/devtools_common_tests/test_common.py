@@ -114,9 +114,8 @@ def test_adb_client_helpers(tmp_path: Path) -> None:
     with mock.patch.object(client, "shell", return_value="package:/data/app/base.apk"):
         assert client.apk_path("com.example.app") == "/data/app/base.apk"
 
-    with mock.patch.object(client, "shell", return_value=""):
-        with pytest.raises(AdbError):
-            client.apk_path("com.example.app")
+    with mock.patch.object(client, "shell", return_value=""), pytest.raises(AdbError):
+        client.apk_path("com.example.app")
 
     with mock.patch.object(
         client,
@@ -138,9 +137,11 @@ def test_adb_client_helpers(tmp_path: Path) -> None:
         ]
         assert client.apk_path("com.example.app") == "/data/app/pkg/base.apk"
 
-    with mock.patch.object(client, "shell", return_value="not-a-package-line"):
-        with pytest.raises(AdbError):
-            client.apk_paths("com.example.app")
+    with (
+        mock.patch.object(client, "shell", return_value="not-a-package-line"),
+        pytest.raises(AdbError),
+    ):
+        client.apk_paths("com.example.app")
 
     sha_out_a = (
         "1111  /data/app/pkg/base.apk\n"
@@ -186,9 +187,11 @@ def test_adb_client_helpers(tmp_path: Path) -> None:
     with mock.patch.object(client, "shell", side_effect=["10234", "10234"]):
         assert client.owner("run-as", "com.example.app") == (10234, 10234)
 
-    with mock.patch.object(client, "shell", return_value="mWakefulness=Asleep"):
-        with pytest.raises(AdbError):
-            client.check_screen_awake()
+    with (
+        mock.patch.object(client, "shell", return_value="mWakefulness=Asleep"),
+        pytest.raises(AdbError),
+    ):
+        client.check_screen_awake()
 
     if not is_windows():
         log_path = tmp_path / "cmd.log"
@@ -307,9 +310,9 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
         mock.patch.object(AsyncAdbDevice, "forward", _fake_forward),
         mock.patch.object(AsyncAdbDevice, "remove_forward", _fake_remove_forward),
         mock.patch("asyncio.start_server", side_effect=OSError("bind failed")),
+        pytest.raises(RuntimeError, match="bind failed"),
     ):
-        with pytest.raises(RuntimeError, match="bind failed"):
-            bridge.start(timeout=5.0)
+        bridge.start(timeout=5.0)
     assert not bridge._thread.is_alive()
     assert removed_ports == [45678]
 
@@ -319,7 +322,9 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
         return "DEV1"
 
     slow_bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb")
-    with mock.patch.object(AsyncAdbDevice, "resolve", _slow_resolve):
-        with pytest.raises(RuntimeError, match="timed out"):
-            slow_bridge.start(timeout=0.05)
+    with (
+        mock.patch.object(AsyncAdbDevice, "resolve", _slow_resolve),
+        pytest.raises(RuntimeError, match="timed out"),
+    ):
+        slow_bridge.start(timeout=0.05)
     assert not slow_bridge._thread.is_alive()

@@ -166,10 +166,6 @@ impl Compiler {
         }
     }
 
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
     pub(in crate::backend) fn write_place(&mut self, place: Place, source: u8, width: Width) {
         use dynasm::dynasm;
         match place {

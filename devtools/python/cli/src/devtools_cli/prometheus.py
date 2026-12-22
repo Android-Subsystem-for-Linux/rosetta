@@ -57,7 +57,7 @@ def _format_timestamp(ts: float | Timestamp | None) -> str:
     if isinstance(ts, Timestamp):
         ms = ts.sec * 1000 + ts.nsec // 1_000_000
         return f" {ms}"
-    return f" {int(round(ts * 1000.0))}"
+    return f" {round(ts * 1000.0)}"
 
 
 def _format_sample(sample: Sample) -> str:
@@ -178,6 +178,5 @@ def format_prometheus_text(families: MetricFamilyMap) -> str:
             lines.append(f"# HELP {name} {fam.help}")
         if fam.type != "":
             lines.append(f"# TYPE {name} {fam.type}")
-        for sample in fam.samples:
-            lines.append(_format_sample(sample))
+        lines.extend(_format_sample(sample) for sample in fam.samples)
     return "" if not lines else "\n".join(lines) + "\n"

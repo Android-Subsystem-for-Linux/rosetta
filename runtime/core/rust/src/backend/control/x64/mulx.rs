@@ -1,10 +1,6 @@
 //! BMI2 MULX：无标志无符号完整积与双目的提交。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_mulx(
         &mut self,

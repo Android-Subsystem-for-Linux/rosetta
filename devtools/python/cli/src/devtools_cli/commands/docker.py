@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 from collections.abc import Awaitable, Callable
@@ -159,10 +160,8 @@ async def _start_local_listener(
                     await asyncio.wait_for(asyncio.shield(accept_task), timeout=5.0)
                 except TimeoutError:
                     accept_task.cancel()
-                    try:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
                         await accept_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
                 except Exception:
                     pass
 
@@ -176,10 +175,8 @@ async def _start_local_listener(
             sock=sock,
         )
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             sock.close()
-        except OSError:
-            pass
         remove_unix_socket(abs_path)
         raise
 

@@ -41,20 +41,12 @@ impl NativeUnixSocket {
         Self::from_owned_fd(socket_unix_stream()?)
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "UniFFI record parameters cross FFI by value"
-    )]
     pub fn bind(&self, address: NativeUnixAddress) -> Result<(), UnixSocketError> {
         let addr = encode_unix_addr(&address)?;
         self.slot
             .with_fd(|fd| bind(fd, &addr).map_err(|e| UnixSocketError::from_errno("bind", e)))
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "UniFFI record parameters cross FFI by value"
-    )]
     pub fn connect(
         &self,
         address: NativeUnixAddress,

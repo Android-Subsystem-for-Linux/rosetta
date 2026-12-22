@@ -15,10 +15,6 @@ impl Compiler {
     }
 
     /// 低 width 位左对齐后做无符号比较；LSLV 对 64 取模使完整宽度无需分支。
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic record register operands generate conversions"
-    )]
     pub(super) fn x64_record_compare(&mut self, left: u8, right: u8) {
         self.x64_record_bits();
         dynasm!(self.code; .arch aarch64; neg x17, x17; lslv x16, X(left), x17; lslv x17, X(right), x17; cmp x16, x17);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
@@ -54,18 +55,14 @@ def wait_until(proc: subprocess.Popen[Any], deadline_monotonic: float) -> tuple[
         return rc, False
     except subprocess.TimeoutExpired:
         pass
-    try:
+    with contextlib.suppress(OSError):
         proc.send_signal(signal.SIGTERM)
-    except OSError:
-        pass
     try:
         rc = proc.wait(timeout=6.0)
         return rc, True
     except subprocess.TimeoutExpired:
-        try:
+        with contextlib.suppress(OSError):
             proc.kill()
-        except OSError:
-            pass
         rc = proc.wait()
         return rc, True
 

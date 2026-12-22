@@ -12,11 +12,24 @@ import tempfile
 from collections.abc import Callable
 
 
-def _load_walk_config() -> dict[str, list[str]]:
+def _load_walk_config(root: str) -> tuple[dict[str, list[str]], set[str], set[str]]:
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "starlark_walk.json")
     with open(cfg_path, encoding="utf-8") as f:
         data: dict[str, list[str]] = json.load(f)
-    return data
+    skip_dirs = set(data["skip_dirs"])
+    skip_rel_dirs = set(data.get("skip_rel_dirs", []))
+    ignore_path = os.path.join(root, ".bazelignore")
+    if os.path.isfile(ignore_path):
+        with open(ignore_path, encoding="utf-8") as f:
+            for raw in f:
+                entry = raw.strip().rstrip("/")
+                if not entry or entry.startswith(("#", ".")):
+                    continue
+                if "/" in entry:
+                    skip_rel_dirs.add(entry)
+                else:
+                    skip_dirs.add(entry)
+    return data, skip_dirs, skip_rel_dirs
 
 
 def _walk_workspace(
@@ -33,7 +46,7 @@ def _walk_workspace(
         rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
         kept: list[str] = []
         for d in sorted(dirnames):
-            if d.startswith(".") or d.startswith("bazel-") or d in skip_dirs:
+            if d.startswith((".", "bazel-")) or d in skip_dirs:
                 continue
             child_rel = f"{rel_dir}/{d}" if rel_dir else d
             if child_rel in skip_rel_dirs:
@@ -50,24 +63,24 @@ def _walk_workspace(
 
 
 def collect_starlark_files(root: str) -> list[str]:
-    cfg = _load_walk_config()
+    cfg, skip_dirs, skip_rel_dirs = _load_walk_config(root)
     exact_names = set(cfg["starlark_exact_names"])
     suffixes = tuple(cfg["starlark_suffixes"])
     return _walk_workspace(
         root,
-        set(cfg["skip_dirs"]),
-        set(cfg["skip_rel_dirs"]),
+        skip_dirs,
+        skip_rel_dirs,
         lambda name: name in exact_names or name.endswith(suffixes),
         relative=True,
     )
 
 
 def collect_python_files(root: str) -> list[str]:
-    cfg = _load_walk_config()
+    _cfg, skip_dirs, skip_rel_dirs = _load_walk_config(root)
     return _walk_workspace(
         root,
-        set(cfg["skip_dirs"]),
-        set(cfg["skip_rel_dirs"]),
+        skip_dirs,
+        skip_rel_dirs,
         lambda name: name.endswith(".py"),
         relative=False,
     )
@@ -190,7 +203,7 @@ def main() -> int:
         if not args.files:
             return 0
         res = subprocess.run(
-            [args.clang_format, "--dry-run", "-Werror", "-style=file"] + args.files,
+            [args.clang_format, "--dry-run", "-Werror", "-style=file", *args.files],
             check=False,
         )
         return 1 if res.returncode != 0 else 0
@@ -278,28 +291,37 @@ def main() -> int:
 
     rc = run_rustfmt(args.rustfmt, "2024", rust_2024, check=False) if args.rustfmt else 0
     if args.gofmt and go_files:
-        rc |= subprocess.run([args.gofmt, "-w"] + go_files, check=False).returncode
+        rc |= subprocess.run([args.gofmt, "-w", *go_files], check=False).returncode
     if args.clang_format and cpp_files:
         rc |= subprocess.run(
-            [args.clang_format, "-i", "-style=file"] + cpp_files, cwd=ws, check=False
+            [args.clang_format, "-i", "-style=file", *cpp_files], cwd=ws, check=False
         ).returncode
     if args.ktlint and kt_files:
-        rc |= subprocess.run([args.ktlint, "--format"] + kt_files, cwd=ws, check=False).returncode
+        rc |= subprocess.run([args.ktlint, "--format", *kt_files], cwd=ws, check=False).returncode
     starlark_files = collect_starlark_files(ws)
     if args.buildifier and starlark_files:
         rc |= subprocess.run(
-            [args.buildifier, "-mode=fix"] + starlark_files, cwd=ws, check=False
+            [args.buildifier, "-mode=fix", *starlark_files], cwd=ws, check=False
         ).returncode
     if args.ruff and py_files:
         ruff_cfg = os.path.join(ws, "pyproject.toml")
         rc |= subprocess.run(
-            [args.ruff, "check", "--select", "I", "--fix", "--no-cache", "--config", ruff_cfg]
-            + py_files,
+            [
+                args.ruff,
+                "check",
+                "--select",
+                "I",
+                "--fix",
+                "--no-cache",
+                "--config",
+                ruff_cfg,
+                *py_files,
+            ],
             cwd=ws,
             check=False,
         ).returncode
         rc |= subprocess.run(
-            [args.ruff, "format", "--no-cache", "--config", ruff_cfg] + py_files,
+            [args.ruff, "format", "--no-cache", "--config", ruff_cfg, *py_files],
             cwd=ws,
             check=False,
         ).returncode

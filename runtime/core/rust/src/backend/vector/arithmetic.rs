@@ -1,8 +1,4 @@
 //! Packed 浮点一元运算与统一 MXCSR 环境/状态提交。
-#![expect(
-    clippy::too_many_arguments,
-    reason = "发射入口直接接收 IR 的独立操作数，新增包装只会复制字段而没有实际职责"
-)]
 use super::*;
 use crate::recovery::Location;
 

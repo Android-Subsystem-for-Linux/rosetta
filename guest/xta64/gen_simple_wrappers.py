@@ -37,7 +37,7 @@ def main() -> None:
         "-P",
         wrapper_c,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if res.returncode != 0:
         sys.stderr.write(res.stderr)
         raise SystemExit(res.returncode)
@@ -75,14 +75,12 @@ def main() -> None:
         "#[allow(non_snake_case, clippy::all)]",
         'unsafe extern "C" {',
     ]
-    for name in names:
-        lines.append(f"    fn {name}(emu: *mut x64emu_t, fnc: usize);")
+    lines.extend(f"    fn {name}(emu: *mut x64emu_t, fnc: usize);" for name in names)
     lines.append("}")
     lines.append("")
     lines.append("#[allow(clippy::all)]")
     lines.append(f"pub static SIMPLE_WRAPPERS: [wrapper_t; {len(names)}] = [")
-    for name in names:
-        lines.append(f"    Some({name}),")
+    lines.extend(f"    Some({name})," for name in names)
     lines.append("];")
     lines.append("")
 

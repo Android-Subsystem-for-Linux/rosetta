@@ -14,14 +14,14 @@ os.environ.setdefault("MULTIDICT_NO_EXTENSIONS", "1")
 if hasattr(signal, "SIGPIPE"):
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
 
-from devtools_common.platform import (  # noqa: E402
+from devtools_common.platform import (
     CancelToken,
     install_cancel_signals,
     run_poll,
 )
 
-from .cli import run_cli_main  # noqa: E402
-from .io_util import DevToolsError, UsageError, err_line, message_of  # noqa: E402
+from .cli import run_cli_main
+from .io_util import DevToolsError, UsageError, err_line, message_of
 
 
 async def _run(argv: list[str]) -> int:

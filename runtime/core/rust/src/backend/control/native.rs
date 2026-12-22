@@ -1,10 +1,6 @@
 //! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。常数目标在出口原地
 //! 发射单条 `B` 指令，由代码区随跳转表的准入与撤销原地改写（跨 ISA 互调保留产物
 //! 末尾 8 字节数据槽）。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::range::ConditionalBranch;
 use crate::{
     backend::{CompileError, Compiler, ExitSlot, artifact::ExitSlotKind},

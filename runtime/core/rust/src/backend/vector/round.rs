@@ -1,12 +1,4 @@
 //! ROUNDSS/SD/PS/PD：按立即数或 MXCSR 模式舍入，快速路径与精确路径。
-#![expect(
-    clippy::too_many_arguments,
-    reason = "发射入口直接接收 IR 的独立操作数，新增包装只会复制字段而没有实际职责"
-)]
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::*;
 use crate::recovery::Location;
 

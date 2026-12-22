@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import subprocess
@@ -170,10 +171,8 @@ class AdbClient:
             return
         if "mWakefulness=Awake" not in out:
             for cmd in (("input", "keyevent", "KEYCODE_WAKEUP"), ("wm", "dismiss-keyguard")):
-                try:
+                with contextlib.suppress(AdbError):
                     self.shell(*cmd)
-                except AdbError:
-                    pass
             time.sleep(0.4)
 
     def check_screen_awake(self) -> None:

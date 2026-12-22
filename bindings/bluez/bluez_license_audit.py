@@ -19,9 +19,11 @@ def main(argv: list[str]) -> int:
     for raw in argv[1:]:
         path = pathlib.Path(raw)
         posix = path.as_posix()
-        for forbidden in _FORBIDDEN_PATH_PARTS:
-            if forbidden in posix:
-                errors.append(f"{posix}: forbidden GPL path segment '{forbidden}'")
+        errors.extend(
+            f"{posix}: forbidden GPL path segment '{forbidden}'"
+            for forbidden in _FORBIDDEN_PATH_PARTS
+            if forbidden in posix
+        )
 
         text = path.read_text(encoding="utf-8", errors="replace")
         head = "\n".join(text.splitlines()[:20])
@@ -33,9 +35,11 @@ def main(argv: list[str]) -> int:
                 f"{posix}: license '{match.group(1)}' not in allowed LGPL set {sorted(_ALLOWED_LICENSES)}"
             )
 
-        for inc in _INCLUDE_RE.findall(text):
-            if inc.endswith("eir.h") or inc.startswith("lib/"):
-                errors.append(f"{posix}: includes forbidden GPL header '{inc}'")
+        errors.extend(
+            f"{posix}: includes forbidden GPL header '{inc}'"
+            for inc in _INCLUDE_RE.findall(text)
+            if inc.endswith("eir.h") or inc.startswith("lib/")
+        )
 
     if errors:
         for err in errors:

@@ -2,10 +2,6 @@
 use super::*;
 use crate::recovery::Location;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(super) fn memory_binary(
         &mut self,
@@ -63,7 +59,6 @@ impl Compiler {
     /// 内存只作源操作数：读入 x24 之前不改写 x19–x22，故障时延迟记录仍在寄存器中，
     /// 不需要先发布到 Frame.deferred。读取成功后只从捕获值完成 ALU，不重读可被其他
     /// 线程改变的内存。
-    #[expect(clippy::too_many_arguments, reason = "memory_binary 已拆好的操作数")]
     fn memory_binary_source(
         &mut self,
         instruction: &Instruction,

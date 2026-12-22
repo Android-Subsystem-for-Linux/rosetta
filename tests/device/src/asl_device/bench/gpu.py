@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import sys
@@ -140,10 +141,8 @@ class GPUBenchRunner:
         try:
             self.ws.adb.shell("tar", "-xf", remote_tar, "-C", dest_dir)
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 self.ws.adb.shell("rm", "-f", remote_tar)
-            except Exception:
-                pass
         self.ws.adb.shell(
             "sh",
             "-c",
@@ -183,10 +182,8 @@ class GPUBenchRunner:
             self.ws.adb.shell(
                 "tar", "-xf", self.ws.path("vkmark_data.tar"), "-C", self.ws.path("vkmark-data")
             )
-            try:
+            with contextlib.suppress(Exception):
                 self.ws.adb.shell("rm", "-f", self.ws.path("vkmark_data.tar"))
-            except Exception:
-                pass
         if chmod_paths:
             self.ws.adb.shell("chmod", "755", *chmod_paths)
         meta = self.ctx.collect_device_meta(self.ws.adb, APP_PACKAGE, require_apk=False)

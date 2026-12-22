@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministically repacks a Cosmopolitan Python Fat APE with application bytecode."""
+"""Deterministically builds and splices Cosmopolitan Python Fat APE layers without recompression."""
 
 from __future__ import annotations
 
@@ -7,16 +7,35 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
+from typing import NamedTuple
 
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+_DOS_TIME = (_ZIP_TIMESTAMP[3] << 11) | (_ZIP_TIMESTAMP[4] << 5) | (_ZIP_TIMESTAMP[5] // 2)
+_DOS_DATE = ((_ZIP_TIMESTAMP[0] - 1980) << 9) | (_ZIP_TIMESTAMP[1] << 5) | _ZIP_TIMESTAMP[2]
+_LOCAL_SIG = b"PK\x03\x04"
+_CD_SIG = b"PK\x01\x02"
+_EOCD_SIG = b"PK\x05\x06"
 _TOP_LEVEL_STRIP_PREFIXES = (
     "share/man/",
     "usr/share/terminfo/",
 )
+
+
+class _RawZipEntry(NamedTuple):
+    name: str
+    compress_type: int
+    flag_bits: int
+    crc: int
+    compress_size: int
+    file_size: int
+    external_attr: int
+    payload: bytes | None
 
 
 def _detect_lib_prefix(names: list[str]) -> str:
@@ -37,6 +56,186 @@ def _should_strip(name: str, lib_prefix: str, strip_stdlib_prefixes: list[str]) 
             if rel == pref.rstrip("/") or rel.startswith(pref):
                 return True
     return False
+
+
+def _read_raw_zip(
+    path: str,
+    *,
+    strip_stdlib_prefixes: list[str] | None = None,
+) -> tuple[bytes, str, dict[str, _RawZipEntry]]:
+    with open(path, "rb") as bf:
+        raw = bf.read()
+
+    entries: dict[str, _RawZipEntry] = {}
+    with zipfile.ZipFile(path, "r") as zf:
+        infos = zf.infolist()
+        if not infos:
+            raise RuntimeError(f"{path}: empty ZIP archive")
+        prefix_end = min(i.header_offset for i in infos)
+        if raw[prefix_end : prefix_end + 4] != _LOCAL_SIG:
+            raise RuntimeError(
+                f"{path}: expected ZIP local header at offset {prefix_end}, "
+                f"got {raw[prefix_end : prefix_end + 4]!r}"
+            )
+        lib_prefix = _detect_lib_prefix([i.filename for i in infos])
+        for info in infos:
+            name = info.filename
+            if strip_stdlib_prefixes and _should_strip(name, lib_prefix, strip_stdlib_prefixes):
+                continue
+            if name.endswith("/"):
+                entries[name] = _RawZipEntry(
+                    name=name,
+                    compress_type=zipfile.ZIP_STORED,
+                    flag_bits=0,
+                    crc=0,
+                    compress_size=0,
+                    file_size=0,
+                    external_attr=(0o40755 << 16) | 0x10,
+                    payload=None,
+                )
+                continue
+            hdr_off = info.header_offset
+            if raw[hdr_off : hdr_off + 4] != _LOCAL_SIG:
+                raise RuntimeError(f"{path}: invalid local header for {name} at {hdr_off}")
+            fname_len, extra_len = struct.unpack_from("<HH", raw, hdr_off + 26)
+            data_start = hdr_off + 30 + fname_len + extra_len
+            data_end = data_start + info.compress_size
+            payload = raw[data_start:data_end]
+            entries[name] = _RawZipEntry(
+                name=name,
+                compress_type=info.compress_type,
+                flag_bits=info.flag_bits & ~0x0008,
+                crc=info.CRC,
+                compress_size=info.compress_size,
+                file_size=info.file_size,
+                external_attr=0o100644 << 16,
+                payload=payload,
+            )
+    return raw[:prefix_end], lib_prefix, entries
+
+
+def _deflate_entry(name: str, content: bytes) -> _RawZipEntry:
+    comp = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-zlib.MAX_WBITS)
+    payload = comp.compress(content) + comp.flush()
+    return _RawZipEntry(
+        name=name,
+        compress_type=zipfile.ZIP_DEFLATED,
+        flag_bits=0,
+        crc=zlib.crc32(content) & 0xFFFFFFFF,
+        compress_size=len(payload),
+        file_size=len(content),
+        external_attr=0o100644 << 16,
+        payload=payload,
+    )
+
+
+def _dir_entry(name: str) -> _RawZipEntry:
+    return _RawZipEntry(
+        name=name,
+        compress_type=zipfile.ZIP_STORED,
+        flag_bits=0,
+        crc=0,
+        compress_size=0,
+        file_size=0,
+        external_attr=(0o40755 << 16) | 0x10,
+        payload=None,
+    )
+
+
+def _write_raw_zip(
+    output_path: str,
+    prefix: bytes,
+    entries: dict[str, _RawZipEntry],
+    *,
+    executable: bool,
+) -> None:
+    # Cosmopolitan zipos requires explicit directory entries for every directory prefix.
+    parent_dirs: set[str] = set()
+    for name in entries:
+        parts = name.rstrip("/").split("/")
+        for depth in range(1, len(parts)):
+            parent_dirs.add("/".join(parts[:depth]) + "/")
+    for d in parent_dirs:
+        entries.setdefault(d, _dir_entry(d))
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    cd_records: list[bytes] = []
+    with open(output_path, "wb") as out:
+        out.write(prefix)
+        for name in sorted(entries):
+            entry = entries[name]
+            name_bytes = name.encode("utf-8")
+            flag_bits = entry.flag_bits | (0x0800 if not name.isascii() else 0)
+            offset = out.tell()
+            payload = b"" if entry.payload is None else entry.payload
+            local_hdr = struct.pack(
+                "<4sHHHHHIIIHH",
+                _LOCAL_SIG,
+                20,
+                flag_bits,
+                entry.compress_type,
+                _DOS_TIME,
+                _DOS_DATE,
+                entry.crc,
+                entry.compress_size,
+                entry.file_size,
+                len(name_bytes),
+                0,
+            )
+            out.write(local_hdr)
+            out.write(name_bytes)
+            out.write(payload)
+
+            cd_records.append(
+                struct.pack(
+                    "<4sHHHHHHIIIHHHHHII",
+                    _CD_SIG,
+                    0x0314,
+                    20,
+                    flag_bits,
+                    entry.compress_type,
+                    _DOS_TIME,
+                    _DOS_DATE,
+                    entry.crc,
+                    entry.compress_size,
+                    entry.file_size,
+                    len(name_bytes),
+                    0,
+                    0,
+                    0,
+                    0,
+                    entry.external_attr,
+                    offset,
+                )
+                + name_bytes
+            )
+
+        cd_offset = out.tell()
+        cd_blob = b"".join(cd_records)
+        out.write(cd_blob)
+        out.write(
+            struct.pack(
+                "<4sHHHHIIH",
+                _EOCD_SIG,
+                0,
+                0,
+                len(cd_records),
+                len(cd_records),
+                len(cd_blob),
+                cd_offset,
+                0,
+            )
+        )
+
+    if executable:
+        os.chmod(output_path, 0o755)
+
+    with zipfile.ZipFile(output_path, "r") as zchk:
+        bad = zchk.testzip()
+        if bad is not None:
+            raise RuntimeError(f"{output_path}: corrupted ZIP entry {bad}")
+        if executable and ".args" not in zchk.namelist():
+            raise RuntimeError(f"{output_path}: missing .args entry")
 
 
 def _copy_tree_filtered(
@@ -100,51 +299,26 @@ def _compile_stage(base_ape: str, stage_dir: str, site_packages_prefix: str, tmp
     env["TEMP"] = tmp_home
     env["TMP"] = tmp_home
     env["HOME"] = tmp_home
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    res = subprocess.run(cmd, check=False, env=env, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(
             f"cosmo-python compileall failed (exit {res.returncode}):\n{res.stdout}\n{res.stderr}"
         )
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: pack_cosmo_ape.py <manifest.json>", file=sys.stderr)
-        return 2
-
-    with open(sys.argv[1], encoding="utf-8") as mf:
-        spec = json.load(mf)
-
-    base_path: str = spec["base"]
-    output_path: str = spec["output"]
-    entry_module: str = spec["entry_module"]
-    strip_stdlib_prefixes: list[str] = spec["strip_stdlib_prefixes"]
-
-    with open(base_path, "rb") as bf:
-        base_raw = bf.read()
-
-    entries: dict[str, bytes | None] = {}
-    with zipfile.ZipFile(base_path, "r") as zf:
-        infos = zf.infolist()
-        if not infos:
-            raise RuntimeError(f"{base_path}: empty ZIP archive")
-        prefix_end = min(i.header_offset for i in infos)
-        if base_raw[prefix_end : prefix_end + 4] != b"PK\x03\x04":
-            raise RuntimeError(
-                f"{base_path}: expected ZIP local header at offset {prefix_end}, "
-                f"got {base_raw[prefix_end : prefix_end + 4]!r}"
-            )
-        lib_prefix = _detect_lib_prefix([i.filename for i in infos])
-        site_packages_prefix = lib_prefix + "site-packages/"
-
-        for info in infos:
-            name = info.filename
-            if _should_strip(name, lib_prefix, strip_stdlib_prefixes):
-                continue
-            if name.endswith("/"):
-                entries[name] = None
-            else:
-                entries[name] = zf.read(name)
+def _compile_spec_entries(
+    base_path: str,
+    site_packages_prefix: str,
+    spec: dict[str, object],
+    entries: dict[str, _RawZipEntry],
+) -> None:
+    site_roots = spec.get("site_package_roots", [])
+    gen_dirs = spec.get("generated_dirs", [])
+    srcs = spec.get("srcs", [])
+    revision_file = str(spec.get("revision_file", ""))
+    revision_module = str(spec.get("revision_module", ""))
+    if not (site_roots or gen_dirs or srcs or revision_module):
+        return
 
     with tempfile.TemporaryDirectory(prefix="cosmo-pack-") as tmp_dir:
         stage_dir = os.path.join(tmp_dir, "stage")
@@ -152,25 +326,26 @@ def main() -> int:
         os.makedirs(stage_dir, exist_ok=True)
         os.makedirs(tmp_home, exist_ok=True)
 
-        for root in spec["site_package_roots"]:
-            _copy_tree_filtered(root, stage_dir, skip_pyi=True, skip_dist_info=True)
+        assert isinstance(site_roots, list)
+        for root in site_roots:
+            _copy_tree_filtered(str(root), stage_dir, skip_pyi=True, skip_dist_info=True)
 
-        for gen_dir in spec["generated_dirs"]:
+        assert isinstance(gen_dirs, list)
+        for gen_dir in gen_dirs:
             _copy_tree_filtered(
-                gen_dir,
+                str(gen_dir),
                 stage_dir,
                 skip_pyi=True,
                 skip_dist_info=True,
                 ensure_init_py=True,
             )
 
-        for src_path, rel_path in spec["srcs"]:
-            dst_path = os.path.join(stage_dir, rel_path)
+        assert isinstance(srcs, list)
+        for src_path, rel_path in srcs:
+            dst_path = os.path.join(stage_dir, str(rel_path))
             os.makedirs(os.path.dirname(dst_path), exist_ok=True)
-            shutil.copyfile(src_path, dst_path)
+            shutil.copyfile(str(src_path), dst_path)
 
-        revision_file: str = spec.get("revision_file", "")
-        revision_module: str = spec.get("revision_module", "")
         if revision_module:
             rev = "dev"
             if revision_file:
@@ -198,48 +373,64 @@ def main() -> int:
                 rel = fname if rel_dir == "." else os.path.join(rel_dir, fname)
                 arc_name = site_packages_prefix + rel.replace(os.sep, "/")
                 with open(full_path, "rb") as f:
-                    entries[arc_name] = f.read()
+                    entries[arc_name] = _deflate_entry(arc_name, f.read())
 
-    entries[".args"] = f"-I\n-m\n{entry_module}\n".encode()
 
-    # Cosmopolitan zipos requires explicit directory entries for every directory prefix.
-    parent_dirs: set[str] = set()
-    for name in list(entries.keys()):
-        parts = name.rstrip("/").split("/")
-        for depth in range(1, len(parts)):
-            parent_dirs.add("/".join(parts[:depth]) + "/")
-    for d in parent_dirs:
-        entries.setdefault(d, None)
-
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    with open(output_path, "wb") as out:
-        out.write(base_raw[:prefix_end])
-        with zipfile.ZipFile(
-            out,
-            "w",
-            compression=zipfile.ZIP_DEFLATED,
-            compresslevel=9,
-        ) as zout:
-            for name in sorted(entries.keys()):
-                content = entries[name]
-                zi = zipfile.ZipInfo(name, date_time=_ZIP_TIMESTAMP)
-                if content is None:
-                    zi.compress_type = zipfile.ZIP_STORED
-                    zi.external_attr = (0o40755 << 16) | 0x10
-                    zout.writestr(zi, b"")
-                else:
-                    zi.compress_type = zipfile.ZIP_DEFLATED
-                    zi.external_attr = 0o100644 << 16
-                    zout.writestr(zi, content)
-
-    os.chmod(output_path, 0o755)
-    with zipfile.ZipFile(output_path, "r") as zchk:
-        bad = zchk.testzip()
-        if bad is not None:
-            raise RuntimeError(f"{output_path}: corrupted ZIP entry {bad}")
-        if ".args" not in zchk.namelist():
-            raise RuntimeError(f"{output_path}: missing .args entry")
+def _cmd_base(manifest_path: str) -> int:
+    with open(manifest_path, encoding="utf-8") as mf:
+        spec = json.load(mf)
+    prefix, _lib_prefix, entries = _read_raw_zip(
+        spec["base"], strip_stdlib_prefixes=spec["strip_stdlib_prefixes"]
+    )
+    entries.setdefault(".args", _deflate_entry(".args", b"-I\n"))
+    _write_raw_zip(spec["output"], prefix, entries, executable=True)
     return 0
+
+
+def _cmd_layer(manifest_path: str) -> int:
+    with open(manifest_path, encoding="utf-8") as mf:
+        spec = json.load(mf)
+    _prefix, lib_prefix, _base_entries = _read_raw_zip(spec["base"])
+    site_packages_prefix = lib_prefix + "site-packages/"
+    layer_entries: dict[str, _RawZipEntry] = {}
+    _compile_spec_entries(spec["base"], site_packages_prefix, spec, layer_entries)
+    _write_raw_zip(spec["output"], b"", layer_entries, executable=False)
+    return 0
+
+
+def _cmd_pack(manifest_path: str) -> int:
+    with open(manifest_path, encoding="utf-8") as mf:
+        spec = json.load(mf)
+    base_path: str = spec["base"]
+    output_path: str = spec["output"]
+    entry_module: str = spec["entry_module"]
+    prefix, lib_prefix, entries = _read_raw_zip(
+        base_path, strip_stdlib_prefixes=spec.get("strip_stdlib_prefixes") or None
+    )
+    for layer_path in spec.get("layers", []):
+        _lp, _ll, layer_entries = _read_raw_zip(layer_path)
+        entries.update(layer_entries)
+
+    site_packages_prefix = lib_prefix + "site-packages/"
+    _compile_spec_entries(base_path, site_packages_prefix, spec, entries)
+    entries[".args"] = _deflate_entry(".args", f"-I\n-m\n{entry_module}\n".encode())
+    _write_raw_zip(output_path, prefix, entries, executable=True)
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("usage: pack_cosmo_ape.py <base|layer|pack> <manifest.json>", file=sys.stderr)
+        return 2
+    mode, manifest = sys.argv[1], sys.argv[2]
+    if mode == "base":
+        return _cmd_base(manifest)
+    if mode == "layer":
+        return _cmd_layer(manifest)
+    if mode == "pack":
+        return _cmd_pack(manifest)
+    print(f"unknown mode: {mode}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

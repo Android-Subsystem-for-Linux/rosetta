@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import struct
 import sys
@@ -186,8 +187,7 @@ class DockerClient:
     ) -> None:
         params: list[tuple[str, str]] = [("fromSrc", "-"), ("repo", repo), ("tag", tag)]
         if labels:
-            for k in sorted(labels):
-                params.append(("changes", f"LABEL {k}={labels[k]}"))
+            params.extend(("changes", f"LABEL {k}={labels[k]}") for k in sorted(labels))
         size = os.path.getsize(tar_path)
         resp = self._client.post(
             f"/images/create?{urllib.parse.urlencode(params)}",
@@ -290,10 +290,8 @@ class DockerClient:
         )
 
     def remove_container(self, cid: str) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self._client.delete(f"/containers/{cid}?force=1", timeout=15.0)
-        except Exception:
-            pass
 
     def run_container(
         self,

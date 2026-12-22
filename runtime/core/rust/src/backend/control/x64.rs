@@ -216,10 +216,6 @@ impl Compiler {
         })
     }
 
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
     fn emit_load(&mut self, width: Width, dst: u8, base: u8) {
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(dst), [X(base)]),
@@ -229,10 +225,6 @@ impl Compiler {
         }
     }
 
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
     fn emit_store(&mut self, width: Width, src: u8, base: u8) {
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb W(src), [X(base)]),

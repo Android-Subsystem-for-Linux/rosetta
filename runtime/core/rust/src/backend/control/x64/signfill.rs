@@ -1,10 +1,6 @@
 //! CWD/CDQ/CQO：把 RAX 的符号位填入 RDX，不改变 RAX 或 RFLAGS。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_sign_fill(
         &mut self,

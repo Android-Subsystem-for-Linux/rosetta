@@ -1,8 +1,4 @@
 //! SSE移位：完整64位计数先限幅，保留NZCV和FPSR，不用饱和窄化修改QC。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::*;
 use dynasmrt::DynasmLabelApi;
 

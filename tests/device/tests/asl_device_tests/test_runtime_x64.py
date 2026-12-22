@@ -43,10 +43,10 @@ def test_staged_box64_cleans_up_private_dir_on_exception(tmp_path: Path) -> None
             "asl_device.x64.box64.collect_box64_files", return_value={"test01": str(ref_file)}
         ),
         pytest.raises(RuntimeError, match="test boom"),
+        _staged_box64(ctx, tests, {"ref01.txt": str(ref_file)}) as (_root, run_id),
     ):
-        with _staged_box64(ctx, tests, {"ref01.txt": str(ref_file)}) as (_root, run_id):
-            assert run_id.startswith("box64-")
-            raise RuntimeError("test boom")
+        assert run_id.startswith("box64-")
+        raise RuntimeError("test boom")
 
     assert any(
         args[:2] == ("rm", "-rf") and args[2].startswith("files/box64-") for args in run_as_calls

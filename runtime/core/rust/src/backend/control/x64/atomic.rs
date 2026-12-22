@@ -1,8 +1,4 @@
 //! x64 原子提交的共用访存原语与恢复记录；各指令族使用同一个 Compiler。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 mod cmpxchg;
 mod exclusive;
 mod locked_binary;

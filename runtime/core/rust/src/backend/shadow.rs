@@ -398,10 +398,6 @@ impl Shadows {
 
     /// `entries` 是前驱之外还能从产物外进入的 guest PC（区域入口、调用续点、
     /// 原子续点）；影子在那里视为未装入（序言循环头除外）。
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "影子规划一次接收来源、入口/目标集、别名表、标志计划与编译目标，避免二次分析"
-    )]
     pub(super) fn plan(
         isa: Isa,
         instructions: &[Instruction],

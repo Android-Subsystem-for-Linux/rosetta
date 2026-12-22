@@ -16,7 +16,7 @@ pub mod target;
 #[allow(dead_code)]
 #[allow(clippy::all, clippy::pedantic, clippy::nursery)]
 pub(crate) mod abi {
-    include!(concat!(env!("OUT_DIR"), "/hosted_arm64.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/hosted_arm64.rs"));
 }
 
 #[cfg(target_os = "android")]

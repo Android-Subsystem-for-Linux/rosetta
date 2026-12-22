@@ -6,6 +6,7 @@ load("//bazel/rules:hosted_abi.bzl", "hosted_abi_rs")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
 load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+load(":fingerprint.bzl", "shim_fingerprint_env")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -66,44 +67,93 @@ hosted_abi_rs(
     wire = "//contracts/abi/go/hosted",
 )
 
-cargo_build_script(
-    name = "shim_build_script",
-    srcs = ["build.rs"],
-    build_script_env = {
-        "EXECUTOR_AIDL_INCLUDE_DIR": "$(execpath //contracts/aidl/executor:executor_ndk_aidl_include_dir)",
-        "HOSTED_ABI_RS": "$(execpath :hosted_arm64_rs)",
-        "PROTOC": "$(execpath //bazel/rules:protoc)",
-        "ASL_EXECUTOR_PROTO": "$(execpath //contracts/proto:asl/hosted/executor.proto)",
-        "ASL_PROTO_ROOT": "contracts/proto",
-        "ASL_WORKSPACE_ROOT": ".",
-    },
-    crate_name = "build_script_build",
-    data = [
-        "Cargo.toml",
-        "build.rs",
-        "src/runtime/hosted/executor_binder.cc",
-        "src/runtime/hosted/executor_binder.hpp",
-        ":hosted_arm64_rs",
-        "//:Cargo.lock",
-        "//contracts/abi/rust/shim:Cargo.toml",
-        "//contracts/abi/rust/shim:sources",
-        "//contracts/aidl/executor:executor_ndk_aidl_include_dir",
-        "//contracts/proto:asl/hosted/executor.proto",
-    ] + _SHIM_FINGERPRINT_SRCS,
+rust_binary(
+    name = "shim_proto_gen",
+    srcs = ["build_tools/proto_gen.rs"],
     edition = "2024",
-    rundir = ".",
+    visibility = ["//visibility:private"],
+    deps = ["@crates//:prost-build"],
+)
+
+genrule(
+    name = "asl_hosted_proto_rs",
+    srcs = ["//contracts/proto:asl/hosted/executor.proto"],
+    outs = ["asl.hosted.rs"],
+    cmd = "$(execpath :shim_proto_gen) $(execpath //bazel/rules:protoc) contracts/proto $(execpath //contracts/proto:asl/hosted/executor.proto) $@",
     tools = [
+        ":shim_proto_gen",
         "//bazel/rules:protoc",
-    ],
-    deps = [
-        "@crates//:cxx-build",
-        "@crates//:prost-build",
-        "@crates//:xxhash-rust",
     ],
 )
 
+rust_binary(
+    name = "shim_fingerprint_gen",
+    srcs = ["build_tools/fingerprint_gen.rs"],
+    edition = "2024",
+    visibility = ["//visibility:private"],
+    deps = ["@crates//:xxhash-rust"],
+)
+
+_SHIM_FINGERPRINT_INPUTS = [
+    "Cargo.toml",
+    "//:Cargo.lock",
+    "//contracts/abi/rust/shim:Cargo.toml",
+    "//contracts/abi/rust/shim:sources",
+] + _SHIM_FINGERPRINT_SRCS
+
+_SHIM_FINGERPRINT_NAMED_FILES = {
+    "hosted_arm64.rs": ":hosted_arm64_rs",
+    "proto/asl/hosted/executor.proto": "//contracts/proto:asl/hosted/executor.proto",
+}
+
+shim_fingerprint_env(
+    name = "shim_fingerprint_env",
+    srcs = _SHIM_FINGERPRINT_INPUTS,
+    named_files = _SHIM_FINGERPRINT_NAMED_FILES,
+)
+
+shim_fingerprint_env(
+    name = "shim_so_fingerprint_env",
+    srcs = _SHIM_FINGERPRINT_INPUTS,
+    named_files = _SHIM_FINGERPRINT_NAMED_FILES,
+    rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.core.shim.so"],
+)
+
+shim_fingerprint_env(
+    name = "shim_emission_fingerprint_env",
+    srcs = _SHIM_FINGERPRINT_INPUTS,
+    crate_features = ["emission"],
+    named_files = _SHIM_FINGERPRINT_NAMED_FILES,
+)
+
+# Android-only cxx_build bridge; editing non-binder Rust sources no longer rebuilds executor_binder.cc.
+cargo_build_script(
+    name = "shim_binder_build",
+    srcs = ["binder_build.rs"],
+    build_script_env = {
+        "EXECUTOR_AIDL_INCLUDE_DIR": "$(execpath //contracts/aidl/executor:executor_ndk_aidl_include_dir)",
+    },
+    crate_name = "build_script_binder",
+    data = [
+        "binder_build.rs",
+        "src/runtime/hosted/binder.rs",
+        "src/runtime/hosted/executor_binder.cc",
+        "src/runtime/hosted/executor_binder.hpp",
+        "//contracts/aidl/executor:executor_ndk_aidl_include_dir",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:cxx-build"],
+)
+
+_SHIM_COMPILE_DATA = [
+    "Cargo.toml",
+    ":asl_hosted_proto_rs",
+    ":hosted_arm64_rs",
+] + _SHIM_ASM + _SHIM_DICT
+
 _COMMON_DEPS = [
-    ":shim_build_script",
     "//contracts/abi/rust/shim:asl_abi_shim",
     "//bindings/mimalloc:asl_mimalloc",
     "//bindings/zstd:asl_zstd",
@@ -128,6 +178,7 @@ _AARCH64_LINUX_ANDROID_DEPS = [
 ]
 
 _ANDROID_ONLY_DEPS = [
+    ":shim_binder_build",
     "@crates//:android_logger",
     "@crates//:cxx",
     "@crates//:ndk-sys",
@@ -164,11 +215,12 @@ _PROC_MACRO_DEPS = [
 rust_shared_library(
     name = "shim_so_raw",
     srcs = _SHIM_SRCS,
-    compile_data = ["Cargo.toml"] + _SHIM_ASM + _SHIM_DICT,
+    compile_data = _SHIM_COMPILE_DATA,
     crate_name = "shim",
     edition = "2024",
     link_deps = _ANDROID_ONLY_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_env_files = [":shim_so_fingerprint_env"],
     rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.core.shim.so"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
@@ -197,11 +249,12 @@ uniffi_kotlin_bindings(
 rust_library(
     name = "shim",
     srcs = _SHIM_SRCS,
-    compile_data = ["Cargo.toml"] + _SHIM_ASM + _SHIM_DICT,
+    compile_data = _SHIM_COMPILE_DATA,
     crate_name = "shim",
     edition = "2024",
     link_deps = _PLATFORM_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_env_files = [":shim_fingerprint_env"],
     deps = _COMMON_DEPS + _PLATFORM_DEPS,
 )
 
@@ -381,12 +434,13 @@ rust_test(
 rust_library(
     name = "shim_emission",
     srcs = _SHIM_SRCS,
-    compile_data = ["Cargo.toml"] + _SHIM_ASM + _SHIM_DICT,
+    compile_data = _SHIM_COMPILE_DATA,
     crate_features = ["emission"],
     crate_name = "shim",
     edition = "2024",
     link_deps = _ANDROID_ONLY_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_env_files = [":shim_emission_fingerprint_env"],
     tags = ["manual"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,

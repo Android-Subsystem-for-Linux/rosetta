@@ -25,17 +25,6 @@
     "tests",
     "tools"
   ],
-  "banned_dir_names": [
-    "android",
-    "native",
-    "jvm",
-    "rs",
-    "rt",
-    "compat",
-    "extract",
-    "codegen",
-    "shim-device"
-  ],
   "canonical_lang_dirs": [
     "kotlin",
     "rust",

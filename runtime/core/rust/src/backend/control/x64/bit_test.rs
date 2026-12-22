@@ -2,10 +2,6 @@
 use super::*;
 use crate::recovery::{X64AtomicKind, X64AtomicOutcome};
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_bit_test(
         &mut self,

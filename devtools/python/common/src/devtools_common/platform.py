@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import selectors
 import signal
@@ -74,25 +75,19 @@ class CancelToken:
         cbs = list(self._callbacks)
         self._callbacks.clear()
         for cb in cbs:
-            try:
+            with contextlib.suppress(Exception):
                 cb()
-            except Exception:
-                pass
 
     def add_callback(self, cb: Callable[[], None]) -> Callable[[], None]:
         if self._cancelled:
-            try:
+            with contextlib.suppress(Exception):
                 cb()
-            except Exception:
-                pass
             return lambda: None
         self._callbacks.append(cb)
 
         def _remove() -> None:
-            try:
+            with contextlib.suppress(ValueError):
                 self._callbacks.remove(cb)
-            except ValueError:
-                pass
 
         return _remove
 
@@ -200,14 +195,10 @@ def install_cancel_signals(
 
     def _restore() -> None:
         for sig in installed_loop_sigs:
-            try:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
                 loop.remove_signal_handler(sig)
-            except (NotImplementedError, RuntimeError, ValueError):
-                pass
         for sig, prev in previous_handlers:
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 signal.signal(sig, prev)  # type: ignore[arg-type]
-            except (OSError, ValueError):
-                pass
 
     return _restore

@@ -385,10 +385,6 @@ impl RecoveryTable {
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shared cold recovery core for Artifact and decoded RecoveryTable"
-    )]
     pub(super) fn recover_from(
         points: &[StatePoint],
         layouts: &[Layout],

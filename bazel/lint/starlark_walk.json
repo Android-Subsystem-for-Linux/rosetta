@@ -1,14 +1,8 @@
 {
   "skip_dirs": [
-    "3rdparty",
-    "build",
-    "node_modules",
-    "target",
     "__pycache__"
   ],
-  "skip_rel_dirs": [
-    "tests/build"
-  ],
+  "skip_rel_dirs": [],
   "shallow_dirs": [
     "3rdparty"
   ],

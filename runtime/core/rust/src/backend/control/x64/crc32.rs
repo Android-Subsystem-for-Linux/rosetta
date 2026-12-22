@@ -1,8 +1,4 @@
 //! SSE4.2 CRC32 的同多项式原生 CRC 发射。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::*;
 
 impl Compiler {

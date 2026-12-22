@@ -66,10 +66,6 @@ impl ConditionalBranch {
         }
     }
 
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
     fn emit(self, compiler: &mut Compiler, target: DynamicLabel) {
         match self {
             Self::Flags(condition) => match condition {

@@ -1,4 +1,6 @@
 # Formatting belongs to ktlint. Keep correctness checks independent of style thresholds.
+# UnusedVariable, VarCouldBeVal, RedundantVisibilityModifier, UnreachableCode, and
+# UselessCallOnNotNull are enforced as errors by //bazel/toolchains/kotlin:strict_kotlinc_options.
 config:
   validation: true
   warningsAsErrors: true
@@ -15,10 +17,6 @@ style:
     active: true
   UnusedPrivateProperty:
     active: true
-  UnusedVariable:
-    active: true
-  VarCouldBeVal:
-    active: true
   MayBeConstant:
     active: true
   OptionalAbstractKeyword:
@@ -26,8 +24,6 @@ style:
   ProtectedMemberInFinalClass:
     active: true
   RedundantConstructorKeyword:
-    active: true
-  RedundantVisibilityModifier:
     active: true
   SafeCast:
     active: true
@@ -142,8 +138,6 @@ potential-bugs:
     active: true
   UnreachableCatchBlock:
     active: true
-  UnreachableCode:
-    active: true
   UnsafeCallOnNullableType:
     active: true
     excludes:
@@ -255,8 +249,6 @@ standard-library:
   UseOrEmpty:
     active: true
   UseSumOfInsteadOfFlatMapSize:
-    active: true
-  UselessCallOnNotNull:
     active: true
 
 performance:

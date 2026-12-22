@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bazel.lint import no_duplicate_deps, repo_layout_test
+from bazel.lint import android_versions_sync, dep_policy, repo_layout_test
 
 
 class LintScriptsTest(unittest.TestCase):
@@ -85,7 +85,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             lock_path = Path(tmp) / "uv.lock"
             lock_path.write_text(uv_lock_text, encoding="utf-8")
             errors: list[str] = []
-            no_duplicate_deps._check_uv_lock(lock_path, errors)
+            dep_policy.check_uv_lock(lock_path, errors)
         self.assertTrue(
             any("multiver==1.0.0" in e and "py3-none-any.whl" in e for e in errors),
             errors,
@@ -95,8 +95,8 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         expr = ast.parse('foo("positional_last")', mode="eval").body
         self.assertIsInstance(expr, ast.Call)
         assert isinstance(expr, ast.Call)
-        self.assertIsNone(no_duplicate_deps._str_arg(expr, -1, "version"))
-        self.assertEqual(no_duplicate_deps._str_arg(expr, 0, "name"), "positional_last")
+        self.assertIsNone(dep_policy.str_arg(expr, -1, "version"))
+        self.assertEqual(dep_policy.str_arg(expr, 0, "name"), "positional_last")
 
     def test_android_versions_sync_walks_included_module_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -111,16 +111,23 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 encoding="utf-8",
             )
             (root / "sub" / "deps.MODULE.bazel").write_text(
-                '_GRPC_JAVA_VER = "1.0.0"\n'
-                'URL = "ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar"\n'
+                '_ANY_VAR = "1.0.0"\n'
+                "http_file(\n"
+                '    name = "grpc_java",\n'
+                '    url = "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/" + _ANY_VAR + "/protoc-gen-grpc-java-" + _ANY_VAR + "-linux-x86_64.exe",\n'
+                ")\n"
+                "http_file(\n"
+                '    name = "ktlint_cli_all",\n'
+                '    url = "https://repo1.maven.org/maven2/io/github/ktlint/core/ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar",\n'
+                ")\n"
                 'maven.install(artifacts = ["net.java.dev.jna:jna:5.0.0"])\n',
                 encoding="utf-8",
             )
             errors: list[str] = []
-            no_duplicate_deps._check_android_versions_sync(
+            android_versions_sync.check_android_versions_sync(
                 root / "MODULE.bazel", root / "versions.bzl", errors
             )
-        self.assertTrue(any("_GRPC_JAVA_VER" in e for e in errors), errors)
+        self.assertTrue(any("grpc_java URL" in e and "GRPC_VERSION" in e for e in errors), errors)
         self.assertTrue(any("net.java.dev.jna:jna" in e for e in errors), errors)
         self.assertFalse(any("ktlint_cli_all" in e for e in errors), errors)
 
@@ -128,7 +135,6 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         rules = {
             "allowed_top_dirs": ["app"],
             "governed_categories": ["app"],
-            "banned_dir_names": [],
             "canonical_lang_dirs": ["kotlin", "ts", "assets"],
             "require_canonical_level2_under": [],
             "require_canonical_level1_under": [],

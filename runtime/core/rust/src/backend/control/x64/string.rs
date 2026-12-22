@@ -10,10 +10,6 @@ struct Iteration {
     width: Width,
 }
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_string(
         &mut self,

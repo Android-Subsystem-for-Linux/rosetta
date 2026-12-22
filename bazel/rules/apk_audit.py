@@ -164,9 +164,8 @@ def check_feature_split_manifest(
                 actual_split = split_m.group(1)
             if _IS_FEATURE_SPLIT_RE.match(stripped):
                 is_feature_split = True
-        elif in_application:
-            if _HAS_CODE_FALSE_RE.match(stripped):
-                has_code_false = True
+        elif in_application and _HAS_CODE_FALSE_RE.match(stripped):
+            has_code_false = True
 
     if require_feature_split and not is_feature_split:
         sys.exit("Feature split APK missing android:isFeatureSplit=true on <manifest>")

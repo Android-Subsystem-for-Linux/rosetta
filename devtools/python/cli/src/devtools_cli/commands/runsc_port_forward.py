@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import click
 
@@ -129,10 +130,8 @@ async def run_port_forward(
             sock=server_sock,
         )
     except Exception as exc:
-        try:
+        with contextlib.suppress(OSError):
             server_sock.close()
-        except OSError:
-            pass
         unlink()
         err_line(f"runsc port-forward: {message_of(exc)}")
         return 1

@@ -202,10 +202,6 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
 
     struct IbusFactory;
 
-    #[allow(
-        clippy::unused_self,
-        reason = "zbus::interface methods require a &self receiver"
-    )]
     #[zbus::interface(name = "org.freedesktop.IBus.Factory")]
     impl IbusFactory {
         fn create_engine(&self, _name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
@@ -236,10 +232,6 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
         }
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "zbus::interface methods require a &self receiver"
-    )]
     #[zbus::interface(name = "org.freedesktop.IBus.Engine")]
     impl IbusEngine {
         fn process_key_event(&self, _keyval: u32, _keycode: u32, _state: u32) -> bool {

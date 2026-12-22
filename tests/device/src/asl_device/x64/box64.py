@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -50,18 +50,16 @@ def read_box64_manifest(path: str) -> list[Box64Test]:
     raw_tests = data.get("tests") or []
     if not raw_tests:
         raise ValueError(f"{path}: Box64 manifest declares no tests")
-    tests: list[Box64Test] = []
-    for item in raw_tests:
-        tests.append(
-            Box64Test(
-                name=str(item["name"]),
-                program=str(item["program"]),
-                args=tuple(str(a) for a in (item.get("args") or [])),
-                reference=str(item["reference"]),
-                env=tuple(str(e) for e in (item.get("env") or [])),
-            )
+    return [
+        Box64Test(
+            name=str(item["name"]),
+            program=str(item["program"]),
+            args=tuple(str(a) for a in (item.get("args") or [])),
+            reference=str(item["reference"]),
+            env=tuple(str(e) for e in (item.get("env") or [])),
         )
-    return tests
+        for item in raw_tests
+    ]
 
 
 def index_box64_data(paths: Sequence[str]) -> dict[str, str]:
@@ -192,10 +190,8 @@ def _staged_box64(
                 staging_created = True
                 adb.run_as(APP_PACKAGE, "tar", "xf", remote, "-C", private)
             finally:
-                try:
+                with suppress(Exception):
                     adb.output("shell", "rm", "-f", remote)
-                except Exception:
-                    pass
         finally:
             if os.path.exists(archive):
                 os.remove(archive)
@@ -203,10 +199,8 @@ def _staged_box64(
         yield root, run_id
     finally:
         if staging_created:
-            try:
+            with suppress(Exception):
                 adb.run_as(APP_PACKAGE, "rm", "-rf", private)
-            except Exception:
-                pass
 
 
 def _execute_box64_runsc(

@@ -222,7 +222,7 @@ def test_exec_container_stream_propagates_inspect_errors_and_null_or_nonzero_exi
                 docker.exec_container_stream("cid1", ["/bin/false"])
 
             mode["inspect"] = "http500"
-            with pytest.raises(Exception, match="500|daemon inspect boom"):
+            with pytest.raises(Exception, match=r"500|daemon inspect boom"):
                 docker.exec_container_stream("cid1", ["/bin/false"])
     finally:
         server.shutdown()

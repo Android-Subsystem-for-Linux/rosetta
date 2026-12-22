@@ -76,10 +76,6 @@ impl Compiler {
 
     /// 按 Linux `#MF` `si_code` 优先级检查未屏蔽 x87 异常位（`status_reg` 含 `Frame::X87_STATUS`）。
     /// `must_fault` 为 true 时，最后一个候选直接无条件跳转（避免冷分派桩落空）。
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
     pub(in crate::backend::control::x64) fn x87_dispatch_fault_bits(
         &mut self,
         pc: u64,

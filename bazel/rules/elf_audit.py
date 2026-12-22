@@ -13,7 +13,7 @@ from typing import Any
 
 
 def run_tool(args: Sequence[str]) -> str:
-    res = subprocess.run(args, capture_output=True, text=True)
+    res = subprocess.run(args, check=False, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"command failed ({res.returncode}): {' '.join(args)}\n{res.stderr}")
     return res.stdout
@@ -22,8 +22,8 @@ def run_tool(args: Sequence[str]) -> str:
 def collect_defined_symbols(nm_bin: str, elf_path: str) -> set[str]:
     out = run_tool([nm_bin, "-D", "--defined-only", "--format=posix", elf_path])
     syms: set[str] = set()
-    for line in out.splitlines():
-        line = line.strip()
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
         if not line:
             continue
         sym = line.split()[0]
@@ -132,10 +132,7 @@ def audit_android_api(readelf_bin: str, nm_bin: str, spec: Mapping[str, Any]) ->
 
     available: set[str] = set()
     for lib in needed:
-        if lib in extra_providers:
-            provider = extra_providers[lib]
-        else:
-            provider = os.path.join(stubs_dir, lib)
+        provider = extra_providers[lib] if lib in extra_providers else os.path.join(stubs_dir, lib)
         if not os.path.isfile(provider):
             raise RuntimeError(
                 f"{elf} needs {lib}, absent from Android API {api_level} stubs ({stubs_dir}) and extra providers"

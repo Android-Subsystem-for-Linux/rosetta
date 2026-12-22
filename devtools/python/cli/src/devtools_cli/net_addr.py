@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import ipaddress
 import os
@@ -65,10 +66,8 @@ def listen_unix_socket(target: str, backlog: int = 128) -> socket.socket:
     parent = os.path.dirname(target)
     if parent not in ("", "."):
         os.makedirs(parent, mode=0o700, exist_ok=True)
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(parent, 0o700)
-        except OSError:
-            pass
     try:
         st = os.lstat(target)
     except FileNotFoundError:
@@ -93,10 +92,8 @@ def listen_unix_socket(target: str, backlog: int = 128) -> socket.socket:
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         sock.bind(target)
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(target, 0o600)
-        except OSError:
-            pass
         sock.listen(backlog)
         sock.setblocking(False)
         return sock

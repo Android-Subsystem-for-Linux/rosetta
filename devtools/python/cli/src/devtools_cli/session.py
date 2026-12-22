@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import socket
 import time
@@ -37,7 +38,7 @@ class AsyncReadableInput(Protocol):
     """Async binary input source pumped into DownFrame.stdin in 16 KiB chunks."""
 
     async def read(self, size: int) -> bytes: ...
-    def close(self) -> None | Awaitable[None]: ...
+    def close(self) -> Awaitable[None] | None: ...
 
 
 @dataclass
@@ -45,14 +46,14 @@ class EdgeSessionOptions:
     start: edge_pb2.Start
     serial: str
     input_source: AsyncReadableInput | None
-    write_stdout: Callable[[bytes], None | Awaitable[None]]
-    write_stderr: Callable[[bytes], None | Awaitable[None]]
-    close_stdout: Callable[[], None | Awaitable[None]] | None = None
+    write_stdout: Callable[[bytes], Awaitable[None] | None]
+    write_stderr: Callable[[bytes], Awaitable[None] | None]
+    close_stdout: Callable[[], Awaitable[None] | None] | None = None
     start_boss: Callable[[CancelToken], Awaitable[None]] | None = None
     token: str | None = None
 
 
-async def _maybe_await_none(res: None | Awaitable[None]) -> None:
+async def _maybe_await_none(res: Awaitable[None] | None) -> None:
     if res is not None:
         await res
 
@@ -119,10 +120,8 @@ class EdgeSession:
         try:
             await server.start(sock=sock)
         except Exception:
-            try:
+            with contextlib.suppress(OSError):
                 sock.close()
-            except OSError:
-                pass
             raise
         self._listen_sock = sock
         self._server = server
@@ -145,10 +144,8 @@ class EdgeSession:
                 wait_after_close_clients=0.25,
             )
         if sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 sock.close()
-            except OSError:
-                pass
 
     async def wait_finished(self, cancel: CancelToken) -> int:
         if self._finished:
@@ -161,10 +158,8 @@ class EdgeSession:
 
     async def _close_input_source(self) -> None:
         if self._options.input_source is not None:
-            try:
+            with contextlib.suppress(Exception):
                 await _maybe_await_none(self._options.input_source.close())
-            except Exception:
-                pass
 
     def _schedule_release(self, code: int, terminal: bool, error: str) -> None:
         def _spawn() -> None:
@@ -242,10 +237,8 @@ class EdgeSession:
                         continue
 
                     waiter = self._state_changed
-                    try:
+                    with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(waiter.wait(), timeout=remaining)
-                    except TimeoutError:
-                        pass
             finally:
                 unreg_cancel()
         finally:
@@ -255,10 +248,8 @@ class EdgeSession:
         return await self.wait_finished(cancel)
 
     async def _write_stderr_line(self, message: str) -> None:
-        try:
+        with contextlib.suppress(Exception):
             await _maybe_await_none(self._options.write_stderr((message + "\n").encode("utf-8")))
-        except Exception:
-            pass
 
     def _is_settled(self) -> bool:
         return self._committed or self._finished
@@ -320,17 +311,13 @@ class EdgeSession:
             await self._close_input_source()
             if input_task is not None and not input_task.done():
                 input_task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await input_task
-                except (asyncio.CancelledError, Exception):
-                    pass
-            try:
+            with contextlib.suppress(BaseException):
                 await stream.send_trailing_metadata(
                     status=status,
                     status_message=status_msg or None,
                 )
-            except BaseException:
-                pass
             # Defer release until the next loop tick so Attach() returns cleanly out of grpclib's
             # request_handler before EdgeSession.run() calls server.close().
             self._schedule_release(code, terminal, release_error)
@@ -491,10 +478,8 @@ class EdgeSession:
 
         async def _pump() -> None:
             if src is None:
-                try:
+                with contextlib.suppress(Exception):
                     await stream.send_message(edge_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
-                except Exception:
-                    pass
                 return
             try:
                 while True:
@@ -506,9 +491,7 @@ class EdgeSession:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                try:
+                with contextlib.suppress(Exception):
                     await stream.send_message(edge_pb2.DownFrame(stdin_eof=empty_pb2.Empty()))
-                except Exception:
-                    pass
 
         return asyncio.create_task(_pump())

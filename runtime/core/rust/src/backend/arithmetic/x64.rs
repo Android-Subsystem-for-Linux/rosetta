@@ -2,10 +2,6 @@
 use super::*;
 use crate::backend::KnownFlags;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(super) fn x64_binary(
         &mut self,

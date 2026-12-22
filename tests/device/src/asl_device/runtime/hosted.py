@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from collections.abc import Sequence
@@ -84,11 +85,9 @@ class HostedSession:
             code = ws.adb.run(full_argv, stdout=adb_log, stderr=adb_log)
 
         for name in ("result.json", "hosted.log", "guest.stdout", "guest.stderr"):
-            try:
+            # A driver that fails early leaves some of these unwritten.
+            with contextlib.suppress(Exception):
                 ws.pull(spec.prefix + name, os.path.join(report, spec.prefix + name))
-            except Exception:
-                # A driver that fails early leaves some of these unwritten.
-                pass
         for name in ("hosted.log", "result.json"):
             p = Path(report, spec.prefix + name)
             if p.is_file():

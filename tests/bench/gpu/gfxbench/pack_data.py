@@ -28,8 +28,8 @@ def _expand_args(raw_args: list[str]) -> list[str]:
     for arg in raw_args:
         if arg.startswith("@"):
             param_file = Path(arg[1:])
-            for line in param_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
+            for raw_line in param_file.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
                 if line:
                     expanded.append(line)
         else:

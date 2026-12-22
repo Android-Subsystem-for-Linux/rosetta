@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import unittest
 from collections.abc import Coroutine
 from unittest import mock
@@ -55,10 +56,8 @@ class _ProgrammableH2Server:
             close_clients = getattr(self._server, "close_clients", None)
             if callable(close_clients):
                 close_clients()
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._server.wait_closed(), timeout=0.5)
-            except TimeoutError:
-                pass
 
     async def _flush(self, conn: H2Connection, writer: asyncio.StreamWriter) -> None:
         out = conn.data_to_send()
@@ -507,10 +506,8 @@ class H2DockerTest(unittest.TestCase):
             finally:
                 await local.close()
                 c_writer.close()
-                try:
+                with contextlib.suppress(OSError):
                     await c_writer.wait_closed()
-                except OSError:
-                    pass
                 channel.close()
                 await session.stop_server()
                 srv.close()

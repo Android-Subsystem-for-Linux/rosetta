@@ -6,10 +6,6 @@ use crate::{
     source::Isa,
 };
 impl Compiler {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "RMW keeps its operation, architectural operands, width and independent A/R bits explicit"
-    )]
     pub(in crate::backend) fn atomic_rmw(
         &mut self,
         instruction: &Instruction,

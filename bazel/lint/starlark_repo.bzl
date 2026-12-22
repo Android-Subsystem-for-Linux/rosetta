@@ -1,4 +1,4 @@
-"""Bzlmod extension exposing workspace Starlark files and layout inventory in one walk."""
+"""Bzlmod extension exposing workspace Starlark files, layout inventory, and Detekt target list."""
 
 def _is_starlark_file(name, exact_names, suffixes):
     if name in exact_names:
@@ -7,6 +7,105 @@ def _is_starlark_file(name, exact_names, suffixes):
         if name.endswith(sfx):
             return True
     return False
+
+def _load_bazelignore(content, skip_dirs, skip_rel_dirs):
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        entry = line.rstrip("/")
+        if not entry or entry.startswith("."):
+            continue
+        if "/" in entry:
+            skip_rel_dirs[entry] = True
+        else:
+            skip_dirs[entry] = True
+
+def _is_ident_char(ch):
+    return ("a" <= ch and ch <= "z") or ("A" <= ch and ch <= "Z") or ("0" <= ch and ch <= "9") or ch == "_"
+
+def _extract_string_literal(text, pos):
+    quote = text[pos]
+    i = pos + 1
+    n = len(text)
+    buf = []
+    for _ in range(n):
+        if i >= n:
+            return None, n
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            buf.append(text[i + 1])
+            i += 2
+            continue
+        if ch == quote:
+            return "".join(buf), i + 1
+        buf.append(ch)
+        i += 1
+    return None, n
+
+def _find_call_name_kw(text, open_paren_idx):
+    """Returns the literal string value of top-level `name = "..."` inside a call, or None."""
+    depth = 1
+    i = open_paren_idx + 1
+    n = len(text)
+    for _ in range(n):
+        if i >= n or depth == 0:
+            break
+        ch = text[i]
+        if ch == "#":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch in ('"', "'"):
+            _, i = _extract_string_literal(text, i)
+            continue
+        if ch in ("(", "[", "{"):
+            depth += 1
+            i += 1
+            continue
+        if ch in (")", "]", "}"):
+            depth -= 1
+            i += 1
+            continue
+        if depth == 1 and ch == "n" and text[i:i + 4] == "name":
+            prev_ok = i == 0 or not _is_ident_char(text[i - 1])
+            after = i + 4
+            next_ok = after >= n or not _is_ident_char(text[after])
+            if prev_ok and next_ok:
+                j = after
+                for _ in range(n):
+                    if j >= n or text[j] not in (" ", "\t", "\r", "\n"):
+                        break
+                    j += 1
+                if j < n and text[j] == "=" and (j + 1 >= n or text[j + 1] != "="):
+                    j += 1
+                    for _ in range(n):
+                        if j >= n or text[j] not in (" ", "\t", "\r", "\n"):
+                            break
+                        j += 1
+                    if j < n and text[j] in ('"', "'"):
+                        val, _ = _extract_string_literal(text, j)
+                        return val
+        i += 1
+    return None
+
+def _collect_detekt_targets(pkg, text, out_targets):
+    """Discovers top-level `detekt_test` and `kt_android_module` targets in a BUILD.bazel file."""
+    prefixes = (
+        ("detekt_test", ""),
+        ("kt_android_module", "_detekt_test"),
+    )
+    offset = 0
+    for line in text.splitlines(True):
+        for rule_name, suffix in prefixes:
+            if line.startswith(rule_name):
+                rest = line[len(rule_name):].lstrip(" \t")
+                if rest.startswith("("):
+                    open_idx = offset + line.find("(")
+                    target_name = _find_call_name_kw(text, open_idx)
+                    if target_name:
+                        out_targets.append("//{}:{}{}".format(pkg, target_name, suffix))
+        offset += len(line)
 
 def _should_stage_extra(rel, name, exact_set, prefixes, suffixes):
     if rel in exact_set:
@@ -36,7 +135,8 @@ def _record_symlink_target(entry, rel, ws_real_prefix, symlink_targets):
 def _starlark_repo_impl(rctx):
     cfg = json.decode(rctx.read(rctx.attr._walk_config))
     skip_dirs = {d: True for d in cfg["skip_dirs"]}
-    skip_rel_dirs = {d: True for d in cfg["skip_rel_dirs"]}
+    skip_rel_dirs = {d: True for d in cfg.get("skip_rel_dirs", [])}
+    _load_bazelignore(rctx.read(rctx.attr._bazelignore), skip_dirs, skip_rel_dirs)
     shallow_dirs = {d: True for d in cfg.get("shallow_dirs", [])}
     skip_files = {f: True for f in cfg.get("skip_files", [])}
     skip_file_suffixes = tuple(cfg.get("skip_file_suffixes", []))
@@ -110,6 +210,7 @@ def _starlark_repo_impl(rctx):
     collected = sorted(collected, key = lambda item: item[0])
     manifest = {}
     staged_srcs = []
+    detekt_targets = []
     for idx, (rel, src_path) in enumerate(collected):
         prefix = "srcs/f" + str(idx)
 
@@ -117,12 +218,16 @@ def _starlark_repo_impl(rctx):
         # staged inputs as subpackages.
         if src_path.basename in ("BUILD", "BUILD.bazel"):
             staged = prefix + ".BUILD.bazel"
+            if not rel.startswith("3rdparty/"):
+                pkg = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                _collect_detekt_targets(pkg, rctx.read(src_path), detekt_targets)
         else:
             staged = prefix + "_" + src_path.basename
         rctx.symlink(src_path, staged)
         manifest[staged] = rel
         staged_srcs.append(staged)
 
+    detekt_targets = sorted({t: True for t in detekt_targets}.keys())
     extra_collected = sorted(extra_collected, key = lambda item: item[0])
     extra_manifest = {}
     staged_extra = []
@@ -154,11 +259,17 @@ def _starlark_repo_impl(rctx):
     rctx.file("extra_manifest.json", json.encode_indent(extra_manifest, indent = "  ") + "\n", executable = False)
     rctx.file("layout_manifest.json", json.encode_indent(layout_manifest, indent = "  ") + "\n", executable = False)
     rctx.file(
+        "kotlin_detekt_targets.bzl",
+        "KOTLIN_DETEKT_TARGETS = " + json.encode_indent(detekt_targets, indent = "    ") + "\n",
+        executable = False,
+    )
+    rctx.file(
         "BUILD.bazel",
         content = """package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "extra_manifest.json",
+    "kotlin_detekt_targets.bzl",
     "layout_manifest.json",
     "manifest.json",
 ])
@@ -184,6 +295,7 @@ _starlark_repo = repository_rule(
     attrs = {
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
         "_walk_config": attr.label(default = Label("//bazel/lint:starlark_walk.json")),
+        "_bazelignore": attr.label(default = Label("//:.bazelignore")),
     },
 )
 

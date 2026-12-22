@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -316,18 +317,14 @@ class GraphicsRunner:
                 lines.append(json.dumps(leak_rec.to_json(), separators=(",", ":")))
                 return lines
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     self._run_display_cmd(15.0, "close")
-                except Exception:
-                    pass
         finally:
             if owned_cid:
                 self.docker.remove_container(cid)
             else:
-                try:
+                with contextlib.suppress(Exception):
                     self.docker.exec_container(cid, ["/bin/rm", "-f", gfx_bin], timeout=15.0)
-                except Exception:
-                    pass
 
     def _run_guest_suite(self) -> list[str]:
         lines: list[str] = []

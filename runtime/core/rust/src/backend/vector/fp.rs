@@ -1,8 +1,4 @@
 //! 标量浮点转换与比较共用的 NaN 分类和 MXCSR 状态提交。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::*;
 use crate::{backend::ActivePoint, recovery::Location, state::Frame};
 use dynasmrt::{DynamicLabel, DynasmLabelApi};

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -112,10 +113,8 @@ def run_ntsync(ctx: DeviceContext) -> None:
     benchmarks: list[Any] = []
     for line in bench_log.splitlines():
         if line.startswith("{"):
-            try:
+            with contextlib.suppress(json.JSONDecodeError):
                 benchmarks.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
     failed = failed or len(benchmarks) != 1
     linux_source = read_json(by_base["manifest.json"])
     result = {

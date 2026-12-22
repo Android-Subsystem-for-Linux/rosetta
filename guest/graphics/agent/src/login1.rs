@@ -133,10 +133,6 @@ pub async fn run_session_broker() -> Result<()> {
         user: String,
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "zbus::interface methods require a &self receiver"
-    )]
     #[zbus::interface(name = "org.freedesktop.login1.Manager")]
     impl LoginManager {
         fn get_session(&self, _id: &str) -> zbus::fdo::Result<OwnedObjectPath> {
@@ -200,10 +196,6 @@ pub async fn run_session_broker() -> Result<()> {
     #[derive(Clone)]
     struct LoginSeat;
 
-    #[allow(
-        clippy::unused_self,
-        reason = "zbus::interface methods require a &self receiver"
-    )]
     #[zbus::interface(name = "org.freedesktop.login1.Seat")]
     impl LoginSeat {
         #[zbus(property)]
@@ -253,10 +245,6 @@ pub async fn run_session_broker() -> Result<()> {
         user: String,
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "zbus::interface methods require a &self receiver"
-    )]
     #[zbus::interface(name = "org.freedesktop.login1.Session")]
     impl LoginSession {
         #[zbus(property)]
@@ -380,10 +368,6 @@ pub async fn run_session_broker() -> Result<()> {
         runtime_dir: String,
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "zbus::interface methods require a &self receiver"
-    )]
     #[zbus::interface(name = "org.freedesktop.login1.User")]
     impl LoginUser {
         #[zbus(property, name = "UID")]

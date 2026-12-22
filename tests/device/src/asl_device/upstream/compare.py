@@ -261,18 +261,19 @@ def build_layers(
     for reports, is_current in ((previous, False), (current, True)):
         for report in reports:
             entries: list[tuple[int, str, bool]] = [(0, report.target, report.rc == 0)]
-            for shard in report.shards:
-                entries.append((1, f"{report.target}#shard{shard.index}", shard.rc == 0))
+            entries.extend(
+                (1, f"{report.target}#shard{shard.index}", shard.rc == 0) for shard in report.shards
+            )
             completed_set = set(report.completed)
             failed_set = set(report.failed)
-            for name in report.expected:
-                entries.append(
-                    (
-                        2,
-                        f"{report.target}::{name}",
-                        name in completed_set and name not in failed_set,
-                    )
+            entries.extend(
+                (
+                    2,
+                    f"{report.target}::{name}",
+                    name in completed_set and name not in failed_set,
                 )
+                for name in report.expected
+            )
             for idx, key, passed in entries:
                 if is_current:
                     layers[idx].cover.add(key)

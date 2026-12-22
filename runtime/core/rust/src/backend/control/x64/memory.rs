@@ -2,10 +2,6 @@
 use super::*;
 use crate::backend::control::range::ConditionalBranch;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     /// false 表示常数地址已发射必然发生的原指令异常，没有后续访存。
     pub(in crate::backend) fn x64_memory_address(
@@ -204,10 +200,6 @@ impl Compiler {
     }
     /// register 的高位必须是已声明 guest 线性地址位宽的符号扩展，否则转 fault；
     /// 只用 x17，不修改 NZCV。单地址检查（控制目标）：内核半区也属于 canonical。
-    #[expect(
-        clippy::identity_op,
-        reason = "dynasm SBFX with a dynamic width expands the fixed zero lsb"
-    )]
     pub(in crate::backend) fn x64_canonical_register(&mut self, register: u8, fault: DynamicLabel) {
         let bits = u32::from(self.x64_address_width.expect("validated x64 target").bits());
         dynasm!(self.code; .arch aarch64;

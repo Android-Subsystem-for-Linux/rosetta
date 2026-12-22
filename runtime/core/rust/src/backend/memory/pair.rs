@@ -10,10 +10,6 @@ use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
 impl Compiler {
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
     pub(in crate::backend) fn memory_pair(
         &mut self,
         instruction: &Instruction,

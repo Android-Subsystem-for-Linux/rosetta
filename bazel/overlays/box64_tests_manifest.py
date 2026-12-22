@@ -31,10 +31,10 @@ def _strip_comments(text: str) -> list[str]:
 
 
 def _tokenize(body: str) -> list[str]:
-    tokens: list[str] = []
-    for match in _TOKEN_RE.finditer(body):
-        tokens.append(match.group(1) if match.group(1) is not None else match.group(2))
-    return tokens
+    return [
+        match.group(1) if match.group(1) is not None else match.group(2)
+        for match in _TOKEN_RE.finditer(body)
+    ]
 
 
 def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
@@ -100,8 +100,8 @@ def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
                 while idx < len(tokens) and tokens[idx] not in (
                     _OPTIONS | _ONE_VALUE_ARGS | _MULTI_VALUE_ARGS
                 ):
-                    for part in tokens[idx].split(";"):
-                        part = part.strip()
+                    for raw_part in tokens[idx].split(";"):
+                        part = raw_part.strip()
                         if part:
                             env_entries.append(part.replace("${CMAKE_SOURCE_DIR}", "/box64"))
                     idx += 1

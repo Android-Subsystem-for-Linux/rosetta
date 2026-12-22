@@ -1,8 +1,4 @@
 //! SSE4.1 的选择、扩展、全零测试和整数 min/max。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::*;
 use crate::{recovery::Location, state::Frame};
 

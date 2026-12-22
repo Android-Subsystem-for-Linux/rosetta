@@ -20,10 +20,7 @@ def _gen_srcjar(
 ) -> None:
     with tempfile.TemporaryDirectory() as td:
         for src in srcs:
-            cmd = [aidl_bin, f"-p{fw_aidl}"]
-            for inc in includes:
-                cmd.append(f"-I{inc}")
-            cmd.extend([f"-o{td}", src])
+            cmd = [aidl_bin, f"-p{fw_aidl}", *(f"-I{inc}" for inc in includes), f"-o{td}", src]
             subprocess.run(cmd, check=True)
         pack_directory(td, out_jar, (".java",))
 
@@ -44,10 +41,17 @@ def _gen_ndk(
 
     with tempfile.TemporaryDirectory() as td_cpp:
         for src in srcs:
-            cmd = [aidl_bin, "--lang=ndk", f"--min_sdk_version={min_sdk}"]
-            for inc in includes:
-                cmd.append(f"-I{inc}")
-            cmd.extend(["-h", out_inc, "-o", td_cpp, src])
+            cmd = [
+                aidl_bin,
+                "--lang=ndk",
+                f"--min_sdk_version={min_sdk}",
+                *(f"-I{inc}" for inc in includes),
+                "-h",
+                out_inc,
+                "-o",
+                td_cpp,
+                src,
+            ]
             subprocess.run(cmd, check=True)
 
         cpp_files: list[tuple[str, str]] = []

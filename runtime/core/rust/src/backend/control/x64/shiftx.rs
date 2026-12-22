@@ -1,10 +1,6 @@
 //! BMI2 RORX/SHLX/SHRX/SARX：无标志移位与精确目的提交。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_shiftx(
         &mut self,

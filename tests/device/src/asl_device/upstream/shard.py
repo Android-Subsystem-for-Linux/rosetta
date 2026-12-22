@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
@@ -176,10 +177,8 @@ def record_target_report(ctx: DeviceContext, report: TargetReport) -> TargetRepo
     )
     aggregate = bytearray()
     for p in all_logs:
-        try:
+        with contextlib.suppress(OSError):
             aggregate.extend(p.read_bytes())
-        except OSError:
-            pass
     verdict = f"PASS {report.target}" if report.rc == 0 else f"FAIL {report.target} rc={report.rc}"
     try:
         Path(ctx.report, "logs").mkdir(parents=True, exist_ok=True)

@@ -35,7 +35,7 @@ def _run_wrappers(args: list[str]) -> None:
             "--",
         ] + [os.path.abspath(h) for h in wrapper_headers]
 
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if res.returncode != 0:
             sys.stderr.write(res.stdout)
             sys.stderr.write(res.stderr)
@@ -65,6 +65,7 @@ def _run_dynacache(args: list[str]) -> None:
             os.path.abspath(out_dynacache_h),
         ],
         capture_output=True,
+        check=False,
         text=True,
     )
     if res.returncode != 0:

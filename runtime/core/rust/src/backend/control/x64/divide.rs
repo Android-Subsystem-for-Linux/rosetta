@@ -2,14 +2,6 @@
 use super::*;
 use crate::helpers::HelperId;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
-#[expect(
-    clippy::identity_op,
-    reason = "dynasm immediate operands generate constant arithmetic"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_divide(
         &mut self,

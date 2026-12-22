@@ -181,15 +181,14 @@ class _Win32Api:
 
 
 _API_LOCK = threading.Lock()
-_API_INSTANCE: _Win32Api | None = None
+_API_CACHE: list[_Win32Api] = []
 
 
 def _api() -> _Win32Api:
-    global _API_INSTANCE
     with _API_LOCK:
-        if _API_INSTANCE is None:
-            _API_INSTANCE = _Win32Api()
-        return _API_INSTANCE
+        if not _API_CACHE:
+            _API_CACHE.append(_Win32Api())
+        return _API_CACHE[0]
 
 
 def _wait_overlapped(

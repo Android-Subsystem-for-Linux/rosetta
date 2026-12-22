@@ -24,10 +24,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as td:
         jdir = os.path.join(td, "java")
         os.makedirs(jdir)
-        cmd: list[str] = [args.protoc]
-        for inc in args.include:
-            cmd.append(f"-I{inc}")
-        cmd.append(f"--java_out={jdir}")
+        cmd: list[str] = [args.protoc, *(f"-I{inc}" for inc in args.include), f"--java_out={jdir}"]
         kdir = ""
         if args.kt_out:
             kdir = os.path.join(td, "kt")

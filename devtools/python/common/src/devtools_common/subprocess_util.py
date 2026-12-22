@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shlex
 import subprocess
@@ -51,14 +52,10 @@ class ExecResult:
 async def _terminate_and_reap(proc: asyncio.subprocess.Process) -> None:
     if proc.returncode is not None:
         return
-    try:
+    with contextlib.suppress(OSError):
         proc.kill()
-    except OSError:
-        pass
-    try:
+    with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(proc.wait(), timeout=2.0)
-    except TimeoutError:
-        pass
 
 
 async def exec_file(

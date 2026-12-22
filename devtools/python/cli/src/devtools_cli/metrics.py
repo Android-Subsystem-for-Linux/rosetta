@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import urllib.parse
@@ -113,10 +114,8 @@ class MetricServer:
         try:
             server = await asyncio.start_server(self._handle_client, sock=sock)
         except Exception:
-            try:
+            with contextlib.suppress(OSError):
                 sock.close()
-            except OSError:
-                pass
             raise
         self._server = server
         self._bound_url = f"http://{format_host_port(bound_host, bound_port)}/metrics"

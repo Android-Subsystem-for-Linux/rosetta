@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from collections.abc import Awaitable, Callable
 from typing import Protocol
@@ -57,10 +58,8 @@ class StreamLocalConn:
         self._closed = True
         if not self._writer.is_closing():
             self._writer.close()
-        try:
+        with contextlib.suppress(OSError):
             await self._writer.wait_closed()
-        except OSError:
-            pass
 
 
 def _report_error(on_error: ErrorCallback | None, msg: str) -> None:
@@ -223,10 +222,8 @@ async def _pump_bidirectional(
     r2l = asyncio.create_task(_remote_to_local())
     l2r = asyncio.create_task(_local_to_remote())
     try:
-        try:
+        with contextlib.suppress(CancelError):
             await CancelToken.race(_wait_relay(r2l, l2r), conn_cancel)
-        except CancelError:
-            pass
     finally:
         unreg_abort()
         for task in (r2l, l2r):
@@ -318,10 +315,8 @@ class LoopbackDockerBridge:
             self._stopped = True
             loop = self._loop
         if loop is not None and not loop.is_closed():
-            try:
+            with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._cancel.cancel, "close")
-            except RuntimeError:
-                pass
         if self._thread.is_alive():
             self._thread.join(timeout=10.0)
 
@@ -371,9 +366,7 @@ class LoopbackDockerBridge:
         finally:
             if server is not None:
                 server.close()
-                try:
+                with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(server.wait_closed(), timeout=1.0)
-                except TimeoutError:
-                    pass
             await active.shutdown(pool.close_all)
             await safe_remove_forward(device, forward.port)

@@ -8,10 +8,6 @@ use crate::{
 };
 use dynasmrt::DynasmApi;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     /// 原样发射一条已重命名的 A64 指令。guest 读到的 CTR_EL0 清除 DIC：
     /// 代码修改只在 IC IVAU 处发现，宿主 DIC=1 时 guest 也必须执行 IC。

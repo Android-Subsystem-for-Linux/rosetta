@@ -12,10 +12,6 @@ use crate::{
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(super) fn binary(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
         let Operation::Binary {

@@ -1,10 +1,6 @@
 //! BMI ANDN/BLSI/BLSMSK/BLSR：VEX 操作数、结果与独立标志。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_bmi(
         &mut self,

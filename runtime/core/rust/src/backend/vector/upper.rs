@@ -1,8 +1,4 @@
 //! VEX 高半部银行、宽语义校验与两阶段提交。
-#![expect(
-    clippy::useless_conversion,
-    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
-)]
 use super::*;
 use crate::{recovery::Location, state::Frame};
 

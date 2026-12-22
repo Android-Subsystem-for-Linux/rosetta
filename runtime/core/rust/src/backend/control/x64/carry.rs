@@ -1,10 +1,6 @@
 //! x64 ADC/SBB：旧 CF 参与结果，独立记录保证后续条件与冷边界一致。
 use super::*;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_carry_binary(
         &mut self,

@@ -260,11 +260,7 @@ def parse_surfaceflinger_layers(dump: str) -> tuple[int, int]:
             if "HWC layers:" in line:
                 in_hwc = True
                 continue
-            if in_hwc and (
-                not line.strip()
-                or line.startswith("Planner")
-                or line.startswith("h/w composer state:")
-            ):
+            if in_hwc and (not line.strip() or line.startswith(("Planner", "h/w composer state:"))):
                 in_hwc = False
                 continue
         if not in_hwc:

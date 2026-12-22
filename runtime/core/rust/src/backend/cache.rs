@@ -6,10 +6,6 @@ use crate::{ir::*, recovery::Pc, source::Isa, state::Frame};
 use dynasm::dynasm;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(super) fn cache(
         &mut self,

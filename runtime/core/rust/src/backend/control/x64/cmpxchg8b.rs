@@ -3,10 +3,6 @@ use super::*;
 use crate::backend::control::range::ConditionalBranch;
 use crate::recovery::{X64AtomicKind, X64AtomicOutcome};
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_cmpxchg8b(
         &mut self,

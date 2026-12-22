@@ -257,9 +257,12 @@ class _H2ClientConnection:
             return False
 
     def _maybe_drop_stream(self, stream: H2ConnectStream) -> None:
-        if stream._local_closed and stream._remote_closed:
-            if self._streams.get(stream.id) is stream:
-                self._streams.pop(stream.id, None)
+        if (
+            stream._local_closed
+            and stream._remote_closed
+            and self._streams.get(stream.id) is stream
+        ):
+            self._streams.pop(stream.id, None)
 
     def drop_stream(self, stream_id: int) -> None:
         self._streams.pop(stream_id, None)

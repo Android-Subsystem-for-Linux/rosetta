@@ -16,10 +16,6 @@ struct Loop {
     done: DynamicLabel,
 }
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_compare_string(
         &mut self,

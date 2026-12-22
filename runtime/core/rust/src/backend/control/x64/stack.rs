@@ -5,10 +5,6 @@ use super::*;
 const POP_FLAGS: u64 = 0x0024_4dd5;
 const RESUME_FLAG: u64 = 1 << 16;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn x64_push(
         &mut self,
