@@ -1,5 +1,6 @@
 package com.github.asl.grpcjsb
 
+import com.github.asl.foundation.os.MainScheduledExecutor
 import com.github.asl.grpcjsb.proto.ClientFrame
 import com.github.asl.grpcjsb.proto.CloseCall
 import com.github.asl.grpcjsb.proto.MetadataEntry
@@ -198,7 +199,7 @@ class GrpcJsbServer private constructor(
     )
 
     private val lifecycleLock = Any()
-    private val deadlineScheduler = CoroutineDeadlineScheduler()
+    private val deadlineScheduler = MainScheduledExecutor()
     private val staticIndex: ServiceMethodIndex = ServiceMethodIndex.fromDefinitions(
         staticServices.map {
             if (interceptors.isEmpty()) it else ServerInterceptors.intercept(it, interceptors)
@@ -291,7 +292,7 @@ class GrpcJsbServer private constructor(
         if (!shutdownFlag.get()) return
         val anyStreams = connections.any { it.hasActiveStreams() }
         if (!anyStreams && terminatedFlag.compareAndSet(false, true)) {
-            deadlineScheduler.shutdown()
+            deadlineScheduler.shutdownNow()
             terminatedLatch.countDown()
         }
     }

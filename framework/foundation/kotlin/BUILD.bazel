@@ -74,6 +74,12 @@ java_test(
 )
 
 java_test(
+    name = "main_scheduled_executor_test",
+    test_class = "com.github.asl.foundation.os.MainScheduledExecutorTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
     name = "runtime_permission_registry_test",
     test_class = "com.github.asl.foundation.os.RuntimePermissionRegistryTest",
     runtime_deps = [":unit_tests_lib"],
