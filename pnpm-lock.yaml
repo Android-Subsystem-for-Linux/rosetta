@@ -181,30 +181,77 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+catalogs:
+  default:
+    '@protobuf-ts/plugin':
+      specifier: 2.11.1
+      version: 2.11.1
+    '@protobuf-ts/runtime':
+      specifier: 2.11.1
+      version: 2.11.1
+    '@protobuf-ts/runtime-rpc':
+      specifier: 2.11.1
+      version: 2.11.1
+    '@types/node':
+      specifier: ^26.6.12
+      version: 26.6.12
+    esbuild:
+      specifier: '>=0.28.2'
+      version: 0.28.2
+    typescript:
+      specifier: 5.9.3
+      version: 5.9.3
+
 importers:
 
   .: {}
 
+  app/shell-bridge:
+    dependencies:
+      '@asl/grpcjsb':
+        specifier: workspace:*
+        version: link:../../framework/grpcjsb/ts
+      '@protobuf-ts/runtime':
+        specifier: 'catalog:'
+        version: 2.11.1
+      '@protobuf-ts/runtime-rpc':
+        specifier: 'catalog:'
+        version: 2.11.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.2
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+
+  framework/grpcjsb/ts:
+    dependencies:
+      '@protobuf-ts/runtime':
+        specifier: 'catalog:'
+        version: 2.11.1
+      '@protobuf-ts/runtime-rpc':
+        specifier: 'catalog:'
+        version: 2.11.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.2
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+
   tools/ts-proto:
     dependencies:
       '@protobuf-ts/plugin':
-        specifier: 2.11.1
+        specifier: 'catalog:'
         version: 2.11.1
-      '@protobuf-ts/runtime':
-        specifier: 2.11.1
-        version: 2.11.1
-      '@protobuf-ts/runtime-rpc':
-        specifier: 2.11.1
-        version: 2.11.1
-      '@types/node':
-        specifier: ^26.6.12
-        version: 26.6.12
-      esbuild:
-        specifier: '>=0.28.2'
-        version: 0.28.2
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
 
   tools/webview-compat:
     dependencies:
@@ -221,7 +268,7 @@ importers:
         specifier: ^4.0.2
         version: 4.0.2
       esbuild:
-        specifier: '>=0.28.2'
+        specifier: 'catalog:'
         version: 0.28.2
       lightningcss:
         specifier: ^1.33.0

@@ -155,7 +155,7 @@ filegroup(
 
 genrule(
     name = "shell_bridge_asset_file",
-    srcs = ["//app/base/ts:shell_bridge_js"],
+    srcs = ["//app/shell-bridge:shell_bridge_js"],
     outs = ["generated_assets/dashboard/shell_bridge.js"],
     cmd = "cp $< $@",
 )

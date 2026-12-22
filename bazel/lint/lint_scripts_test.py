@@ -124,6 +124,34 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         self.assertTrue(any("net.java.dev.jna:jna" in e for e in errors), errors)
         self.assertFalse(any("ktlint_cli_all" in e for e in errors), errors)
 
+    def test_repo_layout_rejects_mixed_src_and_lang_subdirs(self) -> None:
+        rules = {
+            "allowed_top_dirs": ["app"],
+            "governed_categories": ["app"],
+            "banned_dir_names": [],
+            "canonical_lang_dirs": ["kotlin", "ts", "assets"],
+            "require_canonical_level2_under": [],
+            "require_canonical_level1_under": [],
+            "fixed_children": {},
+        }
+        errors: list[str] = []
+        repo_layout_test._check_top_and_lang_dirs(
+            rules,
+            ["app"],
+            [
+                "app",
+                "app/base",
+                "app/base/src",
+                "app/base/ts",
+                "app/shell-bridge",
+                "app/shell-bridge/src",
+            ],
+            errors,
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("app/base/", errors[0])
+        self.assertIn("'src/'", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

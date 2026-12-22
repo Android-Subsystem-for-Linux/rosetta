@@ -53,11 +53,15 @@ def _check_top_and_lang_dirs(
     req_l2 = set(rules["require_canonical_level2_under"])
     req_l1 = set(rules["require_canonical_level1_under"])
     fixed_children: dict[str, set[str]] = {k: set(v) for k, v in rules["fixed_children"].items()}
+    code_langs = canonical - {"assets"}
+    module_children: dict[str, set[str]] = {}
 
     for d in all_dirs:
         parts = d.split("/")
         cat = parts[0]
         if cat in governed:
+            if len(parts) == 3:
+                module_children.setdefault(f"{parts[0]}/{parts[1]}", set()).add(parts[2])
             for depth in (1, 2):
                 if len(parts) > depth and parts[depth] in banned:
                     # Only enforce on module/language layers, not deep language internals.
@@ -76,6 +80,14 @@ def _check_top_and_lang_dirs(
             errors.append(
                 f"directory '{d}/' is not allowed under '{parent}/' "
                 f"(allowed: {sorted(fixed_children[parent])})"
+            )
+
+    for mod, children in sorted(module_children.items()):
+        lang_dirs = sorted(children & code_langs)
+        if "src" in children and lang_dirs:
+            errors.append(
+                f"module '{mod}/' mixes 'src/' with language subdirectory(ies) {lang_dirs}; "
+                "use canonical language subdirectories or separate single-language modules"
             )
 
 

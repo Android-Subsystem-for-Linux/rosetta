@@ -15,6 +15,7 @@
     "tools"
   ],
   "governed_categories": [
+    "app",
     "bindings",
     "contracts",
     "devtools",

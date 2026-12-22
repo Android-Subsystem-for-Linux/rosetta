@@ -10,13 +10,18 @@ _PNPM_PLATFORMS = (
 )
 
 def _pnpm_toolchain_impl(ctx):
-    return [platform_common.ToolchainInfo(binary = ctx.file.binary, store = ctx.file.store)]
+    return [platform_common.ToolchainInfo(
+        binary = ctx.file.binary,
+        store = ctx.file.store,
+        workspace = ctx.file.workspace,
+    )]
 
 pnpm_toolchain = rule(
     implementation = _pnpm_toolchain_impl,
     attrs = {
         "binary": attr.label(mandatory = True, allow_single_file = True),
         "store": attr.label(mandatory = True, allow_single_file = True),
+        "workspace": attr.label(mandatory = True, allow_single_file = True),
     },
 )
 
@@ -87,15 +92,24 @@ def _pnpm_store_repo_impl(rctx):
     workspace_lines = [workspace_content] if workspace_content else []
     if "ignoreScripts:" not in workspace_content:
         workspace_lines.append("ignoreScripts: true")
+    rctx.file("_work/pnpm-workspace.yaml", "\n".join(workspace_lines) + "\n", executable = False)
+    _pack_tar(
+        rctx,
+        python,
+        rctx.path("_work"),
+        rctx.path("workspace.tar"),
+    )
+
     if platform != host:
-        workspace_lines.extend([
+        fetch_lines = list(workspace_lines)
+        fetch_lines.extend([
             "supportedArchitectures:",
             "  os: [{}]".format(target_os),
             "  cpu: [{}]".format(target_cpu),
         ])
         if target_os == "linux":
-            workspace_lines.append("  libc: [glibc]")
-    rctx.file("_work/pnpm-workspace.yaml", "\n".join(workspace_lines) + "\n", executable = False)
+            fetch_lines.append("  libc: [glibc]")
+        rctx.file("_work/pnpm-workspace.yaml", "\n".join(fetch_lines) + "\n", executable = False)
 
     store_dir = rctx.path("_store")
     home_dir = rctx.path("_home")
@@ -139,6 +153,7 @@ pnpm_toolchain(
     name = "toolchain_impl",
     binary = "{binary}",
     store = "store.tar",
+    workspace = "workspace.tar",
     visibility = ["//visibility:public"],
 )
 """.format(defs = str(Label("//bazel/rules:pnpm.bzl")), binary = binary),

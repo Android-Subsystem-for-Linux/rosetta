@@ -124,6 +124,8 @@ pnpm.store(
     package_json = "//:package.json",
     workspace = "//:pnpm-workspace.yaml",
     workspace_packages = [
+        "//app/shell-bridge:package.json",
+        "//framework/grpcjsb/ts:package.json",
         "//tools/ts-proto:package.json",
         "//tools/webview-compat:package.json",
     ],

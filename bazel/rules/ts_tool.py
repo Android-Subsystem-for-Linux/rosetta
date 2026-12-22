@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import stat
@@ -34,10 +33,9 @@ def _stage_pnpm_workspace(
     pnpm_bin: Path,
     node_bin: Path,
     store_tar: Path,
-    ws_manifest: Path,
-    pkg_filter: str,
-    runfiles_dir: str | None,
-) -> tuple[Path, dict[str, str]]:
+    workspace_tar: Path,
+    pkg_rel: str,
+) -> tuple[Path, Path, dict[str, str]]:
     work = tmp_dir / "work"
     store = tmp_dir / "store"
     home = tmp_dir / "home"
@@ -47,29 +45,23 @@ def _stage_pnpm_workspace(
 
     with tarfile.open(store_tar, "r") as tf:
         tf.extractall(store, filter="data")
-
-    for line in ws_manifest.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        src_raw, rel = line.strip().split("\t", 1)
-        src = _resolve_path(src_raw, runfiles_dir)
-        dst = work / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-
-    ws_yaml = work / "pnpm-workspace.yaml"
-    ws_text = ws_yaml.read_text(encoding="utf-8") if ws_yaml.exists() else ""
-    if "ignoreScripts:" not in ws_text:
-        if ws_text and not ws_text.endswith("\n"):
-            ws_text += "\n"
-        ws_yaml.write_text(ws_text + "ignoreScripts: true\n", encoding="utf-8")
+    with tarfile.open(workspace_tar, "r") as tf:
+        tf.extractall(work, filter="data")
 
     env = dict(os.environ)
+    env.pop("NODE_ENV", None)
     env["PATH"] = f"{node_bin.parent}{os.pathsep}{env.get('PATH') or os.defpath}"
     env["HOME"] = str(home)
     env["CI"] = "true"
     env["NODE_OPTIONS"] = "--max-old-space-size=4096"
     env["PNPM_MANAGE_PACKAGE_MANAGER_VERSIONS"] = "false"
+
+    pkg_dir = work / pkg_rel
+    if not (pkg_dir / "package.json").is_file():
+        raise FileNotFoundError(
+            f"pnpm workspace package not found at {pkg_rel!r}; add it to pnpm-workspace.yaml "
+            "and pnpm.store(workspace_packages = [...])"
+        )
 
     subprocess.run(
         [
@@ -79,7 +71,7 @@ def _stage_pnpm_workspace(
             "--frozen-lockfile",
             "--trust-lockfile",
             "--filter",
-            pkg_filter,
+            f"{{{pkg_rel}}}...",
             "--store-dir",
             str(store),
         ],
@@ -89,15 +81,14 @@ def _stage_pnpm_workspace(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    return work, env
+    return work, pkg_dir, env
 
 
 def _copy_staged_entries(
     manifest: Path,
     dest_root: Path,
     runfiles_dir: str | None,
-) -> list[Path]:
-    copied: list[Path] = []
+) -> None:
     for line in manifest.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -106,31 +97,24 @@ def _copy_staged_entries(
         dst = dest_root / rel if rel != "." else dest_root
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True)
-            for child in sorted(dst.rglob("*")):
-                if child.is_file():
-                    copied.append(child)
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
-            copied.append(dst)
-    return copied
 
 
 def _stage_ts_deps(
     manifest: Path | None,
-    node_modules_dir: Path,
+    work_dir: Path,
     runfiles_dir: str | None,
 ) -> None:
     if manifest is None:
         return
-    packages: dict[str, str] = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        pkg_name, entry, src_raw, rel = line.strip().split("\t", 3)
-        packages[pkg_name] = entry
+        dep_pkg_dir, src_raw, rel = line.strip().split("\t", 2)
         src = _resolve_path(src_raw, runfiles_dir)
-        pkg_root = node_modules_dir / pkg_name
+        pkg_root = work_dir / dep_pkg_dir
         dst = pkg_root / rel if rel != "." else pkg_root
         if src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -138,27 +122,12 @@ def _stage_ts_deps(
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
 
-    for pkg_name, entry in packages.items():
-        pkg_root = node_modules_dir / pkg_name
-        pkg_root.mkdir(parents=True, exist_ok=True)
-        entry_rel = entry if entry.startswith("./") else f"./{entry}"
-        pkg_json = {
-            "name": pkg_name,
-            "type": "module",
-            "main": entry_rel,
-            "types": entry_rel,
-            "exports": {".": entry_rel},
-        }
-        (pkg_root / "package.json").write_text(
-            json.dumps(pkg_json, indent=2) + "\n", encoding="utf-8"
-        )
-
 
 def _cmd_proto(args: argparse.Namespace) -> int:
     pnpm_bin = Path(args.pnpm).resolve()
     node_bin = Path(args.node).resolve()
     store_tar = Path(args.store).resolve()
-    ws_manifest = Path(args.ws_manifest).resolve()
+    workspace_tar = Path(args.workspace).resolve()
     protoc_bin = Path(args.protoc).resolve()
     out_dir = Path(args.out_dir).resolve()
     includes = [Path(inc).resolve() for inc in args.include]
@@ -166,19 +135,10 @@ def _cmd_proto(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="ts-proto-") as tmp:
         tmp_path = Path(tmp)
-        work, env = _stage_pnpm_workspace(
-            tmp_path, pnpm_bin, node_bin, store_tar, ws_manifest, "ts-proto", None
+        _work, pkg_dir, env = _stage_pnpm_workspace(
+            tmp_path, pnpm_bin, node_bin, store_tar, workspace_tar, args.pkg_dir
         )
-        plugin_js = (
-            work
-            / "tools"
-            / "ts-proto"
-            / "node_modules"
-            / "@protobuf-ts"
-            / "plugin"
-            / "bin"
-            / "protoc-gen-ts"
-        )
+        plugin_js = pkg_dir / "node_modules" / "@protobuf-ts" / "plugin" / "bin" / "protoc-gen-ts"
         if not plugin_js.is_file():
             raise FileNotFoundError(f"protoc-gen-ts not found at {plugin_js}")
 
@@ -206,24 +166,21 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
     pnpm_bin = Path(args.pnpm).resolve()
     node_bin = Path(args.node).resolve()
     store_tar = Path(args.store).resolve()
-    ws_manifest = Path(args.ws_manifest).resolve()
+    workspace_tar = Path(args.workspace).resolve()
     src_manifest = Path(args.src_manifest).resolve()
     dep_manifest = Path(args.dep_manifest).resolve() if args.dep_manifest else None
     out_file = Path(args.out).resolve()
 
     with tempfile.TemporaryDirectory(prefix="js-bundle-") as tmp:
         tmp_path = Path(tmp)
-        work, env = _stage_pnpm_workspace(
-            tmp_path, pnpm_bin, node_bin, store_tar, ws_manifest, "ts-proto", None
+        work, pkg_dir, env = _stage_pnpm_workspace(
+            tmp_path, pnpm_bin, node_bin, store_tar, workspace_tar, args.pkg_dir
         )
-        pkg_dir = work / "tools" / "ts-proto"
-        stage = pkg_dir / "_bundle_src"
-        stage.mkdir(parents=True, exist_ok=True)
-        _copy_staged_entries(src_manifest, stage, None)
-        _stage_ts_deps(dep_manifest, pkg_dir / "node_modules", None)
+        _copy_staged_entries(src_manifest, pkg_dir, None)
+        _stage_ts_deps(dep_manifest, work, None)
 
         esbuild_js = pkg_dir / "node_modules" / "esbuild" / "bin" / "esbuild"
-        entry_path = stage / args.entry
+        entry_path = pkg_dir / args.entry
         if not entry_path.is_file():
             raise FileNotFoundError(f"bundle entry not found: {entry_path}")
 
@@ -251,25 +208,22 @@ def _cmd_test(args: argparse.Namespace) -> int:
     pnpm_bin = _resolve_path(args.pnpm, runfiles_dir)
     node_bin = _resolve_path(args.node, runfiles_dir)
     store_tar = _resolve_path(args.store, runfiles_dir)
-    ws_manifest = _resolve_path(args.ws_manifest, runfiles_dir)
+    workspace_tar = _resolve_path(args.workspace, runfiles_dir)
     src_manifest = _resolve_path(args.src_manifest, runfiles_dir)
     dep_manifest = _resolve_path(args.dep_manifest, runfiles_dir) if args.dep_manifest else None
 
     with tempfile.TemporaryDirectory(prefix="ts-test-") as tmp:
         tmp_path = Path(tmp)
-        work, env = _stage_pnpm_workspace(
-            tmp_path, pnpm_bin, node_bin, store_tar, ws_manifest, "ts-proto", runfiles_dir
+        work, pkg_dir, env = _stage_pnpm_workspace(
+            tmp_path, pnpm_bin, node_bin, store_tar, workspace_tar, args.pkg_dir
         )
-        pkg_dir = work / "tools" / "ts-proto"
-        stage = pkg_dir / "_test_src"
-        stage.mkdir(parents=True, exist_ok=True)
-        _copy_staged_entries(src_manifest, stage, runfiles_dir)
-        _stage_ts_deps(dep_manifest, pkg_dir / "node_modules", runfiles_dir)
+        _copy_staged_entries(src_manifest, pkg_dir, runfiles_dir)
+        _stage_ts_deps(dep_manifest, work, runfiles_dir)
 
         if args.tsconfig:
             tsc_js = pkg_dir / "node_modules" / "typescript" / "bin" / "tsc"
             subprocess.run(
-                [str(node_bin), str(tsc_js), "-p", str(stage / args.tsconfig), "--noEmit"],
+                [str(node_bin), str(tsc_js), "-p", str(pkg_dir / args.tsconfig), "--noEmit"],
                 cwd=pkg_dir,
                 env=env,
                 check=True,
@@ -284,7 +238,7 @@ def _cmd_test(args: argparse.Namespace) -> int:
                     [
                         str(node_bin),
                         str(esbuild_js),
-                        str(stage / entry),
+                        str(pkg_dir / entry),
                         "--bundle",
                         "--platform=node",
                         "--format=esm",
@@ -313,7 +267,8 @@ def main() -> int:
     p_proto.add_argument("--pnpm", required=True)
     p_proto.add_argument("--node", required=True)
     p_proto.add_argument("--store", required=True)
-    p_proto.add_argument("--ws-manifest", required=True)
+    p_proto.add_argument("--workspace", required=True)
+    p_proto.add_argument("--pkg-dir", required=True)
     p_proto.add_argument("--protoc", required=True)
     p_proto.add_argument("--out-dir", required=True)
     p_proto.add_argument("--include", action="append", default=[])
@@ -324,7 +279,8 @@ def main() -> int:
     p_bundle.add_argument("--pnpm", required=True)
     p_bundle.add_argument("--node", required=True)
     p_bundle.add_argument("--store", required=True)
-    p_bundle.add_argument("--ws-manifest", required=True)
+    p_bundle.add_argument("--workspace", required=True)
+    p_bundle.add_argument("--pkg-dir", required=True)
     p_bundle.add_argument("--src-manifest", required=True)
     p_bundle.add_argument("--dep-manifest", default="")
     p_bundle.add_argument("--entry", required=True)
@@ -338,7 +294,8 @@ def main() -> int:
     p_test.add_argument("--pnpm", required=True)
     p_test.add_argument("--node", required=True)
     p_test.add_argument("--store", required=True)
-    p_test.add_argument("--ws-manifest", required=True)
+    p_test.add_argument("--workspace", required=True)
+    p_test.add_argument("--pkg-dir", required=True)
     p_test.add_argument("--src-manifest", required=True)
     p_test.add_argument("--dep-manifest", default="")
     p_test.add_argument("--tsconfig", default="")

@@ -2,6 +2,11 @@ load("//bazel/rules:ts.bzl", "js_bundle", "ts_test")
 
 package(default_visibility = ["//app/base:__pkg__"])
 
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
 js_bundle(
     name = "shell_bridge_js",
     srcs = ["src/shell_bridge.ts"],

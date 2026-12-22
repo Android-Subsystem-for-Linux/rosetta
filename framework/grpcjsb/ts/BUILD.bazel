@@ -2,7 +2,10 @@ load("//bazel/rules:ts.bzl", "js_bundle", "ts_library", "ts_proto_library", "ts_
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["test/echo.proto"])
+exports_files([
+    "package.json",
+    "test/echo.proto",
+])
 
 _CLIENT_SRCS = [
     "src/channel.ts",
@@ -28,9 +31,7 @@ filegroup(
 
 ts_library(
     name = "client",
-    package_name = "@asl/grpcjsb",
     srcs = _CLIENT_SRCS,
-    entry = "src/index.ts",
 )
 
 js_bundle(

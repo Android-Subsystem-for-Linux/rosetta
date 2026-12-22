@@ -8,7 +8,7 @@ def _webview_compat_dist_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.label.name)
     manifest = ctx.actions.declare_file(ctx.label.name + ".manifest.tsv")
 
-    tool_srcs = ctx.files._workspace_srcs + ctx.files._tool_srcs
+    tool_srcs = ctx.files._tool_srcs
     lines = ["{}\t{}".format(f.path, f.short_path) for f in tool_srcs]
     ctx.actions.write(output = manifest, content = "\n".join(lines) + "\n")
 
@@ -22,6 +22,7 @@ def _webview_compat_dist_impl(ctx):
     args.add(pnpm.binary)
     args.add(node_info.target_tool_path)
     args.add(pnpm.store)
+    args.add(pnpm.workspace)
     args.add(manifest)
     args.add_all([ctx.file.src], expand_directories = False)
     args.add_all([out_dir], expand_directories = False)
@@ -36,6 +37,7 @@ def _webview_compat_dist_impl(ctx):
                 ctx.file._script,
                 pnpm.binary,
                 pnpm.store,
+                pnpm.workspace,
                 manifest,
             ] + list(node_info.tool_files),
         ),
@@ -64,14 +66,6 @@ webview_compat_dist = rule(
         ),
         _tool_srcs = attr.label(
             default = Label(":srcs"),
-        ),
-        _workspace_srcs = attr.label_list(
-            default = [
-                Label("//:package.json"),
-                Label("//:pnpm-workspace.yaml"),
-                Label("//:pnpm-lock.yaml"),
-            ],
-            allow_files = True,
         ),
     ),
     toolchains = [

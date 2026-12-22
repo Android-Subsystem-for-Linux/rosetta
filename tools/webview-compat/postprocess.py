@@ -9,13 +9,22 @@ import tempfile
 
 
 def main() -> None:
-    pkg_rel, pnpm_bin, node_bin, store_tar, manifest_file, raw_dist, out_dir, theme_style_id = (
-        sys.argv[1:9]
-    )
+    (
+        pkg_rel,
+        pnpm_bin,
+        node_bin,
+        store_tar,
+        workspace_tar,
+        manifest_file,
+        raw_dist,
+        out_dir,
+        theme_style_id,
+    ) = sys.argv[1:10]
     pnpm_abs = os.path.abspath(pnpm_bin)
     node_abs = os.path.abspath(node_bin)
     node_dir = os.path.dirname(node_abs)
     store_tar_abs = os.path.abspath(store_tar)
+    workspace_tar_abs = os.path.abspath(workspace_tar)
     raw_dist_abs = os.path.abspath(raw_dist)
     out_abs = os.path.abspath(out_dir)
 
@@ -33,24 +42,16 @@ def main() -> None:
 
         with tarfile.open(store_tar_abs, "r") as tf:
             tf.extractall(store, filter="data")
+        with tarfile.open(workspace_tar_abs, "r") as tf:
+            tf.extractall(work, filter="data")
 
         for src_path, rel in entries:
             dst = os.path.join(work, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src_path, dst)
 
-        ws_file = os.path.join(work, "pnpm-workspace.yaml")
-        ws_content = ""
-        if os.path.exists(ws_file):
-            with open(ws_file, encoding="utf-8") as f:
-                ws_content = f.read()
-        if "ignoreScripts:" not in ws_content:
-            with open(ws_file, "a", encoding="utf-8") as f:
-                if ws_content and not ws_content.endswith("\n"):
-                    f.write("\n")
-                f.write("ignoreScripts: true\n")
-
         env = dict(os.environ)
+        env.pop("NODE_ENV", None)
         base_path = env.get("PATH") or os.defpath
         env["PATH"] = node_dir + os.pathsep + base_path
         env["HOME"] = home
@@ -66,7 +67,7 @@ def main() -> None:
                 "--frozen-lockfile",
                 "--trust-lockfile",
                 "--filter",
-                "webview-compat",
+                f"{{{pkg_rel}}}...",
                 "--store-dir",
                 store,
             ],
