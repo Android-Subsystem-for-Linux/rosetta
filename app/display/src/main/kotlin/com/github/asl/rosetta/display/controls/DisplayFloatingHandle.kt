@@ -40,6 +40,7 @@ import com.github.asl.rosetta.display.DisplayModifiers.clampedOverlayDrag
 import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
 /**
@@ -50,7 +51,7 @@ internal object DisplayFloatingHandle {
     private val HANDLE_SIZE = 44.dp
     private val EDGE_MARGIN = 10.dp
     private const val DRAG_SLOP_DP = 7f
-    private const val IDLE_DELAY_MS = 2_500L
+    private val IDLE_DELAY = 2_500.milliseconds
     private const val IDLE_ALPHA = 0.56f
     private const val PEEK_HIDE_RATIO = 0.22f
 
@@ -99,7 +100,7 @@ internal object DisplayFloatingHandle {
                 return@LaunchedEffect
             }
             idle = false
-            delay(IDLE_DELAY_MS)
+            delay(IDLE_DELAY)
             idle = true
         }
 

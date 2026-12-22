@@ -24,6 +24,7 @@ import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
 import com.github.asl.rosetta.ui.TouchModifiers.consumeAllTouches
 import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,7 +69,7 @@ internal class DisplayTransitionOverlay(
 
     init {
         statusDelayJob = scope.launch(AndroidUiDispatcher.Main) {
-            delay(STATUS_DELAY_MS)
+            delay(STATUS_DELAY)
             showStatusCapsule()
         }
     }
@@ -206,7 +207,7 @@ internal class DisplayTransitionOverlay(
     }
 
     private companion object {
-        const val STATUS_DELAY_MS = 300L
+        val STATUS_DELAY = 300.milliseconds
         const val CAPSULE_ENTER_MS = 220L
         const val ENTER_REVEAL_MS = 260L
         const val ENTER_MID_BARS_MS = 100f

@@ -6,6 +6,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,7 +29,7 @@ internal class CoroutineDeadlineScheduler : ScheduledExecutorService {
         val delayMs = unit.toMillis(delay).coerceAtLeast(0L)
         val deadlineNanos = System.nanoTime() + unit.toNanos(delay.coerceAtLeast(0L))
         val job = scope.launch {
-            if (delayMs > 0L) delay(delayMs)
+            if (delayMs > 0L) delay(delayMs.milliseconds)
             command.run()
         }
         return JobScheduledFuture(job, deadlineNanos)

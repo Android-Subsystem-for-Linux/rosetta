@@ -70,6 +70,7 @@ import com.github.asl.sys.display.client.CursorSpan
 import com.github.asl.sys.display.client.DisplayActivity
 import com.github.asl.sys.display.client.ImeViewport
 import com.github.asl.sys.display.client.SafeInsets
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
 /**
@@ -367,7 +368,7 @@ internal object DisplayScreen {
                 // Wait slightly longer before reporting an ExtraKeysBar-only occlusion so
                 // compositors using layer-shell exclusive zones (Phosh) do not resize twice
                 // while Android's soft keyboard is still starting its slide-up animation.
-                delay(if (imeBottomPx > 0) 80L else 220L)
+                delay(if (imeBottomPx > 0) 80.milliseconds else 220.milliseconds)
             }
             latestOnImeOcclusionChanged(occludedBottomFrac)
         }

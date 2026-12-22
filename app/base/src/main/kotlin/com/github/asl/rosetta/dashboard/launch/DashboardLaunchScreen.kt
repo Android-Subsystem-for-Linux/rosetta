@@ -42,6 +42,7 @@ import com.github.asl.rosetta.ui.UiMotion.animateDuration
 import com.github.asl.rosetta.ui.UiMotion.phase
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -253,7 +254,7 @@ internal class DashboardLaunchScreen(
         } else {
             splashJob?.cancel()
             splashJob = scope.launch(AndroidUiDispatcher.Main) {
-                delay(waitMs)
+                delay(waitMs.milliseconds)
                 fadeSystemSplash()
             }
         }
@@ -656,7 +657,7 @@ internal class DashboardLaunchScreen(
         const val TAG_OVERLAY = "rosetta_dashboard_overlay"
         private const val PORTRAIT_DP = 288f
         const val GLINT_DP = 28f
-        const val GATHER_DELAY = 900L
+        val GATHER_DELAY = 900.milliseconds
         const val GATHER_MS = 480f
         const val LAND_MS = 360f
         const val DOCK_MS = 320L

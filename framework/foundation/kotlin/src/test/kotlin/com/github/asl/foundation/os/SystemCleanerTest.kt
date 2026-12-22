@@ -5,6 +5,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -181,7 +182,7 @@ class SystemCleanerTest {
             if (condition()) {
                 return true
             }
-            delay(GC_POLL_MS)
+            delay(GC_POLL_MS.milliseconds)
         }
         return condition()
     }

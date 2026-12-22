@@ -65,6 +65,23 @@ style:
         reason: 'Use Dispatchers.IO.limitedParallelism(1) or QueuedWork.dispatcher instead of spawning a dedicated thread.'
       - value: 'kotlinx.coroutines.newFixedThreadPoolContext'
         reason: 'Use Dispatchers.IO.limitedParallelism(n) or Dispatchers.Default.limitedParallelism(n) instead of spawning a dedicated thread pool.'
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - value: 'kotlinx.coroutines.delay(kotlin.Long)'
+        reason: 'Use the Duration overload (e.g., delay(50.milliseconds)) instead of legacy Long milliseconds.'
+      - value: 'kotlinx.coroutines.withTimeout(kotlin.Long, kotlin.coroutines.SuspendFunction1)'
+        reason: 'Use the Duration overload (e.g., withTimeout(5.seconds) { ... }) instead of legacy Long milliseconds.'
+      - value: 'kotlinx.coroutines.withTimeoutOrNull(kotlin.Long, kotlin.coroutines.SuspendFunction1)'
+        reason: 'Use the Duration overload (e.g., withTimeoutOrNull(5.seconds) { ... }) instead of legacy Long milliseconds.'
+      - value: 'kotlinx.coroutines.flow.debounce(kotlin.Long)'
+        reason: 'Use the Duration overload of Flow.debounce instead of legacy Long milliseconds.'
+      - value: 'kotlinx.coroutines.flow.sample(kotlin.Long)'
+        reason: 'Use the Duration overload of Flow.sample instead of legacy Long milliseconds.'
+      - value: 'kotlinx.coroutines.selects.onTimeout(kotlin.Long, kotlin.coroutines.SuspendFunction0)'
+        reason: 'Use the Duration overload of SelectBuilder.onTimeout instead of legacy Long milliseconds.'
+      - value: 'kotlinx.coroutines.flow.SharingStarted.Companion.WhileSubscribed(kotlin.Long, kotlin.Long)'
+        reason: 'Use the Duration overload of SharingStarted.WhileSubscribed instead of legacy Long milliseconds.'
   UnnecessaryInnerClass:
     active: true
 

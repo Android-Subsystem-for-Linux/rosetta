@@ -11,6 +11,7 @@ import com.github.asl.foundation.os.RuntimePermission
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossService
 import com.google.auto.service.AutoService
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,7 +68,7 @@ class BluetoothRuntimePermission : RuntimePermission {
             val intent = Intent(appContext, BossService::class.java)
             bound = appContext.bindService(intent, connection, 0)
             if (!bound) return
-            val refreshed = withTimeoutOrNull(BOSS_BIND_TIMEOUT_MS) {
+            val refreshed = withTimeoutOrNull(BOSS_BIND_TIMEOUT) {
                 val binder = connected.await() ?: return@withTimeoutOrNull false
                 val endpoint = BossBinder.asClient(binder)
                     .find(BluetoothTrade.KEY.value)
@@ -97,6 +98,6 @@ class BluetoothRuntimePermission : RuntimePermission {
     companion object {
         const val ID = "bluetooth"
         const val ORDER = 200
-        private const val BOSS_BIND_TIMEOUT_MS = 3_000L
+        private val BOSS_BIND_TIMEOUT = 3.seconds
     }
 }

@@ -49,6 +49,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -197,7 +199,7 @@ class GobindJnaIntegrationTest {
                 reclaimed = true
                 return@repeat
             }
-            delay(25)
+            delay(25.milliseconds)
         }
         assertTrue("expected GC Cleaner to release unclosed Box handle", reclaimed)
     }
@@ -236,7 +238,7 @@ class GobindJnaIntegrationTest {
         }
         repeat(40) {
             if (preCancelEntryCount() >= 1L) return@repeat
-            delay(10)
+            delay(10.milliseconds)
         }
         assertTrue(preCancelEntryCount() >= 1L)
         job.cancel()
@@ -254,7 +256,7 @@ class GobindJnaIntegrationTest {
         assertTrue(preCanceled.await() is CancellationException)
         repeat(40) {
             if (preCancelEntryCount() > beforeEntries) return@repeat
-            delay(10)
+            delay(10.milliseconds)
         }
         assertTrue("pre-canceled call must still enter Go", preCancelEntryCount() > beforeEntries)
     }
@@ -275,7 +277,7 @@ class GobindJnaIntegrationTest {
                     }
 
                     override suspend fun waitExit(): Long {
-                        delay(10)
+                        delay(10.milliseconds)
                         listener.onExit(7L)
                         return 42L
                     }
@@ -320,12 +322,12 @@ class GobindJnaIntegrationTest {
                             "Async callback withContext(Dispatchers.IO) must not run on gobind-cb",
                             Thread.currentThread().name.startsWith("gobind-cb"),
                         )
-                        delay(10_000)
+                        delay(10.seconds)
                     }
                     1L
                 } finally {
                     withContext(NonCancellable) {
-                        delay(40)
+                        delay(40.milliseconds)
                         buildtools.gobind.sample.sample.markFinallyDone()
                     }
                 }
@@ -333,7 +335,7 @@ class GobindJnaIntegrationTest {
             onRaceSuccess = {
                 // Ignores cancellation delay briefly and still returns a live value during cancel race.
                 withContext(NonCancellable) {
-                    delay(50)
+                    delay(50.milliseconds)
                     777L
                 }
             },
@@ -371,11 +373,11 @@ class GobindJnaIntegrationTest {
                 preludeRan.set(token == "fd-token")
                 callbackThreadName.set(Thread.currentThread().name)
                 try {
-                    delay(10_000)
+                    delay(10.seconds)
                     1L
                 } finally {
                     withContext(NonCancellable) {
-                        delay(20)
+                        delay(20.milliseconds)
                         buildtools.gobind.sample.sample.markFinallyDone()
                     }
                 }
@@ -412,7 +414,7 @@ class GobindJnaIntegrationTest {
                 reclaimed = true
                 return@repeat
             }
-            delay(25)
+            delay(25.milliseconds)
         }
         assertTrue("expected failed Go->Kotlin sync callback to release Go handle", reclaimed)
     }
@@ -422,7 +424,7 @@ class GobindJnaIntegrationTest {
         val writes = AtomicInteger(0)
         val combined = object : CombinedHost {
             override suspend fun readLabel(key: String): String {
-                delay(1)
+                delay(1.milliseconds)
                 return "label:$key"
             }
 

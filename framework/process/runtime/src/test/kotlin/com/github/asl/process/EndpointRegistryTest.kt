@@ -3,6 +3,7 @@ package com.github.asl.process
 import android.os.IBinder
 import android.os.Parcel
 import java.io.FileDescriptor
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -86,7 +87,7 @@ class EndpointRegistryTest {
         assertNull(registry.await("display", 20L))
 
         val waiter = async { registry.await("display", 2_000L) }
-        delay(30L)
+        delay(30.milliseconds)
         registry.register("display", late)
         assertSame(late, waiter.await())
 

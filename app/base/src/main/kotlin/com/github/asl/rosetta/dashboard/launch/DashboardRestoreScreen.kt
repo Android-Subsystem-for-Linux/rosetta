@@ -35,6 +35,7 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -42,7 +43,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Covers the page while it comes back from the background. The picture taken when the app left
- * continues the system's task snapshot. A page that has not painted again after [STATUS_DELAY] ms
+ * continues the system's task snapshot. A page that has not painted again after [STATUS_DELAY]
  * gets the status capsule, which rises out of the bottom navigation and settles back onto it once
  * the page paints.
  */
@@ -316,7 +317,7 @@ internal class DashboardRestoreScreen(
     }
 
     private companion object {
-        const val STATUS_DELAY = 300L
+        val STATUS_DELAY = 300.milliseconds
         const val ENTER_MS = 240f
         const val PICTURE_FADE_MS = 120L
         const val SCRIM = 0.12f

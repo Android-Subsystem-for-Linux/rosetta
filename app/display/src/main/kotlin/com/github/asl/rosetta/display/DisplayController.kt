@@ -18,6 +18,8 @@ import com.github.asl.sys.display.client.DisplayClient.Companion.scroll
 import com.github.asl.sys.display.client.DisplayClient.Companion.sendKeyCombo
 import com.github.asl.sys.display.client.TouchMode
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -178,13 +180,13 @@ internal class DisplayController(
             if (!ds.kmsActive) {
                 if (idleRevealJob == null) {
                     idleRevealJob = scope.launch {
-                        delay(IDLE_REVEAL_GRACE_MS)
+                        delay(IDLE_REVEAL_GRACE)
                         triggerRevealOnce()
                     }
                 }
             } else if (firstFrameTimeoutJob == null) {
                 firstFrameTimeoutJob = scope.launch {
-                    delay(FIRST_FRAME_REVEAL_TIMEOUT_MS)
+                    delay(FIRST_FRAME_REVEAL_TIMEOUT)
                     triggerRevealOnce()
                 }
             }
@@ -251,7 +253,7 @@ internal class DisplayController(
         uiState = uiState.copy(toast = DisplayUiState.ToastMessage(id, text))
         toastJob?.cancel()
         toastJob = scope.launch {
-            delay(TOAST_DURATION_MS)
+            delay(TOAST_DURATION)
             if (uiState.toast?.id == id) uiState = uiState.copy(toast = null)
         }
     }
@@ -336,7 +338,7 @@ internal class DisplayController(
                     DisplayClient.ClipboardSyncResult.SYNCED,
                     DisplayClient.ClipboardSyncResult.UNCHANGED,
                     -> {
-                        delay(CLIPBOARD_PASTE_SETTLE_MS)
+                        delay(CLIPBOARD_PASTE_SETTLE)
                         client.input.sendKeyCombo(EvdevKeys.KEY_LEFTCTRL, EvdevKeys.KEY_V)
                         showToast(activity.getString(R.string.display_clipboard_pasted))
                     }
@@ -389,10 +391,10 @@ internal class DisplayController(
 
     private companion object {
         const val QUICK_ZOOM_LEVEL = 1.75f
-        const val TOAST_DURATION_MS = 1_800L
-        const val IDLE_REVEAL_GRACE_MS = 350L
-        const val FIRST_FRAME_REVEAL_TIMEOUT_MS = 4_000L
-        const val CLIPBOARD_PASTE_SETTLE_MS = 30L
+        val TOAST_DURATION = 1_800.milliseconds
+        val IDLE_REVEAL_GRACE = 350.milliseconds
+        val FIRST_FRAME_REVEAL_TIMEOUT = 4.seconds
+        val CLIPBOARD_PASTE_SETTLE = 30.milliseconds
         val toastSeq = AtomicLong(0L)
         val visualSeq = AtomicLong(0L)
     }

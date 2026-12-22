@@ -51,6 +51,7 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.client.TouchVisual
 import java.util.Locale
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
 /**
@@ -61,7 +62,7 @@ import kotlinx.coroutines.delay
  * - Transient status / back-exit toast pill
  */
 internal object DisplayGestureFeedbackLayer {
-    private const val LONG_PRESS_REVEAL_DELAY_MS = 130L
+    private val LONG_PRESS_REVEAL_DELAY = 130.milliseconds
     private const val LONG_PRESS_CHARGE_MS = 290
     private const val RIPPLE_MS = 260
     private val PillShape = RosettaTheme.Shapes.pill
@@ -156,7 +157,7 @@ internal object DisplayGestureFeedbackLayer {
                 TouchVisual.LONG_PRESS_START -> {
                     chargePos = Offset(ev.x, ev.y)
                     chargeProgress.snapTo(0f)
-                    delay(LONG_PRESS_REVEAL_DELAY_MS)
+                    delay(LONG_PRESS_REVEAL_DELAY)
                     chargeProgress.animateTo(
                         targetValue = 1f,
                         animationSpec = tween(

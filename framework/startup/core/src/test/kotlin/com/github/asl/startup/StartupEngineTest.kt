@@ -6,6 +6,7 @@ import com.github.asl.startup.task.TaskRegistration
 import com.github.asl.startup.task.TaskTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -49,7 +50,7 @@ class StartupEngineTest {
                 val cfg = rootTask.invoke().result
                 execute {
                     withContext(Dispatchers.IO) {
-                        delay(80)
+                        delay(80.milliseconds)
                         cfg.length + 10
                     }
                 }
@@ -59,7 +60,7 @@ class StartupEngineTest {
                 val cfg = rootTask.invoke().result
                 execute {
                     withContext(Dispatchers.IO) {
-                        delay(80)
+                        delay(80.milliseconds)
                         cfg.length + 20
                     }
                 }
@@ -165,7 +166,7 @@ class StartupEngineTest {
 
             task("healthy") {
                 execute {
-                    delay(30)
+                    delay(30.milliseconds)
                     "good"
                 }
             }
@@ -209,7 +210,7 @@ class StartupEngineTest {
                 failurePolicy = FailurePolicy.ISOLATE,
                 timeoutMs = 40L,
             ) {
-                execute { delay(500) }
+                execute { delay(500.milliseconds) }
             }
         }
 
@@ -317,15 +318,15 @@ class StartupEngineTest {
         val compute = TaskCompute("takeover") {
             execute {
                 val attempt = starts.incrementAndGet()
-                delay(if (attempt == 1) 200 else 20)
+                delay(if (attempt == 1) 200.milliseconds else 20.milliseconds)
                 "attempt-$attempt"
             }
         }
 
         val firstJob = launch(Dispatchers.Default) { compute.invoke() }
-        delay(25)
+        delay(25.milliseconds)
         val secondDeferred = async(Dispatchers.Default) { compute.invoke().result }
-        delay(25)
+        delay(25.milliseconds)
 
         firstJob.cancel(CancellationException("caller cancelled"))
         assertEquals("attempt-2", secondDeferred.await())
@@ -340,7 +341,7 @@ class StartupEngineTest {
         val engine = TestEngineFixture.create("com.example.app") {
             task("sibling") {
                 execute {
-                    delay(60)
+                    delay(60.milliseconds)
                     "healthy"
                 }
             }
@@ -352,7 +353,7 @@ class StartupEngineTest {
             ) {
                 execute {
                     attempts.incrementAndGet()
-                    withTimeout(25) { delay(500) }
+                    withTimeout(25.milliseconds) { delay(500.milliseconds) }
                     "unreachable"
                 }
             }
@@ -388,15 +389,15 @@ class StartupEngineTest {
         val compute = TaskCompute("external_timeout") {
             execute {
                 val attempt = starts.incrementAndGet()
-                delay(if (attempt == 1) 200 else 20)
+                delay(if (attempt == 1) 200.milliseconds else 20.milliseconds)
                 "attempt-$attempt"
             }
         }
 
         val firstOutcome = async(Dispatchers.Default) {
-            runCatching { withTimeout(50) { compute.invoke() } }.exceptionOrNull()
+            runCatching { withTimeout(50.milliseconds) { compute.invoke() } }.exceptionOrNull()
         }
-        delay(20)
+        delay(20.milliseconds)
         val secondDeferred = async(Dispatchers.Default) { compute.invoke().result }
 
         assertTrue(firstOutcome.await() is TimeoutCancellationException)

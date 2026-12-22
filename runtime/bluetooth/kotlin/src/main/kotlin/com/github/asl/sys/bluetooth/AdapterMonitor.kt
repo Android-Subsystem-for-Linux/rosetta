@@ -18,6 +18,7 @@ import com.github.asl.sys.bluetooth.bindings.NativeDeviceFound
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -180,7 +181,7 @@ internal class AdapterMonitor(
         pendingUuids[norm] = waiter
         return try {
             if (runCatching { device.fetchUuidsWithSdp() }.getOrDefault(false)) {
-                withTimeoutOrNull(SDP_FETCH_TIMEOUT_MS) { waiter.await() }.orEmpty()
+                withTimeoutOrNull(SDP_FETCH_TIMEOUT) { waiter.await() }.orEmpty()
             } else {
                 emptyList()
             }
@@ -253,7 +254,7 @@ internal class AdapterMonitor(
         private const val ZERO_ADDR = "00:00:00:00:00:00"
         private const val SYNTHETIC_LOCAL_ADDR = "02:41:53:4C:00:01"
         private const val DEFAULT_RSSI = -60
-        private const val SDP_FETCH_TIMEOUT_MS = 10_000L
+        private val SDP_FETCH_TIMEOUT = 10.seconds
 
         internal fun classifyAddressType(deviceType: Int, addressType: Int?): UByte {
             if (deviceType == BluetoothDevice.DEVICE_TYPE_CLASSIC) {

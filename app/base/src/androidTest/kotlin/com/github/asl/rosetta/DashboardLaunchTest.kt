@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.dashboard.proto.OpenDisplayRequest
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -173,7 +174,7 @@ class DashboardLaunchTest {
                     node.getBoundsInScreen(bounds)
                     break
                 }
-                delay(200)
+                delay(200.milliseconds)
             }
         }
         val down = SystemClock.uptimeMillis()
@@ -226,10 +227,10 @@ class DashboardLaunchTest {
     }
 
     private suspend fun awaitAccessibility(condition: () -> Boolean) = withTimeout(180.seconds) {
-        while (!condition()) delay(50)
+        while (!condition()) delay(50.milliseconds)
     }
 
     private suspend fun awaitUi(visible: () -> Boolean) = withTimeout(180.seconds) {
-        while (!withContext(Dispatchers.Main) { visible() }) delay(10)
+        while (!withContext(Dispatchers.Main) { visible() }) delay(10.milliseconds)
     }
 }

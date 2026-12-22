@@ -2,6 +2,7 @@ package com.github.asl.startup.task
 
 import com.github.asl.startup.RunSession
 import com.github.asl.startup.coroutines.TaskExecutionContext
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -43,7 +44,7 @@ class TaskExecutionScope internal constructor(
 
         return withContext(TaskExecutionContext(taskName)) {
             if (timeoutMs > 0L) {
-                val boxed = withTimeoutOrNull(timeoutMs) { ResultBox(body()) }
+                val boxed = withTimeoutOrNull(timeoutMs.milliseconds) { ResultBox(body()) }
                     ?: throw TaskTimeoutException(taskName, timeoutMs)
                 boxed.value
             } else {

@@ -47,6 +47,7 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -366,7 +367,7 @@ class DashboardBrowser(
         val current = view ?: return
         if (!current.isAttachedToWindow) return
         val requestId = ++readyVisualStateRequest
-        withTimeoutOrNull(timeoutMs) {
+        withTimeoutOrNull(timeoutMs.milliseconds) {
             suspendCancellableCoroutine { cont ->
                 current.postVisualStateCallback(
                     requestId,

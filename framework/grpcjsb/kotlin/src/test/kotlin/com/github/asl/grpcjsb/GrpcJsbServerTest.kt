@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -57,7 +58,7 @@ class GrpcJsbServerTest {
                 onDeadlineObserved?.invoke(Context.current().deadline != null)
                 onHangEntered?.invoke()
                 try {
-                    delay(10_000)
+                    delay(10.seconds)
                 } catch (cancelled: CancellationException) {
                     onCancelObserved?.invoke()
                     throw cancelled
