@@ -1,0 +1,326 @@
+# Pinned Debian cross-compilation sysroots and prebuilt runtime payloads.
+
+deb_packages = use_extension("//bazel/rules:deb_packages.bzl", "deb_packages")
+
+_DEBIAN_2026 = "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main"
+
+_DEBIAN_2026_NONFREE = "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/non-free"
+
+_DEBIAN_2024 = "https://snapshot.debian.org/archive/debian/20240415T000000Z/pool/main"
+
+# Runtime guest glibc closure (ARM64 glibc 2.44 + libgcc)
+deb_packages.members(
+    name = "guest_glibc",
+    executable_prefixes = ["lib/"],
+    members = {
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1": "lib/ld-linux-aarch64.so.1",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libc.so.6": "lib/libc.so.6",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libdl.so.2": "lib/libdl.so.2",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libm.so.6": "lib/libm.so.6",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libmvec.so.1": "lib/libmvec.so.1",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libnss_dns.so.2": "lib/libnss_dns.so.2",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libnss_files.so.2": "lib/libnss_files.so.2",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libpthread.so.0": "lib/libpthread.so.0",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libresolv.so.2": "lib/libresolv.so.2",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/librt.so.1": "lib/librt.so.1",
+        "libc6-2.44-2.deb!usr/lib/aarch64-linux-gnu/libutil.so.1": "lib/libutil.so.1",
+        "libc6-2.44-2.deb!usr/share/doc/libc6/copyright": "licenses/libc6",
+        "libgcc-s1-16.2.0-3.deb!usr/lib/aarch64-linux-gnu/libgcc_s.so.1": "lib/libgcc_s.so.1",
+        "gcc-16-base-16.2.0-3.deb!usr/share/doc/gcc-16-base/copyright": "licenses/libgcc",
+    },
+    urls = {
+        "libc6-2.44-2.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_arm64.deb",
+        "libgcc-s1-16.2.0-3.deb": _DEBIAN_2026 + "/g/gcc-16/libgcc-s1_16.2.0-3_arm64.deb",
+        "gcc-16-base-16.2.0-3.deb": _DEBIAN_2026 + "/g/gcc-16/gcc-16-base_16.2.0-3_arm64.deb",
+    },
+    write_sha256sums = True,
+)
+
+# Static ARM64 BusyBox for androidTest and upstream rootfs.
+deb_packages.members(
+    name = "guest_busybox",
+    executable_prefixes = ["busybox-aarch64"],
+    members = {
+        "busybox-static-1.37.0-6+b9.deb!usr/bin/busybox": "busybox-aarch64",
+        "busybox-static-1.37.0-6+b9.deb!usr/share/doc/busybox-static/copyright": "licenses/busybox",
+    },
+    urls = {
+        "busybox-static-1.37.0-6+b9.deb": _DEBIAN_2026 + "/b/busybox/busybox-static_1.37.0-6%2Bb9_arm64.deb",
+    },
+)
+
+# Prebuilt static-pie Linux x86_64 QEMU 11.1.1 user-mode emulator for running ARM64 tests on x86_64 Linux/RBE.
+deb_packages.members(
+    name = "qemu_user_linux_x86_64",
+    executable_prefixes = ["bin/"],
+    members = {
+        "qemu-user-11.1.1+ds-1.deb!usr/bin/qemu-aarch64": "bin/qemu-aarch64",
+        "qemu-user-11.1.1+ds-1.deb!usr/share/doc/qemu-user/copyright": "licenses/qemu-user",
+    },
+    urls = {
+        "qemu-user-11.1.1+ds-1.deb": _DEBIAN_2026 + "/q/qemu/qemu-user_11.1.1%2Bds-1_amd64.deb",
+    },
+)
+
+# Prebuilt ARM64 iperf3 3.20 + netperf 2.7.0 payload for //tests/device -- netbench
+# (shares @guest_glibc runtime loader/libc on both Android native and container paths).
+deb_packages.members(
+    name = "bench_net_bins",
+    executable_prefixes = [
+        "bin/",
+        "lib/",
+    ],
+    members = {
+        "iperf3-3.20-2.1.deb!usr/bin/iperf3": "bin/iperf3",
+        "iperf3-3.20-2.1.deb!usr/share/doc/iperf3/copyright": "licenses/iperf3",
+        "libiperf0-3.20-2.1.deb!usr/lib/aarch64-linux-gnu/libiperf.so.0.0.0": "lib/libiperf.so.0",
+        "libsctp1-1.0.21+dfsg-2.deb!usr/lib/aarch64-linux-gnu/libsctp.so.1.0.21": "lib/libsctp.so.1",
+        "libsctp1-1.0.21+dfsg-2.deb!usr/share/doc/libsctp1/copyright": "licenses/libsctp1",
+        "libssl3t64-3.6.4-1.deb!usr/lib/aarch64-linux-gnu/libcrypto.so.3": "lib/libcrypto.so.3",
+        "libssl3t64-3.6.4-1.deb!usr/share/doc/libssl3t64/copyright": "licenses/libssl3t64",
+        "libzstd1-1.5.7+dfsg-4.deb!usr/lib/aarch64-linux-gnu/libzstd.so.1.5.7": "lib/libzstd.so.1",
+        "libzstd1-1.5.7+dfsg-4.deb!usr/share/doc/libzstd1/copyright": "licenses/libzstd1",
+        "netperf-2.7.0-0.1.deb!usr/bin/netperf": "bin/netperf",
+        "netperf-2.7.0-0.1.deb!usr/bin/netserver": "bin/netserver",
+        "netperf-2.7.0-0.1.deb!usr/share/doc/netperf/copyright": "licenses/netperf",
+        "zlib1g-1.3.dfsg+really1.3.2-3.deb!usr/lib/aarch64-linux-gnu/libz.so.1.3.2": "lib/libz.so.1",
+        "zlib1g-1.3.dfsg+really1.3.2-3.deb!usr/share/doc/zlib1g/copyright": "licenses/zlib1g",
+    },
+    urls = {
+        "iperf3-3.20-2.1.deb": _DEBIAN_2026 + "/i/iperf3/iperf3_3.20-2.1_arm64.deb",
+        "libiperf0-3.20-2.1.deb": _DEBIAN_2026 + "/i/iperf3/libiperf0_3.20-2.1_arm64.deb",
+        "libsctp1-1.0.21+dfsg-2.deb": _DEBIAN_2026 + "/l/lksctp-tools/libsctp1_1.0.21%2Bdfsg-2_arm64.deb",
+        "libssl3t64-3.6.4-1.deb": _DEBIAN_2026 + "/o/openssl/libssl3t64_3.6.4-1_arm64.deb",
+        "libzstd1-1.5.7+dfsg-4.deb": _DEBIAN_2026 + "/libz/libzstd/libzstd1_1.5.7%2Bdfsg-4_arm64.deb",
+        "netperf-2.7.0-0.1.deb": _DEBIAN_2026_NONFREE + "/n/netperf/netperf_2.7.0-0.1_arm64.deb",
+        "zlib1g-1.3.dfsg+really1.3.2-3.deb": _DEBIAN_2026 + "/z/zlib/zlib1g_1.3.dfsg%2Breally1.3.2-3_arm64.deb",
+    },
+    write_sha256sums = True,
+)
+
+# Linux ARM64 glibc 2.37 + libc++ 18 cross-compilation sysroot
+deb_packages.sysroot(
+    name = "linux_arm64_gnu_sysroot",
+    filegroups = {
+        "cxx_runtime_libs": [
+            "usr/lib/llvm-18/lib/libc++.so.1.0",
+            "usr/lib/llvm-18/lib/libc++abi.so.1.0",
+            "usr/lib/llvm-18/lib/libunwind.so.1.0",
+        ],
+        "glibc_runtime_libs": [
+            "lib/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+            "usr/lib/aarch64-linux-gnu/libc.so.6",
+            "usr/lib/aarch64-linux-gnu/libdl.so.2",
+            "usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
+            "usr/lib/aarch64-linux-gnu/libm.so.6",
+            "usr/lib/aarch64-linux-gnu/libpthread.so.0",
+            "usr/lib/aarch64-linux-gnu/libresolv.so.2",
+            "usr/lib/aarch64-linux-gnu/librt.so.1",
+        ],
+        "cxx_license": ["usr/share/doc/libc++1-18/copyright"],
+        "wayland_license": ["usr/share/doc/libwayland-client0/copyright"],
+        "libffi_license": ["usr/share/doc/libffi8/copyright"],
+        "vulkan_loader_license": ["usr/share/doc/libvulkan1/copyright"],
+        "x11_license": ["usr/share/doc/libx11-6/copyright"],
+        "libva_license": ["usr/share/doc/libva2/copyright"],
+        "zlib_license": ["usr/share/doc/zlib1g/copyright"],
+    },
+    urls = {
+        "libc6-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6_2.37-17_arm64.deb",
+        "libc6-dev-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6-dev_2.37-17_arm64.deb",
+        "linux-libc-dev-6.1.82-1.deb": _DEBIAN_2024 + "/l/linux/linux-libc-dev_6.1.82-1_arm64.deb",
+        "libgcc-s1-14-20240330-1.deb": _DEBIAN_2024 + "/g/gcc-14/libgcc-s1_14-20240330-1_arm64.deb",
+        "libgcc-13-dev-13.2.0-23.deb": _DEBIAN_2024 + "/g/gcc-13/libgcc-13-dev_13.2.0-23_arm64.deb",
+        "libc++1-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++1-18_18.1.3-1_arm64.deb",
+        "libc++-18-dev-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++-18-dev_18.1.3-1_arm64.deb",
+        "libc++abi1-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_arm64.deb",
+        "libc++abi-18-dev-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi-18-dev_18.1.3-1_arm64.deb",
+        "libunwind-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18_18.1.3-1_arm64.deb",
+        "libunwind-18-dev-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18-dev_18.1.3-1_arm64.deb",
+        "libwayland-client0-1.22.0-2.1+b1.deb": _DEBIAN_2024 + "/w/wayland/libwayland-client0_1.22.0-2.1%2Bb1_arm64.deb",
+        "libwayland-cursor0-1.22.0-2.1+b1.deb": _DEBIAN_2024 + "/w/wayland/libwayland-cursor0_1.22.0-2.1%2Bb1_arm64.deb",
+        "libwayland-egl1-1.22.0-2.1+b1.deb": _DEBIAN_2024 + "/w/wayland/libwayland-egl1_1.22.0-2.1%2Bb1_arm64.deb",
+        "libwayland-server0-1.22.0-2.1+b1.deb": _DEBIAN_2024 + "/w/wayland/libwayland-server0_1.22.0-2.1%2Bb1_arm64.deb",
+        "libwayland-dev-1.22.0-2.1+b1.deb": _DEBIAN_2024 + "/w/wayland/libwayland-dev_1.22.0-2.1%2Bb1_arm64.deb",
+        "libwayland-egl-backend-dev-1.22.0-2.1+b1.deb": _DEBIAN_2024 + "/w/wayland/libwayland-egl-backend-dev_1.22.0-2.1%2Bb1_arm64.deb",
+        "libffi8-3.4.6-1.deb": _DEBIAN_2024 + "/libf/libffi/libffi8_3.4.6-1_arm64.deb",
+        "libvulkan1-1.3.275.0-1.deb": _DEBIAN_2024 + "/v/vulkan-loader/libvulkan1_1.3.275.0-1_arm64.deb",
+        "libvulkan-dev-1.3.275.0-1.deb": _DEBIAN_2024 + "/v/vulkan-loader/libvulkan-dev_1.3.275.0-1_arm64.deb",
+        "x11proto-dev-2023.2-1.deb": _DEBIAN_2024 + "/x/xorgproto/x11proto-dev_2023.2-1_all.deb",
+        "libx11-6-1.8.7-1.deb": _DEBIAN_2024 + "/libx/libx11/libx11-6_1.8.7-1_arm64.deb",
+        "libx11-dev-1.8.7-1.deb": _DEBIAN_2024 + "/libx/libx11/libx11-dev_1.8.7-1_arm64.deb",
+        "libx11-xcb1-1.8.7-1.deb": _DEBIAN_2024 + "/libx/libx11/libx11-xcb1_1.8.7-1_arm64.deb",
+        "libx11-xcb-dev-1.8.7-1.deb": _DEBIAN_2024 + "/libx/libx11/libx11-xcb-dev_1.8.7-1_arm64.deb",
+        "libxcb1-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb1_1.15-1_arm64.deb",
+        "libxcb1-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb1-dev_1.15-1_arm64.deb",
+        "libxcb-glx0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-glx0_1.15-1_arm64.deb",
+        "libxcb-glx0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-glx0-dev_1.15-1_arm64.deb",
+        "libxcb-dri3-0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-dri3-0_1.15-1_arm64.deb",
+        "libxcb-dri3-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-dri3-dev_1.15-1_arm64.deb",
+        "libxcb-present0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-present0_1.15-1_arm64.deb",
+        "libxcb-present-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-present-dev_1.15-1_arm64.deb",
+        "libxcb-sync1-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-sync1_1.15-1_arm64.deb",
+        "libxcb-sync-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-sync-dev_1.15-1_arm64.deb",
+        "libxcb-xfixes0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-xfixes0_1.15-1_arm64.deb",
+        "libxcb-xfixes0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-xfixes0-dev_1.15-1_arm64.deb",
+        "libxcb-shm0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shm0_1.15-1_arm64.deb",
+        "libxcb-shm0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shm0-dev_1.15-1_arm64.deb",
+        "libxcb-randr0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-randr0_1.15-1_arm64.deb",
+        "libxcb-randr0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-randr0-dev_1.15-1_arm64.deb",
+        "libxcb-render0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-render0_1.15-1_arm64.deb",
+        "libxcb-render0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-render0-dev_1.15-1_arm64.deb",
+        "libxcb-shape0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shape0_1.15-1_arm64.deb",
+        "libxcb-shape0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-shape0-dev_1.15-1_arm64.deb",
+        "libxcb-composite0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-composite0_1.15-1_arm64.deb",
+        "libxcb-composite0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-composite0-dev_1.15-1_arm64.deb",
+        "libxcb-res0-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-res0_1.15-1_arm64.deb",
+        "libxcb-res0-dev-1.15-1.deb": _DEBIAN_2024 + "/libx/libxcb/libxcb-res0-dev_1.15-1_arm64.deb",
+        "libxcb-cursor0-0.1.4-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util-cursor/libxcb-cursor0_0.1.4-1%2Bb1_arm64.deb",
+        "libxcb-cursor-dev-0.1.4-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util-cursor/libxcb-cursor-dev_0.1.4-1%2Bb1_arm64.deb",
+        "libxcb-render-util0-0.3.9-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util-renderutil/libxcb-render-util0_0.3.9-1%2Bb1_arm64.deb",
+        "libxcb-image0-0.4.0-2+b1.deb": _DEBIAN_2024 + "/x/xcb-util-image/libxcb-image0_0.4.0-2%2Bb1_arm64.deb",
+        "libxcb-util1-0.4.0-1+b1.deb": _DEBIAN_2024 + "/x/xcb-util/libxcb-util1_0.4.0-1%2Bb1_arm64.deb",
+        "libxext6-1.3.4-1+b1.deb": _DEBIAN_2024 + "/libx/libxext/libxext6_1.3.4-1%2Bb1_arm64.deb",
+        "libxext-dev-1.3.4-1+b1.deb": _DEBIAN_2024 + "/libx/libxext/libxext-dev_1.3.4-1%2Bb1_arm64.deb",
+        "libxfixes3-6.0.0-2.deb": _DEBIAN_2024 + "/libx/libxfixes/libxfixes3_6.0.0-2_arm64.deb",
+        "libxfixes-dev-6.0.0-2.deb": _DEBIAN_2024 + "/libx/libxfixes/libxfixes-dev_6.0.0-2_arm64.deb",
+        "libxxf86vm1-1.1.4-1+b2.deb": _DEBIAN_2024 + "/libx/libxxf86vm/libxxf86vm1_1.1.4-1%2Bb2_arm64.deb",
+        "libxxf86vm-dev-1.1.4-1+b2.deb": _DEBIAN_2024 + "/libx/libxxf86vm/libxxf86vm-dev_1.1.4-1%2Bb2_arm64.deb",
+        "libxshmfence1-1.3-1.deb": _DEBIAN_2024 + "/libx/libxshmfence/libxshmfence1_1.3-1_arm64.deb",
+        "libxshmfence-dev-1.3-1.deb": _DEBIAN_2024 + "/libx/libxshmfence/libxshmfence-dev_1.3-1_arm64.deb",
+        "libxau6-1.0.9-1.deb": _DEBIAN_2024 + "/libx/libxau/libxau6_1.0.9-1_arm64.deb",
+        "libxau-dev-1.0.9-1.deb": _DEBIAN_2024 + "/libx/libxau/libxau-dev_1.0.9-1_arm64.deb",
+        "libxdmcp6-1.1.2-3.deb": _DEBIAN_2024 + "/libx/libxdmcp/libxdmcp6_1.1.2-3_arm64.deb",
+        "libxdmcp-dev-1.1.2-3.deb": _DEBIAN_2024 + "/libx/libxdmcp/libxdmcp-dev_1.1.2-3_arm64.deb",
+        "libxrender1-0.9.10-1.1.deb": _DEBIAN_2024 + "/libx/libxrender/libxrender1_0.9.10-1.1_arm64.deb",
+        "libxrender-dev-0.9.10-1.1.deb": _DEBIAN_2024 + "/libx/libxrender/libxrender-dev_0.9.10-1.1_arm64.deb",
+        "libbsd0-0.11.7-2.deb": _DEBIAN_2024 + "/libb/libbsd/libbsd0_0.11.7-2_arm64.deb",
+        "libmd0-1.0.4-2.deb": _DEBIAN_2024 + "/libm/libmd/libmd0_1.0.4-2_arm64.deb",
+        "libva2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva2_2.20.0-2_arm64.deb",
+        "libva-drm2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-drm2_2.20.0-2_arm64.deb",
+        "libva-wayland2-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-wayland2_2.20.0-2_arm64.deb",
+        "libva-dev-2.20.0-2.deb": _DEBIAN_2024 + "/libv/libva/libva-dev_2.20.0-2_arm64.deb",
+        "zlib1g-1.3.dfsg-3.1.deb": _DEBIAN_2024 + "/z/zlib/zlib1g_1.3.dfsg-3.1_arm64.deb",
+        "zlib1g-dev-1.3.dfsg-3.1.deb": _DEBIAN_2024 + "/z/zlib/zlib1g-dev_1.3.dfsg-3.1_arm64.deb",
+    },
+)
+
+# Linux ARM64 static musl sysroot (static guest tests & ntsync)
+deb_packages.sysroot(
+    name = "linux_arm64_musl_sysroot",
+    extra_symlinks = {
+        "usr/include/aarch64-linux-musl/asm": "../aarch64-linux-gnu/asm",
+    },
+    urls = {
+        "musl-1.2.6-1-arm64.deb": _DEBIAN_2026 + "/m/musl/musl_1.2.6-1_arm64.deb",
+        "musl-dev-1.2.6-1-arm64.deb": _DEBIAN_2026 + "/m/musl/musl-dev_1.2.6-1_arm64.deb",
+        "linux-libc-dev-6.1.82-1.deb": _DEBIAN_2024 + "/l/linux/linux-libc-dev_6.1.82-1_arm64.deb",
+        "libgcc-13-dev-13.2.0-23.deb": _DEBIAN_2024 + "/g/gcc-13/libgcc-13-dev_13.2.0-23_arm64.deb",
+    },
+)
+
+# Linux x86_64 glibc 2.44 + libc++ 18 sysroot (cpubench & x64 guest tests)
+deb_packages.sysroot(
+    name = "linux_x86_64_gnu_sysroot",
+    filegroups = {
+        "cxx_runtime_libs": [
+            "usr/lib/llvm-18/lib/libc++.so.1.0",
+            "usr/lib/llvm-18/lib/libc++abi.so.1.0",
+            "usr/lib/llvm-18/lib/libunwind.so.1.0",
+        ],
+    },
+    urls = {
+        "libc6-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_amd64.deb",
+        "libc6-dev-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6-dev_2.44-2_amd64.deb",
+        "libgcc-s1-16.2.0-3-amd64.deb": _DEBIAN_2026 + "/g/gcc-16/libgcc-s1_16.2.0-3_amd64.deb",
+        "libgcc-16-dev-16.2.0-3-amd64.deb": _DEBIAN_2026 + "/g/gcc-16/libgcc-16-dev_16.2.0-3_amd64.deb",
+        "linux-libc-dev-6.1.82-1-amd64.deb": _DEBIAN_2024 + "/l/linux/linux-libc-dev_6.1.82-1_amd64.deb",
+        "libc++1-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++1-18_18.1.3-1_amd64.deb",
+        "libc++-18-dev-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++-18-dev_18.1.3-1_amd64.deb",
+        "libc++abi1-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_amd64.deb",
+        "libc++abi-18-dev-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi-18-dev_18.1.3-1_amd64.deb",
+        "libunwind-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18_18.1.3-1_amd64.deb",
+        "libunwind-18-dev-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18-dev_18.1.3-1_amd64.deb",
+    },
+)
+
+# Runtime rootfs libraries and GNU bash/sleep for upstream gVisor syscall tests
+# (reuses the exact same pinned Debian .deb packages as each cross-compilation sysroot).
+deb_packages.members(
+    name = "upstream_rootfs_arm64",
+    executable_prefixes = [
+        "bin/",
+        "lib/",
+    ],
+    members = {
+        "bash-5.2.21-2-arm64.deb!bin/bash": "bin/bash",
+        "coreutils-9.4-3.1-arm64.deb!usr/bin/sleep": "bin/sleep",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/ld-linux-aarch64.so.1": "lib/ld-linux-aarch64.so.1",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libc.so.6": "lib/aarch64-linux-gnu/libc.so.6",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libm.so.6": "lib/aarch64-linux-gnu/libm.so.6",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libnss_dns.so.2": "lib/aarch64-linux-gnu/libnss_dns.so.2",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libnss_files.so.2": "lib/aarch64-linux-gnu/libnss_files.so.2",
+        "libc6-2.37-17.deb!lib/aarch64-linux-gnu/libresolv.so.2": "lib/aarch64-linux-gnu/libresolv.so.2",
+        "libgcc-s1-14-20240330-1.deb!usr/lib/aarch64-linux-gnu/libgcc_s.so.1": "lib/aarch64-linux-gnu/libgcc_s.so.1",
+        "libc++1-18-18.1.3-1.deb!usr/lib/llvm-18/lib/libc++.so.1.0": "lib/aarch64-linux-gnu/libc++.so.1",
+        "libc++abi1-18-18.1.3-1.deb!usr/lib/llvm-18/lib/libc++abi.so.1.0": "lib/aarch64-linux-gnu/libc++abi.so.1",
+        "libunwind-18-18.1.3-1.deb!usr/lib/llvm-18/lib/libunwind.so.1.0": "lib/aarch64-linux-gnu/libunwind.so.1",
+        "libtinfo6-6.4+20240113-1-arm64.deb!usr/lib/aarch64-linux-gnu/libtinfo.so.6.4": "lib/aarch64-linux-gnu/libtinfo.so.6",
+    },
+    urls = {
+        "bash-5.2.21-2-arm64.deb": _DEBIAN_2024 + "/b/bash/bash_5.2.21-2_arm64.deb",
+        "coreutils-9.4-3.1-arm64.deb": _DEBIAN_2024 + "/c/coreutils/coreutils_9.4-3.1_arm64.deb",
+        "libc6-2.37-17.deb": _DEBIAN_2024 + "/g/glibc/libc6_2.37-17_arm64.deb",
+        "libgcc-s1-14-20240330-1.deb": _DEBIAN_2024 + "/g/gcc-14/libgcc-s1_14-20240330-1_arm64.deb",
+        "libc++1-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++1-18_18.1.3-1_arm64.deb",
+        "libc++abi1-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_arm64.deb",
+        "libunwind-18-18.1.3-1.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18_18.1.3-1_arm64.deb",
+        "libtinfo6-6.4+20240113-1-arm64.deb": _DEBIAN_2024 + "/n/ncurses/libtinfo6_6.4%2B20240113-1_arm64.deb",
+    },
+)
+deb_packages.members(
+    name = "upstream_rootfs_x86_64",
+    executable_prefixes = [
+        "bin/",
+        "lib/",
+        "lib64/",
+    ],
+    members = {
+        "bash-5.3-4-amd64.deb!usr/bin/bash": "bin/bash",
+        "coreutils-9.10-1-amd64.deb!usr/bin/sleep": "bin/sleep",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2": "lib64/ld-linux-x86-64.so.2",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libc.so.6": "lib/x86_64-linux-gnu/libc.so.6",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libm.so.6": "lib/x86_64-linux-gnu/libm.so.6",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libnss_dns.so.2": "lib/x86_64-linux-gnu/libnss_dns.so.2",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libnss_files.so.2": "lib/x86_64-linux-gnu/libnss_files.so.2",
+        "libc6-2.44-2-amd64.deb!usr/lib/x86_64-linux-gnu/libresolv.so.2": "lib/x86_64-linux-gnu/libresolv.so.2",
+        "libgcc-s1-16.2.0-3-amd64.deb!usr/lib/x86_64-linux-gnu/libgcc_s.so.1": "lib/x86_64-linux-gnu/libgcc_s.so.1",
+        "libc++1-18-18.1.3-1-amd64.deb!usr/lib/llvm-18/lib/libc++.so.1.0": "lib/x86_64-linux-gnu/libc++.so.1",
+        "libc++abi1-18-18.1.3-1-amd64.deb!usr/lib/llvm-18/lib/libc++abi.so.1.0": "lib/x86_64-linux-gnu/libc++abi.so.1",
+        "libunwind-18-18.1.3-1-amd64.deb!usr/lib/llvm-18/lib/libunwind.so.1.0": "lib/x86_64-linux-gnu/libunwind.so.1",
+        "libtinfo6-6.6+20260608-2-amd64.deb!usr/lib/x86_64-linux-gnu/libtinfo.so.6.6": "lib/x86_64-linux-gnu/libtinfo.so.6",
+    },
+    urls = {
+        "bash-5.3-4-amd64.deb": _DEBIAN_2026 + "/b/bash/bash_5.3-4_amd64.deb",
+        "coreutils-9.10-1-amd64.deb": _DEBIAN_2026 + "/c/coreutils/coreutils_9.10-1_amd64.deb",
+        "libc6-2.44-2-amd64.deb": _DEBIAN_2026 + "/g/glibc/libc6_2.44-2_amd64.deb",
+        "libgcc-s1-16.2.0-3-amd64.deb": _DEBIAN_2026 + "/g/gcc-16/libgcc-s1_16.2.0-3_amd64.deb",
+        "libc++1-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++1-18_18.1.3-1_amd64.deb",
+        "libc++abi1-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libc++abi1-18_18.1.3-1_amd64.deb",
+        "libunwind-18-18.1.3-1-amd64.deb": _DEBIAN_2024 + "/l/llvm-toolchain-18/libunwind-18_18.1.3-1_amd64.deb",
+        "libtinfo6-6.6+20260608-2-amd64.deb": _DEBIAN_2026 + "/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb",
+    },
+)
+use_repo(
+    deb_packages,
+    "bench_net_bins",
+    "guest_busybox",
+    "guest_glibc",
+    "linux_arm64_gnu_sysroot",
+    "linux_arm64_musl_sysroot",
+    "linux_x86_64_gnu_sysroot",
+    "qemu_user_linux_x86_64",
+    "upstream_rootfs_arm64",
+    "upstream_rootfs_x86_64",
+)

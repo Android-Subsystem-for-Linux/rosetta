@@ -58,7 +58,11 @@ py_test(
         "//:MODULE.bazel.lock",
         "//:uv.lock",
         "//bazel/overlays:gfxstream.MODULE.bazel",
+        "//bazel/overlays:remote_deps.MODULE.bazel",
+        "//bazel/toolchains:android_maven.MODULE.bazel",
         "//bazel/toolchains:android_versions.bzl",
+        "//bazel/toolchains:deb_packages.MODULE.bazel",
+        "//bazel/toolchains:go.MODULE.bazel",
         "//bazel/toolchains/rust:rust.MODULE.bazel",
     ],
 )

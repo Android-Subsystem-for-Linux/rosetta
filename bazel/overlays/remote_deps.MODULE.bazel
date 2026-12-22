@@ -1,0 +1,373 @@
+# Version-pinned third-party source archives, files, benchmarks, and upstream test suites.
+# Remote archive/file digests are resolved via Bazel 9 module facts and locked in MODULE.bazel.lock.
+
+remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps")
+remote_deps.file(
+    name = "tini",
+    downloaded_file_path = "tini",
+    executable = True,
+    sha256_url = "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64.sha256sum",
+    url = "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64",
+)
+remote_deps.file(
+    name = "cosmo_python",
+    downloaded_file_path = "python-3.12.12-cosmo.com",
+    executable = True,
+    url = "https://github.com/metaist/cosmo-python/releases/download/20260119-034107/python-3.12.12-cosmo.com",
+)
+remote_deps.archive(
+    name = "box64_src",
+    build_file = "//bazel/overlays:box64.BUILD.bazel",
+    strip_prefix = "box64-0.4.4",
+    url = "https://github.com/ptitSeb/box64/archive/refs/tags/v0.4.4.tar.gz",
+)
+remote_deps.archive(
+    name = "liblinkernsbypass",
+    build_file = "//bazel/overlays:linkernsbypass.BUILD.bazel",
+    strip_prefix = "liblinkernsbypass-aa3975893d83ef1bc84c321ec60c65fbf1287887",
+    url = "https://github.com/bylaws/liblinkernsbypass/archive/aa3975893d83ef1bc84c321ec60c65fbf1287887.tar.gz",
+)
+remote_deps.archive(
+    name = "libadrenotools",
+    build_file = "//bazel/overlays:adrenotools.BUILD.bazel",
+    strip_prefix = "libadrenotools-8fae8ce254dfc1344527e05301e43f37dea2df80",
+    url = "https://github.com/bylaws/libadrenotools/archive/8fae8ce254dfc1344527e05301e43f37dea2df80.tar.gz",
+)
+remote_deps.archive(
+    name = "libtpms",
+    build_file = "//bazel/overlays:libtpms.BUILD.bazel",
+    strip_prefix = "libtpms-0.10.3",
+    url = "https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz",
+)
+remote_deps.archive(
+    name = "libyuv",
+    build_file = "//bazel/overlays:libyuv.BUILD.bazel",
+    strip_prefix = "libyuv-21e4fed99f7985967d2f41349e6492a20ef7eef0",
+    url = "https://github.com/lemenkov/libyuv/archive/21e4fed99f7985967d2f41349e6492a20ef7eef0.tar.gz",
+)
+remote_deps.archive(
+    name = "libsndfile",
+    build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
+    strip_prefix = "libsndfile-1.2.2",
+    url = "https://github.com/libsndfile/libsndfile/archive/refs/tags/1.2.2.tar.gz",
+)
+remote_deps.archive(
+    name = "speexdsp",
+    build_file = "//bazel/overlays:speexdsp.BUILD.bazel",
+    strip_prefix = "speexdsp-1.2.1",
+    url = "https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz",
+)
+remote_deps.archive(
+    name = "mimalloc",
+    build_file = "//bazel/overlays:mimalloc.BUILD.bazel",
+    strip_prefix = "mimalloc-3.7.2",
+    url = "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz",
+)
+remote_deps.archive(
+    name = "zstd",
+    build_file = "//bazel/overlays:zstd.BUILD.bazel",
+    strip_prefix = "zstd-1.6.0",
+    url = "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+)
+remote_deps.archive(
+    name = "oboe",
+    build_file = "//bazel/overlays:oboe.BUILD.bazel",
+    patches = ["//bazel/patches:oboe.patch"],
+    strip_prefix = "oboe-1.11.2",
+    url = "https://github.com/google/oboe/archive/refs/tags/1.11.2.tar.gz",
+)
+remote_deps.archive(
+    name = "bluez",
+    build_file = "//bazel/overlays:bluez.BUILD.bazel",
+    build_file_substitutions = {
+        "@@BLUEZ_SHIM_DEP@@": "@@//bindings/bluez/cpp:bluez_shim",
+    },
+    strip_prefix = "bluez-5.88",
+    url = "https://www.kernel.org/pub/linux/bluetooth/bluez-5.88.tar.xz",
+)
+remote_deps.archive(
+    name = "pulseaudio",
+    build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
+    build_file_substitutions = {
+        "@@LTDL_STUB_DEP@@": "@@//bindings/pulseaudio:ltdl_stub",
+        "@@LTDL_HEADER@@": "@@//bindings/pulseaudio:ltdl.h",
+    },
+    strip_prefix = "pulseaudio-17.0",
+    url = "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz",
+)
+remote_deps.archive(
+    name = "expat",
+    build_file = "//bazel/overlays:expat.BUILD.bazel",
+    strip_prefix = "expat-2.11.0",
+    url = "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.gz",
+)
+remote_deps.archive(
+    name = "wayland",
+    build_file = "//bazel/overlays:wayland.BUILD.bazel",
+    strip_prefix = "wayland-1.26.0",
+    url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
+)
+remote_deps.archive(
+    name = "wayland_protocols",
+    build_file = "//bazel/overlays:wayland_protocols.BUILD.bazel",
+    strip_prefix = "wayland-protocols-1.50",
+    url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz",
+)
+remote_deps.archive(
+    name = "harmonyos_sans",
+    build_file = "//bazel/overlays:harmonyos_sans.BUILD.bazel",
+    strip_prefix = "HarmonyOS Sans",
+    url = "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip",
+)
+remote_deps.archive(
+    name = "glm",
+    build_file = "//bazel/overlays:glm.BUILD.bazel",
+    strip_prefix = "glm-1.0.3",
+    url = "https://github.com/g-truc/glm/archive/refs/tags/1.0.3.tar.gz",
+)
+remote_deps.archive(
+    name = "assimp",
+    build_file = "//bazel/overlays:assimp.BUILD.bazel",
+    strip_prefix = "assimp-6.0.6",
+    url = "https://github.com/assimp/assimp/archive/refs/tags/v6.0.6.tar.gz",
+)
+remote_deps.archive(
+    name = "vkmark",
+    build_file = "//bazel/overlays:vkmark.BUILD.bazel",
+    strip_prefix = "vkmark-83a128d65b1adddfacb4fa2e555a7e90817a7266",
+    url = "https://github.com/vkmark/vkmark/archive/83a128d65b1adddfacb4fa2e555a7e90817a7266.tar.gz",
+)
+remote_deps.archive(
+    name = "bench_coremark",
+    build_file = "//bazel/overlays:bench_coremark.BUILD.bazel",
+    strip_prefix = "coremark-96a71e474305e2ba177bcc5427a46f5429582bc8",
+    url = "https://github.com/eembc/coremark/archive/96a71e474305e2ba177bcc5427a46f5429582bc8.tar.gz",
+)
+remote_deps.archive(
+    name = "bench_scimark2",
+    build_file = "//bazel/overlays:bench_scimark2.BUILD.bazel",
+    url = "https://math.nist.gov/scimark2/scimark2_1c.zip",
+)
+
+_BENCH_7ZIP_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["7zzs"])
+"""
+
+remote_deps.archive(
+    name = "bench_7zip_arm64",
+    build_file_content = _BENCH_7ZIP_BUILD_FILE,
+    url = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-arm64.tar.xz",
+)
+remote_deps.archive(
+    name = "bench_7zip_x64",
+    build_file_content = _BENCH_7ZIP_BUILD_FILE,
+    url = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz",
+)
+remote_deps.archive(
+    name = "bench_sqlite",
+    build_file = "//bazel/overlays:bench_sqlite.BUILD.bazel",
+    strip_prefix = "sqlite-amalgamation-3550000",
+    url = "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+)
+remote_deps.file(
+    name = "bench_sqlite_speedtest1",
+    downloaded_file_path = "speedtest1.c",
+    url = "https://raw.githubusercontent.com/sqlite/sqlite/version-3.55.0/test/speedtest1.c",
+)
+
+_LINUX_NTSYNC_COMMIT = "0fcb05b72344f40806cbe810de8872f1698bf053"
+
+_LINUX_NTSYNC_BASE = "https://raw.githubusercontent.com/torvalds/linux/" + _LINUX_NTSYNC_COMMIT
+
+remote_deps.files(
+    name = "linux_ntsync_selftests",
+    build_file = "//bazel/overlays:linux_ntsync.BUILD.bazel",
+    manifest_metadata = {
+        "repository": "https://github.com/torvalds/linux",
+        "commit": _LINUX_NTSYNC_COMMIT,
+    },
+    urls = {
+        "Documentation/userspace-api/ntsync.rst": _LINUX_NTSYNC_BASE + "/Documentation/userspace-api/ntsync.rst",
+        "drivers/misc/ntsync.c": _LINUX_NTSYNC_BASE + "/drivers/misc/ntsync.c",
+        "include/uapi/linux/ntsync.h": _LINUX_NTSYNC_BASE + "/include/uapi/linux/ntsync.h",
+        "tools/testing/selftests/drivers/ntsync/Makefile": _LINUX_NTSYNC_BASE + "/tools/testing/selftests/drivers/ntsync/Makefile",
+        "tools/testing/selftests/drivers/ntsync/ntsync.c": _LINUX_NTSYNC_BASE + "/tools/testing/selftests/drivers/ntsync/ntsync.c",
+        "tools/testing/selftests/kselftest.h": _LINUX_NTSYNC_BASE + "/tools/testing/selftests/kselftest.h",
+        "tools/testing/selftests/kselftest_harness.h": _LINUX_NTSYNC_BASE + "/tools/testing/selftests/kselftest_harness.h",
+        "tools/testing/selftests/lib.mk": _LINUX_NTSYNC_BASE + "/tools/testing/selftests/lib.mk",
+    },
+)
+remote_deps.file(
+    name = "mozilla_cacerts",
+    downloaded_file_path = "ca-certificates.crt",
+    sha256_url = "https://curl.se/ca/cacert-2026-12-03.pem.sha256",
+    url = "https://curl.se/ca/cacert-2026-12-03.pem",
+)
+
+_GRPC_JAVA_VER = "1.86.0"
+
+_GRPC_JAVA_BASE = "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/" + _GRPC_JAVA_VER + "/protoc-gen-grpc-java-" + _GRPC_JAVA_VER
+
+remote_deps.file(
+    name = "protoc_gen_grpc_java_osx_arm64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-osx-aarch_64.exe",
+)
+remote_deps.file(
+    name = "protoc_gen_grpc_java_osx_x86_64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-osx-x86_64.exe",
+)
+remote_deps.file(
+    name = "protoc_gen_grpc_java_linux_x86_64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-linux-x86_64.exe",
+)
+remote_deps.file(
+    name = "protoc_gen_grpc_java_linux_arm64",
+    downloaded_file_path = "protoc-gen-grpc-java",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-linux-aarch_64.exe",
+)
+remote_deps.file(
+    name = "protoc_gen_grpc_java_windows_x86_64",
+    downloaded_file_path = "protoc-gen-grpc-java.exe",
+    executable = True,
+    url = _GRPC_JAVA_BASE + "-windows-x86_64.exe",
+)
+
+# Keep the standalone CLI distributions off the Kotlin compiler and APK classpaths.
+_DETEKT_VERSION = "2.0.0-alpha.8"
+
+_DETEKT_BASE = "https://repo1.maven.org/maven2/dev/detekt/"
+
+remote_deps.file(
+    name = "detekt_cli_all",
+    downloaded_file_path = "detekt-cli-all.jar",
+    url = _DETEKT_BASE + "detekt-cli/{0}/detekt-cli-{0}-all.jar".format(_DETEKT_VERSION),
+)
+remote_deps.archive(
+    name = "detekt_core_src",
+    build_file = "//bazel/overlays:detekt_core.BUILD.bazel",
+    patches = ["//bazel/patches:detekt_analysis.patch"],
+    url = _DETEKT_BASE + "detekt-core/{0}/detekt-core-{0}-sources.jar".format(_DETEKT_VERSION),
+)
+remote_deps.file(
+    name = "ktlint_cli_all",
+    downloaded_file_path = "ktlint-cli-all.jar",
+    url = "https://repo1.maven.org/maven2/io/github/ktlint/core/ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar",
+)
+use_repo(
+    remote_deps,
+    "assimp",
+    "bench_7zip_arm64",
+    "bench_7zip_x64",
+    "bench_coremark",
+    "bench_scimark2",
+    "bench_sqlite",
+    "bench_sqlite_speedtest1",
+    "bluez",
+    "box64_src",
+    "cosmo_python",
+    "detekt_cli_all",
+    "detekt_core_src",
+    "expat",
+    "glm",
+    "harmonyos_sans",
+    "ktlint_cli_all",
+    "libadrenotools",
+    "liblinkernsbypass",
+    "libsndfile",
+    "libtpms",
+    "libyuv",
+    "linux_ntsync_selftests",
+    "mimalloc",
+    "mozilla_cacerts",
+    "oboe",
+    "protoc_gen_grpc_java_linux_arm64",
+    "protoc_gen_grpc_java_linux_x86_64",
+    "protoc_gen_grpc_java_osx_arm64",
+    "protoc_gen_grpc_java_osx_x86_64",
+    "protoc_gen_grpc_java_windows_x86_64",
+    "pulseaudio",
+    "speexdsp",
+    "tini",
+    "vkmark",
+    "wayland",
+    "wayland_protocols",
+    "zstd",
+)
+
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+git_repository(
+    name = "kishonti_gfxbench",
+    build_file = "//bazel/overlays:kishonti_gfxbench.BUILD.bazel",
+    commit = "89aa956f43836798d1eaaab8ec32d3dc8b02eead",
+    patch_args = ["-p1"],
+    patches = ["//bazel/patches:kishonti_gfxbench_headless_vk.patch"],
+    remote = "https://github.com/Kishonti-Opensource/gfxbench.git",
+    sparse_checkout_patterns = [
+        "LICENSE",
+        "3rdparty/libpng/**",
+        "frameworks/kcl_framework/**",
+        "frameworks/krl/**",
+        "frameworks/ksl_compiler/**",
+        "!frameworks/ksl_compiler/src/d3d/**",
+        "!frameworks/ksl_compiler/src/metal/**",
+        "frameworks/ngl/**",
+        "!frameworks/ngl/src/d3d12/**",
+        "!frameworks/ngl/src/glslang_spirv0x10000.3/glslang/bison/**",
+        "!frameworks/ngl/src/metal/**",
+        "!frameworks/ngl/src/v1.0.3/android/**",
+        "!frameworks/ngl/src/v1.0.3/loader/**",
+        "!frameworks/ngl/src/v1.0.3/nulldrv/**",
+        "frameworks/ngrtl/**",
+        "frameworks/oglx/**",
+        "frameworks/platform-utils/**",
+        "frameworks/testfw/**",
+        "gfxbench40/**",
+        "gfxbench-data40/data/gfx/common/**",
+        "gfxbench-data40/data/gfx/alu2/**",
+        "gfxbench-data40/data/gfx/fill2/**",
+        "!gfxbench-data40/data/gfx/fill2/images_DXT5/**",
+        "gfxbench-data40/data/gfx/manhattan/**",
+        "!gfxbench-data40/data/gfx/manhattan/images_ASTC/**",
+        "!gfxbench-data40/data/gfx/manhattan/images_DXT1/**",
+        "gfxbench-data40/data/gfx/manhattan31/**",
+        "!gfxbench-data40/data/gfx/manhattan31/images_ASTC/**",
+        "!gfxbench-data40/data/gfx/manhattan31/images_DXT1/**",
+        "gfxbench50/resources/gfxbench_vulkan/5.0/config/gl_5_high_off.json",
+        "gfxbench50/resources/gfxbench_vulkan/5.0/config/gl_5_normal_off.json",
+        "gfxbench50/resources/gfxbench_vulkan/5.0/config/vulkan_5_high_off.json",
+        "gfxbench50/resources/gfxbench_vulkan/5.0/config/vulkan_5_normal_off.json",
+        "gfxbench50/shaders/scene5/**",
+        "!gfxbench50/shaders/scene5/shaders_ovr/**",
+        "gfxbench50/src/**",
+        "gfxbench-data50/data/gfx/scene5_normal/**",
+        "gfxbench-data50/data/gfx/scene5_high/**",
+        "!gfxbench-data50/data/gfx/scene5_high/engine/images_888_fast/**",
+        "!gfxbench-data50/data/gfx/scene5_high/engine/images_DXT5/**",
+        "!gfxbench-data50/data/gfx/scene5_high/engine/images_DXT5_fast/**",
+        "!gfxbench-data50/data/gfx/scene5_high/engine/images_ETC2/**",
+        "!gfxbench-data50/data/gfx/scene5_high/engine/images_ETC2_fast/**",
+        "!gfxbench-data50/data/gfx/scene5_high/export/images_DXT5/**",
+        "!gfxbench-data50/data/gfx/scene5_high/export/images_ETC2/**",
+    ],
+)
+
+gvisor_upstream = use_extension("//bazel/overlays:gvisor_upstream.bzl", "gvisor_upstream")
+gvisor_upstream.tests(
+    name = "gvisor_upstream_tests",
+    bazel_version = "9.3.3",
+    commit = "f1cf95c55505de6f1f4b4d6601f49f00c580a153",
+    release = "release-20261214.0",
+    strip_prefix = "gvisor-f1cf95c55505de6f1f4b4d6601f49f00c580a153",
+    url = "https://github.com/google/gvisor/archive/f1cf95c55505de6f1f4b4d6601f49f00c580a153.tar.gz",
+)
+use_repo(gvisor_upstream, "gvisor_upstream_tests")

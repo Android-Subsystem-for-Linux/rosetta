@@ -98,6 +98,32 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         self.assertIsNone(no_duplicate_deps._str_arg(expr, -1, "version"))
         self.assertEqual(no_duplicate_deps._str_arg(expr, 0, "name"), "positional_last")
 
+    def test_android_versions_sync_walks_included_module_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sub").mkdir()
+            (root / "versions.bzl").write_text(
+                'KTLINT_VERSION = "2.0.0"\nGRPC_VERSION = "1.86.0"\nJNA_VERSION = "5.19.1"\n',
+                encoding="utf-8",
+            )
+            (root / "MODULE.bazel").write_text(
+                'include("//sub:deps.MODULE.bazel")\n',
+                encoding="utf-8",
+            )
+            (root / "sub" / "deps.MODULE.bazel").write_text(
+                '_GRPC_JAVA_VER = "1.0.0"\n'
+                'URL = "ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar"\n'
+                'maven.install(artifacts = ["net.java.dev.jna:jna:5.0.0"])\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            no_duplicate_deps._check_android_versions_sync(
+                root / "MODULE.bazel", root / "versions.bzl", errors
+            )
+        self.assertTrue(any("_GRPC_JAVA_VER" in e for e in errors), errors)
+        self.assertTrue(any("net.java.dev.jna:jna" in e for e in errors), errors)
+        self.assertFalse(any("ktlint_cli_all" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

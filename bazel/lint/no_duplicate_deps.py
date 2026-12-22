@@ -154,11 +154,11 @@ def _resolve_include_label(root_dir: pathlib.Path, label: str) -> pathlib.Path |
     return (root_dir / pkg / name) if pkg else (root_dir / name)
 
 
-def _check_module_file(
+def _collect_module_files(
     path: pathlib.Path,
     root_dir: pathlib.Path,
     visited: set[pathlib.Path],
-    python_versions: set[str],
+    out: list[tuple[pathlib.Path, str, ast.Module]],
     errors: list[str],
 ) -> None:
     key = path.resolve()
@@ -168,58 +168,81 @@ def _check_module_file(
 
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
-    py_ext_vars: set[str] = set()
+    out.append((path, source, tree))
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-            if (
-                isinstance(node.value.func, ast.Name)
-                and node.value.func.id == "use_extension"
-                and _str_arg(node.value, 0, "extension_bzl_file") == PYTHON_EXTENSION
-            ):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        py_ext_vars.add(target.id)
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Name):
-            fname = node.func.id
-            if fname == "include":
-                label = _str_arg(node, 0, "label")
-                if not label:
-                    errors.append(f"{path}:{node.lineno}: include() requires a string label")
-                    continue
-                inc_path = _resolve_include_label(root_dir, label)
-                if inc_path is None or not inc_path.is_file():
-                    errors.append(
-                        f"{path}:{node.lineno}: cannot read included module file '{label}'"
-                    )
-                    continue
-                _check_module_file(inc_path, root_dir, visited, python_versions, errors)
-            elif fname == "bazel_dep":
-                mod = _str_arg(node, 0, "name")
-                if mod in BANNED_MODULES:
-                    errors.append(f"{path}:{node.lineno}: declares banned duplicate module: {mod}")
-            elif fname in (
-                "single_version_override",
-                "git_override",
-                "archive_override",
-                "local_path_override",
-            ):
-                mod = _str_arg(node, 0, "module_name")
-                if mod in BANNED_MODULES:
-                    errors.append(f"{path}:{node.lineno}: overrides banned duplicate module: {mod}")
-        elif (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "toolchain"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in py_ext_vars
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "include"
         ):
-            ver = _str_arg(node, 0, "python_version")
-            if ver:
-                python_versions.add(ver)
+            label = _str_arg(node, 0, "label")
+            if not label:
+                errors.append(f"{path}:{node.lineno}: include() requires a string label")
+                continue
+            inc_path = _resolve_include_label(root_dir, label)
+            if inc_path is None or not inc_path.is_file():
+                errors.append(f"{path}:{node.lineno}: cannot read included module file '{label}'")
+                continue
+            _collect_module_files(inc_path, root_dir, visited, out, errors)
+
+
+def _check_module_file(
+    path: pathlib.Path,
+    root_dir: pathlib.Path,
+    visited: set[pathlib.Path],
+    python_versions: set[str],
+    errors: list[str],
+) -> list[tuple[pathlib.Path, str, ast.Module]]:
+    module_files: list[tuple[pathlib.Path, str, ast.Module]] = []
+    _collect_module_files(path, root_dir, visited, module_files, errors)
+
+    for mod_path, _source, tree in module_files:
+        py_ext_vars: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                if (
+                    isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "use_extension"
+                    and _str_arg(node.value, 0, "extension_bzl_file") == PYTHON_EXTENSION
+                ):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            py_ext_vars.add(target.id)
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                fname = node.func.id
+                if fname == "bazel_dep":
+                    mod = _str_arg(node, 0, "name")
+                    if mod in BANNED_MODULES:
+                        errors.append(
+                            f"{mod_path}:{node.lineno}: declares banned duplicate module: {mod}"
+                        )
+                elif fname in (
+                    "single_version_override",
+                    "git_override",
+                    "archive_override",
+                    "local_path_override",
+                ):
+                    mod = _str_arg(node, 0, "module_name")
+                    if mod in BANNED_MODULES:
+                        errors.append(
+                            f"{mod_path}:{node.lineno}: overrides banned duplicate module: {mod}"
+                        )
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "toolchain"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in py_ext_vars
+            ):
+                ver = _str_arg(node, 0, "python_version")
+                if ver:
+                    python_versions.add(ver)
+
+    return module_files
 
 
 def _parse_bzl_string_constants(path: pathlib.Path) -> dict[str, str]:
@@ -241,40 +264,34 @@ def _check_android_versions_sync(
     module_path: pathlib.Path,
     versions_path: pathlib.Path,
     errors: list[str],
+    module_files: list[tuple[pathlib.Path, str, ast.Module]] | None = None,
 ) -> None:
     versions = _parse_bzl_string_constants(versions_path)
-    module_src = module_path.read_text(encoding="utf-8")
-    tree = ast.parse(module_src, filename=str(module_path))
+    if module_files is None:
+        module_files = []
+        _collect_module_files(module_path, module_path.parent, set(), module_files, errors)
 
-    def require_eq(label: str, actual: str | None, key: str) -> None:
+    def require_eq(src_path: pathlib.Path, label: str, actual: str | None, key: str) -> None:
         expected = versions.get(key)
         if not expected:
             errors.append(f"{versions_path}: missing expected constant {key}")
             return
         if actual != expected:
             errors.append(
-                f"{module_path}: {label} has version {actual!r}, expected {key}={expected!r} "
+                f"{src_path}: {label} has version {actual!r}, expected {key}={expected!r} "
                 f"from {versions_path}"
             )
 
     ktlint_ver = versions.get("KTLINT_VERSION", "")
-    if ktlint_ver and f"ktlint-cli/{ktlint_ver}/ktlint-cli-{ktlint_ver}-all.jar" not in module_src:
+    ktlint_url_fragment = f"ktlint-cli/{ktlint_ver}/ktlint-cli-{ktlint_ver}-all.jar"
+    if ktlint_ver and not any(ktlint_url_fragment in src for _, src, _ in module_files):
         errors.append(
             f"{module_path}: ktlint_cli_all URL does not match KTLINT_VERSION={ktlint_ver!r} "
             f"from {versions_path}"
         )
 
     grpc_ver = versions.get("GRPC_VERSION", "")
-    for stmt in tree.body:
-        if (
-            isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and stmt.targets[0].id == "_GRPC_JAVA_VER"
-            and isinstance(stmt.value, ast.Constant)
-            and isinstance(stmt.value.value, str)
-        ):
-            require_eq("_GRPC_JAVA_VER", stmt.value.value, "GRPC_VERSION")
+    found_grpc_java_ver = False
 
     artifact_checks = {
         "com.android.tools.build:apksig": "AGP_VERSION",
@@ -302,44 +319,65 @@ def _check_android_versions_sync(
         "org.jetbrains.kotlin:kotlin-test-junit": "KOTLIN_VERSION",
     }
 
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Attribute):
-            if node.func.attr == "kotlinc_version":
-                require_eq(
-                    "kt_ext.kotlinc_version", _str_arg(node, -1, "version"), "KOTLIN_VERSION"
-                )
-            elif node.func.attr == "artifact":
-                group = _str_arg(node, -1, "group")
-                artifact = _str_arg(node, -1, "artifact")
-                if group == "io.grpc" and artifact == "protoc-gen-grpc-kotlin":
+    for src_path, _src, tree in module_files:
+        for stmt in tree.body:
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and stmt.targets[0].id == "_GRPC_JAVA_VER"
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                found_grpc_java_ver = True
+                require_eq(src_path, "_GRPC_JAVA_VER", stmt.value.value, "GRPC_VERSION")
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Attribute):
+                if node.func.attr == "kotlinc_version":
                     require_eq(
-                        "maven.artifact(io.grpc:protoc-gen-grpc-kotlin)",
+                        src_path,
+                        "kt_ext.kotlinc_version",
                         _str_arg(node, -1, "version"),
-                        "GRPC_KOTLIN_VERSION",
+                        "KOTLIN_VERSION",
                     )
-                elif group == "net.java.dev.jna" and artifact == "jna":
-                    require_eq(
-                        "maven.artifact(net.java.dev.jna:jna)",
-                        _str_arg(node, -1, "version"),
-                        "JNA_VERSION",
-                    )
-            elif node.func.attr == "install":
-                for kw in node.keywords:
-                    if kw.arg not in ("artifacts", "boms") or not isinstance(kw.value, ast.List):
-                        continue
-                    for elt in kw.value.elts:
-                        if not isinstance(elt, ast.Constant) or not isinstance(elt.value, str):
+                elif node.func.attr == "artifact":
+                    group = _str_arg(node, -1, "group")
+                    artifact = _str_arg(node, -1, "artifact")
+                    if group == "io.grpc" and artifact == "protoc-gen-grpc-kotlin":
+                        require_eq(
+                            src_path,
+                            "maven.artifact(io.grpc:protoc-gen-grpc-kotlin)",
+                            _str_arg(node, -1, "version"),
+                            "GRPC_KOTLIN_VERSION",
+                        )
+                    elif group == "net.java.dev.jna" and artifact == "jna":
+                        require_eq(
+                            src_path,
+                            "maven.artifact(net.java.dev.jna:jna)",
+                            _str_arg(node, -1, "version"),
+                            "JNA_VERSION",
+                        )
+                elif node.func.attr == "install":
+                    for kw in node.keywords:
+                        if kw.arg not in ("artifacts", "boms") or not isinstance(
+                            kw.value, ast.List
+                        ):
                             continue
-                        parts = elt.value.split(":")
-                        if len(parts) < 3:
-                            continue
-                        coord = f"{parts[0]}:{parts[1]}"
-                        key = artifact_checks.get(coord)
-                        if key:
-                            require_eq(f"maven {coord}", parts[2], key)
-    if grpc_ver and f'_GRPC_JAVA_VER = "{grpc_ver}"' not in module_src:
+                        for elt in kw.value.elts:
+                            if not isinstance(elt, ast.Constant) or not isinstance(elt.value, str):
+                                continue
+                            parts = elt.value.split(":")
+                            if len(parts) < 3:
+                                continue
+                            coord = f"{parts[0]}:{parts[1]}"
+                            key = artifact_checks.get(coord)
+                            if key:
+                                require_eq(src_path, f"maven {coord}", parts[2], key)
+
+    if grpc_ver and not found_grpc_java_ver:
         errors.append(f"{module_path}: missing _GRPC_JAVA_VER matching GRPC_VERSION={grpc_ver!r}")
 
 
@@ -348,7 +386,9 @@ def main() -> None:
     errors: list[str] = []
 
     python_versions: set[str] = set()
-    _check_module_file(module_path, module_path.parent, set(), python_versions, errors)
+    module_files = _check_module_file(
+        module_path, module_path.parent, set(), python_versions, errors
+    )
     if len(python_versions) > 1:
         errors.append(
             f"{module_path}: multiple host CPython toolchain versions declared: {sorted(python_versions)}"
@@ -382,7 +422,7 @@ def main() -> None:
             )
 
     if len(sys.argv) > 5:
-        _check_android_versions_sync(module_path, pathlib.Path(sys.argv[5]), errors)
+        _check_android_versions_sync(module_path, pathlib.Path(sys.argv[5]), errors, module_files)
 
     if errors:
         for err in errors:

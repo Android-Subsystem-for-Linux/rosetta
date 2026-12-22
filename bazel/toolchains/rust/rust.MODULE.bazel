@@ -193,3 +193,93 @@ rust.toolchain(
 use_repo(rust, "rust_toolchains")
 
 register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate", isolate = True)
+crate.annotation(
+    build_script_data_glob = [
+        "api/**",
+        "api_webgl/**",
+    ],
+    compile_data_glob = [
+        "api/**",
+        "api_webgl/**",
+    ],
+    crate = "khronos_api",
+    patch_args = ["-p1"],
+    patches = ["//bazel/overlays:khronos_api.patch"],
+)
+crate.annotation(
+    compile_data_glob = ["wayland.xml"],
+    crate = "wayland-client",
+)
+crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols",
+)
+crate.annotation(
+    compile_data_glob = ["protocols/**/*.xml"],
+    crate = "wayland-protocols-misc",
+)
+crate.annotation(
+    compile_data_glob = ["wlr-protocols/**/*.xml"],
+    crate = "wayland-protocols-wlr",
+)
+crate.annotation(
+    compile_data_glob = ["src/all_locales.txt"],
+    crate = "xim",
+)
+crate.from_cargo(
+    name = "crates",
+    cargo_config = "//bazel/toolchains/rust:cargo_config.toml",
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = [
+        "//:Cargo.toml",
+        "//contracts/abi/rust/input:Cargo.toml",
+        "//contracts/abi/rust/kms:Cargo.toml",
+        "//contracts/abi/rust/shim:Cargo.toml",
+        "//contracts/dbus:Cargo.toml",
+        "//bindings/adrenotools:Cargo.toml",
+        "//bindings/bluez/rust:Cargo.toml",
+        "//framework/ndk:Cargo.toml",
+        "//framework/dbus:Cargo.toml",
+        "//framework/foundation/rust/jvm:Cargo.toml",
+        "//framework/foundation/rust/core:Cargo.toml",
+        "//bindings/game-activity:Cargo.toml",
+        "//bindings/libtpms:Cargo.toml",
+        "//bindings/libyuv:Cargo.toml",
+        "//framework/media:Cargo.toml",
+        "//bindings/mimalloc:Cargo.toml",
+        "//bindings/oboe:Cargo.toml",
+        "//bindings/pulseaudio:Cargo.toml",
+        "//bindings/zstd:Cargo.toml",
+        "//guest/codec/vaapi:Cargo.toml",
+        "//guest/graphics/agent:Cargo.toml",
+        "//guest/graphics/drm-uapi:Cargo.toml",
+        "//guest/graphics/egl:Cargo.toml",
+        "//guest/graphics/gbm:Cargo.toml",
+        "//guest/xta64:Cargo.toml",
+        "//runtime/audio/rust:Cargo.toml",
+        "//runtime/bluetooth/rust:Cargo.toml",
+        "//runtime/camera/rust:Cargo.toml",
+        "//runtime/codec/rust:Cargo.toml",
+        "//runtime/core/rust:Cargo.toml",
+        "//runtime/display/rust/client:Cargo.toml",
+        "//runtime/display/rust/server:Cargo.toml",
+        "//runtime/tpm/rust:Cargo.toml",
+        "//tests/graphics:Cargo.toml",
+        "//tools/abi-codegen:Cargo.toml",
+        "//tools/rust-build-support:Cargo.toml",
+        "//tools/uniffi-bindgen:Cargo.toml",
+        "//tools/xta64-bindings:Cargo.toml",
+    ],
+    supported_platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-linux-android",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")

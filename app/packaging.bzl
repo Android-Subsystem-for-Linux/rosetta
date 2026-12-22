@@ -1,0 +1,218 @@
+"""Base and dynamic feature split native library, asset, and audit manifests for //app."""
+
+BASE_NATIVE_LIBS = {
+    "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
+    "//bindings/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
+    "//bindings/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
+    "//bindings/zstd:libzstd_so": "arm64-v8a/libzstd.so",
+    "//framework/foundation/rust/jvm:libasl_foundation_jvm_so": "arm64-v8a/libasl.foundation.jvm.so",
+    "//runtime/core/go/sentry:libasl_core_sentry_so": "arm64-v8a/libasl.core.sentry.so",
+    "//runtime/core/rust:libshim_so": "arm64-v8a/libasl.core.shim.so",
+    "//runtime/engine/go:libasl_engine_so": "arm64-v8a/libasl.engine.so",
+}
+
+BASE_STORED_ASSET_FILES = {
+    "//app/arcane:ui_image_json": "ui-image.json",
+    "//app/arcane:ui_image_tar": "ui-image.tar",
+    "//guest:core_erofs": "core.erofs",
+}
+
+BASE_COMPRESSED_ASSET_FILES = {
+    "//:LICENSE": "licenses/app/Rosetta-GPL-3.0.txt",
+    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
+    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
+    "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
+    "@libyuv//:LICENSE": "licenses/core/libyuv-LICENSE.txt",
+    "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
+    "@zstd//:LICENSE": "licenses/core/zstd-LICENSE.txt",
+}
+
+FEATURE_SPLITS = [
+    {
+        "name": "display",
+        "title_resource": "@string/feature_display_title",
+        "feature_deps": ["//app/display:display"],
+        "resource_files": ["//app/display:res_files"],
+        "resource_package": "com.github.asl.rosetta.display",
+        "resource_package_id": "0x81",
+        "native_libs": {
+            "//bindings/adrenotools:libadrenotools_so": "arm64-v8a/libadrenotools.so",
+            "//bindings/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
+            "//bindings/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
+            "//bindings/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
+            "//runtime/display/rust/client:libasl_display_client_so": "arm64-v8a/libasl.display.client.so",
+            "//runtime/display/rust/server:asl_display_so": "arm64-v8a/libasl.display.so",
+            "//runtime/display/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
+        },
+        "stored_asset_files": {
+            "//guest/graphics:display_erofs": "features/display.erofs",
+        },
+        "compressed_asset_files": {
+            "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
+            "@libadrenotools//:LICENSE": "licenses/display/libadrenotools-LICENSE.txt",
+            "@liblinkernsbypass//:LICENSE": "licenses/display/liblinkernsbypass-LICENSE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/display/com.github.asl.foundation.split.ActivityOverride",
+            "assets/asl-services/display/com.github.asl.hilt.FeatureHiltContributor",
+            "assets/asl-services/display/com.github.asl.process.TradeFactory",
+            "assets/asl-services/display/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
+            "assets/asl-services/display/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "audio",
+        "title_resource": "@string/feature_audio_title",
+        "feature_deps": ["//runtime/audio/kotlin"],
+        "native_libs": {
+            "//bindings/oboe:liboboe_so": "arm64-v8a/liboboe.so",
+            "//bindings/pulseaudio:libprotocol_native_so": "arm64-v8a/libprotocol-native.so",
+            "//bindings/pulseaudio:libpulse_so": "arm64-v8a/libpulse.so",
+            "//bindings/pulseaudio:libpulsecommon_so": "arm64-v8a/libpulsecommon-17.0.so",
+            "//bindings/pulseaudio:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
+            "//bindings/pulseaudio:libsndfile_so": "arm64-v8a/libsndfile.so",
+            "//bindings/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
+            "//runtime/audio/rust:libasl_audio_so": "arm64-v8a/libasl.audio.so",
+        },
+        "stored_asset_files": {
+            "//guest/audio:audio_erofs": "features/audio.erofs",
+        },
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {
+            "//runtime/audio/assets:licenses_tree": "",
+        },
+        "required_entries": [
+            "assets/asl-services/audio/com.github.asl.foundation.os.RuntimePermission",
+            "assets/asl-services/audio/com.github.asl.process.TradeFactory",
+            "assets/asl-services/audio/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "codec",
+        "title_resource": "@string/feature_codec_title",
+        "feature_deps": ["//runtime/codec/kotlin"],
+        "native_libs": {
+            "//runtime/codec/rust:libasl_codec_so": "arm64-v8a/libasl.codec.so",
+        },
+        "stored_asset_files": {
+            "//guest/codec:codec_erofs": "features/codec.erofs",
+        },
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/codec/com.github.asl.process.TradeFactory",
+            "assets/asl-services/codec/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "camera",
+        "title_resource": "@string/feature_camera_title",
+        "feature_deps": ["//runtime/camera/kotlin"],
+        "native_libs": {
+            "//runtime/camera/rust:libasl_camera_so": "arm64-v8a/libasl.camera.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/camera/com.github.asl.foundation.os.RuntimePermission",
+            "assets/asl-services/camera/com.github.asl.process.TradeFactory",
+            "assets/asl-services/camera/com.github.asl.sys.core.ContainerDriver",
+            "lib/arm64-v8a/libimage_processing_util_jni.so",
+            "lib/arm64-v8a/libsurface_util_jni.so",
+        ],
+    },
+    {
+        "name": "bluetooth",
+        "title_resource": "@string/feature_bluetooth_title",
+        "feature_deps": ["//runtime/bluetooth/kotlin"],
+        "native_libs": {
+            "//bindings/bluez/cpp:libbluez_shared_so": "arm64-v8a/libbluez_shared.so",
+            "//runtime/bluetooth/rust:libasl_bluetooth_so": "arm64-v8a/libasl.bluetooth.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {
+            "@bluez//:COPYING.LIB": "licenses/bluetooth/BlueZ-LGPL-2.1.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/bluetooth/com.github.asl.foundation.os.RuntimePermission",
+            "assets/asl-services/bluetooth/com.github.asl.process.TradeFactory",
+            "assets/asl-services/bluetooth/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "tpm",
+        "title_resource": "@string/feature_tpm_title",
+        "feature_deps": ["//runtime/tpm/kotlin"],
+        "native_libs": {
+            "//bindings/libtpms:libcrypto_so": "arm64-v8a/libcrypto.so",
+            "//bindings/libtpms:libtpms_so": "arm64-v8a/libtpms.so",
+            "//runtime/tpm/rust:libasl_tpm_so": "arm64-v8a/libasl.tpm.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {
+            "@libtpms//:LICENSE": "licenses/tpm/libtpms-LICENSE.txt",
+            "@openssl//:LICENSE.txt": "licenses/tpm/openssl-LICENSE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/tpm/com.github.asl.process.TradeFactory",
+            "assets/asl-services/tpm/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
+        "name": "devtools",
+        "title_resource": "@string/feature_devtools_title",
+        "feature_deps": ["//app/devtools:devtools"],
+        "manifest_components": '<provider android:name="com.github.asl.devtools.DevToolsProvider" android:authorities="${applicationId}.devtools" android:process=":boss" android:exported="true" android:permission="android.permission.DUMP" />',
+        "resource_files": ["//devtools/kotlin:res_files"],
+        "resource_package": "com.github.asl.devtools",
+        "resource_package_id": "0x80",
+        "native_libs": {},
+        "stored_asset_files": {
+            "//devtools/python/cli:devtools": "host/devtools",
+        },
+        "compressed_asset_files": {},
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/devtools/com.github.asl.rosetta.MainStageContributor",
+            "assets/host/devtools",
+        ],
+    },
+]
+
+def _build_split_aggregates():
+    all_native_libs = dict(BASE_NATIVE_LIBS)
+    all_stored_asset_files = dict(BASE_STORED_ASSET_FILES)
+    all_compressed_asset_files = dict(BASE_COMPRESSED_ASSET_FILES)
+    all_stored_asset_dirs = {}
+    forbidden_base_entries = [
+        "lib/arm64-v8a/libimage_processing_util_jni.so",
+        "lib/arm64-v8a/libsurface_util_jni.so",
+    ]
+    aab_feature_required_entries = []
+    for split in FEATURE_SPLITS:
+        all_native_libs.update(split["native_libs"])
+        all_stored_asset_files.update(split["stored_asset_files"])
+        all_compressed_asset_files.update(split["compressed_asset_files"])
+        all_stored_asset_dirs.update(split["stored_asset_dirs"])
+        for path in split["native_libs"].values():
+            forbidden_base_entries.append("lib/" + path)
+        for entry in split["required_entries"]:
+            aab_feature_required_entries.append("%s/%s" % (split["name"], entry))
+    return struct(
+        all_native_libs = all_native_libs,
+        all_stored_asset_files = all_stored_asset_files,
+        all_compressed_asset_files = all_compressed_asset_files,
+        all_stored_asset_dirs = all_stored_asset_dirs,
+        forbidden_base_entries = forbidden_base_entries,
+        aab_feature_required_entries = aab_feature_required_entries,
+    )
+
+SPLIT_AGGREGATES = _build_split_aggregates()

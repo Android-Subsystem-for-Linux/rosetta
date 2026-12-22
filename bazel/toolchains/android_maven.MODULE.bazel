@@ -1,0 +1,185 @@
+# Android SDK (local + lazy RBE Linux x86_64), Kotlin 2.5.0, and Maven lockfiles.
+
+register_toolchains("//bazel/toolchains/kotlin:kotlin_toolchain")
+
+remote_android_tools = use_extension(
+    "@rules_android//bzlmod_extensions:android_extensions.bzl",
+    "remote_android_tools_extensions",
+)
+use_repo(remote_android_tools, "android_tools")
+
+android_sdk = use_extension("//bazel/toolchains/android_sdk:extensions.bzl", "android_sdk_tools")
+use_repo(android_sdk, "android_sdk_linux_x86_64", "android_sdk_tools")
+
+register_toolchains(
+    "//bazel/toolchains/android_sdk:toolchain_rbe_android_sdk",
+    "//bazel/toolchains/android_sdk:toolchain_local_android_sdk",
+    "//bazel/toolchains/android_sdk:toolchain_rbe_android",
+    "//bazel/toolchains/android_sdk:toolchain_local_android",
+    "//bazel/toolchains/android_sdk:toolchain_rbe_android_sdk_extras",
+    "//bazel/toolchains/android_sdk:toolchain_local_android_sdk_extras",
+)
+
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "android_maven",
+    aar_import_bzl_label = "@rules_android//android:rules.bzl",
+    artifacts = [
+        "androidx.activity:activity:1.13.1",
+        "androidx.activity:activity-compose:1.13.1",
+        "androidx.activity:activity-ktx:1.13.1",
+        "androidx.annotation:annotation:1.11.0",
+        "androidx.appcompat:appcompat:1.8.0",
+        "androidx.benchmark:benchmark-macro-junit4:1.5.0",
+        "androidx.camera:camera-camera2:1.7.0",
+        "androidx.camera:camera-core:1.7.0",
+        "androidx.camera:camera-lifecycle:1.7.0",
+        "androidx.compose.foundation:foundation",
+        "androidx.compose.material3:material3",
+        "androidx.compose.ui:ui",
+        "androidx.core:core:1.20.0",
+        "androidx.core:core-ktx:1.20.0",
+        "androidx.core:core-splashscreen:1.2.0",
+        "androidx.datastore:datastore-preferences:1.3.0",
+        "androidx.games:games-activity:4.4.2",
+        "androidx.lifecycle:lifecycle-common:2.11.1",
+        "androidx.lifecycle:lifecycle-livedata:2.11.1",
+        "androidx.lifecycle:lifecycle-livedata-core:2.11.1",
+        "androidx.lifecycle:lifecycle-process:2.11.1",
+        "androidx.lifecycle:lifecycle-runtime:2.11.1",
+        "androidx.lifecycle:lifecycle-runtime-ktx:2.11.1",
+        "androidx.lifecycle:lifecycle-service:2.11.1",
+        "androidx.lifecycle:lifecycle-viewmodel:2.11.1",
+        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1",
+        "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.1",
+        "androidx.profileinstaller:profileinstaller:1.4.1",
+        "androidx.room:room-runtime:2.8.5",
+        "androidx.sqlite:sqlite-framework:2.7.1",
+        "androidx.test.ext:junit:1.3.0",
+        "androidx.test.uiautomator:uiautomator:2.4.1",
+        "androidx.test:runner:1.7.0",
+        "androidx.webkit:webkit:1.18.0",
+        "androidx.window:window:1.5.1",
+        "com.google.auto.service:auto-service-annotations:1.1.1",
+        "com.google.dagger:hilt-android:2.61",
+        "com.google.devtools.ksp:symbol-processing-api:2.3.16",
+        "com.google.protobuf:protobuf-java:4.37.1",
+        "com.squareup.okhttp3:okhttp:5.5.1",
+        "com.squareup:kotlinpoet-ksp:2.5.0",
+        "dev.zacsweers.kctfork:ksp:0.16.0",
+        "io.grpc:grpc-api:1.86.0",
+        "io.grpc:grpc-kotlin-stub:1.5.0",
+        "io.grpc:grpc-okhttp:1.86.0",
+        "io.grpc:grpc-protobuf:1.86.0",
+        "io.grpc:grpc-stub:1.86.0",
+        "javax.inject:javax.inject:1",
+        "junit:junit:4.13.2",
+        "no.nordicsemi.android:ble:2.11.0",
+        "no.nordicsemi.android:ble-ktx:2.11.0",
+        "org.jetbrains.kotlin:kotlin-parcelize-runtime:2.5.0",
+        "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
+        "org.jetbrains.kotlin:kotlin-test-junit:2.5.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0",
+        "org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0",
+    ],
+    boms = [
+        "androidx.compose:compose-bom:2026.12.00",
+        "org.jetbrains.kotlin:kotlin-bom:2.5.0",
+    ],
+    lock_file = "//:android_maven_install.json",
+    repositories = [
+        "https://repo1.maven.org/maven2",
+        "https://maven.google.com",
+    ],
+    resolver = "gradle",
+)
+
+_HAZE_CMP_EXCLUSIONS = [
+    "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose",
+    "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose-android",
+    "org.jetbrains.compose.animation:animation-core",
+    "org.jetbrains.compose.animation:animation-core-android",
+    "org.jetbrains.compose.ui:ui",
+    "org.jetbrains.compose.ui:ui-android",
+]
+
+maven.artifact(
+    name = "android_maven",
+    artifact = "haze-android",
+    exclusions = _HAZE_CMP_EXCLUSIONS,
+    group = "dev.chrisbanes.haze",
+    packaging = "aar",
+    version = "2.3.0",
+)
+maven.artifact(
+    name = "android_maven",
+    artifact = "haze-blur-android",
+    exclusions = _HAZE_CMP_EXCLUSIONS,
+    group = "dev.chrisbanes.haze",
+    packaging = "aar",
+    version = "2.3.0",
+)
+maven.artifact(
+    name = "android_maven",
+    artifact = "haze-utils-android",
+    exclusions = _HAZE_CMP_EXCLUSIONS,
+    group = "dev.chrisbanes.haze",
+    packaging = "aar",
+    version = "2.3.0",
+)
+maven.artifact(
+    name = "android_maven",
+    artifact = "jna",
+    group = "net.java.dev.jna",
+    packaging = "aar",
+    version = "5.19.1",
+)
+use_repo(maven, "android_maven")
+
+maven.install(
+    name = "build_tools_maven",
+    artifacts = [
+        "androidx.room:room-compiler:2.8.5",
+        "com.android.tools.build:apksig:9.5.3",
+        "com.android.tools.build:builder:9.5.3",
+        "com.android.tools.build:gradle:9.5.3",
+        "com.android.tools.lint:lint:32.5.3",
+        "com.android.tools:r8:9.6.3",
+        "com.google.dagger:hilt-android-gradle-plugin:2.61",
+        "com.google.dagger:hilt-compiler:2.61",
+        "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.16",
+        "com.google.devtools.ksp:symbol-processing-api:2.3.16",
+        "com.google.devtools.ksp:symbol-processing-common-deps:2.3.16",
+        "com.squareup:javapoet:1.13.0",
+        "dev.zacsweers.autoservice:auto-service-ksp:1.2.0",
+        "net.java.dev.jna:jna:5.19.1",
+        "net.java.dev.jna:jna-platform:5.19.1",
+        "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.5.0",
+        "org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0",
+        "org.jetbrains.kotlin:kotlin-reflect:2.5.0",
+        "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
+        "org.ow2.asm:asm:9.11.1",
+        "org.ow2.asm:asm-commons:9.11.1",
+        "org.slf4j:slf4j-simple:2.0.20",
+    ],
+    boms = [
+        "org.jetbrains.kotlin:kotlin-bom:2.5.0",
+    ],
+    lock_file = "//:build_tools_maven_install.json",
+    repositories = [
+        "https://repo1.maven.org/maven2",
+        "https://maven.google.com",
+    ],
+    resolver = "gradle",
+)
+maven.artifact(
+    name = "build_tools_maven",
+    artifact = "protoc-gen-grpc-kotlin",
+    classifier = "jdk8",
+    group = "io.grpc",
+    version = "1.5.0",
+)
+use_repo(maven, "build_tools_maven")

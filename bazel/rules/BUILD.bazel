@@ -101,6 +101,7 @@ exports_files([
     "uniffi.bzl",
     "unpack_deb.py",
     "uv_lock.bzl",
+    "uv_lock_parser.bzl",
 ])
 
 filegroup(
