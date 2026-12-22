@@ -19,6 +19,7 @@ import java.util.UUID
 import java.util.zip.ZipFile
 import org.gradle.api.GradleException
 import org.gradle.api.initialization.Settings
+import org.gradle.api.logging.Logger
 import org.gradle.api.logging.Logging
 
 /**
@@ -27,6 +28,7 @@ import org.gradle.api.logging.Logging
  * `.ide/sync-model.json` so non-sync build invocations skip aspect re-evaluation.
  */
 internal object BazelIdeSync {
+    private const val FAILURE_TAIL_LINES = 40
     private val logger = Logging.getLogger(BazelIdeSync::class.java)
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
 
@@ -181,6 +183,7 @@ internal object BazelIdeSync {
         suffix: String,
         failureLabel: String,
         targetLabel: String? = null,
+        outputLogger: Logger = logger,
     ): List<Path> {
         val bepFile = Files.createTempFile(bepPrefix, ".json")
         try {
@@ -194,11 +197,25 @@ internal object BazelIdeSync {
             val proc = ProcessBuilder(cmd)
                 .directory(workspaceDir)
                 .apply { environment().putAll(env) }
-                .inheritIO()
+                .redirectErrorStream(true)
                 .start()
+            proc.outputStream.close()
+            val tail = ArrayDeque<String>(FAILURE_TAIL_LINES)
+            proc.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    outputLogger.lifecycle(line)
+                    if (line.isNotBlank()) {
+                        if (tail.size == FAILURE_TAIL_LINES) tail.removeFirst()
+                        tail.addLast(line)
+                    }
+                }
+            }
             val rc = proc.waitFor()
             if (rc != 0) {
-                throw GradleException("$failureLabel failed with exit code $rc")
+                val detail = tail.joinToString("\n")
+                val suffixMsg = if (detail.isEmpty()) "" else ":\n$detail"
+                throw GradleException("$failureLabel failed with exit code $rc$suffixMsg")
             }
             return if (targetLabel != null) {
                 parseBepTargetFiles(bepFile, execRoot, targetLabel, suffix)

@@ -196,6 +196,7 @@ internal object IdeSigningHelper {
             suffix = extension,
             failureLabel = "Bazel build for $target",
             targetLabel = target,
+            outputLogger = logger,
         )
         return selectArtifact(files, target, extension)
             ?: throw GradleException(
