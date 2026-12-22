@@ -21,6 +21,7 @@ import io.grpc.StatusException
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -435,52 +436,58 @@ class GrpcJsbServerTest {
     fun deadlinePropagatesToContextAndClosesWithDeadlineExceeded() {
         val deadlineSeen = AtomicReference<Boolean>()
         val cancelLatch = CountDownLatch(1)
-        val server = GrpcJsbServer.builder()
-            .addService(
-                TestEchoService(
-                    onDeadlineObserved = { deadlineSeen.set(it) },
-                    onCancelObserved = { cancelLatch.countDown() },
-                ),
-            )
-            .build()
-        server.start()
-        val collector = FrameCollector()
-        val conn = server.openConnection(collector.transport)
-
-        conn.onClientFrame(
-            ClientFrame.newBuilder()
-                .setStreamId(40)
-                .setStart(
-                    StartCall.newBuilder()
-                        .setMethod("grpcjsb.test.EchoService/Unary")
-                        .setTimeoutMs(80),
+        val deadlineScheduler = Executors.newSingleThreadScheduledExecutor()
+        try {
+            val server = GrpcJsbServer.builder()
+                .deadlineScheduler(deadlineScheduler)
+                .addService(
+                    TestEchoService(
+                        onDeadlineObserved = { deadlineSeen.set(it) },
+                        onCancelObserved = { cancelLatch.countDown() },
+                    ),
                 )
                 .build()
-                .toByteArray(),
-        )
-        conn.onClientFrame(
-            ClientFrame.newBuilder()
-                .setStreamId(40)
-                .setMessage(EchoRequest.newBuilder().setText("hang").build().toByteString())
-                .build()
-                .toByteArray(),
-        )
-        conn.onClientFrame(
-            ClientFrame.newBuilder().setStreamId(40).setHalfClose(true).build().toByteArray(),
-        )
+            server.start()
+            val collector = FrameCollector()
+            val conn = server.openConnection(collector.transport)
 
-        val frames = collector.awaitClose(40)
-        assertEquals(Status.Code.DEADLINE_EXCEEDED.value(), frames.last().close.statusCode)
-        assertTrue(
-            "Server coroutine should be cancelled on deadline",
-            cancelLatch.await(5, TimeUnit.SECONDS),
-        )
-        assertNotNull(deadlineSeen.get())
-        assertTrue("Context.current().deadline should be populated", deadlineSeen.get())
+            conn.onClientFrame(
+                ClientFrame.newBuilder()
+                    .setStreamId(40)
+                    .setStart(
+                        StartCall.newBuilder()
+                            .setMethod("grpcjsb.test.EchoService/Unary")
+                            .setTimeoutMs(80),
+                    )
+                    .build()
+                    .toByteArray(),
+            )
+            conn.onClientFrame(
+                ClientFrame.newBuilder()
+                    .setStreamId(40)
+                    .setMessage(EchoRequest.newBuilder().setText("hang").build().toByteString())
+                    .build()
+                    .toByteArray(),
+            )
+            conn.onClientFrame(
+                ClientFrame.newBuilder().setStreamId(40).setHalfClose(true).build().toByteArray(),
+            )
 
-        conn.close()
-        server.shutdownNow()
-        assertTrue(server.awaitTermination(5, TimeUnit.SECONDS))
+            val frames = collector.awaitClose(40)
+            assertEquals(Status.Code.DEADLINE_EXCEEDED.value(), frames.last().close.statusCode)
+            assertTrue(
+                "Server coroutine should be cancelled on deadline",
+                cancelLatch.await(5, TimeUnit.SECONDS),
+            )
+            assertNotNull(deadlineSeen.get())
+            assertTrue("Context.current().deadline should be populated", deadlineSeen.get())
+
+            conn.close()
+            server.shutdownNow()
+            assertTrue(server.awaitTermination(5, TimeUnit.SECONDS))
+        } finally {
+            deadlineScheduler.shutdownNow()
+        }
     }
 
     @Test

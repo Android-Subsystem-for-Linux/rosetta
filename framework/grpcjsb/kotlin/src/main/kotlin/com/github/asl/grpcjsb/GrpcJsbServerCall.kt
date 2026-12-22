@@ -213,6 +213,10 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
         }
     }
 
+    fun discard() {
+        cancellableContext.close()
+    }
+
     fun onClientCancel(reason: String) {
         val activeListener: Listener<ReqT>?
         synchronized(stateLock) {

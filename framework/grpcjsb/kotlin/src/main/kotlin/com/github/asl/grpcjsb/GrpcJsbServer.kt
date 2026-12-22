@@ -1,6 +1,6 @@
 package com.github.asl.grpcjsb
 
-import com.github.asl.foundation.os.MainScheduledExecutor
+import com.github.asl.foundation.os.DefaultScheduledExecutor
 import com.github.asl.grpcjsb.proto.ClientFrame
 import com.github.asl.grpcjsb.proto.CloseCall
 import com.github.asl.grpcjsb.proto.MetadataEntry
@@ -19,6 +19,7 @@ import io.grpc.Status
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +34,13 @@ class GrpcJsbServer private constructor(
     private val fallbackRegistries: List<HandlerRegistry>,
     private val interceptors: List<ServerInterceptor>,
     private val executor: Executor,
+    private val deadlineScheduler: ScheduledExecutorService,
 ) : Server() {
     class Builder {
         private val services = ArrayList<ServerServiceDefinition>()
         private val fallbackRegistries = ArrayList<HandlerRegistry>()
         private val interceptors = ArrayList<ServerInterceptor>()
+        private var deadlineScheduler: ScheduledExecutorService = DefaultScheduledExecutor
 
         fun addService(service: BindableService): Builder = addService(service.bindService())
 
@@ -53,11 +56,16 @@ class GrpcJsbServer private constructor(
             interceptors += interceptor
         }
 
+        internal fun deadlineScheduler(scheduler: ScheduledExecutorService): Builder = apply {
+            deadlineScheduler = scheduler
+        }
+
         fun build(): GrpcJsbServer = GrpcJsbServer(
             staticServices = services.toList(),
             fallbackRegistries = fallbackRegistries.toList(),
             interceptors = interceptors.toList(),
             executor = Dispatchers.IO.asExecutor(),
+            deadlineScheduler = deadlineScheduler,
         )
     }
 
@@ -157,6 +165,7 @@ class GrpcJsbServer private constructor(
                 },
             )
             if (streams.putIfAbsent(streamId, call) != null) {
+                call.discard()
                 sendImmediateClose(
                     streamId,
                     Status.ALREADY_EXISTS.withDescription("Duplicate stream id: $streamId"),
@@ -165,6 +174,7 @@ class GrpcJsbServer private constructor(
             }
             if (closed.get() || shutdownFlag.get()) {
                 if (streams.remove(streamId, call)) {
+                    call.discard()
                     sendImmediateClose(
                         streamId,
                         Status.UNAVAILABLE.withDescription("Server is shut down"),
@@ -199,7 +209,6 @@ class GrpcJsbServer private constructor(
     )
 
     private val lifecycleLock = Any()
-    private val deadlineScheduler = MainScheduledExecutor()
     private val staticIndex: ServiceMethodIndex = ServiceMethodIndex.fromDefinitions(
         staticServices.map {
             if (interceptors.isEmpty()) it else ServerInterceptors.intercept(it, interceptors)
@@ -292,7 +301,6 @@ class GrpcJsbServer private constructor(
         if (!shutdownFlag.get()) return
         val anyStreams = connections.any { it.hasActiveStreams() }
         if (!anyStreams && terminatedFlag.compareAndSet(false, true)) {
-            deadlineScheduler.shutdownNow()
             terminatedLatch.countDown()
         }
     }
