@@ -60,7 +60,7 @@ FEATURE_SPLITS = [
         "required_entries": [
             "assets/asl-services/display/com.github.asl.foundation.split.ActivityOverride",
             "assets/asl-services/display/com.github.asl.hilt.FeatureHiltContributor",
-            "assets/asl-services/display/com.github.asl.process.TradeFactory",
+            "assets/asl-services/display/com.github.asl.process.RoleFactory",
             "assets/asl-services/display/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
             "assets/asl-services/display/com.github.asl.sys.core.ContainerDriver",
         ],
@@ -88,7 +88,7 @@ FEATURE_SPLITS = [
         },
         "required_entries": [
             "assets/asl-services/audio/com.github.asl.foundation.os.RuntimePermission",
-            "assets/asl-services/audio/com.github.asl.process.TradeFactory",
+            "assets/asl-services/audio/com.github.asl.process.RoleFactory",
             "assets/asl-services/audio/com.github.asl.sys.core.ContainerDriver",
         ],
     },
@@ -105,7 +105,7 @@ FEATURE_SPLITS = [
         "compressed_asset_files": {},
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/codec/com.github.asl.process.TradeFactory",
+            "assets/asl-services/codec/com.github.asl.process.RoleFactory",
             "assets/asl-services/codec/com.github.asl.sys.core.ContainerDriver",
         ],
     },
@@ -121,7 +121,7 @@ FEATURE_SPLITS = [
         "stored_asset_dirs": {},
         "required_entries": [
             "assets/asl-services/camera/com.github.asl.foundation.os.RuntimePermission",
-            "assets/asl-services/camera/com.github.asl.process.TradeFactory",
+            "assets/asl-services/camera/com.github.asl.process.RoleFactory",
             "assets/asl-services/camera/com.github.asl.sys.core.ContainerDriver",
             "lib/arm64-v8a/libimage_processing_util_jni.so",
             "lib/arm64-v8a/libsurface_util_jni.so",
@@ -142,7 +142,7 @@ FEATURE_SPLITS = [
         "stored_asset_dirs": {},
         "required_entries": [
             "assets/asl-services/bluetooth/com.github.asl.foundation.os.RuntimePermission",
-            "assets/asl-services/bluetooth/com.github.asl.process.TradeFactory",
+            "assets/asl-services/bluetooth/com.github.asl.process.RoleFactory",
             "assets/asl-services/bluetooth/com.github.asl.sys.core.ContainerDriver",
         ],
     },
@@ -162,7 +162,7 @@ FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/tpm/com.github.asl.process.TradeFactory",
+            "assets/asl-services/tpm/com.github.asl.process.RoleFactory",
             "assets/asl-services/tpm/com.github.asl.sys.core.ContainerDriver",
         ],
     },

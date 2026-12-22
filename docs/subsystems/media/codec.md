@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/v4l2/`
 
-**硬件视频解码与编码独立运行在归属可选 `split_codec` Split APK 的按需空闲退出单例 `CodecTrade`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`，经 `CodecDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryTrade`）中，与 `DisplayTrade` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载位于 `split_codec` 的独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（`guest/codec/vaapi/`，同目录提供 `asl_drv_video.so` 符号链接供 `libva` 加载）。**
+**硬件视频解码与编码独立运行在归属可选 `split_codec` Split APK 的按需空闲退出单例 `CodecRole`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`，经 `CodecDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryRole`）中，与 `DisplayRole` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载位于 `split_codec` 的独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（`guest/codec/vaapi/`，同目录提供 `asl_drv_video.so` 符号链接供 `libva` 加载）。**
 
 ```mermaid
 flowchart TB
@@ -22,7 +22,7 @@ flowchart TB
     end
     DecNode & EncNode --> V4L2
     V4L2 <--> Broker
-    subgraph Host["3. Android CodecTrade（runtime/codec，libasl.codec.so）"]
+    subgraph Host["3. Android CodecRole（runtime/codec，libasl.codec.so）"]
         Srv["CodecServer（&lt;dataDir&gt;/run/codec/video P2P D-Bus dev.asl.Codec1）"]
         Dec["Java VideoDecoderHost（MediaCodec + MediaImageReader）"]
         Enc["Rust NDK AMediaCodec 编码器（每实例独立 GL 工作线程）"]
@@ -34,8 +34,8 @@ flowchart TB
         Enc <--> Pool
     end
     V4L2 <--> Srv
-    Pool <-.->|"持久 AHB 池"| Display["DisplayTrade（ImportedAhbStore / ColorBuffer 导出）"]
-    Pool <-.->|"持久 AHB 池"| Camera["CameraTrade（4 槽正向 AHB 池）"]
+    Pool <-.->|"持久 AHB 池"| Display["DisplayRole（ImportedAhbStore / ColorBuffer 导出）"]
+    Pool <-.->|"持久 AHB 池"| Camera["CameraRole（4 槽正向 AHB 池）"]
 ```
 
 ## 节点划分与启动联动
@@ -48,13 +48,13 @@ flowchart TB
 | `dev.asl.display=true` + `dev.asl.codec=false` | 不暴露 | 不暴露 | 不注入 |
 | 宿主机无硬件编解码器 | 静默不暴露（容器正常启动） | 静默不暴露（容器正常启动） | 不注入 |
 
-- **按需自愈**：`CodecTrade` 无活跃连接 60 秒后自动退出释放内存；此后容器内再次 `open("/dev/video32")` 或 `open("/dev/video33")` 遇 `ENOENT`/`ECONNREFUSED` 时，Sentry 经 `SentryHostBinderAdapter.ensureSingleton("codec")` 自动唤醒并重试。
+- **按需自愈**：`CodecRole` 无活跃连接 60 秒后自动退出释放内存；此后容器内再次 `open("/dev/video32")` 或 `open("/dev/video33")` 遇 `ENOENT`/`ECONNREFUSED` 时，Sentry 经 `SentryHostBinderAdapter.ensureSingleton("codec")` 自动唤醒并重试。
 - **单连接配额**：每条连接最多同时持有 4 个编解码实例，防止恶意或泄漏客体耗尽硬件编解码槽位。
 - **Checkpoint / Restore**：与 `dev.asl.display` 一致，启用 `dev.asl.codec` 的容器在 Checkpoint/Restore 时显式拒绝。
 
 ## 解码路径（`/dev/video32`）
 
-保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/kotlin/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），复用 `CodecTrade` 独占进程内的 `QueuedWork` 串行化命令与回调：
+保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/kotlin/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），复用 `CodecRole` 独占进程内的 `QueuedWork` 串行化命令与回调：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出格式 |
 | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ flowchart TB
 | AV1 | `AV01` | Profile 0（Main） | `NV12`、`P010` |
 
 - **输入与输出**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝填入 `MediaCodec` 原生 `DirectByteBuffer`；客体 `libasl.codec.vaapi.so` 在 VA-API 解码提交时由 `VAPictureParameterBuffer*` 确定性合成 Annex-B VPS/SPS/PPS，针对 H.265/HEVC 使用 `num_short_term_ref_pic_sets = 0` / `num_long_term_ref_pics_sps = 0` 并将非 IDR 独立 slice segment header 的 ST-RPS / LT-RPS 段重写为等价内联 RPS（字节对齐后的 CABAC 载荷原样直拷），以确保多参考帧与 B 帧金字塔在有状态硬件解码器上精确重建 DPB 与参考列表；输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途，进入 `LocalFrameStore`；
-- **跨进程零拷贝交付**：解码帧经 `AhbPoolSender` 持久池化租借给 `DisplayTrade` 的 `ImportedAhbStore`（物理 `AHardwareBuffer` 仅经侧通道传递一次，每帧仅传 `(pool_id, buf_id, generation)` 与 `acquire_fence`，多方 `release_fence` 经 `SYNC_IOC_MERGE` 合并后归还 `AImage_deleteAsync`）；同进程 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，0 跳跨进程开销。
+- **跨进程零拷贝交付**：解码帧经 `AhbPoolSender` 持久池化租借给 `DisplayRole` 的 `ImportedAhbStore`（物理 `AHardwareBuffer` 仅经侧通道传递一次，每帧仅传 `(pool_id, buf_id, generation)` 与 `acquire_fence`，多方 `release_fence` 经 `SYNC_IOC_MERGE` 合并后归还 `AImage_deleteAsync`）；同进程 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，0 跳跨进程开销。
 
 ## 编码路径（`/dev/video33`）
 

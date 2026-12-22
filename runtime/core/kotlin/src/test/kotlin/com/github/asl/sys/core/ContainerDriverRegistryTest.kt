@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -60,7 +60,7 @@ class ContainerDriverRegistryTest {
                         if (ann["dev.asl.display"] == "true") {
                             DriverPlan.PerContainer(
                                 EmployeeRequest(
-                                    TradeKey("display"),
+                                    RoleKey("display"),
                                     EmptyArgument,
                                     name = "display:$cid",
                                 ),
@@ -114,7 +114,7 @@ class ContainerDriverRegistryTest {
                 id = "audio",
                 planner = { _, ann, _ ->
                     if (ann["dev.asl.audio"] == "true") {
-                        DriverPlan.SharedSingleton(TradeKey("audio"))
+                        DriverPlan.SharedSingleton(RoleKey("audio"))
                     } else {
                         null
                     }
@@ -135,7 +135,7 @@ class ContainerDriverRegistryTest {
 
         // Fingerprint unchanged uses cache.
         assertEquals(
-            listOf(DriverPlan.SharedSingleton(TradeKey("audio"))),
+            listOf(DriverPlan.SharedSingleton(RoleKey("audio"))),
             registry.planAll("cid-4", mapOf("dev.asl.audio" to "true"), isSubcontainer = true),
         )
         assertEquals(1, loads)

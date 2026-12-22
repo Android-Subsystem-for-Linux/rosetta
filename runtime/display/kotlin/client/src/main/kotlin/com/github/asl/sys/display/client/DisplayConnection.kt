@@ -165,7 +165,7 @@ internal class DisplayConnection(
 
     /**
      * Synchronously detaches the remote surface inside `SurfaceHolder.Callback.surfaceDestroyed`
-     * so `DisplayTrade` releases its cross-process `ANativeWindow` before Android tears it down.
+     * so `DisplayRole` releases its cross-process `ANativeWindow` before Android tears it down.
      */
     fun detachSurfaceBlocking() {
         attachSurfaceJob?.cancel()

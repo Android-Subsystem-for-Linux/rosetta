@@ -4,11 +4,11 @@ import android.content.Context
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.ManagedSessionTrade
-import com.github.asl.process.SingletonTradeFactory
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.SingletonRoleFactory
+import com.github.asl.process.RoleFactory
 import com.github.asl.sys.bluetooth.bindings.BluetoothException
 import com.github.asl.sys.bluetooth.bindings.BluetoothHost
 import com.github.asl.sys.bluetooth.bindings.NativeAdvertisingParams
@@ -37,13 +37,13 @@ import kotlinx.coroutines.launch
  * `libbluez_shared.so` and backed exclusively by public Android Bluetooth SDK APIs. Automatically
  * reclaimed after 60s idle once all container sessions close.
  */
-class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    ManagedSessionTrade<EmptyArgument, BluetoothControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class BluetoothRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    ManagedSessionRole<EmptyArgument, BluetoothControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : SingletonTradeFactory<BluetoothControl>(KEY, IDLE_TIMEOUT) {
+    class Factory : SingletonRoleFactory<BluetoothControl>(KEY, IDLE_TIMEOUT) {
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
-            BluetoothTrade(arguments, environment)
+            BluetoothRole(arguments, environment)
 
         override fun asBinder(endpoint: BluetoothControl, scope: CoroutineScope): IBinder =
             BluetoothControlBinder.asBinder(endpoint, scope)
@@ -410,7 +410,7 @@ class BluetoothTrade(arguments: EmptyArgument, environment: EmployeeEnvironment)
 
     companion object {
         internal const val TAG = "AslBluetooth"
-        val KEY = TradeKey("bluetooth")
+        val KEY = RoleKey("bluetooth")
         private val IDLE_TIMEOUT = 60.seconds
 
         @JvmStatic

@@ -19,11 +19,11 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 
 @Database(
     entities = [BossDatabase.BossState::class, BossDatabase.EmployeeRow::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(BossDatabase.Values::class)
@@ -50,7 +50,7 @@ abstract class BossDatabase : RoomDatabase() {
     )
     data class EmployeeRow(
         @PrimaryKey @ColumnInfo(name = "employee_id") val id: EmployeeId,
-        @ColumnInfo(name = "trade_key") val trade: TradeKey,
+        @ColumnInfo(name = "role_key") val role: RoleKey,
         @ColumnInfo(name = "arguments_json") val argumentsJson: String,
         val component: String?,
         val parent: EmployeeId? = null,
@@ -71,9 +71,9 @@ abstract class BossDatabase : RoomDatabase() {
 
         @TypeConverter fun stateValue(value: ProcessState): String = value.name
 
-        @TypeConverter fun trade(value: String): TradeKey = TradeKey(value)
+        @TypeConverter fun role(value: String): RoleKey = RoleKey(value)
 
-        @TypeConverter fun tradeValue(value: TradeKey): String = value.value
+        @TypeConverter fun roleValue(value: RoleKey): String = value.value
     }
 
     @Dao
@@ -165,7 +165,7 @@ abstract class BossDatabase : RoomDatabase() {
 
     abstract fun bossState(): BossStateDao
 
-    fun employeeStore(trades: TradeFactoryRegistry): EmployeeStore = EmployeeStore(this, trades)
+    fun employeeStore(roles: RoleFactoryRegistry): EmployeeStore = EmployeeStore(this, roles)
 
     /** After a device reboot no Employee of the previous boot is alive. */
     suspend fun enterDeviceBoot(bootCount: Int): Boolean = transaction {

@@ -2,7 +2,7 @@ package com.github.asl.process
 
 import android.os.IBinder
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.KSerializer
 import org.junit.Assert.assertEquals
@@ -10,16 +10,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-class TradeFactoryRegistryTest {
-    private class StubFactory(override val key: TradeKey) :
-        TradeFactory<EmptyArgument, Any> {
+class RoleFactoryRegistryTest {
+    private class StubFactory(override val key: RoleKey) :
+        RoleFactory<EmptyArgument, Any> {
         override val argumentsType: Class<EmptyArgument> = EmptyArgument::class.java
         override val argumentsSerializer: KSerializer<EmptyArgument> = EmptyArgument.serializer()
 
         override fun create(
             arguments: EmptyArgument,
             environment: EmployeeEnvironment,
-        ): Trade<EmptyArgument, Any> = error("unused in registry test")
+        ): Role<EmptyArgument, Any> = error("unused in registry test")
 
         override fun asBinder(endpoint: Any, scope: CoroutineScope): IBinder =
             error("unused in registry test")
@@ -30,9 +30,9 @@ class TradeFactoryRegistryTest {
         val memFp = "base.apk"
         var liveFp = "base.apk"
         var loads = 0
-        var installed = listOf<TradeFactory<*, *>>(StubFactory(TradeKey("sentry")))
+        var installed = listOf<RoleFactory<*, *>>(StubFactory(RoleKey("sentry")))
 
-        val registry = TradeFactoryRegistry(
+        val registry = RoleFactoryRegistry(
             inMemoryFingerprint = { memFp },
             liveFingerprint = { liveFp },
             loader = {
@@ -41,17 +41,17 @@ class TradeFactoryRegistryTest {
             },
         )
 
-        assertNotNull(registry.find(TradeKey("sentry")))
-        assertNull(registry.find(TradeKey("audio")))
+        assertNotNull(registry.find(RoleKey("sentry")))
+        assertNull(registry.find(RoleKey("audio")))
         assertEquals(1, loads)
 
         // Simulate dynamic Split APK install reflected by PackageManager before in-memory refresh.
-        installed = listOf(StubFactory(TradeKey("sentry")), StubFactory(TradeKey("audio")))
+        installed = listOf(StubFactory(RoleKey("sentry")), StubFactory(RoleKey("audio")))
         liveFp = "base.apk\u0000split_audio.apk"
 
-        assertNotNull(registry.find(TradeKey("audio")))
+        assertNotNull(registry.find(RoleKey("audio")))
         assertEquals(2, loads)
-        assertEquals(setOf(TradeKey("sentry"), TradeKey("audio")), registry.keys())
+        assertEquals(setOf(RoleKey("sentry"), RoleKey("audio")), registry.keys())
         assertEquals(2, loads)
     }
 }

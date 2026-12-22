@@ -29,7 +29,7 @@ import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
 import com.github.asl.sys.core.SentryListenerBinder
-import com.github.asl.sys.core.SentryTrade
+import com.github.asl.sys.core.SentryRole
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -340,7 +340,7 @@ internal class DevToolsCommand(
 
     private suspend fun listContainers(request: ListContainers) {
         val ids = boss.listEmployees()
-            .filter { it.trade == SENTRY && it.parent == null }
+            .filter { it.role == SENTRY && it.parent == null }
             .mapNotNull { it.name }
         val containers = coroutineScope {
             ids.map { id ->
@@ -627,7 +627,7 @@ internal class DevToolsCommand(
 
     private companion object {
         const val TAG = "DevToolsCommand"
-        val SENTRY = SentryTrade.Factory().key
+        val SENTRY = SentryRole.Factory().key
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)

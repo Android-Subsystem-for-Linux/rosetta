@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
 
-class DisplayTradeConfigTest {
+class DisplayRoleConfigTest {
     @Test
     fun acceptsContainerIdOnly() {
         val config = DisplayArguments("moby:abc123")

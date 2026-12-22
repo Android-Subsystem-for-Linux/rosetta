@@ -47,20 +47,20 @@ import (
 // Sentry and survive the root container's exit.
 const MultiContainerAnnotation = "dev.asl.sandbox.multi-container"
 
-// Singleton trade keys passed to RuntimeOptions.EnsureSingleton.
+// Singleton role keys passed to RuntimeOptions.EnsureSingleton.
 const (
-	SingletonTradeCodec     = "codec"
-	SingletonTradeCamera    = "camera"
-	SingletonTradeBluetooth = "bluetooth"
+	SingletonCodecRole     = "codec"
+	SingletonCameraRole    = "camera"
+	SingletonBluetoothRole = "bluetooth"
 )
 
 // RuntimeOptions configures optional host callbacks for a Sentry Runtime.
 type RuntimeOptions struct {
-	// EnsureSingleton wakes or restarts an on-demand host singleton Trade
-	// (such as SingletonTradeCodec, SingletonTradeCamera, or
-	// SingletonTradeBluetooth) when dialing its Unix socket fails with ENOENT
+	// EnsureSingleton wakes or restarts an on-demand host singleton Role
+	// (such as SingletonCodecRole, SingletonCameraRole, or
+	// SingletonBluetoothRole) when dialing its Unix socket fails with ENOENT
 	// or ECONNREFUSED.
-	EnsureSingleton func(ctx stdcontext.Context, tradeKey string) error
+	EnsureSingleton func(ctx stdcontext.Context, roleKey string) error
 }
 
 var initGlobal struct {
@@ -276,7 +276,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 }
 
 // NewWithOptions is like New with optional host callbacks such as singleton
-// Trade self-healing.
+// Role self-healing.
 func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, runtimeOpts RuntimeOptions) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {

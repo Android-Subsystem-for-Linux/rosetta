@@ -47,10 +47,10 @@ open class EmployeeService : LifecycleService() {
         CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO)
     }
 
-    private data class BoundTrade(
-        val trade: Trade<*, *>,
+    private data class BoundRole(
+        val role: Role<*, *>,
         val endpointBinder: IBinder,
-        val launchPolicy: TradeLaunchPolicy<*>,
+        val launchPolicy: RoleLaunchPolicy<*>,
     )
 
     private val ending = AtomicBoolean(false)
@@ -59,10 +59,10 @@ open class EmployeeService : LifecycleService() {
     private var idleTimerJob: Job? = null
     private var idleTimeout: Duration? = null
     private lateinit var launch: EmployeeLaunch
-    private lateinit var tradeResult: Deferred<BoundTrade>
+    private lateinit var roleResult: Deferred<BoundRole>
 
     @Volatile
-    private var trade: Trade<*, *>? = null
+    private var role: Role<*, *>? = null
 
     @Volatile
     private var selfHold: AutoCloseable? = null
@@ -90,19 +90,19 @@ open class EmployeeService : LifecycleService() {
     private fun initialize(requested: EmployeeLaunch) {
         launch = requested
         frozenLaunch = requested
-        tradeResult = scope.async(start = CoroutineStart.LAZY) {
-            val trades = entryPoint.tradeFactoryRegistry()
-            val factory = trades.get(requested.trade)
+        roleResult = scope.async(start = CoroutineStart.LAZY) {
+            val roles = entryPoint.roleFactoryRegistry()
+            val factory = roles.get(requested.role)
             val policy = factory.launchPolicy
             synchronized(idleLock) {
-                idleTimeout = (policy as? TradeLaunchPolicy.SharedSingleton<*>)?.idleTimeout
+                idleTimeout = (policy as? RoleLaunchPolicy.SharedSingleton<*>)?.idleTimeout
             }
             val environment = EmployeeEnvironment(
                 context = this@EmployeeService,
                 lifecycleOwner = this@EmployeeService,
                 launch = requested,
                 scope = scope,
-                trades = trades,
+                roles = roles,
                 terminate = ::terminate,
                 hostBridge = hostBridge,
                 onIdleStateChanged = ::refreshIdleTimer,
@@ -111,7 +111,7 @@ open class EmployeeService : LifecycleService() {
                 requested.arguments,
                 environment,
             )
-            trade = selected
+            role = selected
             check(!ending.get()) { "Employee is stopping" }
             if (selected.retainSelf) {
                 selfHold = retainSelf(requested)
@@ -119,15 +119,15 @@ open class EmployeeService : LifecycleService() {
             selected.bound()
             check(!ending.get()) { "Employee is stopping" }
             refreshIdleTimer()
-            BoundTrade(selected, endpointBinder, policy)
+            BoundRole(selected, endpointBinder, policy)
         }
     }
 
     private fun refreshIdleTimer() {
-        val currentTrade = trade ?: return
+        val currentRole = role ?: return
         synchronized(idleLock) {
             val timeout = idleTimeout ?: return
-            if (ending.get() || !currentTrade.isIdle) {
+            if (ending.get() || !currentRole.isIdle) {
                 idleTimerJob?.cancel()
                 idleTimerJob = null
                 return
@@ -141,11 +141,11 @@ open class EmployeeService : LifecycleService() {
                         false
                     } else {
                         idleTimerJob = null
-                        !ending.get() && currentTrade.isIdle
+                        !ending.get() && currentRole.isIdle
                     }
                 }
                 if (shouldTerminate) {
-                    Log.i(TAG, "Idle singleton ${launch.trade.value} timed out after $timeout")
+                    Log.i(TAG, "Idle singleton ${launch.role.value} timed out after $timeout")
                     terminate()
                 }
             }
@@ -157,7 +157,7 @@ open class EmployeeService : LifecycleService() {
     private fun retainSelf(requested: EmployeeLaunch): AutoCloseable {
         val connection = object : ServiceConnection, AutoCloseable {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                // This binding keeps AMS importance; business calls use the trade's endpoint.
+                // This binding keeps AMS importance; business calls use the role's endpoint.
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
@@ -179,7 +179,7 @@ open class EmployeeService : LifecycleService() {
         EmployeeControlBinder.asBinder(
             object : EmployeeControl {
                 override suspend fun connect(): EmployeeConnection {
-                    val active = activeTrade()
+                    val active = activeRole()
                     return EmployeeConnection(
                         EmployeeDescription(
                             launch,
@@ -192,18 +192,18 @@ open class EmployeeService : LifecycleService() {
                 }
 
                 override suspend fun attachHost(host: EmployeeHost) {
-                    val active = activeTrade()
+                    val active = activeRole()
                     hostBridge.onHostAttached(host)
-                    active.trade.attachHost(host)
+                    active.role.attachHost(host)
                 }
 
-                override suspend fun children(): List<EmployeeRef> = activeTrade().trade.children()
+                override suspend fun children(): List<EmployeeRef> = activeRole().role.children()
 
                 override suspend fun trim() {
-                    val active = activeTrade()
-                    active.trade.trim()
-                    if (active.launchPolicy is TradeLaunchPolicy.SharedSingleton<*> &&
-                        active.trade.isIdle
+                    val active = activeRole()
+                    active.role.trim()
+                    if (active.launchPolicy is RoleLaunchPolicy.SharedSingleton<*> &&
+                        active.role.isIdle
                     ) {
                         terminate()
                     }
@@ -218,8 +218,8 @@ open class EmployeeService : LifecycleService() {
         )
     }
 
-    private suspend fun activeTrade(): BoundTrade {
-        val selected = tradeResult.await()
+    private suspend fun activeRole(): BoundRole {
+        val selected = roleResult.await()
         check(!ending.get()) { "Employee is stopping" }
         return selected
     }
@@ -231,24 +231,24 @@ open class EmployeeService : LifecycleService() {
             idleTimerJob = null
         }
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable + Dispatchers.IO) { closeTrade() }
+            withContext(NonCancellable + Dispatchers.IO) { closeRole() }
         }
     }
 
-    private suspend fun closeTrade() {
+    private suspend fun closeRole() {
         try {
             runCatching {
                 withTimeout(SHUTDOWN_TIMEOUT) {
-                    if (::tradeResult.isInitialized) tradeResult.cancelAndJoin()
+                    if (::roleResult.isInitialized) roleResult.cancelAndJoin()
                     try {
-                        trade?.close()
+                        role?.close()
                     } finally {
                         withContext(NonCancellable) { hostBridge.releaseAll() }
                         selfHold?.close()
                         selfHold = null
                     }
                 }
-            }.onFailure { error -> Log.e(TAG, "Trade shutdown failed", error) }
+            }.onFailure { error -> Log.e(TAG, "Role shutdown failed", error) }
         } finally {
             stopSelf()
             Process.killProcess(Process.myPid())

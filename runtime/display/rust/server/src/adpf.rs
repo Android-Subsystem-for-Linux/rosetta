@@ -1,5 +1,5 @@
 //! Adaptive frame-rate voting, render-thread ADPF selection, and work-duration pacing state
-//! machine for the `DisplayTrade` presenter thread. Android API 33+ ADPF
+//! machine for the `DisplayRole` presenter thread. Android API 33+ ADPF
 //! (`APerformanceHintManager`) bindings live in `asl_ndk_compat::adpf`.
 
 use std::path::Path;

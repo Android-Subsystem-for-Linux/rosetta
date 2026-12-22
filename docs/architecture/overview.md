@@ -8,9 +8,9 @@
 
 ---
 
-## 进程与工种分层
+## 进程与角色分层
 
-所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 9 类 SPI 注册工种之一：
+所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 9 类 SPI 注册角色之一：
 
 ```mermaid
 flowchart TB
@@ -28,9 +28,9 @@ flowchart TB
     UI -.->|"DisplayControl（runtime/display/{kotlin,rust}/client）"| Child
 ```
 
-### 控制面与 9 类工种分工
+### 控制面与 9 类角色分工
 
-| 分类 | 工种 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
+| 分类 | 角色 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
 | **控制面（`:boss`）** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、组件压力与插件化动态 FGS 租约；不认识容器、业务资产或通用服务发现 |
 | **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 按名缓存单 FD 的多 EROFS（`core.erofs` + `features/*.erofs`）只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
@@ -45,9 +45,9 @@ flowchart TB
 | **硬件外设（可选）** | `bluetooth` | `split_bluetooth` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 基于公开 Android SDK + BlueZ 5.88 LGPL 与 `libasl.bluetooth.so` 的多容器蓝牙桥接（P2P D-Bus + `SCM_RIGHTS` `SOCK_SEQPACKET` + UniFFI `BluetoothHost`），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | **硬件外设（可选）** | `tpm` | `split_tpm` | `OnDemand`（`sentry` 具名子进程 `tpm:<id>`，`retainSelf=true`） | 每容器独立软件 TPM 2.0（`libtpms` + AndroidKeyStore 静态加密与热快照），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 
-上述 7 个可选扩展（`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`devtools`）在 8 模块 `.aab` 与按需 Split APK 分发时独立下发；未安装对应 Split APK 时，请求其 `dev.asl.*` 标签或显示打开入口会明确抛出 `FeatureNotInstalledException`（`UnsupportedOperationException` 子类），未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（宿主机已有二进制时 `devtools docker` 仍可直连 `EngineTrade`），基础容器与仪表盘零受影响。
+上述 7 个可选扩展（`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`devtools`）在 8 模块 `.aab` 与按需 Split APK 分发时独立下发；未安装对应 Split APK 时，请求其 `dev.asl.*` 标签或显示打开入口会明确抛出 `FeatureNotInstalledException`（`UnsupportedOperationException` 子类），未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（宿主机已有二进制时 `devtools docker` 仍可直连 `EngineRole`），基础容器与仪表盘零受影响。
 
-其中 `engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），其余外挂工种保持原 AMS 组件名；所有工种的 AMS 组件名与 Boss 身份保持不变，见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新工种实现 `Trade` 与标注 `@AutoService(TradeFactory::class)` 的 Factory 即可自动发现接入，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
+其中 `engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），其余外挂角色保持原 AMS 组件名；所有角色的 AMS 组件名与 Boss 身份保持不变，见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新角色实现 `Role` 与标注 `@AutoService(RoleFactory::class)` 的 Factory 即可自动发现接入，见[角色、进程树与管理链](../subsystems/process/architecture.md)。
 
 ---
 

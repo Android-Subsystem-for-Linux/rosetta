@@ -4,11 +4,11 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.IBinder
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.ManagedSessionTrade
-import com.github.asl.process.SingletonTradeFactory
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.SingletonRoleFactory
+import com.github.asl.process.RoleFactory
 import com.google.auto.service.AutoService
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -19,13 +19,13 @@ import kotlinx.coroutines.CoroutineScope
  * capture natively under a single Android audio focus lease without loading native audio into
  * Sentry processes.
  */
-class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    ManagedSessionTrade<EmptyArgument, AudioControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class AudioRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    ManagedSessionRole<EmptyArgument, AudioControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : SingletonTradeFactory<AudioControl>(KEY) {
+    class Factory : SingletonRoleFactory<AudioControl>(KEY) {
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
-            AudioTrade(arguments, environment)
+            AudioRole(arguments, environment)
 
         override fun asBinder(endpoint: AudioControl, scope: CoroutineScope): IBinder =
             AudioControlBinder.asBinder(endpoint, scope)
@@ -49,13 +49,13 @@ class AudioTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
     companion object {
         internal const val TAG = "AslAudio"
-        val KEY = TradeKey("audio")
+        val KEY = RoleKey("audio")
 
         /** The host source directory of an OCI bind exposing the global PulseAudio endpoint. */
         @JvmStatic
         fun socketDirectory(context: Context): File = File(context.dataDir, "run/audio/pulse")
 
-        /** The host Unix socket path served by the shared [AudioTrade]. */
+        /** The host Unix socket path served by the shared [AudioRole]. */
         @JvmStatic
         fun socketFile(context: Context): File = File(socketDirectory(context), "native")
     }

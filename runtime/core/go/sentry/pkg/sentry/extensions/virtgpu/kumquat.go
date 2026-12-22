@@ -12,7 +12,7 @@ import (
 )
 
 // kumquatConn is a serialized host AF_UNIX SOCK_SEQPACKET client speaking the
-// magma-gpu Kumquat wire protocol to DisplayTrade's host GPU server.
+// magma-gpu Kumquat wire protocol to DisplayRole's host GPU server.
 // Callers serialize all methods under drmFD.mu (or exclusive ownership during
 // initialization/teardown), so the connection reuses fixed recv/submit buffers.
 type kumquatConn struct {

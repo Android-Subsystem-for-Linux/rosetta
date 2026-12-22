@@ -16,7 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Declares runtime Bluetooth permissions for [BluetoothTrade] across Android 10–17 (API 29–37). */
+/** Declares runtime Bluetooth permissions for [BluetoothRole] across Android 10–17 (API 29–37). */
 @AutoService(RuntimePermission::class)
 class BluetoothRuntimePermission : RuntimePermission {
     override val id: String = ID
@@ -36,11 +36,11 @@ class BluetoothRuntimePermission : RuntimePermission {
             context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
         if (hasAny) {
-            refreshRunningTrade(context.applicationContext)
+            refreshRunningRole(context.applicationContext)
         }
     }
 
-    private suspend fun refreshRunningTrade(appContext: Context) {
+    private suspend fun refreshRunningRole(appContext: Context) {
         val connected = CompletableDeferred<IBinder?>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -59,7 +59,7 @@ class BluetoothRuntimePermission : RuntimePermission {
 
             private fun deliver(binder: IBinder?) {
                 if (!connected.complete(binder)) {
-                    Log.d(BluetoothTrade.TAG, "Ignoring late BossService binding callback")
+                    Log.d(BluetoothRole.TAG, "Ignoring late BossService binding callback")
                 }
             }
         }
@@ -71,21 +71,21 @@ class BluetoothRuntimePermission : RuntimePermission {
             val refreshed = withTimeoutOrNull(BOSS_BIND_TIMEOUT) {
                 val binder = connected.await() ?: return@withTimeoutOrNull false
                 val endpoint = BossBinder.asClient(binder)
-                    .find(BluetoothTrade.KEY.value)
+                    .find(BluetoothRole.KEY.value)
                     ?.endpoint
                     ?: return@withTimeoutOrNull false
                 BluetoothControlBinder.asClient(endpoint).refreshAdapter()
                 true
             }
             if (refreshed == null) {
-                Log.d(BluetoothTrade.TAG, "BossService unavailable; skipping Bluetooth refresh")
+                Log.d(BluetoothRole.TAG, "BossService unavailable; skipping Bluetooth refresh")
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             Log.w(
-                BluetoothTrade.TAG,
-                "Failed to refresh BluetoothTrade after permission grant",
+                BluetoothRole.TAG,
+                "Failed to refresh BluetoothRole after permission grant",
                 error,
             )
         } finally {

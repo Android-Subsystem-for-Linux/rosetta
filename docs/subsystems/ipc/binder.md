@@ -18,8 +18,8 @@ flowchart TB
     Boss --> Tree["EmployeeTree"]
     Tree -.->|"每 Employee 独立身份"| H["EmployeeHost<br/>子进程 · 单例唤醒 · 动态 FGS"]
     Tree --> E["EmployeeControl<br/>connect · attachHost · trim · stop"]
-    E --> C["EmployeeConnection<br/>出生描述 + 工种专属 Binder"]
-    subgraph Endpoints["工种专属接口"]
+    E --> C["EmployeeConnection<br/>出生描述 + 角色专属 Binder"]
+    subgraph Endpoints["角色专属接口"]
         CoreEP["核心执行与引擎接口<br/>SentryControl · IExecutor(NDK) · EngineControl"]
         MediaEP["显示与媒体接口<br/>DisplayControl · AudioControl · CodecControl · CameraControl"]
         DevEP["硬件外设接口<br/>BluetoothControl · TpmControl"]
@@ -32,20 +32,20 @@ flowchart TB
 | 接口 | 调用方向 | 传输模式与核心方法 |
 |---|---|---|
 | `Boss` | App / Provider / 测试 → Boss | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
-| `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`ensureSingleton(TradeKey)`、`stop(child)`、`exited(code)`、`acquireForegroundService(token, typeMask)`、`releaseForegroundService(token)` |
+| `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`ensureSingleton(RoleKey)`、`stop(child)`、`exited(code)`、`acquireForegroundService(token, typeMask)`、`releaseForegroundService(token)` |
 | `EmployeeControl` | Boss → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
-| `SentryControl` | 父进程 / DevTools → `SentryTrade` | `suspend`：容器与子容器生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore` 等）、进程/统计/cgroup 控制、网络与转发、文件归档与 `exec`；同步：瞬时状态/能力/诊断查询、信号、trace 会话与非阻塞 `SharedReadableChannel` 建链（完整方法见[原生绑定](native-bindings.md#入口与工种方法契约)） |
-| `SentryListener` | `SentryTrade` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
-| `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryTrade` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
-| `EngineControl` | App / 测试 → `EngineTrade` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
+| `SentryControl` | 父进程 / DevTools → `SentryRole` | `suspend`：容器与子容器生命周期（`initialize`/`start`/`pause`/`resume`/`checkpoint`/`restore` 等）、进程/统计/cgroup 控制、网络与转发、文件归档与 `exec`；同步：瞬时状态/能力/诊断查询、信号、trace 会话与非阻塞 `SharedReadableChannel` 建链（完整方法见[原生绑定](native-bindings.md#入口与角色方法契约)） |
+| `SentryListener` | `SentryRole` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
+| `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryRole` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
+| `EngineControl` | App / 测试 → `EngineRole` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
 | `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定，无 Java Stub：承载 `attach`（返回 `ExecutorReady` 与 `/proc/self/{fd,limits}` 只读 FD）、`createThread`、`filesUpdated` 以及 `oneway setProcessName` / `setProcessPriority`；详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
-| `DisplayControl` / `DisplaySessionListener` | App / 测试 ↔ `DisplayTrade` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
-| `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体工种 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
-| `BluetoothControl` | App / Sentry / 测试 → `BluetoothTrade` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（用户授予权限后即时刷新适配器状态） |
-| `TpmControl` | Sentry / 测试 → `TpmTrade` | 同步：`socketPath()`（返回 `<dataDir>/run/tpm/<hex16>/tpm`） |
+| `DisplayControl` / `DisplaySessionListener` | App / 测试 ↔ `DisplayRole` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`（基于 `BinderCallbackRegistry`）；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
+| `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体角色 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
+| `BluetoothControl` | App / Sentry / 测试 → `BluetoothRole` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（用户授予权限后即时刷新适配器状态） |
+| `TpmControl` | Sentry / 测试 → `TpmRole` | 同步：`socketPath()`（返回 `<dataDir>/run/tpm/<hex16>/tpm`） |
 | `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `framework/binder/discovery`（`BinderDiscovery`）无中心广播发现，详见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |
 
-`EmployeeControl` 只承载进程层公共动作，不接受 trade 字符串或通用命令；`EmployeeConnection` 携带业务 `IBinder`，再由 `TradeFactory.asClient` / `asBinder` 在工种边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
+`EmployeeControl` 只承载进程层公共动作，不接受 role 字符串或通用命令；`EmployeeConnection` 携带业务 `IBinder`，再由 `RoleFactory.asClient` / `asBinder` 在角色边界适配为专属 Kotlin 接口。OCI root/bind 由 Sentry 内 decorfs 直接挂载，不经过 Binder；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 
 ---
 
@@ -86,13 +86,13 @@ sequenceDiagram
 
 ## 去中心化跨进程服务发现（`framework/binder/discovery`）
 
-`framework/binder/discovery`（包 `com.github.asl.binder.discovery`）作为与 `runtime` 并列的独立子模块（避免向全仓工种依赖的纯 RPC `runtime` 引入 `framework/foundation/kotlin`），提供零 Manifest 组件、无中心 Broker、零 Hilt 依赖的同 UID 动态 `@BinderService` 端点发现：
+`framework/binder/discovery`（包 `com.github.asl.binder.discovery`）作为与 `runtime` 并列的独立子模块（避免向全仓角色依赖的纯 RPC `runtime` 引入 `framework/foundation/kotlin`），提供零 Manifest 组件、无中心 Broker、零 Hilt 依赖的同 UID 动态 `@BinderService` 端点发现：
 
 - **公开接口（`BinderDiscovery.get(context)`）**：提供 `publish(scope, service, impl, name = service.descriptor): AutoCloseable`、`await(service, name, timeout)` 与 `invoke(service, name, waitTimeout, callTimeout, block)`（消费端直接消费 KSP 生成的 `BinderServiceDescriptor<T>`，超时均采用 `kotlin.time.Duration`）。
 - **角色分离懒注册与零启动成本**：首次 `publish` 注册 `QUERY` 动态接收器，首次 `await`/`invoke` 注册 `PUBLISHED`/`UNPUBLISHED` 动态接收器，全部采用 `ContextCompat.registerReceiver(..., QueuedWork.handler, RECEIVER_NOT_EXPORTED)`（API 29–32 依赖 `androidx.core` 自动合并的 `${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 签名权限）；未参与发现的 `:employee*` 进程零注册、零唤醒。所有广播均携带显式 `package`、`FLAG_RECEIVER_FOREGROUND` 与嵌套 `Bundle`（纯原语 + `Bundle.putBinder`，零自定义 `Parcelable` 与 Split `ClassLoader` 风险）。
 - **单播查询与无阻塞因果栅栏**：缓存未命中时触发无父 `Job` 的单飞 `ACTION_QUERY`（1 条不调用 `abortBroadcast()` 的 `sendOrderedBroadcast`），携带每轮新建的内部同步 `@BinderService` 回调 `DiscoverySnapshotSink`。发布端在 `QueuedWork.handler` 短锁拍快照后通过 `goAsync()` 切至 `Dispatchers.IO` 调用 `DiscoverySnapshotSink.deliver(...)` 并于 `finally` 调 `pending.finish()`——既不阻塞共享 `QueuedWork.handler`（避免触发系统 `Activity.onStop()` 的主线程 `QueuedWork.waitToFinish()` ANR），又保证 AMS 触发 `resultReceiver` 前全部健康发布端快照已入表；栅栏另配 2 s 安全定时器防冻结进程拖死，且 `timeout > 0` 路径非阻塞触发查询直接等 `revision` 唤醒，不被冻结 peer 拖慢或击穿短超时。
 - **一致性与生命周期保障（`DiscoveryStore`）**：发布端经专用 `publishLock` 串行本地表与出站广播保证 FIFO，释放锁后再挂 `Job.invokeOnCompletion`；消费端按 `PeerId(pid, epoch)` 与单调序号维护同 peer 严格升序桶（应对 Activity 重建新 `onCreate` 先于旧 `onDestroy` 及乱序快照）、以 `queryId` 原子门禁与在途 `tombstones` 防止乱序快照复活僵尸端点（全部查询结束后清空，稳态内存 O(0)）、入桶仅验线协议 `descriptor`（零跨进程 IPC）并在调用协程做权威 `binder.interfaceDescriptor` 校验，远端条目统一挂接 `DeathHandle` 自动剔除并在死 peer 清空后回收状态。
-- **Android 14+ Cached App Freezer 边界**：若发布端进程退后台已被冻结而消费端才首次冷启动发 `QUERY`，系统 ModernBroadcastQueue 可能延迟投递上下文广播直至解冻（触发 2 s 栅栏超时）；需要后台无 FGS 保活常驻响应的能力仍应作为 `Trade` 经 `BossService` 托管。
+- **Android 14+ Cached App Freezer 边界**：若发布端进程退后台已被冻结而消费端才首次冷启动发 `QUERY`，系统 ModernBroadcastQueue 可能延迟投递上下文广播直至解冻（触发 2 s 栅栏超时）；需要后台无 FGS 保活常驻响应的能力仍应作为 `Role` 经 `BossService` 托管。
 
 ---
 
@@ -134,11 +134,11 @@ flowchart TB
 
 | 类型 | 关键字段与用途 |
 |---|---|
-| `EmployeeId` / `TradeKey` | 唯一进程出生 ID / 稳定工种标识（不依赖混淆类名） |
-| `EmployeeRequest` / `EmployeeLaunch` | `trade`、`arguments`（工种不可变值参数），`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
-| `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `tradeEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
+| `EmployeeId` / `RoleKey` | 唯一进程出生 ID / 稳定角色标识（不依赖混淆类名） |
+| `EmployeeRequest` / `EmployeeLaunch` | `role`、`arguments`（角色不可变值参数），`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
+| `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `roleEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
 | `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
-| 各工种出生参数 | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`）；`EngineTrade` / `AudioTrade` / `BluetoothTrade` / `CodecTrade` / `CameraTrade` 共用 `EmptyArgument`（`contracts/parcel/process`）；`DisplayTrade` 在 `runtime/display/kotlin/server` 内部持有 `DisplayArguments`（`containerId`、可选 `vulkanDriverPath`）；`TpmTrade` 在 `runtime/tpm/kotlin` 内部持有 `TpmArguments`（`containerId`、可选 `slotName`） |
-| 工种结果与状态类型 | `SentryState`（`contracts/parcel/hosted`：状态/`exitCode`/`pid`）；`DisplayState`（`contracts/parcel/display`：KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
+| 各角色出生参数 | `SentryArguments`（`contracts/parcel/hosted`：`containerId`、`specJson`、`rootfs`、可选 `bundlePath`）；`ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`）；`EngineRole` / `AudioRole` / `BluetoothRole` / `CodecRole` / `CameraRole` 共用 `EmptyArgument`（`contracts/parcel/process`）；`DisplayRole` 在 `runtime/display/kotlin/server` 内部持有 `DisplayArguments`（`containerId`、可选 `vulkanDriverPath`）；`TpmRole` 在 `runtime/tpm/kotlin` 内部持有 `TpmArguments`（`containerId`、可选 `slotName`） |
+| 角色结果与状态类型 | `SentryState`（`contracts/parcel/hosted`：状态/`exitCode`/`pid`）；`DisplayState`（`contracts/parcel/display`：KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap` / `ExecutorReady` / `ProcessList` / `ExecutorUsageSnapshot` 均为 `contracts/proto/` 单源 PB bytes |
 
-`Trade` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。
+`Role` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

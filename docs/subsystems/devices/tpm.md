@@ -8,7 +8,7 @@
 
 ## 整体架构
 
-由于 `libtpms` 使用进程级全局 C 状态，每个启用 TPM 的容器由 `SentryTrade` 通过 Boss 派生一个独立的 `tpm:<containerId>` Employee（`TpmTrade`），与 `display:<containerId>` 采用完全一致的父子生命周期与级联回收模型：
+由于 `libtpms` 使用进程级全局 C 状态，每个启用 TPM 的容器由 `SentryRole` 通过 Boss 派生一个独立的 `tpm:<containerId>` Employee（`TpmRole`），与 `display:<containerId>` 采用完全一致的父子生命周期与级联回收模型：
 
 ```mermaid
 flowchart LR
@@ -40,7 +40,7 @@ flowchart LR
 |---|---|---|
 | `dev.asl.tpm` | `"true"` / `"false"`（缺省关闭） | 为当前独立容器派生 `tpm:<containerId>` Employee，并在容器内暴露 `/dev/tpm0`、`/dev/tpmrm0`、sysfs 与 udev 条目。未知值直接报错；共享网络子容器不支持启用；未安装可选 `split_tpm` Split APK 时直接返回 `FeatureNotInstalledException` |
 | `dev.asl.tpm.name` | 1～64 字节 `[A-Za-z0-9._-]`（禁止 `.`、`..`） | 可选，要求 `dev.asl.tpm=true`。绑定具名持久化 vTPM 槽位（`tpm/n/<hex32>/`），跨 `docker rm` 保留，供重建容器复用同一 TPM 身份；不设置时使用匿名容器槽位（`tpm/c/<hex32>/`） |
-| `dev.asl.tpm.socket` | 宿主机绝对路径 | 内部注解，由 `EngineTrade` 在 `sentrySpec` 中自动填充为 `<dataDir>/run/tpm/<hex16>/tpm`，供 Sentry 连接 |
+| `dev.asl.tpm.socket` | 宿主机绝对路径 | 内部注解，由 `EngineRole` 在 `sentrySpec` 中自动填充为 `<dataDir>/run/tpm/<hex16>/tpm`，供 Sentry 连接 |
 
 ```sh
 # 匿名按容器绑定 vTPM（随 docker rm 销毁）
@@ -77,9 +77,9 @@ Android 自动备份与设备迁移规则（`backup_rules.xml` / `data_extractio
 
 vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-running` 与同一镜像的多次恢复：
 
-1. **保存（`PrepareCheckpoint`）**：在 `Kernel.Pause()` 与 `ReceiveTaskStates()` 之后、所有 guest 任务静止的窗口内，Sentry 调用 `dev.asl.Tpm1.Snapshot`。`TpmTrade` 调用 `libtpms` 的 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT` + `VOLATILE` + `SAVE_STATE`，纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动），打包带版本与 CRC 的内部快照帧后以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文，直接作为 D-Bus 字节数组（`ay`）回传给 Sentry。
+1. **保存（`PrepareCheckpoint`）**：在 `Kernel.Pause()` 与 `ReceiveTaskStates()` 之后、所有 guest 任务静止的窗口内，Sentry 调用 `dev.asl.Tpm1.Snapshot`。`TpmRole` 调用 `libtpms` 的 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT` + `VOLATILE` + `SAVE_STATE`，纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动），打包带版本与 CRC 的内部快照帧后以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文，直接作为 D-Bus 字节数组（`ay`）回传给 Sentry。
 2. **单文件原子提交**：密文暂存于 `vtpm.Device.savedSnapshot`（`+stateify savable`），随 `Kernel.SaveTo` 一并写入 `checkpoint.img`（含所有已打开 `/dev/tpm0`、`/dev/tpmrm0` FD 的未读响应尾与 RM 句柄表），提交后立即清空内存副本。
-3. **恢复（`afterLoad`）**：恢复目标容器须声明 `dev.asl.tpm=true`（允许匿名或具名目标槽位）。`Kernel.LoadFrom` 触发 `vtpm.Device.afterLoad`，重连目标 `TpmTrade` 套接字并经 `dev.asl.Tpm1.Restore` 传入密文字节数组（`ay`）；`TpmTrade` 先验签解密并校验快照帧，再热替换 `libtpms` 状态（按 `TPMLIB_SetState` 预装后 `TPMLIB_MainInit`，不额外发送 `TPM2_Startup` 以完整保留 PCR、会话与瞬态对象），并立刻将最新 `permall` 用目标容器的 KeyStore 密钥落盘。验签失败时直接报错并保持目标原有磁盘状态不受破坏。
+3. **恢复（`afterLoad`）**：恢复目标容器须声明 `dev.asl.tpm=true`（允许匿名或具名目标槽位）。`Kernel.LoadFrom` 触发 `vtpm.Device.afterLoad`，重连目标 `TpmRole` 套接字并经 `dev.asl.Tpm1.Restore` 传入密文字节数组（`ay`）；`TpmRole` 先验签解密并校验快照帧，再热替换 `libtpms` 状态（按 `TPMLIB_SetState` 预装后 `TPMLIB_MainInit`，不额外发送 `TPM2_Startup` 以完整保留 PCR、会话与瞬态对象），并立刻将最新 `permall` 用目标容器的 KeyStore 密钥落盘。验签失败时直接报错并保持目标原有磁盘状态不受破坏。
 
 ## 契约边界与实现位置
 
@@ -88,8 +88,8 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 | `framework/foundation/kotlin`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 共同复用 |
 | `bindings/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）以及 `bindgen` 安全封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座（经 `//bazel/rules:dbus_go.bzl` 自动生成 Go 客户端） |
-| `runtime/core/kotlin:driver_api` | 宿主容器驱动 SPI（`ContainerDriver`、`DriverPlan`、`FeatureNotInstalledException`），供 `SentryTrade` 与 `EngineContainerHost` 零硬编码调用 |
-| `runtime/tpm/rust`、`runtime/tpm/kotlin`（`split_tpm`） | `libasl.tpm.so`（Rust 会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmArguments`、`TpmTrade`、`EncryptedTpmStateStore` 与 `TpmDriver`（实现 `ContainerDriver` SPI 与 `onContainerRemoved` 销毁清理） |
+| `runtime/core/kotlin:driver_api` | 宿主容器驱动 SPI（`ContainerDriver`、`DriverPlan`、`FeatureNotInstalledException`），供 `SentryRole` 与 `EngineContainerHost` 零硬编码调用 |
+| `runtime/tpm/rust`、`runtime/tpm/kotlin`（`split_tpm`） | `libasl.tpm.so`（Rust 会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmArguments`、`TpmRole`、`EncryptedTpmStateStore` 与 `TpmDriver`（实现 `ContainerDriver` SPI 与 `onContainerRemoved` 销毁清理） |
 | `runtime/core/go/sentry/pkg/sentry/extensions/vtpm` | Sentry `/dev/tpm0`、`/dev/tpmrm0`、sysfs、`+stateify savable` 与热快照收发 |
 | `runtime/engine/go` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 事件清理转发 |
 

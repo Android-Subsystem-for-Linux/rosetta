@@ -3,13 +3,13 @@ package com.github.asl.sys.engine
 import android.os.IBinder
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
-import com.github.asl.process.Trade
-import com.github.asl.process.TradeFactory
-import com.github.asl.process.TradeLaunchPolicy
-import com.github.asl.sys.core.SentryTrade
+import com.github.asl.process.Role
+import com.github.asl.process.RoleFactory
+import com.github.asl.process.RoleLaunchPolicy
+import com.github.asl.sys.core.SentryRole
 import com.github.asl.sys.engine.gobind.engine.Daemon
 import com.github.asl.sys.engine.gobind.engine.start
 import com.google.auto.service.AutoService
@@ -27,27 +27,27 @@ import kotlinx.coroutines.withContext
  * containerd task is a Sentry child of this Employee, so the containers stop with the engine, as
  * a daemon restart without live-restore stops them.
  */
-class EngineTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    Trade<EmptyArgument, EngineControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    Role<EmptyArgument, EngineControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<EmptyArgument, EngineControl> {
-        override val key = TradeKey("engine")
+    class Factory : RoleFactory<EmptyArgument, EngineControl> {
+        override val key = RoleKey("engine")
         override val argumentsType = EmptyArgument::class.java
         override val argumentsSerializer = EmptyArgument.serializer()
-        override val launchPolicy = TradeLaunchPolicy.Persistent(EmptyArgument)
+        override val launchPolicy = RoleLaunchPolicy.Persistent(EmptyArgument)
 
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
-            EngineTrade(arguments, environment)
+            EngineRole(arguments, environment)
 
         override fun asBinder(endpoint: EngineControl, scope: CoroutineScope): IBinder =
             EngineControlBinder.asBinder(endpoint, scope)
     }
 
-    private val sentryTrade = environment.trades.get(SentryTrade.Factory::class.java).key
+    private val sentryRole = environment.roles.get(SentryRole.Factory::class.java).key
     private val daemonReady = CompletableDeferred<Daemon>()
     private val containers =
-        EngineContainerHost(applicationContext, sentryTrade, daemonReady, scope)
+        EngineContainerHost(applicationContext, sentryRole, daemonReady, scope)
     private val lifecycleMutex = Mutex()
     private var stopped = false
 

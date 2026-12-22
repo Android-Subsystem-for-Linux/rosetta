@@ -1,6 +1,6 @@
 package com.github.asl.process.di
 
-import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.RoleFactoryRegistry
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
@@ -9,5 +9,5 @@ import dagger.hilt.components.SingletonComponent
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface EmployeeEntryPoint {
-    fun tradeFactoryRegistry(): TradeFactoryRegistry
+    fun roleFactoryRegistry(): RoleFactoryRegistry
 }

@@ -3,7 +3,7 @@
 //! Serves Sentry `AF_BLUETOOTH` clients over P2P D-Bus (`dev.asl.Bluetooth1` on
 //! `<dataDir>/run/bluetooth/bt.sock`) with `SCM_RIGHTS` `SOCK_SEQPACKET` data channels,
 //! BlueZ 5.88 LGPL-2.1+ shared ATT/GATT (`libbluez_shared.so`), MGMT 1.19, read-only SDP,
-//! and BLE AD parsing, calling directly into Kotlin `BluetoothTrade` via UniFFI 0.33
+//! and BLE AD parsing, calling directly into Kotlin `BluetoothRole` via UniFFI 0.33
 //! `BluetoothHost` async trait.
 
 pub mod ble_ad;
@@ -199,7 +199,7 @@ mod android_api {
         }
 
         /// Stops the P2P D-Bus server, reactor, and explicitly drops `Arc<dyn BluetoothHost>`
-        /// so Kotlin <-> Rust references do not leak across Trade lifecycles.
+        /// so Kotlin <-> Rust references do not leak across Role lifecycles.
         pub async fn shutdown(&self) {
             let srv = write_unpoison(&self.server).take();
             if let Some(srv) = srv {

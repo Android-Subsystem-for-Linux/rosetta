@@ -12,14 +12,14 @@ import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.EmployeeControlBinder
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.ExecSessionControlBinder
 import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.ExecutorTrade
+import com.github.asl.sys.core.ExecutorRole
 import com.github.asl.sys.display.DisplaySessionListener
 import com.github.asl.sys.display.DisplaySessionListenerBinder
 import com.github.asl.sys.engine.EngineControl
@@ -60,7 +60,7 @@ class BinderRpcTest {
         try {
             val employeeInfo = EmployeeInfo(
                 id = EmployeeId("employee-codec-1"),
-                trade = TradeKey("executor"),
+                role = RoleKey("executor"),
                 state = ProcessState.READY,
                 name = "codec-test",
                 component = null,
@@ -209,13 +209,13 @@ class BinderRpcTest {
 
             val name = "async-exec-${UUID.randomUUID()}"
             val spawned = boss.spawn(
-                EmployeeRequest(ExecutorTrade.Factory().key, ExecutorArguments(2), name),
+                EmployeeRequest(ExecutorRole.Factory().key, ExecutorArguments(2), name),
             )
             try {
                 val duplicate = runCatching {
                     boss.spawn(
                         EmployeeRequest(
-                            ExecutorTrade.Factory().key,
+                            ExecutorRole.Factory().key,
                             ExecutorArguments(2),
                             name,
                         ),

@@ -1,10 +1,10 @@
 package com.github.asl.sys.tpm
 
 import android.os.IBinder
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.Trade
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.Role
+import com.github.asl.process.RoleFactory
 import com.google.auto.service.AutoService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -18,17 +18,17 @@ import kotlinx.coroutines.ensureActive
  * Each container runs in its own isolated Employee process because `libtpms` holds TPM 2.0 state
  * in process-global C statics.
  */
-class TpmTrade(arguments: TpmArguments, environment: EmployeeEnvironment) :
-    Trade<TpmArguments, TpmControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class TpmRole(arguments: TpmArguments, environment: EmployeeEnvironment) :
+    Role<TpmArguments, TpmControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<TpmArguments, TpmControl> {
+    class Factory : RoleFactory<TpmArguments, TpmControl> {
         override val key = KEY
         override val argumentsType = TpmArguments::class.java
         override val argumentsSerializer = TpmArguments.serializer()
 
         override fun create(arguments: TpmArguments, environment: EmployeeEnvironment) =
-            TpmTrade(arguments, environment)
+            TpmRole(arguments, environment)
 
         override fun asBinder(endpoint: TpmControl, scope: CoroutineScope): IBinder =
             TpmControlBinder.asBinder(endpoint)
@@ -41,7 +41,7 @@ class TpmTrade(arguments: TpmArguments, environment: EmployeeEnvironment) :
 
     @Volatile private var nativeSession: NativeTpmSession? = null
 
-    // Keeps the container's TPM employee alive across Boss restarts while SentryTrade owns it.
+    // Keeps the container's TPM employee alive across Boss restarts while SentryRole owns it.
     override val retainSelf: Boolean = true
 
     override val endpoint: TpmControl = object : TpmControl {
@@ -76,6 +76,6 @@ class TpmTrade(arguments: TpmArguments, environment: EmployeeEnvironment) :
     }
 
     companion object {
-        val KEY = TradeKey("tpm")
+        val KEY = RoleKey("tpm")
     }
 }

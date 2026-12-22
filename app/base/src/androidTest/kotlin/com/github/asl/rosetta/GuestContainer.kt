@@ -10,7 +10,7 @@ import com.github.asl.process.EmployeeTree
 import com.github.asl.sys.core.ExecSessionControl
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryTrade
+import com.github.asl.sys.core.SentryRole
 import kotlin.time.Duration
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -58,12 +58,12 @@ internal class GuestContainer private constructor(
     }
 
     companion object {
-        private val SENTRY_TRADE = SentryTrade.Factory().key
+        private val SENTRY_ROLE = SentryRole.Factory().key
 
         suspend fun create(boss: Boss, id: String, specJson: String): GuestContainer = create(
             id = id,
             spawn = {
-                boss.spawn(EmployeeRequest(SENTRY_TRADE, SentryArguments(id, specJson), id))
+                boss.spawn(EmployeeRequest(SENTRY_ROLE, SentryArguments(id, specJson), id))
             },
             stop = boss::stopEmployee,
         )
@@ -73,7 +73,7 @@ internal class GuestContainer private constructor(
                 id = id,
                 spawn = {
                     tree.spawn(
-                        EmployeeRequest(SENTRY_TRADE, SentryArguments(id, specJson), id),
+                        EmployeeRequest(SENTRY_ROLE, SentryArguments(id, specJson), id),
                         null,
                     )
                 },
@@ -82,7 +82,7 @@ internal class GuestContainer private constructor(
 
         suspend fun createUninitialized(boss: Boss, id: String, specJson: String): GuestContainer {
             val spawned = boss.spawn(
-                EmployeeRequest(SENTRY_TRADE, SentryArguments(id, specJson), id),
+                EmployeeRequest(SENTRY_ROLE, SentryArguments(id, specJson), id),
             )
             return GuestContainer(
                 id = id,
@@ -115,7 +115,7 @@ internal class GuestContainer private constructor(
 
         /** The names of the runsc-style containers, live or dead. */
         suspend fun names(boss: Boss): List<String> = boss.listEmployees()
-            .filter { it.trade == SENTRY_TRADE && it.parent == null }
+            .filter { it.role == SENTRY_ROLE && it.parent == null }
             .mapNotNull { it.name }
     }
 }

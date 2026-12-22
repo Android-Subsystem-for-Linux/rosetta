@@ -49,13 +49,13 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 	var ensureBluetooth bluetooth.EnsureHostFunc
 	if runtimeOpts.EnsureSingleton != nil {
 		ensureCodec = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCodec)
+			return runtimeOpts.EnsureSingleton(ctx, SingletonCodecRole)
 		}
 		ensureCamera = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeCamera)
+			return runtimeOpts.EnsureSingleton(ctx, SingletonCameraRole)
 		}
 		ensureBluetooth = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonTradeBluetooth)
+			return runtimeOpts.EnsureSingleton(ctx, SingletonBluetoothRole)
 		}
 	}
 

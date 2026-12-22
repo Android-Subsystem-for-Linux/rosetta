@@ -10,7 +10,7 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.ContainerDriverRegistry
@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(
     private val applicationContext: Context,
-    private val sentryTrade: TradeKey,
+    private val sentryRole: RoleKey,
     private val daemonReady: Deferred<Daemon>,
     private val scope: CoroutineScope,
 ) : Host {
@@ -89,7 +89,7 @@ internal class EngineContainerHost(
             )
         }
         val arguments = SentryArguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
-        val spawned = requireHost().spawn(EmployeeRequest(sentryTrade, arguments))
+        val spawned = requireHost().spawn(EmployeeRequest(sentryRole, arguments))
         val sandbox = Sandbox(containerID, spawned)
         var created = false
         try {

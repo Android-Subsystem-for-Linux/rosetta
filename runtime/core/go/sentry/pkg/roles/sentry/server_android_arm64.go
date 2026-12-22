@@ -1,7 +1,7 @@
 //go:build android && arm64
 
 // Package sentry 在 Sentry PID 内装配容器唯一的 gVisor 内核。
-// 工种对象由 Kotlin 的 SentryControl 经 gobind 驱动;地址空间所需的
+// 角色对象由 Kotlin 的 SentryControl 经 gobind 驱动;地址空间所需的
 // executor 经本 Employee 的 EmployeeHost 向 Boss 申请。
 package sentry
 

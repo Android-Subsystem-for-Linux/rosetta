@@ -48,7 +48,7 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 没有 `/dev/video32` / `/dev/video33` 或 VA-API 不可用 | 确认容器带有 `--label dev.asl.codec=true`（或 `dev.asl.display=true` 且未设置 `dev.asl.codec=false`）。`CodecTrade` 仅在宿主存在真实硬件编解码器时暴露节点（拒绝软件 `c2.android.*` / `OMX.google.*`），无硬件编解码器时静默不暴露且容器正常启动；独立无头 `dev.asl.codec=true` 无 DRM 节点，不注入 `LIBVA_*` 环境变量（需用 V4L2 M2M，如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
+| 没有 `/dev/video32` / `/dev/video33` 或 VA-API 不可用 | 确认容器带有 `--label dev.asl.codec=true`（或 `dev.asl.display=true` 且未设置 `dev.asl.codec=false`）。`CodecRole` 仅在宿主存在真实硬件编解码器时暴露节点（拒绝软件 `c2.android.*` / `OMX.google.*`），无硬件编解码器时静默不暴露且容器正常启动；独立无头 `dev.asl.codec=true` 无 DRM 节点，不注入 `LIBVA_*` 环境变量（需用 V4L2 M2M，如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
 | 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带有 `--label dev.asl.camera=true`。列举设备（`v4l2-ctl --list-devices`）零开镜不需要权限；但实际 `STREAMON` 需要已授予 Android `CAMERA` 权限，且在 Android 11+ 后台启动 `camera` FGS 受系统限制时也会返回 `-EACCES`，请先打开 App 主界面或授予相机权限，见[摄像头子系统](../subsystems/media/camera.md) |
 | `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 的队列走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需要 CPU 读像素请走 `MMAP` 或非 `NV12` 格式 |
 
@@ -56,8 +56,8 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器内播放无声 | 确认容器创建时带有 `--label dev.asl.audio=true`，且容器内环境变量 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioTrade` 启动错误 |
-| 播放被系统静音或切后台后中断 | `AudioTrade` 全局持有一份 Android 音频焦点：来电、导航播报或其他媒体应用抢占焦点时，焦点状态机会按 Android 音频焦点回调暂停/降低输出并在焦点归还后恢复；若系统拒绝焦点（logcat 出现 `Android denied audio focus`），关闭占用焦点的其他应用后重试，见[音频子系统](../subsystems/media/audio.md) |
+| 容器内播放无声 | 确认容器创建时带有 `--label dev.asl.audio=true`，且容器内环境变量 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioRole` 启动错误 |
+| 播放被系统静音或切后台后中断 | `AudioRole` 全局持有一份 Android 音频焦点：来电、导航播报或其他媒体应用抢占焦点时，焦点状态机会按 Android 音频焦点回调暂停/降低输出并在焦点归还后恢复；若系统拒绝焦点（logcat 出现 `Android denied audio focus`），关闭占用焦点的其他应用后重试，见[音频子系统](../subsystems/media/audio.md) |
 | 录音（`parec`/`arecord`）立刻返回 `Access denied` 或流被断开 | 确认已授予 App `RECORD_AUDIO` 权限（`asl_input` 实时检查权限，不缓存旧态；`asl_output.monitor` 环回不受影响）。在 Android 11+ 冷后台尝试启动录音若被系统拒绝 `microphone` FGS 租约，也会立即断开客体采集流，需先让 App 进入前台 |
 
 ## 蓝牙与虚拟 TPM

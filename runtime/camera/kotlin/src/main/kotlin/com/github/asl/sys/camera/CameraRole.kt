@@ -4,11 +4,11 @@ import android.content.Context
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.ManagedSessionTrade
-import com.github.asl.process.SingletonTradeFactory
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.SingletonRoleFactory
+import com.github.asl.process.RoleFactory
 import com.google.auto.service.AutoService
 import java.io.File
 import kotlin.time.Duration.Companion.seconds
@@ -22,13 +22,13 @@ import kotlinx.coroutines.withContext
  * read-only `CameraManager` metadata and never initializes CameraX or opens Android camera hardware
  * until a client invokes `VIDIOC_STREAMON`.
  */
-class CameraTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    ManagedSessionTrade<EmptyArgument, CameraControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class CameraRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    ManagedSessionRole<EmptyArgument, CameraControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : SingletonTradeFactory<CameraControl>(KEY, IDLE_TIMEOUT) {
+    class Factory : SingletonRoleFactory<CameraControl>(KEY, IDLE_TIMEOUT) {
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
-            CameraTrade(arguments, environment)
+            CameraRole(arguments, environment)
 
         override fun asBinder(endpoint: CameraControl, scope: CoroutineScope): IBinder =
             CameraControlBinder.asBinder(endpoint, scope)
@@ -61,7 +61,7 @@ class CameraTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
     companion object {
         internal const val TAG = "AslCamera"
-        val KEY = TradeKey("camera")
+        val KEY = RoleKey("camera")
         private val IDLE_TIMEOUT = 60.seconds
 
         @JvmStatic

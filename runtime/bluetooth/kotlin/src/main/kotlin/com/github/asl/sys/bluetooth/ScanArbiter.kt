@@ -181,7 +181,7 @@ internal class ScanArbiter(
         val stopped = ArrayList<Pair<String, Int>>()
         synchronized(lock) {
             if (generation != leScanGeneration || !leScanActive) return
-            Log.w(BluetoothTrade.TAG, "BLE scan failed asynchronously errorCode=$errorCode")
+            Log.w(BluetoothRole.TAG, "BLE scan failed asynchronously errorCode=$errorCode")
             leScanActive = false
             val it = leases.entries.iterator()
             while (it.hasNext()) {
@@ -276,7 +276,7 @@ internal class ScanArbiter(
                     synchronized(cbLock) {
                         if (callback === this) callback = null
                     }
-                    Log.w(BluetoothTrade.TAG, "BLE scan failed with errorCode=$errorCode")
+                    Log.w(BluetoothRole.TAG, "BLE scan failed with errorCode=$errorCode")
                     onFailed(errorCode)
                 }
             }
@@ -293,7 +293,7 @@ internal class ScanArbiter(
                 synchronized(cbLock) {
                     if (callback === cb) callback = null
                 }
-                Log.w(BluetoothTrade.TAG, "BLE scan denied by Android", error)
+                Log.w(BluetoothRole.TAG, "BLE scan denied by Android", error)
                 false
             }
         }

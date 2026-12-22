@@ -315,7 +315,7 @@ internal class AdapterMonitor(
                 if (clazz.isInstance(item)) {
                     clazz.cast(item)
                 } else {
-                    Log.w(BluetoothTrade.TAG, "Ignoring unexpected parcelable $item for $key")
+                    Log.w(BluetoothRole.TAG, "Ignoring unexpected parcelable $item for $key")
                     null
                 }
             }

@@ -7,7 +7,7 @@ import android.os.Parcel
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import java.io.FileDescriptor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -52,7 +52,7 @@ class EmployeeHostBridgeTest {
 
         override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee = error("unused")
 
-        override suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee = error("unused")
+        override suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee = error("unused")
 
         override suspend fun stop(child: EmployeeId) = Unit
 

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [图形与桌面渲染实测](graphics-and-desktop.md) · [性能测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
-**真机实测表明：按需拉起后的 `AudioTrade` 在空闲态仅占 13.6 MiB PSS 与 0 条活跃音轨；播放自动启用 `shared memfd` SHM 与 AAudio MMAP Exclusive 直通，多流并发下较纯 socket 降低总 CPU 2.23×。**
+**真机实测表明：按需拉起后的 `AudioRole` 在空闲态仅占 13.6 MiB PSS 与 0 条活跃音轨；播放自动启用 `shared memfd` SHM 与 AAudio MMAP Exclusive 直通，多流并发下较纯 socket 降低总 CPU 2.23×。**
 
 核心指标：
 
@@ -45,7 +45,7 @@
 
 ### 空闲态 CPU 与 memfd 断连回收
 
-| 状态 | `AudioTrade` CPU% | 总 PSS / Native | 线程 / FD | 进程内 PA `memfd` 映射 | AudioFlinger 音轨 |
+| 状态 | `AudioRole` CPU% | 总 PSS / Native | 线程 / FD | 进程内 PA `memfd` 映射 | AudioFlinger 音轨 |
 | --- | ---: | ---: | ---: | --- | --- |
 | 启动后空闲（无播放流） | **0.00%**（0 tick / 6 s） | **35.3** / 4.9 MiB | 27 / 104 | 1 个（`core->mempool`） | **0 条**（Oboe 流关闭） |
 | 4 路并发播放结束后回落空闲（≤ 500 ms 尾帧排空后） | **0.00%**（0 tick / 6 s） | **33.6** / 4.0 MiB | 28 / 104 | 1 个（全部客体 memfd 已解除映射并释放） | **0 条**（自动关闭并放弃焦点） |
@@ -54,7 +54,7 @@
 
 ### 活跃播放 CPU、内存与 `memfd + srbchannel` 对比
 
-| 负载场景（48 kHz 立体声） | 传输路径 | `AudioTrade` CPU%（关键线程） | `Sentry` CPU% | 客体 `pacat` CPU% | 合计（不含 `audioserver`） | `AudioTrade` PSS / Native | FD / 欠载 |
+| 负载场景（48 kHz 立体声） | 传输路径 | `AudioRole` CPU%（关键线程） | `Sentry` CPU% | 客体 `pacat` CPU% | 合计（不含 `audioserver`） | `AudioRole` PSS / Native | FD / 欠载 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 流 `f32le`，默认缓冲（2000 ms，384 KB/s） | **`memfd + srbchannel`** | **18.9%** | **53.5%** | **13.0%** | **85.4%** | **34.5** / 4.2 MiB | 108 / **0** |
 | 1 流 `f32le`，默认缓冲（2000 ms，384 KB/s） | 纯 socket（`noshm`） | 18.2% | 59.7% | 13.6% | 91.5% | 35.4 / — MiB | 106 / **0** |
@@ -69,9 +69,9 @@
 ## 3. 开销归因与行为特征
 
 1. **AAudio MMAP Exclusive + 动态延迟与无锁 Rewind**：绕过 AudioFlinger Mixer 直通硬件 MMAP DMA 并取消固定 20 ms sink 下限后，低延迟流由 `burst` 驱动相位锁定（`YAL-AL10` 5 ms burst 下最小水线 10 ms，48 kHz/192 帧设备下 8 ms）；长缓冲流保留 64 ms 批量渲染以减少唤醒，同时通过单 `AtomicU64(written, read_end)` + `read_done` 无锁 SPSC Ring 回退在突发短流、音量/静音、Seek 与 Duck 切换时立即释放未提交给硬件的队列。
-2. **多流高吞吐下 `memfd + srbchannel` 收益显著（2.23× 总 CPU 降幅）**：4 路并发低延迟（1.54 MB/s）时，传统 `AF_UNIX` 套接字把全部 PCM 字节逐次穿越 Sentry `decorfs` 与内核缓冲区拷贝，导致 Sentry 飙升至 **103.9%**、4 路 `pacat` 占 **62.3%**、`AudioTrade` 占 **21.4%**。启用 `memfd` SHM + `srbchannel` 后，PCM 载荷直接落在共享内存池中零拷贝传递，Sentry 骤降 **-56.8%**（**44.9%**）、`pacat` 骤降 **-61.5%**（**24.0%**）、`AudioTrade` 降低 **-29.0%**（**15.2%**），而 4 路并发仅额外增加 **+1.2 MiB PSS** 与每客户端 +2 个 `srbchannel` `eventfd`（109 → 117 FD）。
+2. **多流高吞吐下 `memfd + srbchannel` 收益显著（2.23× 总 CPU 降幅）**：4 路并发低延迟（1.54 MB/s）时，传统 `AF_UNIX` 套接字把全部 PCM 字节逐次穿越 Sentry `decorfs` 与内核缓冲区拷贝，导致 Sentry 飙升至 **103.9%**、4 路 `pacat` 占 **62.3%**、`AudioRole` 占 **21.4%**。启用 `memfd` SHM + `srbchannel` 后，PCM 载荷直接落在共享内存池中零拷贝传递，Sentry 骤降 **-56.8%**（**44.9%**）、`pacat` 骤降 **-61.5%**（**24.0%**）、`AudioRole` 降低 **-29.0%**（**15.2%**），而 4 路并发仅额外增加 **+1.2 MiB PSS** 与每客户端 +2 个 `srbchannel` `eventfd`（109 → 117 FD）。
 3. **单流轻载下 Sentry 成本由执行平台轮询自旋主导（`867d03a8` 基线）**：同会话 6 秒 `/proc/<pid>/io` 采样证实，单流 `40 ms` 开启 `memfd + srbchannel` 后写系统调用 `syscw` 已减少 **45%**（`4,484 → 2,466`），但 Sentry CPU 仅从 **69.9% 降至 64.5%**（-7.7%），因为该 `867d03a8` 历史基线尚处于旧 `systrap` 阶段、低频唤醒时多核空闲自旋占主导（现行 [`platform/asl`](../subsystems/kernel/asl-platform.md) 已改为 `40–160 µs` 自适应轮询）；进入多流持续并发后真实传输成本超越自旋底噪，零拷贝优势全面显现。
-4. **格式转换与多流混音近乎免费**：`s16le` 与 `f32le` 占用几乎一致（84.8% vs 85.4%），从 1 路扩展到 4 路并发时 `AudioTrade` 保持在 **15.2%–21.5%**、全程零欠载。
+4. **格式转换与多流混音近乎免费**：`s16le` 与 `f32le` 占用几乎一致（84.8% vs 85.4%），从 1 路扩展到 4 路并发时 `AudioRole` 保持在 **15.2%–21.5%**、全程零欠载。
 
 ---
 
@@ -79,6 +79,6 @@
 
 | 未覆盖项 | 当前边界 |
 | --- | --- |
-| Release APK 逐线程 CPU% 与同机 Shared/Exclusive 延迟 A/B | `YAL-AL10` Release APK 已完成 MMAP Exclusive 延迟、Rewind 与空闲 PSS 实测；同机 Shared vs Exclusive 延迟与 `AudioTrade`/`Sentry`/`audioserver` 逐线程 CPU% 对比尚未补采 |
+| Release APK 逐线程 CPU% 与同机 Shared/Exclusive 延迟 A/B | `YAL-AL10` Release APK 已完成 MMAP Exclusive 延迟、Rewind 与空闲 PSS 实测；同机 Shared vs Exclusive 延迟与 `AudioRole`/`Sentry`/`audioserver` 逐线程 CPU% 对比尚未补采 |
 | 蓝牙 / USB DAC、声学延迟与麦克风采集（`asl_input`） | 实测仅覆盖本机扬声器输出通路与软件/AudioFlinger 报告延迟；蓝牙 A2DP/LE Audio 抖动、仅支持 `I16` MMAP 硬件探测分支以及 `asl_input` 麦克风采集端到端延迟与录音 FGS 租约闭环尚未真机补采 |
 | Guest PipeWire / ALSA 插件路径 | 实测使用原生 `libpulse`（`pacat`）；经 Guest PipeWire `pulse-tunnel` 或 ALSA `libasound2-plugins` 额外增加的一跳客体开销未单独量化 |

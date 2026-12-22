@@ -87,7 +87,7 @@ type openRespData struct {
 }
 
 // Stack maintains one P2P D-Bus connection (dev.asl.Bluetooth1) per container
-// kernel against host BluetoothTrade and receives data-plane SOCK_SEQPACKET FDs
+// kernel against host BluetoothRole and receives data-plane SOCK_SEQPACKET FDs
 // via SCM_RIGHTS.
 type Stack struct {
 	kernel     *kernel.Kernel
@@ -108,7 +108,7 @@ type Stack struct {
 	earlyIncoming map[uint64][]pendingBTConn
 }
 
-// NewStack constructs a Bluetooth stack connected to socketPath (host BluetoothTrade).
+// NewStack constructs a Bluetooth stack connected to socketPath (host BluetoothRole).
 func NewStack(k *kernel.Kernel, socketPath string, ensureHost EnsureHostFunc) (*Stack, error) {
 	if socketPath == "" {
 		return nil, fmt.Errorf("bluetooth: host socket path is required")

@@ -1,4 +1,4 @@
-//! Standalone Android host hardware video codec service (`CodecTrade`, `libasl.codec.so`).
+//! Standalone Android host hardware video codec service (`CodecRole`, `libasl.codec.so`).
 //!
 //! Serves Sentry's `/dev/video32` (V4L2 M2M stateful decoder) and `/dev/video33` (V4L2 M2M
 //! hardware encoder) over `<dataDir>/run/codec/video` (P2P D-Bus `dev.asl.Codec1`), sharing a

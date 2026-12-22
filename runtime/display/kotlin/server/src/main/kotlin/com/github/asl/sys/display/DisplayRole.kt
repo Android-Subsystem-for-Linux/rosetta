@@ -10,10 +10,10 @@ import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.parcel.display.DisplayState
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.Trade
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.Role
+import com.github.asl.process.RoleFactory
 import com.google.auto.service.AutoService
 import java.io.File
 import java.io.IOException
@@ -40,18 +40,18 @@ import kotlinx.coroutines.withContext
  * bridge (`<dir>/s/agent`), and AChoreographer VSYNC presentation inside an isolated Employee
  * process.
  */
-class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment) :
-    Trade<DisplayArguments, DisplayControl>(arguments, environment) {
+class DisplayRole(arguments: DisplayArguments, environment: EmployeeEnvironment) :
+    Role<DisplayArguments, DisplayControl>(arguments, environment) {
 
-    @AutoService(TradeFactory::class)
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<DisplayArguments, DisplayControl> {
+    class Factory : RoleFactory<DisplayArguments, DisplayControl> {
         override val key = KEY
         override val argumentsType = DisplayArguments::class.java
         override val argumentsSerializer = DisplayArguments.serializer()
 
         override fun create(arguments: DisplayArguments, environment: EmployeeEnvironment) =
-            DisplayTrade(arguments, environment)
+            DisplayRole(arguments, environment)
 
         override fun asBinder(endpoint: DisplayControl, scope: CoroutineScope): IBinder =
             DisplayControlBinder.asBinder(endpoint, scope)
@@ -75,7 +75,7 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
     private var surfaceGeneration: Long = -1L
     private var detachedWatermark: Long = -1L
 
-    // Keeps the container's display employee alive across Boss restarts while SentryTrade owns it.
+    // Keeps the container's display employee alive across Boss restarts while SentryRole owns it.
     override val retainSelf: Boolean = true
 
     override val endpoint: DisplayControl = object : DisplayControl {
@@ -399,6 +399,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
         internal const val TAG = "AslDisplay"
         private const val HOOK_LIB_ABI = "arm64-v8a"
         private const val HOOK_LIB_NAME = "libmain_hook.so"
-        val KEY = TradeKey("display")
+        val KEY = RoleKey("display")
     }
 }

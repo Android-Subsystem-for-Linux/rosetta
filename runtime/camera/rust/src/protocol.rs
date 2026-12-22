@@ -42,7 +42,7 @@ impl CameraError {
 #[cfg_attr(target_os = "android", uniffi::export(with_foreign))]
 #[async_trait::async_trait]
 pub trait CameraHost: Send + Sync {
-    /// Fired on `0 <-> >0` active camera stream transitions so `CameraTrade` updates `isIdle`.
+    /// Fired on `0 <-> >0` active camera stream transitions so `CameraRole` updates `isIdle`.
     fn on_active_streams_changed(&self, active_count: u32);
 
     /// Starts CameraX capture for `(camera_index, mode)` at `(width, height, fps)`.

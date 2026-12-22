@@ -1,4 +1,4 @@
-//! Shared native media primitives for ASL host trades (`CameraTrade`, `CodecTrade`, `Display`):
+//! Shared native media primitives for ASL host roles (`CameraRole`, `CodecRole`, `Display`):
 //! - `sync_fence`: Linux/Android `SYNC_IOC_MERGE` / `SYNC_IOC_FILE_INFO` and bounded fence polling.
 //! - `mmap`: RAII `MAP_SHARED` mapping and `F_SEAL_SHRINK | F_SEAL_GROW` `memfd` validation.
 //! - `seqpacket`: Blocking and timeout-bounded `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS` helpers.

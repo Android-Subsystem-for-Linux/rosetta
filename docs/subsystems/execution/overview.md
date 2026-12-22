@@ -86,7 +86,7 @@ flowchart TB
 | `asl-zstd` | 经 `//bindings/zstd` 动态链接独立 `libzstd.so`，负责 `SHC3` 持久缓存的 Zstd L3 + 静态 64 KiB 字典压缩与解压 |
 | `asl-abi-shim` | `//contracts/abi/rust/shim` 单源 `/dev/shim` 执行接口与 `ExecutionBridgeCache` ABI 契约 |
 | `log`、`android_logger`、`thiserror` | 执行线程冷路径初始化 Android 日志后端与结构化错误类型 |
-| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorTrade` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor`（及 `ExecutorAttachResult`）与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
+| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 `aidl --lang=ndk` 生成的 C++ `BnExecutor`（及 `ExecutorAttachResult`）与 Rust `EndpointState`；引导、就绪与映射批次消息只来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
 | `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储是 executor 直接读写的 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件)，不经过 Kotlin |

@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/camera/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/v4l2/`
 
-**容器开启 `--label dev.asl.camera=true` 后，ASL 通过归属可选 `split_camera` Split APK 的独立按需空闲退出单例 `CameraTrade`（`runtime/camera/`，`SharedSingleton(idleTimeout = 60s)`，经 `CameraDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryTrade`，基于 CameraX 1.7.0 + `libasl.camera.so`）向客体暴露标准 Linux V4L2 Capture 设备 `/dev/video0..N`（后摄固定 `video0`、前摄 `video1`、外接摄像头依次递增），同时支持 CPU `MMAP` 与硬件 `AHardwareBuffer` 跨进程零拷贝。未安装 `split_camera` 时，请求 `dev.asl.camera=true` 明确抛出 `FeatureNotInstalledException`。**
+**容器开启 `--label dev.asl.camera=true` 后，ASL 通过归属可选 `split_camera` Split APK 的独立按需空闲退出单例 `CameraRole`（`runtime/camera/`，`SharedSingleton(idleTimeout = 60s)`，经 `CameraDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryRole`，基于 CameraX 1.7.0 + `libasl.camera.so`）向客体暴露标准 Linux V4L2 Capture 设备 `/dev/video0..N`（后摄固定 `video0`、前摄 `video1`、外接摄像头依次递增），同时支持 CPU `MMAP` 与硬件 `AHardwareBuffer` 跨进程零拷贝。未安装 `split_camera` 时，请求 `dev.asl.camera=true` 明确抛出 `FeatureNotInstalledException`。**
 
 ```mermaid
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
         CamDev["cameraFD：元数据零开镜 · STREAMON 确定性 CPU/HW 选路<br/>单例断连自动 ensureSingleton('camera') 自愈"]
     end
     Node --> CamDev
-    subgraph Host["3. Android CameraTrade（runtime/camera，libasl.camera.so）"]
+    subgraph Host["3. Android CameraRole（runtime/camera，libasl.camera.so）"]
         Srv["CameraServer（&lt;dataDir&gt;/run/camera/camera P2P D-Bus dev.asl.Camera1）<br/>同镜头多客户端扇出 · UniFFI CameraHost 异步回调"]
         CX["CameraX 1.7.0（绑定 EmployeeEnvironment.lifecycleOwner）<br/>仅 STREAMON 绑定，STREAMOFF 立即 unbindAll()"]
         CPU["CPU 通路：ImageAnalysis → libyuv.so 旋正/裁切缩放 → 预映射密封 memfd"]
@@ -26,12 +26,12 @@ flowchart TB
     end
     CamDev <--> Srv
     CX -.->|"ForegroundLease (CAMERA)"| Boss["BossService (:boss)"]
-    HW -.->|"持久 AHB 池"| Consumers["DisplayTrade / CodecTrade"]
+    HW -.->|"持久 AHB 池"| Consumers["DisplayRole / CodecRole"]
 ```
 
 ## 权限、隐私指示灯与零空闲占用
 
-- **零开镜探测**：`CameraTrade` 启动时仅通过 Android `CameraManager` 缓存静态摄像头列表（分辨率、朝向与传感器角度），`open("/dev/video*")`、`QUERYCAP`、`ENUM_FMT`、`ENUM_FRAMESIZES` 与 `S_FMT` 均由缓存应答，绝不打开硬件摄像头、不点亮 Android 绿点。
+- **零开镜探测**：`CameraRole` 启动时仅通过 Android `CameraManager` 缓存静态摄像头列表（分辨率、朝向与传感器角度），`open("/dev/video*")`、`QUERYCAP`、`ENUM_FMT`、`ENUM_FRAMESIZES` 与 `S_FMT` 均由缓存应答，绝不打开硬件摄像头、不点亮 Android 绿点。
 - **权限与 FGS 租约**：模块自身声明 `CAMERA`、`FOREGROUND_SERVICE_CAMERA` 与 `service_fgs_types = ["camera"]`（经 `bazel/rules/fgs_manifest.bzl` 自动聚合至 `BossService`，移除模块即自动剥离）；权限总览（`CameraPermission`，order `400`）展示其授权状态并按需委托系统申请，实际 `STREAMON` 边沿实时检查 `checkSelfPermission(CAMERA)` 并通过 `environment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_CAMERA)` 租借 FGS，未授权或后台启动被拒立即返回 `-EACCES`。
 - **立即熄灯与空闲退出**：最后一个订阅客户端 `STREAMOFF` 或关闭连接时，立即切回主线程同步执行 `ProcessCameraProvider.unbindAll()`、注销 `OrientationEventListener` 并释放 `ForegroundLease`；空闲 60 秒后进程自动退出。
 
@@ -41,10 +41,10 @@ Camera2 `LIMITED` 设备无法安全同时绑定 `Preview` 与 `ImageAnalysis`�
 
 | 客体缓冲使用模式 | 选定宿主模式 | 行为与约束 |
 | --- | --- | --- |
-| `hasExportedBuf && !hasCpuMmap` 且像素格式为 `NV12` | **`HW_AHB`**（`Preview` + `MediaImageReader`） | 传感器零旋转且尺寸匹配时直通 AHB；否则经 `CameraTrade` 专用 GL 线程 `EglBlitter` 一步旋正写入 4 槽正向 AHB 池并经 `AhbPoolSender` 零拷贝交付 `DisplayTrade`/`CodecTrade`。流活跃期调用 `mmap()` 返回 `EINVAL` |
+| `hasExportedBuf && !hasCpuMmap` 且像素格式为 `NV12` | **`HW_AHB`**（`Preview` + `MediaImageReader`） | 传感器零旋转且尺寸匹配时直通 AHB；否则经 `CameraRole` 专用 GL 线程 `EglBlitter` 一步旋正写入 4 槽正向 AHB 池并经 `AhbPoolSender` 零拷贝交付 `DisplayRole`/`CodecRole`。流活跃期调用 `mmap()` 返回 `EINVAL` |
 | 其他情况（纯 `MMAP`、`YU12`/`YUYV` 或 `MMAP`+`EXPBUF` 混用） | **`CPU_MEMFD`**（`ImageAnalysis` + `libyuv.so`） | `DirectByteBuffer` 每次 `rewind()` 后同步调 UniFFI，由 `asl_libyuv` 在单步内完成旋转、居中裁切缩放与前摄水平镜像，零每帧分配写入预注册密封 `memfd`；若随后调用 `EXPBUF`，导出对应槽位 `memfd` 的 CPU 兜底 `dma-buf` |
 
-- `VIDIOC_EXPBUF` 支持在 `STREAMON` 之前调用：返回的 `dma-buf` 绑定到可变 V4L2 槽位，每次 `DQBUF` 原地更新 `(pool_id, buf_id, generation, acquire_fence)`，并由 `DisplayTrade` 的 `SurfaceControlPresenter` 按 `(cb_handle, generation)` 触发换帧与释放围栏回传。
+- `VIDIOC_EXPBUF` 支持在 `STREAMON` 之前调用：返回的 `dma-buf` 绑定到可变 V4L2 槽位，每次 `DQBUF` 原地更新 `(pool_id, buf_id, generation, acquire_fence)`，并由 `DisplayRole` 的 `SurfaceControlPresenter` 按 `(cb_handle, generation)` 触发换帧与释放围栏回传。
 - **16 KB 原生库保留**：`runtime/camera/kotlin` 明确设置 `enable_hilt = False`，完整保留 CameraX 1.7.0 AAR 内 16 KB 对齐的 `libimage_processing_util_jni.so` 与 `libsurface_util_jni.so`，由 `apk_audit_test` / `aab_audit_test` 门禁守护。
 
 ## 容器内使用示例

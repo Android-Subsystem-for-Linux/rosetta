@@ -33,7 +33,7 @@ type CameraSize struct {
 	MaxFPS uint32
 }
 
-// CameraInfo caches static metadata returned by CameraTrade's ListCameras
+// CameraInfo caches static metadata returned by CameraRole's ListCameras
 // so open/QUERYCAP/ENUM_FMT/S_FMT require zero host camera open.
 type CameraInfo struct {
 	CameraIndex        uint32
@@ -108,7 +108,7 @@ func dialCameraClient(
 	return c, nil
 }
 
-// ProbeCameras queries CameraTrade for all available Android cameras.
+// ProbeCameras queries CameraRole for all available Android cameras.
 func ProbeCameras(ctx stdcontext.Context, socketPath string, ensureHost EnsureHostFunc) ([]CameraInfo, error) {
 	client, err := dialCameraClient(ctx, socketPath, ensureHost, nil, nil)
 	if err != nil {

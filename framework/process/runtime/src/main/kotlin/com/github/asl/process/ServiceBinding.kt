@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Mechanical AMS connection; the birth ID guards stop requests, with no trade/owner/DAO routing. */
+/** Mechanical AMS connection; the birth ID guards stop requests, with no role/owner/DAO routing. */
 class ServiceBinding(
     private val context: Context,
     private val intent: Intent,

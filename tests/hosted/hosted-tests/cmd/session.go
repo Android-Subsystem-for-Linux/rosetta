@@ -39,8 +39,8 @@ func (*session) openTransport(executor proxy.SpawnedExecutor) (hostedhost.Execut
 	return peer.transport, nil
 }
 
-func (*session) EnsureSingleton(_ context.Context, tradeKey string) error {
-	return fmt.Errorf("hosted-tests: singleton trade %q unsupported in standalone probe", tradeKey)
+func (*session) EnsureSingleton(_ context.Context, roleKey string) error {
+	return fmt.Errorf("hosted-tests: singleton role %q unsupported in standalone probe", roleKey)
 }
 
 func (s *session) ContainerExited(code int64) { s.exited <- code }

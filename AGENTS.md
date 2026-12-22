@@ -10,12 +10,12 @@
 | [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/`） |
 | [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | 核心执行域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/core/go/{mountspec,sentry}/`）与 Kotlin（`runtime/core/kotlin/`） |
 | [runtime/core/rust/AGENTS.md](runtime/core/rust/AGENTS.md) | 执行端 Rust（`runtime/core/rust/`）、DBT 持久缓存 |
-| [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineTrade`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
+| [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineRole`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/{kotlin,rust}/server/`）、显示客户端层（`runtime/display/{kotlin,rust}/client/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出/采集（`runtime/audio/{kotlin,rust,assets}/`）与 Guest 音频配置（`guest/audio/`） |
-| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`runtime/bluetooth/{kotlin,rust}/`，`libasl.bluetooth.so`、`BluetoothTrade`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
-| [runtime/camera/AGENTS.md](runtime/camera/AGENTS.md) | 宿主摄像头采集扩展（`runtime/camera/{kotlin,rust}/`，`CameraTrade`、CameraX 1.7.0、`/dev/video0..N` 与 CPU/AHB 零拷贝） |
-| [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/{kotlin,rust}/`，`CodecTrade`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
+| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`runtime/bluetooth/{kotlin,rust}/`，`libasl.bluetooth.so`、`BluetoothRole`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
+| [runtime/camera/AGENTS.md](runtime/camera/AGENTS.md) | 宿主摄像头采集扩展（`runtime/camera/{kotlin,rust}/`，`CameraRole`、CameraX 1.7.0、`/dev/video0..N` 与 CPU/AHB 零拷贝） |
+| [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/{kotlin,rust}/`，`CodecRole`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
 | [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/{kotlin,rust}/`）与 Sentry `/dev/tpm*` 桥接 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/python/common/`）、宿主 CLI（`devtools/python/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/kotlin/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
@@ -72,7 +72,7 @@
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义。
 - 依赖方向只能由 App 指向框架。core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Boss 组件和 runsc 接入契约不因这项检查扩大重构。
-- core 负责进程、工种、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
+- core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。

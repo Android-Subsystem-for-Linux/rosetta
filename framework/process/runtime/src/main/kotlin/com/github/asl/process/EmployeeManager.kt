@@ -23,7 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Common lifecycle only. Trade business and database details stay outside this class. */
+/** Common lifecycle only. Role business and database details stay outside this class. */
 class EmployeeManager(
     private val context: Context,
     internal val store: EmployeeStore,
@@ -152,7 +152,7 @@ class EmployeeManager(
         store.ready(id, connection.component)
     }
 
-    /** Calls the Employee's management interface, which every trade shares. */
+    /** Calls the Employee's management interface, which every role shares. */
     suspend fun <Result> callEmployee(
         id: EmployeeId,
         action: suspend (EmployeeControl) -> Result,
@@ -163,11 +163,11 @@ class EmployeeManager(
         return connection.binding.call { action(remote) }
     }
 
-    /** The trade endpoint of a connected Employee, or null. */
-    suspend fun tradeEndpoint(id: EmployeeId): IBinder? {
+    /** The role endpoint of a connected Employee, or null. */
+    suspend fun roleEndpoint(id: EmployeeId): IBinder? {
         val connection = mutex.withLock { connections[id] } ?: return null
         if (!connection.ready.isCompleted || connection.ready.isCancelled) return null
-        return connection.ready.await().tradeEndpoint
+        return connection.ready.await().roleEndpoint
     }
 
     suspend fun stop(id: EmployeeId) {

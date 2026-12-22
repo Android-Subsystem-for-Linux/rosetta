@@ -1,7 +1,7 @@
 package com.github.asl.process.di
 
 import android.content.Context
-import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.RoleFactoryRegistry
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -14,6 +14,6 @@ import javax.inject.Singleton
 object ProcessModule {
     @Provides
     @Singleton
-    fun provideTradeFactoryRegistry(@ApplicationContext context: Context): TradeFactoryRegistry =
-        TradeFactoryRegistry.discover(context)
+    fun provideRoleFactoryRegistry(@ApplicationContext context: Context): RoleFactoryRegistry =
+        RoleFactoryRegistry.discover(context)
 }

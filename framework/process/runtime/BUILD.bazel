@@ -77,8 +77,8 @@ kt_jvm_library(
         ("boss_fgs_controller_test", "BossFgsControllerTest"),
         ("boss_service_lifecycle_test", "BossServiceLifecycleTest"),
         ("employee_host_bridge_test", "EmployeeHostBridgeTest"),
-        ("managed_session_trade_test", "ManagedSessionTradeTest"),
-        ("trade_factory_registry_test", "TradeFactoryRegistryTest"),
+        ("managed_session_role_test", "ManagedSessionRoleTest"),
+        ("role_factory_registry_test", "RoleFactoryRegistryTest"),
     ]
 ]
 

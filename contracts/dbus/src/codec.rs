@@ -1,5 +1,5 @@
 //! Canonical `dev.asl.Codec1` P2P D-Bus contract between Sentry `/dev/video32` (decoder) /
-//! `/dev/video33` (encoder) and host `CodecTrade`.
+//! `/dev/video33` (encoder) and host `CodecRole`.
 
 #![expect(
     clippy::too_many_arguments,

@@ -196,7 +196,7 @@ internal class SocketStreamBridge(
                         if (dropped != null) closeQuietly(dropped.socket)
                         if (error is CancellationException) throw error
                         Log.w(
-                            BluetoothTrade.TAG,
+                            BluetoothRole.TAG,
                             "Failed to dispatch incoming stream $incomingId",
                             error,
                         )

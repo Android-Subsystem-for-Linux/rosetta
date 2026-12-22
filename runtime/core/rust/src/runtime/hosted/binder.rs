@@ -2,7 +2,7 @@
 //!
 //! 传输层与 Parcel 编解码完全由 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经
 //! `aidl --lang=ndk --min_sdk_version=29` 生成的 C++ `BnExecutor` 承载；
-//! 本模块通过 `cxx` 提供类型安全的 Rust 实现，Kotlin `ExecutorTrade` 经 UniFFI 调用
+//! 本模块通过 `cxx` 提供类型安全的 Rust 实现，Kotlin `ExecutorRole` 经 UniFFI 调用
 //! `create_executor_binder` 获取 `AIBinder*` 后再经 `libbinder_ndk.so` 翻转为 `IBinder`。
 
 use super::{Attached, Executor, descriptors};
@@ -433,7 +433,7 @@ impl EndpointState {
     }
 }
 
-/// 通过 UniFFI 暴露给 Kotlin `ExecutorTrade`。
+/// 通过 UniFFI 暴露给 Kotlin `ExecutorRole`。
 ///
 /// 通过 AIDL 生成的 `BnExecutor` 创建 NDK `AIBinder*`，返回拥有 +1 强引用的原生指针值；
 /// 调用方经 `libbinder_ndk.so` `AIBinder_toJavaBinder` 翻转为 `IBinder` 后释放该强引用。

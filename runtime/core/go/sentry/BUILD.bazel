@@ -16,7 +16,7 @@ gobind_native_library(
     runtime_package = "com.github.asl.gobind",
     deps = [
         "//runtime/core/go/sentry/pkg/hosted/proxy",
-        "//runtime/core/go/sentry/pkg/trades/sentry",
+        "//runtime/core/go/sentry/pkg/roles/sentry",
     ],
 )
 
@@ -26,7 +26,7 @@ _LINT_TARGETS = [
     "//runtime/core/go/sentry/pkg/hosted/files",
     "//runtime/core/go/sentry/pkg/hosted/host",
     "//runtime/core/go/sentry/pkg/hosted/proxy",
-    "//runtime/core/go/sentry/pkg/trades/sentry",
+    "//runtime/core/go/sentry/pkg/roles/sentry",
     "//runtime/core/go/sentry/pkg/sentry/boot",
     "//runtime/core/go/sentry/pkg/sentry/extensions/binfmt",
     "//runtime/core/go/sentry/pkg/sentry/extensions/bluetooth",

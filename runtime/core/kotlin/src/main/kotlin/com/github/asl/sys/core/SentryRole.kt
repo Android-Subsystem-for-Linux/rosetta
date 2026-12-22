@@ -10,11 +10,11 @@ import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRef
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.EmployeeHost
-import com.github.asl.process.Trade
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.Role
+import com.github.asl.process.RoleFactory
 import com.github.asl.proto.hosted.ContainerStatus
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
@@ -34,17 +34,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) :
-    Trade<SentryArguments, SentryControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
+    Role<SentryArguments, SentryControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : TradeFactory<SentryArguments, SentryControl> {
-        override val key = TradeKey("sentry")
+    class Factory : RoleFactory<SentryArguments, SentryControl> {
+        override val key = RoleKey("sentry")
         override val argumentsType = SentryArguments::class.java
         override val argumentsSerializer = SentryArguments.serializer()
 
         override fun create(arguments: SentryArguments, environment: EmployeeEnvironment) =
-            SentryTrade(arguments, environment)
+            SentryRole(arguments, environment)
 
         override fun asBinder(endpoint: SentryControl, scope: CoroutineScope): IBinder =
             SentryControlBinder.asBinder(endpoint, scope)
@@ -55,7 +55,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
     private val ready = CompletableDeferred<Sentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val drivers = ContainerDriverRegistry.discover(applicationContext)
-    private val executorTrade = environment.trades.get(ExecutorTrade.Factory::class.java).key
+    private val executorRole = environment.roles.get(ExecutorRole.Factory::class.java).key
     private val listeners = BinderCallbackRegistry<SentryListener>()
     private val exitLock = Any()
     private var exited: Int? = null
@@ -71,7 +71,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
 
     override val endpoint: SentryControl = SentryEndpoint(this)
 
-    internal val tradeScope: CoroutineScope get() = scope
+    internal val roleScope: CoroutineScope get() = scope
 
     override suspend fun close() {
         closing.set(true)
@@ -143,7 +143,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
-            ensureAuxiliaryTrades(bossHost, spawnedAuxiliaryIds)
+            ensureAuxiliaryRoles(bossHost, spawnedAuxiliaryIds)
             val runtime = boot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,
@@ -181,7 +181,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         }.getOrThrow()
     }
 
-    private suspend fun ensureAuxiliaryTrades(
+    private suspend fun ensureAuxiliaryRoles(
         bossHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>,
     ) {
@@ -209,19 +209,19 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
         for (plan in plans) {
             when (plan) {
                 is DriverPlan.SharedSingleton -> {
-                    val factory = environment.trades.find(plan.tradeKey)
+                    val factory = environment.roles.find(plan.roleKey)
                     if (factory == null) {
                         if (plan.optional) continue
-                        error("Trade ${plan.tradeKey.value} unavailable")
+                        error("Role ${plan.roleKey.value} unavailable")
                     }
                     bossHost.ensureSingleton(factory.key)
                 }
 
                 is DriverPlan.PerContainer -> {
-                    val factory = checkNotNull(environment.trades.find(plan.request.trade)) {
-                        "Trade ${plan.request.trade.value} unavailable"
+                    val factory = checkNotNull(environment.roles.find(plan.request.role)) {
+                        "Role ${plan.request.role.value} unavailable"
                     }
-                    val spawned = bossHost.spawn(plan.request.copy(trade = factory.key))
+                    val spawned = bossHost.spawn(plan.request.copy(role = factory.key))
                     spawnedAuxiliaryIds?.add(spawned.id)
                     children.retainAuxiliary(spawned.employee)
                 }
@@ -234,7 +234,7 @@ class SentryTrade(arguments: SentryArguments, environment: EmployeeEnvironment) 
             applicationContext,
             host,
             children,
-            executorTrade,
+            executorRole,
             ::exitedWith,
         ) { Log.w(TAG, "Waiting for Boss adoption") }
         hostAdapter?.close()

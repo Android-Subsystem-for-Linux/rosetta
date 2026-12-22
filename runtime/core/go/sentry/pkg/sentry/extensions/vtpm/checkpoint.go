@@ -18,7 +18,7 @@ type restoreSource struct {
 	restored   **Device
 }
 
-// WithRestore injects the target container's TpmTrade socket path into the
+// WithRestore injects the target container's TpmRole socket path into the
 // Kernel.LoadFrom restore context and captures the restored Device pointer.
 func WithRestore(ctx context.Context, socketPath string, restored **Device) context.Context {
 	return context.WithValue(ctx, restoreKey{}, restoreSource{
@@ -83,7 +83,7 @@ func (d *Device) restoreSnapshot(sealed []byte) error {
 
 	c, err := d.ensureClientLocked()
 	if err != nil {
-		return fmt.Errorf("connect target TpmTrade: %w", err)
+		return fmt.Errorf("connect target TpmRole: %w", err)
 	}
 	if err := c.Restore(goContext.Background(), sealed); err != nil {
 		return fmt.Errorf("restore RPC: %w", err)

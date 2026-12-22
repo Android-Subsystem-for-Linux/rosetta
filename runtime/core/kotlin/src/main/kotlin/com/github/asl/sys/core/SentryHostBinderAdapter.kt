@@ -14,7 +14,7 @@ import com.github.asl.foundation.os.LibBinderNdk
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeHost
 import com.github.asl.sys.core.sentry.gobind.proxy.SentryHostProxy
 import com.github.asl.sys.core.sentry.gobind.proxy.SpawnedExecutor
@@ -29,7 +29,7 @@ class SentryHostBinderAdapter(
     private val context: Context,
     private val host: EmployeeHost,
     private val children: SentryChildBindings,
-    private val executorTrade: TradeKey,
+    private val executorRole: RoleKey,
     private val onExit: (Int) -> Unit,
     onBossLost: () -> Unit,
 ) : SentryHostProxy,
@@ -56,7 +56,7 @@ class SentryHostBinderAdapter(
 
     override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
         val spawned = host.spawn(
-            EmployeeRequest(executorTrade, ExecutorArguments(nativeThreads.toInt())),
+            EmployeeRequest(executorRole, ExecutorArguments(nativeThreads.toInt())),
         )
         var retained = false
         try {
@@ -72,8 +72,8 @@ class SentryHostBinderAdapter(
         }
     }
 
-    override suspend fun ensureSingleton(tradeKey: String) {
-        host.ensureSingleton(TradeKey(tradeKey))
+    override suspend fun ensureSingleton(roleKey: String) {
+        host.ensureSingleton(RoleKey(roleKey))
     }
 
     override fun containerExited(code: Long) = onExit(code.toInt())

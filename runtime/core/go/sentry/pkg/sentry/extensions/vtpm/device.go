@@ -2,7 +2,7 @@
 
 // Package vtpm implements virtual Linux TPM 2.0 character devices (/dev/tpm0
 // and /dev/tpmrm0) bridging guest TPM 2.0 command frames over P2P D-Bus
-// (dev.asl.Tpm1) to the host TpmTrade Employee (libtpms + AndroidKeyStore).
+// (dev.asl.Tpm1) to the host TpmRole Employee (libtpms + AndroidKeyStore).
 package vtpm
 
 import (
@@ -36,7 +36,7 @@ const (
 )
 
 // Device coordinates guest access to /dev/tpm0 and /dev/tpmrm0 backed by one
-// persistent P2P D-Bus connection to the container's host TpmTrade.
+// persistent P2P D-Bus connection to the container's host TpmRole.
 //
 // +stateify savable
 type Device struct {
@@ -84,7 +84,7 @@ func (d *Device) Register(vfsObj *vfs.VirtualFilesystem) error {
 	})
 }
 
-// Close disconnects the host TpmTrade P2P D-Bus socket.
+// Close disconnects the host TpmRole P2P D-Bus socket.
 func (d *Device) Close() {
 	d.mu.Lock()
 	d.closed = true

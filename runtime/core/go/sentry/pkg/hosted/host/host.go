@@ -92,12 +92,12 @@ func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 
 func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.ContainerExited(code) }
 
-// EnsureSingleton asks Boss to start or heal a shared singleton Trade by key.
-func (h *Host) EnsureSingleton(ctx context.Context, tradeKey string) error {
+// EnsureSingleton asks Boss to start or heal a shared singleton Role by key.
+func (h *Host) EnsureSingleton(ctx context.Context, roleKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return h.sessionSnapshot().process.EnsureSingleton(ctx, tradeKey)
+	return h.sessionSnapshot().process.EnsureSingleton(ctx, roleKey)
 }
 
 func (h *Host) OpenAssetFD(ctx context.Context, name string) (int64, error) {

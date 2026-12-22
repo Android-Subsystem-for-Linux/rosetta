@@ -5,15 +5,15 @@ import com.github.asl.binder.annotations.BinderService
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 
 /** Per-Employee handle from Boss allowing an Employee to manage its own children. */
 @BinderService
 interface EmployeeHost {
     suspend fun spawn(request: EmployeeRequest): SpawnedEmployee
 
-    /** Ensures an on-demand shared top-level singleton [trade] is running and ready. */
-    suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee
+    /** Ensures an on-demand shared top-level singleton [role] is running and ready. */
+    suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee
 
     suspend fun stop(child: EmployeeId)
 

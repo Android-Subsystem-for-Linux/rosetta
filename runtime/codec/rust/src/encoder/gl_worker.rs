@@ -1,6 +1,6 @@
 //! Dedicated per-encoder GLES3 + input worker thread (`asl-enc-gl-<id>`).
 //!
-//! Owns the instance's `EglBlitter`, `EGLSurface`, and input `ANativeWindow` so idle `CodecTrade`
+//! Owns the instance's `EglBlitter`, `EGLSurface`, and input `ANativeWindow` so idle `CodecRole`
 //! consumes zero EGL VRAM and one stalled guest never stalls other containers. Enforces strict
 //! teardown order: pause blits & drop `Arc<OwnedMediaCodec>` -> coordinator stops & deletes
 //! `AMediaCodec` -> GL thread destroys `EGLSurface` & `EglBlitter` -> `ANativeWindow_release`.

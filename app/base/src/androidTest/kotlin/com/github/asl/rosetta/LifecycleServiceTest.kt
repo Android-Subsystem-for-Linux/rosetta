@@ -13,7 +13,7 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeManager
-import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.RoleFactoryRegistry
 import com.github.asl.sys.core.SentryChildBindings
 import java.io.File
 import java.util.concurrent.Executor
@@ -43,10 +43,10 @@ class LifecycleServiceTest {
     fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "executor-death")
-        val trades = TradeFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = BossDatabase.open(context)
-        val manager = EmployeeManager(context, database.employeeStore(trades), this)
+        val manager = EmployeeManager(context, database.employeeStore(roles), this)
         val children = SentryChildBindings(context, this)
         val launch = TestFixtures.executorLaunch()
         try {
@@ -89,7 +89,7 @@ class LifecycleServiceTest {
     @Test
     fun destructionCancelsAnUnfinishedEmployeeConnection() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = TestFixtures.tempDir(app.cacheDir, "lifecycle-trade")
+        val directory = TestFixtures.tempDir(app.cacheDir, "lifecycle-role")
         val context = PendingBindingContext(app, directory)
         val database = BossDatabase.open(context)
         val (service, root) = withContext(Dispatchers.Main) {
@@ -97,8 +97,8 @@ class LifecycleServiceTest {
             created.onCreate()
             created to CoroutineScope(created.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
-        val trades = TradeFactoryRegistry.discover(app)
-        val manager = EmployeeManager(context, database.employeeStore(trades), root)
+        val roles = RoleFactoryRegistry.discover(app)
+        val manager = EmployeeManager(context, database.employeeStore(roles), root)
         val launch = TestFixtures.executorLaunch()
         manager.reserve(launch, null, null)
         val pending = async { manager.connect(launch) }
@@ -137,10 +137,10 @@ class LifecycleServiceTest {
     fun stopRetainsImportantBindingUntilOriginalBinderDies() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-stop")
-        val trades = TradeFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover(app)
         val context = RecordingBindingContext(app, directory)
         val database = BossDatabase.open(context)
-        val store = database.employeeStore(trades)
+        val store = database.employeeStore(roles)
         val manager = EmployeeManager(context, store, this)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()

@@ -41,7 +41,7 @@ flowchart TB
     Sentry -.->|"AF_BLUETOOTH · /dev/tpm*"| Devices["外设 Employee<br/>bluetooth · tpm"]
 ```
 
-Boss 管理 Android Employee 进程树，通过 SPI 承载 9 类职责清晰的工种：
+Boss 管理 Android Employee 进程树，通过 SPI 承载 9 类职责清晰的角色：
 
 - **核心执行**：常驻 `engine` 提供 Docker/containerd 容器引擎与扁平网络交换；每个容器（或共享网络沙箱）运行独立 `sentry`（gVisor 用户态内核 + 同进程 `decorfs`），按需派生 `executor`（Rust DBT 执行端 `shim`）。`arm64` 程序直接进入 `shim`；`x86_64` 程序先经 `xta64`（基于 Box64 的 ELF 装载与库包装）装载，x64 指令同样由 `shim` 翻译为 A64。
 - **显示与媒体扩展**：按容器派生的 `display` 专注虚拟 DRM/KMS、`evdev` 输入、Kumquat GPU 与 `ASurfaceControl` 分层呈现；常驻 `audio` 提供 PulseAudio 17.0 + Oboe 播放与麦克风采集；按需空闲退出的共享单例 `codec` 与 `camera` 分别承载硬件视频编解码与 CameraX 采集，并通过持久 AHB 池跨进程零拷贝互通。

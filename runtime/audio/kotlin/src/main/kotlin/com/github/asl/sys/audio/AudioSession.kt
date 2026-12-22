@@ -11,7 +11,7 @@ import android.util.Log
 import com.github.asl.foundation.os.QueuedWork
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
-import com.github.asl.process.ManagedSessionTrade
+import com.github.asl.process.ManagedSessionRole
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -38,7 +38,7 @@ internal class AudioSession private constructor(
     private val server: AudioServer,
     private val environment: EmployeeEnvironment,
     private val hasRecordPermission: () -> Boolean,
-) : ManagedSessionTrade.Session {
+) : ManagedSessionRole.Session {
     private sealed interface Event {
         data class Demand(val activity: PlaybackActivity) : Event
 
@@ -73,7 +73,7 @@ internal class AudioSession private constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                Log.w(AudioTrade.TAG, "Audio activity loop failed", error)
+                Log.w(AudioRole.TAG, "Audio activity loop failed", error)
             } finally {
                 events.close()
             }
@@ -88,7 +88,7 @@ internal class AudioSession private constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                Log.w(AudioTrade.TAG, "Audio capture demand loop failed", error)
+                Log.w(AudioRole.TAG, "Audio capture demand loop failed", error)
             } finally {
                 captureEvents.close()
             }
@@ -110,7 +110,7 @@ internal class AudioSession private constructor(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    Log.w(AudioTrade.TAG, "Applying audio focus $mode failed", error)
+                    Log.w(AudioRole.TAG, "Applying audio focus $mode failed", error)
                 }
             }
         }
@@ -146,7 +146,7 @@ internal class AudioSession private constructor(
         try {
             server.setCaptureAuthorized(authorized)
         } catch (error: Exception) {
-            Log.w(AudioTrade.TAG, "Applying capture authorization=$authorized failed", error)
+            Log.w(AudioRole.TAG, "Applying capture authorization=$authorized failed", error)
         }
     }
 
@@ -247,7 +247,7 @@ internal class AudioSession private constructor(
             },
         )
         if (lease == null) {
-            Log.w(AudioTrade.TAG, "Microphone foreground service lease denied")
+            Log.w(AudioRole.TAG, "Microphone foreground service lease denied")
             synchronized(captureAuthLock) {
                 activeCaptureToken = null
                 applyCaptureAuthorizedLocked(false)
@@ -304,7 +304,7 @@ internal class AudioSession private constructor(
                 val mode = stateMachine.onRequestResult(action.generation, outcome)
                 if (outcome == FocusStateMachine.RequestOutcome.FAILED) {
                     setRequest(null)
-                    Log.w(AudioTrade.TAG, "Android denied audio focus")
+                    Log.w(AudioRole.TAG, "Android denied audio focus")
                 } else {
                     setRequest(next)
                 }

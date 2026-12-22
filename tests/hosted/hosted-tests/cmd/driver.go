@@ -10,7 +10,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/trades/sentry"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/roles/sentry"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 )
@@ -68,22 +68,22 @@ func run(options options) (report result, runErr error) {
 	memAssets := assets.NewMemory(map[string][]byte{
 		mountspec.CoreImageName: coreImage,
 	})
-	trade, err := sentry.BootWithTransport("shim-hosted-program", options.dataDir, string(encoded), nil, host, memAssets, host.openTransport)
+	role, err := sentry.BootWithTransport("shim-hosted-program", options.dataDir, string(encoded), nil, host, memAssets, host.openTransport)
 	if err != nil {
 		return report, fmt.Errorf("sentry boot: %w", err)
 	}
-	stopTrade := func() { _ = trade.Stop(context.Background()) }
-	defer stopTrade()
+	stopRole := func() { _ = role.Stop(context.Background()) }
+	defer stopRole()
 	stdio, err := options.stdio()
 	if err != nil {
 		return report, err
 	}
 	if options.restore != "" {
-		if err := trade.Restore(ctx, options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
+		if err := role.Restore(ctx, options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
 			return report, fmt.Errorf("sentry restore: %w", err)
 		}
 	} else {
-		if err := trade.Start(ctx, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
+		if err := role.Start(ctx, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
 			return report, fmt.Errorf("sentry start/normal ELF load: %w", err)
 		}
 	}
@@ -96,7 +96,7 @@ func run(options options) (report result, runErr error) {
 		case <-time.After(options.checkpointAfter):
 		}
 		saving := time.Now()
-		if err := trade.Checkpoint(ctx, options.checkpoint, options.leaveRunning); err != nil {
+		if err := role.Checkpoint(ctx, options.checkpoint, options.leaveRunning); err != nil {
 			return report, fmt.Errorf("sentry checkpoint: %w", err)
 		}
 		report.CheckpointMS = float64(time.Since(saving).Nanoseconds()) / 1e6
@@ -110,8 +110,8 @@ func run(options options) (report result, runErr error) {
 	}
 	report.WaitMS = float64(time.Since(waiting).Nanoseconds()) / 1e6
 	closing := time.Now()
-	_ = trade.WaitDone(ctx)
-	stopTrade()
+	_ = role.WaitDone(ctx)
+	stopRole()
 	report.ShutdownMS = float64(time.Since(closing).Nanoseconds()) / 1e6
 	return report, nil
 }

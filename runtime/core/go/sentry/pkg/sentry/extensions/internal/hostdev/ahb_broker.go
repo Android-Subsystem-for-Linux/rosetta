@@ -10,7 +10,7 @@ import (
 )
 
 // AhbChannel identifies one persistent bidirectional (ctrl, side) socketpair
-// link between an AHB producer Trade and an AHB consumer Trade.
+// link between an AHB producer Role and an AHB consumer Role.
 type AhbChannel struct {
 	ProducerPeerID    uint64
 	ConsumerChannelID uint64
@@ -90,7 +90,7 @@ func (b *AhbBroker) EnsureChannel(
 
 // InvalidatePair drops the cached channel between producerKey and consumerKey
 // so the next EnsureChannel establishes fresh socketpairs (e.g. after a
-// singleton Trade restarts).
+// singleton Role restarts).
 func (b *AhbBroker) InvalidatePair(producerKey, consumerKey string) {
 	if b == nil {
 		return

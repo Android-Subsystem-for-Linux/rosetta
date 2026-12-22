@@ -163,22 +163,22 @@ const (
 //   - host-uds=open: bind mounts may carry host Unix sockets, such as the
 //     Docker API socket of a management UI, which a runc container connects
 //     to. Sockets that the container binds stay inside its Sentry;
-//   - dev.asl.audio=true: bind-mounts the global AudioTrade socket directory
+//   - dev.asl.audio=true: bind-mounts the global AudioRole socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
-//   - dev.asl.display=true: bind-mounts the per-container DisplayTrade agent
+//   - dev.asl.display=true: bind-mounts the per-container DisplayRole agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
 //     KMS/Kumquat and /dev/input/event0..3 bridges, auto-enables dev.asl.codec
 //     unless explicitly set to "false", and injects default display environment
 //     variables;
-//   - dev.asl.codec=true: prepares the shared CodecTrade socket directory and
+//   - dev.asl.codec=true: prepares the shared CodecRole socket directory and
 //     configures Sentry's virtual /dev/video32 (decoder) and /dev/video33
 //     (encoder) nodes;
-//   - dev.asl.camera=true: prepares the shared CameraTrade socket directory and
+//   - dev.asl.camera=true: prepares the shared CameraRole socket directory and
 //     configures Sentry's virtual /dev/video0..N capture nodes;
-//   - dev.asl.tpm=true: prepares the per-container TpmTrade socket directory
+//   - dev.asl.tpm=true: prepares the per-container TpmRole socket directory
 //     and configures Sentry's virtual /dev/tpm0 + /dev/tpmrm0 bridge (optional
 //     dev.asl.tpm.name selects a named persistent TPM state);
-//   - dev.asl.bluetooth=true: ensures the shared BluetoothTrade socket
+//   - dev.asl.bluetooth=true: ensures the shared BluetoothRole socket
 //     directory exists and configures Sentry's virtual AF_BLUETOOTH stack and
 //     /sys/class/bluetooth/hci0 controller.
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
@@ -236,7 +236,7 @@ func configureAudio(spec *specs.Spec, dataDir string) error {
 	if dataDir == "" {
 		return fmt.Errorf("%s requested without host data directory", audioAnnotation)
 	}
-	// Create the permanent audio socket directory before AudioTrade starts so
+	// Create the permanent audio socket directory before AudioRole starts so
 	// bind-mounting the host directory never races on-demand singleton startup.
 	audioDir := filepath.Join(dataDir, "run", "audio")
 	if err := os.MkdirAll(audioDir, 0o700); err != nil {

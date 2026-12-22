@@ -123,7 +123,7 @@ func dispatchEncDmaBufInput(
 	impl vfs.FileDescriptionImpl,
 	params encQueueInputParams,
 ) error {
-	// 1. 0-hop local CodecTrade frame (/dev/video32 -> /dev/video33).
+	// 1. 0-hop local CodecRole frame (/dev/video32 -> /dev/video33).
 	if local, ok := impl.(hostdev.LocalCodecFrameDmaBuf); ok {
 		if frameHandle, hasLocal := local.LocalCodecFrameHandle(); hasLocal {
 			return sendLocalCodecFrameInput(client, impl, frameHandle, params)

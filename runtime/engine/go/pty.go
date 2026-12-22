@@ -37,7 +37,7 @@ type terminalIO struct {
 }
 
 // openTerminal allocates a host PTY and opens the task's stdio FIFOs. It
-// returns three distinct slave FDs for stdin/stdout/stderr because EngineTrade
+// returns three distinct slave FDs for stdin/stdout/stderr because EngineRole
 // adopts and closes each FD independently.
 func openTerminal(stdio runtime.IO, size *specs.Box) (*terminalIO, []int, error) {
 	stdoutPath := stdio.Stdout

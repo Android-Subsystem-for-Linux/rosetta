@@ -1,7 +1,7 @@
 //! Pure-Rust Android NDK `AMediaCodec` hardware video encoder subsystem (`/dev/video33`).
 //!
 //! Each active encoder instance owns a dedicated GLES3 + input worker thread (`EglBlitter` +
-//! `AMediaCodec_createInputSurface`) so idle `CodecTrade` holds zero EGL VRAM and a stalled
+//! `AMediaCodec_createInputSurface`) so idle `CodecRole` holds zero EGL VRAM and a stalled
 //! container cannot block other containers.
 
 #[cfg(target_os = "android")]

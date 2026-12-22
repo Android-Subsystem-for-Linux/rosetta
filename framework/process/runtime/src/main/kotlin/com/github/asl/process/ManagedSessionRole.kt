@@ -10,16 +10,16 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
- * Base [Trade] for single-session hosted services whose session opens asynchronously in [bound],
+ * Base [Role] for single-session hosted services whose session opens asynchronously in [bound],
  * gates [endpoint] calls on readiness via [awaitSession], reports idleness from the active
  * session, and tears the session down deterministically in [close] even when closing races with
  * [bound].
  */
-abstract class ManagedSessionTrade<Arguments : Parcelable, Endpoint : Any>(
+abstract class ManagedSessionRole<Arguments : Parcelable, Endpoint : Any>(
     arguments: Arguments,
     environment: EmployeeEnvironment,
-) : Trade<Arguments, Endpoint>(arguments, environment) {
-    /** Active runtime session owned by a [ManagedSessionTrade]. */
+) : Role<Arguments, Endpoint>(arguments, environment) {
+    /** Active runtime session owned by a [ManagedSessionRole]. */
     interface Session {
         val isIdle: Boolean get() = false
 

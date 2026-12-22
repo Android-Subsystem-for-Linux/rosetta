@@ -1,4 +1,4 @@
-//! Shared domain descriptors, UniFFI data types, and D-Bus wire conversions for `CodecTrade`.
+//! Shared domain descriptors, UniFFI data types, and D-Bus wire conversions for `CodecRole`.
 //!
 //! All codec IDs, flags, color constants, and P2P D-Bus interface signatures are single-sourced
 //! from `//contracts/dbus` (`dev.asl.Codec1`).

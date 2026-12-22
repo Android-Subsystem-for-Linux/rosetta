@@ -331,11 +331,11 @@ class ArcaneBootstrap @Inject constructor(
 
     private suspend fun awaitEngine(boss: Boss): EngineControl = withTimeout(ENGINE_TIMEOUT) {
         var interval = POLL_INITIAL_INTERVAL
-        var endpoint = boss.find(ENGINE_TRADE_NAME)?.endpoint
+        var endpoint = boss.find(ENGINE_ROLE_NAME)?.endpoint
         while (endpoint == null) {
             delay(interval)
             interval = nextPollInterval(interval)
-            endpoint = boss.find(ENGINE_TRADE_NAME)?.endpoint
+            endpoint = boss.find(ENGINE_ROLE_NAME)?.endpoint
         }
         EngineControlBinder.asClient(endpoint)
     }
@@ -608,7 +608,7 @@ class ArcaneBootstrap @Inject constructor(
         private val JSON = Json { ignoreUnknownKeys = true }
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val HEALTH_TIMEOUT_MS = 2_000L
-        private const val ENGINE_TRADE_NAME = "engine"
+        private const val ENGINE_ROLE_NAME = "engine"
         private const val CONTAINER_NAME = "rosetta-ui"
         private const val LABEL_ARCANE = "com.getarcaneapp.arcane"
         private const val LABEL_ARCANE_UPDATER = "com.getarcaneapp.arcane.updater"

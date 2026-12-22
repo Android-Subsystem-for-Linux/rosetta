@@ -17,7 +17,7 @@ flowchart LR
         MG -->|"GL→GLES"| GLES
         ZINK -->|"GL→VK"| VK
     end
-    subgraph Host["宿主 DisplayTrade（无头 libgfxstream_backend.so）"]
+    subgraph Host["宿主 DisplayRole（无头 libgfxstream_backend.so）"]
         GLES_ASG["GLES ASG 共享环<br/>宿主 GLES 转译器"]
         ASG["Vulkan ASG 共享环<br/>宿主 Vulkan 驱动（系统 / Turnip）"]
         AHB["AHardwareBuffer<br/>COMPOSER_OVERLAY 零拷贝导出"]
@@ -46,7 +46,7 @@ flowchart LR
 
 ## 硬件 Vulkan 与 WSI
 
-宿主 `probe::probe_hardware_vulkan()`（`runtime/display/rust/server/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayTrade` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
+宿主 `probe::probe_hardware_vulkan()`（`runtime/display/rust/server/src/probe/vulkan.rs`，基于 `ash` 动态装载，不手写裸 Vulkan FFI 符号绑定）在 `DisplayRole` 启动时探测硬件物理设备（拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动名称）：
 
 1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，完全不加载 `libadrenotools.so`；
 2. **自定义宿主 Vulkan 驱动（`dev.asl.display.vulkan-driver`）**：容器额外声明 `dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验（文件缺失、损坏或探测失败均直接报错）：

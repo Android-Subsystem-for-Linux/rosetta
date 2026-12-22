@@ -33,10 +33,10 @@ flowchart TB
 | 术语 | 含义 |
 |---|---|
 | Sentry | gVisor 的用户态内核；每个容器（或共享网络栈的多容器沙箱）有自己的 Sentry |
-| executor / Employee | executor 是执行 guest 指令的工种；Employee 是承载某个固定工种的 Android Service 进程 |
+| executor / Employee | executor 是执行 guest 指令的角色；Employee 是承载某个固定角色的 Android Service 进程 |
 | Boss | 唯一 FGS（`BossService`），管理 Employee 进程树：创建、停止、级联回收、常驻/共享单例与动态 FGS 租约；不认识容器 |
-| `TradeLaunchPolicy` | 工种启动策略：`OnDemand`（按需多实例：`sentry`/`executor`/`display`/`tpm`）、`Persistent`（Boss 常驻并退避重启：`engine`）与 `SharedSingleton`（按需共享顶层单例，支持压力回收与可选空闲自动退出：`audio`/`bluetooth`/`codec`/`camera`） |
-| `ForegroundLease` | 业务工种经 `EmployeeEnvironment.acquireForegroundService` 向 `BossService` 动态租借的 Android `FOREGROUND_SERVICE_TYPE_*` 位掩码（如 `microphone`、`camera`），释放后保留 5 s 降级宽限期并在 Boss 重启认养时自动重放 |
+| `RoleLaunchPolicy` | 角色启动策略：`OnDemand`（按需多实例：`sentry`/`executor`/`display`/`tpm`）、`Persistent`（Boss 常驻并退避重启：`engine`）与 `SharedSingleton`（按需共享顶层单例，支持压力回收与可选空闲自动退出：`audio`/`bluetooth`/`codec`/`camera`） |
+| `ForegroundLease` | 业务角色经 `EmployeeEnvironment.acquireForegroundService` 向 `BossService` 动态租借的 Android `FOREGROUND_SERVICE_TYPE_*` 位掩码（如 `microphone`、`camera`），释放后保留 5 s 降级宽限期并在 Boss 重启认养时自动重放 |
 | `EmployeeHost` | Boss 交给每个 Employee 的专属身份句柄；Employee 凭它派生子进程（`spawn`）、唤醒共享单例（`ensureSingleton`）、停止子进程、报告退出码及租借/归还动态 FGS 类型 |
 | `AssetFileProvider` | `runtime/core/kotlin` 驻留 `:boss` 的非导出 `ContentProvider`，以按名共享单 FD 的 AppFuse / APK（含 Split）指纹持久化缓存向所有 Sentry 分发只读 `core.erofs` 与 `features/*.erofs` |
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
@@ -47,7 +47,7 @@ flowchart TB
 | FD / PFD | 文件描述符是当前进程的整数句柄；`ParcelFileDescriptor` 是 Android 跨 Binder 传递它的包装。不同进程的同一个数字不一定指同一文件 |
 | `platform/asl` / stub | `asl` 是 Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是高位逻辑协议区（`StubStart..StubEnd`），由 executor 进程承载执行 |
 | Context / Frame | Context 是 `platform/asl` 通过 `ContextSlot` 交接的线程现场；Frame 是 shim 保存和恢复 guest 寄存器等状态的结构 |
-| 认养 | 管理服务恢复后，核对身份并重新连接仍存活的原 Employee，不重新创建工种 |
+| 认养 | 管理服务恢复后，核对身份并重新连接仍存活的原 Employee，不重新创建角色 |
 
 ## 显示、媒体与硬件扩展
 
@@ -56,11 +56,11 @@ flowchart TB
 | `ASurfaceControl` / Tier 1 & Tier 2 | Android NDK 硬件图层 API：Tier 1 将最多 8 个客体 AHB 直接交给 HWC `DEVICE` 扫描输出免 GPU 合成；超层或指定覆盖时降级到 Tier 2 单 Pass GLES 合成（`NativeEglPresenter`） |
 | `Kumquat` / `gfxstream` | 宿主多线程 GPU 服务端协议与无头 GLES/Vulkan 渲染引擎，经 `/dev/dri/renderD128` 承接客体图形命令并导出 `AHardwareBuffer` |
 | `DMA-BUF` / `drm_syncobj` | Linux 内核跨进程零拷贝图形/视频缓冲句柄与显式时间线同步原语，贯穿客体渲染、视频编解码、摄像头与桌面呈现 |
-| `AhbPool` / `AhbBroker` | `framework/media` 的持久池化跨进程 `AHardwareBuffer` 租借协议（`AhbPoolSender`/`AhbPoolReceiver`）与 Sentry 侧通道撮合器，让 `DisplayTrade`、`CodecTrade` 与 `CameraTrade` 零拷贝共享图像与合并释放围栏 |
+| `AhbPool` / `AhbBroker` | `framework/media` 的持久池化跨进程 `AHardwareBuffer` 租借协议（`AhbPoolSender`/`AhbPoolReceiver`）与 Sentry 侧通道撮合器，让 `DisplayRole`、`CodecRole` 与 `CameraRole` 零拷贝共享图像与合并释放围栏 |
 | `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：默认 MobileGlues（GL 4.0 over GLES 3.2，经 gfxstream 转发到宿主原厂驱动）；容器设置 `ASL_GL_BACKEND=zink` 且宿主 Vulkan 满足 Zink 必需特性时运行 Mesa Zink（GL 4.6 over Vulkan） |
-| `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 为 `CameraTrade` V4L2 Capture 摄像头，`/dev/video32`（硬解）与 `/dev/video33`（硬编）为 `CodecTrade` V4L2 M2M 节点，配套 `guest/codec/vaapi` 驱动 `libasl.codec.vaapi.so`（经 `asl_drv_video.so` 符号链接暴露给 `libva`） |
+| `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 为 `CameraRole` V4L2 Capture 摄像头，`/dev/video32`（硬解）与 `/dev/video33`（硬编）为 `CodecRole` V4L2 M2M 节点，配套 `guest/codec/vaapi` 驱动 `libasl.codec.vaapi.so`（经 `asl_drv_video.so` 符号链接暴露给 `libva`） |
 | `AAudio Fast Track` / `asl_input` | Oboe 在 Android AudioFlinger 打开的低延迟直通音轨（回放 `asl_output` 优先 MMAP Exclusive / Fast Track；采集 `asl_input` 走低延迟 `VoiceRecognition` 与 `CaptureRing`） |
-| `vTPM` / `KeyStoreEnvelope` | `TpmTrade` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/foundation/kotlin` 的 AndroidKeyStore AES-256-GCM 共享信封 |
+| `vTPM` / `KeyStoreEnvelope` | `TpmRole` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/foundation/kotlin` 的 AndroidKeyStore AES-256-GCM 共享信封 |
 
 ## 文件与内存
 

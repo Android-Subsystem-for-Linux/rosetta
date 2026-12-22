@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/display/` · `guest/graphics/agent/` · `guest/graphics/assets/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/vinput/`
 
-**容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayTrade` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见[显示与图形架构](architecture.md)。
+**容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayRole` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见[显示与图形架构](architecture.md)。
 
 ```mermaid
 flowchart TB
@@ -36,7 +36,7 @@ Sentry `virtgpu`（`runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`）与
 | --- | --- |
 | **设备与主控** | `/dev/dri/card0`（`226:0`，`DRM_IOCTL_SET_MASTER`/`DROP_MASTER`、`GETMAGIC`/`AUTH_MAGIC`、`Epollable` 异步事件队列）与 `/dev/dri/renderD128`（`226:128`）同挂于 `/sys/devices/platform/virtio_gpu/drm/`，共享 GEM/PRIME/syncobj 表 |
 | **拓扑与平面** | 1× `Connector`（`DSI-1`，连接状态、双方向标准模式列表 `(w, h)` 首选 + `(h, w)` 次选、128 字节标准 EDID 1.4、`DPMS`、`link-status`、`panel orientation`）、1× `Encoder`、1× `CRTC`（`ACTIVE`、`MODE_ID`、`OUT_FENCE_PTR`、`DRM_EVENT_FLIP_COMPLETE`/`VBLANK`/`CRTC_SEQUENCE`）、4× `Plane`（1 `Primary` + 2 `Overlay` + 1 `Cursor`，含 `IN_FENCE_FD`、`FB_DAMAGE_CLIPS`、`ALPHA`、`pixel blend mode`、`HOTSPOT_X`/`Y` 与 `IN_FORMATS` 硬件探测格式表） |
-| **初始模式** | `DisplayTrade` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
+| **初始模式** | `DisplayRole` 启动即读取 Android 默认显示物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按设备原生分辨率（如 `1080×2400 @ 120 Hz`）与 HiDPI 物理尺寸完成首帧模式设置 |
 | **动态旋转（wlroots 原地切换）** | 屏幕尺寸、旋转或缩放变更时，`KmsServer` 同步经 `KMS_EVENT_DISPLAY_CHANGED`（含 `KMS_DISPLAY_FLAG_OUTPUT_MGR_ACTIVE`）与 `AgentBridge` `DisplayConfig` 通知客体：绑定 `zwlr_output_manager_v1` 的合成器（Phosh/`phoc`、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 上原地切换横竖屏模式与 1/120 量化缩放，Sentry 保持 `link-status = Good (0)` 避免拆毁活跃输出 |
 | **动态旋转（KWin / Mutter 热插拔）** | 未启用 `zwlr_output_manager_v1` 的合成器由 Sentry 更新 EDID 与 `/sys/class/drm/card0-DSI-1/{modes,edid}`、在活跃 CRTC 置位标准 DRM `link-status = Bad (1)`（下次 `ALLOW_MODESET` 提交清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 B 二进制头 + `0xfeedcafe` + MurmurHash2 + Tag Bloom 滤镜）广播 `HOTPLUG=1` |
 | **缓冲零拷贝与 2D Dumb** | 3D 与外部视频/摄像头 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `ImportedAhbStore` 零拷贝直接交由 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
@@ -63,7 +63,7 @@ flowchart LR
     Insets["DisplayActivity.windowEdges<br/>+ displaySurface"] --> Tracker["DisplayEdgeTracker<br/>（主线程合帧，尺寸配对后才发布）"]
     Tracker -- "Surface 边距（避开挖孔）" --> SV["SurfaceView 布局（纯黑衬底）"]
     Tracker -- "SurfaceEdges（挖孔 + 28–32 dp 手势带）" --> Guard["libasl.display.client.so<br/>EdgeGuard"]
-    Tracker -- "updateSafeArea（铺满时为物理挖孔）" --> Bridge["DisplayTrade → AgentBridge<br/>SafeArea 信号 / GetInitialState"]
+    Tracker -- "updateSafeArea（铺满时为物理挖孔）" --> Bridge["DisplayRole → AgentBridge<br/>SafeArea 信号 / GetInitialState"]
     Bridge --> Zones["asl-guest-agent<br/>overlay 层 layer-shell 独占区"]
 ```
 

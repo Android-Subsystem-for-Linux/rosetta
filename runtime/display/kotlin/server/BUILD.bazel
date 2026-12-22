@@ -61,7 +61,7 @@ kt_jvm_library(
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [
-        ("display_trade_config_test", "DisplayTradeConfigTest"),
+        ("display_role_config_test", "DisplayRoleConfigTest"),
     ]
 ]
 

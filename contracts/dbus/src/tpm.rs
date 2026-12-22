@@ -1,4 +1,4 @@
-//! Canonical `dev.asl.Tpm1` P2P D-Bus contract between Sentry `/dev/tpm*` and host `TpmTrade`.
+//! Canonical `dev.asl.Tpm1` P2P D-Bus contract between Sentry `/dev/tpm*` and host `TpmRole`.
 
 pub const TPM_OBJECT_PATH: &str = "/dev/asl/Tpm";
 pub const TPM_INTERFACE_NAME: &str = "dev.asl.Tpm1";

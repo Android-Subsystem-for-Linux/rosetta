@@ -6,16 +6,16 @@ import com.github.asl.parcel.hosted.SentryState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** [SentryControl] surface for [SentryTrade], delegating lifecycle ownership back to it. */
-internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
-    override suspend fun initialize(): SentryState = trade.bootSentry()
+/** [SentryControl] surface for [SentryRole], delegating lifecycle ownership back to it. */
+internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
+    override suspend fun initialize(): SentryState = role.bootSentry()
 
-    override fun addListener(listener: SentryListener) = trade.addExitListener(listener)
+    override fun addListener(listener: SentryListener) = role.addExitListener(listener)
 
-    override fun removeListener(listener: SentryListener) = trade.removeExitListener(listener)
+    override fun removeListener(listener: SentryListener) = role.removeExitListener(listener)
 
     override suspend fun start(stdio: Array<ParcelFileDescriptor?>) = withStdio(stdio) {
-        trade.requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+        role.requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
     }
 
     override suspend fun createSubcontainer(
@@ -25,8 +25,8 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         pidTargetId: String,
         ipcTargetId: String,
     ) {
-        trade.prepareSubcontainer(containerId, specJson)
-        trade.requireNative().createSubcontainer(
+        role.prepareSubcontainer(containerId, specJson)
+        role.requireNative().createSubcontainer(
             containerId,
             specJson,
             rootfs,
@@ -40,7 +40,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         stdio: Array<ParcelFileDescriptor?>,
         listener: SentryListener?,
     ) = withStdio(stdio) {
-        val runtime = trade.requireNative()
+        val runtime = role.requireNative()
         runtime.startSubcontainer(
             containerId,
             fdOf(stdio, 0),
@@ -48,7 +48,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
             fdOf(stdio, 2),
         )
         if (listener != null) {
-            trade.tradeScope.launch {
+            role.roleScope.launch {
                 val code = try {
                     runtime.waitSubcontainer(containerId)
                 } catch (cancel: CancellationException) {
@@ -62,52 +62,52 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
     }
 
     override suspend fun destroySubcontainer(containerId: String) {
-        trade.requireNative().destroySubcontainer(containerId)
+        role.requireNative().destroySubcontainer(containerId)
     }
 
     override suspend fun pause() {
-        trade.requireNative().pause()
+        role.requireNative().pause()
     }
 
     override suspend fun resume() {
-        trade.requireNative().resume()
+        role.requireNative().resume()
     }
 
     override suspend fun checkpoint(imagePath: String, leaveRunning: Boolean) {
-        trade.requireNative().checkpoint(imagePath, leaveRunning)
+        role.requireNative().checkpoint(imagePath, leaveRunning)
     }
 
     override suspend fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) =
         withStdio(stdio) {
-            trade.requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+            role.requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
         }
 
     override fun signal(containerId: String, signo: Int, all: Boolean) {
-        trade.requireNative().signal(containerId, signo.toLong(), all)
+        role.requireNative().signal(containerId, signo.toLong(), all)
     }
 
     override fun signalForeground(containerId: String, signo: Int) {
-        trade.requireNative().signalForeground(containerId, signo.toLong())
+        role.requireNative().signalForeground(containerId, signo.toLong())
     }
 
-    override fun state(): SentryState = trade.currentState()
+    override fun state(): SentryState = role.currentState()
 
-    override fun executorUsage(): ByteArray = trade.requireNative().executorUsage()
+    override fun executorUsage(): ByteArray = role.requireNative().executorUsage()
 
     override suspend fun processes(containerId: String): ByteArray =
-        trade.requireNative().processes(containerId)
+        role.requireNative().processes(containerId)
 
     override suspend fun memoryUsage(full: Boolean): ByteArray =
-        trade.requireNative().memoryUsage(full)
+        role.requireNative().memoryUsage(full)
 
     override suspend fun stats(containerId: String): ByteArray =
-        trade.requireNative().stats(containerId)
+        role.requireNative().stats(containerId)
 
     override suspend fun readCgroupControl(
         controller: String,
         groupPath: String,
         name: String,
-    ): String = trade.requireNative().readCgroupControl(controller, groupPath, name)
+    ): String = role.requireNative().readCgroupControl(controller, groupPath, name)
 
     override suspend fun writeCgroupControl(
         controller: String,
@@ -115,62 +115,62 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         name: String,
         value: String,
     ) {
-        trade.requireNative().writeCgroupControl(controller, groupPath, name, value)
+        role.requireNative().writeCgroupControl(controller, groupPath, name, value)
     }
 
     override suspend fun updatePidsLimit(limit: Long) {
-        trade.requireNative().updatePidsLimit(limit)
+        role.requireNative().updatePidsLimit(limit)
     }
 
     override fun readFile(path: String, offset: Long, size: Long): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().readFile(path, offset, size))
+        role.adoptStream(role.requireNative().readFile(path, offset, size))
 
     override fun dumpStacks(): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().dumpStacks())
+        role.adoptStream(role.requireNative().dumpStacks())
 
     override fun profile(request: ByteArray): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().profile(request))
+        role.adoptStream(role.requireNative().profile(request))
 
     override fun metricMetadata(): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().metricMetadata())
+        role.adoptStream(role.requireNative().metricMetadata())
 
     override fun exportMetrics(prefix: String, filter: String): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().exportMetrics(prefix, filter))
+        role.adoptStream(role.requireNative().exportMetrics(prefix, filter))
 
     override fun createTrace(request: ByteArray) {
-        trade.requireNative().createTrace(request)
+        role.requireNative().createTrace(request)
     }
 
     override fun deleteTrace(name: String) {
-        trade.requireNative().deleteTrace(name)
+        role.requireNative().deleteTrace(name)
     }
 
-    override fun listTrace(): ByteArray = trade.requireNative().listTrace()
+    override fun listTrace(): ByteArray = role.requireNative().listTrace()
 
     override fun traceMetadata(): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().traceMetadata())
+        role.adoptStream(role.requireNative().traceMetadata())
 
     override fun streamTrace(): SharedReadableChannel =
-        trade.adoptStream(trade.requireNative().streamTrace())
+        role.adoptStream(role.requireNative().streamTrace())
 
-    override fun cpuFeatures(): ByteArray = trade.requireNative().cpuFeatures()
+    override fun cpuFeatures(): ByteArray = role.requireNative().cpuFeatures()
 
     override fun syscallCompatibility(os: String, arch: String): ByteArray =
-        trade.requireNative().syscallCompatibility(os, arch)
+        role.requireNative().syscallCompatibility(os, arch)
 
     override fun setLogLevel(level: Int) {
-        trade.requireNative().setLogLevel(level.toLong())
+        role.requireNative().setLogLevel(level.toLong())
     }
 
     override suspend fun statPath(containerId: String, path: String): ByteArray =
-        trade.requireNative().statPath(containerId, path)
+        role.requireNative().statPath(containerId, path)
 
     override suspend fun archivePath(
         containerId: String,
         path: String,
         output: ParcelFileDescriptor,
     ): ByteArray = output.use { pfd ->
-        trade.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
+        role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
     }
 
     override suspend fun extractToDir(
@@ -179,7 +179,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         options: ByteArray,
         input: ParcelFileDescriptor,
     ): ByteArray = input.use { pfd ->
-        trade.requireNative().extractToDir(
+        role.requireNative().extractToDir(
             containerId,
             path,
             options,
@@ -188,10 +188,10 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
     }
 
     override suspend fun connect(network: String, address: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.adoptFd(trade.requireNative().connect(network, address).toInt())
+        ParcelFileDescriptor.adoptFd(role.requireNative().connect(network, address).toInt())
 
     override suspend fun redirect(network: String, guestAddress: String, hostAddress: String) {
-        trade.requireNative().redirect(network, guestAddress, hostAddress)
+        role.requireNative().redirect(network, guestAddress, hostAddress)
     }
 
     override suspend fun addNetworkInterface(
@@ -205,7 +205,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         var rx = -1
         var transferred = false
         try {
-            val native = trade.requireNative()
+            val native = role.requireNative()
             mem = ringMemFd.detachFd()
             tx = txEventFd.detachFd()
             rx = rxEventFd.detachFd()
@@ -224,15 +224,15 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
     }
 
     override suspend fun removeNetworkInterface(name: String) {
-        trade.requireNative().removeNetworkInterface(name)
+        role.requireNative().removeNetworkInterface(name)
     }
 
     override suspend fun addRoute(route: ByteArray) {
-        trade.requireNative().addRoute(route)
+        role.requireNative().addRoute(route)
     }
 
     override suspend fun removeRoute(route: ByteArray) {
-        trade.requireNative().removeRoute(route)
+        role.requireNative().removeRoute(route)
     }
 
     override suspend fun exec(
@@ -240,7 +240,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
         request: ByteArray,
         stdio: Array<ParcelFileDescriptor?>,
     ): ExecSessionControl = withStdio(stdio) {
-        val session = trade.requireNative().exec(
+        val session = role.requireNative().exec(
             containerId,
             request,
             fdOf(stdio, 0),
@@ -257,7 +257,7 @@ internal class SentryEndpoint(private val trade: SentryTrade) : SentryControl {
             }
 
             override fun addListener(listener: ExecSessionListener) {
-                trade.tradeScope.launch {
+                role.roleScope.launch {
                     val code = try {
                         session.waitExit()
                     } catch (cancel: CancellationException) {

@@ -1,5 +1,5 @@
 //! Zero-copy 3D `ColorBuffer` `AHardwareBuffer` exporter built on `AhbPoolSender`
-//! for `DisplayTrade -> CodecTrade` screen recording.
+//! for `DisplayRole -> CodecRole` screen recording.
 
 use std::collections::HashMap;
 use std::io;
@@ -40,7 +40,7 @@ impl Drop for OpenCbGuard<'_> {
 }
 
 /// Manages zero-copy `AhbPoolSender` export of 3D `ColorBuffer` handles to cross-process consumers
-/// (such as `CodecTrade`'s hardware encoder) with refcounted lifetime and VRAM eviction on destroy.
+/// (such as `CodecRole`'s hardware encoder) with refcounted lifetime and VRAM eviction on destroy.
 pub struct ColorBufferAhbExporter<T: AhbTransport> {
     // Drop `sender` before `in_flight` / `on_close_cb` so peer teardown auto-releases in-flight
     // leases cleanly while `in_flight` and `on_close_cb` remain live.

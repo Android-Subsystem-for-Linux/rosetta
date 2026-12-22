@@ -204,4 +204,4 @@
 | 多硬件 Overlay 平面（视频叠加）实屏矩阵 | 已验证主平面 `AslLayer-0` 全屏直扫与 2D/3D/Vulkan 吞吐；并发多平面硬件视频叠加（`plane[1..2]`）在独占 KMS 下的端到端帧率与功耗矩阵尚未补齐 |
 | GNOME Shell 48 横屏热插拔与 IBus 端到端汉字提交 | GNOME Shell 48 竖屏主路径、触控应用网格与 GTK4 Console 已实机验证；横屏热插拔重探行为及 IBus `asl-ime` 汉字提交尚未完成实机收口 |
 | Mesa Zink 与 Box64 x64 3D 基线 | 22101317C（Adreno 619）原厂 Vulkan 1.1.128 不满足 Zink（`zink_capable=false`）；换装 Turnip 后的 GL 4.6 对照及 Box64 x64 图形应用端到端帧率尚未建立独立基线 |
-| 独立 `CodecTrade` 硬编（`/dev/video33`）与 `CameraTrade`（`/dev/video0..N`） | 上表硬件解码基线采自 `867d03a8`；独立 `CodecTrade` 的 Rust NDK `AMediaCodec` 硬编/VA-API 录屏及 `CameraTrade` CPU/HW 零拷贝采集的真机吞吐与 PSNR 实测尚未补采 |
+| 独立 `CodecRole` 硬编（`/dev/video33`）与 `CameraRole`（`/dev/video0..N`） | 上表硬件解码基线采自 `867d03a8`；独立 `CodecRole` 的 Rust NDK `AMediaCodec` 硬编/VA-API 录屏及 `CameraRole` CPU/HW 零拷贝采集的真机吞吐与 PSNR 实测尚未补采 |

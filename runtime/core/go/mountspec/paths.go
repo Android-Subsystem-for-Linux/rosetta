@@ -26,7 +26,7 @@ const (
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"
-	// DisplayRunMount is the read-only bind target for the host DisplayTrade agent socket dir.
+	// DisplayRunMount is the read-only bind target for the host DisplayRole agent socket dir.
 	DisplayRunMount = RunMountPath + "/display"
 	// XDGRuntimeMount is the writable tmpfs XDG_RUNTIME_DIR mountpoint.
 	XDGRuntimeMount = RunMountPath + "/xdg"

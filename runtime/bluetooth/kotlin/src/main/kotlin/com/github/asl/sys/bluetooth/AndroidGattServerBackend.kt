@@ -76,7 +76,7 @@ internal class AndroidGattServerBackend(
                 added = if (!submit(service)) {
                     false
                 } else if (!waiter.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                    Log.w(BluetoothTrade.TAG, "Timed out waiting for onServiceAdded($uuid)")
+                    Log.w(BluetoothRole.TAG, "Timed out waiting for onServiceAdded($uuid)")
                     false
                 } else {
                     waiter.status == BluetoothGatt.GATT_SUCCESS

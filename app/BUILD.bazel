@@ -409,7 +409,7 @@ pack_apk(
 
 _BASE_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.foundation.os.RuntimePermission",
-    "META-INF/services/com.github.asl.process.TradeFactory",
+    "META-INF/services/com.github.asl.process.RoleFactory",
     "assets/dashboard/shell_bridge.js",
     "assets/grpcjsb/bootstrap.js",
 ]

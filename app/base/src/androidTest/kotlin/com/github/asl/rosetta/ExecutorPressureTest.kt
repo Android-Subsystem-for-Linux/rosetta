@@ -12,7 +12,7 @@ import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.EmployeeServiceGroup
 import com.github.asl.process.EmployeeTree
-import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.RoleFactoryRegistry
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.core.ExecSessionControl
@@ -257,12 +257,12 @@ class ExecutorPressureTest {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         val platformCache = app.codeCacheDir
         private val directory = TestFixtures.tempDir(app.cacheDir, "executor-pressure")
-        private val trades = TradeFactoryRegistry.discover(app)
+        private val roles = RoleFactoryRegistry.discover(app)
         private val context = TestFixtures.DatabaseContext(app, directory, isolateAppDirs = true)
         val database = BossDatabase.open(context)
-        private val store = database.employeeStore(trades)
+        private val store = database.employeeStore(roles)
         private val employees = EmployeeManager(context, store, scope)
-        val tree = EmployeeTree(employees, database, scope, trades)
+        val tree = EmployeeTree(employees, database, scope, roles)
         private val containers = mutableListOf<GuestContainer>()
         private val reservations = mutableListOf<Pair<EmployeeId, String>>()
 

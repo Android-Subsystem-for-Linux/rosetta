@@ -7,12 +7,12 @@ import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeControlBinder
 import com.github.asl.process.EmployeeManager
-import com.github.asl.process.TradeFactory
-import com.github.asl.process.TradeFactoryRegistry
+import com.github.asl.process.RoleFactory
+import com.github.asl.process.RoleFactoryRegistry
 import java.io.File
 import java.util.ServiceLoader
 import java.util.UUID
@@ -29,27 +29,27 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class TradeFactoryTest {
+class RoleFactoryTest {
     @Test
     fun generatedNestedFactoriesAreDiscoveredWithoutNativeLoading() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val before = File("/proc/self/maps").readText()
-        val registry = TradeFactoryRegistry.discover(app)
+        val registry = RoleFactoryRegistry.discover(app)
         val factories = ServiceLoader.load(
-            TradeFactory::class.java,
-            TradeFactory::class.java.classLoader,
+            RoleFactory::class.java,
+            RoleFactory::class.java.classLoader,
         ).toList()
         assertEquals(
             setOf(
-                TradeKey("engine"),
-                TradeKey("sentry"),
-                TradeKey("executor"),
-                TradeKey("audio"),
-                TradeKey("bluetooth"),
-                TradeKey("camera"),
-                TradeKey("codec"),
-                TradeKey("display"),
-                TradeKey("tpm"),
+                RoleKey("engine"),
+                RoleKey("sentry"),
+                RoleKey("executor"),
+                RoleKey("audio"),
+                RoleKey("bluetooth"),
+                RoleKey("camera"),
+                RoleKey("codec"),
+                RoleKey("display"),
+                RoleKey("tpm"),
             ),
             factories.map { it.key }.toSet(),
         )
@@ -74,13 +74,13 @@ class TradeFactoryTest {
     }
 
     @Test
-    fun genericEmployeeLifecycleDoesNotRequireABusinessTradeTable() = runBlocking(Dispatchers.IO) {
+    fun genericEmployeeLifecycleDoesNotRequireABusinessRoleTable() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = TestFixtures.tempDir(app.cacheDir, "generic-trade")
+        val directory = TestFixtures.tempDir(app.cacheDir, "generic-role")
         val context = TestFixtures.DatabaseContext(app, directory)
-        val trades = TradeFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover(app)
         val database = BossDatabase.open(context)
-        val store = database.employeeStore(trades)
+        val store = database.employeeStore(roles)
         val manager = EmployeeManager(context, store, this)
         val launch = TestFixtures.executorLaunch()
         try {
@@ -112,10 +112,10 @@ class TradeFactoryTest {
     @Test
     fun anotherManagerAdoptsTheOriginalEmployeeAndBinder() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = TestFixtures.tempDir(app.cacheDir, "adopt-trade")
-        val trades = TradeFactoryRegistry.discover(app)
+        val directory = TestFixtures.tempDir(app.cacheDir, "adopt-role")
+        val roles = RoleFactoryRegistry.discover(app)
         val database = BossDatabase.open(TestFixtures.DatabaseContext(app, directory))
-        val store = database.employeeStore(trades)
+        val store = database.employeeStore(roles)
         val original = EmployeeManager(app, store, this)
         val replacement = EmployeeManager(app, store, this)
         val launch = TestFixtures.executorLaunch()
@@ -151,11 +151,11 @@ class TradeFactoryTest {
     @Test
     fun lostBindingPublishesFailureBeforeRetiringDependents() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = TestFixtures.tempDir(app.cacheDir, "lost-trade")
+        val directory = TestFixtures.tempDir(app.cacheDir, "lost-role")
         val context = LosingBindingContext(app, directory)
-        val trades = TradeFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover(app)
         val database = BossDatabase.open(context)
-        val store = database.employeeStore(trades)
+        val store = database.employeeStore(roles)
         val manager = EmployeeManager(context, store, this)
         val launch = TestFixtures.executorLaunch()
         val retired = CompletableDeferred<Unit>()

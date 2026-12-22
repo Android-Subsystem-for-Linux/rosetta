@@ -11,7 +11,7 @@ import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -39,14 +39,14 @@ import kotlinx.coroutines.withTimeout
 
 /**
  * The Employee process tree. Boss creates, adopts, and stops Employees without knowing any
- * trade: an Employee's children stop with it, a named top-level Employee that dies stays as a DEAD
- * record until it is stopped, and the persistent trades are kept running.
+ * role: an Employee's children stop with it, a named top-level Employee that dies stays as a DEAD
+ * record until it is stopped, and the persistent roles are kept running.
  */
 class EmployeeTree(
     private val employees: EmployeeManager,
     private val database: BossDatabase,
     parentScope: CoroutineScope,
-    private val factories: TradeFactoryRegistry,
+    private val factories: RoleFactoryRegistry,
     private val fgs: BossFgsController = BossFgsController(parentScope, 0, { true }),
 ) : AutoCloseable {
     private val store = employees.store
@@ -59,10 +59,10 @@ class EmployeeTree(
 
     // Employees being stopped on request; their death removes the record instead of leaving one.
     private val reaping = mutableSetOf<EmployeeId>()
-    private val keeping = mutableSetOf<TradeKey>()
-    private val singletonLocks = mutableMapOf<TradeKey, Mutex>()
-    private val restarts = mutableMapOf<TradeKey, Duration>()
-    private val started = mutableMapOf<TradeKey, TimeSource.Monotonic.ValueTimeMark>()
+    private val keeping = mutableSetOf<RoleKey>()
+    private val singletonLocks = mutableMapOf<RoleKey, Mutex>()
+    private val restarts = mutableMapOf<RoleKey, Duration>()
+    private val started = mutableMapOf<RoleKey, TimeSource.Monotonic.ValueTimeMark>()
 
     @Volatile private var closed = false
 
@@ -72,10 +72,10 @@ class EmployeeTree(
 
     /** Reconnects the Employees that survived a Boss restart and stops the others. */
     suspend fun recover() {
-        for (row in store.purgeUnknownTrades()) {
+        for (row in store.purgeUnknownRoles()) {
             Log.w(
                 TAG,
-                "Purged persisted employee ${row.id.value} for uninstalled trade ${row.trade.value}",
+                "Purged persisted employee ${row.id.value} for uninstalled role ${row.role.value}",
             )
         }
         val claimed = mutableSetOf<EmployeeId>()
@@ -128,52 +128,52 @@ class EmployeeTree(
         }
     }
 
-    /** Starts the persistent trades that recovery did not adopt. */
+    /** Starts the persistent roles that recovery did not adopt. */
     fun startPersistent() {
         for (key in factories.keys()) {
-            val policy = factories.get(key).launchPolicy as? TradeLaunchPolicy.Persistent<*>
+            val policy = factories.get(key).launchPolicy as? RoleLaunchPolicy.Persistent<*>
                 ?: continue
             scope.launch { keep(key, policy.arguments) }
         }
     }
 
-    private suspend fun keep(trade: TradeKey, arguments: Parcelable) {
+    private suspend fun keep(role: RoleKey, arguments: Parcelable) {
         val delay = mutex.withLock {
-            if (!keeping.add(trade)) return
-            restarts[trade]
+            if (!keeping.add(role)) return
+            restarts[role]
         } ?: Duration.ZERO
         var retry = false
         try {
             delay(delay)
-            if (!closed && preparePersistentSpawn(trade) { retry = true }) {
-                mutex.withLock { started[trade] = TimeSource.Monotonic.markNow() }
-                runCatching { spawn(EmployeeRequest(trade, arguments, trade.value), null) }
+            if (!closed && preparePersistentSpawn(role) { retry = true }) {
+                mutex.withLock { started[role] = TimeSource.Monotonic.markNow() }
+                runCatching { spawn(EmployeeRequest(role, arguments, role.value), null) }
                     .onFailure { error ->
                         currentCoroutineContext().ensureActive()
-                        Log.e(TAG, "Persistent trade ${trade.value} failed to start", error)
-                        restarted(trade)
+                        Log.e(TAG, "Persistent role ${role.value} failed to start", error)
+                        restarted(role)
                         retry = true
                     }
             }
         } finally {
-            withContext(NonCancellable) { mutex.withLock { keeping.remove(trade) } }
+            withContext(NonCancellable) { mutex.withLock { keeping.remove(role) } }
         }
         if (retry && !closed) {
-            scope.launch { keep(trade, arguments) }
+            scope.launch { keep(role, arguments) }
         }
     }
 
     private suspend fun preparePersistentSpawn(
-        trade: TradeKey,
+        role: RoleKey,
         scheduleRetry: () -> Unit,
     ): Boolean {
-        val existing = store.named(trade.value) ?: return true
+        val existing = store.named(role.value) ?: return true
         return when (existing.state) {
             ProcessState.READY, ProcessState.STARTING -> false
 
             ProcessState.DEAD -> {
                 // A dead holder keeps the name reserved; releasing it lets the persistent
-                // trade start.
+                // role start.
                 store.retire(existing.id)
                 true
             }
@@ -184,15 +184,15 @@ class EmployeeTree(
                         currentCoroutineContext().ensureActive()
                         Log.e(
                             TAG,
-                            "Waiting for stopping persistent trade ${trade.value} failed",
+                            "Waiting for stopping persistent role ${role.value} failed",
                             error,
                         )
-                        restarted(trade)
+                        restarted(role)
                         scheduleRetry()
                     }
                     .isSuccess
                 if (!stopped || closed) return false
-                val remaining = store.named(trade.value) ?: return true
+                val remaining = store.named(role.value) ?: return true
                 when (remaining.state) {
                     ProcessState.DEAD -> {
                         store.retire(remaining.id)
@@ -200,7 +200,7 @@ class EmployeeTree(
                     }
 
                     ProcessState.STOPPING -> {
-                        restarted(trade)
+                        restarted(role)
                         scheduleRetry()
                         false
                     }
@@ -211,11 +211,11 @@ class EmployeeTree(
         }
     }
 
-    /** Doubles the restart delay of a trade that died soon after starting. */
-    private suspend fun restarted(trade: TradeKey) = mutex.withLock {
-        val lived = started[trade]?.elapsedNow() ?: Duration.ZERO
-        val previous = restarts[trade] ?: Duration.ZERO
-        restarts[trade] = if (lived >= STABLE) {
+    /** Doubles the restart delay of a role that died soon after starting. */
+    private suspend fun restarted(role: RoleKey) = mutex.withLock {
+        val lived = started[role]?.elapsedNow() ?: Duration.ZERO
+        val previous = restarts[role] ?: Duration.ZERO
+        restarts[role] = if (lived >= STABLE) {
             FIRST_RESTART
         } else {
             (previous * 2).coerceIn(FIRST_RESTART, LAST_RESTART)
@@ -225,7 +225,7 @@ class EmployeeTree(
     suspend fun spawn(request: EmployeeRequest, parent: EmployeeId?): SpawnedEmployee {
         val launch = EmployeeLaunch(
             EmployeeId(UUID.randomUUID().toString()),
-            request.trade,
+            request.role,
             request.arguments,
         )
         reserveWithPressure { employees.reserve(launch, parent, request.name) }
@@ -236,7 +236,7 @@ class EmployeeTree(
                 employee.attachHost(hostEndpoint(launch.id))
             }
             employees.ready(launch.id)
-            spawned = SpawnedEmployee(employees.reference(launch.id), connection.tradeEndpoint)
+            spawned = SpawnedEmployee(employees.reference(launch.id), connection.roleEndpoint)
             return spawned
         } finally {
             if (spawned == null) {
@@ -245,19 +245,19 @@ class EmployeeTree(
         }
     }
 
-    suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee {
+    suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee {
         val policy = checkNotNull(
-            factories.get(trade).launchPolicy as? TradeLaunchPolicy.SharedSingleton<*>,
+            factories.get(role).launchPolicy as? RoleLaunchPolicy.SharedSingleton<*>,
         ) {
-            "Trade ${trade.value} does not declare TradeLaunchPolicy.SharedSingleton"
+            "Role ${role.value} does not declare RoleLaunchPolicy.SharedSingleton"
         }
         val arguments = policy.arguments
-        val lock = mutex.withLock { singletonLocks.getOrPut(trade) { Mutex() } }
+        val lock = mutex.withLock { singletonLocks.getOrPut(role) { Mutex() } }
         return lock.withLock {
-            val existing = store.named(trade.value)
+            val existing = store.named(role.value)
             if (existing != null) {
                 if (existing.state == ProcessState.READY) {
-                    val endpoint = employees.tradeEndpoint(existing.id)
+                    val endpoint = employees.roleEndpoint(existing.id)
                     if (endpoint != null) {
                         return@withLock SpawnedEmployee(
                             employees.reference(existing.id),
@@ -271,20 +271,20 @@ class EmployeeTree(
                     stop(existing.id)
                 }
             }
-            spawn(EmployeeRequest(trade, arguments, trade.value), null)
+            spawn(EmployeeRequest(role, arguments, role.value), null)
         }
     }
 
     suspend fun find(name: String): NamedEmployee? {
         val record = store.named(name) ?: return null
-        return NamedEmployee(info(record), record.launch, employees.tradeEndpoint(record.id))
+        return NamedEmployee(info(record), record.launch, employees.roleEndpoint(record.id))
     }
 
     suspend fun list(): List<EmployeeInfo> = store.all().map(::info)
 
     private fun info(record: EmployeeStore.Record) = EmployeeInfo(
         record.id,
-        record.launch.trade,
+        record.launch.role,
         record.name,
         record.parent,
         record.component,
@@ -352,7 +352,7 @@ class EmployeeTree(
         }
         val requested = mutex.withLock { reaping.remove(id) }
         val persistentArgs = if (record.parent == null) {
-            (factories.find(record.launch.trade)?.launchPolicy as? TradeLaunchPolicy.Persistent<*>)
+            (factories.find(record.launch.role)?.launchPolicy as? RoleLaunchPolicy.Persistent<*>)
                 ?.arguments
         } else {
             null
@@ -363,9 +363,9 @@ class EmployeeTree(
         }
         store.retire(id)
         if (persistentArgs != null && !requested && !closed) {
-            Log.w(TAG, "Persistent trade ${record.launch.trade.value} died; restarting")
-            restarted(record.launch.trade)
-            scope.launch { keep(record.launch.trade, persistentArgs) }
+            Log.w(TAG, "Persistent role ${record.launch.role.value} died; restarting")
+            restarted(record.launch.role)
+            scope.launch { keep(record.launch.role, persistentArgs) }
         }
     }
 
@@ -405,8 +405,8 @@ class EmployeeTree(
         override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
             this@EmployeeTree.spawn(request, owner)
 
-        override suspend fun ensureSingleton(trade: TradeKey): SpawnedEmployee =
-            this@EmployeeTree.ensureSingleton(trade)
+        override suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee =
+            this@EmployeeTree.ensureSingleton(role)
 
         override suspend fun stop(child: EmployeeId) {
             val record = store.get(child) ?: return

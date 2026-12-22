@@ -1,5 +1,5 @@
 //! Per-peer codec instance quota enforcement (default max 4 concurrent instances per owner)
-//! and global idle-state transition tracking for `CodecTrade`'s 60-second auto-reclaim policy.
+//! and global idle-state transition tracking for `CodecRole`'s 60-second auto-reclaim policy.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -183,7 +183,7 @@ func TestCameraLazyMetadataAndDeterministicRouting(t *testing.T) {
 	ctx := context.Background()
 	const argOff = 64
 
-	// Metadata ioctls must NEVER dial CameraTrade.
+	// Metadata ioctls must NEVER dial CameraRole.
 	if err := c.ioctlGFmt(ctx, mem, hostarch.Addr(argOff)); !linuxerr.Equals(linuxerr.EINVAL, err) {
 		t.Fatalf("G_FMT invalid type err=%v, want EINVAL", err)
 	}

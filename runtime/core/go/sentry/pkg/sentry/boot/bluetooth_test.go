@@ -79,9 +79,9 @@ func TestBluetoothSingletonSelfHeal(t *testing.T) {
 		t.TempDir(),
 		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
 		RuntimeOptions{
-			EnsureSingleton: func(_ stdcontext.Context, tradeKey string) error {
+			EnsureSingleton: func(_ stdcontext.Context, roleKey string) error {
 				select {
-				case healed <- tradeKey:
+				case healed <- roleKey:
 				default:
 				}
 				return errors.New("test host unavailable")
@@ -95,8 +95,8 @@ func TestBluetoothSingletonSelfHeal(t *testing.T) {
 
 	select {
 	case got := <-healed:
-		if got != SingletonTradeBluetooth {
-			t.Fatalf("EnsureSingleton tradeKey = %q, want %q", got, SingletonTradeBluetooth)
+		if got != SingletonBluetoothRole {
+			t.Fatalf("EnsureSingleton roleKey = %q, want %q", got, SingletonBluetoothRole)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for bluetooth EnsureSingleton self-heal")

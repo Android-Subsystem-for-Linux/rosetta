@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/display/` · `app/display/` · `contracts/parcel/display/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`
 
-**宿主 `DisplayTrade` 在按容器派生的独立 Android Employee 进程内，专注提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、跨进程外部 AHB 导入/导出（`ImportedAhbStore`）和原生分层呈现管线；硬件视频编解码与摄像头采集分别解耦至独立按需单例 `CodecTrade` 与 `CameraTrade`，通过持久池化 `AHardwareBuffer` 跨进程零拷贝互通。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
+**宿主 `DisplayRole` 在按容器派生的独立 Android Employee 进程内，专注提供独占虚拟 DRM/KMS 服务（`KmsServer`）、4 节点标准 Linux `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、跨进程外部 AHB 导入/导出（`ImportedAhbStore`）和原生分层呈现管线；硬件视频编解码与摄像头采集分别解耦至独立按需单例 `CodecRole` 与 `CameraRole`，通过持久池化 `AHardwareBuffer` 跨进程零拷贝互通。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`kmscube` 等）直接以 DRM Master 身份独占 `/dev/dri/card0` 渲染并原子提交到整块屏幕，零拷贝扫描输出至 Android `ASurfaceControl`（Tier 1 默认主路径）或降级 `NativeEglPresenter`（Tier 2）。
 
 容器按需组合 `--label dev.asl.display=true`、`dev.asl.codec=true`、`dev.asl.camera=true` 与 `dev.asl.audio=true`，通过标准 Linux 内核设备与协议（`/dev/dri/card0` Atomic KMS、`/dev/dri/renderD128`、`DMA-BUF`、`sync_file` / `drm_syncobj`、`/dev/input/event0..3`、`NETLINK_KOBJECT_UEVENT` + `/sys/class/{drm,input,video4linux}` + `/run/udev/`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 Capture/M2M 与 VA-API）驱动宿主硬件，不引入私有显示协议或软件渲染回退。
 
@@ -25,13 +25,13 @@ flowchart TB
     Comp --> KMSDev & Evdev
     GLVK --> KMSDev & V4L2
     subgraph Host["3. Android 媒体与显示 Employee 进程"]
-        KMSSrv["DisplayTrade：KmsServer（&lt;dir&gt;/kms）<br/>4 平面提交 · Dumb AHB · 3D ColorBuffer AHB 导出"]
-        InHub["DisplayTrade：InputHub + AgentBridge"]
-        KQ["DisplayTrade：KumquatServer + libgfxstream_backend.so"]
-        REG["DisplayTrade：SyncobjRegistry · ImportedAhbStore"]
-        PRES["DisplayTrade：VsyncPresenter（Tier 1/2）"]
-        CODEC["CodecTrade（SharedSingleton）<br/>Java 硬解 · Rust NDK 硬编 · LocalFrameStore"]
-        CAM["CameraTrade（SharedSingleton）<br/>CameraX 1.7.0 · CPU memfd · 4 槽正向 AHB 池"]
+        KMSSrv["DisplayRole：KmsServer（&lt;dir&gt;/kms）<br/>4 平面提交 · Dumb AHB · 3D ColorBuffer AHB 导出"]
+        InHub["DisplayRole：InputHub + AgentBridge"]
+        KQ["DisplayRole：KumquatServer + libgfxstream_backend.so"]
+        REG["DisplayRole：SyncobjRegistry · ImportedAhbStore"]
+        PRES["DisplayRole：VsyncPresenter（Tier 1/2）"]
+        CODEC["CodecRole（SharedSingleton）<br/>Java 硬解 · Rust NDK 硬编 · LocalFrameStore"]
+        CAM["CameraRole（SharedSingleton）<br/>CameraX 1.7.0 · CPU memfd · 4 槽正向 AHB 池"]
         KQ --> REG
         KMSSrv <--> REG
         KMSSrv --> PRES
@@ -50,7 +50,7 @@ flowchart TB
 - 本文（`display/`）：**独占虚拟 DRM/KMS 架构、分层呈现、显式同步、前台显示客户端层与跨进程 AHB 互通**
 - [原生桌面、输入法与剪贴板接入](desktop.md)：虚拟 DRM/KMS + `evdev`/`udev` 热插拔、`asl-guest-agent` 与三大原生桌面（Phosh、Plasma Mobile、GNOME Shell）及 Xwayland 接入
 - [渲染栈（Vulkan / Zink / MobileGlues / EGL / Box64）](rendering.md)：Vulkan 1.1–1.4 能力探测、桌面 GL 双路径、EGL/GBM/GLES 与 x86_64 隔离
-- 独立媒体工种（`media/`）：[硬件视频编解码](../media/codec.md)（`CodecTrade`）、[摄像头子系统](../media/camera.md)（`CameraTrade`）与[音频子系统](../media/audio.md)（`AudioTrade`）
+- 独立媒体角色（`media/`）：[硬件视频编解码](../media/codec.md)（`CodecRole`）、[摄像头子系统](../media/camera.md)（`CameraRole`）与[音频子系统](../media/audio.md)（`AudioRole`）
 - 真机测量结果见[图形与桌面渲染实测](../../results/graphics-and-desktop.md)与[音频实测](../../results/audio.md)。
 
 ## 宿主无头渲染与按 API 分层呈现
@@ -93,7 +93,7 @@ flowchart TB
 
 移动端与桌面场景绝大多数时间都是全屏使用单一 Linux 桌面环境。把 Wayland 合成器放在 Android 宿主侧需要长期维护数十项 Wayland 协议、浮动/平铺窗口管理器与标题栏，却仍无法直接运行 Phosh、Plasma Mobile 或 GNOME Shell 这类完整原生桌面（嵌套运行反而引入双层合成与双倍 IPC）。切换到独占虚拟 DRM/KMS 后：
 
-1. 宿主彻底删去 Smithay、libxkbcommon、SSD 标题栏与 `xwayland-satellite`，聚焦于极简稳定的虚拟硬件边界（`KmsServer`、`InputHub`、`AgentBridge`、`KumquatServer`、`ImportedAhbStore`）；硬件视频编解码与摄像头采集各自独立为按需单例工种；
+1. 宿主彻底删去 Smithay、libxkbcommon、SSD 标题栏与 `xwayland-satellite`，聚焦于极简稳定的虚拟硬件边界（`KmsServer`、`InputHub`、`AgentBridge`、`KumquatServer`、`ImportedAhbStore`）；硬件视频编解码与摄像头采集各自独立为按需单例角色；
 2. 未修改的原生 Linux 桌面合成器直接以 DRM Master 身份驱动 4 平面硬件 Overlay（`ASurfaceControl` Tier 1 零拷贝 HWC `DEVICE` 直出），并自动获得其完整的移动触控手势、通知栏、应用启动器、窗口管理与原生 Xwayland 能力；
 3. 宿主 Android 原生能力（中文/Emoji 输入法、软键盘光标追踪与遮挡同步、双向剪贴板、输出管理与软键盘开关）统一通过标准客体侧协议（`zwp_input_method_v2`/`v1`、`IBus`、`XIM`、`ext_data_control_v1`/`zwlr_data_control_v1`、`zwlr_output_manager_v1`、`sm.puri.OSK0`）由单一 `asl-guest-agent` 接入，无需任何桌面源码补丁（`AgentBridge` 协议侧亦预留 `IdleInhibit` → `KEEP_SCREEN_ON` 链路，当前 `asl-guest-agent` 暂未主动上报）。
 
@@ -111,23 +111,23 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/display/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayTrade` Employee（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
+容器开启 `--label dev.asl.display=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/display/<hex16>` 并派生按 `display:<containerId>` 命名的独立 `DisplayRole` Employee（如需在单个容器内替换宿主 Vulkan 驱动，如加载开源 Mesa Turnip，可同时附加 `--label dev.asl.display.vulkan-driver=<宿主 .so 绝对路径>`，详见[渲染栈](rendering.md#硬件-vulkan-与-wsi)）：
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |
 | `<dir>/gpu` + `<dir>/kms` | `/dev/dri/card0`（`226:0`）与 `/dev/dri/renderD128`（`226:128`） | Sentry `virtgpu` 连接宿主 `KumquatServer` 与 `KmsServer` |
 | `<dir>/input` | `/dev/input/event0..3`（`13:64..67`） | Sentry `vinput` 连接宿主 `InputHub`（触控、键盘、相对鼠标、绝对指点） |
-| `<dataDir>/run/codec/video` | `/dev/video32`（`81:32` 解码）、`/dev/video33`（`81:33` 编码） | Sentry V4L2 M2M 连接共享单例 `CodecTrade`（`dev.asl.codec=true` 或随 `dev.asl.display=true` 自动联动） |
-| `<dataDir>/run/camera/camera` | `/dev/video0..N`（`81:0..N` 摄像头） | Sentry V4L2 Capture 连接共享单例 `CameraTrade`（`dev.asl.camera=true`） |
+| `<dataDir>/run/codec/video` | `/dev/video32`（`81:32` 解码）、`/dev/video33`（`81:33` 编码） | Sentry V4L2 M2M 连接共享单例 `CodecRole`（`dev.asl.codec=true` 或随 `dev.asl.display=true` 自动联动） |
+| `<dataDir>/run/camera/camera` | `/dev/video0..N`（`81:0..N` 摄像头） | Sentry V4L2 Capture 连接共享单例 `CameraRole`（`dev.asl.camera=true`） |
 | `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/{agent,host.env}` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（P2P D-Bus `dev.asl.DisplayAgent1`，含运行期安全区 `SafeArea`），以及会话打开时原子写入的宿主时区（`ASL_HOST_TZ`） |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs`（挂在 `spec.Mounts` 之后） | `/run/udev/{control,data/c*}` | 静态设备数据库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽（`v4l2` 与 `virtgpu` 独立挂载） |
 | APK `assets/features/{display,codec}.erofs`（上游 `fsimpl/erofs` 按能力懒挂） | `/mnt/asl/opt/{graphics,codec}/` | 客体图形运行库、ICD、`bin/asl-guest-agent` 与独立编解码 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（同目录 `asl_drv_video.so` 符号链接；仅在 `r.codecActive == true` 时挂载） |
 
-引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecTrade` 探测能力为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
+引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecRole` 探测能力为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
 
 - **始终注入（显示容器）**：`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`，并在 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（不再预注入 `WAYLAND_DISPLAY`、`GFXSTREAM_TRANSPORT` 或 `MG_DIR_PATH`）。
-- **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；当且仅当 `virtgpu` 与 `CodecTrade` 均就绪时注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/codec/lib/dri`。
+- **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当容器显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖（不满足直接报错）；当且仅当 `virtgpu` 与 `CodecRole` 均就绪时注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/codec/lib/dri`。
 - **隔离保证**：未声明对应 `dev.asl.{display,codec,camera}` 标签的容器不暴露相应设备节点或环境变量。
 
 ## 前台显示客户端层与服务端分工
@@ -136,7 +136,7 @@ flowchart TB
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 |---|---|---|
-| **服务端**（`runtime/display/{kotlin,rust}/server`） | `display:<containerId>` Employee | 注册具名子工种 `DisplayTrade`、`DisplayDriver` SPI 与 `DisplayControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.display.so`、`libgfxstream_backend.so`） |
+| **服务端**（`runtime/display/{kotlin,rust}/server`） | `display:<containerId>` Employee | 注册具名子角色 `DisplayRole`、`DisplayDriver` SPI 与 `DisplayControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.display.so`、`libgfxstream_backend.so`） |
 | **前台客户端层**（`runtime/display/{kotlin,rust}/client`） | 调用方前台进程（`:main`） | 消费 `libasl.display.client.so`（Jetpack `GameActivity` 4.4.2 + 纯 Rust `ALooper` 引擎），对外仅暴露两个开箱即用的公开类：`DisplayActivity`（隐藏 `GameActivity`/`mSurfaceView`/`SurfaceHolder`/`RGBA_8888` 接缝）与 `DisplayClient`（编排内部 `DisplayConnection`、`DisplayClipboardSync` 与直接转出的 UniFFI `DisplayInputClient`，一站式闭环 `BossClient` 发现、Surface 代次附着、输入通道移交、视口缩放、1.0× 软键盘光标抬升 [见软键盘输入框避让](desktop.md#软键盘输入框避让自动抬升与原生安全区)、震动与屏幕常亮） |
-| **关联媒体单例**（`runtime/{codec,camera}/`） | 独立 `codec` / `camera` Employee | 按需 60 s 空闲退出单例（分别归属 `split_codec` / `split_camera`），经 `framework/media` `AhbPoolSender`/`AhbPoolReceiver` 与 `DisplayTrade` 零拷贝交换 AHB，见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md) |
+| **关联媒体单例**（`runtime/{codec,camera}/`） | 独立 `codec` / `camera` Employee | 按需 60 s 空闲退出单例（分别归属 `split_codec` / `split_camera`），经 `framework/media` `AhbPoolSender`/`AhbPoolReceiver` 与 `DisplayRole` 零拷贝交换 AHB，见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md) |
 | **旗舰 App 界面**（`app/display` 与 `3rdparty/arcane`） | `:main` / `rosetta-ui` | `app/display`（归属 `split_display`）经 `DisplayActivityOverride` 接管 `MainActivity` 直出 `@AndroidEntryPoint DisplayDashboardActivity`，通过 [DisplayScreen](../../../app/display/src/main/kotlin/com/github/asl/rosetta/display/DisplayScreen.kt) 与 `DisplayController` 承载全屏显示、转场遮罩与悬浮 HUD（见[应用界面与启动管线](../../architecture/app-ui.md)）；`3rdparty/arcane` 仅在本地环境（`isRosettaBridgeAvailable() && envId === '0'`）展示显示/音频/编解码/摄像头开关与实时 `kmsActive` 状态 |

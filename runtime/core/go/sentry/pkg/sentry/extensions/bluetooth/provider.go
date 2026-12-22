@@ -3,7 +3,7 @@
 // Package bluetooth exposes a thin AF_BLUETOOTH socket family and
 // /sys/class/bluetooth/hci0 sysfs controller inside gVisor Sentry, forwarding
 // HCI MGMT, L2CAP, and RFCOMM sockets over P2P D-Bus (dev.asl.Bluetooth1) +
-// SCM_RIGHTS SOCK_SEQPACKET channels to host BluetoothTrade.
+// SCM_RIGHTS SOCK_SEQPACKET channels to host BluetoothRole.
 package bluetooth
 
 import (
@@ -17,7 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/syserr"
 )
 
-// EnsureHostFunc wakes or restarts the on-demand host BluetoothTrade singleton
+// EnsureHostFunc wakes or restarts the on-demand host BluetoothRole singleton
 // when the host UNIX socket is missing (ENOENT) or stale (ECONNREFUSED).
 type EnsureHostFunc = hostdev.EnsureHostFunc
 

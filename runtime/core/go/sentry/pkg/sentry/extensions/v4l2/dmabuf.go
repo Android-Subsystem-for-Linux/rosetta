@@ -73,7 +73,7 @@ func (*dmaBufFDBase) Epollable() bool { return true }
 // videoDmaBufFD implements a Linux dma-buf guest FD exported by /dev/video32
 // VIDIOC_EXPBUF. It supports:
 //   - 0-hop local codec frame reuse into /dev/video33 (LocalCodecFrameDmaBuf)
-//   - cross-process AHB pool leasing to DisplayTrade/KMS (PooledExternalDmaBuf)
+//   - cross-process AHB pool leasing to DisplayRole/KMS (PooledExternalDmaBuf)
 //   - legacy ExternalDmaBuf import & CPU readback mmap fallback
 //
 // +stateify savable

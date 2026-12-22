@@ -1,7 +1,7 @@
 package com.github.asl.sys.engine
 
 import android.content.ContextWrapper
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.engine.gobind.engine.Daemon
 import java.util.ServiceLoader
@@ -37,7 +37,7 @@ class EngineContainerHostTest {
             }
             val host = EngineContainerHost(
                 applicationContext = context,
-                sentryTrade = TradeKey("sentry"),
+                sentryRole = RoleKey("sentry"),
                 daemonReady = CompletableDeferred<Daemon>(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )

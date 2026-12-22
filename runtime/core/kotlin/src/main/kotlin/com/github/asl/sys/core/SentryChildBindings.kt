@@ -34,7 +34,7 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
 
     suspend fun retainExecutor(employee: EmployeeRef) = retain(executors, employee)
 
-    /** Retains a non-executor child Employee (such as DisplayTrade) until Sentry closes or it dies. */
+    /** Retains a non-executor child Employee (such as DisplayRole) until Sentry closes or it dies. */
     suspend fun retainAuxiliary(employee: EmployeeRef) = retain(auxiliary, employee)
 
     private suspend fun retain(target: MutableMap<EmployeeId, BoundChild>, employee: EmployeeRef) {

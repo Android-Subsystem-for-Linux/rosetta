@@ -23,7 +23,7 @@ import (
 // DbusErrorPrefix is the wire error name prefix emitted by ASL P2P D-Bus services.
 const DbusErrorPrefix = "dev.asl.Error."
 
-// EnsureHostFunc wakes or restarts an on-demand host singleton Trade when its
+// EnsureHostFunc wakes or restarts an on-demand host singleton Role when its
 // Unix socket is missing (ENOENT) or stale (ECONNREFUSED).
 type EnsureHostFunc func(stdctx.Context) error
 

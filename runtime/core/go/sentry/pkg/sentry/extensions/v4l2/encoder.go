@@ -39,7 +39,7 @@ var encInputFormats = []encRawFmtDesc{
 }
 
 // EncoderDevice registers /dev/video33 (char 81:33) in one Kernel's VFS and
-// opens a dedicated CodecTrade hardware encoder session per open FD.
+// opens a dedicated CodecRole hardware encoder session per open FD.
 //
 // +stateify savable
 type EncoderDevice struct {
@@ -70,7 +70,7 @@ func (d *EncoderDevice) Register(vfsObj *vfs.VirtualFilesystem) error {
 	return d.register(vfsObj, d)
 }
 
-// Open connects to CodecTrade, queries H.264/HEVC hardware encoder
+// Open connects to CodecRole, queries H.264/HEVC hardware encoder
 // capabilities, and returns a stateful V4L2 M2M encoder file description.
 func (d *EncoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
 	e := newEncoderFD(d)

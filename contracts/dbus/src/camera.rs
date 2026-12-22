@@ -1,5 +1,5 @@
 //! Canonical `dev.asl.Camera1` P2P D-Bus contract between Sentry `/dev/video0..N`
-//! V4L2 capture devices and host `CameraTrade`.
+//! V4L2 capture devices and host `CameraRole`.
 
 #![expect(
     clippy::too_many_arguments,

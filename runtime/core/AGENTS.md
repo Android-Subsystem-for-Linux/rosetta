@@ -9,12 +9,12 @@
 - DBT 的代码缓存一致性与整窗 `munmap` 清理归执行端，不添加内核通知、写入协调或专用重置 RPC。
 - 扩展平台与协议契约前先核对能否在现有机制或执行端内解决；确需变更时同步更新 `contracts/abi/go/hosted`、双端实现与文档。
 
-## 核心工种与复用池
+## 核心角色与复用池
 
-- `runtime/core/kotlin`（包 `com.github.asl.sys.core`）拆出薄契约目标 `//runtime/core/kotlin:driver_api`（`ContainerDriver`、`DriverPlan`、`FeatureNotInstalledException` 及 R8 保留规则，仅依赖 `//contracts/parcel/process`，供各可选扩展模块实现宿主驱动 SPI），并在 `core` 实现核心 `sentry`/`executor` 工种（`SentryTrade`、`ExecutorTrade`、`SentryControl` 等；`SentryTrade` 全面经 `ContainerDriverRegistry` 编排全部可选驱动，零依赖 `contracts/parcel/{display,tpm}`）、基于 `SplitServiceCache` 的 `ContainerDriverRegistry`（按 `splitSourceDirs` 自动刷新并在请求未安装可选功能时抛出 `FeatureNotInstalledException`），以及驻留 `:boss` 的 `AssetFileProvider`（与 `DevToolsProvider` 一样复用唯一 `:boss` FGS 生命周期以防 Android 14+ Cached App Freezer 冻结，遇到 `FileNotFoundException` 且检测到 `splitSourceDirs` 变化时以 `createPackageContext` 刷新 `assetContext` 后重试，代码与作用域与 `BossService` 严格隔离）。通用 Boss/Employee 框架、KSP2 512 槽生成、协程 Binder RPC 与基础底座规则见 [framework/AGENTS.md](../../framework/AGENTS.md)。
+- `runtime/core/kotlin`（包 `com.github.asl.sys.core`）拆出薄契约目标 `//runtime/core/kotlin:driver_api`（`ContainerDriver`、`DriverPlan`、`FeatureNotInstalledException` 及 R8 保留规则，仅依赖 `//contracts/parcel/process`，供各可选扩展模块实现宿主驱动 SPI），并在 `core` 实现核心 `sentry`/`executor` 角色（`SentryRole`、`ExecutorRole`、`SentryControl` 等；`SentryRole` 全面经 `ContainerDriverRegistry` 编排全部可选驱动，零依赖 `contracts/parcel/{display,tpm}`）、基于 `SplitServiceCache` 的 `ContainerDriverRegistry`（按 `splitSourceDirs` 自动刷新并在请求未安装可选功能时抛出 `FeatureNotInstalledException`），以及驻留 `:boss` 的 `AssetFileProvider`（与 `DevToolsProvider` 一样复用唯一 `:boss` FGS 生命周期以防 Android 14+ Cached App Freezer 冻结，遇到 `FileNotFoundException` 且检测到 `splitSourceDirs` 变化时以 `createPackageContext` 刷新 `assetContext` 后重试，代码与作用域与 `BossService` 严格隔离）。通用 Boss/Employee 框架、KSP2 512 槽生成、协程 Binder RPC 与基础底座规则见 [framework/AGENTS.md](../../framework/AGENTS.md)。
 - `engine`、`DevToolsProvider` 与 App 直接调用 `SentryControl`，Sentry 经自己的 `EmployeeHost` 创建 executor 子进程。组件选择只在 Kotlin 里做；Go/Rust 不理解 Employee 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
 - 空闲 stub 属于原 sentry，仍占 Employee 组件；清理完成的实例按并发峰值的自适应目标（`ceil(peak/2)`，下限 1、上限 8）保留，并按空闲时长（45 s / 最热 90 s）两级淘汰。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
-- 每个活进程只装一个固定工种，不混载、不互换。每个 Employee 只凭自己的 `EmployeeHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。
+- 每个活进程只装一个固定角色，不混载、不互换。每个 Employee 只凭自己的 `EmployeeHost` 管理子进程，executor 不接收全局管理或注册 Binder，也不自注册。
 
 ## 资源
 
@@ -25,7 +25,7 @@
   - **单 FD 交付与回退**：每张 EROFS 镜像由 `runtime/core/kotlin` 驻留 `:boss` 进程的 `AssetFileProvider`（非导出 `ContentProvider.openFile`）按名缓存唯一原件 FD 至进程退出并对外交付副本——AppFuse 可用且允许只读共享映射时保留偏移为 0 的代理 FD（并回收 `<cacheDir>/asset-fd/`），否则按安装 APK（含 split APK）元数据指纹经 `AtomicFile` 原子落盘至 `<cacheDir>/asset-fd/<apkTag>/` 持久化复用并清理旧版本目录；映射能力在 `AssetFileProvider` 判定，Go 侧不探测。
 - 非 APK（standalone）探针与测试显式提供镜像：独立 CLI 探针（`tests/hosted/hosted-tests`）自行 `go:embed` `//guest:core_erofs` 并经 `assets.NewMemory(...)` 注入 `sentry.BootWithTransport`，真实 `core.erofs` 布局与 QEMU 挂载校验归属 `tests/guest-erofs/`，`boot_test` 使用内存合成的微型 16 KiB EROFS；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口，standalone 内存验证不能代替 APK `AssetFileProvider` 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
-- 资源来源不随内存文件或工种重构改变；任何冲突立即报告并取得确认。
+- 资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
 
 ## VFS 缓存与内存
 
@@ -34,6 +34,6 @@
 
 ## Go 与 Kotlin 协作
 
-- 全仓 Go 代码收口于根 `go.mod` 单根 monorepo（仅 `tools/stateify/go.mod` 独立隔离），Go Protobuf 单源位于 `//contracts/proto:hosted_go`。核心执行层由 `runtime/core/go/mountspec`（纯路径常量）、`runtime/core/go/sentry`（容器内核工种，产出 `libasl.core.sentry.so`，零 Moby/BuildKit/Containerd 及外设模块依赖，含零外设测试白名单；`boot/devices.go` 统一收口虚拟外设安装/sysfs/udev/checkpoint 边界，跨语言 Rust 宿主互操作测试归属 `tests/interop/`）、`runtime/core/rust`（Rust 执行端，产出 `libasl.core.shim.so`）与 `runtime/core/kotlin`（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin` 的纯 Kotlin Android 壳）对称构成。
+- 全仓 Go 代码收口于根 `go.mod` 单根 monorepo（仅 `tools/stateify/go.mod` 独立隔离），Go Protobuf 单源位于 `//contracts/proto:hosted_go`。核心执行层由 `runtime/core/go/mountspec`（纯路径常量）、`runtime/core/go/sentry`（容器内核角色，产出 `libasl.core.sentry.so`，零 Moby/BuildKit/Containerd 及外设模块依赖，含零外设测试白名单；`boot/devices.go` 统一收口虚拟外设安装/sysfs/udev/checkpoint 边界，跨语言 Rust 宿主互操作测试归属 `tests/interop/`）、`runtime/core/rust`（Rust 执行端，产出 `libasl.core.shim.so`）与 `runtime/core/kotlin`（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin` 的纯 Kotlin Android 壳）对称构成。
 - `IExecutor` NDK Binder 客户端使用 `contracts/aidl/executor/` 下的唯一 `IExecutor.aidl`（`package com.github.asl.abi.executor`）经 `aidl_ndk_library`（`aidl --lang=ndk --min_sdk_version=29`）生成的 C++ `BpExecutor`，由薄 cgo C++ 桥接调用。内核与平台原生能力用 cgo 直接调用，不在 Kotlin/Java 里重写一遍再回传给 Go（日志、stdio 重定向与进程显示名统一使用 `framework/foundation/go/{logcat,proctitle}`）。
 - `runtime/core/kotlin` 的原生交互优先使用 Android SDK 公开 API；功能需要隐藏 API 时优先使用隐藏 API；直接调用原生接口时使用已授权的 JNA（`framework/foundation/kotlin` `com.github.asl.foundation.os`）。`gobind` 与协程 Binder RPC 契约见 [framework/AGENTS.md](../../framework/AGENTS.md)。

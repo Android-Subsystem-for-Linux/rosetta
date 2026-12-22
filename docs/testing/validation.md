@@ -39,8 +39,8 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 
 | 领域 | 必须覆盖 |
 |---|---|
-| Employee / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路；所有工种使用普通应用 UID；merged manifest 没有 isolated 字段；不同工种争抢同一槽位时原子互斥 |
-| 工种 | 一个进程一个固定工种；重复绑定返回原引用；不同 launch 被拒绝；Boss 不加载 Go/Rust；新工种只加 Trade 与 Factory 即可被发现、启动、停止、恢复 |
+| Employee / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路；所有角色使用普通应用 UID；merged manifest 没有 isolated 字段；不同角色争抢同一槽位时原子互斥 |
+| 角色 | 一个进程一个固定角色；重复绑定返回原引用；不同 launch 被拒绝；Boss 不加载 Go/Rust；新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
 | 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Boss 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
 | 空闲 stub | 只在本 sentry 复用，按自适应目标 `ceil(peak / 2)`（下限 1、上限 8，45 s / 90 s 空闲回收）保留并按原 Employee ID/Binder 复用；超出目标归还时立即退役；借出与归还不写 Room、不调 Binder |
 | 宿主 DevTools / Provider | API 29 / API 36 shell 冷启动（gRPC `StartBoss` 拉起 FGS）、`:boss` 共享绑定与死绑定重绑、迟到回调、初始化失败；业务 `Start` 首次发送前后断线边界；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
@@ -57,9 +57,9 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 29 与 36 的实际路径；TTY 保留真实错误 |
 | 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
 | 运行期资产 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/mnt/asl` 与源资源根共享 inode，资源保持只读。见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| 图形、桌面与视频编解码 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直出与 Tier 2 `NativeEglPresenter` 降级对比、三大原生桌面与前台显示客户端层（`runtime/display/{kotlin,rust}/client`）、2D/3D/Vulkan 渲染、`CodecTrade` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝、空闲零 VSYNC 唤醒与 60 s 空闲退出自愈，见[显示架构](../subsystems/display/architecture.md)、[硬件视频编解码](../subsystems/media/codec.md)与[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
-| 摄像头与音频 | `CameraTrade` 静态零开镜列举、`/dev/video0..N` 确定性 CPU/HW 选路与 `camera` FGS 租约（停流 0 ms 熄灯）；按需单例 `AudioTrade` 空闲零唤醒、`asl_output` AAudio MMAP Exclusive/Fast Track 与多流混音、`asl_input` 麦克风权限实时门禁与 `microphone` FGS 租约（停录 0 ms 熄灯、不干涉 `asl_output.monitor`），见[摄像头](../subsystems/media/camera.md)、[音频](../subsystems/media/audio.md)与[音频实测](../results/audio.md) |
-| 蓝牙与虚拟 TPM 2.0 | `BluetoothTrade` 按需单例拉起/回收、多容器 `ScanArbiter` 限频、BLE GATT / RFCOMM / L2CAP CoC 与 `neverForLocation` 权限刷新；`TpmTrade` `/dev/tpm0` + `/dev/tpmrm0` RM 句柄自动回收、AndroidKeyStore 静态加密（匿名槽随 `docker rm` 销毁、具名槽保留）及热 checkpoint/restore（含 `--leave-running` 与跨容器多次恢复），见[虚拟蓝牙](../subsystems/devices/bluetooth.md)与[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| 图形、桌面与视频编解码 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直出与 Tier 2 `NativeEglPresenter` 降级对比、三大原生桌面与前台显示客户端层（`runtime/display/{kotlin,rust}/client`）、2D/3D/Vulkan 渲染、`CodecRole` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝、空闲零 VSYNC 唤醒与 60 s 空闲退出自愈，见[显示架构](../subsystems/display/architecture.md)、[硬件视频编解码](../subsystems/media/codec.md)与[图形与桌面渲染实测](../results/graphics-and-desktop.md) |
+| 摄像头与音频 | `CameraRole` 静态零开镜列举、`/dev/video0..N` 确定性 CPU/HW 选路与 `camera` FGS 租约（停流 0 ms 熄灯）；按需单例 `AudioRole` 空闲零唤醒、`asl_output` AAudio MMAP Exclusive/Fast Track 与多流混音、`asl_input` 麦克风权限实时门禁与 `microphone` FGS 租约（停录 0 ms 熄灯、不干涉 `asl_output.monitor`），见[摄像头](../subsystems/media/camera.md)、[音频](../subsystems/media/audio.md)与[音频实测](../results/audio.md) |
+| 蓝牙与虚拟 TPM 2.0 | `BluetoothRole` 按需单例拉起/回收、多容器 `ScanArbiter` 限频、BLE GATT / RFCOMM / L2CAP CoC 与 `neverForLocation` 权限刷新；`TpmRole` `/dev/tpm0` + `/dev/tpmrm0` RM 句柄自动回收、AndroidKeyStore 静态加密（匿名槽随 `docker rm` 销毁、具名槽保留）及热 checkpoint/restore（含 `--leave-running` 与跨容器多次恢复），见[虚拟蓝牙](../subsystems/devices/bluetooth.md)与[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
 

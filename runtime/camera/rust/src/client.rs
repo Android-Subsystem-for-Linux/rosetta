@@ -76,7 +76,7 @@ impl<T: AhbTransport> ClientStream<T> {
             return Err(errno_to_dbus(Errno::EINVAL));
         }
         // SAFETY: `RawMmap::map_sealed_memfd` verifies `F_SEAL_SHRINK | F_SEAL_GROW` and size;
-        // V4L2 slot ownership serializes host writes while a slot is queued to `CameraTrade`.
+        // V4L2 slot ownership serializes host writes while a slot is queued to `CameraRole`.
         let mapping = unsafe {
             RawMmap::map_sealed_memfd(
                 fd.as_fd(),

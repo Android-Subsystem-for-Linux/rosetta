@@ -3,11 +3,11 @@ package com.github.asl.sys.codec
 import android.content.Context
 import android.os.IBinder
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.TradeKey
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
-import com.github.asl.process.ManagedSessionTrade
-import com.github.asl.process.SingletonTradeFactory
-import com.github.asl.process.TradeFactory
+import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.SingletonRoleFactory
+import com.github.asl.process.RoleFactory
 import com.github.asl.sys.codec.bindings.NativeCodecEvent
 import com.github.asl.sys.codec.bindings.NativeCodecSession
 import com.google.auto.service.AutoService
@@ -24,16 +24,16 @@ import kotlinx.coroutines.withContext
 /**
  * On-demand shared top-level hardware video codec service serving both `/dev/video32` (decode) and
  * `/dev/video33` (encode) over `<dataDir>/run/codec/video`. Automatically reclaimed after 60s idle
- * via [com.github.asl.process.TradeLaunchPolicy.SharedSingleton] once all client connections and
+ * via [com.github.asl.process.RoleLaunchPolicy.SharedSingleton] once all client connections and
  * active codec instances close.
  */
-class CodecTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
-    ManagedSessionTrade<EmptyArgument, CodecControl>(arguments, environment) {
-    @AutoService(TradeFactory::class)
+class CodecRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
+    ManagedSessionRole<EmptyArgument, CodecControl>(arguments, environment) {
+    @AutoService(RoleFactory::class)
     @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
-    class Factory : SingletonTradeFactory<CodecControl>(KEY, IDLE_TIMEOUT) {
+    class Factory : SingletonRoleFactory<CodecControl>(KEY, IDLE_TIMEOUT) {
         override fun create(arguments: EmptyArgument, environment: EmployeeEnvironment) =
-            CodecTrade(arguments, environment)
+            CodecRole(arguments, environment)
 
         override fun asBinder(endpoint: CodecControl, scope: CoroutineScope): IBinder =
             CodecControlBinder.asBinder(endpoint, scope)
@@ -95,7 +95,7 @@ class CodecTrade(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
     companion object {
         private const val TAG = "AslCodec"
-        val KEY = TradeKey("codec")
+        val KEY = RoleKey("codec")
         val IDLE_TIMEOUT = 60.seconds
 
         @JvmStatic

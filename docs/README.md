@@ -8,7 +8,7 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 |---|---|
 | 第一次在手机上跑容器、桌面或硬件扩展 | [运行指南](guide/running.md) → [容器能力开关](guide/running.md#容器能力开关devasl-标签) → [常见问题](guide/troubleshooting.md) |
 | 判断自己的 Linux 软件能否运行 | [已知限制](architecture/overview.md#已知限制) → [内核能力](subsystems/kernel/capabilities.md) → [x64 兼容层](subsystems/execution/x64-compat.md) → [验收结果](results/acceptance.md) |
-| 快速看懂全局架构、9 类工种与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
+| 快速看懂全局架构、9 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
 | 了解图形、桌面、音频、网络与指令执行开销 | [图形与桌面性能](results/graphics-and-desktop.md) · [音频性能](results/audio.md) · [网络性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
 | 了解图形显示、硬编解码、摄像头、蓝牙与 vTPM 设计 | [显示架构](subsystems/display/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [虚拟 TPM](subsystems/devices/tpm.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
@@ -36,18 +36,18 @@ flowchart TB
 |---|---|
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI、`dev.asl.*` 能力标签速查、底层 `devtools runsc` 与 x64 运行 |
 | [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频与麦克风、蓝牙/vTPM 及程序文件排错 |
-| [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、TradeLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
+| [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、RoleLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
 
 ## 2. 全局架构（`architecture/`，5 篇）
 
-先建立心智模型：9 类工种如何分层、仓库模块如何划分、App 与磁盘数据如何组织、安全与隐私边界在哪里。
+先建立心智模型：9 类角色如何分层、仓库模块如何划分、App 与磁盘数据如何组织、安全与隐私边界在哪里。
 
 | 文档 | 内容摘要 |
 |---|---|
-| [总体架构](architecture/overview.md) | 9 类工种分层、进程树、ARM64/x64 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
+| [总体架构](architecture/overview.md) | 9 类角色分层、进程树、ARM64/x64 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
 | [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、`app/base/` 与 `app/display/` 分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、进出显示转场、并发冷启动 DAG、Arcane WebView 桥接与统一运行期权限 |
-| [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全工种端点、`tpm/` 加密存储、`boss.db` 契约与崩溃行为 |
+| [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全角色端点、`tpm/` 加密存储、`boss.db` 契约与崩溃行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp 拒绝表、硬件权限与隐私指示灯门禁、AndroidKeyStore 静态加密与网络边界 |
 
 ---
@@ -62,7 +62,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [工种、进程树与管理链](subsystems/process/architecture.md) | `Trade`/`TradeFactory` SPI、9 类工种与 `TradeLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
+| [角色、进程树与管理链](subsystems/process/architecture.md) | `Role`/`RoleFactory` SPI、9 类角色与 `RoleLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
 | [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、`retainSelf`、Boss 重启认养与租约重放、父死子停级联回收与自适应空闲 executor 复用池 |
 
 #### 3.2 跨进程与跨语言通信（`subsystems/ipc/`，3 篇）
@@ -117,7 +117,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [显示与图形总体架构](subsystems/display/architecture.md) | `DisplayTrade`、虚拟 DRM/KMS、多线程 Kumquat GPU、Tier 1/2 呈现、前台显示客户端层（`runtime/display/{kotlin,rust}/client`）与跨进程 AHB 互通 |
+| [显示与图形总体架构](subsystems/display/architecture.md) | `DisplayRole`、虚拟 DRM/KMS、多线程 Kumquat GPU、Tier 1/2 呈现、前台显示客户端层（`runtime/display/{kotlin,rust}/client`）与跨进程 AHB 互通 |
 | [原生桌面、输入法与剪贴板接入](subsystems/display/desktop.md) | 虚拟 DRM/KMS 热插拔、`evdev`/`udev`、软键盘光标避让、`asl-guest-agent` 与三大原生桌面（Phosh / Plasma Mobile / GNOME） |
 | [客体渲染栈](subsystems/display/rendering.md) | `libasl.graphics.{egl,gbm,vulkan}.so`、Vulkan 1.1–1.4、MobileGlues / Mesa Zink、GLES 3.2、Box64 图形隔离与审计 |
 
@@ -125,16 +125,16 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [音频系统](subsystems/media/audio.md) | `AudioTrade` 按需单例、嵌入式 PulseAudio 17.0、Oboe/AAudio 输出（`asl_output`）与麦克风采集（`asl_input` + `microphone` FGS） |
-| [硬件视频编解码](subsystems/media/codec.md) | 独立单例 `CodecTrade`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与 `guest/codec/vaapi` |
-| [摄像头子系统](subsystems/media/camera.md) | 独立单例 `CameraTrade`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
+| [音频系统](subsystems/media/audio.md) | `AudioRole` 按需单例、嵌入式 PulseAudio 17.0、Oboe/AAudio 输出（`asl_output`）与麦克风采集（`asl_input` + `microphone` FGS） |
+| [硬件视频编解码](subsystems/media/codec.md) | 独立单例 `CodecRole`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与 `guest/codec/vaapi` |
+| [摄像头子系统](subsystems/media/camera.md) | 独立单例 `CameraRole`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
 
 #### 3.9 硬件外设虚拟化（`subsystems/devices/`，2 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothTrade` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
-| [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmTrade`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
+| [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothRole` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
+| [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmRole`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
 
 ### D. 宿主机开发者工具（2 篇）
 

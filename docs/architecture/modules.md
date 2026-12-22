@@ -8,20 +8,20 @@
 flowchart TB
     App["app/（打包与审计中心）· 8 Split / AAB / 单包 · app/arcane · app/artwork"] --> AppBase["app/base/（base.apk）· 产品入口<br/>@HiltAndroidApp · MainActivity · Dashboard"]
     AppBase --> Core
-    AppBase --> Engine["runtime/engine/{go,kotlin}<br/>EngineTrade · dockerd · containerd · libasl.engine.so"]
+    AppBase --> Engine["runtime/engine/{go,kotlin}<br/>EngineRole · dockerd · containerd · libasl.engine.so"]
     AppBase --> Startup["framework/startup<br/>并发启动 DAG 框架"]
     AppDevTools["app/devtools/（split_devtools）<br/>DevToolsStageContributor（MainStageContributor SPI）"] --> AppBase
     AppDevTools --> DevTools["devtools/{kotlin,python/{common,cli}}<br/>DevToolsProvider（:boss） · Fat APE CLI"]
     AppDisplay["app/display/（split_display）<br/>DisplayActivityOverride · DisplayDashboardActivity · HUD"] --> AppBase
     AppDisplay --> DispClient["runtime/display/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient · libasl.display.client.so"]
-    AppDisplay --> Display["runtime/display/{kotlin,rust}/server + guest/graphics<br/>DisplayTrade · KMS · evdev · Kumquat"]
+    AppDisplay --> Display["runtime/display/{kotlin,rust}/server + guest/graphics<br/>DisplayRole · KMS · evdev · Kumquat"]
     App -. "可选 Split 打包聚合" .-> AppDisplay & AppDevTools
-    App -. "可选媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}/{kotlin,rust}<br/>AudioTrade · CodecTrade · CameraTrade"]
-    App -. "可选外设 Split" .-> DevExt["runtime/{bluetooth,tpm}/{kotlin,rust}<br/>BluetoothTrade · TpmTrade"]
+    App -. "可选媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}/{kotlin,rust}<br/>AudioRole · CodecRole · CameraRole"]
+    App -. "可选外设 Split" .-> DevExt["runtime/{bluetooth,tpm}/{kotlin,rust}<br/>BluetoothRole · TpmRole"]
     Engine --> Core
     DevTools --> Core
     subgraph Core["runtime/core/{go/{mountspec,sentry},kotlin,rust}"]
-        K["runtime/core/kotlin（Kotlin）<br/>SentryTrade · ExecutorTrade · AssetFileProvider"]
+        K["runtime/core/kotlin（Kotlin）<br/>SentryRole · ExecutorRole · AssetFileProvider"]
         G["runtime/core/go/sentry（Go）<br/>gVisor Kernel · fsimpl/decorfs · libasl.core.sentry.so"]
         S["runtime/core/rust（Rust）<br/>executor DBT · libasl.core.shim.so"]
         K -->|"gobind_android_library"| G
@@ -30,7 +30,7 @@ flowchart TB
     end
     Engine & G --> FwGo["framework/{decorfs,netstack} · framework/foundation/go<br/>宿主存储 · 虚拟网络 · logcat/stdio · proctitle"]
     K & Engine --> FwGobind["framework/gobind/{go,kotlin}<br/>Kotlin JNA 运行时 · gobindrt Go 运行时"]
-    K & Engine & MediaExt & DevExt & Display --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Trade SPI · 动态 FGS"]
+    K & Engine & MediaExt & DevExt & Display --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Role SPI · 动态 FGS"]
     Proc & FwGobind --> FwJvm["framework/foundation/{kotlin,rust/jvm}<br/>Android 基础底座 · JNA NDK · libasl.foundation.jvm.so"]
     Proc --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
     Proc --> Startup
@@ -58,7 +58,7 @@ flowchart TB
 |---|---|---|---|
 | 产品与入口 | `app/` | Rosetta Android App（Compose UI、Hilt 装配、Macrobenchmark、内置 `app/arcane/` OCI 镜像、视觉设计源 `app/artwork/`） | `runtime/`、`guest/`、`devtools/`、`framework/`、`bindings/`、`contracts/` |
 | 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:boss` 接入提供器（`devtools/kotlin/`） | `runtime/core/`（仅公开契约）、`framework/`、`contracts/` |
-| 运行时与客体 | `runtime/` | 按业务域划分的宿主运行时工种：`core/`、`engine/`、`display/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`tpm/` | `framework/`、`bindings/`、`contracts/`（`engine` 单向消费 `core` 公开契约；不依赖 `app/`、`devtools/`、`guest/`） |
+| 运行时与客体 | `runtime/` | 按业务域划分的宿主运行时角色：`core/`、`engine/`、`display/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`tpm/` | `framework/`、`bindings/`、`contracts/`（`engine` 单向消费 `core` 公开契约；不依赖 `app/`、`devtools/`、`guest/`） |
 | 运行时与客体 | `guest/` | 打入 `assets/core.erofs` 与 `assets/features/{audio,codec,display}.erofs`（挂至 `/mnt/asl/opt/*`）的 6 项 Linux ARM64 客体载荷：`audio/`、`codec/`、`glibc/`、`graphics/`、`init/`、`xta64/` | `framework/foundation/rust/core`、`contracts/`（零 `runtime/`/`app/`/`devtools/` 依赖） |
 | 基础与契约 | `framework/` | 自研跨领域通用基础框架：`foundation/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` | `bindings/`、`contracts/`（零 `runtime/`/`guest/`/`devtools/`/`app/` 依赖） |
 | 基础与契约 | `bindings/` | 外部第三方 C/C++ 原生库与 Jetpack Prefab 封装（独立 `.so` 编译、ELF/许可证审计与 `bindgen`/`cxx` 绑定） | 仅外部 `@*` 与 `contracts/`（零 `framework/` 及以上依赖） |
@@ -80,7 +80,7 @@ flowchart TB
   1. 跨语言/跨进程 Schema、AIDL、Parcel、D-Bus 或二进制线协议 → `contracts/`；
   2. 封装外部第三方 C/C++ 库或 Prefab（被 ≥ 2 个 `.so` 共用或上游为独立 `.so`）→ `bindings/`；
   3. 至少被两个域复用的自研通用机制（零业务耦合）→ `framework/`；
-  4. 宿主运行时工种及其同域客户端 → `runtime/<domain>/`；
+  4. 宿主运行时角色及其同域客户端 → `runtime/<domain>/`；
   5. 打入 `core.erofs` 或 `features/*.erofs` 在 Linux 客体侧运行的二进制或配置 → `guest/<domain>/`；
   6. 仅服务于 Rosetta 产品壳（UI、内置控制台镜像、图标/设计稿）→ `app/`；
   7. 仅在构建期、宿主开发机或测试编排中运行 → `tools/` 或 `tests/`。
@@ -112,7 +112,7 @@ flowchart TB
 | `framework/binder/` | Kotlin | 通用 Kotlin 协程 Binder RPC 与去中心化发现框架（`annotations` / `ksp` / `runtime` / `discovery`）：纯 Kotlin `@BinderService` / `@Oneway` 接口，KSP2 生成实现 `BinderServiceDescriptor<T>` 的强类型 `*Binder`（`Proxy`/`Stub`）；`runtime` 保持零 `foundation` 依赖，提供进程级单例 `BinderReplyRouter` 多路复用 `suspend` 回包、双向 `TX_CANCEL` 与 `BinderCallbackRegistry`；`discovery`（`com.github.asl.binder.discovery`）提供零 Manifest、按角色懒注册的无 Broker 同 UID 服务发现 `BinderDiscovery` |
 | `framework/hilt/` | Kotlin | 跨 Split APK 全组件 Hilt 2.61 桥接运行时（`com.github.asl.hilt`）：提供 `FeatureHiltContributor` SPI、`FeatureHiltBridge`（`inject` / `wrapViewModelFactory`）、`FeatureHiltContext` / `FeatureHiltViewModelContext`、`ApplicationContextEntryPoint` 与 `RetainedLifecycleEntryPoint`，配合 `tools/hilt-bridge` 让 Split 内原生使用全部 `@AndroidEntryPoint`、`@HiltViewModel` 与作用域 |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由、单飞缓存与传递失效 |
-| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖）提供 `BossService`（纯 Employee 进程树）、`BossClient`、`BossFgsController`、`EmployeeService`、`EmployeeHostBridge`、`TradeLaunchPolicy`、进程树、Room（`boss.db`）与 SPI 注册表 |
+| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（`annotations` / `ksp` / `runtime`）：KSP2 生成 512 槽位 Service 子类、零反射索引与清单；`runtime`（零 Protobuf 依赖）提供 `BossService`（纯 Employee 进程树）、`BossClient`、`BossFgsController`、`EmployeeService`、`EmployeeHostBridge`、`RoleLaunchPolicy`、进程树、Room（`boss.db`）与 SPI 注册表 |
 | `framework/gobind/{go,kotlin}/` | Go、Kotlin | 跨语言 Go ↔ Kotlin 共享双端运行时：`kotlin` 提供全 APK 唯一的 `GoRuntime`（JNA 5-callback、单进程单 Go 库加载守卫）、8 槽有界无锁池 `GoCallFrame`、`GoBufferWriter`/`GoBufferReader` 与 `GoException`；`go`（`package gobindrt`）提供 LP64 C ABI 垫片、`sync.Pool` 帧池与原生字节序编解码 |
 | `framework/grpcjsb/{kotlin,ts}/` | Kotlin、TypeScript | 通用 WebView gRPC 桥接框架：基于 `contracts/proto/grpcjsb/frame.proto` 多路复用帧（含截止期传播），TS 侧拆分零帧协议依赖的 `@asl/grpcjsb` 客户端库（`GrpcJsbChannel` + `GrpcJsbTransport`）与唯一共享 `bootstrap.js` 线协议运行时；Kotlin 侧拆分纯公开 API `GrpcJsbServer : io.grpc.Server` / 泛型 `SplitHandlerRegistry`（`GrpcJsbServiceSpi`）与 `.webview` 三级自适应 `AndroidWebViewGrpcJsbBridge`（统一 `WebViewOriginPolicy`、资产脚本缓存与 `<head>` 回退注入） |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主文件系统存储与元数据引擎（`Host`/`HostFile`、256 桶锁、`AFS2`/`AFM2`、`l2s`、`Scrub` 与 `internal/statx` API 29 回退），供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用 |
@@ -128,19 +128,19 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `runtime/core/` | Go、Kotlin、Rust | 核心执行域：`go/mountspec`（纯 `/mnt/asl` 挂载路径与多 EROFS 镜像名常量，零依赖）、`go/sentry`（gVisor 内核、薄 `fsimpl/decorfs` VFS 适配层、多 EROFS `Resources` 与 `/mnt/asl` `0555` 动态只读骨架、`libasl.core.sentry.so`）、`rust`（DBT 执行端与持久缓存，`libasl.core.shim.so`）、`kotlin`（薄 `driver_api` `ContainerDriver`/`DriverPlan`/`FeatureNotInstalledException` SPI 契约、`SentryTrade`/`ExecutorTrade`、`ContainerDriverRegistry`、驻留 `:boss` 的 `AssetFileProvider`） |
-| `runtime/engine/` | Go、Kotlin | 可选容器引擎域：`go`（`package engine`，dockerd/containerd/BuildKit 与扁平网桥，`libasl.engine.so`，零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖）与 `kotlin`（`EngineTrade`/`EngineControl`，单向消费 `runtime/core/kotlin` 公开契约） |
-| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示域：服务端 `{kotlin,rust}/server`（`DisplayTrade`、虚拟 DRM/KMS、`ImportedAhbStore`、3D AHB 导出、`evdev`、`AgentBridge`、多线程 Kumquat GPU、Tier 1/2 呈现，`libgfxstream_backend.so` + `libasl.display.so`）；客户端 `{kotlin,rust}/client`（`DisplayActivity`、`DisplayClient` 与原生输入/IME 引擎 `libasl.display.client.so`） |
-| `runtime/audio/` | Kotlin、Rust、Assets | 可选宿主音频域：`rust` 组合 `//bindings/{pulseaudio,oboe}` 产出 `libasl.audio.so`（回放 `asl_output` + 采集 `asl_input`）；`kotlin` 注册按需顶层单例 `AudioTrade` 与 `microphone` FGS；`assets` 提供音频第三方许可证资产 |
-| `runtime/codec/` | Kotlin、Rust | 可选宿主硬件视频编解码域：`rust` 组合 `//framework/{dbus,media,ndk}` 与 `//bindings/libyuv` 产出 `libasl.codec.so`（`dev.asl.Codec1` 异步解码服务、纯 Rust NDK `AMediaCodec` 编码器与持久 AHB 池）；`kotlin` 承载 Java `VideoDecoderHost` 与按需单例 `CodecTrade` |
-| `runtime/camera/` | Kotlin、Rust | 可选宿主摄像头域：`rust` 组合 `//framework/{dbus,media,ndk}` 与 `//bindings/libyuv` 产出 `libasl.camera.so`（`dev.asl.Camera1`、CPU `memfd` + 硬件 AHB 零拷贝与多路扇出）；`kotlin`（`enable_hilt=False` 保留 CameraX 1.7.0 原生库）注册按需单例 `CameraTrade` 与 `camera` FGS |
-| `runtime/bluetooth/` | Kotlin、Rust | 可选宿主蓝牙域：`rust` 组合 `//bindings/bluez/rust` 与 `//framework/dbus` 产出 `libasl.bluetooth.so`（`dev.asl.Bluetooth1`、MGMT 1.19、BlueZ ATT/GATT、SDP、BLE AD 与流中继）；`kotlin` 基于公开 Android SDK 与 Nordic BLE 注册按需单例 `BluetoothTrade` |
-| `runtime/tpm/` | Kotlin、Rust | 可选宿主软件 TPM 2.0 域（`split_tpm`）：`rust` 组合 `//framework/dbus` 与 `//bindings/libtpms` 产出 `libasl.tpm.so`（`dev.asl.Tpm1`）；`kotlin` 持有 `TpmArguments`、注册具名子工种 `TpmTrade`、`EncryptedTpmStateStore`（`KeyStoreEnvelope`）与 `TpmDriver`（`ContainerDriver` SPI，承载容器启动与销毁清理） |
+| `runtime/core/` | Go、Kotlin、Rust | 核心执行域：`go/mountspec`（纯 `/mnt/asl` 挂载路径与多 EROFS 镜像名常量，零依赖）、`go/sentry`（gVisor 内核、薄 `fsimpl/decorfs` VFS 适配层、多 EROFS `Resources` 与 `/mnt/asl` `0555` 动态只读骨架、`libasl.core.sentry.so`）、`rust`（DBT 执行端与持久缓存，`libasl.core.shim.so`）、`kotlin`（薄 `driver_api` `ContainerDriver`/`DriverPlan`/`FeatureNotInstalledException` SPI 契约、`SentryRole`/`ExecutorRole`、`ContainerDriverRegistry`、驻留 `:boss` 的 `AssetFileProvider`） |
+| `runtime/engine/` | Go、Kotlin | 可选容器引擎域：`go`（`package engine`，dockerd/containerd/BuildKit 与扁平网桥，`libasl.engine.so`，零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖）与 `kotlin`（`EngineRole`/`EngineControl`，单向消费 `runtime/core/kotlin` 公开契约） |
+| `runtime/display/` | Kotlin、Rust + C++ | 可选宿主显示域：服务端 `{kotlin,rust}/server`（`DisplayRole`、虚拟 DRM/KMS、`ImportedAhbStore`、3D AHB 导出、`evdev`、`AgentBridge`、多线程 Kumquat GPU、Tier 1/2 呈现，`libgfxstream_backend.so` + `libasl.display.so`）；客户端 `{kotlin,rust}/client`（`DisplayActivity`、`DisplayClient` 与原生输入/IME 引擎 `libasl.display.client.so`） |
+| `runtime/audio/` | Kotlin、Rust、Assets | 可选宿主音频域：`rust` 组合 `//bindings/{pulseaudio,oboe}` 产出 `libasl.audio.so`（回放 `asl_output` + 采集 `asl_input`）；`kotlin` 注册按需顶层单例 `AudioRole` 与 `microphone` FGS；`assets` 提供音频第三方许可证资产 |
+| `runtime/codec/` | Kotlin、Rust | 可选宿主硬件视频编解码域：`rust` 组合 `//framework/{dbus,media,ndk}` 与 `//bindings/libyuv` 产出 `libasl.codec.so`（`dev.asl.Codec1` 异步解码服务、纯 Rust NDK `AMediaCodec` 编码器与持久 AHB 池）；`kotlin` 承载 Java `VideoDecoderHost` 与按需单例 `CodecRole` |
+| `runtime/camera/` | Kotlin、Rust | 可选宿主摄像头域：`rust` 组合 `//framework/{dbus,media,ndk}` 与 `//bindings/libyuv` 产出 `libasl.camera.so`（`dev.asl.Camera1`、CPU `memfd` + 硬件 AHB 零拷贝与多路扇出）；`kotlin`（`enable_hilt=False` 保留 CameraX 1.7.0 原生库）注册按需单例 `CameraRole` 与 `camera` FGS |
+| `runtime/bluetooth/` | Kotlin、Rust | 可选宿主蓝牙域：`rust` 组合 `//bindings/bluez/rust` 与 `//framework/dbus` 产出 `libasl.bluetooth.so`（`dev.asl.Bluetooth1`、MGMT 1.19、BlueZ ATT/GATT、SDP、BLE AD 与流中继）；`kotlin` 基于公开 Android SDK 与 Nordic BLE 注册按需单例 `BluetoothRole` |
+| `runtime/tpm/` | Kotlin、Rust | 可选宿主软件 TPM 2.0 域（`split_tpm`）：`rust` 组合 `//framework/dbus` 与 `//bindings/libtpms` 产出 `libasl.tpm.so`（`dev.asl.Tpm1`）；`kotlin` 持有 `TpmArguments`、注册具名子角色 `TpmRole`、`EncryptedTpmStateStore`（`KeyStoreEnvelope`）与 `TpmDriver`（`ContainerDriver` SPI，承载容器启动与销毁清理） |
 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | Rust、C/C++、Assets | 打包为 `assets/core.erofs`（`//guest:core_erofs`，聚合 `opt/{glibc,init,xta64}`）与独立 `assets/features/{audio,codec,display}.erofs`（分别由 `//guest/{audio,codec,graphics}:{audio,codec,display}_erofs` 产出）的 6 项客体只读载荷：`audio`（ALSA/PipeWire 配置）、`codec/vaapi`（`libasl.codec.vaapi.so`，含 `asl_drv_video.so` 符号链接）、`glibc`（Debian ARM64 运行库）、`graphics`（`libasl.graphics.{egl,gbm,vulkan}.so`、Mesa Zink、MobileGlues、`asl-guest-agent`、`asl-desktop-session`）、`init`（静态 `tini`）、`xta64`（Rust + Box64 `boot`） |
 | `bazel/`、`tools/`、`tests/` | Starlark、Python、Kotlin、Go、Rust、JS | 通用构建规则、工具链与质量门（`bazel/`）；离线代码生成、打包器与 IDE 桥接（`tools/{abi-codegen,apk-packer,bridge-common,erofs-packer,gobind/{go,kotlin},goexport,golangci-driver,gradle-bridge,hilt-bridge,hosted-abi,ksp2-bridge,lint-bridge,rust-build-support,stateify,ts-proto,uniffi-bindgen,webview-compat,xta64-bindings}`）；独立测试、基准与真机编排套件（`tests/{bench,device,devtools,gobind,graphics,guest-erofs,hilt,hosted,interop,ntsync,split-smoke,upstream}`），不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（均为组织 fork，工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 
-受 Go `c-shared` 单进程单运行时约束，每个 Employee 进程终生只承载单一工种；各 Go 工种经 `//bazel/rules:gobind.bzl`（`gobind_extract` / `gobind_native_library` 与 `gobind_kotlin_codegen` / `gobind_android_library`）与 `tools/gobind/{go,kotlin}` 分别编为纯 C ABI 的独立 `.so`（`libasl.engine.so` 与 `libasl.core.sentry.so`，各自导出至 `com.github.asl.sys.engine.gobind` 与 `com.github.asl.sys.core.sentry.gobind`），并共用全 APK 唯一的 `//framework/gobind/kotlin` 纯 Kotlin JNA 运行时（各模块 `GobindModule` 首次调用时惰性触发 `GoRuntime.load("<lib>", this)`，不依赖 Android `Context`）。原生库在对应工种初始化时按需加载，模块依赖不触发 Go/Rust 初始化。生产 Android/Kotlin 代码的后台串行与并发调度统一收口于 `QueuedWork` 与 Kotlin `Dispatchers.IO`（`bazel/lint/detekt.yml` 通过 `ForbiddenImport` 禁止私建 `HandlerThread` 或 `Executors` 线程池）。
+受 Go `c-shared` 单进程单运行时约束，每个 Employee 进程终生只承载单一角色；各 Go 角色经 `//bazel/rules:gobind.bzl`（`gobind_extract` / `gobind_native_library` 与 `gobind_kotlin_codegen` / `gobind_android_library`）与 `tools/gobind/{go,kotlin}` 分别编为纯 C ABI 的独立 `.so`（`libasl.engine.so` 与 `libasl.core.sentry.so`，各自导出至 `com.github.asl.sys.engine.gobind` 与 `com.github.asl.sys.core.sentry.gobind`），并共用全 APK 唯一的 `//framework/gobind/kotlin` 纯 Kotlin JNA 运行时（各模块 `GobindModule` 首次调用时惰性触发 `GoRuntime.load("<lib>", this)`，不依赖 Android `Context`）。原生库在对应角色初始化时按需加载，模块依赖不触发 Go/Rust 初始化。生产 Android/Kotlin 代码的后台串行与并发调度统一收口于 `QueuedWork` 与 Kotlin `Dispatchers.IO`（`bazel/lint/detekt.yml` 通过 `ForbiddenImport` 禁止私建 `HandlerThread` 或 `Executors` 线程池）。
 
 ---
 
@@ -149,11 +149,11 @@ flowchart TB
 | 层 | 内容 |
 |---|---|
 | 通用框架与契约层（`framework/{foundation/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*`） | 承载通用 Android / JVM 基础底座（`com.github.asl.foundation` 的 `.split` 双路 `ApkServiceLoader`/`SplitServiceCache`/`SplitComponentFactory`/`ActivityOverride`、`.os` `BaseContentProvider`/`KeyStoreEnvelope`/`LibAndroid`/`LibBinderNdk`/`RuntimePermission`/`RuntimePermissionRegistry`/`QueuedWork`/`DefaultScheduledExecutor`/`AppGlobals`、`.io` `IoUtils` 与共享内存 NIO 通道及 `.uds` Rust AF_UNIX Socket）、`framework/hilt` 跨 Split 全组件 Hilt 桥接运行时、3 套中立 Parcel 契约、`@BinderService` 协程 Binder RPC 框架、基于 `LifecycleService` 的 `BossService`/`EmployeeService`、`BossFgsController`、进程树、Room 存储、SPI 注册表与 `StartupEngine` |
-| 扩展点 | `Trade`/`TradeFactory`（经密封 `TradeLaunchPolicy` 支持 `OnDemand`/`Persistent`/`SharedSingleton`），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton TradeFactoryRegistry` |
-| 子系统工种层（`runtime/{core,engine,audio,bluetooth,camera,codec,tpm}/kotlin` 与 `runtime/display/kotlin/server`） | 9 类工种（`SentryTrade`、`ExecutorTrade`、`EngineTrade`、`AudioTrade`、`BluetoothTrade`、`CameraTrade`、`CodecTrade`、`DisplayTrade`、`TpmTrade`）及各自 `@BinderService` 接口；`runtime/engine/kotlin` 单向消费 `runtime/core/kotlin` 公开 `SentryControl` 契约，下游外设/媒体外挂工种与 `runtime/core/kotlin` 互不依赖；前台客户端 `runtime/display/kotlin/client` 独立于服务端模块 |
-| 记录层（`framework/process/runtime`） | Boss 的 `EmployeeStore`/`EmployeeDao` 保存公共出生快照与 Employee 父子关系；框架不强制 Trade 依赖 `BossDatabase` |
+| 扩展点 | `Role`/`RoleFactory`（经密封 `RoleLaunchPolicy` 支持 `OnDemand`/`Persistent`/`SharedSingleton`），标注 `@AutoService` 并由 `ApkServiceLoader` 发现、经 Hilt 注入为 `@Singleton RoleFactoryRegistry` |
+| 子系统角色层（`runtime/{core,engine,audio,bluetooth,camera,codec,tpm}/kotlin` 与 `runtime/display/kotlin/server`） | 9 类角色（`SentryRole`、`ExecutorRole`、`EngineRole`、`AudioRole`、`BluetoothRole`、`CameraRole`、`CodecRole`、`DisplayRole`、`TpmRole`）及各自 `@BinderService` 接口；`runtime/engine/kotlin` 单向消费 `runtime/core/kotlin` 公开 `SentryControl` 契约，下游外设/媒体外挂角色与 `runtime/core/kotlin` 互不依赖；前台客户端 `runtime/display/kotlin/client` 独立于服务端模块 |
+| 记录层（`framework/process/runtime`） | Boss 的 `EmployeeStore`/`EmployeeDao` 保存公共出生快照与 Employee 父子关系；框架不强制 Role 依赖 `BossDatabase` |
 
-工种专用实现放在工种类内，`EmployeeService` 只处理共同宿主逻辑，见[工种、进程树与管理链](../subsystems/process/architecture.md)。
+角色专用实现放在角色类内，`EmployeeService` 只处理共同宿主逻辑，见[角色、进程树与管理链](../subsystems/process/architecture.md)。
 
 ---
 
@@ -171,8 +171,8 @@ flowchart TB
 | `framework/gobind/go` | `package gobindrt`：Go ↔ Kotlin 纯 C ABI 绑定运行时（`sync.Pool` 帧池、`binary.NativeEndian` 编解码与句柄/取消/回调表） |
 | `framework/netstack/{netring,gateway}` | `netring` 跨进程共享内存虚拟网卡环与 `gateway` 容器 NAT 网关、UDP 批处理、DNS 与发布端口，见[容器网络](../subsystems/kernel/network.md) |
 | `runtime/core/go/mountspec` | 容器 `/mnt/asl` 挂载路径纯常量与 `SourcePath`（零依赖、零 `embedsrcs`），供 `engine` 与 `sentry` 共用 |
-| `runtime/engine/go` | 容器引擎工种（`libasl.engine.so`）：进程内 dockerd、snapshotter、differ、task 运行时、`Start`、`dev.asl.*` 能力装配、`internal/layer` 解层与 `internal/network` 扁平网桥，见[容器引擎](../subsystems/engine/overview.md) |
-| `runtime/core/go/sentry/pkg/trades/sentry` | Sentry 工种与 `Boot` 导出入口（`libasl.core.sentry.so`），见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
+| `runtime/engine/go` | 容器引擎角色（`libasl.engine.so`）：进程内 dockerd、snapshotter、differ、task 运行时、`Start`、`dev.asl.*` 能力装配、`internal/layer` 解层与 `internal/network` 扁平网桥，见[容器引擎](../subsystems/engine/overview.md) |
+| `runtime/core/go/sentry/pkg/roles/sentry` | Sentry 角色与 `Boot` 导出入口（`libasl.core.sentry.so`），见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `runtime/core/go/sentry/pkg/sentry/boot` | 容器启动装配、挂载表、图形/编解码环境变量、网络初始化（含 `hostinet` 适配）与 checkpoint/restore，见[内核能力](../subsystems/kernel/capabilities.md) |
 | `runtime/core/go/sentry/pkg/sentry/platform/asl` | 树外原生 `platform/asl` 执行平台、共享协议区与空闲 executor 复用池，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | `runtime/core/go/sentry/pkg/sentry/extensions/` | 树外虚拟设备与加载扩展：`binfmt`、`bluetooth`、`ntsync`、`shim`、`v4l2`、`vinput`、`virtgpu`、`vtpm`、`xta64` 及公共 `internal/hostdev`（含 `DialP2pDbus`、`SeqpacketClient`、`uevent`、`AhbBroker`） |
@@ -192,4 +192,4 @@ flowchart TB
     Processor --> Manifest["非导出 Service 清单<br/>:employee0…511"]
 ```
 
-注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有工种共用，不预启动进程。工种注册（AutoService/ServiceLoader）与构建边界见[工种、进程树与管理链](../subsystems/process/architecture.md)。
+注解只有 `count` 和 `name`，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目（通过 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性输出）。统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色、进程树与管理链](../subsystems/process/architecture.md)。

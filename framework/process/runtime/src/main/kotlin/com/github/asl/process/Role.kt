@@ -5,7 +5,7 @@ import android.os.Parcelable
 import com.github.asl.parcel.process.EmployeeRef
 import kotlinx.coroutines.CoroutineScope
 
-abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
+abstract class Role<Arguments : Parcelable, Endpoint : Any>(
     protected val arguments: Arguments,
     protected val environment: EmployeeEnvironment,
 ) {
@@ -17,8 +17,8 @@ abstract class Trade<Arguments : Parcelable, Endpoint : Any>(
     open val retainSelf: Boolean get() = false
 
     /**
-     * Whether this Trade currently has no active client sessions and is eligible for automatic
-     * idle reclamation or pressure [trim] under [TradeLaunchPolicy.SharedSingleton].
+     * Whether this Role currently has no active client sessions and is eligible for automatic
+     * idle reclamation or pressure [trim] under [RoleLaunchPolicy.SharedSingleton].
      */
     open val isIdle: Boolean get() = false
 

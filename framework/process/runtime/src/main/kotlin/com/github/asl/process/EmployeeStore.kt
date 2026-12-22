@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class EmployeeStore internal constructor(
     private val database: BossDatabase,
-    private val factories: TradeFactoryRegistry,
+    private val factories: RoleFactoryRegistry,
 ) {
     data class Record(
         val launch: EmployeeLaunch,
@@ -39,7 +39,7 @@ class EmployeeStore internal constructor(
         parent: EmployeeId?,
         name: String?,
     ): String {
-        val snapshot = factories.get(launch.trade).encodeArguments(launch.arguments)
+        val snapshot = factories.get(launch.role).encodeArguments(launch.arguments)
         return database.transaction {
             if (parent != null) {
                 val owner = dao.get(parent)
@@ -64,7 +64,7 @@ class EmployeeStore internal constructor(
             }
             if (chosenIdx < 0) throw ComponentsExhausted()
             val component = components[chosenIdx]
-            dao.insert(EmployeeRow(launch.id, launch.trade, snapshot, component, parent, name))
+            dao.insert(EmployeeRow(launch.id, launch.role, snapshot, component, parent, name))
             nextComponentCursor.set((chosenIdx + 1) % count)
             component
         }
@@ -116,11 +116,11 @@ class EmployeeStore internal constructor(
     }
 
     /**
-     * Removes persisted rows whose [TradeKey] is no longer registered (for example after an
+     * Removes persisted rows whose [RoleKey] is no longer registered (for example after an
      * optional Split APK was uninstalled) before recovery decodes their arguments.
      */
-    suspend fun purgeUnknownTrades(): List<EmployeeRow> = database.transaction {
-        val unknown = dao.all().filter { factories.find(it.trade) == null }
+    suspend fun purgeUnknownRoles(): List<EmployeeRow> = database.transaction {
+        val unknown = dao.all().filter { factories.find(it.role) == null }
         for (row in unknown) {
             dao.delete(row.id)
         }
@@ -130,8 +130,8 @@ class EmployeeStore internal constructor(
     private fun record(row: EmployeeRow) = Record(
         EmployeeLaunch(
             row.id,
-            row.trade,
-            factories.get(row.trade).decodeArguments(row.argumentsJson),
+            row.role,
+            factories.get(row.role).decodeArguments(row.argumentsJson),
         ),
         row.component,
         row.parent,

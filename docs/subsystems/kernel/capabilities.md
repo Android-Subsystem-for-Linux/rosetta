@@ -87,7 +87,7 @@ flowchart TB
 
 PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 dup/close、控制终端、窗口尺寸变化和前台进程组信号使用原上游机制。
 
-`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineTrade` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
+`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineRole` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
 
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
 
@@ -109,10 +109,10 @@ Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核
 | `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](#nt-同步设备) |
 | `/dev/dri/card0` 与 `/dev/dri/renderD128` | VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`，配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/{card0,card0-DSI-1,renderD128}` 与 `/sys/dev/char/{226:0,226:128}`，支持 KMS master、page-flip、EDID 与 uevent 热插拔；按 `dev.asl.virtgpu.socket` 启用） | [显示架构](../display/architecture.md) |
 | `/dev/input/event0..3` | 4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对鼠标、绝对鼠标，连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` 与 `/sys/dev/char/13:{64..67}`；随 `dev.asl.virtgpu.socket` 启用） | [原生桌面与输入法接入](../display/desktop.md) |
-| `/dev/video0..N` | V4L2 Capture 虚拟摄像头设备（`81:0..N`，后摄 `video0`、前摄 `video1`、外接递增，暴露 `/sys/class/video4linux/video*`；按 `dev.asl.camera.socket` 启用，连接 `CameraTrade`） | [摄像头子系统](../media/camera.md) |
-| `/dev/video32` 与 `/dev/video33` | V4L2 M2M 硬件视频解码（`81:32`）与硬件视频编码（`81:33`）设备（暴露 `/sys/class/video4linux/video{32,33}`；按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecTrade`） | [硬件视频编解码](../media/codec.md) |
-| `/dev/tpm0` 与 `/dev/tpmrm0` | 虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`）设备（暴露 `/sys/class/{tpm,tpmrm}/*`；按 `dev.asl.tpm.socket` 启用，连接 `TpmTrade`） | [虚拟 TPM 2.0](../devices/tpm.md) |
-| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 虚拟蓝牙控制器与 `BTPROTO_{HCI,L2CAP,RFCOMM}` 协议族（按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothTrade`；未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT`） | [虚拟蓝牙](../devices/bluetooth.md) |
+| `/dev/video0..N` | V4L2 Capture 虚拟摄像头设备（`81:0..N`，后摄 `video0`、前摄 `video1`、外接递增，暴露 `/sys/class/video4linux/video*`；按 `dev.asl.camera.socket` 启用，连接 `CameraRole`） | [摄像头子系统](../media/camera.md) |
+| `/dev/video32` 与 `/dev/video33` | V4L2 M2M 硬件视频解码（`81:32`）与硬件视频编码（`81:33`）设备（暴露 `/sys/class/video4linux/video{32,33}`；按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`） | [硬件视频编解码](../media/codec.md) |
+| `/dev/tpm0` 与 `/dev/tpmrm0` | 虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`）设备（暴露 `/sys/class/{tpm,tpmrm}/*`；按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`） | [虚拟 TPM 2.0](../devices/tpm.md) |
+| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 虚拟蓝牙控制器与 `BTPROTO_{HCI,L2CAP,RFCOMM}` 协议族（按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothRole`；未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT`） | [虚拟蓝牙](../devices/bluetooth.md) |
 
 启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码或 `vtpm`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libinput`/`tpm2-tss` 自动枚举设备节点。
 

@@ -5,14 +5,14 @@
 ## 模块边界
 
 - `runtime/camera/kotlin`（包 `com.github.asl.sys.camera`，归属可选 `split_camera` Split APK，同包打包 `libasl.camera.so` 与 CameraX 1.7.0 两个 JNI `.so`）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}`、`//contracts/parcel/process`、`//runtime/core/kotlin:driver_api`、同域 UniFFI 绑定 `:camera_uniffi` 与 CameraX 1.7.0，**不依赖** `//runtime/core/kotlin` 完整实现或 `//app`：
-  - 以 `@AutoService(TradeFactory::class)` 注册按需共享顶层工种 `TradeKey("camera")`（`CameraTrade`，`TradeLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds)`，`retainSelf = true`），并以 `@AutoService(ContainerDriver::class)` 注册 `CameraDriver`（未装 `split_camera` 时请求 `dev.asl.camera=true` 抛出 `FeatureNotInstalledException`），监听 `<dataDir>/run/camera/camera`（P2P D-Bus `dev.asl.Camera1`）。
+  - 以 `@AutoService(RoleFactory::class)` 注册按需共享顶层角色 `RoleKey("camera")`（`CameraRole`，`RoleLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds)`，`retainSelf = true`），并以 `@AutoService(ContainerDriver::class)` 注册 `CameraDriver`（未装 `split_camera` 时请求 `dev.asl.camera=true` 抛出 `FeatureNotInstalledException`），监听 `<dataDir>/run/camera/camera`（P2P D-Bus `dev.asl.Camera1`）。
   - 以 `@AutoService(RuntimePermission::class)` 注册 `CameraPermission`（`id = "camera"`、`order = 400`、`Manifest.permission.CAMERA`），并在 `BUILD.bazel` 导出 `src/main/AndroidManifest.xml` 供 `base` 聚合权限。
   - 在 `BUILD.bazel` 通过 `service_fgs_types = {"com.github.asl.process.BossService": ["camera"]}` 向 `BossService` 贡献 `camera` 前台服务类型，且**必须保持 `enable_hilt = False`**，防止 Hilt 变换剥离 CameraX 1.7.0 的 16 KB 对齐 JNI 库（`libimage_processing_util_jni.so`、`libsurface_util_jni.so`）。
-- `runtime/camera/rust`（Rust crate `asl-camera` -> `libasl.camera.so`，UniFFI 绑定包 `com.github.asl.sys.camera.bindings`）消费 `//framework/dbus`、`//contracts/dbus`、`//bindings/libyuv`（动态链接 `libyuv.so` 与 `libc++_shared.so`）、`//framework/media` 与 `//framework/ndk`，并通过 UniFFI 0.33 异步 foreign callback trait `CameraHost` 直调 Kotlin 启停流与活跃数变更通知（`CameraTrade.close()` 须调用 `NativeCameraSession.shutdown()` 释放 `Arc<dyn CameraHost>`）；所有 Android NDK / EGL / GLES / `libyuv` 调用均通过共享封装库完成，零手写 `extern "C"` 块。
+- `runtime/camera/rust`（Rust crate `asl-camera` -> `libasl.camera.so`，UniFFI 绑定包 `com.github.asl.sys.camera.bindings`）消费 `//framework/dbus`、`//contracts/dbus`、`//bindings/libyuv`（动态链接 `libyuv.so` 与 `libc++_shared.so`）、`//framework/media` 与 `//framework/ndk`，并通过 UniFFI 0.33 异步 foreign callback trait `CameraHost` 直调 Kotlin 启停流与活跃数变更通知（`CameraRole.close()` 须调用 `NativeCameraSession.shutdown()` 释放 `Arc<dyn CameraHost>`）；所有 Android NDK / EGL / GLES / `libyuv` 调用均通过共享封装库完成，零手写 `extern "C"` 块。
 
 ## 关键不变量
 
-- **启动零开相机**：`CameraTrade.bound()` 仅通过 `CameraManager` 读取只读元数据并按 `BACK = 0`、`FRONT = 1`、`EXTERNAL = 2+` 严格排序缓存，绝不初始化 CameraX 或打开相机硬件；`ListCameras` 直接由 Rust 缓存应答。
+- **启动零开相机**：`CameraRole.bound()` 仅通过 `CameraManager` 读取只读元数据并按 `BACK = 0`、`FRONT = 1`、`EXTERNAL = 2+` 严格排序缓存，绝不初始化 CameraX 或打开相机硬件；`ListCameras` 直接由 Rust 缓存应答。
 - **权限与前台服务门禁**：首次 `StartStream` 必须通过实时 `CAMERA` 权限检查，并在 Android API 30+ 经 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_CAMERA)` 取得租约；拒绝或租约撤销立即返回 `-EACCES` 并经 `StreamError` 信号通知客体、`unbindAll()` 立即关闭相机（0 ms 熄灭绿色相机指示灯）。
 - **多客户端扇出与双路径**：
   - 同 `(camera_index, mode)` 的并发客户端共享单一活跃 CameraX 用例（不重绑），末位客户端 `StopStream` 或断开时才触发 `CameraHost.stopStream` 并释放相机与 `OrientationEventListener`，同时在活跃流 `0 <-> >0` 跃迁时通知 `environment.notifyIdleStateChanged()`。

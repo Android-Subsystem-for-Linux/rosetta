@@ -20,7 +20,7 @@ type ExternalDmaBuf interface {
 }
 
 // AhbLease identifies one cross-process AHardwareBuffer slot leased from a
-// producer Trade over an established AhbBroker channel.
+// producer Role over an established AhbBroker channel.
 type AhbLease struct {
 	PeerChannelID uint64
 	PoolID        uint64
@@ -36,7 +36,7 @@ type AhbLease struct {
 // /dev/video0..N HW zero-copy camera slots).
 type PooledExternalDmaBuf interface {
 	ExternalDmaBuf
-	// ProducerKey uniquely identifies the producing Trade process (e.g.
+	// ProducerKey uniquely identifies the producing Role process (e.g.
 	// "codec:<socketPath>" or "camera:<socketPath>").
 	ProducerKey() string
 	// SlotKey identifies the logical frame or buffer slot on the producer.
@@ -50,7 +50,7 @@ type PooledExternalDmaBuf interface {
 }
 
 // LocalCodecFrameDmaBuf is implemented by dma-buf FDs backed by a frame
-// already resident in CodecTrade's VideoFrameStore (/dev/video32 output),
+// already resident in CodecRole's VideoFrameStore (/dev/video32 output),
 // enabling 0-hop local-frame submission into /dev/video33.
 type LocalCodecFrameDmaBuf interface {
 	LocalCodecFrameHandle() (frameHandle uint32, ok bool)
@@ -69,7 +69,7 @@ type CPUBackingDmaBuf interface {
 // via AhbBroker or fall back to CPU memfd for dumb buffers.
 type GpuExportableDmaBuf interface {
 	CPUBackingDmaBuf
-	// ProducerKey uniquely identifies the DisplayTrade producer instance.
+	// ProducerKey uniquely identifies the DisplayRole producer instance.
 	ProducerKey() string
 	// SnapshotImplicitWriteFenceFD returns a newly owned host fence FD
 	// representing pending GPU writes on this buffer, or (-1, nil) if already
@@ -79,7 +79,7 @@ type GpuExportableDmaBuf interface {
 	// fence FD to the buffer, always consuming ownership of fd.
 	ImportReadReleaseFenceFD(fd int) error
 	// AttachAhbConsumer attaches the producer end of an AHB channel pair
-	// to DisplayTrade and returns DisplayTrade's peer_id.
+	// to DisplayRole and returns DisplayRole's peer_id.
 	AttachAhbConsumer(ctrlFD, sideFD int) (uint64, error)
 	// ExportToAhbPeer exports this ColorBuffer to peerID over the attached
 	// channel. acquireFenceFD is borrowed (>= 0 if present, -1 otherwise).

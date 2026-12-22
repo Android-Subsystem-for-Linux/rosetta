@@ -24,14 +24,14 @@ type SpawnedExecutor interface {
 	Abort(ctx context.Context) error
 }
 
-// ProcessHost starts executors, wakes shared singleton trades, and receives the guest init's exit status.
+// ProcessHost starts executors, wakes shared singleton roles, and receives the guest init's exit status.
 //
 //gobind:export
 type ProcessHost interface {
 	// SpawnExecutor 请求 Boss 拉起 executor 并建立重要绑定。
 	SpawnExecutor(ctx context.Context, nativeThreads int64) (SpawnedExecutor, error)
-	// EnsureSingleton 请求 Boss 按需唤醒或自愈共享单例工种（如 codec、camera、bluetooth）。
-	EnsureSingleton(ctx context.Context, tradeKey string) error
+	// EnsureSingleton 请求 Boss 按需唤醒或自愈共享单例角色（如 codec、camera、bluetooth）。
+	EnsureSingleton(ctx context.Context, roleKey string) error
 	// ContainerExited 上报 guest init 的退出码,由 Kotlin 交给监听者与 Boss 的记录。
 	ContainerExited(code int64)
 }

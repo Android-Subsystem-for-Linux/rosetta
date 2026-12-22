@@ -31,7 +31,7 @@ import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.foundation.os.QueuedWork
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
-import com.github.asl.process.ManagedSessionTrade
+import com.github.asl.process.ManagedSessionRole
 import com.github.asl.sys.camera.bindings.CameraException
 import com.github.asl.sys.camera.bindings.CameraHost
 import com.github.asl.sys.camera.bindings.NativeCameraSession
@@ -70,7 +70,7 @@ internal class CameraSessionHost private constructor(
     private val camerasByIndex: Map<UInt, CameraDeviceDiscovery.DiscoveredCamera>,
     private val idleFlag: AtomicBoolean,
 ) : CameraHost,
-    ManagedSessionTrade.Session {
+    ManagedSessionRole.Session {
     private data class BindingKey(val cameraIndex: UInt, val mode: UInt)
 
     private class ActiveBinding(
@@ -144,11 +144,11 @@ internal class CameraSessionHost private constructor(
         val camera = camerasByIndex[cameraIndex]
             ?: throw CameraException.NoDevice("unknown camera $cameraIndex")
         if (!hasCameraPermission()) {
-            Log.w(CameraTrade.TAG, "Camera permission denied for camera $cameraIndex")
+            Log.w(CameraRole.TAG, "Camera permission denied for camera $cameraIndex")
             throw CameraException.PermissionDenied("CAMERA permission denied")
         }
         if (!ensureCameraFgsLease()) {
-            Log.w(CameraTrade.TAG, "Camera foreground service lease denied")
+            Log.w(CameraRole.TAG, "Camera foreground service lease denied")
             throw CameraException.PermissionDenied("camera foreground service lease denied")
         }
 
@@ -167,25 +167,25 @@ internal class CameraSessionHost private constructor(
             rollbackIfIdle()
             throw cancel
         } catch (error: SecurityException) {
-            Log.w(CameraTrade.TAG, "CameraX security failure on camera $cameraIndex", error)
+            Log.w(CameraRole.TAG, "CameraX security failure on camera $cameraIndex", error)
             rollbackIfIdle()
             throw CameraException.PermissionDenied(error.message ?: "security exception").apply {
                 initCause(error)
             }
         } catch (error: CameraUnavailableException) {
-            Log.w(CameraTrade.TAG, "Camera $cameraIndex unavailable", error)
+            Log.w(CameraRole.TAG, "Camera $cameraIndex unavailable", error)
             rollbackIfIdle()
             throw CameraException.Busy(error.message ?: "camera unavailable").apply {
                 initCause(error)
             }
         } catch (error: IllegalArgumentException) {
-            Log.w(CameraTrade.TAG, "Camera $cameraIndex bind rejected", error)
+            Log.w(CameraRole.TAG, "Camera $cameraIndex bind rejected", error)
             rollbackIfIdle()
             throw CameraException.Busy(error.message ?: "camera bind rejected").apply {
                 initCause(error)
             }
         } catch (error: Exception) {
-            Log.w(CameraTrade.TAG, "Camera $cameraIndex start failed", error)
+            Log.w(CameraRole.TAG, "Camera $cameraIndex start failed", error)
             rollbackIfIdle()
             throw CameraException.Io(error.message ?: "camera start failed").apply {
                 initCause(error)
@@ -328,7 +328,7 @@ internal class CameraSessionHost private constructor(
             )
             session.onCpuFrame(meta, yBuf, uBuf, vBuf)
         } catch (error: Exception) {
-            Log.w(CameraTrade.TAG, "CPU camera frame delivery failed", error)
+            Log.w(CameraRole.TAG, "CPU camera frame delivery failed", error)
         } finally {
             imageProxy.close()
         }
@@ -362,7 +362,7 @@ internal class CameraSessionHost private constructor(
             val surface = try {
                 LibAndroid.nativeWindowToSurface(surfaceWindow)
             } catch (error: Throwable) {
-                Log.w(CameraTrade.TAG, "nativeWindowToSurface failed", error)
+                Log.w(CameraRole.TAG, "nativeWindowToSurface failed", error)
                 request.willNotProvideSurface()
                 return@setSurfaceProvider
             }

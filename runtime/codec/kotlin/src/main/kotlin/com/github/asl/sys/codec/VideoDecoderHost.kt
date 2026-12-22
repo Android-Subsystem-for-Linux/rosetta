@@ -17,10 +17,10 @@ import com.github.asl.sys.codec.bindings.NativeVideoEncoderCap
 import kotlinx.coroutines.withContext
 
 /**
- * Hardware-only Android [MediaCodec] discovery and asynchronous decoder host for [CodecTrade].
+ * Hardware-only Android [MediaCodec] discovery and asynchronous decoder host for [CodecRole].
  *
  * Decoder commands and [MediaCodec.Callback] events serialize on [QueuedWork] (dedicated to this
- * `CodecTrade` Employee process). Bitstream input is filled zero-copy into [MediaCodec]'s direct
+ * `CodecRole` Employee process). Bitstream input is filled zero-copy into [MediaCodec]'s direct
  * `ByteBuffer` via UniFFI `&mut [u8]`; decoded frames render directly into Rust's
  * `asl_media::MediaImageReader` via [LibAndroid.nativeWindowToSurface].
  */
