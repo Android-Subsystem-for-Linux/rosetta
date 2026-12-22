@@ -28,10 +28,21 @@ _ZSTD_COMMON_COPTS = [
     "-fPIC",
     "-fvisibility=hidden",
     "-DZSTD_DISABLE_ASM=1",
-    "-DZSTD_MULTITHREAD=0",
     "-DNDEBUG",
     "-w",
 ]
+
+# Keep Android libzstd.so single-threaded (bindings/zstd uses single-block TLS contexts without
+# ZSTD_c_nbWorkers); enable multithreading on non-Android host builds (e.g. OciImage zstd_cli).
+_ZSTD_THREAD_COPTS = select({
+    "@platforms//os:android": ["-DZSTD_MULTITHREAD=0"],
+    "//conditions:default": ["-DZSTD_MULTITHREAD=1"],
+})
+
+_ZSTD_THREAD_LINKOPTS = select({
+    "@platforms//os:linux": ["-lpthread"],
+    "//conditions:default": [],
+})
 
 cc_library(
     name = "zstd_headers",
@@ -53,7 +64,7 @@ cc_library(
         "lib/decompress/*.c",
     ]),
     hdrs = _ZSTD_PUBLIC_HDRS + _ZSTD_INTERNAL_HDRS,
-    copts = _ZSTD_COMMON_COPTS,
+    copts = _ZSTD_COMMON_COPTS + _ZSTD_THREAD_COPTS,
     includes = [
         "lib",
         "lib/common",
@@ -72,7 +83,7 @@ cc_binary(
             "-Wl,-z,max-page-size=16384",
         ],
         "//conditions:default": [],
-    }),
+    }) + _ZSTD_THREAD_LINKOPTS,
     linkshared = True,
     deps = [":zstd_objs"],
 )
@@ -118,12 +129,13 @@ cc_library(
         "lib/dictBuilder/*.c",
     ]),
     hdrs = _ZSTD_PUBLIC_HDRS + _ZSTD_DICT_HDRS + _ZSTD_INTERNAL_HDRS + glob(["lib/dictBuilder/*.h"]),
-    copts = _ZSTD_COMMON_COPTS,
+    copts = _ZSTD_COMMON_COPTS + _ZSTD_THREAD_COPTS,
     includes = [
         "lib",
         "lib/common",
         "lib/dictBuilder",
     ],
+    linkopts = _ZSTD_THREAD_LINKOPTS,
 )
 
 # Host-only minimal zstd CLI (compress/decompress only, no bench/dict/legacy/foreign formats).
@@ -136,7 +148,7 @@ cc_binary(
         "programs/util.c",
         "programs/zstdcli.c",
     ] + glob(["programs/*.h"]),
-    copts = _ZSTD_COMMON_COPTS + [
+    copts = _ZSTD_COMMON_COPTS + _ZSTD_THREAD_COPTS + [
         "-DZSTD_NOBENCH",
         "-DZSTD_NODICT",
         "-DZSTD_NOTRACE",
@@ -148,5 +160,6 @@ cc_binary(
         "lib/common",
         "programs",
     ],
+    linkopts = _ZSTD_THREAD_LINKOPTS,
     deps = [":zstd_objs"],
 )

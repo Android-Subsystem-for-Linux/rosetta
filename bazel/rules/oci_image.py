@@ -87,7 +87,7 @@ def main() -> None:
 
     layer_path = out_tar + ".layer.tar.zst"
     proc = subprocess.Popen(
-        [zstd_bin, "-19", "-q", "-f", "--no-progress", "-o", layer_path],
+        [zstd_bin, "-19", "-T8", "-q", "-f", "--no-progress", "-o", layer_path],
         stdin=subprocess.PIPE,
     )
     try:
