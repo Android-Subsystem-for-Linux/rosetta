@@ -62,6 +62,7 @@ def _read_raw_zip(
     path: str,
     *,
     strip_stdlib_prefixes: list[str] | None = None,
+    detect_lib_prefix: bool = True,
 ) -> tuple[bytes, str, dict[str, _RawZipEntry]]:
     with open(path, "rb") as bf:
         raw = bf.read()
@@ -77,22 +78,13 @@ def _read_raw_zip(
                 f"{path}: expected ZIP local header at offset {prefix_end}, "
                 f"got {raw[prefix_end : prefix_end + 4]!r}"
             )
-        lib_prefix = _detect_lib_prefix([i.filename for i in infos])
+        lib_prefix = _detect_lib_prefix([i.filename for i in infos]) if detect_lib_prefix else ""
         for info in infos:
             name = info.filename
             if strip_stdlib_prefixes and _should_strip(name, lib_prefix, strip_stdlib_prefixes):
                 continue
             if name.endswith("/"):
-                entries[name] = _RawZipEntry(
-                    name=name,
-                    compress_type=zipfile.ZIP_STORED,
-                    flag_bits=0,
-                    crc=0,
-                    compress_size=0,
-                    file_size=0,
-                    external_attr=(0o40755 << 16) | 0x10,
-                    payload=None,
-                )
+                entries[name] = _dir_entry(name)
                 continue
             hdr_off = info.header_offset
             if raw[hdr_off : hdr_off + 4] != _LOCAL_SIG:
@@ -142,12 +134,18 @@ def _dir_entry(name: str) -> _RawZipEntry:
     )
 
 
+def _require_u32(value: int, field: str, output_path: str) -> None:
+    if value < 0 or value > 0xFFFFFFFF:
+        raise RuntimeError(f"{output_path}: ZIP64 unsupported ({field}={value})")
+
+
 def _write_raw_zip(
     output_path: str,
     prefix: bytes,
     entries: dict[str, _RawZipEntry],
     *,
     executable: bool,
+    verify_zip: bool = True,
 ) -> None:
     # Cosmopolitan zipos requires explicit directory entries for every directory prefix.
     parent_dirs: set[str] = set()
@@ -158,6 +156,9 @@ def _write_raw_zip(
     for d in parent_dirs:
         entries.setdefault(d, _dir_entry(d))
 
+    if len(entries) > 0xFFFF:
+        raise RuntimeError(f"{output_path}: ZIP64 unsupported (entries={len(entries)})")
+
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     cd_records: list[bytes] = []
     with open(output_path, "wb") as out:
@@ -167,6 +168,9 @@ def _write_raw_zip(
             name_bytes = name.encode("utf-8")
             flag_bits = entry.flag_bits | (0x0800 if not name.isascii() else 0)
             offset = out.tell()
+            _require_u32(offset, f"local offset for {name}", output_path)
+            _require_u32(entry.compress_size, f"compress_size for {name}", output_path)
+            _require_u32(entry.file_size, f"file_size for {name}", output_path)
             payload = b"" if entry.payload is None else entry.payload
             local_hdr = struct.pack(
                 "<4sHHHHHIIIHH",
@@ -212,6 +216,8 @@ def _write_raw_zip(
 
         cd_offset = out.tell()
         cd_blob = b"".join(cd_records)
+        _require_u32(cd_offset, "central directory offset", output_path)
+        _require_u32(len(cd_blob), "central directory size", output_path)
         out.write(cd_blob)
         out.write(
             struct.pack(
@@ -230,12 +236,13 @@ def _write_raw_zip(
     if executable:
         os.chmod(output_path, 0o755)
 
-    with zipfile.ZipFile(output_path, "r") as zchk:
-        bad = zchk.testzip()
-        if bad is not None:
-            raise RuntimeError(f"{output_path}: corrupted ZIP entry {bad}")
-        if executable and ".args" not in zchk.namelist():
-            raise RuntimeError(f"{output_path}: missing .args entry")
+    if verify_zip:
+        with zipfile.ZipFile(output_path, "r") as zchk:
+            bad = zchk.testzip()
+            if bad is not None:
+                raise RuntimeError(f"{output_path}: corrupted ZIP entry {bad}")
+            if executable and ".args" not in zchk.namelist():
+                raise RuntimeError(f"{output_path}: missing .args entry")
 
 
 def _copy_tree_filtered(
@@ -394,7 +401,7 @@ def _cmd_layer(manifest_path: str) -> int:
     site_packages_prefix = lib_prefix + "site-packages/"
     layer_entries: dict[str, _RawZipEntry] = {}
     _compile_spec_entries(spec["base"], site_packages_prefix, spec, layer_entries)
-    _write_raw_zip(spec["output"], b"", layer_entries, executable=False)
+    _write_raw_zip(spec["output"], b"", layer_entries, executable=False, verify_zip=False)
     return 0
 
 
@@ -408,7 +415,7 @@ def _cmd_pack(manifest_path: str) -> int:
         base_path, strip_stdlib_prefixes=spec.get("strip_stdlib_prefixes") or None
     )
     for layer_path in spec.get("layers", []):
-        _lp, _ll, layer_entries = _read_raw_zip(layer_path)
+        _lp, _ll, layer_entries = _read_raw_zip(layer_path, detect_lib_prefix=False)
         entries.update(layer_entries)
 
     site_packages_prefix = lib_prefix + "site-packages/"

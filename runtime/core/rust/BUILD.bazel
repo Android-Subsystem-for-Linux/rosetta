@@ -96,12 +96,16 @@ rust_binary(
 
 _SHIM_FINGERPRINT_INPUTS = [
     "Cargo.toml",
+    "build_tools/fingerprint_gen.rs",
+    "build_tools/proto_gen.rs",
+    "fingerprint.bzl",
     "//:Cargo.lock",
     "//contracts/abi/rust/shim:Cargo.toml",
     "//contracts/abi/rust/shim:sources",
 ] + _SHIM_FINGERPRINT_SRCS
 
 _SHIM_FINGERPRINT_NAMED_FILES = {
+    "asl.hosted.rs": ":asl_hosted_proto_rs",
     "hosted_arm64.rs": ":hosted_arm64_rs",
     "proto/asl/hosted/executor.proto": "//contracts/proto:asl/hosted/executor.proto",
 }
@@ -110,13 +114,6 @@ shim_fingerprint_env(
     name = "shim_fingerprint_env",
     srcs = _SHIM_FINGERPRINT_INPUTS,
     named_files = _SHIM_FINGERPRINT_NAMED_FILES,
-)
-
-shim_fingerprint_env(
-    name = "shim_so_fingerprint_env",
-    srcs = _SHIM_FINGERPRINT_INPUTS,
-    named_files = _SHIM_FINGERPRINT_NAMED_FILES,
-    rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.core.shim.so"],
 )
 
 shim_fingerprint_env(
@@ -220,7 +217,7 @@ rust_shared_library(
     edition = "2024",
     link_deps = _ANDROID_ONLY_LINK_DEPS,
     proc_macro_deps = _PROC_MACRO_DEPS,
-    rustc_env_files = [":shim_so_fingerprint_env"],
+    rustc_env_files = [":shim_fingerprint_env"],
     rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.core.shim.so"],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,

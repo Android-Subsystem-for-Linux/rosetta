@@ -2,54 +2,33 @@
 
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load(":protoc.bzl", "PROTOC_COMMON_ATTRS", "collect_wkt_proto_roots")
+load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 def _ts_proto_library_impl(ctx):
     out_files = ctx.outputs.outs
     out_dir = ctx.bin_dir.path + ("/" + ctx.label.package if ctx.label.package else "") + "/" + ctx.label.name
     import_root = ctx.attr.import_root or ctx.label.package
     wkt_roots = collect_wkt_proto_roots(ctx.files._wkt_protos)
-    coreutils = ctx.toolchains["@bazel_lib//lib:coreutils_toolchain_type"].coreutils_info
+    py3 = resolve_exec_py3(ctx)
 
     args = ctx.actions.args()
-    args.add(coreutils.bin)
-    args.add(ctx.executable._protoc)
-    args.add(ctx.executable._protoc_gen_ts)
-    args.add(out_dir)
-    args.add(import_root)
-    args.add_all(wkt_roots, format_each = "-I%s")
-    args.add_all(ctx.attr.ts_opts, format_each = "--ts_opt=%s")
-    args.add("--")
+    args.add(ctx.file._script)
+    args.add("--protoc", ctx.executable._protoc)
+    args.add("--plugin", ctx.executable._protoc_gen_ts)
+    args.add("--out-dir", out_dir)
+    args.add("--import-root", import_root)
+    args.add_all(wkt_roots, before_each = "--include")
+    args.add_all(ctx.attr.ts_opts, before_each = "--ts-opt")
     args.add_all(ctx.files.srcs)
 
-    ctx.actions.run_shell(
+    ctx.actions.run(
         mnemonic = "TsProtoGen",
         progress_message = "Generating TypeScript protos for %{label}",
-        command = """
-set -eu
-COREUTILS="$1"
-PROTOC="$2"
-PLUGIN="$3"
-OUT="$4"
-IMPORT_ROOT="$5"
-shift 5
-"$COREUTILS" mkdir -p "$OUT"
-INC_ARGS=""
-TS_ARGS=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --) shift; break ;;
-        -I*) INC_ARGS="$INC_ARGS $1" ;;
-        --ts_opt=*) TS_ARGS="$TS_ARGS $1" ;;
-    esac
-    shift
-done
-# shellcheck disable=SC2086
-exec "$PROTOC" "-I$IMPORT_ROOT" $INC_ARGS "--plugin=protoc-gen-ts=$PLUGIN" $TS_ARGS "--ts_out=$OUT" "$@"
-""",
+        executable = py3.executable,
         arguments = [args],
-        inputs = depset(direct = ctx.files.srcs + ctx.files._wkt_protos),
+        inputs = depset(direct = [ctx.file._script] + ctx.files.srcs + ctx.files._wkt_protos),
         tools = [
-            coreutils.bin,
+            py3.files,
             ctx.attr._protoc[DefaultInfo].files_to_run,
             ctx.attr._protoc_gen_ts[DefaultInfo].files_to_run,
         ],
@@ -60,10 +39,14 @@ exec "$PROTOC" "-I$IMPORT_ROOT" $INC_ARGS "--plugin=protoc-gen-ts=$PLUGIN" $TS_A
 
 ts_proto_library = rule(
     implementation = _ts_proto_library_impl,
-    attrs = PROTOC_COMMON_ATTRS | {
+    attrs = PROTOC_COMMON_ATTRS | EXEC_PYTHON_ATTR | {
         "srcs": attr.label_list(allow_files = [".proto"], mandatory = True),
         "outs": attr.output_list(mandatory = True),
         "import_root": attr.string(default = ""),
+        "_script": attr.label(
+            default = Label("//bazel/rules:ts_proto_codegen.py"),
+            allow_single_file = True,
+        ),
         "_protoc_gen_ts": attr.label(
             default = Label("//tools/ts-proto:protoc_gen_ts"),
             executable = True,
@@ -79,7 +62,6 @@ ts_proto_library = rule(
             ],
         ),
     },
-    toolchains = ["@bazel_lib//lib:coreutils_toolchain_type"],
 )
 
 def stage_ts_proto_files(name, prefix, files_by_dest, **kwargs):

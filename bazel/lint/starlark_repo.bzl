@@ -26,8 +26,25 @@ def _is_ident_char(ch):
 
 def _extract_string_literal(text, pos):
     quote = text[pos]
-    i = pos + 1
     n = len(text)
+    if text[pos:pos + 3] == quote * 3:
+        delim = quote * 3
+        i = pos + 3
+        buf = []
+        for _ in range(n):
+            if i >= n:
+                return None, n
+            if text[i] == "\\" and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if text[i:i + 3] == delim:
+                return "".join(buf), i + 3
+            buf.append(text[i])
+            i += 1
+        return None, n
+
+    i = pos + 1
     buf = []
     for _ in range(n):
         if i >= n:
@@ -95,17 +112,59 @@ def _collect_detekt_targets(pkg, text, out_targets):
         ("detekt_test", ""),
         ("kt_android_module", "_detekt_test"),
     )
-    offset = 0
-    for line in text.splitlines(True):
-        for rule_name, suffix in prefixes:
-            if line.startswith(rule_name):
-                rest = line[len(rule_name):].lstrip(" \t")
-                if rest.startswith("("):
-                    open_idx = offset + line.find("(")
-                    target_name = _find_call_name_kw(text, open_idx)
-                    if target_name:
-                        out_targets.append("//{}:{}{}".format(pkg, target_name, suffix))
-        offset += len(line)
+    i = 0
+    n = len(text)
+    depth = 0
+    at_line_start = True
+    for _ in range(n):
+        if i >= n:
+            break
+        ch = text[i]
+        if ch == "#":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            at_line_start = True
+            continue
+        if ch in ('"', "'"):
+            _, i = _extract_string_literal(text, i)
+            at_line_start = False
+            continue
+        if ch == "\n":
+            i += 1
+            at_line_start = True
+            continue
+        if ch in ("(", "[", "{"):
+            depth += 1
+            i += 1
+            at_line_start = False
+            continue
+        if ch in (")", "]", "}"):
+            depth = depth - 1 if depth > 0 else 0
+            i += 1
+            at_line_start = False
+            continue
+        if depth == 0 and at_line_start:
+            matched = False
+            for rule_name, suffix in prefixes:
+                if text[i:i + len(rule_name)] == rule_name:
+                    j = i + len(rule_name)
+                    for _ in range(n):
+                        if j >= n or text[j] not in (" ", "\t"):
+                            break
+                        j += 1
+                    if j < n and text[j] == "(":
+                        target_name = _find_call_name_kw(text, j)
+                        if target_name:
+                            out_targets.append("//{}:{}{}".format(pkg, target_name, suffix))
+                        i = j
+                        at_line_start = False
+                        matched = True
+                        break
+            if matched:
+                continue
+        if ch not in (" ", "\t"):
+            at_line_start = False
+        i += 1
 
 def _should_stage_extra(rel, name, exact_set, prefixes, suffixes):
     if rel in exact_set:

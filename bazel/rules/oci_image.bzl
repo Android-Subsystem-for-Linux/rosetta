@@ -35,10 +35,12 @@ def _oci_layer_zst_impl(ctx):
         arguments = [args],
         inputs = depset(direct = [
             ctx.file._script,
+            ctx.file._pack_tar,
             spec_file,
             ctx.file.program,
             ctx.file.ca_certs,
         ]),
+        env = {"PYTHONPATH": "."},
         tools = [ctx.executable._zstd, py3.files],
         outputs = [out_layer],
         mnemonic = "OciLayerZst",
@@ -57,6 +59,10 @@ _oci_layer_zst = rule(
         files = attr.string_dict(),
         _script = attr.label(
             default = Label("//bazel/rules:oci_image.py"),
+            allow_single_file = True,
+        ),
+        _pack_tar = attr.label(
+            default = Label("//bazel/rules:pack_tar.py"),
             allow_single_file = True,
         ),
         _zstd = attr.label(
@@ -119,7 +125,8 @@ def _oci_export_impl(ctx):
     ctx.actions.run(
         executable = py3.executable,
         arguments = [args],
-        inputs = depset(direct = [ctx.file._script, ctx.file.image]),
+        inputs = depset(direct = [ctx.file._script, ctx.file._pack_tar, ctx.file.image]),
+        env = {"PYTHONPATH": "."},
         tools = [py3.files],
         outputs = [out_tar, out_json],
         mnemonic = "OciImageExport",
@@ -143,6 +150,10 @@ _oci_export = rule(
         json_out = attr.string(mandatory = True),
         _script = attr.label(
             default = Label("//bazel/rules:oci_image.py"),
+            allow_single_file = True,
+        ),
+        _pack_tar = attr.label(
+            default = Label("//bazel/rules:pack_tar.py"),
             allow_single_file = True,
         ),
     ),

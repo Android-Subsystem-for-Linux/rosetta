@@ -176,30 +176,42 @@ cosmo_python_base = rule(
     executable = True,
 )
 
-def _cosmo_python_layer_impl(ctx):
-    out = ctx.actions.declare_file(ctx.attr.name + ".cosmo_layer.zip")
-    manifest = ctx.actions.declare_file(ctx.attr.name + ".layer_manifest.json")
+def _run_cosmo_pack_action(
+        ctx,
+        *,
+        mode,
+        manifest_name,
+        output,
+        extra_spec = {},
+        extra_srcs = [],
+        extra_prefix = "",
+        extra_inputs = []):
     py3 = resolve_exec_py3(ctx)
-
     src_prefix = _pkg_import_prefix(ctx.label, ctx.attr.src_strip_prefix)
     closure = _collect_py_cosmo_closure(
         ctx.attr.deps,
         direct_srcs = ctx.files.srcs,
         src_prefix = src_prefix,
+        extra_srcs = extra_srcs,
+        extra_prefix = extra_prefix,
         site_packages = ctx.files.site_packages,
         site_package_roots = ctx.files.site_package_roots,
         generated_dirs = ctx.files.generated_dirs,
     )
-    spec = {
-        "base": ctx.file.base.path,
-        "output": out.path,
-        "srcs": _dedupe_mapped_srcs(closure.mapped_srcs.to_list()),
-        "site_package_roots": dedupe([f.dirname for f in closure.site_package_roots.to_list()]),
-        "generated_dirs": dedupe([f.path for f in closure.generated_dirs.to_list()]),
-    }
+    spec = dict(
+        {
+            "base": ctx.file.base.path,
+            "output": output.path,
+            "srcs": _dedupe_mapped_srcs(closure.mapped_srcs.to_list()),
+            "site_package_roots": dedupe([f.dirname for f in closure.site_package_roots.to_list()]),
+            "generated_dirs": dedupe([f.path for f in closure.generated_dirs.to_list()]),
+        },
+        **extra_spec,
+    )
+    manifest = ctx.actions.declare_file(manifest_name)
     ctx.actions.write(output = manifest, content = json.encode(spec))
     inputs = depset(
-        direct = [ctx.file._script, ctx.file.base, manifest],
+        direct = [ctx.file._script, ctx.file.base, manifest] + list(extra_inputs),
         transitive = [
             closure.srcs,
             closure.site_packages,
@@ -207,14 +219,25 @@ def _cosmo_python_layer_impl(ctx):
             closure.generated_dirs,
         ],
     )
+    mnemonic = "CosmoPythonLayer" if mode == "layer" else "CosmoPythonPack"
+    verb = "Precompiling Cosmopolitan Python layer" if mode == "layer" else "Packing Cosmopolitan Python Fat APE"
     ctx.actions.run(
         executable = py3.executable,
-        arguments = [ctx.file._script.path, "layer", manifest.path],
+        arguments = [ctx.file._script.path, mode, manifest.path],
         inputs = inputs,
         tools = [py3.files],
-        outputs = [out],
-        mnemonic = "CosmoPythonLayer",
-        progress_message = "Precompiling Cosmopolitan Python layer %s" % ctx.label,
+        outputs = [output],
+        mnemonic = mnemonic,
+        progress_message = "%s %s" % (verb, ctx.label),
+    )
+
+def _cosmo_python_layer_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.name + ".cosmo_layer.zip")
+    _run_cosmo_pack_action(
+        ctx,
+        mode = "layer",
+        manifest_name = ctx.attr.name + ".layer_manifest.json",
+        output = out,
     )
     return [
         DefaultInfo(files = depset([out])),
@@ -241,63 +264,36 @@ cosmo_python_layer = rule(
 
 def _cosmo_python_binary_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name)
-    manifest = ctx.actions.declare_file(ctx.attr.name + ".pack_manifest.json")
-    py3 = resolve_exec_py3(ctx)
+    layer_archives = []
+    for layer in ctx.attr.layers:
+        info = layer[CosmoLayerInfo]
+        if info.base != ctx.file.base:
+            fail(
+                "cosmo_python_layer '{}' was compiled against base '{}', expected '{}'".format(
+                    layer.label,
+                    info.base.short_path,
+                    ctx.file.base.short_path,
+                ),
+            )
+        layer_archives.append(info.archive)
 
-    src_prefix = _pkg_import_prefix(ctx.label, ctx.attr.src_strip_prefix)
     extra_prefix = _pkg_import_prefix(ctx.label, ctx.attr.extra_src_strip_prefix)
-    closure = _collect_py_cosmo_closure(
-        ctx.attr.deps,
-        direct_srcs = ctx.files.srcs,
-        src_prefix = src_prefix,
+    extra_inputs = list(layer_archives) + ([ctx.file.revision_file] if ctx.file.revision_file else [])
+    _run_cosmo_pack_action(
+        ctx,
+        mode = "pack",
+        manifest_name = ctx.attr.name + ".pack_manifest.json",
+        output = out,
         extra_srcs = ctx.files.extra_srcs,
         extra_prefix = extra_prefix,
-        site_packages = ctx.files.site_packages,
-        site_package_roots = ctx.files.site_package_roots,
-        generated_dirs = ctx.files.generated_dirs,
-    )
-
-    mapped_srcs = _dedupe_mapped_srcs(closure.mapped_srcs.to_list())
-    site_root_dirs = dedupe([f.dirname for f in closure.site_package_roots.to_list()])
-    gen_dir_paths = dedupe([f.path for f in closure.generated_dirs.to_list()])
-    layer_archives = [layer[CosmoLayerInfo].archive for layer in ctx.attr.layers]
-
-    spec = {
-        "base": ctx.file.base.path,
-        "output": out.path,
-        "entry_module": ctx.attr.entry_module,
-        "layers": [f.path for f in layer_archives],
-        "srcs": mapped_srcs,
-        "site_package_roots": site_root_dirs,
-        "generated_dirs": gen_dir_paths,
-        "revision_file": ctx.file.revision_file.path if ctx.file.revision_file else "",
-        "revision_module": ctx.attr.revision_module,
-        "strip_stdlib_prefixes": list(ctx.attr.strip_stdlib_prefixes),
-    }
-    ctx.actions.write(output = manifest, content = json.encode(spec))
-
-    inputs = depset(
-        direct = [
-            ctx.file._script,
-            ctx.file.base,
-            manifest,
-        ] + layer_archives + ([ctx.file.revision_file] if ctx.file.revision_file else []),
-        transitive = [
-            closure.srcs,
-            closure.site_packages,
-            closure.site_package_roots,
-            closure.generated_dirs,
-        ],
-    )
-
-    ctx.actions.run(
-        executable = py3.executable,
-        arguments = [ctx.file._script.path, "pack", manifest.path],
-        inputs = inputs,
-        tools = [py3.files],
-        outputs = [out],
-        mnemonic = "CosmoPythonPack",
-        progress_message = "Packing Cosmopolitan Python Fat APE %s" % ctx.label,
+        extra_inputs = extra_inputs,
+        extra_spec = {
+            "entry_module": ctx.attr.entry_module,
+            "layers": [f.path for f in layer_archives],
+            "revision_file": ctx.file.revision_file.path if ctx.file.revision_file else "",
+            "revision_module": ctx.attr.revision_module,
+            "strip_stdlib_prefixes": list(ctx.attr.strip_stdlib_prefixes),
+        },
     )
     return [DefaultInfo(
         files = depset([out]),

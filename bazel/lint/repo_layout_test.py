@@ -251,15 +251,18 @@ def _collect_pkg_targets(tree: ast.Module) -> tuple[set[str], bool]:
                     targets.add(kw.value.value)
                 else:
                     has_dynamic_name = True
-        if (
-            isinstance(node.func, ast.Name)
-            and node.func.id == "exports_files"
-            and node.args
-            and isinstance(node.args[0], ast.List)
-        ):
-            for elt in node.args[0].elts:
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                    targets.add(elt.value)
+        if isinstance(node.func, ast.Name) and node.func.id == "exports_files":
+            val = (
+                node.args[0]
+                if node.args
+                else next((kw.value for kw in node.keywords if kw.arg == "srcs"), None)
+            )
+            if isinstance(val, (ast.List, ast.Tuple)):
+                targets.update(
+                    elt.value
+                    for elt in val.elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                )
     return targets, has_dynamic_name
 
 
@@ -332,11 +335,14 @@ class _PyBazelLabelVisitor(ast.NodeVisitor):
 
     @override
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        # Inspect only complete static prefix before dynamic substitutions if it names a package.
+        # Inspect static package prefix before dynamic substitutions.
         if node.values and isinstance(node.values[0], ast.Constant):
             head = node.values[0].value
-            if isinstance(head, str) and head.startswith("//") and ":" in head:
-                self.labels.append(head.split(":", 1)[0] + ":*")
+            if isinstance(head, str) and head.startswith("//"):
+                if ":" in head:
+                    self.labels.append(head.split(":", 1)[0] + ":*")
+                elif head.endswith("/") and len(head) > 2:
+                    self.labels.append(head + "...")
 
     @override
     def visit_Constant(self, node: ast.Constant) -> None:

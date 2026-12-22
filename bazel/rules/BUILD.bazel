@@ -96,6 +96,7 @@ exports_files([
     "submodules.bzl",
     "transitions.bzl",
     "ts.bzl",
+    "ts_proto_codegen.py",
     "uniffi.bzl",
     "unpack_deb.py",
     "uv_lock.bzl",

@@ -106,6 +106,12 @@ def _require_eq(
         )
 
 
+_URL_VERSION_CHECKS = (
+    (_KTLINT_URL_RE, "ktlint", "KTLINT_VERSION"),
+    (_GRPC_JAVA_URL_RE, "grpc_java", "GRPC_VERSION"),
+)
+
+
 def _check_url_versions(
     src_path: pathlib.Path,
     call: ast.Call,
@@ -122,36 +128,22 @@ def _check_url_versions(
     if url is None:
         return
     name = dep_policy.str_arg(call, -1, "name") or "<unnamed>"
-    if ktlint_match := _KTLINT_URL_RE.search(url):
-        seen["ktlint"] = True
-        dir_ver, file_ver = ktlint_match.groups()
-        _require_eq(
-            versions, versions_path, src_path, f"{name} URL dir", dir_ver, "KTLINT_VERSION", errors
-        )
-        _require_eq(
-            versions,
-            versions_path,
-            src_path,
-            f"{name} URL artifact",
-            file_ver,
-            "KTLINT_VERSION",
-            errors,
-        )
-    if grpc_match := _GRPC_JAVA_URL_RE.search(url):
-        seen["grpc_java"] = True
-        dir_ver, file_ver = grpc_match.groups()
-        _require_eq(
-            versions, versions_path, src_path, f"{name} URL dir", dir_ver, "GRPC_VERSION", errors
-        )
-        _require_eq(
-            versions,
-            versions_path,
-            src_path,
-            f"{name} URL artifact",
-            file_ver,
-            "GRPC_VERSION",
-            errors,
-        )
+    for pattern, seen_key, version_key in _URL_VERSION_CHECKS:
+        if match := pattern.search(url):
+            seen[seen_key] = True
+            dir_ver, file_ver = match.groups()
+            _require_eq(
+                versions, versions_path, src_path, f"{name} URL dir", dir_ver, version_key, errors
+            )
+            _require_eq(
+                versions,
+                versions_path,
+                src_path,
+                f"{name} URL artifact",
+                file_ver,
+                version_key,
+                errors,
+            )
 
 
 def _check_maven_call(

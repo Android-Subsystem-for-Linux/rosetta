@@ -8,6 +8,25 @@ import sys
 import tarfile
 
 
+def make_tar_info(
+    name: str,
+    mode: int,
+    size: int = 0,
+    entry_type: bytes = tarfile.REGTYPE,
+) -> tarfile.TarInfo:
+    """Returns a deterministic TarInfo with zeroed ownership and timestamp."""
+    ti = tarfile.TarInfo(name=name)
+    ti.type = entry_type
+    ti.size = size
+    ti.mode = mode
+    ti.mtime = 0
+    ti.uid = 0
+    ti.gid = 0
+    ti.uname = ""
+    ti.gname = ""
+    return ti
+
+
 def pack_tar(src_dir: str, out_tar: str, excludes: set[str]) -> None:
     """Creates a deterministic PAX tar with sorted paths, zeroed metadata, and normalized modes."""
     entries: list[tuple[str, str, bool]] = []
@@ -33,27 +52,16 @@ def pack_tar(src_dir: str, out_tar: str, excludes: set[str]) -> None:
     with tarfile.open(out_tar, "w", format=tarfile.PAX_FORMAT) as tf:
         for rel, full, is_dir in entries:
             st = os.lstat(full)
-            ti = tarfile.TarInfo(name=rel)
-            ti.mtime = 0
-            ti.uid = 0
-            ti.gid = 0
-            ti.uname = ""
-            ti.gname = ""
             if stat.S_ISLNK(st.st_mode):
-                ti.type = tarfile.SYMTYPE
+                ti = make_tar_info(rel, 0o777, entry_type=tarfile.SYMTYPE)
                 ti.linkname = os.readlink(full)
-                ti.mode = 0o777
                 tf.addfile(ti)
             elif is_dir:
-                ti.type = tarfile.DIRTYPE
-                ti.mode = 0o755
-                tf.addfile(ti)
+                tf.addfile(make_tar_info(rel, 0o755, entry_type=tarfile.DIRTYPE))
             else:
-                ti.type = tarfile.REGTYPE
-                ti.size = st.st_size
-                ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                mode = 0o755 if (st.st_mode & 0o111) else 0o644
                 with open(full, "rb") as f:
-                    tf.addfile(ti, f)
+                    tf.addfile(make_tar_info(rel, mode, size=st.st_size), f)
 
 
 def main() -> None:

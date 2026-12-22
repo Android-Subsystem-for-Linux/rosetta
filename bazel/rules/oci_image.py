@@ -9,37 +9,21 @@ import subprocess
 import sys
 import tarfile
 
-
-def make_info(
-    name: str,
-    mode: int,
-    size: int = 0,
-    entry_type: bytes = tarfile.REGTYPE,
-) -> tarfile.TarInfo:
-    info = tarfile.TarInfo(name=name)
-    info.type = entry_type
-    info.size = size
-    info.mode = mode
-    info.mtime = 0
-    info.uid = 0
-    info.gid = 0
-    info.uname = ""
-    info.gname = ""
-    return info
+from bazel.rules.pack_tar import make_tar_info
 
 
 def add_dir(tf: tarfile.TarFile, name: str, mode: int) -> None:
-    tf.addfile(make_info(name, mode, size=0, entry_type=tarfile.DIRTYPE))
+    tf.addfile(make_tar_info(name, mode, size=0, entry_type=tarfile.DIRTYPE))
 
 
 def add_bytes(tf: tarfile.TarFile, name: str, data: bytes, mode: int) -> None:
-    tf.addfile(make_info(name, mode, size=len(data)), io.BytesIO(data))
+    tf.addfile(make_tar_info(name, mode, size=len(data)), io.BytesIO(data))
 
 
 def add_file(tf: tarfile.TarFile, name: str, src_path: str, mode: int) -> None:
     size = os.path.getsize(src_path)
     with open(src_path, "rb") as f:
-        tf.addfile(make_info(name, mode, size=size), f)
+        tf.addfile(make_tar_info(name, mode, size=size), f)
 
 
 def build_layer(
