@@ -73,7 +73,7 @@ flowchart TB
 |---|---|---|
 | `assets/core.erofs`（`//guest:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：`//guest/init:payload`（经 SHA-256 校验的静态 ARM64 `krallin/tini`，`--init` 只读 bind 到 `/sbin/docker-init`）、`//guest/glibc:payload`（私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`）与 `//guest/xta64:payload`（`boot` 与 Box64 配置） |
 | `assets/features/display.erofs`（`//guest/graphics:display_erofs`） | `/mnt/asl/opt/graphics` | 启用 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`（Mesa Zink）、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
-| `assets/features/codec.erofs`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
+| `assets/features/codec.erofs`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及 `libva` 符号链接 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
 | `assets/features/audio.erofs`（`//guest/audio:audio_erofs`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
 
 ### `Resources` 接口、AppFuse 单 FD 交付与回退

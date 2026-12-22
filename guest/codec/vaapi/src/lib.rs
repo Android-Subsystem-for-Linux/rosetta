@@ -1,4 +1,5 @@
-//! ASL VA-API hardware video decode & encode driver (`asl_drv_video.so`) over
+//! ASL VA-API hardware video decode & encode driver (`libasl.codec.vaapi.so`,
+//! exposed to `libva` via the `asl_drv_video.so` symlink) over
 //! `/dev/video32` (decoder) and `/dev/video33` (encoder) V4L2 M2M devices.
 
 pub mod bitstream;

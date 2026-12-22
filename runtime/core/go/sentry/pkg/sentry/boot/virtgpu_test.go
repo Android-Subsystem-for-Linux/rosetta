@@ -657,7 +657,7 @@ func newVirtgpuTestTask(t *testing.T, r *Runtime, ctx context.Context, root vfs.
 
 func readGuestTextFile(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.Credentials, root vfs.VirtualDentry, p string) (string, error) {
 	fd, err := vfsObj.OpenAt(ctx, creds, &vfs.PathOperation{
-		Root: root, Start: root, Path: fspath.Parse(p),
+		Root: root, Start: root, Path: fspath.Parse(p), FollowFinalSymlink: true,
 	}, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		return "", err

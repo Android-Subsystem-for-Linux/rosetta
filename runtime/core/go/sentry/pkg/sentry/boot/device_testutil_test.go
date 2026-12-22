@@ -371,7 +371,10 @@ func testFeatureImages(t *testing.T) map[string][]byte {
 			if err := w.Mkdir("/lib/dri", 0o555); err != nil {
 				t.Fatal(err)
 			}
-			writeEROFSFile(t, w, "/lib/dri/asl_drv_video.so", "codec-ok", 0o555)
+			writeEROFSFile(t, w, "/lib/dri/libasl.codec.vaapi.so", "codec-ok", 0o555)
+			if err := w.Symlink("libasl.codec.vaapi.so", "/lib/dri/asl_drv_video.so"); err != nil {
+				t.Fatal(err)
+			}
 		}),
 		mountspec.FeatureImageName("audio"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
 			if err := w.Mkdir("/alsa", 0o555); err != nil {

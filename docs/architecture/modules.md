@@ -38,7 +38,7 @@ flowchart TB
     MediaExt & Display & DevExt & S --> Bindings["bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}<br/>外部第三方原生库独立共享库与安全绑定"]
     FwMedia & FwJvm & Display & GCodec & GGraphics --> FwRs["framework/foundation/rust/core<br/>asl_foundation（纯 std 零依赖 sync 底座）"]
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
-    MediaExt --- GCodec["guest/codec/vaapi<br/>asl_drv_video.so"]
+    MediaExt --- GCodec["guest/codec/vaapi<br/>libasl.codec.vaapi.so"]
     Display --- GGraphics["guest/graphics<br/>EGL · GBM · Vulkan · asl-guest-agent"]
     Contracts["contracts/{proto,aidl,parcel,dbus,abi}<br/>全仓单一契约源（零向上依赖）"] --> Core & Engine & FwGo & FwMedia & MediaExt & DevExt & Display & DevTools & Bindings
     KSP["framework/process/{annotations,ksp}<br/>512 个 Service + 索引 + manifest"] --> Proc
@@ -136,7 +136,7 @@ flowchart TB
 | `runtime/camera/` | Kotlin、Rust | 可选宿主摄像头域：`rust` 组合 `//framework/{dbus,media,ndk}` 与 `//bindings/libyuv` 产出 `libasl.camera.so`（`dev.asl.Camera1`、CPU `memfd` + 硬件 AHB 零拷贝与多路扇出）；`kotlin`（`enable_hilt=False` 保留 CameraX 1.7.0 原生库）注册按需单例 `CameraTrade` 与 `camera` FGS |
 | `runtime/bluetooth/` | Kotlin、Rust | 可选宿主蓝牙域：`rust` 组合 `//bindings/bluez/rust` 与 `//framework/dbus` 产出 `libasl.bluetooth.so`（`dev.asl.Bluetooth1`、MGMT 1.19、BlueZ ATT/GATT、SDP、BLE AD 与流中继）；`kotlin` 基于公开 Android SDK 与 Nordic BLE 注册按需单例 `BluetoothTrade` |
 | `runtime/tpm/` | Kotlin、Rust | 可选宿主软件 TPM 2.0 域（`split_tpm`）：`rust` 组合 `//framework/dbus` 与 `//bindings/libtpms` 产出 `libasl.tpm.so`（`dev.asl.Tpm1`）；`kotlin` 持有 `TpmArguments`、注册具名子工种 `TpmTrade`、`EncryptedTpmStateStore`（`KeyStoreEnvelope`）与 `TpmDriver`（`ContainerDriver` SPI，承载容器启动与销毁清理） |
-| `guest/{audio,codec,glibc,graphics,init,xta64}/` | Rust、C/C++、Assets | 打包为 `assets/core.erofs`（`//guest:core_erofs`，聚合 `opt/{glibc,init,xta64}`）与独立 `assets/features/{audio,codec,display}.erofs`（分别由 `//guest/{audio,codec,graphics}:{audio,codec,display}_erofs` 产出）的 6 项客体只读载荷：`audio`（ALSA/PipeWire 配置）、`codec/vaapi`（`asl_drv_video.so`）、`glibc`（Debian ARM64 运行库）、`graphics`（`libasl.graphics.{egl,gbm,vulkan}.so`、Mesa Zink、MobileGlues、`asl-guest-agent`、`asl-desktop-session`）、`init`（静态 `tini`）、`xta64`（Rust + Box64 `boot`） |
+| `guest/{audio,codec,glibc,graphics,init,xta64}/` | Rust、C/C++、Assets | 打包为 `assets/core.erofs`（`//guest:core_erofs`，聚合 `opt/{glibc,init,xta64}`）与独立 `assets/features/{audio,codec,display}.erofs`（分别由 `//guest/{audio,codec,graphics}:{audio,codec,display}_erofs` 产出）的 6 项客体只读载荷：`audio`（ALSA/PipeWire 配置）、`codec/vaapi`（`libasl.codec.vaapi.so`，含 `asl_drv_video.so` 符号链接）、`glibc`（Debian ARM64 运行库）、`graphics`（`libasl.graphics.{egl,gbm,vulkan}.so`、Mesa Zink、MobileGlues、`asl-guest-agent`、`asl-desktop-session`）、`init`（静态 `tini`）、`xta64`（Rust + Box64 `boot`） |
 | `bazel/`、`tools/`、`tests/` | Starlark、Python、Kotlin、Go、Rust、JS | 通用构建规则、工具链与质量门（`bazel/`）；离线代码生成、打包器与 IDE 桥接（`tools/{abi-codegen,apk-packer,bridge-common,erofs-packer,gobind/{go,kotlin},goexport,golangci-driver,gradle-bridge,hilt-bridge,hosted-abi,ksp2-bridge,lint-bridge,rust-build-support,stateify,ts-proto,uniffi-bindgen,webview-compat,xta64-bindings}`）；独立测试、基准与真机编排套件（`tests/{bench,device,devtools,gobind,graphics,guest-erofs,hilt,hosted,interop,ntsync,split-smoke,upstream}`），不进入产品 |
 | `3rdparty/` | — | 9 个只读子模块（均为组织 fork，工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 

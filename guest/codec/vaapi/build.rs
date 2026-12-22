@@ -26,7 +26,7 @@ fn main() {
     println!(
         "cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..:$ORIGIN/../private"
     );
-    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,asl_drv_video.so");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libasl.codec.vaapi.so");
     println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
     println!("cargo:rerun-if-changed=build.rs");
 }

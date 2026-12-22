@@ -13,7 +13,7 @@ flowchart TB
     subgraph Guest["1. Linux 容器（/mnt/asl/）"]
         Comp["未修改原生桌面合成器<br/>Phosh（phoc）· Plasma Mobile（KWin 6）· GNOME Shell（Mutter）<br/>+ 原生 Xwayland"]
         Agent["asl-guest-agent（纯 Rust）<br/>login1 · IM v2/v1 · IBus · XIM · 剪贴板"]
-        GLVK["libasl.graphics.{egl,gbm}.so · libGLESv2_emulation.so<br/>libmobileglues.so / Zink · libasl.graphics.vulkan.so · asl_drv_video.so"]
+        GLVK["libasl.graphics.{egl,gbm}.so · libGLESv2_emulation.so<br/>libmobileglues.so / Zink · libasl.graphics.vulkan.so · libasl.codec.vaapi.so"]
         Comp --> GLVK
         Comp <-->|"Wayland / D-Bus / XIM"| Agent
     end
@@ -122,7 +122,7 @@ flowchart TB
 | `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/{agent,host.env}` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（P2P D-Bus `dev.asl.DisplayAgent1`，含运行期安全区 `SafeArea`），以及会话打开时原子写入的宿主时区（`ASL_HOST_TZ`） |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs`（挂在 `spec.Mounts` 之后） | `/run/udev/{control,data/c*}` | 静态设备数据库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽（`v4l2` 与 `virtgpu` 独立挂载） |
-| APK `assets/features/{display,codec}.erofs`（上游 `fsimpl/erofs` 按能力懒挂） | `/mnt/asl/opt/{graphics,codec}/` | 客体图形运行库、ICD、`bin/asl-guest-agent` 与独立编解码 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（后者仅在 `r.codecActive == true` 时挂载） |
+| APK `assets/features/{display,codec}.erofs`（上游 `fsimpl/erofs` 按能力懒挂） | `/mnt/asl/opt/{graphics,codec}/` | 客体图形运行库、ICD、`bin/asl-guest-agent` 与独立编解码 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（同目录 `asl_drv_video.so` 符号链接；仅在 `r.codecActive == true` 时挂载） |
 
 引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecTrade` 探测能力为初始进程与 `docker exec` 自动注入环境变量（显式 `-e` 优先）：
 

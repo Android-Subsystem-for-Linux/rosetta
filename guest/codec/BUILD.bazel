@@ -8,7 +8,7 @@ package(default_visibility = ["//visibility:public"])
 linux_guest_opt_artifact(
     name = "asl_vaapi_so",
     src = "//guest/codec/vaapi:asl-vaapi",
-    out = "asl_drv_video.so",
+    out = "libasl.codec.vaapi.so",
     extra_rustc_flags = ["-Cpanic=abort"],
 )
 
@@ -30,7 +30,7 @@ guest_elf_audit(
 bundle_tree(
     name = "payload_files",
     files = {
-        ":asl_vaapi_so_audited": "lib/dri/asl_drv_video.so",
+        ":asl_vaapi_so_audited": "lib/dri/libasl.codec.vaapi.so",
         "//:LICENSE": "licenses/ASL-GPL-3.0.txt",
         "@linux_arm64_gnu_sysroot//:libva_license": "licenses/libva-LICENSE.txt",
     },
@@ -39,7 +39,10 @@ bundle_tree(
 
 erofs_layer(
     name = "payload",
-    executables = ["lib/dri/asl_drv_video.so"],
+    executables = ["lib/dri/libasl.codec.vaapi.so"],
+    symlinks = {
+        "lib/dri/asl_drv_video.so": "libasl.codec.vaapi.so",
+    },
     trees = {
         ":payload_files": "",
     },

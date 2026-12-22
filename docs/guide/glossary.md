@@ -58,7 +58,7 @@ flowchart TB
 | `DMA-BUF` / `drm_syncobj` | Linux 内核跨进程零拷贝图形/视频缓冲句柄与显式时间线同步原语，贯穿客体渲染、视频编解码、摄像头与桌面呈现 |
 | `AhbPool` / `AhbBroker` | `framework/media` 的持久池化跨进程 `AHardwareBuffer` 租借协议（`AhbPoolSender`/`AhbPoolReceiver`）与 Sentry 侧通道撮合器，让 `DisplayTrade`、`CodecTrade` 与 `CameraTrade` 零拷贝共享图像与合并释放围栏 |
 | `Zink` / `MobileGlues` | 客体桌面 OpenGL 双路径：默认 MobileGlues（GL 4.0 over GLES 3.2，经 gfxstream 转发到宿主原厂驱动）；容器设置 `ASL_GL_BACKEND=zink` 且宿主 Vulkan 满足 Zink 必需特性时运行 Mesa Zink（GL 4.6 over Vulkan） |
-| `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 为 `CameraTrade` V4L2 Capture 摄像头，`/dev/video32`（硬解）与 `/dev/video33`（硬编）为 `CodecTrade` V4L2 M2M 节点，配套 `guest/codec/vaapi` 驱动 `asl_drv_video.so` |
+| `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 为 `CameraTrade` V4L2 Capture 摄像头，`/dev/video32`（硬解）与 `/dev/video33`（硬编）为 `CodecTrade` V4L2 M2M 节点，配套 `guest/codec/vaapi` 驱动 `libasl.codec.vaapi.so`（经 `asl_drv_video.so` 符号链接暴露给 `libva`） |
 | `AAudio Fast Track` / `asl_input` | Oboe 在 Android AudioFlinger 打开的低延迟直通音轨（回放 `asl_output` 优先 MMAP Exclusive / Fast Track；采集 `asl_input` 走低延迟 `VoiceRecognition` 与 `CaptureRing`） |
 | `vTPM` / `KeyStoreEnvelope` | `TpmTrade` 基于 `libtpms` 提供的容器虚拟 TPM 2.0（`/dev/tpm0`、`/dev/tpmrm0`），其落盘状态、热快照与 Arcane 凭据共用 `framework/foundation/kotlin` 的 AndroidKeyStore AES-256-GCM 共享信封 |
 
