@@ -111,6 +111,12 @@ def verify_symbol_isolation(readelf_bin: str, private_dir: str) -> None:
         "glMinSampleShadingOES",
         "glClipControlEXT",
         "glBindFragDataLocationIndexedEXT",
+        "glGenQueriesEXT",
+        "glDeleteQueriesEXT",
+        "glIsQueryEXT",
+        "glBeginQueryEXT",
+        "glEndQueryEXT",
+        "glGetQueryivEXT",
         "glQueryCounterEXT",
         "glPolygonModeNV",
     ):
