@@ -1,4 +1,9 @@
-load("//bazel/rules:ts.bzl", "js_bundle", "ts_library", "ts_proto_library", "ts_test")
+load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("//bazel/rules:ts.bzl", "stage_ts_proto_files", "ts_proto_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -6,6 +11,8 @@ exports_files([
     "package.json",
     "test/echo.proto",
 ])
+
+npm_link_all_packages(name = "node_modules")
 
 _CLIENT_SRCS = [
     "src/channel.ts",
@@ -29,41 +36,110 @@ filegroup(
     srcs = _CLIENT_SRCS + _WIRE_SRCS,
 )
 
-ts_library(
-    name = "client",
-    srcs = _CLIENT_SRCS,
+npm_package(
+    name = "pkg",
+    srcs = [
+        "package.json",
+        ":client_srcs",
+    ],
 )
 
-js_bundle(
+stage_ts_proto_files(
+    name = "gen",
+    files_by_dest = {
+        "grpcjsb/frame.ts": "//contracts/proto:grpcjsb_ts/grpcjsb/frame.ts",
+    },
+    prefix = "gen",
+)
+
+esbuild(
     name = "bootstrap_js",
-    srcs = [":srcs"],
-    out = "bootstrap.js",
-    entry = "src/bootstrap.ts",
+    srcs = [
+        ":gen",
+        ":srcs",
+    ],
+    config = {"legalComments": "none"},
+    entry_point = "src/bootstrap.ts",
     format = "iife",
     minify = True,
-    proto_dirs = ["//contracts/proto:grpcjsb_ts"],
+    output = "bootstrap.js",
+    sourcemap = False,
     target = "chrome74",
+    deps = [
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+    ],
 )
 
 ts_proto_library(
     name = "echo_test_ts",
     testonly = True,
     srcs = ["test/echo.proto"],
+    outs = [
+        "echo_test_ts/echo.client.ts",
+        "echo_test_ts/echo.ts",
+    ],
     import_root = "framework/grpcjsb/ts/test",
     visibility = ["//visibility:private"],
 )
 
-ts_test(
-    name = "grpcjsb_ts_test",
+stage_ts_proto_files(
+    name = "gen_test",
+    testonly = True,
+    files_by_dest = {
+        "echo.client.ts": ":echo_test_ts/echo.client.ts",
+        "echo.ts": ":echo_test_ts/echo.ts",
+    },
+    prefix = "gen_test",
+    visibility = ["//visibility:private"],
+)
+
+ts_project(
+    name = "grpcjsb_typecheck",
+    testonly = True,
     srcs = [
         "test/transport.test.ts",
-        "tsconfig.json",
+        ":gen",
+        ":gen_test",
         ":srcs",
     ],
-    proto_dirs = [
-        "//contracts/proto:grpcjsb_ts",
-        ":echo_test_ts",
-    ],
-    test_entries = ["test/transport.test.ts"],
+    no_emit = True,
     tsconfig = "tsconfig.json",
+    validate = False,
+    deps = [
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+        ":node_modules/@types/node",
+    ],
+)
+
+esbuild(
+    name = "grpcjsb_test_bundle",
+    testonly = True,
+    srcs = [
+        "test/transport.test.ts",
+        ":gen",
+        ":gen_test",
+        ":srcs",
+    ],
+    entry_point = "test/transport.test.ts",
+    format = "esm",
+    output = "grpcjsb_test.mjs",
+    platform = "node",
+    sourcemap = False,
+    target = "node22",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+    ],
+)
+
+js_test(
+    name = "grpcjsb_ts_test",
+    data = [
+        ":grpcjsb_typecheck",
+    ],
+    entry_point = ":grpcjsb_test.mjs",
+    node_options = ["--test"],
 )

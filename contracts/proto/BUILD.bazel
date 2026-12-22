@@ -131,6 +131,7 @@ jvm_proto_library(
 ts_proto_library(
     name = "grpcjsb_ts",
     srcs = ["grpcjsb/frame.proto"],
+    outs = ["grpcjsb_ts/grpcjsb/frame.ts"],
 )
 
 jvm_grpc_kotlin_proto_library(
@@ -141,6 +142,11 @@ jvm_grpc_kotlin_proto_library(
 ts_proto_library(
     name = "dashboard_ts",
     srcs = ["asl/dashboard/dashboard.proto"],
+    outs = [
+        "dashboard_ts/asl/dashboard/dashboard.client.ts",
+        "dashboard_ts/asl/dashboard/dashboard.ts",
+        "dashboard_ts/google/protobuf/empty.ts",
+    ],
 )
 
 jvm_grpc_kotlin_proto_library(
@@ -151,4 +157,9 @@ jvm_grpc_kotlin_proto_library(
 ts_proto_library(
     name = "dashboard_display_ts",
     srcs = ["asl/dashboard/display.proto"],
+    outs = [
+        "dashboard_display_ts/asl/dashboard/display.client.ts",
+        "dashboard_display_ts/asl/dashboard/display.ts",
+        "dashboard_display_ts/google/protobuf/empty.ts",
+    ],
 )

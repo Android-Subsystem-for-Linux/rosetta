@@ -13,3 +13,6 @@ catalog:
   typescript: 5.9.3
 
 ignoreScripts: true
+allowBuilds:
+  core-js: false
+  esbuild: false

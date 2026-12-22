@@ -29,8 +29,14 @@ def _frontend_overlay_dir_impl(ctx):
     gen_prefix = ctx.attr.gen_prefix.rstrip("/")
     for f in ctx.files.srcs:
         lines.append("{}\t{}/{}".format(f.path, src_prefix, f.basename))
-    for d in ctx.files.proto_dirs:
-        lines.append("{}\t{}".format(d.path, gen_prefix))
+    for f in ctx.files.proto_files:
+        rel = f.short_path
+
+        # Strip "<pkg>/<target>/" from ts_proto_library outputs.
+        owner_prefix = (f.owner.package + "/" if f.owner.package else "") + f.owner.name + "/"
+        if rel.startswith(owner_prefix):
+            rel = rel[len(owner_prefix):]
+        lines.append("{}\t{}/{}".format(f.path, gen_prefix, rel))
     ctx.actions.write(output = manifest, content = "\n".join(lines) + "\n")
 
     py3 = resolve_exec_py3(ctx)
@@ -42,7 +48,7 @@ def _frontend_overlay_dir_impl(ctx):
     ctx.actions.run(
         executable = py3.executable,
         arguments = [args],
-        inputs = depset(direct = ctx.files.srcs + ctx.files.proto_dirs + [manifest]),
+        inputs = depset(direct = ctx.files.srcs + ctx.files.proto_files + [manifest]),
         tools = [py3.files],
         outputs = [out_dir],
         mnemonic = "FrontendOverlayDir",
@@ -54,7 +60,7 @@ frontend_overlay_dir = rule(
     implementation = _frontend_overlay_dir_impl,
     attrs = EXEC_PYTHON_ATTR | {
         "srcs": attr.label_list(mandatory = True, allow_files = True),
-        "proto_dirs": attr.label_list(mandatory = True, allow_files = True),
+        "proto_files": attr.label_list(mandatory = True, allow_files = True),
         "src_prefix": attr.string(mandatory = True),
         "gen_prefix": attr.string(mandatory = True),
     },

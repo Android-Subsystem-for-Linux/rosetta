@@ -227,7 +227,6 @@ _PY_SCRIPT_TARGETS = [
     "//guest/graphics:py_srcs",
     "//guest/xta64:py_srcs",
     "//tests/bench/gpu:py_srcs",
-    "//tools/webview-compat:py_srcs",
 ]
 
 _PY_LINT_TARGETS = _PY_SCRIPT_TARGETS + [

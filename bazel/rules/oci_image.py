@@ -1,15 +1,13 @@
-"""Packages a static linux/arm64 binary and pinned CA bundle into a deterministic single-layer OCI layout."""
+"""Build a deterministic zstd-compressed OCI layer and export a rules_oci layout directory."""
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
 import subprocess
 import sys
 import tarfile
-from typing import IO, Any, cast
 
 
 def make_info(
@@ -44,57 +42,26 @@ def add_file(tf: tarfile.TarFile, name: str, src_path: str, mode: int) -> None:
         tf.addfile(make_info(name, mode, size=size), f)
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: str) -> str:
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
-
-
-class HashingWriter:
-    def __init__(self, inner: IO[bytes]) -> None:
-        self._inner = inner
-        self.hasher = hashlib.sha256()
-
-    def write(self, data: bytes) -> int:
-        self.hasher.update(data)
-        return self._inner.write(data)
-
-    def flush(self) -> None:
-        self._inner.flush()
-
-    def close(self) -> None:
-        self._inner.close()
-
-
-def descriptor(media_suffix: str, digest_hex: str, size: int) -> dict[str, Any]:
-    return {
-        "mediaType": f"application/vnd.oci.image.{media_suffix}",
-        "digest": f"sha256:{digest_hex}",
-        "size": size,
-    }
-
-
-def main() -> None:
-    spec_path, program_src, ca_certs_src, created_path, zstd_bin, out_tar, out_json = sys.argv[1:8]
+def build_layer(
+    spec_path: str,
+    program_src: str,
+    ca_certs_src: str,
+    zstd_bin: str,
+    out_layer: str,
+) -> None:
     with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
 
-    with open(created_path, encoding="utf-8") as f:
-        created = f.read().strip() or "1970-01-01T00:00:00Z"
-
-    layer_path = out_tar + ".layer.tar.zst"
+    # rules_oci's descriptor.sh detects zstd layers and computes diffid by decompressing;
+    # compress with the workspace @zstd//:zstd_cli -T8 to keep compression fast and parallel.
     proc = subprocess.Popen(
-        [zstd_bin, "-19", "-T8", "-q", "-f", "--no-progress", "-o", layer_path],
+        [zstd_bin, "-19", "-T8", "-q", "-f", "--no-progress", "-o", out_layer],
         stdin=subprocess.PIPE,
     )
     try:
         assert proc.stdin is not None
-        hashing = HashingWriter(proc.stdin)
         with tarfile.open(
-            fileobj=cast(IO[bytes], hashing), mode="w|", format=tarfile.PAX_FORMAT
+            name=None, fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT
         ) as tf:
             for dir_name, mode in spec["directories"]:
                 add_dir(tf, dir_name, mode)
@@ -102,8 +69,7 @@ def main() -> None:
             for path, text in spec["files"]:
                 add_bytes(tf, path, text.encode("utf-8"), 0o644)
             add_file(tf, "etc/ssl/certs/ca-certificates.crt", ca_certs_src, 0o644)
-        diff_id = hashing.hasher.hexdigest()
-        hashing.close()
+        proc.stdin.close()
     except Exception:
         if proc.stdin and not proc.stdin.closed:
             proc.stdin.close()
@@ -114,67 +80,57 @@ def main() -> None:
     if rc != 0:
         raise RuntimeError(f"zstd compression failed with exit code {rc}")
 
-    layer_sha = sha256_file(layer_path)
-    layer_size = os.path.getsize(layer_path)
-    image_name = spec["image_name"]
 
-    config_obj = {
-        "created": created,
-        "architecture": "arm64",
-        "os": "linux",
-        "config": {
-            "Env": spec["environment"],
-            "ExposedPorts": {p: {} for p in spec["exposed_ports"]},
-            "Volumes": {v: {} for v in spec["volumes"]},
-            "WorkingDir": spec["working_directory"],
-            "Cmd": ["/" + spec["program_path"]],
-        },
-        "rootfs": {
-            "type": "layers",
-            "diff_ids": [f"sha256:{diff_id}"],
-        },
-        "history": [
-            {"created": created, "created_by": "bazel oci_image"},
-        ],
-    }
-    config_bytes = json.dumps(config_obj, separators=(",", ":")).encode("utf-8")
-    config_sha = sha256_bytes(config_bytes)
+def export_layout(layout_dir: str, image_name: str, out_tar: str, out_json: str) -> None:
+    with open(os.path.join(layout_dir, "index.json"), encoding="utf-8") as f:
+        index_obj = json.load(f)
 
-    manifest_obj = {
-        "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.manifest.v1+json",
-        "config": descriptor("config.v1+json", config_sha, len(config_bytes)),
-        "layers": [descriptor("layer.v1.tar+zstd", layer_sha, layer_size)],
-    }
-    manifest_bytes = json.dumps(manifest_obj, separators=(",", ":")).encode("utf-8")
-    manifest_sha = sha256_bytes(manifest_bytes)
+    manifests = index_obj.get("manifests", [])
+    if len(manifests) != 1:
+        raise RuntimeError(f"Expected 1 manifest in {layout_dir}/index.json, got {len(manifests)}")
+
+    manifest_desc = manifests[0]
+    digest = str(manifest_desc["digest"])
+    if not digest.startswith("sha256:"):
+        raise RuntimeError(f"Expected sha256 manifest digest, got {digest!r}")
+    manifest_sha = digest.removeprefix("sha256:")
     image_ref = f"{image_name}:{manifest_sha[:12]}"
 
-    manifest_desc = descriptor("manifest.v1+json", manifest_sha, len(manifest_bytes))
     manifest_desc["platform"] = {"architecture": "arm64", "os": "linux"}
-    manifest_desc["annotations"] = {
-        "io.containerd.image.name": f"docker.io/{image_ref}",
-        "org.opencontainers.image.ref.name": image_ref,
-    }
-    index_obj = {
-        "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.index.v1+json",
-        "manifests": [manifest_desc],
-    }
+    annotations = dict(manifest_desc.get("annotations", {}))
+    annotations["io.containerd.image.name"] = f"docker.io/{image_ref}"
+    annotations["org.opencontainers.image.ref.name"] = image_ref
+    manifest_desc["annotations"] = annotations
     index_bytes = json.dumps(index_obj, separators=(",", ":")).encode("utf-8")
 
+    blobs_dir = os.path.join(layout_dir, "blobs")
+    blob_entries: list[str] = []
+    for root, _, files in os.walk(blobs_dir):
+        for name in files:
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, layout_dir).replace(os.sep, "/")
+            blob_entries.append(rel)
+    blob_entries.sort()
+
     with tarfile.open(out_tar, mode="w", format=tarfile.PAX_FORMAT) as tf:
-        add_bytes(tf, "oci-layout", b'{"imageLayoutVersion":"1.0.0"}', 0o644)
+        add_file(tf, "oci-layout", os.path.join(layout_dir, "oci-layout"), 0o644)
         add_bytes(tf, "index.json", index_bytes, 0o644)
-        add_bytes(tf, f"blobs/sha256/{config_sha}", config_bytes, 0o644)
-        add_bytes(tf, f"blobs/sha256/{manifest_sha}", manifest_bytes, 0o644)
-        add_file(tf, f"blobs/sha256/{layer_sha}", layer_path, 0o644)
+        for rel in blob_entries:
+            add_file(tf, rel, os.path.join(layout_dir, rel), 0o644)
 
-    os.unlink(layer_path)
-
-    metadata = {"imageRef": image_ref, "digest": f"sha256:{manifest_sha}"}
+    metadata = {"imageRef": image_ref, "digest": digest}
     with open(out_json, "w", encoding="utf-8") as f:
         f.write(json.dumps(metadata, separators=(",", ":")) + "\n")
+
+
+def main() -> None:
+    mode = sys.argv[1]
+    if mode == "layer":
+        build_layer(*sys.argv[2:7])
+    elif mode == "export":
+        export_layout(*sys.argv[2:6])
+    else:
+        raise ValueError(f"unknown oci_image mode: {mode!r}")
 
 
 if __name__ == "__main__":

@@ -13,10 +13,6 @@ BANNED_MODULES = (
     "rules_android_ndk",
     "rules_rust_bindgen",
     "vulkan_headers",
-    "aspect_rules_js",
-    "aspect_rules_esbuild",
-    "aspect_rules_ts",
-    "rules_oci",
     "meson",
     "pkgconf",
 )
@@ -38,7 +34,6 @@ BANNED_PYTHON_PACKAGES = frozenset(
         "protoc",
         "protoc-bin-vendored",
         "protoc-wheel-0",
-        "pywin32",
     }
 )
 
@@ -77,7 +72,7 @@ def _check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         by_name.setdefault(norm, []).append(pkg)
         if norm in BANNED_PYTHON_PACKAGES:
             errors.append(
-                f"{lock_path}: contains banned duplicate protobuf/buf/native package '{raw_name}'"
+                f"{lock_path}: contains banned duplicate protobuf/buf/grpc package '{raw_name}'"
             )
         if _is_local_source(pkg.get("source")):
             local_pkgs.append(pkg)

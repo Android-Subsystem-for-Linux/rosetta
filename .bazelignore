@@ -12,3 +12,8 @@ target
 .buildcache
 .cargo-home
 .gopath
+node_modules
+app/shell-bridge/node_modules
+framework/grpcjsb/ts/node_modules
+tools/ts-proto/node_modules
+tools/webview-compat/node_modules

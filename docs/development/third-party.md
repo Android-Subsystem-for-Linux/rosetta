@@ -5,7 +5,7 @@
 **本仓库执行外部依赖单一来源铁律：同一类底层工具链或第三方原生库在整个依赖图中只允许存在一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 第三方依赖按性质分三层管理：
 
 1. **未经过 fork 的 C/C++ 库**：在根 `MODULE.bazel` 中以固定版本的官方发布归档声明（校验和由 Bazel 9 Bzlmod `facts` 自动锁定在 `MODULE.bazel.lock`，不手抄 SHA-256），并通过 `bazel/overlays/` 中的 Bazel 构建定义直接编译（不再使用 vcpkg、Corrosion、Meson 或 pkgconf）。
-2. **预编译工具链、JVM/Python/Node.js 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js 与根 `pnpm workspace` 工具链 `//bazel/toolchains/pnpm`、golangci-lint、Ruff、唯一宿主 CPython 3.14（`rules_python`）、`cosmo-python`（专供 `devtools` Fat APE 分发底座）、根 `uv.lock` wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`uv.lock`、`pnpm-lock.yaml`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang` 与 `clang-format` 统一复用已安装的单一 Android NDK。
+2. **预编译工具链、JVM/Python/Node.js 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 固定版本（Go、Rust、Kotlin、Node.js、`aspect_rules_js`/`aspect_rules_esbuild`/`aspect_rules_ts` 与根 `pnpm-lock.yaml`、`rules_oci`、golangci-lint、Ruff、唯一宿主 CPython 3.14（`rules_python`）、`cosmo-python`（专供 `devtools` Fat APE 分发底座）、根 `uv.lock` wheel、`protoc`、Debian ARM64/x86_64 sysroot、`tini`、`rules_jvm_external` 锁文件与 Android SDK/NDK），所有远端下载摘要统一持久化在 `MODULE.bazel.lock`、`uv.lock`、`pnpm-lock.yaml`、`android_maven_install.json` 与 `build_tools_maven_install.json`；宿主构建用 LLVM/Clang/LLD、`libclang` 与 `clang-format` 统一复用已安装的单一 Android NDK。
 3. **组织 fork**：留在 `3rdparty/` 子模块中（工作分支统一为 `rosetta`），构建期只读、绝不向子模块写入任何文件。
 
 Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go（根 `go.mod`/`go.sum` 与独立隔离的 `tools/stateify/go.mod`）、Cargo（根 `Cargo.lock`）、`uv`（根 `uv.lock`）、pnpm（根 `package.json`/`pnpm-workspace.yaml`/`pnpm-lock.yaml`）与 Bzlmod（`MODULE.bazel.lock`）各自锁定精确版本与摘要，且 `MODULE.bazel.lock` 禁止包含本机绝对路径。
@@ -13,10 +13,10 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 ## 单一来源禁令
 
 1. **脚本强制门禁（`bazel test //bazel/lint:no_duplicate_deps`）**：静态审计 `MODULE.bazel`、`MODULE.bazel.lock`、`Cargo.lock` 与根 `uv.lock`（实现见 [no_duplicate_deps.py](../../bazel/lint/no_duplicate_deps.py)）：
-   - 禁止 Bzlmod 模块：`toolchains_llvm`、`llvm-project`、`rules_foreign_cc`、`rules_android_ndk`、`rules_rust_bindgen`、`vulkan_headers`、`aspect_rules_js`、`aspect_rules_esbuild`、`aspect_rules_ts`、`rules_oci`、`meson`、`pkgconf`；
+   - 禁止 Bzlmod 模块：`toolchains_llvm`、`llvm-project`、`rules_foreign_cc`、`rules_android_ndk`、`rules_rust_bindgen`、`vulkan_headers`、`meson`、`pkgconf`；
    - 限制 `rules_python` `python.toolchain(...)` 全仓只允许声明**唯一一个**宿主 CPython 版本（当前 `3.14.10`），禁止多版本并存；
    - 禁止 `Cargo.lock` 引入 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一 `@protobuf//:protoc`）；
-   - 审计根 `uv.lock`：`cosmo-python` 分发闭包成员（`asl-devtools-common`、`devtools-cli`）与 `test` 组传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`（宿主 CPython 工具如 `tests/device` 及 `dev` 组 `mypy` 可按平台拉取原生 wheel），且全锁文件禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`/`pywin32`；
+   - 审计根 `uv.lock`：`cosmo-python` 分发闭包成员（`asl-devtools-common`、`devtools-cli`）与 `test` 组传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`（宿主 CPython 工具如 `tests/device` 及 `dev` 组 `mypy` 可按平台拉取原生 wheel），且全锁文件禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`；
    - 校验 `bazel/toolchains/android_versions.bzl` ↔ `MODULE.bazel` 单源版本一致：强制 Kotlin、KSP、Hilt、AGP、gRPC、ktlint 与跨 `@android_maven` / `@build_tools_maven` 双仓统一的 JNA（`JNA_VERSION = "5.19.1"`）零漂移。
 2. **仓库架构约定**（依赖评审把关，不重复引入外包构建层）：
    - 不引入 `rules_pkg`、`vcpkg`、`corrosion` 与 Zig；
@@ -46,7 +46,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | 专供 `devtools/python/cli` 跨平台双架构（`x86_64` + `aarch64`）单文件 Fat APE 打包与 APE 宿主验证的 Cosmopolitan Python 分发底座，经 `remote_deps.file` 固定 |
 | `@py_deps` | 见根 `uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 按角色离线解析：`devtools/python/common`（`h2`）、`devtools/python/cli`（`protobuf`、`grpclib`、`click`、`prometheus-client`）与 `test` 组（`pytest`）强制纯 Python `py3-none-any.whl` 以适配 `cosmo-python`；宿主 CPython 工具（`tests/device` 及 `dev` 组 `mypy 2.5.0`/`librt`/`ast-serialize`/`types-*`）按平台与 ABI 惰性拉取原生 wheel |
 | `@ruff_tools` | `0.17.8` | 跨平台 6 架构固定摘要的独立 Ruff 二进制工具链（`bazel/toolchains/ruff/`），负责全仓 Python 代码检查与格式化 |
-| `@protobuf-ts/{plugin,runtime,runtime-rpc}` | `2.11.1` | 经根 `pnpm-workspace.yaml`（`catalog:`）与 `pnpm-lock.yaml` 跨 `framework/grpcjsb/ts`（`@asl/grpcjsb`）、`app/shell-bridge`（`@rosetta/shell-bridge`）与 `tools/ts-proto` 统一锁定（`3rdparty/arcane/pnpm-lock.yaml` 独立锁定 Arcane 前端），由 `//bazel/rules:ts.bzl` 配合全仓唯一 `@protobuf//:protoc` 生成 TS 桩并经 pnpm `workspace:*` 链接 |
+| `@protobuf-ts/{plugin,runtime,runtime-rpc}` | `2.11.1` | 经根 `pnpm-workspace.yaml`（`catalog:`）与 `pnpm-lock.yaml` 跨 `framework/grpcjsb/ts`（`@asl/grpcjsb`）、`app/shell-bridge`（`@rosetta/shell-bridge`）与 `tools/ts-proto` 统一锁定，并由 `aspect_rules_js` `npm_translate_lock` 原生翻译为细粒度 Bazel 目标（`3rdparty/arcane/pnpm-lock.yaml` 独立经 `@arcane_npm` 锁定 Arcane 前端），配合全仓唯一 `@protobuf//:protoc` 与 `//tools/ts-proto:protoc_gen_ts` 生成 TS 桩并经 `npm_package` 链接 `@asl/grpcjsb` |
 | `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，独立 16 KB 对齐 `liblinkernsbypass.so`，仅导出 `android_linker_ns.h` 9 个公开符号，由 `//bindings/adrenotools` 审计供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载） |
 | `@libadrenotools` | `8fae8ce2` | 原版零补丁 `bylaws/libadrenotools`（BSD-2-Clause，3 个 16 KB 对齐 `.so`：`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`，动态链接 `liblinkernsbypass.so` 与 `libc++_shared.so`，与两份 `LICENSE` 打包入 APK `licenses/display/`）；由 `//bindings/adrenotools` 统一审计并经 `bindgen` + 惰性 `dlopen` 封装，仅在容器显式声明 `dev.asl.display.vulkan-driver` 时按需加载 |

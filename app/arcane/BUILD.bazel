@@ -9,7 +9,7 @@ frontend_overlay_dir(
     name = "grpcjsb_overlay",
     srcs = ["//framework/grpcjsb/ts:client_srcs"],
     gen_prefix = "frontend/src/lib/grpcjsb/gen",
-    proto_dirs = [
+    proto_files = [
         "//contracts/proto:dashboard_display_ts",
         "//contracts/proto:dashboard_ts",
     ],

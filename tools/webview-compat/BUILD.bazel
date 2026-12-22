@@ -1,10 +1,14 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "package.json",
-    "postprocess.py",
     "rules.bzl",
 ])
+
+npm_link_all_packages(name = "node_modules")
 
 filegroup(
     name = "srcs",
@@ -20,7 +24,11 @@ filegroup(
     ],
 )
 
-filegroup(
-    name = "py_srcs",
-    srcs = ["postprocess.py"],
+js_binary(
+    name = "cli",
+    data = [
+        ":node_modules",
+        ":srcs",
+    ],
+    entry_point = "cli.mjs",
 )

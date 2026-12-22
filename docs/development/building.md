@@ -8,7 +8,7 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go（根 `go.mod`）、Rust（根 `Cargo.toml`）、Kotlin、Node.js 与根 `pnpm workspace`（`//bazel/toolchains/pnpm`）、Cosmopolitan Python（`devtools/python/cli`）、`protoc` 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
+| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go（根 `go.mod`）、Rust（根 `Cargo.toml`）、Kotlin、Node.js 与 `aspect_rules_js`/`aspect_rules_esbuild`/`aspect_rules_ts`（根 `pnpm-lock.yaml` 与 `@arcane_npm`）、`rules_oci`、Cosmopolitan Python（`devtools/python/cli`）、`protoc` 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
 | JDK | 启动 `./gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时自动下载；Bazel 编译使用自带远端/本地 JDK |
 | Android SDK / NDK | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION` 与 Kotlin/KSP/Hilt/AGP/gRPC/JNA（`5.19.1`）/ktlint 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang` 与 `clang-format`（全仓零 CMake/Ninja 依赖；宿主 Python 统一由 `rules_python` 封闭 CPython 3.14 提供，`cosmo-python` 专供 `devtools` Fat APE） |
 
@@ -193,7 +193,7 @@ debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能�
 - Go 协议绑定（`//contracts/proto:{hosted_go,gobind_ir_go}`）、`abi_generated.go`、`*_state_autogen.go` 与各 Go 工种双 Action `gobind` 产物（确定性 `ir.pb`、固定 2 文件纯 C ABI Go 胶水与 KotlinPoet 纯 Kotlin `.srcjar`）均在 Bazel 输出树内生成并直接参与 `rules_go` 与 `rules_kotlin` 编译。
 - Kotlin/Java 的 Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Employee Service + Manifest）、Hilt 2.61 聚合与组件、UniFFI Kotlin 绑定与启动页位图均在 Bazel 输出树生成。
 - Rust 的 `prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64 `bindgen`/`cbindgen` 绑定均在 Bazel 输出树生成。
-- TypeScript Protobuf（`//bazel/rules:ts.bzl` `ts_proto_library`，经 `@protobuf-ts/plugin` 与唯一 `@protobuf//:protoc`）、`esbuild` 打包的 `assets/grpcjsb/{bootstrap,shell_bridge}.js` 与注入 `@arcane` 沙箱的 `//app/arcane:grpcjsb_overlay` 均在 Bazel 输出树生成，不向 `3rdparty/arcane/` 写文件。
+- TypeScript Protobuf（`//bazel/rules:ts.bzl` `ts_proto_library`，经 `//tools/ts-proto:protoc_gen_ts` 与唯一 `@protobuf//:protoc`）、`@aspect_rules_esbuild` 打包的 `assets/grpcjsb/{bootstrap,shell_bridge}.js` 与注入 `@arcane` 沙箱的 `//app/arcane:grpcjsb_overlay` 均在 Bazel 输出树生成，不向 `3rdparty/arcane/` 写文件。
 - `devtools/python/cli` 的 Python Protobuf/grpclib 桩（`*_pb2.py`、`*_pb2.pyi`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE 均在 Bazel 输出树生成。
 - 连续两次运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk` 后，第二次不重做未变更动作，工作树与全部子模块保持 100% 干净。
 
