@@ -109,11 +109,15 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
 
         val genRoot = File(workspaceDir, ".ide/generated/${mod.pkg}")
         val genSrcDir = File(genRoot, "src")
+        val genTestSrcDir = File(genRoot, "testSrc")
+        val genAndroidTestSrcDir = File(genRoot, "androidTestSrc")
         val genResDir = File(genRoot, "res")
         val mainDirs = mod.mainSrcDirs.map { File(workspaceDir, it) } +
             if (genSrcDir.isDirectory) listOf(genSrcDir) else emptyList()
-        val unitTestDirs = mod.unitTestSrcDirs.map { File(workspaceDir, it) }
-        val androidTestDirs = mod.androidTestSrcDirs.map { File(workspaceDir, it) }
+        val unitTestDirs = mod.unitTestSrcDirs.map { File(workspaceDir, it) } +
+            if (genTestSrcDir.isDirectory) listOf(genTestSrcDir) else emptyList()
+        val androidTestDirs = mod.androidTestSrcDirs.map { File(workspaceDir, it) } +
+            if (genAndroidTestSrcDir.isDirectory) listOf(genAndroidTestSrcDir) else emptyList()
         val resDirs = mod.resDirs.map { File(workspaceDir, it) } +
             if (genResDir.isDirectory) listOf(genResDir) else emptyList()
 
@@ -316,6 +320,14 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                 project.dependencies.project(mapOf("path" to depPath)),
             )
         }
+        if (mod.isAndroid) {
+            mod.androidTestProjectDeps.forEach { depPath ->
+                project.dependencies.add(
+                    "androidTestImplementation",
+                    project.dependencies.project(mapOf("path" to depPath)),
+                )
+            }
+        }
 
         addMavenDeps(project, "implementation", mod.mavenCoords)
         addMavenDeps(project, "testImplementation", mod.unitTestMavenCoords)
@@ -371,8 +383,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     }
 
     private fun addMavenDeps(project: Project, configName: String, coords: List<String>) {
-        for (rawCoord in coords) {
-            val normalized = rawCoord.removeSuffix("@aar")
+        for (normalized in coords.map { it.removeSuffix("@aar") }.distinct()) {
             val dep = project.dependencies.create(normalized) as ExternalModuleDependency
             dep.isTransitive = false
             project.dependencies.add(configName, dep)

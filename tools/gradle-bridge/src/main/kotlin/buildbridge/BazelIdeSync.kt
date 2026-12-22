@@ -71,8 +71,11 @@ internal object BazelIdeSync {
         val genResDirs: List<String>,
         val manifest: String,
         val srcjars: List<String>,
+        val unitTestSrcjars: List<String> = emptyList(),
+        val androidTestSrcjars: List<String> = emptyList(),
         val projectDeps: List<String>,
         val testProjectDeps: List<String>,
+        val androidTestProjectDeps: List<String> = emptyList(),
         val compileJars: List<String>,
         val unitTestCompileJars: List<String>,
         val androidTestCompileJars: List<String>,
@@ -357,8 +360,16 @@ internal object BazelIdeSync {
             byPkg.computeIfAbsent(t.pkg) { mutableListOf() }.add(t)
         }
         val includedPkgs = byPkg.keys.toSet()
+        val androidPkgs = resolveAndroidPackages(byPkg, globalJarToCoord, appPackage)
         val models = byPkg.map { (pkg, group) ->
-            buildModuleModel(pkg, group, includedPkgs, globalJarToCoord, appPackage)
+            buildModuleModel(
+                pkg = pkg,
+                group = group,
+                includedPkgs = includedPkgs,
+                isAndroid = pkg in androidPkgs,
+                globalJarToCoord = globalJarToCoord,
+                appPackage = appPackage,
+            )
         }
         val seenPaths = HashMap<String, String>()
         for (model in models) {
@@ -370,13 +381,49 @@ internal object BazelIdeSync {
         return models
     }
 
+    private fun resolveAndroidPackages(
+        byPkg: Map<String, List<TargetInfo>>,
+        globalJarToCoord: Map<String, String>,
+        appPackage: String,
+    ): Set<String> {
+        val includedPkgs = byPkg.keys
+        val androidPkgs = HashSet<String>()
+        val depPkgsByPkg = HashMap<String, Set<String>>(byPkg.size)
+        for ((pkg, group) in byPkg) {
+            val isDirectlyAndroid = pkg == appPackage || group.any { t ->
+                t.isAndroid ||
+                    t.mavenCoords.any { it.endsWith("@aar") } ||
+                    t.compileJars.any { globalJarToCoord[it]?.endsWith("@aar") == true }
+            }
+            if (isDirectlyAndroid) androidPkgs.add(pkg)
+            depPkgsByPkg[pkg] = group.flatMap { t ->
+                t.directDeps.mapNotNull(::packageOfLabel)
+            }.filterTo(HashSet()) { it != pkg && it in includedPkgs }
+        }
+        var changed = true
+        while (changed) {
+            changed = false
+            for ((pkg, depPkgs) in depPkgsByPkg) {
+                if (pkg !in androidPkgs && depPkgs.any { it in androidPkgs }) {
+                    androidPkgs.add(pkg)
+                    changed = true
+                }
+            }
+        }
+        return androidPkgs
+    }
+
     private class SourceBucket {
         val srcDirs = TreeSet<String>()
+        val srcjars = TreeSet<String>()
+        val projectDeps = TreeSet<String>()
         val jars = TreeSet<String>()
         val mavenCoords = TreeSet<String>()
 
-        fun add(roots: List<String>, target: TargetInfo) {
+        fun add(roots: List<String>, depPkgs: List<String>, target: TargetInfo) {
             srcDirs.addAll(roots)
+            srcjars.addAll(target.srcjars)
+            projectDeps.addAll(depPkgs)
             jars.addAll(target.compileJars)
             mavenCoords.addAll(target.mavenCoords)
         }
@@ -395,19 +442,16 @@ internal object BazelIdeSync {
         pkg: String,
         group: List<TargetInfo>,
         includedPkgs: Set<String>,
+        isAndroid: Boolean,
         globalJarToCoord: Map<String, String>,
         appPackage: String,
     ): ModuleModel {
         val isApp = pkg == appPackage
-        val isAndroid = isApp || group.any { it.isAndroid }
         val main = SourceBucket()
         val unitTest = SourceBucket()
         val androidTest = SourceBucket()
         val resDirs = TreeSet<String>()
         val genResDirs = TreeSet<String>()
-        val srcjars = TreeSet<String>()
-        val projectDeps = TreeSet<String>()
-        val testProjectDeps = TreeSet<String>()
         var manifest = ""
 
         for (t in group) {
@@ -418,21 +462,9 @@ internal object BazelIdeSync {
                 .filter { it != pkg && it in includedPkgs }
             val roots = t.srcs.mapNotNull(::sourceRootOf)
             when {
-                !t.isTestOnly -> {
-                    srcjars.addAll(t.srcjars)
-                    projectDeps.addAll(depPkgs)
-                    main.add(roots, t)
-                }
-
-                roots.any { it.contains("/src/androidTest/") } -> {
-                    testProjectDeps.addAll(depPkgs)
-                    androidTest.add(roots, t)
-                }
-
-                else -> {
-                    testProjectDeps.addAll(depPkgs)
-                    unitTest.add(roots, t)
-                }
+                !t.isTestOnly -> main.add(roots, depPkgs, t)
+                roots.any { it.contains("/src/androidTest/") } -> androidTest.add(roots, depPkgs, t)
+                else -> unitTest.add(roots, depPkgs, t)
             }
         }
 
@@ -440,9 +472,12 @@ internal object BazelIdeSync {
         unitTest.promoteMappedJars(globalJarToCoord)
         androidTest.promoteMappedJars(globalJarToCoord)
         pruneCompileJars(includedPkgs, isAndroid, main.jars, unitTest.jars, androidTest.jars)
+        unitTest.srcjars.removeAll(main.srcjars)
+        androidTest.srcjars.removeAll(main.srcjars)
         unitTest.mavenCoords.removeAll(main.mavenCoords)
         androidTest.mavenCoords.removeAll(main.mavenCoords)
-        testProjectDeps.removeAll(projectDeps)
+        unitTest.projectDeps.removeAll(main.projectDeps)
+        androidTest.projectDeps.removeAll(main.projectDeps)
 
         return ModuleModel(
             pkg = pkg,
@@ -459,9 +494,12 @@ internal object BazelIdeSync {
             resDirs = resDirs.toList(),
             genResDirs = genResDirs.toList(),
             manifest = manifest,
-            srcjars = srcjars.toList(),
-            projectDeps = projectDeps.map(::toGradlePath),
-            testProjectDeps = testProjectDeps.map(::toGradlePath),
+            srcjars = main.srcjars.toList(),
+            unitTestSrcjars = unitTest.srcjars.toList(),
+            androidTestSrcjars = androidTest.srcjars.toList(),
+            projectDeps = main.projectDeps.map(::toGradlePath),
+            testProjectDeps = unitTest.projectDeps.map(::toGradlePath),
+            androidTestProjectDeps = androidTest.projectDeps.map(::toGradlePath),
             compileJars = main.jars.toList(),
             unitTestCompileJars = unitTest.jars.toList(),
             androidTestCompileJars = androidTest.jars.toList(),
@@ -504,6 +542,8 @@ internal object BazelIdeSync {
             for (mod in modules) {
                 val modGen = stagingDir.resolve(mod.pkg)
                 unpackSrcjars(execRoot, mod.srcjars, modGen.resolve("src"))
+                unpackSrcjars(execRoot, mod.unitTestSrcjars, modGen.resolve("testSrc"))
+                unpackSrcjars(execRoot, mod.androidTestSrcjars, modGen.resolve("androidTestSrc"))
                 copyGenResDirs(execRoot, mod.genResDirs, modGen.resolve("res"))
             }
             if (Files.exists(target)) {
