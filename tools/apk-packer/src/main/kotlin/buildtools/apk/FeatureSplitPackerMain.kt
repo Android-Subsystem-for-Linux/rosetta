@@ -60,6 +60,7 @@ object FeatureSplitPackerMain {
         val featureJars: List<Path>,
         val abiFilters: Set<String>,
         val aarNativeLibZips: List<Path>,
+        val excludedNativeLibs: Set<String>,
         val nativeLibs: Map<String, Path>,
         val storedAssets: Map<String, Path>,
         val compressedAssets: Map<String, Path>,
@@ -71,7 +72,7 @@ object FeatureSplitPackerMain {
     fun main(rawArgs: Array<String>) {
         val cfg = parseArgs(rawArgs)
         val scan = assertNoClassOverlap(cfg.splitName, cfg.baseJars, cfg.featureJars)
-        val baseLibEntries = readBaseLibEntries(cfg.baseApk)
+        val baseLibEntries = readBaseLibEntries(cfg.baseApk) + cfg.excludedNativeLibs
 
         val entries = TreeMap<String, EntryData>()
         for ((assetPath, content) in collectRelocatedServices(
@@ -246,6 +247,9 @@ object FeatureSplitPackerMain {
             featureJars = parser.paths("--feature-jar"),
             abiFilters = parser.strings("--abi-filter").toCollection(LinkedHashSet()),
             aarNativeLibZips = parser.paths("--aar-native-libs-zip"),
+            excludedNativeLibs = parser.strings("--excluded-native-lib")
+                .map { rel -> if (rel.startsWith("lib/")) rel else "lib/${rel.trimStart('/')}" }
+                .toSet(),
             nativeLibs = parser.keyPaths("--native-lib"),
             storedAssets = parser.keyPaths("--stored-asset"),
             compressedAssets = parser.keyPaths("--compressed-asset"),

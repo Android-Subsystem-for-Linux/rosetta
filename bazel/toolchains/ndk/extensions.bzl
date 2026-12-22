@@ -201,14 +201,19 @@ filegroup(
     ],
 )
 filegroup(
-    name = "libclang_runtime_files",
-    srcs = [
-        ":libclang_files",
-        ":llvm_runtime_libs",
-    ] + glob(
+    name = "clang_builtin_headers",
+    srcs = glob(
         ["prebuilt/lib/clang/*/include/**", "prebuilt/lib64/clang/*/include/**"],
         allow_empty = True,
     ),
+)
+filegroup(
+    name = "libclang_runtime_files",
+    srcs = [
+        ":clang_builtin_headers",
+        ":libclang_files",
+        ":llvm_runtime_libs",
+    ],
 )
 filegroup(name = "android_api29_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/*.so"]))
 filegroup(name = "android_api29_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/libc.so"])
@@ -241,6 +246,7 @@ ndk_tools_toolchain(
     clang = ":clang",
     clang_format = ":clang_format",
     clangxx = ":clangxx",
+    clang_builtin_headers = ":clang_builtin_headers",
     libclang_files = ":libclang_files",
     libclang_runtime_files = ":libclang_runtime_files",
     lld = ":lld",

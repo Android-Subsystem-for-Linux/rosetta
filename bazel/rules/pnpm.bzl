@@ -1,4 +1,4 @@
-"""Generic offline pnpm store and toolchain rules for reproducible Node.js builds."""
+"""Generic offline per-package pnpm dependency archives for reproducible Node.js builds."""
 
 _PNPM_PLATFORMS = (
     "darwin-arm64",
@@ -10,18 +10,16 @@ _PNPM_PLATFORMS = (
 )
 
 def _pnpm_toolchain_impl(ctx):
-    return [platform_common.ToolchainInfo(
-        binary = ctx.file.binary,
-        store = ctx.file.store,
-        workspace = ctx.file.workspace,
-    )]
+    package_deps = {
+        pkg_rel: target.files.to_list()[0]
+        for target, pkg_rel in ctx.attr.deps_tars.items()
+    }
+    return [platform_common.ToolchainInfo(package_deps = package_deps)]
 
 pnpm_toolchain = rule(
     implementation = _pnpm_toolchain_impl,
     attrs = {
-        "binary": attr.label(mandatory = True, allow_single_file = True),
-        "store": attr.label(mandatory = True, allow_single_file = True),
-        "workspace": attr.label(mandatory = True, allow_single_file = True),
+        "deps_tars": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
     },
 )
 
@@ -61,28 +59,38 @@ def _download_pnpm(rctx, platform):
     rctx.download_and_extract(url = url, integrity = rctx.attr.integrities[platform], output = platform)
     return platform + "/package/pnpm" + (".exe" if platform.startswith("win32-") else "")
 
+def _pkg_slug(pkg_rel):
+    return pkg_rel.replace("/", "_").replace("-", "_")
+
+def _write_workspace_skeleton(rctx, root, workspace_files, workspace_yaml):
+    for rel, content in workspace_files:
+        rctx.file(root + "/" + rel, content, executable = False)
+    rctx.file(root + "/pnpm-workspace.yaml", workspace_yaml, executable = False)
+
 def _pnpm_store_repo_impl(rctx):
     host = _host_pnpm_key(rctx)
     platform = rctx.attr.platform
     target_os, target_cpu = platform.split("-")
-    binary = _download_pnpm(rctx, platform)
-    pnpm_host = rctx.path(binary if host == platform else _download_pnpm(rctx, host))
+    pnpm_host = rctx.path(_download_pnpm(rctx, host))
     python = rctx.which("python3") or rctx.which("python")
     if not python:
-        fail("Python is required to pack the offline pnpm store")
+        fail("Python is required to pack offline pnpm dependency archives")
 
     pkg_src = rctx.path(rctx.attr.package_json)
     lock_src = rctx.path(rctx.attr.lockfile)
     rctx.watch(pkg_src)
     rctx.watch(lock_src)
-    rctx.file("_work/package.json", rctx.read(pkg_src), executable = False)
-    rctx.file("_work/pnpm-lock.yaml", rctx.read(lock_src), executable = False)
-
+    workspace_files = [
+        ("package.json", rctx.read(pkg_src)),
+        ("pnpm-lock.yaml", rctx.read(lock_src)),
+    ]
+    pkg_rels = []
     for pkg_label in rctx.attr.workspace_packages:
         wp_src = rctx.path(pkg_label)
         rctx.watch(wp_src)
         rel = (pkg_label.package + "/" if pkg_label.package else "") + pkg_label.name
-        rctx.file("_work/" + rel, rctx.read(wp_src), executable = False)
+        workspace_files.append((rel, rctx.read(wp_src)))
+        pkg_rels.append(pkg_label.package)
 
     workspace_content = ""
     if rctx.attr.workspace:
@@ -92,28 +100,26 @@ def _pnpm_store_repo_impl(rctx):
     workspace_lines = [workspace_content] if workspace_content else []
     if "ignoreScripts:" not in workspace_content:
         workspace_lines.append("ignoreScripts: true")
-    rctx.file("_work/pnpm-workspace.yaml", "\n".join(workspace_lines) + "\n", executable = False)
-    _pack_tar(
-        rctx,
-        python,
-        rctx.path("_work"),
-        rctx.path("workspace.tar"),
-    )
-
     if platform != host:
-        fetch_lines = list(workspace_lines)
-        fetch_lines.extend([
+        workspace_lines.extend([
             "supportedArchitectures:",
             "  os: [{}]".format(target_os),
             "  cpu: [{}]".format(target_cpu),
         ])
         if target_os == "linux":
-            fetch_lines.append("  libc: [glibc]")
-        rctx.file("_work/pnpm-workspace.yaml", "\n".join(fetch_lines) + "\n", executable = False)
+            workspace_lines.append("  libc: [glibc]")
+    workspace_yaml = "\n".join(workspace_lines) + "\n"
+
+    _write_workspace_skeleton(rctx, "_work", workspace_files, workspace_yaml)
 
     store_dir = rctx.path("_store")
     home_dir = rctx.path("_home")
     rctx.file("_home/.keep", "", executable = False)
+    base_env = {
+        "HOME": str(home_dir),
+        "CI": "true",
+        "PNPM_MANAGE_PACKAGE_MANAGER_VERSIONS": "false",
+    }
     res = rctx.execute(
         [
             str(pnpm_host),
@@ -123,25 +129,53 @@ def _pnpm_store_repo_impl(rctx):
             str(store_dir),
         ],
         working_directory = "_work",
-        environment = {
-            "HOME": str(home_dir),
-            "CI": "true",
-            "PNPM_MANAGE_PACKAGE_MANAGER_VERSIONS": "false",
-        },
+        environment = base_env,
         timeout = 600,
     )
     if res.return_code != 0:
         fail("pnpm fetch failed:\n{}\n{}".format(res.stdout, res.stderr))
 
-    _pack_tar(
-        rctx,
-        python,
-        store_dir,
-        rctx.path("store.tar"),
-        exclude_dirs = ("dir-clone-cache", "projects"),
-    )
-    if host != platform:
-        rctx.delete(host)
+    # Materialize isolated node_modules per workspace package so actions extract only their own
+    # resolved dependencies without downloading the pnpm binary or full monorepo store.
+    deps_tars = {}
+    for pkg_rel in sorted(pkg_rels):
+        slug = _pkg_slug(pkg_rel)
+        inst_dir = "_inst_" + slug
+        tar_name = "deps_{}.tar".format(slug)
+        _write_workspace_skeleton(rctx, inst_dir, workspace_files, workspace_yaml)
+        install_res = rctx.execute(
+            [
+                str(pnpm_host),
+                "install",
+                "--offline",
+                "--frozen-lockfile",
+                "--trust-lockfile",
+                "--filter",
+                "{{{}}}...".format(pkg_rel),
+                "--store-dir",
+                str(store_dir),
+            ],
+            working_directory = inst_dir,
+            environment = base_env,
+            timeout = 600,
+        )
+        if install_res.return_code != 0:
+            fail("pnpm install failed for {}:\n{}\n{}".format(pkg_rel, install_res.stdout, install_res.stderr))
+        for volatile_file in (
+            inst_dir + "/node_modules/.modules.yaml",
+            inst_dir + "/node_modules/.pnpm-workspace-state-v1.json",
+        ):
+            rctx.delete(volatile_file)
+        _pack_tar(
+            rctx,
+            python,
+            rctx.path(inst_dir),
+            rctx.path(tar_name),
+        )
+        rctx.delete(inst_dir)
+        deps_tars[tar_name] = pkg_rel
+
+    rctx.delete(host)
     rctx.delete("_work")
     rctx.delete("_store")
     rctx.delete("_home")
@@ -151,12 +185,13 @@ def _pnpm_store_repo_impl(rctx):
 
 pnpm_toolchain(
     name = "toolchain_impl",
-    binary = "{binary}",
-    store = "store.tar",
-    workspace = "workspace.tar",
+    deps_tars = {deps_tars},
     visibility = ["//visibility:public"],
 )
-""".format(defs = str(Label("//bazel/rules:pnpm.bzl")), binary = binary),
+""".format(
+            defs = str(Label("//bazel/rules:pnpm.bzl")),
+            deps_tars = json.encode_indent(deps_tars, indent = "    "),
+        ),
     )
 
 _pnpm_store_repo = repository_rule(

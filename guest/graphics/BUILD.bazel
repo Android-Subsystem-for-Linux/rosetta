@@ -1,5 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_shared_library")
-load("//bazel/rules:erofs_image.bzl", "erofs_image")
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
 load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
 load(":rules.bzl", "graphics_assets_bundle")
 
@@ -212,7 +212,6 @@ graphics_assets_bundle(
         ":opengl_codec_common_so": "libOpenglCodecCommon.so",
         ":opengl_system_common_so": "libOpenglSystemCommon.so",
     },
-    static_assets = glob(["assets/**"]),
     zink_libs = {
         ":zink_dri_gbm_so": "dri_gbm.so",
         ":zink_egl_so": "libEGL_zink.so",
@@ -225,12 +224,22 @@ graphics_assets_bundle(
     },
 )
 
+erofs_layer(
+    name = "static_assets_layer",
+    executables = ["bin/asl-desktop-session"],
+    files = {
+        path: path[len("assets/"):]
+        for path in glob(["assets/**"])
+    },
+)
+
 erofs_image(
     name = "display_erofs",
     out = "display.erofs",
     block_size = 16384,
     layers = {
         ":payload": "",
+        ":static_assets_layer": "",
     },
 )
 

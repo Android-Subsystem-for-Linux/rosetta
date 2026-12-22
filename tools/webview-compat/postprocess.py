@@ -11,20 +11,16 @@ import tempfile
 def main() -> None:
     (
         pkg_rel,
-        pnpm_bin,
         node_bin,
-        store_tar,
-        workspace_tar,
+        deps_tar,
         manifest_file,
         raw_dist,
         out_dir,
         theme_style_id,
-    ) = sys.argv[1:10]
-    pnpm_abs = os.path.abspath(pnpm_bin)
+    ) = sys.argv[1:8]
     node_abs = os.path.abspath(node_bin)
     node_dir = os.path.dirname(node_abs)
-    store_tar_abs = os.path.abspath(store_tar)
-    workspace_tar_abs = os.path.abspath(workspace_tar)
+    deps_tar_abs = os.path.abspath(deps_tar)
     raw_dist_abs = os.path.abspath(raw_dist)
     out_abs = os.path.abspath(out_dir)
 
@@ -33,16 +29,12 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="webview-compat-") as tmp:
         work = os.path.join(tmp, "work")
-        store = os.path.join(tmp, "store")
         home = os.path.join(tmp, "home")
         staged_dist = os.path.join(tmp, "dist")
         os.makedirs(work, exist_ok=True)
-        os.makedirs(store, exist_ok=True)
         os.makedirs(home, exist_ok=True)
 
-        with tarfile.open(store_tar_abs, "r") as tf:
-            tf.extractall(store, filter="data")
-        with tarfile.open(workspace_tar_abs, "r") as tf:
+        with tarfile.open(deps_tar_abs, "r") as tf:
             tf.extractall(work, filter="data")
 
         for src_path, rel in entries:
@@ -57,24 +49,6 @@ def main() -> None:
         env["HOME"] = home
         env["CI"] = "true"
         env["NODE_OPTIONS"] = "--max-old-space-size=4096"
-        env["PNPM_MANAGE_PACKAGE_MANAGER_VERSIONS"] = "false"
-
-        subprocess.run(
-            [
-                pnpm_abs,
-                "install",
-                "--offline",
-                "--frozen-lockfile",
-                "--trust-lockfile",
-                "--filter",
-                f"{{{pkg_rel}}}...",
-                "--store-dir",
-                store,
-            ],
-            cwd=work,
-            env=env,
-            check=True,
-        )
 
         shutil.copytree(raw_dist_abs, staged_dist)
         for root, dirs, files in os.walk(staged_dist):

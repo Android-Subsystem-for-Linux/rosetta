@@ -30,22 +30,16 @@ def _resolve_path(raw: str, runfiles_dir: str | None) -> Path:
 
 def _stage_pnpm_workspace(
     tmp_dir: Path,
-    pnpm_bin: Path,
     node_bin: Path,
-    store_tar: Path,
-    workspace_tar: Path,
+    deps_tar: Path,
     pkg_rel: str,
 ) -> tuple[Path, Path, dict[str, str]]:
     work = tmp_dir / "work"
-    store = tmp_dir / "store"
     home = tmp_dir / "home"
     work.mkdir(parents=True, exist_ok=True)
-    store.mkdir(parents=True, exist_ok=True)
     home.mkdir(parents=True, exist_ok=True)
 
-    with tarfile.open(store_tar, "r") as tf:
-        tf.extractall(store, filter="data")
-    with tarfile.open(workspace_tar, "r") as tf:
+    with tarfile.open(deps_tar, "r") as tf:
         tf.extractall(work, filter="data")
 
     env = dict(os.environ)
@@ -54,7 +48,6 @@ def _stage_pnpm_workspace(
     env["HOME"] = str(home)
     env["CI"] = "true"
     env["NODE_OPTIONS"] = "--max-old-space-size=4096"
-    env["PNPM_MANAGE_PACKAGE_MANAGER_VERSIONS"] = "false"
 
     pkg_dir = work / pkg_rel
     if not (pkg_dir / "package.json").is_file():
@@ -62,25 +55,6 @@ def _stage_pnpm_workspace(
             f"pnpm workspace package not found at {pkg_rel!r}; add it to pnpm-workspace.yaml "
             "and pnpm.store(workspace_packages = [...])"
         )
-
-    subprocess.run(
-        [
-            str(pnpm_bin),
-            "install",
-            "--offline",
-            "--frozen-lockfile",
-            "--trust-lockfile",
-            "--filter",
-            f"{{{pkg_rel}}}...",
-            "--store-dir",
-            str(store),
-        ],
-        cwd=work,
-        env=env,
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
     return work, pkg_dir, env
 
 
@@ -124,10 +98,8 @@ def _stage_ts_deps(
 
 
 def _cmd_proto(args: argparse.Namespace) -> int:
-    pnpm_bin = Path(args.pnpm).resolve()
     node_bin = Path(args.node).resolve()
-    store_tar = Path(args.store).resolve()
-    workspace_tar = Path(args.workspace).resolve()
+    deps_tar = Path(args.deps_tar).resolve()
     protoc_bin = Path(args.protoc).resolve()
     out_dir = Path(args.out_dir).resolve()
     includes = [Path(inc).resolve() for inc in args.include]
@@ -135,9 +107,7 @@ def _cmd_proto(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="ts-proto-") as tmp:
         tmp_path = Path(tmp)
-        _work, pkg_dir, env = _stage_pnpm_workspace(
-            tmp_path, pnpm_bin, node_bin, store_tar, workspace_tar, args.pkg_dir
-        )
+        _work, pkg_dir, env = _stage_pnpm_workspace(tmp_path, node_bin, deps_tar, args.pkg_dir)
         plugin_js = pkg_dir / "node_modules" / "@protobuf-ts" / "plugin" / "bin" / "protoc-gen-ts"
         if not plugin_js.is_file():
             raise FileNotFoundError(f"protoc-gen-ts not found at {plugin_js}")
@@ -163,19 +133,15 @@ def _cmd_proto(args: argparse.Namespace) -> int:
 
 
 def _cmd_bundle(args: argparse.Namespace) -> int:
-    pnpm_bin = Path(args.pnpm).resolve()
     node_bin = Path(args.node).resolve()
-    store_tar = Path(args.store).resolve()
-    workspace_tar = Path(args.workspace).resolve()
+    deps_tar = Path(args.deps_tar).resolve()
     src_manifest = Path(args.src_manifest).resolve()
     dep_manifest = Path(args.dep_manifest).resolve() if args.dep_manifest else None
     out_file = Path(args.out).resolve()
 
     with tempfile.TemporaryDirectory(prefix="js-bundle-") as tmp:
         tmp_path = Path(tmp)
-        work, pkg_dir, env = _stage_pnpm_workspace(
-            tmp_path, pnpm_bin, node_bin, store_tar, workspace_tar, args.pkg_dir
-        )
+        work, pkg_dir, env = _stage_pnpm_workspace(tmp_path, node_bin, deps_tar, args.pkg_dir)
         _copy_staged_entries(src_manifest, pkg_dir, None)
         _stage_ts_deps(dep_manifest, work, None)
 
@@ -205,18 +171,14 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
 
 def _cmd_test(args: argparse.Namespace) -> int:
     runfiles_dir = os.environ.get("TEST_SRCDIR") or os.environ.get("RUNFILES_DIR")
-    pnpm_bin = _resolve_path(args.pnpm, runfiles_dir)
     node_bin = _resolve_path(args.node, runfiles_dir)
-    store_tar = _resolve_path(args.store, runfiles_dir)
-    workspace_tar = _resolve_path(args.workspace, runfiles_dir)
+    deps_tar = _resolve_path(args.deps_tar, runfiles_dir)
     src_manifest = _resolve_path(args.src_manifest, runfiles_dir)
     dep_manifest = _resolve_path(args.dep_manifest, runfiles_dir) if args.dep_manifest else None
 
     with tempfile.TemporaryDirectory(prefix="ts-test-") as tmp:
         tmp_path = Path(tmp)
-        work, pkg_dir, env = _stage_pnpm_workspace(
-            tmp_path, pnpm_bin, node_bin, store_tar, workspace_tar, args.pkg_dir
-        )
+        work, pkg_dir, env = _stage_pnpm_workspace(tmp_path, node_bin, deps_tar, args.pkg_dir)
         _copy_staged_entries(src_manifest, pkg_dir, runfiles_dir)
         _stage_ts_deps(dep_manifest, work, runfiles_dir)
 
@@ -264,10 +226,8 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_proto = sub.add_parser("proto")
-    p_proto.add_argument("--pnpm", required=True)
     p_proto.add_argument("--node", required=True)
-    p_proto.add_argument("--store", required=True)
-    p_proto.add_argument("--workspace", required=True)
+    p_proto.add_argument("--deps-tar", required=True)
     p_proto.add_argument("--pkg-dir", required=True)
     p_proto.add_argument("--protoc", required=True)
     p_proto.add_argument("--out-dir", required=True)
@@ -276,10 +236,8 @@ def main() -> int:
     p_proto.add_argument("protos", nargs="+")
 
     p_bundle = sub.add_parser("bundle")
-    p_bundle.add_argument("--pnpm", required=True)
     p_bundle.add_argument("--node", required=True)
-    p_bundle.add_argument("--store", required=True)
-    p_bundle.add_argument("--workspace", required=True)
+    p_bundle.add_argument("--deps-tar", required=True)
     p_bundle.add_argument("--pkg-dir", required=True)
     p_bundle.add_argument("--src-manifest", required=True)
     p_bundle.add_argument("--dep-manifest", default="")
@@ -291,10 +249,8 @@ def main() -> int:
     p_bundle.add_argument("--minify", action="store_true")
 
     p_test = sub.add_parser("test")
-    p_test.add_argument("--pnpm", required=True)
     p_test.add_argument("--node", required=True)
-    p_test.add_argument("--store", required=True)
-    p_test.add_argument("--workspace", required=True)
+    p_test.add_argument("--deps-tar", required=True)
     p_test.add_argument("--pkg-dir", required=True)
     p_test.add_argument("--src-manifest", required=True)
     p_test.add_argument("--dep-manifest", default="")

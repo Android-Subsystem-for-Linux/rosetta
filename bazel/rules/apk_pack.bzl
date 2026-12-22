@@ -238,6 +238,7 @@ def _pack_feature_split_impl(ctx):
     args.add_all(base_jar_list, before_each = "--base-jar")
     args.add_all(feature_jar_list, before_each = "--feature-jar")
     args.add_all(ctx.attr.abi_filters, before_each = "--abi-filter")
+    args.add_all(ctx.attr.excluded_native_libs, before_each = "--excluded-native-lib")
     args.add_all(feature_aar_native_zips, before_each = "--aar-native-libs-zip")
 
     if ctx.files.resource_files and not ctx.file.linked_resources_apk:
@@ -297,6 +298,7 @@ _pack_feature_split_raw = rule(
         "build_mode": attr.string(default = "debug", values = ["debug", "release"]),
         "compressed_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "dex_zip": attr.label(allow_single_file = [".zip"]),
+        "excluded_native_libs": attr.string_list(),
         "feature_deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "keystore": attr.label(
             default = Label("@rules_android//tools/android:debug_keystore"),

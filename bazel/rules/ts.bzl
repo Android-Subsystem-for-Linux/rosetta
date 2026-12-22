@@ -24,6 +24,12 @@ _TS_TOOL_ATTR = {
     ),
 }
 
+def _resolve_deps_tar(pnpm, pkg_dir):
+    deps_tar = pnpm.package_deps.get(pkg_dir)
+    if deps_tar == None:
+        fail("pnpm package '{}' not registered in MODULE.bazel pnpm.store(workspace_packages = [...])".format(pkg_dir))
+    return deps_tar
+
 def _strip_pkg_prefix(f, fallback_pkg_prefix):
     rel = f.short_path
     file_pkg = f.owner.package + "/" if f.owner and f.owner.package else fallback_pkg_prefix
@@ -121,14 +127,13 @@ def _ts_proto_library_impl(ctx):
     py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains[_NODE_TOOLCHAIN].nodeinfo
     pnpm = ctx.toolchains[_PNPM_TOOLCHAIN]
+    deps_tar = _resolve_deps_tar(pnpm, ctx.attr.proto_tool_pkg)
 
     args = ctx.actions.args()
     args.add(ctx.file._tool)
     args.add("proto")
-    args.add("--pnpm", pnpm.binary)
     args.add("--node", node_info.target_tool_path)
-    args.add("--store", pnpm.store)
-    args.add("--workspace", pnpm.workspace)
+    args.add("--deps-tar", deps_tar)
     args.add("--pkg-dir", ctx.attr.proto_tool_pkg)
     args.add("--protoc", ctx.executable._protoc)
     args.add_all([out_dir], before_each = "--out-dir", expand_directories = False)
@@ -145,9 +150,7 @@ def _ts_proto_library_impl(ctx):
         inputs = depset(
             direct = proto_files + ctx.files._wkt_protos + [
                 ctx.file._tool,
-                pnpm.binary,
-                pnpm.store,
-                pnpm.workspace,
+                deps_tar,
             ] + list(node_info.tool_files),
         ),
         tools = [ctx.attr._protoc[DefaultInfo].files_to_run, py3.files],
@@ -189,14 +192,13 @@ def _js_bundle_impl(ctx):
     py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains[_NODE_TOOLCHAIN].nodeinfo
     pnpm = ctx.toolchains[_PNPM_TOOLCHAIN]
+    deps_tar = _resolve_deps_tar(pnpm, pkg_dir)
 
     args = ctx.actions.args()
     args.add(ctx.file._tool)
     args.add("bundle")
-    args.add("--pnpm", pnpm.binary)
     args.add("--node", node_info.target_tool_path)
-    args.add("--store", pnpm.store)
-    args.add("--workspace", pnpm.workspace)
+    args.add("--deps-tar", deps_tar)
     args.add("--pkg-dir", pkg_dir)
     args.add("--src-manifest", src_manifest)
     args.add("--dep-manifest", dep_manifest)
@@ -219,9 +221,7 @@ def _js_bundle_impl(ctx):
                 ctx.file._tool,
                 src_manifest,
                 dep_manifest,
-                pnpm.binary,
-                pnpm.store,
-                pnpm.workspace,
+                deps_tar,
             ] + list(node_info.tool_files),
         ),
         tools = [py3.files],
@@ -262,6 +262,7 @@ def _ts_test_impl(ctx):
     py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains[_NODE_TOOLCHAIN].nodeinfo
     pnpm = ctx.toolchains[_PNPM_TOOLCHAIN]
+    deps_tar = _resolve_deps_tar(pnpm, pkg_dir)
 
     runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
     node_short = node_info.target_tool_path
@@ -277,14 +278,10 @@ def _ts_test_impl(ctx):
         'exec "$PY_BIN"',
         '"$RF_MAIN/%s"' % ctx.file._tool.short_path,
         "test",
-        "--pnpm",
-        '"%s"' % pnpm.binary.short_path,
         "--node",
         '"%s"' % node_short,
-        "--store",
-        '"%s"' % pnpm.store.short_path,
-        "--workspace",
-        '"%s"' % pnpm.workspace.short_path,
+        "--deps-tar",
+        '"%s"' % deps_tar.short_path,
         "--pkg-dir",
         '"%s"' % pkg_dir,
         "--src-manifest",
@@ -315,7 +312,7 @@ def _ts_test_impl(ctx):
         ctx.files.srcs +
         ctx.files.proto_dirs +
         dep_files +
-        [ctx.file._tool, src_manifest, dep_manifest, pnpm.binary, pnpm.store, pnpm.workspace] +
+        [ctx.file._tool, src_manifest, dep_manifest, deps_tar] +
         list(node_info.tool_files)
     )
     runfiles = ctx.runfiles(

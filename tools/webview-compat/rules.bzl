@@ -15,14 +15,16 @@ def _webview_compat_dist_impl(ctx):
     py3 = resolve_exec_py3(ctx)
     node_info = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo
     pnpm = ctx.toolchains[_PNPM]
+    pkg_rel = ctx.attr._script.label.package
+    deps_tar = pnpm.package_deps.get(pkg_rel)
+    if deps_tar == None:
+        fail("pnpm package '{}' not registered in MODULE.bazel pnpm.store(workspace_packages = [...])".format(pkg_rel))
 
     args = ctx.actions.args()
     args.add(ctx.file._script)
-    args.add(ctx.attr._script.label.package)
-    args.add(pnpm.binary)
+    args.add(pkg_rel)
     args.add(node_info.target_tool_path)
-    args.add(pnpm.store)
-    args.add(pnpm.workspace)
+    args.add(deps_tar)
     args.add(manifest)
     args.add_all([ctx.file.src], expand_directories = False)
     args.add_all([out_dir], expand_directories = False)
@@ -35,9 +37,7 @@ def _webview_compat_dist_impl(ctx):
             direct = tool_srcs + [
                 ctx.file.src,
                 ctx.file._script,
-                pnpm.binary,
-                pnpm.store,
-                pnpm.workspace,
+                deps_tar,
                 manifest,
             ] + list(node_info.tool_files),
         ),

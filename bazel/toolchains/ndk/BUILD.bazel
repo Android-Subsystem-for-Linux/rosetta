@@ -35,6 +35,7 @@ toolchain_type(name = "tools_toolchain_type")
         "llvm_readelf",
         "llvm_strip",
         "clang_format",
+        "clang_builtin_headers",
         "libclang_files",
         "llvm_runtime_libs",
         "libclang_runtime_files",

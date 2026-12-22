@@ -27,7 +27,10 @@ def _xta64_simple_wrappers_impl(ctx):
                 ctx.file.box64_gen_marker,
                 ctx.file.wrapper_c,
             ] + ctx.files._sysroot + ctx.files.box64_headers + ctx.files.box64_gen_headers,
-            transitive = [ndk.llvm_tool_files],
+            transitive = [
+                ndk.llvm_runtime_libs,
+                ndk.clang_builtin_headers,
+            ],
         ),
         tools = [py3.files],
         outputs = [out],

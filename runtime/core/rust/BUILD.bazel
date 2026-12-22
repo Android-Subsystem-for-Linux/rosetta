@@ -216,49 +216,105 @@ rust_test(
 # prebuilt static qemu-aarch64 on Linux x86_64 / RBE. Tests requiring subprocess self-reexec,
 # process_vm_readv (ENOSYS in qemu-user), ptrace, seccomp, or real EL0 cache/LSE hardware
 # remain covered on real Android ARM64 devices (`tests/device -- shim`).
+_SHIM_QEMU_RUNTIME_FILTERS = [
+    "runtime::asm::tests",
+    "runtime::cache::codec",
+    "runtime::cache::tests",
+    "runtime::context::tests",
+    "runtime::files::tests::lifetime",
+    "runtime::files::tests::rights::access_rights",
+    "runtime::files::tests::rights::mutable_file_status",
+    "runtime::files::tests::transaction",
+    "runtime::hosted::code::tests",
+    "runtime::hosted::descriptors",
+    "runtime::memory::address_space::tests::files",
+    "runtime::memory::address_space::tests::permissions",
+    "runtime::memory::address_space::tests::projection",
+    "runtime::memory::address_space::tests::protocol",
+    "runtime::memory::address_space::tests::watch",
+    "runtime::memory::ledger::tests",
+    "runtime::memory::reservation::tests::files",
+    "runtime::signal::recovery::tests",
+    "runtime::tests::address_space",
+    "runtime::tests::arena",
+    "runtime::tests::call_region",
+    "runtime::tests::counter",
+    "runtime::tests::execution",
+    "runtime::tests::faults",
+    "runtime::tests::protocol_geometry",
+    "runtime::tests::pstate",
+    "runtime::tests::regions",
+    "runtime::tests::registers",
+    "runtime::tests::signal_info",
+    "runtime::tests::structure",
+    "runtime::tests::target",
+    "runtime::tests::undefined",
+    "runtime::tests::x87_",
+]
+
+_SHIM_QEMU_X64_SHARDS = {
+    "x64_simd": ["runtime::tests::x64_simd"],
+    "x64_atomic": ["runtime::tests::x64_atomic"],
+    "x64_core": [
+        "runtime::tests::x64_conditions",
+        "runtime::tests::x64_control",
+        "runtime::tests::x64_liveness",
+        "runtime::tests::x64_operands",
+        "runtime::tests::x64_rotate",
+        "runtime::tests::x64_ymm",
+    ],
+}
+
+_SHIM_QEMU_X64_SKIP_ARGS = [
+    item
+    for filters in _SHIM_QEMU_X64_SHARDS.values()
+    for f in filters
+    for item in ("--skip", f)
+]
+
 qemu_aarch64_test(
-    name = "shim_qemu_test",
+    name = "shim_qemu_runtime_test",
+    size = "medium",
+    src = ":shim_unit_test",
+    compilation_mode = "opt",
+    test_args = ["--test-threads=1"] + _SHIM_QEMU_RUNTIME_FILTERS,
+    use_gnu_sysroot = True,
+)
+
+[
+    qemu_aarch64_test(
+        name = "shim_qemu_%s_test" % shard_name,
+        size = "medium",
+        src = ":shim_unit_test",
+        compilation_mode = "opt",
+        test_args = ["--test-threads=1"] + filters,
+        use_gnu_sysroot = True,
+    )
+    for shard_name, filters in _SHIM_QEMU_X64_SHARDS.items()
+]
+
+# Remainder shard ensures newly added runtime::tests::x64_* tests are never silently skipped.
+qemu_aarch64_test(
+    name = "shim_qemu_x64_other_test",
     size = "medium",
     src = ":shim_unit_test",
     compilation_mode = "opt",
     test_args = [
         "--test-threads=1",
-        "runtime::asm::tests",
-        "runtime::cache::codec",
-        "runtime::cache::tests",
-        "runtime::context::tests",
-        "runtime::files::tests::lifetime",
-        "runtime::files::tests::rights::access_rights",
-        "runtime::files::tests::rights::mutable_file_status",
-        "runtime::files::tests::transaction",
-        "runtime::hosted::code::tests",
-        "runtime::hosted::descriptors",
-        "runtime::memory::address_space::tests::files",
-        "runtime::memory::address_space::tests::permissions",
-        "runtime::memory::address_space::tests::projection",
-        "runtime::memory::address_space::tests::protocol",
-        "runtime::memory::address_space::tests::watch",
-        "runtime::memory::ledger::tests",
-        "runtime::memory::reservation::tests::files",
-        "runtime::signal::recovery::tests",
-        "runtime::tests::address_space",
-        "runtime::tests::arena",
-        "runtime::tests::call_region",
-        "runtime::tests::counter",
-        "runtime::tests::execution",
-        "runtime::tests::faults",
-        "runtime::tests::protocol_geometry",
-        "runtime::tests::pstate",
-        "runtime::tests::regions",
-        "runtime::tests::registers",
-        "runtime::tests::signal_info",
-        "runtime::tests::structure",
-        "runtime::tests::target",
-        "runtime::tests::undefined",
         "runtime::tests::x64_",
-        "runtime::tests::x87_",
-    ],
+    ] + _SHIM_QEMU_X64_SKIP_ARGS,
     use_gnu_sysroot = True,
+)
+
+test_suite(
+    name = "shim_qemu_test",
+    tests = [
+        ":shim_qemu_runtime_test",
+        ":shim_qemu_x64_atomic_test",
+        ":shim_qemu_x64_core_test",
+        ":shim_qemu_x64_other_test",
+        ":shim_qemu_x64_simd_test",
+    ],
 )
 
 rust_binary(

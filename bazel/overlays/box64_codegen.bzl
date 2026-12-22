@@ -13,40 +13,62 @@ def _box64_codegen_impl(ctx):
     out_gen_dir = ctx.actions.declare_directory("gen/src/wrapped/generated")
     out_marker = ctx.actions.declare_file("gen/.box64_gen")
 
-    args = ctx.actions.args()
-    args.add(ctx.file._runner)
-    args.add(py3.executable)
-    args.add(ctx.file.rebuild_script)
-    args.add(ctx.file.dynacache_script)
-    args.add(ctx.file.root_marker)
-    args.add(out_wrapper_c)
-    args.add(out_dynacache_h)
-    args.add(out_git_head_h)
-    args.add_all([out_gen_dir], expand_directories = False)
-    args.add(out_marker)
-    args.add_all(ctx.files.wrapper_headers)
+    wrapper_args = ctx.actions.args()
+    wrapper_args.add(ctx.file._runner)
+    wrapper_args.add("wrappers")
+    wrapper_args.add(py3.executable)
+    wrapper_args.add(ctx.file.rebuild_script)
+    wrapper_args.add(out_wrapper_c)
+    wrapper_args.add_all([out_gen_dir], expand_directories = False)
+    wrapper_args.add(out_marker)
+    wrapper_args.add_all(ctx.files.wrapper_headers)
 
     ctx.actions.run(
         executable = py3.executable,
-        arguments = [args],
+        arguments = [wrapper_args],
         inputs = depset(
             direct = [
                 ctx.file._runner,
                 ctx.file.rebuild_script,
-                ctx.file.dynacache_script,
-                ctx.file.root_marker,
-            ] + ctx.files.wrapper_headers + ctx.files.dynarec_srcs,
+            ] + ctx.files.wrapper_headers,
         ),
         tools = [py3.files],
         outputs = [
             out_wrapper_c,
-            out_dynacache_h,
-            out_git_head_h,
             out_gen_dir,
             out_marker,
         ],
-        mnemonic = "Box64Codegen",
-        progress_message = "Generating Box64 wrapper tables and dynacache hashes",
+        mnemonic = "Box64WrappersCodegen",
+        progress_message = "Generating Box64 wrapper tables",
+    )
+
+    dynacache_args = ctx.actions.args()
+    dynacache_args.add(ctx.file._runner)
+    dynacache_args.add("dynacache")
+    dynacache_args.add(py3.executable)
+    dynacache_args.add(ctx.file.dynacache_script)
+    dynacache_args.add(ctx.file.root_marker)
+    dynacache_args.add(out_dynacache_h)
+
+    ctx.actions.run(
+        executable = py3.executable,
+        arguments = [dynacache_args],
+        inputs = depset(
+            direct = [
+                ctx.file._runner,
+                ctx.file.dynacache_script,
+                ctx.file.root_marker,
+            ] + ctx.files.dynarec_srcs,
+        ),
+        tools = [py3.files],
+        outputs = [out_dynacache_h],
+        mnemonic = "Box64DynacacheCodegen",
+        progress_message = "Generating Box64 dynacache hashes",
+    )
+
+    ctx.actions.write(
+        output = out_git_head_h,
+        content = '#define GITREV "nogit"\n',
     )
 
     box64_root = ctx.file.root_marker.dirname
