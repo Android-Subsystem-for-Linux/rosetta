@@ -39,6 +39,7 @@ type mtSlotState struct {
 	trackingID int32
 	posX       int32
 	posY       int32
+	toolType   int32
 }
 
 var _ vfs.Device = (*evdevDevice)(nil)
@@ -124,6 +125,8 @@ func (d *evdevDevice) inject(events []rawInputEvent) {
 				d.mtSlots[d.curSlot].posX = ev.value
 			case absMTPositionY:
 				d.mtSlots[d.curSlot].posY = ev.value
+			case absMTToolType:
+				d.mtSlots[d.curSlot].toolType = ev.value
 			}
 		}
 	}
@@ -410,6 +413,8 @@ func (c *evdevFD) ioctlMTSlots(ctx context.Context, io usermem.IO, addr hostarch
 			val = c.dev.mtSlots[i].posX
 		case absMTPositionY:
 			val = c.dev.mtSlots[i].posY
+		case absMTToolType:
+			val = c.dev.mtSlots[i].toolType
 		default:
 			c.dev.mu.Unlock()
 			return linuxerr.EINVAL

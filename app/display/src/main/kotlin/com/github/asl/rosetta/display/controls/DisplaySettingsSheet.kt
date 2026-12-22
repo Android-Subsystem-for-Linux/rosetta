@@ -40,6 +40,7 @@ import com.github.asl.rosetta.display.DisplayUiState
 import com.github.asl.rosetta.display.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import com.github.asl.sys.display.client.DisplayClient
 import com.github.asl.sys.display.client.TouchMode
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -169,6 +170,20 @@ internal object DisplaySettingsSheet {
                 ),
                 selected = state.prefs.orientation,
                 onSelect = actions::onSelectOrientation,
+            )
+
+            Spacer(Modifier.height(12.dp))
+            FieldLabel(stringResource(R.string.display_cutout_label))
+            SegmentedChoiceRow(
+                options = listOf(
+                    DisplayClient.CutoutMode.AUTO to stringResource(R.string.display_auto),
+                    DisplayClient.CutoutMode.EXTEND to
+                        stringResource(R.string.display_cutout_extend),
+                    DisplayClient.CutoutMode.AVOID to
+                        stringResource(R.string.display_cutout_avoid),
+                ),
+                selected = state.prefs.cutoutMode,
+                onSelect = actions::onSelectCutoutMode,
             )
 
             Spacer(Modifier.height(12.dp))

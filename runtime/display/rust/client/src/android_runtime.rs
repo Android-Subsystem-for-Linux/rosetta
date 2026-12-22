@@ -2,7 +2,7 @@
 //!
 //! Runs on `android_native_app_glue`'s dedicated thread, polling `ALooper` with zero idle CPU,
 //! draining 120 Hz historical motion samples, hardware keys, `GameTextInput` Option B IME state
-//! snapshots, and display-cutout window insets, then writing evdev (`0..=3`) and IME (`0xFE`)
+//! snapshots, then writing evdev (`0..=3`) and IME (`0xFE`)
 //! packets straight to `:employeeN`'s `InputHub` over `SOCK_SEQPACKET`.
 
 mod input;
@@ -17,11 +17,9 @@ use log::warn;
 
 use crate::evdev::KEY_ENTER;
 use crate::ime::{ImeEditorConfig, TextInputSnapshot, decode_modified_utf8};
-use crate::types::{DisplayInputEvent, SafeInsets};
+use crate::types::DisplayInputEvent;
 
-pub(crate) use state::{
-    ActivityCmd, DISPLAY_ACTIVE, EventQueue, MutexUnpoisonExt, RuntimeState, monotonic_ms,
-};
+pub(crate) use state::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
 
 const AKEYCODE_BACK: i32 = 4;
 const AKEYCODE_VOLUME_UP: i32 = 24;
@@ -58,7 +56,6 @@ fn execute_activity_cmd(activity: *mut sys::GameActivity, cmd: ActivityCmd) {
             }
         }
         ActivityCmd::SetImeEditorInfo(cfg) => apply_ime_editor_info(activity, cfg),
-        ActivityCmd::RefreshInsets => refresh_cutout_insets(activity),
     }
 }
 
@@ -92,32 +89,6 @@ fn push_sentinel_state(activity: *mut sys::GameActivity) {
     }
 }
 
-fn refresh_cutout_insets(activity: *mut sys::GameActivity) {
-    if activity.is_null() {
-        return;
-    }
-    let mut cutout = sys::ARect {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    // SAFETY: `activity` is live and `cutout` is a valid writable `ARect`.
-    unsafe {
-        sys::GameActivity_getWindowInsets(
-            activity,
-            sys::GAMECOMMON_INSETS_TYPE_DISPLAY_CUTOUT,
-            &mut cutout,
-        );
-    }
-    RuntimeState::global().update_safe_insets(SafeInsets {
-        top: cutout.top.max(0),
-        bottom: cutout.bottom.max(0),
-        left: cutout.left.max(0),
-        right: cutout.right.max(0),
-    });
-}
-
 unsafe extern "C" fn motion_event_filter(_event: *const sys::GameActivityMotionEvent) -> bool {
     DISPLAY_ACTIVE.load(Ordering::Acquire)
 }
@@ -148,13 +119,6 @@ unsafe extern "C" fn on_app_cmd(app: *mut sys::android_app, cmd: i32) {
         return;
     }
     match cmd {
-        x if x == i32::from(sys::APP_CMD_INIT_WINDOW)
-            || x == i32::from(sys::APP_CMD_WINDOW_INSETS_CHANGED)
-            || x == i32::from(sys::APP_CMD_WINDOW_RESIZED)
-            || x == i32::from(sys::APP_CMD_CONFIG_CHANGED) =>
-        {
-            refresh_cutout_insets(app_ref.activity);
-        }
         x if x == i32::from(sys::APP_CMD_SOFTWARE_KB_VIS_CHANGED) => {
             let visible = app_ref.softwareKeyboardVisible;
             RuntimeState::global().with_engine(|engine, pkts, ui| {
@@ -240,7 +204,6 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
         if !(*app).activity.is_null() && !(*(*app).activity).callbacks.is_null() {
             (*(*(*app).activity).callbacks).onTextInputEvent = Some(on_text_input_event);
         }
-        refresh_cutout_insets((*app).activity);
         looper
     };
 

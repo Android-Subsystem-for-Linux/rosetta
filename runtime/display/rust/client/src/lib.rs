@@ -1,5 +1,6 @@
 //! Native Jetpack `GameActivity` display client input & `GameTextInput` IME runtime.
 
+pub mod edge_guard;
 pub mod engine;
 pub mod evdev;
 pub mod gesture;

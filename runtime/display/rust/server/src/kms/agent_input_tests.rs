@@ -142,6 +142,7 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
     )
     .expect("start AgentBridge");
     bridge.set_display_config(1080, 2400, 120_000, 2.0);
+    bridge.set_safe_area(94, 48, 0, 0);
 
     let (conn, proxy) = connect_agent_proxy(&sock_path).await;
     let mut ime_stream = proxy
@@ -149,9 +150,10 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
         .await
         .expect("receive_ime_update");
 
-    let (has_cfg, w, h, refresh_mhz, scale, _occ) =
+    let (has_cfg, w, h, refresh_mhz, scale, _occ, top, bottom, left, right) =
         proxy.get_initial_state().await.expect("get_initial_state");
     assert!(has_cfg);
+    assert_eq!((top, bottom, left, right), (94, 48, 0, 0));
     assert_eq!((w, h, refresh_mhz), (1080, 2400, 120_000));
     assert!((scale - 2.0).abs() < 1e-5);
 

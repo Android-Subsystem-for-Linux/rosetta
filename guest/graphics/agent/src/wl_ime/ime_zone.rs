@@ -99,11 +99,14 @@ impl ImeZone {
     /// occlusion, and whether this bridge owns `zwp_input_method_v2` on a compositor without
     /// `zwp_input_popup_surface_v2` cursor reporting.
     /// Returns `Some(reserved)` whenever the reserved state transitions so the host stays synced.
+    /// `bottom_reserved` is the logical height the safe-area zone already reserves below the
+    /// keyboard; exclusive zones stack, so only the remainder is requested here.
     pub(crate) fn sync(
         &mut self,
         enabled: bool,
         cursor_probe: &CursorProbe,
         output_mgr_size: Option<(i32, i32)>,
+        bottom_reserved: u32,
         qh: &QueueHandle<WlState>,
     ) -> Option<bool> {
         let logical_h = cursor_probe
@@ -111,8 +114,14 @@ impl ImeZone {
             .map_or(0, |(_, h)| h);
         let target_h = if enabled {
             compute_target_height(logical_h, self.occluded_frac, cursor_probe.is_supported())
+                .saturating_sub(bottom_reserved)
         } else {
             0
+        };
+        let target_h = if (target_h as i32) < MIN_ZONE_LOGICAL_H {
+            0
+        } else {
+            target_h
         };
 
         if target_h == 0 {

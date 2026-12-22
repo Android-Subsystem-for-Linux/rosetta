@@ -10,6 +10,7 @@ import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.parcel.display.DisplayState
+import com.github.asl.parcel.display.SafeAreaSupport
 import com.github.asl.parcel.process.TradeKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.Trade
@@ -190,9 +191,9 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
             }
         }
 
-        override fun updateSafeInsets(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int) {
+        override fun updateSafeArea(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int) {
             val session = activeSession() ?: return
-            session.updateSafeInsets(topPx, bottomPx, leftPx, rightPx)
+            session.updateSafeArea(topPx, bottomPx, leftPx, rightPx)
         }
 
         override fun setViewport(zoom: Float, panX: Float, panY: Float) {
@@ -241,16 +242,6 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
             currentCoroutineContext().ensureActive()
             check(!closing.get()) { "Display session closing for $containerId" }
             nativeSession = opened
-            val cutout = applicationContext
-                .getSystemService(DisplayManager::class.java)
-                ?.getDisplay(Display.DEFAULT_DISPLAY)
-                ?.cutout
-            opened.updateSafeInsets(
-                cutout?.safeInsetTop ?: 0,
-                cutout?.safeInsetBottom ?: 0,
-                cutout?.safeInsetLeft ?: 0,
-                cutout?.safeInsetRight ?: 0,
-            )
             val info = opened.gpuInfo()
             updateState {
                 copy(
@@ -346,6 +337,16 @@ class DisplayTrade(arguments: DisplayArguments, environment: EmployeeEnvironment
 
             is NativeDisplayEvent.ImeInsetsReserved ->
                 updateState { copy(imeInsetsReserved = event.reserved) }
+
+            is NativeDisplayEvent.SafeAreaSupport -> updateState {
+                copy(
+                    safeAreaSupport = when (event.supported) {
+                        null -> SafeAreaSupport.UNKNOWN
+                        true -> SafeAreaSupport.SUPPORTED
+                        false -> SafeAreaSupport.UNSUPPORTED
+                    },
+                )
+            }
         }
     }
 

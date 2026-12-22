@@ -1,3 +1,4 @@
+mod edge_guard;
 mod gestures;
 mod ime_and_evdev;
 mod ime_viewport;

@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
@@ -31,8 +33,9 @@ import kotlinx.coroutines.withContext
  *
  * Orchestrates [DisplayActivity]'s hardware surface and focus/lifecycle hooks, [BossClient]
  * endpoint discovery and generation-guarded `DisplayControl` attachment, UniFFI
- * [DisplayInputClient] (`SOCK_SEQPACKET` input + `ALooper` UI events), bidirectional clipboard
- * sync, soft-keyboard state reconciliation, haptics, and `FLAG_KEEP_SCREEN_ON`.
+ * [DisplayInputClient] (`SOCK_SEQPACKET` input + `ALooper` UI events), display cutout and
+ * system-gesture handling, bidirectional clipboard sync, soft-keyboard state reconciliation,
+ * haptics, rotation animation, and `FLAG_KEEP_SCREEN_ON`.
  */
 class DisplayClient(
     private val activity: DisplayActivity,
@@ -44,6 +47,18 @@ class DisplayClient(
     enum class UnavailableReason { BIND_FAILED, NOT_FOUND, DISCONNECTED }
 
     enum class ClipboardSyncResult { SYNCED, UNCHANGED, EMPTY, TOO_LARGE, FAILED }
+
+    /** How the guest output relates to display cutouts. */
+    enum class CutoutMode {
+        /** [EXTEND] when the guest desktop honors the safe area, otherwise [AVOID]. */
+        AUTO,
+
+        /** Fill the whole window and report the cutout to the guest as a safe area. */
+        EXTEND,
+
+        /** Shrink the guest output so no part of it sits under a cutout. */
+        AVOID,
+    }
 
     data class State(
         val display: DisplayState = DisplayState(),
@@ -113,6 +128,13 @@ class DisplayClient(
 
     var autoShowKeyboard: Boolean = true
 
+    private val cutoutModeFlow = MutableStateFlow(CutoutMode.AUTO)
+    var cutoutMode: CutoutMode
+        get() = cutoutModeFlow.value
+        set(value) {
+            cutoutModeFlow.value = value
+        }
+
     private val connection = DisplayConnection(
         activity = activity,
         bossClient = bossClient,
@@ -122,6 +144,8 @@ class DisplayClient(
         client = this,
     )
     private val clipboardSync = DisplayClipboardSync(activity, scope, connection::setClipboard)
+    private val edgeTracker = DisplayEdgeTracker(activity, input, connection::updateSafeArea)
+    private var savedRotationAnimation: Int? = null
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onResume(owner: LifecycleOwner) {
             clipboardSync.start()
@@ -142,7 +166,7 @@ class DisplayClient(
         if (started || closed) return
         started = true
         input.setDisplayActive(true)
-        connection.updateSafeInsets(input.safeInsets())
+        applyRotationAnimation(WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE)
         activity.lifecycle.addObserver(lifecycleObserver)
         surfaceDestroyHandle = activity.addOnBeforeSurfaceDestroyedListener {
             connection.detachSurfaceBlocking()
@@ -152,14 +176,17 @@ class DisplayClient(
         }
         startInputEventLoop()
         startSurfaceObserver()
+        edgeTracker.start(
+            scope = scope,
+            mode = cutoutModeFlow,
+            support = _state.map { it.display.safeAreaSupport }.distinctUntilChanged(),
+        )
         connection.start()
     }
 
     fun retry() = connection.retry()
 
     fun updateScale(scale: Float) = connection.updateScale(scale)
-
-    fun updateSafeInsets(insets: SafeInsets) = connection.updateSafeInsets(insets)
 
     fun setImeOcclusion(bottomFraction: Float) = connection.setImeOcclusion(bottomFraction)
 
@@ -194,6 +221,8 @@ class DisplayClient(
         input.close()
         connection.close()
         scope.coroutineContext.job.cancel()
+        edgeTracker.close()
+        savedRotationAnimation?.let(::applyRotationAnimation)
         applyKeepScreenOn(false)
     }
 
@@ -310,10 +339,6 @@ class DisplayClient(
                 _state.update { it.copy(oneShotRightClick = event.armed) }
             }
 
-            is DisplayInputEvent.SafeInsetsChanged -> {
-                connection.updateSafeInsets(event.insets)
-            }
-
             is DisplayInputEvent.SoftKeyboardVisibilityChanged -> {
                 _state.update { it.withImeVisibility(event.visible) }
             }
@@ -341,6 +366,17 @@ class DisplayClient(
         activity.resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
             activity.resources.configuration.hardKeyboardHidden ==
             Configuration.HARDKEYBOARDHIDDEN_NO
+
+    /**
+     * Guest outputs re-render at the new resolution after a rotation, so the system's rotating
+     * snapshot of the old frame looks stretched; a crossfade hides the hand-off instead.
+     */
+    private fun applyRotationAnimation(animation: Int) {
+        val attributes = activity.window.attributes
+        if (savedRotationAnimation == null) savedRotationAnimation = attributes.rotationAnimation
+        attributes.rotationAnimation = animation
+        activity.window.attributes = attributes
+    }
 
     private fun applyKeepScreenOn(keepOn: Boolean) {
         if (keepOn) {

@@ -121,6 +121,8 @@ impl KmsEvents for RecordedEvents {
     fn on_ime_insets_reserved(&self, reserved: bool) {
         self.ime_insets_reserved.store(reserved, Ordering::Release);
     }
+
+    fn on_safe_area_support(&self, _supported: Option<bool>) {}
 }
 
 pub(super) struct MockBackend {

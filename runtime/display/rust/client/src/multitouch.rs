@@ -3,8 +3,9 @@
 //! window switch), and optional stationary long-press right-click (default OFF).
 
 use crate::evdev::{
-    ABS_MAX, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
-    BTN_RIGHT, BTN_TOUCH, DEV_TOUCH, EV_ABS, EV_KEY, EvdevBatch, MAX_TOUCH_SLOTS,
+    ABS_MAX, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TOOL_TYPE,
+    ABS_MT_TRACKING_ID, ABS_X, ABS_Y, BTN_RIGHT, BTN_TOUCH, DEV_TOUCH, EV_ABS, EV_KEY, EvdevBatch,
+    MAX_TOUCH_SLOTS, MT_TOOL_FINGER, MT_TOOL_PALM,
 };
 use crate::gesture::{
     LongPressTimer, ThreeFingerSwipe, ThreeFingerTracker, Viewport, emit_abs_click,
@@ -161,7 +162,7 @@ impl MultitouchEngine {
         ui: &mut dyn UiEventSink,
     ) {
         let ts = sample.time_ms;
-        let mut batch = EvdevBatch::new(DEV_TOUCH, sample.points.len() * 4 + 6);
+        let mut batch = EvdevBatch::new(DEV_TOUCH, sample.points.len() * 4 + 7);
         match sample.action {
             MOTION_ACTION_DOWN | MOTION_ACTION_POINTER_DOWN => {
                 let Some(p) = sample.points.get(sample.action_index) else {
@@ -176,6 +177,9 @@ impl MultitouchEngine {
                     let ny = viewport.norm_y(p.y);
                     let tid = self.alloc_tracking_id();
                     batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
+                    // The tool type must precede the tracking ID: libinput samples it when the
+                    // contact begins, and a slot last retagged as a palm would ignore the touch.
+                    batch.add(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER, ts);
                     batch.add(EV_ABS, ABS_MT_TRACKING_ID, tid, ts);
                     batch.add(EV_ABS, ABS_MT_POSITION_X, nx, ts);
                     batch.add(EV_ABS, ABS_MT_POSITION_Y, ny, ts);
@@ -246,7 +250,7 @@ impl MultitouchEngine {
     }
 
     fn cancel_touches(&mut self, ts: i64, packets: &mut dyn PacketSink) {
-        let mut batch = EvdevBatch::new(DEV_TOUCH, MAX_TOUCH_SLOTS * 2 + 2);
+        let mut batch = EvdevBatch::new(DEV_TOUCH, MAX_TOUCH_SLOTS * 3 + 2);
         self.append_cancel_touches(&mut batch, ts);
         if !batch.is_empty() {
             batch.syn(ts);
@@ -259,6 +263,7 @@ impl MultitouchEngine {
         for (slot, id) in self.slots.iter_mut().enumerate() {
             if *id != -1 {
                 batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
+                batch.add(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM, ts);
                 batch.add(EV_ABS, ABS_MT_TRACKING_ID, -1, ts);
                 *id = -1;
                 had_any = true;

@@ -33,8 +33,9 @@ interface DisplayControl {
     @Oneway
     fun updateDisplayMetrics(refreshMhz: Int, physWidthMm: Int, physHeightMm: Int)
 
+    /** Surface-pixel safe area (cutout plus mandatory gesture bands) forwarded to guest agents. */
     @Oneway
-    fun updateSafeInsets(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int)
+    fun updateSafeArea(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int)
 
     @Oneway
     fun setViewport(zoom: Float, panX: Float, panY: Float)

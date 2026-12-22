@@ -3,10 +3,13 @@
 //! - `ext_data_control_manager_v1` (preferred) / `zwlr_data_control_manager_v1` (fallback) ->
 //!   bidirectional clipboard sync with host Android `ClipboardManager` (in [`clipboard`]).
 //! - `sm.puri.OSK0` D-Bus service -> Phosh OSK toggle button forwards `ManualImeToggle` to host.
+//! - `zwlr_layer_shell_v1` exclusive zones -> host safe area (cutout and gesture bands) in
+//!   [`safe_zones`].
 
 mod clipboard;
 mod cursor_probe;
 mod ime_zone;
+mod safe_zones;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +43,7 @@ use self::clipboard::ClipboardState;
 use self::cursor_probe::CursorProbe;
 use self::ime_zone::ImeZone;
 pub use self::ime_zone::run_phosh_osk0_dbus;
+use self::safe_zones::SafeZones;
 use crate::proto::{
     GuestMessage, HostEvent, ImeUpdate, ReportedImeKey, WakeReceiver, make_ime_insets_state,
     make_ime_state, utf16_delete_to_utf8_bytes,
@@ -64,6 +68,7 @@ pub fn run_wayland_bridge(
         .roundtrip(&mut state)
         .context("wayland initial roundtrip")?;
     state.bind_seat_protocols(&qh);
+    state.report_safe_area_support();
     let _ = conn.flush();
 
     loop {
@@ -148,6 +153,7 @@ pub(crate) struct WlState {
     clipboard: ClipboardState,
     cursor_probe: CursorProbe,
     ime_zone: ImeZone,
+    safe_zones: SafeZones,
     seat: Option<wl_seat::WlSeat>,
     im_mgr: Option<ZwpInputMethodManagerV2>,
     im: Option<ZwpInputMethodV2>,
@@ -179,6 +185,7 @@ impl WlState {
             clipboard: ClipboardState::new(),
             cursor_probe: CursorProbe::new(),
             ime_zone: ImeZone::new(),
+            safe_zones: SafeZones::new(),
             seat: None,
             im_mgr: None,
             im: None,
@@ -207,14 +214,30 @@ impl WlState {
         self.sync_ime_zone(qh);
     }
 
+    /// Reconciles the safe-area zones first so the IME zone only requests what the bottom safe
+    /// zone does not already reserve.
     pub(crate) fn sync_ime_zone(&mut self, qh: &QueueHandle<Self>) {
         let om_size = self.output.logical_size();
-        if let Some(reserved) =
-            self.ime_zone
-                .sync(self.im.is_some(), &self.cursor_probe, om_size, qh)
-        {
+        self.safe_zones.sync(&self.cursor_probe, om_size, qh);
+        if let Some(reserved) = self.ime_zone.sync(
+            self.im.is_some(),
+            &self.cursor_probe,
+            om_size,
+            self.safe_zones.bottom_extent(),
+            qh,
+        ) {
             let _ = self.host_tx.send(make_ime_insets_state(reserved));
         }
+    }
+
+    /// Reports once, after the initial registry roundtrip, whether this compositor lets the agent
+    /// reserve the host safe area so the host can fall back to shrinking the output.
+    fn report_safe_area_support(&self) {
+        let supported = self.safe_zones.has_layer_shell()
+            && self.cursor_probe.has_compositor()
+            && self.cursor_probe.has_viewporter()
+            && self.cursor_probe.has_shm();
+        let _ = self.host_tx.send(GuestMessage::SafeAreaSupport(supported));
     }
 
     fn bind_seat_protocols(&mut self, qh: &QueueHandle<Self>) {
@@ -253,11 +276,16 @@ impl WlState {
             HostEvent::DisplayConfig(cfg) => {
                 self.cursor_probe
                     .set_fallback_display_config(cfg.width, cfg.height, cfg.scale);
+                self.safe_zones.set_mode(cfg.width, cfg.height);
                 self.output.set_desired(&cfg, qh);
                 self.sync_cursor_probe(qh);
             }
             HostEvent::ImeOcclusion(occ) => {
                 self.ime_zone.set_occluded_fraction(occ.bottom_fraction);
+                self.sync_ime_zone(qh);
+            }
+            HostEvent::SafeArea(area) => {
+                self.safe_zones.set_area(area);
                 self.sync_ime_zone(qh);
             }
         }
@@ -436,6 +464,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
             }
             "zwlr_layer_shell_v1" if !state.ime_zone.has_layer_shell() => {
                 let shell = reg.bind::<ZwlrLayerShellV1, _, _>(name, version.min(4), qh, ());
+                state.safe_zones.set_layer_shell(shell.clone());
                 state.ime_zone.set_layer_shell(shell);
                 state.sync_ime_zone(qh);
             }

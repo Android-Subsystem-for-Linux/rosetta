@@ -51,6 +51,8 @@ internal data class DisplayUiState(
 
         fun onSelectOrientation(mode: DisplayPreferences.OrientationMode)
 
+        fun onSelectCutoutMode(mode: DisplayClient.CutoutMode)
+
         fun onToggleQuickZoom()
 
         fun onSetZoom(zoom: Float)

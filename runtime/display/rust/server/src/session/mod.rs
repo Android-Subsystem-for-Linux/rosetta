@@ -128,6 +128,10 @@ pub enum NativeDisplayEvent {
     ImeInsetsReserved {
         reserved: bool,
     },
+    /// Whether the guest desktop reserves the host safe area; `None` until an agent reports.
+    SafeAreaSupport {
+        supported: Option<bool>,
+    },
 }
 
 #[derive(uniffi::Object)]
@@ -157,6 +161,7 @@ impl NativeDisplaySession {
         std::fs::create_dir_all(&dir).map_err(|e| {
             DisplayError::msg(format!("create display socket dir {socket_dir}: {e}"))
         })?;
+        write_host_env(&dir.join("s"))?;
 
         let syncobj_registry = Arc::new(SyncobjRegistry::new());
         let rt_handle = tokio::runtime::Handle::current();
@@ -322,31 +327,15 @@ impl NativeDisplaySession {
         Ok(fd.into_raw_fd())
     }
 
-    /// Publishes physical safe-area insets (cutout / system gesture bars) into `<dir>/s/safe-insets.env`
-    /// so guest desktop session scripts can adapt shell chrome without reducing DRM scanout resolution.
-    pub fn update_safe_insets(&self, top_px: i32, bottom_px: i32, left_px: i32, right_px: i32) {
-        let Some(running) = self.running() else {
-            return;
-        };
-        let dir = running.socket_dir.join("s");
-        let _ = std::fs::create_dir_all(&dir);
-        let top = top_px.max(0);
-        let bottom = bottom_px.max(0);
-        let left = left_px.max(0);
-        let right = right_px.max(0);
-        let mut content = format!(
-            "ASL_DISPLAY_SAFE_TOP_PX={top}\n\
-             ASL_DISPLAY_SAFE_BOTTOM_PX={bottom}\n\
-             ASL_DISPLAY_SAFE_LEFT_PX={left}\n\
-             ASL_DISPLAY_SAFE_RIGHT_PX={right}\n"
-        );
-        if let Some(tz) = host_timezone_id() {
-            content.push_str(&format!("ASL_HOST_TZ='{tz}'\n"));
-        }
-        let tmp = dir.join(".safe-insets.env.tmp");
-        let dst = dir.join("safe-insets.env");
-        if std::fs::write(&tmp, content).is_ok() {
-            let _ = std::fs::rename(&tmp, &dst);
+    /// Forwards the surface-pixel safe area (display cutout plus mandatory system-gesture bands)
+    /// to guest agents, which keep desktop shells and maximized windows out of it while the DRM
+    /// scanout keeps the full surface resolution.
+    pub fn update_safe_area(&self, top_px: i32, bottom_px: i32, left_px: i32, right_px: i32) {
+        if let Some(running) = self.running() {
+            let px = |v: i32| v.max(0) as u32;
+            running.with_agent(|agent| {
+                agent.set_safe_area(px(top_px), px(bottom_px), px(left_px), px(right_px));
+            });
         }
     }
 
@@ -363,6 +352,18 @@ impl NativeDisplaySession {
             running.shutdown().await;
         }
     }
+}
+
+/// Writes `<dir>/host.env` (guest `/mnt/asl/run/display/host.env`), sourced once by
+/// `asl-desktop-session` to inherit host session facts such as the Android time zone.
+fn write_host_env(dir: &std::path::Path) -> Result<(), DisplayError> {
+    let io_err =
+        |what: &str, e: std::io::Error| DisplayError::msg(format!("{what} {}: {e}", dir.display()));
+    std::fs::create_dir_all(dir).map_err(|e| io_err("create", e))?;
+    let content = host_timezone_id().map_or_else(String::new, |tz| format!("ASL_HOST_TZ='{tz}'\n"));
+    let tmp = dir.join(".host.env.tmp");
+    std::fs::write(&tmp, content).map_err(|e| io_err("write host.env in", e))?;
+    std::fs::rename(&tmp, dir.join("host.env")).map_err(|e| io_err("publish host.env in", e))
 }
 
 fn host_timezone_id() -> Option<String> {

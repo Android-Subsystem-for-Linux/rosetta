@@ -47,12 +47,32 @@ Sentry `vinput`（`runtime/core/go/sentry/pkg/sentry/extensions/vinput/`）与�
 
 | 节点 | 设备名 | 类型与坐标契约 |
 | --- | --- | --- |
-| `/dev/input/event0`（`13:64`） | `asl-touchscreen` | 10 点多点触控（`ABS_MT_SLOT`/`TRACKING_ID`/`POSITION_X`/`Y`，`0..65535` 归一化坐标，`INPUT_PROP_DIRECT`，分辨率按宿主真实屏幕毫米动态同步） |
+| `/dev/input/event0`（`13:64`） | `asl-touchscreen` | 10 点多点触控（`ABS_MT_SLOT`/`TOOL_TYPE`/`TRACKING_ID`/`POSITION_X`/`Y`，`0..65535` 归一化坐标，`INPUT_PROP_DIRECT`，分辨率按宿主真实屏幕毫米动态同步；被 Android 取消的触点先改标 `MT_TOOL_PALM` 再抬起，`libinput` 据此上报触摸取消而非一次点击） |
 | `/dev/input/event1`（`13:65`） | `asl-keyboard` | 标准 Linux 键码全键盘（含硬件键盘与远控组合键/修饰键） |
 | `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标 + 高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`，服务触控板模式与硬件外设鼠标） |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`，服务触控指针模式） |
 
 Android 侧基于 `runtime/display/{kotlin,rust}/client`（`DisplayActivity` 内部封装 Jetpack `GameActivity` 4.4.2，`DisplayClient` 与直出 UniFFI `DisplayInputClient` 驱动 `libasl.display.client.so`）直接在 `ALooper` 线程消费 `GameActivityMotionEvent`、`GameActivityKeyEvent` 与 `GameTextInput` 状态：支持 **多点直触（默认）**、**触控板** 与 **触控指针** 三种触控模式、1.0×–4.0× 双指缩放平移（含 1.0× 软键盘避让垂直平移，自动同步反向映射触控与指针坐标）及多指手势，并经 `DisplayControl.openInputChannel()` 返回的 `AF_UNIX SOCK_SEQPACKET` 描述符直接批量投递二进制 `evdev` 帧至宿主 `InputHub`（零热路径 JNI / Binder 往返）；中文与 Emoji 软键盘输入由 `GameTextInput` 回调即时唤醒 `ALooper` 后按 `diff` 转为原子 `IME` 预编辑/原位替换/提交/退格/回车事件（区分硬/软 sentinel 重置避免异步 UI 回调竞态重复）经 `AgentBridge` 送达 `asl-guest-agent`。
+
+## 全面屏：挖孔、系统手势与旋转
+
+**显示表面铺满整个窗口（含挖孔区），但客体从不把系统手势当成自己的输入，也不会把面板放在挖孔或手势条下面。** 几何只由前台客户端的 `DisplayEdgeTracker`（`runtime/display/kotlin/client`）产生一次：它把 `DisplayActivity.windowEdges`（`displayCutout`、`systemGestures`、`mandatorySystemGestures` 三类 insets）与当前 Surface 尺寸配对，再分发给三个消费方。
+
+```mermaid
+flowchart LR
+    Insets["DisplayActivity.windowEdges<br/>+ displaySurface"] --> Tracker["DisplayEdgeTracker<br/>（主线程合帧，尺寸配对后才发布）"]
+    Tracker -- "Surface 边距（避开挖孔）" --> SV["SurfaceView 布局"]
+    Tracker -- "SurfaceEdges（挖孔 + 手势区）" --> Guard["libasl.display.client.so<br/>EdgeGuard"]
+    Tracker -- "updateSafeArea（挖孔 ∪ 强制手势带）" --> Bridge["DisplayTrade → AgentBridge<br/>SafeArea 信号 / GetInitialState"]
+    Bridge --> Zones["asl-guest-agent<br/>overlay 层 layer-shell 独占区"]
+```
+
+| 问题 | 机制 | 行为 |
+| --- | --- | --- |
+| **边缘手势冲突**（手势导航的上滑回桌面、侧滑返回，三键导航沉浸模式下的上下滑出系统栏） | 原生 `EdgeGuard` 在触控分派之前拦截落在 `systemGestures` 区内的首指按下：沿边缘法线向内滑过 8 dp 判定为系统手势并整段丢弃；系统 `ACTION_CANCEL` 直接丢弃；未越过 slop 就抬起、沿边缘方向拖动或静止超过 300 ms 则按原时间戳原样补发 | 客体收不到用户想交给 Android 的手势，边缘点击与长按照常生效（点击在抬起时送达）；区外触点零延迟直通。已转发的触点被系统中途抢走时改标 `MT_TOOL_PALM`，客体收到 `wl_touch.cancel` |
+| **挖孔与手势条遮挡客体内容** | 安全区 = 挖孔安全 insets 与强制手势带逐边取大，以 Surface 像素经 `DisplayControl.updateSafeArea` → `dev.asl.DisplayAgent1.SafeArea` 动态下发；`asl-guest-agent` 在 `overlay` 层为每条边映射透明零输入 `zwlr_layer_surface_v1` 独占区（逻辑尺寸向上取整，IME 独占区只申请超出底边安全区的部分） | wlroots（Phosh/`phoc`、Sway、labwc）与 KWin 先按 `overlay` 层排布独占区，`top` 层的顶栏/底栏与最大化窗口自动落在安全区内；全屏窗口仍铺满 |
+| **客体不支持独占区**（GNOME Shell / Mutter） | 桌面代理在首次往返后上报 `ReportSafeAreaSupport`（GNOME 桥固定为 `false`），宿主聚合为 `DisplayState.safeAreaSupport` | 挖孔模式 `AUTO`（默认）在 `UNSUPPORTED` 时改为 `AVOID`：给 SurfaceView 加挖孔边距，客体分辨率收缩为安全矩形；用户也可在显示设置中固定为「铺满」或「避开」 |
+| **横竖屏切换** | `DisplayEdgeTracker` 在 `Dispatchers.Main` 上合并同一次布局遍历里的 insets 与 `surfaceChanged`，只有 Surface 尺寸等于根视图减去边距时才发布；显示期间窗口 `rotationAnimation = CROSSFADE` | 客体先切模式、再收到新方向的安全区（挖孔从顶边转到左/右边），不会出现新 insets 配旧分辨率的中间态；旋转以淡入淡出代替拉伸旧画面的旋转截图 |
 
 ## 软键盘输入框避让（自动抬升与原生安全区）
 
@@ -83,7 +103,7 @@ Android 侧基于 `runtime/display/{kotlin,rust}/client`（`DisplayActivity` 内
 使用随包提供的统一入口 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动任意原生桌面，脚本自动完成：
 
 1. 启动容器内独立 `dbus-daemon --system`（通过 `/run/asl/system-dbus.conf` 放行非 root 会话调用 `org.freedesktop.login1`）与 `asl-guest-agent --session-broker`（按 `ASL_SESSION_UID` 生成匹配的 `/run/systemd/{seats,sessions,users}`）并等待 `org.freedesktop.login1` 就绪；
-2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主写入的 `/mnt/asl/run/display/safe-insets.env`（物理挖孔安全区与宿主时区 `ASL_HOST_TZ`，未设 `TZ` 时自动导出）：在保留整块物理屏幕分辨率（如 `1080×2400`）直扫的前提下，为 Phosh 注入安全区 CSS 与透明折叠底栏样式，使顶栏自动避让前置挖孔且屏幕底部无黑条；
+2. 导出标准图形/会话变量（`XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 等），并读取宿主在会话打开时写入的 `/mnt/asl/run/display/host.env`（宿主时区 `ASL_HOST_TZ`，未设 `TZ` 时自动导出），为 Phosh 注入透明折叠底栏样式；挖孔与手势带避让属于运行期状态，由 `asl-guest-agent` 按[全面屏](#全面屏挖孔系统手势与旋转)一节动态维护；
 3. 按目标合成器自动配置 KWin `kwinrc`（`InputMethod=.../asl-ime.desktop`）与 `kscreenlockerrc`（禁用自动锁屏）或 GNOME Shell 扩展/IBus 输入源；若设置 `ASL_SESSION_USER`（如 `user`），调整 `XDG_RUNTIME_DIR` 与配置目录属主并通过 `setpriv --reuid --regid --init-groups` 降权后，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop=<kind>` 与桌面合成器。容器声明 `--label dev.asl.allow-suid=true` 时允许非 root 会话内免密使用 `sudo`。
 
 常用启动方式示例（容器需带 `--label dev.asl.display=true`）：

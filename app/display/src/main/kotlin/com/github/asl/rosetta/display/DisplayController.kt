@@ -91,7 +91,6 @@ internal class DisplayController(
             touchVisualState = touchVisualState,
             suppressHud = suppressHud,
             transitionCovering = transitionCovering,
-            onCutoutInsetsChanged = client::updateSafeInsets,
             onImeViewportChanged = client.input::updateImeViewport,
             onImeOcclusionChanged = client::setImeOcclusion,
             actions = actions,
@@ -201,6 +200,9 @@ internal class DisplayController(
         if (prev == null || prev.orientation != next.orientation) {
             applyOrientation(next.orientation)
         }
+        if (prev == null || prev.cutoutMode != next.cutoutMode) {
+            client.cutoutMode = next.cutoutMode
+        }
         if (prev == null || prev.touchMode != next.touchMode) {
             client.input.setTouchMode(next.touchMode)
         }
@@ -303,6 +305,8 @@ internal class DisplayController(
 
         override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) =
             prefs.setOrientation(mode)
+
+        override fun onSelectCutoutMode(mode: DisplayClient.CutoutMode) = prefs.setCutoutMode(mode)
 
         override fun onToggleQuickZoom() = if (client.zoom.value > 1.02f) {
             client.input.resetViewport()

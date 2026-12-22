@@ -119,7 +119,7 @@ flowchart TB
 | `<dir>/input` | `/dev/input/event0..3`（`13:64..67`） | Sentry `vinput` 连接宿主 `InputHub`（触控、键盘、相对鼠标、绝对指点） |
 | `<dataDir>/run/codec/video` | `/dev/video32`（`81:32` 解码）、`/dev/video33`（`81:33` 编码） | Sentry V4L2 M2M 连接共享单例 `CodecTrade`（`dev.asl.codec=true` 或随 `dev.asl.display=true` 自动联动） |
 | `<dataDir>/run/camera/camera` | `/dev/video0..N`（`81:0..N` 摄像头） | Sentry V4L2 Capture 连接共享单例 `CameraTrade`（`dev.asl.camera=true`） |
-| `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/{agent,safe-insets.env}` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（P2P D-Bus `dev.asl.DisplayAgent1`），以及宿主原子写入的挖孔物理安全区与宿主时区（`ASL_HOST_TZ`） |
+| `<dir>/s/`（只读 bind，覆盖预建空挂载点） | `/mnt/asl/run/display/{agent,host.env}` | 客体 `asl-guest-agent` 连接宿主 `AgentBridge`（P2P D-Bus `dev.asl.DisplayAgent1`，含运行期安全区 `SafeArea`），以及会话打开时原子写入的宿主时区（`ASL_HOST_TZ`） |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs`（挂在 `spec.Mounts` 之后） | `/run/udev/{control,data/c*}` | 静态设备数据库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽（`v4l2` 与 `virtgpu` 独立挂载） |
 | APK `assets/features/{display,codec}.erofs`（上游 `fsimpl/erofs` 按能力懒挂） | `/mnt/asl/opt/{graphics,codec}/` | 客体图形运行库、ICD、`bin/asl-guest-agent` 与独立编解码 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/asl_drv_video.so`（后者仅在 `r.codecActive == true` 时挂载） |

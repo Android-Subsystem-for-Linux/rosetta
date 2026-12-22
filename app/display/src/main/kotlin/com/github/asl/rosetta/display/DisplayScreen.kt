@@ -69,7 +69,6 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.display.client.CursorSpan
 import com.github.asl.sys.display.client.DisplayActivity
 import com.github.asl.sys.display.client.ImeViewport
-import com.github.asl.sys.display.client.SafeInsets
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
@@ -121,7 +120,6 @@ internal object DisplayScreen {
         touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
         suppressHud: Boolean,
         transitionCovering: Boolean,
-        onCutoutInsetsChanged: (SafeInsets) -> Unit,
         onImeViewportChanged: (ImeViewport) -> Unit,
         onImeOcclusionChanged: (Float) -> Unit,
         actions: DisplayUiState.Actions,
@@ -139,16 +137,6 @@ internal object DisplayScreen {
                 cutout.getRight(density, layoutDirection),
                 cutout.getBottom(density),
             )
-            LaunchedEffect(cutoutInsets) {
-                onCutoutInsetsChanged(
-                    SafeInsets(
-                        top = cutoutInsets.top,
-                        bottom = cutoutInsets.bottom,
-                        left = cutoutInsets.left,
-                        right = cutoutInsets.right,
-                    ),
-                )
-            }
             val imeBottomPx = WindowInsets.ime.getBottom(density)
             val navInsets = WindowInsets.navigationBars
             val gestureInsets = WindowInsets.mandatorySystemGestures
@@ -189,7 +177,6 @@ internal object DisplayScreen {
                 rootHeight = rootHeight,
                 occludedBottomPx = occludedBottomPx,
                 imeBottomPx = imeBottomPx,
-                cutoutTopPx = cutoutInsets.top,
                 hasCursorRect = ds.imeHasCursorRect,
                 rawCursorTop = ds.imeCursorY,
                 rawCursorBottom = ds.imeCursorY + ds.imeCursorHeight,
@@ -330,7 +317,6 @@ internal object DisplayScreen {
         rootHeight: Int,
         occludedBottomPx: Int,
         imeBottomPx: Int,
-        cutoutTopPx: Int,
         hasCursorRect: Boolean,
         rawCursorTop: Float,
         rawCursorBottom: Float,
@@ -377,7 +363,6 @@ internal object DisplayScreen {
         LaunchedEffect(
             rootHeight,
             occludedBottomPx,
-            cutoutTopPx,
             hasCursorRect,
             imeInsetsReserved,
         ) {
@@ -385,7 +370,6 @@ internal object DisplayScreen {
                 latestOnImeViewportChanged(
                     ImeViewport(
                         occludedBottomPx = occludedBottomPx,
-                        cutoutTopPx = cutoutTopPx,
                         cursor = null,
                         insetsReserved = imeInsetsReserved,
                     ),
@@ -397,7 +381,6 @@ internal object DisplayScreen {
                     latestOnImeViewportChanged(
                         ImeViewport(
                             occludedBottomPx = occludedBottomPx,
-                            cutoutTopPx = cutoutTopPx,
                             cursor = CursorSpan(top = span.x, bottom = span.y),
                             insetsReserved = imeInsetsReserved,
                         ),

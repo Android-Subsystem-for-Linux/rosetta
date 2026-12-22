@@ -28,4 +28,5 @@ data class DisplayState(
     val imeInsetsReserved: Boolean = false,
     val imeContentPurpose: Int = 0,
     val idleInhibited: Boolean = false,
+    val safeAreaSupport: SafeAreaSupport = SafeAreaSupport.UNKNOWN,
 ) : Parcelable

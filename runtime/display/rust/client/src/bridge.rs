@@ -4,10 +4,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::android_runtime::{
-    ActivityCmd, DISPLAY_ACTIVE, EventQueue, MutexUnpoisonExt, RuntimeState, monotonic_ms,
-};
-use crate::types::{DisplayInputEvent, ImeViewport, SafeInsets, TouchMode};
+use crate::android_runtime::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
+use crate::types::{DisplayInputEvent, ImeViewport, SurfaceEdges, TouchMode};
 
 /// Control handle for configuring `libasl.display.client.so` and collecting low-frequency UI events.
 #[derive(uniffi::Object)]
@@ -29,7 +27,6 @@ impl DisplayInputClient {
         let queue = Arc::new(EventQueue::new());
         let state = RuntimeState::global();
         let token = state.claim_session(Arc::clone(&queue));
-        state.post_cmd(ActivityCmd::RefreshInsets);
         Arc::new(Self { token, queue })
     }
 
@@ -42,8 +39,6 @@ impl DisplayInputClient {
                 engine.reset_session_viewport(ui);
             });
             RuntimeState::global().post_cmd(ActivityCmd::HideSoftKeyboard);
-        } else {
-            RuntimeState::global().post_cmd(ActivityCmd::RefreshInsets);
         }
     }
 
@@ -64,6 +59,11 @@ impl DisplayInputClient {
         RuntimeState::global().with_engine(|engine, _, _| {
             engine.set_view_metrics(width, height, density);
         });
+    }
+
+    /// Applies surface-relative cutout and system-gesture zones derived from the Android window.
+    pub fn set_surface_edges(&self, edges: SurfaceEdges) {
+        RuntimeState::global().with_engine(|engine, _, _| engine.set_surface_edges(edges));
     }
 
     pub fn set_touch_mode(&self, mode: TouchMode) {
@@ -186,13 +186,6 @@ impl DisplayInputClient {
         RuntimeState::global().with_engine(|engine, pkts, ui| {
             engine.release_all(now, pkts, ui);
         });
-    }
-
-    pub fn safe_insets(&self) -> SafeInsets {
-        RuntimeState::global()
-            .inner
-            .lock_unpoison()
-            .last_safe_insets
     }
 
     pub fn wait_next_event(&self) -> Option<DisplayInputEvent> {

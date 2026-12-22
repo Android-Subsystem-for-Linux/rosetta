@@ -96,7 +96,7 @@ internal class DisplayConnection(
     private var attachSurfaceJob: Job? = null
     private var surfaceAttachment: SurfaceAttachment? = null
     private var currentScale = initialScale
-    private var lastSafeInsets = SafeInsets(0, 0, 0, 0)
+    private var lastSafeArea = EdgeInsets(top = 0, bottom = 0, left = 0, right = 0)
 
     private val endpoint: DisplayControl?
         get() = (connectionPhase as? ConnectionPhase.Connected)?.endpoint
@@ -206,9 +206,9 @@ internal class DisplayConnection(
         send { it.updateScale(scale) }
     }
 
-    fun updateSafeInsets(insets: SafeInsets) {
-        lastSafeInsets = insets
-        send { it.updateSafeInsets(insets.top, insets.bottom, insets.left, insets.right) }
+    fun updateSafeArea(insets: EdgeInsets) {
+        lastSafeArea = insets
+        send { it.updateSafeArea(insets.top, insets.bottom, insets.left, insets.right) }
     }
 
     fun setViewport(zoom: Float, panX: Float, panY: Float) =
@@ -311,7 +311,7 @@ internal class DisplayConnection(
 
     private suspend fun attachDiscoveredEndpoint(boss: Boss, found: DisplayControl) {
         val binder = BinderRpc.binderOf(found)
-        val insets = lastSafeInsets
+        val insets = lastSafeArea
         var pfd: ParcelFileDescriptor? = null
         var deathHandle: DeathHandle? = null
         var listenerRegistered = false
@@ -334,7 +334,7 @@ internal class DisplayConnection(
                 found.registerListener(listener)
                 listenerRegistered = true
                 pfd = found.openInputChannel()
-                found.updateSafeInsets(
+                found.updateSafeArea(
                     insets.top,
                     insets.bottom,
                     insets.left,

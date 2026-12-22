@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-pub(crate) use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
+use asl_foundation::sync::{CondvarUnpoisonExt, MutexUnpoisonExt};
 use log::{debug, warn};
 use rustix::net::{SendFlags, send};
 
@@ -15,7 +15,7 @@ use super::sys;
 use crate::engine::InputEngine;
 use crate::evdev::{OutboundPacketQueue, QueueEffect, SendOutcome};
 use crate::ime::{ImeEditorConfig, TextInputSnapshot};
-use crate::types::{DisplayInputEvent, PacketSink, SafeInsets, UiEventSink};
+use crate::types::{DisplayInputEvent, PacketSink, UiEventSink};
 
 const MAX_UI_QUEUE: usize = 256;
 
@@ -26,7 +26,6 @@ pub(crate) enum ActivityCmd {
     ShowSoftKeyboard(ImeEditorConfig),
     HideSoftKeyboard,
     SetImeEditorInfo(ImeEditorConfig),
-    RefreshInsets,
 }
 
 pub(crate) struct EventQueue {
@@ -260,7 +259,6 @@ pub(crate) struct RuntimeInner {
     engine: InputEngine,
     channel: InputChannel,
     pub(crate) ui_queue: Option<Arc<EventQueue>>,
-    pub(crate) last_safe_insets: SafeInsets,
 }
 
 pub(crate) struct RuntimeState {
@@ -280,7 +278,6 @@ impl RuntimeState {
                 engine: InputEngine::new(),
                 channel: InputChannel::new(),
                 ui_queue: None,
-                last_safe_insets: SafeInsets::default(),
             }),
             looper: Mutex::new(None),
             session_token: AtomicU64::new(0),
@@ -425,17 +422,6 @@ impl RuntimeState {
         };
         let mut ui_sink = QueueUiSink { queue: ui_queue };
         f(engine, &mut pkt_sink, &mut ui_sink)
-    }
-
-    pub(super) fn update_safe_insets(&self, insets: SafeInsets) {
-        let mut guard = self.inner.lock_unpoison();
-        if guard.last_safe_insets == insets {
-            return;
-        }
-        guard.last_safe_insets = insets;
-        if let Some(queue) = &guard.ui_queue {
-            queue.push(DisplayInputEvent::SafeInsetsChanged { insets });
-        }
     }
 }
 

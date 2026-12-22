@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use asl_dbus_contracts::agent::{
     ClipboardPayload, DisplayAgentProxy, DisplayConfig, GuestMessage, HostEvent, ImeOcclusion,
-    ImeState, ImeUpdate,
+    ImeState, ImeUpdate, SafeArea,
 };
 use futures_core::Stream;
 use tokio::net::UnixStream;
@@ -21,6 +21,7 @@ struct StickyGuestState {
     idle_inhibit: Option<bool>,
     output_manager: Option<bool>,
     ime_insets: Option<bool>,
+    safe_area_support: Option<bool>,
     pending_msg: Option<GuestMessage>,
 }
 
@@ -31,6 +32,7 @@ impl StickyGuestState {
             GuestMessage::IdleInhibit(v) => self.idle_inhibit = Some(*v),
             GuestMessage::OutputManagerState(v) => self.output_manager = Some(*v),
             GuestMessage::ImeInsetsState(v) => self.ime_insets = Some(*v),
+            GuestMessage::SafeAreaSupport(v) => self.safe_area_support = Some(*v),
             GuestMessage::ClipboardChanged(_) | GuestMessage::ManualImeToggle(_) => {}
         }
     }
@@ -47,6 +49,9 @@ impl StickyGuestState {
         }
         if let Some(v) = self.ime_insets {
             proxy.report_ime_insets(v).await?;
+        }
+        if let Some(v) = self.safe_area_support {
+            proxy.report_safe_area_support(v).await?;
         }
         if let Some(msg) = self.pending_msg.take()
             && let Err(err) = dispatch_guest_msg(proxy, msg.clone()).await
@@ -123,7 +128,8 @@ async fn sync_initial_state(
     in_tx: &mpsc::UnboundedSender<HostEvent>,
     sticky: &mut StickyGuestState,
 ) -> zbus::Result<()> {
-    let (has_cfg, width, height, refresh_mhz, scale, ime_occ) = proxy.get_initial_state().await?;
+    let (has_cfg, width, height, refresh_mhz, scale, ime_occ, top, bottom, left, right) =
+        proxy.get_initial_state().await?;
     if has_cfg {
         let _ = in_tx.send(HostEvent::DisplayConfig(DisplayConfig {
             width,
@@ -135,6 +141,12 @@ async fn sync_initial_state(
     // Always sync occlusion (including 0.0) so a keyboard dismissed while disconnected clears guest insets.
     let _ = in_tx.send(HostEvent::ImeOcclusion(ImeOcclusion {
         bottom_fraction: ime_occ as f32,
+    }));
+    let _ = in_tx.send(HostEvent::SafeArea(SafeArea {
+        top,
+        bottom,
+        left,
+        right,
     }));
     sticky.replay(proxy).await
 }
@@ -148,11 +160,12 @@ async fn pump_connection(
     let Ok(proxy) = DisplayAgentProxy::new(&conn).await else {
         return true;
     };
-    let (Ok(mut ime_s), Ok(mut clip_s), Ok(mut cfg_s), Ok(mut occ_s)) = (
+    let (Ok(mut ime_s), Ok(mut clip_s), Ok(mut cfg_s), Ok(mut occ_s), Ok(mut safe_s)) = (
         proxy.receive_ime_update().await,
         proxy.receive_clipboard_set().await,
         proxy.receive_display_config().await,
         proxy.receive_ime_occlusion().await,
+        proxy.receive_safe_area().await,
     ) else {
         return true;
     };
@@ -215,6 +228,17 @@ async fn pump_connection(
                     }));
                 }
             },
+            sig = next_stream_item(&mut safe_s) => {
+                let Some(sig) = sig else { return true };
+                if let Ok(a) = sig.args() {
+                    let _ = in_tx.send(HostEvent::SafeArea(SafeArea {
+                        top: a.top,
+                        bottom: a.bottom,
+                        left: a.left,
+                        right: a.right,
+                    }));
+                }
+            },
         }
     }
 }
@@ -240,5 +264,6 @@ async fn dispatch_guest_msg(proxy: &DisplayAgentProxy<'_>, msg: GuestMessage) ->
         GuestMessage::ManualImeToggle(v) => proxy.toggle_manual_ime(v).await,
         GuestMessage::OutputManagerState(v) => proxy.report_output_manager(v).await,
         GuestMessage::ImeInsetsState(v) => proxy.report_ime_insets(v).await,
+        GuestMessage::SafeAreaSupport(v) => proxy.report_safe_area_support(v).await,
     }
 }

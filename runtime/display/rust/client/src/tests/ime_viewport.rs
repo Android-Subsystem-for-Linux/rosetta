@@ -13,7 +13,6 @@ fn ime_input(
 ) -> ImeViewport {
     ImeViewport {
         occluded_bottom_px,
-        cutout_top_px: 0,
         cursor: has_cursor_rect.then_some(CursorSpan {
             top: cursor_top,
             bottom: cursor_bottom,

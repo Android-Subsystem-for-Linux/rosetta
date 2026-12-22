@@ -61,8 +61,13 @@ const (
 	absMTSlot       = 0x2f
 	absMTPositionX  = 0x35
 	absMTPositionY  = 0x36
+	absMTToolType   = 0x37
 	absMTTrackingID = 0x39
 	absMax          = 0x3f
+
+	// mtToolMax is the kernel's MT_TOOL_MAX; the host retags cancelled contacts as
+	// MT_TOOL_PALM (2) so libinput reports a touch cancel instead of a touch up.
+	mtToolMax = 0x0f
 
 	// evdev ioctl encoding constants.
 	evIocType      = 'E'
@@ -174,13 +179,14 @@ func defaultDeviceSpecs() [NumDevices]deviceSpec {
 			propBit: makeBitmap(31, inputPropDirect),
 			keyBits: makeBitmap(keyMax, btnTouch),
 			relBits: makeBitmap(relMax),
-			absBits: makeBitmap(absMax, absX, absY, absMTSlot, absMTPositionX, absMTPositionY, absMTTrackingID),
+			absBits: makeBitmap(absMax, absX, absY, absMTSlot, absMTPositionX, absMTPositionY, absMTToolType, absMTTrackingID),
 			absAxes: map[uint16]absInfo{
 				absX:            {minimum: 0, maximum: absCoordMax, resolution: resX},
 				absY:            {minimum: 0, maximum: absCoordMax, resolution: resY},
 				absMTSlot:       {minimum: 0, maximum: mtMaxSlots - 1},
 				absMTPositionX:  {minimum: 0, maximum: absCoordMax, resolution: resX},
 				absMTPositionY:  {minimum: 0, maximum: absCoordMax, resolution: resY},
+				absMTToolType:   {minimum: 0, maximum: mtToolMax},
 				absMTTrackingID: {minimum: 0, maximum: 65535},
 			},
 		},

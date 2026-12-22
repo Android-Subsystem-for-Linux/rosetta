@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.github.asl.rosetta.di.ProcessScope
 import com.github.asl.sys.display.DisplayMetrics
+import com.github.asl.sys.display.client.DisplayClient
 import com.github.asl.sys.display.client.TouchMode
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -68,6 +69,7 @@ class DisplayPreferences @Inject constructor(
         val multitouchLongPress: Boolean = false,
         val backKeyAction: BackKeyAction = BackKeyAction.ESC,
         val orientation: OrientationMode = OrientationMode.AUTO,
+        val cutoutMode: DisplayClient.CutoutMode = DisplayClient.CutoutMode.AUTO,
         val orbOnRight: Boolean = true,
         val orbYFraction: Float = DEFAULT_ORB_Y,
         val mousePodXFraction: Float = DEFAULT_MOUSE_POD_X,
@@ -101,6 +103,8 @@ class DisplayPreferences @Inject constructor(
 
     fun setOrientation(value: OrientationMode) = update { it[KEY_ORIENTATION] = value.name }
 
+    fun setCutoutMode(value: DisplayClient.CutoutMode) = update { it[KEY_CUTOUT] = value.name }
+
     fun setOrbPosition(onRight: Boolean, yFraction: Float) = update {
         it[KEY_ORB_RIGHT] = onRight
         it[KEY_ORB_Y] = yFraction.coerceIn(0f, 1f)
@@ -128,6 +132,7 @@ class DisplayPreferences @Inject constructor(
         multitouchLongPress = prefs[KEY_MT_LONG_PRESS] ?: false,
         backKeyAction = prefs.enumOrDefault(KEY_BACK_ACTION, BackKeyAction.ESC),
         orientation = prefs.enumOrDefault(KEY_ORIENTATION, OrientationMode.AUTO),
+        cutoutMode = prefs.enumOrDefault(KEY_CUTOUT, DisplayClient.CutoutMode.AUTO),
         orbOnRight = prefs[KEY_ORB_RIGHT] ?: true,
         orbYFraction = (prefs[KEY_ORB_Y] ?: DEFAULT_ORB_Y).coerceIn(0f, 1f),
         mousePodXFraction = (prefs[KEY_MOUSE_POD_X] ?: DEFAULT_MOUSE_POD_X).coerceIn(0f, 1f),
@@ -157,6 +162,7 @@ class DisplayPreferences @Inject constructor(
         private val KEY_MT_LONG_PRESS = booleanPreferencesKey("display_mt_long_press")
         private val KEY_BACK_ACTION = stringPreferencesKey("display_back_key_action")
         private val KEY_ORIENTATION = stringPreferencesKey("display_orientation")
+        private val KEY_CUTOUT = stringPreferencesKey("display_cutout_mode")
         private val KEY_ORB_RIGHT = booleanPreferencesKey("display_orb_on_right")
         private val KEY_ORB_Y = floatPreferencesKey("display_orb_y_fraction")
         private val KEY_MOUSE_POD_X = floatPreferencesKey("display_mouse_pod_x_fraction")

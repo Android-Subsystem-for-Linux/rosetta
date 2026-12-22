@@ -95,7 +95,8 @@ pub fn run_kwin_im(socket_path: &str) -> Result<()> {
                 Ok(KwinEvent::Host(
                     HostEvent::ClipboardSet(_)
                     | HostEvent::DisplayConfig(_)
-                    | HostEvent::ImeOcclusion(_),
+                    | HostEvent::ImeOcclusion(_)
+                    | HostEvent::SafeArea(_),
                 )) => {}
                 Ok(KwinEvent::Cursor(rect)) => state.update_cursor(rect),
                 Err(mpsc::error::TryRecvError::Empty) => break,

@@ -70,7 +70,7 @@ flowchart LR
 
 `DisplayScreen` 通过 `DisplayController` 与 `runtime/display/{kotlin,rust}/client`（`DisplayActivity`、`DisplayClient` 及直出 UniFFI `DisplayInputClient`）绑定目标容器的 `DisplayTrade`：
 
-- **安全区与时区同步**：将 `DisplayActivity` 显示表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；经 `updateSafeInsets` 将 `WindowInsets.displayCutout` 物理挖孔安全区与宿主时区（`ASL_HOST_TZ`）原子写入 `/mnt/asl/run/display/safe-insets.env`，系统导航栏安全区独立供原生 HUD 避让。
+- **全面屏适配**：将 `DisplayActivity` 显示表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；`DisplayClient` 内部的 `DisplayEdgeTracker` 统一处理挖孔、系统手势区与横竖屏（挖孔模式由显示设置的「挖孔区域」偏好传入），机制见[全面屏：挖孔、系统手势与旋转](../subsystems/display/desktop.md#全面屏挖孔系统手势与旋转)；系统导航栏安全区独立供原生 HUD 避让。
 - **视口、手势与软键盘避让**：`libasl.display.client.so` 在 `ALooper` 线程原生处理多点直触（默认）/ 触控板 / 触控指针切换、`1.0×–4.0×` 双指缩放平移、三指手势（轻点软键盘、上滑 `Super`、下滑 `Super+V`、左右滑 `Alt+Tab`）、`GameTextInput` 中文/Emoji 输入与双向剪贴板同步，经 `SOCK_SEQPACKET` 直发至 `InputHub`。软键盘展开时合并 `WindowInsets.ime` 与辅助键栏高度：一方面经 `setImeOcclusion` 通知支持独占区的客体（如 Phosh），另一方面在客体未自留独占区时将 120 ms 平滑插值的光标矩形经 `DisplayInputClient.updateImeViewport` 交给 Rust 引擎，即使在 `1.0×` 下也自动垂直抬升视口（无光标回退最近 5 s 触控点）。`DisplayClient` 内部同步闭环事件循环、震动反馈与 `FLAG_KEEP_SCREEN_ON`。
 - **悬浮 HUD 分层**：含可拖动贴边、2.5 s 自动半透明收折的悬浮球（`DisplayFloatingHandle`）、单行等宽快捷条（`DisplayQuickBar`）、底部控制面板（`DisplayControlHub` / `DisplayShortcutsSheet` / `DisplaySettingsSheet`）、软键盘顶部扩展按键条（`DisplayExtraKeysBar`）与悬浮虚拟鼠标（`DisplayVirtualMousePod`）。
 

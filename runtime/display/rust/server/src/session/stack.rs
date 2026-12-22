@@ -86,6 +86,12 @@ impl KmsEvents for KmsEventChannel {
             .0
             .send(NativeDisplayEvent::ImeInsetsReserved { reserved });
     }
+
+    fn on_safe_area_support(&self, supported: Option<bool>) {
+        let _ = self
+            .0
+            .send(NativeDisplayEvent::SafeAreaSupport { supported });
+    }
 }
 
 /// Callback invoked by gfxstream when a guest GLES context imports an external AHB dmabuf
@@ -288,7 +294,6 @@ async fn drop_core_blocking(core: DisplayCore) {
 /// Live display session; fields are declared in strict teardown drop order:
 /// `input` -> `agent` -> `kms` -> `presenter` -> `exported_ahbs` -> `kumquat` -> `resolver_guard`.
 pub(super) struct RunningSession {
-    pub(super) socket_dir: PathBuf,
     pub(super) input: RwLock<Option<InputHub>>,
     pub(super) agent: RwLock<Option<Arc<AgentBridge>>>,
     pub(super) kms: RwLock<Option<Arc<KmsServer>>>,
@@ -575,7 +580,6 @@ pub(super) async fn start_display_stack(
     Ok((
         resolved_info,
         RunningSession {
-            socket_dir: dir,
             input: RwLock::new(Some(input)),
             agent: RwLock::new(Some(agent)),
             kms: RwLock::new(Some(kms)),

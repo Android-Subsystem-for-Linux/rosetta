@@ -2,34 +2,23 @@
 //! hardware mouse, hardware keyboard, sticky modifiers, virtual buttons, and `GameTextInput` IME.
 
 mod keyboard;
+mod mouse;
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use crate::edge_guard::{EdgeGuard, EdgeVerdict};
 use crate::evdev::{
-    ABS_X, ABS_Y, BTN_EXTRA, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE, DEV_ABS_MOUSE,
-    DEV_KEYBOARD, DEV_REL_MOUSE, EV_ABS, EV_KEY, EV_REL, EvdevBatch, MAX_EVENTS_PER_PACKET,
-    REL_HWHEEL, REL_HWHEEL_HI_RES, REL_WHEEL, REL_WHEEL_HI_RES, REL_X, REL_Y, WHEEL_HI_RES_STEP,
+    DEV_ABS_MOUSE, DEV_KEYBOARD, DEV_REL_MOUSE, EV_KEY, EvdevBatch, MAX_EVENTS_PER_PACKET,
 };
 use crate::gesture::{MAX_VIEWPORT_ZOOM, Viewport, ZOOM_ACTIVE_EPS};
 use crate::ime::ImeEngine;
 use crate::multitouch::MultitouchEngine;
 use crate::pointer::PointerEngine;
 use crate::types::{
-    BUTTON_BACK, BUTTON_FORWARD, BUTTON_PRIMARY, BUTTON_SECONDARY, BUTTON_TERTIARY,
-    DisplayInputEvent, GestureFeedback, ImeViewport, MOTION_ACTION_BUTTON_PRESS,
-    MOTION_ACTION_BUTTON_RELEASE, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN,
-    MOTION_ACTION_HOVER_ENTER, MOTION_ACTION_HOVER_MOVE, MOTION_ACTION_MOVE, MOTION_ACTION_SCROLL,
-    MOTION_ACTION_UP, MotionSample, PacketSink, PointerMotionEvent, TouchMode, UiEventSink,
+    DisplayInputEvent, EdgeInsets, ImeViewport, MOTION_ACTION_DOWN, MotionSample, PacketSink,
+    SurfaceEdges, TouchMode, UiEventSink,
 };
-
-const MOUSE_BUTTON_MAP: [(i32, u16); 5] = [
-    (BUTTON_PRIMARY, BTN_LEFT),
-    (BUTTON_SECONDARY, BTN_RIGHT),
-    (BUTTON_TERTIARY, BTN_MIDDLE),
-    (BUTTON_BACK, BTN_SIDE),
-    (BUTTON_FORWARD, BTN_EXTRA),
-];
 
 const FALLBACK_TOUCH_MAX_AGE: Duration = Duration::from_secs(5);
 
@@ -37,6 +26,8 @@ pub struct InputEngine {
     touch_mode: TouchMode,
     one_shot_right_click: bool,
     viewport: Viewport,
+    cutout: EdgeInsets,
+    edge_guard: EdgeGuard,
     multitouch: MultitouchEngine,
     pointer: PointerEngine,
     ime: ImeEngine,
@@ -64,6 +55,8 @@ impl InputEngine {
             touch_mode: TouchMode::Multitouch,
             one_shot_right_click: false,
             viewport: Viewport::default(),
+            cutout: EdgeInsets::default(),
+            edge_guard: EdgeGuard::new(),
             multitouch: MultitouchEngine::new(),
             pointer: PointerEngine::new(),
             ime: ImeEngine::new(),
@@ -110,6 +103,7 @@ impl InputEngine {
         if self.touch_mode == mode {
             return;
         }
+        self.edge_guard.reset();
         self.pointer.release_active(now_ms, packets, ui);
         self.multitouch.cancel_all(now_ms, packets, ui);
         self.touch_mode = mode;
@@ -143,6 +137,13 @@ impl InputEngine {
         }
     }
 
+    /// Applies the surface-relative cutout (IME lift top margin) and system-gesture zones
+    /// (edge guard) derived from the current Android window insets.
+    pub fn set_surface_edges(&mut self, edges: SurfaceEdges) {
+        self.cutout = edges.cutout;
+        self.edge_guard.set_zones(edges.gestures);
+    }
+
     pub fn set_viewport_zoom(&mut self, zoom: f32, ui: &mut dyn UiEventSink) {
         let target = zoom.clamp(1.0, MAX_VIEWPORT_ZOOM);
         if target <= ZOOM_ACTIVE_EPS {
@@ -174,7 +175,7 @@ impl InputEngine {
                 )
             })
         }?;
-        Some((last.occluded_bottom_px, last.cutout_top_px, cursor_range))
+        Some((last.occluded_bottom_px, self.cutout.top, cursor_range))
     }
 
     pub fn reset_session_viewport(&mut self, ui: &mut dyn UiEventSink) {
@@ -190,11 +191,12 @@ impl InputEngine {
         // Preserve live cursor IME lift across orientation/surface resets and zoom resets so a
         // rotation race between Compose insets and SurfaceView.surfaceChanged cannot drop the
         // lifted viewport back under the keyboard.
+        let cutout_top = self.cutout.top;
         let preserve_ime = self.last_ime_viewport.and_then(|last| {
             let cursor = last.cursor?;
             (last.occluded_bottom_px > 0 && !last.insets_reserved).then_some((
                 last.occluded_bottom_px,
-                last.cutout_top_px,
+                cutout_top,
                 (cursor.top, cursor.bottom),
             ))
         });
@@ -214,8 +216,7 @@ impl InputEngine {
         self.last_ime_viewport = Some(input);
         if input.occluded_bottom_px <= 0 {
             self.ime_fallback_anchor_y = None;
-            self.viewport
-                .update_ime_pan(0, input.cutout_top_px, None, ui);
+            self.viewport.update_ime_pan(0, self.cutout.top, None, ui);
             return;
         }
         let cursor_range = if input.insets_reserved {
@@ -238,22 +239,19 @@ impl InputEngine {
                 )
             })
         };
-        self.viewport.update_ime_pan(
-            input.occluded_bottom_px,
-            input.cutout_top_px,
-            cursor_range,
-            ui,
-        );
+        self.viewport
+            .update_ime_pan(input.occluded_bottom_px, self.cutout.top, cursor_range, ui);
     }
 
     pub fn next_deadline_ms(&self) -> Option<i64> {
-        match (
+        [
+            self.edge_guard.next_deadline_ms(),
             self.multitouch.next_deadline_ms(),
             self.pointer.next_deadline_ms(),
-        ) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub fn on_timer(
@@ -262,12 +260,34 @@ impl InputEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
+        if let Some(held) = self.edge_guard.on_timer(now_ms) {
+            for sample in &held {
+                self.dispatch_touch(sample.as_sample(), packets, ui);
+            }
+        }
         self.multitouch
             .on_timer(now_ms, &self.viewport, packets, ui);
         self.pointer.on_timer(now_ms, &self.viewport, packets, ui);
     }
 
     pub fn process_touch(
+        &mut self,
+        sample: MotionSample<'_>,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) {
+        match self.edge_guard.filter(sample, &self.viewport) {
+            EdgeVerdict::Forward => self.dispatch_touch(sample, packets, ui),
+            EdgeVerdict::Held => {}
+            EdgeVerdict::Release(held) => {
+                for sample in &held {
+                    self.dispatch_touch(sample.as_sample(), packets, ui);
+                }
+            }
+        }
+    }
+
+    fn dispatch_touch(
         &mut self,
         sample: MotionSample<'_>,
         packets: &mut dyn PacketSink,
@@ -319,148 +339,6 @@ impl InputEngine {
         }
     }
 
-    pub fn process_mouse(&mut self, ev: PointerMotionEvent, packets: &mut dyn PacketSink) {
-        let ts = ev.time_ms;
-        if ev.action == MOTION_ACTION_SCROLL {
-            let v = (ev.vscroll * WHEEL_HI_RES_STEP as f32).round() as i32;
-            let h = (ev.hscroll * WHEEL_HI_RES_STEP as f32).round() as i32;
-            if v != 0 || h != 0 {
-                self.emit_wheel(v, h, ts, packets);
-            }
-            return;
-        }
-
-        let dev_idx = if ev.relative {
-            DEV_REL_MOUSE
-        } else {
-            DEV_ABS_MOUSE
-        };
-        let mut batch = EvdevBatch::new(dev_idx, 10);
-        match ev.action {
-            MOTION_ACTION_MOVE | MOTION_ACTION_HOVER_MOVE | MOTION_ACTION_HOVER_ENTER => {
-                if ev.relative {
-                    let rx = ev.x.round() as i32;
-                    let ry = ev.y.round() as i32;
-                    if rx != 0 {
-                        batch.add(EV_REL, REL_X, rx, ts);
-                    }
-                    if ry != 0 {
-                        batch.add(EV_REL, REL_Y, ry, ts);
-                    }
-                } else {
-                    batch.add(EV_ABS, ABS_X, self.viewport.norm_x(ev.x), ts);
-                    batch.add(EV_ABS, ABS_Y, self.viewport.norm_y(ev.y), ts);
-                }
-            }
-            MOTION_ACTION_DOWN
-            | MOTION_ACTION_UP
-            | MOTION_ACTION_BUTTON_PRESS
-            | MOTION_ACTION_BUTTON_RELEASE
-                if !ev.relative =>
-            {
-                batch.add(EV_ABS, ABS_X, self.viewport.norm_x(ev.x), ts);
-                batch.add(EV_ABS, ABS_Y, self.viewport.norm_y(ev.y), ts);
-            }
-            _ => {}
-        }
-
-        let next_buttons = if ev.action == MOTION_ACTION_CANCEL {
-            0
-        } else {
-            ev.button_state
-        };
-        let prev_buttons = if ev.relative {
-            &mut self.last_rel_mouse_buttons
-        } else {
-            &mut self.last_abs_mouse_buttons
-        };
-        if next_buttons != *prev_buttons {
-            emit_button_delta(&mut batch, *prev_buttons, next_buttons, ts);
-            *prev_buttons = next_buttons;
-        }
-        if !batch.is_empty() {
-            batch.syn(ts);
-            batch.flush(packets);
-        }
-    }
-
-    pub fn send_scroll(
-        &mut self,
-        delta_v_hi_res: i32,
-        delta_h_hi_res: i32,
-        now_ms: i64,
-        packets: &mut dyn PacketSink,
-    ) {
-        if delta_v_hi_res != 0 || delta_h_hi_res != 0 {
-            self.emit_wheel(delta_v_hi_res, delta_h_hi_res, now_ms, packets);
-        }
-    }
-
-    pub fn set_virtual_mouse_button(
-        &mut self,
-        evdev_button: u16,
-        pressed: bool,
-        now_ms: i64,
-        packets: &mut dyn PacketSink,
-        ui: &mut dyn UiEventSink,
-    ) {
-        let mut batch = EvdevBatch::new(DEV_REL_MOUSE, 4);
-        if pressed {
-            if evdev_button == BTN_LEFT && self.pointer.virtual_drag_locked {
-                self.pointer.virtual_drag_locked = false;
-                ui.emit_ui(DisplayInputEvent::DragLockChanged { locked: false });
-            }
-            if self.virtual_buttons.insert(evdev_button) {
-                batch.add(EV_KEY, evdev_button, 1, now_ms).syn(now_ms);
-            }
-        } else if self.virtual_buttons.remove(&evdev_button) {
-            batch.add(EV_KEY, evdev_button, 0, now_ms).syn(now_ms);
-        }
-        batch.flush(packets);
-    }
-
-    pub fn set_drag_lock(
-        &mut self,
-        locked: bool,
-        now_ms: i64,
-        packets: &mut dyn PacketSink,
-        ui: &mut dyn UiEventSink,
-    ) {
-        if self.pointer.virtual_drag_locked == locked {
-            return;
-        }
-        self.pointer.virtual_drag_locked = locked;
-        let mut batch = EvdevBatch::new(DEV_REL_MOUSE, 4);
-        if locked {
-            if self.virtual_buttons.insert(BTN_LEFT) {
-                batch.add(EV_KEY, BTN_LEFT, 1, now_ms).syn(now_ms);
-            }
-            ui.emit_ui(DisplayInputEvent::GestureFeedback {
-                feedback: GestureFeedback::DragLockOn,
-            });
-        } else {
-            if self.virtual_buttons.remove(&BTN_LEFT) {
-                batch.add(EV_KEY, BTN_LEFT, 0, now_ms).syn(now_ms);
-            }
-            ui.emit_ui(DisplayInputEvent::GestureFeedback {
-                feedback: GestureFeedback::DragLockOff,
-            });
-        }
-        ui.emit_ui(DisplayInputEvent::DragLockChanged { locked });
-        batch.flush(packets);
-    }
-
-    pub fn toggle_drag_lock(
-        &mut self,
-        now_ms: i64,
-        packets: &mut dyn PacketSink,
-        ui: &mut dyn UiEventSink,
-    ) -> bool {
-        let next = !self.pointer.virtual_drag_locked;
-        self.set_drag_lock(next, now_ms, packets, ui);
-        next
-    }
-
     pub fn release_all(
         &mut self,
         now_ms: i64,
@@ -493,7 +371,7 @@ impl InputEngine {
 
         let mut rel = EvdevBatch::new(DEV_REL_MOUSE, 8);
         if self.last_rel_mouse_buttons != 0 {
-            emit_button_delta(&mut rel, self.last_rel_mouse_buttons, 0, now_ms);
+            mouse::emit_button_delta(&mut rel, self.last_rel_mouse_buttons, 0, now_ms);
             self.last_rel_mouse_buttons = 0;
         }
         for &btn in &self.virtual_buttons {
@@ -515,7 +393,7 @@ impl InputEngine {
 
         if self.last_abs_mouse_buttons != 0 {
             let mut abs = EvdevBatch::new(DEV_ABS_MOUSE, 8);
-            emit_button_delta(&mut abs, self.last_abs_mouse_buttons, 0, now_ms);
+            mouse::emit_button_delta(&mut abs, self.last_abs_mouse_buttons, 0, now_ms);
             self.last_abs_mouse_buttons = 0;
             if !abs.is_empty() {
                 abs.syn(now_ms);
@@ -527,46 +405,11 @@ impl InputEngine {
             self.one_shot_right_click = false;
             ui.emit_ui(DisplayInputEvent::OneShotRightClickChanged { armed: false });
         }
+        self.edge_guard.reset();
         self.pointer.release_active(now_ms, packets, ui);
         self.multitouch.cancel_all(now_ms, packets, ui);
         self.clear_ime_preedit(packets);
         self.wheel_rem_v = 0;
         self.wheel_rem_h = 0;
-    }
-
-    fn emit_wheel(&mut self, delta_v: i32, delta_h: i32, ts: i64, packets: &mut dyn PacketSink) {
-        let mut batch = EvdevBatch::new(DEV_REL_MOUSE, 6);
-        if delta_v != 0 {
-            batch.add(EV_REL, REL_WHEEL_HI_RES, delta_v, ts);
-            self.wheel_rem_v += delta_v;
-            let ticks = self.wheel_rem_v / WHEEL_HI_RES_STEP;
-            if ticks != 0 {
-                self.wheel_rem_v -= ticks * WHEEL_HI_RES_STEP;
-                batch.add(EV_REL, REL_WHEEL, ticks, ts);
-            }
-        }
-        if delta_h != 0 {
-            batch.add(EV_REL, REL_HWHEEL_HI_RES, delta_h, ts);
-            self.wheel_rem_h += delta_h;
-            let ticks = self.wheel_rem_h / WHEEL_HI_RES_STEP;
-            if ticks != 0 {
-                self.wheel_rem_h -= ticks * WHEEL_HI_RES_STEP;
-                batch.add(EV_REL, REL_HWHEEL, ticks, ts);
-            }
-        }
-        if !batch.is_empty() {
-            batch.syn(ts);
-            batch.flush(packets);
-        }
-    }
-}
-
-fn emit_button_delta(batch: &mut EvdevBatch, prev: i32, next: i32, ts: i64) {
-    for &(mask, btn) in &MOUSE_BUTTON_MAP {
-        let was = (prev & mask) != 0;
-        let now = (next & mask) != 0;
-        if was != now {
-            batch.add(EV_KEY, btn, i32::from(now), ts);
-        }
     }
 }

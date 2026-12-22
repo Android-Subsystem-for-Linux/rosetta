@@ -4,6 +4,8 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
 import android.widget.FrameLayout
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +26,15 @@ import kotlinx.coroutines.flow.asStateFlow
 open class DisplayActivity : GameActivity() {
     data class DisplaySurface(val surface: Surface, val width: Int, val height: Int)
 
+    /** Window insets that constrain the display surface, in window pixels. */
+    data class WindowEdges(
+        val cutout: Insets,
+        val systemGestures: Insets,
+        val mandatoryGestures: Insets,
+    )
+
     private val _displaySurface = MutableStateFlow<DisplaySurface?>(null)
+    private val _windowEdges = MutableStateFlow<WindowEdges?>(null)
     private val destroyListeners = CopyOnWriteArrayList<() -> Unit>()
     private val focusListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
@@ -34,6 +44,23 @@ open class DisplayActivity : GameActivity() {
 
     /** Live display surface slot, or `null` when detached/destroyed. */
     val displaySurface: StateFlow<DisplaySurface?> = _displaySurface.asStateFlow()
+
+    /** Latest window insets relevant to the display surface, or `null` before the first dispatch. */
+    val windowEdges: StateFlow<WindowEdges?> = _windowEdges.asStateFlow()
+
+    /**
+     * Margins between the window and the display surface. Touches inside the margins never reach
+     * the surface, and the surface (and therefore the guest output) shrinks by the margin sizes.
+     */
+    var displaySurfaceMargins: Insets = Insets.NONE
+        set(value) {
+            if (field == value) return
+            field = value
+            val surface = mSurfaceView ?: return
+            val params = surface.layoutParams as FrameLayout.LayoutParams
+            params.setMargins(value.left, value.top, value.right, value.bottom)
+            surface.layoutParams = params
+        }
 
     /**
      * Toggles visibility and focusability of the underlying display surface so touch and key
@@ -80,6 +107,16 @@ open class DisplayActivity : GameActivity() {
 
     override fun onSetUpWindow() {
         // Preserve full 32-bit RGBA_8888 window fidelity instead of GameActivity's RGB_565 default.
+    }
+
+    override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
+        val result = super.onApplyWindowInsets(v, insets)
+        _windowEdges.value = WindowEdges(
+            cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout()),
+            systemGestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures()),
+            mandatoryGestures = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()),
+        )
+        return result
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {

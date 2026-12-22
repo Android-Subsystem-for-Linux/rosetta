@@ -78,12 +78,11 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
-SAFE_INSETS_ENV="/mnt/asl/run/display/safe-insets.env"
-ASL_DISPLAY_SAFE_TOP_PX=0
+HOST_ENV="/mnt/asl/run/display/host.env"
 ASL_HOST_TZ=""
-if [ -r "${SAFE_INSETS_ENV}" ]; then
+if [ -r "${HOST_ENV}" ]; then
     # shellcheck disable=SC1090
-    . "${SAFE_INSETS_ENV}" 2>/dev/null || true
+    . "${HOST_ENV}" 2>/dev/null || true
 fi
 if [ -z "${TZ:-}" ] && [ -n "${ASL_HOST_TZ:-}" ]; then
     export TZ="${ASL_HOST_TZ}"
@@ -232,7 +231,9 @@ while [ ! -f /run/asl/login1.ready ]; do
     sleep 0.05 2>/dev/null || sleep 1
 done
 
-# 3. Desktop-specific bootstrap: Plasma Mobile OSK/lockscreen wiring & Phosh safe-area layout.
+# 3. Desktop-specific bootstrap: Plasma Mobile OSK/lockscreen wiring & Phosh shell styling.
+# Cutout and gesture-bar avoidance is runtime state: asl-guest-agent reserves the host safe area
+# with layer-shell exclusive zones and follows rotation, so nothing here depends on it.
 SESSION_CFG_DIR="${XDG_CONFIG_HOME:-${SESSION_HOME}/.config}"
 if [ "${DESKTOP_KIND}" = "plasma" ]; then
     mkdir -p "${SESSION_CFG_DIR}" /run/asl/xdg-config
@@ -251,28 +252,18 @@ if [ "${DESKTOP_KIND}" = "plasma" ]; then
         chown -R "${SESSION_UID}:${SESSION_GID}" "${SESSION_CFG_DIR}" 2>/dev/null || true
     fi
 elif [ "${DESKTOP_KIND}" = "phosh" ]; then
-    if [ "${ASL_DISPLAY_SAFE_TOP_PX:-0}" -gt 0 ] 2>/dev/null; then
-        # Enable PhoshLayoutManager cutout/corner avoidance on the virtual DRM connector so the
-        # clock shifts clear of punch-hole cutouts and indicators clear rounded display corners.
-        case ",${PHOSH_DEBUG:-}," in
-            *,fake-builtin,*) ;;
-            ,,) export PHOSH_DEBUG="fake-builtin" ;;
-            *) export PHOSH_DEBUG="${PHOSH_DEBUG},fake-builtin" ;;
-        esac
-        export GMOBILE_DT_COMPATIBLES="${GMOBILE_DT_COMPATIBLES:-xiaomi,joyeuse}"
-    fi
     GTK3_CSS_DIR="${SESSION_CFG_DIR}/gtk-3.0"
     GTK3_CSS="${GTK3_CSS_DIR}/gtk.css"
     mkdir -p "${GTK3_CSS_DIR}"
     if [ -f "${GTK3_CSS}" ]; then
         awk '
-            /\/\* asl-safe-insets-begin \*\// { skip=1; next }
-            /\/\* asl-safe-insets-end \*\// { skip=0; next }
+            /\/\* asl-shell-tweaks-begin \*\// { skip=1; next }
+            /\/\* asl-shell-tweaks-end \*\// { skip=0; next }
             !skip { print }
         ' "${GTK3_CSS}" > "${GTK3_CSS}.tmp" && mv "${GTK3_CSS}.tmp" "${GTK3_CSS}"
     fi
     cat >> "${GTK3_CSS}" << 'EOF'
-/* asl-safe-insets-begin */
+/* asl-shell-tweaks-begin */
 phosh-home,
 phosh-home.p-solid,
 phosh-home .phosh-home-bar,
@@ -298,7 +289,7 @@ phosh-batteryinfo * {
 }
 EOF
     fi
-    printf '/* asl-safe-insets-end */\n' >> "${GTK3_CSS}"
+    printf '/* asl-shell-tweaks-end */\n' >> "${GTK3_CSS}"
     if [ -n "${SESSION_USER}" ]; then
         chown -R "${SESSION_UID}:${SESSION_GID}" "${SESSION_CFG_DIR}" 2>/dev/null || true
     fi

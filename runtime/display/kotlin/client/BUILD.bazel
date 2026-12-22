@@ -34,6 +34,7 @@ kt_android_module(
         "//runtime/display/kotlin/server",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_appcompat_appcompat",
+        "@android_maven//:androidx_core_core",
         "@android_maven//:androidx_games_games_activity",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",

@@ -33,7 +33,12 @@ pub const ABS_Y: u16 = 0x01;
 pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
+pub const ABS_MT_TOOL_TYPE: u16 = 0x37;
 pub const ABS_MT_TRACKING_ID: u16 = 0x39;
+
+pub const MT_TOOL_FINGER: i32 = 0;
+/// Retagging a live contact as a palm makes `libinput` emit a touch cancel instead of a touch up.
+pub const MT_TOOL_PALM: i32 = 2;
 
 pub const BTN_LEFT: u16 = 0x110;
 pub const BTN_RIGHT: u16 = 0x111;

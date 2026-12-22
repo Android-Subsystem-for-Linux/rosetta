@@ -89,6 +89,9 @@
     <string name="display_orientation_label">Orientation</string>
     <string name="display_orient_land">Landscape</string>
     <string name="display_orient_port">Portrait</string>
+    <string name="display_cutout_label">Camera cutout</string>
+    <string name="display_cutout_extend">Fill screen</string>
+    <string name="display_cutout_avoid">Keep clear</string>
     <string name="display_gesture_move_k">1-finger slide</string>
     <string name="display_gesture_move_v">Move cursor (Trackpad)</string>
     <string name="display_gesture_left_k">1-finger tap</string>

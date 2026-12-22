@@ -27,13 +27,23 @@ pub enum TouchVisual {
     LongPressCancel,
 }
 
+/// Per-edge pixel distances measured inward from the display surface bounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "android-client-runtime", derive(uniffi::Record))]
-pub struct SafeInsets {
+pub struct EdgeInsets {
     pub top: i32,
     pub bottom: i32,
     pub left: i32,
     pub right: i32,
+}
+
+/// Android window geometry projected onto the display surface: display-cutout safe insets and
+/// system-gesture zones (edge swipes the system may claim), both in surface pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "android-client-runtime", derive(uniffi::Record))]
+pub struct SurfaceEdges {
+    pub cutout: EdgeInsets,
+    pub gestures: EdgeInsets,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +57,6 @@ pub struct CursorSpan {
 #[cfg_attr(feature = "android-client-runtime", derive(uniffi::Record))]
 pub struct ImeViewport {
     pub occluded_bottom_px: i32,
-    pub cutout_top_px: i32,
     pub cursor: Option<CursorSpan>,
     pub insets_reserved: bool,
 }
@@ -62,7 +71,6 @@ pub enum DisplayInputEvent {
     DragLockChanged { locked: bool },
     StickyModifiersChanged { codes: Vec<i32> },
     OneShotRightClickChanged { armed: bool },
-    SafeInsetsChanged { insets: SafeInsets },
     SoftKeyboardVisibilityChanged { visible: bool },
 }
 

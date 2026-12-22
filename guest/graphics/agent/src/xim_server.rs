@@ -576,7 +576,8 @@ fn serve_x11_display(
                 Ok(
                     HostEvent::ClipboardSet(_)
                     | HostEvent::DisplayConfig(_)
-                    | HostEvent::ImeOcclusion(_),
+                    | HostEvent::ImeOcclusion(_)
+                    | HostEvent::SafeArea(_),
                 ) => {}
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),

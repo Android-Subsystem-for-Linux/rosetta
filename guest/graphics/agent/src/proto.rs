@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 pub use asl_dbus_contracts::agent::{
     ClipboardPayload, DEFAULT_AGENT_SOCKET, DisplayConfig, GuestMessage, HostEvent, ImeState,
-    ImeUpdate,
+    ImeUpdate, SafeArea,
 };
 #[cfg(target_os = "linux")]
 use tokio::sync::mpsc;
