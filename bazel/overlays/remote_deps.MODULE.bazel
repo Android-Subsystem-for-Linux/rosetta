@@ -297,6 +297,16 @@ remote_deps.file(
     downloaded_file_path = "LICENSE",
     url = "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.32.0/LICENSE",
 )
+remote_deps.file(
+    name = "onnxruntime_android_qnn_aar",
+    downloaded_file_path = "onnxruntime-android-qnn-2.9.0.aar",
+    url = "https://repo1.maven.org/maven2/com/qualcomm/qti/onnxruntime-android-qnn/2.9.0/onnxruntime-android-qnn-2.9.0.aar",
+)
+remote_deps.file(
+    name = "qnn_runtime_aar",
+    downloaded_file_path = "qnn-runtime-2.53.0.aar",
+    url = "https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/2.53.0/qnn-runtime-2.53.0.aar",
+)
 
 _ONNX_MODELS_BASE = "https://media.githubusercontent.com/media/onnx/models/c5cae0f1942c8d7727372c7b1f6b485aa39e4421/validated/vision/classification/mobilenet/model"
 
@@ -356,6 +366,7 @@ use_repo(
     "mozilla_cacerts",
     "oboe",
     "onnxruntime_android_aar",
+    "onnxruntime_android_qnn_aar",
     "onnxruntime_license",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",
@@ -363,6 +374,7 @@ use_repo(
     "protoc_gen_grpc_java_osx_x86_64",
     "protoc_gen_grpc_java_windows_x86_64",
     "pulseaudio",
+    "qnn_runtime_aar",
     "speexdsp",
     "test_mobilenetv2_fp32",
     "test_mobilenetv2_int8",

@@ -167,6 +167,39 @@ FEATURE_SPLITS = [
         ],
     },
     {
+        "name": "inference_qnn",
+        "title_resource": "@string/feature_inference_qnn_title",
+        "include_in_monolithic": False,
+        "feature_deps": ["//runtime/inference/kotlin/qnn"],
+        "native_libs": {
+            "//bindings/qnn:libonnxruntime_providers_qnn_so": "arm64-v8a/libonnxruntime_providers_qnn.so",
+            "//bindings/qnn:libqnn_htp_prepare_so": "arm64-v8a/libQnnHtpPrepare.so",
+            "//bindings/qnn:libqnn_htp_so": "arm64-v8a/libQnnHtp.so",
+            "//bindings/qnn:libqnn_htp_v68_stub_so": "arm64-v8a/libQnnHtpV68Stub.so",
+            "//bindings/qnn:libqnn_htp_v69_stub_so": "arm64-v8a/libQnnHtpV69Stub.so",
+            "//bindings/qnn:libqnn_htp_v73_stub_so": "arm64-v8a/libQnnHtpV73Stub.so",
+            "//bindings/qnn:libqnn_htp_v75_stub_so": "arm64-v8a/libQnnHtpV75Stub.so",
+            "//bindings/qnn:libqnn_htp_v79_stub_so": "arm64-v8a/libQnnHtpV79Stub.so",
+            "//bindings/qnn:libqnn_htp_v81_stub_so": "arm64-v8a/libQnnHtpV81Stub.so",
+            "//bindings/qnn:libqnn_htp_v85_stub_so": "arm64-v8a/libQnnHtpV85Stub.so",
+            "//bindings/qnn:libqnn_system_so": "arm64-v8a/libQnnSystem.so",
+        },
+        "stored_asset_files": {
+            "//bindings/qnn:skel_tar_zst": "inference/qnn/skel.tar.zst",
+        },
+        "compressed_asset_files": {
+            "//bindings/qnn:qnn_license_pdf": "licenses/inference/qnn/LICENSE.pdf",
+            "//bindings/qnn:qnn_notice_txt": "licenses/inference/qnn/NOTICE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/inference_qnn/com.github.asl.sys.inference.backend.InferenceBackendProvider",
+            "assets/inference/qnn/skel.tar.zst",
+            "assets/licenses/inference/qnn/LICENSE.pdf",
+            "assets/licenses/inference/qnn/NOTICE.txt",
+        ],
+    },
+    {
         "name": "tpm",
         "title_resource": "@string/feature_tpm_title",
         "feature_deps": ["//runtime/tpm/kotlin"],
@@ -216,6 +249,7 @@ def _build_split_aggregates():
         "lib/arm64-v8a/libimage_processing_util_jni.so",
         "lib/arm64-v8a/libsurface_util_jni.so",
     ]
+    forbidden_monolithic_entries = []
     aab_feature_required_entries = []
     for split in FEATURE_SPLITS:
         if split.get("include_in_monolithic", True):
@@ -223,8 +257,17 @@ def _build_split_aggregates():
             all_stored_asset_files.update(split["stored_asset_files"])
             all_compressed_asset_files.update(split["compressed_asset_files"])
             all_stored_asset_dirs.update(split["stored_asset_dirs"])
+        else:
+            for path in split["native_libs"].values():
+                forbidden_monolithic_entries.append("lib/" + path)
+            for path in split["stored_asset_files"].values():
+                forbidden_monolithic_entries.append("assets/" + path.lstrip("/"))
+            for path in split["compressed_asset_files"].values():
+                forbidden_monolithic_entries.append("assets/" + path.lstrip("/"))
         for path in split["native_libs"].values():
             forbidden_base_entries.append("lib/" + path)
+        for path in split["stored_asset_files"].values():
+            forbidden_base_entries.append("assets/" + path.lstrip("/"))
         for entry in split["required_entries"]:
             aab_feature_required_entries.append("%s/%s" % (split["name"], entry))
     return struct(
@@ -233,6 +276,7 @@ def _build_split_aggregates():
         all_compressed_asset_files = all_compressed_asset_files,
         all_stored_asset_dirs = all_stored_asset_dirs,
         forbidden_base_entries = forbidden_base_entries,
+        forbidden_monolithic_entries = forbidden_monolithic_entries,
         aab_feature_required_entries = aab_feature_required_entries,
     )
 

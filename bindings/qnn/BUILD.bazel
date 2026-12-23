@@ -1,0 +1,179 @@
+load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:vendor_stub.bzl", "vendor_native_stub")
+load("//bazel/rules:zstd_tar.bzl", "zstd_tar")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_HTP_ARCHS = [
+    "68",
+    "69",
+    "73",
+    "75",
+    "79",
+    "81",
+    "85",
+]
+
+_QNN_RUNTIME_ARM64_LIBS = [
+    "libQnnHtp.so",
+    "libQnnHtpPrepare.so",
+    "libQnnSystem.so",
+] + [
+    "libQnnHtpV%sStub.so" % arch
+    for arch in _HTP_ARCHS
+]
+
+_QNN_SKEL_LIBS = [
+    "libQnnHtpV%sSkel.so" % arch
+    for arch in _HTP_ARCHS
+]
+
+# Public vendor-partition FastRPC symbols provided on Qualcomm devices via
+# `<uses-native-library android:name="libcdsprpc.so" android:required="false"/>`.
+# Used strictly for android_elf_audit closure checks (never packaged into any APK).
+_CDSPRPC_SYMBOLS = [
+    "dspqueue_close",
+    "dspqueue_create",
+    "dspqueue_export",
+    "dspqueue_read",
+    "dspqueue_read_noblock",
+    "dspqueue_request",
+    "dspqueue_write",
+    "dspqueue_write_noblock",
+    "fastrpc_mmap",
+    "fastrpc_munmap",
+    "remote_handle64_close",
+    "remote_handle64_invoke",
+    "remote_handle64_open",
+    "remote_register_dma_handle",
+    "remote_session_control",
+    "rpcmem_alloc",
+    "rpcmem_free",
+    "rpcmem_to_fd",
+]
+
+vendor_native_stub(
+    name = "libcdsprpc_stub_so",
+    soname = "libcdsprpc.so",
+    symbols = _CDSPRPC_SYMBOLS,
+    visibility = ["//visibility:private"],
+)
+
+aar_jni_libs(
+    name = "ort_qnn_jni",
+    aar = "@onnxruntime_android_qnn_aar//file",
+    abi = "arm64-v8a",
+    libs = ["libonnxruntime_providers_qnn.so"],
+)
+
+# Upstream `libonnxruntime_providers_qnn.so` is a dlopen-only ORT plugin EP shipped without
+# `DT_SONAME`; omit `out` so `android_elf_audit` keeps the extracted filename and skips only the
+# SONAME check while still enforcing 16 KB alignment, no static TLS, API 29 symbol closure, and
+# required EP factory exports.
+android_elf_audit(
+    name = "libonnxruntime_providers_qnn_so",
+    elf = ":ort_qnn_jni",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    required_exports = [
+        "CreateEpFactories",
+        "ReleaseEpFactory",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+aar_jni_libs(
+    name = "qnn_runtime_jni",
+    aar = "@qnn_runtime_aar//file",
+    abi = "arm64-v8a",
+    extra_files = {
+        "LICENSE.pdf": "LICENSE.pdf",
+        "NOTICE.txt": "NOTICE.txt",
+    },
+    libs = _QNN_RUNTIME_ARM64_LIBS + _QNN_SKEL_LIBS,
+)
+
+filegroup(
+    name = "qnn_license_pdf",
+    srcs = [":qnn_runtime_jni"],
+    output_group = "LICENSE.pdf",
+)
+
+filegroup(
+    name = "qnn_notice_txt",
+    srcs = [":qnn_runtime_jni"],
+    output_group = "NOTICE.txt",
+)
+
+[
+    filegroup(
+        name = "raw_%s" % lib.removesuffix(".so").lower(),
+        srcs = [":qnn_runtime_jni"],
+        output_group = lib,
+    )
+    for lib in _QNN_RUNTIME_ARM64_LIBS + _QNN_SKEL_LIBS
+]
+
+android_elf_audit(
+    name = "libqnn_system_so",
+    out = "libQnnSystem.so",
+    elf = ":raw_libqnnsystem",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libqnn_htp_prepare_so",
+    out = "libQnnHtpPrepare.so",
+    elf = ":raw_libqnnhtpprepare",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libqnn_htp_so",
+    out = "libQnnHtp.so",
+    elf = ":raw_libqnnhtp",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+[
+    android_elf_audit(
+        name = "libqnn_htp_v%s_stub_so" % arch,
+        out = "libQnnHtpV%sStub.so" % arch,
+        elf = ":raw_libqnnhtpv%sstub" % arch,
+        extra_providers = [
+            ":libcdsprpc_stub_so",
+            "//bazel/toolchains/ndk:libc++_shared_so",
+        ],
+        target_compatible_with = _ANDROID_ARM64,
+    )
+    for arch in _HTP_ARCHS
+]
+
+# Solid POSIX ustar archive of the 7 Hexagon ELF32 Skel libraries (127.72 MiB raw -> 16.90 MiB
+# with -19 --long=25 / 32 MiB cross-arch sliding window), packaged ZIP_STORED in split_inference_qnn.
+zstd_tar(
+    name = "skel_tar_zst",
+    out = "skel.tar.zst",
+    files = {
+        ":raw_libqnnhtpv%sskel" % arch: "libQnnHtpV%sSkel.so" % arch
+        for arch in _HTP_ARCHS
+    },
+    level = 19,
+    long_log = 25,
+)

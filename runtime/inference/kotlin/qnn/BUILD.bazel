@@ -1,0 +1,56 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(
+    ["src/main/AndroidManifest.xml"],
+    visibility = ["//app:__pkg__"],
+)
+
+kt_android_module(
+    name = "qnn",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.sys.inference.qnn",
+    enable_hilt = False,
+    ksp_plugins = [
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
+    ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = "src/main/AndroidManifest.xml",
+    deps = [
+        "//framework/foundation/kotlin",
+        "//runtime/inference/kotlin/api:backend_api",
+        "@android_maven//:com_google_auto_service_auto_service_annotations",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":qnn"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "qnn_backend_provider_test",
+    test_class = "com.github.asl.sys.inference.qnn.QnnBackendProviderTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
+)

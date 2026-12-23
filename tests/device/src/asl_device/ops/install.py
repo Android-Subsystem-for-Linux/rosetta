@@ -20,6 +20,7 @@ SPLIT_FEATURES: tuple[str, ...] = (
     "bluetooth",
     "tpm",
     "inference",
+    "inference_qnn",
     "devtools",
 )
 

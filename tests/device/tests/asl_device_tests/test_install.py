@@ -21,13 +21,15 @@ def test_parse_install_features() -> None:
     assert parse_install_features("  none ") == []
     assert parse_install_features("all") == list(SPLIT_FEATURES)
     assert "inference" in SPLIT_FEATURES
+    assert "inference_qnn" in SPLIT_FEATURES
     assert parse_install_features("display, audio , display") == ["display", "audio"]
     assert resolve_install_targets(
-        release=False, with_test=False, splits=True, features="inference,devtools"
+        release=False, with_test=False, splits=True, features="inference,inference_qnn,devtools"
     ) == (
         [
             "//app:rosetta_debug_base",
             "//app:rosetta_debug_split_inference",
+            "//app:rosetta_debug_split_inference_qnn",
             "//app:rosetta_debug_split_devtools",
         ],
         None,

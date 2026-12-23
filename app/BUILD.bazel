@@ -77,6 +77,25 @@ android_library(
     ],
 )
 
+# Pure manifest-only vendor <uses-native-library android:required="false"/> aggregation so
+# optional hardware accelerator splits (Qualcomm QNN, future MediaTek NeuroPilot, etc.) can open
+# public vendor-partition libraries in Android's linker namespace without pulling proprietary code
+# into base or monolithic APKs.
+android_library(
+    name = "qnn_native_libs_manifest",
+    custom_package = "com.github.asl.rosetta.feature_native_libs.qnn",
+    exports_manifest = 1,
+    manifest = "//runtime/inference/kotlin/qnn:src/main/AndroidManifest.xml",
+)
+
+android_library(
+    name = "feature_native_libs",
+    custom_package = "com.github.asl.rosetta.feature_native_libs",
+    exports = [
+        ":qnn_native_libs_manifest",
+    ],
+)
+
 _FEATURE_RUNTIME_DEPS = [
     "//runtime/audio/kotlin",
     "//runtime/bluetooth/kotlin",
@@ -117,6 +136,7 @@ _MANIFEST_VALUES = {
 
 _APP_BASE_PACK_DEPS = [
     ":boss_fgs_manifest",
+    ":feature_native_libs",
     ":feature_permissions",
     "//app/base:app_base_pack_lib",
 ]
@@ -262,7 +282,7 @@ _APK_VARIANTS = [
     for v in _APK_VARIANTS
 ]
 
-# --- 8 Dynamic Feature Split APKs & 9-Module AABs (debug + release) ---
+# --- 9 Dynamic Feature Split APKs & 10-Module AABs (debug + release) ---
 
 [
     filegroup(
@@ -493,6 +513,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
         apk = ":rosetta_%s" % mode,
         fgs_manifests = [":boss_fgs_manifest_info"],
         forbidden_asset_prefixes = ["mnt/"],
+        forbidden_entries = SPLIT_AGGREGATES.forbidden_monolithic_entries,
         min_process_prefix_counts = {":employee": "512"},
         required_nonempty_entries = _FAT_REQUIRED_ENTRIES,
     )
