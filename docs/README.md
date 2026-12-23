@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形、音视频、摄像头、蓝牙与虚拟 TPM 2.0，无需 root 或硬件虚拟化。文档按**六层阅读路径**组织（共 **55 篇**正式文档），其中核心子系统层按**四个架构层次、十个内聚域**自底向上排布；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
+Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64` 与 `x86_64` Linux 程序、容器、桌面图形、音视频、摄像头、蓝牙、虚拟 TPM 2.0 与 KServe v2 加速推理，无需 root 或硬件虚拟化。文档按**六层阅读路径**组织（共 **56 篇**正式文档），其中核心子系统层按**四个架构层次、十一个内聚域**自底向上排布；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ## 按目标快速导航
 
@@ -8,18 +8,18 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 |---|---|
 | 第一次在手机上跑容器、桌面或硬件扩展 | [运行指南](guide/running.md) → [容器能力开关](guide/running.md#容器能力开关devasl-标签) → [常见问题](guide/troubleshooting.md) |
 | 判断自己的 Linux 软件能否运行 | [已知限制](architecture/overview.md#已知限制) → [内核能力](subsystems/kernel/capabilities.md) → [x64 兼容层](subsystems/execution/x64-compat.md) → [验收结果](results/acceptance.md) |
-| 快速看懂全局架构、9 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
+| 快速看懂全局架构、10 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
 | 了解图形、桌面、音频、网络与指令执行开销 | [图形与桌面性能](results/graphics-and-desktop.md) · [音频性能](results/audio.md) · [网络性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
-| 了解图形显示、硬编解码、摄像头、蓝牙与 vTPM 设计 | [显示架构](subsystems/display/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [虚拟 TPM](subsystems/devices/tpm.md) |
+| 了解图形显示、硬编解码、摄像头、蓝牙、vTPM 与推理设计 | [显示架构](subsystems/display/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [虚拟 TPM](subsystems/devices/tpm.md) · [加速推理](subsystems/inference/overview.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
-| 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems31-篇)对应专题 |
+| 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems32-篇)对应专题 |
 
 ```mermaid
 flowchart TB
     L1["第 1 层 · guide（3 篇）<br/>上手运行 · 故障排查 · 术语速查"] --> L2["第 2 层 · architecture（5 篇）<br/>总体架构 · 模块 · UI · 存储 · 安全"]
     L2 --> L3A["第 3 层 A · 底座（5 篇）<br/>process（2） · ipc（3）"]
     L3A --> L3B["第 3 层 B · 核心执行（16 篇）<br/>kernel（6） · engine（1） · decorfs（2） · execution（7）"]
-    L3B --> L3C["第 3 层 C · 显示、媒体与外设（8 篇）<br/>display（3） · media（3） · devices（2）"]
+    L3B --> L3C["第 3 层 C · 显示、媒体、外设与推理（9 篇）<br/>display（3） · media（3） · devices（2） · inference（1）"]
     L3B --> L3D["第 3 层 D · 宿主工具链（2 篇）<br/>devtools（2）"]
     L2 --> L4["第 4 层 · development（4 篇）<br/>Bazel 构建 · 质量门 · 三方依赖 · Fork 补丁"]
     L4 --> L5["第 5 层 · testing（6 篇）<br/>测试矩阵 · 验收契约 · 性能方法 · 专项测试"]
@@ -52,9 +52,9 @@ flowchart TB
 
 ---
 
-## 3. 核心子系统（`subsystems/`，31 篇）
+## 3. 核心子系统（`subsystems/`，32 篇）
 
-按 **4 个架构层次 × 10 个内聚子域**自底向上组织，记录现行设计、协议契约与不变量。
+按 **4 个架构层次 × 11 个内聚子域**自底向上组织，记录现行设计、协议契约与不变量。
 
 ### A. 进程与跨语言通信底座（5 篇）
 
@@ -111,7 +111,7 @@ flowchart TB
 | [x64 兼容层（Box64 + xta64 + `/dev/shim`）](subsystems/execution/x64-compat.md) | `binfmt` 引导、Box64 ELF 装载/库包装、`/dev/shim` 映像、纯汇编互调层与 bridge 直接调用 |
 | [x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流/原生标志融合、整数、内存序（`STRONGMEM=0`）与跨 16 B 原子、SSE/x87 浮点与 SIMD 向量 |
 
-### C. 图形显示、音视频与硬件外设扩展（8 篇）
+### C. 图形显示、音视频、硬件外设与推理扩展（9 篇）
 
 #### 3.7 图形与显示（`subsystems/display/`，3 篇）
 
@@ -136,9 +136,15 @@ flowchart TB
 | [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothRole` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
 | [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmRole`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
 
+#### 3.10 宿主硬件加速推理（`subsystems/inference/`，1 篇）
+
+| 文档 | 内容摘要 |
+|---|---|
+| [宿主加速推理（KServe v2 / Triton）](subsystems/inference/overview.md) | `InferenceRole` 按需单例、`split_inference` + 厂商 SPI、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝 `/dev/shm` 与防 `SIGBUS` 隔离 |
+
 ### D. 宿主机开发者工具（2 篇）
 
-#### 3.10 宿主机 CLI 与接入协议（`subsystems/devtools/`，2 篇）
+#### 3.11 宿主机 CLI 与接入协议（`subsystems/devtools/`，2 篇）
 
 | 文档 | 内容摘要 |
 |---|---|

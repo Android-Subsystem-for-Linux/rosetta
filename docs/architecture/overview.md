@@ -10,7 +10,7 @@
 
 ## 进程与角色分层
 
-所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 9 类 SPI 注册角色之一：
+所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 10 类 SPI 注册角色之一：
 
 ```mermaid
 flowchart TB
@@ -19,7 +19,7 @@ flowchart TB
     UI["App 界面<br/>MainActivity · Compose"] --> Boss["BossService（:boss 唯一 FGS）<br/>Employee 进程树 · 动态 FGS 租约"]
     Edge -->|"Boss"| Boss
     Boss -.->|"Persistent 常驻"| Eng
-    Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera<br/>按需拉起 · 空闲可回收"]
+    Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference<br/>按需拉起 · 空闲可回收"]
     Edge -->|"SentryControl（顶层）"| S["sentry（按容器）<br/>gVisor 内核 + 同进程 decorfs"]
     Eng -->|"SentryControl（子进程）"| S
     S -->|"EmployeeHost.spawn"| E["executor（按地址空间）<br/>shim（A64 / x64 DBT）"]
@@ -28,7 +28,7 @@ flowchart TB
     UI -.->|"DisplayControl（runtime/display/{kotlin,rust}/client）"| Child
 ```
 
-### 控制面与 9 类角色分工
+### 控制面与 10 类角色分工
 
 | 分类 | 角色 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
@@ -36,7 +36,7 @@ flowchart TB
 | **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 按名缓存单 FD 的多 EROFS（`core.erofs` + `features/*.erofs`）只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
 | **调试入口（可选）** | `DevToolsProvider` | `split_devtools` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 宿主 CLI Fat APE（`assets/host/devtools`）下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话入口，经公开 `Boss` Binder RPC 协作 |
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻，`retainSelf=true`） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥；为每个容器 task 派生 `sentry` 子进程，见[容器引擎](../subsystems/engine/overview.md) |
-| **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs`；经 `ContainerDriverRegistry` SPI 按需编排 6 类可选扩展 |
+| **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs`；经 `ContainerDriverRegistry` SPI 按需编排 7 类可选扩展 |
 | **核心执行** | `executor` | `base` | `OnDemand`（`sentry` 子进程，`retainSelf=false`） | 承载一个 guest 地址空间的 `platform/asl` 执行端 `shim`；空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 | **显示与媒体（可选）** | `display` | `split_display` | `OnDemand`（`sentry` 具名子进程 `display:<id>`，`retainSelf=true`） | 独占虚拟 DRM/KMS、`evdev` 输入、`AgentBridge`、多线程 Kumquat GPU、`ImportedAhbStore`、Tier 1/2 呈现与前台显示界面/客户端，见[显示架构](../subsystems/display/architecture.md) |
 | **显示与媒体（可选）** | `audio` | `split_audio` | `SharedSingleton`（零活跃可回收，`retainSelf=true`） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放（`asl_output`）与麦克风采集（`asl_input`），见[音频系统](../subsystems/media/audio.md) |
@@ -44,8 +44,9 @@ flowchart TB
 | **显示与媒体（可选）** | `camera` | `split_camera` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | CameraX 1.7.0 虚拟摄像头 `/dev/video0..N`（CPU `memfd` + 硬件 AHB 零拷贝与多路扇出），见[摄像头子系统](../subsystems/media/camera.md) |
 | **硬件外设（可选）** | `bluetooth` | `split_bluetooth` | `SharedSingleton`（60 s 空闲退出，`retainSelf=true`） | 基于公开 Android SDK + BlueZ 5.88 LGPL 与 `libasl.bluetooth.so` 的多容器蓝牙桥接（P2P D-Bus + `SCM_RIGHTS` `SOCK_SEQPACKET` + UniFFI `BluetoothHost`），见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | **硬件外设（可选）** | `tpm` | `split_tpm` | `OnDemand`（`sentry` 具名子进程 `tpm:<id>`，`retainSelf=true`） | 每容器独立软件 TPM 2.0（`libtpms` + AndroidKeyStore 静态加密与热快照），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| **加速推理（可选）** | `inference` | `split_inference` | `SharedSingleton`（零绑定可回收，`retainSelf=true`） | KServe v2 / Triton gRPC 宿主加速推理（ONNX Runtime 1.32.0 + 厂商 SPI + 通用 `dev.asl.Shm1` 零拷贝 `/dev/shm`），见[宿主加速推理](../subsystems/inference/overview.md) |
 
-上述 7 个可选扩展（`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`devtools`）在 8 模块 `.aab` 与按需 Split APK 分发时独立下发；未安装对应 Split APK 时，请求其 `dev.asl.*` 标签或显示打开入口会明确抛出 `FeatureNotInstalledException`（`UnsupportedOperationException` 子类），未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（宿主机已有二进制时 `devtools docker` 仍可直连 `EngineRole`），基础容器与仪表盘零受影响。
+上述 8 个可选扩展（`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`、`devtools`）在 9 模块 `.aab` 与按需 Split APK 分发时独立下发；未安装对应 Split APK 时，请求其 `dev.asl.*` 标签或显示打开入口会明确抛出 `FeatureNotInstalledException`（`UnsupportedOperationException` 子类），未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（宿主机已有二进制时 `devtools docker` 仍可直连 `EngineRole`），基础容器与仪表盘零受影响。
 
 其中 `engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），其余外挂角色保持原 AMS 组件名；所有角色的 AMS 组件名与 Boss 身份保持不变，见[Linux 进程显示名](../subsystems/process/architecture.md#linux-进程显示名)。新角色实现 `Role` 与标注 `@AutoService(RoleFactory::class)` 的 Factory 即可自动发现接入，见[角色、进程树与管理链](../subsystems/process/architecture.md)。
 
@@ -93,7 +94,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；无 Broker 同 UID 端点发现由 `framework/binder/discovery`（`BinderDiscovery`）经动态广播与同步快照回传承载；大块数据走 `SharedReadableChannel`/`SharedWritableChannel` | [Binder RPC 与共享字节通道](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | 双 Action `gobind`（`tools/gobind/{go,kotlin}` + Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0）与全 APK 唯一 `framework/gobind` 纯 Kotlin 运行时（`GoRuntime` 懒加载并委托 `AppGlobals.cleaner` 回收）；原生 `context.Context` ↔ `suspend` 双向协程与 `//gobind:record` 值类型；`engine`（`libasl.engine.so`）与 `sentry`（`libasl.core.sentry.so`）独立构建加载；跨语言集合结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
-| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **9 个**宿主 Rust 库：4 个零 Tokio 同步导出（`foundation/rust/jvm`、`core/rust`、`display/rust/client`、`tpm/rust`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
+| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **10 个**宿主 Rust 库：5 个零 Tokio/独立 Tokio 同步导出（`foundation/rust/jvm`、`core/rust`、`display/rust/client`、`tpm/rust`、`inference/rust`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 采样压力）、线程创建、映射 FD 交付、进程名与优先级正向降权统一走 `contracts/aidl/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/go/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
 Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协议在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`），Go、JVM、Python（`devtools/python/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约)。

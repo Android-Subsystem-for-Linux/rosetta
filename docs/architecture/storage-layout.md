@@ -18,6 +18,7 @@
 │   ├── codec/video                  # CodecRole：按需共享单例 P2P D-Bus（dev.asl.Codec1）端点
 │   ├── camera/camera                # CameraRole：按需共享单例 P2P D-Bus（dev.asl.Camera1）端点
 │   ├── display/<hex16>/             # DisplayRole：按容器派生的 gpu / kms / input 与 s/{agent,host.env}
+│   ├── inference/                   # InferenceRole：按容器隔离的 <hex16>/{dbus.sock,s/grpc.sock} 与 models/<hex16>/
 │   └── tpm/<hex16>/tpm              # TpmRole：按容器派生的 P2P D-Bus（dev.asl.Tpm1）端点
 ├── tpm/                             # TpmRole（不入备份）：AndroidKeyStore AES-256-GCM 加密的 libtpms 持久状态
 │   ├── c/<hex32>/                   # 匿名按容器绑定的 vTPM 状态（docker rm 时随 KeyStore 别名销毁）
@@ -41,6 +42,7 @@
 | `run/codec/` | 全局视频编解码 P2P D-Bus 端点 `video` | `CodecRole` | 按需 60 s 空闲退出单例，`/dev/video32`（硬解）与 `/dev/video33`（硬编）共用，见[硬件视频编解码](../subsystems/media/codec.md) |
 | `run/camera/` | 全局摄像头采集 P2P D-Bus 端点 `camera` | `CameraRole` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头子系统](../subsystems/media/camera.md) |
 | `run/display/<hex16>/` | 单容器 `gpu`、`kms`、`input` 套接字及 `s/{agent,host.env}`（`s/` 只读 bind 至 `/mnt/asl/run/display`） | `EngineRole` 创建目录、`DisplayRole` 监听与写宿主时区 | `SHA-256(containerId)` 前 16 位避免 108 B `sun_path` 溢出，容器任务结束时移除 |
+| `run/inference/{<hex16>,models/<hex16>}/` | 单容器宿主侧 `dbus.sock`、只读 bind 至 `/mnt/asl/run/inference` 的 `s/grpc.sock` 及可写 bind 至 `/mnt/inference/models` 的模型仓 | `EngineRole` 创建目录、`InferenceRole` 监听与读模型 | `docker stop` 移除 `<hex16>/` 并保留 `models/<hex16>/`；`docker rm` 清理两者，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `run/tpm/<hex16>/` | 单容器 `tpm` P2P D-Bus 套接字 | `EngineRole` 创建目录、`TpmRole` 监听 | `SHA-256(containerId)` 前 16 位，任务删除时移除（不触碰持久状态） |
 | `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` `permall` / `volatilestate` / `savestate` 密文 | `TpmRole`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名容器槽（`c/`）随 `docker rm` 删除，具名槽（`n/`）持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `files/arcane-secrets.enc` & `run/arcane-secrets/` & `files/projects/` | AndroidKeyStore 加密的 `rosetta-ui` 凭据（`0600`）、启动期临时 `_FILE` 只读注入目录与 Compose 项目文件 | App 主进程（`ArcaneCredentials` / `ArcaneBootstrap`） | 凭据经 `KeyStoreEnvelope` 静态加密；启动 `rosetta-ui` 时短时挂载至 `/run/secrets:ro`，`/api/health` 通过后立即销毁临时文件 |

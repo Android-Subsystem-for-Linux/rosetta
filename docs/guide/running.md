@@ -41,7 +41,7 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 git clone --recursive <仓库地址>
 cd rosetta
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
-# 或按需安装 Split APK（仅 base，或指定可选扩展子集：display,audio,codec,camera,bluetooth,tpm）
+# 或按需安装 Split APK（仅 base，或指定可选扩展子集：display,audio,codec,camera,bluetooth,tpm,inference,devtools）
 # bazel run --config=local //tests/device -- install --splits --features=display,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
@@ -98,9 +98,10 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | `dev.asl.bluetooth` | `true` / `false` | 暴露 `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（BLE 扫描/GATT、RFCOMM、L2CAP CoC 与 BLE 外设），需授予蓝牙权限 | [虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | `dev.asl.tpm` | `true` / `false` | 暴露 `/dev/tpm0` 与 `/dev/tpmrm0` 软件 TPM 2.0（AndroidKeyStore 硬件 TEE 静态加密，支持热 checkpoint/restore） | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `dev.asl.tpm.name` | `1–64` 字符名 | 配合 `dev.asl.tpm=true` 绑定具名持久化 vTPM 槽位，跨 `docker rm` 保留身份 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md#oci-注解与开关) |
+| `dev.asl.inference` | `true` / `false` | 挂载 `/mnt/asl/run/inference/grpc.sock`（KServe v2 / Triton gRPC）与独立模型仓 `/mnt/inference/models`（需已安装 `split_inference`），容器 `/dev/shm` 保持原生 `tmpfs` 并支持零拷贝张量共享 | [宿主加速推理](../subsystems/inference/overview.md) |
 | `dev.asl.allow-suid` | `true` / `false` | 允许容器内非 root 会话使用 setuid/setgid 位（如桌面容器内免密 `sudo`） | [原生桌面](../subsystems/display/desktop.md#桌面启动脚本) |
 
-> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth` 或 `tpm`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
+> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth`、`tpm` 或 `inference`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
 
 ### 使用 Docker CLI
 
@@ -123,6 +124,15 @@ docker --context asl run -d --name desktop \
 # 4. 使用仓库内置 Phosh 移动桌面 Dockerfile 构建并运行开箱即用的图形桌面
 docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
 docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
+
+# 5. 开启 KServe v2 / Triton 宿主加速推理（容器内直接使用原版 tritonclient[grpc]）
+docker --context asl run --rm --label dev.asl.inference=true python:3.12-slim sh -c '
+  pip install -q "tritonclient[grpc]" numpy && python3 -c "
+import numpy as np, tritonclient.grpc as grpcclient
+client = grpcclient.InferenceServerClient(url=\"unix:///mnt/asl/run/inference/grpc.sock\")
+print(\"live:\", client.is_server_live(), \"meta:\", client.get_server_metadata(as_json=True))
+"
+'
 ```
 
 `tests/desktop/phosh/Dockerfile`（以及 `tests/desktop/plasma-mobile/Dockerfile`）已内置 `dev.asl.display=true`、`dev.asl.audio=true` 与 `dev.asl.allow-suid=true` 标签和默认启动脚本，启动后在手机 App 容器列表点击「打开显示器」即可进入全屏桌面；也可以在宿主机通过 `"$devtools" --device "$DEVICE_SERIAL" display open <容器 ID>` / `display close` 远程拉起或关闭 App 的全屏显示页。更多细节见[原生桌面与输入法接入](../subsystems/display/desktop.md)与[容器引擎](../subsystems/engine/overview.md#docker-api)。
