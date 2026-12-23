@@ -3,6 +3,7 @@ package com.github.asl.sys.engine
 import android.content.Context
 import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.core.DriverPlan
+import com.github.asl.sys.core.SingletonDispatcher
 import java.util.concurrent.CopyOnWriteArrayList
 
 class TestContainerDriver : ContainerDriver {
@@ -14,7 +15,11 @@ class TestContainerDriver : ContainerDriver {
         isSubcontainer: Boolean,
     ): DriverPlan? = null
 
-    override fun onContainerRemoved(context: Context, containerId: String) {
+    override fun onContainerRemoved(
+        context: Context,
+        containerId: String,
+        dispatcher: SingletonDispatcher,
+    ) {
         cleaned += containerId
     }
 

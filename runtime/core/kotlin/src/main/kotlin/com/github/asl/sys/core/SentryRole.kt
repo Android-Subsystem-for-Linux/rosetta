@@ -187,6 +187,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     ) {
         val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
         executeDriverPlans(
+            containerId = arguments.containerId,
             plans = drivers.planAll(arguments.containerId, annotations, isSubcontainer = false),
             bossHost = bossHost,
             spawnedAuxiliaryIds = spawnedAuxiliaryIds,
@@ -198,15 +199,21 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         val plans = drivers.planAll(containerId, annotations, isSubcontainer = true)
         if (plans.isEmpty()) return
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
-        executeDriverPlans(plans = plans, bossHost = bossHost, spawnedAuxiliaryIds = null)
+        executeDriverPlans(
+            containerId = containerId,
+            plans = plans,
+            bossHost = bossHost,
+            spawnedAuxiliaryIds = null,
+        )
     }
 
     private suspend fun executeDriverPlans(
-        plans: List<DriverPlan>,
+        containerId: String,
+        plans: List<Pair<ContainerDriver, DriverPlan>>,
         bossHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>?,
     ) {
-        for (plan in plans) {
+        for ((driver, plan) in plans) {
             when (plan) {
                 is DriverPlan.SharedSingleton -> {
                     val factory = environment.roles.find(plan.roleKey)
@@ -214,7 +221,8 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
                         if (plan.optional) continue
                         error("Role ${plan.roleKey.value} unavailable")
                     }
-                    bossHost.ensureSingleton(factory.key)
+                    val spawned = bossHost.ensureSingleton(factory.key)
+                    driver.onSingletonReady(spawned.endpoint, containerId)
                 }
 
                 is DriverPlan.PerContainer -> {

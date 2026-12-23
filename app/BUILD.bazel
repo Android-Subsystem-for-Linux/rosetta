@@ -67,6 +67,7 @@ _FEATURE_PACK_DEPS = [
     "//runtime/bluetooth/kotlin",
     "//runtime/camera/kotlin",
     "//runtime/codec/kotlin",
+    "//runtime/inference/kotlin/core",
     "//runtime/tpm/kotlin",
 ]
 
@@ -234,7 +235,7 @@ _APK_VARIANTS = [
     for v in _APK_VARIANTS
 ]
 
-# --- 7 Dynamic Feature Split APKs & 8-Module AABs (debug + release) ---
+# --- 8 Dynamic Feature Split APKs & 9-Module AABs (debug + release) ---
 
 [
     filegroup(

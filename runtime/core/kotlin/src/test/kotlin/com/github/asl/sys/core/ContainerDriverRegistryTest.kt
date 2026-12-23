@@ -23,7 +23,11 @@ class ContainerDriverRegistryTest {
             isSubcontainer: Boolean,
         ): DriverPlan? = planner(containerId, annotations, isSubcontainer)
 
-        override fun onContainerRemoved(context: Context, containerId: String) {
+        override fun onContainerRemoved(
+            context: Context,
+            containerId: String,
+            dispatcher: SingletonDispatcher,
+        ) {
             onRemoved(containerId)
         }
     }
@@ -43,10 +47,14 @@ class ContainerDriverRegistryTest {
             "dev.asl.codec" to "false",
             "dev.asl.camera" to "false",
             "dev.asl.bluetooth" to "false",
+            "dev.asl.inference" to "false",
             "dev.asl.tpm" to "false",
         )
 
-        assertEquals(emptyList<DriverPlan>(), registry.planAll("cid-1", annotations))
+        assertEquals(
+            emptyList<Pair<ContainerDriver, DriverPlan>>(),
+            registry.planAll("cid-1", annotations),
+        )
         assertEquals(emptySet<String>(), registry.installedIds())
     }
 
@@ -94,6 +102,13 @@ class ContainerDriverRegistryTest {
         }
         assertEquals("tpm", missingTpm.featureId)
         assertEquals("dev.asl.tpm.name", missingTpm.annotation)
+
+        // Explicit inference=true when split_inference is absent throws FeatureNotInstalledException.
+        val missingInference = assertThrows(FeatureNotInstalledException::class.java) {
+            registry.planAll("cid-2", mapOf("dev.asl.inference" to "true"))
+        }
+        assertEquals("inference", missingInference.featureId)
+        assertEquals("dev.asl.inference", missingInference.annotation)
     }
 
     @Test
@@ -136,7 +151,9 @@ class ContainerDriverRegistryTest {
         // Fingerprint unchanged uses cache.
         assertEquals(
             listOf(DriverPlan.SharedSingleton(RoleKey("audio"))),
-            registry.planAll("cid-4", mapOf("dev.asl.audio" to "true"), isSubcontainer = true),
+            registry
+                .planAll("cid-4", mapOf("dev.asl.audio" to "true"), isSubcontainer = true)
+                .map { it.second },
         )
         assertEquals(1, loads)
 
@@ -156,7 +173,7 @@ class ContainerDriverRegistryTest {
         assertEquals(setOf("audio", "broken", "tpm"), registry.installedIds())
         assertEquals(2, loads)
 
-        registry.onContainerRemoved(FakeContext(), "cid-4")
+        registry.onContainerRemoved(FakeContext(), "cid-4", SingletonDispatcher.NOOP)
         assertEquals(listOf("audio:cid-4", "tpm:cid-4"), cleaned)
     }
 }

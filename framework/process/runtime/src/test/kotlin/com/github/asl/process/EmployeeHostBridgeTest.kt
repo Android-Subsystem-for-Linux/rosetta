@@ -54,6 +54,8 @@ class EmployeeHostBridgeTest {
 
         override suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee = error("unused")
 
+        override suspend fun peekSingleton(role: RoleKey): IBinder? = null
+
         override suspend fun stop(child: EmployeeId) = Unit
 
         override suspend fun exited(code: Int) = Unit

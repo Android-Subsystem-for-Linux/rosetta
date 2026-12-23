@@ -117,6 +117,7 @@ _APP_BASE_CODE_DEPS = [
     "//framework/startup/hilt",
     "//runtime/core/kotlin",
     "//runtime/engine/kotlin",
+    "//runtime/inference/kotlin/api:backend_api",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
     "@android_maven//:androidx_annotation_annotation",
@@ -201,7 +202,7 @@ ksp2_kt_android_library(
     deps = [":app_res"] + _APP_BASE_CODE_DEPS,
 )
 
-# Pass 2: Base-only Hilt aggregation (strictly excludes all 7 feature modules so both fat and
+# Pass 2: Base-only Hilt aggregation (strictly excludes all 8 feature modules so both fat and
 # split APKs execute the exact same FeatureHiltBridge runtime path).
 hilt_aggregate(
     name = "app_hilt_agg",

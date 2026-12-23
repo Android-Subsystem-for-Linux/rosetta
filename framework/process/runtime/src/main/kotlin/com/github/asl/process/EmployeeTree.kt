@@ -275,6 +275,12 @@ class EmployeeTree(
         }
     }
 
+    suspend fun peekSingleton(role: RoleKey): IBinder? {
+        val existing = store.named(role.value) ?: return null
+        if (existing.state != ProcessState.READY) return null
+        return employees.roleEndpoint(existing.id)
+    }
+
     suspend fun find(name: String): NamedEmployee? {
         val record = store.named(name) ?: return null
         return NamedEmployee(info(record), record.launch, employees.roleEndpoint(record.id))
@@ -407,6 +413,9 @@ class EmployeeTree(
 
         override suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee =
             this@EmployeeTree.ensureSingleton(role)
+
+        override suspend fun peekSingleton(role: RoleKey): IBinder? =
+            this@EmployeeTree.peekSingleton(role)
 
         override suspend fun stop(child: EmployeeId) {
             val record = store.get(child) ?: return

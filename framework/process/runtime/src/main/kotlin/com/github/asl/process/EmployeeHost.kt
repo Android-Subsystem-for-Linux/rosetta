@@ -4,8 +4,8 @@ import android.os.IBinder
 import com.github.asl.binder.annotations.BinderService
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.SpawnedEmployee
 
 /** Per-Employee handle from Boss allowing an Employee to manage its own children. */
 @BinderService
@@ -14,6 +14,9 @@ interface EmployeeHost {
 
     /** Ensures an on-demand shared top-level singleton [role] is running and ready. */
     suspend fun ensureSingleton(role: RoleKey): SpawnedEmployee
+
+    /** Returns the endpoint Binder of a live READY shared singleton [role], or null without spawning it. */
+    suspend fun peekSingleton(role: RoleKey): IBinder?
 
     suspend fun stop(child: EmployeeId)
 

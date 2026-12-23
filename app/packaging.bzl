@@ -147,6 +147,26 @@ FEATURE_SPLITS = [
         ],
     },
     {
+        "name": "inference",
+        "title_resource": "@string/feature_inference_title",
+        "include_in_monolithic": True,
+        "feature_deps": ["//runtime/inference/kotlin/core"],
+        "native_libs": {
+            "//bindings/onnxruntime:libonnxruntime_so": "arm64-v8a/libonnxruntime.so",
+            "//runtime/inference/rust:libasl_inference_so": "arm64-v8a/libasl.inference.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {
+            "@onnxruntime_license//file": "licenses/inference/onnxruntime-LICENSE.txt",
+            "@triton_common//:LICENSE": "licenses/inference/triton-common-LICENSE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/inference/com.github.asl.process.RoleFactory",
+            "assets/asl-services/inference/com.github.asl.sys.core.ContainerDriver",
+        ],
+    },
+    {
         "name": "tpm",
         "title_resource": "@string/feature_tpm_title",
         "feature_deps": ["//runtime/tpm/kotlin"],
@@ -198,10 +218,11 @@ def _build_split_aggregates():
     ]
     aab_feature_required_entries = []
     for split in FEATURE_SPLITS:
-        all_native_libs.update(split["native_libs"])
-        all_stored_asset_files.update(split["stored_asset_files"])
-        all_compressed_asset_files.update(split["compressed_asset_files"])
-        all_stored_asset_dirs.update(split["stored_asset_dirs"])
+        if split.get("include_in_monolithic", True):
+            all_native_libs.update(split["native_libs"])
+            all_stored_asset_files.update(split["stored_asset_files"])
+            all_compressed_asset_files.update(split["compressed_asset_files"])
+            all_stored_asset_dirs.update(split["stored_asset_dirs"])
         for path in split["native_libs"].values():
             forbidden_base_entries.append("lib/" + path)
         for entry in split["required_entries"]:

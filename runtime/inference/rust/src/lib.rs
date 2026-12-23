@@ -42,8 +42,8 @@ mod android_ffi {
 
     #[derive(Debug, thiserror::Error, uniffi::Error)]
     pub enum InferenceError {
-        #[error("{message}")]
-        Failed { message: String },
+        #[error("{detail}")]
+        Failed { detail: String },
     }
 
     #[derive(Clone, Debug, uniffi::Record)]
@@ -84,7 +84,7 @@ mod android_ffi {
             .collect();
         let engine = Arc::new(OrtEngine::new(PathBuf::from(ort_library_path), eps));
         let inner = InferenceServer::start(engine).map_err(|err| InferenceError::Failed {
-            message: format!("start inference server: {err}"),
+            detail: format!("start inference server: {err}"),
         })?;
         Ok(Arc::new(NativeInferenceServer { inner }))
     }
@@ -108,7 +108,7 @@ mod android_ffi {
                     PathBuf::from(staging_dir),
                 )
                 .map_err(|err| InferenceError::Failed {
-                    message: format!("bind_container failed: {err}"),
+                    detail: format!("bind_container failed: {err}"),
                 })
         }
 

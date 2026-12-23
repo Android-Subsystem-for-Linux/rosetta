@@ -38,6 +38,7 @@
     <string name="feature_codec_title">Hardware Video Codec</string>
     <string name="feature_camera_title">Camera</string>
     <string name="feature_bluetooth_title">Bluetooth</string>
+    <string name="feature_inference_title">AI Inference</string>
     <string name="feature_tpm_title">Virtual TPM</string>
     <string name="feature_devtools_title">Developer Tools</string>
 </resources>

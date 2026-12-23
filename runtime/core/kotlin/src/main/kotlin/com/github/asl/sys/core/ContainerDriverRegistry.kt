@@ -3,6 +3,7 @@ package com.github.asl.sys.core
 import android.content.Context
 import android.util.Log
 import com.github.asl.foundation.split.SplitServiceCache
+import kotlinx.coroutines.CancellationException
 
 /**
  * Discovers installed [ContainerDriver] SPI contributors via [SplitServiceCache], automatically
@@ -48,13 +49,13 @@ class ContainerDriverRegistry private constructor(
 
     /**
      * Validates that every explicitly requested optional feature in [annotations] has an installed
-     * [ContainerDriver] and collects the auxiliary Employee [DriverPlan] entries for [containerId].
+     * [ContainerDriver] and collects the `(driver, plan)` entries for [containerId].
      */
     fun planAll(
         containerId: String,
         annotations: Map<String, String>,
         isSubcontainer: Boolean = false,
-    ): List<DriverPlan> {
+    ): List<Pair<ContainerDriver, DriverPlan>> {
         val drivers = cache.get(checkLive = true)
         for (rule in featureAnnotations) {
             val raw = annotations[rule.annotation] ?: continue
@@ -67,16 +68,46 @@ class ContainerDriverRegistry private constructor(
                 throw FeatureNotInstalledException(rule.featureId, rule.annotation)
             }
         }
-        return drivers.values.mapNotNull { it.plan(containerId, annotations, isSubcontainer) }
+        return drivers.values.mapNotNull { driver ->
+            driver.plan(containerId, annotations, isSubcontainer)?.let { driver to it }
+        }
+    }
+
+    /**
+     * Best-effort stop notification to all currently installed drivers; never aborts sibling
+     * drivers or the container teardown flow, while propagating coroutine cancellation.
+     */
+    suspend fun onContainerStopped(
+        context: Context,
+        containerId: String,
+        peeker: SingletonPeeker,
+    ) {
+        for (driver in cache.get(checkLive = true).values) {
+            try {
+                driver.onContainerStopped(context, containerId, peeker)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                Log.w(
+                    TAG,
+                    "ContainerDriver ${driver.id} stop cleanup failed for $containerId",
+                    error,
+                )
+            }
+        }
     }
 
     /**
      * Best-effort post-removal notification to all currently installed drivers; never aborts
      * sibling drivers or the caller's container removal flow.
      */
-    fun onContainerRemoved(context: Context, containerId: String) {
+    fun onContainerRemoved(
+        context: Context,
+        containerId: String,
+        dispatcher: SingletonDispatcher,
+    ) {
         for (driver in cache.get(checkLive = true).values) {
-            runCatching { driver.onContainerRemoved(context, containerId) }
+            runCatching { driver.onContainerRemoved(context, containerId, dispatcher) }
                 .onFailure { error ->
                     Log.w(
                         TAG,
@@ -97,6 +128,7 @@ class ContainerDriverRegistry private constructor(
             FeatureAnnotation("dev.asl.codec", "codec", booleanFlag = true),
             FeatureAnnotation("dev.asl.camera", "camera", booleanFlag = true),
             FeatureAnnotation("dev.asl.bluetooth", "bluetooth", booleanFlag = true),
+            FeatureAnnotation("dev.asl.inference", "inference", booleanFlag = true),
             FeatureAnnotation("dev.asl.tpm", "tpm", booleanFlag = true),
             FeatureAnnotation("dev.asl.tpm.name", "tpm", booleanFlag = false),
         )

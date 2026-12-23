@@ -3,14 +3,15 @@ package com.github.asl.sys.engine
 import android.content.Context
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
 import com.github.asl.sys.core.ContainerDriverRegistry
@@ -18,6 +19,8 @@ import com.github.asl.sys.core.ExecSessionWatcher
 import com.github.asl.sys.core.SentryControl
 import com.github.asl.sys.core.SentryControlBinder
 import com.github.asl.sys.core.SentryListener
+import com.github.asl.sys.core.SingletonDispatcher
+import com.github.asl.sys.core.SingletonPeeker
 import com.github.asl.sys.engine.gobind.engine.Daemon
 import com.github.asl.sys.engine.gobind.engine.ExecSession
 import com.github.asl.sys.engine.gobind.engine.ExecSessionListener as GobindExecSessionListener
@@ -45,6 +48,18 @@ internal class EngineContainerHost(
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
     private val drivers = ContainerDriverRegistry.discover(applicationContext)
+    private val singletonPeeker = SingletonPeeker { roleKey ->
+        host.get()?.peekSingleton(roleKey)
+    }
+    private val singletonDispatcher = SingletonDispatcher { roleKey, block ->
+        scope.launch {
+            val endpoint = runCatching { host.get()?.peekSingleton(roleKey) }.getOrNull()
+                ?: return@launch
+            runCatching { block(endpoint) }.onFailure { err ->
+                Log.w(TAG, "Async singleton cleanup for ${roleKey.value} failed", err)
+            }
+        }
+    }
 
     fun attachHost(host: EmployeeHost) {
         this.host.set(host)
@@ -219,6 +234,7 @@ internal class EngineContainerHost(
             }
         }
         if (lastMember) {
+            drivers.onContainerStopped(applicationContext, containerID, singletonPeeker)
             stop(sandbox)
         } else if (isSub) {
             try {
@@ -230,7 +246,7 @@ internal class EngineContainerHost(
     }
 
     override fun destroyContainer(containerID: String) {
-        drivers.onContainerRemoved(applicationContext, containerID)
+        drivers.onContainerRemoved(applicationContext, containerID, singletonDispatcher)
     }
 
     private suspend fun stop(sandbox: Sandbox) {
@@ -379,4 +395,8 @@ internal class EngineContainerHost(
     }
 
     private fun sentry(containerID: String): SentryControl = sandbox(containerID).sentry
+
+    private companion object {
+        const val TAG = "EngineContainerHost"
+    }
 }

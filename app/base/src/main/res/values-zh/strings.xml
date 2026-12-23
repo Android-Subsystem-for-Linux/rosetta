@@ -38,6 +38,7 @@
     <string name="feature_codec_title">硬件视频编解码</string>
     <string name="feature_camera_title">摄像头</string>
     <string name="feature_bluetooth_title">蓝牙</string>
+    <string name="feature_inference_title">AI 推理</string>
     <string name="feature_tpm_title">虚拟 TPM</string>
     <string name="feature_devtools_title">开发者工具</string>
 </resources>

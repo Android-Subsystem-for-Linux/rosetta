@@ -1,0 +1,11 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "backend_api",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.sys.inference.backend",
+    manifest = None,
+    proguard_specs = ["backend-api-consumer-rules.pro"],
+)
