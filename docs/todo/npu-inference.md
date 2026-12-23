@@ -132,7 +132,7 @@ runtime/inference/
         └── grpc_service.rs                      # 实现 inference.GRPCInferenceService（tonic UDS listener per container）
 
 bindings/
-├── qnn/                                         # Phase 2a：AAR JNI 抽取、16KB/API29 审计、libcdsprpc.so 审计桩、skel.tar.zst
+├── qnn/                                         # Phase 2a：AAR JNI 抽取、16KB/API29 审计、libcdsprpc.so 审计桩、zstd_seekable 压缩 Skel（8 MiB 帧）
 └── neuropilot/                                  # Phase 2b：v0.4.0 预编译双 .so 审计（无需 libneuronusdk_adapter 桩）
 ```
 
@@ -160,7 +160,7 @@ bindings/
 ### 2.3 SPI 厂商发现、QNN Skel 与后端选择
 
 - 复用 `ApkServiceLoader` + `@AutoService(InferenceBackendProvider::class)`；`app/BUILD.bazel` 按厂商拆出 `qnn_native_libs_manifest`（`libcdsprpc.so`）与 `neuropilot_native_libs_manifest`（`libneuronusdk_adapter.mtk.so`），均以 `exports_manifest = 1` 合入 `_APP_BASE_PACK_DEPS`，`<uses-native-library android:required="false"/>` 置于 `<application>` 内。
-- 各厂商 `prepare(context)` 在自身 `PathClassLoader` 完成硬件库探测、资产解压（QNN `skel.tar.zst` 解压至 `<filesDir>/inference/qnn/2.53.0/`，经 `//bindings/zstd` 新增的标准帧流式解压接口，`zstd 1.6.0`、`-DZSTD_MULTITHREAD=0`，顺修 `lib.rs:1` 的 `1.5.7` 旧注释，并调 `Os.setenv("ADSP_LIBRARY_PATH", dir, true)`）与 `System.loadLibrary(...)` 预热。
+- 各厂商 `prepare(context)` 在自身 `PathClassLoader` 完成硬件库探测、资产解压与 `System.loadLibrary(...)` 预热：QNN 的 7 个 ELF32 Skel 以 `//bazel/rules:zstd_seekable.bzl`（`frame_size = 8 * 1024 * 1024`、`level = 19`，匹配 `zstd -19` 默认 8 MiB 窗口且 ≤ `MAX_FRAME_DECOMPRESSED_BYTES = 16 MiB`）分别压缩为 `assets/inference/qnn/libQnnHtpV{68,69,73,75,79,81,85}Skel.so.zst` 并 `ZIP_STORED` 存 APK；因 `libcdsprpc.so` / FastRPC 按 `ADSP_LIBRARY_PATH` 文件路径加载无法走 AppFuse，`QnnBackendProvider.prepare(context)` 纯 Kotlin 复用 `base` 已有 `SeekableZstdReader.open(..., cacheFrames = 1)` + `AtomicFile` + `decompressTo(pfd)` 原子落盘至 `<filesDir>/inference/qnn/2.53.0/`（优先仅解压当前 SoC 对应 HTP 架构的单个 Skel，零新增 `//bindings/zstd` API 或 tar 解包代码；顺修 `bindings/zstd/src/lib.rs:1` 的 `1.5.7` 旧注释），并调 `Os.setenv("ADSP_LIBRARY_PATH", dir, true)`。
 - **后端优先级**：QNN（`2.9.0` + `2.53.0`，HTP v68–v85，EPContext 缓存键含 `ro.soc.model`，API 29/30 回退 `ro.board.platform`）→ NeuroPilot v0.4.0（`NeuroPilotExecutionProvider`，真实键 `NEURON_FLAG_USE_FP16` 等 7 个）→ NNAPI（`NNAPI_FLAG_CPU_DISABLED`）→ 宿主 CPU/XNNPACK（最终保底）。
 - **防 `SIGBUS` 与 1× 稳态内存**：加载模型时将 `model.onnx` / 外部权重读入宿主私有缓冲（或拷贝到 `<codeCacheDir>/inference/staging/<hex16>/` 并校验后交由 ORT 编译），随即关闭容器可写 FD；QNN/NeuroPilot 编译入上下文后释放临时缓冲/暂存文件。
 
@@ -275,7 +275,7 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 | `split_inference` | `assets/licenses/inference/*` | ORT `LICENSE`（MIT）+ `triton-inference-server/common` `LICENSE`（BSD-3-Clause） | 1 |
 | `split_inference_qnn` | `libonnxruntime_providers_qnn.so` | `com.qualcomm.qti:onnxruntime-android-qnn:2.9.0`（AAR 1.86 MB；解压 **4.92 MB**，`PT_LOAD 0x4000`，MIT） | 2a |
 | `split_inference_qnn` | `libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81,85}Stub.so` | `com.qualcomm.qti:qnn-runtime:2.53.0`（AAR 84.4 MB；排除 `Dsp`/`Gpu` 后 **101.92 MiB**，全 `PT_LOAD 0x4000`；仅 `Stub` 依赖 `libcdsprpc.so`） | 2a |
-| `split_inference_qnn` | `assets/inference/qnn/skel.tar.zst` | 7 个 ELF32 Skel（原始 **127.72 MiB**）经 `@zstd//:zstd_cli -19` 固实打包，`ZIP_STORED` | 2a |
+| `split_inference_qnn` | `assets/inference/qnn/libQnnHtpV{68,69,73,75,79,81,85}Skel.so.zst` | 7 个 ELF32 Skel（原始 **127.72 MiB**）经现有 `zstd_seekable(frame_size = 8 MiB, level = 19)` 逐文件打包，`ZIP_STORED`，复用 `check_zstd_seekable` 审计 | 2a |
 | `split_inference_qnn` | `assets/licenses/inference/qnn/{LICENSE.pdf,NOTICE.txt}` | 从 `qnn-runtime:2.53.0` AAR 提取（AI Stack License） | 2a |
 | `split_inference_neuropilot` | `libonnxruntime_providers_neuropilot.so` + `libneuron_op_capability.so` | `onnxruntime-ep-neuropilot` v0.4.0 预编译包（**2.43 + 1.73 = 4.16 MB**，全 `PT_LOAD 0x4000`，无需 `libneuronusdk_adapter` 桩） | 2b |
 | `split_inference_neuropilot` | `assets/licenses/inference/neuropilot/MIT-LICENSE.txt` | 从 tag `v0.4.0` 抽取（公开发布前需补闭源库授权） | 2b |
@@ -299,7 +299,9 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 
 ## 5. 实施步骤、验收与测量口径
 
-### 5.1 Phase 1：基础包 `split_inference` + KServe v2 gRPC + `/dev/shm`
+### 5.1 Phase 1：基础包 `split_inference` + KServe v2 gRPC + `/dev/shm`（已落地）
+
+> Phase 1（步骤 1–6）已实施、通过真机验证并合入 `main`（正式文档见 `docs/subsystems/inference/overview.md`）；后续待实施范围为 Phase 1.5 与 Phase 2a/2b。
 
 每步一个提交，结束时 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release` 通过。
 
@@ -326,7 +328,7 @@ Phase 1 验收：
 
 ### 5.3 Phase 2a / 2b：独立厂商分包
 
-- **Phase 2a（`split_inference_qnn`，需高通真机）**：`//bindings/zstd` 补标准帧流式解压并修正 `lib.rs:1` 旧注释；新增 `bindings/qnn/`（`2.9.0` + `2.53.0` HTP + 7 个 Skel + `libcdsprpc.so` 桩）、`runtime/inference/kotlin/qnn/`、`qnn_native_libs_manifest`、`app/packaging.bzl`（`include_in_monolithic = False`）。验收：两包并装命中 `BACKEND_QNN_HTP`，单装回落 NNAPI/CPU；单体 APK 体积与 GPL-3.0 边界不受影响。
+- **Phase 2a（`split_inference_qnn`，需高通真机）**：复用现有 `//bazel/rules:zstd_seekable.bzl`（`frame_size = 8 MiB`、`level = 19`）、`base` 侧 `SeekableZstdReader.decompressTo` 与 `check_zstd_seekable` 审计（无需给 `//bindings/zstd` 新增流式解压接口或写 tar 解包器；顺修 `bindings/zstd/src/lib.rs:1` 的 `1.5.7` 旧注释）；新增 `bindings/qnn/`（`2.9.0` + `2.53.0` HTP + 7 个 `.so.zst` Skel + `libcdsprpc.so` 桩）、`runtime/inference/kotlin/qnn/`、`qnn_native_libs_manifest`、`app/packaging.bzl`（`include_in_monolithic = False`）。验收：两包并装命中 `BACKEND_QNN_HTP`，单装回落 NNAPI/CPU；单体 APK 体积与 GPL-3.0 边界不受影响。
 - **Phase 2b（`split_inference_neuropilot`，公开发布前须补闭源库许可；需天玑真机）**：新增 `bindings/neuropilot/`（v0.4.0 预编译双 `.so` + MIT `LICENSE`）、`runtime/inference/kotlin/neuropilot/`、`neuropilot_native_libs_manifest`、`app/packaging.bzl`（`include_in_monolithic = False`）。验收：天玑真机命中 `BACKEND_NEUROPILOT`，FP16/INT8 跑通，固件缺 `libneuronusdk_adapter.mtk.so` 时平稳降级。
 
 ### 5.4 真机测量口径
