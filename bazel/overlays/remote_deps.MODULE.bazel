@@ -308,6 +308,27 @@ remote_deps.file(
     url = "https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/2.53.0/qnn-runtime-2.53.0.aar",
 )
 
+_ORT_NEUROPILOT_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "libneuron_op_capability.so",
+    "libonnxruntime_providers_neuropilot.so",
+])
+"""
+
+remote_deps.archive(
+    name = "onnxruntime_ep_neuropilot",
+    build_file_content = _ORT_NEUROPILOT_BUILD_FILE,
+    strip_prefix = "onnxruntime-ep-neuropilot-v0.4.0-android-arm64-v8a",
+    url = "https://github.com/onnxruntime/onnxruntime-ep-neuropilot/releases/download/v0.4.0/onnxruntime-ep-neuropilot-v0.4.0-android-arm64-v8a.tar.gz",
+)
+remote_deps.file(
+    name = "onnxruntime_ep_neuropilot_license",
+    downloaded_file_path = "LICENSE",
+    url = "https://raw.githubusercontent.com/onnxruntime/onnxruntime-ep-neuropilot/v0.4.0/LICENSE",
+)
+
 _ONNX_MODELS_BASE = "https://media.githubusercontent.com/media/onnx/models/c5cae0f1942c8d7727372c7b1f6b485aa39e4421/validated/vision/classification/mobilenet/model"
 
 remote_deps.file(
@@ -367,6 +388,8 @@ use_repo(
     "oboe",
     "onnxruntime_android_aar",
     "onnxruntime_android_qnn_aar",
+    "onnxruntime_ep_neuropilot",
+    "onnxruntime_ep_neuropilot_license",
     "onnxruntime_license",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",

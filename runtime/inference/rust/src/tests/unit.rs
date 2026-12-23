@@ -11,10 +11,13 @@ use super::create_test_shm_file;
 use super::{ShortTempDir, write_mock_model};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::shm::ShmRegion;
+use prost::Message;
+
 use crate::{
     backend::{ExternalEpSpec, LoadOptions, resolve_backend_preference},
     ep_cache::{
         compute_ep_context_key, format_ep_device_options, merge_ep_options, minimal_probe_onnx,
+        onnx_probe_proto,
     },
     proto::parse_model_config_pbtxt,
     repo::{RepoError, StagedModelPayload, stage_model_from_repo},
@@ -194,7 +197,46 @@ fn external_ep_option_prefixing_and_ep_context_cache_key() {
     assert_ne!(k1, k3);
 
     let probe = minimal_probe_onnx();
-    assert!(!probe.is_empty());
-    assert!(probe.windows(4).any(|w| w == b"Relu"));
     assert_eq!(probe, minimal_probe_onnx());
+    let decoded = onnx_probe_proto::Model::decode(probe.as_slice()).expect("decode probe ONNX");
+    assert_eq!(decoded.ir_version, 7);
+    assert_eq!(decoded.opset_import.len(), 1);
+    assert_eq!(decoded.opset_import[0].version, 13);
+    let graph = decoded.graph.expect("probe graph");
+    let ops: Vec<&str> = graph.node.iter().map(|n| n.op_type.as_str()).collect();
+    assert_eq!(
+        ops,
+        vec![
+            "DequantizeLinear",
+            "DequantizeLinear",
+            "MatMul",
+            "QuantizeLinear"
+        ]
+    );
+    assert_eq!(graph.input.len(), 1);
+    assert_eq!(graph.output.len(), 1);
+    let in_tt = graph.input[0]
+        .value_type
+        .as_ref()
+        .and_then(|v| v.tensor_type.as_ref())
+        .expect("input tensor_type");
+    assert_eq!(in_tt.elem_type, 2); // TensorProto::UINT8
+    let in_dims: Vec<i64> = in_tt
+        .shape
+        .as_ref()
+        .expect("input shape")
+        .dim
+        .iter()
+        .map(|d| d.dim_value)
+        .collect();
+    assert_eq!(in_dims, vec![1, 4]);
+    let w_init = graph
+        .initializer
+        .iter()
+        .find(|t| t.name == "w")
+        .expect("weight initializer");
+    assert_eq!(w_init.dims, vec![4, 4]);
+    assert_eq!(w_init.data_type, 2);
+    assert_eq!(w_init.raw_data.len(), 16);
+    assert_eq!(graph.initializer.len(), 7);
 }

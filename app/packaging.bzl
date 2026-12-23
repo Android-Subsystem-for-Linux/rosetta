@@ -200,6 +200,25 @@ FEATURE_SPLITS = [
         ],
     },
     {
+        "name": "inference_neuropilot",
+        "title_resource": "@string/feature_inference_neuropilot_title",
+        "include_in_monolithic": False,
+        "feature_deps": ["//runtime/inference/kotlin/neuropilot"],
+        "native_libs": {
+            "//bindings/neuropilot:libneuron_op_capability_so": "arm64-v8a/libneuron_op_capability.so",
+            "//bindings/neuropilot:libonnxruntime_providers_neuropilot_so": "arm64-v8a/libonnxruntime_providers_neuropilot.so",
+        },
+        "stored_asset_files": {},
+        "compressed_asset_files": {
+            "@onnxruntime_ep_neuropilot_license//file": "licenses/inference/neuropilot/MIT-LICENSE.txt",
+        },
+        "stored_asset_dirs": {},
+        "required_entries": [
+            "assets/asl-services/inference_neuropilot/com.github.asl.sys.inference.backend.InferenceBackendProvider",
+            "assets/licenses/inference/neuropilot/MIT-LICENSE.txt",
+        ],
+    },
+    {
         "name": "tpm",
         "title_resource": "@string/feature_tpm_title",
         "feature_deps": ["//runtime/tpm/kotlin"],

@@ -78,9 +78,9 @@ android_library(
 )
 
 # Pure manifest-only vendor <uses-native-library android:required="false"/> aggregation so
-# optional hardware accelerator splits (Qualcomm QNN, future MediaTek NeuroPilot, etc.) can open
-# public vendor-partition libraries in Android's linker namespace without pulling proprietary code
-# into base or monolithic APKs.
+# optional hardware accelerator splits (Qualcomm QNN, MediaTek NeuroPilot, etc.) can open public
+# vendor-partition libraries in Android's linker namespace without pulling proprietary code into
+# base or monolithic APKs.
 android_library(
     name = "qnn_native_libs_manifest",
     custom_package = "com.github.asl.rosetta.feature_native_libs.qnn",
@@ -89,9 +89,17 @@ android_library(
 )
 
 android_library(
+    name = "neuropilot_native_libs_manifest",
+    custom_package = "com.github.asl.rosetta.feature_native_libs.neuropilot",
+    exports_manifest = 1,
+    manifest = "//runtime/inference/kotlin/neuropilot:src/main/AndroidManifest.xml",
+)
+
+android_library(
     name = "feature_native_libs",
     custom_package = "com.github.asl.rosetta.feature_native_libs",
     exports = [
+        ":neuropilot_native_libs_manifest",
         ":qnn_native_libs_manifest",
     ],
 )
@@ -282,7 +290,7 @@ _APK_VARIANTS = [
     for v in _APK_VARIANTS
 ]
 
-# --- 9 Dynamic Feature Split APKs & 10-Module AABs (debug + release) ---
+# --- 10 Dynamic Feature Split APKs & 11-Module AABs (debug + release) ---
 
 [
     filegroup(

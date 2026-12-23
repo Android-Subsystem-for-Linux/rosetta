@@ -24,7 +24,7 @@ use crate::{
 
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-mod onnx_probe_proto {
+pub(crate) mod onnx_probe_proto {
     use prost::Message;
 
     #[derive(Message)]
@@ -66,11 +66,24 @@ mod onnx_probe_proto {
         pub op_type: String,
     }
     #[derive(Message)]
+    pub struct Tensor {
+        #[prost(int64, repeated, tag = "1")]
+        pub dims: Vec<i64>,
+        #[prost(int32, tag = "2")]
+        pub data_type: i32,
+        #[prost(string, tag = "8")]
+        pub name: String,
+        #[prost(bytes = "vec", tag = "9")]
+        pub raw_data: Vec<u8>,
+    }
+    #[derive(Message)]
     pub struct Graph {
         #[prost(message, repeated, tag = "1")]
         pub node: Vec<Node>,
         #[prost(string, tag = "2")]
         pub name: String,
+        #[prost(message, repeated, tag = "5")]
+        pub initializer: Vec<Tensor>,
         #[prost(message, repeated, tag = "11")]
         pub input: Vec<ValueInfo>,
         #[prost(message, repeated, tag = "12")]
@@ -168,12 +181,14 @@ pub(crate) fn ep_context_cache_paths(cache_dir: &Path, key: &str) -> (PathBuf, P
 }
 
 /// Verifies that an external plugin EP can actually initialize its hardware backend and claim a
-/// minimal 1-node `Relu` graph with `session.disable_cpu_ep_fallback = "1"`.
+/// minimal 4-node QDQ `UINT8` `MatMul` graph with `session.disable_cpu_ep_fallback = "1"`.
 ///
 /// ONNX Runtime catches `OrtEp::GetCapability()` failures (such as `QnnHtp` failing FastRPC
 /// initialization on non-HTP Qualcomm SoCs) and silently falls back 100% of nodes to the default
-/// CPU EP. Probing once at registration time prevents silently reporting `BACKEND_<VENDOR>` while
-/// actually running unaccelerated on CPU instead of falling back to NNAPI/XNNPACK.
+/// CPU EP. Using a quantized QDQ `UINT8` `MatMul` with constant weight initializer (rather than
+/// elementwise `Relu` or `FLOAT16`) works uniformly across all supported NPU EPs: Qualcomm QNN
+/// HTP v68–v85 (including v68 devices lacking native FP16) and MediaTek NeuroPilot v0.4.0 under
+/// default options (compute-heavy op bypassing `compute_light_min_nodes = 16`).
 pub(crate) fn probe_external_ep(
     env: &Environment,
     ep_spec: &ExternalEpSpec,
@@ -193,35 +208,72 @@ pub(crate) fn probe_external_ep(
     Ok(())
 }
 
-/// Encodes a spec-valid 1-node ONNX `Relu` (`FLOAT[1, 4] -> FLOAT[1, 4]`, IR v7, opset 13) model
-/// used to probe external plugin EPs without requiring any weights or external files.
+/// Encodes a spec-valid 4-node ONNX QDQ `UINT8` `MatMul` (`UINT8[1, 4] x const UINT8[4, 4] ->
+/// UINT8[1, 4]`, IR v7, opset 13) model used to probe external plugin EPs without external files.
 pub(crate) fn minimal_probe_onnx() -> Vec<u8> {
     use onnx_probe_proto::{
-        Dim, Graph, Model, Node, OpsetImport, Shape, TensorType, TypeProto, ValueInfo,
+        Dim, Graph, Model, Node, OpsetImport, Shape, Tensor, TensorType, TypeProto, ValueInfo,
     };
 
-    let make_tensor = |name: &str| ValueInfo {
+    const FLOAT_ELEM_TYPE: i32 = 1; // TensorProto::FLOAT
+    const UINT8_ELEM_TYPE: i32 = 2; // TensorProto::UINT8
+    let make_io = |name: &str| ValueInfo {
         name: name.to_owned(),
         value_type: Some(TypeProto {
             tensor_type: Some(TensorType {
-                elem_type: 1, // TensorProto::FLOAT
+                elem_type: UINT8_ELEM_TYPE,
                 shape: Some(Shape {
                     dim: vec![Dim { dim_value: 1 }, Dim { dim_value: 4 }],
                 }),
             }),
         }),
     };
+    let make_node = |op: &str, inputs: &[&str], output: &str| Node {
+        input: inputs.iter().map(|&s| s.to_owned()).collect(),
+        output: vec![output.to_owned()],
+        op_type: op.to_owned(),
+    };
+    let scalar_scale = |name: &str| Tensor {
+        dims: Vec::new(),
+        data_type: FLOAT_ELEM_TYPE,
+        name: name.to_owned(),
+        // x_scale * w_scale (0.0001) < y_scale (0.01) satisfies NNAPI/Neuron multiplier < 1.0.
+        raw_data: 0.01f32.to_le_bytes().to_vec(),
+    };
+    let scalar_zp = |name: &str| Tensor {
+        dims: Vec::new(),
+        data_type: UINT8_ELEM_TYPE,
+        name: name.to_owned(),
+        raw_data: vec![0u8],
+    };
+    let identity_w: Vec<u8> = (0..16).map(|i| u8::from(i / 4 == i % 4)).collect();
+
     Model {
         ir_version: 7,
         graph: Some(Graph {
-            node: vec![Node {
-                input: vec!["x".to_owned()],
-                output: vec!["y".to_owned()],
-                op_type: "Relu".to_owned(),
-            }],
+            node: vec![
+                make_node("DequantizeLinear", &["x", "x_scale", "x_zp"], "x_f"),
+                make_node("DequantizeLinear", &["w", "w_scale", "w_zp"], "w_f"),
+                make_node("MatMul", &["x_f", "w_f"], "y_f"),
+                make_node("QuantizeLinear", &["y_f", "y_scale", "y_zp"], "y"),
+            ],
             name: "ep_probe".to_owned(),
-            input: vec![make_tensor("x")],
-            output: vec![make_tensor("y")],
+            initializer: vec![
+                Tensor {
+                    dims: vec![4, 4],
+                    data_type: UINT8_ELEM_TYPE,
+                    name: "w".to_owned(),
+                    raw_data: identity_w,
+                },
+                scalar_scale("x_scale"),
+                scalar_zp("x_zp"),
+                scalar_scale("w_scale"),
+                scalar_zp("w_zp"),
+                scalar_scale("y_scale"),
+                scalar_zp("y_zp"),
+            ],
+            input: vec![make_io("x")],
+            output: vec![make_io("y")],
         }),
         opset_import: vec![OpsetImport { version: 13 }],
     }

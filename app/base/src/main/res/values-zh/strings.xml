@@ -40,6 +40,7 @@
     <string name="feature_bluetooth_title">蓝牙</string>
     <string name="feature_inference_title">AI 推理</string>
     <string name="feature_inference_qnn_title">高通 QNN AI 加速</string>
+    <string name="feature_inference_neuropilot_title">联发科 NeuroPilot AI 加速</string>
     <string name="feature_tpm_title">虚拟 TPM</string>
     <string name="feature_devtools_title">开发者工具</string>
 </resources>

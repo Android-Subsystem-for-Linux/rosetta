@@ -202,7 +202,7 @@ ksp2_kt_android_library(
     deps = [":app_res"] + _APP_BASE_CODE_DEPS,
 )
 
-# Pass 2: Base-only Hilt aggregation (strictly excludes all 9 feature modules so both fat and
+# Pass 2: Base-only Hilt aggregation (strictly excludes all 10 feature modules so both fat and
 # split APKs execute the exact same FeatureHiltBridge runtime path).
 hilt_aggregate(
     name = "app_hilt_agg",

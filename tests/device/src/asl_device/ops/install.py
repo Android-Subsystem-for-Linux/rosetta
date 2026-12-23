@@ -21,6 +21,7 @@ SPLIT_FEATURES: tuple[str, ...] = (
     "tpm",
     "inference",
     "inference_qnn",
+    "inference_neuropilot",
     "devtools",
 )
 

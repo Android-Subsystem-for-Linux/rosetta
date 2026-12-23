@@ -1,0 +1,34 @@
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+android_elf_audit(
+    name = "libneuron_op_capability_so",
+    out = "libneuron_op_capability.so",
+    elf = "@onnxruntime_ep_neuropilot//:libneuron_op_capability.so",
+    required_exports = [
+        "NeuronCapCreateGraph",
+        "NeuronCapGetAbiVersion",
+        "NeuronCapHasCapability",
+        "NeuronCapIsNodeSupported",
+        "NeuronCapIsNodeUnitTypeSupported",
+        "NeuronCapReleaseGraph",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libonnxruntime_providers_neuropilot_so",
+    out = "libonnxruntime_providers_neuropilot.so",
+    elf = "@onnxruntime_ep_neuropilot//:libonnxruntime_providers_neuropilot.so",
+    required_exports = [
+        "CreateEpFactories",
+        "ReleaseEpFactory",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
