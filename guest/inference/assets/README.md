@@ -3,8 +3,6 @@
 This container has ASL host-accelerated ONNX inference enabled (`dev.asl.inference=true`).
 You do **not** need custom drivers, patched runtimes, or host SDKs inside the container: connect with stock **`tritonclient[grpc]`** (Python / C++ / Go / Java) or any standard KServe v2 gRPC client.
 
-> `CLAUDE.md` and `README.md` in this directory are symlinks to `AGENTS.md`.
-
 ## Container Paths & Endpoint
 
 | Purpose | Path | Access | Notes |
@@ -12,7 +10,7 @@ You do **not** need custom drivers, patched runtimes, or host SDKs inside the co
 | KServe v2 gRPC endpoint | `unix:///mnt/asl/run/inference/grpc.sock` | `ro` dir, `0666` socket | Isolated per container; gRPC only (no HTTP/REST socket) |
 | Model repository | `/mnt/inference/models/` | `rw` | Isolated per container; persists across `stop`/`start`, deleted on `rm` |
 | Zero-copy shared memory | `/dev/shm/<key>` | `rw` (`tmpfs`) | Standard POSIX `shm_open`; host maps the same physical pages zero-copy |
-| Context guide | `/mnt/asl/opt/inference/` | `ro` (EROFS) | `AGENTS.md`, `CLAUDE.md`, `README.md` |
+| Context guide | `/mnt/asl/opt/inference/README.md` | `ro` (EROFS) | Usage guide & protocol reference |
 
 ## Model Repository Layout
 

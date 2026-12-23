@@ -383,13 +383,7 @@ func testFeatureImages(t *testing.T) map[string][]byte {
 			writeEROFSFile(t, w, "/alsa/pulse.conf", "audio-ok", 0o444)
 		}),
 		mountspec.FeatureImageName("inference"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
-			writeEROFSFile(t, w, "/AGENTS.md", "inference-ok", 0o444)
-			if err := w.Symlink("AGENTS.md", "/CLAUDE.md"); err != nil {
-				t.Fatal(err)
-			}
-			if err := w.Symlink("AGENTS.md", "/README.md"); err != nil {
-				t.Fatal(err)
-			}
+			writeEROFSFile(t, w, "/README.md", "inference-ok", 0o444)
 		}),
 	}
 }

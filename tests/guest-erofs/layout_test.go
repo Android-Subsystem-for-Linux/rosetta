@@ -189,34 +189,18 @@ func TestInferenceEROFSLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("goerofs.Open: %v", err)
 	}
-	agentsInfo, err := fs.Lstat(img, "AGENTS.md")
+	readmeInfo, err := fs.Lstat(img, "README.md")
 	if err != nil {
-		t.Fatalf("Lstat(AGENTS.md): %v", err)
+		t.Fatalf("Lstat(README.md): %v", err)
 	}
-	if got := agentsInfo.Mode().Type() | agentsInfo.Mode().Perm(); got != 0o444 {
-		t.Fatalf("AGENTS.md mode=%v (%#o), want 0444", got, got)
+	if got := readmeInfo.Mode().Type() | readmeInfo.Mode().Perm(); got != 0o444 {
+		t.Fatalf("README.md mode=%v (%#o), want 0444", got, got)
 	}
-	content, err := fs.ReadFile(img, "AGENTS.md")
+	content, err := fs.ReadFile(img, "README.md")
 	if err != nil {
-		t.Fatalf("ReadFile(AGENTS.md): %v", err)
+		t.Fatalf("ReadFile(README.md): %v", err)
 	}
 	if !strings.Contains(string(content), "unix:///mnt/asl/run/inference/grpc.sock") {
-		t.Fatal("AGENTS.md missing gRPC endpoint documentation")
-	}
-	for _, link := range []string{"CLAUDE.md", "README.md"} {
-		info, err := fs.Lstat(img, link)
-		if err != nil {
-			t.Fatalf("Lstat(%q): %v", link, err)
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			t.Fatalf("%s mode=%v, want symlink", link, info.Mode())
-		}
-		target, err := fs.ReadLink(img, link)
-		if err != nil {
-			t.Fatalf("ReadLink(%q): %v", link, err)
-		}
-		if target != "AGENTS.md" {
-			t.Fatalf("ReadLink(%q) = %q, want AGENTS.md", link, target)
-		}
+		t.Fatal("README.md missing gRPC endpoint documentation")
 	}
 }

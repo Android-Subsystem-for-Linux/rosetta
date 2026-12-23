@@ -238,20 +238,12 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		vfsObj := r.Kernel.VFS()
 		root := r.rootMount.Root(ctx)
 		defer root.DecRef(ctx)
-		for _, p := range []string{"/mnt/asl/opt/inference/AGENTS.md", "/mnt/asl/opt/inference/CLAUDE.md", "/mnt/asl/opt/inference/README.md"} {
-			got, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p)
-			if err != nil || got != "inference-ok" {
-				t.Fatalf("read %s = %q err=%v", p, got, err)
-			}
+		got, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/mnt/asl/opt/inference/README.md")
+		if err != nil || got != "inference-ok" {
+			t.Fatalf("read /mnt/asl/opt/inference/README.md = %q err=%v", got, err)
 		}
-		for _, link := range []string{"/mnt/asl/opt/inference/CLAUDE.md", "/mnt/asl/opt/inference/README.md"} {
-			target, err := vfsObj.ReadlinkAt(ctx, r.RootCreds, decorFSProbePath(root, link))
-			if err != nil || target != "AGENTS.md" {
-				t.Fatalf("readlink %s = %q err=%v, want AGENTS.md", link, target, err)
-			}
-		}
-		if _, err := vfsObj.OpenAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/inference/AGENTS.md"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
-			t.Fatalf("write inference AGENTS.md err=%v, want EROFS", err)
+		if _, err := vfsObj.OpenAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/inference/README.md"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+			t.Fatalf("write inference README.md err=%v, want EROFS", err)
 		}
 	})
 }

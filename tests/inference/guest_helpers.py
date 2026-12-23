@@ -24,17 +24,11 @@ OPT_MODELS = Path("/opt/models")
 
 
 def check_inference_docs() -> bool:
-    """Verify `/mnt/asl/opt/inference` EROFS guide (`AGENTS.md` + `CLAUDE.md`/`README.md` symlinks)."""
-    agents = INFERENCE_DOCS_ROOT / "AGENTS.md"
-    content = agents.read_text(encoding="utf-8")
+    """Verify `/mnt/asl/opt/inference/README.md` EROFS guide is mounted and readable."""
+    readme = INFERENCE_DOCS_ROOT / "README.md"
+    content = readme.read_text(encoding="utf-8")
     if "unix:///mnt/asl/run/inference/grpc.sock" not in content:
-        raise AssertionError(f"{agents} missing gRPC socket endpoint documentation")
-    for link_name in ("CLAUDE.md", "README.md"):
-        link = INFERENCE_DOCS_ROOT / link_name
-        if not link.is_symlink() or os.readlink(link) != "AGENTS.md":
-            raise AssertionError(f"{link} must symlink to 'AGENTS.md'")
-        if link.read_text(encoding="utf-8") != content:
-            raise AssertionError(f"{link} content differs from {agents}")
+        raise AssertionError(f"{readme} missing gRPC socket endpoint documentation")
     return True
 
 

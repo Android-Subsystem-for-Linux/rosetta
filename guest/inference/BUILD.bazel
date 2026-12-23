@@ -5,11 +5,7 @@ package(default_visibility = ["//visibility:public"])
 erofs_layer(
     name = "payload",
     files = {
-        "assets/README.md": "AGENTS.md",
-    },
-    symlinks = {
-        "CLAUDE.md": "AGENTS.md",
-        "README.md": "AGENTS.md",
+        "assets/README.md": "README.md",
     },
 )
 

@@ -76,7 +76,7 @@ flowchart TB
 | `assets/features/display.erofs.zst`（`//guest/graphics:display_erofs` → `//app:display_erofs_zst`） | `/mnt/asl/opt/graphics` | 启用 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`（Mesa Zink）、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
 | `assets/features/codec.erofs.zst`（`//guest/codec:codec_erofs` → `//app:codec_erofs_zst`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及 `libva` 符号链接 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
 | `assets/features/audio.erofs.zst`（`//guest/audio:audio_erofs` → `//app:audio_erofs_zst`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
-| `assets/features/inference.erofs.zst`（`//guest/inference:inference_erofs` → `//app:inference_erofs_zst`） | `/mnt/asl/opt/inference` | 容器声明 `dev.asl.inference=true` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入上下文指南（`AGENTS.md` 及符号链接 `CLAUDE.md`、`README.md`），见[宿主加速推理子系统](../inference/overview.md) |
+| `assets/features/inference.erofs.zst`（`//guest/inference:inference_erofs` → `//app:inference_erofs_zst`） | `/mnt/asl/opt/inference` | 容器声明 `dev.asl.inference=true` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入指南 `README.md`，见[宿主加速推理子系统](../inference/overview.md) |
 
 ### `Resources` 接口、Seekable Zstd + AppFuse 单 FD 交付与回退
 
