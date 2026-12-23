@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.inference.bindings"
+cdylib_name = "asl.inference"
+android = true
+android_cleaner = true

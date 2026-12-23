@@ -1,0 +1,136 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+cargo_build_script(
+    name = "inference_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "PROTOC": "$(execpath //bazel/rules:protoc)",
+        "TRITON_CONFIG_PROTO": "$(execpath @triton_common//:protobuf/model_config.proto)",
+        "TRITON_GRPC_PROTO": "$(execpath @triton_common//:protobuf/grpc_service.proto)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "@triton_common//:protobuf/grpc_service.proto",
+        "@triton_common//:protobuf/model_config.proto",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tools = ["//bazel/rules:protoc"],
+    deps = ["//tools/rust-build-support:rust_build_support_tonic"],
+)
+
+_COMMON_DEPS = [
+    ":inference_build_script",
+    "//contracts/dbus:asl_dbus_contracts",
+    "//framework/dbus:asl_dbus",
+    "//framework/foundation/rust/core:asl_foundation",
+    "@crates//:half",
+    "@crates//:libc",
+    "@crates//:log",
+    "@crates//:memmap2",
+    "@crates//:ort",
+    "@crates//:prost",
+    "@crates//:prost-reflect",
+    "@crates//:rustix",
+    "@crates//:thiserror",
+    "@crates//:tokio",
+    "@crates//:tokio-stream",
+    "@crates//:tonic",
+    "@crates//:tonic-prost",
+    "@crates//:zbus",
+]
+
+_COMMON_PROC_MACRO_DEPS = [
+    "@crates//:async-trait",
+]
+
+_SRCS = glob(["src/**/*.rs"])
+
+rust_shared_library(
+    name = "asl_inference",
+    srcs = _SRCS,
+    compile_data = ["Cargo.toml"],
+    crate_name = "asl_inference",
+    edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.inference.so",
+        "-Clink-arg=-Wl,-z,defs",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = _COMMON_DEPS + [
+        "@crates//:android_logger",
+        "@crates//:uniffi",
+    ],
+)
+
+android_elf_audit(
+    name = "libasl_inference_so",
+    out = "libasl.inference.so",
+    elf = ":asl_inference",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libasl_inference_so",
+    target_compatible_with = _ANDROID_ARM64,
+    visibility = ["//runtime/inference/kotlin/core:__pkg__"],
+)
+
+rust_library(
+    name = "asl_inference_host",
+    srcs = _SRCS,
+    crate_name = "asl_inference",
+    edition = "2024",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    deps = _COMMON_DEPS,
+)
+
+rust_test(
+    name = "inference_host_test",
+    crate = ":asl_inference_host",
+    proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    deps = _COMMON_DEPS + [
+        "@crates//:hyper-util",
+        "@crates//:tower",
+    ],
+)
+
+rust_clippy_test(
+    name = "inference_clippy_host_test",
+    targets = [
+        ":asl_inference_host",
+        ":inference_host_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "inference_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_inference"],
+)

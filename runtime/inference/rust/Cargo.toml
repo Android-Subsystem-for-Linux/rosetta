@@ -1,0 +1,41 @@
+[package]
+name = "asl-inference"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "asl_inference"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+asl-dbus = { workspace = true }
+asl-dbus-contracts = { workspace = true }
+asl-foundation = { workspace = true }
+async-trait = "0.1"
+half = "2.7"
+libc = "0.2"
+log = "0.4"
+memmap2 = "0.9"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31", "half", "nnapi", "xnnpack"] }
+prost = "=0.14.6"
+prost-reflect = { version = "0.16.5", default-features = false, features = ["text-format"] }
+rustix = { version = "1.1", features = ["fs", "mm", "param"] }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "sync", "time"] }
+tokio-stream = { version = "0.1.19", features = ["net"] }
+tonic = { version = "0.14.11", default-features = false, features = ["router", "transport", "codegen"] }
+tonic-prost = "0.14.11"
+zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
+
+[build-dependencies]
+rust-build-support = { workspace = true, features = ["tonic"] }
+
+[dev-dependencies]
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }

@@ -27,10 +27,23 @@ rust_library(
     deps = ["@crates//:prost-build"],
 )
 
+rust_library(
+    name = "rust_build_support_tonic",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["tonic"],
+    crate_name = "rust_build_support",
+    edition = "2024",
+    deps = [
+        "@crates//:prost-build",
+        "@crates//:tonic-prost-build",
+    ],
+)
+
 rust_clippy_test(
     name = "rust_build_support_clippy_test",
     targets = [
         ":rust_build_support_bindgen",
         ":rust_build_support_prost",
+        ":rust_build_support_tonic",
     ],
 )

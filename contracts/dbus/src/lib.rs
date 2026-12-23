@@ -7,6 +7,8 @@ pub mod bluetooth;
 pub mod camera;
 pub mod codec;
 pub mod errno;
+pub mod inference;
+pub mod shm;
 pub mod tpm;
 
 pub use errno::{
@@ -63,6 +65,9 @@ pub fn introspect_by_names(names: &[String]) -> std::result::Result<String, Stri
     let bt = bluetooth::BluetoothInterface::introspect_stub();
     let cam = camera::CameraInterface::introspect_stub();
     let cod = codec::CodecInterface::introspect_stub();
+    let inf = inference::InferenceInterface::introspect_stub();
+    let shm = shm::ShmInterface::introspect_stub();
+    let shm_sink = shm::ShmSinkInterface::introspect_stub();
     let tpm = tpm::TpmInterface::introspect_stub();
     let mut selected: Vec<&dyn Interface> = Vec::with_capacity(names.len());
     for name in names {
@@ -71,6 +76,9 @@ pub fn introspect_by_names(names: &[String]) -> std::result::Result<String, Stri
             "bluetooth" => selected.push(&bt),
             "camera" => selected.push(&cam),
             "codec" => selected.push(&cod),
+            "inference" => selected.push(&inf),
+            "shm" => selected.push(&shm),
+            "shm_sink" => selected.push(&shm_sink),
             "tpm" => selected.push(&tpm),
             other => return Err(format!("unknown D-Bus contract interface: {other}")),
         }
@@ -84,16 +92,28 @@ mod tests {
 
     #[test]
     fn introspect_all_contracts_emit_valid_node_xml() {
-        let names: Vec<String> = ["agent", "bluetooth", "camera", "codec", "tpm"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let names: Vec<String> = [
+            "agent",
+            "bluetooth",
+            "camera",
+            "codec",
+            "inference",
+            "shm",
+            "shm_sink",
+            "tpm",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let xml = introspect_by_names(&names).expect("introspect all contracts");
         for iface in [
             "dev.asl.DisplayAgent1",
             "dev.asl.Bluetooth1",
             "dev.asl.Camera1",
             "dev.asl.Codec1",
+            "dev.asl.Inference1",
+            "dev.asl.Shm1",
+            "dev.asl.ShmSink1",
             "dev.asl.Tpm1",
         ] {
             assert!(
@@ -101,6 +121,9 @@ mod tests {
                 "missing interface {iface} in XML:\n{xml}"
             );
         }
+        assert!(xml.contains("method name=\"Attach\""));
+        assert!(xml.contains("method name=\"Lookup\""));
+        assert!(xml.contains("method name=\"Deliver\""));
         assert!(xml.contains("method name=\"GetConnList\""));
         assert!(xml.contains("a(ayyy)"));
         assert!(xml.contains("signal name=\"Incoming\""));

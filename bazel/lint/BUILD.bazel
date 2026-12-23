@@ -110,6 +110,7 @@ _RUST_2024_TARGETS = [
     "//runtime/core/rust:rust_srcs",
     "//runtime/display/rust/client:rust_srcs",
     "//runtime/display/rust/server:rust_srcs",
+    "//runtime/inference/rust:rust_srcs",
     "//runtime/tpm/rust:rust_srcs",
     "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",

@@ -63,6 +63,16 @@ pub trait ClientHandler: Send + Sync + 'static {
         self.on_accept(stop_rx)
     }
 
+    /// Allows registering additional interfaces on the P2P connection builder before the
+    /// handshake completes so every interface is immediately reachable once connected.
+    fn configure_builder<'a>(
+        &self,
+        builder: zbus::connection::Builder<'a>,
+        _guard: &mut Self::Guard,
+    ) -> zbus::connection::Builder<'a> {
+        builder
+    }
+
     /// Invoked once the P2P D-Bus handshake completes.
     fn on_connected(&self, _guard: &mut Self::Guard, _conn: Connection) {}
 
@@ -270,6 +280,7 @@ async fn serve_client<H: ClientHandler>(
         .p2p()
         .auth_mechanism(auth_mode.mechanism())
         .serve_at(object_path, iface);
+    let builder = handler.configure_builder(builder, &mut guard);
 
     let conn = tokio::select! {
         biased;

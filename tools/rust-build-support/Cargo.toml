@@ -12,7 +12,9 @@ name = "rust_build_support"
 default = []
 bindgen = ["dep:bindgen"]
 prost = ["dep:prost-build"]
+tonic = ["dep:prost-build", "dep:tonic-prost-build"]
 
 [dependencies]
 bindgen = { version = "0.73", optional = true }
 prost-build = { version = "=0.14.6", optional = true }
+tonic-prost-build = { version = "0.14.11", optional = true }

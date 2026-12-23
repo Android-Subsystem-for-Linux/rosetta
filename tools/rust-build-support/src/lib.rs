@@ -162,3 +162,35 @@ pub fn compile_proto(
     cfg.compile_protos(&[proto_file], &[proto_root])
         .unwrap_or_else(|err| panic!("compile {default_proto_rel}: {err}"));
 }
+
+/// Compiles one or more `.proto` files with `tonic-prost-build` and optionally writes a
+/// serialized `FileDescriptorSet` into `OUT_DIR` (for `prost-reflect` textproto parsing).
+#[cfg(feature = "tonic")]
+pub fn compile_tonic_protos(
+    proto_files: &[PathBuf],
+    proto_roots: &[PathBuf],
+    descriptor_filename: Option<&str>,
+) {
+    println!("cargo:rerun-if-env-changed=PROTOC");
+    let resolved_files: Vec<PathBuf> = proto_files
+        .iter()
+        .cloned()
+        .map(resolve_path)
+        .inspect(|p| println!("cargo:rerun-if-changed={}", p.display()))
+        .collect();
+    let resolved_roots: Vec<PathBuf> = proto_roots.iter().cloned().map(resolve_path).collect();
+
+    let mut cfg = prost_build::Config::new();
+    if let Some(protoc) = env::var_os("PROTOC") {
+        cfg.protoc_executable(resolve_path(PathBuf::from(protoc)));
+    }
+    if let Some(desc_name) = descriptor_filename {
+        cfg.file_descriptor_set_path(out_dir().join(desc_name));
+    }
+
+    tonic_prost_build::configure()
+        .build_server(true)
+        .build_client(true)
+        .compile_with_config(cfg, &resolved_files, &resolved_roots)
+        .unwrap_or_else(|err| panic!("compile tonic protos {resolved_files:?}: {err}"));
+}
