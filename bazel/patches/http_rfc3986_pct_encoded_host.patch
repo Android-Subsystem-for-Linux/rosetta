@@ -1,0 +1,106 @@
+--- a/src/uri/authority.rs
++++ b/src/uri/authority.rs
+@@ -500,6 +500,8 @@
+     let mut start_bracket = false;
+     let mut end_bracket = false;
+     let mut has_percent = false;
++    let mut percent_after_colon = false;
++    let mut percent_after_bracket = false;
+     let mut end = s.len();
+     let mut at_sign_pos: usize = s.len();
+     const MAX_COLONS: u32 = 8; // e.g., [FEDC:BA98:7654:3210:FEDC:BA98:7654:3210]:80
+@@ -526,17 +528,24 @@
+ 
+         if ch == 0 {
+             if b == b'%' {
+-                // Per https://tools.ietf.org/html/rfc3986#section-3.2.1 and
+-                // https://url.spec.whatwg.org/#authority-state
+-                // the userinfo can have a percent-encoded username and password,
+-                // so record that a `%` was found. If this turns out to be
+-                // part of the userinfo, this flag will be cleared.
+-                // Also per https://tools.ietf.org/html/rfc6874, percent-encoding can
+-                // be used to indicate a zone identifier.
+-                // If the flag hasn't been cleared at the end, that means this
+-                // was part of the hostname (and not part of an IPv6 address), and
+-                // will fail with an error.
++                // RFC 3986 §2.1 / §3.2.1 / §3.2.2 and RFC 6874 allow `% HEXDIG HEXDIG` in
++                // userinfo, reg-name hosts (e.g. gRPC UDS `:authority`), and IPv6 zone
++                // identifiers, but never in a port or trailing garbage after `]`.
++                if i + 2 >= s.len()
++                    || !s[i + 1].is_ascii_hexdigit()
++                    || !s[i + 2].is_ascii_hexdigit()
++                {
++                    return Err(AuthorityError::InvalidPercent);
++                }
+                 has_percent = true;
++                if end_bracket {
++                    percent_after_bracket = true;
++                } else if colon_cnt > 0 && !start_bracket {
++                    // Could still be inside `user:pass%20@host`; cleared if `@` follows.
++                    percent_after_colon = true;
++                }
++                i += 3;
++                continue;
+             } else {
+                 return Err(AuthorityError::InvalidUriChar);
+             }
+@@ -560,6 +569,7 @@
+             // Those were part of an IPv6 hostname, so forget them...
+             colon_cnt = 0;
+             has_percent = false;
++            percent_after_colon = false;
+         } else if ch == b'@' {
+             at_sign_pos = i;
+ 
+@@ -567,6 +577,7 @@
+             // userinfo, so it needs to be forgotten.
+             colon_cnt = 0;
+             has_percent = false;
++            percent_after_colon = false;
+         }
+ 
+         i += 1;
+@@ -586,8 +597,8 @@
+         return Err(AuthorityError::EmptyAfterAt);
+     }
+ 
+-    if has_percent {
+-        // Something after the userinfo has a `%`, so reject it.
++    if percent_after_colon || percent_after_bracket {
++        // Percent-encoding is not valid in a port or after a closing `]`.
+         return Err(AuthorityError::InvalidPercent);
+     }
+ 
+@@ -699,12 +710,29 @@
+     }
+ 
+     #[test]
+-    fn rejects_percent_in_hostname() {
+-        let err = Authority::parse_non_empty(b"example%2f.com").unwrap_err();
++    fn allows_percent_encoded_reg_name() {
++        let authority: Authority = "mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock".parse().unwrap();
++        assert_eq!(authority.host(), "mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock");
++        assert!(authority.port().is_none());
++
++        let authority: Authority = "a%2f:b%2f@example%2f.com:80".parse().unwrap();
++        assert_eq!(authority.host(), "example%2f.com");
++        assert_eq!(authority.port_u16(), Some(80));
++    }
++
++    #[test]
++    fn rejects_invalid_percent_in_authority() {
++        let err = Authority::parse_non_empty(b"example%ZZ.com").unwrap_err();
+         assert_eq!(err.0, ErrorKind::InvalidAuthority);
+ 
+-        let err = Authority::parse_non_empty(b"a%2f:b%2f@example%2f.com").unwrap_err();
++        let err = Authority::parse_non_empty(b"example%2").unwrap_err();
+         assert_eq!(err.0, ErrorKind::InvalidAuthority);
++
++        let err = Authority::parse_non_empty(b"localhost:80%2F").unwrap_err();
++        assert_eq!(err.0, ErrorKind::InvalidAuthority);
++
++        let err = Authority::parse_non_empty(b"[fe80::1]:80%2F").unwrap_err();
++        assert_eq!(err.0, ErrorKind::InvalidAuthority);
+     }
+ 
+     #[test]

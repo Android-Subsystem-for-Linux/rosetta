@@ -523,15 +523,22 @@ fn grpc_uds_percent_encoded_authority_accepted_and_invalid_rejected() {
         for ok_auth in [
             "mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock",
             "%2Fmnt%2Fasl%2Frun%2Finference%2Fgrpc.sock",
-            "unix:///mnt/asl/run/inference/grpc.sock",
         ] {
             assert_eq!(
                 probe_h2_uds_authority(&grpc_sock, ok_auth).await,
                 0x01,
-                "expected HEADERS (not RST_STREAM) for valid UDS authority {ok_auth:?}"
+                "expected HEADERS (not RST_STREAM) for RFC 3986 pct-encoded authority {ok_auth:?}"
             );
         }
-        for bad_auth in ["bad%ZZhost", "user@mnt%2Fgrpc.sock", "mnt%2Fgrpc.sock?q=1"] {
+        for bad_auth in [
+            "unix:///mnt/asl/run/inference/grpc.sock",
+            "/mnt/asl/run/inference/grpc.sock",
+            "bad%ZZhost",
+            "bad%2",
+            "localhost:80%2F",
+            "[fe80::1]%20",
+            "mnt%2Fgrpc.sock?q=1",
+        ] {
             assert_eq!(
                 probe_h2_uds_authority(&grpc_sock, bad_auth).await,
                 0x03,
