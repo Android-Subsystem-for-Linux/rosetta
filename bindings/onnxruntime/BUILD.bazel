@@ -1,0 +1,24 @@
+load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+aar_jni_libs(
+    name = "onnxruntime_jni",
+    aar = "@onnxruntime_android_aar//file",
+    abi = "arm64-v8a",
+    libs = ["libonnxruntime.so"],
+)
+
+android_elf_audit(
+    name = "libonnxruntime_so",
+    out = "libonnxruntime.so",
+    elf = ":onnxruntime_jni",
+    required_exports = ["OrtGetApiBase"],
+    target_compatible_with = _ANDROID_ARM64,
+)

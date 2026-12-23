@@ -40,6 +40,7 @@ config_setting(
 
 exports_files([
     "aab_audit.py",
+    "aar_jni.bzl",
     "aar_prefab.bzl",
     "aidl.bzl",
     "aidl_codegen.py",
@@ -60,6 +61,7 @@ exports_files([
     "elf_audit.py",
     "erofs_image.bzl",
     "export_artifacts.bzl",
+    "extract_aar_jni.py",
     "extract_aar_prefab.py",
     "extract_gvisor_descriptor.py",
     "extract_status_key.py",

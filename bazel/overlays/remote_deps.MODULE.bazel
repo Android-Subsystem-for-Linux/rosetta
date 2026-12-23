@@ -262,6 +262,54 @@ remote_deps.file(
     downloaded_file_path = "ktlint-cli-all.jar",
     url = "https://repo1.maven.org/maven2/io/github/ktlint/core/ktlint-cli/2.0.0/ktlint-cli-2.0.0-all.jar",
 )
+
+_TRITON_COMMON_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "protobuf/grpc_service.proto",
+    "protobuf/model_config.proto",
+])
+
+filegroup(
+    name = "kserve_v2_protos",
+    srcs = [
+        "protobuf/grpc_service.proto",
+        "protobuf/model_config.proto",
+    ],
+)
+"""
+
+remote_deps.archive(
+    name = "triton_common",
+    build_file_content = _TRITON_COMMON_BUILD_FILE,
+    strip_prefix = "common-82f8bc7efd8f7d175122eb225ee0fb5c9eb3581d",
+    url = "https://github.com/triton-inference-server/common/archive/82f8bc7efd8f7d175122eb225ee0fb5c9eb3581d.tar.gz",
+)
+remote_deps.file(
+    name = "onnxruntime_android_aar",
+    downloaded_file_path = "onnxruntime-android-1.32.0.aar",
+    url = "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar",
+)
+remote_deps.file(
+    name = "onnxruntime_license",
+    downloaded_file_path = "LICENSE",
+    url = "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.32.0/LICENSE",
+)
+
+_ONNX_MODELS_BASE = "https://media.githubusercontent.com/media/onnx/models/c5cae0f1942c8d7727372c7b1f6b485aa39e4421/validated/vision/classification/mobilenet/model"
+
+remote_deps.file(
+    name = "test_mobilenetv2_fp32",
+    downloaded_file_path = "mobilenetv2-12.onnx",
+    url = _ONNX_MODELS_BASE + "/mobilenetv2-12.onnx",
+)
+remote_deps.file(
+    name = "test_mobilenetv2_int8",
+    downloaded_file_path = "mobilenetv2-12-int8.onnx",
+    url = _ONNX_MODELS_BASE + "/mobilenetv2-12-int8.onnx",
+)
 use_repo(
     remote_deps,
     "assimp",
@@ -289,6 +337,8 @@ use_repo(
     "mimalloc",
     "mozilla_cacerts",
     "oboe",
+    "onnxruntime_android_aar",
+    "onnxruntime_license",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",
     "protoc_gen_grpc_java_osx_arm64",
@@ -296,7 +346,10 @@ use_repo(
     "protoc_gen_grpc_java_windows_x86_64",
     "pulseaudio",
     "speexdsp",
+    "test_mobilenetv2_fp32",
+    "test_mobilenetv2_int8",
     "tini",
+    "triton_common",
     "vkmark",
     "wayland",
     "wayland_protocols",
