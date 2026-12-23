@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
@@ -37,9 +38,36 @@ const (
 // `WriteMsgUnix` after the handler returns (racing `file.DecRef`) and never
 // closes returned `UnixFD` values after sending.
 type ShmExporter struct {
-	k     *kernel.Kernel
-	creds *auth.Credentials
-	mns   *vfs.MountNamespace
+	k      *kernel.Kernel
+	creds  *auth.Credentials
+	mns    *vfs.MountNamespace
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+// Close rejects new Lookup calls and waits for all in-flight Lookup handlers
+// to finish before the caller releases MountNamespace references.
+func (e *ShmExporter) Close() {
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.wg.Wait()
+}
+
+func (e *ShmExporter) enterLookup() bool {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return false
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	return true
+}
+
+func (e *ShmExporter) leaveLookup() {
+	e.wg.Done()
 }
 
 // NewShmExporter constructs a generic container `/dev/shm` exporter backed by
@@ -76,6 +104,10 @@ func (h *shmExportHandler) Lookup(reqID uint64, key string) *dbus.Error {
 	if err := validateShmKey(key); err != nil {
 		return dbusErrnoError(unix.EINVAL, err.Error())
 	}
+	if !h.exp.enterLookup() {
+		return dbusErrnoError(unix.ECANCELED, "shm exporter is closed")
+	}
+	defer h.exp.leaveLookup()
 	if h.exp.k == nil || h.exp.creds == nil || h.exp.mns == nil {
 		return dbusErrnoError(unix.EIO, "shm exporter is not initialized")
 	}

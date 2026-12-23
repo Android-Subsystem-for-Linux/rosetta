@@ -10,8 +10,8 @@ import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.SpawnedEmployee
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -163,10 +163,7 @@ class EmployeeTree(
         }
     }
 
-    private suspend fun preparePersistentSpawn(
-        role: RoleKey,
-        scheduleRetry: () -> Unit,
-    ): Boolean {
+    private suspend fun preparePersistentSpawn(role: RoleKey, scheduleRetry: () -> Unit): Boolean {
         val existing = store.named(role.value) ?: return true
         return when (existing.state) {
             ProcessState.READY, ProcessState.STARTING -> false

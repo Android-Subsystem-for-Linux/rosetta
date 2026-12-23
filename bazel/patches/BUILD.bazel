@@ -4,6 +4,7 @@ exports_files([
     "dbus_codegen_go_signal_store.patch",
     "detekt_analysis.patch",
     "godbus_unix_fd_array.patch",
+    "h2_uds_authority.patch",
     "kishonti_gfxbench_headless_vk.patch",
     "oboe.patch",
     "rules_android_bootclasspath.patch",

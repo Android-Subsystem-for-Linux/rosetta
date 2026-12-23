@@ -15,32 +15,29 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::{
-    backend::{EngineError, InferInput, InferenceEngine, LoadOptions, LoadedModel},
-    proto::{
-        TensorDType, checked_tensor_byte_size,
-        inference::{
-            CudaSharedMemoryRegisterRequest, CudaSharedMemoryRegisterResponse,
-            CudaSharedMemoryStatusRequest, CudaSharedMemoryStatusResponse,
-            CudaSharedMemoryUnregisterRequest, CudaSharedMemoryUnregisterResponse, InferParameter,
-            LogSettingsRequest, LogSettingsResponse, ModelConfigRequest, ModelConfigResponse,
-            ModelInferRequest, ModelInferResponse, ModelMetadataRequest, ModelMetadataResponse,
-            ModelReadyRequest, ModelReadyResponse, ModelStatisticsRequest, ModelStatisticsResponse,
-            ModelStreamInferResponse, RepositoryIndexRequest, RepositoryIndexResponse,
-            RepositoryModelLoadRequest, RepositoryModelLoadResponse, RepositoryModelUnloadRequest,
-            RepositoryModelUnloadResponse, ServerLiveRequest, ServerLiveResponse,
-            ServerMetadataRequest, ServerMetadataResponse, ServerReadyRequest, ServerReadyResponse,
-            SystemSharedMemoryRegisterRequest, SystemSharedMemoryRegisterResponse,
-            SystemSharedMemoryStatusRequest, SystemSharedMemoryStatusResponse,
-            SystemSharedMemoryUnregisterRequest, SystemSharedMemoryUnregisterResponse,
-            TraceSettingRequest, TraceSettingResponse,
-            grpc_inference_service_server::GrpcInferenceService, infer_parameter,
-            model_infer_response::InferOutputTensor, model_metadata_response::TensorMetadata,
-            model_repository_parameter, repository_index_response::ModelIndex,
-            system_shared_memory_status_response::RegionStatus,
-        },
+    backend::{EngineError, InferenceEngine, LoadOptions, LoadedModel},
+    infer::handle_model_infer,
+    proto::inference::{
+        CudaSharedMemoryRegisterRequest, CudaSharedMemoryRegisterResponse,
+        CudaSharedMemoryStatusRequest, CudaSharedMemoryStatusResponse,
+        CudaSharedMemoryUnregisterRequest, CudaSharedMemoryUnregisterResponse, LogSettingsRequest,
+        LogSettingsResponse, ModelConfigRequest, ModelConfigResponse, ModelInferRequest,
+        ModelInferResponse, ModelMetadataRequest, ModelMetadataResponse, ModelReadyRequest,
+        ModelReadyResponse, ModelStatisticsRequest, ModelStatisticsResponse,
+        ModelStreamInferResponse, RepositoryIndexRequest, RepositoryIndexResponse,
+        RepositoryModelLoadRequest, RepositoryModelLoadResponse, RepositoryModelUnloadRequest,
+        RepositoryModelUnloadResponse, ServerLiveRequest, ServerLiveResponse,
+        ServerMetadataRequest, ServerMetadataResponse, ServerReadyRequest, ServerReadyResponse,
+        SystemSharedMemoryRegisterRequest, SystemSharedMemoryRegisterResponse,
+        SystemSharedMemoryStatusRequest, SystemSharedMemoryStatusResponse,
+        SystemSharedMemoryUnregisterRequest, SystemSharedMemoryUnregisterResponse,
+        TraceSettingRequest, TraceSettingResponse,
+        grpc_inference_service_server::GrpcInferenceService,
+        model_metadata_response::TensorMetadata, model_repository_parameter,
+        repository_index_response::ModelIndex, system_shared_memory_status_response::RegionStatus,
     },
     repo::{RepoError, scan_repository, stage_model_from_repo, validate_model_name},
-    shm::{ShmError, ShmPeer, ShmRegion, normalize_shm_key, validate_no_shm_overlap},
+    shm::{ShmError, ShmPeer, ShmRegion, normalize_shm_key},
 };
 
 const SERVER_NAME: &str = "asl-inference";
@@ -75,7 +72,11 @@ impl ContainerContext {
         !self.models.lock_unpoison().is_empty()
     }
 
-    fn get_model(&self, name: &str, version: &str) -> Result<Arc<dyn LoadedModel>, Status> {
+    pub(crate) fn get_model(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Arc<dyn LoadedModel>, Status> {
         let model = self
             .models
             .lock_unpoison()
@@ -103,13 +104,13 @@ impl ContainerGrpcService {
     }
 }
 
-struct InFlightGuard {
+pub(crate) struct InFlightGuard {
     counter: Arc<AtomicUsize>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl InFlightGuard {
-    fn enter(ctx: &ContainerContext) -> Self {
+    pub(crate) fn enter(ctx: &ContainerContext) -> Self {
         ctx.active_requests.fetch_add(1, Ordering::AcqRel);
         (ctx.activity_notify)();
         Self {
@@ -126,100 +127,6 @@ impl Drop for InFlightGuard {
     }
 }
 
-struct ShmParamSpec {
-    region_name: String,
-    offset: u64,
-    byte_size: usize,
-}
-
-fn parse_shm_params(
-    params: &HashMap<String, InferParameter>,
-) -> Result<Option<ShmParamSpec>, Status> {
-    let Some(region_param) = params.get("shared_memory_region") else {
-        if params.contains_key("shared_memory_byte_size")
-            || params.contains_key("shared_memory_offset")
-        {
-            return Err(Status::invalid_argument(
-                "shared_memory_byte_size/offset require shared_memory_region",
-            ));
-        }
-        return Ok(None);
-    };
-
-    let region_name = match &region_param.parameter_choice {
-        Some(infer_parameter::ParameterChoice::StringParam(s)) if !s.is_empty() => s.clone(),
-        _ => {
-            return Err(Status::invalid_argument(
-                "shared_memory_region must be a non-empty string_param",
-            ));
-        }
-    };
-
-    let byte_size_i64 = match params
-        .get("shared_memory_byte_size")
-        .and_then(|p| p.parameter_choice.as_ref())
-    {
-        Some(infer_parameter::ParameterChoice::Int64Param(v)) if *v > 0 => *v,
-        _ => {
-            return Err(Status::invalid_argument(
-                "shared_memory_byte_size must be a positive int64_param",
-            ));
-        }
-    };
-    let byte_size = usize::try_from(byte_size_i64)
-        .map_err(|_| Status::invalid_argument("shared_memory_byte_size overflows usize"))?;
-
-    let offset = match params.get("shared_memory_offset") {
-        None => 0u64,
-        Some(p) => match &p.parameter_choice {
-            Some(infer_parameter::ParameterChoice::Int64Param(v)) if *v >= 0 => *v as u64,
-            _ => {
-                return Err(Status::invalid_argument(
-                    "shared_memory_offset must be a non-negative int64_param",
-                ));
-            }
-        },
-    };
-
-    Ok(Some(ShmParamSpec {
-        region_name,
-        offset,
-        byte_size,
-    }))
-}
-
-fn has_typed_contents(contents: &crate::proto::inference::InferTensorContents) -> bool {
-    !contents.bool_contents.is_empty()
-        || !contents.int_contents.is_empty()
-        || !contents.int64_contents.is_empty()
-        || !contents.uint_contents.is_empty()
-        || !contents.uint64_contents.is_empty()
-        || !contents.fp32_contents.is_empty()
-        || !contents.fp64_contents.is_empty()
-        || !contents.bytes_contents.is_empty()
-}
-
-enum ResolvedInputSource {
-    Raw(Vec<u8>),
-    Shm {
-        region: Arc<ShmRegion>,
-        offset: u64,
-        byte_size: usize,
-    },
-}
-
-struct ResolvedInput {
-    name: String,
-    dtype: TensorDType,
-    shape: Vec<i64>,
-    source: ResolvedInputSource,
-}
-
-struct ResolvedOutputTarget {
-    name: String,
-    shm: Option<(Arc<ShmRegion>, u64, usize)>,
-}
-
 fn map_repo_error(err: RepoError) -> Status {
     match err {
         RepoError::InvalidName { .. }
@@ -230,7 +137,7 @@ fn map_repo_error(err: RepoError) -> Status {
     }
 }
 
-fn map_shm_error(err: ShmError) -> Status {
+pub(crate) fn map_shm_error(err: ShmError) -> Status {
     match err {
         ShmError::InvalidArgument(_) => Status::invalid_argument(err.to_string()),
         ShmError::NotFound(_) => Status::not_found(err.to_string()),
@@ -240,7 +147,7 @@ fn map_shm_error(err: ShmError) -> Status {
     }
 }
 
-fn map_engine_error(err: EngineError) -> Status {
+pub(crate) fn map_engine_error(err: EngineError) -> Status {
     match err {
         EngineError::InvalidArgument(_) => Status::invalid_argument(err.to_string()),
         EngineError::Unavailable(_) => Status::unavailable(err.to_string()),
@@ -322,255 +229,8 @@ impl GrpcInferenceService for ContainerGrpcService {
         &self,
         request: Request<ModelInferRequest>,
     ) -> Result<Response<ModelInferResponse>, Status> {
-        let _inflight = InFlightGuard::enter(&self.ctx);
-        let req = request.into_inner();
-        let model = self.ctx.get_model(&req.model_name, &req.model_version)?;
-
-        let mut shm_specs: Vec<Option<ShmParamSpec>> = Vec::with_capacity(req.inputs.len());
-        let mut raw_input_count = 0usize;
-        for inp in &req.inputs {
-            if inp.contents.as_ref().is_some_and(has_typed_contents) {
-                return Err(Status::unimplemented(
-                    "typed InferTensorContents is unimplemented; use raw_input_contents or system shared memory",
-                ));
-            }
-            let spec = parse_shm_params(&inp.parameters)?;
-            if spec.is_none() {
-                raw_input_count += 1;
-            }
-            shm_specs.push(spec);
-        }
-
-        // Support both aligned raw_input_contents (len == inputs.len(), empty entries for shm)
-        // and compact raw_input_contents (len == raw_input_count).
-        let raw_mode_aligned = if req.raw_input_contents.len() == req.inputs.len() {
-            true
-        } else if req.raw_input_contents.len() == raw_input_count {
-            false
-        } else {
-            return Err(Status::invalid_argument(format!(
-                "raw_input_contents length {} matches neither inputs ({}) nor non-shm inputs ({})",
-                req.raw_input_contents.len(),
-                req.inputs.len(),
-                raw_input_count
-            )));
-        };
-
-        let mut raw_iter = req.raw_input_contents.into_iter();
-        let mut resolved_inputs = Vec::with_capacity(req.inputs.len());
-        let mut shm_spans: Vec<(String, u64, u64, bool)> = Vec::new();
-
-        {
-            let shm_map = self.ctx.shm_regions.lock_unpoison();
-            for (inp, shm_opt) in req.inputs.into_iter().zip(shm_specs) {
-                let dtype = TensorDType::from_kserve_name(&inp.datatype).ok_or_else(|| {
-                    Status::invalid_argument(format!(
-                        "unsupported input datatype {:?} for {:?}",
-                        inp.datatype, inp.name
-                    ))
-                })?;
-                let expected_bytes = checked_tensor_byte_size(dtype, &inp.shape)
-                    .map_err(Status::invalid_argument)?;
-
-                let source = match shm_opt {
-                    Some(spec) => {
-                        if raw_mode_aligned {
-                            let raw_placeholder = raw_iter.next().unwrap_or_default();
-                            if !raw_placeholder.is_empty() {
-                                return Err(Status::invalid_argument(format!(
-                                    "input {:?} specifies both shared_memory_region and raw bytes",
-                                    inp.name
-                                )));
-                            }
-                        }
-                        if spec.byte_size != expected_bytes {
-                            return Err(Status::invalid_argument(format!(
-                                "input {:?} shared_memory_byte_size {} != expected {} for {:?} {:?}",
-                                inp.name, spec.byte_size, expected_bytes, dtype, inp.shape
-                            )));
-                        }
-                        let region = shm_map.get(&spec.region_name).cloned().ok_or_else(|| {
-                            Status::not_found(format!(
-                                "shared memory region {:?} not registered",
-                                spec.region_name
-                            ))
-                        })?;
-                        // Pre-validate range before launching inference.
-                        let _ = region
-                            .slice(spec.offset, spec.byte_size)
-                            .map_err(map_shm_error)?;
-                        shm_spans.push((
-                            spec.region_name,
-                            spec.offset,
-                            spec.byte_size as u64,
-                            false,
-                        ));
-                        ResolvedInputSource::Shm {
-                            region,
-                            offset: spec.offset,
-                            byte_size: spec.byte_size,
-                        }
-                    }
-                    None => {
-                        let bytes = raw_iter.next().ok_or_else(|| {
-                            Status::invalid_argument(format!(
-                                "missing raw_input_contents entry for {:?}",
-                                inp.name
-                            ))
-                        })?;
-                        if bytes.len() != expected_bytes {
-                            return Err(Status::invalid_argument(format!(
-                                "input {:?} raw byte size {} != expected {} for {:?} {:?}",
-                                inp.name,
-                                bytes.len(),
-                                expected_bytes,
-                                dtype,
-                                inp.shape
-                            )));
-                        }
-                        ResolvedInputSource::Raw(bytes)
-                    }
-                };
-
-                resolved_inputs.push(ResolvedInput {
-                    name: inp.name,
-                    dtype,
-                    shape: inp.shape,
-                    source,
-                });
-            }
-        }
-
-        let mut resolved_outputs = Vec::new();
-        {
-            let shm_map = self.ctx.shm_regions.lock_unpoison();
-            if req.outputs.is_empty() {
-                for out_meta in model.outputs() {
-                    resolved_outputs.push(ResolvedOutputTarget {
-                        name: out_meta.name.clone(),
-                        shm: None,
-                    });
-                }
-            } else {
-                for out_req in req.outputs {
-                    let shm_target = match parse_shm_params(&out_req.parameters)? {
-                        Some(spec) => {
-                            let region =
-                                shm_map.get(&spec.region_name).cloned().ok_or_else(|| {
-                                    Status::not_found(format!(
-                                        "shared memory region {:?} not registered",
-                                        spec.region_name
-                                    ))
-                                })?;
-                            let _ = region
-                                .slice(spec.offset, spec.byte_size)
-                                .map_err(map_shm_error)?;
-                            shm_spans.push((
-                                spec.region_name,
-                                spec.offset,
-                                spec.byte_size as u64,
-                                true,
-                            ));
-                            Some((region, spec.offset, spec.byte_size))
-                        }
-                        None => None,
-                    };
-                    resolved_outputs.push(ResolvedOutputTarget {
-                        name: out_req.name,
-                        shm: shm_target,
-                    });
-                }
-            }
-        }
-
-        let span_refs: Vec<(&str, u64, u64, bool)> = shm_spans
-            .iter()
-            .map(|(r, off, len, is_out)| (r.as_str(), *off, *len, *is_out))
-            .collect();
-        validate_no_shm_overlap(&span_refs).map_err(map_shm_error)?;
-
-        let requested_names: Vec<String> =
-            resolved_outputs.iter().map(|o| o.name.clone()).collect();
-        let model_for_run = Arc::clone(&model);
-        let outputs = tokio::task::spawn_blocking(
-            move || -> Result<Vec<crate::backend::InferOutput>, Status> {
-                let mut input_views = Vec::with_capacity(resolved_inputs.len());
-                for inp in &resolved_inputs {
-                    let bytes = match &inp.source {
-                        ResolvedInputSource::Raw(v) => v.as_slice(),
-                        ResolvedInputSource::Shm {
-                            region,
-                            offset,
-                            byte_size,
-                        } => region.slice(*offset, *byte_size).map_err(map_shm_error)?,
-                    };
-                    input_views.push(InferInput {
-                        name: &inp.name,
-                        dtype: inp.dtype,
-                        shape: &inp.shape,
-                        bytes,
-                    });
-                }
-                model_for_run
-                    .run(&input_views, &requested_names)
-                    .map_err(map_engine_error)
-            },
-        )
-        .await
-        .map_err(|err| Status::internal(format!("inference worker panicked: {err}")))??;
-
-        let any_raw_output = resolved_outputs.iter().any(|target| target.shm.is_none());
-        let mut resp_outputs = Vec::with_capacity(outputs.len());
-        let mut raw_output_contents = if any_raw_output {
-            Vec::with_capacity(outputs.len())
-        } else {
-            Vec::new()
-        };
-
-        for (target, out) in resolved_outputs.into_iter().zip(outputs) {
-            resp_outputs.push(InferOutputTensor {
-                name: out.name,
-                datatype: out.dtype.as_kserve_name().to_owned(),
-                shape: out.shape,
-                parameters: HashMap::new(),
-                contents: None,
-            });
-            match target.shm {
-                Some((region, offset, byte_size)) => {
-                    if out.bytes.len() > byte_size {
-                        return Err(Status::invalid_argument(format!(
-                            "output {:?} produced {} bytes exceeding shared_memory_byte_size {}",
-                            target.name,
-                            out.bytes.len(),
-                            byte_size
-                        )));
-                    }
-                    // SAFETY: `validate_no_shm_overlap` verified this output span does not
-                    // overlap any other input or output span in the same region, and `region`
-                    // is held alive by `Arc` while `out.bytes.len() <= byte_size`.
-                    unsafe {
-                        region
-                            .write_disjoint(offset, &out.bytes)
-                            .map_err(map_shm_error)?;
-                    }
-                    if any_raw_output {
-                        raw_output_contents.push(Vec::new());
-                    }
-                }
-                None => {
-                    raw_output_contents.push(out.bytes);
-                }
-            }
-        }
-
-        Ok(Response::new(ModelInferResponse {
-            model_name: model.name().to_owned(),
-            model_version: model.version().to_owned(),
-            id: req.id,
-            parameters: HashMap::new(),
-            outputs: resp_outputs,
-            raw_output_contents,
-        }))
+        let resp = handle_model_infer(&self.ctx, request.into_inner()).await?;
+        Ok(Response::new(resp))
     }
 
     async fn model_stream_infer(

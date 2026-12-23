@@ -8,8 +8,8 @@ import com.github.asl.dashboard.display.proto.ListDisplaysResponse
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.process.Boss
 import com.github.asl.sys.display.DisplayControlBinder
-import com.github.asl.sys.display.DisplaySockets
 import com.github.asl.sys.display.DisplayRole
+import com.github.asl.sys.display.DisplaySockets
 import com.google.protobuf.Empty
 import io.grpc.Status
 import io.grpc.StatusException

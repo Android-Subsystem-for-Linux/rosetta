@@ -11,8 +11,8 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.EmployeeControlBinder

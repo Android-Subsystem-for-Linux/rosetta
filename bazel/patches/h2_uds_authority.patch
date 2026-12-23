@@ -1,0 +1,60 @@
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -1707,7 +1707,56 @@
+         // A request translated from HTTP/1 must not include the :authority
+         // header
+         if let Some(authority) = pseudo.authority {
+-            let maybe_authority = uri::Authority::from_maybe_shared(authority.clone().into_inner());
++            // gRPC C-core strips the leading `/` from `unix:///...` and percent-encodes the path
++            // (e.g. `mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock`), while other UDS clients send
++            // `%2F...`, `unix:...`, or `/...`. RFC 3986 allows pct-encoded `reg-name`, but
++            // `http::uri::Authority` rejects `%` in hostnames.
++            fn is_valid_uds_authority(raw: &str) -> bool {
++                if raw.is_empty() {
++                    return false;
++                }
++                if raw.starts_with("unix:") || raw.starts_with('/') {
++                    return raw
++                        .bytes()
++                        .all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'?' | b'#'));
++                }
++                let bytes = raw.as_bytes();
++                let mut i = 0;
++                let mut has_pct = false;
++                while i < bytes.len() {
++                    let b = bytes[i];
++                    if b == b'%' {
++                        if i + 2 >= bytes.len()
++                            || !bytes[i + 1].is_ascii_hexdigit()
++                            || !bytes[i + 2].is_ascii_hexdigit()
++                        {
++                            return false;
++                        }
++                        has_pct = true;
++                        i += 3;
++                    } else if b.is_ascii_alphanumeric()
++                        || matches!(
++                            b,
++                            b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')'
++                                | b'*' | b'+' | b',' | b';' | b'='
++                        )
++                    {
++                        i += 1;
++                    } else {
++                        return false;
++                    }
++                }
++                has_pct
++            }
++
++            let maybe_authority = uri::Authority::from_maybe_shared(authority.clone().into_inner())
++                .or_else(|why| {
++                    if is_valid_uds_authority(authority.as_str()) {
++                        Ok(uri::Authority::from_static("localhost"))
++                    } else {
++                        Err(why)
++                    }
++                });
+             parts.authority = Some(maybe_authority.or_else(|why| {
+                 malformed!(
+                     "malformed headers: malformed authority ({:?}): {}",

@@ -8,29 +8,29 @@
 
 use std::{
     collections::HashMap,
-    ffi::c_void,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
 use asl_foundation::sync::MutexUnpoisonExt;
-use half::{bf16, f16};
 use ort::{
     environment::Environment,
     ep,
-    memory::MemoryInfo,
     session::{Session, SessionInputValue, builder::GraphOptimizationLevel},
-    value::{Shape, TensorRefMut, ValueType},
+    value::ValueType,
 };
 use thiserror::Error;
 
 use crate::{
     proto::{
         TensorDType, TensorMeta, checked_tensor_byte_size, infer_model_config,
-        inference::ModelConfig,
+        inference::{ModelConfig, model_instance_group},
     },
     repo::{StagedModel, StagedModelPayload},
+    tensor::{AlignedBytes, build_input_value, extract_output_value},
 };
+
+pub use crate::tensor::{InferInput, InferOutput, InputData};
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -66,23 +66,6 @@ pub struct LoadOptions {
     pub ep_options: HashMap<String, String>,
 }
 
-/// Input tensor view passed into [`LoadedModel::run`].
-pub struct InferInput<'a> {
-    pub name: &'a str,
-    pub dtype: TensorDType,
-    pub shape: &'a [i64],
-    pub bytes: &'a [u8],
-}
-
-/// Output tensor produced by [`LoadedModel::run`].
-#[derive(Clone, Debug)]
-pub struct InferOutput {
-    pub name: String,
-    pub dtype: TensorDType,
-    pub shape: Vec<i64>,
-    pub bytes: Vec<u8>,
-}
-
 /// Loaded executable model held behind `Arc<dyn LoadedModel>` so unload / hot-reload never
 /// invalidates an in-flight inference call.
 pub trait LoadedModel: Send + Sync + 'static {
@@ -111,7 +94,41 @@ pub trait InferenceEngine: Send + Sync + 'static {
 }
 
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
-static REGISTERED_EP_LIBS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static ORT_ENV_INIT_MU: Mutex<()> = Mutex::new(());
+static ATTEMPTED_EP_LIBS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+/// Resolves the effective backend preference from explicit RPC load parameters first, then
+/// `config.pbtxt` `parameters["backend"]` or all-`KIND_CPU` `instance_group`, defaulting to `auto`.
+pub(crate) fn resolve_backend_preference(
+    options: &LoadOptions,
+    config: Option<&ModelConfig>,
+) -> String {
+    let explicit = options.backend.trim();
+    if !explicit.is_empty() {
+        return explicit.to_ascii_lowercase();
+    }
+    if let Some(cfg) = config {
+        if let Some(param) = cfg
+            .parameters
+            .get("backend")
+            .or_else(|| cfg.parameters.get("provider"))
+        {
+            let trimmed = param.string_value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_ascii_lowercase();
+            }
+        }
+        if !cfg.instance_group.is_empty()
+            && cfg
+                .instance_group
+                .iter()
+                .all(|g| g.kind == model_instance_group::Kind::Cpu as i32)
+        {
+            return "cpu".to_owned();
+        }
+    }
+    "auto".to_owned()
+}
 
 /// Production engine backed by dynamically loaded `libonnxruntime.so` (1.32.0) via `ort`.
 pub struct OrtEngine {
@@ -133,6 +150,11 @@ impl OrtEngine {
             self.register_external_eps(env);
             return Ok(env);
         }
+        let _init_guard = ORT_ENV_INIT_MU.lock_unpoison();
+        if let Some(env) = ORT_ENV.get() {
+            self.register_external_eps(env);
+            return Ok(env);
+        }
         let env = ort::init_from(&self.ort_library_path)
             .map_err(|err| {
                 EngineError::Unavailable(format!(
@@ -150,12 +172,13 @@ impl OrtEngine {
     }
 
     fn register_external_eps(&self, env: &Environment) {
-        let registered = REGISTERED_EP_LIBS.get_or_init(|| Mutex::new(Vec::new()));
-        let mut guard = registered.lock_unpoison();
+        let attempted = ATTEMPTED_EP_LIBS.get_or_init(|| Mutex::new(Vec::new()));
+        let mut guard = attempted.lock_unpoison();
         for spec in &self.external_eps {
             if guard.iter().any(|id| id == &spec.id) {
                 continue;
             }
+            guard.push(spec.id.clone());
             match env.register_ep_library(&spec.id, &spec.library_path) {
                 Ok(()) => {
                     log::info!(
@@ -164,7 +187,6 @@ impl OrtEngine {
                         spec.ep_name,
                         spec.library_path
                     );
-                    guard.push(spec.id.clone());
                 }
                 Err(err) => {
                     log::warn!(
@@ -181,16 +203,12 @@ impl OrtEngine {
         &self,
         env: &Environment,
         payload: &StagedModelPayload,
+        config: Option<&ModelConfig>,
         options: &LoadOptions,
     ) -> Result<(Session, String), EngineError> {
-        let pref = options.backend.trim().to_ascii_lowercase();
-        let pref = if pref.is_empty() {
-            "auto"
-        } else {
-            pref.as_str()
-        };
+        let pref = resolve_backend_preference(options, config);
 
-        match pref {
+        match pref.as_str() {
             "cpu" | "xnnpack" => {
                 let session = self.commit_with_cpu_xnnpack(env, payload)?;
                 Ok((session, "BACKEND_CPU".to_owned()))
@@ -365,7 +383,8 @@ impl InferenceEngine for OrtEngine {
         options: &LoadOptions,
     ) -> Result<Arc<dyn LoadedModel>, EngineError> {
         let env = self.ensure_env()?;
-        let (session, active_backend) = self.build_session(env, &staged.payload, options)?;
+        let (session, active_backend) =
+            self.build_session(env, &staged.payload, staged.config.as_ref(), options)?;
         // `staged.payload` drops at the end of this function, removing any temporary staging dir.
         let inputs = extract_outlet_meta(session.inputs())?;
         let outputs = extract_outlet_meta(session.outputs())?;
@@ -432,129 +451,6 @@ struct OrtLoadedModel {
     session: Mutex<Session>,
 }
 
-/// Zero-copy view when `bytes` meets `align`, falling back to an aligned copy only for
-/// unaligned client buffers (or invalid bool byte sanitization).
-enum AlignedBytes<'a> {
-    Borrowed(&'a [u8]),
-    Owned(Vec<u64>),
-}
-
-impl<'a> AlignedBytes<'a> {
-    fn for_input(dtype: TensorDType, bytes: &'a [u8]) -> Result<Self, EngineError> {
-        if dtype == TensorDType::Bool && bytes.iter().any(|&b| b > 1) {
-            return Err(EngineError::InvalidArgument(
-                "BOOL tensor bytes must be 0 or 1".to_owned(),
-            ));
-        }
-        let align = dtype.elem_align();
-        if (bytes.as_ptr() as usize).is_multiple_of(align) {
-            return Ok(Self::Borrowed(bytes));
-        }
-        let words = bytes.len().div_ceil(std::mem::size_of::<u64>());
-        let mut storage = vec![0u64; words];
-        // SAFETY: `storage` holds `words * 8 >= bytes.len()` initialized writable bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                storage.as_mut_ptr().cast::<u8>(),
-                bytes.len(),
-            );
-        }
-        Ok(Self::Owned(storage))
-    }
-
-    fn as_ptr(&self) -> *const u8 {
-        match self {
-            Self::Borrowed(slice) => slice.as_ptr(),
-            Self::Owned(buf) => buf.as_ptr().cast::<u8>(),
-        }
-    }
-}
-
-fn build_input_value<'a>(
-    dtype: TensorDType,
-    shape: &[i64],
-    aligned: &'a AlignedBytes<'a>,
-) -> Result<SessionInputValue<'a>, EngineError> {
-    let ort_shape = Shape::from(shape);
-    let mem_info = MemoryInfo::default();
-    let ptr = aligned.as_ptr().cast_mut().cast::<c_void>();
-
-    macro_rules! make_tensor {
-        ($ty:ty) => {{
-            // SAFETY: `aligned` lives for `'a`, its byte length matches `shape * size_of::<$ty>()`
-            // (validated before calling `run`), its pointer is aligned to `align_of::<$ty>()`,
-            // and ONNX Runtime only reads input tensor buffers during `Session::run`.
-            let tensor = unsafe { TensorRefMut::<$ty>::from_raw(mem_info, ptr, ort_shape) }
-                .map_err(|err| EngineError::Runtime(format!("create input tensor: {err}")))?;
-            Ok(SessionInputValue::from(tensor))
-        }};
-    }
-
-    match dtype {
-        TensorDType::Bool => make_tensor!(bool),
-        TensorDType::Uint8 => make_tensor!(u8),
-        TensorDType::Uint16 => make_tensor!(u16),
-        TensorDType::Uint32 => make_tensor!(u32),
-        TensorDType::Uint64 => make_tensor!(u64),
-        TensorDType::Int8 => make_tensor!(i8),
-        TensorDType::Int16 => make_tensor!(i16),
-        TensorDType::Int32 => make_tensor!(i32),
-        TensorDType::Int64 => make_tensor!(i64),
-        TensorDType::Fp16 => make_tensor!(f16),
-        TensorDType::Bf16 => make_tensor!(bf16),
-        TensorDType::Fp32 => make_tensor!(f32),
-        TensorDType::Fp64 => make_tensor!(f64),
-    }
-}
-
-fn extract_output_value(
-    name: &str,
-    val: &ort::value::DynValue,
-) -> Result<InferOutput, EngineError> {
-    let ty = val.dtype().tensor_type().ok_or_else(|| {
-        EngineError::Runtime(format!("output tensor {name:?} is not a dense tensor"))
-    })?;
-    let dtype = TensorDType::from_ort(ty).ok_or_else(|| {
-        EngineError::Runtime(format!("unsupported output dtype {ty:?} on {name:?}"))
-    })?;
-
-    macro_rules! extract_bytes {
-        ($rust_ty:ty) => {{
-            let (shape, slice) = val
-                .try_extract_tensor::<$rust_ty>()
-                .map_err(|err| EngineError::Runtime(format!("extract output {name:?}: {err}")))?;
-            let shape_vec: Vec<i64> = shape.iter().copied().collect();
-            let byte_len = std::mem::size_of_val(slice);
-            // SAFETY: `$rust_ty` is a packed primitive / f16 / bf16 / bool value with no padding
-            // bytes, and `slice` is valid for `byte_len` contiguous initialized bytes.
-            let raw = unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), byte_len) };
-            Ok(InferOutput {
-                name: name.to_owned(),
-                dtype,
-                shape: shape_vec,
-                bytes: raw.to_vec(),
-            })
-        }};
-    }
-
-    match dtype {
-        TensorDType::Bool => extract_bytes!(bool),
-        TensorDType::Uint8 => extract_bytes!(u8),
-        TensorDType::Uint16 => extract_bytes!(u16),
-        TensorDType::Uint32 => extract_bytes!(u32),
-        TensorDType::Uint64 => extract_bytes!(u64),
-        TensorDType::Int8 => extract_bytes!(i8),
-        TensorDType::Int16 => extract_bytes!(i16),
-        TensorDType::Int32 => extract_bytes!(i32),
-        TensorDType::Int64 => extract_bytes!(i64),
-        TensorDType::Fp16 => extract_bytes!(f16),
-        TensorDType::Bf16 => extract_bytes!(bf16),
-        TensorDType::Fp32 => extract_bytes!(f32),
-        TensorDType::Fp64 => extract_bytes!(f64),
-    }
-}
-
 impl LoadedModel for OrtLoadedModel {
     fn name(&self) -> &str {
         &self.name
@@ -589,15 +485,15 @@ impl LoadedModel for OrtLoadedModel {
         for input in inputs {
             let expected = checked_tensor_byte_size(input.dtype, input.shape)
                 .map_err(EngineError::InvalidArgument)?;
-            if input.bytes.len() != expected {
+            if input.data.len() != expected {
                 return Err(EngineError::InvalidArgument(format!(
                     "input {:?} byte length {} != expected {}",
                     input.name,
-                    input.bytes.len(),
+                    input.data.len(),
                     expected
                 )));
             }
-            aligned_buffers.push(AlignedBytes::for_input(input.dtype, input.bytes)?);
+            aligned_buffers.push(AlignedBytes::for_input(input.dtype, &input.data)?);
         }
 
         let mut ort_inputs: Vec<(String, SessionInputValue<'_>)> = Vec::with_capacity(inputs.len());

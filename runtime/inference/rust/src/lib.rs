@@ -4,10 +4,12 @@
 
 pub mod backend;
 pub mod grpc_service;
+pub mod infer;
 pub mod proto;
 pub mod repo;
 pub mod server;
 pub mod shm;
+pub mod tensor;
 
 #[cfg(test)]
 mod tests;

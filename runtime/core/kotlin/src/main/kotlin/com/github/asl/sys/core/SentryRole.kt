@@ -140,10 +140,11 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
         var created: Sentry? = null
         val spawnedAuxiliaryIds = mutableListOf<EmployeeId>()
+        val readySingletons = mutableListOf<ContainerDriver>()
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
-            ensureAuxiliaryRoles(bossHost, spawnedAuxiliaryIds)
+            ensureAuxiliaryRoles(bossHost, spawnedAuxiliaryIds, readySingletons)
             val runtime = boot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,
@@ -174,6 +175,15 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             ready.completeExceptionally(error)
             withContext(NonCancellable) {
                 runCatching { created?.stop() }.onFailure {}
+                for (driver in readySingletons.asReversed()) {
+                    runCatching {
+                        driver.onContainerStopped(
+                            applicationContext,
+                            arguments.containerId,
+                            bossHost::peekSingleton,
+                        )
+                    }.onFailure {}
+                }
                 for (id in spawnedAuxiliaryIds) {
                     runCatching { bossHost.stop(id) }.onFailure {}
                 }
@@ -184,6 +194,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     private suspend fun ensureAuxiliaryRoles(
         bossHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>,
+        readySingletons: MutableList<ContainerDriver>,
     ) {
         val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
         executeDriverPlans(
@@ -191,6 +202,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             plans = drivers.planAll(arguments.containerId, annotations, isSubcontainer = false),
             bossHost = bossHost,
             spawnedAuxiliaryIds = spawnedAuxiliaryIds,
+            readySingletons = readySingletons,
         )
     }
 
@@ -204,6 +216,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             plans = plans,
             bossHost = bossHost,
             spawnedAuxiliaryIds = null,
+            readySingletons = null,
         )
     }
 
@@ -212,6 +225,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         plans: List<Pair<ContainerDriver, DriverPlan>>,
         bossHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>?,
+        readySingletons: MutableList<ContainerDriver>?,
     ) {
         for ((driver, plan) in plans) {
             when (plan) {
@@ -223,6 +237,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
                     }
                     val spawned = bossHost.ensureSingleton(factory.key)
                     driver.onSingletonReady(spawned.endpoint, containerId)
+                    readySingletons?.add(driver)
                 }
 
                 is DriverPlan.PerContainer -> {

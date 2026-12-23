@@ -234,7 +234,7 @@ internal class EngineContainerHost(
             }
         }
         if (lastMember) {
-            drivers.onContainerStopped(applicationContext, containerID, singletonPeeker)
+            drivers.onContainerStopped(applicationContext, sandbox.rootID, singletonPeeker)
             stop(sandbox)
         } else if (isSub) {
             try {

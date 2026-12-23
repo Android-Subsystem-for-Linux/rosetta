@@ -114,7 +114,7 @@ pub fn scan_repository(models_root: &Path) -> Result<Vec<RepoModelEntry>, RepoEr
         };
         drop(model_fd);
         let model_dir = models_root.join(&name);
-        let latest_version = find_latest_version(&model_dir, &name)?.map(|v| v.to_string());
+        let latest_version = find_latest_version(&model_dir, &name)?.map(|(_, raw_name)| raw_name);
         entries.push(RepoModelEntry {
             name,
             latest_version,
@@ -146,12 +146,11 @@ pub fn stage_model_from_repo(
 
     let config = read_optional_config(&model_fd, &canonical_root, &model_dir, model_name)?;
 
-    let latest =
+    let (_, version) =
         find_latest_version(&model_dir, model_name)?.ok_or_else(|| RepoError::NotFound {
             model: model_name.to_owned(),
             detail: "no numeric version subdirectory found".to_owned(),
         })?;
-    let version = latest.to_string();
 
     let version_fd = open_dir_nofollow(Some(&model_fd), Path::new(&version), model_name)?;
     let version_dir = model_dir.join(&version);
@@ -164,9 +163,45 @@ pub fn stage_model_from_repo(
         .unwrap_or("model.onnx");
     validate_model_name(model_filename)?;
 
-    // Collect regular sibling files in `<version>/` to determine if external weights exist.
-    let mut sibling_files: Vec<String> = Vec::new();
-    for entry in fs::read_dir(&version_dir)? {
+    let sibling_files = collect_sibling_files(&version_dir, model_filename, model_name)?;
+    let model_path = version_dir.join(model_filename);
+    let mut model_file = open_regular_nofollow(&version_fd, Path::new(model_filename), model_name)?;
+    verify_contained(&canonical_root, &model_path, model_name)?;
+
+    let payload = if sibling_files.is_empty() {
+        let bytes = read_bounded_file(&mut model_file, MAX_MODEL_FILE_BYTES, model_name)?;
+        drop(model_file);
+        StagedModelPayload::InMemory(bytes)
+    } else {
+        stage_into_dir(
+            &canonical_root,
+            &version_fd,
+            &version_dir,
+            staging_root,
+            container_key,
+            model_name,
+            &version,
+            model_filename,
+            model_file,
+            &sibling_files,
+        )?
+    };
+
+    Ok(StagedModel {
+        name: model_name.to_owned(),
+        version,
+        config,
+        payload,
+    })
+}
+
+fn collect_sibling_files(
+    version_dir: &Path,
+    model_filename: &str,
+    model_name: &str,
+) -> Result<Vec<String>, RepoError> {
+    let mut sibling_files = Vec::new();
+    for entry in fs::read_dir(version_dir)? {
         let entry = entry?;
         let Ok(file_name) = entry.file_name().into_string() else {
             return Err(RepoError::UnsafePath {
@@ -188,62 +223,62 @@ pub fn stage_model_from_repo(
             sibling_files.push(file_name);
         }
     }
+    Ok(sibling_files)
+}
 
-    let model_path = version_dir.join(model_filename);
-    let mut model_file = open_regular_nofollow(&version_fd, Path::new(model_filename), model_name)?;
-    verify_contained(&canonical_root, &model_path, model_name)?;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal staging helper passes already-validated dirfds and names without extra wrapper struct"
+)]
+fn stage_into_dir(
+    canonical_root: &Path,
+    version_fd: &OwnedFd,
+    version_dir: &Path,
+    staging_root: &Path,
+    container_key: &str,
+    model_name: &str,
+    version: &str,
+    model_filename: &str,
+    mut model_file: File,
+    sibling_files: &[String],
+) -> Result<StagedModelPayload, RepoError> {
+    let nonce = STAGING_NONCE.fetch_add(1, Ordering::Relaxed);
+    let stage_dir = staging_root
+        .join(container_key)
+        .join(format!("{model_name}-{version}-{nonce}"));
+    fs::create_dir_all(&stage_dir)?;
+    let staged_model_path = stage_dir.join(model_filename);
 
-    let payload = if sibling_files.is_empty() {
-        let bytes = read_bounded_file(&mut model_file, MAX_MODEL_FILE_BYTES, model_name)?;
+    let copy_result = (|| -> Result<(), RepoError> {
+        copy_bounded_file(
+            &mut model_file,
+            &staged_model_path,
+            MAX_MODEL_FILE_BYTES,
+            model_name,
+        )?;
         drop(model_file);
-        StagedModelPayload::InMemory(bytes)
-    } else {
-        let nonce = STAGING_NONCE.fetch_add(1, Ordering::Relaxed);
-        let stage_dir = staging_root
-            .join(container_key)
-            .join(format!("{model_name}-{version}-{nonce}"));
-        fs::create_dir_all(&stage_dir)?;
-        let staged_model_path = stage_dir.join(model_filename);
-
-        let copy_result = (|| -> Result<(), RepoError> {
+        for sibling in sibling_files {
+            validate_model_name(sibling)?;
+            let sib_path = version_dir.join(sibling);
+            let mut sib_file = open_regular_nofollow(version_fd, Path::new(sibling), model_name)?;
+            verify_contained(canonical_root, &sib_path, model_name)?;
             copy_bounded_file(
-                &mut model_file,
-                &staged_model_path,
+                &mut sib_file,
+                &stage_dir.join(sibling),
                 MAX_MODEL_FILE_BYTES,
                 model_name,
             )?;
-            drop(model_file);
-            for sibling in &sibling_files {
-                validate_model_name(sibling)?;
-                let sib_path = version_dir.join(sibling);
-                let mut sib_file =
-                    open_regular_nofollow(&version_fd, Path::new(sibling), model_name)?;
-                verify_contained(&canonical_root, &sib_path, model_name)?;
-                copy_bounded_file(
-                    &mut sib_file,
-                    &stage_dir.join(sibling),
-                    MAX_MODEL_FILE_BYTES,
-                    model_name,
-                )?;
-            }
-            Ok(())
-        })();
-
-        if let Err(err) = copy_result {
-            let _ = fs::remove_dir_all(&stage_dir);
-            return Err(err);
         }
-        StagedModelPayload::StagedDir {
-            dir: stage_dir,
-            model_file: staged_model_path,
-        }
-    };
+        Ok(())
+    })();
 
-    Ok(StagedModel {
-        name: model_name.to_owned(),
-        version,
-        config,
-        payload,
+    if let Err(err) = copy_result {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(err);
+    }
+    Ok(StagedModelPayload::StagedDir {
+        dir: stage_dir,
+        model_file: staged_model_path,
     })
 }
 
@@ -274,8 +309,11 @@ fn read_optional_config(
     }
 }
 
-fn find_latest_version(model_dir: &Path, model_name: &str) -> Result<Option<u64>, RepoError> {
-    let mut best: Option<u64> = None;
+fn find_latest_version(
+    model_dir: &Path,
+    model_name: &str,
+) -> Result<Option<(u64, String)>, RepoError> {
+    let mut best: Option<(u64, String)> = None;
     for entry in fs::read_dir(model_dir)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
@@ -294,8 +332,8 @@ fn find_latest_version(model_dir: &Path, model_name: &str) -> Result<Option<u64>
                 detail: format!("version {name:?} must not be a symlink"),
             });
         }
-        if meta.file_type().is_dir() {
-            best = Some(best.map_or(num, |prev| prev.max(num)));
+        if meta.file_type().is_dir() && best.as_ref().is_none_or(|(prev, _)| num > *prev) {
+            best = Some((num, name));
         }
     }
     Ok(best)

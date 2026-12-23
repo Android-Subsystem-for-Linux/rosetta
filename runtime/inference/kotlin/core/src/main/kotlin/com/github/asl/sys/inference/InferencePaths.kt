@@ -39,6 +39,9 @@ object InferencePaths {
 
     fun stagingRoot(codeCacheDir: File): File = File(codeCacheDir, "inference/staging")
 
+    fun stagingDirectory(codeCacheDir: File, containerId: String): File =
+        File(stagingRoot(codeCacheDir), containerKey(containerId))
+
     fun hasContainerState(dataDir: File, containerId: String): Boolean =
         socketDirectory(dataDir, containerId).exists() ||
             modelsDirectory(dataDir, containerId).exists()

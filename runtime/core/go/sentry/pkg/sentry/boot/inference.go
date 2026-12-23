@@ -141,6 +141,9 @@ func (s *inferenceSession) close(k *kernel.Kernel) {
 		_ = conn.Close()
 	}
 	s.wg.Wait()
+	if s.exporter != nil {
+		s.exporter.Close()
+	}
 	if s.mns != nil {
 		s.mns.DecRef(k.SupervisorContext())
 		s.mns = nil

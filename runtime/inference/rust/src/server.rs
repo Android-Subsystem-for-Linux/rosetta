@@ -56,6 +56,7 @@ impl ContainerBinding {
 pub struct InferenceServer {
     rt: Runtime,
     engine: Arc<dyn InferenceEngine>,
+    bind_mu: Mutex<()>,
     containers: Arc<Mutex<HashMap<String, ContainerBinding>>>,
     active_requests: Arc<AtomicUsize>,
     activity_notify: Arc<Notify>,
@@ -88,6 +89,7 @@ impl InferenceServer {
         Ok(Self {
             rt,
             engine,
+            bind_mu: Mutex::new(()),
             containers,
             active_requests,
             activity_notify,
@@ -115,12 +117,16 @@ impl InferenceServer {
         models_dir: PathBuf,
         staging_dir: PathBuf,
     ) -> io::Result<()> {
+        let _bind_guard = self.bind_mu.lock_unpoison();
+        if self.containers.lock_unpoison().contains_key(&container_key) {
+            return Ok(());
+        }
         let bridge = Arc::new(ContainerDbusBridge::start(
             dbus_socket_path,
             self.rt.handle(),
         )?);
         let shm_peer: Arc<dyn ShmPeer> = Arc::clone(&bridge) as Arc<dyn ShmPeer>;
-        self.bind_container_with_peer(
+        self.bind_container_locked(
             container_key,
             grpc_socket_path,
             models_dir,
@@ -130,8 +136,7 @@ impl InferenceServer {
         )
     }
 
-    /// Internal binding helper allowing unit tests to inject a custom [`ShmPeer`].
-    pub(crate) fn bind_container_with_peer(
+    fn bind_container_locked(
         &self,
         container_key: String,
         grpc_socket_path: PathBuf,
@@ -140,14 +145,15 @@ impl InferenceServer {
         shm_peer: Arc<dyn ShmPeer>,
         dbus_bridge: Option<Arc<ContainerDbusBridge>>,
     ) -> io::Result<()> {
-        if self.containers.lock_unpoison().contains_key(&container_key) {
-            if let Some(bridge) = dbus_bridge {
-                self.rt.block_on(bridge.shutdown());
+        let listener = match bind_world_writable_uds(&grpc_socket_path) {
+            Ok(listener) => listener,
+            Err(err) => {
+                if let Some(bridge) = dbus_bridge {
+                    self.rt.block_on(bridge.shutdown());
+                }
+                return Err(err);
             }
-            return Ok(());
-        }
-
-        let listener = bind_world_writable_uds(&grpc_socket_path)?;
+        };
         let notify = Arc::clone(&self.activity_notify);
         let ctx = Arc::new(ContainerContext {
             container_key: container_key.clone(),
@@ -192,13 +198,9 @@ impl InferenceServer {
             dbus_bridge,
         };
 
-        let mut map = self.containers.lock_unpoison();
-        if map.contains_key(&container_key) {
-            drop(map);
-            self.rt.block_on(binding.shutdown());
-            return Ok(());
-        }
-        map.insert(container_key, binding);
+        self.containers
+            .lock_unpoison()
+            .insert(container_key, binding);
         self.activity_notify.notify_one();
         Ok(())
     }
@@ -206,6 +208,7 @@ impl InferenceServer {
     /// Unbinds `container_key`, stops its gRPC + D-Bus listeners, and releases all loaded
     /// models and shm mappings (in-flight inference completes safely via `Arc`).
     pub fn unbind_container(&self, container_key: &str) {
+        let _bind_guard = self.bind_mu.lock_unpoison();
         let removed = self.containers.lock_unpoison().remove(container_key);
         if let Some(binding) = removed {
             self.rt.block_on(binding.shutdown());

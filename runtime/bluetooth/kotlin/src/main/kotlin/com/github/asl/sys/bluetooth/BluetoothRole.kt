@@ -7,8 +7,8 @@ import com.github.asl.parcel.process.EmptyArgument
 import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ManagedSessionRole
-import com.github.asl.process.SingletonRoleFactory
 import com.github.asl.process.RoleFactory
+import com.github.asl.process.SingletonRoleFactory
 import com.github.asl.sys.bluetooth.bindings.BluetoothException
 import com.github.asl.sys.bluetooth.bindings.BluetoothHost
 import com.github.asl.sys.bluetooth.bindings.NativeAdvertisingParams

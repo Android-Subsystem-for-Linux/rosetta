@@ -23,11 +23,9 @@ class InferenceDriver :
         roleKey = InferenceRole.KEY,
     ) {
     override suspend fun onSingletonReady(endpoint: IBinder, containerId: String) {
-        val control = InferenceControlBinder.asClient(endpoint)
-        control.bindContainer(containerId)
+        InferenceControlBinder.asClient(endpoint).bindContainer(containerId)
         if (Log.isLoggable(TAG, Log.INFO)) {
-            val caps = control.caps()
-            Log.i(TAG, "Bound inference container $containerId (backends=$caps)")
+            Log.i(TAG, "Bound inference container $containerId")
         }
     }
 
@@ -60,6 +58,10 @@ class InferenceDriver :
         val modelsDir = InferencePaths.modelsDirectory(dataDir, containerId)
         if (modelsDir.exists()) {
             modelsDir.deleteRecursively()
+        }
+        val stagingDir = InferencePaths.stagingDirectory(context.codeCacheDir, containerId)
+        if (stagingDir.exists()) {
+            stagingDir.deleteRecursively()
         }
     }
 

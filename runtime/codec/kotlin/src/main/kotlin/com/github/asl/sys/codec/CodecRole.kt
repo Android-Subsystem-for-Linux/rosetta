@@ -6,8 +6,8 @@ import com.github.asl.parcel.process.EmptyArgument
 import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ManagedSessionRole
-import com.github.asl.process.SingletonRoleFactory
 import com.github.asl.process.RoleFactory
+import com.github.asl.process.SingletonRoleFactory
 import com.github.asl.sys.codec.bindings.NativeCodecEvent
 import com.github.asl.sys.codec.bindings.NativeCodecSession
 import com.google.auto.service.AutoService

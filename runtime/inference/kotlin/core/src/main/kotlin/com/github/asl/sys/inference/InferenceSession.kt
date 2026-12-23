@@ -82,6 +82,10 @@ internal class InferenceSession private constructor(
                 ?: "libonnxruntime.so"
 
             val externalSpecs = discoverExternalBackends(context)
+            val stagingRoot = InferencePaths.stagingRoot(context.codeCacheDir)
+            if (stagingRoot.exists()) {
+                stagingRoot.deleteRecursively()
+            }
             val server = openInferenceServer(ortPath, externalSpecs)
             val session = InferenceSession(context, server)
             for (activeKey in InferencePaths.scanActiveContainerKeys(context.dataDir)) {

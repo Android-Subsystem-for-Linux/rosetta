@@ -11,8 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RoleFactoryRegistryTest {
-    private class StubFactory(override val key: RoleKey) :
-        RoleFactory<EmptyArgument, Any> {
+    private class StubFactory(override val key: RoleKey) : RoleFactory<EmptyArgument, Any> {
         override val argumentsType: Class<EmptyArgument> = EmptyArgument::class.java
         override val argumentsSerializer: KSerializer<EmptyArgument> = EmptyArgument.serializer()
 

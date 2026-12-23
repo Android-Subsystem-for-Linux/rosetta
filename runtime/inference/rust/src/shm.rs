@@ -29,7 +29,7 @@ use asl_dbus_contracts::{
     shm::{SHM_SINK_OBJECT_PATH, ShmProxy, ShmSinkInterface, ShmSinkService},
 };
 use asl_foundation::sync::MutexUnpoisonExt;
-use memmap2::{MmapMut, MmapOptions};
+use memmap2::{MmapOptions, MmapRaw};
 use thiserror::Error;
 use tokio::{
     runtime::Handle,
@@ -75,15 +75,27 @@ pub fn normalize_shm_key(raw: &str) -> Result<&str, ShmError> {
 }
 
 /// Zero-copy `MAP_SHARED` view over a shrink-sealed host `memfd`.
+///
+/// Uses `memmap2::MmapRaw` (never constructing whole-region `&[u8]` / `&mut [u8]` references)
+/// so concurrent reads/writes on disjoint spans and concurrent guest writes remain sound under
+/// Rust's aliasing rules.
 pub struct ShmRegion {
     pub name: String,
     pub key: String,
+    clean_key: String,
     pub offset: u64,
     pub byte_size: u64,
     _file: File,
-    mmap: MmapMut,
+    mmap: MmapRaw,
     base_delta: usize,
 }
+
+// SAFETY: `MmapRaw` owns a fixed `MAP_SHARED` kernel mapping whose address and length never move
+// or mutate after construction, and `_file` keeps the backing fd valid for the lifetime of `mmap`.
+// Disjointness of writes within a request is enforced by `validate_no_shm_overlap`.
+unsafe impl Send for ShmRegion {}
+// SAFETY: Shared references only compute raw pointers and perform bounds-checked raw reads/writes.
+unsafe impl Sync for ShmRegion {}
 
 impl ShmRegion {
     /// Seals `fd` against shrinking (`F_SEAL_SHRINK`), verifies `offset + byte_size <= st_size`,
@@ -95,6 +107,7 @@ impl ShmRegion {
         offset: u64,
         byte_size: u64,
     ) -> Result<Self, ShmError> {
+        let clean_key = normalize_shm_key(&key)?.to_owned();
         if byte_size == 0 {
             return Err(ShmError::InvalidArgument(
                 "shared memory byte_size must be > 0".to_owned(),
@@ -130,20 +143,19 @@ impl ShmRegion {
             ))
         })?;
 
-        // SAFETY: `ensure_shrink_seal` verified `F_SEAL_SHRINK` on Linux/Android so the guest
-        // cannot truncate `file` below `file_len` (eliminating `SIGBUS`). `file` is owned by
-        // `ShmRegion` for the entire lifetime of `mmap`.
-        let mmap = unsafe {
-            MmapOptions::new()
-                .offset(aligned_offset)
-                .len(map_len)
-                .map_mut(&file)
-        }
-        .map_err(|err| ShmError::Internal(format!("mmap shm memfd: {err}")))?;
+        // `ensure_shrink_seal` verified `F_SEAL_SHRINK` on Linux/Android so the guest cannot
+        // truncate `file` below `file_len` (eliminating `SIGBUS`). `file` is owned by `ShmRegion`
+        // for the entire lifetime of `mmap`.
+        let mmap = MmapOptions::new()
+            .offset(aligned_offset)
+            .len(map_len)
+            .map_raw(&file)
+            .map_err(|err| ShmError::Internal(format!("mmap shm memfd: {err}")))?;
 
         Ok(Self {
             name,
             key,
+            clean_key,
             offset,
             byte_size,
             _file: file,
@@ -152,26 +164,44 @@ impl ShmRegion {
         })
     }
 
-    /// Returns a read-only slice for `[rel_offset, rel_offset + len)` inside this region.
-    pub fn slice(&self, rel_offset: u64, len: usize) -> Result<&[u8], ShmError> {
-        let (start, end) = self.checked_range(rel_offset, len)?;
-        Ok(&self.mmap[start..end])
+    pub fn clean_key(&self) -> &str {
+        &self.clean_key
+    }
+
+    /// Returns a validated raw read pointer for `[rel_offset, rel_offset + len)`.
+    pub fn ptr_at(&self, rel_offset: u64, len: usize) -> Result<*const u8, ShmError> {
+        let (start, _) = self.checked_range(rel_offset, len)?;
+        // SAFETY: `checked_range` verified `start <= start + len <= self.mmap.len()`.
+        Ok(unsafe { self.mmap.as_ptr().add(start) })
+    }
+
+    /// Copies `[rel_offset, rel_offset + len)` out of the shared mapping into a private buffer.
+    pub fn read_copy(&self, rel_offset: u64, len: usize) -> Result<Vec<u8>, ShmError> {
+        let ptr = self.ptr_at(rel_offset, len)?;
+        let mut out = vec![0u8; len];
+        if len > 0 {
+            // SAFETY: `ptr` is valid for `len` bytes in the shrink-sealed `MmapRaw`, and `out`
+            // is a freshly allocated disjoint buffer of `len` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), len);
+            }
+        }
+        Ok(out)
     }
 
     /// Writes `src` directly into `[rel_offset, rel_offset + src.len())` of the shared mapping.
     ///
     /// # Safety
     /// Callers must guarantee that no other concurrent writer or input reader in the same
-    /// request overlaps `[rel_offset, rel_offset + src.len())` within this [`ShmRegion`].
+    /// request overlaps `[rel_offset, rel_offset + src.len())` on the same backing shm object.
     pub unsafe fn write_disjoint(&self, rel_offset: u64, src: &[u8]) -> Result<(), ShmError> {
         let (start, end) = self.checked_range(rel_offset, src.len())?;
-        // SAFETY: `self.mmap` is a writable `MAP_SHARED` mapping whose backing `memfd` is
+        // SAFETY: `self.mmap` is a writable `MAP_SHARED` `MmapRaw` whose backing `memfd` is
         // shrink-sealed (`F_SEAL_SHRINK`). `start..end` is verified in-bounds of `self.mmap`,
-        // and the caller guarantees this output range is disjoint from all other spans in the
-        // request. Writing bytes to a shared memory page mapped by another process uses raw
-        // pointer copies rather than creating an exclusive `&mut [u8]` reference.
+        // `as_mut_ptr()` carries mutable provenance without constructing `&[u8]`/`&mut [u8]`,
+        // and the caller guarantees this output range is disjoint from all other spans.
         unsafe {
-            let dst = self.mmap.as_ptr().cast_mut().add(start);
+            let dst = self.mmap.as_mut_ptr().add(start);
             std::ptr::copy_nonoverlapping(src.as_ptr(), dst, end - start);
         }
         Ok(())
@@ -427,7 +457,7 @@ impl ShmPeer for ContainerDbusBridge {
             })?;
 
         let req_id = self.state.next_req_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         self.state.peer.lock_unpoison().pending.insert(req_id, tx);
         let _cleanup = PendingCleanup {
             state: Arc::clone(&self.state),
@@ -447,7 +477,10 @@ impl ShmPeer for ContainerDbusBridge {
             return Err(map_dbus_lookup_error(key, &err));
         }
 
-        match rx.await {
+        // Remove any undelivered sender before checking the channel so a peer that returns `Ok`
+        // without calling `ShmSink1.Deliver` fails immediately instead of hanging forever.
+        self.state.peer.lock_unpoison().pending.remove(&req_id);
+        match rx.try_recv() {
             Ok(fd) => Ok(fd),
             Err(_) => Err(ShmError::Internal(format!(
                 "Shm1.Lookup({key:?}) succeeded without delivering memfd"

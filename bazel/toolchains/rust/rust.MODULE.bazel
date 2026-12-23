@@ -209,6 +209,11 @@ crate.annotation(
     patches = ["//bazel/overlays:khronos_api.patch"],
 )
 crate.annotation(
+    crate = "h2",
+    patch_args = ["-p1"],
+    patches = ["//bazel/patches:h2_uds_authority.patch"],
+)
+crate.annotation(
     compile_data_glob = ["wayland.xml"],
     crate = "wayland-client",
 )

@@ -129,6 +129,9 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err := t.create(ctx, encoded, rootfs, consoleSize); err != nil {
 		rt.remove(t)
 		t.cleanupCheckpoint()
+		if rt.dataDir != "" && spec.Annotations[inferenceAnnotation] == "true" {
+			_ = os.RemoveAll(containerSocketDir(rt.dataDir, "inference", t.container))
+		}
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	t.finishCreate(ctx)
@@ -182,7 +185,10 @@ const (
 //     dev.asl.tpm.name selects a named persistent TPM state);
 //   - dev.asl.bluetooth=true: ensures the shared BluetoothRole socket
 //     directory exists and configures Sentry's virtual AF_BLUETOOTH stack and
-//     /sys/class/bluetooth/hci0 controller.
+//     /sys/class/bluetooth/hci0 controller;
+//   - dev.asl.inference=true: prepares per-container InferenceRole socket and
+//     model directories (preserving native tmpfs /dev/shm) and wires Sentry's
+//     host-only P2P D-Bus shm exporter socket.
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
