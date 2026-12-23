@@ -60,8 +60,8 @@ class DevToolsBindingTest {
         fun connector(context: BindingContext): BossConnector {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             return BossConnector(
-                context,
-                scope,
+                scope = scope,
+                context = context,
                 probeTimeout = 80.milliseconds,
                 rebindTimeout = 250.milliseconds,
             ).also { connectors += scope to it }
@@ -118,8 +118,7 @@ class DevToolsBindingTest {
 
     @Test
     fun binderDiscoveryPublishesAndInvokesDisplayExtension() = runBlocking(Dispatchers.IO) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val discovery = BinderDiscovery.get(app)
+        val discovery = BinderDiscovery.instance
         val endpointName = "test.display.${UUID.randomUUID()}"
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val lastOpen = AtomicReference<Pair<String, String>?>(null)

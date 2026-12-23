@@ -1,6 +1,5 @@
 package com.github.asl.sys.core
 
-import android.content.Context
 import android.os.IBinder
 
 /**
@@ -31,20 +30,12 @@ interface ContainerDriver {
      * Invoked when [containerId] stops (`docker stop`), allowing drivers to unbind per-container
      * runtime sessions from a live shared singleton while preserving persistent container data.
      */
-    suspend fun onContainerStopped(
-        context: Context,
-        containerId: String,
-        peeker: SingletonPeeker,
-    ) = Unit
+    suspend fun onContainerStopped(containerId: String, peeker: SingletonPeeker) = Unit
 
     /**
      * Cleans up any persistent per-container host state after [containerId] is removed (`docker rm`).
      */
-    fun onContainerRemoved(
-        context: Context,
-        containerId: String,
-        dispatcher: SingletonDispatcher,
-    ) = Unit
+    fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) = Unit
 
     companion object {
         /** Parses a strict `"true"`/`"false"` OCI boolean annotation, rejecting any other value. */

@@ -1,6 +1,5 @@
 package com.github.asl.sys.core
 
-import android.content.Context
 import android.util.Log
 import com.github.asl.foundation.split.SplitServiceCache
 import kotlinx.coroutines.CancellationException
@@ -77,14 +76,10 @@ class ContainerDriverRegistry private constructor(
      * Best-effort stop notification to all currently installed drivers; never aborts sibling
      * drivers or the container teardown flow, while propagating coroutine cancellation.
      */
-    suspend fun onContainerStopped(
-        context: Context,
-        containerId: String,
-        peeker: SingletonPeeker,
-    ) {
+    suspend fun onContainerStopped(containerId: String, peeker: SingletonPeeker) {
         for (driver in cache.get(checkLive = true).values) {
             try {
-                driver.onContainerStopped(context, containerId, peeker)
+                driver.onContainerStopped(containerId, peeker)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Throwable) {
@@ -101,13 +96,9 @@ class ContainerDriverRegistry private constructor(
      * Best-effort post-removal notification to all currently installed drivers; never aborts
      * sibling drivers or the caller's container removal flow.
      */
-    fun onContainerRemoved(
-        context: Context,
-        containerId: String,
-        dispatcher: SingletonDispatcher,
-    ) {
+    fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
         for (driver in cache.get(checkLive = true).values) {
-            runCatching { driver.onContainerRemoved(context, containerId, dispatcher) }
+            runCatching { driver.onContainerRemoved(containerId, dispatcher) }
                 .onFailure { error ->
                     Log.w(
                         TAG,
@@ -134,10 +125,9 @@ class ContainerDriverRegistry private constructor(
         )
 
         fun discover(
-            context: Context,
             featureAnnotations: List<FeatureAnnotation> = DEFAULT_FEATURE_ANNOTATIONS,
         ): ContainerDriverRegistry = ContainerDriverRegistry(
-            cache = SplitServiceCache.discover(context, ContainerDriver::class.java, ::normalize),
+            cache = SplitServiceCache.discover(ContainerDriver::class.java, ::normalize),
             featureAnnotations = featureAnnotations,
         )
 

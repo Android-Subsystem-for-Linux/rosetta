@@ -17,7 +17,7 @@ class DevToolsStageContributor : MainStageContributor {
     override fun onAttach(
         activity: ComponentActivity,
         display: MainStageContributor.DisplayRouter,
-    ): AutoCloseable = BinderDiscovery.get(activity).publish(
+    ): AutoCloseable = BinderDiscovery.instance.publish(
         scope = activity.lifecycleScope,
         service = DisplayExtensionBinder,
         impl = object : DisplayExtension {

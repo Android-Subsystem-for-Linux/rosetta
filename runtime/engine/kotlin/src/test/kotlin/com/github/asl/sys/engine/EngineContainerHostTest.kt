@@ -1,6 +1,5 @@
 package com.github.asl.sys.engine
 
-import android.content.ContextWrapper
 import com.github.asl.parcel.process.RoleKey
 import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.engine.gobind.engine.Daemon
@@ -32,11 +31,7 @@ class EngineContainerHostTest {
                 "Default ServiceLoader must return empty under BootClassLoader TCCL",
                 ServiceLoader.load(ContainerDriver::class.java).toList().isEmpty(),
             )
-            val context = object : ContextWrapper(null) {
-                override fun getClassLoader(): ClassLoader? = null
-            }
             val host = EngineContainerHost(
-                applicationContext = context,
                 sentryRole = RoleKey("sentry"),
                 daemonReady = CompletableDeferred<Daemon>(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),

@@ -97,8 +97,8 @@ stateDiagram-v2
 
 ### 跨进程端点发现（`BinderDiscovery`）
 
-- **去中心化发布与发现**：`framework/binder` 生成的每个 `*Binder` 均实现 `BinderServiceDescriptor<T>`；跨进程端点发现由独立的 `framework/binder/discovery`（`BinderDiscovery`，详见[去中心化跨进程服务发现](../ipc/binder.md#去中心化跨进程服务发现frameworkbinderdiscovery)）承载，与 `BossService` 完全解耦且零额外 Manifest 组件。装有 `split_devtools` 时主进程 `MainStage` 经 `MainStageContributor` SPI 加载 `app/devtools` 的 `DevToolsStageContributor`，调用 `BinderDiscovery.get(activity).publish(activity.lifecycleScope, DisplayExtensionBinder, impl)` 同步发布端点并在 `lifecycleScope` 取消或销毁时自动注销，不触发 `:boss` 绑定或启动。
-- **调用与容错**：`DevToolsCommand` 经 `discovery.invoke(DisplayExtensionBinder)` 发起 `framework/binder` 协程 RPC（支持冷启动单飞 `ACTION_QUERY` 快照发现、推送唤醒、取消传播、默认等待 3 s、调用超时 10 s、同 peer 按 `instanceSeq` 保活应对 Activity 重建、`DeathHandle` 自动剔除与 `DeadObjectException` 强制复查替身重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机；其中 `display open` 先由宿主机 `am start -W MainActivity` 保证主进程处于前台，`display close` 不拉起页面（若主进程已在后台被系统冻结，缓存未命中或重试将在 2 s 查询栅栏后返回失败）。
+- **去中心化发布与发现**：`framework/binder` 生成的每个 `*Binder` 均实现 `BinderServiceDescriptor<T>`；跨进程端点发现由独立的 `framework/binder/discovery`（`BinderDiscovery`，详见[去中心化跨进程服务发现](../ipc/binder.md#去中心化跨进程服务发现frameworkbinderdiscovery)）承载，与 `BossService` 完全解耦且零额外 Manifest 组件。装有 `split_devtools` 时主进程 `MainStage` 经 `MainStageContributor` SPI 加载 `app/devtools` 的 `DevToolsStageContributor`，调用 `BinderDiscovery.instance.publish(activity.lifecycleScope, DisplayExtensionBinder, impl)` 同步发布端点并在 `lifecycleScope` 取消或销毁时自动注销，不触发 `:boss` 绑定或启动。
+- **调用与容错**：`DevToolsCommand` 经 `BinderDiscovery.instance.invoke(DisplayExtensionBinder)` 发起 `framework/binder` 协程 RPC（支持冷启动单飞 `ACTION_QUERY` 快照发现、推送唤醒、取消传播、默认等待 3 s、调用超时 10 s、同 peer 按 `instanceSeq` 保活应对 Activity 重建、`DeathHandle` 自动剔除与 `DeadObjectException` 强制复查替身重试一次），异常、未注册或超时均经 `EdgeError` + 非零退出码回传宿主机；其中 `display open` 先由宿主机 `am start -W MainActivity` 保证主进程处于前台，`display close` 不拉起页面（若主进程已在后台被系统冻结，缓存未命中或重试将在 2 s 查询栅栏后返回失败）。
 
 ---
 

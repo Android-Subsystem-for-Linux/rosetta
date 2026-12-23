@@ -257,7 +257,7 @@ class ExecutorPressureTest {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         val platformCache = app.codeCacheDir
         private val directory = TestFixtures.tempDir(app.cacheDir, "executor-pressure")
-        private val roles = RoleFactoryRegistry.discover(app)
+        private val roles = RoleFactoryRegistry.discover()
         private val context = TestFixtures.DatabaseContext(app, directory, isolateAppDirs = true)
         val database = BossDatabase.open(context)
         private val store = database.employeeStore(roles)

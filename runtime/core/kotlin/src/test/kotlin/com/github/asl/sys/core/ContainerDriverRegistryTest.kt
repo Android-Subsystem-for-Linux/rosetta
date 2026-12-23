@@ -1,7 +1,5 @@
 package com.github.asl.sys.core
 
-import android.content.Context
-import android.content.ContextWrapper
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.EmptyArgument
 import com.github.asl.parcel.process.RoleKey
@@ -23,16 +21,10 @@ class ContainerDriverRegistryTest {
             isSubcontainer: Boolean,
         ): DriverPlan? = planner(containerId, annotations, isSubcontainer)
 
-        override fun onContainerRemoved(
-            context: Context,
-            containerId: String,
-            dispatcher: SingletonDispatcher,
-        ) {
+        override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
             onRemoved(containerId)
         }
     }
-
-    private class FakeContext : ContextWrapper(null)
 
     @Test
     fun ignoresCoreAndDisabledAnnotationsWhenNoFeaturesInstalled() {
@@ -173,7 +165,7 @@ class ContainerDriverRegistryTest {
         assertEquals(setOf("audio", "broken", "tpm"), registry.installedIds())
         assertEquals(2, loads)
 
-        registry.onContainerRemoved(FakeContext(), "cid-4", SingletonDispatcher.NOOP)
+        registry.onContainerRemoved("cid-4", SingletonDispatcher.NOOP)
         assertEquals(listOf("audio:cid-4", "tpm:cid-4"), cleaned)
     }
 }

@@ -103,7 +103,7 @@
 - **原生代码语言优先级：Rust > C++ > C**。除必须直接对接外部 C/C++ 头文件/ABI 的薄桥接层、极简底层汇编基准或工具链冒烟测试外，新增与重构的原生代码一律优先使用 Rust（其次 C++，原则上不新写纯 C 实现）；使用 Rust 时优先复用成熟 crate/库，不手写已有成熟实现的基础设施。
 - 只服务单个类的实现逻辑放在该类内部，不单拆文件，不写非工具性质的顶层函数。
 - 生产代码和测试代码都控制单文件体量，不把不同职责或不断增加的指令族堆在一个文件中。文件开始膨胀时先按真实职责拆分，再继续加功能；保留清楚的入口和单一状态所有权，不用无职责包装类、转发层或重复状态换取表面行数下降。大型类型可以把关联实现按职责组织为模块，不因此另造一套对象或管理链。
-- Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 与 targetSdk 为 37，minSdk 29，都在 `bazel/toolchains/android_versions.bzl` 集中声明，由 Kotlin/Android 构建规则、工具链与 `tools/gradle-bridge/` 共同读取。
+- Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 与 targetSdk 为 37，minSdk 29，都在 `bazel/toolchains/android_versions.bzl` 集中声明，由 Kotlin/Android 构建规则、工具链与 `tools/gradle-bridge/` 共同读取。进程级基础设施通过 `AppGlobals.application` 定位宿主 `Application`，严禁静态缓存 `Context` 或新增 `@SuppressLint("StaticFieldLeak")`，具体使用与禁止边界见 [framework/AGENTS.md](framework/AGENTS.md#appglobalsapplication-使用边界)。
 
 ### 日常维护
 

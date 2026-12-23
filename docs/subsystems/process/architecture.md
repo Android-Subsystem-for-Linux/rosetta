@@ -29,7 +29,7 @@ flowchart TB
 | `EmployeeManager` | 共同生命周期与组件池；持有各 Employee 的原管理连接，上报 Binder 死亡 |
 | `BossDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名字、退出码与轮转槽位游标（`nextComponentCursor`）；`:boss` 经 `BossStartupTasks` 预初始化数据库 |
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
-| `RoleFactoryRegistry` | Hilt `ProcessModule` 以 `@Singleton` 注入：经双路 `ApkServiceLoader` 读取 SPI，维护 `RoleKey → RoleFactory` 映射并在热路径按内存 `splitSourceDirs` 指纹检查、缓存未命中或 `keys()` 枚举时按 `PackageManager` 实时刷新 |
+| `RoleFactoryRegistry` | 进程级懒初始化单例 `RoleFactoryRegistry.shared`（零 Hilt 依赖）：经双路 `ApkServiceLoader` 读取 SPI，维护 `RoleKey → RoleFactory` 映射并在热路径按内存 `splitSourceDirs` 指纹检查、缓存未命中或 `keys()` 枚举时按 `PackageManager` 实时刷新 |
 | `DevToolsProvider` | `devtools/kotlin` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
 | `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，按逻辑镜像名打开 APK 内 Seekable Zstd（`<name>.zst`），以单 FD AppFuse 按需解压 / APK（含 Split）指纹持久化解压缓存向 Sentry 共享只读 `core.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 且 `splitSourceDirs` 变化时自动刷新 `assetContext` 重试，与 `framework/process` 完全解耦 |
 
@@ -144,7 +144,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : Any>(
 
 ### 调度组
 
-Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服务进程从 `BIND_IMPORTANT` 绑定方继承调度组，无此标志时最高仅到 `foreground`。Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定所有 Employee，客户端主进程由 `framework/process/runtime` 提供的 `@Singleton BossClient` 经引用计数租约统一以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定 Boss（对比 `:boss` 内 `DevToolsProvider` 的 `flags=0` `BossConnector`）：前台时整棵树进入 `top-app`，退到后台后随 FGS 回到 `foreground` 并保持双跳能力继承。在高通 WALT 调度器上，只有 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组内短时高频交接的 `sentry` 与 `executor` 线程大多会被限制在小核。
+Android 按进程状态将进程放入 `/proc/<PID>/cpuset` 与 cpu cgroup。服务进程从 `BIND_IMPORTANT` 绑定方继承调度组，无此标志时最高仅到 `foreground`。Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定所有 Employee，客户端主进程由 `framework/process/runtime` 提供的进程级单例 `object BossClient` 经引用计数租约统一以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定 Boss（对比 `:boss` 内 `DevToolsProvider` 的 `flags=0` `BossConnector`）：前台时整棵树进入 `top-app`，退到后台后随 FGS 回到 `foreground` 并保持双跳能力继承。在高通 WALT 调度器上，只有 `top-app` 开启 `cpu.uclamp.colocate`，`foreground` 组内短时高频交接的 `sentry` 与 `executor` 线程大多会被限制在小核。
 
 ---
 

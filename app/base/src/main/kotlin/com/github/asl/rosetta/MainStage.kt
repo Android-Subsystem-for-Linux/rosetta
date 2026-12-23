@@ -82,7 +82,6 @@ class MainStage @Inject constructor(
         displayExtension?.syncSurfaceActive(model.display.value != null)
         stageContributions.forEach(AutoCloseable::close)
         stageContributions = ApkServiceLoader.load(
-            activity.applicationContext,
             MainStageContributor::class.java,
         ).map { contributor ->
             contributor.onAttach(activity, displayRouter)

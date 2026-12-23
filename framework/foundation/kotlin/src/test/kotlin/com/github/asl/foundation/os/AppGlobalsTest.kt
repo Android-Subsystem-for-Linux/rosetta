@@ -11,10 +11,20 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppGlobalsTest {
+    @Test
+    fun applicationResolvesViaActivityThreadAndCachesIdempotently() {
+        val first = AppGlobals.application
+        val second = AppGlobals.application
+        assertNotNull(first)
+        assertSame(first, second)
+    }
+
     @Test
     fun explicitCleanRunsActionOnceAndIsIdempotent() {
         val cleaner = AppGlobals.FallbackCleaner()

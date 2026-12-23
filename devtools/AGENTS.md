@@ -10,7 +10,7 @@
   - `DevToolsProvider`：`:boss` 导出 ContentProvider（由 `split_devtools` 清单或 Fat APK 合并声明），负责资产下载（未命中时经 `ApkServiceLoader.freshPackageContext` 刷新 `AssetManager` 重试）、`/help`（经 `split_devtools` 自身 `res/values*/strings.xml` 按设备语言本地化）与会话接入；
   - `BossConnector`：共享 `Boss` `flags=0` 绑定、100 ms 暖探测与冷启动重连；
   - `DevToolsSession` / `DevToolsCommand`：认证 `DevToolsEdge` gRPC 流与公开 Binder RPC（`Boss` / `BinderDiscovery.invoke`）分派；
-  - `DisplayExtension`：显示控制 `@BinderService` 契约（生成的 `DisplayExtensionBinder` 自动实现 `BinderServiceDescriptor<DisplayExtension>`），由同属 `split_devtools` 的薄桥模块 `app/devtools`（`DevToolsStageContributor` 实现 `MainStageContributor` SPI）经 `BinderDiscovery.get(activity).publish` 注册（详见 `docs/subsystems/devtools/protocol.md#跨进程端点发现binderdiscovery`）；
+  - `DisplayExtension`：显示控制 `@BinderService` 契约（生成的 `DisplayExtensionBinder` 自动实现 `BinderServiceDescriptor<DisplayExtension>`），由同属 `split_devtools` 的薄桥模块 `app/devtools`（`DevToolsStageContributor` 实现 `MainStageContributor` SPI）经 `BinderDiscovery.instance.publish` 注册（详见 `docs/subsystems/devtools/protocol.md#跨进程端点发现binderdiscovery`）；
   - `RunscFormatter` / `RunscStdio`：输出格式化与命令 stdio 管道。
 - `//devtools/kotlin` 只依赖 `//framework/{foundation/kotlin,binder/discovery,binder/runtime,process/runtime}`（KSP 插件 `//framework/binder/ksp`）、`//contracts/parcel/{hosted,process}`、`//runtime/core/kotlin` 公开契约、`//contracts/proto:devtools_jvm`（向消费方导出）与 `@android_maven//:io_grpc_grpc_okhttp`，不引用 App、Go 绑定或 Boss 内部对象。Provider 清单由本模块 `src/main/AndroidManifest.xml`（Fat APK 合并）与 `app/BUILD.bazel` `split_devtools` `manifest_components` 声明，`/help` 多语言字符串位于 `src/main/res/values*/strings.xml`（由 `pack_feature_split` 以 `--package-id 0x80` 编译打包进 `split_devtools` 的 `resources.arsc` / AAB `resources.pb`）。
 

@@ -3,7 +3,6 @@
  * host 死亡即 Boss 死亡，等待它重启后经 attachHost 换上新的 host。 */
 package com.github.asl.sys.core
 
-import android.content.Context
 import android.os.IBinder
 import android.system.OsConstants
 import android.util.Log
@@ -26,7 +25,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class SentryHostBinderAdapter(
-    private val context: Context,
     private val host: EmployeeHost,
     private val children: SentryChildBindings,
     private val executorRole: RoleKey,
@@ -45,7 +43,7 @@ class SentryHostBinderAdapter(
     override suspend fun openAssetFD(name: String): Long = withContext(Dispatchers.IO) {
         coroutineContext.ensureActive()
         try {
-            AssetFileProvider.open(context, name).use { pfd ->
+            AssetFileProvider.open(name).use { pfd ->
                 coroutineContext.ensureActive()
                 pfd.detachFd().toLong()
             }

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.github.asl.binder.BinderRpc
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.BossService
@@ -26,8 +27,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Shared, self-healing binding from [DevToolsProvider] to [BossService]'s [Boss]. */
 class BossConnector(
-    private val context: Context,
     private val scope: CoroutineScope,
+    private val context: Context = AppGlobals.application,
     private val probeTimeout: Duration = PROBE_TIMEOUT,
     private val rebindTimeout: Duration = REBIND_TIMEOUT,
 ) {

@@ -1,6 +1,5 @@
 package com.github.asl.process
 
-import android.content.Context
 import com.github.asl.foundation.split.SplitServiceCache
 import com.github.asl.parcel.process.RoleKey
 
@@ -53,8 +52,10 @@ class RoleFactoryRegistry private constructor(private val cache: SplitServiceCac
     fun keys(): Set<RoleKey> = cache.get(checkLive = true).factories.keys
 
     companion object {
-        fun discover(context: Context): RoleFactoryRegistry = RoleFactoryRegistry(
-            SplitServiceCache.discover(context, RoleFactory::class.java, ::buildIndex),
+        val shared: RoleFactoryRegistry by lazy { discover() }
+
+        fun discover(): RoleFactoryRegistry = RoleFactoryRegistry(
+            SplitServiceCache.discover(RoleFactory::class.java, ::buildIndex),
         )
 
         private fun buildIndex(factories: Iterable<RoleFactory<*, *>>): Index {

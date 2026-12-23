@@ -3,7 +3,6 @@ package com.github.asl.foundation.split
 import android.app.Activity
 import android.app.AppComponentFactory
 import android.content.Intent
-import com.github.asl.foundation.os.AppGlobals
 
 /**
  * Generic [AppComponentFactory] dispatching [Activity] instantiation through [ActivityOverride]
@@ -47,7 +46,6 @@ open class SplitComponentFactory : AppComponentFactory() {
 
     protected open fun createOverridesCache(): SplitServiceCache<List<ActivityOverride>> =
         SplitServiceCache.discover(
-            context = AppGlobals.application,
             service = ActivityOverride::class.java,
             transform = ::sortOverrides,
         )

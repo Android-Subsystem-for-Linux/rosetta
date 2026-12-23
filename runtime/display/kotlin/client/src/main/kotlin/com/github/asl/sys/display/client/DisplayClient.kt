@@ -8,7 +8,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.github.asl.parcel.display.DisplayState
-import com.github.asl.process.BossClient
 import com.github.asl.sys.display.DisplayMetrics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +28,7 @@ import kotlinx.coroutines.withContext
 /**
  * Turnkey foreground display client for a guest container.
  *
- * Orchestrates [DisplayActivity]'s hardware surface and focus/lifecycle hooks, [BossClient]
+ * Orchestrates [DisplayActivity]'s hardware surface and focus/lifecycle hooks, `BossClient`
  * endpoint discovery and generation-guarded `DisplayControl` attachment, UniFFI
  * [DisplayInputClient] (`SOCK_SEQPACKET` input + `ALooper` UI events), display cutout and
  * system-gesture handling, bidirectional clipboard sync, soft-keyboard state reconciliation,
@@ -41,7 +40,6 @@ class DisplayClient(
     initialScale: Float =
         DisplayMetrics.defaultHiDpiScale(activity.resources.displayMetrics.density),
     initialCutoutMode: CutoutMode = CutoutMode.AVOID,
-    bossClient: BossClient = BossClient.from(activity),
 ) : AutoCloseable {
     enum class UnavailableReason { BIND_FAILED, NOT_FOUND, DISCONNECTED }
 
@@ -136,7 +134,6 @@ class DisplayClient(
 
     private val connection = DisplayConnection(
         activity = activity,
-        bossClient = bossClient,
         scope = scope,
         containerId = containerId,
         initialScale = initialScale,

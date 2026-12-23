@@ -43,7 +43,7 @@ class LifecycleServiceTest {
     fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "executor-death")
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val context = RecordingBindingContext(app, directory)
         val database = BossDatabase.open(context)
         val manager = EmployeeManager(context, database.employeeStore(roles), this)
@@ -97,7 +97,7 @@ class LifecycleServiceTest {
             created.onCreate()
             created to CoroutineScope(created.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val manager = EmployeeManager(context, database.employeeStore(roles), root)
         val launch = TestFixtures.executorLaunch()
         manager.reserve(launch, null, null)
@@ -137,7 +137,7 @@ class LifecycleServiceTest {
     fun stopRetainsImportantBindingUntilOriginalBinderDies() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-stop")
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val context = RecordingBindingContext(app, directory)
         val database = BossDatabase.open(context)
         val store = database.employeeStore(roles)

@@ -2,7 +2,6 @@ package com.github.asl.binder.discovery
 
 import android.os.Binder
 import android.os.IBinder
-import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.binder.BinderServiceDescriptor
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,9 +46,8 @@ class BinderDiscoveryAndroidTest {
     @Test
     fun realAndroidBroadcastTransportCoversColdQueryPushAndRecreationOrder() =
         runBlocking(Dispatchers.IO) {
-            val context = InstrumentationRegistry.getInstrumentation().targetContext
-            val publisher = BinderDiscovery.createForTest(context)
-            val subscriber = BinderDiscovery.createForTest(context)
+            val publisher = BinderDiscovery.createForTest()
+            val subscriber = BinderDiscovery.createForTest()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val endpointName = "test.discovery.${UUID.randomUUID()}"
             val secondCalls = AtomicInteger(0)
@@ -141,7 +139,7 @@ class BinderDiscoveryAndroidTest {
                     }
                 }
                 // After unpublish, a fresh cold peer sees null via real ACTION_QUERY barrier.
-                val freshPeer = BinderDiscovery.createForTest(context)
+                val freshPeer = BinderDiscovery.createForTest()
                 try {
                     assertNull(
                         freshPeer.await(

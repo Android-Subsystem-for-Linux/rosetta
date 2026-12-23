@@ -1,7 +1,7 @@
 package com.github.asl.sys.tpm
 
-import android.content.Context
 import android.util.Log
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.KeyStoreEnvelope
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.sys.core.ContainerDriver
@@ -45,12 +45,8 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
         )
     }
 
-    override fun onContainerRemoved(
-        context: Context,
-        containerId: String,
-        dispatcher: SingletonDispatcher,
-    ) {
-        deleteContainerState(context.dataDir, containerId)
+    override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
+        deleteContainerState(AppGlobals.application.dataDir, containerId)
     }
 
     internal fun deleteContainerState(dataDir: File, containerId: String) {

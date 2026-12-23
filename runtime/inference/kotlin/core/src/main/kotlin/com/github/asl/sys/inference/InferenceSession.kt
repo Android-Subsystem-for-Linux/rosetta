@@ -81,7 +81,7 @@ internal class InferenceSession private constructor(
                 ?.findLibrary("onnxruntime")
                 ?: "libonnxruntime.so"
 
-            val externalSpecs = discoverExternalBackends(context)
+            val externalSpecs = discoverExternalBackends()
             val stagingRoot = InferencePaths.stagingRoot(context.codeCacheDir)
             if (stagingRoot.exists()) {
                 stagingRoot.deleteRecursively()
@@ -96,10 +96,10 @@ internal class InferenceSession private constructor(
             session
         }
 
-        private fun discoverExternalBackends(context: Context): List<ExternalBackendSpec> {
-            val freshContext = ApkServiceLoader.freshPackageContext(context)
+        private fun discoverExternalBackends(): List<ExternalBackendSpec> {
+            val freshContext = ApkServiceLoader.freshPackageContext()
             val providers = runCatching {
-                ApkServiceLoader.load(freshContext, InferenceBackendProvider::class.java)
+                ApkServiceLoader.load(InferenceBackendProvider::class.java)
             }.onFailure { err ->
                 Log.w(TAG, "Failed to discover InferenceBackendProvider SPIs", err)
             }.getOrDefault(emptyList())

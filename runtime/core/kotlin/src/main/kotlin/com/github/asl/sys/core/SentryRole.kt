@@ -57,10 +57,10 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     private val closing = AtomicBoolean(false)
     private val ready = CompletableDeferred<Sentry>()
     private val children = SentryChildBindings(applicationContext, scope)
-    private val drivers = ContainerDriverRegistry.discover(applicationContext)
+    private val drivers = ContainerDriverRegistry.discover()
     private val executorRole = environment.roles.get(ExecutorRole.Factory::class.java).key
     private val listeners = BinderCallbackRegistry<SentryListener>()
-    private val networkTracker by lazy { AndroidNetworkTracker(applicationContext) }
+    private val networkTracker by lazy { AndroidNetworkTracker() }
     private val exitLock = Any()
     private var exited: Int? = null
     private var exitReportJob: Job? = null
@@ -201,7 +201,6 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
                 for (driver in readySingletons.asReversed()) {
                     runCatching {
                         driver.onContainerStopped(
-                            applicationContext,
                             arguments.containerId,
                             bossHost::peekSingleton,
                         )
@@ -296,7 +295,6 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
 
     private fun installAdapter(host: EmployeeHost): SentryHostBinderAdapter {
         val next = SentryHostBinderAdapter(
-            applicationContext,
             host,
             children,
             executorRole,

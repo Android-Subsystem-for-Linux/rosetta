@@ -1,6 +1,5 @@
 package com.github.asl.grpcjsb
 
-import android.content.Context
 import com.github.asl.foundation.split.SplitServiceCache
 import io.grpc.BindableService
 import io.grpc.HandlerRegistry
@@ -29,12 +28,10 @@ class SplitHandlerRegistry internal constructor(
 
     companion object {
         fun <T : GrpcJsbServiceSpi> discover(
-            context: Context,
             service: Class<T>,
             bind: (T) -> List<BindableService>,
         ): SplitHandlerRegistry = SplitHandlerRegistry(
             cache = SplitServiceCache.discover(
-                context = context,
                 service = service,
                 transform = { contributors ->
                     ServiceMethodIndex.fromBindables(contributors.flatMap(bind))

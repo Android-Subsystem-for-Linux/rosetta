@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.core.util.AtomicFile
 import com.github.asl.foundation.io.SeekableZstdReader
 import com.github.asl.foundation.io.openProxyFd
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.BaseContentProvider
 import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
@@ -39,7 +40,9 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
     private val reportedFallback = AtomicBoolean()
     private val closed = AtomicBoolean()
     private val refreshLock = Any()
-    private lateinit var appContext: Context
+
+    private val hostContext: Context
+        get() = requireNotNull(context).applicationContext
 
     @Volatile
     private lateinit var assetContext: Context
@@ -48,9 +51,8 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
     private var splitFingerprint: String = ""
 
     override fun onCreate(): Boolean {
-        appContext = requireNotNull(context).applicationContext
-        assetContext = appContext
-        splitFingerprint = ApkServiceLoader.splitFingerprint(appContext)
+        assetContext = hostContext
+        splitFingerprint = ApkServiceLoader.splitFingerprint()
         return true
     }
 
@@ -182,7 +184,7 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
         val (ctx, reader) = openSeekableReader(name)
         reader.use { zstd ->
             val expectedLength = zstd.uncompressedSize
-            val root = File(appContext.cacheDir, STAGING)
+            val root = File(hostContext.cacheDir, STAGING)
             val apkTag = apkFingerprint(ctx)
             val directory = File(root, apkTag)
             if (!directory.mkdirs() && !directory.isDirectory) {
@@ -234,7 +236,7 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
     }
 
     private fun reclaimStaging() {
-        val root = File(appContext.cacheDir, STAGING)
+        val root = File(hostContext.cacheDir, STAGING)
         if (root.exists()) {
             root.deleteRecursively()
         }
@@ -314,18 +316,19 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
     }
 
     private fun refreshAssetContext(): Context? {
-        val live = ApkServiceLoader.splitFingerprint(appContext)
+        val live = ApkServiceLoader.splitFingerprint()
         if (live == splitFingerprint) return null
         return synchronized(refreshLock) {
             if (live == splitFingerprint) {
                 assetContext
             } else {
+                val base = hostContext
                 val refreshed = try {
-                    appContext.createPackageContext(appContext.packageName, 0)
+                    base.createPackageContext(base.packageName, 0)
                 } catch (error: PackageManager.NameNotFoundException) {
                     Log.w(
                         TAG,
-                        "Refreshing assetContext failed for ${appContext.packageName}",
+                        "Refreshing assetContext failed for ${base.packageName}",
                         error,
                     )
                     return@synchronized null
@@ -364,23 +367,24 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
 
         private fun archiveAssetName(name: String): String = "$name$ARCHIVE_SUFFIX"
 
-        fun authority(context: Context): String = "${context.packageName}.assets"
+        val authority: String
+            get() = "${AppGlobals.application.packageName}.assets"
 
-        fun uri(context: Context, name: String): Uri {
+        fun uri(name: String): Uri {
             validateAssetName(name)
             return Uri.Builder()
                 .scheme(ContentResolver.SCHEME_CONTENT)
-                .authority(authority(context))
+                .authority(authority)
                 .apply { name.split('/').forEach(::appendPath) }
                 .build()
         }
 
-        fun open(context: Context, name: String): ParcelFileDescriptor {
-            val appContext = context.applicationContext
-            val authority = authority(appContext)
-            val target = uri(appContext, name)
-            val client = appContext.contentResolver.acquireUnstableContentProviderClient(authority)
-                ?: throw IllegalStateException("AssetFileProvider unavailable: $authority")
+        fun open(name: String): ParcelFileDescriptor {
+            val app = AppGlobals.application
+            val targetAuthority = authority
+            val target = uri(name)
+            val client = app.contentResolver.acquireUnstableContentProviderClient(targetAuthority)
+                ?: throw IllegalStateException("AssetFileProvider unavailable: $targetAuthority")
             return client.use { provider ->
                 checkNotNull(provider.openFile(target, "r")) {
                     "AssetFileProvider returned null FD for $name"

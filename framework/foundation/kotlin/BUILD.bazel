@@ -1,4 +1,4 @@
-load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_java//java:defs.bzl", "java_library", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
@@ -48,6 +48,13 @@ kt_jvm_library(
     ],
 )
 
+java_library(
+    name = "app_globals_jvm_test_stub",
+    testonly = True,
+    srcs = glob(["src/test/java/**/*.java"]),
+    deps = ["//bazel/toolchains/android_sdk:mockable_android_jar"],
+)
+
 kt_jvm_library(
     name = "unit_tests_lib",
     testonly = True,
@@ -95,7 +102,12 @@ java_test(
 java_test(
     name = "app_globals_test",
     test_class = "com.github.asl.foundation.os.AppGlobalsTest",
-    runtime_deps = [":unit_tests_lib"],
+    # app_globals_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
+    # do not sort
+    runtime_deps = [
+        ":app_globals_jvm_test_stub",
+        ":unit_tests_lib",
+    ],
 )
 
 java_test(

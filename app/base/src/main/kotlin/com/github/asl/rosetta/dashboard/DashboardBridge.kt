@@ -1,6 +1,5 @@
 package com.github.asl.rosetta.dashboard
 
-import android.content.Context
 import android.graphics.RectF
 import android.util.Log
 import androidx.compose.ui.unit.IntSize
@@ -51,7 +50,6 @@ import kotlinx.serialization.json.Json
  * gRPC services via [SplitHandlerRegistry].
  */
 class DashboardBridge(
-    applicationContext: Context,
     session: ArcaneBootstrap.Session,
     private val viewportSize: () -> IntSize,
     private val postVisualState: (() -> Unit) -> Unit,
@@ -103,10 +101,9 @@ class DashboardBridge(
         .addService(DashboardHostServiceImpl())
         .fallbackHandlerRegistry(
             SplitHandlerRegistry.discover(
-                context = applicationContext,
                 service = DashboardServiceContributor::class.java,
             ) { contributor ->
-                contributor.createServices(applicationContext, session.boss)
+                contributor.createServices(session.boss)
             },
         )
         .build()

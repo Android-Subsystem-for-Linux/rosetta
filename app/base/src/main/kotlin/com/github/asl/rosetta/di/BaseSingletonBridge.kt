@@ -2,7 +2,6 @@ package com.github.asl.rosetta.di
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import com.github.asl.process.BossClient
 import com.github.asl.rosetta.dashboard.DashboardHost
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -19,6 +18,4 @@ interface BaseSingletonBridge {
 
     @ProcessScope
     fun processScope(): CoroutineScope
-
-    fun bossClient(): BossClient
 }

@@ -47,7 +47,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 @Singleton
 class ArcaneBootstrap @Inject constructor(
     @ApplicationContext context: Context,
-    private val bossClient: BossClient,
     private val baseHttpClient: OkHttpClient,
 ) {
     private val requestHttpClient = baseHttpClient.newBuilder()
@@ -227,7 +226,7 @@ class ArcaneBootstrap @Inject constructor(
 
     suspend fun connectEngine(): EngineConnection {
         val generation = synchronized(connectionLock) { connectionGeneration }
-        val lease = bossClient.acquire(startForeground = true)
+        val lease = BossClient.acquire(startForeground = true)
         val connection = try {
             val boss = withTimeout(ENGINE_TIMEOUT) { lease.awaitBoss() }
             val engine = awaitEngine(boss)

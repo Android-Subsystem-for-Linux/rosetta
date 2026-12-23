@@ -32,7 +32,7 @@ class ProcessDatabaseTest {
     fun birthSnapshotsAndUnifiedComponentOwnershipSurviveReopen() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-db")
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val context = TestFixtures.DatabaseContext(app, directory)
         var database = BossDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
@@ -88,7 +88,7 @@ class ProcessDatabaseTest {
     fun deviceBootRetiresEmployees() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-boot")
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val context = TestFixtures.DatabaseContext(app, directory)
         val database = BossDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())

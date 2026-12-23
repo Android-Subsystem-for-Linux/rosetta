@@ -1,12 +1,12 @@
 package com.github.asl.foundation.net
 
-import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.QueuedWork
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,9 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * 供 `SentryRole` 与 `EngineContainerHost` 共用。
  */
 class AndroidNetworkTracker internal constructor(private val registrar: NetworkRegistrar) {
-    constructor(context: Context) : this(
-        createConnectivityRegistrar(context.applicationContext),
-    )
+    constructor() : this(createConnectivityRegistrar())
 
     internal data class ObservedNetwork(
         val handle: Long,
@@ -128,8 +126,8 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
     )
 
     companion object {
-        private fun createConnectivityRegistrar(context: Context): NetworkRegistrar {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
+        private fun createConnectivityRegistrar(): NetworkRegistrar {
+            val cm = AppGlobals.application.getSystemService(ConnectivityManager::class.java)
                 ?: error("ConnectivityManager 不可用")
             return NetworkRegistrar { spec, sink ->
                 val request = buildNetworkRequest(spec)

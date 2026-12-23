@@ -1,6 +1,5 @@
 package com.github.asl.grpcjsb.webview
 
-import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +16,7 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.grpcjsb.GrpcJsbFrameTransport
 import com.github.asl.grpcjsb.GrpcJsbServer
 import io.grpc.Attributes
@@ -71,7 +71,7 @@ class AndroidWebViewGrpcJsbBridge private constructor(
 
         /** Loads and caches an APK asset script executed immediately after `grpcjsb` bootstrap. */
         fun addDocumentStartAsset(assetPath: String): Builder = apply {
-            extraScripts += loadCachedAsset(webView.context.applicationContext, assetPath)
+            extraScripts += loadCachedAsset(assetPath)
         }
 
         /** Overrides the HTTP fetcher used for `<head>` injection on WebView 74–105. */
@@ -99,8 +99,7 @@ class AndroidWebViewGrpcJsbBridge private constructor(
             }
             val supportsDocStart =
                 WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-            val appContext = webView.context.applicationContext
-            val rawBootstrap = loadCachedAsset(appContext, BOOTSTRAP_ASSET)
+            val rawBootstrap = loadCachedAsset(BOOTSTRAP_ASSET)
             val bootstrap = if (tier == TransportTier.WEB_MESSAGE_BINARY) {
                 "window.$BINARY_FLAG_PROPERTY=true;\n$rawBootstrap"
             } else {
@@ -338,9 +337,9 @@ class AndroidWebViewGrpcJsbBridge private constructor(
 
         fun builder(webView: WebView): Builder = Builder(webView)
 
-        private fun loadCachedAsset(appContext: Context, assetPath: String): String =
+        private fun loadCachedAsset(assetPath: String): String =
             assetCache.computeIfAbsent(assetPath) { path ->
-                appContext.assets.open(path).bufferedReader().use { it.readText() }
+                AppGlobals.application.assets.open(path).bufferedReader().use { it.readText() }
             }
     }
 }

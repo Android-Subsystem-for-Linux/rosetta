@@ -8,7 +8,6 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
-import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.foundation.split.SplitServiceCache
 import dagger.hilt.EntryPoints
@@ -85,14 +84,10 @@ object FeatureHiltBridge {
     }
 
     internal fun configureForTest(
-        inMemoryFingerprint: () -> String = {
-            ApkServiceLoader.inMemorySplitFingerprint(AppGlobals.application)
-        },
-        liveFingerprint: () -> String = {
-            ApkServiceLoader.splitFingerprint(AppGlobals.application)
-        },
+        inMemoryFingerprint: () -> String = ApkServiceLoader::inMemorySplitFingerprint,
+        liveFingerprint: () -> String = ApkServiceLoader::splitFingerprint,
         loader: () -> List<FeatureHiltContributor> = {
-            ApkServiceLoader.load(AppGlobals.application, FeatureHiltContributor::class.java)
+            ApkServiceLoader.load(FeatureHiltContributor::class.java)
         },
     ) {
         synchronized(lock) {
@@ -134,7 +129,6 @@ object FeatureHiltBridge {
         return synchronized(lock) {
             cache ?: run {
                 val created = testCacheFactory?.invoke() ?: SplitServiceCache.discover(
-                    context = AppGlobals.application,
                     service = FeatureHiltContributor::class.java,
                     transform = { it },
                 )

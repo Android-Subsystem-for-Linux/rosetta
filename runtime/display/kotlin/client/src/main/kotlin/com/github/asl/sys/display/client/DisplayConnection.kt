@@ -42,7 +42,6 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class DisplayConnection(
     private val activity: DisplayActivity,
-    private val bossClient: BossClient,
     private val scope: CoroutineScope,
     private val containerId: String,
     initialScale: Float,
@@ -253,7 +252,7 @@ internal class DisplayConnection(
 
     private fun bindBoss() {
         if (bossLease != null) return
-        val lease = bossClient.acquire(startForeground = false)
+        val lease = BossClient.acquire(startForeground = false)
         bossLease = lease
         connectionPhase = ConnectionPhase.Binding
         bossObserveJob = scope.launch {

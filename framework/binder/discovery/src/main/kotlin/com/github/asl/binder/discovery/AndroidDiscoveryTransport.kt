@@ -11,6 +11,7 @@ import android.os.Process
 import android.os.RemoteException
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.QueuedWork
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -23,13 +24,11 @@ import kotlinx.coroutines.asExecutor
  * [QueuedWork.handler] and asynchronous `goAsync()` snapshot delivery on [Dispatchers.IO].
  */
 internal class AndroidDiscoveryTransport(
-    context: Context,
     private val selfEpoch: Long,
     private val queryBarrierTimeout: Duration = QUERY_BARRIER_TIMEOUT,
 ) : DiscoveryTransport {
-    private val appContext = context.applicationContext
     private val ioExecutor = Dispatchers.IO.asExecutor()
-    private val actionPrefix = "${appContext.packageName}.binder.discovery"
+    private val actionPrefix = "${AppGlobals.application.packageName}.binder.discovery"
     private val actionQuery = "$actionPrefix.QUERY"
     private val actionPublished = "$actionPrefix.PUBLISHED"
     private val actionUnpublished = "$actionPrefix.UNPUBLISHED"
@@ -104,7 +103,7 @@ internal class AndroidDiscoveryTransport(
                 putBinder(KEY_BINDER, binder)
             },
         )
-        appContext.sendBroadcast(intent)
+        AppGlobals.application.sendBroadcast(intent)
     }
 
     override fun broadcastUnpublished(
@@ -123,7 +122,7 @@ internal class AndroidDiscoveryTransport(
                 putString(KEY_NAME, name)
             },
         )
-        appContext.sendBroadcast(intent)
+        AppGlobals.application.sendBroadcast(intent)
     }
 
     override fun sendQuery(
@@ -194,7 +193,7 @@ internal class AndroidDiscoveryTransport(
         }
         var sent = false
         try {
-            appContext.sendOrderedBroadcast(
+            AppGlobals.application.sendOrderedBroadcast(
                 intent,
                 null,
                 resultReceiver,
@@ -241,7 +240,7 @@ internal class AndroidDiscoveryTransport(
         filter: IntentFilter,
     ): AutoCloseable {
         ContextCompat.registerReceiver(
-            appContext,
+            AppGlobals.application,
             receiver,
             filter,
             null,
@@ -251,13 +250,13 @@ internal class AndroidDiscoveryTransport(
         val closed = AtomicBoolean(false)
         return AutoCloseable {
             if (closed.compareAndSet(false, true)) {
-                runCatching { appContext.unregisterReceiver(receiver) }.onFailure {}
+                runCatching { AppGlobals.application.unregisterReceiver(receiver) }.onFailure {}
             }
         }
     }
 
     private fun baseIntent(action: String): Intent = Intent(action).apply {
-        `package` = appContext.packageName
+        `package` = AppGlobals.application.packageName
         addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
     }
 

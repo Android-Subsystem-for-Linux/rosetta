@@ -1,8 +1,8 @@
 package com.github.asl.sys.inference
 
-import android.content.Context
 import android.os.IBinder
 import android.util.Log
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.core.SingletonContainerDriver
 import com.github.asl.sys.core.SingletonDispatcher
@@ -29,24 +29,19 @@ class InferenceDriver :
         }
     }
 
-    override suspend fun onContainerStopped(
-        context: Context,
-        containerId: String,
-        peeker: SingletonPeeker,
-    ) {
+    override suspend fun onContainerStopped(containerId: String, peeker: SingletonPeeker) {
         if (containerId.isEmpty()) return
-        if (!InferencePaths.socketDirectory(context.dataDir, containerId).exists()) return
+        if (!InferencePaths.socketDirectory(AppGlobals.application.dataDir, containerId).exists()) {
+            return
+        }
         val endpoint = peeker.peek(InferenceRole.KEY) ?: return
         InferenceControlBinder.asClient(endpoint).unbindContainer(containerId)
     }
 
-    override fun onContainerRemoved(
-        context: Context,
-        containerId: String,
-        dispatcher: SingletonDispatcher,
-    ) {
+    override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
         if (containerId.isEmpty()) return
-        val dataDir = context.dataDir
+        val app = AppGlobals.application
+        val dataDir = app.dataDir
         if (!InferencePaths.hasContainerState(dataDir, containerId)) return
         dispatcher.ifRunning(InferenceRole.KEY) { endpoint ->
             InferenceControlBinder.asClient(endpoint).unbindContainer(containerId)
@@ -59,7 +54,7 @@ class InferenceDriver :
         if (modelsDir.exists()) {
             modelsDir.deleteRecursively()
         }
-        val stagingDir = InferencePaths.stagingDirectory(context.codeCacheDir, containerId)
+        val stagingDir = InferencePaths.stagingDirectory(app.codeCacheDir, containerId)
         if (stagingDir.exists()) {
             stagingDir.deleteRecursively()
         }

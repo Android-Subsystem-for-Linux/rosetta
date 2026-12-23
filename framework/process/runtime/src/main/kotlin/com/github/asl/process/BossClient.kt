@@ -7,32 +7,19 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.binder.BinderRpc
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.android.qualifiers.ApplicationContext
-import dagger.hilt.components.SingletonComponent
+import com.github.asl.foundation.os.AppGlobals
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
 /**
- * Shared client binding to [BossService]. Holds one
+ * Shared process-wide client binding to [BossService]. Holds one
  * `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` connection while any [Lease] is
  * active.
  */
-@Singleton
-class BossClient @Inject constructor(@ApplicationContext context: Context) {
-    @EntryPoint
-    @InstallIn(SingletonComponent::class)
-    interface Provider {
-        fun bossClient(): BossClient
-    }
-
+object BossClient {
     enum class Failure(val message: String) {
         BIND_FAILED("Failed to bind BossService"),
         BINDING_DIED("Boss binding died"),
@@ -52,14 +39,17 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
     }
 
     /** Ref-counted binding lease; closing the last active lease unbinds [BossService]. */
-    inner class Lease internal constructor() : AutoCloseable {
+    class Lease internal constructor() : AutoCloseable {
         private val closed = AtomicBoolean(false)
 
-        val state: StateFlow<State> get() = this@BossClient.state
+        val state: StateFlow<State> get() = BossClient.state
 
         fun retry(startForeground: Boolean = false) {
             if (closed.get()) return
-            if (startForeground) appContext.startForegroundService(bossIntent)
+            if (startForeground) {
+                val app = AppGlobals.application
+                app.startForegroundService(bossIntent(app))
+            }
             synchronized(lock) { if (!closed.get() && refCount > 0) ensureBoundLocked() }
         }
 
@@ -85,8 +75,10 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
         }
     }
 
-    private val appContext = context.applicationContext
-    private val bossIntent = Intent(appContext, BossService::class.java)
+    private const val TAG = "BossClient"
+    private const val BIND_FLAGS =
+        Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES
+
     private val lock = Any()
     private val _state = MutableStateFlow<State>(State.Disconnected)
     private var activeConnection: ServiceConnection? = null
@@ -95,7 +87,10 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
     val state: StateFlow<State> = _state.asStateFlow()
 
     fun acquire(startForeground: Boolean = false): Lease {
-        if (startForeground) appContext.startForegroundService(bossIntent)
+        if (startForeground) {
+            val app = AppGlobals.application
+            app.startForegroundService(bossIntent(app))
+        }
         val lease = Lease()
         synchronized(lock) {
             refCount++
@@ -103,6 +98,8 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
         }
         return lease
     }
+
+    private fun bossIntent(app: Context): Intent = Intent(app, BossService::class.java)
 
     private fun ensureBoundLocked() {
         val current = _state.value
@@ -116,10 +113,11 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
         val connection = createConnection()
         activeConnection = connection
         _state.value = State.Connecting
+        val app = AppGlobals.application
         // While the UI is in front, AMS gives a BIND_IMPORTANT service the client's top-app
         // scheduling group, and the Boss's own BIND_IMPORTANT passes it on to the employees.
         // In the foreground group the scheduler keeps their bursty threads on the little cores.
-        if (!appContext.bindService(bossIntent, connection, BIND_FLAGS)) {
+        if (!app.bindService(bossIntent(app), connection, BIND_FLAGS)) {
             activeConnection = null
             _state.value = State.Failed(Failure.BIND_FAILED)
         }
@@ -155,17 +153,6 @@ class BossClient @Inject constructor(@ApplicationContext context: Context) {
     private fun unbindLocked() {
         val connection = activeConnection ?: return
         activeConnection = null
-        runCatching { appContext.unbindService(connection) }.onFailure {}
-    }
-
-    companion object {
-        private const val TAG = "BossClient"
-        private const val BIND_FLAGS =
-            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES
-
-        fun from(context: Context): BossClient = EntryPointAccessors.fromApplication(
-            context.applicationContext,
-            Provider::class.java,
-        ).bossClient()
+        runCatching { AppGlobals.application.unbindService(connection) }.onFailure {}
     }
 }

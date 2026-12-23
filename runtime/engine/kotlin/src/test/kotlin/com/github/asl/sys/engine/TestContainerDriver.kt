@@ -1,6 +1,5 @@
 package com.github.asl.sys.engine
 
-import android.content.Context
 import com.github.asl.sys.core.ContainerDriver
 import com.github.asl.sys.core.DriverPlan
 import com.github.asl.sys.core.SingletonDispatcher
@@ -15,11 +14,7 @@ class TestContainerDriver : ContainerDriver {
         isSubcontainer: Boolean,
     ): DriverPlan? = null
 
-    override fun onContainerRemoved(
-        context: Context,
-        containerId: String,
-        dispatcher: SingletonDispatcher,
-    ) {
+    override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
         cleaned += containerId
     }
 

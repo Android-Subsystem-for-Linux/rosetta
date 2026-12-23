@@ -1,14 +1,13 @@
 package com.github.asl.devtools
 
-import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.foundation.io.openPipe
+import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.BaseContentProvider
 import com.github.asl.foundation.split.ApkServiceLoader
 import com.google.protobuf.Empty
@@ -41,14 +40,10 @@ import kotlinx.coroutines.launch
 class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下载与帮助") {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
-    private lateinit var application: Context
     private lateinit var connector: BossConnector
-    private lateinit var discovery: BinderDiscovery
 
     override fun onCreate(): Boolean {
-        application = requireNotNull(context).applicationContext
-        connector = BossConnector(application, scope)
-        discovery = BinderDiscovery.get(application)
+        connector = BossConnector(scope)
         return true
     }
 
@@ -104,11 +99,12 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
             "非法下载路径: ${uri.path}"
         }
         val path = "$HOST/$HOST_BINARY"
+        val app = AppGlobals.application
         val asset = try {
-            application.assets.open(path)
+            app.assets.open(path)
         } catch (error: FileNotFoundException) {
-            val refreshed = ApkServiceLoader.freshPackageContext(application)
-            if (refreshed === application) {
+            val refreshed = ApkServiceLoader.freshPackageContext()
+            if (refreshed === app) {
                 throw FileNotFoundException("APK 缺少 $path: ${error.message}")
                     .apply { initCause(error) }
             }
@@ -129,13 +125,14 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
         require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
             "非法帮助路径: ${uri.path}"
         }
-        val authority = authority(application)
+        val app = AppGlobals.application
+        val currentAuthority = authority
         val text = try {
-            application.getString(R.string.devtools_provider_help, authority)
+            app.getString(R.string.devtools_provider_help, currentAuthority)
         } catch (error: Resources.NotFoundException) {
-            val refreshed = ApkServiceLoader.freshPackageContext(application)
-            if (refreshed === application) throw error
-            refreshed.getString(R.string.devtools_provider_help, authority)
+            val refreshed = ApkServiceLoader.freshPackageContext()
+            if (refreshed === app) throw error
+            refreshed.getString(R.string.devtools_provider_help, currentAuthority)
         }
         return openPipe(scope, text.toByteArray().inputStream())
     }
@@ -160,7 +157,7 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
             while (true) {
                 val remaining = STARTUP_TIMEOUT - started.elapsedNow()
                 if (remaining <= Duration.ZERO) return
-                val session = DevToolsSession(connector, discovery, port, token)
+                val session = DevToolsSession(connector, port, token)
                 try {
                     session.run(remaining)
                     return
@@ -187,7 +184,8 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
     }
 
     companion object {
-        fun authority(context: Context): String = "${context.packageName}.devtools"
+        val authority: String
+            get() = "${AppGlobals.application.packageName}.devtools"
 
         private val STARTUP_TIMEOUT = 90.seconds
         private val RETRY_DELAY = 0.25.seconds

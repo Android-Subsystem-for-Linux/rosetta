@@ -52,9 +52,8 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideRuntimePermissionRegistry(
-        @ApplicationContext context: Context,
-    ): RuntimePermissionRegistry = RuntimePermissionRegistry.discover(context)
+    fun provideRuntimePermissionRegistry(): RuntimePermissionRegistry =
+        RuntimePermissionRegistry.discover()
 
     @Provides
     @IntoSet

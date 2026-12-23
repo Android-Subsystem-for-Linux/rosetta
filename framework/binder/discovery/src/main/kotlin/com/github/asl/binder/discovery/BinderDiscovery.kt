@@ -1,7 +1,5 @@
 package com.github.asl.binder.discovery
 
-import android.annotation.SuppressLint
-import android.content.Context
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Process
@@ -342,20 +340,14 @@ class BinderDiscovery internal constructor(
         private val HANDLE_OPEN = Any()
         private val HANDLE_CLOSED = Any()
 
-        @SuppressLint("StaticFieldLeak") // Strictly stores applicationContext inside transport.
-        @Volatile
-        private var instance: BinderDiscovery? = null
+        val instance: BinderDiscovery by lazy { create() }
 
-        fun get(context: Context): BinderDiscovery = instance ?: synchronized(this) {
-            instance ?: create(context).also { instance = it }
-        }
+        internal fun createForTest(): BinderDiscovery = create()
 
-        internal fun createForTest(context: Context): BinderDiscovery = create(context)
-
-        private fun create(context: Context): BinderDiscovery {
+        private fun create(): BinderDiscovery {
             val epoch = nextEpoch()
             return BinderDiscovery(
-                transport = AndroidDiscoveryTransport(context.applicationContext, epoch),
+                transport = AndroidDiscoveryTransport(epoch),
                 selfPid = Process.myPid(),
                 selfEpoch = epoch,
             )

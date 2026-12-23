@@ -32,9 +32,8 @@ import org.junit.Test
 class RoleFactoryTest {
     @Test
     fun generatedNestedFactoriesAreDiscoveredWithoutNativeLoading() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val before = File("/proc/self/maps").readText()
-        val registry = RoleFactoryRegistry.discover(app)
+        val registry = RoleFactoryRegistry.discover()
         val factories = ServiceLoader.load(
             RoleFactory::class.java,
             RoleFactory::class.java.classLoader,
@@ -78,7 +77,7 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "generic-role")
         val context = TestFixtures.DatabaseContext(app, directory)
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val database = BossDatabase.open(context)
         val store = database.employeeStore(roles)
         val manager = EmployeeManager(context, store, this)
@@ -113,7 +112,7 @@ class RoleFactoryTest {
     fun anotherManagerAdoptsTheOriginalEmployeeAndBinder() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "adopt-role")
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val database = BossDatabase.open(TestFixtures.DatabaseContext(app, directory))
         val store = database.employeeStore(roles)
         val original = EmployeeManager(app, store, this)
@@ -153,7 +152,7 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "lost-role")
         val context = LosingBindingContext(app, directory)
-        val roles = RoleFactoryRegistry.discover(app)
+        val roles = RoleFactoryRegistry.discover()
         val database = BossDatabase.open(context)
         val store = database.employeeStore(roles)
         val manager = EmployeeManager(context, store, this)

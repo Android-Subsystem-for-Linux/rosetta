@@ -50,11 +50,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
-internal class DevToolsCommand(
-    private val boss: Boss,
-    private val discovery: BinderDiscovery,
-    private val session: DevToolsSession,
-) {
+internal class DevToolsCommand(private val boss: Boss, private val session: DevToolsSession) {
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
@@ -210,13 +206,13 @@ internal class DevToolsCommand(
         when (request.operationCase) {
             Display.OperationCase.OPEN -> {
                 val open = request.open
-                discovery.invoke(DisplayExtensionBinder) {
+                BinderDiscovery.instance.invoke(DisplayExtensionBinder) {
                     it.open(open.containerId, open.containerName)
                 }
             }
 
             Display.OperationCase.CLOSE ->
-                discovery.invoke(DisplayExtensionBinder) { it.close() }
+                BinderDiscovery.instance.invoke(DisplayExtensionBinder) { it.close() }
 
             Display.OperationCase.OPERATION_NOT_SET, null ->
                 error("devtools display: 缺少操作类型")

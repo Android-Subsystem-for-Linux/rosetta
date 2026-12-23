@@ -46,8 +46,7 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
     private val sentryRole = environment.roles.get(SentryRole.Factory::class.java).key
     private val daemonReady = CompletableDeferred<Daemon>()
-    private val containers =
-        EngineContainerHost(applicationContext, sentryRole, daemonReady, scope)
+    private val containers = EngineContainerHost(sentryRole, daemonReady, scope)
     private val lifecycleMutex = Mutex()
     private var stopped = false
 

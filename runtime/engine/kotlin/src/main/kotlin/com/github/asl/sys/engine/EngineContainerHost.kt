@@ -1,6 +1,5 @@
 package com.github.asl.sys.engine
 
-import android.content.Context
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -45,15 +44,14 @@ import org.json.JSONObject
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(
-    private val applicationContext: Context,
     private val sentryRole: RoleKey,
     private val daemonReady: Deferred<Daemon>,
     private val scope: CoroutineScope,
 ) : Host {
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
-    private val drivers = ContainerDriverRegistry.discover(applicationContext)
-    private val networkTracker by lazy { AndroidNetworkTracker(applicationContext) }
+    private val drivers = ContainerDriverRegistry.discover()
+    private val networkTracker by lazy { AndroidNetworkTracker() }
 
     @Volatile private var closed = false
     private val singletonPeeker = SingletonPeeker { roleKey ->
@@ -251,7 +249,7 @@ internal class EngineContainerHost(
             }
         }
         if (lastMember) {
-            drivers.onContainerStopped(applicationContext, sandbox.rootID, singletonPeeker)
+            drivers.onContainerStopped(sandbox.rootID, singletonPeeker)
             stop(sandbox)
         } else if (isSub) {
             try {
@@ -263,7 +261,7 @@ internal class EngineContainerHost(
     }
 
     override fun destroyContainer(containerID: String) {
-        drivers.onContainerRemoved(applicationContext, containerID, singletonDispatcher)
+        drivers.onContainerRemoved(containerID, singletonDispatcher)
     }
 
     fun close() {

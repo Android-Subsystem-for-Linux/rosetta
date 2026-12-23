@@ -18,8 +18,6 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.process.annotations.EmployeeProcess
-import com.github.asl.process.di.EmployeeEntryPoint
-import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -39,10 +37,6 @@ import kotlinx.coroutines.withTimeout
 
 @EmployeeProcess(count = 512, name = "employee")
 open class EmployeeService : LifecycleService() {
-    // Base of 512 KSP-generated subclasses; use Hilt @EntryPoint instead of @AndroidEntryPoint.
-    private val entryPoint by lazy {
-        EntryPointAccessors.fromApplication(applicationContext, EmployeeEntryPoint::class.java)
-    }
     private val scope by lazy {
         CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO)
     }
@@ -91,7 +85,7 @@ open class EmployeeService : LifecycleService() {
         launch = requested
         frozenLaunch = requested
         roleResult = scope.async(start = CoroutineStart.LAZY) {
-            val roles = entryPoint.roleFactoryRegistry()
+            val roles = RoleFactoryRegistry.shared
             val factory = roles.get(requested.role)
             val policy = factory.launchPolicy
             synchronized(idleLock) {

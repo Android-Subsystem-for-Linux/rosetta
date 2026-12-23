@@ -28,9 +28,8 @@ import org.junit.Test
 class AssetFileProviderTest {
     @Test
     fun crossProcessOpenSharesMappableErofsInode() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        AssetFileProvider.open(app, IMAGE_NAME).use { first ->
-            AssetFileProvider.open(app, IMAGE_NAME).use { second ->
+        AssetFileProvider.open(IMAGE_NAME).use { first ->
+            AssetFileProvider.open(IMAGE_NAME).use { second ->
                 val firstStat = Os.fstat(first.fileDescriptor)
                 val secondStat = Os.fstat(second.fileDescriptor)
                 assertEquals(firstStat.st_dev, secondStat.st_dev)
@@ -49,13 +48,13 @@ class AssetFileProviderTest {
     fun fallbackCacheReusesValidCopyPrunesStaleAndRebuildsCorrupted() =
         runBlocking(Dispatchers.IO) {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
-            val (expectedSize, expectedBoundary) = AssetFileProvider.open(app, IMAGE_NAME).use {
+            val (expectedSize, expectedBoundary) = AssetFileProvider.open(IMAGE_NAME).use {
                 Os.fstat(it.fileDescriptor).st_size to
                     readSpan(it, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN)
             }
             val cacheDir = TestFixtures.tempDir(app.cacheDir, "asset-fallback")
             val fallbackContext = FallbackContext(app, cacheDir)
-            val uri = AssetFileProvider.uri(app, IMAGE_NAME)
+            val uri = AssetFileProvider.uri(IMAGE_NAME)
             val stagingRoot = File(cacheDir, "asset-fd")
             val staleDir = File(stagingRoot, "stale-old-apk").apply {
                 check(mkdirs())
@@ -106,15 +105,15 @@ class AssetFileProviderTest {
     @Test
     fun invalidPathsModesAndMissingAssetsAreRejected() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val authority = AssetFileProvider.authority(app)
+        val authority = AssetFileProvider.authority
         withProvider(app) { provider ->
-            val missing = AssetFileProvider.uri(app, "does-not-exist.erofs")
+            val missing = AssetFileProvider.uri("does-not-exist.erofs")
             assertTrue(
                 runCatching { provider.openFile(missing, "r") }
                     .exceptionOrNull() is FileNotFoundException,
             )
             assertTrue(
-                runCatching { provider.openFile(AssetFileProvider.uri(app, IMAGE_NAME), "rw") }
+                runCatching { provider.openFile(AssetFileProvider.uri(IMAGE_NAME), "rw") }
                     .exceptionOrNull() is IllegalArgumentException,
             )
             for (path in listOf("/", "/../core.erofs", "/a//b", "/./core.erofs")) {

@@ -54,8 +54,8 @@ class RuntimePermissionRegistry private constructor(
     }
 
     companion object {
-        fun discover(context: Context): RuntimePermissionRegistry = RuntimePermissionRegistry(
-            SplitServiceCache.discover(context, RuntimePermission::class.java, ::normalize),
+        fun discover(): RuntimePermissionRegistry = RuntimePermissionRegistry(
+            SplitServiceCache.discover(RuntimePermission::class.java, ::normalize),
         )
 
         private fun normalize(permissions: Iterable<RuntimePermission>): List<RuntimePermission> =
