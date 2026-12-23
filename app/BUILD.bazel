@@ -515,6 +515,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
         ),
         base_apk = ":rosetta_%s_base" % mode,
         forbidden_asset_prefixes = ["mnt/"],
+        forbidden_entries = s.get("forbidden_entries", []),
         required_nonempty_entries = s["required_entries"],
     )
     for mode in ("debug", "release")

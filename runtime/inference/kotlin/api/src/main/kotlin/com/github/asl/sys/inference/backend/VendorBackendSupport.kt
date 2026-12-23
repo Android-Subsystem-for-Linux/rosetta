@@ -2,18 +2,16 @@ package com.github.asl.sys.inference.backend
 
 import android.content.Context
 import android.util.Log
-import androidx.core.util.AtomicFile
 import com.github.asl.foundation.os.DeviceSocInfo
 import dalvik.system.BaseDexClassLoader
 import java.io.File
 
 /**
  * Reusable runtime helpers for optional vendor inference Split APKs (Qualcomm QNN, MediaTek
- * NeuroPilot, etc.): split-local library resolution, public vendor library probing, versioned
- * non-backed-up asset & EPContext cache directory management, and atomic ready-marker checks.
+ * NeuroPilot, etc.): split-local library resolution, public vendor library probing, and versioned
+ * EPContext cache directory management.
  */
 object VendorBackendSupport {
-    private const val READY_MARKER = ".ready"
 
     /**
      * Resolves the absolute path of native library [libBaseName] (without `lib` prefix / `.so`
@@ -61,21 +59,6 @@ object VendorBackendSupport {
     }
 
     /**
-     * Ensures `<noBackupFilesDir>/inference/<vendorId>/<sdkVersion>/` exists and removes any older
-     * sibling version directories. Uses [Context.getNoBackupFilesDir] so regenerated APK payloads
-     * never consume Android Auto Backup quota or device migration bandwidth.
-     */
-    fun runtimeAssetsDir(context: Context, vendorId: String, sdkVersion: String): File {
-        val vendorRoot = File(
-            File(context.noBackupFilesDir, "inference"),
-            DeviceSocInfo.sanitizeSegment(vendorId),
-        )
-        val versionSegment = DeviceSocInfo.sanitizeSegment(sdkVersion)
-        pruneStaleSiblings(vendorRoot, keepName = versionSegment)
-        return File(vendorRoot, versionSegment).apply { mkdirs() }
-    }
-
-    /**
      * Ensures `<codeCacheDir>/inference/ep_context/<vendorId>/<sdkVersion>/<socModel>/` exists,
      * prunes stale sibling SDK versions, and sweeps orphaned `.tmp.*.ctx.onnx` files from prior
      * interrupted compilations.
@@ -96,27 +79,6 @@ object VendorBackendSupport {
         return File(File(vendorRoot, versionSegment), socSegment).apply {
             mkdirs()
             sweepOrphanTempFiles(this)
-        }
-    }
-
-    /** Returns `true` iff [dir] contains a `.ready` marker matching [fingerprint]. */
-    fun isReady(dir: File, fingerprint: String): Boolean {
-        val marker = File(dir, READY_MARKER)
-        return runCatching {
-            AtomicFile(marker).readFully().decodeToString().trim() == fingerprint
-        }.getOrDefault(false)
-    }
-
-    /** Atomically records [fingerprint] in [dir]`.ready` via [AtomicFile]. */
-    fun markReady(dir: File, fingerprint: String) {
-        val atomic = AtomicFile(File(dir, READY_MARKER))
-        val stream = atomic.startWrite()
-        try {
-            stream.write(fingerprint.encodeToByteArray())
-            atomic.finishWrite(stream)
-        } catch (err: Throwable) {
-            atomic.failWrite(stream)
-            throw err
         }
     }
 

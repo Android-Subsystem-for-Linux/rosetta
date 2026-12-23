@@ -16,3 +16,10 @@
 # Keep ActivityOverride SPI contract and provider zero-arg constructors for SplitComponentFactory.
 -keep interface com.github.asl.foundation.split.ActivityOverride { *; }
 -keep class * implements com.github.asl.foundation.split.ActivityOverride { public <init>(); }
+
+# Preserve SoLoader runtime-guard annotations if R8 minification is enabled in the future.
+-keep @com.facebook.soloader.DoNotStripAny class * { *; }
+-keep @com.facebook.soloader.DoNotOptimize class * { *; }
+-keepclassmembers class * {
+    @com.facebook.soloader.DoNotOptimize *;
+}

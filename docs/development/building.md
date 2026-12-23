@@ -169,9 +169,9 @@ flowchart TB
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通与联发科分包共 50 个）
+### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选联发科分包共 39 个；高通 11 个已审计 `.so` 压入 `qnn.tar.zst`）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 10 Split APK / 单包 APK / 11 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB Seekable EROFS 与 `skel.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 10 Split APK / 单包 APK / 11 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB Seekable EROFS 与 `qnn.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
@@ -183,7 +183,7 @@ flowchart TB
 | **`split_bluetooth`**（虚拟蓝牙） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
 | **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
-| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）与 `libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0），另含 16.90 MiB `assets/inference/qnn/skel.tar.zst` |
+| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 0 | 全部 11 个已审计 16 KB ARM64 `.so`（`libonnxruntime_providers_qnn.so` 2.9.0、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `Stub` 2.53.0）及 7 个 Hexagon Skel 合并固实压缩为 47.50 MiB `assets/inference/qnn/qnn.tar.zst`（运行期经 `CompressedNativeBundle` + `SoLoader 0.13.0` 原子 `0o400` 只读落盘加载） |
 | **`split_inference_neuropilot`**（联发科 NeuroPilot 厂商包，仅 Split/AAB，不进单体包） | 2 | `libonnxruntime_providers_neuropilot.so` 与 `libneuron_op_capability.so`（官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so`） |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 

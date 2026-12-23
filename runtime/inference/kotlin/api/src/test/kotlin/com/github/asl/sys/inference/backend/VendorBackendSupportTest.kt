@@ -8,7 +8,7 @@ import org.junit.Test
 
 class VendorBackendSupportTest {
     @Test
-    fun readyMarkerAndStaleVersionPruningWorkDeterministically() {
+    fun staleVersionPruningAndOrphanTempSweepWorkDeterministically() {
         val root = Files.createTempDirectory("vendor-backend-test-").toFile()
         try {
             val oldDir = root.resolve("2.50.0").apply { mkdirs() }
@@ -19,11 +19,6 @@ class VendorBackendSupportTest {
             VendorBackendSupport.pruneStaleSiblings(root, keepName = "2.53.0")
             assertFalse(oldDir.exists())
             assertTrue(curDir.resolve("keep.so").isFile)
-
-            assertFalse(VendorBackendSupport.isReady(curDir, "v2.53.0-v68"))
-            VendorBackendSupport.markReady(curDir, "v2.53.0-v68")
-            assertTrue(VendorBackendSupport.isReady(curDir, "v2.53.0-v68"))
-            assertFalse(VendorBackendSupport.isReady(curDir, "v2.53.0-v75"))
 
             val orphan = curDir.resolve(".deadbeef.tmp.42.0.ctx.onnx").apply { writeText("tmp") }
             val valid = curDir.resolve("deadbeef.ctx.onnx").apply { writeText("ok") }

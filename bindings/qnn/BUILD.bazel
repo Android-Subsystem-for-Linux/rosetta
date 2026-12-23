@@ -79,9 +79,6 @@ aar_jni_libs(
 android_elf_audit(
     name = "libonnxruntime_providers_qnn_so",
     elf = ":ort_qnn_jni",
-    extra_providers = [
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
     required_exports = [
         "CreateEpFactories",
         "ReleaseEpFactory",
@@ -125,9 +122,6 @@ android_elf_audit(
     name = "libqnn_system_so",
     out = "libQnnSystem.so",
     elf = ":raw_libqnnsystem",
-    extra_providers = [
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -135,9 +129,6 @@ android_elf_audit(
     name = "libqnn_htp_prepare_so",
     out = "libQnnHtpPrepare.so",
     elf = ":raw_libqnnhtpprepare",
-    extra_providers = [
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -145,9 +136,6 @@ android_elf_audit(
     name = "libqnn_htp_so",
     out = "libQnnHtp.so",
     elf = ":raw_libqnnhtp",
-    extra_providers = [
-        "//bazel/toolchains/ndk:libc++_shared_so",
-    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -158,22 +146,41 @@ android_elf_audit(
         elf = ":raw_libqnnhtpv%sstub" % arch,
         extra_providers = [
             ":libcdsprpc_stub_so",
-            "//bazel/toolchains/ndk:libc++_shared_so",
         ],
         target_compatible_with = _ANDROID_ARM64,
     )
     for arch in _HTP_ARCHS
 ]
 
-# Solid POSIX ustar archive of the 7 Hexagon ELF32 Skel libraries (127.72 MiB raw -> 16.90 MiB
-# with -19 --long=25 / 32 MiB cross-arch sliding window), packaged ZIP_STORED in split_inference_qnn.
-zstd_tar(
-    name = "skel_tar_zst",
-    out = "skel.tar.zst",
-    files = {
-        ":raw_libqnnhtpv%sskel" % arch: "libQnnHtpV%sSkel.so" % arch
+_QNN_TAR_FILES = dict(
+    [
+        (":libonnxruntime_providers_qnn_so", "libonnxruntime_providers_qnn.so"),
+        (":libqnn_htp_prepare_so", "libQnnHtpPrepare.so"),
+        (":libqnn_htp_so", "libQnnHtp.so"),
+        (":libqnn_system_so", "libQnnSystem.so"),
+    ] + [
+        (
+            ":libqnn_htp_v%s_stub_so" % arch,
+            "libQnnHtpV%sStub.so" % arch,
+        )
         for arch in _HTP_ARCHS
-    },
+    ] + [
+        (
+            ":raw_libqnnhtpv%sskel" % arch,
+            "libQnnHtpV%sSkel.so" % arch,
+        )
+        for arch in _HTP_ARCHS
+    ],
+)
+
+# Solid POSIX ustar archive of all 18 QNN libraries: 11 audited 16 KB ARM64 runtime/EP libraries
+# (106.61 MiB raw) plus 7 Hexagon ELF32 Skel libraries (127.72 MiB raw), compressed from 234.33 MiB
+# down to ~47.50 MiB (-19 --long=25) and packaged ZIP_STORED in split_inference_qnn.
+zstd_tar(
+    name = "qnn_tar_zst",
+    out = "qnn.tar.zst",
+    files = _QNN_TAR_FILES,
     level = 19,
     long_log = 25,
+    target_compatible_with = _ANDROID_ARM64,
 )
