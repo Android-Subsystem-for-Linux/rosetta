@@ -28,6 +28,7 @@ android_elf_audit(
         "ZSTD_DCtx_refDDict",
         "ZSTD_DCtx_reset",
         "ZSTD_DCtx_setParameter",
+        "ZSTD_DStreamInSize",
         "ZSTD_compress2",
         "ZSTD_compressBound",
         "ZSTD_createCCtx",
@@ -35,6 +36,7 @@ android_elf_audit(
         "ZSTD_createDCtx",
         "ZSTD_createDDict",
         "ZSTD_decompressDCtx",
+        "ZSTD_decompressStream",
         "ZSTD_freeCCtx",
         "ZSTD_freeCDict",
         "ZSTD_freeDCtx",
@@ -103,6 +105,7 @@ _LIB_SRCS = [
     "src/frame.rs",
     "src/lib.rs",
     "src/seekable.rs",
+    "src/stream.rs",
 ]
 
 rust_library(
@@ -142,6 +145,10 @@ rust_test(
 rust_test(
     name = "zstd_dict_unit_test",
     crate = ":asl_zstd_dict",
+    data = ["@zstd//:zstd_cli"],
+    env = {
+        "ZSTD_CLI": "$(rootpath @zstd//:zstd_cli)",
+    },
 )
 
 rust_clippy_test(

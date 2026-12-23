@@ -83,6 +83,7 @@ exports_files([
     "pack_cosmo_ape.py",
     "pack_tar.py",
     "pack_zip.py",
+    "pack_zstd_tar.py",
     "platform_transition.bzl",
     "protoc.bzl",
     "py_proto_codegen.py",
@@ -103,7 +104,9 @@ exports_files([
     "unpack_deb.py",
     "uv_lock.bzl",
     "uv_lock_parser.bzl",
+    "vendor_stub.bzl",
     "zstd_seekable.bzl",
+    "zstd_tar.bzl",
 ])
 
 filegroup(

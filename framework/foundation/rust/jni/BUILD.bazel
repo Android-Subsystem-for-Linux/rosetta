@@ -34,6 +34,8 @@ _COMMON_DEPS = [
     "@crates//:libc",
     "@crates//:prost",
     "@crates//:rustix",
+    "@crates//:tar",
+    "@crates//:tempfile",
     "@crates//:thiserror",
     "@crates//:uniffi",
 ]

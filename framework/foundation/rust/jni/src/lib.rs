@@ -4,9 +4,11 @@
 #![deny(unsafe_code)]
 
 pub mod bytestream;
+mod fd_slice;
 pub mod uds;
 mod wake;
 pub mod zstd_seekable;
+pub mod zstd_tar;
 
 uniffi::setup_scaffolding!();
 
@@ -20,3 +22,4 @@ pub use uds::{
     NativeUnixSocket, UnixSocketError,
 };
 pub use zstd_seekable::{NativeSeekableZstd, SeekableZstdError};
+pub use zstd_tar::{ZstdTarError, extract_zstd_tar_from_fd};

@@ -279,6 +279,20 @@ def check_erofs_16k(zf: zipfile.ZipFile, entry: str) -> None:
     check_erofs_16k_header(entry, hdr)
 
 
+def check_zstd_stream_magic(zf: zipfile.ZipFile, entry: str) -> None:
+    with zf.open(entry) as fh:
+        magic = fh.read(4)
+    if magic != b"\x28\xb5\x2f\xfd":
+        sys.exit(f"{entry}: invalid zstd frame magic {magic!r} (want b'(\\xb5/\\xfd')")
+
+
+def check_zstd_asset(zf: zipfile.ZipFile, entry: str) -> None:
+    if entry.endswith(".tar.zst"):
+        check_zstd_stream_magic(zf, entry)
+    else:
+        check_zstd_seekable(zf, entry, expect_erofs_16k=entry.endswith(".erofs.zst"))
+
+
 def check_zstd_seekable(
     zf: zipfile.ZipFile,
     entry: str,
@@ -464,8 +478,8 @@ def audit_apk(
         all_zst = sorted(k for k in infos if k.startswith("assets/") and k.endswith(".zst"))
         for zst in all_zst:
             if infos[zst].compress_type != zipfile.ZIP_STORED:
-                sys.exit(f"Seekable zstd asset is compressed (must be ZIP_STORED): {zst}")
-            check_zstd_seekable(zf, zst, expect_erofs_16k=zst.endswith(".erofs.zst"))
+                sys.exit(f"Zstd asset is compressed (must be ZIP_STORED): {zst}")
+            check_zstd_asset(zf, zst)
 
         for asset in expected_compressed_assets:
             if asset not in infos:

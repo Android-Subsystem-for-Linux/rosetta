@@ -1,14 +1,16 @@
 //! Random-access Zstd Seekable Format reader backed by `pread` over an owned file descriptor slice
 //! (e.g. an APK `AssetFileDescriptor`) and `libzstd.so` via `asl-zstd`.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
 use asl_foundation::sync::lock_unpoison;
 use asl_zstd::FrameDecompressor;
 use asl_zstd::seekable::{FOOTER_LEN, MIN_ARCHIVE_LEN, SeekFrameSpan, SeekTable, SeekTableFooter};
-use rustix::io::{Errno, fcntl_dupfd_cloexec, pread, write};
+use rustix::io::{Errno, write};
 use thiserror::Error;
+
+use crate::fd_slice::{self, FdReadError};
 
 const MAX_CACHE_FRAMES: u32 = 64;
 
@@ -264,17 +266,9 @@ impl NativeSeekableZstd {
     }
 }
 
-#[allow(
-    unsafe_code,
-    reason = "Borrow raw integer FD across UniFFI boundary solely for immediate fcntl_dupfd_cloexec"
-)]
 fn dup_borrowed_fd(raw_fd: i32) -> Result<OwnedFd, SeekableZstdError> {
-    // SAFETY: Caller guarantees `raw_fd` is an open file descriptor for the duration of `open`.
-    let borrowed = unsafe { BorrowedFd::borrow_raw(raw_fd) };
-    fcntl_dupfd_cloexec(borrowed, 0).map_err(|err| SeekableZstdError::Io {
-        errno: err.raw_os_error(),
-        detail: format!("F_DUPFD_CLOEXEC fd={raw_fd}: {err}"),
-    })
+    fd_slice::dup_borrowed_fd(raw_fd)
+        .map_err(|(errno, detail)| SeekableZstdError::Io { errno, detail })
 }
 
 #[allow(
@@ -305,31 +299,13 @@ fn write_all_borrowed_fd(raw_fd: i32, mut data: &[u8]) -> Result<(), SeekableZst
     Ok(())
 }
 
-fn pread_exact(fd: &OwnedFd, mut offset: u64, mut dst: &mut [u8]) -> Result<(), SeekableZstdError> {
-    while !dst.is_empty() {
-        match pread(fd.as_fd(), &mut *dst, offset) {
-            Ok(0) => {
-                return Err(SeekableZstdError::Corrupt {
-                    detail: format!(
-                        "unexpected EOF at file offset {offset} ({} bytes remaining)",
-                        dst.len()
-                    ),
-                });
-            }
-            Ok(n) => {
-                offset += n as u64;
-                dst = &mut dst[n..];
-            }
-            Err(Errno::INTR) => continue,
-            Err(err) => {
-                return Err(SeekableZstdError::Io {
-                    errno: err.raw_os_error(),
-                    detail: format!("pread offset={offset} len={}: {err}", dst.len()),
-                });
-            }
-        }
-    }
-    Ok(())
+fn pread_exact(fd: &OwnedFd, offset: u64, dst: &mut [u8]) -> Result<(), SeekableZstdError> {
+    fd_slice::pread_exact(fd, offset, dst).map_err(|err| match err {
+        FdReadError::UnexpectedEof { offset, remaining } => SeekableZstdError::Corrupt {
+            detail: format!("unexpected EOF at file offset {offset} ({remaining} bytes remaining)"),
+        },
+        FdReadError::Os { errno, detail } => SeekableZstdError::Io { errno, detail },
+    })
 }
 
 #[cfg(test)]

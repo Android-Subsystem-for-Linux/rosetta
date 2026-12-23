@@ -5,6 +5,7 @@ load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 load("//bazel/rules:zstd_seekable.bzl", "zstd_seekable")
+load("//bazel/rules:zstd_tar.bzl", "zstd_tar")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -93,6 +94,12 @@ java_test(
 )
 
 java_test(
+    name = "device_soc_info_test",
+    test_class = "com.github.asl.foundation.os.DeviceSocInfoTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
     name = "foundation_native_jvm_test",
     data = [
         "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
@@ -141,6 +148,57 @@ java_test(
     ],
     target_compatible_with = ["@platforms//os:linux"],
     test_class = "com.github.asl.foundation.io.SeekableZstdReaderJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+genrule(
+    name = "zstd_tar_fixture_alpha",
+    testonly = True,
+    outs = ["zstd_tar_alpha.bin"],
+    cmd = "awk 'BEGIN { for (i = 0; i < 4000; i++) printf \"alpha-%06d-%08x\\n\", i, (i * 2654435761) % 4294967296 }' > $@",
+)
+
+genrule(
+    name = "zstd_tar_fixture_beta",
+    testonly = True,
+    outs = ["zstd_tar_beta.bin"],
+    cmd = "awk 'BEGIN { for (i = 0; i < 4000; i++) printf \"beta--%06d-%08x\\n\", i, (i * 2654435761) % 4294967296 }' > $@",
+)
+
+zstd_tar(
+    name = "zstd_tar_fixture_archive",
+    testonly = True,
+    out = "zstd_tar_fixture.tar.zst",
+    files = {
+        ":zstd_tar_fixture_alpha": "alpha.bin",
+        ":zstd_tar_fixture_beta": "beta.bin",
+    },
+    level = 3,
+    long_log = 25,
+)
+
+java_test(
+    name = "zstd_tar_jvm_test",
+    data = [
+        ":zstd_tar_fixture_alpha",
+        ":zstd_tar_fixture_archive",
+        ":zstd_tar_fixture_beta",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_zstd_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+        "-Dasl.zstdtar.alpha=$(rootpath :zstd_tar_fixture_alpha)",
+        "-Dasl.zstdtar.beta=$(rootpath :zstd_tar_fixture_beta)",
+        "-Dasl.zstdtar.archive=$(rootpath :zstd_tar_fixture_archive)",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.foundation.io.ZstdTarExtractorJvmTest",
     # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
     # do not sort
     runtime_deps = [
