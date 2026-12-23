@@ -15,7 +15,7 @@ import org.junit.Test
 
 /**
  * End-to-end host Linux JVM test covering `//tools/zstd-seekable` -> `zstd_seekable` rule ->
- * `libasl.foundation.jvm.so` + `libzstd.so` -> [SeekableZstdReader].
+ * `libasl.foundation.jni.so` + `libzstd.so` -> [SeekableZstdReader].
  */
 class SeekableZstdReaderJvmTest {
     private interface Posix : Library {

@@ -247,7 +247,7 @@ crate.from_cargo(
         "//bindings/bluez/rust:Cargo.toml",
         "//framework/ndk:Cargo.toml",
         "//framework/dbus:Cargo.toml",
-        "//framework/foundation/rust/jvm:Cargo.toml",
+        "//framework/foundation/rust/jni:Cargo.toml",
         "//framework/foundation/rust/core:Cargo.toml",
         "//bindings/game-activity:Cargo.toml",
         "//bindings/libtpms:Cargo.toml",

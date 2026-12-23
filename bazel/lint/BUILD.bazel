@@ -94,7 +94,7 @@ _RUST_2024_TARGETS = [
     "//contracts/dbus:rust_srcs",
     "//framework/dbus:rust_srcs",
     "//framework/foundation/rust/core:rust_srcs",
-    "//framework/foundation/rust/jvm:rust_srcs",
+    "//framework/foundation/rust/jni:rust_srcs",
     "//framework/media:rust_srcs",
     "//framework/ndk:rust_srcs",
     "//guest/codec/vaapi:rust_srcs",

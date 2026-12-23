@@ -350,7 +350,7 @@ name = "asl-foundation"
 version = "0.1.0"
 
 [[package]]
-name = "asl-foundation-jvm"
+name = "asl-foundation-jni"
 version = "0.1.0"
 dependencies = [
  "asl-foundation",

@@ -10,7 +10,7 @@ import java.nio.channels.ServerSocketChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * `AF_UNIX` listening [ServerSocket] backed by Rust (`libasl.foundation.jvm.so`).
+ * `AF_UNIX` listening [ServerSocket] backed by Rust (`libasl.foundation.jni.so`).
  *
  * Supports explicit listen backlog, accept timeout, `eventfd` wakeup on [close], and same-UID
  * `SO_PEERCRED` peer filtering.

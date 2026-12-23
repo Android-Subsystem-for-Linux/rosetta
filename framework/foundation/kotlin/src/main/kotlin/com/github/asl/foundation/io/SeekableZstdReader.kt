@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Random-access reader for Zstd Seekable Format archives stored inside a sliced file descriptor
  * (such as an uncompressed APK [android.content.res.AssetFileDescriptor]), backed by
- * `libasl.foundation.jvm.so` + `libzstd.so`.
+ * `libasl.foundation.jni.so` + `libzstd.so`.
  */
 class SeekableZstdReader private constructor(private val native: NativeSeekableZstd) :
     AutoCloseable {

@@ -50,7 +50,7 @@ import org.junit.Test
 
 /**
  * End-to-end host Linux JVM tests exercising Kotlin facades + UniFFI +
- * `libasl.foundation.jvm.so`.
+ * `libasl.foundation.jni.so`.
  */
 class FoundationNativeJvmTest {
 

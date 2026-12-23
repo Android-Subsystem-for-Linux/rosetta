@@ -1,4 +1,4 @@
-//! Lightweight Rust foundation JVM support library backing Android/Linux shared-memory byte
+//! Lightweight Rust foundation JNI support library backing Android/Linux shared-memory byte
 //! streams and AF_UNIX sockets via UniFFI 0.33.
 
 #![deny(unsafe_code)]

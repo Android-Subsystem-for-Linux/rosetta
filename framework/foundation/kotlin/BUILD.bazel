@@ -11,7 +11,7 @@ package(default_visibility = ["//visibility:public"])
 uniffi_android_library(
     name = "foundation_uniffi",
     custom_package = "com.github.asl.foundation.bindings",
-    src_dir = "//framework/foundation/rust/jvm:uniffi_kotlin",
+    src_dir = "//framework/foundation/rust/jni:uniffi_kotlin",
 )
 
 kt_android_module(
@@ -95,11 +95,11 @@ java_test(
 java_test(
     name = "foundation_native_jvm_test",
     data = [
-        "//framework/foundation/rust/jvm:asl_foundation_jvm_host_so",
-        "//framework/foundation/rust/jvm:asl_foundation_jvm_host_zstd_so",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_zstd_so",
     ],
     jvm_flags = [
-        "-Djna.library.path=framework/foundation/rust/jvm/host",
+        "-Djna.library.path=framework/foundation/rust/jni/host",
     ],
     target_compatible_with = ["@platforms//os:linux"],
     test_class = "com.github.asl.foundation.FoundationNativeJvmTest",
@@ -131,11 +131,11 @@ java_test(
     data = [
         ":seekable_zstd_fixture_raw",
         ":seekable_zstd_fixture_zst",
-        "//framework/foundation/rust/jvm:asl_foundation_jvm_host_so",
-        "//framework/foundation/rust/jvm:asl_foundation_jvm_host_zstd_so",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_zstd_so",
     ],
     jvm_flags = [
-        "-Djna.library.path=framework/foundation/rust/jvm/host",
+        "-Djna.library.path=framework/foundation/rust/jni/host",
         "-Dasl.seekable.raw=$(rootpath :seekable_zstd_fixture_raw)",
         "-Dasl.seekable.zst=$(rootpath :seekable_zstd_fixture_zst)",
     ],

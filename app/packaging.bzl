@@ -5,7 +5,7 @@ BASE_NATIVE_LIBS = {
     "//bindings/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
     "//bindings/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
     "//bindings/zstd:libzstd_so": "arm64-v8a/libzstd.so",
-    "//framework/foundation/rust/jvm:libasl_foundation_jvm_so": "arm64-v8a/libasl.foundation.jvm.so",
+    "//framework/foundation/rust/jni:libasl_foundation_jni_so": "arm64-v8a/libasl.foundation.jni.so",
     "//runtime/core/go/sentry:libasl_core_sentry_so": "arm64-v8a/libasl.core.sentry.so",
     "//runtime/core/rust:libshim_so": "arm64-v8a/libasl.core.shim.so",
     "//runtime/engine/go:libasl_engine_so": "arm64-v8a/libasl.engine.so",

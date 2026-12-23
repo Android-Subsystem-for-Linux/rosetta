@@ -15,7 +15,7 @@ members = [
     "contracts/dbus",
     "framework/dbus",
     "framework/foundation/rust/core",
-    "framework/foundation/rust/jvm",
+    "framework/foundation/rust/jni",
     "framework/media",
     "framework/ndk",
     "guest/codec/vaapi",

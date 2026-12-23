@@ -28,7 +28,7 @@ _LINUX_OR_ANDROID = select({
 })
 
 _COMMON_DEPS = [
-    ":asl_foundation_jvm_build_script",
+    ":asl_foundation_jni_build_script",
     "//bindings/zstd:asl_zstd",
     "//framework/foundation/rust/core:asl_foundation",
     "@crates//:libc",
@@ -41,7 +41,7 @@ _COMMON_DEPS = [
 _SRCS = glob(["src/**/*.rs"])
 
 cargo_build_script(
-    name = "asl_foundation_jvm_build_script",
+    name = "asl_foundation_jni_build_script",
     srcs = ["build.rs"],
     build_script_env = {
         "PROTOC": "$(execpath //bazel/rules:protoc)",
@@ -64,13 +64,13 @@ cargo_build_script(
 )
 
 rust_shared_library(
-    name = "asl_foundation_jvm",
+    name = "asl_foundation_jni",
     srcs = _SRCS,
     compile_data = ["Cargo.toml"],
-    crate_name = "asl_foundation_jvm",
+    crate_name = "asl_foundation_jni",
     edition = "2024",
     rustc_flags = [
-        "-Clink-arg=-Wl,-soname,libasl.foundation.jvm.so",
+        "-Clink-arg=-Wl,-soname,libasl.foundation.jni.so",
     ] + select({
         "@platforms//os:android": ["-Clink-arg=-Wl,-z,defs"],
         "@platforms//os:linux": ["-Clink-arg=-Wl,-rpath,$$ORIGIN"],
@@ -81,9 +81,9 @@ rust_shared_library(
 )
 
 android_elf_audit(
-    name = "libasl_foundation_jvm_so",
-    out = "libasl.foundation.jvm.so",
-    elf = ":asl_foundation_jvm",
+    name = "libasl_foundation_jni_so",
+    out = "libasl.foundation.jni.so",
+    elf = ":asl_foundation_jni",
     extra_providers = [
         "//bindings/zstd:libzstd_so",
     ],
@@ -91,15 +91,15 @@ android_elf_audit(
 )
 
 copy_file(
-    name = "asl_foundation_jvm_host_so",
-    src = ":asl_foundation_jvm",
-    out = "host/libasl.foundation.jvm.so",
+    name = "asl_foundation_jni_host_so",
+    src = ":asl_foundation_jni",
+    out = "host/libasl.foundation.jni.so",
     allow_symlink = True,
     target_compatible_with = ["@platforms//os:linux"],
 )
 
 copy_file(
-    name = "asl_foundation_jvm_host_zstd_so",
+    name = "asl_foundation_jni_host_zstd_so",
     src = "@zstd//:libzstd.so",
     out = "host/libzstd.so",
     allow_symlink = True,
@@ -109,38 +109,38 @@ copy_file(
 uniffi_kotlin_bindings(
     name = "uniffi_kotlin",
     config = ":uniffi.toml",
-    library = ":libasl_foundation_jvm_so",
+    library = ":libasl_foundation_jni_so",
     target_compatible_with = _ANDROID_ARM64,
     visibility = ["//framework/foundation/kotlin:__pkg__"],
 )
 
 rust_library(
-    name = "asl_foundation_jvm_lib",
+    name = "asl_foundation_jni_lib",
     srcs = _SRCS,
     compile_data = ["Cargo.toml"],
-    crate_name = "asl_foundation_jvm",
+    crate_name = "asl_foundation_jni",
     edition = "2024",
     target_compatible_with = _LINUX_OR_ANDROID,
     deps = _COMMON_DEPS,
 )
 
 rust_test(
-    name = "foundation_jvm_native_test",
-    crate = ":asl_foundation_jvm_lib",
+    name = "foundation_jni_native_test",
+    crate = ":asl_foundation_jni_lib",
     target_compatible_with = ["@platforms//os:linux"],
 )
 
 rust_clippy_test(
-    name = "foundation_jvm_clippy_host_test",
+    name = "foundation_jni_clippy_host_test",
     target_compatible_with = ["@platforms//os:linux"],
     targets = [
-        ":asl_foundation_jvm_lib",
-        ":foundation_jvm_native_test",
+        ":asl_foundation_jni_lib",
+        ":foundation_jni_native_test",
     ],
 )
 
 rust_clippy_test(
-    name = "foundation_jvm_clippy_android_test",
+    name = "foundation_jni_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":asl_foundation_jvm"],
+    targets = [":asl_foundation_jni"],
 )

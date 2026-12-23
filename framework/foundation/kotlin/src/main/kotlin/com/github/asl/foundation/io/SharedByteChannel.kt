@@ -11,7 +11,7 @@ import java.nio.channels.spi.AbstractInterruptibleChannel
 
 /**
  * Base class for interruptible NIO shared-memory byte channels ([SharedReadableChannel] and
- * [SharedWritableChannel]) backed by `libasl.foundation.jvm.so`.
+ * [SharedWritableChannel]) backed by `libasl.foundation.jni.so`.
  *
  * Implements `android.view.Surface`-style [Parcelable] handoff: [writeToParcel] serializes only
  * protocol cursor state and two FDs (before first I/O or mid-stream when idle) and releases the

@@ -31,12 +31,12 @@ flowchart TB
     Engine & G --> FwGo["framework/{decorfs,netstack} · framework/foundation/go<br/>宿主存储 · 虚拟网络 · logcat/stdio · proctitle"]
     K & Engine --> FwGobind["framework/gobind/{go,kotlin}<br/>Kotlin JNA 运行时 · gobindrt Go 运行时"]
     K & Engine & MediaExt & DevExt & Display --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Role SPI · 动态 FGS"]
-    Proc & FwGobind --> FwJvm["framework/foundation/{kotlin,rust/jvm}<br/>Android 基础底座 · JNA NDK · libasl.foundation.jvm.so"]
+    Proc & FwGobind --> FwJni["framework/foundation/{kotlin,rust/jni}<br/>Android 基础底座 · JNA NDK · libasl.foundation.jni.so"]
     Proc --> Binder["framework/binder<br/>@BinderService 协程 Binder RPC"]
     Proc --> Startup
     MediaExt & Display --> FwMedia["framework/{media,ndk,dbus}<br/>AhbPool · MediaImageReader · EglBlitter · P2pDbusServer"]
     MediaExt & Display & DevExt & S --> Bindings["bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}<br/>外部第三方原生库独立共享库与安全绑定"]
-    FwMedia & FwJvm & Display & GCodec & GGraphics --> FwRs["framework/foundation/rust/core<br/>asl_foundation（纯 std 零依赖 sync 底座）"]
+    FwMedia & FwJni & Display & GCodec & GGraphics --> FwRs["framework/foundation/rust/core<br/>asl_foundation（纯 std 零依赖 sync 底座）"]
     S --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
     MediaExt --- GCodec["guest/codec/vaapi<br/>libasl.codec.vaapi.so"]
     Display --- GGraphics["guest/graphics<br/>EGL · GBM · Vulkan · asl-guest-agent"]
@@ -108,7 +108,7 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `framework/foundation/{go,kotlin,rust/{core,jvm}}/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin`（`com.github.asl.foundation.*`）与 `rust/jvm`（零 Tokio `libasl.foundation.jvm.so`，UniFFI 0.33）按子包提供 `.split`（双路 `ApkServiceLoader`、`SplitServiceCache<T>`、通用 `SplitComponentFactory` + `ActivityOverride` SPI）、`.os`（抽象 `BaseContentProvider`、`RuntimePermission`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`DefaultScheduledExecutor`、`AppGlobals` 与 JNA `LibAndroid`/`LibBinderNdk`）、`.io`（`SeekableZstdReader` 与共享内存通道）与 `.uds` Rust AF_UNIX Socket；`go/{logcat,proctitle}` 提供 Android `liblog`、`stdioinit` 与宿主进程显示名；`rust/core`（`asl_foundation`，纯 `std`、`#![forbid(unsafe_code)]`）提供宿客共享的不中毒锁原语 |
+| `framework/foundation/{go,kotlin,rust/{core,jni}}/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin`（`com.github.asl.foundation.*`）与 `rust/jni`（零 Tokio `libasl.foundation.jni.so`，UniFFI 0.33）按子包提供 `.split`（双路 `ApkServiceLoader`、`SplitServiceCache<T>`、通用 `SplitComponentFactory` + `ActivityOverride` SPI）、`.os`（抽象 `BaseContentProvider`、`RuntimePermission`/`RuntimePermissionRegistry`、`KeyStoreEnvelope`、`QueuedWork`、`DefaultScheduledExecutor`、`AppGlobals` 与 JNA `LibAndroid`/`LibBinderNdk`）、`.io`（`SeekableZstdReader` 与共享内存通道）与 `.uds` Rust AF_UNIX Socket；`go/{logcat,proctitle}` 提供 Android `liblog`、`stdioinit` 与宿主进程显示名；`rust/core`（`asl_foundation`，纯 `std`、`#![forbid(unsafe_code)]`）提供宿客共享的不中毒锁原语 |
 | `framework/binder/` | Kotlin | 通用 Kotlin 协程 Binder RPC 与去中心化发现框架（`annotations` / `ksp` / `runtime` / `discovery`）：纯 Kotlin `@BinderService` / `@Oneway` 接口，KSP2 生成实现 `BinderServiceDescriptor<T>` 的强类型 `*Binder`（`Proxy`/`Stub`）；`runtime` 保持零 `foundation` 依赖，提供进程级单例 `BinderReplyRouter` 多路复用 `suspend` 回包、双向 `TX_CANCEL` 与 `BinderCallbackRegistry`；`discovery`（`com.github.asl.binder.discovery`）提供零 Manifest、按角色懒注册的无 Broker 同 UID 服务发现 `BinderDiscovery` |
 | `framework/hilt/` | Kotlin | 跨 Split APK 全组件 Hilt 2.61 桥接运行时（`com.github.asl.hilt`）：提供 `FeatureHiltContributor` SPI、`FeatureHiltBridge`（`inject` / `wrapViewModelFactory`）、`FeatureHiltContext` / `FeatureHiltViewModelContext`、`ApplicationContextEntryPoint` 与 `RetainedLifecycleEntryPoint`，配合 `tools/hilt-bridge` 让 Split 内原生使用全部 `@AndroidEntryPoint`、`@HiltViewModel` 与作用域 |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`annotations` / `core` / `hilt` / `ksp`）：支持 `@Task`/`@Trigger` 按进程路由、单飞缓存与传递失效 |
