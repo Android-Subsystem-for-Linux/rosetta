@@ -22,6 +22,7 @@ _EXPECTED_COMMANDS = {
     "graphics",
     "graphics-compare",
     "hosted",
+    "inference",
     "install",
     "instrument",
     "netbench",
@@ -36,7 +37,7 @@ _EXPECTED_COMMANDS = {
 }
 
 
-def test_all_23_subcommands_registered_and_help_works() -> None:
+def test_all_subcommands_registered_and_help_works() -> None:
     assert set(cli.commands.keys()) == _EXPECTED_COMMANDS
     runner = CliRunner()
     root_res = runner.invoke(cli, ["--help"])
@@ -56,6 +57,8 @@ def test_cli_validation_fails_fast() -> None:
         ["upstream", "--serial", "DEV1", "--env", "NO_EQUALS"],
         ["ntsync"],
         ["audio-oboe"],
+        ["inference"],
+        ["inference", "--serial", "DEV1", "--isolation-rounds", "0"],
         ["instrument", "com.example.Test"],
         ["runsc", "--rootfs", "/tmp/r"],
         ["queue", "--reuse", "invalid"],

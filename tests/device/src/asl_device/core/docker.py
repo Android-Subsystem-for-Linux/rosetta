@@ -289,6 +289,16 @@ class DockerClient:
             parse_json=False,
         )
 
+    def stop_container(self, cid: str, *, timeout_sec: int = 10) -> None:
+        self._request_json(
+            "stop container",
+            "POST",
+            f"/containers/{cid}/stop?t={timeout_sec}",
+            timeout=float(timeout_sec) + 20.0,
+            ok_codes=(204, 304),
+            parse_json=False,
+        )
+
     def remove_container(self, cid: str) -> None:
         with contextlib.suppress(Exception):
             self._client.delete(f"/containers/{cid}?force=1", timeout=15.0)

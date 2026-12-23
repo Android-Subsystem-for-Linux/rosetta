@@ -36,6 +36,20 @@ deb_packages.members(
     write_sha256sums = True,
 )
 
+# ARM64 libstdc++.so.6 for Linux guest test payloads using manylinux C++ Python wheels.
+deb_packages.members(
+    name = "guest_libstdcxx",
+    executable_prefixes = ["lib/"],
+    members = {
+        "libstdc++6-16.2.0-3.deb!usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.36": "lib/libstdc++.so.6",
+        "gcc-16-base-16.2.0-3.deb!usr/share/doc/gcc-16-base/copyright": "licenses/libstdcxx",
+    },
+    urls = {
+        "libstdc++6-16.2.0-3.deb": _DEBIAN_2026 + "/g/gcc-16/libstdc++6_16.2.0-3_arm64.deb",
+        "gcc-16-base-16.2.0-3.deb": _DEBIAN_2026 + "/g/gcc-16/gcc-16-base_16.2.0-3_arm64.deb",
+    },
+)
+
 # Static ARM64 BusyBox for androidTest and upstream rootfs.
 deb_packages.members(
     name = "guest_busybox",
@@ -317,6 +331,7 @@ use_repo(
     "bench_net_bins",
     "guest_busybox",
     "guest_glibc",
+    "guest_libstdcxx",
     "linux_arm64_gnu_sysroot",
     "linux_arm64_musl_sysroot",
     "linux_x86_64_gnu_sysroot",

@@ -26,6 +26,7 @@ from .ops.instrument import run_instrument
 from .runtime.audio import run_audio_oboe
 from .runtime.gotest import run_go_tests, run_runsc_tests
 from .runtime.hosted import run_hosted
+from .runtime.inference import run_inference
 from .runtime.interop import run_execution, run_floating, run_queue, run_syscall
 from .runtime.shim import run_shim
 from .upstream.compare import run_upstream_compare
@@ -235,6 +236,38 @@ def _register_runtime_commands() -> None:
         run_execution,
     )
     _register("floating", "Run the xta64 x87/MMX conversion probe.", run_floating)
+    _register(
+        "inference",
+        "Run KServe v2 / Triton inference E2E tests (raw, /dev/shm, isolation, lifecycle).",
+        run_inference,
+        [
+            _opt(
+                "--stress-rounds",
+                type=_NONNEG_INT,
+                default=20,
+                help="Repeated load/shm/infer/unload rounds for FD & PSS stability checks.",
+            ),
+            _opt(
+                "--infers-per-round",
+                type=_POS_INT,
+                default=3,
+                help="Inference calls executed per load/unload stress round.",
+            ),
+            _opt(
+                "--isolation-rounds",
+                type=_POS_INT,
+                default=10,
+                help="Concurrent inference rounds per container in dual-container isolation test.",
+            ),
+            _opt(
+                "--expect-missing-split",
+                is_flag=True,
+                default=False,
+                help="Assert dev.asl.inference fails when split_inference is not installed.",
+            ),
+        ],
+        require_serial=True,
+    )
 
 
 def _register_x64_and_ops_commands() -> None:

@@ -1,0 +1,89 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "py_script_srcs",
+    srcs = ["pack_rootfs.py"],
+)
+
+filegroup(
+    name = "py_srcs",
+    srcs = [
+        "guest_helpers.py",
+        "guest_inference_suite.py",
+        "pack_rootfs.py",
+    ],
+)
+
+py_binary(
+    name = "pack_rootfs",
+    srcs = ["pack_rootfs.py"],
+)
+
+_TRITONCLIENT_WHEELS = [
+    "@guest_tritonclient_wheels//:grpcio-1.86.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+    "@guest_tritonclient_wheels//:ml_dtypes-0.5.4-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+    "@guest_tritonclient_wheels//:numpy-2.5.5-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+    "@guest_tritonclient_wheels//:packaging-26.4-py3-none-any.whl",
+    "@guest_tritonclient_wheels//:protobuf-7.37.1-cp310-abi3-manylinux2014_aarch64.whl",
+    "@guest_tritonclient_wheels//:python_rapidjson-1.26-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl",
+    "@guest_tritonclient_wheels//:tritonclient-2.76.0-py3-none-any.whl",
+    "@guest_tritonclient_wheels//:typing_extensions-4.16.0-py3-none-any.whl",
+    "@guest_tritonclient_wheels//:urllib3-2.8.1-py3-none-any.whl",
+]
+
+genrule(
+    name = "rootfs_tar",
+    srcs = [
+        "guest_helpers.py",
+        "guest_inference_suite.py",
+        "@guest_busybox//:busybox-aarch64",
+        "@guest_glibc//:files",
+        "@guest_libstdcxx//:lib/libstdc++.so.6",
+        "@python_3_14_aarch64-unknown-linux-gnu//:bin/python3.14",
+        "@python_3_14_aarch64-unknown-linux-gnu//:files",
+        "@test_mobilenetv2_fp32//file",
+        "@test_mobilenetv2_int8//file",
+    ] + _TRITONCLIENT_WHEELS,
+    outs = ["inference_rootfs.tar"],
+    cmd = """
+set -euo pipefail
+args=()
+args+=(--output "$@")
+args+=(--busybox "$(execpath @guest_busybox//:busybox-aarch64)")
+for f in $(execpaths @guest_glibc//:files); do
+    args+=(--glibc-lib "$$f")
+done
+args+=(--extra-lib "$(execpath @guest_libstdcxx//:lib/libstdc++.so.6)")
+args+=(--python-bin "$(execpath @python_3_14_aarch64-unknown-linux-gnu//:bin/python3.14)")
+for f in """ + " ".join(["$(execpath %s)" % w for w in _TRITONCLIENT_WHEELS]) + """; do
+    args+=(--wheel "$$f")
+done
+args+=(--model "mobilenetv2-12.onnx=$(execpath @test_mobilenetv2_fp32//file)")
+args+=(--model "mobilenetv2-12-int8.onnx=$(execpath @test_mobilenetv2_int8//file)")
+args+=(--script "guest_helpers.py=$(execpath guest_helpers.py)")
+args+=(--script "guest_inference_suite.py=$(execpath guest_inference_suite.py)")
+"$(execpath :pack_rootfs)" "$${args[@]}"
+""",
+    tools = [":pack_rootfs"],
+)
+
+sh_test(
+    name = "rootfs_import_smoke_test",
+    size = "medium",
+    srcs = ["rootfs_import_smoke_test.sh"],
+    args = [
+        "$(rootpath @qemu_user_linux_x86_64//:bin/qemu-aarch64)",
+        "$(rootpath :rootfs_tar)",
+    ],
+    data = [
+        ":rootfs_tar",
+        "@qemu_user_linux_x86_64//:bin/qemu-aarch64",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
