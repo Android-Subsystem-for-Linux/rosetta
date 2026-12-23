@@ -7,7 +7,7 @@
 **目标**：Linux 容器里的普通 ONNX Runtime 程序经一个标准接口用上手机 NPU。厂商覆盖尽力而为；宿主没有可用 NPU 或未安装对应厂商包时，程序照常在客体 CPU 上运行，不报错、不需要配置。
 
 **方案**：
-1. 客体提供一个 ONNX Runtime 插件执行提供程序（plugin EP）`libasl.inference.ort.so`，经 `decorfs` host UDS 把整张模型图交给宿主按需共享单例角色 `InferenceRole`；宿主拒绝或无后端时整图留在客体 CPU EP。
+1. 客体提供一个 ONNX Runtime 插件执行提供程序（plugin EP）`libasl.inference.ort.so`，经 `decorfs` host UDS（P2P D-Bus `dev.asl.Inference1` / `zbus`，与 `CodecRole`/`CameraRole`/`BluetoothRole`/`TpmRole`/`DisplayAgent1` 同构）把整张模型图交给宿主按需共享单例角色 `InferenceRole`；宿主拒绝或无后端时整图留在客体 CPU EP。
 2. 宿主侧按 **“基础包 + 厂商包”** 拆分为多个 Dynamic Feature Split APK（`app/packaging.bzl`）：
    - **基础包 `split_inference`**：仅含 `InferenceRole`、`libasl.inference.so`、基础 `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`（`libonnxruntime.so`，CPU/XNNPACK + NNAPI 遗留回退）与客体 `inference.erofs`；不含任何厂商专有驱动或 Skel。
    - **厂商包（按厂商各自独立）`split_inference_qnn`、`split_inference_neuropilot`（可扩展 `split_inference_<vendor>`）**：每个厂商独占一个独立的纯原生库 + 驱动资产 + 描述符 `assets/inference/vendors/<vendor>.json` 分包（无 Kotlin/DEX 代码，厂商包之间互不依赖、零共用资产），用户/分发端只需安装 `split_inference` 加本机 SoC 对应的那一个厂商包（或仅装 `split_inference`），通过 ORT plugin EP 机制直接挂入基础包的同一份 `libonnxruntime.so`。
@@ -19,7 +19,7 @@ flowchart LR
         App["程序 + 官方 ORT ≥ 1.24"] --> Ep["libasl.inference.ort.so"]
         App --> Cpu["客体 CPU EP（回落）"]
     end
-    Ep -->|"/mnt/asl/run/inference/server<br/>SEQPACKET + memfd"| Srv
+    Ep -->|"/mnt/asl/run/inference/server<br/>P2P D-Bus (zbus) + memfd FD"| Srv
     subgraph Base["split_inference（基础推理分包）"]
         Srv["InferenceRole / libasl.inference.so"] --> Ort["libonnxruntime.so<br/>（ORT 1.32.0，CPU/XNNPACK + NNAPI）"]
     end
@@ -46,8 +46,8 @@ flowchart LR
 
 | 组件 | 位置 | 归属分包 | 职责 |
 | --- | --- | --- | --- |
-| 协议 | `contracts/proto/asl/inference/inference.proto` | 编译期共享 | 宿主与客体唯一的控制面定义（§3） |
-| 宿主原生服务 | `runtime/inference/rust/` → `libasl.inference.so` | `split_inference` | 监听 socket、扫分包选后端、`dlopen` 基础 ORT 与厂商 plugin EP、执行会话 |
+| 协议 | `contracts/dbus/src/inference.rs` | 编译期共享 | 单源 P2P D-Bus 契约 `dev.asl.Inference1`（`/dev/asl/Inference`），经 `zbus` 自动生成 `InferenceProxy` 与内省 XML（§3） |
+| 宿主原生服务 | `runtime/inference/rust/` → `libasl.inference.so` | `split_inference` | 基于 `//framework/dbus`（`P2pDbusServer`、`AuthMode::Anonymous`）监听 socket、扫分包选后端、`dlopen` 基础 ORT 与厂商 plugin EP、执行会话 |
 | 宿主 Kotlin 角色 | `runtime/inference/kotlin/`（包 `com.github.asl.sys.inference`） | `split_inference` | `InferenceRole`（`SharedSingleton`，30 s 空闲退出）、`InferenceDriver`、`InferenceControl` |
 | 厂商描述符与许可 | `runtime/inference/assets/vendors/{qnn,neuropilot}.json` | 各厂商分包 | 声明后端类型、探测库、EP 动态库与 options、可选 Skel 资产路径 |
 | 厂商原生库封装/审计桩 | `bindings/qnn/`（2a）、`bindings/neuropilot/`（2b） | 各厂商分包 | 第三方 `.so` 审计、`libcdsprpc.so` 与 `libneuronusdk_adapter*.mtk.so` 审计桩 |
@@ -65,16 +65,16 @@ sequenceDiagram
     participant E as libasl.inference.ort.so
     participant H as InferenceRole
     O->>E: GetSupportedDevices
-    E->>H: QueryCaps
-    H-->>E: Caps（backends 为空表示无可用 NPU）
+    E->>H: query_caps
+    H-->>E: (backends, soc, ort_version, npu_devices, installed_vendors)
     E-->>O: 虚拟 NPU 设备 / 无设备
     O->>E: GetCapability(graph)
-    E->>H: AttachMemory(空 memfd)，写入模型与权重，LoadModel
-    H-->>E: ModelLoaded / UNSUPPORTED
+    E->>H: attach_memory(空 memfd)，写入模型与权重，load_model
+    H-->>E: (model_id, backend) / dev.asl.Error.ENOTSUP
     E-->>O: 认领全部节点 / 不认领
     O->>E: Compute(inputs)
-    E->>H: Run（张量在共享 arena）
-    H-->>E: RunDone（输出偏移与形状）
+    E->>H: run（张量在共享 arena）
+    H-->>E: (outputs, host_run_ns, required_bytes)
 ```
 
 厂商覆盖与分包映射：
@@ -120,9 +120,8 @@ runtime/inference/
         ├── ort.rs                    # OrtApi / Plugin EP API 安全封装
         ├── vendor.rs                 # 扫描 APK/分包 zip 内 assets/inference/vendors/*.json 与库路径定位
         ├── backend.rs                # 后端探测、加载基础 ORT、注册厂商 plugin EP、Skel 解压落盘
-        ├── server.rs                 # accept、每连接一个任务、空闲变更通知
-        ├── connection.rs             # 每连接的 memory 表、model 表、请求分派
-        └── wire.rs                   # SEQPACKET 收发与 SCM_RIGHTS
+        ├── server.rs                 # P2pDbusServer + ClientHandler（空闲变更通知）
+        └── connection.rs             # 每连接的 InferenceService 实现（memory 表、model 表、请求分派）
 
 bindings/
 ├── qnn/                              # Phase 2a：qnn-runtime / ORT-QNN AAR 抽取、16KB/API29 审计、libcdsprpc.so 桩
@@ -132,7 +131,9 @@ bindings/
 依赖方向：
 - `runtime/inference/kotlin` 只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}`、`//contracts/parcel/process` 与 `//runtime/core/kotlin:driver_api`，不依赖 `//runtime/core/kotlin` 完整实现或 `//app`。
 - `bindings/{qnn,neuropilot}` 不依赖 `//framework` 及以上层。
-- `runtime/audio/rust/src/endpoint.rs` 的 `Endpoint::reserve` 当前硬编码文件名 `"native"`；将其文件名参数化并迁至 `framework/foundation/rust/core/`（避免新建单文件 crate），音频与推理共用。
+- `runtime/inference/rust` 复用 `//framework/dbus`（`P2pDbusServer`、`AuthMode::Anonymous`）与 `//contracts/dbus`（`asl_dbus_contracts::inference`）；不再手写 socket 帧协议或引入 `prost`。
+- `guest/inference/` 直接依赖 `//contracts/dbus:asl_dbus_contracts`（`InferenceProxy`）与 `zbus`（与 `guest/graphics/agent/` 同构，允许 `guest → contracts`）；不依赖 `//framework/dbus`。
+- `runtime/audio/rust/src/endpoint.rs` 的 `Endpoint::reserve` 当前硬编码文件名 `"native"`；将其文件名参数化并迁至 `framework/foundation/rust/core/`（避免新建单文件 crate），音频与推理共用，用于在 `P2pDbusServer::start` 前持有目录 `flock` 并固定目录 inode。
 
 ### 2.2 Split APK 发现与无代码厂商分包
 
@@ -162,8 +163,8 @@ bindings/
 
 | 状态 | 触发 | 行为 |
 | --- | --- | --- |
-| 按需启动 | 首个 `dev.asl.inference=true` 容器启动（或客体断线后重连触发 `ensureSingleton("inference")`） | 探测已安装厂商包与设备库（不提前加载 ORT），`Endpoint::reserve` 监听 `<dataDir>/run/inference/server` |
-| Active | 首个 `LoadModel` | `dlopen` 基础 `libonnxruntime.so`（及选中的厂商 plugin EP），创建 `OrtEnv` 与会话 |
+| 按需启动 | 首个 `dev.asl.inference=true` 容器启动（或客体断线后重连触发 `ensureSingleton("inference")`） | 探测已安装厂商包与设备库（不提前加载 ORT），`Endpoint::reserve` 持目录锁后由 `P2pDbusServer::start(..., AuthMode::Anonymous, INFERENCE_OBJECT_PATH, ...)` 监听 `<dataDir>/run/inference/server` |
+| Active | 首个 `load_model` | `dlopen` 基础 `libonnxruntime.so`（及选中的厂商 plugin EP），创建 `OrtEnv` 与会话 |
 | 空闲回收 | 全部连接断开且无活跃模型，经 `environment.notifyIdleStateChanged()` 触发 30 s 计时到期 | 直接关闭并退出 `InferenceRole` Employee，彻底归还 ORT / FastRPC / Neuron 进程级内存 |
 
 - 连接断开时立即释放该连接的会话、映射与 FD。
@@ -183,7 +184,7 @@ bindings/
    - `onnxruntime-ep-neuropilot` 暴露了零拷贝接口 `NeuronEp_RegisterDmabuf`，Phase 2b 先走通用 memfd 路径，实测拷贝占比显著后再评估接入。
    - 初始化失败则继续尝试 NNAPI 回退。
 4. **NNAPI 尽力而为回退**：若无可用厂商后端（或未安装对应厂商包），用 NDK `ANeuralNetworks_getDeviceCount` / `ANeuralNetworksDevice_getName` 枚举设备并排除 `nnapi-reference`。仍有设备则在同一基础 `libonnxruntime.so` 上启用 NNAPI EP 并设 `NNAPI_FLAG_CPU_DISABLED`（Google 自 Android 15 起弃用 NNAPI，但 ORT 1.32.0 仍保留 `OrtSessionOptionsAppendExecutionProvider_Nnapi`）；没有设备则报告无后端。
-5. `ro.soc.manufacturer`、`ro.soc.model`、`ro.board.platform` 只写入 `Caps.soc` 供诊断（API 29/30 无 `ro.soc.*`），不作后端判断依据。
+5. `ro.soc.manufacturer`、`ro.soc.model`、`ro.board.platform` 只写入 `query_caps` 返回的 `soc` 字段供诊断（API 29/30 无 `ro.soc.*`），不作后端判断依据。
 
 ### 2.5 QNN Skel 落盘与编译缓存（Phase 2a）
 
@@ -194,130 +195,92 @@ bindings/
 
 ### 2.6 会话与执行
 
-- `LoadModel`：确认两个 memfd 带 `F_SEAL_SHRINK|F_SEAL_GROW`（防客体截断引发 `SIGBUS`）后 `mmap(PROT_READ, MAP_SHARED)`；`CreateSessionFromArray(模型)`，权重经 `AddExternalInitializersFromFilesInMemory` 以 location `asl-weights` 引用映射区；映射保持到会话释放。
-- `Run`：输入用 `CreateTensorWithDataAsOrtValue` 直接包住 arena 映射；输出由宿主 ORT 分配，运行后拷进 arena 输出区，返回偏移、形状、类型。空间不够返回 `STATUS_RESOURCE_EXHAUSTED` 与所需字节数。
+- `load_model`：确认两个 memfd 带 `F_SEAL_SHRINK|F_SEAL_GROW`（防客体截断引发 `SIGBUS`）后 `mmap(PROT_READ, MAP_SHARED)`；`CreateSessionFromArray(模型)`，权重经 `AddExternalInitializersFromFilesInMemory` 以 location `asl-weights` 引用映射区；映射保持到会话释放。
+- `run`：输入用 `CreateTensorWithDataAsOrtValue` 直接包住 arena 映射；输出由宿主 ORT 分配，运行后拷进 arena 输出区，返回 `(outputs, host_run_ns, required_bytes)`。输出区容量不够时返回 `outputs = []` 与所需的 `required_bytes > 0`（不做错误字符串解析）；正常成功时 `required_bytes = 0`。
 - 同一连接内请求串行；连接之间并行，阻塞调用放进 `spawn_blocking`。会话不跨连接共享：宿主 memfd 不带写封印，客体加载后仍能改内容。
 
 ---
 
-## 3. 协议（`contracts/proto/asl/inference/inference.proto`）
+## 3. 协议（`contracts/dbus/src/inference.rs`）
 
-- 每条 `SOCK_SEQPACKET` 报文恰好一个 `Request` 或 `Response`，上限 64 KiB；模型、权重和张量全部放在 `SCM_RIGHTS` 附带的 memfd 里。
-- 宿主与客体出自同一构建，不做版本协商。宿主遇到未知枚举、越界偏移、缺封印时一律返回 `STATUS_INVALID_ARGUMENT`。
-- **memfd 必须先发后写**：Sentry 在第一次发送客体 memfd 时新建宿主 memfd 并把已有内容整份拷过去（`3rdparty/gvisor/pkg/sentry/fsimpl/tmpfs/regular_file.go` 的 `prepareHostMemFD`），之后客体映射直接落在宿主 memfd 上。先写后发会多一次全量拷贝。
-- 接入方式参照 `contracts/proto/asl/hosted/*.proto`：加入 `contracts/proto/BUILD.bazel` 的 `exports_files`；两侧 Rust 照 `runtime/core/rust/build_tools/proto_gen.rs` 用 `//tools/rust-build-support:rust_build_support_prost` + `//bazel/rules:protoc`（`resolved_protoc`）生成。
+与现有 `CodecRole`、`CameraRole`、`BluetoothRole`、`TpmRole` 及客体 `DisplayAgent1` 保持一致，控制面统一采用无 `dbus-daemon` 的 **P2P D-Bus（`zbus 6.7.0`）**（不再新增 `inference.proto` / `prost` 或自研 `SOCK_SEQPACKET` 帧层）：
 
-```protobuf
-syntax = "proto3";
+- **传输与鉴权**：`AF_UNIX` `SOCK_STREAM`（`P2pDbusServer`），使用 **`AuthMode::Anonymous`**（`0o666` socket 权限，隔离边界由容器 bind mount 承担；与 `runtime/display/rust/server/src/kms/agent.rs` 服务 `asl-guest-agent` 的 `dev.asl.DisplayAgent1` 完全同型）。
+- **对象与接口**：对象路径 `/dev/asl/Inference`（`INFERENCE_OBJECT_PATH`），接口名 `dev.asl.Inference1`（`INFERENCE_INTERFACE_NAME`）。
+- **代码生成与内省**：照 `contracts/dbus/src/{agent,codec,tpm}.rs` 用 `define_service_interface!` + `#[zbus::interface(name = "dev.asl.Inference1", proxy(...))]` 单源定义；自动生成强类型 `InferenceProxy` 供 `guest/inference/` 直接调用，并在 `contracts/dbus/src/lib.rs` 的 `introspect_by_names` 登记 `"inference"` 以接入 `dbus_introspect` 与 `dbus_contracts_test`（如需 Go 客户端可经 `//bazel/rules:dbus_go.bzl` 自动生成）。
+- **错误映射**：复用 `contracts/dbus/src/errno.rs` 的 `dev.asl.Error.<ERRNO_NAME>`（`asl_dbus_contracts::Result<T>`）：
+  - `EINVAL`：未知后端枚举、越界偏移、缺封印、非法参数、`fds.len() != sizes.len()`
+  - `ENOTSUP`：无 NPU 后端、算子或 opset 不支持（客体整图回落 CPU）
+  - `EIO`：后端运行失败
+  - 输出区不足不靠错误字符串传大小，而是通过 `Run` 返回值中的 `required_bytes > 0` 强类型带回（§2.6）。
+- **FD 传递与先发后写**：模型、权重和张量全部放在经 D-Bus `SCM_RIGHTS`（`zbus::OwnedFd`）传递的 memfd 里。Sentry 在第一次发送客体 memfd 时新建宿主 memfd 并把已有内容整份拷过去（`3rdparty/gvisor/pkg/sentry/fsimpl/tmpfs/regular_file.go` 的 `prepareHostMemFD`），之后客体映射直接落在宿主 memfd 上，因此**必须先发空 memfd 再写入**。
+- **宿主与客体出自同一构建**：不做版本协商；后端枚举数值遇到未知值一律返回 `EINVAL`。`query_caps`、`load_model` 与 `run` 中的 `out_args` 均须在 `#[zbus::interface]` 上显式标注，以生成清晰的 D-Bus 内省 XML。
 
-package asl.inference;
+```rust
+pub const INFERENCE_OBJECT_PATH: &str = "/dev/asl/Inference";
+pub const INFERENCE_INTERFACE_NAME: &str = "dev.asl.Inference1";
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/inference;inferencepb";
+pub const BACKEND_QNN_HTP: u32 = 1;
+pub const BACKEND_NNAPI: u32 = 2;
+pub const BACKEND_NEUROPILOT: u32 = 3;
 
-message Request {
-  uint64 id = 1;
-  oneof payload {
-    QueryCaps query_caps = 2;
-    AttachMemory attach_memory = 3;   // SCM_RIGHTS 附带 memfd，数量与 sizes 一致
-    DetachMemory detach_memory = 4;
-    LoadModel load_model = 5;
-    UnloadModel unload_model = 6;
-    Run run = 7;
-  }
+/// `(name, element_type, shape, offset, bytes)`
+/// `element_type` 为 `ONNXTensorElementDataType` 数值（不支持字符串张量）；`offset` 64 字节对齐。
+pub type TensorRefWire = (String, i32, Vec<i64>, u64, u64);
+
+#[async_trait::async_trait]
+pub trait InferenceService: Send + Sync + 'static {
+    /// 返回 `(backends, soc, ort_version, npu_devices, installed_vendors)`。
+    /// `backends` 为空表示无可用 NPU；`installed_vendors` 如 `["qnn"]` / `["neuropilot"]`。
+    async fn query_caps(
+        &self,
+    ) -> crate::Result<(Vec<u32>, String, String, Vec<String>, Vec<String>)>;
+
+    /// `fds` 数量须与 `sizes` 一致，发送时内容为空；返回分配的 memory id 列表。
+    async fn attach_memory(
+        &self,
+        sizes: Vec<u64>,
+        fds: Vec<zbus::OwnedFd>,
+    ) -> crate::Result<Vec<u32>>;
+
+    async fn detach_memory(&self, id: u32) -> crate::Result<()>;
+
+    /// `weights_memory == 0` 表示无外部权重（外部数据 location `"asl-weights"`）。
+    /// 返回 `(model_id, backend_id)`。
+    async fn load_model(
+        &self,
+        model_memory: u32,
+        model_bytes: u64,
+        weights_memory: u32,
+        weights_bytes: u64,
+    ) -> crate::Result<(u32, u32)>;
+
+    async fn unload_model(&self, model: u32) -> crate::Result<()>;
+
+    /// 返回 `(outputs, host_run_ns, required_bytes)`。
+    /// `required_bytes > 0` 表示输出区不足，`outputs` 为空；`required_bytes == 0` 表示成功。
+    async fn run(
+        &self,
+        model: u32,
+        arena_memory: u32,
+        inputs: Vec<TensorRefWire>,
+        output_names: Vec<String>,
+        output_offset: u64,
+        output_capacity: u64,
+    ) -> crate::Result<(Vec<TensorRefWire>, u64, u64)>;
 }
 
-message Response {
-  uint64 id = 1;
-  Status status = 2;
-  oneof payload {
-    Caps caps = 3;
-    MemoryAttached memory_attached = 4;
-    ModelLoaded model_loaded = 5;
-    RunDone run_done = 6;
-  }
-}
+crate::define_service_interface!(InferenceInterface => InferenceService);
 
-enum StatusCode {
-  STATUS_UNSPECIFIED = 0;
-  STATUS_OK = 1;
-  STATUS_INVALID_ARGUMENT = 2;
-  STATUS_UNSUPPORTED = 3;          // 无 NPU 后端、算子或 opset 不支持：客体整图回落 CPU
-  STATUS_RESOURCE_EXHAUSTED = 4;   // 输出区不足，required_bytes 给出所需大小
-  STATUS_BACKEND_FAILURE = 5;
-}
-
-message Status {
-  StatusCode code = 1;
-  string message = 2;
-  uint64 required_bytes = 3;
-}
-
-enum Backend {
-  BACKEND_UNSPECIFIED = 0;
-  BACKEND_QNN_HTP = 1;
-  BACKEND_NNAPI = 2;
-  BACKEND_NEUROPILOT = 3;
-}
-
-message QueryCaps {}
-
-message Caps {
-  repeated Backend backends = 1;          // 空表示无可用 NPU
-  string soc = 2;                         // 诊断用，如 "QTI/SM8650"、"MT6991"、"kirin980"
-  string ort_version = 3;
-  repeated string npu_devices = 4;        // NNAPI 设备名、HTP 架构或 Neuron 设备信息
-  repeated string installed_vendors = 5;  // 当前已安装的厂商分包标识，如 ["qnn"]、["neuropilot"]
-}
-
-message AttachMemory {
-  repeated uint64 sizes = 1;              // 每个 memfd 的字节数；发送时内容为空
-}
-
-message MemoryAttached {
-  repeated uint32 ids = 1;
-}
-
-message DetachMemory {
-  uint32 id = 1;
-}
-
-message LoadModel {
-  uint32 model_memory = 1;                // ONNX ModelProto
-  uint64 model_bytes = 2;
-  uint32 weights_memory = 3;              // 外部数据 location "asl-weights"；0 表示无外部权重
-  uint64 weights_bytes = 4;
-}
-
-message ModelLoaded {
-  uint32 model = 1;
-  Backend backend = 2;
-}
-
-message UnloadModel {
-  uint32 model = 1;
-}
-
-message TensorRef {
-  string name = 1;
-  int32 element_type = 2;                 // ONNXTensorElementDataType 数值；不支持字符串张量
-  repeated int64 shape = 3;
-  uint64 offset = 4;                      // arena 内偏移，64 字节对齐
-  uint64 bytes = 5;
-}
-
-message Run {
-  uint32 model = 1;
-  uint32 arena_memory = 2;
-  repeated TensorRef inputs = 3;
-  repeated string output_names = 4;
-  uint64 output_offset = 5;
-  uint64 output_capacity = 6;
-}
-
-message RunDone {
-  repeated TensorRef outputs = 1;
-  uint64 host_run_ns = 2;                 // 宿主 OrtApi::Run 墙钟
-}
+#[zbus::interface(
+    name = "dev.asl.Inference1",
+    proxy(
+        default_service = "dev.asl.Inference1",
+        default_path = "/dev/asl/Inference",
+        async_name = "InferenceProxy",
+    )
+)]
+impl InferenceInterface { /* 委托至 self.svc()，并标注 #[zbus(out_args(...))] */ }
 ```
 
 ---
@@ -328,17 +291,18 @@ message RunDone {
 
 纯 Rust `cdylib`（命名遵循仓库 `libasl.<domain>[.<component>].so` 点分规范，与 `libasl.codec.vaapi.so` 同型）：edition 2024，`-Crelocation-model=pic`，平台 `//bazel/platforms:linux_arm64_gnu`，`DT_NEEDED` 只有 glibc。只导出 `CreateEpFactories` 与 `ReleaseEpFactory`，用 `#[unsafe(no_mangle)] pub extern "C" fn` 写（`//bazel/lint:no_handwritten_c_ffi` 只禁止手写 `extern "C" { ... }` 导入块）。不链接 `libonnxruntime.so`，全部调用经 ORT 传入的 `OrtApiBase`。
 
-- **绑定**：bindgen 处理 `onnxruntime-linux-aarch64-1.24.4.tgz` 的 `include/onnxruntime_c_api.h` 与 `onnxruntime_ep_c_api.h`，请求 `GetApi(24)`（客体与宿主通过 proto 解耦，不共享内存 ABI）。客体 ORT 低于 1.24 时返回空，`CreateEpFactories` 返回错误，ORT 照常运行，只是没有这个 EP。
-- **工厂**：EP 名 `AslNpu`，厂商 `ASL`。`GetSupportedDevices` 用短连接发 `QueryCaps`。`backends` 非空时用 `CreateHardwareDevice(OrtHardwareDeviceType_NPU, ...)` 建虚拟 NPU 设备（元数据写 `soc` 与后端名）并 `CreateEpDevice`；为空或 socket 不存在时不返回设备。
+- **D-Bus 客户端**：照 `guest/graphics/agent/src/host_client.rs`，用 `zbus::connection::Builder::unix_stream(std_stream).p2p().auth_mechanism(AuthMechanism::Anonymous).build().await` 建连并包装为 `InferenceProxy`；因 `zbus` 契约代理为异步，EP 内部维护一个轻量的 `current_thread` Tokio runtime，在会话互斥锁下经 `block_on` 同步驱动（不给 `zbus` 额外开启 `blocking` feature）。
+- **绑定**：bindgen 处理 `onnxruntime-linux-aarch64-1.24.4.tgz` 的 `include/onnxruntime_c_api.h` 与 `onnxruntime_ep_c_api.h`，请求 `GetApi(24)`（客体与宿主通过 P2P D-Bus 契约解耦，不共享内存 ABI）。客体 ORT 低于 1.24 时返回空，`CreateEpFactories` 返回错误，ORT 照常运行，只是没有这个 EP。
+- **工厂**：EP 名 `AslNpu`，厂商 `ASL`。`GetSupportedDevices` 用短连接调 `query_caps`。`backends` 非空时用 `CreateHardwareDevice(OrtHardwareDeviceType_NPU, ...)` 建虚拟 NPU 设备（元数据写 `soc` 与后端名）并 `CreateEpDevice`；为空或 socket 不存在时不返回设备。
 - **`CreateEp`**：每个 ORT 会话一个 `OrtEp` 实例，持有自己的懒连接和一把互斥锁，同一会话内的并发 `Run` 串行。
 - **`GetCapability(graph)`**：
   1. 只处理顶层图，嵌套子图的调用不认领。图输入输出含字符串或非张量类型时不认领。
-  2. 把 `OrtGraph` 序列化为 ONNX `ModelProto`，照 ORT 仓库的 `include/onnxruntime/core/providers/utils/ort_graph_to_proto.h` 用 Rust 重写。`onnx.proto` 取自固定版本的 ONNX 发布包，用 prost 生成。初始化器数据（经 `ValueInfo_GetInitializerValue` 读取）写进 weights memfd，proto 里标为外部数据（location `asl-weights`，带 offset 和 length）。
-  3. `AttachMemory` 发送空 memfd，写入模型和权重，再发 `LoadModel`。成功就用 `EpGraphSupportInfo_AddNodesToFuse` 认领全部节点。失败不认领，经 ORT logger 记录宿主的 `message`，同一图只记一次。
+  2. 把 `OrtGraph` 序列化为 ONNX `ModelProto`，照 ORT 仓库的 `include/onnxruntime/core/providers/utils/ort_graph_to_proto.h` 用 Rust 重写。`onnx.proto` 取自固定版本的 ONNX 发布包，用 prost 生成（注意：仅客体序列化 ONNX 模型结构需要 `onnx.proto`，与控制面 IPC 无关）。初始化器数据（经 `ValueInfo_GetInitializerValue` 读取）写进 weights memfd，proto 里标为外部数据（location `asl-weights`，带 offset 和 length）。
+  3. `attach_memory` 发送空 memfd，写入模型和权重，再调 `load_model`。成功就用 `EpGraphSupportInfo_AddNodesToFuse` 认领全部节点。失败不认领，经 ORT logger 记录宿主的错误信息，同一图只记一次。
   4. ORT 会对同一图多次调用 `GetCapability`，按图身份缓存已加载的 `model`。
 - **`Compile`**：为融合节点生成 `OrtNodeComputeInfo`，绑定 `model` 与输出名顺序。
-- **`Compute`**：按需扩大 arena（新 memfd 走 `AttachMemory`，旧的 `DetachMemory`），拷入输入，发 `Run`。收到 `STATUS_RESOURCE_EXHAUSTED` 时按 `required_bytes` 扩容并重试一次。最后用 `KernelContext_GetOutput` 按返回形状分配输出并拷回。
-- **断线恢复**：遇到 `EPIPE`/`ECONNRESET` 就重连，用仍持有的 memfd 重新 `AttachMemory` + `LoadModel`，重试当前 `Run` 一次；仍失败返回 `ORT_EP_FAIL`。
+- **`Compute`**：按需扩大 arena（新 memfd 调 `attach_memory`，旧的调 `detach_memory`），拷入输入，调 `run`。若返回 `required_bytes > 0`，按 `required_bytes` 扩容并重试一次。最后用 `KernelContext_GetOutput` 按返回形状分配输出并拷回。
+- **断线恢复**：遇到连接断开/I/O 错误就重连，用仍持有的 memfd 重新 `attach_memory` + `load_model`，重试当前 `run` 一次；仍失败返回 `ORT_EP_FAIL`。
 - **已知成本**：客体 ORT 持有一份权重，weights memfd 是第二份，QNN/Neuron 编译结果是第三份。Phase 1 记录各模型的 PSS，再决定是否优化。
 
 ### 4.2 用户用法（写进正式文档）
@@ -358,7 +322,7 @@ C/C++ 用 `OrtApi::RegisterExecutionProviderLibrary` + `SessionOptionsAppendExec
 
 ### 4.3 诊断 CLI 与打包
 
-- `asl-inference-info` 与 EP 共用一个客体协议 crate（连接、收发、prost 类型），一行输出连接状态、SoC、后端、已安装厂商包、NPU 设备名与宿主 ORT 版本。
+- `asl-inference-info` 与 EP 共用同一个轻量的客体连接辅助模块（复用 `asl_dbus_contracts::inference::InferenceProxy`），一行输出连接状态、SoC、后端、已安装厂商包、NPU 设备名与宿主 ORT 版本。
 - 目标 `//guest/inference:inference_erofs`（照 `guest/codec/BUILD.bazel`，`erofs_layer` + `erofs_image(block_size = 16384)`），作为 `split_inference` 的 `assets/features/inference.erofs` 按需懒挂到 `/mnt/asl/opt/inference`：
 
 ```text
@@ -432,12 +396,12 @@ bindgen 照现有写法：`cargo_build_script` + `@crates//:bindgen` + `//bazel/
 
 | 步骤 | 内容 | 本步验证 |
 | --- | --- | --- |
-| 1 | 新增 `contracts/proto/asl/inference/inference.proto`（含 `BACKEND_NEUROPILOT`、`installed_vendors`）并在 `contracts/proto/BUILD.bazel` 的 `exports_files` 登记 | `//contracts/proto:all_protos` 构建正常 |
+| 1 | 新增 `contracts/dbus/src/inference.rs`（`dev.asl.Inference1` / `/dev/asl/Inference`，含 `BACKEND_NEUROPILOT`、`installed_vendors`）并在 `contracts/dbus/src/lib.rs` 登记 `"inference"` | `//contracts/dbus:dbus_contracts_test` 与 `dbus_contracts_clippy_{host,android}_test` 通过 |
 | 2 | 将 `runtime/audio/rust/src/endpoint.rs` 的 `Endpoint` 参数化文件名并迁至 `framework/foundation/rust/core/`，音频改用 | `audio_host_test` 通过，真机播放不变 |
 | 3 | §5.3 的 Phase 1 依赖（`onnxruntime-android:1.32.0`、`onnxruntime-linux-aarch64-1.24.4`、`onnx.proto`、测试模型）与通用 AAR 抽取规则；`libonnxruntime.so` 过 `android_elf_audit` | 审计与 `no_duplicate_deps` 通过 |
-| 4 | `runtime/inference/rust`：加载基础 `libonnxruntime.so`、实现 `vendors/*.json` 扫描框架与 NNAPI 回退；协议解析单测（越界偏移、缺封印、未知枚举、描述符校验） | 宿主单测通过 |
+| 4 | `runtime/inference/rust`：接入 `P2pDbusServer`（`AuthMode::Anonymous`）、加载基础 `libonnxruntime.so`、实现 `vendors/*.json` 扫描框架与 NNAPI 回退；契约与参数校验单测（越界偏移、缺封印、未知枚举、`fds/sizes` 不匹配、描述符校验） | 宿主单测通过（含内存 D-Bus 端到端环回） |
 | 5 | `runtime/inference/kotlin` + `app/packaging.bzl` 注册 `split_inference` + `app/BUILD.bazel` 分包审计 | `base` 与 `split_inference` APK/AAB 审计通过，`assets/asl-services/inference/` 含 `RoleFactory` 与 `ContainerDriver` |
-| 6 | `guest/inference/`：协议 crate、`libasl.inference.ort.so`、`asl-inference-info`、`inference_erofs` | `guest_elf_audit`（含导出符号集合检查）通过 |
+| 6 | `guest/inference/`：`InferenceProxy` 客体客户端、`libasl.inference.ort.so`、`asl-inference-info`、`inference_erofs` | `guest_elf_audit`（含导出符号集合检查）通过 |
 | 7 | `mountspec/paths.go`、`boot/resources.go` 懒挂载、`runtime/engine/go/runtime.go` 标签与挂载 | Go 单测通过 |
 | 8 | `//tests/device` 新增 `inference` 子命令：推送测试模型，在容器内对比客体 CPU EP 与 `AslNpu` 的输出，取回结果 | 模拟器跑通 |
 | 9 | 正式文档：新增 `docs/subsystems/inference/overview.md`（顶部含 `对应代码：`），在 `docs/guide/running.md` 加 `dev.asl.inference` 与 §4.2 用法；写 `runtime/inference/AGENTS.md`（配 `CLAUDE.md` 软链）并登记根 `AGENTS.md` | `//bazel/lint:repo_layout_test` 通过 |
