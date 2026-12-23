@@ -97,8 +97,9 @@ internal class InferenceSession private constructor(
         }
 
         private fun discoverExternalBackends(context: Context): List<ExternalBackendSpec> {
+            val freshContext = ApkServiceLoader.freshPackageContext(context)
             val providers = runCatching {
-                ApkServiceLoader.load(context, InferenceBackendProvider::class.java)
+                ApkServiceLoader.load(freshContext, InferenceBackendProvider::class.java)
             }.onFailure { err ->
                 Log.w(TAG, "Failed to discover InferenceBackendProvider SPIs", err)
             }.getOrDefault(emptyList())
@@ -108,7 +109,7 @@ internal class InferenceSession private constructor(
             return providers
                 .sortedWith(comparator)
                 .mapNotNull { provider ->
-                    val prepared = runCatching { provider.prepare(context) }
+                    val prepared = runCatching { provider.prepare(freshContext) }
                         .onFailure { err ->
                             Log.w(TAG, "Inference backend ${provider.id} prepare failed", err)
                         }
@@ -120,6 +121,7 @@ internal class InferenceSession private constructor(
                         libraryPath = prepared.libraryPath,
                         priority = prepared.priority,
                         options = prepared.options,
+                        epContextCacheDir = prepared.epContextCacheDir,
                     )
                 }
         }

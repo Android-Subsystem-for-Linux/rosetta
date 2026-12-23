@@ -1,3 +1,7 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -6,6 +10,40 @@ kt_android_module(
     name = "backend_api",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.inference.backend",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = None,
     proguard_specs = ["backend-api-consumer-rules.pro"],
+    deps = [
+        "//framework/foundation/kotlin",
+        "@android_maven//:androidx_core_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":backend_api"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/foundation/kotlin",
+        "@android_maven//:androidx_core_core",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "vendor_backend_support_test",
+    test_class = "com.github.asl.sys.inference.backend.VendorBackendSupportTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+detekt_test(
+    name = "unit_tests_lib_detekt_test",
+    targets = [":unit_tests_lib"],
 )

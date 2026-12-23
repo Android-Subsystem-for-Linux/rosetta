@@ -22,6 +22,7 @@ use ort::{
 use thiserror::Error;
 
 use crate::{
+    ep_cache::{commit_with_external_ep, probe_external_ep},
     proto::{
         TensorDType, TensorMeta, checked_tensor_byte_size, infer_model_config,
         inference::{ModelConfig, model_instance_group},
@@ -50,6 +51,13 @@ pub struct ExternalEpSpec {
     pub library_path: String,
     pub priority: i32,
     pub options: HashMap<String, String>,
+    pub ep_context_cache_dir: Option<PathBuf>,
+}
+
+impl ExternalEpSpec {
+    pub(crate) fn backend_label(&self) -> String {
+        format!("BACKEND_{}", self.id.to_ascii_uppercase())
+    }
 }
 
 /// Summary of runtime capabilities reported to Kotlin `InferenceControl.caps()`.
@@ -95,7 +103,7 @@ pub trait InferenceEngine: Send + Sync + 'static {
 
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 static ORT_ENV_INIT_MU: Mutex<()> = Mutex::new(());
-static ATTEMPTED_EP_LIBS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static REGISTERED_EP_STATES: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
 
 /// Resolves the effective backend preference from explicit RPC load parameters first, then
 /// `config.pbtxt` `parameters["backend"]` or all-`KIND_CPU` `instance_group`, defaulting to `auto`.
@@ -172,31 +180,75 @@ impl OrtEngine {
     }
 
     fn register_external_eps(&self, env: &Environment) {
-        let attempted = ATTEMPTED_EP_LIBS.get_or_init(|| Mutex::new(Vec::new()));
-        let mut guard = attempted.lock_unpoison();
+        let states = REGISTERED_EP_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = states.lock_unpoison();
         for spec in &self.external_eps {
-            if guard.iter().any(|id| id == &spec.id) {
+            if guard.contains_key(&spec.id) {
                 continue;
             }
-            guard.push(spec.id.clone());
-            match env.register_ep_library(&spec.id, &spec.library_path) {
+            // Pass `spec.ep_name` as the ORT registration name: plugin EPs such as Qualcomm QNN
+            // (`CreateEpFactories(registration_name, ...)`) forward it verbatim as their
+            // `OrtEpDevice` EP name, which must match `SessionBuilder::with_devices` prefixes.
+            match env.register_ep_library(&spec.ep_name, &spec.library_path) {
                 Ok(()) => {
-                    log::info!(
-                        "registered external EP library {} ({}) from {}",
+                    let devices: Vec<String> = env
+                        .devices()
+                        .filter(|dev| {
+                            dev.ep()
+                                .is_ok_and(|name| name.eq_ignore_ascii_case(&spec.ep_name))
+                        })
+                        .map(|dev| {
+                            let hw = dev.hardware_device();
+                            format!("{:?}:{}", hw.ty(), hw.vendor().unwrap_or("unknown"))
+                        })
+                        .collect();
+                    let available = if devices.is_empty() {
+                        log::info!(
+                            "registered external EP library {} ({}) from {}; devices=[] (disabled)",
+                            spec.id,
+                            spec.ep_name,
+                            spec.library_path
+                        );
+                        false
+                    } else {
+                        match probe_external_ep(env, spec) {
+                            Ok(()) => {
+                                log::info!(
+                                    "registered external EP library {} ({}) from {}; devices={devices:?} (probe OK)",
+                                    spec.id,
+                                    spec.ep_name,
+                                    spec.library_path
+                                );
+                                true
+                            }
+                            Err(err) => {
+                                log::warn!(
+                                    "external EP {} ({}) advertised devices={devices:?} but failed hardware probe ({err}); disabling and falling back",
+                                    spec.id,
+                                    spec.ep_name
+                                );
+                                false
+                            }
+                        }
+                    };
+                    guard.insert(spec.id.clone(), available);
+                }
+                Err(err) => {
+                    guard.insert(spec.id.clone(), false);
+                    log::warn!(
+                        "failed to register external EP library {} ({}) from {}: {err}",
                         spec.id,
                         spec.ep_name,
                         spec.library_path
                     );
                 }
-                Err(err) => {
-                    log::warn!(
-                        "failed to register external EP library {} from {}: {err}",
-                        spec.id,
-                        spec.library_path
-                    );
-                }
             }
         }
+    }
+
+    fn is_external_ep_available(id: &str) -> bool {
+        let states = REGISTERED_EP_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        states.lock_unpoison().get(id).copied().unwrap_or(false)
     }
 
     fn build_session(
@@ -219,12 +271,12 @@ impl OrtEngine {
             }
             "auto" => {
                 for ep in &self.external_eps {
-                    match self.commit_with_external_ep(env, payload, ep, options) {
+                    if !Self::is_external_ep_available(&ep.id) {
+                        continue;
+                    }
+                    match commit_with_external_ep(env, payload, ep, options) {
                         Ok(session) => {
-                            return Ok((
-                                session,
-                                format!("BACKEND_{}", ep.id.to_ascii_uppercase()),
-                            ));
+                            return Ok((session, ep.backend_label()));
                         }
                         Err(err) => {
                             log::warn!(
@@ -256,56 +308,16 @@ impl OrtEngine {
                             "unknown backend preference {other:?}"
                         ))
                     })?;
-                let session = self.commit_with_external_ep(env, payload, ep, options)?;
-                Ok((session, format!("BACKEND_{}", ep.id.to_ascii_uppercase())))
+                if !Self::is_external_ep_available(&ep.id) {
+                    return Err(EngineError::Unavailable(format!(
+                        "external EP {} ({}) is unavailable on this device",
+                        ep.id, ep.ep_name
+                    )));
+                }
+                let session = commit_with_external_ep(env, payload, ep, options)?;
+                Ok((session, ep.backend_label()))
             }
         }
-    }
-
-    fn commit_with_external_ep(
-        &self,
-        env: &Environment,
-        payload: &StagedModelPayload,
-        ep_spec: &ExternalEpSpec,
-        options: &LoadOptions,
-    ) -> Result<Session, EngineError> {
-        let mut merged_opts = ep_spec.options.clone();
-        merged_opts.extend(options.ep_options.clone());
-
-        let matched: Vec<_> = env
-            .devices()
-            .filter(|dev| {
-                dev.ep()
-                    .is_ok_and(|name| name.eq_ignore_ascii_case(&ep_spec.ep_name))
-            })
-            .collect();
-        if matched.is_empty() {
-            return Err(EngineError::Unavailable(format!(
-                "no ORT devices advertised for EP {}",
-                ep_spec.ep_name
-            )));
-        }
-
-        let mut builder = Session::builder(env)
-            .map_err(|err| EngineError::Runtime(format!("Session::builder: {err}")))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|err| EngineError::Runtime(format!("with_optimization_level: {err}")))?;
-
-        let opt_pairs: Vec<(String, String)> = merged_opts.into_iter().collect();
-        builder = builder
-            .with_devices(
-                matched,
-                if opt_pairs.is_empty() {
-                    None
-                } else {
-                    Some(opt_pairs.as_slice())
-                },
-            )
-            .map_err(|err| {
-                EngineError::Runtime(format!("with_devices({}): {err}", ep_spec.ep_name))
-            })?;
-
-        commit_payload(&mut builder, payload)
     }
 
     fn commit_with_nnapi(
@@ -347,7 +359,7 @@ impl OrtEngine {
     }
 }
 
-fn commit_payload(
+pub(crate) fn commit_payload(
     builder: &mut ort::session::builder::SessionBuilder,
     payload: &StagedModelPayload,
 ) -> Result<Session, EngineError> {
@@ -363,11 +375,15 @@ fn commit_payload(
 
 impl InferenceEngine for OrtEngine {
     fn capabilities(&self) -> BackendCapabilities {
+        let states = REGISTERED_EP_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let guard = states.lock_unpoison();
         let mut backends: Vec<String> = self
             .external_eps
             .iter()
-            .map(|ep| format!("BACKEND_{}", ep.id.to_ascii_uppercase()))
+            .filter(|ep| guard.get(&ep.id).copied().unwrap_or(true))
+            .map(ExternalEpSpec::backend_label)
             .collect();
+        drop(guard);
         #[cfg(target_os = "android")]
         backends.push("BACKEND_NNAPI".to_owned());
         backends.push("BACKEND_CPU".to_owned());

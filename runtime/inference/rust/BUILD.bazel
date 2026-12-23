@@ -57,6 +57,7 @@ _COMMON_DEPS = [
     "@crates//:tokio-stream",
     "@crates//:tonic",
     "@crates//:tonic-prost",
+    "@crates//:xxhash-rust",
     "@crates//:zbus",
 ]
 

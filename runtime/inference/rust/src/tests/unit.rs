@@ -1,6 +1,7 @@
 //! Unit tests for shm validation, pbtxt config parsing, backend routing, and repo security.
 
 use std::{
+    collections::HashMap,
     fs::{self, File},
     os::unix::fs::symlink,
 };
@@ -11,7 +12,10 @@ use super::{ShortTempDir, write_mock_model};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::shm::ShmRegion;
 use crate::{
-    backend::{LoadOptions, resolve_backend_preference},
+    backend::{ExternalEpSpec, LoadOptions, resolve_backend_preference},
+    ep_cache::{
+        compute_ep_context_key, format_ep_device_options, merge_ep_options, minimal_probe_onnx,
+    },
     proto::parse_model_config_pbtxt,
     repo::{RepoError, StagedModelPayload, stage_model_from_repo},
     shm::{normalize_shm_key, validate_no_shm_overlap},
@@ -137,4 +141,60 @@ fn shm_region_applies_shrink_seal_blocking_ftruncate() {
     let err = guest_view.set_len(0).expect_err("ftruncate(0) must fail");
     assert_eq!(err.raw_os_error(), Some(libc::EPERM));
     assert_eq!(region.read_copy(0, 16).unwrap().len(), 16);
+}
+
+#[test]
+fn external_ep_option_prefixing_and_ep_context_cache_key() {
+    let mut defaults = HashMap::new();
+    defaults.insert("backend_path".to_owned(), "/data/libQnnHtp.so".to_owned());
+    defaults.insert("htp_performance_mode".to_owned(), "burst".to_owned());
+
+    let mut overrides = HashMap::new();
+    // Prefixed override must replace default without producing duplicate keys.
+    overrides.insert(
+        "QNNExecutionProvider.htp_performance_mode".to_owned(),
+        "balanced".to_owned(),
+    );
+    // Built-in NNAPI and foreign EP options must be dropped.
+    overrides.insert("nnapi_use_fp16".to_owned(), "true".to_owned());
+    overrides.insert(
+        "NeuroPilotExecutionProvider.NEURON_FLAG_USE_FP16".to_owned(),
+        "1".to_owned(),
+    );
+
+    let merged = merge_ep_options("QNNExecutionProvider", &defaults, &overrides);
+    let formatted = format_ep_device_options("QNNExecutionProvider", &merged);
+    assert_eq!(
+        formatted,
+        vec![
+            (
+                "QNNExecutionProvider.backend_path".to_owned(),
+                "/data/libQnnHtp.so".to_owned()
+            ),
+            (
+                "QNNExecutionProvider.htp_performance_mode".to_owned(),
+                "balanced".to_owned()
+            ),
+        ]
+    );
+
+    let spec = ExternalEpSpec {
+        id: "qnn".to_owned(),
+        ep_name: "QNNExecutionProvider".to_owned(),
+        library_path: "/data/libonnxruntime_providers_qnn.so".to_owned(),
+        priority: 100,
+        options: defaults,
+        ep_context_cache_dir: None,
+    };
+    let k1 = compute_ep_context_key(b"model-v1", &spec, &merged);
+    let k2 = compute_ep_context_key(b"model-v1", &spec, &merged);
+    let k3 = compute_ep_context_key(b"model-v2", &spec, &merged);
+    assert_eq!(k1.len(), 32);
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+
+    let probe = minimal_probe_onnx();
+    assert!(!probe.is_empty());
+    assert!(probe.windows(4).any(|w| w == b"Relu"));
+    assert_eq!(probe, minimal_probe_onnx());
 }

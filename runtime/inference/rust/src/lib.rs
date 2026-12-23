@@ -3,6 +3,7 @@
 //! D-Bus (`dev.asl.Inference1` + `dev.asl.Shm1` / `dev.asl.ShmSink1`) for zero-copy `/dev/shm`.
 
 pub mod backend;
+pub mod ep_cache;
 pub mod grpc_service;
 pub mod infer;
 pub mod proto;
@@ -55,6 +56,7 @@ mod android_ffi {
         pub library_path: String,
         pub priority: i32,
         pub options: HashMap<String, String>,
+        pub ep_context_cache_dir: String,
     }
 
     #[derive(Clone, Debug, uniffi::Record)]
@@ -82,6 +84,8 @@ mod android_ffi {
                 library_path: b.library_path,
                 priority: b.priority,
                 options: b.options,
+                ep_context_cache_dir: (!b.ep_context_cache_dir.trim().is_empty())
+                    .then(|| PathBuf::from(b.ep_context_cache_dir)),
             })
             .collect();
         let engine = Arc::new(OrtEngine::new(PathBuf::from(ort_library_path), eps));
