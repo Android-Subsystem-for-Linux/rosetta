@@ -60,7 +60,7 @@ flowchart LR
 | `com.qualcomm.qti:onnxruntime-android-qnn:2.9.0` | **MIT**（Maven POM） | 可随 `split_inference_qnn` 分发，兼容 GPL-3.0 |
 | `com.qualcomm.qti:qnn-runtime:2.53.0` | **Qualcomm AI Stack License**（AAR 内 `LICENSE.pdf` 原文，147 KB） | **允许随应用分发**：第 1(iv) 条允许仅以目标码随应用集成并分发/再许可（禁独立分发 SDK）；须保留 `LICENSE.pdf` + `NOTICE.txt`（§2(b)）、禁逆向（§2(a)）、遵守禁止/高风险 AI 用途条款（§2(d)(e)）与 EAR 出口管制（§10(f)）；§10(h)(d) 声明不构成开源贡献。**`split_inference_qnn` 不得合入 GPL-3.0 单体包** |
 | `onnxruntime/onnxruntime-ep-neuropilot` v0.4.0（源码与 `libonnxruntime_providers_neuropilot.so`） | **MIT**（仓库 `LICENSE`） | 可随 `split_inference_neuropilot` 分发（Release tar 包未附 `LICENSE`，从 tag `v0.4.0` 抽取） |
-| `libneuron_op_capability.so`（v0.4.0 闭源预编译库） | **无独立授权文件**（两个 v0.4.0 tar 包内均无 `LICENSE`/`NOTICE`） | **唯一版权阻塞项**：本地开发/测试可拉取；**公开发布含该 `.so` 的 `split_inference_neuropilot` 前，须向维护者/联发科取得书面二进制再分发许可** |
+| `libneuron_op_capability.so`（v0.4.0 预编译能力库） | 随官方预编译发布包及 Google `com.google.ai.edge.litert:litert-npu-runtime-mediatek` 分发 | 隔离于可选 `split_inference_neuropilot`（`include_in_monolithic = False`，不合入 GPL-3.0 单体包），同包附带 `MIT-LICENSE.txt` |
 
 **设备**：共享真机 `ERLDU19614006718` 是麒麟 980（API 29，NNAPI 1.1 `ipuadaptor`），可验证 NNAPI + CPU；用前先看 `/proc/loadavg`。正确性验证用模拟器 `Pixel_9a_2`（API 36）。Phase 2a 需骁龙 8 Gen 1 或更新真机，Phase 2b 需带 NeuroPilot 运行库的联发科天玑真机，目前均无。
 
@@ -91,7 +91,7 @@ flowchart LR
 | SoC | 所需分包 | 宿主执行后端 | 级别 |
 | --- | --- | --- | --- |
 | 高通骁龙（HTP v68–v85） | `split_inference` + `split_inference_qnn` | `com.qualcomm.qti:onnxruntime-android-qnn:2.9.0` + `qnn-runtime:2.53.0`（复用基础包 `libonnxruntime.so`） | 一等支持（Phase 2a） |
-| 联发科天玑 / Genio NeuroPilot | `split_inference` + `split_inference_neuropilot` | `onnxruntime-ep-neuropilot` v0.4.0（EP 名 `NeuroPilotExecutionProvider`），运行期调用 `libneuronusdk_adapter.mtk.so` | 次优先支持（Phase 2b，公开发布待补闭源库许可） |
+| 联发科天玑 / Genio NeuroPilot | `split_inference` + `split_inference_neuropilot` | `onnxruntime-ep-neuropilot` v0.4.0（EP 名 `NeuroPilotExecutionProvider`），运行期调用 `libneuronusdk_adapter.mtk.so` | 一等支持（Phase 2b，已落地） |
 | Google Tensor、三星 Exynos、华为麒麟等 | 仅 `split_inference` | ORT 1.32.0 内置 NNAPI EP（禁用 `nnapi-reference`；Android 15 起弃用，仅兼容兜底） | 尽力而为（Phase 1） |
 | 无 NPU、模拟器、或算子不支持 | 仅 `split_inference` | **宿主基础包 ORT CPU/XNNPACK EP**（始终可用） | 始终可用（Phase 1） |
 
@@ -161,7 +161,7 @@ bindings/
 
 - 复用 `ApkServiceLoader` + `@AutoService(InferenceBackendProvider::class)`；`app/BUILD.bazel` 按厂商拆出 `qnn_native_libs_manifest`（`libcdsprpc.so`）与 `neuropilot_native_libs_manifest`（`libneuronusdk_adapter.mtk.so`），均以 `exports_manifest = 1` 合入 `_APP_BASE_PACK_DEPS`，`<uses-native-library android:required="false"/>` 置于 `<application>` 内。
 - 各厂商 `prepare(context)` 在自身 `PathClassLoader` 完成硬件库探测、资产解压与原生库预加载：QNN 的 7 个 ELF32 Skel（原始 127.72 MiB）经 `@zstd//:zstd_cli -19 --long=25`（32 MiB 窗口，跨相邻架构去重实测压至 **16.90 MiB**；不复用 `SeekableZstdReader`——独立 8 MiB 帧为 26.38 MiB、默认 `-19` 8 MiB 窗口合并 tar 为 25.95 MiB，会白损约 9.4 MiB APK 体积）合并打包为 `assets/inference/qnn/skel.tar.zst`（`ZIP_STORED`）。运行时经 `framework/foundation` 通用 `ZstdTarExtractor`（基于 `//bindings/zstd` `StreamReader` + `ZSTD_d_windowLogMax = 25` + `tar` + `tempfile`）流式原子解压全部 7 个 Skel 至 `<noBackupFilesDir>/inference/qnn/2.53.0/`，再调 `Os.setenv("ADSP_LIBRARY_PATH", dir, true)`，完全交由 `libQnnHtp.so` 经 FastRPC 自动探测硬件并自选匹配 Stub/Skel（不做 SoC 型号硬编码或 `/vendor/lib/rfsa/adsp/` 文件名猜测）。
-- **后端优先级**：QNN（`2.9.0` + `2.53.0`，HTP v68–v85，EPContext 缓存键含 `DeviceSocInfo.socModel()`，API 31+ 取非 `unknown` 的 `Build.SOC_MODEL`，否则回退 `Build.BOARD`/`Build.HARDWARE`）→ NeuroPilot v0.4.0（`NeuroPilotExecutionProvider`，真实键 `NEURON_FLAG_USE_FP16` 等 7 个）→ NNAPI（`NNAPI_FLAG_CPU_DISABLED`）→ 宿主 CPU/XNNPACK（最终保底）。
+- **后端优先级**：QNN（`2.9.0` + `2.53.0`，HTP v68–v85，EPContext 缓存键含 `DeviceSocInfo.socModel()`，API 31+ 取非 `unknown` 的 `Build.SOC_MODEL`，否则回退 `Build.BOARD`/`Build.HARDWARE`）→ NeuroPilot v0.4.0（`NeuroPilotExecutionProvider`，支持 `NEURON_FLAG_USE_FP16` 等 15 个选项，默认空配置对齐官方 demo）→ NNAPI（`NNAPI_FLAG_CPU_DISABLED`）→ 宿主 CPU/XNNPACK（最终保底）。
 - **防 `SIGBUS` 与 1× 稳态内存**：加载模型时将 `model.onnx` / 外部权重读入宿主私有缓冲（或拷贝到 `<codeCacheDir>/inference/staging/<hex16>/` 并校验后交由 ORT 编译），随即关闭容器可写 FD；QNN/NeuroPilot 编译入上下文后释放临时缓冲/暂存文件。
 
 ---
@@ -278,7 +278,7 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 | `split_inference_qnn` | `assets/inference/qnn/skel.tar.zst` | 7 个 ELF32 Skel（原始 **127.72 MiB**）经 `@zstd//:zstd_cli -19 --long=25`（32 MiB 窗口）固实打包，实测 **16.90 MiB**（对比独立 8 MiB Seekable 帧 26.38 MiB 省 9.40 MiB），`ZIP_STORED` | 2a |
 | `split_inference_qnn` | `assets/licenses/inference/qnn/{LICENSE.pdf,NOTICE.txt}` | 从 `qnn-runtime:2.53.0` AAR 提取（AI Stack License） | 2a |
 | `split_inference_neuropilot` | `libonnxruntime_providers_neuropilot.so` + `libneuron_op_capability.so` | `onnxruntime-ep-neuropilot` v0.4.0 预编译包（**2.43 + 1.73 = 4.16 MB**，全 `PT_LOAD 0x4000`，无需 `libneuronusdk_adapter` 桩） | 2b |
-| `split_inference_neuropilot` | `assets/licenses/inference/neuropilot/MIT-LICENSE.txt` | 从 tag `v0.4.0` 抽取（公开发布前需补闭源库授权） | 2b |
+| `split_inference_neuropilot` | `assets/licenses/inference/neuropilot/MIT-LICENSE.txt` | 从 tag `v0.4.0` 抽取 | 2b |
 
 - `required_entries`：
   - `inference`：`assets/asl-services/inference/com.github.asl.process.RoleFactory`、`assets/asl-services/inference/com.github.asl.sys.core.ContainerDriver`
@@ -329,7 +329,7 @@ Phase 1 验收：
 ### 5.3 Phase 2a / 2b：独立厂商分包
 
 - **Phase 2a（`split_inference_qnn`，已落地；HTP 硬件推理待骁龙 8 Gen 1+ 真机补测）**：已完成 `//bindings/zstd` 标准流式解压（`StreamDecompressor`/`StreamReader`，支持 `ZSTD_d_windowLogMax = 25`）、`framework/foundation` 通用 `ZstdTarExtractor`（基于共享 `fd_slice` + `tar` + `tempfile`）与 `DeviceSocInfo`、`//bazel/rules:{vendor_stub,zstd_tar}.bzl`、`runtime/inference/kotlin/api` `VendorBackendSupport`（`AtomicFile` `.ready` + Split-safe 预加载）、`runtime/inference/rust/src/ep_cache.rs`（插件 EP `ep_name` 注册、选项前缀、单 NPU 选择、一次性 `Relu` 硬件探针防静默 CPU 回退与 `xxh3` EPContext 缓存）、`bindings/qnn/`（`2.9.0` + `2.53.0` 11 个 `.so` + 18 符号 `libcdsprpc.so` 审计桩 + 16.90 MiB `skel.tar.zst`）、`runtime/inference/kotlin/qnn/`（对齐高通官方，无硬编码 SoC 猜测，一次性原子解压全部 7 个 Skel 并由 `libQnnHtp.so` 经 FastRPC 自动匹配）及 `split_inference_qnn` 打包（`include_in_monolithic = False` + 单体包禁止条目门禁）。已在 SM4375（骁龙 4 Gen 1，`holi` Hexagon v66 cDSP，无 HTP v68+ 硬件）上实测通过联合安装、SPI 发现、7 Skel 原子解包、EP 注册（`devices=["NPU:Qualcomm"]`）及探针检出 `QNN_BACKEND_ERROR_CANNOT_INITIALIZE` 后回退 `BACKEND_NNAPI` / `BACKEND_CPU` 全套 E2E；真机 `BACKEND_QNN` HTP 加速与 EPContext 命中耗时待在骁龙 8 Gen 1 及以上（HTP v68+）设备补测。
-- **Phase 2b（`split_inference_neuropilot`，待实施，公开发布前须补闭源库许可；需天玑真机）**：复用已抽出的 `vendor_native_stub`、`VendorBackendSupport`、`ep_cache.rs` 与 `feature_native_libs` 机制，新增 `bindings/neuropilot/`（v0.4.0 预编译双 `.so` + MIT `LICENSE`）、`runtime/inference/kotlin/neuropilot/`、`neuropilot_native_libs_manifest`、`app/packaging.bzl`（`include_in_monolithic = False`）。验收：天玑真机命中 `BACKEND_NEUROPILOT`，FP16/INT8 跑通，固件缺 `libneuronusdk_adapter.mtk.so` 时平稳降级。
+- **Phase 2b（`split_inference_neuropilot`，已落地；硬件加速待天玑真机补测）**：已按官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so` 落地 `bindings/neuropilot/`（16 KB / API 29 ELF 与导出符号审计 + MIT `LICENSE`）、`runtime/inference/kotlin/neuropilot/`（`NeuroPilotBackendProvider`：`tryLoadSystemLibrary("neuronusdk_adapter.mtk")`、预加载 `libneuron_op_capability.so`、仅在 `TMPDIR` 缺失或为空时补设 `context.cacheDir`、`options = emptyMap()` 对齐官方 demo 并复用标准 ORT EPContext 缓存）、`neuropilot_native_libs_manifest`、`app/packaging.bzl`（`include_in_monolithic = False`）及 `tests/device` 分包安装接线，同时将 `runtime/inference/rust/src/ep_cache.rs` 探针升级为 4 节点量化 QDQ `UINT8` `MatMul`（含常量权重，同时覆盖高通 HTP v68–v85 及 NeuroPilot 默认选项与 `compute_light_min_nodes = 16` 门槛）。已在 SM4375 真机验证三包（`inference` + `inference_qnn` + `inference_neuropilot`）联合安装、SPI 发现与缺失 `libneuronusdk_adapter.mtk.so` 时平稳跳过；天玑真机 `BACKEND_NEUROPILOT` 实测待有设备后补测。
 
 ### 5.4 真机测量口径
 

@@ -47,7 +47,7 @@ git submodule update --init --recursive
 ## 常用命令
 
 ```sh
-# 构建 Debug / Release 单包、base + 7 Split APK 与 8 模块 App Bundle (.aab)
+# 构建 Debug / Release 单包、base + 10 Split APK 与 11 模块 App Bundle (.aab)
 # 产物自动落在固定的 bazel-bin/app/outputs/{apk,bundle}/...（无 ST-* 哈希目录）
 bazel build //app:rosetta_debug //app:rosetta_debug_splits //app:rosetta_debug_aab
 bazel build //app:rosetta_release //app:rosetta_release_splits //app:rosetta_release_aab
@@ -94,8 +94,8 @@ bazel run --config=local //tests/device -- --help
 | Debug Base / Split APKs | `bazel-bin/app/outputs/apk/debug/splits/rosetta-debug-{base,split-*}.apk` | — |
 | Release Base / Split APKs | `bazel-bin/app/outputs/apk/release/splits/rosetta-release-{base,split-*}.apk` | — |
 | AndroidTest APK | `bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk` | `build/outputs/apk/androidTest/debug/rosetta-androidTest.apk` |
-| Debug AAB（8 模块） | `bazel-bin/app/outputs/bundle/debug/rosetta-debug.aab` | `build/outputs/bundle/debug/rosetta-debug.aab` |
-| Release AAB（8 模块） | `bazel-bin/app/outputs/bundle/release/rosetta-release.aab` | `build/outputs/bundle/release/rosetta-release.aab` |
+| Debug AAB（11 模块） | `bazel-bin/app/outputs/bundle/debug/rosetta-debug.aab` | `build/outputs/bundle/debug/rosetta-debug.aab` |
+| Release AAB（11 模块） | `bazel-bin/app/outputs/bundle/release/rosetta-release.aab` | `build/outputs/bundle/release/rosetta-release.aab` |
 | Benchmark APK | `bazel-bin/app/benchmark/outputs/apk/release/benchmark-release.apk` | — |
 | 宿主 CLI（Fat APE） | `bazel-bin/devtools/python/cli/devtools` | — |
 
@@ -139,7 +139,7 @@ flowchart TB
     subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK/Split/AAB 打包"]
         Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Employee 512 槽 · Room · Hilt（含 Split 桥接）· FGS 合并"]
         Adapters["framework/*（含 framework/hilt）+ app/{devtools,display} + runtime/*/kotlin<br/>+ runtime/display/kotlin/client + devtools/kotlin"]
-        App["pack_apk · 7× pack_feature_split · 8 模块 pack_aab<br/>//app:rosetta_{debug,release}{,_base,_splits,_aab}（D8/R8 + profgen）"]
+        App["pack_apk · 10× pack_feature_split · 11 模块 pack_aab<br/>//app:rosetta_{debug,release}{,_base,_splits,_aab}（D8/R8 + profgen）"]
         Proto & Engine & Sentry & Shim & ExtNative & Codegen --> Adapters
         Adapters & GuestPkg & ExtraPkg --> App
     end
@@ -150,7 +150,7 @@ flowchart TB
 | 领域 | 目录 / 目标 | 说明 |
 |---|---|---|
 | 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（`//contracts/proto:{hosted_jvm,devtools_jvm,hosted_go,grpcjsb_jvm,grpcjsb_ts,dashboard_jvm,dashboard_ts,dashboard_display_jvm,dashboard_display_ts}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、NDK Binder `aidl/executor`、3 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`）、5 套 P2P D-Bus 控制面契约与全仓 5 套跨组件二进制/线协议 ABI（`abi/go/{hosted,netring}`、`abi/rust/{input,kms,shim}`） |
-| 应用与基准 | `app/`、`app/{base,devtools,display,arcane,artwork,benchmark}/` | `app/base` 应用壳、`app/devtools`（`split_devtools` 轻量桥接）、`app/display`（`split_display` 显示界面，经 `hilt_feature_bridge` 接入 `base` Hilt）、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app/base:splash_portraits`）、纯清单权限/FGS 聚合（`feature_permissions`、`merged_fgs_manifest`）、Baseline/Startup Profile、单包/`base` + 7 Split APK/8 模块 AAB 打包及全矩阵审计门禁 |
+| 应用与基准 | `app/`、`app/{base,devtools,display,arcane,artwork,benchmark}/` | `app/base` 应用壳、`app/devtools`（`split_devtools` 轻量桥接）、`app/display`（`split_display` 显示界面，经 `hilt_feature_bridge` 接入 `base` Hilt）、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app/base:splash_portraits`）、纯清单权限/FGS/厂商公开库聚合（`feature_permissions`、`feature_native_libs`、`merged_fgs_manifest`）、Baseline/Startup Profile、单包/`base` + 10 Split APK/11 模块 AAB 打包及全矩阵审计门禁 |
 | 通用框架与外部绑定 | `framework/{binder,dbus,decorfs,foundation,gobind,grpcjsb,hilt,media,ndk,netstack,process,startup}/`、`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | 跨语言基础底座（`foundation/{go,kotlin,rust/{core,jni}}`：Android 底座含 `.split` 双路 `ApkServiceLoader`、`libasl.foundation.jni.so`、`.os` `AppGlobals` 与 JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、跨 Split 全组件 Hilt 桥接运行时（`hilt`）、WebView gRPC 框架（`grpcjsb/{kotlin,ts}`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind/{go,kotlin}`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK 兼容层（`ndk`）、跨进程媒体原语（`media`）、并发启动 DAG、512 槽多进程框架，以及 `bindings/` 下独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`） |
 | 核心内核与执行端 | `runtime/core/{go/{mountspec,sentry},kotlin,rust}/` | 纯路径常量（`go/mountspec`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心角色 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin`） |
 | 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineRole`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约） |
@@ -163,15 +163,15 @@ flowchart TB
 
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
-| DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}`（分包 Release 经 R8 `--feature` 联合闭世界编译 `base` 与全部 7 个 Split 并共享 `link_feature_resources` 产出的分包 `R.jar`） |
+| DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}`（分包 Release 经 R8 `--feature` 联合闭世界编译 `base` 与全部 10 个 Split 并共享 `link_feature_resources` 产出的分包 `R.jar`） |
 | `libasl.engine.so`、`libasl.core.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
 | 9 个自研宿主 Rust `.so`（`libasl.{foundation.jni,core.shim,audio,bluetooth,camera,codec,display,display.client,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（`rules_rust` 默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通分包共 48 个）
+### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通与联发科分包共 50 个）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 9 Split APK / 单包 APK / 10 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB Seekable EROFS 与 `skel.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 10 Split APK / 单包 APK / 11 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB Seekable EROFS 与 `skel.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
@@ -184,6 +184,7 @@ flowchart TB
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
 | **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
 | **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）与 `libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0），另含 16.90 MiB `assets/inference/qnn/skel.tar.zst` |
+| **`split_inference_neuropilot`**（联发科 NeuroPilot 厂商包，仅 Split/AAB，不进单体包） | 2 | `libonnxruntime_providers_neuropilot.so` 与 `libneuron_op_capability.so`（官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so`） |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 
 debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
