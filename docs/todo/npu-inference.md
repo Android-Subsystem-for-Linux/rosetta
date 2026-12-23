@@ -13,7 +13,7 @@
 3. **按容器严格隔离（`SHA-256(containerId)[:16]`，同 `DisplayRole`/`TpmRole`；拒绝 `--network container:<id>` 共享网络子容器）**：
    - Socket：`<dataDir>/run/inference/<hex16>/s/grpc.sock`（`0o600`，`bind,ro` 挂至 `/mnt/asl/run/inference/`；socket 路径本身唯一绑定容器身份，Android `sun_path` 约 77–79 B < 108 B）。
    - 模型仓库：`<dataDir>/run/inference/models/<hex16>/`（`bind,rw` 挂至 `/mnt/inference/models`，不在 `0555` `/mnt/asl` 骨架下）；宿主加载时将模型与外部权重读入宿主私有内存/目录后立即关闭容器可写 FD，**防止 `ftruncate(0)` 触发 `SIGBUS` 并消除常驻双份权重**。
-   - 系统共享内存（`/dev/shm`）：**保持容器原生 `tmpfs` `/dev/shm` 不变**（`decorfs`、`3rdparty/gvisor`、`boot/resources.go`、`core.erofs` 均零改动；天然 `TMPFS_MAGIC`、纯内存零闪存回写、不影响同容器 Chrome/Python `multiprocessing`）。宿主仅在启用 `dev.asl.inference=true` 的容器旁起一条**宿主内部专用** `shm_lookup.sock`（`<dataDir>/run/inference/<hex16>/shm_lookup.sock`，`0o600`，**不挂入容器**）；注册时 Sentry 以 `O_NOFOLLOW` 打开容器 `/dev/shm/<key>`，复用现有 `tmpfs.PrepareHostMemFD` / `tmpfs.HostMemFD` 经 `SCM_RIGHTS` 回传宿主 `memfd`，`InferenceRole` 施加 `F_SEAL_SHRINK`（免疫跨容器 `SIGBUS`）后零拷贝 `mmap`（`Arc` 跨在途推理保活）。
+   - 系统共享内存（`/dev/shm`）：**保持容器原生 `tmpfs` `/dev/shm` 不变**（`decorfs`、`3rdparty/gvisor`、`boot/resources.go`、`core.erofs` 均零改动；天然 `TMPFS_MAGIC`、纯内存零闪存回写、不影响同容器 Chrome/Python `multiprocessing`）。宿主 `InferenceRole` 在 `<dataDir>/run/inference/<hex16>/dbus.sock`（`0o600`，**不挂入容器**）暴露与其余 5 个 Role 同构的 **P2P D-Bus** 端点（复用 `zbus 6.7.0` + `contracts/dbus/` + `hostdev.DialP2pDbus`，**零新增私有小协议**）。Sentry 启动时拨号连上来并 `Export` 出 `dev.asl.InferenceShm1.Lookup(key) -> fd` 后调 `Attach()`；注册时 `InferenceRole` 反向调用 `Lookup(key)`，Sentry 以 `O_NOFOLLOW` 打开容器 `/dev/shm/<key>`，复用现有 `tmpfs.PrepareHostMemFD` / `tmpfs.HostMemFD` 经 D-Bus `SCM_RIGHTS` 回传宿主 `memfd`，`InferenceRole` 施加 `F_SEAL_SHRINK`（免疫跨容器 `SIGBUS`）后零拷贝 `mmap`（`Arc` 跨在途推理保活）。
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,7 @@ flowchart LR
     Np -.->|"@AutoService"| Api
     Srv -->|"ApkServiceLoader 发现"| Api
     Srv -.->|"读入私有内存"| Models
-    Srv -.->|"shm_lookup.sock（宿主内部 SCM_RIGHTS）<br/>memfd + F_SEAL_SHRINK + 零拷贝 mmap"| Shm
+    Srv -.->|"dbus.sock（P2P D-Bus，SCM_RIGHTS）<br/>memfd + F_SEAL_SHRINK + 零拷贝 mmap"| Shm
     Ort -->|"RegisterExecutionProviderLibrary"| Qnn
     Ort -->|"RegisterExecutionProviderLibrary"| Np
 ```
@@ -67,7 +67,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 协议定义 | 上游 `triton-inference-server/common`（`remote_deps.archive` 固定 commit）的 `protobuf/{grpc_service,model_config}.proto`（仅前者 import 后者，无其他 import） | 编译期共享 | 经 `tonic-prost-build` + `//bazel/rules:protoc` 生成 Rust gRPC 代码与描述符集（供 `config.pbtxt` 解析） |
 | 后端 SPI 契约 | `runtime/inference/kotlin/api/`（`//runtime/inference/kotlin:backend_api`） | `base`（入 `app/base/BUILD.bazel` `_APP_BASE_CODE_DEPS`） | 极薄纯 Kotlin 接口 `InferenceBackendProvider`（照 `driver_api`，`< 2 KB`） |
-| 宿主原生服务 | `runtime/inference/rust/` → `libasl.inference.so` | `split_inference` | 按容器 UDS 监听 KServe v2 gRPC（`tonic`），经 `shm_lookup.sock` 取 `memfd` 零拷贝 `mmap`，管理模型仓、安全校验与 ORT 执行 |
+| 宿主原生服务 | `runtime/inference/rust/` → `libasl.inference.so` | `split_inference` | 按容器监听 KServe v2 gRPC（`tonic`）与宿主内部 P2P D-Bus（`zbus`，`dbus.sock`），反向调用 `Lookup` 取 `memfd` 零拷贝 `mmap`，管理模型仓、安全校验与 ORT 执行 |
 | 宿主 Kotlin 角色 | `runtime/inference/kotlin/core/`（`com.github.asl.sys.inference`） | `split_inference` | `InferenceRole`（`SharedSingleton`，`idleTimeout = null`）、`InferenceDriver`（`allowSubcontainer = false` + `onSingletonReady` + `onContainerRemoved`）、`InferenceControl` |
 | 高通厂商包 | `runtime/inference/kotlin/qnn/` + `bindings/qnn/` | `split_inference_qnn`（`include_in_monolithic = False`） | `QnnBackendProvider` + `onnxruntime-android-qnn:2.9.0` + `qnn-runtime:2.53.0` |
 | 联发科厂商包 | `runtime/inference/kotlin/neuropilot/` + `bindings/neuropilot/` | `split_inference_neuropilot`（`include_in_monolithic = False`） | `NeuroPilotBackendProvider` + 预编译 v0.4.0 双 `.so` |
@@ -75,7 +75,8 @@ flowchart LR
 | 路径常量 | `runtime/core/go/mountspec/paths.go` | `base` | 新增 `InferenceRunMount = RunMountPath + "/inference"`、`InferenceModelsMount = "/mnt/inference/models"` |
 | 缺包检测登记 | `runtime/core/kotlin/.../ContainerDriverRegistry.kt` | `base` | `DEFAULT_FEATURE_ANNOTATIONS` 登记 `dev.asl.inference` |
 | 引擎标签与挂载 | `runtime/engine/go/runtime.go` | `base` | `dev.asl.inference=true` 时创建 2 个按容器目录并配置挂载（拒绝子容器；不改 `/dev/shm`） |
-| 宿主内部 shm 导出通道 | `runtime/core/go/sentry/pkg/roles/sentry/boot_android_arm64.go`（约 60–80 行） | `base` | 仅对启用 `dev.asl.inference=true` 的容器监听宿主内部 `<hex16>/shm_lookup.sock`（`0o600`，不挂入容器），复用 `tmpfs.PrepareHostMemFD` / `tmpfs.HostMemFD` 经 `SCM_RIGHTS` 回传 `memfd` |
+| P2P D-Bus 契约 | `contracts/dbus/src/inference.rs` | 编译期共享 | 单源定义 `dev.asl.Inference1`（`Attach`）与 `dev.asl.InferenceShm1`（`Lookup(key) -> OwnedFd`）代理，复用 `dev.asl.Error.*` 错误码（零私有小协议） |
+| 宿主内部 shm 导出通道 | `runtime/core/go/sentry/pkg/roles/sentry/boot_android_arm64.go` | `base` | 仅对启用 `dev.asl.inference=true` 的容器用 `hostdev.DialP2pDbus` 拨号 `<hex16>/dbus.sock`，`Export` `dev.asl.InferenceShm1.Lookup` 后调 `Attach()`，复用 `tmpfs.PrepareHostMemFD` / `tmpfs.HostMemFD` 回传 `memfd`（`decorfs` 与 `3rdparty/gvisor` 零改动） |
 | 分包与 manifest | `app/packaging.bzl`、`app/base/BUILD.bazel`、`app/BUILD.bazel`、`strings.xml` | 构建编排 | 登记 3 个分包；`base` 按厂商独立聚合 `<uses-native-library android:required="false"/>` |
 
 厂商覆盖与后端路由：
@@ -109,7 +110,7 @@ runtime/inference/
 │   │       ├── InferenceRole.kt                 # SingletonRoleFactory(KEY)，idleTimeout = null，isIdle 仅看 boundContainers
 │   │       ├── InferenceDriver.kt               # SingletonContainerDriver(id = "inference", allowSubcontainer = false)
 │   │       ├── InferenceControl.kt              # @BinderService：caps()、bindContainer(containerId)、unbindContainer(containerId)
-│   │       ├── InferencePaths.kt                # 统一推导 <dataDir>/run/inference/{<hex16>/s/grpc.sock,<hex16>/shm_lookup.sock,models/<hex16>}
+│   │       ├── InferencePaths.kt                # 统一推导 <dataDir>/run/inference/{<hex16>/s/grpc.sock,<hex16>/dbus.sock,models/<hex16>}
 │   │       └── InferenceSession.kt              # ApkServiceLoader 发现厂商后端 + 原生服务句柄
 │   ├── qnn/                                     # //runtime/inference/kotlin/qnn（随 split_inference_qnn）
 │   └── neuropilot/                              # //runtime/inference/kotlin/neuropilot（随 split_inference_neuropilot）
@@ -121,7 +122,7 @@ runtime/inference/
         ├── ort.rs                               # bindgen 生成的 OrtApi / Plugin EP API 安全封装（禁手写 extern "C"）
         ├── backend.rs                           # 加载基础 ORT、挂入已准备的 plugin EP、NNAPI 与 CPU/XNNPACK
         ├── repo.rs                              # 模型仓解析（prost-reflect 解 config.pbtxt + 自动从 ONNX 推断）、私有拷贝防 SIGBUS
-        ├── shm.rs                               # 经 shm_lookup.sock 取 memfd、F_SEAL_SHRINK、checked_add 与零拷贝 mmap（Arc 保活）
+        ├── shm.rs                               # P2P D-Bus (dbus.sock) 反向调 Lookup 取 memfd、F_SEAL_SHRINK、checked_add 与零拷贝 mmap（Arc 保活）
         └── grpc_service.rs                      # 实现 inference.GRPCInferenceService（tonic UDS listener per container）
 
 bindings/
@@ -131,7 +132,7 @@ bindings/
 
 依赖纪律：
 - `backend_api` 仅依赖 Kotlin 标准库（`< 2 KB`）；`qnn`/`neuropilot` 仅依赖 `backend_api` 与已在 `base` 的 `auto_service_annotations`，彼此零依赖。
-- `runtime/inference/rust` **不链接 `libmimalloc.so`**；引入纯 Rust `tonic 0.14` + `tonic-prost-build 0.14` + `hyper` + `prost-reflect`（与 `Cargo.lock` 现有 `prost = 0.14.6` / `tokio = 1.54.2` 对齐；`dep_policy.py` 仅禁 `protoc-bin-vendored`/`buf`/`cmake`）。
+- `runtime/inference/rust` **不链接 `libmimalloc.so`**；引入纯 Rust `tonic 0.14` + `tonic-prost-build 0.14` + `hyper` + `prost-reflect`（与 `Cargo.lock` 现有 `prost = 0.14.6` / `tokio = 1.54.2` 对齐；`dep_policy.py` 仅禁 `protoc-bin-vendored`/`buf`/`cmake`），并复用仓库已有的 `zbus = "=6.7.0"`（`tokio`/`p2p`/`service`）与 `//contracts/dbus:asl_dbus_contracts`（无新增外部依赖）。
 - 需扩充 `tools/rust-build-support`（或给 `runtime/inference/rust` 写专用 `build.rs`），支持 `tonic_prost_build` + descriptor set 输出（供 `prost-reflect` 解 `config.pbtxt`）+ `@protobuf//:protoc`。
 - 新增 Rust crate 登记到根 `Cargo.toml`、`bazel/toolchains/rust/rust.MODULE.bazel`（`crate.from_cargo`）与 `bazel/lint/BUILD.bazel`（`_RUST_2024_TARGETS`）。
 
@@ -142,9 +143,9 @@ bindings/
 - **启动前同步绑定（零竞态，不用 `inotify`）**：
   - 在 `//runtime/core/kotlin:driver_api` 的 `ContainerDriver` 增加极简默认空实现：`open suspend fun onSingletonReady(endpoint: IBinder, containerId: String) = Unit`。
   - `ContainerDriverRegistry.planAll` 返回 `(driver, plan)` 配对；`SentryRole.executeDriverPlans` 对 `DriverPlan.SharedSingleton` 拿到 `ensureSingleton(factory.key)` 返回的 `SpawnedEmployee.endpoint` 后，在 `boot(...)` **之前**同步调用 `driver.onSingletonReady(spawned.endpoint, containerId)`。
-  - `InferenceDriver.onSingletonReady` 经 `InferenceControl.bindContainer(containerId)` 创建 `<dataDir>/run/inference/<hex16>/s/grpc.sock`（`chmod 0o600`，因为 Sentry 与 `InferenceRole` 同属 App UID）并启动 `tonic` listener，容器一启动即可直连。
+  - `InferenceDriver.onSingletonReady` 经 `InferenceControl.bindContainer(containerId)` 同时创建 `<dataDir>/run/inference/<hex16>/s/grpc.sock`（`chmod 0o600`，给容器用）与 `<dataDir>/run/inference/<hex16>/dbus.sock`（`chmod 0o600`，宿主内部给 Sentry 用）并启动 `tonic` + `zbus` listener，容器一启动即可直连。
 - **`docker stop` 与 `docker rm` 清理分工**：
-  - `EngineRole` 里的 `onContainerRemoved` 是同步方法、无 `InferenceControl` 句柄，且会在**任意容器**被 `docker rm` 时对所有驱动调用。因此 `InferenceDriver.onContainerRemoved` **先检查 `<hex16>`/`models/<hex16>` 是否存在**（不存在直接返回，绝不为无关容器误拉起 `InferenceRole`）；删除前若 `InferenceRole` 已存活（通过 `EngineContainerHost` 仅查询不拉起的 `peekSingleton` 通道，如未提供则仅删目录并依赖后续 `unbindContainer`），通知其 `unbindContainer(containerId)` 关停 listener 与会话，再删掉 `<hex16>`（含 `s/grpc.sock` 与 `shm_lookup.sock`）和 `models/<hex16>`。
+  - `EngineRole` 里的 `onContainerRemoved` 是同步方法、无 `InferenceControl` 句柄，且会在**任意容器**被 `docker rm` 时对所有驱动调用。因此 `InferenceDriver.onContainerRemoved` **先检查 `<hex16>`/`models/<hex16>` 是否存在**（不存在直接返回，绝不为无关容器误拉起 `InferenceRole`）；删除前若 `InferenceRole` 已存活（通过 `EngineContainerHost` 仅查询不拉起的 `peekSingleton` 通道，如未提供则仅删目录并依赖后续 `unbindContainer`），通知其 `unbindContainer(containerId)` 关停 listener 与会话，再删掉 `<hex16>`（含 `s/grpc.sock` 与 `dbus.sock`）和 `models/<hex16>`。
   - **`taskRuntime.Delete`（`docker stop`）绝不删除 `models/<hex16>`**（确保 `docker stop && docker start` 不丢模型）；只通过已存活的 `InferenceRole` 卸载对应会话与 shm 映射。
 - **进程内空闲释放**：所有容器均无活跃模型与在途推理时，Rust 内部计时 30 s 释放 `OrtEnv` 与后端句柄归还大头内存，保留各容器 listener。
 - **并发与热重载安全**：模型会话与 shm 注册项全部用 `Arc` 持有；`RepositoryModelUnload`、热重载替换旧版本与 `SystemSharedMemoryUnregister` 仅从容器映射表中摘除，真正的 `OrtSession` 析构与资源释放推迟到最后一条在途 `ModelInfer` 返回后（零 UAF / `SIGSEGV`）。
@@ -175,7 +176,7 @@ bindings/
 | `RepositoryModelLoad` | 1 | 校验 `model_name`（禁任何 `/`、`\`、`..`、`\0`）→ 读入 `config.pbtxt`（可选）与 `<version>/model.onnx`（+ 同目录外部权重）到宿主私有内存 → 创建 ORT 会话（支持热重载）。`parameters` 为 `map<string, ModelRepositoryParameter>`（支持 `string_param` / `bool_param` 指定后端偏好如 `auto`/`cpu`/`qnn`/`neuropilot`/`nnapi` 与 `NEURON_FLAG_USE_FP16`） |
 | `RepositoryModelUnload` | 1 | 从当前容器映射摘除（`Arc` 延迟释放至在途推理结束） |
 | `ModelInfer` | 1 | 支持 **① `raw_input_contents` / `raw_output_contents`** 与 **② 共享内存参数**：精确键名 **`shared_memory_region`**（`string_param`）、**`shared_memory_byte_size`**（`int64_param`，必填）、**`shared_memory_offset`**（`int64_param`，可选默认 `0`）。当某输出走 shm 时，响应 `raw_output_contents` 不填该输出字节（若全部输出均走 shm 则 `raw_output_contents` 为空；允许输入/输出混合 raw 与 shm）。`InferTensorContents` 类型化字段（`fp32_contents`/`bytes_contents` 等）Phase 1 明确返回 `UNIMPLEMENTED`（`tritonclient` 默认二进制 raw/shm 模式不依赖它们） |
-| `SystemSharedMemoryRegister` | 1 | 按 §3.3 校验 `key` 与 `(offset, byte_size)` → 经宿主内部 `<hex16>/shm_lookup.sock` 向 Sentry 取 `/dev/shm/<key>` 的宿主 `memfd`（`SCM_RIGHTS`）→ 确保施加 `F_SEAL_SHRINK`（缺且被 `F_SEAL_SEAL` 阻断则返回 `FAILED_PRECONDITION`）→ 校验 `checked_add(offset, byte_size) <= fstat.st_size` 后零拷贝 `mmap`（`Arc` 保活） |
+| `SystemSharedMemoryRegister` | 1 | 按 §3.3 校验 `key` 与 `(offset, byte_size)` → 经该容器的 P2P D-Bus 连接（`<hex16>/dbus.sock`）反向调用 Sentry `dev.asl.InferenceShm1.Lookup(key)` 取 `/dev/shm/<key>` 的宿主 `memfd`（`SCM_RIGHTS`）→ 确保施加 `F_SEAL_SHRINK`（缺且被 `F_SEAL_SEAL` 阻断则返回 `FAILED_PRECONDITION`）→ 校验 `checked_add(offset, byte_size) <= fstat.st_size` 后零拷贝 `mmap`（`Arc` 保活） |
 | `SystemSharedMemoryUnregister` | 1 | 从注册表摘除（`name` 为空清空该容器全部项；`Arc` 保护在途推理） |
 | `SystemSharedMemoryStatus` | 1 | 列出当前容器已注册区域 |
 | `ModelStreamInfer` | 1.5 | 面向流式/LLM 输出按需补齐 |
@@ -196,9 +197,12 @@ bindings/
 
 ### 3.3 `/dev/shm` 策略与强制安全校验
 
-**Phase 1 终版方案：原生 `tmpfs` `/dev/shm` + `tmpfs.PrepareHostMemFD` + 宿主内部 `shm_lookup.sock`（`decorfs` 与 `3rdparty/gvisor` 零改动）**
+**Phase 1 终版方案：原生 `tmpfs` `/dev/shm` + `tmpfs.PrepareHostMemFD` + P2P D-Bus `dbus.sock`（`decorfs` 与 `3rdparty/gvisor` 零改动，零新增私有小协议）**
 - **保持容器原生 `tmpfs` `/dev/shm` 不动**：天然返回 `TMPFS_MAGIC (0x01021994)`、纯内存零闪存回写、零干扰同容器 Chrome/Python `multiprocessing` 与 `shm_unlink`；无需修改 `decorfs`、`3rdparty/gvisor`、`boot/resources.go` 或 `core.erofs`。
-- **宿主内部专用 `shm_lookup.sock`（约 60–80 行，位于 `runtime/core/go/sentry/pkg/roles/sentry/boot_android_arm64.go`）**：仅当容器启用 `dev.asl.inference=true` 时，Sentry 在 `<dataDir>/run/inference/<hex16>/shm_lookup.sock`（`0o600`，**直接放在 `<hex16>/` 下而非挂入容器的 `<hex16>/s/`，容器完全不可见**）起 UDS listener。`SystemSharedMemoryRegister` 时，`InferenceRole` 发送已校验的 `key`；Sentry 在容器 VFS 命名空间重新校验单段名后以 `O_RDWR | O_NOFOLLOW` 打开 `/dev/shm/<key>`（确认普通文件），复用现有 `tmpfs.PrepareHostMemFD(file)`（`3rdparty/gvisor/pkg/sentry/fsimpl/tmpfs/regular_file.go:1221-1308`）与 `tmpfs.HostMemFD(file)`（参考 `runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs/scm_sender.go:104,155`）经 `SCM_RIGHTS` 回传宿主 `memfd`（`MFD_CLOEXEC | MFD_ALLOW_SEALING`）。
+- **宿主内部 P2P D-Bus `dbus.sock`（完全对齐现有 5 个 Role 的连接方向）**：
+  - `InferenceRole`（Rust `zbus 6.7.0`）按容器监听 `<dataDir>/run/inference/<hex16>/dbus.sock`（`0o600`，**直接放在 `<hex16>/` 下而非挂入容器的 `<hex16>/s/`，容器完全不可见**），暴露 `contracts/dbus/src/inference.rs` 定义的 `dev.asl.Inference1`（含 `Attach()`）。
+  - 仅当容器启用 `dev.asl.inference=true` 时，Sentry（Go）调用现有 [hostdev.DialP2pDbus](../../runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/p2p_dbus.go) 拨号连接 `<hex16>/dbus.sock`（SASL `EXTERNAL` + Unix FD 传递，复用 `dev.asl.Error.*` 错误码），在连接上 `conn.Export` 出 `dev.asl.InferenceShm1`（`/dev/asl/InferenceShm`，方法 `Lookup(key string) (dbus.UnixFD, *dbus.Error)`），然后调用 `dev.asl.Inference1.Attach()` 通知 `InferenceRole` 绑定该双向连接（消除 `Export` 竞态）。
+  - `SystemSharedMemoryRegister` 时，`InferenceRole` 校验 `key` 后在同一条 P2P `zbus::Connection` 上反向调用 `dev.asl.InferenceShm1.Lookup(key)`；Sentry 在容器 VFS 命名空间重新校验单段名后以 `O_RDWR | O_NOFOLLOW` 打开 `/dev/shm/<key>`（确认普通文件），复用现有 `tmpfs.PrepareHostMemFD(file)`（`3rdparty/gvisor/pkg/sentry/fsimpl/tmpfs/regular_file.go:1221-1308`）与 `tmpfs.HostMemFD(file)`（参考 `runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs/scm_sender.go:104,155`）经 D-Bus `SCM_RIGHTS` 回传宿主 `memfd`（`MFD_CLOEXEC | MFD_ALLOW_SEALING`）。
 - **免疫 `SIGBUS` 与真零拷贝 `mmap`**：`InferenceRole` 收到 `memfd` 后检查 `F_GET_SEALS`，若未置 `F_SEAL_SHRINK` 则调用 `F_ADD_SEALS(F_SEAL_SHRINK)`（若客体已提前加 `F_SEAL_SEAL` 且不含 `F_SEAL_SHRINK`，`F_ADD_SEALS` 报错并直接以 `FAILED_PRECONDITION` 拒绝注册）；若已置 `F_SEAL_WRITE`（只读输入区），则仅以 `PROT_READ` 建立 `mmap(MAP_SHARED)`，否则按需映射。此后客体若恶意执行 `ftruncate(0)` 只会收到 `EPERM`，绝不会对宿主触发 `SIGBUS`。
 - **首次导出拷贝语义**：`prepareHostMemFD` 在该 `tmpfs` 文件**首次**导出时执行 `InvalidateAll` 并将共享映射切换至同一宿主 `memfd`；若客体在注册前已写入数据，则首次导出会拷贝一次已有页，此后双方读写均为真零拷贝。若客体按 `shm_open` → `ftruncate` → `register` → 写入 顺序使用，则首次导出也为 **0 字节拷贝**。
 
@@ -240,8 +244,9 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 | --- | --- |
 | `runtime/core/go/mountspec/paths.go` | 新增 `InferenceRunMount = RunMountPath + "/inference"`、`InferenceModelsMount = "/mnt/inference/models"`（无需改 `paths_test.go` 的 `TestImageNames`） |
 | `runtime/core/kotlin/.../{ContainerDriver,ContainerDriverRegistry,SentryRole}.kt` | `DEFAULT_FEATURE_ANNOTATIONS` 登记 `FeatureAnnotation("dev.asl.inference", "inference", booleanFlag = true)`；`ContainerDriver` 增 `open suspend fun onSingletonReady(endpoint: IBinder, containerId: String) = Unit`；`SentryRole.executeDriverPlans` 在 `boot()` 前调用 |
-| `runtime/engine/go/runtime.go` | 新增 `inferenceAnnotation = "dev.asl.inference"` 与 `configureInference`（照 `configureDisplay`/`configureTpm` 调 `containerSocketDir`）：拒绝 `isSubcontainer == true`（`errdefs.ErrNotImplemented`）；父目录 `<dataDir>/run/inference/{,models}` 统一 `0o700`；创建并显式 `os.Chmod`：`<hex16>/s`（`0o755`）、`models/<hex16>`（`0o777`）。仅挂载 `/mnt/asl/run/inference`（`bind,ro`）与 `/mnt/inference/models`（`bind,rw`），**不触碰容器原有 `/dev/shm` `tmpfs`**（`shm_lookup.sock` 直接放在 `<hex16>/` 下，位于 `<hex16>/s/` 之外，对容器不可见） |
-| `runtime/core/go/sentry/pkg/roles/sentry/boot_android_arm64.go` | 约 60–80 行（或同目录辅助文件）：仅对启用 `dev.asl.inference=true` 的容器监听宿主内部 `<hex16>/shm_lookup.sock`（`0o600`），按 `key` 以 `O_RDWR | O_NOFOLLOW` 打开容器 `/dev/shm/<key>`，复用 `tmpfs.PrepareHostMemFD` / `tmpfs.HostMemFD` 经 `SCM_RIGHTS` 返回宿主 `memfd`（`decorfs` 与 `3rdparty/gvisor` 零改动） |
+| `runtime/engine/go/runtime.go` | 新增 `inferenceAnnotation = "dev.asl.inference"` 与 `configureInference`（照 `configureDisplay`/`configureTpm` 调 `containerSocketDir`）：拒绝 `isSubcontainer == true`（`errdefs.ErrNotImplemented`）；父目录 `<dataDir>/run/inference/{,models}` 统一 `0o700`；创建并显式 `os.Chmod`：`<hex16>/s`（`0o755`）、`models/<hex16>`（`0o777`）。仅挂载 `/mnt/asl/run/inference`（`bind,ro`）与 `/mnt/inference/models`（`bind,rw`），**不触碰容器原有 `/dev/shm` `tmpfs`**（`dbus.sock` 直接放在 `<hex16>/` 下，位于 `<hex16>/s/` 之外，对容器不可见） |
+| `contracts/dbus/src/inference.rs` + `lib.rs` | 新增 `dev.asl.Inference1`（`Attach`，经 `dbus-codegen-go` 生成 Go 客户端）与 `dev.asl.InferenceShm1`（`Lookup(key) -> OwnedFd` 代理），复用 `dev.asl.Error.*` |
+| `runtime/core/go/sentry/pkg/roles/sentry/boot_android_arm64.go` | 仅对启用 `dev.asl.inference=true` 的容器复用 `hostdev.DialP2pDbus` 拨号 `<hex16>/dbus.sock`，`Export` `dev.asl.InferenceShm1.Lookup` 后调 `Attach()`，复用 `tmpfs.PrepareHostMemFD` / `tmpfs.HostMemFD` 回传 `memfd`（`decorfs` 与 `3rdparty/gvisor` 零改动） |
 | `app/packaging.bzl` | `FEATURE_SPLITS` 新增 `inference`（`include_in_monolithic = True`）、`inference_qnn` 与 `inference_neuropilot`（均 `include_in_monolithic = False`）。`_build_split_aggregates()` 仅当 `split.get("include_in_monolithic", True)` 时合入 `all_*` 聚合字典，但**始终保留**在 `forbidden_base_entries` 与 `aab_feature_required_entries` |
 | `app/base/BUILD.bazel` | 将 `//runtime/inference/kotlin:backend_api` 加入 **`_APP_BASE_CODE_DEPS`**（确保 `pack_feature_split` 去重基准 `//app/base:app_base_lib` 包含它，避免分包类冲突）；更新 L204 注释中的 feature module 数量 |
 | `app/BUILD.bazel` | `_FEATURE_PACK_DEPS` 仅加入 `//runtime/inference/kotlin`（**排除** `qnn`/`neuropilot`；且**无需**加入 `_FEATURE_RUNTIME_DEPS`，因为推理无 `service_fgs_types`）；`_RELEASE_R8_FEATURE_DEPS` 与分包/AAB 列表保留全部 3 个新 split；按 `audio_permissions_manifest` 模式新增 `exports_manifest = 1` 的 `qnn_native_libs_manifest` 与 `neuropilot_native_libs_manifest` 并加入 `_APP_BASE_PACK_DEPS`；更新 L237 的 split/AAB 数量注释 |
@@ -287,17 +292,17 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 | 步骤 | 内容 | 本步验证 |
 | --- | --- | --- |
 | 1 | 固定 `triton-inference-server/common`、`onnxruntime-android:1.32.0`（**核实 AAR 是否带 C 头文件**，不带则同步固定同版本上游头文件）与测试模型；新增通用 AAR JNI 抽取规则 | `android_elf_audit`、`no_duplicate_deps` 通过 |
-| 2 | 扩充 `tools/rust-build-support`（或专用 `build.rs`）支持 `tonic-prost-build` + descriptor set；`runtime/inference/rust` 实现 KServe v2 gRPC、`repo.rs`（`config.pbtxt` + 自动推断 + 私有拷贝防 `SIGBUS`）、`shm.rs`（`key` 剥离单个前导 `/` + `shm_lookup.sock` 取 `memfd` + `F_SEAL_SHRINK` + 零拷贝 `mmap` + `Arc` 保活）、`ort.rs`（`bindgen`）、懒加载 ORT、30 s 空闲释 `OrtEnv`、NNAPI + CPU/XNNPACK | 宿主单测通过（用短路径临时目录避开 macOS 104 B `sun_path` 上限；覆盖热重载并发、`/key`、越界/符号链接逃逸、`F_SEAL_SHRINK` 阻断 `ftruncate(0)` 返回 `EPERM`、`F_SEAL_SEAL` 缺 `F_SEAL_SHRINK` 拒注册） |
+| 2 | 新增 `contracts/dbus/src/inference.rs`（登记 `lib.rs`）并扩充 `tools/rust-build-support`（或专用 `build.rs`）支持 `tonic-prost-build` + descriptor set；`runtime/inference/rust` 实现 KServe v2 gRPC、P2P D-Bus 服务端（`zbus 6.7.0`，`dbus.sock` + `Attach`）、`repo.rs`（`config.pbtxt` + 自动推断 + 私有拷贝防 `SIGBUS`）、`shm.rs`（`key` 剥离单个前导 `/` + 反向调 `InferenceShm1.Lookup` 取 `memfd` + `F_SEAL_SHRINK` + 零拷贝 `mmap` + `Arc` 保活）、`ort.rs`（`bindgen`）、懒加载 ORT、30 s 空闲释 `OrtEnv`、NNAPI + CPU/XNNPACK | 宿主单测通过（用短路径临时目录避开 macOS 104 B `sun_path` 上限；覆盖 `zbus` ↔ 模拟 `godbus` 双向 `Attach`/`Lookup`、热重载并发、`/key`、越界/符号链接逃逸、`F_SEAL_SHRINK` 阻断 `ftruncate(0)` 返回 `EPERM`、`F_SEAL_SEAL` 缺 `F_SEAL_SHRINK` 拒注册） |
 | 3 | `ContainerDriver.onSingletonReady` + `SentryRole` 同步绑定 + `runtime/inference/kotlin/{api,core}` + `DEFAULT_FEATURE_ANNOTATIONS` + `app/packaging.bzl`（`include_in_monolithic`）+ `app/base/BUILD.bazel` + `app/BUILD.bazel` + `strings.xml` | 单体包与 `split_inference` APK/AAB 审计通过 |
-| 4 | `mountspec/paths.go` + `runtime/engine/go/runtime.go` 的 `configureInference`（拒绝子容器、2 个按容器目录 `Chmod`、不改 `/dev/shm`）+ `boot_android_arm64.go` 宿主内部 `shm_lookup.sock`（约 60–80 行） | Go 单测通过（覆盖 `shm_lookup.sock` 的 `O_NOFOLLOW`、单段校验与 `SCM_RIGHTS` `memfd` 返回） |
+| 4 | `mountspec/paths.go` + `runtime/engine/go/runtime.go` 的 `configureInference`（拒绝子容器、2 个按容器目录 `Chmod`、不改 `/dev/shm`）+ `boot_android_arm64.go` 经 `hostdev.DialP2pDbus` 拨号 `dbus.sock`、`Export` `dev.asl.InferenceShm1.Lookup` 并调 `Attach()` | Go 单测通过（覆盖 `O_NOFOLLOW`、单段校验、`dev.asl.Error.*` 映射与双向 P2P D-Bus `memfd` 回传） |
 | 5 | `//tests/device` 新增 `inference` 子命令：客体测试资产内置声明式拉取的原版 `tritonclient[grpc]`，跑 `raw_input_contents` 与 `/dev/shm`（含 `"/mb_in"` 便携键，覆盖“先注册后写”与“先写后注册”两种顺序）两条路径，测双容器隔离、逃逸防护与 `ftruncate(0)` | 模拟器跑通 |
 | 6 | 正式文档：`docs/subsystems/inference/overview.md`（顶部 `对应代码：`）、`docs/guide/running.md` 加 `dev.asl.inference` 与 §3.4 用法、`runtime/inference/AGENTS.md`（配 `CLAUDE.md` 软链）登记根 `AGENTS.md` | `//bazel/lint:repo_layout_test` 通过 |
 
 Phase 1 验收：
-- 未装 `split_inference` 时请求 `dev.asl.inference=true` 抛出 `FeatureNotInstalledException`；所有容器均保持原生 `tmpfs` `/dev/shm` 不变（未带标签容器不启 `shm_lookup.sock`）；`--network container:<id>` 子容器被 `errdefs.ErrNotImplemented` 拒绝。
+- 未装 `split_inference` 时请求 `dev.asl.inference=true` 抛出 `FeatureNotInstalledException`；所有容器均保持原生 `tmpfs` `/dev/shm` 不变（未带标签容器不拨号 `dbus.sock`）；`--network container:<id>` 子容器被 `errdefs.ErrNotImplemented` 拒绝。
 - **模拟器（`split_inference`）**：原版 `tritonclient.grpc` 经 `unix:///mnt/asl/run/inference/grpc.sock` 在 `BACKEND_CPU`（XNNPACK）上跑通 `raw` 与 `/dev/shm`（含前导 `/` 键），MobileNetV2 FP32/INT8 精度误差 ≤ 1e-5。
 - **隔离与抗崩溃**：双容器 A/B 并发使用**同名模型与同名 shm key** 互不串扰或覆盖；`../` 与符号链接逃逸被 `INVALID_ARGUMENT` 拒绝；容器在注册 shm 后执行 `ftruncate(0)` 返回 `EPERM`、在加载模型后执行 `ftruncate(0)` 不影响宿主，**均绝不触发 `SIGBUS` 打崩单例 `InferenceRole`**。
-- **麒麟 980 真机（Release 分包 APK）**：命中 `BACKEND_NNAPI`，FP32 最大绝对误差 ≤ 1e-3、INT8 top-1 一致；连续 500 轮“加载 → 推理 10 次 → 卸载”FD 净增长为 0、PSS 回到基线 ±5%；空闲 30 s 释放 `OrtEnv` 且 listener 存活；`docker stop && docker start` 保留模型仓；`docker rm` 后 `<hex16>`（含 `s/grpc.sock` 与 `shm_lookup.sock`）和 `models/<hex16>` 清理干净。
+- **麒麟 980 真机（Release 分包 APK）**：命中 `BACKEND_NNAPI`，FP32 最大绝对误差 ≤ 1e-3、INT8 top-1 一致；连续 500 轮“加载 → 推理 10 次 → 卸载”FD 净增长为 0、PSS 回到基线 ±5%；空闲 30 s 释放 `OrtEnv` 且 listener 存活；`docker stop && docker start` 保留模型仓；`docker rm` 后 `<hex16>`（含 `s/grpc.sock` 与 `dbus.sock`）和 `models/<hex16>` 清理干净。
 - 实测验证同容器 Python `multiprocessing` / `shm_unlink` 在原生 `tmpfs` `/dev/shm` 下正常工作。
 
 ### 5.2 Phase 1.5（按实测触发）
