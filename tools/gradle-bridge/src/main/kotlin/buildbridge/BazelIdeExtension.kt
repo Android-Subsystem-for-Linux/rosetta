@@ -9,7 +9,7 @@ open class BazelIdeExtension(private val onConfigured: Action<BazelIdeExtension>
     var appPackage: String = "app"
     var applicationId: String = ""
     var testInstrumentationRunner: String = "androidx.test.runner.AndroidJUnitRunner"
-    var ideTargets: List<String> = emptyList()
+    var ideTargetScopes: List<String> = listOf("//...")
     var apkTargets: Map<String, String> = emptyMap()
     var bundleTargets: Map<String, String> = emptyMap()
 

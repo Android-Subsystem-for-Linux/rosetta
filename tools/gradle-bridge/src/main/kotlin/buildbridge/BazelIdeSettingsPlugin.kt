@@ -47,7 +47,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         registerMavenRepositories(settings, syncModel.mavenRepos)
 
         settings.gradle.beforeProject {
-            val buildSubDir = if (path == ":") "root" else path.trimStart(':').replace(':', '/')
+            val buildSubDir = if (path == ":") "root" else path.trimStart(':').replace(':', '.')
             layout.buildDirectory.set(File(workspaceDir, ".ide/build/$buildSubDir"))
 
             if (path == ":") {

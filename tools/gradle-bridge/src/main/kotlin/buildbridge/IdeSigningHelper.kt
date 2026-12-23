@@ -179,14 +179,14 @@ internal object IdeSigningHelper {
         extension: String,
         logger: Logger,
     ): Path {
-        val execRootStr = BazelIdeSync.runCapture(
+        val execRootStr = BazelExec.runCapture(
             workspaceDir,
             env,
             listOf(bazel, "info", "execution_root"),
         ).trim()
         val execRoot = Path.of(execRootStr)
         logger.lifecycle("Building artifact via Bazel: $bazel build $target")
-        val files = BazelIdeSync.runBazelBuildWithBep(
+        val files = BazelExec.runBazelBuildWithBep(
             workspaceDir = workspaceDir,
             env = env,
             bazelExe = bazel,

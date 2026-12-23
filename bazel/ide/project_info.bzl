@@ -10,7 +10,9 @@ _IdeProjectInfo = provider(
         "maven_coords": "depset[str] of transitive Maven coordinates discovered from external deps.",
         "maven_repos": "depset[str] of transitive Maven repository URLs discovered from external deps.",
         "maven_jar_coords": "depset[str] of 'jar_path=maven_coord' mappings for external Maven deps.",
+        "prebuilt_jars": "depset[str] of compile JAR paths from prebuilt or external-source targets.",
         "is_maven_import": "bool indicating this target is exported via Maven coordinates rather than a workspace module.",
+        "is_prebuilt": "bool indicating this target supplies prebuilt or external-source JARs rather than workspace sources.",
     },
 )
 
@@ -82,7 +84,9 @@ def _collect_external_maven_info(target, ctx):
             maven_coords = depset(own_coords, transitive = ext_coords),
             maven_repos = depset(own_repos, transitive = ext_repos),
             maven_jar_coords = depset(own_jar_coords, transitive = ext_jar_coords),
+            prebuilt_jars = depset(),
             is_maven_import = True,
+            is_prebuilt = False,
         ),
     ]
 
@@ -95,6 +99,7 @@ def _ide_project_info_aspect_impl(target, ctx):
     child_maven_coords = []
     child_maven_repos = []
     child_maven_jar_coords = []
+    child_prebuilt_jars = []
     direct_workspace_deps = []
     for attr_name in ("deps", "exports", "associates", "transform_deps"):
         if hasattr(ctx.rule.attr, attr_name):
@@ -102,20 +107,24 @@ def _ide_project_info_aspect_impl(target, ctx):
             items = val if type(val) == "list" else ([val] if val else [])
             for dep in items:
                 is_maven = False
+                is_prebuilt_dep = False
                 if _IdeProjectInfo in dep:
                     info = dep[_IdeProjectInfo]
                     is_maven = info.is_maven_import
+                    is_prebuilt_dep = info.is_prebuilt
                     child_infos.append(info.infos)
                     child_artifacts.append(info.artifacts)
                     child_maven_coords.append(info.maven_coords)
                     child_maven_repos.append(info.maven_repos)
                     child_maven_jar_coords.append(info.maven_jar_coords)
-                if dep.label.repo_name == "" and not is_maven:
+                    child_prebuilt_jars.append(info.prebuilt_jars)
+                if dep.label.repo_name == "" and not is_maven and not is_prebuilt_dep:
                     direct_workspace_deps.append(str(dep.label))
 
     all_maven_coords = depset(transitive = child_maven_coords)
     all_maven_repos = depset(transitive = child_maven_repos)
     all_maven_jar_coords = depset(transitive = child_maven_jar_coords)
+    all_prebuilt_jars = depset(transitive = child_prebuilt_jars)
 
     if JavaInfo not in target:
         return [
@@ -125,7 +134,9 @@ def _ide_project_info_aspect_impl(target, ctx):
                 maven_coords = all_maven_coords,
                 maven_repos = all_maven_repos,
                 maven_jar_coords = all_maven_jar_coords,
+                prebuilt_jars = all_prebuilt_jars,
                 is_maven_import = False,
+                is_prebuilt = False,
             ),
             OutputGroupInfo(
                 ide_info = depset(transitive = child_infos),
@@ -141,7 +152,11 @@ def _ide_project_info_aspect_impl(target, ctx):
                 for f in t.files.to_list():
                     if f.path.endswith(".srcjar"):
                         srcjar_files.append(f)
-                    elif f.is_source and (f.path.endswith(".kt") or f.path.endswith(".java")):
+                    elif (
+                        f.is_source and
+                        not f.short_path.startswith("../") and
+                        (f.path.endswith(".kt") or f.path.endswith(".java"))
+                    ):
                         src_files.append(f.short_path)
 
     manifest_path = ""
@@ -182,6 +197,38 @@ def _ide_project_info_aspect_impl(target, ctx):
     transitive_jars = sorted({f.path: True for f in local_jar_files}.keys())
 
     kind = ctx.rule.kind
+    is_workspace_module_target = (
+        bool(src_files) or
+        bool(srcjar_files) or
+        bool(res_dirs) or
+        bool(gen_res_dirs) or
+        bool(manifest_path) or
+        kind in ("android_library", "hilt_transform", "hilt_feature_bridge")
+    )
+    if not is_workspace_module_target:
+        own_prebuilt = [
+            f.path
+            for f in depset(transitive = [java_info.compile_jars, java_info.full_compile_jars]).to_list()
+            if f.path not in maven_jar_coord_map
+        ]
+        prebuilt_artifacts = depset(local_jar_files, transitive = child_artifacts)
+        return [
+            _IdeProjectInfo(
+                infos = depset(transitive = child_infos),
+                artifacts = prebuilt_artifacts,
+                maven_coords = all_maven_coords,
+                maven_repos = all_maven_repos,
+                maven_jar_coords = all_maven_jar_coords,
+                prebuilt_jars = depset(own_prebuilt, transitive = child_prebuilt_jars),
+                is_maven_import = False,
+                is_prebuilt = True,
+            ),
+            OutputGroupInfo(
+                ide_info = depset(transitive = child_infos),
+                ide_artifacts = prebuilt_artifacts,
+            ),
+        ]
+
     is_android = kind in ("android_library", "android_binary", "kt_android_library") or bool(custom_package)
     is_testonly = bool(getattr(ctx.rule.attr, "testonly", False)) or kind.endswith("_test")
 
@@ -202,6 +249,7 @@ def _ide_project_info_aspect_impl(target, ctx):
         "res_dirs": res_dirs,
         "gen_res_dirs": gen_res_dirs,
         "compile_jars": transitive_jars,
+        "prebuilt_jars": sorted(all_prebuilt_jars.to_list()),
         "maven_coords": sorted(all_maven_coords.to_list()),
         "maven_repos": sorted(all_maven_repos.to_list()),
         "maven_jar_coords": maven_jar_coord_map,
@@ -223,7 +271,9 @@ def _ide_project_info_aspect_impl(target, ctx):
             maven_coords = all_maven_coords,
             maven_repos = all_maven_repos,
             maven_jar_coords = all_maven_jar_coords,
+            prebuilt_jars = all_prebuilt_jars,
             is_maven_import = False,
+            is_prebuilt = False,
         ),
         OutputGroupInfo(
             ide_info = all_infos,
