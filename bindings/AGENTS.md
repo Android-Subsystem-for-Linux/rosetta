@@ -1,6 +1,6 @@
 # bindings 模块约定
 
-本文件覆盖 `bindings/` 下的全部外部第三方原生库封装与 Prefab 桥接（`adrenotools`、`bluez/{cpp,rust}`、`game-activity`、`libtpms`、`libyuv`、`mimalloc`、`oboe`、`onnxruntime`、`pulseaudio`、`zstd`），与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。构建与第三方来源规则见 [docs/development/third-party.md](../docs/development/third-party.md)。
+本文件覆盖 `bindings/` 下的全部外部第三方原生库封装与 Prefab 桥接（`adrenotools`、`bluez/{cpp,rust}`、`game-activity`、`libtpms`、`libyuv`、`mimalloc`、`oboe`、`onnxruntime`、`pulseaudio`、`qnn`、`zstd`），与[仓库约定](../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。构建与第三方来源规则见 [docs/development/third-party.md](../docs/development/third-party.md)。
 
 ## 职责与严格依赖边界
 
@@ -11,6 +11,7 @@
 ## FFI、ELF 与许可证门禁
 
 - **禁止手写 C FFI**：全部外部 C/C++ 接口必须经 `bindgen` 或 `cxx.rs` 生成，纳入 `//bazel/lint:no_handwritten_c_ffi` 门禁（仅极简全局分配器桥接 `bindings/mimalloc/src/lib.rs` 经显式 `--allow-file` 豁免）。
-- **Android ELF 审计**：每个产出给 Android APK 的 `.so`（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`、`liblinkernsbypass.so`、`libbluez_shared.so`、`libcrypto.so`、`libtpms.so`、`libyuv.so`、`libmimalloc.so`、`liboboe.so`、`libonnxruntime.so`、`libpulse*.so`/`libsndfile.so`/`libspeexdsp.so`/`libprotocol-native.so`、`libzstd.so`）都必须经 `android_elf_audit` 校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或声明的同包库范围内。
+- **Android ELF 审计**：每个产出给 Android APK 的 `.so`（`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`、`liblinkernsbypass.so`、`libbluez_shared.so`、`libcrypto.so`、`libtpms.so`、`libyuv.so`、`libmimalloc.so`、`liboboe.so`、`libonnxruntime.so`、`libonnxruntime_providers_qnn.so`/`libQnn*.so`、`libpulse*.so`/`libsndfile.so`/`libspeexdsp.so`/`libprotocol-native.so`、`libzstd.so`）都必须经 `android_elf_audit` 校验全部 `PT_LOAD` 段满足 16 KB 页对齐（`p_align >= 0x4000`）且动态导入符号全部落在 Android API 29 stub 或声明的同包库范围内。`bindings/qnn/` 仅用于可选厂商分包 `split_inference_qnn`（`include_in_monolithic = False`），通过通用 `//bazel/rules:vendor_stub.bzl` 生成最小 `libcdsprpc.so` 审计桩（仅含 18 个实际导入的 FastRPC/dspqueue 符号，绝不打包进 APK），并通过 `//bazel/rules:zstd_tar.bzl` 将 7 个 Hexagon ELF32 Skel 以 `-19 --long=25` 打包为 `skel.tar.zst`（16.90 MiB，`ZIP_STORED`）。
+- **Zstd 绑定（`bindings/zstd/`）**：同时封装单帧/字典 API（`FrameCompressor`/`FrameDecompressor`，供 `SHC3` 与 `SeekableZstdReader` 使用）及标准流式解压（`StreamDecompressor`/`StreamReader<R>`，支持 `ZSTD_d_windowLogMax` 窗口上限控制，供 `ZstdTarExtractor` 解包 `--long` 固实 `.tar.zst` 归档）。
 - **许可证合规**：`bindings/bluez/` 仅从上游 `@bluez`（5.88）编译 7 份 `LGPL-2.1-or-later` `src/shared/*` 源码与自研 `bindings/bluez/cpp/` epoll/timerfd 反应堆，严禁引入任何 BlueZ GPL-2.0+ 源码或头文件（由 `//bindings/bluez:bluez_license_audit_test` 门禁守护），APK 同步打包 `@bluez//:COPYING.LIB` 至 `assets/licenses/bluetooth/BlueZ-LGPL-2.1.txt`。
 - **单语言与多语言布局**：仅有 Rust 绑定加 1–2 个薄 `cxx`/`bindgen` 胶水文件时直接放在 `bindings/<lib>/src/`（不套多余 `rust/`）；包含独立 C/C++ 库实现时按语言拆分为 `bindings/<lib>/{cpp,rust}/`（如 `bindings/bluez/{cpp,rust}/`）。

@@ -169,9 +169,9 @@ flowchart TB
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK / Split `lib/arm64-v8a/` 原生库清单（30 个仓库构建 + 2 个 CameraX AAR = 32 个）
+### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通分包共 48 个）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME` 与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 7 Split APK / 单包 APK / 8 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB EROFS（`base` 仅含 `core.erofs` 且禁含 `host/`，`features/{audio,codec,display}.erofs` 与 `host/devtools` 归属对应 Split）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、`RoleFactory`/`RuntimePermission`/`ContainerDriver`/`ActivityOverride`/`FeatureHiltContributor`/`DashboardServiceContributor`/`MainStageContributor` SPI、聚合 FGS 清单与 `baseline.prof{,m}`：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 9 Split APK / 单包 APK / 10 模块 AAB 的 16 KB `zipalign`、v3 签名、4 张 16 KiB Seekable EROFS 与 `skel.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
@@ -182,6 +182,8 @@ flowchart TB
 | **`split_camera`**（摄像头） | 1 + 2 | 仓库构建：`libasl.camera.so`；CameraX 1.7.0 AAR 保留：`libimage_processing_util_jni.so`、`libsurface_util_jni.so` |
 | **`split_bluetooth`**（虚拟蓝牙） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
+| **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
+| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）与 `libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0），另含 16.90 MiB `assets/inference/qnn/skel.tar.zst` |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 
 debuggable 会影响 Android 运行时和 Employee 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
