@@ -1,0 +1,32 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+rust_binary(
+    name = "zstd-seekable",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "//bindings/zstd:asl_zstd",
+    ],
+)
+
+rust_test(
+    name = "zstd_seekable_test",
+    crate = ":zstd-seekable",
+)
+
+rust_clippy_test(
+    name = "clippy_test",
+    targets = [
+        ":zstd-seekable",
+        ":zstd_seekable_test",
+    ],
+)

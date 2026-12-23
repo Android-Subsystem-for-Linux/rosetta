@@ -17,13 +17,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Verifies [AssetFileProvider] path validation, shared inode caching, and persistent fallback. */
+/** Verifies [AssetFileProvider] seekable-zstd delivery, shared inode caching, and fallback. */
 class AssetFileProviderTest {
     @Test
     fun crossProcessOpenSharesMappableErofsInode() {
@@ -34,7 +35,12 @@ class AssetFileProviderTest {
                 val secondStat = Os.fstat(second.fileDescriptor)
                 assertEquals(firstStat.st_dev, secondStat.st_dev)
                 assertEquals(firstStat.st_ino, secondStat.st_ino)
+                assertEquals(firstStat.st_size, secondStat.st_size)
                 verifyMappableErofs(first)
+                assertArrayEquals(
+                    readSpan(first, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN),
+                    readSpan(second, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN),
+                )
             }
         }
     }
@@ -43,6 +49,10 @@ class AssetFileProviderTest {
     fun fallbackCacheReusesValidCopyPrunesStaleAndRebuildsCorrupted() =
         runBlocking(Dispatchers.IO) {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val (expectedSize, expectedBoundary) = AssetFileProvider.open(app, IMAGE_NAME).use {
+                Os.fstat(it.fileDescriptor).st_size to
+                    readSpan(it, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN)
+            }
             val cacheDir = TestFixtures.tempDir(app.cacheDir, "asset-fallback")
             val fallbackContext = FallbackContext(app, cacheDir)
             val uri = AssetFileProvider.uri(app, IMAGE_NAME)
@@ -55,9 +65,14 @@ class AssetFileProviderTest {
                 val firstStat = withProvider(fallbackContext) { provider ->
                     provider.openFile(uri, "r").use { file ->
                         verifyMappableErofs(file)
+                        assertArrayEquals(
+                            expectedBoundary,
+                            readSpan(file, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN),
+                        )
                         Os.fstat(file.fileDescriptor)
                     }
                 }
+                assertEquals(expectedSize, firstStat.st_size)
                 assertFalse("Stale cache directory must be pruned", staleDir.exists())
                 val cachedFile =
                     stagingRoot.walk().single { it.isFile && it.name.endsWith(".asset") }
@@ -141,13 +156,25 @@ class AssetFileProviderTest {
         )
         Os.munmap(address, page)
 
-        val header = ByteArray(4)
+        val header = ByteArray(16)
         assertEquals(
             header.size,
             Os.pread(file.fileDescriptor, header, 0, header.size, EROFS_SUPERBLOCK_OFFSET),
         )
-        val magic = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).int
+        val magic = ByteBuffer.wrap(header, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
         assertEquals(EROFS_MAGIC_V1, magic)
+        assertEquals(EROFS_BLKSZBITS_16K, header[12].toInt() and 0xFF)
+    }
+
+    private fun readSpan(file: ParcelFileDescriptor, offset: Long, length: Int): ByteArray {
+        val out = ByteArray(length)
+        var done = 0
+        while (done < length) {
+            val n = Os.pread(file.fileDescriptor, out, done, length - done, offset + done)
+            assertTrue("Unexpected EOF reading offset=${offset + done}", n > 0)
+            done += n
+        }
+        return out
     }
 
     private class FallbackContext(base: Context, private val isolatedCacheDir: File) :
@@ -164,5 +191,8 @@ class AssetFileProviderTest {
         const val IMAGE_NAME = "core.erofs"
         const val EROFS_SUPERBLOCK_OFFSET = 1024L
         const val EROFS_MAGIC_V1 = 0xe0f5e1e2.toInt()
+        const val EROFS_BLKSZBITS_16K = 14
+        const val FRAME_BOUNDARY_OFFSET = 131_072L - 64L
+        const val FRAME_BOUNDARY_LEN = 128
     }
 }

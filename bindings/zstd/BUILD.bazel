@@ -99,9 +99,15 @@ cargo_build_script(
     ],
 )
 
+_LIB_SRCS = [
+    "src/frame.rs",
+    "src/lib.rs",
+    "src/seekable.rs",
+]
+
 rust_library(
     name = "asl_zstd",
-    srcs = ["src/lib.rs"],
+    srcs = _LIB_SRCS,
     crate_name = "asl_zstd",
     edition = "2024",
     link_deps = ["@zstd//:zstd"],
@@ -113,7 +119,7 @@ rust_library(
 
 rust_library(
     name = "asl_zstd_dict",
-    srcs = ["src/lib.rs"],
+    srcs = _LIB_SRCS,
     crate_features = ["dict-builder"],
     crate_name = "asl_zstd",
     edition = "2024",
@@ -127,6 +133,10 @@ rust_library(
 rust_test(
     name = "zstd_unit_test",
     crate = ":asl_zstd",
+    data = ["@zstd//:zstd_cli"],
+    env = {
+        "ZSTD_CLI": "$(rootpath @zstd//:zstd_cli)",
+    },
 )
 
 rust_test(

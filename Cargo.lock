@@ -354,6 +354,7 @@ name = "asl-foundation-jvm"
 version = "0.1.0"
 dependencies = [
  "asl-foundation",
+ "asl-zstd",
  "libc",
  "prost",
  "rust-build-support",
@@ -3219,4 +3220,11 @@ checksum = "48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23"
 dependencies = [
  "futures-core",
  "futures-io",
+]
+
+[[package]]
+name = "zstd-seekable"
+version = "0.1.0"
+dependencies = [
+ "asl-zstd",
 ]

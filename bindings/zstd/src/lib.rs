@@ -1,5 +1,11 @@
-//! 薄安全封装 `libzstd` 1.5.7：只暴露字典单块压缩/解压（无魔数帧、无帧内校验、线程局部复用上下文）。
+//! 薄安全封装 `libzstd` 1.5.7：提供字典单块压缩/解压（无魔数帧、线程局部复用上下文）、
+//! 标准独立帧压缩/解压上下文，以及官方 Zstd Seekable Format 索引表编解码。
 //! 底层 C 符号全部由 `build.rs` 经 `bindgen` 从 `zstd.h` 生成，无手写 `extern "C"`。
+
+mod frame;
+pub mod seekable;
+
+pub use frame::{FrameCompressor, FrameDecompressor};
 
 use std::{
     cell::RefCell,

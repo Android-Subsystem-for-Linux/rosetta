@@ -38,6 +38,7 @@ members = [
     "tools/rust-build-support",
     "tools/uniffi-bindgen",
     "tools/xta64-bindings",
+    "tools/zstd-seekable",
 ]
 resolver = "3"
 

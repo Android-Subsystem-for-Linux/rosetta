@@ -29,6 +29,7 @@ _LINUX_OR_ANDROID = select({
 
 _COMMON_DEPS = [
     ":asl_foundation_jvm_build_script",
+    "//bindings/zstd:asl_zstd",
     "//framework/foundation/rust/core:asl_foundation",
     "@crates//:libc",
     "@crates//:prost",
@@ -72,6 +73,7 @@ rust_shared_library(
         "-Clink-arg=-Wl,-soname,libasl.foundation.jvm.so",
     ] + select({
         "@platforms//os:android": ["-Clink-arg=-Wl,-z,defs"],
+        "@platforms//os:linux": ["-Clink-arg=-Wl,-rpath,$$ORIGIN"],
         "//conditions:default": [],
     }),
     target_compatible_with = _LINUX_OR_ANDROID,
@@ -82,6 +84,9 @@ android_elf_audit(
     name = "libasl_foundation_jvm_so",
     out = "libasl.foundation.jvm.so",
     elf = ":asl_foundation_jvm",
+    extra_providers = [
+        "//bindings/zstd:libzstd_so",
+    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -89,6 +94,14 @@ copy_file(
     name = "asl_foundation_jvm_host_so",
     src = ":asl_foundation_jvm",
     out = "host/libasl.foundation.jvm.so",
+    allow_symlink = True,
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+copy_file(
+    name = "asl_foundation_jvm_host_zstd_so",
+    src = "@zstd//:libzstd.so",
+    out = "host/libzstd.so",
     allow_symlink = True,
     target_compatible_with = ["@platforms//os:linux"],
 )

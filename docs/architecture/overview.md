@@ -33,7 +33,7 @@ flowchart TB
 | 分类 | 角色 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
 | **控制面（`:boss`）** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、组件压力与插件化动态 FGS 租约；不认识容器、业务资产或通用服务发现 |
-| **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 按名缓存单 FD 的多 EROFS（`core.erofs` + `features/*.erofs`）只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
+| **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 透明解压 APK 内 Seekable Zstd EROFS 资产（`core.erofs.zst` + `features/*.erofs.zst`）并按逻辑名缓存单 FD 只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
 | **调试入口（可选）** | `DevToolsProvider` | `split_devtools` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 宿主 CLI Fat APE（`assets/host/devtools`）下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话入口，经公开 `Boss` Binder RPC 协作 |
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻，`retainSelf=true`） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥；为每个容器 task 派生 `sentry` 子进程，见[容器引擎](../subsystems/engine/overview.md) |
 | **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs`；经 `ContainerDriverRegistry` SPI 按需编排 7 类可选扩展 |
@@ -110,7 +110,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协�
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
 | Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定、级联回收与插件化动态 FGS 租约；生产 Kotlin 代码统一收口至 `QueuedWork` 与 `Dispatchers.IO`（Detekt `ForbiddenImport` 门禁） |
 | gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 协作，协议单源定义于 `contracts/abi/go/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
-| 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象（`OpenImageFD(name)`）拆分为 4 张 16 KiB EROFS 镜像（`core.erofs` + `features/{display,codec,audio}.erofs`），在 `/mnt/asl/` `0555` `tmpfs` 骨架上经上游 `fsimpl/erofs` 按能力只读懒挂载并封口，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
+| 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象（`OpenImageFD(name)`）拆分为 4 张 16 KiB EROFS 镜像（APK 内以 Seekable Zstd `ZIP_STORED` 存为 `core.erofs.zst` + `features/{display,codec,audio}.erofs.zst`，由 `AssetFileProvider` 透明解压交付），在 `/mnt/asl/` `0555` `tmpfs` 骨架上经上游 `fsimpl/erofs` 按能力只读懒挂载并封口，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全与隐私 | 所有 Employee 共用应用 UID，仅对执行线程安装轻量 seccomp；摄像头、麦克风与蓝牙按权限/FGS 租约门禁管理，静态密钥经 AndroidKeyStore 保护，见[安全模型](security.md) |
 | 升级 | 卸载重装、从空数据部署，不提供跨版本数据迁移与向后兼容层 |
 

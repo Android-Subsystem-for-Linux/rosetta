@@ -22,8 +22,8 @@ fn main() {
             "ZSTD_(CCtx|DCtx|CDict|DDict|cParameter|dParameter|format_e|ResetDirective)",
         )
         .allowlist_var(
-            "ZSTD_(c_contentSizeFlag|c_checksumFlag|c_dictIDFlag|f_zstd1_magicless\
-            |reset_session_only|PARAM_C_FORMAT|PARAM_D_FORMAT)",
+            "ZSTD_(c_compressionLevel|c_contentSizeFlag|c_checksumFlag|c_dictIDFlag\
+            |f_zstd1_magicless|reset_session_only|PARAM_C_FORMAT|PARAM_D_FORMAT)",
         );
     rust_build_support::write_bindings(builder, "zstd_sys.rs", "zstd");
 
@@ -33,5 +33,7 @@ fn main() {
             .header_contents("zdict_wrapper.h", "#include \"zdict.h\"\n")
             .allowlist_function("ZDICT_(trainFromBuffer|isError|getErrorName)");
         rust_build_support::write_bindings(dict_builder, "zdict_sys.rs", "zdict");
+    } else {
+        println!("cargo:rustc-link-lib=dylib=zstd");
     }
 }

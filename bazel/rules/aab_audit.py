@@ -17,6 +17,7 @@ from bazel.rules.apk_audit import (
     check_elf_16k,
     check_erofs_16k,
     check_forbidden_asset_prefixes,
+    check_zstd_seekable,
     collect_expected_dir_assets,
     zip_entry_data_offset,
 )
@@ -162,6 +163,12 @@ def _verify_bundletool_build_apks(
                         if info.compress_type != zipfile.ZIP_STORED:
                             sys.exit(f"{apk_name}:{name}: EROFS asset must be ZIP_STORED")
                         check_erofs_16k(apk_zf, name)
+                    elif name.startswith("assets/") and name.endswith(".zst"):
+                        if info.compress_type != zipfile.ZIP_STORED:
+                            sys.exit(f"{apk_name}:{name}: seekable zstd asset must be ZIP_STORED")
+                        check_zstd_seekable(
+                            apk_zf, name, expect_erofs_16k=name.endswith(".erofs.zst")
+                        )
                     if name in all_expected_stored:
                         seen_stored.add(name)
                         if info.compress_type != zipfile.ZIP_STORED:
@@ -260,6 +267,10 @@ def audit_aab(
                 k for k in infos if k.startswith(f"{mod}/assets/") and k.endswith(".erofs")
             ):
                 check_erofs_16k(zf, erofs)
+            for zst in sorted(
+                k for k in infos if k.startswith(f"{mod}/assets/") and k.endswith(".zst")
+            ):
+                check_zstd_seekable(zf, zst, expect_erofs_16k=zst.endswith(".erofs.zst"))
 
             check_forbidden_asset_prefixes(infos, f"{mod}/assets/", args.forbidden_asset_prefix)
 

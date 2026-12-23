@@ -26,7 +26,7 @@ flowchart TB
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
     Root --> Loader["容器 /mnt/asl（0555 tmpfs 骨架，装配后封口只读）"]
-    Src["多 EROFS 镜像<br/>assets/core.erofs + features/{display,codec,audio}.erofs"] -->|"核心预挂 + 特征按能力懒挂至 /mnt/asl/opt/*"| Loader
+    Src["多 EROFS 镜像<br/>assets/core.erofs.zst + features/{display,codec,audio}.erofs.zst"] -->|"AssetFileProvider 透明解压 + 核心预挂/特征懒挂至 /mnt/asl/opt/*"| Loader
 ```
 
 空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。

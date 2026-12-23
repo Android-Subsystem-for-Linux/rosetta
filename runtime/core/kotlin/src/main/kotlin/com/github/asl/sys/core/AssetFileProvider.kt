@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.Binder
-import android.os.FileUtils
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.ProxyFileDescriptorCallback
@@ -16,13 +15,13 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.util.AtomicFile
+import com.github.asl.foundation.io.SeekableZstdReader
 import com.github.asl.foundation.io.openProxyFd
 import com.github.asl.foundation.os.BaseContentProvider
 import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -30,9 +29,10 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Serves canonical APK assets as shared offset-0 mappable FDs (AppFuse proxy first, persistent
- * APK-fingerprinted cache fallback via [AtomicFile]) from `:boss` so every Sentry/executor shares
- * one kernel inode and page cache while keeping `framework/process` purely about scheduling.
+ * Serves seekable-zstd-compressed APK assets (`<name>.zst`) as shared offset-0 mappable FDs of the
+ * decompressed image (AppFuse proxy first, persistent APK-fingerprinted decompressed cache fallback
+ * via [AtomicFile]) from `:boss` so every Sentry/executor shares one kernel inode and page cache
+ * while keeping `framework/process` purely about scheduling.
  */
 class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件") {
     private val opened = ConcurrentHashMap<String, CompletableFuture<ParcelFileDescriptor>>()
@@ -179,30 +179,41 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
     }
 
     private fun stage(name: String): ParcelFileDescriptor {
-        val (ctx, expectedLength) = openAssetFd(name).let { (resolvedCtx, fd) ->
-            resolvedCtx to fd.use { it.length }
-        }
-        val root = File(appContext.cacheDir, STAGING)
-        val apkTag = apkFingerprint(ctx)
-        val directory = File(root, apkTag)
-        if (!directory.mkdirs() && !directory.isDirectory) {
-            throw ErrnoException("mkdirs $directory", OsConstants.EIO)
-        }
-        val target = File(directory, "${sha256Hex(name)}.asset")
-        if (!target.isFile || target.length() != expectedLength) {
-            val atomic = AtomicFile(target)
-            val output = atomic.startWrite()
-            var finished = false
-            try {
-                openAssetStream(ctx, name).use { input -> FileUtils.copy(input, output) }
-                atomic.finishWrite(output)
-                finished = true
-            } finally {
-                if (!finished) atomic.failWrite(output)
+        val (ctx, reader) = openSeekableReader(name)
+        reader.use { zstd ->
+            val expectedLength = zstd.uncompressedSize
+            val root = File(appContext.cacheDir, STAGING)
+            val apkTag = apkFingerprint(ctx)
+            val directory = File(root, apkTag)
+            if (!directory.mkdirs() && !directory.isDirectory) {
+                throw ErrnoException("mkdirs $directory", OsConstants.EIO)
             }
+            val target = File(directory, "${sha256Hex(name)}.asset")
+            if (!target.isFile || target.length() != expectedLength) {
+                val atomic = AtomicFile(target)
+                val output = atomic.startWrite()
+                var finished = false
+                try {
+                    val written = ParcelFileDescriptor.dup(output.fd).use { dst ->
+                        zstd.decompressTo(dst)
+                    }
+                    if (written != expectedLength) {
+                        throw ErrnoException(
+                            "decompress $name wrote $written bytes, expected $expectedLength",
+                            OsConstants.EIO,
+                        )
+                    }
+                    atomic.finishWrite(output)
+                    finished = true
+                } catch (error: SeekableZstdReader.IoException) {
+                    throw ErrnoException("decompress $name", error.errno, error)
+                } finally {
+                    if (!finished) atomic.failWrite(output)
+                }
+            }
+            pruneStaleStaging(root, keep = apkTag)
+            return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
         }
-        pruneStaleStaging(root, keep = apkTag)
-        return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     private fun apkFingerprint(ctx: Context): String {
@@ -239,19 +250,15 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
     }
 
     private fun openProxy(name: String): ParcelFileDescriptor {
-        val (ctx, asset) = try {
-            openAssetFd(name)
-        } catch (error: FileNotFoundException) {
-            throw ErrnoException("openFd $name", OsConstants.ENOENT, error)
-        }
+        val (ctx, reader) = openSeekableReader(name)
         try {
             return openProxyFd(
                 ctx,
                 ParcelFileDescriptor.MODE_READ_ONLY,
-                AssetCallback(asset),
+                AssetCallback(reader),
             )
         } catch (error: IOException) {
-            asset.close()
+            reader.close()
             // StorageManager reports an unavailable AppFuse bridge as a plain IOException.
             val errno = when (val cause = error.cause) {
                 is ErrnoException -> cause.errno
@@ -260,7 +267,7 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
             }
             throw ErrnoException("openProxyFileDescriptor $name", errno, error)
         } catch (error: RuntimeException) {
-            asset.close()
+            reader.close()
             throw when (error) {
                 is SecurityException -> ErrnoException(
                     "openProxyFileDescriptor $name",
@@ -279,6 +286,23 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
         }
     }
 
+    private fun openSeekableReader(name: String): Pair<Context, SeekableZstdReader> {
+        val archiveName = archiveAssetName(name)
+        val (ctx, asset) = try {
+            openAssetFd(archiveName)
+        } catch (error: FileNotFoundException) {
+            throw ErrnoException("openFd $archiveName", OsConstants.ENOENT, error)
+        }
+        val reader = asset.use { afd ->
+            try {
+                SeekableZstdReader.open(afd.parcelFileDescriptor, afd.startOffset, afd.length)
+            } catch (error: SeekableZstdReader.IoException) {
+                throw ErrnoException("open seekable $archiveName", error.errno, error)
+            }
+        }
+        return ctx to reader
+    }
+
     private fun openAssetFd(name: String): Pair<Context, AssetFileDescriptor> {
         val current = assetContext
         return try {
@@ -287,13 +311,6 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
             val refreshed = refreshAssetContext() ?: throw error
             refreshed to refreshed.assets.openFd(name)
         }
-    }
-
-    private fun openAssetStream(ctx: Context, name: String): InputStream = try {
-        ctx.assets.open(name)
-    } catch (error: FileNotFoundException) {
-        val refreshed = refreshAssetContext() ?: throw error
-        refreshed.assets.open(name)
     }
 
     private fun refreshAssetContext(): Context? {
@@ -320,40 +337,32 @@ class AssetFileProvider : BaseContentProvider("仅支持只读打开资产文件
         }
     }
 
-    private class AssetCallback(private val asset: AssetFileDescriptor) :
+    private class AssetCallback(private val reader: SeekableZstdReader) :
         ProxyFileDescriptorCallback() {
-        override fun onGetSize() = asset.length
+        override fun onGetSize(): Long = reader.uncompressedSize
 
-        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-            val count = minOf(size.toLong(), (asset.length - offset).coerceAtLeast(0)).toInt()
-            var done = 0
-            while (done < count) {
-                val n = Os.pread(
-                    asset.fileDescriptor,
-                    data,
-                    done,
-                    count - done,
-                    asset.startOffset + offset + done,
-                )
-                if (n == 0) throw ErrnoException("pread asset", OsConstants.EIO)
-                done += n
-            }
-            return done
+        override fun onRead(offset: Long, size: Int, data: ByteArray): Int = try {
+            reader.readAt(offset, data, size)
+        } catch (error: SeekableZstdReader.IoException) {
+            throw ErrnoException(
+                "pread seekable asset offset=$offset size=$size",
+                error.errno,
+                error,
+            )
         }
 
         override fun onRelease() {
-            try {
-                asset.close()
-            } catch (error: IOException) {
-                Log.w(TAG, "Closing asset descriptor", error)
-            }
+            reader.close()
         }
     }
 
     companion object {
         private const val TAG = "AssetFileProvider"
         private const val STAGING = "asset-fd"
+        private const val ARCHIVE_SUFFIX = ".zst"
         private const val FINGERPRINT_HEX_LEN = 32
+
+        private fun archiveAssetName(name: String): String = "$name$ARCHIVE_SUFFIX"
 
         fun authority(context: Context): String = "${context.packageName}.assets"
 

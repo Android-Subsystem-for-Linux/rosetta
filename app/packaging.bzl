@@ -12,9 +12,9 @@ BASE_NATIVE_LIBS = {
 }
 
 BASE_STORED_ASSET_FILES = {
+    "//app:core_erofs_zst": "core.erofs.zst",
     "//app/arcane:ui_image_json": "ui-image.json",
     "//app/arcane:ui_image_tar": "ui-image.tar",
-    "//guest:core_erofs": "core.erofs",
 }
 
 BASE_COMPRESSED_ASSET_FILES = {
@@ -49,7 +49,7 @@ FEATURE_SPLITS = [
             "//runtime/display/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
         },
         "stored_asset_files": {
-            "//guest/graphics:display_erofs": "features/display.erofs",
+            "//app:display_erofs_zst": "features/display.erofs.zst",
         },
         "compressed_asset_files": {
             "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
@@ -80,7 +80,7 @@ FEATURE_SPLITS = [
             "//runtime/audio/rust:libasl_audio_so": "arm64-v8a/libasl.audio.so",
         },
         "stored_asset_files": {
-            "//guest/audio:audio_erofs": "features/audio.erofs",
+            "//app:audio_erofs_zst": "features/audio.erofs.zst",
         },
         "compressed_asset_files": {},
         "stored_asset_dirs": {
@@ -100,7 +100,7 @@ FEATURE_SPLITS = [
             "//runtime/codec/rust:libasl_codec_so": "arm64-v8a/libasl.codec.so",
         },
         "stored_asset_files": {
-            "//guest/codec:codec_erofs": "features/codec.erofs",
+            "//app:codec_erofs_zst": "features/codec.erofs.zst",
         },
         "compressed_asset_files": {},
         "stored_asset_dirs": {},

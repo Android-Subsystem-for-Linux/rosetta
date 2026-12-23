@@ -103,6 +103,7 @@ exports_files([
     "unpack_deb.py",
     "uv_lock.bzl",
     "uv_lock_parser.bzl",
+    "zstd_seekable.bzl",
 ])
 
 filegroup(

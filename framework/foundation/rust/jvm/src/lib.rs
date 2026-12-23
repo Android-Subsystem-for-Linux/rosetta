@@ -6,6 +6,7 @@
 pub mod bytestream;
 pub mod uds;
 mod wake;
+pub mod zstd_seekable;
 
 uniffi::setup_scaffolding!();
 
@@ -18,3 +19,4 @@ pub use uds::{
     NativePeerCredentials, NativeUnixAddress, NativeUnixNamespace, NativeUnixServerSocket,
     NativeUnixSocket, UnixSocketError,
 };
+pub use zstd_seekable::{NativeSeekableZstd, SeekableZstdError};

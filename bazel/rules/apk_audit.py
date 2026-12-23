@@ -17,6 +17,8 @@ import subprocess
 import sys
 import zipfile
 
+from compression import zstd as py_zstd
+
 from bazel.rules.elf_audit import verify_16kb_alignment_bytes
 
 # Android ServiceInfo.FOREGROUND_SERVICE_TYPE_* bitmask values and required permissions.
@@ -254,9 +256,13 @@ def collect_expected_dir_assets(specs: list[str]) -> list[str]:
     return expected
 
 
-def check_erofs_16k(zf: zipfile.ZipFile, entry: str) -> None:
-    with zf.open(entry) as fh:
-        hdr = fh.read(1040)
+_SEEKABLE_SKIPPABLE_MAGIC = 0x184D2A5E
+_SEEKABLE_FOOTER_MAGIC = 0x8F92EAB1
+_SEEKABLE_FOOTER_LEN = 9
+_SEEKABLE_MIN_LEN = 8 + _SEEKABLE_FOOTER_LEN
+
+
+def check_erofs_16k_header(entry: str, hdr: bytes) -> None:
     if len(hdr) < 1040:
         sys.exit(f"{entry}: truncated EROFS image ({len(hdr)} bytes)")
     magic = struct.unpack_from("<I", hdr, 1024)[0]
@@ -265,6 +271,75 @@ def check_erofs_16k(zf: zipfile.ZipFile, entry: str) -> None:
     blkszbits = hdr[1024 + 12]
     if blkszbits != 14:
         sys.exit(f"{entry}: EROFS blkszbits={blkszbits}, want 14 (16 KiB)")
+
+
+def check_erofs_16k(zf: zipfile.ZipFile, entry: str) -> None:
+    with zf.open(entry) as fh:
+        hdr = fh.read(1040)
+    check_erofs_16k_header(entry, hdr)
+
+
+def check_zstd_seekable(
+    zf: zipfile.ZipFile,
+    entry: str,
+    *,
+    expect_erofs_16k: bool = False,
+) -> None:
+    data = zf.read(entry)
+    if len(data) < _SEEKABLE_MIN_LEN:
+        sys.exit(f"{entry}: truncated seekable zstd archive ({len(data)} bytes)")
+    num_frames, descriptor, footer_magic = struct.unpack_from(
+        "<IBI", data, len(data) - _SEEKABLE_FOOTER_LEN
+    )
+    if footer_magic != _SEEKABLE_FOOTER_MAGIC:
+        sys.exit(
+            f"{entry}: invalid seekable zstd footer magic 0x{footer_magic:08x} "
+            f"(want 0x{_SEEKABLE_FOOTER_MAGIC:08x})"
+        )
+    if descriptor & 0x7C:
+        sys.exit(f"{entry}: non-zero reserved bits in seekable descriptor 0x{descriptor:02x}")
+    entry_size = 12 if (descriptor & 0x80) else 8
+    payload_size = num_frames * entry_size + _SEEKABLE_FOOTER_LEN
+    skippable_total = 8 + payload_size
+    if skippable_total > len(data):
+        sys.exit(f"{entry}: seek table ({skippable_total} B) exceeds archive ({len(data)} B)")
+    skip_off = len(data) - skippable_total
+    skip_magic, hdr_size = struct.unpack_from("<II", data, skip_off)
+    if skip_magic != _SEEKABLE_SKIPPABLE_MAGIC:
+        sys.exit(
+            f"{entry}: invalid seek table skippable magic 0x{skip_magic:08x} "
+            f"(want 0x{_SEEKABLE_SKIPPABLE_MAGIC:08x})"
+        )
+    if hdr_size != payload_size:
+        sys.exit(f"{entry}: seek table size mismatch (header={hdr_size}, expected={payload_size})")
+
+    comp_sum = 0
+    first_comp = 0
+    first_decomp = 0
+    cursor = skip_off + 8
+    for idx in range(num_frames):
+        comp_size, decomp_size = struct.unpack_from("<II", data, cursor)
+        cursor += entry_size
+        if comp_size == 0:
+            sys.exit(f"{entry}: seek table frame {idx} has zero compressed size")
+        if idx == 0:
+            first_comp = comp_size
+            first_decomp = decomp_size
+        comp_sum += comp_size
+    if comp_sum != skip_off:
+        sys.exit(
+            f"{entry}: compressed frame sum ({comp_sum}) does not match data section ({skip_off})"
+        )
+
+    if expect_erofs_16k:
+        if num_frames == 0:
+            sys.exit(f"{entry}: empty seekable zstd archive cannot contain an EROFS image")
+        first_frame = py_zstd.decompress(data[:first_comp])
+        if len(first_frame) != first_decomp:
+            sys.exit(
+                f"{entry}: frame 0 decompressed size {len(first_frame)} != table {first_decomp}"
+            )
+        check_erofs_16k_header(entry, first_frame)
 
 
 def check_forbidden_asset_prefixes(
@@ -379,12 +454,18 @@ def audit_apk(
             if infos[asset].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Asset is compressed (must be ZIP_STORED): {asset}")
 
-        # Audit EVERY .erofs asset anywhere in the APK.
+        # Audit EVERY .erofs and seekable .zst asset anywhere in the APK.
         all_erofs = sorted(k for k in infos if k.startswith("assets/") and k.endswith(".erofs"))
         for erofs in all_erofs:
             if infos[erofs].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"EROFS asset is compressed (must be ZIP_STORED): {erofs}")
             check_erofs_16k(zf, erofs)
+
+        all_zst = sorted(k for k in infos if k.startswith("assets/") and k.endswith(".zst"))
+        for zst in all_zst:
+            if infos[zst].compress_type != zipfile.ZIP_STORED:
+                sys.exit(f"Seekable zstd asset is compressed (must be ZIP_STORED): {zst}")
+            check_zstd_seekable(zf, zst, expect_erofs_16k=zst.endswith(".erofs.zst"))
 
         for asset in expected_compressed_assets:
             if asset not in infos:
