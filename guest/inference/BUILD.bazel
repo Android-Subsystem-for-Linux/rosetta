@@ -1,0 +1,23 @@
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+
+package(default_visibility = ["//visibility:public"])
+
+erofs_layer(
+    name = "payload",
+    files = {
+        "assets/README.md": "AGENTS.md",
+    },
+    symlinks = {
+        "CLAUDE.md": "AGENTS.md",
+        "README.md": "AGENTS.md",
+    },
+)
+
+erofs_image(
+    name = "inference_erofs",
+    out = "inference.erofs",
+    block_size = 16384,
+    layers = {
+        ":payload": "",
+    },
+)

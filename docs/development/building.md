@@ -131,7 +131,7 @@ flowchart TB
         Proto & Abi --> ExtNative
     end
     subgraph Payloads["3. 客体载荷、UI 镜像与宿主 CLI"]
-        GuestPkg["guest/{audio,codec,glibc,graphics,init,xta64}<br/>core.erofs + features/{display,codec,audio}.erofs"]
+        GuestPkg["guest/{audio,codec,glibc,graphics,inference,init,xta64}<br/>core.erofs + features/{display,codec,audio,inference}.erofs"]
         ExtraPkg["app/arcane（ui-image.tar）<br/>devtools/python/cli（Cosmo Python Fat APE）"]
         Abi --> GuestPkg
         Proto --> ExtraPkg
@@ -155,7 +155,7 @@ flowchart TB
 | 核心内核与执行端 | `runtime/core/{go/{mountspec,sentry},kotlin,rust}/` | 纯路径常量（`go/mountspec`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心角色 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin`） |
 | 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineRole`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约） |
 | 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayRole`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/{kotlin,rust}/client`（`libasl.display.client.so`）；独立音视频/摄像头角色 `AudioRole`/`CodecRole`/`CameraRole`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothRole`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmRole`（`libasl.tpm.so`） |
-| 客体载荷 | `guest/{audio,codec,glibc,graphics,init,xta64}/` | 打包为 `core.erofs`（`opt/{glibc,init,xta64}`）与 3 张独立 16 KiB 特征镜像 `features/{audio,codec,display}.erofs` 的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、静态 `tini` 与 `xta64` `boot`） |
+| 客体载荷 | `guest/{audio,codec,glibc,graphics,inference,init,xta64}/` | 打包为 `core.erofs`（`opt/{glibc,init,xta64}`）与 4 张独立 16 KiB 特征镜像 `features/{audio,codec,display,inference}.erofs` 的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、推理客体上下文指南、静态 `tini` 与 `xta64` `boot`） |
 | 开发者工具（可选） | `devtools/{kotlin,python/{common,cli}}/` | 宿主共享传输底座（`devtools/python/common`，`adb_sync` 原生支持多 APK Split 哈希与 `install-multiple`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI（`assets/host/devtools`）与 `:boss` 进程 `DevToolsProvider` 接入层（归属可选 `split_devtools`，全量单包一并聚合） |
 | 构建规则与工具 | `bazel/`、`tools/`、`tests/` | 通用 Starlark 规则与工具链（`bazel/`，含 `apk_pack.bzl` 的 `pack_feature_split`/多模块 `pack_aab`、`hilt.bzl` 的 `hilt_feature_bridge` 与 `apk_audit.bzl`/`{apk,aab}_audit.py` Split/AAB 审计）；离线代码生成/打包/IDE 桥接与设备总控（`tools/{apk-packer,hilt-bridge,device,...}`）及独立测试/冒烟/基准套件（含 `tests/hilt`、`tests/split-smoke`） |
 

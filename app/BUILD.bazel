@@ -18,7 +18,7 @@ load(
 
 package(default_visibility = ["//visibility:private"])
 
-# Offline deterministic Zstd Seekable compression for the 4 read-only EROFS images delivered in
+# Offline deterministic Zstd Seekable compression for the 5 read-only EROFS images delivered in
 # APK/Split assets (`ZIP_STORED`) and transparently served by `AssetFileProvider`.
 zstd_seekable(
     name = "core_erofs_zst",
@@ -42,6 +42,12 @@ zstd_seekable(
     name = "codec_erofs_zst",
     src = "//guest/codec:codec_erofs",
     out = "codec.erofs.zst",
+)
+
+zstd_seekable(
+    name = "inference_erofs_zst",
+    src = "//guest/inference:inference_erofs",
+    out = "inference.erofs.zst",
 )
 
 # Pure manifest-only permission aggregation from optional feature modules so base APK keeps

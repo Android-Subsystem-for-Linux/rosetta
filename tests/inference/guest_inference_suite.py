@@ -17,7 +17,8 @@ from typing import Any
 import numpy as np
 import tritonclient.grpc as grpcclient
 import tritonclient.utils.shared_memory as shm
-from guest_helpers import DEFAULT_SOCKET_URL, MODELS_ROOT, OPT_MODELS
+from guest_helpers import DEFAULT_SOCKET_URL, INFERENCE_DOCS_ROOT, MODELS_ROOT, OPT_MODELS
+from guest_helpers import check_inference_docs as _check_inference_docs
 from guest_helpers import check_sealed_ftruncate_eperm as _check_sealed_ftruncate_eperm
 from guest_helpers import check_stream_infer as _check_stream_infer
 from guest_helpers import infer_raw as _infer_raw
@@ -265,6 +266,7 @@ def _check_native_tmpfs_multiprocessing() -> bool:
 
 
 def _run_suite(url: str) -> dict[str, Any]:
+    docs_ok = _check_inference_docs()
     client = grpcclient.InferenceServerClient(url=url)
     try:
         assert client.is_server_live(), "ServerLive returned False"
@@ -371,6 +373,7 @@ def _run_suite(url: str) -> dict[str, Any]:
 
         return {
             "mode": "suite",
+            "docs_mounted": docs_ok,
             "server": srv_meta,
             "fp32": {
                 "input": in_m,
@@ -540,6 +543,10 @@ def _run_persist_check(url: str) -> dict[str, Any]:
 
 
 def _run_plain_check() -> dict[str, Any]:
+    if INFERENCE_DOCS_ROOT.exists():
+        raise AssertionError(
+            f"{INFERENCE_DOCS_ROOT} unexpectedly present without dev.asl.inference"
+        )
     if Path("/mnt/asl/run/inference").exists():
         raise AssertionError(
             "/mnt/asl/run/inference unexpectedly present without dev.asl.inference"

@@ -18,8 +18,24 @@ import tritonclient.utils.shared_memory as shm
 from tritonclient.utils import InferenceServerException
 
 DEFAULT_SOCKET_URL = "unix:///mnt/asl/run/inference/grpc.sock"
+INFERENCE_DOCS_ROOT = Path("/mnt/asl/opt/inference")
 MODELS_ROOT = Path("/mnt/inference/models")
 OPT_MODELS = Path("/opt/models")
+
+
+def check_inference_docs() -> bool:
+    """Verify `/mnt/asl/opt/inference` EROFS guide (`AGENTS.md` + `CLAUDE.md`/`README.md` symlinks)."""
+    agents = INFERENCE_DOCS_ROOT / "AGENTS.md"
+    content = agents.read_text(encoding="utf-8")
+    if "unix:///mnt/asl/run/inference/grpc.sock" not in content:
+        raise AssertionError(f"{agents} missing gRPC socket endpoint documentation")
+    for link_name in ("CLAUDE.md", "README.md"):
+        link = INFERENCE_DOCS_ROOT / link_name
+        if not link.is_symlink() or os.readlink(link) != "AGENTS.md":
+            raise AssertionError(f"{link} must symlink to 'AGENTS.md'")
+        if link.read_text(encoding="utf-8") != content:
+            raise AssertionError(f"{link} content differs from {agents}")
+    return True
 
 
 def stage_model(name: str, onnx_filename: str, config_pbtxt: str | None = None) -> Path:

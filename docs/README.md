@@ -81,7 +81,7 @@ flowchart TB
 |---|---|
 | [内核能力与虚拟设备](subsystems/kernel/capabilities.md) | 根挂载、宿主 UDS、虚拟 cgroup、PTY、多容器沙箱、全量扩展设备节点（含 `/dev/ntsync`）与 `memfd` 内存用量 |
 | [asl 执行平台](subsystems/kernel/asl-platform.md) | `runtime/core/go/sentry` 原生 `platform/asl`、单一共享内存布局、亲和门铃状态机、优先级降权与自适应轮询 |
-| [运行时资源与 rootfs](subsystems/kernel/assets-and-rootfs.md) | 4 张 16 KiB 独立 EROFS 镜像（APK 内 Seekable Zstd `core.erofs.zst` + `features/{display,codec,audio}.erofs.zst`）、`/mnt/asl/` `0555` `tmpfs` 骨架懒挂载、`AssetFileProvider` 与 rootfs 约定 |
+| [运行时资源与 rootfs](subsystems/kernel/assets-and-rootfs.md) | 5 张 16 KiB 独立 EROFS 镜像（APK 内 Seekable Zstd `core.erofs.zst` + `features/{display,codec,audio,inference}.erofs.zst`）、`/mnt/asl/` `0555` `tmpfs` 骨架懒挂载、`AssetFileProvider` 与 rootfs 约定 |
 | [容器网络](subsystems/kernel/network.md) | `hostinet` 宿主直通、`netring` 2 MiB 共享内存网卡、NAT 网关 + UDP 批处理、端口发布与内嵌 DNS |
 | [Checkpoint 与 Restore](subsystems/kernel/checkpoint.md) | 容器状态保存、vTPM 热快照集成、镜像检查与在新 Sentry 中的恢复链路及限制 |
 | [Android 宿主兼容层](subsystems/kernel/hostcompat.md) | `pkg/hostcompat` 封装的 Bionic/Android 内核行为差异（`statx`、`membarrier`、`preadv2`/`pwritev2`、`mmap_min_addr`） |

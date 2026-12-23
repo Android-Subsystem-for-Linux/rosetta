@@ -1,6 +1,6 @@
 # runtime/inference 模块约定
 
-本文件覆盖宿主硬件加速推理扩展（`runtime/inference/rust/`、`runtime/inference/kotlin/{api,core,neuropilot,qnn}/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。`onnxruntime`、`qnn` 与 `neuropilot` 原生绑定见 [bindings/AGENTS.md](../../bindings/AGENTS.md)，架构设计见 [docs/subsystems/inference/overview.md](../../docs/subsystems/inference/overview.md)。
+本文件覆盖宿主硬件加速推理扩展（`runtime/inference/rust/`、`runtime/inference/kotlin/{api,core,neuropilot,qnn}/`）与客体推理上下文指南镜像（`guest/inference/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。`onnxruntime`、`qnn` 与 `neuropilot` 原生绑定见 [bindings/AGENTS.md](../../bindings/AGENTS.md)，架构设计见 [docs/subsystems/inference/overview.md](../../docs/subsystems/inference/overview.md)。
 
 ## 模块边界
 

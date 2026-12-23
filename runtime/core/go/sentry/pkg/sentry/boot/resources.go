@@ -23,9 +23,11 @@ import (
 )
 
 const (
-	displayAnnotation       = "dev.asl.display"
-	virtgpuSocketAnnotation = "dev.asl.virtgpu.socket"
-	audioAnnotation         = "dev.asl.audio"
+	displayAnnotation         = "dev.asl.display"
+	virtgpuSocketAnnotation   = "dev.asl.virtgpu.socket"
+	audioAnnotation           = "dev.asl.audio"
+	inferenceAnnotation       = "dev.asl.inference"
+	inferenceSocketAnnotation = "dev.asl.inference.socket"
 )
 
 var coreResourceSubdirs = [...]string{"glibc", "init", "xta64"}
@@ -39,6 +41,7 @@ var knownFeatureImages = [...]featureImageSpec{
 	{featureName: "display", mountSubdir: "graphics"},
 	{featureName: "codec", mountSubdir: "codec"},
 	{featureName: "audio", mountSubdir: "audio"},
+	{featureName: "inference", mountSubdir: "inference"},
 }
 
 func resourceImageCheckpointID(imageName string) checkpoint.ResourceID {
@@ -96,6 +99,9 @@ func (r *Runtime) enabledFeatureImages(spec *specs.Spec, isRoot bool) []featureI
 	}
 	if spec != nil && spec.Annotations[audioAnnotation] == "true" {
 		enabled = append(enabled, featureImageSpec{featureName: "audio", mountSubdir: "audio"})
+	}
+	if spec != nil && (spec.Annotations[inferenceAnnotation] == "true" || spec.Annotations[inferenceSocketAnnotation] != "") {
+		enabled = append(enabled, featureImageSpec{featureName: "inference", mountSubdir: "inference"})
 	}
 	return enabled
 }

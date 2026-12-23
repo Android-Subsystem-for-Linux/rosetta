@@ -98,6 +98,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 	displayImg := mountspec.FeatureImageName("display")
 	codecImg := mountspec.FeatureImageName("codec")
 	audioImg := mountspec.FeatureImageName("audio")
+	inferenceImg := mountspec.FeatureImageName("inference")
 
 	t.Run("core-only", func(t *testing.T) {
 		res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
@@ -114,7 +115,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if err := r.Stage("core-only", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(mountspec.CoreImageName) != 1 || res.count(displayImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 {
+		if res.count(mountspec.CoreImageName) != 1 || res.count(displayImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
@@ -127,7 +128,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 				t.Fatalf("stat %s mode=%#o err=%v, want dir 0555", dir, st.Mode, err)
 			}
 		}
-		for _, absent := range []string{"/mnt/asl/opt/graphics", "/mnt/asl/opt/codec", "/mnt/asl/opt/audio"} {
+		for _, absent := range []string{"/mnt/asl/opt/graphics", "/mnt/asl/opt/codec", "/mnt/asl/opt/audio", "/mnt/asl/opt/inference"} {
 			if _, err := vfsObj.StatAt(ctx, r.RootCreds, decorFSProbePath(root, absent), &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
 				t.Fatalf("stat %s err=%v, want ENOENT", absent, err)
 			}
@@ -157,7 +158,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if err := r.Stage("display-no-codec", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(displayImg) != 1 || res.count(codecImg) != 0 || res.count(audioImg) != 0 {
+		if res.count(displayImg) != 1 || res.count(codecImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
@@ -198,7 +199,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if err := r.Stage("codec-only", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(codecImg) != 1 || res.count(displayImg) != 0 || res.count(audioImg) != 0 {
+		if res.count(codecImg) != 1 || res.count(displayImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
@@ -211,6 +212,46 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		}
 		if _, err := vfsObj.StatAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/graphics"), &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
 			t.Fatalf("/mnt/asl/opt/graphics err=%v, want ENOENT", err)
+		}
+	})
+
+	t.Run("inference-docs-mount", func(t *testing.T) {
+		res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
+		spec := multiContainerSpec(t.TempDir(), "inference-only")
+		spec.Annotations["dev.asl.inference"] = "true"
+		sources, err := SourcesForSpec(spec, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := New(bootProbePlatform{}, spec, 1, nil, res, t.TempDir(), sources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if err := r.Stage("inference-only", bootProbeStdio(t)); err != nil {
+			t.Fatal(err)
+		}
+		if res.count(inferenceImg) != 1 || res.count(displayImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 {
+			t.Fatalf("unexpected open counts: %v", res.opens)
+		}
+		ctx := r.Kernel.SupervisorContext()
+		vfsObj := r.Kernel.VFS()
+		root := r.rootMount.Root(ctx)
+		defer root.DecRef(ctx)
+		for _, p := range []string{"/mnt/asl/opt/inference/AGENTS.md", "/mnt/asl/opt/inference/CLAUDE.md", "/mnt/asl/opt/inference/README.md"} {
+			got, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p)
+			if err != nil || got != "inference-ok" {
+				t.Fatalf("read %s = %q err=%v", p, got, err)
+			}
+		}
+		for _, link := range []string{"/mnt/asl/opt/inference/CLAUDE.md", "/mnt/asl/opt/inference/README.md"} {
+			target, err := vfsObj.ReadlinkAt(ctx, r.RootCreds, decorFSProbePath(root, link))
+			if err != nil || target != "AGENTS.md" {
+				t.Fatalf("readlink %s = %q err=%v, want AGENTS.md", link, target, err)
+			}
+		}
+		if _, err := vfsObj.OpenAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/inference/AGENTS.md"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+			t.Fatalf("write inference AGENTS.md err=%v, want EROFS", err)
 		}
 	})
 }

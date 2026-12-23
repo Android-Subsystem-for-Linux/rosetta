@@ -7,7 +7,10 @@ package(default_visibility = ["//visibility:public"])
 go_test(
     name = "guest_erofs_layout_test",
     srcs = ["layout_test.go"],
-    data = ["//guest:core_erofs"],
+    data = [
+        "//guest:core_erofs",
+        "//guest/inference:inference_erofs",
+    ],
     deps = [
         "//runtime/core/go/mountspec",
         "@com_github_erofs_go_erofs//:go-erofs",
@@ -20,7 +23,10 @@ go_test(
         "layout_test.go",
         "mount_arm64_test.go",
     ],
-    data = ["//guest:core_erofs"],
+    data = [
+        "//guest:core_erofs",
+        "//guest/inference:inference_erofs",
+    ],
     target_compatible_with = select({
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "@platforms//os:linux": ["@platforms//cpu:aarch64"],

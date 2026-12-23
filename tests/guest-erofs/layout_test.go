@@ -16,13 +16,16 @@ import (
 	goerofs "github.com/erofs/go-erofs"
 )
 
-const coreErofsRunfile = "_main/guest/core.erofs"
+const (
+	coreErofsRunfile      = "_main/guest/core.erofs"
+	inferenceErofsRunfile = "_main/guest/inference/inference.erofs"
+)
 
-func readCoreEROFS(t *testing.T) []byte {
+func readEROFSRunfile(t *testing.T, runfile string) []byte {
 	t.Helper()
 	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
 		if base := os.Getenv(env); base != "" {
-			cand := filepath.Join(base, coreErofsRunfile)
+			cand := filepath.Join(base, runfile)
 			data, err := os.ReadFile(cand)
 			if err == nil {
 				return data
@@ -32,8 +35,13 @@ func readCoreEROFS(t *testing.T) []byte {
 			}
 		}
 	}
-	t.Fatalf("core.erofs runfile %q not found in TEST_SRCDIR/RUNFILES_DIR", coreErofsRunfile)
+	t.Fatalf("erofs runfile %q not found in TEST_SRCDIR/RUNFILES_DIR", runfile)
 	return nil
+}
+
+func readCoreEROFS(t *testing.T) []byte {
+	t.Helper()
+	return readEROFSRunfile(t, coreErofsRunfile)
 }
 
 func TestPackagedEROFSLayoutAndModes(t *testing.T) {
@@ -91,6 +99,7 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		"opt/audio",
 		"opt/codec",
 		"opt/graphics",
+		"opt/inference",
 	} {
 		if _, err := fs.Lstat(img, absent); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("Lstat(%q) err=%v, want fs.ErrNotExist", absent, err)
@@ -155,6 +164,59 @@ func TestBox64NativeRuntime(t *testing.T) {
 	for _, name := range append(dependencies, "libgcc_s.so.1") {
 		if !present[name] {
 			t.Fatalf("missing native runtime dependency %q", name)
+		}
+	}
+}
+
+func TestInferenceEROFSLayout(t *testing.T) {
+	const (
+		superblockOffset = 1024
+		erofsMagicV1     = 0xe0f5e1e2
+		blockSizeBits16K = 14
+	)
+	raw := readEROFSRunfile(t, inferenceErofsRunfile)
+	if len(raw) < superblockOffset+16 {
+		t.Fatalf("inference.erofs too small: %d bytes", len(raw))
+	}
+	if magic := binary.LittleEndian.Uint32(raw[superblockOffset:]); magic != erofsMagicV1 {
+		t.Fatalf("superblock magic=%#x, want %#x", magic, erofsMagicV1)
+	}
+	if bits := raw[superblockOffset+12]; bits != blockSizeBits16K {
+		t.Fatalf("blkszbits=%d, want %d (16 KiB)", bits, blockSizeBits16K)
+	}
+
+	img, err := goerofs.Open(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("goerofs.Open: %v", err)
+	}
+	agentsInfo, err := fs.Lstat(img, "AGENTS.md")
+	if err != nil {
+		t.Fatalf("Lstat(AGENTS.md): %v", err)
+	}
+	if got := agentsInfo.Mode().Type() | agentsInfo.Mode().Perm(); got != 0o444 {
+		t.Fatalf("AGENTS.md mode=%v (%#o), want 0444", got, got)
+	}
+	content, err := fs.ReadFile(img, "AGENTS.md")
+	if err != nil {
+		t.Fatalf("ReadFile(AGENTS.md): %v", err)
+	}
+	if !strings.Contains(string(content), "unix:///mnt/asl/run/inference/grpc.sock") {
+		t.Fatal("AGENTS.md missing gRPC endpoint documentation")
+	}
+	for _, link := range []string{"CLAUDE.md", "README.md"} {
+		info, err := fs.Lstat(img, link)
+		if err != nil {
+			t.Fatalf("Lstat(%q): %v", link, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			t.Fatalf("%s mode=%v, want symlink", link, info.Mode())
+		}
+		target, err := fs.ReadLink(img, link)
+		if err != nil {
+			t.Fatalf("ReadLink(%q): %v", link, err)
+		}
+		if target != "AGENTS.md" {
+			t.Fatalf("ReadLink(%q) = %q, want AGENTS.md", link, target)
 		}
 	}
 }

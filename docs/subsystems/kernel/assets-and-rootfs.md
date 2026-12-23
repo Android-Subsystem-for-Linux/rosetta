@@ -4,10 +4,10 @@
 
 > 对应代码：`runtime/core/go/mountspec/` · `runtime/core/go/sentry/assets/` · `runtime/core/kotlin/` · `framework/foundation/` · `bindings/zstd/` · `guest/` · `tools/erofs-packer/` · `tools/zstd-seekable/`
 
-**容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产镜像（`assets/core.erofs.zst` + `assets/features/{display,codec,audio}.erofs.zst` → 解压映射为 `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷由 Bazel 在构建期按职责打包为 4 张确定性无压缩 16 KiB 块 EROFS 镜像，再离线压缩为 Zstd Seekable Format（`ZIP_STORED` 存入 APK/Split），运行期由 `AssetFileProvider` 经 AppFuse 按需随机解压交付偏移 0 共享 FD，并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架。**
+**容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产镜像（`assets/core.erofs.zst` + `assets/features/{display,codec,audio,inference}.erofs.zst` → 解压映射为 `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷由 Bazel 在构建期按职责打包为 5 张确定性无压缩 16 KiB 块 EROFS 镜像，再离线压缩为 Zstd Seekable Format（`ZIP_STORED` 存入 APK/Split），运行期由 `AssetFileProvider` 经 AppFuse 按需随机解压交付偏移 0 共享 FD，并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；core 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-2. **随 APK 打包的只读运行期资产镜像（`assets/core.erofs.zst` 与 `assets/features/{display,codec,audio}.erofs.zst` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；三张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动及音频客户端配置模板。另有平级的 APK 资产（`assets/host/devtools`、`assets/fonts/harmonyos-sans/`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
+2. **随 APK 打包的只读运行期资产镜像（`assets/core.erofs.zst` 与 `assets/features/{display,codec,audio,inference}.erofs.zst` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；四张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动、音频客户端配置模板及推理服务客体上下文指南。另有平级的 APK 资产（`assets/host/devtools`、`assets/fonts/harmonyos-sans/`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
 
 ---
 
@@ -47,7 +47,7 @@ flowchart TB
 
 ## 多 EROFS 镜像与 `/mnt/asl/` `0555` 动态只读骨架
 
-构建期由通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于官方纯 Go 库 `github.com/erofs/go-erofs`），将客体静态载荷按核心与特征拆分为 **4 张**确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页 Android 设备）的 EROFS 镜像；供 APK/Split 分发时，再由通用规则 `zstd_seekable`（`bazel/rules/zstd_seekable.bzl`）调用 `//tools/zstd-seekable` 离线按 128 KiB 独立帧、压缩等级 19 封装为标准 **Zstd Seekable Format**（尾部附 `0x184D2A5E` skippable seek table，兼容标准 `zstd -d`）并以 ZIP `STORED` 存入 APK `assets/*.erofs.zst`：POSIX 权限位（目录 `0555`、显式可执行文件 `0555`、其余普通文件 `0444`）与真实符号链接（`S_IFLNK | 0777`）原生编码在 EROFS inode 中，无需 `.metadata` 约定文件或宿主全量解包；运行期挂载点 `/mnt/asl/{opt,run}` 由 Sentry 内部 `0555` `tmpfs` 骨架动态创建并在装配完成后封口为只读。
+构建期由通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于官方纯 Go 库 `github.com/erofs/go-erofs`），将客体静态载荷按核心与特征拆分为 **5 张**确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页 Android 设备）的 EROFS 镜像；供 APK/Split 分发时，再由通用规则 `zstd_seekable`（`bazel/rules/zstd_seekable.bzl`）调用 `//tools/zstd-seekable` 离线按 128 KiB 独立帧、压缩等级 19 封装为标准 **Zstd Seekable Format**（尾部附 `0x184D2A5E` skippable seek table，兼容标准 `zstd -d`）并以 ZIP `STORED` 存入 APK `assets/*.erofs.zst`：POSIX 权限位（目录 `0555`、显式可执行文件 `0555`、其余普通文件 `0444`）与真实符号链接（`S_IFLNK | 0777`）原生编码在 EROFS inode 中，无需 `.metadata` 约定文件或宿主全量解包；运行期挂载点 `/mnt/asl/{opt,run}` 由 Sentry 内部 `0555` `tmpfs` 骨架动态创建并在装配完成后封口为只读。
 
 ```mermaid
 flowchart TB
@@ -55,19 +55,20 @@ flowchart TB
     Disp["guest/graphics:payload"] --> DispImg["//guest/graphics:display_erofs -> //app:display_erofs_zst<br/>assets/features/display.erofs.zst"]
     Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs -> //app:codec_erofs_zst<br/>assets/features/codec.erofs.zst"]
     Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs -> //app:audio_erofs_zst<br/>assets/features/audio.erofs.zst"]
-    CoreImg & DispImg & CodecImg & AudioImg --> R["Resources.OpenImageFD(name)<br/>AssetFileProvider 透明解压并按名交付偏移 0 单一 FD"]
+    Inf["guest/inference:payload"] --> InfImg["//guest/inference:inference_erofs -> //app:inference_erofs_zst<br/>assets/features/inference.erofs.zst"]
+    CoreImg & DispImg & CodecImg & AudioImg & InfImg --> R["Resources.OpenImageFD(name)<br/>AssetFileProvider 透明解压并按名交付偏移 0 单一 FD"]
     CoreImg --> Embed["standalone（tests/hosted/hosted-tests）<br/>自行 go:embed 原始 core.erofs -> assets.NewMemory"]
     Embed --> R
     R --> EROFS["Sentry 未修改上游 fsimpl/erofs<br/>进程级 erofsMounts 缓存（按镜像独立 UniqueID）"]
     EROFS -->|"核心三层只读子挂载"| Skel["容器 /mnt/asl/（内部 0555 tmpfs 骨架）<br/>opt/{glibc,init,xta64}"]
-    EROFS -->|"按当前容器/子容器能力懒挂"| OptFeat["/mnt/asl/opt/{graphics,codec,audio}"]
+    EROFS -->|"按当前容器/子容器能力懒挂"| OptFeat["/mnt/asl/opt/{graphics,codec,audio,inference}"]
     EROFS -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
-    Host["宿主 Audio / Display<br/>socket + 可写 tmpfs"] -->|"spec.Mounts 装配后 SetMountReadOnly 封口"| Run["容器 /mnt/asl/run/{pulse,display,xdg}"]
+    Host["宿主 Audio / Display / Inference<br/>socket + 可写 tmpfs"] -->|"spec.Mounts 装配后 SetMountReadOnly 封口"| Run["容器 /mnt/asl/run/{pulse,display,inference,xdg}"]
 ```
 
 ### 客体载荷镜像清单
 
-原始核心镜像 `//guest:core_erofs` 同时供 APK（经 `//app:core_erofs_zst` 压成 seekable `.zst`）与 standalone 探针唯一同源消费；3 张独立特征镜像以内容目录为根（无 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`；Go `mountspec` 与 `Resources` 仍使用逻辑名（`core.erofs`、`features/*.erofs`），由 `AssetFileProvider` 统一打开对应 APK `assets/<name>.zst`：
+原始核心镜像 `//guest:core_erofs` 同时供 APK（经 `//app:core_erofs_zst` 压成 seekable `.zst`）与 standalone 探针唯一同源消费；4 张独立特征镜像以内容目录为根（无 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`；Go `mountspec` 与 `Resources` 仍使用逻辑名（`core.erofs`、`features/*.erofs`），由 `AssetFileProvider` 统一打开对应 APK `assets/<name>.zst`：
 
 | 资产路径与构建目标 | 容器挂载点 | 来源模块与内容职责 |
 |---|---|---|
@@ -75,6 +76,7 @@ flowchart TB
 | `assets/features/display.erofs.zst`（`//guest/graphics:display_erofs` → `//app:display_erofs_zst`） | `/mnt/asl/opt/graphics` | 启用 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`（Mesa Zink）、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
 | `assets/features/codec.erofs.zst`（`//guest/codec:codec_erofs` → `//app:codec_erofs_zst`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及 `libva` 符号链接 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
 | `assets/features/audio.erofs.zst`（`//guest/audio:audio_erofs` → `//app:audio_erofs_zst`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
+| `assets/features/inference.erofs.zst`（`//guest/inference:inference_erofs` → `//app:inference_erofs_zst`） | `/mnt/asl/opt/inference` | 容器声明 `dev.asl.inference=true` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入上下文指南（`AGENTS.md` 及符号链接 `CLAUDE.md`、`README.md`），见[宿主加速推理子系统](../inference/overview.md) |
 
 ### `Resources` 接口、Seekable Zstd + AppFuse 单 FD 交付与回退
 

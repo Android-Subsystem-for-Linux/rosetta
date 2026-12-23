@@ -20,9 +20,9 @@ const (
 	// backed by an internal 0555 tmpfs skeleton sealed read-only after OCI
 	// mounts are applied.
 	MountPath = "/mnt/asl"
-	// OptMountPath holds read-only static payloads (audio, codec, glibc, graphics, init, xta64).
+	// OptMountPath holds read-only static payloads (audio, codec, glibc, graphics, inference, init, xta64).
 	OptMountPath = MountPath + "/opt"
-	// RunMountPath holds runtime mountpoints created as needed (display, pulse, xdg).
+	// RunMountPath holds runtime mountpoints created as needed (display, inference, pulse, xdg).
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"

@@ -155,7 +155,9 @@ FEATURE_SPLITS = [
             "//bindings/onnxruntime:libonnxruntime_so": "arm64-v8a/libonnxruntime.so",
             "//runtime/inference/rust:libasl_inference_so": "arm64-v8a/libasl.inference.so",
         },
-        "stored_asset_files": {},
+        "stored_asset_files": {
+            "//app:inference_erofs_zst": "features/inference.erofs.zst",
+        },
         "compressed_asset_files": {
             "@onnxruntime_license//file": "licenses/inference/onnxruntime-LICENSE.txt",
             "@triton_common//:LICENSE": "licenses/inference/triton-common-LICENSE.txt",
@@ -164,6 +166,7 @@ FEATURE_SPLITS = [
         "required_entries": [
             "assets/asl-services/inference/com.github.asl.process.RoleFactory",
             "assets/asl-services/inference/com.github.asl.sys.core.ContainerDriver",
+            "assets/features/inference.erofs.zst",
         ],
     },
     {
