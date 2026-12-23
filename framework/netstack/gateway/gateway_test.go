@@ -353,8 +353,8 @@ func TestDNSAnswersAddressQueries(t *testing.T) {
 			if reply.Header.RCode != dnsmessage.RCodeSuccess || !found {
 				t.Fatalf("localhost A: %v", reply)
 			}
-			if reply := query(dnsmessage.TypeTXT); reply.Header.RCode != dnsmessage.RCodeNotImplemented {
-				t.Fatalf("TXT: %v", reply)
+			if reply := query(dnsmessage.TypeTXT); reply.Header.RCode != dnsmessage.RCodeSuccess || len(reply.Answers) != 0 {
+				t.Fatalf("localhost TXT: %v", reply)
 			}
 		})
 	}

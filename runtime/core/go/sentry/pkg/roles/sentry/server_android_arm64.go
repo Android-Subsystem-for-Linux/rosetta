@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/hosted/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/hosted/proxy"
@@ -46,20 +47,21 @@ type Sentry struct {
 	host        *hostedhost.Host
 	platform    *asl.Platform
 
-	mu            sync.Mutex
-	shutdownMu    sync.Mutex
-	runtime       *boot.Runtime
-	resources     assets.Resources
-	dataDir       string
-	status        hostedpb.ContainerStatus
-	exitCode      int32
-	done          context.Context
-	finish        context.CancelFunc
-	stopping      bool
-	starting      bool
-	trace         *traceCapture                 // protected by mu
-	network       []networkChange               // protected by mu; kept until the kernel exists
-	subcontainers map[string]*subcontainerEntry // protected by mu
+	mu             sync.Mutex
+	shutdownMu     sync.Mutex
+	runtime        *boot.Runtime
+	resources      assets.Resources
+	dataDir        string
+	status         hostedpb.ContainerStatus
+	exitCode       int32
+	done           context.Context
+	finish         context.CancelFunc
+	stopping       bool
+	starting       bool
+	trace          *traceCapture                 // protected by mu
+	network        []networkChange               // protected by mu; kept until the kernel exists
+	networkBinding gateway.NetworkBinding        // protected by mu; applied before runtime.Start
+	subcontainers  map[string]*subcontainerEntry // protected by mu
 }
 
 func closeFDs(fds []int) {

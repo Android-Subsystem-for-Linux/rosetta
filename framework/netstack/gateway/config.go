@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -18,6 +19,9 @@ const (
 	NetworkAnnotation = "dev.gvisor.flag.network"
 	// PortsAnnotation 是逗号分隔的发布端口列表，格式见 ParsePorts。
 	PortsAnnotation = "dev.asl.network.ports"
+	// NetworkBindAnnotation 将容器出站流量与 DNS 绑定到指定 Android 网络，
+	// 取值为传输类型（wifi/cellular/ethernet/vpn/bluetooth/usb）或 iface:<接口名>。
+	NetworkBindAnnotation = "dev.asl.network.bind"
 )
 
 // NetworkMode 表示初始网络命名空间的运行模式。
@@ -111,4 +115,38 @@ func parsePortNumber(value string) (uint16, error) {
 // String 返回 ParsePorts 接受的写法。
 func (p Port) String() string {
 	return fmt.Sprintf("%s:%d/%s", p.Host, p.Guest, p.Protocol)
+}
+
+// ParseNetworkBind 校验 NetworkBindAnnotation 的取值，规范返回原值。
+// 接受传输类型（wifi/cellular/ethernet/vpn/bluetooth/usb）或 iface:<Linux 接口名>。
+func ParseNetworkBind(value string) (string, error) {
+	switch value {
+	case "wifi", "cellular", "ethernet", "vpn", "bluetooth", "usb":
+		return value, nil
+	}
+	if iface, ok := strings.CutPrefix(value, "iface:"); ok {
+		if !isValidNetDevName(iface) {
+			return "", fmt.Errorf("非法的网络接口名 %q，长度须为 1..15 字节且不含空白、'/' 或 ':'", iface)
+		}
+		return value, nil
+	}
+	return "", fmt.Errorf("未知的网络绑定目标 %q，可用 wifi、cellular、ethernet、vpn、bluetooth、usb 或 iface:<接口名>", value)
+}
+
+func isValidNetDevName(name string) bool {
+	if len(name) == 0 || len(name) > 15 || name == "." || name == ".." {
+		return false
+	}
+	for i := range len(name) {
+		b := name[i]
+		if b <= 0x20 || b == 0x7f || b == '/' || b == ':' {
+			return false
+		}
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }

@@ -64,6 +64,7 @@ def _read_bundle(
     bundle: str,
     pos: Sequence[str],
     network: str,
+    network_bind: str,
 ) -> edge_pb2.ContainerConfig:
     cid = require_container_id(cmd, pos)
     if not _CONTAINER_ID_RE.match(cid):
@@ -71,7 +72,7 @@ def _read_bundle(
     bundle_dir = absolute_path(bundle)
     try:
         _, raw_text = read_bundle_config(bundle_dir)
-        spec_json = raw_text if network == "" else apply_network_to_bundle_json(raw_text, network)
+        spec_json = apply_network_to_bundle_json(raw_text, network, network_bind)
         return edge_pb2.ContainerConfig(
             container_id=cid,
             spec_json=spec_json,
@@ -112,7 +113,7 @@ def _parse_linux_signal(value: str) -> int:
 def run_cmd(
     ctx_obj: ParseContext, bundle: str, detach: bool, pos: tuple[str, ...]
 ) -> ParsedCommand:
-    container = _read_bundle("run", bundle, pos, ctx_obj.network)
+    container = _read_bundle("run", bundle, pos, ctx_obj.network, ctx_obj.network_bind)
     return ParsedCommand(start=edge_pb2.Start(run=edge_pb2.Run(container=container, detach=detach)))
 
 
@@ -123,7 +124,7 @@ def run_cmd(
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
 def create_cmd(ctx_obj: ParseContext, bundle: str, pos: tuple[str, ...]) -> ParsedCommand:
-    container = _read_bundle("create", bundle, pos, ctx_obj.network)
+    container = _read_bundle("create", bundle, pos, ctx_obj.network, ctx_obj.network_bind)
     return ParsedCommand(start=edge_pb2.Start(create=container))
 
 
@@ -175,7 +176,7 @@ def restore_cmd(
 ) -> ParsedCommand:
     if image_path == "":
         raise UsageError("runsc restore: 缺 --image-path")
-    container = _read_bundle("restore", bundle, pos, ctx_obj.network)
+    container = _read_bundle("restore", bundle, pos, ctx_obj.network, ctx_obj.network_bind)
     return ParsedCommand(
         start=edge_pb2.Start(
             restore=edge_pb2.Restore(

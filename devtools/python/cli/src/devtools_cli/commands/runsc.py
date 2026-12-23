@@ -20,6 +20,7 @@ from ..click_go import GoBoolFlag, GoFlagCommand, GoFlagGroup, invoke_click
 from ..io_util import DevToolsError, UsageError, err_bytes, message_of, out, out_bytes, out_line
 from ..metrics import start_metric_server
 from ..session import EdgeSession, EdgeSessionOptions
+from ..spec import validate_network_bind
 from .runsc_inspect import INSPECT_COMMANDS, make_help_group
 from .runsc_lifecycle import LIFECYCLE_COMMANDS
 from .runsc_port_forward import port_forward_cmd, run_port_forward
@@ -188,15 +189,31 @@ class _AsyncStdinInput:
     default=None,
     help="新容器的网络：sandbox 经 NAT 网关出网，none 只有回环，host 直通宿主网络栈；缺省按 OCI annotation，没有时为 sandbox",
 )
+@click.option(
+    "--network-bind",
+    default=None,
+    help="将新容器出站流量与 DNS 绑定到指定 Android 网络（wifi/cellular/ethernet/vpn/bluetooth/usb 或 iface:<接口名>）",
+)
 @click.pass_context
 def runsc_group(
     ctx: click.Context,
     show_version: bool,
     network: str | None,
+    network_bind: str | None,
 ) -> ParsedCommand | None:
     if not isinstance(ctx.obj, ParseContext):
         ctx.obj = ParseContext()
     ctx.obj.network = network or ""
+    if network_bind is not None:
+        try:
+            validate_network_bind(network_bind)
+        except DevToolsError as exc:
+            raise UsageError(f"runsc: --network-bind: {message_of(exc)}") from exc
+        if network == "none":
+            raise UsageError(f"runsc: --network-bind={network_bind} 不能与 --network=none 同时使用")
+        ctx.obj.network_bind = network_bind
+    else:
+        ctx.obj.network_bind = ""
 
     if show_version:
 

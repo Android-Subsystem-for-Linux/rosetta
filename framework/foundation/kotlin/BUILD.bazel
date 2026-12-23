@@ -20,7 +20,6 @@ kt_android_module(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.foundation",
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
-    manifest = None,
     proguard_specs = ["consumer-rules.pro"],
     exports = [
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
@@ -61,6 +60,12 @@ kt_jvm_library(
         "@android_maven//:net_java_dev_jna_jna",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
+)
+
+java_test(
+    name = "android_network_tracker_test",
+    test_class = "com.github.asl.foundation.net.AndroidNetworkTrackerTest",
+    runtime_deps = [":unit_tests_lib"],
 )
 
 java_test(

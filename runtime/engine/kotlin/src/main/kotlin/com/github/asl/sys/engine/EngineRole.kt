@@ -95,6 +95,7 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun close() {
+        containers.close()
         daemonReady.cancel()
         lifecycleMutex.withLock {
             if (

@@ -409,6 +409,12 @@ func (d *Daemon) ContainerExited(containerID string, code int32) {
 	d.runtime.exited(containerID, uint32(code))
 }
 
+// SetContainerNetworkBinding 更新 Docker 网桥容器的 Android 多网络绑定；
+// pinned 为 false 时清除绑定记录。
+func (d *Daemon) SetContainerNetworkBinding(containerID string, pinned bool, handle int64) {
+	d.network.SetContainerNetworkBinding(containerID, gateway.NetworkBindingFromHandle(pinned, handle))
+}
+
 // daemonLog carries dockerd's logrus entries to logcat.
 var daemonLog = logcat.New("dockerd")
 

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/boot"
 	"google.golang.org/protobuf/proto"
@@ -119,6 +120,18 @@ func parseRoute(encoded []byte) (boot.Route, error) {
 	return boot.ParseRoute(&config)
 }
 
+// SetNetworkBinding 设置容器的 Android 多网络绑定状态；若内核尚未启动则先缓存，
+// 由 launch 发布 runtime 时在同锁内生效，保持并发更新严格有序。
+func (s *Sentry) SetNetworkBinding(pinned bool, handle int64) {
+	binding := gateway.NetworkBindingFromHandle(pinned, handle)
+	s.mu.Lock()
+	s.networkBinding = binding
+	if s.runtime != nil {
+		s.runtime.SetNetworkBinding(binding)
+	}
+	s.mu.Unlock()
+}
+
 // changeNetwork applies change to the running kernel, or keeps it for launch.
 func (s *Sentry) changeNetwork(change networkChange) error {
 	s.mu.Lock()
@@ -140,6 +153,7 @@ func (s *Sentry) changeNetwork(change networkChange) error {
 // applyNetworkLocked applies the kept changes to a kernel that has not
 // started init. After a failure the remaining links are closed.
 func (s *Sentry) applyNetworkLocked(runtime *boot.Runtime) error {
+	runtime.SetNetworkBinding(s.networkBinding)
 	changes := s.network
 	s.network = nil
 	for i, change := range changes {

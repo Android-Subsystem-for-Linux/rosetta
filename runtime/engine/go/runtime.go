@@ -209,6 +209,14 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 			spec.Annotations[multiContainerAnnotation] = "true"
 		}
 	}
+	if rawBind, ok := spec.Annotations[gateway.NetworkBindAnnotation]; ok {
+		if shared.netPID != 0 {
+			return nil, sharedNamespaces{}, fmt.Errorf("%s is not supported on shared-network subcontainers: %w", gateway.NetworkBindAnnotation, errdefs.ErrNotImplemented)
+		}
+		if _, err := gateway.ParseNetworkBind(rawBind); err != nil {
+			return nil, sharedNamespaces{}, fmt.Errorf("invalid %s annotation %q: %w", gateway.NetworkBindAnnotation, rawBind, err)
+		}
+	}
 	if _, ok := spec.Annotations[hostUDSAnnotation]; !ok {
 		spec.Annotations[hostUDSAnnotation] = "open"
 	}

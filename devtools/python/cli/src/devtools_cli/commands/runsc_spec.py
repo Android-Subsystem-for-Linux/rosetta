@@ -18,6 +18,7 @@ from ..spec import (
     apply_sandbox_options,
     build_base_oci_spec,
     merge_network_annotation,
+    merge_network_bind_annotation,
     read_sandbox_options_file,
     write_spec_file,
 )
@@ -32,11 +33,19 @@ def _validate_process_paths(cmd: str, rootfs: str, cwd: str, argv: Sequence[str]
         raise UsageError(f"{cmd}: 缺少程序名")
 
 
-def _build_run_from_spec(name: str, spec: JsonDict, network: str, detach: bool) -> ParsedCommand:
-    if network != "":
+def _build_run_from_spec(
+    name: str,
+    spec: JsonDict,
+    network: str,
+    network_bind: str,
+    detach: bool,
+) -> ParsedCommand:
+    if network != "" or network_bind != "":
         existing = spec.get("annotations")
         ann: dict[str, str] = dict(existing) if isinstance(existing, dict) else {}
-        spec["annotations"] = merge_network_annotation(ann, network)
+        ann = merge_network_annotation(ann, network)
+        ann = merge_network_bind_annotation(ann, network_bind)
+        spec["annotations"] = ann
     cid = f"{name}-{secrets.token_hex(8)}"
     start = edge_pb2.Start(
         run=edge_pb2.Run(
@@ -82,7 +91,7 @@ def do_cmd(ctx_obj: ParseContext, rootfs: str, cwd: str, command: tuple[str, ...
     _validate_process_paths("runsc do", rootfs, cwd, argv)
     spec = build_base_oci_spec(rootfs, cwd, argv)
     try:
-        return _build_run_from_spec("do", spec, ctx_obj.network, detach=False)
+        return _build_run_from_spec("do", spec, ctx_obj.network, ctx_obj.network_bind, detach=False)
     except Exception as exc:
         raise UsageError(f"runsc do: {message_of(exc)}") from exc
 
@@ -119,7 +128,9 @@ def sandboxexec_cmd(
     try:
         options = read_sandbox_options_file(options_path)
         apply_sandbox_options(spec, options)
-        return _build_run_from_spec("sandboxexec", spec, ctx_obj.network, detach=True)
+        return _build_run_from_spec(
+            "sandboxexec", spec, ctx_obj.network, ctx_obj.network_bind, detach=True
+        )
     except Exception as exc:
         detail = message_of(exc)
         raise UsageError(

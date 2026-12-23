@@ -6,6 +6,9 @@ import android.os.Process
 import android.util.Log
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.foundation.io.SharedReadableChannel
+import com.github.asl.foundation.net.AndroidNetworkTracker
+import com.github.asl.foundation.net.NetworkBindSpec
+import com.github.asl.foundation.net.NetworkBindingLease
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
@@ -57,6 +60,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     private val drivers = ContainerDriverRegistry.discover(applicationContext)
     private val executorRole = environment.roles.get(ExecutorRole.Factory::class.java).key
     private val listeners = BinderCallbackRegistry<SentryListener>()
+    private val networkTracker by lazy { AndroidNetworkTracker(applicationContext) }
     private val exitLock = Any()
     private var exited: Int? = null
     private var exitReportJob: Job? = null
@@ -66,6 +70,10 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     @Volatile private var hostAdapter: SentryHostBinderAdapter? = null
 
     @Volatile private var native: Sentry? = null
+
+    @Volatile private var networkLease: NetworkBindingLease? = null
+
+    @Volatile private var networkBindingJob: Job? = null
 
     override val retainSelf: Boolean = true
 
@@ -86,6 +94,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             runtime?.stop()
         }
         children.close()
+        releaseNetworkBinding()
         hostAdapter?.close()
         hostAdapter = null
         listeners.clear()
@@ -144,7 +153,11 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
-            ensureAuxiliaryRoles(bossHost, spawnedAuxiliaryIds, readySingletons)
+            val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
+            ensureAuxiliaryRoles(annotations, bossHost, spawnedAuxiliaryIds, readySingletons)
+            val lease = acquireNetworkBinding(annotations)
+            lease?.awaitInitial()
+            check(!closing.get()) { "Sentry stopped while awaiting bound network" }
             val runtime = boot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,
@@ -154,10 +167,19 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             )
             created = runtime
             check(!closing.get()) { "Sentry stopped during initialization" }
+            if (lease != null) {
+                runtime.setNetworkBinding(true, lease.state.value.handle)
+                networkBindingJob = scope.launch {
+                    lease.state.collect { state ->
+                        runtime.setNetworkBinding(true, state.handle)
+                    }
+                }
+            }
             native = runtime
             ready.complete(runtime)
             scope.launch {
                 runtime.waitDone()
+                releaseNetworkBinding()
                 val pending = synchronized(exitLock) { exitReportJob }
                     ?: runtime.state()
                         .takeIf {
@@ -174,6 +196,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         }.onFailure { error ->
             ready.completeExceptionally(error)
             withContext(NonCancellable) {
+                releaseNetworkBinding()
                 runCatching { created?.stop() }.onFailure {}
                 for (driver in readySingletons.asReversed()) {
                     runCatching {
@@ -192,11 +215,11 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     }
 
     private suspend fun ensureAuxiliaryRoles(
+        annotations: Map<String, String>,
         bossHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>,
         readySingletons: MutableList<ContainerDriver>,
     ) {
-        val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
         executeDriverPlans(
             containerId = arguments.containerId,
             plans = drivers.planAll(arguments.containerId, annotations, isSubcontainer = false),
@@ -206,8 +229,27 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         )
     }
 
+    private fun acquireNetworkBinding(annotations: Map<String, String>): NetworkBindingLease? {
+        val raw = annotations[NetworkBindSpec.ANNOTATION_KEY] ?: return null
+        val spec = NetworkBindSpec.parse(raw)
+        val mode = annotations[NETWORK_ANNOTATION] ?: "sandbox"
+        if (mode != "sandbox" && mode != "host") return null
+        return networkTracker.acquire(spec).also { networkLease = it }
+    }
+
+    private fun releaseNetworkBinding() {
+        networkBindingJob?.cancel()
+        networkBindingJob = null
+        val lease = networkLease ?: return
+        networkLease = null
+        lease.close()
+    }
+
     internal suspend fun prepareSubcontainer(containerId: String, specJson: String) {
         val annotations = parseSpecAnnotations(specJson).annotations.orEmpty()
+        require(NetworkBindSpec.ANNOTATION_KEY !in annotations) {
+            "共享网络子容器不支持单独设置 ${NetworkBindSpec.ANNOTATION_KEY}"
+        }
         val plans = drivers.planAll(containerId, annotations, isSubcontainer = true)
         if (plans.isEmpty()) return
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
@@ -317,6 +359,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
 
     companion object {
         private const val TAG = "AslSentry"
+        private const val NETWORK_ANNOTATION = "dev.gvisor.flag.network"
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         private fun parseSpecAnnotations(specJson: String): SpecAnnotations =

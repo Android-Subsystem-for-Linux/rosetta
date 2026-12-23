@@ -30,6 +30,7 @@ class ParsedCommand:
 @dataclass
 class ParseContext:
     network: str = ""
+    network_bind: str = ""
     serial: str = ""
 
 

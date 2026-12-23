@@ -46,3 +46,26 @@ func TestParsePorts(t *testing.T) {
 		}
 	}
 }
+
+func TestParseNetworkBind(t *testing.T) {
+	valid := []string{
+		"wifi", "cellular", "ethernet", "vpn", "bluetooth", "usb",
+		"iface:wlan0", "iface:rmnet_data0", "iface:v4-rmnet_data0", "iface:tun0", "iface:a23456789012345",
+	}
+	for _, value := range valid {
+		got, err := ParseNetworkBind(value)
+		if err != nil || got != value {
+			t.Fatalf("ParseNetworkBind(%q) = (%q, %v), want (%q, nil)", value, got, err, value)
+		}
+	}
+	invalid := []string{
+		"", "WIFI", "cell", "default", "iface:", "iface:.", "iface:..",
+		"iface:wlan 0", "iface:wlan/0", "iface:wlan:0", "iface:wlan\x00",
+		"iface:1234567890123456", // 16 bytes exceeds IFNAMSIZ-1
+	}
+	for _, value := range invalid {
+		if got, err := ParseNetworkBind(value); err == nil {
+			t.Fatalf("ParseNetworkBind(%q) accepted: %q", value, got)
+		}
+	}
+}

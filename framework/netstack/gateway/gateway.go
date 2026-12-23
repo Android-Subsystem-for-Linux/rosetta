@@ -91,16 +91,21 @@ type Gateway struct {
 	sockets    atomic.Int64
 	maxSockets int64
 
-	tcp       tcpNAT
-	udp       datagramNAT
-	ping      datagramNAT
-	dnsSlots  chan struct{}
-	listeners []io.Closer
-	policy    atomic.Pointer[PolicyFunc]
+	tcp           tcpNAT
+	udp           datagramNAT
+	ping          datagramNAT
+	dnsSlots      chan struct{}
+	listeners     []io.Closer
+	policy        atomic.Pointer[PolicyFunc]
+	binding       atomic.Pointer[NetworkBinding]
+	bindingLookup atomic.Pointer[BindingFunc]
 }
 
 // PolicyFunc 按入口 NIC、源地址与目的地址判定网关对包的处理方式。
 type PolicyFunc func(nic tcpip.NICID, src, dst netip.Addr) Destination
+
+// BindingFunc 按 guest 源地址查询生效的 Android 网络绑定。
+type BindingFunc func(guest netip.Addr) NetworkBinding
 
 // Stack 返回底层 gVisor 协议栈，供多网桥模式直接注册各网桥逻辑 NIC 与代理拨号。
 func (g *Gateway) Stack() *stack.Stack { return g.stack }
@@ -112,6 +117,51 @@ func (g *Gateway) SetPolicy(fn PolicyFunc) {
 		return
 	}
 	g.policy.Store(&fn)
+}
+
+// SetNetworkBinding 设置单容器网关的网络绑定；任意绑定变更都会回收旧 UDP/ICMP
+// 映射，防止断网后旧 socket 泄漏或重连后卡在失效链路。
+func (g *Gateway) SetNetworkBinding(b NetworkBinding) {
+	if !b.Pinned {
+		b = NetworkBinding{}
+	}
+	var nextPtr *NetworkBinding
+	if b.Pinned {
+		cp := b
+		nextPtr = &cp
+	}
+	var prev NetworkBinding
+	if old := g.binding.Swap(nextPtr); old != nil {
+		prev = *old
+	}
+	if prev != b {
+		g.InvalidateBindings(nil)
+	}
+}
+
+// SetNetworkBinder 安装按 guest IP 查绑定的回调（供多容器共享的网桥网关使用）。
+func (g *Gateway) SetNetworkBinder(fn BindingFunc) {
+	if fn == nil {
+		g.bindingLookup.Store(nil)
+		return
+	}
+	g.bindingLookup.Store(&fn)
+}
+
+// InvalidateBindings 回收满足 match（为空时回收全部）的活跃 UDP 与 ICMP 映射。
+func (g *Gateway) InvalidateBindings(match func(netip.Addr) bool) {
+	g.udp.closeMatching(match)
+	g.ping.closeMatching(match)
+}
+
+func (g *Gateway) bindingFor(guest netip.Addr) NetworkBinding {
+	if fn := g.bindingLookup.Load(); fn != nil {
+		return (*fn)(guest)
+	}
+	if b := g.binding.Load(); b != nil {
+		return *b
+	}
+	return NetworkBinding{}
 }
 
 func newBaseGateway() (*Gateway, error) {

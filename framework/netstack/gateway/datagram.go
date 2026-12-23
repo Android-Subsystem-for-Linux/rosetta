@@ -76,6 +76,10 @@ func (n *datagramNAT) send(key flowKey, to netip.AddrPort, message []byte, pkt *
 			var err error
 			if m, err = n.open(key, now); err != nil {
 				n.mu.Unlock()
+				if reason, ok := unreachableReason(err); ok {
+					n.g.sendUnreachable(key.nic, reason, quote(pkt))
+					return
+				}
 				if !errors.Is(err, errClosing) && !errors.Is(err, errSocketLimit) {
 					limitedLog.Warningf("gateway: 为 %v:%d 打开 Android socket: %v", key.guest, key.id, err)
 				}
@@ -107,10 +111,14 @@ func (m *mapping) handleWriteErr(to netip.AddrPort, err error, pkt *stack.Packet
 
 // open 创建映射与它的接收 goroutine；调用者持有 n.mu。
 func (n *datagramNAT) open(key flowKey, now time.Duration) (*mapping, error) {
+	binding := n.g.bindingFor(key.guest)
+	if binding.Pinned && binding.Handle == 0 {
+		return nil, unix.ENETUNREACH
+	}
 	if !n.g.acquireSocket() {
 		return nil, errSocketLimit
 	}
-	file, err := n.socket(familyOf(key.guest) == &ipv6Family)
+	file, err := n.socket(familyOf(key.guest) == &ipv6Family, binding)
 	if err != nil {
 		n.g.releaseSocket()
 		return nil, err
@@ -130,8 +138,8 @@ func (n *datagramNAT) open(key flowKey, now time.Duration) (*mapping, error) {
 	return m, nil
 }
 
-// socket 打开一个报告收到的 TTL 或跳数限制的数据报 socket。
-func (n *datagramNAT) socket(v6 bool) (*os.File, error) {
+// socket 打开一个报告收到的 TTL 或跳数限制的数据报 socket，并按需绑定到目标 Android 网络。
+func (n *datagramNAT) socket(v6 bool, binding NetworkBinding) (*os.File, error) {
 	domain, protocol, level, option := unix.AF_INET, unix.IPPROTO_ICMP, unix.IPPROTO_IP, unix.IP_RECVTTL
 	if v6 {
 		domain, protocol, level, option = unix.AF_INET6, unix.IPPROTO_ICMPV6, unix.IPPROTO_IPV6, unix.IPV6_RECVHOPLIMIT
@@ -146,6 +154,10 @@ func (n *datagramNAT) socket(v6 bool) (*os.File, error) {
 	if err := unix.SetsockoptInt(fd, level, option, 1); err != nil {
 		_ = unix.Close(fd) // 尚未使用的 socket。
 		return nil, fmt.Errorf("接收 TTL 选项 %d/%d: %w", level, option, err)
+	}
+	if err := binding.BindSocketFD(fd); err != nil {
+		_ = unix.Close(fd) // 尚未使用的 socket。
+		return nil, err
 	}
 	if n.udp {
 		tuneUDPSocketFD(fd)
@@ -176,10 +188,20 @@ func (n *datagramNAT) remove(m *mapping) {
 }
 
 func (n *datagramNAT) closeAll() {
+	n.closeMatching(nil)
+}
+
+func (n *datagramNAT) closeMatching(match func(netip.Addr) bool) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
+	var doomed []*mapping
 	for key, m := range n.mappings {
-		delete(n.mappings, key)
+		if match == nil || match(key.guest) {
+			delete(n.mappings, key)
+			doomed = append(doomed, m)
+		}
+	}
+	n.mu.Unlock()
+	for _, m := range doomed {
 		m.close()
 	}
 }

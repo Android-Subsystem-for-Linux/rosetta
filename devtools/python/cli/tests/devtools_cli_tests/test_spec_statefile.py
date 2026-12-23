@@ -11,9 +11,10 @@ import tempfile
 import unittest
 
 from devtools_cli.commands.runsc import parse_runsc_args
-from devtools_cli.io_util import DevToolsError
+from devtools_cli.io_util import DevToolsError, UsageError
 from devtools_cli.spec import (
     NETWORK_ANNOTATION,
+    NETWORK_BIND_ANNOTATION,
     PORTS_ANNOTATION,
     apply_network_to_bundle_json,
     apply_sandbox_options,
@@ -21,6 +22,7 @@ from devtools_cli.spec import (
     clean_posix_path,
     parse_sandbox_options_textproto,
     read_sandbox_options_file,
+    validate_network_bind,
     write_spec_file,
 )
 from devtools_cli.statefile import read_statefile
@@ -39,6 +41,72 @@ class SpecStatefileTest(unittest.TestCase):
             apply_network_to_bundle_json(
                 json.dumps({"annotations": {NETWORK_ANNOTATION: "none"}}), "sandbox"
             )
+
+        for valid in (
+            "wifi",
+            "cellular",
+            "ethernet",
+            "vpn",
+            "bluetooth",
+            "usb",
+            "iface:wlan0",
+            "iface:v4-rmnet_data0",
+        ):
+            self.assertEqual(validate_network_bind(valid), valid)
+        for bad in (
+            "",
+            "WIFI",
+            "default",
+            "iface:",
+            "iface:.",
+            "iface:..",
+            "iface:a b",
+            "iface:a/b",
+            "iface:a:b",
+            "iface:1234567890123456",
+        ):
+            with self.assertRaises(DevToolsError):
+                validate_network_bind(bad)
+
+        bound = apply_network_to_bundle_json('{"annotations":{}}', "host", "cellular")
+        bound_ann = json.loads(bound)["annotations"]
+        self.assertEqual(bound_ann[NETWORK_ANNOTATION], "host")
+        self.assertEqual(bound_ann[NETWORK_BIND_ANNOTATION], "cellular")
+
+        with self.assertRaises(DevToolsError):
+            apply_network_to_bundle_json('{"annotations":{}}', "none", "wifi")
+        with self.assertRaises(DevToolsError):
+            apply_network_to_bundle_json(
+                json.dumps({"annotations": {NETWORK_BIND_ANNOTATION: "wifi"}}), "", "cellular"
+            )
+        with self.assertRaises(DevToolsError):
+            apply_network_to_bundle_json(
+                json.dumps({"annotations": {NETWORK_BIND_ANNOTATION: "wifi"}}), "none", ""
+            )
+        with self.assertRaises(DevToolsError):
+            apply_network_to_bundle_json(
+                json.dumps(
+                    {"annotations": {NETWORK_ANNOTATION: "none", NETWORK_BIND_ANNOTATION: "wifi"}}
+                ),
+                "",
+                "",
+            )
+
+        do_cmd = parse_runsc_args(
+            ["--network=host", "--network-bind=iface:wlan0", "do", "--root=/r", "/bin/true"],
+            "",
+        )
+        assert do_cmd.start is not None
+        do_spec = json.loads(do_cmd.start.run.container.spec_json)
+        self.assertEqual(do_spec["annotations"][NETWORK_ANNOTATION], "host")
+        self.assertEqual(do_spec["annotations"][NETWORK_BIND_ANNOTATION], "iface:wlan0")
+
+        with self.assertRaises(UsageError):
+            parse_runsc_args(
+                ["--network=none", "--network-bind=wifi", "do", "--root=/r", "/bin/true"], ""
+            )
+        with self.assertRaises(UsageError):
+            parse_runsc_args(["--network-bind=bad", "do", "--root=/r", "/bin/true"], "")
 
         with tempfile.TemporaryDirectory() as tmp:
             spec = build_base_oci_spec("/data/rootfs", "/work", ["/bin/sh"])

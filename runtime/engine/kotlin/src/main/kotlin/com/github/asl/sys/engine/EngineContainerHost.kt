@@ -6,6 +6,9 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
+import com.github.asl.foundation.net.AndroidNetworkTracker
+import com.github.asl.foundation.net.NetworkBindSpec
+import com.github.asl.foundation.net.NetworkBindingLease
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
@@ -32,11 +35,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(
@@ -48,6 +53,9 @@ internal class EngineContainerHost(
     private val host = AtomicReference<EmployeeHost?>(null)
     private val containers = ConcurrentHashMap<String, Sandbox>()
     private val drivers = ContainerDriverRegistry.discover(applicationContext)
+    private val networkTracker by lazy { AndroidNetworkTracker(applicationContext) }
+
+    @Volatile private var closed = false
     private val singletonPeeker = SingletonPeeker { roleKey ->
         host.get()?.peekSingleton(roleKey)
     }
@@ -71,10 +79,15 @@ internal class EngineContainerHost(
         val sentry: SentryControl = SentryControlBinder.asClient(spawned.endpoint)
         val members: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
         val mutex = Mutex()
+        val bindingLock = Any()
 
         @Volatile var deathHandle: DeathHandle? = null
 
         @Volatile var pid: Long = 0L
+
+        var networkLease: NetworkBindingLease? = null
+        var networkBindingJob: Job? = null
+        var bindingReleased: Boolean = false
         var closed: Boolean = false
 
         init {
@@ -103,6 +116,7 @@ internal class EngineContainerHost(
                 rootfs,
             )
         }
+        val bindSpec = parseBridgeNetworkBind(specJSON)
         val arguments = SentryArguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
         val spawned = requireHost().spawn(EmployeeRequest(sentryRole, arguments))
         val sandbox = Sandbox(containerID, spawned)
@@ -110,6 +124,9 @@ internal class EngineContainerHost(
         try {
             check(containers.putIfAbsent(containerID, sandbox) == null) {
                 "Container $containerID already exists"
+            }
+            if (bindSpec != null) {
+                attachBridgeNetworkBinding(sandbox, bindSpec)
             }
             sandbox.deathHandle = sandbox.spawned.endpoint.linkDeathHandle {
                 notifyExited(sandbox.members.toList(), EmployeeInfo.KILLED_EXIT_CODE)
@@ -249,10 +266,92 @@ internal class EngineContainerHost(
         drivers.onContainerRemoved(applicationContext, containerID, singletonDispatcher)
     }
 
+    fun close() {
+        closed = true
+        containers.values.distinctBy { it.rootID }.forEach(::releaseNetworkBinding)
+    }
+
     private suspend fun stop(sandbox: Sandbox) {
+        releaseNetworkBinding(sandbox)
         // A deleted task has no exit to report. The link is gone if the Sentry already died.
         sandbox.deathHandle?.close()
         requireHost().stop(sandbox.spawned.id)
+    }
+
+    private suspend fun attachBridgeNetworkBinding(sandbox: Sandbox, spec: NetworkBindSpec) {
+        if (closed) throw CancellationException("EngineContainerHost is closing")
+        val lease = networkTracker.acquire(spec)
+        val aborted = synchronized(sandbox.bindingLock) {
+            if (closed || sandbox.bindingReleased) {
+                true
+            } else {
+                sandbox.networkLease = lease
+                false
+            }
+        }
+        if (aborted) {
+            lease.close()
+            throw CancellationException("EngineContainerHost is closing")
+        }
+        lease.awaitInitial()
+        val daemon = daemonReady.await()
+        val job = synchronized(sandbox.bindingLock) {
+            if (closed || sandbox.bindingReleased) {
+                null
+            } else {
+                daemon.setContainerNetworkBinding(sandbox.rootID, true, lease.state.value.handle)
+                scope.launch {
+                    lease.state.collect { state ->
+                        synchronized(sandbox.bindingLock) {
+                            if (!closed && !sandbox.bindingReleased) {
+                                daemon.setContainerNetworkBinding(
+                                    sandbox.rootID,
+                                    true,
+                                    state.handle,
+                                )
+                            }
+                        }
+                    }
+                }.also { sandbox.networkBindingJob = it }
+            }
+        }
+        if (job == null) {
+            releaseNetworkBinding(sandbox)
+            throw CancellationException("EngineContainerHost is closing")
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun releaseNetworkBinding(sandbox: Sandbox) {
+        val (job, lease) = synchronized(sandbox.bindingLock) {
+            sandbox.bindingReleased = true
+            val currentJob = sandbox.networkBindingJob
+            sandbox.networkBindingJob = null
+            val currentLease = sandbox.networkLease
+            sandbox.networkLease = null
+            if (
+                currentLease != null &&
+                daemonReady.isCompleted &&
+                !daemonReady.isCancelled &&
+                daemonReady.getCompletionExceptionOrNull() == null
+            ) {
+                runCatching {
+                    daemonReady.getCompleted().setContainerNetworkBinding(sandbox.rootID, false, 0L)
+                }.onFailure {}
+            }
+            currentJob to currentLease
+        }
+        job?.cancel()
+        lease?.close()
+    }
+
+    private fun parseBridgeNetworkBind(specJSON: String): NetworkBindSpec? {
+        val annotations = JSONObject(specJSON).optJSONObject("annotations") ?: return null
+        if (!annotations.has(NetworkBindSpec.ANNOTATION_KEY)) return null
+        val spec = NetworkBindSpec.parse(annotations.getString(NetworkBindSpec.ANNOTATION_KEY))
+        val networkMode = annotations.optString(NETWORK_ANNOTATION, "sandbox")
+        // host / sandbox 模式由 SentryRole 自身绑定，Engine 仅接管 none（Docker 网桥）。
+        return spec.takeIf { networkMode == "none" }
     }
 
     override suspend fun addNetworkInterface(
@@ -398,5 +497,6 @@ internal class EngineContainerHost(
 
     private companion object {
         const val TAG = "EngineContainerHost"
+        const val NETWORK_ANNOTATION = "dev.gvisor.flag.network"
     }
 }

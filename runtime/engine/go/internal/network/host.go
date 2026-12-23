@@ -35,6 +35,14 @@ type bridgePolicy struct {
 	subnets    []netip.Prefix
 	byNIC      map[tcpip.NICID]bridgeRuleState
 	firewall   [2]bool
+	ipBindings map[netip.Addr]gateway.NetworkBinding
+}
+
+func (p *bridgePolicy) bindingFor(guest netip.Addr) gateway.NetworkBinding {
+	if p == nil || len(p.ipBindings) == 0 {
+		return gateway.NetworkBinding{}
+	}
+	return p.ipBindings[guest.Unmap()]
 }
 
 func (p *bridgePolicy) classify(nic tcpip.NICID, _ netip.Addr, dst netip.Addr) gateway.Destination {
@@ -95,11 +103,13 @@ type Host struct {
 
 	policy atomic.Pointer[bridgePolicy]
 
-	mu       sync.Mutex
-	closing  bool
-	bridges  map[string]*virtualBridge
-	ports    map[string]*fabricPort // by the name of either end (host or peer)
-	firewall [2]bool                // for IPv4 and IPv6, see setFirewall
+	mu                sync.Mutex
+	closing           bool
+	bridges           map[string]*virtualBridge
+	ports             map[string]*fabricPort // by the name of either end (host or peer)
+	firewall          [2]bool                // for IPv4 and IPv6, see setFirewall
+	containerBindings map[string]gateway.NetworkBinding
+	containerIfaces   map[string]map[string][]netip.Addr
 }
 
 // New creates the flattened engine network backed by a single gateway stack.
@@ -110,17 +120,22 @@ func New(containers Containers) (*Host, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Host{
-		stack:      gw.Stack(),
-		gateway:    gw,
-		containers: containers,
-		ctx:        ctx,
-		cancel:     cancel,
-		bridges:    make(map[string]*virtualBridge),
-		ports:      make(map[string]*fabricPort),
+		stack:             gw.Stack(),
+		gateway:           gw,
+		containers:        containers,
+		ctx:               ctx,
+		cancel:            cancel,
+		bridges:           make(map[string]*virtualBridge),
+		ports:             make(map[string]*fabricPort),
+		containerBindings: make(map[string]gateway.NetworkBinding),
+		containerIfaces:   make(map[string]map[string][]netip.Addr),
 	}
 	h.refreshPolicyLocked()
 	gw.SetPolicy(func(nic tcpip.NICID, src, dst netip.Addr) gateway.Destination {
 		return h.policy.Load().classify(nic, src, dst)
+	})
+	gw.SetNetworkBinder(func(guest netip.Addr) gateway.NetworkBinding {
+		return h.policy.Load().bindingFor(guest)
 	})
 	return h, nil
 }
@@ -201,7 +216,106 @@ func (h *Host) refreshPolicyLocked() {
 			pol.subnets = append(pol.subnets, prefix.Masked())
 		}
 	}
+	if len(h.containerBindings) > 0 {
+		pol.ipBindings = make(map[netip.Addr]gateway.NetworkBinding)
+		for cid, binding := range h.containerBindings {
+			if !binding.Pinned {
+				continue
+			}
+			for _, addrs := range h.containerIfaces[cid] {
+				for _, ip := range addrs {
+					pol.ipBindings[ip] = binding
+				}
+			}
+		}
+	}
 	h.policy.Store(pol)
+}
+
+// SetContainerNetworkBinding 更新单个 Docker 容器的 Android 多网络绑定，并回收其现有
+// IP 对应的活跃 UDP/ICMP 映射，确保断网立即 fail-closed、重连立即热切换。
+func (h *Host) SetContainerNetworkBinding(containerID string, binding gateway.NetworkBinding) {
+	if !binding.Pinned {
+		binding = gateway.NetworkBinding{}
+	}
+	h.mu.Lock()
+	prev := h.containerBindings[containerID]
+	if !binding.Pinned {
+		delete(h.containerBindings, containerID)
+	} else {
+		h.containerBindings[containerID] = binding
+	}
+	changed := prev != binding
+	var ips map[netip.Addr]struct{}
+	if changed {
+		ips = h.containerIPSetLocked(containerID)
+		h.refreshPolicyLocked()
+	}
+	h.mu.Unlock()
+	if changed && len(ips) > 0 {
+		h.gateway.InvalidateBindings(func(guest netip.Addr) bool {
+			_, ok := ips[guest.Unmap()]
+			return ok
+		})
+	}
+}
+
+func (h *Host) containerBinding(containerID string) gateway.NetworkBinding {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.containerBindings[containerID]
+}
+
+func (h *Host) containerIPSetLocked(containerID string) map[netip.Addr]struct{} {
+	ifaces := h.containerIfaces[containerID]
+	if len(ifaces) == 0 {
+		return nil
+	}
+	ips := make(map[netip.Addr]struct{}, len(ifaces)*2)
+	for _, addrs := range ifaces {
+		for _, ip := range addrs {
+			ips[ip] = struct{}{}
+		}
+	}
+	return ips
+}
+
+func (h *Host) recordContainerInterface(containerID, dstName string, addrs []netip.Addr) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ifaces := h.containerIfaces[containerID]
+	if ifaces == nil {
+		ifaces = make(map[string][]netip.Addr)
+		h.containerIfaces[containerID] = ifaces
+	}
+	ifaces[dstName] = addrs
+	if h.containerBindings[containerID].Pinned {
+		h.refreshPolicyLocked()
+	}
+}
+
+func (h *Host) removeContainerInterface(containerID, dstName string) {
+	h.mu.Lock()
+	ifaces := h.containerIfaces[containerID]
+	removed := ifaces[dstName]
+	delete(ifaces, dstName)
+	if len(ifaces) == 0 {
+		delete(h.containerIfaces, containerID)
+	}
+	if len(removed) > 0 && h.containerBindings[containerID].Pinned {
+		h.refreshPolicyLocked()
+	}
+	h.mu.Unlock()
+	if len(removed) > 0 {
+		set := make(map[netip.Addr]struct{}, len(removed))
+		for _, ip := range removed {
+			set[ip] = struct{}{}
+		}
+		h.gateway.InvalidateBindings(func(guest netip.Addr) bool {
+			_, ok := set[guest.Unmap()]
+			return ok
+		})
+	}
 }
 
 // addBridge creates a virtualBridge and attaches its logical gateway NIC to

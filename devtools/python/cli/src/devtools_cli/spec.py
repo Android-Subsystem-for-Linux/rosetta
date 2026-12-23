@@ -19,8 +19,34 @@ from .io_util import DevToolsError, message_of
 # Must match framework/netstack/gateway/config.go.
 NETWORK_ANNOTATION = "dev.gvisor.flag.network"
 PORTS_ANNOTATION = "dev.asl.network.ports"
+NETWORK_BIND_ANNOTATION = "dev.asl.network.bind"
+
+_NETWORK_BIND_TRANSPORTS = frozenset({"wifi", "cellular", "ethernet", "vpn", "bluetooth", "usb"})
+_IFACE_PREFIX = "iface:"
+_MAX_IFACE_BYTES = 15
 
 JsonDict = dict[str, Any]
+
+
+def validate_network_bind(value: str) -> str:
+    """Validate dev.asl.network.bind matching gateway.ParseNetworkBind."""
+    if value in _NETWORK_BIND_TRANSPORTS:
+        return value
+    if value.startswith(_IFACE_PREFIX):
+        name = value[len(_IFACE_PREFIX) :]
+        encoded = name.encode("utf-8")
+        if (
+            name
+            and name not in (".", "..")
+            and len(encoded) <= _MAX_IFACE_BYTES
+            and all(b > 0x20 and b != 0x7F and b not in (ord("/"), ord(":")) for b in encoded)
+            and not any(ch.isspace() for ch in name)
+        ):
+            return value
+        raise DevToolsError(f'非法的网络接口名 "{name}"，长度须为 1..15 字节且不含空白、"/" 或 ":"')
+    raise DevToolsError(
+        f'未知的网络绑定目标 "{value}"，可用 wifi、cellular、ethernet、vpn、bluetooth、usb 或 iface:<接口名>'
+    )
 
 
 def absolute_path(target: str) -> str:
@@ -49,9 +75,36 @@ def merge_network_annotation(annotations: dict[str, str], network: str) -> dict[
     return merged
 
 
-def apply_network_to_bundle_json(spec_json: str, network: str) -> str:
-    if network == "":
-        return spec_json
+def merge_network_bind_annotation(
+    annotations: dict[str, str],
+    network_bind: str,
+) -> dict[str, str]:
+    existing_bind = annotations.get(NETWORK_BIND_ANNOTATION)
+    if existing_bind is not None:
+        validate_network_bind(existing_bind)
+    if network_bind == "":
+        if annotations.get(NETWORK_ANNOTATION) == "none" and existing_bind is not None:
+            raise DevToolsError(
+                f"{NETWORK_ANNOTATION}=none 不能与 annotation {NETWORK_BIND_ANNOTATION} 同时使用"
+            )
+        return annotations
+    validate_network_bind(network_bind)
+    if existing_bind is not None and existing_bind != network_bind:
+        raise DevToolsError(
+            f"--network-bind={network_bind} 与 annotation {NETWORK_BIND_ANNOTATION}={existing_bind} 冲突"
+        )
+    if annotations.get(NETWORK_ANNOTATION) == "none":
+        raise DevToolsError(f"--network-bind={network_bind} 不能与 --network=none 同时使用")
+    merged = dict(annotations)
+    merged[NETWORK_BIND_ANNOTATION] = network_bind
+    return merged
+
+
+def apply_network_to_bundle_json(
+    spec_json: str,
+    network: str,
+    network_bind: str = "",
+) -> str:
     try:
         doc: Any = json.loads(spec_json)
     except Exception as exc:
@@ -69,7 +122,11 @@ def apply_network_to_bundle_json(spec_json: str, network: str) -> str:
                 raise DevToolsError(f'annotations: value for "{key}" must be a string')
             annotations[str(key)] = val
 
-    doc["annotations"] = merge_network_annotation(annotations, network)
+    merged = merge_network_annotation(annotations, network)
+    merged = merge_network_bind_annotation(merged, network_bind)
+    if network == "" and network_bind == "":
+        return spec_json
+    doc["annotations"] = merged
     return json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
 
 

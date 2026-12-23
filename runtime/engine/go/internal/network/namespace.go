@@ -68,18 +68,41 @@ const dialTimeout = 5 * time.Second
 // (10.0.2.3 / fd00::3) dial on the engine's gateway stack; external addresses
 // (such as custom --dns servers) dial directly via Android host sockets.
 func (h *Host) Dial(network, address string) (net.Conn, error) {
+	return h.dialWithBinding(network, address, gateway.NetworkBinding{})
+}
+
+func (h *Host) dialForContainer(containerID, network, address string) (net.Conn, error) {
+	return h.dialWithBinding(network, address, h.containerBinding(containerID))
+}
+
+func (h *Host) dialWithBinding(network, address string, binding gateway.NetworkBinding) (net.Conn, error) {
 	remote, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("network: dialing %s: %w", address, err)
 	}
 	ip := remote.Addr().Unmap()
+	if (ip == gatewayDNSv4 || ip == gatewayDNSv6) && remote.Port() == 53 {
+		if network != "tcp" && network != "udp" {
+			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, unix.EPROTONOSUPPORT)
+		}
+		client, server := net.Pipe()
+		h.gateway.ServeDNSConn(server, network == "udp", binding)
+		return client, nil
+	}
 	if !h.policy.Load().isStackTarget(ip) {
 		if network != "tcp" && network != "udp" {
 			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, unix.EPROTONOSUPPORT)
 		}
+		var dialer net.Dialer
+		if binding.Pinned && !ip.IsLoopback() && !ip.IsUnspecified() {
+			if binding.Handle == 0 {
+				return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, unix.ENETUNREACH)
+			}
+			dialer.Control = binding.DialControl()
+		}
 		ctx, cancel := context.WithTimeout(h.ctx, dialTimeout)
 		defer cancel()
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		conn, err := dialer.DialContext(ctx, network, address)
 		if err != nil {
 			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, err)
 		}
@@ -121,14 +144,25 @@ func (n *namespace) AddInterface(srcName, dstName string, mac net.HardwareAddr, 
 		return err
 	}
 	config := &hostedpb.NetworkInterface{Name: dstName, Mac: mac, Mtu: mtu}
+	addrs := make([]netip.Addr, 0, len(addresses))
 	for _, address := range addresses {
 		config.Addresses = append(config.Addresses, address.String())
+		if ip, ok := netip.AddrFromSlice(address.IP); ok {
+			addrs = append(addrs, ip.Unmap())
+		}
 	}
-	return n.host.containers.AddNetworkInterface(n.container, fds, config)
+	n.host.recordContainerInterface(n.container, dstName, addrs)
+	if err := n.host.containers.AddNetworkInterface(n.container, fds, config); err != nil {
+		n.host.removeContainerInterface(n.container, dstName)
+		return err
+	}
+	return nil
 }
 
 func (n *namespace) RemoveInterface(dstName string) error {
-	return n.host.containers.RemoveNetworkInterface(n.container, dstName)
+	err := n.host.containers.RemoveNetworkInterface(n.container, dstName)
+	n.host.removeContainerInterface(n.container, dstName)
+	return err
 }
 
 func (n *namespace) AddRoute(destination *net.IPNet, gateway net.IP, dstName string) error {
@@ -153,6 +187,10 @@ func (n *namespace) Dial(network, address string) (net.Conn, error) {
 	file := os.NewFile(uintptr(fd), network+" "+address)
 	defer func() { _ = file.Close() }() // The connection has its own descriptor.
 	return net.FileConn(file)
+}
+
+func (n *namespace) DialHost(network, address string) (net.Conn, error) {
+	return n.host.dialForContainer(n.container, network, address)
 }
 
 // Statistics returns the counters that the Sentry keeps for the interface.

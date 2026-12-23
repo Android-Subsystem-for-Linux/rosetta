@@ -294,3 +294,39 @@ func TestResolveSandboxPlanARules(t *testing.T) {
 		t.Fatalf("containerByPID after root removal = (%q, %v), want (moby:sub, true)", got, ok)
 	}
 }
+
+func TestSentrySpecNetworkBindAnnotation(t *testing.T) {
+	spec := mustSentrySpec(t, specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{gateway.NetworkBindAnnotation: "cellular"},
+		Linux:       &specs.Linux{Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace}}},
+	}, "", "moby:bind-bridge")
+	if got := spec.Annotations[gateway.NetworkBindAnnotation]; got != "cellular" {
+		t.Fatalf("network bind annotation = %q, want cellular", got)
+	}
+
+	// Invalid value is rejected.
+	badRaw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{gateway.NetworkBindAnnotation: "iface:bad/name"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sentrySpec(badRaw, "", "moby:bind-bad"); err == nil {
+		t.Fatal("expected error for invalid dev.asl.network.bind")
+	}
+
+	// Shared-network subcontainers cannot override dev.asl.network.bind.
+	subRaw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{gateway.NetworkBindAnnotation: "wifi"},
+		Linux:       &specs.Linux{Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sentrySpec(subRaw, "", "moby:bind-sub"); !errors.Is(err, errdefs.ErrNotImplemented) {
+		t.Fatalf("subcontainer bind err = %v, want ErrNotImplemented", err)
+	}
+}

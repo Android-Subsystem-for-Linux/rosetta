@@ -134,6 +134,7 @@ type Runtime struct {
 	decorfs        *decorfs.FilesystemType
 	gateway        *gateway.Gateway
 	localDNS       *gateway.LocalDNS
+	hostBinder     *gateway.HostSocketBinder
 	links          map[string]hostLink               // protected by mu
 	redirects      map[redirectKey]*gateway.Redirect // protected by mu
 }
@@ -227,6 +228,11 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 		}
 		if opts.network.ports, err = gateway.ParsePorts(raw); err != nil {
 			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.PortsAnnotation, err)
+		}
+	}
+	if raw, ok := spec.Annotations[gateway.NetworkBindAnnotation]; ok {
+		if _, err = gateway.ParseNetworkBind(raw); err != nil {
+			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.NetworkBindAnnotation, err)
 		}
 	}
 	if raw, ok := spec.Annotations["dev.asl.network.extra-nics"]; ok {
@@ -399,10 +405,14 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		devices:   devices,
-		resources: resources,
-		dataDir:   dataDir,
-		decorfs:   decorfsType, sources: sources, gateway: opts.network.gateway, localDNS: opts.network.localDNS,
+		devices:    devices,
+		resources:  resources,
+		dataDir:    dataDir,
+		decorfs:    decorfsType,
+		sources:    sources,
+		gateway:    opts.network.gateway,
+		localDNS:   opts.network.localDNS,
+		hostBinder: opts.network.hostBinder,
 	}
 	defer func() {
 		if resultErr != nil {

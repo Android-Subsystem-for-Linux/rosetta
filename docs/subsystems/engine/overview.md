@@ -125,6 +125,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |
 | `dev.asl.tpm=true`（可选 `dev.asl.tpm.name`） | 准备 `<dataDir>/run/tpm/<hex16>` 并写入 `dev.asl.tpm.socket`，供 Sentry 派生 `tpm:<containerId>` 并暴露 `/dev/tpm0` + `/dev/tpmrm0` | [虚拟 TPM 2.0](../devices/tpm.md) |
+| `dev.asl.network.bind=<目标>` | 校验 `wifi`/`cellular`/`ethernet`/`vpn`/`bluetooth`/`usb`/`iface:<接口名>`（拒绝共享网络子容器覆盖）；`bridge` 模式由 `EngineContainerHost` 持有 `AndroidNetworkTracker` 租约并经 `Daemon.SetContainerNetworkBinding` 写入 `bridgePolicy.ipBindings`，`host` 模式交由 `SentryRole` 直接绑定 | [容器网络](../kernel/network.md#多网络路由绑定devaslnetworkbind) |
 
 ---
 
@@ -168,7 +169,7 @@ flowchart TB
 |---|---|
 | 二层交换与逻辑 NIC | 每个 Docker 网络创建一个树外 `virtualBridge`（维护端口表与 MAC FDB）并在单一 `gateway` 栈上注册对应逻辑 NIC（`bridgeGateLink`，开启混杂模式与源地址伪装，配置 IPAM 网关与子网路由）。同网桥已知单播按 FDB 直接拷贝 64 KiB GSO 帧至目标端口 `netring`；发往其他容器 IP 的 ARP Request / IPv6 NDP NS 不送往开启伪装的网关 NIC，避免代理劫持 |
 | endpoint 链路 | 每接口一条 `netring`（1 枚 2 MiB 密封 `memfd` + 2 枚 `EFD_NONBLOCK` `eventfd`，单向 1 MiB 环复用 gVisor `sharedmem/pipe`），支持 64 KiB `HostGSOSupported` 与收发校验和卸载，单播采用 5 ms 有界背压防突发丢包、广播泛洪非阻塞防慢容器拖死同桥；容器端经[加入的网卡](../kernel/network.md#加入的网卡)命名为 `eth<N>`（缺省 MTU 1500） |
-| 隔离与出网策略 | 取代旧版 netstack iptables 规则：在 `gateway.SetPolicy` 注册原子快照策略 `bridgePolicy`，按入口 NIC 与目的地址以 O(1) 表查强制跨网桥隔离（目标落在任意其他桥子网即返回 `DestUnroutable`）、`internal` 网桥阻断外网与外部 DNS、`enable_ip_masquerade=false` 且开启防火墙时阻断出网、以及 Martian 地址过滤；支持 `network connect`/`disconnect` 热增删网卡 |
+| 隔离与出网策略 | 取代旧版 netstack iptables 规则：在 `gateway.SetPolicy` 注册原子快照策略 `bridgePolicy`，按入口 NIC 与目的地址以 O(1) 表查强制跨网桥隔离（目标落在任意其他桥子网即返回 `DestUnroutable`）、`internal` 网桥阻断外网与外部 DNS、`enable_ip_masquerade=false` 且开启防火墙时阻断出网、以及 Martian 地址过滤；同时按 `AddInterface`/`RemoveInterface` 维护容器 IP 集合与 `ipBindings`（经 `gateway.SetNetworkBinder` 实现按容器多网络出口绑定与热切换回收），支持 `network connect`/`disconnect` 热增删网卡 |
 
 - **删除 endpoint 邻居清理**：IPAM 复用地址后 MAC 变化，而 gVisor netstack 按 RFC 4861 §7.2.5 不让主动 ARP/NA 覆盖已缓存项，因此删除 endpoint 时同时清理 `virtualBridge` FDB 与网关栈邻居表项，避免长达 ~30 s 的 NUD 不可达窗口。
 - **未实现选项**：`virtualBridge` 同网桥二层直转不经 L3 防火墙，故 `enable_icc=false` 报未实现；`routed`/`isolated`、`inhibit_ipv4`、`trusted_host_interfaces`、`host_ipv4`/`host_ipv6` 因 NAT 网关无回程路由亦报未实现。
@@ -186,8 +187,8 @@ flowchart TB
 
 | 网络 | 容器 `resolv.conf` 与解析路径 |
 |---|---|
-| 缺省 bridge | `nameserver 10.0.2.3`，经 `docker0` 逻辑 NIC 直达同一 `gateway` 栈的 DNS 端点 |
-| 自定义网络 | `nameserver 127.0.0.11`（libnetwork 内嵌解析器，监听在 Android 回环 `127.0.0.11`）；Sentry 经[转发](../kernel/network.md#连接与转发)拦截 guest 到 `127.0.0.11:53` 的 UDP/TCP；容器名本地应答，上游 `10.0.2.3`/`fd00::3` 与网桥目标经 `gateway` 栈回环拨号，外部 `--dns` 直接用 Android `net.Dialer` 连出 |
+| 缺省 bridge | `nameserver 10.0.2.3`，经 `docker0` 逻辑 NIC 直达同一 `gateway` 栈的 DNS 端点（按源 IP 命中该容器的 `ipBindings` 网络绑定） |
+| 自定义网络 | `nameserver 127.0.0.11`（libnetwork 内嵌解析器，监听在 Android 回环 `127.0.0.11`）；Sentry 经[转发](../kernel/network.md#连接与转发)拦截 guest 到 `127.0.0.11:53` 的 UDP/TCP；容器名本地应答，宿主 `resolv.conf` 上游经 `osl.NetworkNamespace.DialHost` 按容器路由——`10.0.2.3`/`fd00::3` 经 `net.Pipe()` 直交 `Gateway.ServeDNSConn`（完整保留容器 `net_handle_t` 与 UDP `TC=1` 截断语义），其他宿主上游经带 `android_setsocknetwork` 控制的 `net.Dialer` 连出；用户显式 `--dns` 则经 `dialInSandbox` 从容器网桥出网并命中 `ipBindings` |
 | `internal` 网络 | 同自定义网络，但外部名返回 `SERVFAIL` |
 | `host` | 同宿主 `resolv.conf`（`10.0.2.3` / `fd00::3`），由 `hostinet` `AddrRewriter` 透明重定向至 Sentry 本地回环 `LocalDNS` |
 
@@ -202,6 +203,6 @@ flowchart TB
 | 基础生命周期 | `version`、`info`（runc/init 版本显示 `N/A`，不执行宿主 `os/exec` 避开 Android 10 `pidfd_open` seccomp）、`pull`、`images`、`run`/`create`/`start`/`stop`/`rm`/`logs`、`attach` 均可用；`--init` 只读挂载资源内静态 `tini` 到 `/sbin/docker-init` |
 | 交互与监控 | `exec`、`top`（仅 `-ef`）、`stats`（整机 CPU 用开机时钟 × 在线 CPU 数替代不可读的 `/proc/stat`）、`-it`、终端调窗与 `Ctrl-C`/`Z`/`\` 均可用；`-u`/镜像 `USER` 经宿主合并视图解析 `/etc/passwd` 与 `/etc/group` |
 | 变更与持久化 | `update`（`pids.max` 内核强拦截）、`checkpoint`/`restore`、`commit`、`export`、`diff`、空卷初始化均可用；`docker cp` 对已停止容器走宿主合并视图，对运行中容器经 `SentryControl.statPath`/`archivePath`/`extractToDir` 实时读写 VFS |
-| 网络 | `host`、`none`、`bridge`、自定义网络、`-p`/`-P`、内嵌 DNS 与同 Sentry 多容器共享网络/PID/IPC 可用；跨独立网络栈共享 PID/IPC 报 `ErrNotImplemented` |
+| 网络 | `host`、`none`、`bridge`、自定义网络、`-p`/`-P`、全类型内嵌 DNS、容器级多网络绑定（`dev.asl.network.bind`）与同 Sentry 多容器共享网络/PID/IPC 可用；跨独立网络栈共享 PID/IPC 报 `ErrNotImplemented` |
 | `docker build` | 完整 BuildKit 可用：多阶段、`RUN`（FIFO 在 `buildkit/fifo`）、`COPY`/`ADD`（含 `--chmod`/`--chown`/`--from`/heredoc/自动解压/硬链接/whiteout）、内容哈希缓存、`--mount=type=tmpfs\|cache\|bind\|secret` 与 `asl` differ 导出；指向多层 overlay 源的 `--mount=type=bind,rw` 报 `ErrNotImplemented` |
 | 宿主 mount 禁区 | `--ipc shareable`、带 mount 选项的 local 卷、volume-subpath、卷插件报 `EPERM`；只读 bind 不递归，`bind-recursive=readonly` 报错 |

@@ -59,6 +59,8 @@ type networkConfig struct {
 	gateway *gateway.Gateway
 	// localDNS 是 host 模式在 newRootNamespace 中创建的本地 DNS 代理，由 Runtime 关闭。
 	localDNS *gateway.LocalDNS
+	// hostBinder 是 host 模式安装在 hostinet.Stack 上的出站 socket 绑定器。
+	hostBinder *gateway.HostSocketBinder
 }
 
 // ConfigureNetwork implements inet.NetworkArgs.ConfigureNetwork.
@@ -141,8 +143,11 @@ func (c *networkConfig) newRootNamespace(userNS *auth.UserNamespace, allowPacket
 			hostStack.Destroy()
 			return nil, err
 		}
+		hostBinder := gateway.NewHostSocketBinder()
 		hostStack.SetAddrRewriter(localDNS)
+		hostStack.SetSocketBinder(hostBinder)
 		c.localDNS = localDNS
+		c.hostBinder = hostBinder
 		return inet.NewRootNamespace(hostStack, &networkFactory{allowPacketWrite: allowPacketWrite}, userNS), nil
 	}
 	net, err := c.newStack(allowPacketWrite)
@@ -150,4 +155,21 @@ func (c *networkConfig) newRootNamespace(userNS *auth.UserNamespace, allowPacket
 		return nil, err
 	}
 	return inet.NewRootNamespace(net, &networkFactory{allowPacketWrite: allowPacketWrite}, userNS), nil
+}
+
+// SetNetworkBinding 动态更新容器的 Android 多网络绑定，覆盖 sandbox 网关及
+// host 模式的出站 socket 绑定器与本地 DNS 代理。
+func (r *Runtime) SetNetworkBinding(b gateway.NetworkBinding) {
+	if r == nil {
+		return
+	}
+	if r.gateway != nil {
+		r.gateway.SetNetworkBinding(b)
+	}
+	if r.localDNS != nil {
+		r.localDNS.SetNetworkBinding(b)
+	}
+	if r.hostBinder != nil {
+		r.hostBinder.SetBinding(b)
+	}
 }

@@ -28,6 +28,7 @@ go_library(
             "//contracts/proto:hosted_go",
             "//framework/foundation/go/logcat",
             "//framework/foundation/go/proctitle",
+            "//framework/netstack/gateway",
             "//framework/netstack/netring",
             "//runtime/core/go/sentry/assets",
             "//runtime/core/go/sentry/pkg/hosted/bytestream",

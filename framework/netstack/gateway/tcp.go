@@ -86,13 +86,23 @@ func (t *tcpNAT) connect(request *tcp.ForwarderRequest) {
 		delete(t.pending, id)
 		t.mu.Unlock()
 	}
+	binding := t.g.bindingFor(id.Remote.Addr())
+	if binding.Pinned && binding.Handle == 0 {
+		complete(false)
+		t.g.sendUnreachable(syn.nic, networkUnreachable, syn.quoted)
+		return
+	}
 	if !t.g.acquireSocket() {
 		complete(false)
 		return
 	}
 	defer t.g.releaseSocket()
 	destination := id.Local
-	host, err := t.dialer.DialContext(t.g.ctx, "tcp", destination.String())
+	dialer := t.dialer
+	if binding.Pinned {
+		dialer.Control = binding.DialControl()
+	}
+	host, err := dialer.DialContext(t.g.ctx, "tcp", destination.String())
 	if err != nil {
 		reason, unreachable := unreachableReason(err)
 		switch {

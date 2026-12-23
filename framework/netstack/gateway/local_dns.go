@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -43,9 +44,30 @@ type LocalDNS struct {
 	bindings []localDNSBinding
 	closers  []io.Closer
 
-	mu     sync.Mutex
-	closed bool
-	tasks  sync.WaitGroup
+	mu      sync.Mutex
+	closed  bool
+	tasks   sync.WaitGroup
+	binding atomic.Pointer[NetworkBinding]
+}
+
+// SetNetworkBinding 更新本地 DNS 代理发往 Android netd 时使用的网络绑定。
+func (l *LocalDNS) SetNetworkBinding(b NetworkBinding) {
+	if l == nil {
+		return
+	}
+	if !b.Pinned {
+		l.binding.Store(nil)
+		return
+	}
+	cp := b
+	l.binding.Store(&cp)
+}
+
+func (l *LocalDNS) currentBinding(_ netip.Addr) NetworkBinding {
+	if b := l.binding.Load(); b != nil {
+		return *b
+	}
+	return NetworkBinding{}
 }
 
 // ServeLocalDNS 在 127.0.0.1:0（及可用时的 [::1]:0）上为 10.0.2.3、127.0.0.53
@@ -87,7 +109,7 @@ func (l *LocalDNS) bindLoopback(udpNet, tcpNet, addr string) (localDNSBinding, e
 	udpAddr := pc.LocalAddr().(*net.UDPAddr).AddrPort()
 	tcpAddr := ln.Addr().(*net.TCPAddr).AddrPort()
 	l.closers = append(l.closers, pc, ln)
-	srv := dnsServer{ctx: l.ctx, slots: l.slots, spawn: l.spawn}
+	srv := dnsServer{ctx: l.ctx, slots: l.slots, spawn: l.spawn, bindingFor: l.currentBinding}
 	if !l.spawn(func() { srv.serveUDP(pc) }) || !l.spawn(func() { srv.serveTCP(ln) }) {
 		return localDNSBinding{}, errClosing
 	}
@@ -177,7 +199,8 @@ func parseSockaddrRaw(raw []byte, family int) (netip.Addr, uint16, bool) {
 		}
 		return netip.AddrFrom4([4]byte(raw[4:8])), binary.BigEndian.Uint16(raw[2:4]), true
 	case unix.AF_INET6:
-		if len(raw) < 28 || binary.NativeEndian.Uint16(raw[0:2]) != unix.AF_INET6 {
+		// Linux 接受 24 字节 SIN6_LEN_RFC2133（无 sin6_scope_id）与完整 28 字节 sockaddr_in6。
+		if len(raw) < 24 || binary.NativeEndian.Uint16(raw[0:2]) != unix.AF_INET6 {
 			return netip.Addr{}, 0, false
 		}
 		addr := netip.AddrFrom16([16]byte(raw[8:24]))
@@ -198,11 +221,11 @@ func patchSockaddr(raw []byte, family int, ip netip.Addr, port uint16, clearScop
 		copy(out[4:8], a4[:])
 		return out
 	}
-	out := bytes.Clone(raw[:28])
+	out := bytes.Clone(raw[:min(len(raw), 28)])
 	binary.BigEndian.PutUint16(out[2:4], port)
 	a16 := ip.As16()
 	copy(out[8:24], a16[:])
-	if clearScope {
+	if clearScope && len(out) >= 28 {
 		clear(out[24:28])
 	}
 	return out

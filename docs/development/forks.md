@@ -15,8 +15,8 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 14 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写、进程名与优先级通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播及通用 `RawSockAddr` 接缝 |
-| `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 6 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint 与 `--ipc=shareable`、合并 FS、netstack、进程/单调 CPU 统计、cgroup v2 与标签转发 |
+| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 16 | 宿主兼容、cpuid、binfmt、overlay、hostinet 可插拔网卡/地址改写/出站 socket 绑定、进程名与优先级通知、UDS/tmpfs/eventfd 零拷贝导出、动态 sysfs 与 `NETLINK_KOBJECT_UEVENT` 广播及通用 `RawSockAddr` 接缝 |
+| `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 7 | App UID/GID、Linux 容器 OS、嵌入式 containerd/BuildKit/checkpoint 与 `--ipc=shareable`、合并 FS、netstack 与容器级上游 DNS 拨号、进程/单调 CPU 统计、cgroup v2 与标签转发 |
 | `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 2 | 无宿主 mount 分层访问/导出（含 `FROM scratch`、`contenthash` `SnapshotFS` 持久化缓存与非 root `Chown` 适配）、Android 平台探测/资源采样与禁用 Linux `proxyprovider` |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux`（含 Android 单测对齐） |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
@@ -47,6 +47,8 @@ flowchart TB
 | `kernel: expose optional address space process priority notifications` | 可选 `ProcessPriorityObserver` 在 task 创建/克隆继承调度类/恢复/exec/leader 改 nice 或调度类/组退出时上报原始 `(groupID, scheduler, niceness)` | 调度类、niceness 与线程组生命周期状态在树内；Android 降权策略与合批交付在树外 `platform/asl` 实现 |
 | `hostinet: support pluggable interface queries, address rewriting, and restricted /proc/net` | 为 `hostinet.Stack` 新增可选 `InterfaceProvider`（并导出 `ExtractRoutes`、跳过受阻 `/proc/net/dev` 统计读取）与 `AddrRewriter`（覆盖 `Connect`/`SendMsg`/`RecvMsg`/`GetPeerName`），以及 `/proc/net/if_inet6` 不可读时的 `AF_INET6` socket 探测回退 | Android App UID 被 SELinux 禁止 `NETLINK_ROUTE` `RTM_GETLINK`/`RTM_GETADDR` 与 `/proc/net/{dev,if_inet6}`，树外无法直接替换 `hostinet` 内部查询与 socket 地址改写点 |
 | `abi/linux: add RawSockAddr for out-of-tree socket families` | 在 `pkg/abi/linux/socket.go` 新增通用 `RawSockAddr` / `NewRawSockAddr` 包装（实现 `linux.SockAddr` 与 `marshal.Marshallable`）；蓝牙 UAPI 常量与地址结构全部保留在树外 `extensions/bluetooth/` | `linux.SockAddr` 包含未导出标记方法 `implementsSockAddr()`，树外协议族仅需这一通用接缝即可序列化自定义 `sockaddr` |
+| `tmpfs: skip default F_SEAL_SEAL sentinel when promoting regular files` | 提升普通 tmpfs 文件时跳过默认 `F_SEAL_SEAL` 哨兵 | 避免误拒未显式加封的普通 memfd 提升 |
+| `hostinet: support pluggable outbound socket binding` | 为 `hostinet.Stack` 新增可选 `SocketBinder` / `SetSocketBinder`，在 `Socket` 上增加 `binder` 与 `boundNet atomicbitops.Uint64`（`state:"nosave"`），于 `Connect` 首次建连与带目标地址的 `SendMsg` 前调用 | Android 多网络路由须按容器对宿主 socket fd 调用 `android_setsocknetwork`，且须在 `hostinet.Socket` 上按 socket 缓存已绑句柄以避免热路径重复 `fwmarkd` IPC |
 
 ### 升级 gVisor
 
@@ -70,6 +72,7 @@ Android App 进程无 root、不能 `chown`/`mount`、不能起 shim 进程，�
 | `libnetwork: run container networks through the embedder on android` | 经 `libnetwork.SetDrivers` 与 `osl.SetNetwork` 接入 Sentry netstack；禁用 netlink（避免 SELinux 拒绝 `bind(2)` 后 `vishvananda/netlink` GC finalizer 误关复用 FD），并修复路由删除与 `resolver_android` 失败路径套接字关闭 |
 | `daemon: report container processes, stats, and cgroup capabilities on android` | `ContainerTop`、基于 `CLOCK_MONOTONIC` 的单调系统 CPU/内存统计与 `CgroupUnified: true` 的 `pkg/sysinfo` 走运行时数据，不执行宿主 `ps` 或读取被 SELinux 拦截的 `/proc/stat`/`/sys/fs/cgroup` |
 | `daemon: allow android embedders to forward container labels to OCI annotations` | 提供 `daemon.SetAnnotationLabelFilter` 钩子由调用方按前缀将容器标签转为 OCI annotations（显式 `HostConfig.Annotations` 优先） |
+| `libnetwork: route android host DNS dials through the sandbox namespace` | 为 `osl.NetworkNamespace` / `osl.Namespace` 新增 `DialHost`，并将 `Resolver.dialInHost` 改为接收者方法在 `*Sandbox` 后端经 `ns.DialHost` 拨号 | Android 自定义网桥 `127.0.0.11` 内嵌解析器须按发起查询的容器命名空间透传容器级网络绑定与上游 DNS 路由 |
 
 ### `3rdparty/buildkit`、`platforms` 与 `sys`
 

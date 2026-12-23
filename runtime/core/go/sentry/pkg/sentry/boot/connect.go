@@ -54,9 +54,9 @@ func (r *Runtime) Connect(caller context.Context, network string, address netip.
 	} else {
 		switch network {
 		case "tcp":
-			fd, relay, err = connectHostTCP(ctx, address)
+			fd, relay, err = r.connectHostTCP(ctx, address)
 		case "udp":
-			fd, relay, err = connectHostUDP(ctx, address)
+			fd, relay, err = r.connectHostUDP(ctx, address)
 		default:
 			err = fmt.Errorf("不支持 %q 网络", network)
 		}
@@ -105,9 +105,29 @@ func connectUDP(ctx context.Context, s *stack.Stack, remote tcpip.FullAddress, a
 	return fd, func() { relayDatagrams(ctx, host, guest) }, nil
 }
 
-func connectHostTCP(ctx context.Context, address netip.AddrPort) (int, func(), error) {
+func (r *Runtime) hostDialer(address netip.Addr) (net.Dialer, error) {
+	var dialer net.Dialer
+	if r.hostBinder == nil || address.IsLoopback() || address.IsUnspecified() {
+		return dialer, nil
+	}
+	binding := r.hostBinder.Load()
+	if !binding.Pinned {
+		return dialer, nil
+	}
+	if binding.Handle == 0 {
+		return dialer, unix.ENETUNREACH
+	}
+	dialer.Control = binding.DialControl()
+	return dialer, nil
+}
+
+func (r *Runtime) connectHostTCP(ctx context.Context, address netip.AddrPort) (int, func(), error) {
+	dialer, err := r.hostDialer(address.Addr().Unmap())
+	if err != nil {
+		return -1, nil, err
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
-	raw, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", address.String())
+	raw, err := dialer.DialContext(dialCtx, "tcp", address.String())
 	cancel()
 	if err != nil {
 		return -1, nil, err
@@ -121,8 +141,12 @@ func connectHostTCP(ctx context.Context, address netip.AddrPort) (int, func(), e
 	return fd, func() { gateway.RelayHost(ctx, host, target) }, nil
 }
 
-func connectHostUDP(ctx context.Context, address netip.AddrPort) (int, func(), error) {
-	target, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(address))
+func (r *Runtime) connectHostUDP(ctx context.Context, address netip.AddrPort) (int, func(), error) {
+	dialer, err := r.hostDialer(address.Addr().Unmap())
+	if err != nil {
+		return -1, nil, err
+	}
+	target, err := dialer.DialContext(ctx, "udp", address.String())
 	if err != nil {
 		return -1, nil, err
 	}
