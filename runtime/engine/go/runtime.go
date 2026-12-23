@@ -151,6 +151,8 @@ const (
 	tpmSocketAnnotation           = "dev.asl.tpm.socket"
 	bluetoothAnnotation           = "dev.asl.bluetooth"
 	bluetoothSocketAnnotation     = "dev.asl.bluetooth.socket"
+	inferenceAnnotation           = "dev.asl.inference"
+	inferenceSocketAnnotation     = "dev.asl.inference.socket"
 	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + mountspec.XDGRuntimeMount
 	guestGraphicsLibraryDir       = mountspec.OptMountPath + "/graphics/lib"
 )
@@ -220,6 +222,9 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureSingletonSocket(&spec, dataDir, shared.netPID != 0, bluetoothAnnotation, bluetoothSocketAnnotation, "bluetooth", "bt.sock"); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
+	if err := configureInference(&spec, dataDir, container, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	return &spec, shared, nil
@@ -419,6 +424,68 @@ func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bo
 	return nil
 }
 
+func configureInference(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
+	value, ok := spec.Annotations[inferenceAnnotation]
+	if !ok || value == "false" {
+		return nil
+	}
+	if value != "true" {
+		return fmt.Errorf("invalid %s annotation %q", inferenceAnnotation, value)
+	}
+	if isSubcontainer {
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", inferenceAnnotation, errdefs.ErrNotImplemented)
+	}
+	if dataDir == "" || container == "" {
+		return fmt.Errorf("%s requested without host data directory or container ID", inferenceAnnotation)
+	}
+	runParent := filepath.Join(dataDir, "run", "inference")
+	if err := os.MkdirAll(runParent, 0o700); err != nil {
+		return fmt.Errorf("creating inference parent directory %s: %w", runParent, err)
+	}
+	modelsParent := filepath.Join(runParent, "models")
+	if err := os.MkdirAll(modelsParent, 0o700); err != nil {
+		return fmt.Errorf("creating inference models parent directory %s: %w", modelsParent, err)
+	}
+	dir := containerSocketDir(dataDir, "inference", container)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating inference directory %s: %w", dir, err)
+	}
+	sockDir := filepath.Join(dir, "s")
+	if err := os.MkdirAll(sockDir, 0o755); err != nil {
+		return fmt.Errorf("creating inference socket directory %s: %w", sockDir, err)
+	}
+	if err := os.Chmod(sockDir, 0o755); err != nil {
+		return fmt.Errorf("setting permissions on %s: %w", sockDir, err)
+	}
+	modelsDir := filepath.Join(modelsParent, filepath.Base(dir))
+	if err := os.MkdirAll(modelsDir, 0o777); err != nil {
+		return fmt.Errorf("creating inference models directory %s: %w", modelsDir, err)
+	}
+	if err := os.Chmod(modelsDir, 0o777); err != nil {
+		return fmt.Errorf("setting permissions on %s: %w", modelsDir, err)
+	}
+	if _, ok := spec.Annotations[inferenceSocketAnnotation]; !ok {
+		spec.Annotations[inferenceSocketAnnotation] = filepath.Join(dir, "dbus.sock")
+	}
+	if !hasMountDestination(spec.Mounts, mountspec.InferenceRunMount) {
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: mountspec.InferenceRunMount,
+			Type:        "bind",
+			Source:      sockDir,
+			Options:     []string{"bind", "ro"},
+		})
+	}
+	if !hasMountDestination(spec.Mounts, mountspec.InferenceModelsMount) {
+		spec.Mounts = append(spec.Mounts, specs.Mount{
+			Destination: mountspec.InferenceModelsMount,
+			Type:        "bind",
+			Source:      modelsDir,
+			Options:     []string{"bind", "rw"},
+		})
+	}
+	return nil
+}
+
 func configureSingletonSocket(
 	spec *specs.Spec,
 	dataDir string,
@@ -595,6 +662,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	t.cleanupCheckpoint()
 	if rt.dataDir != "" {
 		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "display", t.container))
+		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "inference", t.container))
 		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "tpm", t.container))
 	}
 	t.eventMu.Lock()

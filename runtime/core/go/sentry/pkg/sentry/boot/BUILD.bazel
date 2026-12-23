@@ -1,6 +1,7 @@
 # gazelle:ignore
 
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
 load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 
@@ -21,6 +22,7 @@ _BOOT_SRCS = [
     "filesystems.go",
     "graphics_env.go",
     "hostinet_provider.go",
+    "inference.go",
     "kernel.go",
     "kernel_io.go",
     "mounts.go",
@@ -52,6 +54,7 @@ _BOOT_PLATFORM_DEPS = [
     "//runtime/core/go/sentry/pkg/sentry/extensions/vtpm",
     "//runtime/core/go/sentry/pkg/sentry/extensions/xta64",
     "//runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs",
+    "@com_github_godbus_dbus_v5//:dbus",
     "@com_github_opencontainers_runtime_spec//specs-go",
     "@dev_gvisor_gvisor//pkg/abi/linux",
     "@dev_gvisor_gvisor//pkg/context",
@@ -175,6 +178,15 @@ _BOOT_TEST_PLATFORM_DEPS = [
     "@org_golang_x_sys//unix",
 ]
 
+dbus_go_bindings(
+    name = "inference_dbus_generated",
+    out = "inference_dbus_generated.go",
+    interfaces = ["inference"],
+    introspector = "//contracts/dbus:dbus_introspect",
+    pkg = "boot",
+    strip_prefix = "dev.asl.",
+)
+
 go_stateify(
     name = "boot_state_autogen",
     srcs = _BOOT_SRCS,
@@ -188,6 +200,7 @@ go_library(
         "hostinet_ifaddrs.go",
         "hostinet_ifaddrs_nocgo.go",
         ":boot_state_autogen",
+        ":inference_dbus_generated",
     ],
     cgo = True,
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/boot",
@@ -214,6 +227,7 @@ go_test(
         "decorfs_test.go",
         "device_testutil_test.go",
         "hostinet_test.go",
+        "inference_test.go",
         "kernel_test.go",
         "kms_vinput_test.go",
         "network_interfaces_test.go",

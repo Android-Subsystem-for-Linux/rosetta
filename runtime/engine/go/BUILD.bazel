@@ -131,6 +131,7 @@ go_test(
         "config_probe_test.go",
         "containerfs_test.go",
         "differ_test.go",
+        "inference_test.go",
         "media_test.go",
         "network_test.go",
         "pty_test.go",

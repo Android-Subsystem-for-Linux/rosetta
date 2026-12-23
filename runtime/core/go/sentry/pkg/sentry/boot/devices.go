@@ -18,22 +18,27 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
 // kernelDeviceSet owns the optional virtual host-backed devices attached to one
-// Sentry Runtime (display/input, V4L2 codec/camera, vTPM, and Bluetooth).
+// Sentry Runtime (display/input, V4L2 codec/camera, vTPM, Bluetooth, and inference).
 type kernelDeviceSet struct {
-	ahbBroker       *hostdev.AhbBroker
-	gpu             *virtgpu.Device
-	input           *vinput.Hub
-	graphicsCaps    virtgpu.HostCaps
-	v4l2Nodes       []v4l2.SysfsNode
-	codecActive     bool
-	codecRequested  bool
-	cameraRequested bool
-	tpm             *vtpm.Device
-	bt              *bluetooth.Stack
+	ahbBroker          *hostdev.AhbBroker
+	gpu                *virtgpu.Device
+	input              *vinput.Hub
+	graphicsCaps       virtgpu.HostCaps
+	v4l2Nodes          []v4l2.SysfsNode
+	codecActive        bool
+	codecRequested     bool
+	cameraRequested    bool
+	tpm                *vtpm.Device
+	bt                 *bluetooth.Stack
+	inferenceSocket    string
+	ensureInference    hostdev.EnsureHostFunc
+	inference          *inferenceSession
+	inferenceRequested bool
 }
 
 func (d *kernelDeviceSet) virtgpuEnabled() bool {
@@ -47,6 +52,7 @@ func (d *kernelDeviceSet) hasSysfsOrUdev() bool {
 func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOptions) (kernelDeviceSet, error) {
 	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
 	var ensureBluetooth bluetooth.EnsureHostFunc
+	var ensureInference hostdev.EnsureHostFunc
 	if runtimeOpts.EnsureSingleton != nil {
 		ensureCodec = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonCodecRole)
@@ -57,12 +63,18 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 		ensureBluetooth = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonBluetoothRole)
 		}
+		ensureInference = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonInferenceRole)
+		}
 	}
 
 	out := kernelDeviceSet{
-		ahbBroker:       hostdev.NewAhbBroker(),
-		codecRequested:  opts.codecSocket != "",
-		cameraRequested: opts.cameraSocket != "",
+		ahbBroker:          hostdev.NewAhbBroker(),
+		codecRequested:     opts.codecSocket != "",
+		cameraRequested:    opts.cameraSocket != "",
+		inferenceSocket:    opts.inferenceSocket,
+		ensureInference:    ensureInference,
+		inferenceRequested: opts.inferenceSocket != "",
 	}
 	ok := false
 	defer func() {
@@ -165,7 +177,18 @@ func registerV4L2Devices(
 	return nodes, codecActive, nil
 }
 
+func (d *kernelDeviceSet) startInference(k *kernel.Kernel, creds *auth.Credentials, mns *vfs.MountNamespace) {
+	if d.inferenceSocket == "" || d.inference != nil {
+		return
+	}
+	d.inference = startInferenceSession(d.inferenceSocket, k, creds, mns, d.ensureInference)
+}
+
 func (d *kernelDeviceSet) close(k *kernel.Kernel) {
+	if d.inference != nil {
+		d.inference.close(k)
+		d.inference = nil
+	}
 	if d.input != nil {
 		d.input.Close()
 		d.input = nil
@@ -253,6 +276,7 @@ func (d *kernelDeviceSet) validateCheckpoint(spec *specs.Spec) error {
 		d.codecRequested || d.codecActive,
 		d.cameraRequested,
 		d.bt != nil,
+		d.inferenceRequested || d.inference != nil,
 	)
 }
 
@@ -262,10 +286,11 @@ func validateRestoreDevices(spec *specs.Spec, opts kernelOptions) error {
 		opts.codecSocket != "",
 		opts.cameraSocket != "",
 		opts.bluetoothSocket != "",
+		opts.inferenceSocket != "",
 	)
 }
 
-func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCodec, hasCamera, hasBT bool) error {
+func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCodec, hasCamera, hasBT, hasInference bool) error {
 	var anns map[string]string
 	if spec != nil {
 		anns = spec.Annotations
@@ -281,6 +306,9 @@ func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCo
 	}
 	if hasBT || anns["dev.asl.bluetooth"] == "true" || anns["dev.asl.bluetooth.socket"] != "" {
 		return fmt.Errorf("boot: 开启蓝牙的容器不支持 %s", op)
+	}
+	if hasInference || anns["dev.asl.inference"] == "true" || anns["dev.asl.inference.socket"] != "" {
+		return fmt.Errorf("boot: 开启 NPU 推理的容器不支持 %s", op)
 	}
 	return nil
 }

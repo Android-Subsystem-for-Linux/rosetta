@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
 
 _HOSTDEV_SRCS = [
@@ -9,10 +10,20 @@ _HOSTDEV_SRCS = [
     "hostfence.go",
     "p2p_dbus.go",
     "seqpacket.go",
+    "shm_exporter.go",
     "syncfile.go",
     "sysfs.go",
     "uevent.go",
 ]
+
+dbus_go_bindings(
+    name = "shm_sink_dbus_generated",
+    out = "shm_sink_dbus_generated.go",
+    interfaces = ["shm_sink"],
+    introspector = "//contracts/dbus:dbus_introspect",
+    pkg = "hostdev",
+    strip_prefix = "dev.asl.",
+)
 
 go_stateify(
     name = "hostdev_state_autogen",
@@ -25,6 +36,7 @@ go_library(
     name = "hostdev",
     srcs = _HOSTDEV_SRCS + [
         ":hostdev_state_autogen",  # keep
+        ":shm_sink_dbus_generated",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev",
     target_compatible_with = select({
@@ -39,10 +51,12 @@ go_library(
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/fdnotifier",
+        "@dev_gvisor_gvisor//pkg/fspath",
         "@dev_gvisor_gvisor//pkg/hostarch",
         "@dev_gvisor_gvisor//pkg/safemem",
         "@dev_gvisor_gvisor//pkg/sentry/arch",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/tmpfs",
         "@dev_gvisor_gvisor//pkg/sentry/fsutil",
         "@dev_gvisor_gvisor//pkg/sentry/inet",
         "@dev_gvisor_gvisor//pkg/sentry/kernel",

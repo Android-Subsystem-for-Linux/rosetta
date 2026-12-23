@@ -28,6 +28,10 @@ const (
 	PulseRunMount = RunMountPath + "/pulse"
 	// DisplayRunMount is the read-only bind target for the host DisplayRole agent socket dir.
 	DisplayRunMount = RunMountPath + "/display"
+	// InferenceRunMount is the read-only bind target for the per-container KServe v2 gRPC socket dir.
+	InferenceRunMount = RunMountPath + "/inference"
+	// InferenceModelsMount is the read-write bind target for the per-container model repository.
+	InferenceModelsMount = "/mnt/inference/models"
 	// XDGRuntimeMount is the writable tmpfs XDG_RUNTIME_DIR mountpoint.
 	XDGRuntimeMount = RunMountPath + "/xdg"
 	// GlibcLibraryPath holds the private AArch64 glibc and dynamic loader for xta64.

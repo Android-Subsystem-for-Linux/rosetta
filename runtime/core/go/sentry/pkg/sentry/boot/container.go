@@ -182,6 +182,7 @@ func (r *Runtime) Stage(id string, stdio [3]int) error {
 	r.initTTY = tty
 	r.limits = limitSet
 	r.staged = true
+	r.devices.startInference(r.Kernel, r.RootCreds, mns)
 	return nil
 }
 

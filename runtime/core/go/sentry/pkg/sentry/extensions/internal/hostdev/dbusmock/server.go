@@ -7,6 +7,7 @@ package dbusmock
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -120,7 +121,10 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			return
 		}
-		c := &Conn{uconn: uconn}
+		c := &Conn{
+			uconn:   uconn,
+			pending: make(map[uint32]chan callReply),
+		}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
@@ -140,6 +144,7 @@ func (s *Server) serveConn(c *Conn) {
 		s.mu.Lock()
 		delete(s.conns, c)
 		s.mu.Unlock()
+		c.failAllPending(errors.New("dbusmock: connection closed"))
 		_ = c.uconn.Close()
 	}()
 	if err := serverHandshake(c.uconn); err != nil {
@@ -150,6 +155,10 @@ func (s *Server) serveConn(c *Conn) {
 		if err != nil {
 			hostdev.CloseFDs(fds)
 			return
+		}
+		if msg.Type == dbus.TypeMethodReply || msg.Type == dbus.TypeError {
+			c.deliverReply(msg, fds)
+			continue
 		}
 		s.dispatch(c, msg, fds)
 	}
@@ -188,11 +197,85 @@ func (s *Server) dispatch(c *Conn, msg *dbus.Message, fds []int) {
 	_ = c.sendMessage(reply)
 }
 
+type callReply struct {
+	body []any
+	fds  []int
+	derr *dbus.Error
+	err  error
+}
+
 // Conn represents one authenticated client connection on a mock Server.
 type Conn struct {
 	uconn      *net.UnixConn
 	writeMu    sync.Mutex
 	nextSerial atomic.Uint32
+
+	pendingMu sync.Mutex
+	pending   map[uint32]chan callReply
+}
+
+// Call invokes a D-Bus method on the connected peer and awaits its reply or error.
+func (c *Conn) Call(ctx context.Context, path dbus.ObjectPath, iface, member string, body ...any) ([]any, []int, *dbus.Error, error) {
+	serial := c.nextSerial.Add(1)
+	ch := make(chan callReply, 1)
+	c.pendingMu.Lock()
+	c.pending[serial] = ch
+	c.pendingMu.Unlock()
+
+	msg := &dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldPath:      dbus.MakeVariant(path),
+			dbus.FieldInterface: dbus.MakeVariant(iface),
+			dbus.FieldMember:    dbus.MakeVariant(member),
+		},
+		Body: body,
+	}
+	if err := c.sendMessageWithSerial(msg, serial); err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, serial)
+		c.pendingMu.Unlock()
+		return nil, nil, nil, err
+	}
+	select {
+	case <-ctx.Done():
+		c.pendingMu.Lock()
+		delete(c.pending, serial)
+		c.pendingMu.Unlock()
+		return nil, nil, nil, ctx.Err()
+	case rep := <-ch:
+		return rep.body, rep.fds, rep.derr, rep.err
+	}
+}
+
+func (c *Conn) deliverReply(msg *dbus.Message, fds []int) {
+	replySerial, _ := msg.Headers[dbus.FieldReplySerial].Value().(uint32)
+	c.pendingMu.Lock()
+	ch, ok := c.pending[replySerial]
+	if ok {
+		delete(c.pending, replySerial)
+	}
+	c.pendingMu.Unlock()
+	if !ok {
+		hostdev.CloseFDs(fds)
+		return
+	}
+	if msg.Type == dbus.TypeError {
+		name, _ := msg.Headers[dbus.FieldErrorName].Value().(string)
+		hostdev.CloseFDs(fds)
+		ch <- callReply{derr: &dbus.Error{Name: name, Body: msg.Body}}
+		return
+	}
+	ch <- callReply{body: msg.Body, fds: fds}
+}
+
+func (c *Conn) failAllPending(err error) {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	for serial, ch := range c.pending {
+		delete(c.pending, serial)
+		ch <- callReply{err: err}
+	}
 }
 
 // Emit sends a D-Bus signal to this client.
@@ -210,6 +293,10 @@ func (c *Conn) Emit(path dbus.ObjectPath, iface, member string, body ...any) err
 }
 
 func (c *Conn) sendMessage(msg *dbus.Message) error {
+	return c.sendMessageWithSerial(msg, c.nextSerial.Add(1))
+}
+
+func (c *Conn) sendMessageWithSerial(msg *dbus.Message, serial uint32) error {
 	if len(msg.Body) > 0 {
 		msg.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(msg.Body...))
 	}
@@ -229,7 +316,7 @@ func (c *Conn) sendMessage(msg *dbus.Message) error {
 	if len(raw) < 12 {
 		return errors.New("dbusmock: encoded message shorter than header")
 	}
-	binary.LittleEndian.PutUint32(raw[8:12], c.nextSerial.Add(1))
+	binary.LittleEndian.PutUint32(raw[8:12], serial)
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
