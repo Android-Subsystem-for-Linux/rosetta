@@ -56,6 +56,7 @@ flowchart LR
 | --- | --- | --- |
 | `triton-inference-server/common`（`grpc_service.proto`、`model_config.proto`） | **BSD-3-Clause**（仓库 `LICENSE`） | 可拉取生成 Rust gRPC 服务端代码，保留版权声明 |
 | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` | **MIT**（Maven POM） | 可随 `split_inference` 及单体包分发，兼容 GPL-3.0 |
+| `ort` / `ort-sys` `2.0.0-rc.15`（Rust crate） | **MIT OR Apache-2.0**（`Cargo.toml`） | `default-features = false`、`load-dynamic`、`api-31`（`edition = "2024"`、`rust-version = "1.92"`，兼容仓库 `1.100.1`），兼容 GPL-3.0 |
 | `com.qualcomm.qti:onnxruntime-android-qnn:2.9.0` | **MIT**（Maven POM） | 可随 `split_inference_qnn` 分发，兼容 GPL-3.0 |
 | `com.qualcomm.qti:qnn-runtime:2.53.0` | **Qualcomm AI Stack License**（AAR 内 `LICENSE.pdf` 原文，147 KB） | **允许随应用分发**：第 1(iv) 条允许仅以目标码随应用集成并分发/再许可（禁独立分发 SDK）；须保留 `LICENSE.pdf` + `NOTICE.txt`（§2(b)）、禁逆向（§2(a)）、遵守禁止/高风险 AI 用途条款（§2(d)(e)）与 EAR 出口管制（§10(f)）；§10(h)(d) 声明不构成开源贡献。**`split_inference_qnn` 不得合入 GPL-3.0 单体包** |
 | `onnxruntime/onnxruntime-ep-neuropilot` v0.4.0（源码与 `libonnxruntime_providers_neuropilot.so`） | **MIT**（仓库 `LICENSE`） | 可随 `split_inference_neuropilot` 分发（Release tar 包未附 `LICENSE`，从 tag `v0.4.0` 抽取） |
@@ -121,12 +122,11 @@ runtime/inference/
 │   ├── qnn/                                     # //runtime/inference/kotlin/qnn（随 split_inference_qnn）
 │   └── neuropilot/                              # //runtime/inference/kotlin/neuropilot（随 split_inference_neuropilot）
 └── rust/
-    ├── BUILD.bazel                              # rust_shared_library + cargo_build_script(bindgen, tonic) + android_elf_audit + uniffi_kotlin_bindings
+    ├── BUILD.bazel                              # rust_shared_library + cargo_build_script(tonic) + android_elf_audit + uniffi_kotlin_bindings
     ├── Cargo.toml / build.rs / uniffi.toml
     └── src/
         ├── lib.rs                               # UniFFI 导出 InferenceServer（open / bind_container / unbind_container / is_idle / caps / shutdown）
-        ├── ort.rs                               # bindgen 生成的 OrtApi / Plugin EP API 安全封装（禁手写 extern "C"）
-        ├── backend.rs                           # 加载基础 ORT、挂入已准备的 plugin EP、NNAPI 与 CPU/XNNPACK
+        ├── backend.rs                           # 基于 ort 2.0.0-rc.15（load-dynamic）：init_from、register_ep_library、ep::NNAPI 与 CPU/XNNPACK
         ├── repo.rs                              # 模型仓解析（prost-reflect 解 config.pbtxt + 自动从 ONNX 推断）、私有拷贝防 SIGBUS
         ├── shm.rs                               # P2P D-Bus (dbus.sock)：ShmProxy::lookup + ShmSink1::deliver 接 memfd、F_SEAL_SHRINK、零拷贝 mmap（Arc 保活）
         └── grpc_service.rs                      # 实现 inference.GRPCInferenceService（tonic UDS listener per container）
@@ -138,7 +138,7 @@ bindings/
 
 依赖纪律：
 - `backend_api` 仅依赖 Kotlin 标准库（`< 2 KB`）；`qnn`/`neuropilot` 仅依赖 `backend_api` 与已在 `base` 的 `auto_service_annotations`，彼此零依赖。
-- `runtime/inference/rust` **不链接 `libmimalloc.so`**；引入纯 Rust `tonic 0.14` + `tonic-prost-build 0.14` + `hyper` + `prost-reflect`（与 `Cargo.lock` 现有 `prost = 0.14.6` / `tokio = 1.54.2` 对齐；`dep_policy.py` 仅禁 `protoc-bin-vendored`/`buf`/`cmake`），并复用仓库已有的 `//framework/dbus`（`P2pDbusServer`、`AuthMode::External`）、`zbus = "=6.7.0"`（`tokio`/`p2p`/`service`/`proxy`）与 `//contracts/dbus:asl_dbus_contracts`（无新增外部依赖）。
+- `runtime/inference/rust` **不链接 `libmimalloc.so`**；引入纯 Rust **`ort = "2.0.0-rc.15"`**（`default-features = false`、`features = ["std", "load-dynamic", "api-31", "nnapi", "xnnpack"]`——`ort-sys/build/main.rs:25-33` 在 `disable-linking` 下直接 `return`，**零联网、零 `bindgen`、零 C 头文件下载**；`src/lib.rs:104,156-160` 校验 `minor >= 31`，可直接加载 `libonnxruntime.so` `1.32.0` 无需降级；内置 `ort::init_from`、`Environment::register_ep_library`、`ort::ep::NNAPI`、`TensorRefMut::from_raw`），以及 `tonic 0.14` + `tonic-prost-build 0.14` + `hyper` + `prost-reflect`（与 `Cargo.lock` 现有 `prost = 0.14.6` / `tokio = 1.54.2` 对齐；`dep_policy.py` 仅禁 `protoc-bin-vendored`/`buf`/`cmake`），并复用仓库已有的 `//framework/dbus`（`P2pDbusServer`、`AuthMode::External`）、`zbus = "=6.7.0"`（`tokio`/`p2p`/`service`/`proxy`）与 `//contracts/dbus:asl_dbus_contracts`。
 - 需扩充 `tools/rust-build-support`（或给 `runtime/inference/rust` 写专用 `build.rs`），支持 `tonic_prost_build` + descriptor set 输出（供 `prost-reflect` 解 `config.pbtxt`）+ `@protobuf//:protoc`。
 - 新增 Rust crate 登记到根 `Cargo.toml`、`bazel/toolchains/rust/rust.MODULE.bazel`（`crate.from_cargo`）与 `bazel/lint/BUILD.bazel`（`_RUST_2024_TARGETS`）。
 
@@ -271,7 +271,7 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 | 分包 | APK 内路径 | 来源与实测状态 | 阶段 |
 | --- | --- | --- | --- |
 | `split_inference` | `lib/arm64-v8a/libasl.inference.so` | `//runtime/inference/rust`（含 `tonic` KServe v2 Server），仅共享 `libc++_shared.so`（不链 `libmimalloc.so`） | 1 |
-| `split_inference` | `lib/arm64-v8a/libonnxruntime.so` | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`（AAR 59.3 MB；Step 1 核实是否含 C 头文件、`DT_NEEDED` 与 API 29 闭包） | 1 |
+| `split_inference` | `lib/arm64-v8a/libonnxruntime.so` | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0`（AAR 59.3 MB；Step 1 核实 `DT_NEEDED` 与 API 29 闭包，不再需要拉取 C 头文件） | 1 |
 | `split_inference` | `assets/licenses/inference/*` | ORT `LICENSE`（MIT）+ `triton-inference-server/common` `LICENSE`（BSD-3-Clause） | 1 |
 | `split_inference_qnn` | `libonnxruntime_providers_qnn.so` | `com.qualcomm.qti:onnxruntime-android-qnn:2.9.0`（AAR 1.86 MB；解压 **4.92 MB**，`PT_LOAD 0x4000`，MIT） | 2a |
 | `split_inference_qnn` | `libQnnHtp.so`、`libQnnHtpPrepare.so`、`libQnnSystem.so`、`libQnnHtpV{68,69,73,75,79,81,85}Stub.so` | `com.qualcomm.qti:qnn-runtime:2.53.0`（AAR 84.4 MB；排除 `Dsp`/`Gpu` 后 **101.92 MiB**，全 `PT_LOAD 0x4000`；仅 `Stub` 依赖 `libcdsprpc.so`） | 2a |
@@ -292,7 +292,7 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 | `triton-inference-server/common` | `bazel/overlays/remote_deps.MODULE.bazel` 用 `remote_deps.archive` 固定 release tag/commit，只取 `protobuf/{grpc_service,model_config}.proto` 与 `LICENSE` |
 | Android ORT / QNN AAR | `remote_deps.file` 固定 Maven Central URL + **新增通用 AAR JNI 抽取规则**（抽取 `jni/arm64-v8a/*.so`、许可证与可选 `headers/`；不适用仅提 Prefab 静态库的 `aar_prefab.bzl`） |
 | `onnxruntime-ep-neuropilot` v0.4.0 | `remote_deps.archive` 固定预编译 tar.gz + `remote_deps.file` 固定 tag `v0.4.0` 的 MIT `LICENSE` |
-| Rust gRPC 与 textproto | 登记根 `Cargo.toml`、`bazel/toolchains/rust/rust.MODULE.bazel` 与 `bazel/lint/BUILD.bazel`（`_RUST_2024_TARGETS`）：`tonic 0.14`、`tonic-prost-build 0.14`、`hyper`、`prost-reflect`（匹配现有 `prost = 0.14.6` / `tokio = 1.54.2`），走 `//bazel/rules:protoc` |
+| Rust ORT、gRPC 与 textproto | 登记根 `Cargo.toml`、`bazel/toolchains/rust/rust.MODULE.bazel` 与 `bazel/lint/BUILD.bazel`（`_RUST_2024_TARGETS`）：`ort = "2.0.0-rc.15"`（`default-features = false`、`load-dynamic`/`api-31`/`nnapi`/`xnnpack`，离线零下载；直接加载 `1.32.0`）、`tonic 0.14`、`tonic-prost-build 0.14`、`hyper`、`prost-reflect`（匹配现有 `prost = 0.14.6` / `tokio = 1.54.2`），走 `//bazel/rules:protoc` |
 | 测试模型与 `tritonclient[grpc]` | MobileNetV2 FP32/INT8 经 `remote_deps.file` 只给 `//tests/device` 用；**`tritonclient[grpc]` 经 Bazel 声明式拉入客体测试镜像/资产，禁止写入根 `uv.lock`**（`dep_policy.py:41-47` 禁用 `grpcio`/`grpcio-tools`） |
 
 ---
@@ -305,8 +305,8 @@ out = client.infer("mobilenetv2", inputs=[inp]).as_numpy("output")
 
 | 步骤 | 内容 | 本步验证 |
 | --- | --- | --- |
-| 1 | 固定 `triton-inference-server/common`、`onnxruntime-android:1.32.0`（**核实 AAR 是否带 C 头文件**，不带则同步固定同版本上游头文件）与测试模型；新增通用 AAR JNI 抽取规则 | `android_elf_audit`、`no_duplicate_deps` 通过 |
-| 2 | 新增 `contracts/dbus/src/{shm,inference}.rs`（登记 `lib.rs` 并更新 `introspect_all_contracts_emit_valid_node_xml`）并扩充 `tools/rust-build-support`（或专用 `build.rs`）支持 `tonic-prost-build` + descriptor set；`runtime/inference/rust` 实现 KServe v2 gRPC、P2P D-Bus 服务端（`//framework/dbus` `AuthMode::External`，`dbus.sock` + `Attach` + `ShmSink1::deliver`）、`repo.rs`（`config.pbtxt` + 自动推断 + 私有拷贝防 `SIGBUS`）、`shm.rs`（`key` 剥离单个前导 `/` + `ShmProxy::lookup` 触发 `Deliver` 收 `memfd` + `F_SEAL_SHRINK` + 零拷贝 `mmap` + `Arc` 保活）、`ort.rs`（`bindgen`）、懒加载 ORT、30 s 空闲释 `OrtEnv`、NNAPI + CPU/XNNPACK | 宿主单测通过（用短路径临时目录避开 macOS 104 B `sun_path` 上限；覆盖 `zbus` ↔ 模拟 `godbus` 双向 `Attach`/`Lookup`/`Deliver`、并发派发不死锁、热重载并发、`/key`、`byte_size == 0`、越界/符号链接逃逸、`F_SEAL_SHRINK` 阻断 `ftruncate(0)` 返回 `EPERM`） |
+| 1 | 固定 `triton-inference-server/common`、`onnxruntime-android:1.32.0`（核实 `DT_NEEDED` 与 API 29 闭包，无需拉取 C 头文件）与测试模型；新增通用 AAR JNI 抽取规则 | `android_elf_audit`、`no_duplicate_deps` 通过 |
+| 2 | 新增 `contracts/dbus/src/{shm,inference}.rs`（登记 `lib.rs` 并更新 `introspect_all_contracts_emit_valid_node_xml`）并扩充 `tools/rust-build-support`（或专用 `build.rs`）支持 `tonic-prost-build` + descriptor set；`runtime/inference/rust` 基于 `ort 2.0.0-rc.15`（`load-dynamic`，`init_from` + `register_ep_library` + `ep::NNAPI` + `TensorRefMut::from_raw`，核实 30 s 空闲释放 `Environment`/`Session` 的重建语义）实现 KServe v2 gRPC、P2P D-Bus 服务端（`//framework/dbus` `AuthMode::External`，`dbus.sock` + `Attach` + `ShmSink1::deliver`）、`repo.rs`（`config.pbtxt` + 自动推断 + 私有拷贝防 `SIGBUS`）、`shm.rs`（`key` 剥离单个前导 `/` + `ShmProxy::lookup` 触发 `Deliver` 收 `memfd` + `F_SEAL_SHRINK` + 零拷贝 `mmap` + `Arc` 保活）、NNAPI + CPU/XNNPACK | 宿主单测通过（用短路径临时目录避开 macOS 104 B `sun_path` 上限；覆盖 `zbus` ↔ 模拟 `godbus` 双向 `Attach`/`Lookup`/`Deliver`、并发派发不死锁、热重载并发、`/key`、`byte_size == 0`、越界/符号链接逃逸、`F_SEAL_SHRINK` 阻断 `ftruncate(0)` 返回 `EPERM`） |
 | 3 | `ContainerDriver.onSingletonReady` + `SentryRole` 同步绑定 + `planAll` 全部调用方/测试 + `peekSingleton` + `runtime/inference/kotlin/{api,core}` + `DEFAULT_FEATURE_ANNOTATIONS` + `app/packaging.bzl`（`include_in_monolithic`）+ `app/base/BUILD.bazel` + `app/BUILD.bazel` + `strings.xml` | 单体包与 `split_inference` APK/AAB 审计通过 |
 | 4 | `3rdparty/gvisor` `tmpfs/regular_file.go` 修复默认 `F_SEAL_SEAL` 透传（独立英文提交）+ `mountspec/paths.go` + `runtime/engine/go/runtime.go`（`inferenceSocketAnnotation`、拒绝子容器、2 个目录、`taskRuntime.Delete` 保留 `models/<hex16>`）+ `hostdev/shm_exporter.go` + `boot/{kernel,devices,container}.go`（晚绑定 `RootMountNamespace`、禁 checkpoint/restore、重连循环与 `close` 清理） | Go 单测通过（覆盖普通 `/dev/shm` 文件晋升后无 `F_SEAL_SEAL`、可施加 `F_SEAL_SHRINK`、`O_NOFOLLOW`、单段校验、`dev.asl.Error.*` 映射、500 次 `Lookup`/`Deliver` FD 净增长为 0、无 UAF 竞态） |
 | 5 | `//tests/device` 新增 `inference` 子命令：客体测试资产内置声明式拉取的原版 `tritonclient[grpc]`，跑 `raw_input_contents` 与 `/dev/shm`（含 `"/mb_in"` 便携键，覆盖“先注册后写”与“先写后注册”两种顺序）两条路径，测双容器隔离、逃逸防护与 `ftruncate(0)` | 模拟器跑通 |
