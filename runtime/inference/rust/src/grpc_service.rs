@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -11,7 +10,8 @@ use std::{
 };
 
 use asl_foundation::sync::MutexUnpoisonExt;
-use tokio_stream::Stream;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::{
@@ -42,6 +42,7 @@ use crate::{
 
 const SERVER_NAME: &str = "asl-inference";
 const SERVER_VERSION: &str = "1.0.0";
+const STREAM_INFER_CHANNEL_CAPACITY: usize = 16;
 const SERVER_EXTENSIONS: &[&str] = &[
     "model_repository",
     "model_configuration",
@@ -155,10 +156,40 @@ pub(crate) fn map_engine_error(err: EngineError) -> Status {
     }
 }
 
+async fn run_stream_infer_frame(
+    ctx: &Arc<ContainerContext>,
+    req: ModelInferRequest,
+) -> ModelStreamInferResponse {
+    let model_name = req.model_name.clone();
+    let model_version = req.model_version.clone();
+    let id = req.id.clone();
+    match handle_model_infer(ctx, req).await {
+        Ok(infer_response) => ModelStreamInferResponse {
+            error_message: String::new(),
+            infer_response: Some(infer_response),
+        },
+        Err(status) => {
+            let error_message = if status.message().is_empty() {
+                status.code().to_string()
+            } else {
+                status.message().to_owned()
+            };
+            ModelStreamInferResponse {
+                error_message,
+                infer_response: Some(ModelInferResponse {
+                    model_name,
+                    model_version,
+                    id,
+                    ..Default::default()
+                }),
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl GrpcInferenceService for ContainerGrpcService {
-    type ModelStreamInferStream =
-        Pin<Box<dyn Stream<Item = Result<ModelStreamInferResponse, Status>> + Send + 'static>>;
+    type ModelStreamInferStream = ReceiverStream<Result<ModelStreamInferResponse, Status>>;
 
     async fn server_live(
         &self,
@@ -235,9 +266,35 @@ impl GrpcInferenceService for ContainerGrpcService {
 
     async fn model_stream_infer(
         &self,
-        _request: Request<Streaming<ModelInferRequest>>,
+        request: Request<Streaming<ModelInferRequest>>,
     ) -> Result<Response<Self::ModelStreamInferStream>, Status> {
-        Err(Status::unimplemented("ModelStreamInfer is not implemented"))
+        let mut inbound = request.into_inner();
+        let ctx = Arc::clone(&self.ctx);
+        let (tx, rx) = mpsc::channel(STREAM_INFER_CHANNEL_CAPACITY);
+
+        tokio::spawn(async move {
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    item = inbound.message() => item,
+                };
+                let req = match next {
+                    Ok(Some(req)) => req,
+                    Ok(None) => break,
+                    Err(status) => {
+                        let _ = tx.send(Err(status)).await;
+                        break;
+                    }
+                };
+                let resp = run_stream_infer_frame(&ctx, req).await;
+                if tx.send(Ok(resp)).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        Ok(Response::new(ReceiverStream::new(rx)))
     }
 
     async fn model_config(

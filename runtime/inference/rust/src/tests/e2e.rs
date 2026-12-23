@@ -8,8 +8,8 @@ use std::{
 };
 
 use super::{
-    FakeSentryShm, MockEngine, ShortTempDir, connect_grpc_uds, probe_h2_uds_authority, shm_params,
-    write_mock_model,
+    FakeSentryShm, MockEngine, ShortTempDir, connect_grpc_uds, decode_f32s, encode_f32s,
+    new_client_rt, probe_h2_uds_authority, shm_params, write_mock_model,
 };
 use crate::{
     proto::inference::{
@@ -23,23 +23,6 @@ use crate::{
     },
     server::InferenceServer,
 };
-
-fn decode_f32s(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&c| f32::from_le_bytes(c))
-        .collect()
-}
-
-fn new_client_rt() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("client runtime")
-}
 
 #[test]
 fn duplicate_bind_container_preserves_live_dbus_and_grpc_sockets() {
@@ -230,10 +213,7 @@ fn dual_container_isolation_and_metadata_rpcs() {
         assert_eq!(idx.models.len(), 1);
         assert_eq!(idx.models[0].state, "READY");
 
-        let raw_in: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let raw_in = encode_f32s(&[1.0, 2.0, 3.0, 4.0]);
         let req = ModelInferRequest {
             model_name: "demo".to_owned(),
             id: "r1".to_owned(),
@@ -319,10 +299,7 @@ fn shm_bidirectional_dbus_overlap_and_hot_reload() {
     new_client_rt().block_on(async {
         let sentry = FakeSentryShm::new();
         let _conn = sentry.connect_and_attach(&dbus).await;
-        let raw_in: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let raw_in = encode_f32s(&[1.0, 2.0, 3.0, 4.0]);
         let _guest_in = sentry.insert_memfd("mb_in", &raw_in);
         let mut guest_out = sentry.insert_memfd("mb_out", &[0u8; 16]);
 

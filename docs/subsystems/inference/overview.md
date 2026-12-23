@@ -62,9 +62,9 @@ flowchart LR
 |---|---|---|
 | 健康与元数据 | `ServerLive`、`ServerReady`、`ServerMetadata`、`ModelReady`、`ModelMetadata`、`ModelConfig` | 无 `config.pbtxt` 时自动从 ONNX Session I/O 推断配置；存在 `config.pbtxt` 时经 `prost-reflect` 解析 |
 | 模型仓库管理 | `RepositoryIndex`、`RepositoryModelLoad`、`RepositoryModelUnload` | 仅支持单段合法模型名，自动选择最高正整数版本目录，支持并发热重载（在途推理经 `Arc<dyn LoadedModel>` 安全完成） |
-| 张量推理 | `ModelInfer` | 支持 `raw_input_contents`（对齐与紧凑模式）、系统共享内存与混合输出；`InferTensorContents` 显式返回 `UNIMPLEMENTED` |
+| 张量推理 | `ModelInfer`、`ModelStreamInfer` | 支持 `raw_input_contents`（对齐与紧凑模式）、系统共享内存与混合输出；双向流式 `ModelStreamInfer` 按帧保序执行并通过 `ModelStreamInferResponse.error_message` 上报单帧错误而不中断流；`InferTensorContents` 显式返回 `UNIMPLEMENTED` |
 | 系统共享内存 | `SystemSharedMemoryStatus`、`SystemSharedMemoryRegister`、`SystemSharedMemoryUnregister` | 兼容 POSIX `shm_open` 单前导 `/` 键（如 `"/mb_in"`），拒绝 `byte_size == 0` 及跨别名同源重叠写 |
-| 暂不支持 | `ModelStreamInfer`、`ModelStatistics`、`CudaSharedMemory*`、`TraceSetting`、`LogSettings` | 明确返回 `UNIMPLEMENTED` |
+| 暂不支持 | `ModelStatistics`、`CudaSharedMemory*`、`TraceSetting`、`LogSettings` | 明确返回 `UNIMPLEMENTED` |
 
 > **UDS `:authority` 互操作说明**：原版 C++ `grpc-core`（含 Python `tritonclient[grpc]` 与 `grpcurl`）连接 `unix:///...` 时会将百分号编码的路径（如 `mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock`）填入 HTTP/2 `:authority`，这是 RFC 3986 §3.2.2 合法的 `pct-encoded reg-name`，但上游 Rust `http` crate 1.6.0 仍拒绝主机名中的 `%`（`hyperium/http#528` / `#836`）导致 `RST_STREAM(PROTOCOL_ERROR)`。仓库通过 `bazel/patches/http_rfc3986_pct_encoded_host.patch` 在 `http` crate 中严格按 RFC 3986 §3.2.2 补齐 `reg-name` 的合法 `%XX` 校验（不篡改请求头，也不放行非 RFC 的 `unix:///`、裸 `/` 或端口段 `%`），确保客体侧原版 `tritonclient.grpc.InferenceServerClient(url="unix:///mnt/asl/run/inference/grpc.sock")` 零参数修改开箱即用。
 
@@ -94,5 +94,5 @@ flowchart LR
 ## 验证入口
 
 - 宿主 Rust / Go / Kotlin 单测与门禁：`//bindings/{zstd,qnn,neuropilot}/...`、`//framework/foundation/...`、`//runtime/inference/...`、`//runtime/core/go/sentry/pkg/sentry/boot:boot_qemu_test`、`//tests/inference:rootfs_import_smoke_test`、`//app:rosetta_{debug,release}_split_inference_{qnn,neuropilot}_audit_test` 与 `//app:rosetta_{debug,release}_{,aab_}audit_test`。
-- 真机端到端套件：`bazel run --config=rbe_run //tests/device -- install --serial <SERIAL> --splits --features=inference,inference_qnn,inference_neuropilot,devtools` 后运行 `bazel run --config=rbe_run //tests/device -- inference --serial <SERIAL>`（自动构建含原版 `tritonclient[grpc]` 与 MobileNetV2 FP32/INT8 的 ARM64 rootfs，验证 `raw`、`/dev/shm` 先注册后写/先写后注册、安全逃逸与 `ftruncate(0)`、双容器并发隔离、`stop/start/rm` 持久化与清理、子容器拒绝、原生 `/dev/shm` `multiprocessing` 及反复加载卸载 FD/PSS 稳定性；加 `--expect-missing-split` 可验证缺包时的 `FeatureNotInstalledException`）。
+- 真机端到端套件：`bazel run --config=rbe_run //tests/device -- install --serial <SERIAL> --splits --features=inference,inference_qnn,inference_neuropilot,devtools` 后运行 `bazel run --config=rbe_run //tests/device -- inference --serial <SERIAL>`（自动构建含原版 `tritonclient[grpc]` 与 MobileNetV2 FP32/INT8 的 ARM64 rootfs，验证 `raw`、`/dev/shm` 先注册后写/先写后注册、`ModelStreamInfer` 双向流式与单帧错误恢复、安全逃逸与 `ftruncate(0)`、双容器并发隔离、`stop/start/rm` 持久化与清理、子容器拒绝、原生 `/dev/shm` `multiprocessing` 及反复加载卸载 FD/PSS 稳定性；加 `--expect-missing-split` 可验证缺包时的 `FeatureNotInstalledException`）。
 - **已测硬件说明**：已在高通 SM4375（骁龙 4 Gen 1，`holi` 平台 Hexagon v66 cDSP，**无 HTP v68+ / NeuroPilot 硬件**，Android 14）上验证 `split_inference` + `split_inference_qnn` + `split_inference_neuropilot` 联合安装、`ApkServiceLoader` 双厂商 SPI 发现、`NeuroPilotBackendProvider` 检出无 `libneuronusdk_adapter.mtk.so` 后平稳跳过、`QnnBackendProvider` 加载 `libcdsprpc.so` / 原子解包 7 个 Skel / 注册 `QnnEpFactory`（`devices=["NPU:Qualcomm"]`）并在首次探针检出 `QNN_BACKEND_ERROR_CANNOT_INITIALIZE` 后干净回退到 `BACKEND_NNAPI` / `BACKEND_CPU` 且全部 E2E/压测/隔离用例通过；真实 `BACKEND_QNN` HTP 加速与 `BACKEND_NEUROPILOT` 加速及 EPContext 缓存基准分别待在骁龙 8 Gen 1+（HTP v68+）与联发科天玑真机上补测。

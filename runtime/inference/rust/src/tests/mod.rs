@@ -1,6 +1,7 @@
 //! Shared test harnesses for `asl_inference` unit and integration tests.
 
 mod e2e;
+mod stream;
 mod unit;
 
 use std::{
@@ -197,6 +198,27 @@ impl InferenceEngine for MockEngine {
     }
 
     fn trim_idle(&self) {}
+}
+
+pub(super) fn encode_f32s(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+pub(super) fn decode_f32s(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
+        .collect()
+}
+
+pub(super) fn new_client_rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("client runtime")
 }
 
 pub(super) fn write_mock_model(

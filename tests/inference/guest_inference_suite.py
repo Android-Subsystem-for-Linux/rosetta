@@ -19,6 +19,7 @@ import tritonclient.grpc as grpcclient
 import tritonclient.utils.shared_memory as shm
 from guest_helpers import DEFAULT_SOCKET_URL, MODELS_ROOT, OPT_MODELS
 from guest_helpers import check_sealed_ftruncate_eperm as _check_sealed_ftruncate_eperm
+from guest_helpers import check_stream_infer as _check_stream_infer
 from guest_helpers import infer_raw as _infer_raw
 from guest_helpers import infer_shm as _infer_shm
 from guest_helpers import make_input_array as _make_input_array
@@ -300,6 +301,9 @@ def _run_suite(url: str) -> dict[str, Any]:
         shm_stats = _check_shm_roundtrip(
             client, "mobilenetv2_fp32", in_m, out_m, arr1, raw_out1, arr2, raw_out2
         )
+        stream_stats = _check_stream_infer(
+            client, "mobilenetv2_fp32", in_m, out_m["name"], arr1, raw_out1, arr2, raw_out2
+        )
         sec_stats = _check_security(
             client, "mobilenetv2_fp32", fp32_path, in_m, out_m["name"], arr1, raw_out1
         )
@@ -383,6 +387,7 @@ def _run_suite(url: str) -> dict[str, Any]:
                 "shm_vs_raw_max_diff": int8_shm_diff,
             },
             "shm": shm_stats,
+            "stream": stream_stats,
             "security": sec_stats,
             "native_tmpfs_multiprocessing": mp_ok,
         }

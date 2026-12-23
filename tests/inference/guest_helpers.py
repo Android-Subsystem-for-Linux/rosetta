@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import queue
 import shutil
 import time
 from collections.abc import Iterator
@@ -149,6 +150,77 @@ def infer_shm(
     out_np_dtype = np_dtype_from_triton(out_dtype)
     got = shm.get_contents_as_numpy(out_handle, out_np_dtype, out_shape).copy()
     return got, elapsed_ms
+
+
+def check_stream_infer(
+    client: grpcclient.InferenceServerClient,
+    model_name: str,
+    in_m: dict[str, Any],
+    out_name: str,
+    arr1: Any,
+    raw_out1: Any,
+    arr2: Any,
+    raw_out2: Any,
+) -> dict[str, Any]:
+    """Verify stock tritonclient.grpc ModelStreamInfer (multi-frame + in-band error recovery)."""
+    results: queue.Queue[tuple[Any, Any]] = queue.Queue()
+
+    def _on_frame(result: Any, error: Any) -> None:
+        results.put((result, error))
+
+    def _send(target_model: str, req_id: str, arr: Any) -> None:
+        inp = grpcclient.InferInput(in_m["name"], list(arr.shape), in_m["datatype"])
+        inp.set_data_from_numpy(arr)
+        client.async_stream_infer(
+            target_model,
+            inputs=[inp],
+            outputs=[grpcclient.InferRequestedOutput(out_name)],
+            request_id=req_id,
+        )
+
+    client.start_stream(callback=_on_frame)
+    failed = True
+    try:
+        t0 = time.monotonic()
+        _send(model_name, "stream-1", arr1)
+        res1, err1 = results.get(timeout=30.0)
+        if err1 is not None or res1 is None:
+            raise AssertionError(f"stream frame 1 failed: {err1}")
+        if res1.get_response().id != "stream-1":
+            raise AssertionError(f"stream frame 1 unexpected id={res1.get_response().id!r}")
+        out1 = res1.as_numpy(out_name)
+        diff1 = max_abs_diff(out1, raw_out1)
+        if diff1 > 1e-5:
+            raise AssertionError(f"stream frame 1 vs raw diff={diff1} > 1e-5")
+
+        _send("nonexistent_stream_model", "stream-err", arr1)
+        res_err, err_mid = results.get(timeout=30.0)
+        if res_err is not None or not isinstance(err_mid, InferenceServerException):
+            raise AssertionError(
+                f"stream error frame expected InferenceServerException, got ({res_err!r}, {err_mid!r})"
+            )
+
+        _send(model_name, "stream-2", arr2)
+        res2, err2 = results.get(timeout=30.0)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        if err2 is not None or res2 is None:
+            raise AssertionError(f"stream frame 2 after error failed: {err2}")
+        if res2.get_response().id != "stream-2":
+            raise AssertionError(f"stream frame 2 unexpected id={res2.get_response().id!r}")
+        out2 = res2.as_numpy(out_name)
+        diff2 = max_abs_diff(out2, raw_out2)
+        if diff2 > 1e-5:
+            raise AssertionError(f"stream frame 2 vs raw diff={diff2} > 1e-5")
+        failed = False
+    finally:
+        client.stop_stream(cancel_requests=failed)
+
+    return {
+        "max_diff_1": diff1,
+        "max_diff_2": diff2,
+        "error_recovered": True,
+        "elapsed_ms": round(elapsed_ms, 3),
+    }
 
 
 def check_sealed_ftruncate_eperm(shm_path: str) -> None:
