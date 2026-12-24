@@ -3,10 +3,10 @@ package com.github.asl.foundation.io
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,77 +18,102 @@ class ZstdBundlesTest {
         override val id: String,
         override val version: String,
         override val requiredFiles: Collection<String>,
-        private val applicable: Boolean = true,
     ) : ZstdBundle {
         override val assetPath: String = "$id.tar.zst"
-
-        override fun isApplicable(): Boolean = applicable
     }
 
     @Test
-    fun extractsApplicableBundlesSkipsOnReadyRecoversIsolatesFailureAndPrunesOrphans() =
-        runBlocking {
-            val root = Files.createTempDirectory("zstd-bundles-test-").toFile()
-            try {
-                val staleVersion = File(File(root, "qnn"), "1.0").apply { mkdirs() }
-                File(staleVersion, "libold.so").writeText("old")
-                val orphanBundle = File(File(root, "removed-split"), "1.0").apply { mkdirs() }
-                File(orphanBundle, "libgone.so").writeText("gone")
+    fun ensureReadyCachesReextractsOnTokenOrCorruptionRecoversAfterFailureAndPrunesOrphans() {
+        val root = Files.createTempDirectory("zstd-bundles-test-").toFile()
+        try {
+            val staleVersion = File(File(root, "qnn"), "1.0").apply { mkdirs() }
+            File(staleVersion, "libold.so").writeText("old")
+            val orphanBundle = File(File(root, "removed-split"), "1.0").apply { mkdirs() }
+            File(orphanBundle, "libgone.so").writeText("gone")
+            val orphanLock = File(root, ".removed-split.lock").apply { writeText("") }
 
-                val qnn = StubBundle("qnn", "2.0", listOf("liba.so"))
-                val broken = StubBundle("broken", "1.0", listOf("libbad.so"))
-                val skipped = StubBundle("skipped", "1.0", listOf("libskip.so"), applicable = false)
-                val extracts = AtomicInteger(0)
+            val qnn = StubBundle("qnn", "2.0", listOf("liba.so"))
+            val extracts = AtomicInteger(0)
 
-                val runExtract: suspend () -> Unit = {
-                    ZstdBundles.extractAll(root, listOf(qnn, broken, skipped)) { bundle, destDir ->
-                        if (bundle.id == "broken") throw IOException("simulated ENOSPC")
-                        extracts.incrementAndGet()
-                        File(destDir, "liba.so").writeText("payload")
-                    }
-                }
+            // First call extracts and prunes stale sibling version; second hits .ready fast path.
+            val dir = requireNotNull(
+                ZstdBundles.ensureReady(root, qnn, "2.0:stat-v1") { dest ->
+                    extracts.incrementAndGet()
+                    File(dest, "liba.so").writeText("v1")
+                },
+            )
+            assertEquals(
+                dir,
+                ZstdBundles.ensureReady(root, qnn, "2.0:stat-v1") {
+                    error("must hit ready fast path")
+                },
+            )
+            assertEquals(1, extracts.get())
+            assertFalse(staleVersion.exists())
 
-                // First run: extracts qnn, skips inapplicable, isolates failure, prunes stale/orphan.
-                runExtract()
-                val qnnDir = requireNotNull(ZstdBundles.readyDir(root, qnn))
-                assertEquals(1, extracts.get())
-                assertNull(ZstdBundles.readyDir(root, broken))
-                assertNull(ZstdBundles.readyDir(root, skipped))
-                assertFalse(staleVersion.exists())
-                assertFalse(orphanBundle.exists())
+            // Changed APK stat token re-extracts even with the same version string.
+            assertEquals(
+                dir,
+                ZstdBundles.ensureReady(root, qnn, "2.0:stat-v2") { dest ->
+                    extracts.incrementAndGet()
+                    File(dest, "liba.so").writeText("v2")
+                },
+            )
+            assertEquals(2, extracts.get())
 
-                // Second run: hits .ready fast path for qnn without re-extracting.
-                runExtract()
-                assertEquals(1, extracts.get())
+            // Failure returns null without leaving .ready; next call recovers cleanly.
+            val libFile = File(dir, "liba.so")
+            libFile.writeBytes(ByteArray(0))
+            assertNull(
+                ZstdBundles.ensureReady(root, qnn, "2.0:stat-v2") {
+                    throw IOException("simulated ENOSPC")
+                },
+            )
+            assertFalse(File(dir, ".ready").exists())
+            assertEquals(
+                dir,
+                ZstdBundles.ensureReady(root, qnn, "2.0:stat-v2") { dest ->
+                    extracts.incrementAndGet()
+                    File(dest, "liba.so").writeText("recovered")
+                },
+            )
+            assertEquals(3, extracts.get())
+            assertTrue(libFile.length() > 0L)
 
-                // Missing or empty member invalidates fast path and recovers cleanly.
-                val libFile = File(qnnDir, "liba.so")
-                libFile.writeBytes(ByteArray(0))
-                runExtract()
-                assertEquals(2, extracts.get())
-                assertTrue(libFile.length() > 0L)
-            } finally {
-                root.deleteRecursively()
-            }
+            // Orphan pruning removes uninstalled Split directories and lock files.
+            ZstdBundles.pruneOrphans(root, keepIds = setOf("qnn"))
+            assertTrue(dir.isDirectory)
+            assertFalse(orphanBundle.exists())
+            assertFalse(orphanLock.exists())
+        } finally {
+            root.deleteRecursively()
         }
+    }
 
     @Test
-    fun concurrentExtractAllExtractsEachBundleOnce() = runBlocking {
+    fun concurrentEnsureReadyExtractsOnce() {
         val root = Files.createTempDirectory("zstd-bundles-conc-").toFile()
+        val pool = Executors.newFixedThreadPool(4)
         try {
             val bundle = StubBundle("qnn", "2.0", listOf("liba.so"))
             val extracts = AtomicInteger(0)
-            (0 until 4).map {
-                async {
-                    ZstdBundles.extractAll(root, listOf(bundle)) { _, destDir ->
-                        extracts.incrementAndGet()
-                        File(destDir, "liba.so").writeText("concurrent")
-                    }
-                }
-            }.awaitAll()
+            val gate = CountDownLatch(1)
+            val tasks = (0 until 4).map {
+                pool.submit(
+                    Callable {
+                        gate.await()
+                        ZstdBundles.ensureReady(root, bundle, "2.0:stat") { dest ->
+                            extracts.incrementAndGet()
+                            File(dest, "liba.so").writeText("concurrent")
+                        }
+                    },
+                )
+            }
+            gate.countDown()
+            assertEquals(1, tasks.map { requireNotNull(it.get()).canonicalPath }.toSet().size)
             assertEquals(1, extracts.get())
-            assertTrue(ZstdBundles.readyDir(root, bundle) != null)
         } finally {
+            pool.shutdownNow()
             root.deleteRecursively()
         }
     }

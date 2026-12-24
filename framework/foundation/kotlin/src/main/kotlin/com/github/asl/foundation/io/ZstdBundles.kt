@@ -1,154 +1,164 @@
 package com.github.asl.foundation.io
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.AssetFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
 import android.util.Log
 import androidx.core.util.AtomicFile
 import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.split.ApkServiceLoader
-import com.github.asl.foundation.split.SplitServiceCache
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
 
 /**
- * Discovers installed [ZstdBundle] SPIs across base and Split APKs, extracts them atomically under
- * `<noBackupFilesDir>/zstd-bundles/<id>/<version>/`, prunes superseded versions and uninstalled
- * orphan bundles, and provides read-only directory lookup.
+ * On-demand atomic extractor and orphan reclaimer for [ZstdBundle] archives stored in APK/Split
+ * `assets/`.
+ *
+ * Consumers invoke [ensureReady] when their feature is actually activated (supporting dynamic Split
+ * APK installs without process restart, stale `AssetManager` refresh, and automatic re-extraction
+ * when the owning APK changes); `:boss` runs [pruneOrphans] asynchronously to reclaim directories
+ * left behind by uninstalled Split APKs.
  */
 object ZstdBundles {
     private const val TAG = "ZstdBundles"
     private const val ROOT_DIR_NAME = "zstd-bundles"
     private const val READY_MARKER = ".ready"
 
-    private val discovered by lazy {
-        SplitServiceCache.discover(ZstdBundle::class.java) { it }
-    }
     private val bundleLocks = ConcurrentHashMap<String, Any>()
 
     /**
-     * Discovers and extracts all applicable [ZstdBundle] SPIs in parallel on [Dispatchers.IO].
+     * Ensures [bundle] is atomically extracted under `<noBackupFilesDir>/zstd-bundles/<id>/<ver>/`
+     * and matches the currently installed archive's APK stat fingerprint.
      *
-     * Per-bundle failures are isolated and logged (leaving no `.ready` marker) so an optional
-     * split bundle failure such as `ENOSPC` never blocks process startup.
+     * Returns the ready directory, or `null` if extraction fails (logging the error and leaving no
+     * `.ready` marker so future calls retry cleanly).
      */
-    suspend fun extractAll() {
-        val bundles = withContext(Dispatchers.IO) { discovered.get(checkLive = true) }
-        val freshContext = ApkServiceLoader.freshPackageContext()
-        val rootDir = defaultRootDir()
-        extractAll(rootDir = rootDir, bundles = bundles) { bundle, destDir ->
-            val extracted = ZstdTarExtractor.extractAsset(
-                assets = freshContext.assets,
-                assetPath = bundle.assetPath,
-                destDir = destDir,
-                allowedNames = emptySet(),
-                maxWindowLog = bundle.maxWindowLog,
-            )
-            if (extracted.isEmpty()) {
-                throw IOException("Bundle archive ${bundle.assetPath} contained no files")
+    fun ensureReady(
+        bundle: ZstdBundle,
+        context: Context = ApkServiceLoader.freshPackageContext(),
+    ): File? = try {
+        openAssetFd(context, bundle.assetPath).use { afd ->
+            if (afd.length < 0L) {
+                throw IOException("Asset ${bundle.assetPath} has unknown length")
             }
-        }
-    }
-
-    /** Returns the verified extracted directory for [bundleId], or `null` if unavailable. */
-    fun readyDir(bundleId: String): File? {
-        val bundle = discovered.get().firstOrNull { it.id == bundleId }
-            ?: discovered.get(checkLive = true).firstOrNull { it.id == bundleId }
-            ?: return null
-        return readyDir(defaultRootDir(), bundle)
-    }
-
-    internal suspend fun extractAll(
-        rootDir: File,
-        bundles: Collection<ZstdBundle>,
-        extractToDir: (ZstdBundle, File) -> Unit,
-    ) = withContext(Dispatchers.IO) {
-        val applicable = bundles.filter { bundle ->
-            try {
-                bundle.isApplicable()
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (err: Throwable) {
-                Log.w(TAG, "ZstdBundle ${bundle.id} applicability check failed", err)
-                false
-            }
-        }
-        pruneOrphanBundles(rootDir, keepIds = applicable.mapTo(HashSet()) { it.id })
-        if (applicable.isEmpty()) return@withContext
-
-        coroutineScope {
-            applicable.map { bundle ->
-                async {
-                    try {
-                        extractOne(rootDir, bundle, extractToDir)
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (err: Throwable) {
-                        Log.e(
-                            TAG,
-                            "Failed to extract ZstdBundle ${bundle.id}@${bundle.version}",
-                            err,
-                        )
-                    }
+            val stat = Os.fstat(afd.fileDescriptor)
+            val readyToken = "${bundle.version}:${afd.startOffset}:${afd.length}:" +
+                "${stat.st_dev}:${stat.st_ino}:${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}"
+            ensureReady(
+                rootDir = defaultRootDir(),
+                bundle = bundle,
+                readyToken = readyToken,
+            ) { destDir ->
+                val extracted = ZstdTarExtractor.extract(
+                    source = afd.parcelFileDescriptor,
+                    startOffset = afd.startOffset,
+                    length = afd.length,
+                    destDir = destDir,
+                    allowedNames = emptySet(),
+                    maxWindowLog = bundle.maxWindowLog,
+                )
+                if (extracted.isEmpty()) {
+                    throw IOException("Bundle archive ${bundle.assetPath} contained no files")
                 }
-            }.awaitAll()
+            }
         }
-        Unit
+    } catch (err: IOException) {
+        Log.e(TAG, "Failed to prepare ZstdBundle ${bundle.id}@${bundle.version}", err)
+        null
+    } catch (err: ErrnoException) {
+        Log.e(TAG, "Failed to stat ZstdBundle ${bundle.id}@${bundle.version}", err)
+        null
     }
 
-    internal fun readyDir(rootDir: File, bundle: ZstdBundle): File? {
-        val versionDir = File(File(rootDir, bundle.id), bundle.version)
-        return versionDir.takeIf { isReadyAndIntact(it, bundle) }
+    /**
+     * Deletes extracted bundle directories whose owning Split APK is no longer installed.
+     *
+     * Short-circuits with zero SPI discovery when `no_backup/zstd-bundles/` has no subdirectories.
+     */
+    fun pruneOrphans() {
+        val rootDir = defaultRootDir()
+        val hasBundles = rootDir.listFiles()
+            ?.any { it.isDirectory && !it.name.startsWith(".") } == true
+        if (!hasBundles) return
+        val installedIds = ApkServiceLoader.load(ZstdBundle::class.java)
+            .mapTo(HashSet()) { it.id }
+        pruneOrphans(rootDir, keepIds = installedIds)
     }
 
-    private fun extractOne(
+    internal fun ensureReady(
         rootDir: File,
         bundle: ZstdBundle,
-        extractToDir: (ZstdBundle, File) -> Unit,
-    ) {
+        readyToken: String,
+        extractToDir: (File) -> Unit,
+    ): File? {
         requireSingleSegment(bundle.id, "bundleId")
         requireSingleSegment(bundle.version, "version")
         require(bundle.requiredFiles.isNotEmpty()) { "Bundle ${bundle.id} requiredFiles is empty" }
 
-        val inProcessLock = bundleLocks.computeIfAbsent(bundle.id) { Any() }
-        synchronized(inProcessLock) {
-            ensureDirectory(rootDir)
-            val lockFile = File(rootDir, ".${bundle.id}.lock")
-            FileChannel.open(
-                lockFile.toPath(),
-                StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE,
-            ).use { channel ->
-                channel.lock().use { _ ->
-                    val bundleRoot = File(rootDir, bundle.id)
-                    val versionDir = File(bundleRoot, bundle.version)
-                    if (isReadyAndIntact(versionDir, bundle)) {
+        return try {
+            val inProcessLock = bundleLocks.computeIfAbsent(bundle.id) { Any() }
+            synchronized(inProcessLock) {
+                ensureDirectory(rootDir)
+                val lockFile = File(rootDir, ".${bundle.id}.lock")
+                FileChannel.open(
+                    lockFile.toPath(),
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                ).use { channel ->
+                    channel.lock().use { _ ->
+                        val bundleRoot = File(rootDir, bundle.id)
+                        val versionDir = File(bundleRoot, bundle.version)
+                        if (isReadyAndIntact(versionDir, readyToken, bundle)) {
+                            pruneStaleSiblings(bundleRoot, keepName = bundle.version)
+                            return versionDir
+                        }
+                        // Invalidate readiness first so an interrupted extract never leaves stale state.
+                        AtomicFile(File(versionDir, READY_MARKER)).delete()
                         pruneStaleSiblings(bundleRoot, keepName = bundle.version)
-                        return
-                    }
-                    // Invalidate readiness first so a crash mid-extraction never leaves stale state.
-                    AtomicFile(File(versionDir, READY_MARKER)).delete()
-                    pruneStaleSiblings(bundleRoot, keepName = bundle.version)
-                    versionDir.listFiles()?.forEach { it.deleteRecursively() }
-                    ensureDirectory(versionDir)
+                        versionDir.listFiles()?.forEach { it.deleteRecursively() }
+                        ensureDirectory(versionDir)
 
-                    extractToDir(bundle, versionDir)
-                    val missing = bundle.requiredFiles.filterNot { isIntactFile(versionDir, it) }
-                    if (missing.isNotEmpty()) {
-                        throw IOException(
-                            "Incomplete bundle files in $versionDir: $missing",
-                        )
+                        extractToDir(versionDir)
+                        val missing =
+                            bundle.requiredFiles.filterNot { isIntactFile(versionDir, it) }
+                        if (missing.isNotEmpty()) {
+                            throw IOException("Incomplete bundle files in $versionDir: $missing")
+                        }
+                        writeReadyMarker(versionDir, readyToken)
+                        versionDir
                     }
-                    writeReadyMarker(versionDir, bundle.version)
                 }
             }
+        } catch (err: IOException) {
+            Log.e(TAG, "Failed to extract ZstdBundle ${bundle.id}@${bundle.version}", err)
+            null
         }
+    }
+
+    internal fun pruneOrphans(rootDir: File, keepIds: Set<String>) {
+        rootDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && !child.name.startsWith(".") && child.name !in keepIds) {
+                child.deleteRecursively()
+                File(rootDir, ".${child.name}.lock").delete()
+            }
+        }
+    }
+
+    private fun openAssetFd(context: Context, assetPath: String): AssetFileDescriptor = try {
+        context.assets.openFd(assetPath)
+    } catch (notFound: FileNotFoundException) {
+        val refreshed = try {
+            context.createPackageContext(context.packageName, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            throw notFound
+        }
+        refreshed.assets.openFd(assetPath)
     }
 
     private fun defaultRootDir(): File =
@@ -167,9 +177,12 @@ object ZstdBundles {
         }
     }
 
-    private fun isReadyAndIntact(versionDir: File, bundle: ZstdBundle): Boolean =
-        readReadyMarker(versionDir) == bundle.version &&
-            bundle.requiredFiles.all { isIntactFile(versionDir, it) }
+    private fun isReadyAndIntact(
+        versionDir: File,
+        expectedToken: String,
+        bundle: ZstdBundle,
+    ): Boolean = readReadyMarker(versionDir) == expectedToken &&
+        bundle.requiredFiles.all { isIntactFile(versionDir, it) }
 
     private fun isIntactFile(dir: File, name: String): Boolean {
         val target = File(dir, name)
@@ -182,11 +195,11 @@ object ZstdBundles {
         return runCatching { AtomicFile(marker).readFully().decodeToString().trim() }.getOrNull()
     }
 
-    private fun writeReadyMarker(dir: File, version: String) {
+    private fun writeReadyMarker(dir: File, token: String) {
         val atomic = AtomicFile(File(dir, READY_MARKER))
         val stream = atomic.startWrite()
         try {
-            stream.write(version.encodeToByteArray())
+            stream.write(token.encodeToByteArray())
             atomic.finishWrite(stream)
         } catch (err: Throwable) {
             atomic.failWrite(stream)
@@ -197,14 +210,6 @@ object ZstdBundles {
     private fun pruneStaleSiblings(bundleRoot: File, keepName: String) {
         bundleRoot.listFiles()?.forEach { child ->
             if (child.name != keepName) {
-                child.deleteRecursively()
-            }
-        }
-    }
-
-    private fun pruneOrphanBundles(rootDir: File, keepIds: Set<String>) {
-        rootDir.listFiles()?.forEach { child ->
-            if (child.isDirectory && !child.name.startsWith(".") && child.name !in keepIds) {
                 child.deleteRecursively()
             }
         }

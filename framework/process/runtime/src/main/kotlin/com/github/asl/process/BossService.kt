@@ -30,9 +30,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -62,16 +60,7 @@ class BossService : LifecycleService() {
         startJob = scope.launch {
             try {
                 priorShutdown?.join()
-                val opened = coroutineScope {
-                    val dbDeferred = async {
-                        startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
-                    }
-                    val bundlesDeferred = async {
-                        startupEngine.awaitTask<Unit>(ZstdBundleStartupTasks.TASK_EXTRACT)
-                    }
-                    bundlesDeferred.await()
-                    dbDeferred.await()
-                }
+                val opened = startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
                 openedDatabase = opened
                 val roles = RoleFactoryRegistry.shared
                 employees = EmployeeManager(

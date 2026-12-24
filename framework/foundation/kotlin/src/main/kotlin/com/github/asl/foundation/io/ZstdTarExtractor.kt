@@ -1,6 +1,5 @@
 package com.github.asl.foundation.io
 
-import android.content.res.AssetManager
 import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.bindings.ZstdTarException
 import com.github.asl.foundation.bindings.extractZstdTarFromFd
@@ -50,27 +49,5 @@ object ZstdTarExtractor {
         } catch (error: ZstdTarException.Io) {
             throw IOException("extract($destDir) (errno=${error.errno}): ${error.detail}", error)
         }
-    }
-
-    /** Extracts matching regular files from an uncompressed (`ZIP_STORED`) APK `.tar.zst` asset. */
-    @Throws(IOException::class)
-    fun extractAsset(
-        assets: AssetManager,
-        assetPath: String,
-        destDir: File,
-        allowedNames: Set<String> = emptySet(),
-        maxWindowLog: Int = DEFAULT_MAX_WINDOW_LOG,
-    ): List<String> = assets.openFd(assetPath).use { afd ->
-        if (afd.length < 0L) {
-            throw IOException("Asset $assetPath has unknown length")
-        }
-        extract(
-            source = afd.parcelFileDescriptor,
-            startOffset = afd.startOffset,
-            length = afd.length,
-            destDir = destDir,
-            allowedNames = allowedNames,
-            maxWindowLog = maxWindowLog,
-        )
     }
 }

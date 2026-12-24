@@ -21,8 +21,8 @@ class QnnBackendProviderTest {
 
     @Test
     fun skelBundleDeclaresAllSevenHexagonSkels() {
-        assertEquals("2.53.0", QnnZstdBundle.VERSION)
-        assertEquals(7, QnnZstdBundle.SKEL_FILES.size)
-        assertEquals(7, QnnZstdBundle.SKEL_FILES.toSet().size)
+        assertEquals("2.53.0", QnnZstdBundle.Spec.version)
+        assertEquals(7, QnnZstdBundle.Spec.requiredFiles.size)
+        assertEquals(7, QnnZstdBundle.Spec.requiredFiles.toSet().size)
     }
 }

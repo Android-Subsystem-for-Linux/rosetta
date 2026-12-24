@@ -25,7 +25,7 @@
 ├── tpm/                             # TpmRole（不入备份）：AndroidKeyStore AES-256-GCM 加密的 libtpms 持久状态
 │   ├── c/<hex32>/                   # 匿名按容器绑定的 vTPM 状态（docker rm 时随 KeyStore 别名销毁）
 │   └── n/<hex32>/                   # 具名持久化 vTPM 状态（dev.asl.tpm.name，跨 docker rm 保留）
-├── no_backup/zstd-bundles/<id>/<ver>/   # ZstdBundle SPI（如 qnn/2.53.0/）：启动期从 .tar.zst 原子解压的固件/载荷、.ready 标记与父目录 .<id>.lock 跨进程锁（天然不入云备份/迁移）
+├── no_backup/zstd-bundles/<id>/<ver>/   # ZstdBundle SPI（如 qnn/2.53.0/）：按需从 .tar.zst 原子解压的固件/载荷、含 APK fstat 指纹的 .ready 标记与父目录 .<id>.lock 跨进程锁（天然不入云备份/迁移）
 └── files/                           # App 层（Context.filesDir），ASL 运行时不触碰
     ├── arcane-secrets.enc           # App（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文
     ├── projects/                    # App：bind 挂载进 rosetta-ui 的 Compose 项目目录
@@ -38,7 +38,7 @@
 | `databases/boss.db` | `employees`、`boss_state` | `:boss`（Kotlin / Room） | `AndroidSQLiteDriver`（系统 SQLite）、WAL、`synchronous=NORMAL`、busy timeout 5 s |
 | `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust shim） | `SHC3` 跨进程无锁只读 `MAP_SHARED` 哈希表 + 写者目录 `flock` 追加 Zstd 压缩数据，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
 | `code_cache/inference/` | `staging/<hex16>/`（外部权重模型临时私有拷贝）与 `ep_context/<vendor>/<ver>/<soc>/<xxh3>.ctx.onnx` | `InferenceRole`（Rust `repo.rs` / `ep_cache.rs`） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译后 NPU 二进制图，升级时自动清旧版本目录 |
-| `no_backup/zstd-bundles/<id>/<ver>/` | 从 APK/Split 固实 `.tar.zst`（如 `skel.tar.zst`）原子解压的 NPU/DSP 固件或只读数据载荷、`AtomicFile` `.ready` 标记与父目录 `.<id>.lock` | `framework/foundation`（`ZstdBundles`） | 位于 `Context.noBackupFilesDir`，天然排除 Android 自动备份与换机迁移；`ZstdBundleStartupTasks` 在主进程与 `:boss` 启动门禁前按 `ZstdBundle` SPI 并发解压（进程内锁 + 跨进程 `FileChannel.lock()` 去重，自动清理旧版本与已卸载分包孤儿目录） |
+| `no_backup/zstd-bundles/<id>/<ver>/` | 从 APK/Split 固实 `.tar.zst`（如 `skel.tar.zst`）按需原子解压的 NPU/DSP 固件或只读数据载荷、含 APK `fstat` 指纹的 `AtomicFile` `.ready` 标记与父目录 `.<id>.lock` | `framework/foundation`（`ZstdBundles`） | 位于 `Context.noBackupFilesDir`，天然排除 Android 自动备份与换机迁移；业务首次激活时经 `ensureReady()` 按需解压（自动处理动态 Split 安装后 `AssetManager` 刷新、同版本覆盖安装重解与失败自愈，进程内锁 + 跨进程 `FileChannel.lock()` 防并发）；`:boss` 启动后以非阻塞 `ISOLATE` 后台任务运行 `pruneOrphans()` 按 `ZstdBundle` SPI 回收已卸载分包孤儿目录 |
 | `cache/asset-fd/` | `<apkTag>/<sha256(name)>.asset` 降级解压副本（`core.erofs` / `features/*.erofs`） | `AssetFileProvider`（`:boss`） | 仅在 AppFuse 不可用时按 seek table 解压长度与安装 APK（含 Split APK）指纹原子解压落盘复用并清旧；AppFuse 可用时自动回收 |
 | `decorfs/` | `state` 页与 `buckets/000..255/` 下的 guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | `framework/decorfs`（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + 两级 Scrub 修复，见 [decorfs 内部实现](../subsystems/decorfs/internals.md) |
 | `engine/` | `daemon.json`、`containerd.d/`、`docker/`（containerd content/snapshot）、`run/`（`docker.sock`、`docker.pid`、`resolv.conf`、`tmp/`） | `EngineRole`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |

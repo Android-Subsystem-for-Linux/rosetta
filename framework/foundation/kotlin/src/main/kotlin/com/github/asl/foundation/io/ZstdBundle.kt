@@ -2,11 +2,11 @@ package com.github.asl.foundation.io
 
 /**
  * SPI implemented by any base or Split APK module that ships a solid `.tar.zst` archive in
- * `assets/` to be atomically extracted during startup into
- * `<noBackupFilesDir>/zstd-bundles/<id>/<version>/`.
+ * `assets/` for on-demand atomic extraction into `<noBackupFilesDir>/zstd-bundles/<id>/<version>/`.
  *
- * Register implementations with `@AutoService(ZstdBundle::class)`; discovery spans base and
- * Split APKs via [com.github.asl.foundation.split.ApkServiceLoader].
+ * Consumers call [ZstdBundles.ensureReady] with their bundle descriptor on first use; registering
+ * the class with `@AutoService(ZstdBundle::class)` allows [ZstdBundles.pruneOrphans] to reclaim
+ * extracted directories left behind after a Split APK is uninstalled.
  */
 interface ZstdBundle {
     /** Stable identifier used as the bundle directory name under `no_backup/zstd-bundles/`. */
@@ -23,7 +23,4 @@ interface ZstdBundle {
 
     /** Maximum Zstd sliding window log permitted when streaming this archive. */
     val maxWindowLog: Int get() = ZstdTarExtractor.DEFAULT_MAX_WINDOW_LOG
-
-    /** Optional device/environment filter; returning `false` skips extraction on this device. */
-    fun isApplicable(): Boolean = true
 }

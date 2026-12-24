@@ -183,7 +183,7 @@ flowchart TB
 | **`split_bluetooth`**（虚拟蓝牙） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
 | **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
-| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0）；另附 7 个 Hexagon ELF32 Skel 固实压缩包 `assets/inference/qnn/skel.tar.zst`（16.91 MiB，`ZstdBundle` SPI 启动期自动解包） |
+| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0）；另附 7 个 Hexagon ELF32 Skel 固实压缩包 `assets/inference/qnn/skel.tar.zst`（16.91 MiB，`ZstdBundle` SPI 按需原子解包与卸载孤儿回收） |
 | **`split_inference_neuropilot`**（联发科 NeuroPilot 厂商包，仅 Split/AAB，不进单体包） | 2 | `libonnxruntime_providers_neuropilot.so` 与 `libneuron_op_capability.so`（官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so`） |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 

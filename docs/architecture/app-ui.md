@@ -91,7 +91,7 @@ flowchart LR
 
 ## 并发冷启动 DAG（`StartupEngine`）与加载交接
 
-`RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：主界面进程执行 `DashboardStartupTasks`（其中 `warmPreferences` 直接预热共享 `DataStore<Preferences>`，零显示模块依赖）与 `ZstdBundleStartupTasks`（`zstd_bundles`，汇合于 `dashboard_load` 前），`:boss` 进程并行执行 `BossStartupTasks`（打开 `boss.db`）与 `ZstdBundleStartupTasks`（`zstd_bundles`，经文件锁跨进程去重，在 `BossService` 发布进程树前完成），`:employee*` 与测试进程零启动任务。
+`RosettaApplication` 通过 `framework/startup` 提供的 `StartupEngine` 按进程精确路由启动任务（`@Trigger(processes = ...)`）：仅主界面进程执行 `DashboardStartupTasks`（其中 `warmPreferences` 直接预热共享 `DataStore<Preferences>`，零显示模块依赖），`:boss` 进程执行 `BossStartupTasks`（打开 `boss.db` 并以 `ISOLATE` 后台任务按需清理已卸载 Split 的 `ZstdBundle` 孤儿目录），`:employee*` 与测试进程零启动任务。
 
 ```mermaid
 flowchart TB
@@ -99,12 +99,11 @@ flowchart TB
     A --> P["preferences（隔离预热）"]
     A --> CFG["arcane_config"]
     A --> ENG["boss_engine"]
-    A --> ZB["zstd_bundles<br/>（SPI 并发原子解压）"]
     ENG --> LP["loopback_default_ip（隔离）"]
     ENG & CFG --> CONT["arcane_container"]
     A --> W["dashboard_browser<br/>（Main 预热 WebView + CookieManager）"]
     CONT & W --> SIGN["arcane_sign_in"]
-    SIGN & W & ZB --> D["dashboard_load<br/>复用已预热 WebView 打开 /containers"]
+    SIGN & W --> D["dashboard_load<br/>复用已预热 WebView 打开 /containers"]
     D --> E["Svelte 挂载当前环境列表或空状态"]
     E --> F["网页桥通知并测量导航<br/>postVisualStateCallback"]
     F --> G["启动界面原位淡出<br/>调用 reportFullyDrawn()"]

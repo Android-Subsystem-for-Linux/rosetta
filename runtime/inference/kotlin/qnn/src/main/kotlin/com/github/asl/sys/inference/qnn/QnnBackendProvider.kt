@@ -14,17 +14,17 @@ import com.google.auto.service.AutoService
  * Qualcomm QNN HTP inference backend SPI implementation shipped inside optional
  * `split_inference_qnn` (excluded from the monolithic APK).
  *
- * Loads host ARM64 QNN libraries directly from `split_inference_qnn`'s `lib/arm64-v8a/`, consumes
- * the pre-extracted [QnnZstdBundle] Hexagon Skel directory for `ADSP_LIBRARY_PATH`, and delegates
+ * Loads host ARM64 QNN libraries directly from `split_inference_qnn`'s `lib/arm64-v8a/`, extracts
+ * [QnnZstdBundle] on demand via [ZstdBundles.ensureReady] for `ADSP_LIBRARY_PATH`, and delegates
  * HTP hardware probing and Stub/Skel selection directly to `libQnnHtp.so` via FastRPC.
  */
 @AutoService(InferenceBackendProvider::class)
 class QnnBackendProvider : InferenceBackendProvider {
-    override val id: String = QnnZstdBundle.ID
+    override val id: String = QnnZstdBundle.Spec.id
     override val priority: Int = BACKEND_PRIORITY
 
     override fun prepare(context: Context): PreparedBackend? {
-        if (!VendorBackendSupport.tryLoadSystemLibrary(QnnZstdBundle.CDSPRPC_LIB, TAG)) {
+        if (!VendorBackendSupport.tryLoadSystemLibrary(CDSPRPC_LIB, TAG)) {
             return null
         }
 
@@ -41,11 +41,7 @@ class QnnBackendProvider : InferenceBackendProvider {
             return null
         }
 
-        val skelDir = ZstdBundles.readyDir(QnnZstdBundle.ID) ?: run {
-            Log.w(TAG, "QNN Skel ZstdBundle '${QnnZstdBundle.ID}' is not ready on disk")
-            return null
-        }
-
+        val skelDir = ZstdBundles.ensureReady(QnnZstdBundle.Spec, context) ?: return null
         val skelPath = skelDir.absolutePath
         Os.setenv(
             ADSP_LIBRARY_PATH_ENV,
@@ -65,8 +61,8 @@ class QnnBackendProvider : InferenceBackendProvider {
         val socModel = DeviceSocInfo.socModel()
         val cacheDir = VendorBackendSupport.epContextCacheDir(
             context = context,
-            vendorId = QnnZstdBundle.ID,
-            sdkVersion = QnnZstdBundle.VERSION,
+            vendorId = QnnZstdBundle.Spec.id,
+            sdkVersion = QnnZstdBundle.Spec.version,
             socModel = socModel,
         )
         if (Log.isLoggable(TAG, Log.INFO)) {
@@ -77,7 +73,7 @@ class QnnBackendProvider : InferenceBackendProvider {
             )
         }
         return PreparedBackend(
-            id = QnnZstdBundle.ID,
+            id = QnnZstdBundle.Spec.id,
             epName = ORT_EP_NAME,
             libraryPath = providerPath,
             priority = BACKEND_PRIORITY,
@@ -92,9 +88,10 @@ class QnnBackendProvider : InferenceBackendProvider {
     }
 
     internal companion object {
-        const val TAG = QnnZstdBundle.TAG
+        const val TAG = QnnZstdBundle.Spec.TAG
         const val BACKEND_PRIORITY = 100
         const val ORT_EP_NAME = "QNNExecutionProvider"
+        const val CDSPRPC_LIB = "cdsprpc"
         const val ORT_QNN_PROVIDER_LIB = "onnxruntime_providers_qnn"
         const val QNN_HTP_LIB = "QnnHtp"
         const val ADSP_LIBRARY_PATH_ENV = "ADSP_LIBRARY_PATH"
