@@ -1,3 +1,6 @@
+// Licensed under GNU AGPL-3.0 with the Hardware Acceleration Runtime Linking Exception;
+// see LICENSE and LICENSE-EXCEPTION in the repository root.
+
 package com.github.asl.sys.inference.qnn
 
 import android.content.Context
@@ -14,7 +17,7 @@ import java.io.File
 
 /**
  * Qualcomm QNN HTP inference backend SPI implementation shipped inside optional
- * `split_inference_qnn` (excluded from the AGPL-3.0 monolithic APK).
+ * `split_inference_qnn` (excluded from the monolithic APK; see `LICENSE-EXCEPTION`).
  *
  * Consumes the pre-extracted [QnnZstdBundle] directory prepared at startup, sets
  * `ADSP_LIBRARY_PATH`, loads the core QNN libraries through [NativeLibraryLoader], and delegates

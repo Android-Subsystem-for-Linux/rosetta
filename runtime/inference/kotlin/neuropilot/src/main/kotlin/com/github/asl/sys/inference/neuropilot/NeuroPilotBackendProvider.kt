@@ -1,3 +1,6 @@
+// Licensed under GNU AGPL-3.0 with the Hardware Acceleration Runtime Linking Exception;
+// see LICENSE and LICENSE-EXCEPTION in the repository root.
+
 package com.github.asl.sys.inference.neuropilot
 
 import android.content.Context
@@ -11,7 +14,7 @@ import com.google.auto.service.AutoService
 
 /**
  * MediaTek NeuroPilot inference backend SPI implementation shipped inside optional
- * `split_inference_neuropilot` (excluded from the AGPL-3.0 monolithic APK).
+ * `split_inference_neuropilot` (excluded from the monolithic APK; see `LICENSE-EXCEPTION`).
  *
  * Follows the upstream `onnxruntime-ep-neuropilot` v0.4.0 plugin wiring: verifies the on-device
  * Neuron adapter (`libneuronusdk_adapter.mtk.so`), preloads the sibling `libneuron_op_capability.so`

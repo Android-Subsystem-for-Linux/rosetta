@@ -19,6 +19,7 @@ BASE_STORED_ASSET_FILES = {
 
 BASE_COMPRESSED_ASSET_FILES = {
     "//:LICENSE": "licenses/app/Rosetta-AGPL-3.0.txt",
+    "//:LICENSE-EXCEPTION": "licenses/app/Rosetta-AGPL-3.0-Exception.txt",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
     "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",

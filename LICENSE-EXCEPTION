@@ -1,0 +1,50 @@
+Additional Permission under GNU AGPL version 3 section 7
+
+This repository ("the Program") is licensed under the GNU Affero General
+Public License, version 3 ("AGPL-3.0"), as set forth in the accompanying
+LICENSE file.
+
+As a special exception under Section 7 of the AGPL-3.0, the copyright
+holders of the Program grant you additional permission to link, dynamically
+load, combine, and convey the Program (or any work based on the Program)
+with Proprietary Hardware Acceleration Runtime Libraries, and to distribute
+and provide network interaction with the resulting combined work, without
+being obligated to provide the Corresponding Source for those Proprietary
+Hardware Acceleration Runtime Libraries or to license them under the
+AGPL-3.0.
+
+For the purposes of this exception, "Proprietary Hardware Acceleration
+Runtime Libraries" means unmodified binary runtime libraries, execution
+providers, stubs, firmware, and skeleton libraries provided by hardware or
+SoC vendors solely to enable hardware-accelerated compute, inference,
+graphics, or media execution on their devices -- including, without
+limitation, Qualcomm AI Engine Direct (QNN) runtime and Hexagon DSP/HTP
+libraries, MediaTek NeuroPilot / Neuron runtime libraries, and vendor
+GPU/Vulkan/NPU user-space drivers -- whether packaged together with the
+Program (such as in an APK, Split APK, or Android App Bundle) or loaded at
+runtime.
+
+Conditions and Scope:
+
+1. Full AGPL-3.0 compliance for the Program: You must continue to comply
+   with all terms of the AGPL-3.0 (including Section 13 regarding remote
+   network interaction) for the Program itself and for all covered works
+   and modifications other than the Proprietary Hardware Acceleration
+   Runtime Libraries.
+
+2. Third-party vendor terms unaffected: This exception does not grant any
+   rights under, nor modify, the license terms of any Proprietary Hardware
+   Acceleration Runtime Library. Recipients remain solely responsible for
+   complying with the respective vendor license agreements and notices
+   (such as the Qualcomm AI Stack License).
+
+3. Third-party copyleft code excluded: This exception applies only to
+   portions of the Program whose copyright holders have authorized this
+   exception; it does not extend to any third-party work licensed under a
+   copyleft license that does not carry a compatible exception.
+
+4. Modifications and removal: If you modify the Program, you may extend
+   this exception to your version of the Program, but you are not obligated
+   to do so. If you do not wish to do so, or if you wish to remove this
+   additional permission when conveying a copy as permitted by Section 7 of
+   the AGPL-3.0, delete this exception statement from your version.

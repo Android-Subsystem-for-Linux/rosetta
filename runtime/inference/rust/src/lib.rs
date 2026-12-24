@@ -1,3 +1,6 @@
+// Licensed under GNU AGPL-3.0 with the Hardware Acceleration Runtime Linking Exception;
+// see LICENSE and LICENSE-EXCEPTION in the repository root.
+
 //! Host inference native library (`libasl.inference.so`) serving standard KServe v2 / Triton
 //! gRPC endpoints per container over isolated Unix domain sockets, paired with host-only P2P
 //! D-Bus (`dev.asl.Inference1` + `dev.asl.Shm1` / `dev.asl.ShmSink1`) for zero-copy `/dev/shm`.

@@ -1,3 +1,6 @@
+// Licensed under GNU AGPL-3.0 with the Hardware Acceleration Runtime Linking Exception;
+// see LICENSE and LICENSE-EXCEPTION in the repository root.
+
 package com.github.asl.sys.inference.qnn
 
 import com.github.asl.foundation.io.ZstdBundle
