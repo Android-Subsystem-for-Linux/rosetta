@@ -113,7 +113,7 @@
     <string name="display_gesture_switch_k">3-finger swipe L/R</string>
     <string name="display_gesture_switch_v">Switch windows (Alt+Tab)</string>
     <string name="display_hud_format">Hardware accelerated · %1$s</string>
-    <string name="display_fonts_notice">Typography: HarmonyOS Sans Fonts (Copyright Huawei Device Co., Ltd.)</string>
+    <string name="display_fonts_notice">Typography: HarmonyOS Sans (Huawei Device Co., Ltd.) · JetBrains Mono (SIL OFL 1.1)</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
 </resources>

@@ -24,7 +24,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Verifies [AssetFileProvider] seekable-zstd delivery, shared inode caching, and fallback. */
+/** Verifies [AssetFileProvider] raw EROFS slice delivery, shared inode caching, and fallback. */
 class AssetFileProviderTest {
     @Test
     fun crossProcessOpenSharesMappableErofsInode() {
@@ -37,8 +37,8 @@ class AssetFileProviderTest {
                 assertEquals(firstStat.st_size, secondStat.st_size)
                 verifyMappableErofs(first)
                 assertArrayEquals(
-                    readSpan(first, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN),
-                    readSpan(second, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN),
+                    readSpan(first, MULTI_BLOCK_OFFSET, MULTI_BLOCK_LEN),
+                    readSpan(second, MULTI_BLOCK_OFFSET, MULTI_BLOCK_LEN),
                 )
             }
         }
@@ -50,7 +50,7 @@ class AssetFileProviderTest {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val (expectedSize, expectedBoundary) = AssetFileProvider.open(IMAGE_NAME).use {
                 Os.fstat(it.fileDescriptor).st_size to
-                    readSpan(it, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN)
+                    readSpan(it, MULTI_BLOCK_OFFSET, MULTI_BLOCK_LEN)
             }
             val cacheDir = TestFixtures.tempDir(app.cacheDir, "asset-fallback")
             val fallbackContext = FallbackContext(app, cacheDir)
@@ -66,7 +66,7 @@ class AssetFileProviderTest {
                         verifyMappableErofs(file)
                         assertArrayEquals(
                             expectedBoundary,
-                            readSpan(file, FRAME_BOUNDARY_OFFSET, FRAME_BOUNDARY_LEN),
+                            readSpan(file, MULTI_BLOCK_OFFSET, MULTI_BLOCK_LEN),
                         )
                         Os.fstat(file.fileDescriptor)
                     }
@@ -191,7 +191,7 @@ class AssetFileProviderTest {
         const val EROFS_SUPERBLOCK_OFFSET = 1024L
         const val EROFS_MAGIC_V1 = 0xe0f5e1e2.toInt()
         const val EROFS_BLKSZBITS_16K = 14
-        const val FRAME_BOUNDARY_OFFSET = 131_072L - 64L
-        const val FRAME_BOUNDARY_LEN = 128
+        const val MULTI_BLOCK_OFFSET = 131_072L - 64L
+        const val MULTI_BLOCK_LEN = 128
     }
 }

@@ -1,6 +1,5 @@
 package com.github.asl.rosetta.ui.theme
 
-import android.content.res.AssetManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
@@ -42,21 +41,17 @@ import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.github.asl.rosetta.R
 
 /**
  * Shared Material 3 theme, typography, concentric radius scale, and Rose-Plum color tokens
@@ -102,67 +97,11 @@ object RosettaTheme {
         val pill = RoundedCornerShape(999.dp)
     }
 
-    private const val HARMONY_FONT_DIR = "fonts/harmonyos-sans"
-
-    @Volatile
-    private var cachedSansFontFamily: FontFamily? = null
-
-    private fun sansFontFamily(assets: AssetManager): FontFamily =
-        cachedSansFontFamily ?: synchronized(this) {
-            cachedSansFontFamily ?: run {
-                val regular = "$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Regular.ttf"
-                val medium = "$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Medium.ttf"
-                val bold = "$HARMONY_FONT_DIR/HarmonyOS_Sans_SC_Bold.ttf"
-                FontFamily(
-                    Font(regular, assets, FontWeight.Thin),
-                    Font(regular, assets, FontWeight.ExtraLight),
-                    Font(regular, assets, FontWeight.Light),
-                    Font(regular, assets, FontWeight.Normal),
-                    Font(medium, assets, FontWeight.Medium),
-                    Font(bold, assets, FontWeight.SemiBold),
-                    Font(bold, assets, FontWeight.Bold),
-                    Font(bold, assets, FontWeight.ExtraBold),
-                    Font(bold, assets, FontWeight.Black),
-                ).also { cachedSansFontFamily = it }
-            }
-        }
-
-    private val LocalSansFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.SansSerif }
-
     val SansFontFamily: FontFamily
-        @Composable
-        get() = LocalSansFontFamily.current
+        get() = AppFonts.sans
 
-    val MonoFontFamily: FontFamily = FontFamily(
-        Font(
-            resId = R.font.jetbrains_mono,
-            weight = FontWeight.Normal,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.Normal.weight),
-            ),
-        ),
-        Font(
-            resId = R.font.jetbrains_mono,
-            weight = FontWeight.Medium,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.Medium.weight),
-            ),
-        ),
-        Font(
-            resId = R.font.jetbrains_mono,
-            weight = FontWeight.SemiBold,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.SemiBold.weight),
-            ),
-        ),
-        Font(
-            resId = R.font.jetbrains_mono,
-            weight = FontWeight.Bold,
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(FontWeight.Bold.weight),
-            ),
-        ),
-    )
+    val MonoFontFamily: FontFamily
+        get() = AppFonts.mono
 
     private fun buildTypography(sans: FontFamily): Typography = Typography(
         headlineSmall = TextStyle(
@@ -491,13 +430,8 @@ object RosettaTheme {
             surfaceContainerLow = current.page,
             surfaceContainerLowest = current.page,
         )
-        val assets = LocalContext.current.applicationContext.assets
-        val sans = remember(assets) { sansFontFamily(assets) }
-        val typography = remember(sans) { buildTypography(sans) }
-        CompositionLocalProvider(
-            LocalTokens provides current,
-            LocalSansFontFamily provides sans,
-        ) {
+        val typography = remember { buildTypography(AppFonts.sans) }
+        CompositionLocalProvider(LocalTokens provides current) {
             MaterialTheme(
                 colorScheme = colorScheme,
                 typography = typography,

@@ -105,7 +105,6 @@ exports_files([
     "uv_lock.bzl",
     "uv_lock_parser.bzl",
     "vendor_stub.bzl",
-    "zstd_seekable.bzl",
     "zstd_tar.bzl",
 ])
 

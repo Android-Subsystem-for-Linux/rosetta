@@ -28,12 +28,13 @@ func Boot(
 	ctx context.Context,
 	containerID, dataDir, specJSON string,
 	rootfs []byte,
+	hostFontImagesJSON string,
 	session proxy.SentryHostProxy,
 ) (*Sentry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s, err := bootWithHost(containerID, dataDir, specJSON, rootfs, session, session, hostedhost.New(session, session))
+	s, err := bootWithHost(containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, session, session, hostedhost.New(session, session))
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +54,7 @@ func BootWithTransport(
 	openTransport func(proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error),
 ) (*Sentry, error) {
 	return bootWithHost(
-		containerID, dataDir, specJSON, rootfs, process, apk,
+		containerID, dataDir, specJSON, rootfs, "", process, apk,
 		hostedhost.NewWithTransport(process, apk, openTransport),
 	)
 }
@@ -61,6 +62,7 @@ func BootWithTransport(
 func bootWithHost(
 	containerID, dataDir, specJSON string,
 	rootfs []byte,
+	hostFontImagesJSON string,
 	process proxy.ProcessHost,
 	apk proxy.AssetFiles,
 	host *hostedhost.Host,
@@ -83,6 +85,10 @@ func bootWithHost(
 	if err != nil {
 		return nil, err
 	}
+	hostFontImages, err := boot.ParseHostFontImagesJSON(hostFontImagesJSON)
+	if err != nil {
+		return nil, err
+	}
 	if apk != nil {
 		// Mounted APK resources must follow the current Boss after adoption.
 		apk = host
@@ -92,7 +98,7 @@ func bootWithHost(
 	done, finish := context.WithCancel(context.Background())
 	return &Sentry{
 		containerID: containerID, dataDir: dataDir,
-		spec: spec, sources: srcs, host: host, resources: assets.New(apk),
+		spec: spec, sources: srcs, hostFontImages: hostFontImages, host: host, resources: assets.New(apk),
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
 	}, nil
 }

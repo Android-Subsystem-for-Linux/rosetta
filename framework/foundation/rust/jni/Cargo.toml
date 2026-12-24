@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 asl-foundation = { workspace = true }
 asl-zstd = { workspace = true }
+erofs-rs = { version = "0.3.0", default-features = false, features = ["std"] }
 libc = "0.2"
 prost = "=0.14.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }

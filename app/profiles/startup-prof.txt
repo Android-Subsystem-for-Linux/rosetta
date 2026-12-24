@@ -11060,13 +11060,9 @@ HSPLcom/github/asl/rosetta/preferences/DisplayPreferences$load$1;-><init>(Lcom/g
 Lcom/github/asl/rosetta/ui/theme/RosettaTheme;
 HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;-><clinit>()V
 HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;->buildTypography(Landroidx/compose/ui/text/font/FontFamily;)Landroidx/compose/material3/Typography;
-HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;->getSansFontFamily(Landroidx/compose/runtime/Composer;I)Landroidx/compose/ui/text/font/FontFamily;
 HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;->getTokens(Landroidx/compose/runtime/Composer;I)Lcom/github/asl/rosetta/ui/theme/RosettaTheme$Tokens;
 HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;->invoke(ZZLkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;II)V
-HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;->sansFontFamily(Landroid/content/res/AssetManager;)Landroidx/compose/ui/text/font/FontFamily;
 HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme;->tokensFor(ZZ)Lcom/github/asl/rosetta/ui/theme/RosettaTheme$Tokens;
-Lcom/github/asl/rosetta/ui/theme/RosettaTheme$LocalSansFontFamily$1;
-HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme$LocalSansFontFamily$1;-><clinit>()V
 Lcom/github/asl/rosetta/ui/theme/RosettaTheme$LocalTokens$1;
 HSPLcom/github/asl/rosetta/ui/theme/RosettaTheme$LocalTokens$1;-><clinit>()V
 Lcom/github/asl/rosetta/ui/theme/RosettaTheme$Shapes;

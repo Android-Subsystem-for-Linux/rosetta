@@ -41,11 +41,12 @@ const (
 //
 //gobind:object
 type Sentry struct {
-	containerID string
-	spec        specs.Spec
-	sources     boot.Sources
-	host        *hostedhost.Host
-	platform    *asl.Platform
+	containerID    string
+	spec           specs.Spec
+	sources        boot.Sources
+	hostFontImages []boot.HostFontImage
+	host           *hostedhost.Host
+	platform       *asl.Platform
 
 	mu             sync.Mutex
 	shutdownMu     sync.Mutex
@@ -129,6 +130,7 @@ func (s *Sentry) Start(ctx context.Context, stdinFD, stdoutFD, stderrFD int64) e
 	return s.launch(stdio, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
 		runtime, err := boot.NewWithOptions(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources, boot.RuntimeOptions{
 			EnsureSingleton: s.host.EnsureSingleton,
+			HostFontImages:  s.hostFontImages,
 		})
 		if err != nil {
 			return nil, err
@@ -169,7 +171,9 @@ func (s *Sentry) Restore(ctx context.Context, imageDir string, stdinFD, stdoutFD
 		return fmt.Errorf("sentry: checkpoint 逻辑容量 %q: %w", image.Metadata[metadataCapacity], err)
 	}
 	return s.launch(stdio, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
-		runtime, err := boot.Restore(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio)
+		runtime, err := boot.RestoreWithOptions(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio, boot.RuntimeOptions{
+			HostFontImages: s.hostFontImages,
+		})
 		if err != nil {
 			// LoadFrom may leave a partial object graph that cannot be released.
 			// shutdown wakes WaitDone so the Employee terminates its hosting process.

@@ -117,7 +117,6 @@ _RUST_2024_TARGETS = [
     "//tools/rust-build-support:rust_srcs",
     "//tools/uniffi-bindgen:rust_srcs",
     "//tools/xta64-bindings:rust_srcs",
-    "//tools/zstd-seekable:rust_srcs",
 ]
 
 py_test(

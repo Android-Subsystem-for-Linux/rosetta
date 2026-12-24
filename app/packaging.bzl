@@ -12,21 +12,17 @@ BASE_NATIVE_LIBS = {
 }
 
 BASE_STORED_ASSET_FILES = {
-    "//app:core_erofs_zst": "core.erofs.zst",
     "//app/arcane:ui_image_json": "ui-image.json",
     "//app/arcane:ui_image_tar": "ui-image.tar",
+    "//app/fonts:fonts_erofs": "fonts.erofs",
+    "//guest:core_erofs": "core.erofs",
 }
 
 BASE_COMPRESSED_ASSET_FILES = {
     "//:LICENSE": "licenses/app/Rosetta-AGPL-3.0.txt",
     "//:LICENSE-EXCEPTION": "licenses/app/Rosetta-AGPL-3.0-Exception.txt",
-    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
-    "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf": "fonts/harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
     "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
+    "@jetbrains_mono//:license": "licenses/app/jetbrains-mono-LICENSE.txt",
     "@libyuv//:LICENSE": "licenses/core/libyuv-LICENSE.txt",
     "@mimalloc//:LICENSE": "licenses/core/mimalloc-LICENSE.txt",
     "@zstd//:LICENSE": "licenses/core/zstd-LICENSE.txt",
@@ -50,7 +46,7 @@ FEATURE_SPLITS = [
             "//runtime/display/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
         },
         "stored_asset_files": {
-            "//app:display_erofs_zst": "features/display.erofs.zst",
+            "//guest/graphics:display_erofs": "features/display.erofs",
         },
         "compressed_asset_files": {
             "@gfxstream//:LICENSE": "licenses/display/gfxstream-LICENSE.txt",
@@ -81,7 +77,7 @@ FEATURE_SPLITS = [
             "//runtime/audio/rust:libasl_audio_so": "arm64-v8a/libasl.audio.so",
         },
         "stored_asset_files": {
-            "//app:audio_erofs_zst": "features/audio.erofs.zst",
+            "//guest/audio:audio_erofs": "features/audio.erofs",
         },
         "compressed_asset_files": {},
         "stored_asset_dirs": {
@@ -101,7 +97,7 @@ FEATURE_SPLITS = [
             "//runtime/codec/rust:libasl_codec_so": "arm64-v8a/libasl.codec.so",
         },
         "stored_asset_files": {
-            "//app:codec_erofs_zst": "features/codec.erofs.zst",
+            "//guest/codec:codec_erofs": "features/codec.erofs",
         },
         "compressed_asset_files": {},
         "stored_asset_dirs": {},
@@ -157,7 +153,7 @@ FEATURE_SPLITS = [
             "//runtime/inference/rust:libasl_inference_so": "arm64-v8a/libasl.inference.so",
         },
         "stored_asset_files": {
-            "//app:inference_erofs_zst": "features/inference.erofs.zst",
+            "//guest/inference:inference_erofs": "features/inference.erofs",
         },
         "compressed_asset_files": {
             "@onnxruntime_license//file": "licenses/inference/onnxruntime-LICENSE.txt",
@@ -167,7 +163,7 @@ FEATURE_SPLITS = [
         "required_entries": [
             "assets/asl-services/inference/com.github.asl.process.RoleFactory",
             "assets/asl-services/inference/com.github.asl.sys.core.ContainerDriver",
-            "assets/features/inference.erofs.zst",
+            "assets/features/inference.erofs",
         ],
     },
     {

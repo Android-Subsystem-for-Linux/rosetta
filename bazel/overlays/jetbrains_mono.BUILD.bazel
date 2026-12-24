@@ -1,0 +1,16 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "OFL.txt",
+    "fonts/variable/JetBrainsMono[wght].ttf",
+])
+
+filegroup(
+    name = "variable_font",
+    srcs = ["fonts/variable/JetBrainsMono[wght].ttf"],
+)
+
+filegroup(
+    name = "license",
+    srcs = ["OFL.txt"],
+)

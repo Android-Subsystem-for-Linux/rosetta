@@ -58,6 +58,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     private val ready = CompletableDeferred<Sentry>()
     private val children = SentryChildBindings(applicationContext, scope)
     private val drivers = ContainerDriverRegistry.discover()
+    private val fontImages = HostFontImageRegistry.discover()
     private val executorRole = environment.roles.get(ExecutorRole.Factory::class.java).key
     private val listeners = BinderCallbackRegistry<SentryListener>()
     private val networkTracker by lazy { AndroidNetworkTracker() }
@@ -163,6 +164,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
                 applicationContext.dataDir.absolutePath,
                 arguments.specJson,
                 arguments.rootfs.toByteArray(),
+                fontImages.encodeJson(),
                 installAdapter(bossHost),
             )
             created = runtime

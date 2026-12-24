@@ -218,18 +218,35 @@ fn map_fs_err(op: &str, err: io::Error) -> ZstdTarError {
 mod tests {
     use std::io::Write;
     use std::os::fd::AsRawFd;
+    use std::process::{Command, Stdio};
 
-    use asl_zstd::FrameCompressor;
     use tar::{Builder, EntryType, Header};
     use tempfile::TempDir;
 
     use super::*;
 
     fn compress_tar(tar_bytes: &[u8]) -> Vec<u8> {
-        let mut comp = FrameCompressor::new(3).unwrap();
-        let mut out = Vec::new();
-        comp.compress_into(tar_bytes, &mut out).unwrap();
-        out
+        let zstd_cli = std::env::var("ZSTD_CLI").expect("ZSTD_CLI env set by Bazel");
+        let mut child = Command::new(&zstd_cli)
+            .args(["-3", "--zstd=wlog=18", "-c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn zstd_cli");
+        let mut stdin = child.stdin.take().unwrap();
+        let owned = tar_bytes.to_vec();
+        let writer = std::thread::spawn(move || {
+            stdin.write_all(&owned).unwrap();
+        });
+        let output = child.wait_with_output().expect("wait zstd_cli");
+        writer.join().unwrap();
+        assert!(
+            output.status.success(),
+            "zstd_cli failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
     }
 
     fn write_memfd_file(data: &[u8]) -> NamedTempFile {

@@ -5,7 +5,10 @@ package(default_visibility = ["//visibility:public"])
 
 gobind_native_library(
     name = "libasl_core_sentry",
-    clinkopts = ["-lbinder_ndk"],
+    clinkopts = [
+        "-landroid",
+        "-lbinder_ndk",
+    ],
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
     ],
@@ -39,6 +42,7 @@ _LINT_TARGETS = [
     "//runtime/core/go/sentry/pkg/sentry/extensions/vtpm",
     "//runtime/core/go/sentry/pkg/sentry/extensions/xta64",
     "//runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs",
+    "//runtime/core/go/sentry/pkg/sentry/fsimpl/hostfonts",
     "//runtime/core/go/sentry/pkg/sentry/platform/asl",
 ]
 

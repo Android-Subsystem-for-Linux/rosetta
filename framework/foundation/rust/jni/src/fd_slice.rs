@@ -1,15 +1,16 @@
-//! Shared FD duplication and bounded `pread` slice reader used by `zstd_seekable` and `zstd_tar`.
+//! Shared FD duplication, bounded `pread` slice reader, and borrowed FD `write_all` used by
+//! `erofs` and `zstd_tar`.
 
 use std::{
     io::{self, Read},
     os::fd::{AsFd, BorrowedFd, OwnedFd},
 };
 
-use rustix::io::{Errno, fcntl_dupfd_cloexec, pread};
+use rustix::io::{Errno, fcntl_dupfd_cloexec, pread, write};
 
 pub(crate) enum FdReadError {
     UnexpectedEof { offset: u64, remaining: usize },
-    Os { errno: i32, detail: String },
+    Os { errno: i32 },
 }
 
 #[allow(
@@ -51,8 +52,35 @@ pub(crate) fn pread_exact(
             Err(err) => {
                 return Err(FdReadError::Os {
                     errno: err.raw_os_error(),
-                    detail: format!("pread offset={offset} len={}: {err}", dst.len()),
                 });
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Borrow raw writable FD across UniFFI boundary for synchronous write_all"
+)]
+pub(crate) fn write_all_borrowed_fd(raw_fd: i32, mut data: &[u8]) -> Result<(), (i32, String)> {
+    if raw_fd < 0 {
+        return Err((libc::EBADF, format!("negative fd {raw_fd}")));
+    }
+    // SAFETY: `raw_fd >= 0` is verified above and caller guarantees it stays open and writable during the call.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(raw_fd) };
+    while !data.is_empty() {
+        match write(borrowed, data) {
+            Ok(0) => {
+                return Err((libc::EIO, format!("short write (0 bytes) to fd={raw_fd}")));
+            }
+            Ok(n) => data = &data[n..],
+            Err(Errno::INTR) => continue,
+            Err(err) => {
+                return Err((
+                    err.raw_os_error(),
+                    format!("write fd={raw_fd} len={}: {err}", data.len()),
+                ));
             }
         }
     }

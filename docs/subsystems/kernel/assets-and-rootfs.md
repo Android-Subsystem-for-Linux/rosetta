@@ -2,12 +2,12 @@
 
 [文档目录](../../README.md) · [总体架构](../../architecture/overview.md) · [decorfs](../decorfs/overview.md) · [映射文件](../ipc/executor-channel.md#映射文件协议与闲置缓存) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/core/go/mountspec/` · `runtime/core/go/sentry/assets/` · `runtime/core/kotlin/` · `framework/foundation/` · `bindings/zstd/` · `guest/` · `tools/erofs-packer/` · `tools/zstd-seekable/`
+> 对应代码：`runtime/core/go/mountspec/` · `runtime/core/go/sentry/assets/` · `runtime/core/go/sentry/pkg/sentry/fsimpl/hostfonts/` · `runtime/core/kotlin/` · `framework/foundation/` · `guest/` · `app/fonts/` · `tools/erofs-packer/`
 
-**容器内看见的文件系统由调用方提供的 rootfs 与随 APK 打包的只读运行期资产镜像（`assets/core.erofs.zst` + `assets/features/{display,codec,audio,inference}.erofs.zst` → 解压映射为 `/mnt/asl/`）两部分组成：core 不为普通程序内置安装逻辑，全部运行期静态载荷由 Bazel 在构建期按职责打包为 5 张确定性无压缩 16 KiB 块 EROFS 镜像，再离线压缩为 Zstd Seekable Format（`ZIP_STORED` 存入 APK/Split），运行期由 `AssetFileProvider` 经 AppFuse 按需随机解压交付偏移 0 共享 FD，并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架。**
+**容器内看见的文件系统由调用方提供的 rootfs、随 APK/Split 打包的只读运行期 EROFS 镜像（`assets/core.erofs`、`assets/fonts.erofs` 与 `assets/features/{display,codec,audio,inference}.erofs` → `/mnt/asl/`）以及可选只读系统字体投影（`fsimpl/hostfonts` → `/mnt/asl/opt/fonts/system`）组成：core 不为普通程序内置安装逻辑，全部只读镜像均由 Bazel 在构建期按职责打包为确定性无压缩 16 KiB 块 EROFS（`ZIP_STORED` 直存 APK/Split，零二次解压），运行期由 `AssetFileProvider` 经 `ProxyAssetFds`（AppFuse `Os.pread` 优先 + 跨进程安全缓存副本回退）交付偏移 0 共享 FD，并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架；宿主 Android 侧亦可经通用 `ErofsArchive` 直接消费同源 `assets/fonts.erofs`。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；core 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-2. **随 APK 打包的只读运行期资产镜像（`assets/core.erofs.zst` 与 `assets/features/{display,codec,audio,inference}.erofs.zst` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；四张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动、音频客户端配置模板及推理服务客体上下文指南。另有平级的 APK 资产（`assets/host/devtools`、`assets/fonts/harmonyos-sans/`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
+2. **随 APK/Split 打包的只读运行期 EROFS 镜像（`assets/core.erofs`、`assets/fonts.erofs` 与 `assets/features/{display,codec,audio,inference}.erofs` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；四张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动、音频客户端配置模板及推理服务客体上下文指南；随包字体镜像 `assets/fonts.erofs` 同时服务宿主 Compose/WebView 与开启字体共享的容器。另有平级的 APK 资产（`assets/host/devtools`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
 
 ---
 
@@ -47,40 +47,45 @@ flowchart TB
 
 ## 多 EROFS 镜像与 `/mnt/asl/` `0555` 动态只读骨架
 
-构建期由通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于官方纯 Go 库 `github.com/erofs/go-erofs`），将客体静态载荷按核心与特征拆分为 **5 张**确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页 Android 设备）的 EROFS 镜像；供 APK/Split 分发时，再由通用规则 `zstd_seekable`（`bazel/rules/zstd_seekable.bzl`）调用 `//tools/zstd-seekable` 离线按 128 KiB 独立帧、压缩等级 19 封装为标准 **Zstd Seekable Format**（尾部附 `0x184D2A5E` skippable seek table，兼容标准 `zstd -d`）并以 ZIP `STORED` 存入 APK `assets/*.erofs.zst`：POSIX 权限位（目录 `0555`、显式可执行文件 `0555`、其余普通文件 `0444`）与真实符号链接（`S_IFLNK | 0777`）原生编码在 EROFS inode 中，无需 `.metadata` 约定文件或宿主全量解包；运行期挂载点 `/mnt/asl/{opt,run}` 由 Sentry 内部 `0555` `tmpfs` 骨架动态创建并在装配完成后封口为只读。
+构建期由通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于官方纯 Go 库 `github.com/erofs/go-erofs`），将只读静态载荷打包为确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页 Android 设备）的独立 EROFS 镜像并以 ZIP `STORED` 直接存入 APK/Split `assets/*.erofs`：POSIX 权限位（目录 `0555`、显式可执行文件 `0555`、其余普通文件 `0444`）与真实符号链接（`S_IFLNK | 0777`）原生编码在 EROFS inode 中，无需 `.metadata` 约定文件、二次解压或宿主全量解包；运行期挂载点 `/mnt/asl/{opt,run}` 由 Sentry 内部 `0555` `tmpfs` 骨架动态创建并在装配完成后封口为只读。
 
 ```mermaid
 flowchart TB
-    Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//guest:core_erofs -> //app:core_erofs_zst<br/>assets/core.erofs.zst（16 KiB EROFS · 128 KiB Seekable Zstd）"]
-    Disp["guest/graphics:payload"] --> DispImg["//guest/graphics:display_erofs -> //app:display_erofs_zst<br/>assets/features/display.erofs.zst"]
-    Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs -> //app:codec_erofs_zst<br/>assets/features/codec.erofs.zst"]
-    Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs -> //app:audio_erofs_zst<br/>assets/features/audio.erofs.zst"]
-    Inf["guest/inference:payload"] --> InfImg["//guest/inference:inference_erofs -> //app:inference_erofs_zst<br/>assets/features/inference.erofs.zst"]
-    CoreImg & DispImg & CodecImg & AudioImg & InfImg --> R["Resources.OpenImageFD(name)<br/>AssetFileProvider 透明解压并按名交付偏移 0 单一 FD"]
-    CoreImg --> Embed["standalone（tests/hosted/hosted-tests）<br/>自行 go:embed 原始 core.erofs -> assets.NewMemory"]
+    Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//guest:core_erofs<br/>assets/core.erofs（16 KiB EROFS · ZIP_STORED）"]
+    Disp["guest/graphics:payload"] --> DispImg["//guest/graphics:display_erofs<br/>assets/features/display.erofs"]
+    Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs<br/>assets/features/codec.erofs"]
+    Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs<br/>assets/features/audio.erofs"]
+    Inf["guest/inference:payload"] --> InfImg["//guest/inference:inference_erofs<br/>assets/features/inference.erofs"]
+    Fonts["app/fonts（HarmonyOS Sans + JetBrains Mono + conf.d）"] --> FontsImg["//app/fonts:fonts_erofs<br/>assets/fonts.erofs（HostFontImage SPI）"]
+    CoreImg & DispImg & CodecImg & AudioImg & InfImg & FontsImg --> R["Resources.OpenImageFD(name)<br/>AssetFileProvider（ProxyAssetFds）按名交付偏移 0 单一 FD"]
+    FontsImg -->|"宿主通用 EROFS 读取器"| HostUI["framework/foundation ErofsArchive（erofs-rs）<br/>Compose Font(fileDescriptor) + WebView /__rosetta_fonts/"]
+    CoreImg --> Embed["standalone（tests/hosted/hosted-tests）<br/>自行 go:embed core.erofs -> assets.NewMemory"]
     Embed --> R
     R --> EROFS["Sentry 未修改上游 fsimpl/erofs<br/>进程级 erofsMounts 缓存（按镜像独立 UniqueID）"]
+    SysFonts["Android NDK ASystemFontIterator<br/>fsimpl/hostfonts（零常驻 FD · 零拷贝 mmap）"] -->|"按 dev.asl.fonts / display 懒挂"| OptFonts["/mnt/asl/opt/fonts/{system,host/bundled,fonts.conf}"]
     EROFS -->|"核心三层只读子挂载"| Skel["容器 /mnt/asl/（内部 0555 tmpfs 骨架）<br/>opt/{glibc,init,xta64}"]
     EROFS -->|"按当前容器/子容器能力懒挂"| OptFeat["/mnt/asl/opt/{graphics,codec,audio,inference}"]
+    EROFS -->|"HostFontImage SPI 懒挂"| OptFonts
     EROFS -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
     Host["宿主 Audio / Display / Inference<br/>socket + 可写 tmpfs"] -->|"spec.Mounts 装配后 SetMountReadOnly 封口"| Run["容器 /mnt/asl/run/{pulse,display,inference,xdg}"]
 ```
 
-### 客体载荷镜像清单
+### 客体载荷与共享字体镜像清单
 
-原始核心镜像 `//guest:core_erofs` 同时供 APK（经 `//app:core_erofs_zst` 压成 seekable `.zst`）与 standalone 探针唯一同源消费；4 张独立特征镜像以内容目录为根（无 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`；Go `mountspec` 与 `Resources` 仍使用逻辑名（`core.erofs`、`features/*.erofs`），由 `AssetFileProvider` 统一打开对应 APK `assets/<name>.zst`：
+原始核心镜像 `//guest:core_erofs` 同时供 APK 与 standalone 探针唯一同源消费；4 张独立特征镜像以内容目录为根（无 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`；宿主随包字体镜像 `//app/fonts:fonts_erofs` 通过框架中立 `HostFontImage` SPI 注册并由宿主 UI 与客体容器同源消费：
 
 | 资产路径与构建目标 | 容器挂载点 | 来源模块与内容职责 |
 |---|---|---|
-| `assets/core.erofs.zst`（`//guest:core_erofs` → `//app:core_erofs_zst`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：`//guest/init:payload`（经 SHA-256 校验的静态 ARM64 `krallin/tini`，`--init` 只读 bind 到 `/sbin/docker-init`）、`//guest/glibc:payload`（私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`）与 `//guest/xta64:payload`（`boot` 与 Box64 配置） |
-| `assets/features/display.erofs.zst`（`//guest/graphics:display_erofs` → `//app:display_erofs_zst`） | `/mnt/asl/opt/graphics` | 启用 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`（Mesa Zink）、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
-| `assets/features/codec.erofs.zst`（`//guest/codec:codec_erofs` → `//app:codec_erofs_zst`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及 `libva` 符号链接 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
-| `assets/features/audio.erofs.zst`（`//guest/audio:audio_erofs` → `//app:audio_erofs_zst`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
-| `assets/features/inference.erofs.zst`（`//guest/inference:inference_erofs` → `//app:inference_erofs_zst`） | `/mnt/asl/opt/inference` | 容器声明 `dev.asl.inference=true` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入指南 `README.md`，见[宿主加速推理子系统](../inference/overview.md) |
+| `assets/core.erofs`（`//guest:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：`//guest/init:payload`（经 SHA-256 校验的静态 ARM64 `krallin/tini`，`--init` 只读 bind 到 `/sbin/docker-init`）、`//guest/glibc:payload`（私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`）与 `//guest/xta64:payload`（`boot` 与 Box64 配置） |
+| `assets/features/display.erofs`（`//guest/graphics:display_erofs`） | `/mnt/asl/opt/graphics` | 启用 `dev.asl.display=true` 或 `dev.asl.virtgpu.socket` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`（Mesa Zink）、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
+| `assets/features/codec.erofs`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `r.codecActive == true` 时懒挂：独立客体 VA-API 硬件编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及 `libva` 符号链接 `lib/dri/asl_drv_video.so`（支持 `/dev/video32` 硬解与 `/dev/video33` 硬编），见[硬件视频编解码](../media/codec.md) |
+| `assets/features/audio.erofs`（`//guest/audio:audio_erofs`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
+| `assets/features/inference.erofs`（`//guest/inference:inference_erofs`） | `/mnt/asl/opt/inference` | 容器声明 `dev.asl.inference=true` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入指南 `README.md`，见[宿主加速推理子系统](../inference/overview.md) |
+| `assets/fonts.erofs`（`//app/fonts:fonts_erofs`） | `/mnt/asl/opt/fonts/host/bundled` | 启用 `dev.asl.fonts=true`（或开启显示且未设 `dev.asl.fonts=false`）时按 `HostFontImage` SPI 懒挂：`harmonyos-sans/`（6 字重）、`jetbrains-mono/JetBrainsMono-Variable.ttf` 与 `conf.d/60-asl-host-fonts.conf`；同源供宿主 Compose/WebView 经 `ErofsArchive` 读取 |
 
-### `Resources` 接口、Seekable Zstd + AppFuse 单 FD 交付与回退
+### `Resources` 接口、AppFuse 切片代理单 FD 交付与回退
 
-容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName(name)` 与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `runtime/core/go/mountspec`（供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用）；`runtime/core/go/sentry/assets`（同样零 `guest/` 依赖、零 `embedsrcs`）负责多 EROFS `Resources`/`ResourceManager`（无条件委托 `proxy.AssetFiles`）与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImageFD(name string) (int, error)`，按逻辑镜像名向 Sentry 交付偏移从 0 开始、可读且可共享映射的未压缩 EROFS 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
+容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName(name)`、`Fonts*` 与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `runtime/core/go/mountspec`（供 `runtime/engine/go` 与 `runtime/core/go/sentry` 共用）；`runtime/core/go/sentry/assets`（同样零 `guest/` 依赖、零 `embedsrcs`）负责多 EROFS `Resources`/`ResourceManager`（无条件委托 `proxy.AssetFiles`）与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImageFD(name string) (int, error)`，按逻辑镜像名向 Sentry 交付偏移从 0 开始、可读且可共享映射的未压缩 EROFS 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
 
 ```mermaid
 sequenceDiagram
@@ -88,37 +93,48 @@ sequenceDiagram
     participant U as AssetFileProvider（:boss）
     participant K as Android 内核
     participant E as executor
-    S->>U: 启动内核打开 core.erofs，容器按需懒打开 features/*.erofs
+    S->>U: 启动内核打开 core.erofs，容器按需懒打开 features/*.erofs / fonts.erofs
     opt 该镜像首次打开
-        U->>U: openFd("<name>.zst") -> SeekableZstdReader（dup FD + 校验尾部 seek table）
-        U->>K: 注册只读 AppFuse 代理（QueuedWork.handler，4 帧 LRU 按需解压；ENOENT 且 splitSourceDirs 变化时刷新 assetContext 重试一次）
+        U->>U: openFd(name)（ENOENT 且 splitSourceDirs 变化时刷新 assetContext 重试一次）
+        U->>K: 经 ProxyAssetFds 注册只读 AppFuse 代理（QueuedWork.handler + Os.pread APK 切片）
         K-->>U: 原始 proxy FD（偏移 0）
         U->>K: PROT_READ + MAP_SHARED 试映射一页并解除
         alt 映射成功
             Note over U: 按名缓存代理 FD 至进程退出并回收 cache/asset-fd/
         else AppFuse 不可用或拒绝映射
-            U->>U: 以 seek table 的 uncompressedSize 校验 cacheDir/asset-fd/<apkTag>/<sha256(name)>.asset，不一致则 AtomicFile + decompressTo 原子解压并清旧
-            Note over U: 复用持久化解压缓存文件只读 FD
+            U->>U: 按安装 APK 元数据指纹校验 cacheDir/asset-fd/<apkTag>/<sha256(name)>.asset，不一致则临时文件 + 原子 rename 落盘并清旧
+            Note over U: 复用持久化缓存文件只读 FD
         end
     end
     U-->>S: ContentProvider 返回 dup，接收端 detachFd
     S->>S: VFS.MountDisconnected(erofs, ifd=fd, UniqueID=name)
     S->>E: 映射容器内 /mnt/asl/* ELF/SO 时捐出对应 EROFS 镜像 FD
-    E->>K: 直接按镜像内偏移 mmap（命中内核 FUSE page cache 后零解压）
+    E->>K: 直接按镜像内偏移 mmap（命中内核 FUSE page cache 后零额外拷贝）
 ```
 
-- **Seekable Zstd + AppFuse 优先、单次判定与 Split 热刷新**：`AssetFileProvider`（归属 `runtime/core/kotlin`，声明 `android:process=":boss"` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环，与 `framework/process` 完全解耦）统一按 `"<name>.zst"` 打开 APK 内 `ZIP_STORED` 的 Zstd Seekable 资产，并维护 `@Volatile assetContext`（遇 `FileNotFoundException` 且检测到 `splitSourceDirs` 指纹变化时以 `createPackageContext` 刷新后重试一次）。原生解码层复用 `//bindings/zstd`（`libzstd.so`）与 `//framework/foundation/rust/jni`（UniFFI 0.33 `NativeSeekableZstd` + `SeekableZstdReader`，通过 `fcntl_dupfd_cloexec` 接管底层 FD 切片、4 帧固定槽位 LRU 帧缓存与 `&mut [u8]` 直写 direct `ByteBuffer` 消除热路径拷贝与堆分配），回调复用进程共享 `QueuedWork.handler`；首次打开某镜像时注册 AppFuse 只读代理并试映射一页确认可用，热页由内核 FUSE page cache 跨全部 Sentry/executor 共享且零重复解压。若 `StorageManager` 不可用或映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则以 seek table 解析出的精确解压长度与安装 APK（含 split APK）`stat` 指纹校验 `<cacheDir>/asset-fd/<apkTag>/<sha256(name)>.asset` 持久化缓存，不一致或缺失时经 `androidx.core.util.AtomicFile` + `SeekableZstdReader.decompressTo` 顺序解压落盘并清理旧目录（重启命中时仅读尾部 seek table，零解压）。每张镜像成功打开的原件 FD 缓存至 `:boss` 进程退出，跨全部 Sentry/executor 共享唯一内核 inode 与页缓存。
-- **零补丁上游 EROFS 懒挂载与骨架封口**：`boot.New` 以 `ifd=<fd>` 与唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 持有 `resources` 与受 `r.mu` 保护的进程级缓存 `erofsMounts map[string]*vfs.Mount`（`Close()` 逐一 `DecRef`）。构建容器/子容器挂载命名空间时，在 `/mnt/asl` 挂内部 `tmpfs`（`mode=0555`），以 `0o555` 建 `/mnt/asl/opt`、`/mnt/asl/run` 与挂载点，只读绑定 `core.erofs` 内 `opt/{glibc,init,xta64}`（OCI `ro` `bind` 落在 `<dataDir>/assets/...` 如 `--init` 同样直接派生只读子挂载），并按当前容器/子容器自身 `spec.Annotations` 懒挂特征镜像；待 `spec.Mounts` 装配 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（子挂载如可写 `/mnt/asl/run/xdg` 不受影响）。
+- **`ProxyAssetFds` 共享底座与 Split 热刷新**：`framework/foundation/kotlin` 提供通用 `ProxyAssetFds.openMappableProxyFd`（同时服务 `AssetFileProvider` 与 `ErofsArchive`）：优先以 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，按需试映射一页（`AssetFileProvider` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）；若 `StorageManager` 不可用或试映射失败（`EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`），则按 APK/FD 版本指纹与精确长度校验 `<cacheDir>/<cacheSubdir>/<versionTag>/<sha256(key)>.asset`，未命中时经跨进程唯一 `File.createTempFile` + 原子 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 落盘并清扫旧版本目录。`AssetFileProvider`（驻留 `:boss` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环）按逻辑名直接对 APK `AssetFileDescriptor` 切片做 `Os.pread`（无二次解压或 LRU），维护 `@Volatile assetContext` 应对 Split APK 热安装刷新，并将每张镜像的原件 FD 缓存至 `:boss` 进程退出以跨全部 Sentry/executor 共享唯一内核 inode 与页缓存。
+- **通用宿主侧 EROFS 读取器（`ErofsArchive`）**：`framework/foundation/rust/jni` 基于纯 Rust `erofs-rs 0.3.0`（零 `unsafe`）在无锁 `pread` FD 切片（`FdSliceImage`）上提供 `NativeErofsArchive`，兼容非 16 KiB 页对齐的 APK `ZIP_STORED` 切片；Kotlin 侧 `ErofsArchive` 提供 `openEntryStream(path)`（WebView 流式读取）以及复用 `ProxyAssetFds` 的 `getSharedEntryFd(path)` / `dupEntryFd(path)`（偏移 0 可 `MAP_PRIVATE` 映射的 `ParcelFileDescriptor`，供 Compose `Font(fileDescriptor = ...)` 等原生 FD 消费方直接使用）。
+- **零补丁上游 EROFS 懒挂载与骨架封口**：`boot.New` 以 `ifd=<fd>` 与唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 持有 `resources` 与受 `r.mu` 保护的进程级缓存 `erofsMounts map[string]*vfs.Mount`（`Close()` 逐一 `DecRef`）。构建容器/子容器挂载命名空间时，在 `/mnt/asl` 挂内部 `tmpfs`（`mode=0555`），以 `0o555` 建 `/mnt/asl/opt`、`/mnt/asl/run` 与挂载点，只读绑定 `core.erofs` 内 `opt/{glibc,init,xta64}`（OCI `ro` `bind` 落在 `<dataDir>/assets/...` 如 `--init` 同样直接派生只读子挂载），并按当前容器/子容器自身 `spec.Annotations` 懒挂特征镜像与共享字体；待 `spec.Mounts` 装配 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（子挂载如可写 `/mnt/asl/run/xdg` 不受影响）。
 - **standalone / 测试模式**：调用方自行提供字节切片并经 `assets.NewMemory(images)` 写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`）：`tests/hosted/hosted-tests` 自行 `go:embed` `//guest:core_erofs` 注入 `sentry.BootWithTransport`，`tests/guest-erofs` 负责真实 `core.erofs` 宿主布局与 QEMU 挂载校验，`boot_test` 使用内存合成的微型 16 KiB EROFS。
 - **子系统覆盖挂载**：容器启用音频（`dev.asl.audio=true`）或显示（`dev.asl.display=true`）时，引擎在 `/mnt/asl/run/{pulse,display,xdg}` 上挂载宿主 socket 与可写 `tmpfs`（在骨架封口前完成挂载点创建与连接）。具体协议与客户端配置见[音频子系统](../media/audio.md)与[显示架构](../display/architecture.md)。
-- **多 EROFS checkpoint 兼容**：每张挂载的 EROFS 以各自 `imageName` 作为 `InternalFilesystemOptions.UniqueID` 参与状态保存；`Checkpoint()` 在 statefile 头写入排序后的 `asl.resource-images` 清单，`boot.Restore` 精确按该清单调用 `resources.OpenImageFD(name)` 填入 `vfs.CtxRestoreFilesystemFDMap`（防缺失 panic、防多开泄漏），并保留 `r.resources` 与从 `/mnt/asl/opt/*` 恢复 `r.coreSubmounts`/`r.erofsMounts`，确保恢复后的 `--init` `bindResource`、子容器创建与再次 checkpoint 正常工作。
+- **多 EROFS checkpoint 兼容**：每张挂载的 EROFS 以各自 `imageName` 作为 `InternalFilesystemOptions.UniqueID` 参与状态保存；`Checkpoint()` 在 statefile 头写入排序后的 `asl.resource-images` 清单，`boot.Restore` 精确按该清单调用 `resources.OpenImageFD(name)` 填入 `vfs.CtxRestoreFilesystemFDMap`（防缺失 panic、防多开泄漏），并保留 `r.resources` 与从 `/mnt/asl/opt/*` 恢复 `r.coreSubmounts`/`r.erofsMounts`，确保恢复后的 `--init` `bindResource`、子容器创建与再次 checkpoint 正常工作。启用 `dev.asl.fonts`（或曾为子容器挂载共享字体）的容器明确拒绝 checkpoint/restore。
+
+---
+
+## 系统与宿主字体只读共享
+
+当容器声明 `dev.asl.fonts=true`（或启用 `dev.asl.display=true` / `dev.asl.virtgpu.socket` 且未显式设置 `dev.asl.fonts=false`，共享网络子容器亦可独立开关）时，Sentry 在 `/mnt/asl/opt/fonts` 下只读挂载 Android 系统字体与宿主注册的字体 EROFS，并为该容器进程注入 `FONTCONFIG_FILE=/mnt/asl/opt/fonts/fonts.conf`（不覆盖调用方已设置的 `FONTCONFIG_FILE`）：
+
+- **Android 系统与动态更新字体（`/mnt/asl/opt/fonts/system`）**：Sentry 在 Android 侧直接经 NDK `<android/system_fonts.h>`（`ASystemFontIterator`，API 29+，链接 `-landroid`）枚举可读常规字体文件（同时覆盖 `/system/fonts` 与 Android 12+ `/data/fonts/files` 动态更新字体，不扫描不可遍历的 `0771` 父目录），按 `(dev, ino)` 去重、优先让 `/data/fonts/files/` 保留无后缀规范基名，并对同名不同文件附带确定性短 SHA-256 后缀。文件系统由薄只读 `runtime/core/go/sentry/pkg/sentry/fsimpl/hostfonts`（基于 `kernfs`，标注 `+stateify savable`）承载，进程内单挂载复用、**零常驻宿主 FD**（打开时按需 `open(O_RDONLY)`，映射经 `vfs.GenericConfigureMMap` + `fsutil.MmapFileRefs` 零拷贝直通宿主页缓存，所有 FD 与 VMA 释放后立即关闭宿主 FD）。
+- **宿主随包字体（`/mnt/asl/opt/fonts/host/<id>`）**：框架不硬编码任何 App 字体资产，而是由 `//runtime/core/kotlin:driver_api` 定义 `HostFontImage` SPI（`id` + `imageName`）；`SentryRole` 经 `HostFontImageRegistry`（`SplitServiceCache`）发现全部提供者并透传给 `Sentry.Boot`，由 Sentry 复用 `ensureErofsMountLocked` 按需懒挂。Rosetta App 在 `app/base` 通过 `@AutoService(HostFontImage::class)` 注册 `RosettaFontImage(id = "bundled", imageName = "fonts.erofs")`，将 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf` 挂入 `/mnt/asl/opt/fonts/host/bundled`。
+- **动态 `fonts.conf`（`/mnt/asl/opt/fonts/fonts.conf`，`0444` 只读）**：Sentry 根据实际挂载的系统与宿主目录动态生成 fontconfig 配置（`<include ignore_missing="yes">/etc/fonts/fonts.conf</include>` 保留容器自有字体、加入各 `/mnt/asl/opt/fonts/host/<id>` 及其 `conf.d`、按需加入 `/mnt/asl/opt/fonts/system` 并附带 `<cachedir prefix="xdg">fontconfig</cachedir>` 与 `<cachedir>/tmp/fontconfig-cache</cachedir>` 兼容只读根文件系统）。
 
 ---
 
 ## 宿主工具资产与 UI 字体
 
-- **`assets/host/devtools`**：与 `core.erofs.zst` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 重打包，ZIP `STORED` 不二次压缩打入可选 `split_devtools` 与全量单包，基础 `base.apk` 禁含 `host/` 资产，不进入 EROFS 镜像、`go:embed` 或容器 `/mnt/asl/`）。
-- **`assets/fonts/harmonyos-sans/`**：仅包含 Android Compose UI 与 Arcane WebUI 实际使用的 6 个 HarmonyOS Sans / HarmonyOS Sans SC 字重 `.ttf` 文件（SC Regular/Medium/Bold 与 3 个 Italic，APK 内 DEFLATE 压缩；许可证位于 `assets/licenses/app/harmonyos-sans-LICENSE.txt`），不进入 EROFS 镜像或容器。
+- **`assets/host/devtools`**：与 `core.erofs` 平级的宿主工具，包含单一双架构（`x86_64` + `aarch64`）跨平台 Fat APE 可执行文件（由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 重打包，ZIP `STORED` 不二次压缩打入可选 `split_devtools` 与全量单包，基础 `base.apk` 禁含 `host/` 资产，不进入 EROFS 镜像、`go:embed` 或容器 `/mnt/asl/`）。
+- **`assets/fonts.erofs`**：由 `//app/fonts:fonts_erofs` 生成的无压缩 16 KiB EROFS 镜像（`ZIP_STORED`），封装 `HarmonyOS Sans SC` 6 字重、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`（许可证位于 `assets/licenses/app/{harmonyos-sans,jetbrains-mono}-LICENSE.txt`）；宿主侧由 `AppFonts` 经 `ErofsArchive` 直接驱动 Compose `Font(fileDescriptor = ...)` 与 WebView `/__rosetta_fonts/`，客体侧经 `RosettaFontImage` SPI 共享挂载，宿客零重复打包。
 - **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接运行时）、`assets/dashboard/shell_bridge.js`（仪表盘壳脚本）与 `assets/licenses/`（第三方开源许可证归档）。
 
 `DevToolsProvider`（`:boss` 进程，归属可选 `split_devtools`）提供三条路由：

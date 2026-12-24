@@ -214,9 +214,31 @@ mod tests {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    use crate::FrameCompressor;
-
     use super::*;
+
+    fn compress_with_cli(args: &[&str], raw: &[u8]) -> Vec<u8> {
+        let zstd_cli = std::env::var("ZSTD_CLI").expect("ZSTD_CLI env set by Bazel");
+        let mut child = Command::new(&zstd_cli)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn zstd_cli");
+        let mut stdin = child.stdin.take().unwrap();
+        let raw_owned = raw.to_vec();
+        let writer = std::thread::spawn(move || {
+            stdin.write_all(&raw_owned).unwrap();
+        });
+        let output = child.wait_with_output().expect("wait zstd_cli");
+        writer.join().unwrap();
+        assert!(
+            output.status.success(),
+            "zstd_cli failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
 
     fn decompress_all(compressed: &[u8], max_window_log: u32) -> io::Result<Vec<u8>> {
         let mut reader = StreamReader::new(compressed, max_window_log)
@@ -228,7 +250,6 @@ mod tests {
 
     #[test]
     fn streaming_decompressor_handles_long25_window_and_enforces_limit() {
-        let zstd_cli = std::env::var("ZSTD_CLI").expect("ZSTD_CLI env set by Bazel");
         // Build a 10 MiB payload with repeating 2 MiB pattern separated by 8 MiB so --long=25
         // actually emits a windowLog > 20 frame.
         let mut raw = vec![0u8; 10 * 1024 * 1024];
@@ -242,26 +263,7 @@ mod tests {
             };
         }
 
-        let mut child = Command::new(&zstd_cli)
-            .args(["-3", "--long=25", "-c"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn zstd_cli");
-        let mut stdin = child.stdin.take().unwrap();
-        let raw_clone = raw.clone();
-        let writer = std::thread::spawn(move || {
-            stdin.write_all(&raw_clone).unwrap();
-        });
-        let output = child.wait_with_output().expect("wait zstd_cli");
-        writer.join().unwrap();
-        assert!(
-            output.status.success(),
-            "zstd_cli failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let compressed = output.stdout;
+        let compressed = compress_with_cli(&["-3", "--long=25", "-c"], &raw);
 
         // Window limit 25 (32 MiB) succeeds and matches byte-for-byte.
         let restored = decompress_all(&compressed, 25).expect("decompress --long=25");
@@ -277,11 +279,8 @@ mod tests {
 
     #[test]
     fn stream_reader_handles_concatenated_frames_1byte_reads_and_latches_errors() {
-        let mut comp = FrameCompressor::new(3).unwrap();
-        let mut frame1 = Vec::new();
-        let mut frame2 = Vec::new();
-        comp.compress_into(b"hello-", &mut frame1).unwrap();
-        comp.compress_into(b"world!", &mut frame2).unwrap();
+        let frame1 = compress_with_cli(&["-3", "--zstd=wlog=18", "-c"], b"hello-");
+        let frame2 = compress_with_cli(&["-3", "--zstd=wlog=18", "-c"], b"world!");
         let mut concat = frame1.clone();
         concat.extend_from_slice(&frame2);
 

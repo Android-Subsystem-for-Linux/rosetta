@@ -34,21 +34,22 @@ type SubcontainerOptions struct {
 }
 
 type containerState struct {
-	ID        string
-	Spec      *specs.Spec
-	TaskCreds *auth.Credentials
-	limits    *limits.LimitSet
-	rootMount *vfs.MountNamespace
-	pidNS     *kernel.PIDNamespace
-	utsNS     *kernel.UTSNamespace
-	ipcNS     *kernel.IPCNamespace
-	cgroupNS  *kernel.CgroupNamespace
-	cgroup2   kernel.Cgroup2
-	initTG    *kernel.ThreadGroup
-	initTTY   *kernel.TTY
-	started   bool
-	exited    bool
-	exitCode  int32
+	ID           string
+	Spec         *specs.Spec
+	TaskCreds    *auth.Credentials
+	limits       *limits.LimitSet
+	rootMount    *vfs.MountNamespace
+	pidNS        *kernel.PIDNamespace
+	utsNS        *kernel.UTSNamespace
+	ipcNS        *kernel.IPCNamespace
+	cgroupNS     *kernel.CgroupNamespace
+	cgroup2      kernel.Cgroup2
+	initTG       *kernel.ThreadGroup
+	initTTY      *kernel.TTY
+	fontsEnabled bool
+	started      bool
+	exited       bool
+	exitCode     int32
 }
 
 func (s *containerState) release(ctx context.Context) {
@@ -257,19 +258,24 @@ func (r *Runtime) CreateSubcontainer(id string, spec *specs.Spec, sources Source
 	if err != nil {
 		return err
 	}
+	subFonts, err := fontsEnabled(spec)
+	if err != nil {
+		return err
+	}
 	ctx := r.Kernel.SupervisorContext()
 	pidNS, utsNS, ipcNS, err := r.subcontainerNamespacesLocked(ctx, spec, opts)
 	if err != nil {
 		return err
 	}
 	sub := &containerState{
-		ID:        id,
-		Spec:      spec,
-		TaskCreds: taskCreds,
-		limits:    limitSet,
-		pidNS:     pidNS,
-		utsNS:     utsNS,
-		ipcNS:     ipcNS,
+		ID:           id,
+		Spec:         spec,
+		TaskCreds:    taskCreds,
+		limits:       limitSet,
+		pidNS:        pidNS,
+		utsNS:        utsNS,
+		ipcNS:        ipcNS,
+		fontsEnabled: subFonts,
 	}
 	mns, err := r.mountRootFor(id, spec, sources, pidNS, utsNS, ipcNS)
 	if err != nil {
@@ -366,7 +372,7 @@ func (r *Runtime) StartSubcontainer(id string, stdio [3]int) (int32, error) {
 		return 0, err
 	}
 	process := sub.Spec.Process
-	environment, err := r.applyGraphicsEnv(process.Env)
+	environment, err := r.applyContainerEnv(sub.fontsEnabled, process.Env)
 	if err != nil {
 		return 0, err
 	}

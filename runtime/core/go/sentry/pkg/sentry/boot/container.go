@@ -207,7 +207,7 @@ func (r *Runtime) Start() (int32, error) {
 		return 0, err
 	}
 	process := r.Spec.Process
-	environment, err := r.applyGraphicsEnv(process.Env)
+	environment, err := r.applyContainerEnv(r.fontsEnabled, process.Env)
 	if err != nil {
 		return 0, err
 	}
@@ -452,7 +452,7 @@ func (r *Runtime) ExecStartFor(cid string, process *specs.Process, stdio [3]int)
 	if environment == nil {
 		environment = initial.Env
 	}
-	environment, err = r.applyGraphicsEnv(environment)
+	environment, err = r.applyContainerEnv(view.fontsEnabled, environment)
 	if err != nil {
 		return nil, err
 	}

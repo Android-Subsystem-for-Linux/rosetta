@@ -1,0 +1,26 @@
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+
+package(default_visibility = ["//app:__pkg__"])
+
+erofs_layer(
+    name = "payload",
+    files = {
+        "conf.d/60-asl-host-fonts.conf": "conf.d/60-asl-host-fonts.conf",
+        "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Bold_Italic.ttf": "harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
+        "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Medium_Italic.ttf": "harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
+        "@harmonyos_sans//:HarmonyOS_Sans_Italic/HarmonyOS_Sans_Regular_Italic.ttf": "harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
+        "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Bold.ttf": "harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
+        "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Medium.ttf": "harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
+        "@harmonyos_sans//:HarmonyOS_Sans_SC/HarmonyOS_Sans_SC_Regular.ttf": "harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
+        "@jetbrains_mono//:variable_font": "jetbrains-mono/JetBrainsMono-Variable.ttf",
+    },
+)
+
+erofs_image(
+    name = "fonts_erofs",
+    out = "fonts.erofs",
+    block_size = 16384,
+    layers = {
+        ":payload": "",
+    },
+)

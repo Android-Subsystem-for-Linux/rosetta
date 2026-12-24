@@ -43,6 +43,7 @@ import com.github.asl.grpcjsb.webview.FetchedHtmlDocument
 import com.github.asl.grpcjsb.webview.WebViewDocumentFetcher
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
+import com.github.asl.rosetta.ui.theme.AppFonts
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -594,9 +595,9 @@ class DashboardBrowser(
     private fun interceptBundledFont(encodedPath: String?): WebResourceResponse? {
         if (encodedPath == null || !encodedPath.startsWith(FONT_URL_PREFIX)) return null
         val fileName = encodedPath.removePrefix(FONT_URL_PREFIX)
-        if (fileName !in BUNDLED_FONT_FILES) return null
+        val erofsPath = BUNDLED_FONT_FILES[fileName] ?: return null
         return try {
-            val stream = appContext.assets.open("$FONT_ASSET_DIR/$fileName")
+            val stream = AppFonts.openWebFontStream(erofsPath)
             WebResourceResponse(
                 "font/ttf",
                 null,
@@ -781,17 +782,19 @@ class DashboardBrowser(
         const val SHELL_SCRIPT_ASSET = "dashboard/shell_bridge.js"
         const val INTERCEPT_TIMEOUT_MS = 10_000L
         const val FONT_URL_PREFIX = "/__rosetta_fonts/"
-        const val FONT_ASSET_DIR = "fonts/harmonyos-sans"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L
         const val SAVE_STATE_DEBOUNCE_MS = 500L
 
-        val BUNDLED_FONT_FILES = setOf(
-            "HarmonyOS_Sans_SC_Regular.ttf",
-            "HarmonyOS_Sans_SC_Medium.ttf",
-            "HarmonyOS_Sans_SC_Bold.ttf",
-            "HarmonyOS_Sans_Regular_Italic.ttf",
-            "HarmonyOS_Sans_Medium_Italic.ttf",
-            "HarmonyOS_Sans_Bold_Italic.ttf",
+        val BUNDLED_FONT_FILES = mapOf(
+            "HarmonyOS_Sans_SC_Regular.ttf" to "harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
+            "HarmonyOS_Sans_SC_Medium.ttf" to "harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
+            "HarmonyOS_Sans_SC_Bold.ttf" to "harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
+            "HarmonyOS_Sans_Regular_Italic.ttf" to
+                "harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
+            "HarmonyOS_Sans_Medium_Italic.ttf" to
+                "harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
+            "HarmonyOS_Sans_Bold_Italic.ttf" to "harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
+            "JetBrainsMono-Variable.ttf" to "jetbrains-mono/JetBrainsMono-Variable.ttf",
         )
     }
 }

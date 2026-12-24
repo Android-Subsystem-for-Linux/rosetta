@@ -120,6 +120,11 @@ remote_deps.archive(
     url = "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip",
 )
 remote_deps.archive(
+    name = "jetbrains_mono",
+    build_file = "//bazel/overlays:jetbrains_mono.BUILD.bazel",
+    url = "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip",
+)
+remote_deps.archive(
     name = "glm",
     build_file = "//bazel/overlays:glm.BUILD.bazel",
     strip_prefix = "glm-1.0.3",
@@ -376,6 +381,7 @@ use_repo(
     "glm",
     "guest_tritonclient_wheels",
     "harmonyos_sans",
+    "jetbrains_mono",
     "ktlint_cli_all",
     "libadrenotools",
     "liblinkernsbypass",

@@ -123,6 +123,56 @@ func TestSentrySpecCameraAnnotation(t *testing.T) {
 	assertSubcontainerRejected(t, cameraAnnotation, dataDir)
 }
 
+func TestSentrySpecFontsAnnotation(t *testing.T) {
+	dataDir := t.TempDir()
+	container := "moby:abcdef0123456789"
+
+	// Valid values ("true", "false", unset) pass unchanged without injecting annotations or env.
+	for _, anns := range []map[string]string{
+		nil,
+		{fontsAnnotation: "true"},
+		{fontsAnnotation: "false"},
+		{displayAnnotation: "true"},
+		{displayAnnotation: "true", fontsAnnotation: "false"},
+	} {
+		out := mustSentrySpec(t, specs.Spec{Version: "1.0.2", Annotations: anns}, dataDir, container)
+		wantVal, wantOK := anns[fontsAnnotation]
+		gotVal, gotOK := out.Annotations[fontsAnnotation]
+		if gotOK != wantOK || gotVal != wantVal {
+			t.Fatalf("fonts annotation mutated for %v: got (%q, %t), want (%q, %t)", anns, gotVal, gotOK, wantVal, wantOK)
+		}
+	}
+
+	// Shared-network subcontainers may opt into dev.asl.fonts=true.
+	subRaw, err := json.Marshal(specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{fontsAnnotation: "true"},
+		Linux: &specs.Linux{
+			Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); err != nil {
+		t.Fatalf("subcontainer %s=true unexpectedly rejected: %v", fontsAnnotation, err)
+	}
+
+	// Invalid values fail fast.
+	for _, bad := range []string{"", "yes", "1", "auto"} {
+		badRaw, err := json.Marshal(specs.Spec{
+			Version:     "1.0.2",
+			Annotations: map[string]string{fontsAnnotation: bad},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := sentrySpec(badRaw, dataDir, container); err == nil {
+			t.Fatalf("expected error for invalid %s=%q", fontsAnnotation, bad)
+		}
+	}
+}
+
 func mustSentrySpec(t *testing.T, in specs.Spec, dataDir, container string) *specs.Spec {
 	t.Helper()
 	raw, err := json.Marshal(in)

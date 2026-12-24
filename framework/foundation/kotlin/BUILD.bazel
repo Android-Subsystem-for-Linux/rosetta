@@ -4,7 +4,6 @@ load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
-load("//bazel/rules:zstd_seekable.bzl", "zstd_seekable")
 load("//bazel/rules:zstd_tar.bzl", "zstd_tar")
 
 package(default_visibility = ["//visibility:public"])
@@ -123,6 +122,37 @@ java_test(
 )
 
 java_test(
+    name = "proxy_asset_fds_test",
+    test_class = "com.github.asl.foundation.io.ProxyAssetFdsTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "erofs_archive_jvm_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_zstd_so",
+        "//framework/foundation/rust/jni:erofs_fixture_image",
+        "//framework/foundation/rust/jni:erofs_fixture_large",
+        "//framework/foundation/rust/jni:erofs_fixture_small",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+        "-Dasl.erofs.img=$(rootpath //framework/foundation/rust/jni:erofs_fixture_image)",
+        "-Dasl.erofs.large=$(rootpath //framework/foundation/rust/jni:erofs_fixture_large)",
+        "-Dasl.erofs.small=$(rootpath //framework/foundation/rust/jni:erofs_fixture_small)",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.foundation.io.ErofsArchiveJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+java_test(
     name = "foundation_native_jvm_test",
     data = [
         "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
@@ -133,44 +163,6 @@ java_test(
     ],
     target_compatible_with = ["@platforms//os:linux"],
     test_class = "com.github.asl.foundation.FoundationNativeJvmTest",
-    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
-    # do not sort
-    runtime_deps = [
-        "@build_tools_maven//:net_java_dev_jna_jna",
-        ":unit_tests_lib",
-    ],
-)
-
-genrule(
-    name = "seekable_zstd_fixture_raw",
-    testonly = True,
-    outs = ["seekable_zstd_fixture.bin"],
-    cmd = "awk 'BEGIN { for (i = 0; i < 6000; i++) printf \"frame-line-%06d-%08x\\n\", i, (i * 2654435761) % 4294967296 }' > $@",
-)
-
-zstd_seekable(
-    name = "seekable_zstd_fixture_zst",
-    testonly = True,
-    src = ":seekable_zstd_fixture_raw",
-    frame_size = 65536,
-    level = 5,
-)
-
-java_test(
-    name = "seekable_zstd_jvm_test",
-    data = [
-        ":seekable_zstd_fixture_raw",
-        ":seekable_zstd_fixture_zst",
-        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
-        "//framework/foundation/rust/jni:asl_foundation_jni_host_zstd_so",
-    ],
-    jvm_flags = [
-        "-Djna.library.path=framework/foundation/rust/jni/host",
-        "-Dasl.seekable.raw=$(rootpath :seekable_zstd_fixture_raw)",
-        "-Dasl.seekable.zst=$(rootpath :seekable_zstd_fixture_zst)",
-    ],
-    target_compatible_with = ["@platforms//os:linux"],
-    test_class = "com.github.asl.foundation.io.SeekableZstdReaderJvmTest",
     # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
     # do not sort
     runtime_deps = [

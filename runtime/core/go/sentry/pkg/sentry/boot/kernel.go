@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/fsimpl/hostfonts"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -62,6 +64,12 @@ type RuntimeOptions struct {
 	// SingletonBluetoothRole) when dialing its Unix socket fails with ENOENT
 	// or ECONNREFUSED.
 	EnsureSingleton func(ctx stdcontext.Context, roleKey string) error
+	// HostFontImages lists read-only host EROFS font images contributed by the
+	// embedding app via HostFontImage SPI, mounted under /mnt/asl/opt/fonts/host/<id>.
+	HostFontImages []HostFontImage
+	// HostSystemFonts overrides NDK system font discovery when HostSystemFontsSet is true.
+	HostSystemFonts    []hostfonts.FontEntry
+	HostSystemFontsSet bool
 }
 
 var initGlobal struct {
@@ -108,35 +116,41 @@ func configureTotalMemory(spec *specs.Spec) error {
 
 type Runtime struct {
 	containerState
-	Kernel         *kernel.Kernel
-	RootCreds      *auth.Credentials
-	UserNS         *auth.UserNamespace
-	multiContainer bool
-	devices        kernelDeviceSet
-	closed         atomic.Bool
-	closeMu        sync.Mutex
-	mu             sync.Mutex
-	staged         bool
-	restored       bool
-	paused         bool
-	checkpointing  bool
-	subs           map[string]*containerState // protected by mu
-	kernelIO       kernelIO
-	blockProfile   sync.Mutex
-	mutexProfile   sync.Mutex
-	fdTable        *kernel.FDTable
-	sources        Sources
-	resources      assets.Resources
-	dataDir        string
-	erofsMounts    map[string]*vfs.Mount // protected by mu
-	coreSubmounts  map[string]*vfs.Mount // restored core.erofs sub-mounts, protected by mu
-	restoredImages []string              // checkpoint EROFS image names, protected by mu
-	decorfs        *decorfs.FilesystemType
-	gateway        *gateway.Gateway
-	localDNS       *gateway.LocalDNS
-	hostBinder     *gateway.HostSocketBinder
-	links          map[string]hostLink               // protected by mu
-	redirects      map[redirectKey]*gateway.Redirect // protected by mu
+	Kernel             *kernel.Kernel
+	RootCreds          *auth.Credentials
+	UserNS             *auth.UserNamespace
+	multiContainer     bool
+	devices            kernelDeviceSet
+	closed             atomic.Bool
+	closeMu            sync.Mutex
+	mu                 sync.Mutex
+	staged             bool
+	restored           bool
+	paused             bool
+	checkpointing      bool
+	subs               map[string]*containerState // protected by mu
+	kernelIO           kernelIO
+	blockProfile       sync.Mutex
+	mutexProfile       sync.Mutex
+	fdTable            *kernel.FDTable
+	sources            Sources
+	resources          assets.Resources
+	dataDir            string
+	erofsMounts        map[string]*vfs.Mount // protected by mu
+	coreSubmounts      map[string]*vfs.Mount // restored core.erofs sub-mounts, protected by mu
+	restoredImages     []string              // checkpoint EROFS image names, protected by mu
+	hostFontImages     []HostFontImage
+	hostSystemFonts    []hostfonts.FontEntry
+	hostSystemFontsSet bool
+	fontsSystemChecked bool       // protected by mu
+	fontsMount         *vfs.Mount // protected by mu
+	fontsEverMounted   bool       // protected by mu
+	decorfs            *decorfs.FilesystemType
+	gateway            *gateway.Gateway
+	localDNS           *gateway.LocalDNS
+	hostBinder         *gateway.HostSocketBinder
+	links              map[string]hostLink               // protected by mu
+	redirects          map[redirectKey]*gateway.Redirect // protected by mu
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -200,6 +214,7 @@ type kernelOptions struct {
 	allowPacketWrite bool
 	allowSUID        bool
 	multiContainer   bool
+	fontsEnabled     bool
 	virtgpuSocket    string
 	codecSocket      string
 	cameraSocket     string
@@ -278,6 +293,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	if raw, ok := spec.Annotations["dev.asl.inference.socket"]; ok {
 		opts.inferenceSocket = raw
 	}
+	if opts.fontsEnabled, err = fontsEnabled(spec); err != nil {
+		return opts, err
+	}
 	return opts, nil
 }
 
@@ -307,6 +325,10 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		numCPU = runtime.NumCPU()
 	}
 	opts, err := parseKernelOptions(spec)
+	if err != nil {
+		return nil, err
+	}
+	hostFontImages, err := validateHostFontImages(runtimeOpts.HostFontImages)
 	if err != nil {
 		return nil, err
 	}
@@ -402,17 +424,21 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		containerState: containerState{
 			Spec: spec, TaskCreds: taskCreds,
 			pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
+			fontsEnabled: opts.fontsEnabled,
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		devices:    devices,
-		resources:  resources,
-		dataDir:    dataDir,
-		decorfs:    decorfsType,
-		sources:    sources,
-		gateway:    opts.network.gateway,
-		localDNS:   opts.network.localDNS,
-		hostBinder: opts.network.hostBinder,
+		devices:            devices,
+		resources:          resources,
+		dataDir:            dataDir,
+		hostFontImages:     hostFontImages,
+		hostSystemFonts:    slices.Clone(runtimeOpts.HostSystemFonts),
+		hostSystemFontsSet: runtimeOpts.HostSystemFontsSet,
+		decorfs:            decorfsType,
+		sources:            sources,
+		gateway:            opts.network.gateway,
+		localDNS:           opts.network.localDNS,
+		hostBinder:         opts.network.hostBinder,
 	}
 	defer func() {
 		if resultErr != nil {
@@ -526,6 +552,8 @@ func (r *Runtime) Close() {
 		r.erofsMounts = nil
 		coreSubmounts := r.coreSubmounts
 		r.coreSubmounts = nil
+		fontsMount := r.fontsMount
+		r.fontsMount = nil
 		r.mu.Unlock()
 		ctx := r.Kernel.SupervisorContext()
 		for _, sub := range subs {
@@ -535,6 +563,9 @@ func (r *Runtime) Close() {
 			r.fdTable.DecRef(ctx)
 		}
 		r.devices.close(r.Kernel)
+		if fontsMount != nil {
+			fontsMount.DecRef(ctx)
+		}
 		for _, mnt := range erofsMounts {
 			mnt.DecRef(ctx)
 		}

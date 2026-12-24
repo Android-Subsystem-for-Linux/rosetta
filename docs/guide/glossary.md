@@ -38,7 +38,7 @@ flowchart TB
 | `RoleLaunchPolicy` | 角色启动策略：`OnDemand`（按需多实例：`sentry`/`executor`/`display`/`tpm`）、`Persistent`（Boss 常驻并退避重启：`engine`）与 `SharedSingleton`（按需共享顶层单例，支持压力回收与可选空闲自动退出：`audio`/`bluetooth`/`codec`/`camera`） |
 | `ForegroundLease` | 业务角色经 `EmployeeEnvironment.acquireForegroundService` 向 `BossService` 动态租借的 Android `FOREGROUND_SERVICE_TYPE_*` 位掩码（如 `microphone`、`camera`），释放后保留 5 s 降级宽限期并在 Boss 重启认养时自动重放 |
 | `EmployeeHost` | Boss 交给每个 Employee 的专属身份句柄；Employee 凭它派生子进程（`spawn`）、唤醒共享单例（`ensureSingleton`）、停止子进程、报告退出码及租借/归还动态 FGS 类型 |
-| `AssetFileProvider` | `runtime/core/kotlin` 驻留 `:boss` 的非导出 `ContentProvider`，透明解压 APK 内 Seekable Zstd（`<name>.zst`），以按名共享单 FD 的 AppFuse / APK（含 Split）指纹持久化解压缓存向所有 Sentry 分发只读 `core.erofs` 与 `features/*.erofs` |
+| `AssetFileProvider` | `runtime/core/kotlin` 驻留 `:boss` 的非导出 `ContentProvider`，经 `ProxyAssetFds`（AppFuse `Os.pread` 优先 + 跨进程安全 APK 指纹缓存回退）向所有 Sentry 共享只读无压缩 `core.erofs`、`fonts.erofs` 与 `features/*.erofs` 单 FD |
 | `StartupEngine` | 内部并发启动 DAG 框架，按进程隔离初始化任务并支持传递失效与冷启动 Profile 预热 |
 | AMS / FGS | Android 的进程与组件管理服务 / 前台服务；FGS 是 Android 的服务生命周期要求，不等于 guest 在前台运行 |
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC 机制 / `framework/binder` 的纯 Kotlin 协程 Binder RPC 声明注解 / 客户端进程级单例回包路由器（O(1) `BinderProxy` 多路复用与双向取消） |

@@ -25,6 +25,7 @@ _DRIVER_API_SRCS = [
     "src/main/kotlin/com/github/asl/sys/core/ContainerDriver.kt",
     "src/main/kotlin/com/github/asl/sys/core/DriverPlan.kt",
     "src/main/kotlin/com/github/asl/sys/core/FeatureNotInstalledException.kt",
+    "src/main/kotlin/com/github/asl/sys/core/HostFontImage.kt",
     "src/main/kotlin/com/github/asl/sys/core/SingletonContainerDriver.kt",
     "src/main/kotlin/com/github/asl/sys/core/SingletonDispatcher.kt",
     "src/main/kotlin/com/github/asl/sys/core/SingletonPeeker.kt",
@@ -101,6 +102,12 @@ kt_jvm_library(
 java_test(
     name = "container_driver_registry_test",
     test_class = "com.github.asl.sys.core.ContainerDriverRegistryTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "host_font_image_registry_test",
+    test_class = "com.github.asl.sys.core.HostFontImageRegistryTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

@@ -230,6 +230,15 @@ func (r *Runtime) mountResourceSkeletonLocked(ctx context.Context, mns *vfs.Moun
 			return nil, fmt.Errorf("连接特征运行资源 %q 到 %q: %w", imageName, dest, err)
 		}
 	}
+	fontsOn, err := fontsEnabled(spec)
+	if err != nil {
+		return nil, err
+	}
+	if fontsOn {
+		if err := r.mountFontsLocked(ctx, root, mkdir0555); err != nil {
+			return nil, err
+		}
+	}
 	return aslRootMnt, nil
 }
 

@@ -277,7 +277,6 @@ crate.from_cargo(
         "//tools/rust-build-support:Cargo.toml",
         "//tools/uniffi-bindgen:Cargo.toml",
         "//tools/xta64-bindings:Cargo.toml",
-        "//tools/zstd-seekable:Cargo.toml",
     ],
     supported_platform_triples = [
         "aarch64-apple-darwin",

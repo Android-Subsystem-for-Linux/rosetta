@@ -134,6 +134,7 @@ _APP_BASE_CODE_DEPS = [
     "@android_maven//:androidx_profileinstaller_profileinstaller",
     "@android_maven//:androidx_webkit_webkit",
     "@android_maven//:androidx_window_window",
+    "@android_maven//:com_google_auto_service_auto_service_annotations",
     "@android_maven//:com_google_dagger_hilt_android",
     "@android_maven//:com_squareup_okhttp3_okhttp",
     "@android_maven//:org_jetbrains_kotlin_kotlin_parcelize_runtime",
@@ -197,6 +198,7 @@ ksp2_kt_android_library(
     ksp_plugins = [
         "//framework/startup/ksp",
         "@build_tools_maven//:com_google_dagger_hilt_compiler",
+        "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     visibility = ["//app:__pkg__"],
     deps = [":app_res"] + _APP_BASE_CODE_DEPS,

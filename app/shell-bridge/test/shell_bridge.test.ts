@@ -4,6 +4,7 @@ import { GrpcJsbTransport } from "@asl/grpcjsb";
 import type { GrpcJsbChannel } from "@asl/grpcjsb";
 import { DownloadRequest, HostCommand } from "../gen/asl/dashboard/dashboard.js";
 import { DashboardHostServiceClient } from "../gen/asl/dashboard/dashboard.client.js";
+import { BUNDLED_FONT_CSS } from "../src/shell_bridge.js";
 
 test("DashboardHostServiceClient WatchCommands and binary SaveDownload round-trip", async () => {
 	let receivedDownload: DownloadRequest | null = null;
@@ -63,4 +64,19 @@ test("DashboardHostServiceClient WatchCommands and binary SaveDownload round-tri
 	assert.ok(receivedDownload !== null);
 	assert.equal((receivedDownload as DownloadRequest).name, "export.bin");
 	assert.deepEqual((receivedDownload as DownloadRequest).data, bytes);
+});
+
+test("BUNDLED_FONT_CSS declares HarmonyOS Sans and JetBrains Mono and overrides --font-mono", () => {
+	assert.match(BUNDLED_FONT_CSS, /font-family:'HarmonyOS Sans'/);
+	assert.match(BUNDLED_FONT_CSS, /url\('\/__rosetta_fonts\/HarmonyOS_Sans_SC_Regular\.ttf'\)/);
+	assert.match(BUNDLED_FONT_CSS, /font-family:'JetBrains Mono'/);
+	assert.match(BUNDLED_FONT_CSS, /url\('\/__rosetta_fonts\/JetBrainsMono-Variable\.ttf'\)/);
+	assert.match(
+		BUNDLED_FONT_CSS,
+		/--font-mono:'JetBrains Mono',ui-monospace,monospace !important;/,
+	);
+	assert.match(
+		BUNDLED_FONT_CSS,
+		/\.xterm \*\{font-family:'JetBrains Mono',ui-monospace,monospace !important;\}/,
+	);
 });

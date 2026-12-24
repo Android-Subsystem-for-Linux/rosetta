@@ -10,7 +10,9 @@
 ├── code_cache/
 │   ├── shim/<group>/                # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与两代追加 Zstd 翻译缓存
 │   └── inference/                   # InferenceRole：staging/<hex16>/ 外部权重暂存与 ep_context/<vendor>/<ver>/<soc>/ 编译缓存
-├── cache/asset-fd/                  # AssetFileProvider（:boss）：AppFuse 不可用时的 APK 指纹持久化资产缓存
+├── cache/
+│   ├── asset-fd/                    # AssetFileProvider（:boss）：AppFuse 不可用时的 APK 指纹持久化 EROFS 副本缓存
+│   └── erofs-entry-fd/              # ErofsArchive（framework/foundation）：AppFuse 不可用时按归档隔离的单条目副本缓存
 ├── decorfs/                         # Sentry / Engine（framework/decorfs）：state 页与 buckets/000..255/ 属性表及 l2s 对象
 ├── engine/                          # EngineRole（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
 ├── run/                             # ASL 跨角色运行时 IPC 与临时只读注入端点（不入备份）
@@ -39,7 +41,8 @@
 | `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust shim） | `SHC3` 跨进程无锁只读 `MAP_SHARED` 哈希表 + 写者目录 `flock` 追加 Zstd 压缩数据，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
 | `code_cache/inference/` | `staging/<hex16>/`（外部权重模型临时私有拷贝）与 `ep_context/<vendor>/<ver>/<soc>/<xxh3>.ctx.onnx` | `InferenceRole`（Rust `repo.rs` / `ep_cache.rs`） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译后 NPU 二进制图，升级时自动清旧版本目录 |
 | `no_backup/zstd-bundles/<id>/<ver>/` | 从 APK/Split 固实 `.tar.zst`（如 `skel.tar.zst`）按需原子解压的 NPU/DSP 固件或只读数据载荷、含 APK `fstat` 指纹的 `AtomicFile` `.ready` 标记与父目录 `.<id>.lock` | `framework/foundation`（`ZstdBundles`） | 位于 `Context.noBackupFilesDir`，天然排除 Android 自动备份与换机迁移；业务首次激活时经 `ensureReady()` 按需解压（自动处理动态 Split 安装后 `AssetManager` 刷新、同版本覆盖安装重解与失败自愈，进程内锁 + 跨进程 `FileChannel.lock()` 防并发）；`:boss` 启动后以非阻塞 `ISOLATE` 后台任务运行 `pruneOrphans()` 按 `ZstdBundle` SPI 回收已卸载分包孤儿目录 |
-| `cache/asset-fd/` | `<apkTag>/<sha256(name)>.asset` 降级解压副本（`core.erofs` / `features/*.erofs`） | `AssetFileProvider`（`:boss`） | 仅在 AppFuse 不可用时按 seek table 解压长度与安装 APK（含 Split APK）指纹原子解压落盘复用并清旧；AppFuse 可用时自动回收 |
+| `cache/asset-fd/` | `<apkTag>/<sha256(name)>.asset` 降级拷贝副本（`core.erofs` / `fonts.erofs` / `features/*.erofs`） | `AssetFileProvider`（`:boss`） | 仅在 AppFuse 不可用或拒绝只读共享映射时按 APK（含 Split APK）元数据指纹与切片长度经临时文件 + 原子重命名落盘复用并清旧；AppFuse 可用时自动回收 |
+| `cache/erofs-entry-fd/` | `<archiveHash>/<sliceTag>/<sha256(entry)>.asset` 降级拷贝副本（如 `fonts.erofs` 内字库条目） | `framework/foundation`（`ErofsArchive` / `ProxyAssetFds`） | 仅在 AppFuse 不可用或拒绝只读私有映射时按归档隔离落盘复用并清理同归档旧版本目录；不同归档互不驱逐，AppFuse 可用时自动回收 |
 | `decorfs/` | `state` 页与 `buckets/000..255/` 下的 guest owner、xattr、l2s 计数、冷路径 DAC 撤销记录与承载对象 | `framework/decorfs`（Sentry 与 Engine 宿主 API 共用） | `AFS2`/`AFM2` 共享 `mmap` + `state` seqcount/attrEpoch + 256 桶目录 `flock` + 两级 Scrub 修复，见 [decorfs 内部实现](../subsystems/decorfs/internals.md) |
 | `engine/` | `daemon.json`、`containerd.d/`、`docker/`（containerd content/snapshot）、`run/`（`docker.sock`、`docker.pid`、`resolv.conf`、`tmp/`） | `EngineRole`（dockerd + embedded containerd） | 上游 boltdb + decorfs 宿主 API 清理与解层，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioRole` | 按需共享单例监听，永久保留目录 inode、重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |

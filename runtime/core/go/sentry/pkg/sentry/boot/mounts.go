@@ -368,7 +368,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 	}
 	// libudev checks access("/run/udev/control", F_OK) before binding
 	// NETLINK_KOBJECT_UEVENT group 2 (MONITOR_GROUP_UDEV).
-	if err := r.writeVFSFile(ctx, root, path.Join(udevDir, "control"), ""); err != nil {
+	if err := r.writeVFSFile(ctx, root, path.Join(udevDir, "control"), "", 0o644); err != nil {
 		return fmt.Errorf("boot: 写入 /run/udev/control: %w", err)
 	}
 	if err := vfsObj.MkdirAllAt(ctx, udevDataDir, root, r.RootCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
@@ -376,7 +376,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 	}
 	createdTags := map[string]struct{}{}
 	for name, content := range r.devices.udevEntries() {
-		if err := r.writeVFSFile(ctx, root, path.Join(udevDataDir, name), content); err != nil {
+		if err := r.writeVFSFile(ctx, root, path.Join(udevDataDir, name), content, 0o644); err != nil {
 			return fmt.Errorf("boot: 写入 udev 条目 %s: %w", name, err)
 		}
 		// libudev tag-match enumeration (e.g. Mutter's g_udev_enumerator_add_match_tag("seat"))
@@ -393,7 +393,7 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 				}
 				createdTags[tag] = struct{}{}
 			}
-			if err := r.writeVFSFile(ctx, root, path.Join(tagDir, name), ""); err != nil {
+			if err := r.writeVFSFile(ctx, root, path.Join(tagDir, name), "", 0o644); err != nil {
 				return fmt.Errorf("boot: 写入 udev 标签 %s/%s: %w", tag, name, err)
 			}
 		}
@@ -404,11 +404,11 @@ func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) er
 	return nil
 }
 
-func (r *Runtime) writeVFSFile(ctx context.Context, root vfs.VirtualDentry, filePath, content string) error {
+func (r *Runtime) writeVFSFile(ctx context.Context, root vfs.VirtualDentry, filePath, content string, mode linux.FileMode) error {
 	pop := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(filePath)}
 	fd, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, pop, &vfs.OpenOptions{
 		Flags: linux.O_WRONLY | linux.O_CREAT | linux.O_TRUNC,
-		Mode:  0o644,
+		Mode:  mode,
 	})
 	if err != nil {
 		return err

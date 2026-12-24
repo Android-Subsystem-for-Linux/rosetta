@@ -24,7 +24,7 @@ fn main() {
             |inBuffer|outBuffer)",
         )
         .allowlist_var(
-            "ZSTD_(c_compressionLevel|c_contentSizeFlag|c_checksumFlag|c_dictIDFlag\
+            "ZSTD_(c_contentSizeFlag|c_checksumFlag|c_dictIDFlag\
             |d_windowLogMax|f_zstd1_magicless|reset_session_only|PARAM_C_FORMAT|PARAM_D_FORMAT)",
         );
     rust_build_support::write_bindings(builder, "zstd_sys.rs", "zstd");

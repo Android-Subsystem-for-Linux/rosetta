@@ -7,16 +7,17 @@ interface ShellWindow extends Window {
 }
 
 const HARMONY_FONT_STYLE_ID = "rosetta-harmonyos-fonts";
-const HARMONY_FONT_CSS =
+export const BUNDLED_FONT_CSS =
 	"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Regular.ttf') format('truetype');font-weight:100 400;font-style:normal;font-display:swap;}" +
 	"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Medium.ttf') format('truetype');font-weight:500;font-style:normal;font-display:swap;}" +
 	"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_SC_Bold.ttf') format('truetype');font-weight:600 900;font-style:normal;font-display:swap;}" +
 	"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Regular_Italic.ttf') format('truetype');font-weight:400;font-style:italic;font-display:swap;}" +
 	"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Medium_Italic.ttf') format('truetype');font-weight:500;font-style:italic;font-display:swap;}" +
 	"@font-face{font-family:'HarmonyOS Sans';src:url('/__rosetta_fonts/HarmonyOS_Sans_Bold_Italic.ttf') format('truetype');font-weight:600 700;font-style:italic;font-display:swap;}" +
-	":root{--font-sans:'HarmonyOS Sans',system-ui,-apple-system,sans-serif !important;}" +
+	"@font-face{font-family:'JetBrains Mono';src:url('/__rosetta_fonts/JetBrainsMono-Variable.ttf') format('truetype');font-weight:100 800;font-style:normal;font-display:swap;}" +
+	":root{--font-sans:'HarmonyOS Sans',system-ui,-apple-system,sans-serif !important;--font-mono:'JetBrains Mono',ui-monospace,monospace !important;}" +
 	"html,body,button,input,select,textarea{font-family:'HarmonyOS Sans',system-ui,-apple-system,sans-serif !important;}" +
-	"code,pre,kbd,samp,.font-mono,.xterm,.xterm *{font-family:var(--font-mono,ui-monospace,'JetBrains Mono',monospace) !important;}";
+	"code,pre,kbd,samp,.font-mono,.xterm,.xterm *{font-family:'JetBrains Mono',ui-monospace,monospace !important;}";
 
 const OVERLAY_SELECTOR =
 	'[role="dialog"],[role="alertdialog"],[role="menu"][data-state="open"],[data-vaul-drawer][data-state="open"],' +
@@ -32,7 +33,7 @@ function injectHarmonyOsFonts(): void {
 		if (document.getElementById(HARMONY_FONT_STYLE_ID)) return;
 		const style = document.createElement("style");
 		style.id = HARMONY_FONT_STYLE_ID;
-		style.textContent = HARMONY_FONT_CSS;
+		style.textContent = BUNDLED_FONT_CSS;
 		const target = document.head || document.documentElement;
 		if (target) target.appendChild(style);
 	};

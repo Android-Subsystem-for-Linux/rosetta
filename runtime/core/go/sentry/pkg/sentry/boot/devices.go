@@ -281,13 +281,19 @@ func (d *kernelDeviceSet) validateCheckpoint(spec *specs.Spec) error {
 }
 
 func validateRestoreDevices(spec *specs.Spec, opts kernelOptions) error {
-	return validateNonCheckpointableDevices("restore", spec,
+	if err := validateNonCheckpointableDevices("restore", spec,
 		opts.virtgpuSocket != "",
 		opts.codecSocket != "",
 		opts.cameraSocket != "",
 		opts.bluetoothSocket != "",
 		opts.inferenceSocket != "",
-	)
+	); err != nil {
+		return err
+	}
+	if opts.fontsEnabled {
+		return fmt.Errorf("boot: 开启宿主机字体共享的容器不支持 restore")
+	}
+	return nil
 }
 
 func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCodec, hasCamera, hasBT, hasInference bool) error {

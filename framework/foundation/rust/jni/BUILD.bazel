@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
 load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
 
 package(default_visibility = ["//visibility:public"])
@@ -31,6 +32,7 @@ _COMMON_DEPS = [
     ":asl_foundation_jni_build_script",
     "//bindings/zstd:asl_zstd",
     "//framework/foundation/rust/core:asl_foundation",
+    "@crates//:erofs-rs",
     "@crates//:libc",
     "@crates//:prost",
     "@crates//:rustix",
@@ -126,9 +128,80 @@ rust_library(
     deps = _COMMON_DEPS,
 )
 
+genrule(
+    name = "erofs_fixture_small",
+    testonly = True,
+    outs = ["erofs_fixture_small.txt"],
+    cmd = "printf 'hello inline erofs entry\\nline two\\n' > $@",
+)
+
+genrule(
+    name = "erofs_fixture_large",
+    testonly = True,
+    outs = ["erofs_fixture_large.bin"],
+    cmd = "awk 'BEGIN { for (i = 0; i < 8000; i++) printf \"erofs-block-%06d-%08x\\n\", i, (i * 2654435761) % 4294967296 }' > $@",
+)
+
+genrule(
+    name = "erofs_fixture_empty",
+    testonly = True,
+    outs = ["erofs_fixture_empty.bin"],
+    cmd = ": > $@",
+)
+
+erofs_layer(
+    name = "erofs_fixture_layer",
+    testonly = True,
+    files = {
+        ":erofs_fixture_empty": "empty.bin",
+        ":erofs_fixture_large": "large.bin",
+        ":erofs_fixture_small": "small.txt",
+    },
+    symlinks = {
+        "links/abs_large": "/large.bin",
+        "links/dangling": "../no_such_file",
+        "links/loop_a": "loop_b",
+        "links/loop_b": "loop_a",
+        "links/to_nested": "../nested",
+        "links/to_small": "../small.txt",
+    },
+)
+
+erofs_layer(
+    name = "erofs_fixture_nested_layer",
+    testonly = True,
+    files = {
+        ":erofs_fixture_small": "nested/deep/note.txt",
+    },
+)
+
+erofs_image(
+    name = "erofs_fixture_image",
+    testonly = True,
+    out = "erofs_fixture.erofs",
+    block_size = 16384,
+    layers = {
+        ":erofs_fixture_layer": "",
+        ":erofs_fixture_nested_layer": "",
+    },
+    visibility = ["//framework/foundation/kotlin:__pkg__"],
+)
+
 rust_test(
     name = "foundation_jni_native_test",
     crate = ":asl_foundation_jni_lib",
+    data = [
+        ":erofs_fixture_image",
+        ":erofs_fixture_large",
+        ":erofs_fixture_small",
+        "@zstd//:zstd_cli",
+    ],
+    env = {
+        "ASL_TEST_EROFS_IMG": "$(rootpath :erofs_fixture_image)",
+        "ASL_TEST_EROFS_LARGE": "$(rootpath :erofs_fixture_large)",
+        "ASL_TEST_EROFS_SMALL": "$(rootpath :erofs_fixture_small)",
+        "ZSTD_CLI": "$(rootpath @zstd//:zstd_cli)",
+    },
     target_compatible_with = ["@platforms//os:linux"],
 )
 

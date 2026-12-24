@@ -4,10 +4,10 @@
 #![deny(unsafe_code)]
 
 pub mod bytestream;
+pub mod erofs;
 mod fd_slice;
 pub mod uds;
 mod wake;
-pub mod zstd_seekable;
 pub mod zstd_tar;
 
 uniffi::setup_scaffolding!();
@@ -17,9 +17,11 @@ pub use bytestream::{
     SharedWriterParcel, SharedWriterState, StreamError, open_shared_byte_stream_pair,
     send_shared_stream_finished,
 };
+pub use erofs::{
+    ErofsDirEntry, ErofsEntryStat, ErofsEntryType, ErofsError, NativeErofsArchive, NativeErofsFile,
+};
 pub use uds::{
     NativePeerCredentials, NativeUnixAddress, NativeUnixNamespace, NativeUnixServerSocket,
     NativeUnixSocket, UnixSocketError,
 };
-pub use zstd_seekable::{NativeSeekableZstd, SeekableZstdError};
 pub use zstd_tar::{ZstdTarError, extract_zstd_tar_from_fd};

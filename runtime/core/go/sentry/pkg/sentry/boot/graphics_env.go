@@ -26,6 +26,22 @@ func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
 	return r.devices.graphicsCaps
 }
 
+// applyContainerEnv injects runtime-managed graphics/VA-API and fontconfig
+// environment variables on container init and exec without overwriting values
+// already provided by the caller.
+func (r *Runtime) applyContainerEnv(fontsOn bool, env []string) ([]string, error) {
+	out, err := r.applyGraphicsEnv(env)
+	if err != nil {
+		return nil, err
+	}
+	if !fontsOn || hasEnvVar(out, "FONTCONFIG_FILE") {
+		return out, nil
+	}
+	copied := make([]string, len(out), len(out)+1)
+	copy(copied, out)
+	return append(copied, guestFontconfigFileEnv), nil
+}
+
 // applyGraphicsEnv injects VK_DRIVER_FILES, the opt-in Zink LD_LIBRARY_PATH
 // routing, and VA-API driver selection on container init and exec. GL/GLES
 // default to gfxstream forwarding; Zink is used only for ASL_GL_BACKEND=zink.

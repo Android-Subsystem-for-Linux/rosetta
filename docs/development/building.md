@@ -171,7 +171,7 @@ flowchart TB
 
 ### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通与联发科厂商分包共 50 个）
 
-全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 10 Split APK / 单包 APK / 11 模块 AAB 的 16 KB `zipalign`、v3 签名、5 张 16 KiB Seekable EROFS 与 `skel.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
+全部 `.so` 按 Android arm64 API 29 构建，经 `android_elf_audit` 校验 `PT_LOAD` 16 KB 页对齐（`p_align >= 0x4000`）、`DT_SONAME`（上游无 SONAME 的 `dlopen` 插件如 `libonnxruntime_providers_qnn.so` 显式豁免）与零超 API 29 符号，并由 `//app:rosetta_*_audit_test` 审计 `base` / 10 Split APK / 单包 APK / 11 模块 AAB 的 16 KB `zipalign`、v3 签名、无压缩 16 KiB EROFS（`core.erofs`、`fonts.erofs` 与 `features/*.erofs`）与 `skel.tar.zst`（`ZIP_STORED`）、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`bundletool validate` + `bundletool build-apks`、512 `:employee`、各类 SPI、聚合 FGS 清单、`baseline.prof{,m}` 与单体包禁止专有厂商库门禁：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|

@@ -243,9 +243,9 @@ func minimalStaticARM64ELF() []byte {
 	)
 	buf := make([]byte, pageSize)
 	copy(buf[0:4], "\x7fELF")
-	buf[4] = 2 // ELFCLASS64
-	buf[5] = 1 // ELFDATA2LSB
-	buf[6] = 1 // EV_CURRENT
+	buf[4] = 2                                     // ELFCLASS64
+	buf[5] = 1                                     // ELFDATA2LSB
+	buf[6] = 1                                     // EV_CURRENT
 	binary.LittleEndian.PutUint16(buf[16:18], 2)   // ET_EXEC
 	binary.LittleEndian.PutUint16(buf[18:20], 183) // EM_AARCH64
 	binary.LittleEndian.PutUint32(buf[20:24], 1)   // EV_CURRENT

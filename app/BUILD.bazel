@@ -5,7 +5,6 @@ load("//bazel/rules:apk_pack.bzl", "link_feature_resources", "pack_aab", "pack_a
 load("//bazel/rules:dex_r8.bzl", "r8_release_dex")
 load("//bazel/rules:export_artifacts.bzl", "export_artifacts")
 load("//bazel/rules:fgs_manifest.bzl", "merged_fgs_manifest")
-load("//bazel/rules:zstd_seekable.bzl", "zstd_seekable")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 load(
     ":packaging.bzl",
@@ -17,38 +16,6 @@ load(
 )
 
 package(default_visibility = ["//visibility:private"])
-
-# Offline deterministic Zstd Seekable compression for the 5 read-only EROFS images delivered in
-# APK/Split assets (`ZIP_STORED`) and transparently served by `AssetFileProvider`.
-zstd_seekable(
-    name = "core_erofs_zst",
-    src = "//guest:core_erofs",
-    out = "core.erofs.zst",
-)
-
-zstd_seekable(
-    name = "display_erofs_zst",
-    src = "//guest/graphics:display_erofs",
-    out = "display.erofs.zst",
-)
-
-zstd_seekable(
-    name = "audio_erofs_zst",
-    src = "//guest/audio:audio_erofs",
-    out = "audio.erofs.zst",
-)
-
-zstd_seekable(
-    name = "codec_erofs_zst",
-    src = "//guest/codec:codec_erofs",
-    out = "codec.erofs.zst",
-)
-
-zstd_seekable(
-    name = "inference_erofs_zst",
-    src = "//guest/inference:inference_erofs",
-    out = "inference.erofs.zst",
-)
 
 # Pure manifest-only permission aggregation from optional feature modules so base APK keeps
 # BossService foreground-service & device permissions without pulling in any feature code/AARs.
@@ -472,7 +439,9 @@ pack_apk(
 _BASE_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.foundation.os.RuntimePermission",
     "META-INF/services/com.github.asl.process.RoleFactory",
+    "META-INF/services/com.github.asl.sys.core.HostFontImage",
     "assets/dashboard/shell_bridge.js",
+    "assets/fonts.erofs",
     "assets/grpcjsb/bootstrap.js",
 ]
 

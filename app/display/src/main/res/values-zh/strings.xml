@@ -115,5 +115,5 @@
     <string name="display_hud_format">硬件直出 · %1$s</string>
     <string name="display_status_logical">%1$d×%2$d @ %3$s · %4$dHz</string>
     <string name="display_status_hz">%1$dHz</string>
-    <string name="display_fonts_notice">字体：HarmonyOS Sans Fonts（Copyright Huawei Device Co., Ltd.）</string>
+    <string name="display_fonts_notice">字体：HarmonyOS Sans（华为终端有限公司）· JetBrains Mono（SIL OFL 1.1）</string>
 </resources>

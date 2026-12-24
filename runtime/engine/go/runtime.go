@@ -148,6 +148,7 @@ const (
 	guestPulseServerEnv           = "PULSE_SERVER=unix:" + mountspec.PulseRunMount + "/native"
 	displayAnnotation             = "dev.asl.display"
 	displayVulkanDriverAnnotation = "dev.asl.display.vulkan-driver"
+	fontsAnnotation               = "dev.asl.fonts"
 	virtgpuSocketAnnotation       = "dev.asl.virtgpu.socket"
 	tpmAnnotation                 = "dev.asl.tpm"
 	tpmNameAnnotation             = "dev.asl.tpm.name"
@@ -188,7 +189,10 @@ const (
 //     /sys/class/bluetooth/hci0 controller;
 //   - dev.asl.inference=true: prepares per-container InferenceRole socket and
 //     model directories (preserving native tmpfs /dev/shm) and wires Sentry's
-//     host-only P2P D-Bus shm exporter socket.
+//     host-only P2P D-Bus shm exporter socket;
+//   - dev.asl.fonts=true|false: validates the optional font-sharing toggle
+//     (allowed on both standalone and shared-network subcontainers; Sentry
+//     handles mounting /mnt/asl/opt/fonts and injecting FONTCONFIG_FILE).
 func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNamespaces, error) {
 	var spec specs.Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
@@ -223,6 +227,9 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 	if err := configureAudio(&spec, dataDir); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
+	if err := validateFontsAnnotation(&spec); err != nil {
+		return nil, sharedNamespaces{}, err
+	}
 	if err := configureDisplay(&spec, dataDir, container, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
@@ -242,6 +249,14 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 		return nil, sharedNamespaces{}, err
 	}
 	return &spec, shared, nil
+}
+
+func validateFontsAnnotation(spec *specs.Spec) error {
+	value, ok := spec.Annotations[fontsAnnotation]
+	if !ok || value == "true" || value == "false" {
+		return nil
+	}
+	return fmt.Errorf("invalid %s annotation %q", fontsAnnotation, value)
 }
 
 func configureAudio(spec *specs.Spec, dataDir string) error {

@@ -31,7 +31,7 @@ flowchart TB
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
 | `RoleFactoryRegistry` | 进程级懒初始化单例 `RoleFactoryRegistry.shared`（零 Hilt 依赖）：经双路 `ApkServiceLoader` 读取 SPI，维护 `RoleKey → RoleFactory` 映射并在热路径按内存 `splitSourceDirs` 指纹检查、缓存未命中或 `keys()` 枚举时按 `PackageManager` 实时刷新 |
 | `DevToolsProvider` | `devtools/kotlin` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
-| `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，按逻辑镜像名打开 APK 内 Seekable Zstd（`<name>.zst`），以单 FD AppFuse 按需解压 / APK（含 Split）指纹持久化解压缓存向 Sentry 共享只读 `core.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 且 `splitSourceDirs` 变化时自动刷新 `assetContext` 重试，与 `framework/process` 完全解耦 |
+| `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，按逻辑镜像名直接打开 APK 内无压缩 `ZIP_STORED` EROFS 切片，经 `ProxyAssetFds`（单 FD AppFuse `Os.pread` 代理优先 + 跨进程安全 APK/Split 指纹持久化缓存回退）向 Sentry 共享只读 `core.erofs`、`fonts.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 且 `splitSourceDirs` 变化时自动刷新 `assetContext` 重试，与 `framework/process` 完全解耦 |
 
 ### 前台服务通知与插件化动态 FGS 租约
 

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
@@ -105,6 +106,13 @@ func (r *Runtime) validateCheckpointLocked() error {
 	}
 	if err := r.devices.validateCheckpoint(r.Spec); err != nil {
 		return err
+	}
+	fontsOn, err := fontsEnabled(r.Spec)
+	if err != nil {
+		return err
+	}
+	if r.fontsEverMounted || fontsOn {
+		return fmt.Errorf("boot: 开启宿主机字体共享的容器不支持 checkpoint")
 	}
 	if _, ok := r.Kernel.RootNetworkNamespace().Stack().(*netstack.Stack); !ok {
 		return fmt.Errorf("boot: host 网络模式不支持 checkpoint")
@@ -236,7 +244,13 @@ func (i *Image) Close() error { return i.reader.Close() }
 //
 // Restore owns memory. A failure after loading begins leaves a partially
 // restored kernel that is not released; as for New, the hosting process exits.
-func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, image *Image, stdio [3]int) (result *Runtime, resultErr error) {
+func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, image *Image, stdio [3]int) (*Runtime, error) {
+	return RestoreWithOptions(plat, spec, memory, resources, dataDir, sources, image, stdio, RuntimeOptions{})
+}
+
+// RestoreWithOptions is like Restore with optional host runtime configuration
+// such as HostFontImages for post-restore font-enabled subcontainers.
+func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, image *Image, stdio [3]int, runtimeOpts RuntimeOptions) (result *Runtime, resultErr error) {
 	loading := false
 	defer func() {
 		if resultErr != nil && !loading && memory != nil {
@@ -261,6 +275,10 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		return nil, fmt.Errorf("boot: host 网络模式不支持 restore")
 	}
 	if err := validateRestoreDevices(spec, opts); err != nil {
+		return nil, err
+	}
+	hostFontImages, err := validateHostFontImages(runtimeOpts.HostFontImages)
+	if err != nil {
 		return nil, err
 	}
 	if err := initProcessGlobals(); err != nil {
@@ -353,13 +371,16 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		devices:        kernelDeviceSet{tpm: vtpmDev},
-		resources:      resources,
-		dataDir:        dataDir,
-		erofsMounts:    featureMounts,
-		coreSubmounts:  coreSubmounts,
-		restoredImages: resourceImages,
-		decorfs:        decorfsType, sources: sources,
+		devices:            kernelDeviceSet{tpm: vtpmDev},
+		resources:          resources,
+		dataDir:            dataDir,
+		erofsMounts:        featureMounts,
+		coreSubmounts:      coreSubmounts,
+		restoredImages:     resourceImages,
+		hostFontImages:     hostFontImages,
+		hostSystemFonts:    slices.Clone(runtimeOpts.HostSystemFonts),
+		hostSystemFontsSet: runtimeOpts.HostSystemFontsSet,
+		decorfs:            decorfsType, sources: sources,
 		staged: true, restored: true,
 		gateway: opts.network.gateway,
 	}

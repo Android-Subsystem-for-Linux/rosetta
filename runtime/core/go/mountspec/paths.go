@@ -36,6 +36,14 @@ const (
 	XDGRuntimeMount = RunMountPath + "/xdg"
 	// GlibcLibraryPath holds the private AArch64 glibc and dynamic loader for xta64.
 	GlibcLibraryPath = OptMountPath + "/glibc/lib"
+	// FontsMountPath holds read-only shared host/system fonts and generated fontconfig.
+	FontsMountPath = OptMountPath + "/fonts"
+	// FontsSystemMountPath is the hostfonts VFS mount exposing Android system fonts.
+	FontsSystemMountPath = FontsMountPath + "/system"
+	// FontsHostMountPath holds read-only EROFS mounts for app-bundled host font images.
+	FontsHostMountPath = FontsMountPath + "/host"
+	// FontsConfigPath is the dynamically generated fontconfig configuration file.
+	FontsConfigPath = FontsMountPath + "/fonts.conf"
 )
 
 // FeatureImageName returns the APK asset name for an optional feature EROFS

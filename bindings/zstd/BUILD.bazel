@@ -102,9 +102,7 @@ cargo_build_script(
 )
 
 _LIB_SRCS = [
-    "src/frame.rs",
     "src/lib.rs",
-    "src/seekable.rs",
     "src/stream.rs",
 ]
 
