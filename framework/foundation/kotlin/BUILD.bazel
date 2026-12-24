@@ -119,8 +119,8 @@ java_test(
 )
 
 java_test(
-    name = "compressed_native_bundle_test",
-    test_class = "com.github.asl.foundation.io.CompressedNativeBundleTest",
+    name = "zstd_bundles_test",
+    test_class = "com.github.asl.foundation.io.ZstdBundlesTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

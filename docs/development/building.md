@@ -183,7 +183,7 @@ flowchart TB
 | **`split_bluetooth`**（虚拟蓝牙） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
 | **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
-| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 0 | 全部 11 个已审计 16 KB ARM64 `.so`（`libonnxruntime_providers_qnn.so` 2.9.0、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `Stub` 2.53.0）及 7 个 Hexagon Skel 合并固实压缩为 47.50 MiB `assets/inference/qnn/qnn.tar.zst`（运行期经 `CompressedNativeBundle` + `SoLoader 0.13.0` 原子 `0o400` 只读落盘加载） |
+| **`split_inference_qnn`**（高通 QNN HTP 厂商包，仅 Split/AAB，不进单体包） | 0 | 全部 11 个已审计 16 KB ARM64 `.so`（`libonnxruntime_providers_qnn.so` 2.9.0、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `Stub` 2.53.0）及 7 个 Hexagon Skel 合并固实压缩为 47.50 MiB `assets/inference/qnn/qnn.tar.zst`（通过 `ZstdBundle` SPI 在启动期原子 `0o400` 只读落盘，运行期经独立 `NativeLibraryLoader` / `SoLoader 0.13.0` 直接加载） |
 | **`split_inference_neuropilot`**（联发科 NeuroPilot 厂商包，仅 Split/AAB，不进单体包） | 2 | `libonnxruntime_providers_neuropilot.so` 与 `libneuron_op_capability.so`（官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so`） |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 

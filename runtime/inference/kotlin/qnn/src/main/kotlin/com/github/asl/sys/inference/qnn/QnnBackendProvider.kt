@@ -3,87 +3,70 @@ package com.github.asl.sys.inference.qnn
 import android.content.Context
 import android.system.Os
 import android.util.Log
-import com.github.asl.foundation.io.CompressedNativeBundle
+import com.github.asl.foundation.io.NativeLibraryLoader
+import com.github.asl.foundation.io.ZstdBundles
 import com.github.asl.foundation.os.DeviceSocInfo
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
 import com.github.asl.sys.inference.backend.PreparedBackend
 import com.github.asl.sys.inference.backend.VendorBackendSupport
 import com.google.auto.service.AutoService
-import java.io.IOException
+import java.io.File
 
 /**
  * Qualcomm QNN HTP inference backend SPI implementation shipped inside optional
  * `split_inference_qnn` (excluded from the GPL-3.0 monolithic APK).
  *
- * Mounts all 18 QNN runtime, ORT EP, Stub, and Hexagon Skel libraries from the solid `qnn.tar.zst`
- * archive via [CompressedNativeBundle] into `<noBackupFilesDir>/native-bundles/qnn/<version>/`,
- * sets `ADSP_LIBRARY_PATH`, preloads the core QNN libraries through `SoLoader`, and delegates HTP
- * hardware probing and Stub/Skel selection directly to `libQnnHtp.so` via FastRPC.
+ * Consumes the pre-extracted [QnnZstdBundle] directory prepared at startup, sets
+ * `ADSP_LIBRARY_PATH`, loads the core QNN libraries through [NativeLibraryLoader], and delegates
+ * HTP hardware probing and Stub/Skel selection directly to `libQnnHtp.so` via FastRPC.
  */
 @AutoService(InferenceBackendProvider::class)
 class QnnBackendProvider : InferenceBackendProvider {
-    override val id: String = BACKEND_ID
+    override val id: String = QnnZstdBundle.ID
     override val priority: Int = BACKEND_PRIORITY
 
     override fun prepare(context: Context): PreparedBackend? {
-        if (!VendorBackendSupport.tryLoadSystemLibrary(CDSPRPC_LIB, TAG)) {
+        if (!VendorBackendSupport.tryLoadSystemLibrary(QnnZstdBundle.CDSPRPC_LIB, TAG)) {
             return null
         }
 
-        val mounted = try {
-            CompressedNativeBundle.mount(
-                assets = context.assets,
-                bundleId = BACKEND_ID,
-                version = BUNDLE_VERSION,
-                assetPath = BUNDLE_ASSET_PATH,
-                requiredFiles = ALL_BUNDLE_FILES,
-                maxWindowLog = BUNDLE_WINDOW_LOG,
-            )
-        } catch (err: IOException) {
-            Log.w(TAG, "Failed to mount QNN native bundle $BUNDLE_ASSET_PATH", err)
+        val bundleDir = ZstdBundles.readyDir(QnnZstdBundle.ID) ?: run {
+            Log.w(TAG, "QNN ZstdBundle '${QnnZstdBundle.ID}' is not ready on disk")
             return null
         }
 
-        val bundleDir = mounted.directory.absolutePath
-        val adspPath = buildAdspLibraryPath(
-            skelDir = bundleDir,
-            existing = Os.getenv(ADSP_LIBRARY_PATH_ENV),
+        val bundlePath = bundleDir.absolutePath
+        Os.setenv(
+            ADSP_LIBRARY_PATH_ENV,
+            buildAdspLibraryPath(bundlePath, Os.getenv(ADSP_LIBRARY_PATH_ENV)),
+            true,
         )
-        Os.setenv(ADSP_LIBRARY_PATH_ENV, adspPath, true)
 
         try {
-            mounted.loadLibraries(PRELOAD_LIBS)
+            NativeLibraryLoader.load("QnnSystem", "QnnHtpPrepare", "QnnHtp")
         } catch (err: UnsatisfiedLinkError) {
-            Log.w(TAG, "Failed to preload QNN core libraries from $bundleDir", err)
+            Log.w(TAG, "Failed to load QNN core libraries from $bundlePath", err)
             return null
         }
 
-        val providerPath: String
-        val htpPath: String
-        try {
-            providerPath = mounted.file(ORT_QNN_PROVIDER_FILE).absolutePath
-            htpPath = mounted.file(QNN_HTP_FILE).absolutePath
-        } catch (err: IOException) {
-            Log.w(TAG, "QNN bundle missing entry library in $bundleDir", err)
-            return null
-        }
-
+        val providerPath = File(bundleDir, QnnZstdBundle.ORT_QNN_PROVIDER_FILE).absolutePath
+        val htpPath = File(bundleDir, QnnZstdBundle.QNN_HTP_FILE).absolutePath
         val socModel = DeviceSocInfo.socModel()
         val cacheDir = VendorBackendSupport.epContextCacheDir(
             context = context,
-            vendorId = BACKEND_ID,
-            sdkVersion = BUNDLE_VERSION,
+            vendorId = QnnZstdBundle.ID,
+            sdkVersion = QnnZstdBundle.VERSION,
             socModel = socModel,
         )
         if (Log.isLoggable(TAG, Log.INFO)) {
             Log.i(
                 TAG,
-                "Prepared QNN HTP backend (soc=$socModel, bundleDir=$bundleDir, " +
+                "Prepared QNN HTP backend (soc=$socModel, bundleDir=$bundlePath, " +
                     "epContextCache=${cacheDir.absolutePath})",
             )
         }
         return PreparedBackend(
-            id = BACKEND_ID,
+            id = QnnZstdBundle.ID,
             epName = ORT_EP_NAME,
             libraryPath = providerPath,
             priority = BACKEND_PRIORITY,
@@ -98,38 +81,10 @@ class QnnBackendProvider : InferenceBackendProvider {
     }
 
     internal companion object {
-        const val TAG = "AslInferenceQnn"
-        const val BACKEND_ID = "qnn"
+        const val TAG = QnnZstdBundle.TAG
         const val BACKEND_PRIORITY = 100
         const val ORT_EP_NAME = "QNNExecutionProvider"
-        const val BUNDLE_VERSION = "2.53.0-ort2.9.0"
-        const val CDSPRPC_LIB = "cdsprpc"
-        const val ORT_QNN_PROVIDER_FILE = "libonnxruntime_providers_qnn.so"
-        const val QNN_HTP_FILE = "libQnnHtp.so"
-        const val BUNDLE_ASSET_PATH = "inference/qnn/qnn.tar.zst"
-        const val BUNDLE_WINDOW_LOG = 25
         const val ADSP_LIBRARY_PATH_ENV = "ADSP_LIBRARY_PATH"
-        val PRELOAD_LIBS = listOf("QnnSystem", "QnnHtpPrepare", "QnnHtp")
-        val ALL_BUNDLE_FILES: List<String> = listOf(
-            ORT_QNN_PROVIDER_FILE,
-            QNN_HTP_FILE,
-            "libQnnHtpPrepare.so",
-            "libQnnSystem.so",
-            "libQnnHtpV68Stub.so",
-            "libQnnHtpV69Stub.so",
-            "libQnnHtpV73Stub.so",
-            "libQnnHtpV75Stub.so",
-            "libQnnHtpV79Stub.so",
-            "libQnnHtpV81Stub.so",
-            "libQnnHtpV85Stub.so",
-            "libQnnHtpV68Skel.so",
-            "libQnnHtpV69Skel.so",
-            "libQnnHtpV73Skel.so",
-            "libQnnHtpV75Skel.so",
-            "libQnnHtpV79Skel.so",
-            "libQnnHtpV81Skel.so",
-            "libQnnHtpV85Skel.so",
-        )
         private val DEFAULT_VENDOR_ADSP_DIRS = listOf(
             "/vendor/lib/rfsa/adsp",
             "/vendor/dsp/cdsp",

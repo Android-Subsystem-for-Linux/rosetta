@@ -7,7 +7,7 @@ import org.junit.Test
 class QnnBackendProviderTest {
     @Test
     fun buildAdspLibraryPathPrependsSkelDirWithoutDuplicates() {
-        val dir = "/data/user/0/com.github.asl.rosetta/no_backup/native-bundles/qnn/2.53.0-ort2.9.0"
+        val dir = "/data/user/0/com.github.asl.rosetta/no_backup/zstd-bundles/qnn/2.53.0-ort2.9.0"
         val built = QnnBackendProvider.buildAdspLibraryPath(
             skelDir = dir,
             existing = "/vendor/lib/rfsa/adsp;/custom/dsp",
@@ -22,10 +22,10 @@ class QnnBackendProviderTest {
 
     @Test
     fun bundleManifestCoversAllEighteenQnnLibrariesAndCombinedVersion() {
-        assertEquals("2.53.0-ort2.9.0", QnnBackendProvider.BUNDLE_VERSION)
-        assertEquals(18, QnnBackendProvider.ALL_BUNDLE_FILES.size)
-        assertEquals(18, QnnBackendProvider.ALL_BUNDLE_FILES.toSet().size)
-        assertTrue(QnnBackendProvider.ORT_QNN_PROVIDER_FILE in QnnBackendProvider.ALL_BUNDLE_FILES)
-        assertTrue(QnnBackendProvider.QNN_HTP_FILE in QnnBackendProvider.ALL_BUNDLE_FILES)
+        assertEquals("2.53.0-ort2.9.0", QnnZstdBundle.VERSION)
+        assertEquals(18, QnnZstdBundle.FILES.size)
+        assertEquals(18, QnnZstdBundle.FILES.toSet().size)
+        assertTrue(QnnZstdBundle.ORT_QNN_PROVIDER_FILE in QnnZstdBundle.FILES)
+        assertTrue(QnnZstdBundle.QNN_HTP_FILE in QnnZstdBundle.FILES)
     }
 }

@@ -3,6 +3,7 @@ package com.github.asl.rosetta.dashboard
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import com.github.asl.process.ZstdBundleStartupTasks
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchState
@@ -113,6 +114,9 @@ object DashboardStartupTasks {
     suspend fun loadDashboard(
         @Task(TASK_ARCANE_SIGN_IN) session: ArcaneBootstrap.Session,
         @Task(TASK_DASHBOARD_BROWSER) browser: DashboardBrowser,
+        @Suppress("UnusedParameter")
+        @Task(ZstdBundleStartupTasks.TASK_EXTRACT)
+        zstdBundles: Unit,
         host: DashboardHost,
         launchState: DashboardLaunchState,
     ): DashboardBridge = withContext(Dispatchers.Main.immediate) {

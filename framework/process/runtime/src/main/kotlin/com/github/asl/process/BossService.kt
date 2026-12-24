@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.foundation.io.ZstdBundles
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
@@ -30,7 +31,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -60,7 +63,16 @@ class BossService : LifecycleService() {
         startJob = scope.launch {
             try {
                 priorShutdown?.join()
-                val opened = startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
+                val opened = coroutineScope {
+                    val dbDeferred = async {
+                        startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
+                    }
+                    val bundlesDeferred = async {
+                        startupEngine.awaitTask<Unit>(ZstdBundleStartupTasks.TASK_EXTRACT)
+                    }
+                    bundlesDeferred.await()
+                    dbDeferred.await()
+                }
                 openedDatabase = opened
                 val roles = RoleFactoryRegistry.shared
                 employees = EmployeeManager(
@@ -189,8 +201,11 @@ class BossService : LifecycleService() {
     private val rootBinder: IBinder by lazy {
         BossBinder.asBinder(
             object : Boss {
-                override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
-                    tree.await().spawn(request, null)
+                override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee {
+                    val activeTree = tree.await()
+                    ZstdBundles.syncIfSplitsChanged()
+                    return activeTree.spawn(request, null)
+                }
 
                 override suspend fun find(name: String): NamedEmployee? = tree.await().find(name)
 

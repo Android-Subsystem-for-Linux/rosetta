@@ -197,6 +197,7 @@ FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
+            "assets/asl-services/inference_qnn/com.github.asl.foundation.io.ZstdBundle",
             "assets/asl-services/inference_qnn/com.github.asl.sys.inference.backend.InferenceBackendProvider",
             "assets/inference/qnn/qnn.tar.zst",
             "assets/licenses/inference/qnn/LICENSE.pdf",

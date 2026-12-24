@@ -12,6 +12,7 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 import java.util.zip.ZipFile
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -19,9 +20,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class CompressedNativeBundleAndroidTest {
+class NativeLibraryLoaderAndroidTest {
     @Test
-    fun mergedManifestEnablesSoLoaderAndMountedReadOnlyLibraryLoadsViaDirectorySoSource() {
+    fun decoupledBundleExtractionAndNativeLibraryLoaderWorkEndToEnd() = runBlocking {
         val app = AppGlobals.application
         val appInfo = app.packageManager.getApplicationInfo(
             app.packageName,
@@ -34,26 +35,29 @@ class CompressedNativeBundleAndroidTest {
 
         val tempRoot = Files.createTempDirectory(
             app.noBackupFilesDir.toPath(),
-            "compressed-bundle-android-test-",
+            "zstd-bundle-android-test-",
         ).toFile()
+        val bundle = object : ZstdBundle {
+            override val id: String = "android-test-zstd"
+            override val version: String = "1.0"
+            override val assetPath: String = "synthetic"
+            override val requiredFiles: Collection<String> = listOf(TEST_LIB_FILE)
+        }
         try {
-            val mounted = CompressedNativeBundle.mount(
-                rootDir = tempRoot,
-                bundleId = "android-test-zstd",
-                version = "1.0",
-                requiredFiles = listOf(TEST_LIB_FILE),
-            ) { destDir ->
+            ZstdBundles.extractAll(tempRoot, listOf(bundle)) { _, destDir ->
                 val target = File(destDir, TEST_LIB_FILE)
                 copyEntryFromInstalledApks(appInfo, "lib/arm64-v8a/$TEST_LIB_FILE", target)
                 Os.chmod(target.absolutePath, OsConstants.S_IRUSR)
             }
-            val libFile = mounted.file(TEST_LIB_FILE)
+            val bundleDir = requireNotNull(ZstdBundles.readyDir(tempRoot, bundle))
+            val libFile = File(bundleDir, TEST_LIB_FILE)
             assertEquals(
                 setOf(PosixFilePermission.OWNER_READ),
                 Files.getPosixFilePermissions(libFile.toPath()),
             )
 
-            mounted.loadLibrary(TEST_LIB_SHORT_NAME)
+            NativeLibraryLoader.mountDirectories(listOf(bundleDir))
+            NativeLibraryLoader.load(TEST_LIB_SHORT_NAME)
             val resolved = SoLoader.unpackLibraryAndDependencies(TEST_LIB_SHORT_NAME)
             assertEquals(libFile.canonicalFile, resolved.canonicalFile)
             assertFalse(
