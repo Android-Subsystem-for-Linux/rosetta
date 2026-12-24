@@ -3,6 +3,10 @@ package com.github.asl.rosetta
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.ParcelFileDescriptor
+import com.github.asl.container.ExecSessionControl
+import com.github.asl.container.ExecSessionListener
+import com.github.asl.container.SentryControl
+import com.github.asl.container.SentryListener
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
@@ -12,10 +16,6 @@ import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
-import com.github.asl.sys.core.ExecSessionControl
-import com.github.asl.sys.core.ExecSessionListener
-import com.github.asl.sys.core.SentryControl
-import com.github.asl.sys.core.SentryListener
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration

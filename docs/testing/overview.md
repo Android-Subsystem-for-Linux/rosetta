@@ -34,7 +34,7 @@ Jobs2 的两条 runsc 连接共用一个 Boss。验收期间保持 Rosetta 在�
 | 层次 | 入口 |
 |---|---|
 | 静态检查与宿主测试 | `bazel test --build_tests_only //...`，见[质量检查](../development/quality.md) |
-| QEMU user-mode ARM64 测试 | Linux x86_64 / BuildBuddy RBE 下随 `bazel test --build_tests_only //...` 自动执行（预编译静态 `qemu-aarch64`，零源码编译），覆盖 `//contracts/abi/go/hosted:hosted_qemu_test`、`//runtime/core/go/sentry/pkg/sentry/boot:boot_qemu_test` 与 `//runtime/core/rust:shim_qemu_test`（653 项进程内 ARM64 DBT 执行、SHC3 缓存与内存/文件单测） |
+| QEMU user-mode ARM64 测试 | Linux x86_64 / BuildBuddy RBE 下随 `bazel test --build_tests_only //...` 自动执行（预编译静态 `qemu-aarch64`，零源码编译），覆盖 `//contracts/abi/go/hosted:hosted_qemu_test`、`//runtime/sentry/go/pkg/sentry/boot:boot_qemu_test` 与 `//runtime/executor/rust:shim_qemu_test`（653 项进程内 ARM64 DBT 执行、SHC3 缓存与内存/文件单测） |
 | 设备测试入口 | `bazel run //tests/device -- COMMAND [flags]`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
 | Android 首页 | 安装同一签名的 App 和测试 APK 后运行 `bazel run --config=local //tests/device -- instrument --serial <序列号> com.github.asl.rosetta.DashboardLaunchTest`。通过网页桥打开未连接的显示页，验证返回后同一 Activity 重新附着原 WebView；另两个用例通过 `chrome://kill` 检验渲染进程退出后的路由恢复、再次失败时的错误卡和重试。 |
 | Rust 设备测试 | [tests/hosted](../../tests/hosted/README.md) |

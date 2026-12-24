@@ -1,0 +1,21 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+go_library(
+    name = "mountspec",
+    srcs = ["paths.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "mountspec_test",
+    srcs = ["paths_test.go"],
+    embed = [":mountspec"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":mountspec"],
+)

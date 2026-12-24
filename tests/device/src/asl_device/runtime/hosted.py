@@ -137,9 +137,9 @@ def prepare_hosted(
     emission: bool = False,
 ) -> HostedSession:
     peer_target = (
-        "//runtime/core/rust:hosted_peer_emission"
+        "//runtime/executor/rust:hosted_peer_emission"
         if emission
-        else "//runtime/core/rust:hosted_peer"
+        else "//runtime/executor/rust:hosted_peer"
     )
     peer = bazel_build_single(ctx, "android_release", peer_target)
     driver = bazel_build_single(ctx, "android_release", "//tests/hosted/hosted-tests:hosted_probe")

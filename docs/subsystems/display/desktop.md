@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形架构](architecture.md) · [渲染栈](rendering.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/display/` · `guest/graphics/agent/` · `guest/graphics/assets/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/vinput/`
+> 对应代码：`runtime/display/` · `guest/graphics/agent/` · `guest/graphics/assets/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/vinput/`
 
 **容器内的未修改原生 Linux 桌面合成器（Phosh / `phoc`、Plasma Mobile / `kwin_wayland`、GNOME Shell / `mutter`、`sway`、`labwc` 等）直接通过标准 Linux 内核设备接口（`/dev/dri/card0` Atomic KMS、`/dev/input/event0..3`、`sysfs`、`udev` 与 `org.freedesktop.login1`）独占整块屏幕运行。** 宿主 `DisplayRole` 不运行 Wayland 合成器，而是通过 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件与原生 Android 输入法/剪贴板/防休眠桥接；整体呈现与同步机制见[显示与图形架构](architecture.md)。
 
@@ -30,7 +30,7 @@ flowchart TB
 
 ## 虚拟 DRM/KMS 与动态热插拔（`/dev/dri/card0`）
 
-Sentry `virtgpu`（`runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`）与宿主 `KmsServer`（`runtime/display/rust/server/src/kms/`）共同实现标准 Linux Atomic KMS 驱动（`virtio_gpu` 平台设备）：
+Sentry `virtgpu`（`runtime/sentry/go/pkg/sentry/extensions/virtgpu/`）与宿主 `KmsServer`（`runtime/display/rust/server/src/kms/`）共同实现标准 Linux Atomic KMS 驱动（`virtio_gpu` 平台设备）：
 
 | 能力面 | 实现细节 |
 | --- | --- |
@@ -43,7 +43,7 @@ Sentry `virtgpu`（`runtime/core/go/sentry/pkg/sentry/extensions/virtgpu/`）与
 
 ## 4 节点 `evdev` 输入与 `udev` 静态发现
 
-Sentry `vinput`（`runtime/core/go/sentry/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/rust/server/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 在 `translateEventTime` 中将宿主单调事件时间戳按宿主当前时刻与客体内核 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 精确平移（限定最大滞后 100 ms 并对每个打开句柄保单调），确保客体 `libinput` 定时器零时钟漂移告警：
+Sentry `vinput`（`runtime/sentry/go/pkg/sentry/extensions/vinput/`）与宿主 `InputHub`（`runtime/display/rust/server/src/kms/input.rs`）暴露 4 个标准 `libinput` 设备，配合真实 `/sys/class/input/event0..3`、`SYSFS_MAGIC` 能力位掩码与只读 `/run/udev/{control,data/c13:64..67}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽）；`vinput` 在 `translateEventTime` 中将宿主单调事件时间戳按宿主当前时刻与客体内核 `CLOCK_MONOTONIC` / `CLOCK_REALTIME` 精确平移（限定最大滞后 100 ms 并对每个打开句柄保单调），确保客体 `libinput` 定时器零时钟漂移告警：
 
 | 节点 | 设备名 | 类型与坐标契约 |
 | --- | --- | --- |

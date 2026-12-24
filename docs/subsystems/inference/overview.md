@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [总体架构](../../architecture/overview.md) · [应用数据目录](../../architecture/storage-layout.md) · [安全模型](../../architecture/security.md) · [运行指南](../../guide/running.md)
 
-> 对应代码：`runtime/inference/` · `guest/inference/` · `bindings/onnxruntime/` · `bindings/qnn/` · `bindings/neuropilot/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/internal/hostdev/shm_exporter.go` · `runtime/core/go/sentry/pkg/sentry/boot/inference.go` · `tests/inference/`
+> 对应代码：`runtime/inference/` · `guest/inference/` · `bindings/onnxruntime/` · `bindings/qnn/` · `bindings/neuropilot/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/shm_exporter.go` · `runtime/sentry/go/pkg/sentry/boot/inference.go` · `tests/inference/`
 
 **ASL 为开启 `dev.asl.inference=true` 的容器提供基于标准 KServe v2（NVIDIA Triton）gRPC 协议的宿主原生加速推理服务：容器内无需安装自定义驱动或定制运行时，直接使用原版 `tritonclient[grpc]` 连接 `/mnt/asl/run/inference/grpc.sock`，即可通过宿主 `InferenceRole`（ONNX Runtime 1.32.0 + NNAPI / CPU XNNPACK 及独立厂商 NPU SPI 分包如 `split_inference_qnn`、`split_inference_neuropilot`）执行推理，并借助通用 `dev.asl.Shm1` P2P D-Bus 通道实现基于容器原生 `tmpfs` `/dev/shm` 的零拷贝张量传输。**
 
@@ -94,6 +94,6 @@ flowchart LR
 
 ## 验证入口
 
-- 宿主 Rust / Go / Kotlin 单测与门禁：`//bindings/{zstd,qnn,neuropilot}/...`、`//framework/foundation/...`、`//runtime/inference/...`、`//runtime/core/go/sentry/pkg/sentry/boot:boot_qemu_test`、`//tests/inference:rootfs_import_smoke_test`、`//app:rosetta_{debug,release}_split_inference_{qnn,neuropilot}_audit_test` 与 `//app:rosetta_{debug,release}_{,aab_}audit_test`。
+- 宿主 Rust / Go / Kotlin 单测与门禁：`//bindings/{zstd,qnn,neuropilot}/...`、`//framework/foundation/...`、`//runtime/inference/...`、`//runtime/sentry/go/pkg/sentry/boot:boot_qemu_test`、`//tests/inference:rootfs_import_smoke_test`、`//app:rosetta_{debug,release}_split_inference_{qnn,neuropilot}_audit_test` 与 `//app:rosetta_{debug,release}_{,aab_}audit_test`。
 - 真机端到端套件：`bazel run --config=rbe_run //tests/device -- install --serial <SERIAL> --splits --features=inference,inference_qnn,inference_neuropilot,devtools` 后运行 `bazel run --config=rbe_run //tests/device -- inference --serial <SERIAL>`（自动构建含原版 `tritonclient[grpc]` 与 MobileNetV2 FP32/INT8 的 ARM64 rootfs，验证 `raw`、`/dev/shm` 先注册后写/先写后注册、`ModelStreamInfer` 双向流式与单帧错误恢复、安全逃逸与 `ftruncate(0)`、双容器并发隔离、`stop/start/rm` 持久化与清理、子容器拒绝、原生 `/dev/shm` `multiprocessing` 及反复加载卸载 FD/PSS 稳定性；加 `--expect-missing-split` 可验证缺包时的 `FeatureNotInstalledException`）。
 - **已测硬件说明**：已在高通 SM4375（骁龙 4 Gen 1，`holi` 平台 Hexagon v66 cDSP，**无 HTP v68+ / NeuroPilot 硬件**，Android 14）上验证 `split_inference` + `split_inference_qnn` + `split_inference_neuropilot` 联合安装、`ApkServiceLoader` 双厂商 SPI 发现、`NeuroPilotBackendProvider` 检出无 `libneuronusdk_adapter.mtk.so` 后平稳跳过、`QnnBackendProvider` 从分包 `lib/arm64-v8a/` 预加载核心库、经 `ZstdBundles.ensureReady` 按需将 7 个 Hexagon Skel 原子解包至 `no_backup/zstd-bundles/qnn/2.53.0/` 并注册 `QnnEpFactory`（`devices=["NPU:Qualcomm"]`）并在首次探针检出硬件不可用后干净回退到 `BACKEND_NNAPI` / `BACKEND_CPU` 且全部 E2E/压测/隔离用例通过；真实 `BACKEND_QNN` HTP 加速与 `BACKEND_NEUROPILOT` 加速及 EPContext 缓存基准分别待在骁龙 8 Gen 1+（HTP v68+）与联发科天玑真机上补测。

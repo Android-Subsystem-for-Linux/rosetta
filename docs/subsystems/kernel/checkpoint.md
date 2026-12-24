@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [CLI 命令](../devtools/overview.md#runsc-命令参考) · [内核装配](capabilities.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/core/go/sentry/pkg/sentry/boot/` · `runtime/core/kotlin/` · `runtime/tpm/`
+> 对应代码：`runtime/sentry/go/pkg/sentry/boot/` · `runtime/sentry/kotlin/` · `framework/container/kotlin/` · `runtime/tpm/`
 
 **`runsc checkpoint` 把运行中容器的整个 gVisor 内核保存成 Android 上的一个镜像文件；`runsc restore` 在新的 sentry 里装回这个内核，guest 进程从保存时的位置继续运行。** 机制是上游 gVisor 的 `Kernel.SaveTo` / `Kernel.LoadFrom`：任务、寄存器、内存页、VFS 与网络栈一起序列化。本项目补齐树外对象的保存代码，并在恢复时重建宿主资源：decorfs 的宿主 FD、执行端进程和 stdio。
 
@@ -94,10 +94,10 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 
 | 模块 | 职责 |
 |---|---|
-| `runtime/core/go/sentry/pkg/sentry/boot/checkpoint.go` | 暂停、抓取 vTPM 快照、写 statefile、提交后终止任务；读镜像头、`LoadFrom`、重新接入 binfmt 与 vTPM、找回 init |
-| `runtime/core/go/sentry/pkg/roles/sentry` | 镜像目录与原子落盘、逻辑容量的记录与承诺、恢复后沿 Start 的路径跟踪 init |
-| `runtime/core/go/sentry/pkg/sentry/fsimpl/decorfs/save_restore.go`、`restore_deleted.go` | 按上游 gofer directfs 的保存/恢复流程，经 decorfs 宿主后端重开文件；已删除但仍打开的文件独立重建 |
+| `runtime/sentry/go/pkg/sentry/boot/checkpoint.go` | 暂停、抓取 vTPM 快照、写 statefile、提交后终止任务；读镜像头、`LoadFrom`、重新接入 binfmt 与 vTPM、找回 init |
+| `runtime/sentry/go/pkg/roles/sentry` | 镜像目录与原子落盘、逻辑容量的记录与承诺、恢复后沿 Start 的路径跟踪 init |
+| `runtime/sentry/go/pkg/sentry/fsimpl/decorfs/save_restore.go`、`restore_deleted.go` | 按上游 gofer directfs 的保存/恢复流程，经 decorfs 宿主后端重开文件；已删除但仍打开的文件独立重建 |
 | `tools/stateify` | 把 gVisor 的 `go_stateify` 固定到分支基线，为树外包生成 `*_state_autogen.go` |
-| `runtime/core/kotlin` | `SentryControl` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
+| `framework/container/kotlin` / `runtime/sentry/kotlin` | `SentryControl` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
 
 保存代码不随源码提交，由 Bazel（`//tools/stateify`）在每次构建时按当前源码生成，新增或修改 `+stateify savable` 类型不需要手动步骤。

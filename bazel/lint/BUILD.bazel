@@ -107,9 +107,9 @@ _RUST_2024_TARGETS = [
     "//runtime/bluetooth/rust:rust_srcs",
     "//runtime/camera/rust:rust_srcs",
     "//runtime/codec/rust:rust_srcs",
-    "//runtime/core/rust:rust_srcs",
     "//runtime/display/rust/client:rust_srcs",
     "//runtime/display/rust/server:rust_srcs",
+    "//runtime/executor/rust:rust_srcs",
     "//runtime/inference/rust:rust_srcs",
     "//runtime/tpm/rust:rust_srcs",
     "//tests/graphics:rust_srcs",
@@ -149,7 +149,7 @@ py_test(
         for t in _RUST_2024_TARGETS
     ],
     data = _RUST_2024_TARGETS + [
-        "//runtime/core/rust:asm_srcs",
+        "//runtime/executor/rust:asm_srcs",
     ],
     main = "no_handwritten_c_ffi.py",
 )
@@ -169,9 +169,9 @@ _CPP_FORMAT_TARGETS = [
     "//guest/graphics/drm-uapi:cpp_srcs",
     "//guest/graphics/egl:cpp_srcs",
     "//guest/xta64:cpp_srcs",
-    "//runtime/core/go/sentry/pkg/hosted/host:cpp_srcs",
-    "//runtime/core/rust:cpp_srcs",
     "//runtime/display/rust/server:cpp_srcs",
+    "//runtime/executor/rust:cpp_srcs",
+    "//runtime/sentry/go/pkg/hosted/host:cpp_srcs",
     "//tests/bench/gpu:cpp_srcs",
     "//tests/graphics:cpp_srcs",
     "//tests/ntsync:cpp_srcs",

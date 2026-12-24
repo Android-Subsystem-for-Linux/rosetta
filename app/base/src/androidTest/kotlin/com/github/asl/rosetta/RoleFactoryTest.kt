@@ -59,8 +59,8 @@ class RoleFactoryTest {
         val after = File("/proc/self/maps").readText()
         for (name in listOf(
             "libasl.engine.so",
-            "libasl.core.sentry.so",
-            "libasl.core.shim.so",
+            "libasl.sentry.so",
+            "libasl.executor.so",
             "libasl.audio.so",
             "libasl.bluetooth.so",
             "libasl.camera.so",

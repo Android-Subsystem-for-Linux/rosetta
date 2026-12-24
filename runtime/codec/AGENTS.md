@@ -4,8 +4,8 @@
 
 ## 模块边界
 
-- `runtime/codec/rust`（crate `asl-codec`，产出 `libasl.codec.so`）复用 `//framework/dbus`、`//contracts/dbus`、`//framework/media:asl_media`、`//framework/ndk:asl_ndk_compat` 与 `//bindings/libyuv:asl_libyuv`，**不依赖** `//runtime/display`、`//runtime/core` 或 `//app`。
-- `runtime/codec/kotlin`（包 `com.github.asl.sys.codec`，UniFFI 绑定包 `com.github.asl.sys.codec.bindings`，归属可选 `split_codec` Split APK，同包打包 `libasl.codec.so` 与 `assets/features/codec.erofs`）仅依赖 `//runtime/core/kotlin:driver_api` 与 `framework/`，以 `@AutoService(RoleFactory::class)` 注册按需共享顶层单例角色 `RoleKey("codec")`（`RoleLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds)`，`retainSelf = true`），以 `@AutoService(ContainerDriver::class)` 注册 `CodecDriver`（显式 `dev.asl.codec=true` 强制需要 `split_codec`，`dev.asl.display=true` 缺省按 `AUTO` 语义在缺装 `split_codec` 时静默跳过），监听 `<dataDir>/run/codec/video`（P2P D-Bus `dev.asl.Codec1`），零活跃连接与编解码实例时通过 `environment.notifyIdleStateChanged()` 触发 60 秒空闲回收。
+- `runtime/codec/rust`（crate `asl-codec`，产出 `libasl.codec.so`）复用 `//framework/dbus`、`//contracts/dbus`、`//framework/media:asl_media`、`//framework/ndk:asl_ndk_compat` 与 `//bindings/libyuv:asl_libyuv`，**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`。
+- `runtime/codec/kotlin`（包 `com.github.asl.sys.codec`，UniFFI 绑定包 `com.github.asl.sys.codec.bindings`，归属可选 `split_codec` Split APK，同包打包 `libasl.codec.so` 与 `assets/features/codec.erofs`）仅依赖 `//framework/container/kotlin:driver` 与 `framework/`，以 `@AutoService(RoleFactory::class)` 注册按需共享顶层单例角色 `RoleKey("codec")`（`RoleLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds)`，`retainSelf = true`），以 `@AutoService(ContainerDriver::class)` 注册 `CodecDriver`（显式 `dev.asl.codec=true` 强制需要 `split_codec`，`dev.asl.display=true` 缺省按 `AUTO` 语义在缺装 `split_codec` 时静默跳过），监听 `<dataDir>/run/codec/video`（P2P D-Bus `dev.asl.Codec1`），零活跃连接与编解码实例时通过 `environment.notifyIdleStateChanged()` 触发 60 秒空闲回收。
 - 统一承接 Sentry `/dev/video32`（硬解）与 `/dev/video33`（硬编）请求，进程内共享 `LocalFrameStore`（句柄区间 `0xC000_0000..=0xFFFF_FFFF`），并经 `asl_media::ahb_pool` 的 `AhbPoolSender` / `AhbPoolReceiver` 支持零拷贝跨进程 AHB 租约。
 
 ## 关键不变量

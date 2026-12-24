@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列与-arcane-补丁) · [Employee 进程树](../process/architecture.md#进程树) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/engine/` · `framework/netstack/` · `framework/decorfs/` · `runtime/core/go/mountspec/`
+> 对应代码：`runtime/engine/` · `framework/netstack/` · `framework/decorfs/` · `framework/container/go/mountspec/`
 
 **`engine` 是常驻的顶层 Employee 角色，在独立进程内运行移植的 dockerd（Docker 29.10）与 embedded containerd。Docker API、CLI 与 compose 看到的是原版 dockerd，而每个 containerd task 都是 `engine` 派生出的一个 Sentry 子进程。** 宿主不能执行 `mount`/`chown` 或起 shim 进程，这些环节由 `engine` 注册的 containerd 插件与 [moby 分支](../../development/forks.md#3rdpartymoby)补丁替代。
 
@@ -33,7 +33,7 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | 独立可选域 `runtime/engine/`：Go 模块 `runtime/engine/go` 独立绑定为 `libasl.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}`、`framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `runtime/core/go/mountspec`；Kotlin `runtime/engine/kotlin`（包 `com.github.asl.sys.engine`）声明 `EngineRole`（`RoleLaunchPolicy.Persistent(EmptyArgument)`，key 为 `engine`），消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约，`:boss` 不加载 Go |
+| 模块位置 | 独立可选域 `runtime/engine/`：Go 模块 `runtime/engine/go` 独立绑定为 `libasl.engine.so`（零 gVisor 内核/`libbinder_ndk`/`libc++_shared.so` 依赖），消费 `framework/{decorfs,netstack}`、`framework/foundation/go/{logcat,proctitle}`（经 `init_deps` 注入 `//framework/foundation/go/logcat/stdioinit`）与 `framework/container/go/mountspec`；Kotlin `runtime/engine/kotlin`（包 `com.github.asl.sys.engine`）拆出纯薄 `:api`（`EngineControl`）供 `app/base` 并行编译，主目标声明 `EngineRole`（`RoleLaunchPolicy.Persistent(EmptyArgument)`，key 为 `engine`），消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//framework/container/kotlin:{driver,control}`，零 `runtime/*` 兄弟依赖，`:boss` 不加载 Go |
 | 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start`（Kotlin 顶层 `suspend fun start(...)`，`GobindModule` 首次调用时惰性 `GoRuntime.load("asl.engine", this)`，见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 注册进程级全局状态，同一进程不可二次启动；logrus 经 `framework/foundation/go/logcat` 写 logcat（标签 `dockerd`），进程显示名经 `framework/foundation/go/proctitle` 设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64` 与 `linux/amd64`（x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入 `dockerversion`（基于 moby `docker-v*` tag、短哈希与提交时间） |

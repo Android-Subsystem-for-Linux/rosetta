@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [Binder 协议](binder.md) · [原生绑定](native-bindings.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`contracts/aidl/executor/` · `contracts/abi/go/hosted/` · `runtime/core/go/sentry/pkg/hosted/` · `runtime/core/rust/`
+> 对应代码：`contracts/aidl/executor/` · `contracts/abi/go/hosted/` · `runtime/sentry/go/pkg/hosted/` · `runtime/executor/rust/`
 
 **Sentry 与 executor 位于不同 Android 进程，两者之间有两条分工明确的专用通道，而 guest syscall 与上下文切换热路径走 `platform/asl` 单一连续共享内存协议区与 futex：**
 
@@ -49,9 +49,9 @@ flowchart TB
 |---|---|
 | `contracts/proto/asl/hosted/executor.proto` | 唯一 PB schema（`ExecutorBootstrap`/`ExecutorReady`/`FilesUpdate`，Go 在输出树生成，Rust 由 `shim/build.rs` 生成到 `OUT_DIR`） |
 | `contracts/aidl/executor/aidl/com/github/asl/abi/executor/{IExecutor,ExecutorAttachResult}.aidl` | 唯一 NDK Binder 契约（`aidl --lang=ndk --min_sdk_version=29` 生成 C++ `Bp`/`Bn` 绑定） |
-| `contracts/abi/go/hosted/wire.go`、`runtime/core/go/sentry/pkg/sentry/platform/asl/address_space.go`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
-| `runtime/core/go/sentry/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName`/`setProcessPriority` |
-| `runtime/core/rust/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
+| `contracts/abi/go/hosted/wire.go`、`runtime/sentry/go/pkg/sentry/platform/asl/address_space.go`、`tools/hosted-abi/main.go` | 定义单一共享协议区布局、导出常量给 Rust、构造 `ExecutorBootstrap` 并在 `reclaimFiles()` 锁外驱动 procfs 压力采样 |
+| `runtime/sentry/go/pkg/hosted/host/{host.go,pressure_android_arm64.go,binder_android_arm64.go,binder_bridge_android_arm64.cc}` | 接管 `AIBinder*`、挂接死亡令牌表（`DeathState + eventfd`）、经 `lseek(0) + getdents64/read` 采样执行端 FD 压力，并直连发起 `attach`/`createThread`/`filesUpdated`/`setProcessName`/`setProcessPriority` |
+| `runtime/executor/rust/src/bootstrap.rs`、`src/runtime/hosted/{binder.rs,executor_binder.hpp,executor_binder.cc}` | 编译期核对 Go ABI 布局、经 `cxx.rs` 对接 `BnExecutor`、在 `attach` 时移交 `/proc/self/{fd,limits}` 并经 UniFFI 导出 `create_executor_binder` |
 
 ---
 

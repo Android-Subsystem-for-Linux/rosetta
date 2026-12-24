@@ -20,10 +20,10 @@ import com.github.asl.dashboard.proto.ProbeRegistryRequest
 import com.github.asl.dashboard.proto.ProbeRegistryResponse
 import com.github.asl.dashboard.proto.SchemeState
 import com.github.asl.dashboard.proto.ViewportUpdate
+import com.github.asl.foundation.split.FeatureNotInstalledException
 import com.github.asl.grpcjsb.GrpcJsbServer
 import com.github.asl.grpcjsb.SplitHandlerRegistry
 import com.github.asl.rosetta.arcane.ArcaneBootstrap
-import com.github.asl.sys.core.FeatureNotInstalledException
 import com.github.asl.sys.engine.EngineControl
 import com.google.protobuf.Empty
 import io.grpc.Status

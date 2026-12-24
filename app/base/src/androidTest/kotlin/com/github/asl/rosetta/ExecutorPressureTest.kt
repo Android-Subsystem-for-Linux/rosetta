@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.container.ExecSessionControl
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
@@ -15,7 +16,6 @@ import com.github.asl.process.EmployeeTree
 import com.github.asl.process.RoleFactoryRegistry
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
-import com.github.asl.sys.core.ExecSessionControl
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds

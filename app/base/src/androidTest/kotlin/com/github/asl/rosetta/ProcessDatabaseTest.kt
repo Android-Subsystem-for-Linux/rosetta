@@ -154,7 +154,7 @@ class ProcessDatabaseTest {
         )
         assertFalse(
             "Sentry Go runtime loaded into management/UI PID $pid",
-            maps.contains("libasl.core.sentry.so"),
+            maps.contains("libasl.sentry.so"),
         )
     }
 }

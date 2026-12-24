@@ -33,10 +33,9 @@ flowchart TB
 | 分类 | 角色 / 组件 | 物理分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
 | **控制面（`:boss`）** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、组件压力与插件化动态 FGS 租约；不认识容器、业务资产或通用服务发现 |
-| **控制面（`:boss`）** | `AssetFileProvider` | `base` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 经 `ProxyAssetFds`（AppFuse `Os.pread` 优先 + 跨进程安全缓存副本回退）按逻辑名直接代理 APK 内无压缩 `ZIP_STORED` EROFS 资产（`core.erofs`、`fonts.erofs` 与 `features/*.erofs`）并缓存单 FD 只读分发，支持 `splitSourceDirs` 刷新，与 `framework/process` 解耦 |
 | **调试入口（可选）** | `DevToolsProvider` | `split_devtools` | 驻留 `:boss`（复用 FGS 生命周期防冻结） | 宿主 CLI Fat APE（`assets/host/devtools`）下载、`/help` 与 `/attach` 认证 `DevToolsEdge` gRPC 会话入口，经公开 `Boss` Binder RPC 协作 |
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻，`retainSelf=true`） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥；为每个容器 task 派生 `sentry` 子进程，见[容器引擎](../subsystems/engine/overview.md) |
-| **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs`；经 `ContainerDriverRegistry` SPI 按需编排 7 类可选扩展 |
+| **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层，`retainSelf=true`） | 单容器（或共享网络沙箱）的 gVisor Kernel + 同进程 `decorfs` + 进程内 `ProxyAssetFds.Pool` EROFS 资产交付（不依赖 `:boss` 存活）；经 `ContainerDriverRegistry` SPI 按需编排 7 类可选扩展 |
 | **核心执行** | `executor` | `base` | `OnDemand`（`sentry` 子进程，`retainSelf=false`） | 承载一个 guest 地址空间的 `platform/asl` 执行端 `shim`；空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)留在所属 sentry 复用 |
 | **显示与媒体（可选）** | `display` | `split_display` | `OnDemand`（`sentry` 具名子进程 `display:<id>`，`retainSelf=true`） | 独占虚拟 DRM/KMS、`evdev` 输入、`AgentBridge`、多线程 Kumquat GPU、`ImportedAhbStore`、Tier 1/2 呈现与前台显示界面/客户端，见[显示架构](../subsystems/display/architecture.md) |
 | **显示与媒体（可选）** | `audio` | `split_audio` | `SharedSingleton`（零活跃可回收，`retainSelf=true`） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放（`asl_output`）与麦克风采集（`asl_input`），见[音频系统](../subsystems/media/audio.md) |
@@ -93,8 +92,8 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `content read /attach` 触发 `DevToolsProvider` 单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools CLI 概览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `framework/binder` `@BinderService` 声明 + KSP2 生成；`suspend fun` 走进程级单例 `BinderReplyRouter` 多路复用回包（O(1) `BinderProxy`）与双向取消；无 Broker 同 UID 端点发现由 `framework/binder/discovery`（`BinderDiscovery`）经动态广播与同步快照回传承载；大块数据走 `SharedReadableChannel`/`SharedWritableChannel` | [Binder RPC 与共享字节通道](../subsystems/ipc/binder.md) |
-| Kotlin ↔ Go | 双 Action `gobind`（`tools/gobind/{go,kotlin}` + Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0）与全 APK 唯一 `framework/gobind` 纯 Kotlin 运行时（`GoRuntime` 懒加载并委托 `AppGlobals.cleaner` 回收）；原生 `context.Context` ↔ `suspend` 双向协程与 `//gobind:record` 值类型；`engine`（`libasl.engine.so`）与 `sentry`（`libasl.core.sentry.so`）独立构建加载；跨语言集合结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
-| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **10 个**宿主 Rust 库：5 个零 Tokio/独立 Tokio 同步导出（`foundation/rust/jni`、`core/rust`、`display/rust/client`、`tpm/rust`、`inference/rust`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
+| Kotlin ↔ Go | 双 Action `gobind`（`tools/gobind/{go,kotlin}` + Protobuf IR + JNA Direct Mapping + KotlinPoet 2.5.0）与全 APK 唯一 `framework/gobind` 纯 Kotlin 运行时（`GoRuntime` 懒加载并委托 `AppGlobals.cleaner` 回收）；原生 `context.Context` ↔ `suspend` 双向协程与 `//gobind:record` 值类型；`engine`（`libasl.engine.so`）与 `sentry`（`libasl.sentry.so`）独立构建加载；跨语言集合结构用同源 Protobuf 批量传递 | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
+| Kotlin ↔ Rust | `UniFFI 0.33` 统一驱动全部 **10 个**宿主 Rust 库：5 个零 Tokio/独立 Tokio 同步导出（`foundation/rust/jni`、`executor/rust`、`display/rust/client`、`tpm/rust`、`inference/rust`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | [原生绑定边界](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | sentry ↔ executor | 引导（含移交 `/proc/self/{fd,limits}` 只读 FD 采样压力）、线程创建、映射 FD 交付、进程名与优先级正向降权统一走 `contracts/aidl/executor` 的单向 `IExecutor` NDK Binder（Go/cgo ↔ Rust/cxx）；共享现场、无锁票号队列与双页映射通道走 `contracts/abi/go/hosted` 协议区；中断与终止走内核信号 pipe | [Executor 通道与映射文件](../subsystems/ipc/executor-channel.md) |
 
 Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协议在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`），Go、JVM、Python（`devtools/python/cli`）、Rust 均由 Bazel 在输出树同源生成，见 [Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约)。
@@ -110,7 +109,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协�
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
 | Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定、级联回收与插件化动态 FGS 租约；生产 Kotlin 代码统一收口至 `QueuedWork` 与 `Dispatchers.IO`（Detekt `ForbiddenImport` 门禁） |
 | gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 协作，协议单源定义于 `contracts/abi/go/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
-| 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象（`OpenImageFD(name)`）拆分为无压缩 16 KiB EROFS 镜像（APK/Split 内以 `ZIP_STORED` 直存 `core.erofs`、`fonts.erofs` 与 `features/{display,codec,audio,inference}.erofs`，由 `AssetFileProvider` 经 `ProxyAssetFds` 交付偏移 0 共享 FD），在 `/mnt/asl/` `0555` `tmpfs` 骨架上经上游 `fsimpl/erofs` 按能力只读懒挂载，配合只读 `fsimpl/hostfonts` 共享 Android 系统与宿主字体后封口，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
+| 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象（`OpenImageFD(name)`）拆分为无压缩 16 KiB EROFS 镜像（APK/Split 内以 `ZIP_STORED` 直存 `core.erofs`、`fonts.erofs` 与 `features/{display,codec,audio,inference}.erofs`，由 `SentryRole` 进程内经 `ProxyAssetFds.Pool` 与 `ProxyAssetFds.openAssetSliceFd` 交付偏移 0 共享 FD），在 `/mnt/asl/` `0555` `tmpfs` 骨架上经上游 `fsimpl/erofs` 按能力只读懒挂载，配合只读 `fsimpl/hostfonts` 共享 Android 系统与宿主字体后封口，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全与隐私 | 所有 Employee 共用应用 UID，仅对执行线程安装轻量 seccomp；摄像头、麦克风与蓝牙按权限/FGS 租约门禁管理，静态密钥经 AndroidKeyStore 保护，见[安全模型](security.md) |
 | 升级 | 卸载重装、从空数据部署，不提供跨版本数据迁移与向后兼容层 |
 
@@ -119,7 +118,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协�
 | 维度 | 内部统一 `asl` / `ASL` | 对外旗舰 App 保留 `Rosetta` / `rosetta` |
 |---|---|---|
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
-| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation.jni,core.sentry,core.shim,engine,audio,bluetooth,camera,codec,display,display.client,tpm}.so`；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
+| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.{foundation.jni,sentry,executor,engine,audio,bluetooth,camera,codec,display,display.client,inference,tpm}.so`；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
 | Guest 表面与系统符号 | `/mnt/asl/`、`ASL_*`、`libasl.graphics.{egl,gbm,vulkan}.so`、`libasl.codec.vaapi.so`（`asl_drv_video.so` 为指向它的 `libva` 兼容符号链接）、`asl-guest-agent`、`asl-oboe`、`asl_output`、`asl_input`、`asl_gfxstream_*`、`asl_adrenotools_*`、`asl-{pa,sink,source,vsync,kumquat,kq-*,ahb-*,cam-gl-*,enc-gl-*,bt-reactor}`、`asl_syncobj`、`AslLayer-*` | —（不向客体暴露 `rosetta`） |
 | 契约、标签与 CLI | Protobuf `contracts/proto/asl/`（`asl.{hosted,dashboard,devtools}`）与 `contracts/proto/grpcjsb/`、OCI 标签 `dev.asl.*`、gRPC 头 `x-asl-token`、CLI 套接字 `~/.asl/docker.sock` / `\\.\pipe\asl-docker` 与 Docker context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`--rosetta-*` |
 | 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标/Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |

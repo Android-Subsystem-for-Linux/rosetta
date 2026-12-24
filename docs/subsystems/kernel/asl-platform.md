@@ -2,9 +2,9 @@
 
 [文档目录](../../README.md) · [Hosted 执行](../execution/hosted.md) · [Executor 通道与映射文件](../ipc/executor-channel.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/core/go/sentry/pkg/sentry/platform/asl/` · `contracts/abi/go/hosted/` · `runtime/core/rust/`
+> 对应代码：`runtime/sentry/go/pkg/sentry/platform/asl/` · `contracts/abi/go/hosted/` · `runtime/executor/rust/`
 
-**Sentry 使用的 `asl` 平台（`runtime/core/go/sentry/pkg/sentry/platform/asl`）是专为 Android Hosted 执行器（`runtime/core/rust`）设计的原生 gVisor `platform.Platform` 实现，取代原上游 `systrap` 副本。**
+**Sentry 使用的 `asl` 平台（`runtime/sentry/go/pkg/sentry/platform/asl`）是专为 Android Hosted 执行器（`runtime/executor/rust`）设计的原生 gVisor `platform.Platform` 实现，取代原上游 `systrap` 副本。**
 
 `asl` 与执行端通过单一连续共享内存协议区（`wire`）交换映射命令、Context 分派与亲和门铃状态，Android 进程生命周期与映射 FD 交付由外围 `IExecutor` NDK Binder 与内核信号 pipe 承接。
 
@@ -12,7 +12,7 @@
 flowchart TB
     S["Sentry（platform/asl）"]
     W["单一连续共享协议区（0x80B000）<br/>MappingRequest/Reply · DispatchQueue · ContextSlot[4096]"]
-    E["executor Employee（runtime/core/rust）"]
+    E["executor Employee（runtime/executor/rust）"]
     T["a64-exec-* 原生执行线程"]
     S <-->|"亲和门铃 · 无锁票号队列 · 双页映射通道"| W
     W <--> E

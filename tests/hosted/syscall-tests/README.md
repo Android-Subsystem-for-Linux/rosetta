@@ -1,6 +1,6 @@
 # Go `asl` `mappingChannel` 与 Rust 服务互通
 
-这里的测试驱动直接调用当前 `runtime/core/go/sentry/pkg/sentry/platform/asl` 中的 `mappingChannel.call` 与 `markDead`，不复制消息布局或 futex 等待实现。Bazel 测试目标只在显式构建时向该包加入测试入口，不修改仓库中的 `runtime/core` 文件，也不改变产品构建链。
+这里的测试驱动直接调用当前 `runtime/sentry/go/pkg/sentry/platform/asl` 中的 `mappingChannel.call` 与 `markDead`，不复制消息布局或 futex 等待实现。Bazel 测试目标只在显式构建时向该包加入测试入口，不修改仓库中的 `runtime/sentry` 文件，也不改变产品构建链。
 
 ```sh
 bazel run --config=local //tests/device -- syscall --serial SERIAL

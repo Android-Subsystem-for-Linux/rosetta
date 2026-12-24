@@ -2,9 +2,9 @@
 
 [文档目录](../../README.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [分层成本](../../results/shim.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/core/rust/` · `contracts/abi/rust/shim/` · `bindings/mimalloc/` · `bindings/zstd/`
+> 对应代码：`runtime/executor/rust/` · `contracts/abi/rust/shim/` · `bindings/mimalloc/` · `bindings/zstd/`
 
-`runtime/core/rust/`（Cargo crate `shim`，Android 产物 `libasl.core.shim.so`）是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
+`runtime/executor/rust/`（Cargo crate `shim`，Android 产物 `libasl.executor.so`）是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按 `platform/asl` 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../../architecture/overview.md#指令怎样执行)。
 
 ## 阅读导引
 

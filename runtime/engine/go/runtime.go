@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/core/runtime"

@@ -8,6 +8,12 @@ import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.binder.discovery.BinderDiscovery
+import com.github.asl.container.ExecSessionControl
+import com.github.asl.container.ExecSessionWatcher
+import com.github.asl.container.SentryControl
+import com.github.asl.container.SentryControlBinder
+import com.github.asl.container.SentryListener
+import com.github.asl.container.SentryListenerBinder
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
@@ -15,6 +21,7 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
+import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.Boss
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
@@ -23,13 +30,6 @@ import com.github.asl.proto.hosted.MemoryUsage
 import com.github.asl.proto.hosted.ProcessList
 import com.github.asl.proto.hosted.SyscallCompatibility
 import com.github.asl.proto.hosted.TraceSessionList
-import com.github.asl.sys.core.ExecSessionControl
-import com.github.asl.sys.core.ExecSessionWatcher
-import com.github.asl.sys.core.SentryControl
-import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryListener
-import com.github.asl.sys.core.SentryListenerBinder
-import com.github.asl.sys.core.SentryRole
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -623,7 +623,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
 
     private companion object {
         const val TAG = "DevToolsCommand"
-        val SENTRY = SentryRole.Factory().key
+        val SENTRY = RoleKey("sentry")
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)

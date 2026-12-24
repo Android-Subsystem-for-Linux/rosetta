@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [硬件视频编解码](codec.md) · [进程树与动态 FGS](../process/architecture.md#前台服务通知与插件化动态-fgs-租约) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/camera/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/v4l2/`
+> 对应代码：`runtime/camera/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
 **容器开启 `--label dev.asl.camera=true` 后，ASL 通过归属可选 `split_camera` Split APK 的独立按需空闲退出单例 `CameraRole`（`runtime/camera/`，`SharedSingleton(idleTimeout = 60s)`，经 `CameraDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryRole`，基于 CameraX 1.7.0 + `libasl.camera.so`）向客体暴露标准 Linux V4L2 Capture 设备 `/dev/video0..N`（后摄固定 `video0`、前摄 `video1`、外接摄像头依次递增），同时支持 CPU `MMAP` 与硬件 `AHardwareBuffer` 跨进程零拷贝。未安装 `split_camera` 时，请求 `dev.asl.camera=true` 明确抛出 `FeatureNotInstalledException`。**
 

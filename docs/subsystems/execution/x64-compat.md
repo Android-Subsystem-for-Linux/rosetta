@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [执行引擎概览](overview.md) · [x64 前端](x64-frontend.md) · [精确恢复](recovery.md) · [Box64 官方测试](../../testing/x64-validation.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`guest/xta64/` · `contracts/abi/rust/shim/` · `runtime/core/go/sentry/pkg/sentry/extensions/shim/` · `runtime/core/go/sentry/pkg/sentry/extensions/xta64/`
+> 对应代码：`guest/xta64/` · `contracts/abi/rust/shim/` · `runtime/sentry/go/pkg/sentry/extensions/shim/` · `runtime/sentry/go/pkg/sentry/extensions/xta64/`
 
 **容器里的 x86_64 ELF 由 `/mnt/asl/opt/xta64/boot` 启动。`boot` 由 Box64 兼容层（ELF 装载、动态链接、A64 库 wrapping、Linux ABI、回调、信号与线程）加上本项目的 Rust crate `xta64` 构成，通过内核虚拟设备 `/dev/shim` 把全部 x64 与 A64 指令交给 shim 执行，不使用 Box64 的解释器或 dynarec。**
 
@@ -73,7 +73,7 @@ sequenceDiagram
 - 仅登记全寄存器传参（`RDI..R9 → x0..x5`、`XMM0..7 → V0..V7`）且返回在 `RAX/RDX` 或 `XMM0` 的函数；可变参数、栈参数、结构体与 x87 返回值走常规 `Breakpoint`。
 - 缓存按 `EXECUTION_BRIDGE_CACHE_ALIGN = 16 KiB` 对齐并独占所在页，避免 shim 编译期[折叠缓存槽](cache-and-coherence.md#折叠的-guest-数据)时因无关写入触发页写保护故障。
 
-实现位置：设备与映像在 `runtime/core/go/sentry/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/core/rust/src/runtime/files/execution.rs`，统一纯汇编原生互调层在 `runtime/core/rust/src/runtime/asm/{interwork.S,interwork_entry.S,interwork_callback.S}`，缺页/DIT/非空 x87 栈冷回退在 `runtime/core/rust/src/runtime/gate.rs`。
+实现位置：设备与映像在 `runtime/sentry/go/pkg/sentry/extensions/shim/`，执行端导入在 `runtime/executor/rust/src/runtime/files/execution.rs`，统一纯汇编原生互调层在 `runtime/executor/rust/src/runtime/asm/{interwork.S,interwork_entry.S,interwork_callback.S}`，缺页/DIT/非空 x87 栈冷回退在 `runtime/executor/rust/src/runtime/gate.rs`。
 
 ---
 

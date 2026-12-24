@@ -6,10 +6,10 @@
 
 | 文件 | 范围 |
 |---|---|
-| [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jni}}/`、`framework/{binder,hilt,startup,process,gobind,grpcjsb,decorfs,netstack,dbus,media,ndk}/` |
+| [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jni}}/`、`framework/container/{go,kotlin}/`、`framework/{binder,hilt,startup,process,gobind,grpcjsb,decorfs,netstack,dbus,media,ndk}/` |
 | [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,neuropilot,oboe,onnxruntime,pulseaudio,qnn,zstd}/`） |
-| [runtime/core/AGENTS.md](runtime/core/AGENTS.md) | 核心执行域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/core/go/{mountspec,sentry}/`）与 Kotlin（`runtime/core/kotlin/`） |
-| [runtime/core/rust/AGENTS.md](runtime/core/rust/AGENTS.md) | 执行端 Rust（`runtime/core/rust/`）、DBT 持久缓存 |
+| [runtime/sentry/AGENTS.md](runtime/sentry/AGENTS.md) | 容器内核域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/sentry/go/`，`libasl.sentry.so`）与 Kotlin（`runtime/sentry/kotlin/`，`SentryRole`） |
+| [runtime/executor/AGENTS.md](runtime/executor/AGENTS.md) | DBT 执行端域：Rust 执行端（`runtime/executor/rust/`，Cargo crate `shim`，`libasl.executor.so`、DBT 持久缓存）与 Kotlin（`runtime/executor/kotlin/`，`ExecutorRole`） |
 | [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineRole`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
 | [runtime/display/AGENTS.md](runtime/display/AGENTS.md) | 宿主显示服务（`runtime/display/{kotlin,rust}/server/`）、显示客户端层（`runtime/display/{kotlin,rust}/client/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出/采集（`runtime/audio/{kotlin,rust,assets}/`）与 Guest 音频配置（`guest/audio/`） |
@@ -41,7 +41,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`（ASL 运行期与仪表盘契约在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`，通用 WebView gRPC 帧协议在 `contracts/proto/grpcjsb/frame.proto`）；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display}/`；跨组件 NDK Binder AIDL 契约只在 `contracts/aidl/executor/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`；`decorfs/` 的存储布局只归 Go 的 `framework/decorfs/`；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/core/rust/`）。
+- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`（ASL 运行期与仪表盘契约在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`，通用 WebView gRPC 帧协议在 `contracts/proto/grpcjsb/frame.proto`）；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,display}/`；跨组件 NDK Binder AIDL 契约只在 `contracts/aidl/executor/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`；`decorfs/` 的存储布局只归 Go 的 `framework/decorfs/`；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/executor/rust/`）。
 
 ### 目录结构与模块分类规章
 
@@ -49,7 +49,7 @@
 
 - **封闭 12 顶层分类（严格无环依赖 DAG）**：除 Gradle Wrapper 目录 `gradle/` 外，仓库根仅允许 `app/`、`devtools/`、`runtime/`、`guest/`、`framework/`、`bindings/`、`contracts/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`、`docs/` 共 12 个顶层目录。依赖方向单向无环：`contracts/`（底层契约，零向上依赖）← `bindings/`（外部第三方原生库封装，零 `framework/` 及以上依赖）← `framework/`（自研通用框架，零 `runtime/`/`guest/`/`devtools/`/`app/` 依赖）← `runtime/` 与 `guest/`（产品运行时与客体载荷，互不回指）← `devtools/` 与 `app/`（顶层调用方）；`tools/` 仅提供构建/代码生成/设备编排工具（不向产品层暴露运行时库）。
 - **模块内二级语言目录规则**：
-  - **多语言模块**（同时含 ≥ 2 种语言，如 `runtime/*`、`devtools/`、`framework/{foundation,gobind,grpcjsb}/`、`bindings/bluez/`、`contracts/abi/`、`tools/gobind/`、`tests/gobind/`）必须在模块下按**完整小写标准语言名**分子目录：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`、`ts/`（可选 `assets/` 承载纯非代码静态资源）。
+  - **多语言模块**（同时含 ≥ 2 种语言，如 `runtime/*`、`devtools/`、`framework/{foundation,container,gobind,grpcjsb}/`、`bindings/bluez/`、`contracts/abi/`、`tools/gobind/`、`tests/gobind/`）必须在模块下按**完整小写标准语言名**分子目录：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`、`ts/`（可选 `assets/` 承载纯非代码静态资源）。
   - **单语言模块**（如 `framework/{binder,hilt,startup,process,decorfs,netstack,dbus,media,ndk}/`、大部分 `bindings/*` 与 `tools/*`）直接在模块根放置该语言源码与子包，不套多余的 `<lang>/` 外壳；仅含 1–2 个薄 `cgo`/`cxx`/`bindgen`/汇编胶水文件的桥接层归属主语言目录，不单拆 `c/`/`cpp/`。
   - **语言内部自由与 Kotlin 源根铁律**：语言目录内部按该语言惯例组织（Rust crate/workspace、Go 包、Kotlin 子模块、Python `src/`）；全仓所有非 `.kts` 的 `.kt` 源码必须位于 `src/{main,test,androidTest}/kotlin/` 下，禁止 `src/*/java/**/*.kt` 或目录根直放 `.kt`。
 - **文档与规则双向同步**：`docs/` 保持 6 层读者视角目录，禁止放置 `BUILD.bazel` / `.bzl` 或被任何构建目标引用（设计源文件归 `app/artwork/`）；全部 `docs/subsystems/**/*.md` 顶部须维护受门禁校验的 `对应代码：` 声明；`3rdparty/*/` 之外的每个 `AGENTS.md` 必须配同目录 `CLAUDE.md -> AGENTS.md` 符号链接，并与本文件顶部的模块规则索引表一一对应。
@@ -72,13 +72,13 @@
 ### 框架与应用的职责边界
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义。
-- 依赖方向只能由 App 指向框架。core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Boss 组件和 runsc 接入契约不因这项检查扩大重构。
-- core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
+- 依赖方向只能由 App 指向框架。`framework/` 与 `runtime/` 运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App；全部 `runtime/<domain>/` 模块之间双向零依赖，共享的容器驱动与控制面契约统一收口在 `framework/container/`。业务输入由调用方通过通用契约显式提供；既定 Boss 组件和 runsc 接入契约不因这项检查扩大重构。
+- `framework/` 与 `runtime/{sentry,executor}/` 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收核对模块边界、标准路径和设计意图；性能收益与测试通过不豁免 App 耦合或专用捷径。
-- **内部与对外命名边界**：`ASL`（Android-Subsystem-for-Linux）是组织与全部内部子系统、框架、契约及开发工具名称；`Rosetta` 是构建在 ASL 之上的旗舰 App 对外产品名，不向普通 App 用户暴露 `asl`。具体划界：组织包前缀 `com.github.asl.*`（`framework/`、`runtime/`、`devtools/` 为 `com.github.asl.*`，App 为 `com.github.asl.rosetta`）、guest 全部表面、宿客自研原生库与 Rust crate（Rust crate `asl_*`；宿客自研 `.so` 统一采用 `libasl.<domain>[.<component>].so` 点分风格：宿主 `libasl.foundation.jni.so`、`libasl.core.sentry.so`、`libasl.core.shim.so`、`libasl.engine.so`、`libasl.audio.so`、`libasl.bluetooth.so`、`libasl.camera.so`、`libasl.codec.so`、`libasl.display.so`、`libasl.display.client.so`、`libasl.inference.so`、`libasl.tpm.so`，客体 `libasl.graphics.egl.so`、`libasl.graphics.gbm.so`、`libasl.graphics.vulkan.so`、`libasl.codec.vaapi.so`（客体 `lib/dri/asl_drv_video.so` 为遵循 `libva` `LIBVA_DRIVER_NAME` 约定的符号链接，指向同目录 `libasl.codec.vaapi.so`））、C/C++ 内部符号与线程名（`ASL_*`、`asl-*`、`AslLayer-*`）、Protobuf（`contracts/proto/asl/`、`asl.*`）、OCI 能力标签（`dev.asl.*`）、gRPC 头（`x-asl-token`）与宿主机 DevTools CLI（`~/.asl/docker.sock`、`asl`）统一使用 `asl` / `ASL`；App 用户可见名称/图标/Compose 与 Arcane WebUI 文案、分发产物（`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk`）、内置控制台容器（`rosetta-ui`/`rosetta/ui`、`--rosetta-*`）及外部 Git 坐标（仓库名、`go.mod` 路径、fork 分支名 `rosetta`）保留 `Rosetta` / `rosetta`。完整清单见[总体架构 — 设计原则](docs/architecture/overview.md#设计原则)。
+- **内部与对外命名边界**：`ASL`（Android-Subsystem-for-Linux）是组织与全部内部子系统、框架、契约及开发工具名称；`Rosetta` 是构建在 ASL 之上的旗舰 App 对外产品名，不向普通 App 用户暴露 `asl`。具体划界：组织包前缀 `com.github.asl.*`（`framework/`、`runtime/`、`devtools/` 为 `com.github.asl.*`，App 为 `com.github.asl.rosetta`）、guest 全部表面、宿客自研原生库与 Rust crate（Rust crate `asl_*`；宿客自研 `.so` 统一采用 `libasl.<domain>[.<component>].so` 点分风格：宿主 `libasl.foundation.jni.so`、`libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.audio.so`、`libasl.bluetooth.so`、`libasl.camera.so`、`libasl.codec.so`、`libasl.display.so`、`libasl.display.client.so`、`libasl.inference.so`、`libasl.tpm.so`，客体 `libasl.graphics.egl.so`、`libasl.graphics.gbm.so`、`libasl.graphics.vulkan.so`、`libasl.codec.vaapi.so`（客体 `lib/dri/asl_drv_video.so` 为遵循 `libva` `LIBVA_DRIVER_NAME` 约定的符号链接，指向同目录 `libasl.codec.vaapi.so`））、C/C++ 内部符号与线程名（`ASL_*`、`asl-*`、`AslLayer-*`）、Protobuf（`contracts/proto/asl/`、`asl.*`）、OCI 能力标签（`dev.asl.*`）、gRPC 头（`x-asl-token`）与宿主机 DevTools CLI（`~/.asl/docker.sock`、`asl`）统一使用 `asl` / `ASL`；App 用户可见名称/图标/Compose 与 Arcane WebUI 文案、分发产物（`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk`）、内置控制台容器（`rosetta-ui`/`rosetta/ui`、`--rosetta-*`）及外部 Git 坐标（仓库名、`go.mod` 路径、fork 分支名 `rosetta`）保留 `Rosetta` / `rosetta`。完整清单见[总体架构 — 设计原则](docs/architecture/overview.md#设计原则)。
 - **构建基础设施通用命名**：构建系统与工具脚本是服务于项目的通用基础设施——包括 `bazel/` 下的平台、工具链、Bzlmod 扩展与仓库名、Starlark 规则及辅助脚本、CI 工作流配置、构建期环境变量与临时目录前缀——统一按职责采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`、`GOLANGCI_DRIVER_*`），不得在通用构建脚本与规则中硬编码 `rosetta` 或 `asl`。项目与产物的专有名称（如根 `MODULE.bazel` 模块名、Android `namespace`/`applicationId`、最终产出的 `.so`/资产/OCI 镜像名或业务 Go build tag）由具体业务目标作为显式参数传入。
 
 ### 安全与性能

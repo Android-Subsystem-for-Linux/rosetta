@@ -3,11 +3,11 @@ package com.github.asl.rosetta
 import android.app.Application
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.container.ExecSessionListener
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.process.Boss
 import com.github.asl.proto.hosted.ExecutorPhase
-import com.github.asl.sys.core.ExecSessionListener
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred

@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [shim 概览](overview.md) · [x64 前端](x64-frontend.md) · [精确恢复](recovery.md) · [Hosted 执行](hosted.md) · [分层成本](../../results/shim.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/core/rust/`
+> 对应代码：`runtime/executor/rust/`
 
 shim 的 A64 与 x64 前端共用一个 A64 后端。本页回答后端生成的代码长什么样：guest 寄存器放在哪里、guest 地址如何平移、TPIDR 与 SVC 如何虚拟化、跨产物的控制流如何衔接。x64 指令的具体展开见 [x64 前端](x64-frontend.md)，故障与通知时的现场重建见[精确恢复](recovery.md)。
 

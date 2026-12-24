@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/platform/asl"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/platform/asl"
 )
 
 func main() {

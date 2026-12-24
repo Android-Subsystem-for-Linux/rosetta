@@ -2,11 +2,11 @@ package com.github.asl.sys.inference
 
 import android.os.IBinder
 import android.util.Log
+import com.github.asl.container.ContainerDriver
+import com.github.asl.container.SingletonContainerDriver
+import com.github.asl.container.SingletonDispatcher
+import com.github.asl.container.SingletonPeeker
 import com.github.asl.foundation.os.AppGlobals
-import com.github.asl.sys.core.ContainerDriver
-import com.github.asl.sys.core.SingletonContainerDriver
-import com.github.asl.sys.core.SingletonDispatcher
-import com.github.asl.sys.core.SingletonPeeker
 import com.google.auto.service.AutoService
 
 /**

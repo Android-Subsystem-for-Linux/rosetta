@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.executor.bindings"
+cdylib_name = "asl.executor"
+android = true
+android_cleaner = true

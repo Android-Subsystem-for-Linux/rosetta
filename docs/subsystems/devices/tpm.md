@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [内核能力](../kernel/capabilities.md) · [Checkpoint 与 Restore](../kernel/checkpoint.md) · [应用数据目录](../../architecture/storage-layout.md) · [安全模型](../../architecture/security.md)
 
-> 对应代码：`runtime/tpm/` · `bindings/libtpms/` · `contracts/dbus/` · `runtime/core/go/sentry/pkg/sentry/extensions/vtpm/`
+> 对应代码：`runtime/tpm/` · `bindings/libtpms/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/vtpm/`
 
 **ASL 为开启 `dev.asl.tpm=true` 的容器提供独立软件 TPM 2.0 设备（`/dev/tpm0` 与 `/dev/tpmrm0`），其永久状态（NVRAM / EK / SRK / 持久密钥）按 AndroidKeyStore 硬件 TEE 包装密钥以 AES-256-GCM 静态加密落盘，不向 guest 暴露密钥材料，也不弹出任何生物识别或锁屏交互，并支持包含 `--leave-running` 与多次恢复在内的热 checkpoint / restore。**
 
@@ -88,9 +88,9 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 | `framework/foundation/kotlin`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 共同复用 |
 | `bindings/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）以及 `bindgen` 安全封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座（经 `//bazel/rules:dbus_go.bzl` 自动生成 Go 客户端） |
-| `runtime/core/kotlin:driver_api` | 宿主容器驱动 SPI（`ContainerDriver`、`DriverPlan`、`FeatureNotInstalledException`），供 `SentryRole` 与 `EngineContainerHost` 零硬编码调用 |
+| `framework/container/kotlin:driver` | 宿主容器驱动 SPI（`ContainerDriver`、`DriverPlan`、`ContainerDriverRegistry`），供 `SentryRole` 与 `EngineContainerHost` 零硬编码调用 |
 | `runtime/tpm/rust`、`runtime/tpm/kotlin`（`split_tpm`） | `libasl.tpm.so`（Rust 会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmArguments`、`TpmRole`、`EncryptedTpmStateStore` 与 `TpmDriver`（实现 `ContainerDriver` SPI 与 `onContainerRemoved` 销毁清理） |
-| `runtime/core/go/sentry/pkg/sentry/extensions/vtpm` | Sentry `/dev/tpm0`、`/dev/tpmrm0`、sysfs、`+stateify savable` 与热快照收发 |
+| `runtime/sentry/go/pkg/sentry/extensions/vtpm` | Sentry `/dev/tpm0`、`/dev/tpmrm0`、sysfs、`+stateify savable` 与热快照收发 |
 | `runtime/engine/go` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 事件清理转发 |
 
 ## 安全边界

@@ -14,7 +14,7 @@ import com.github.asl.parcel.process.ProcessState
 import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.RoleFactoryRegistry
-import com.github.asl.sys.core.SentryChildBindings
+import com.github.asl.sys.sentry.SentryChildBindings
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean

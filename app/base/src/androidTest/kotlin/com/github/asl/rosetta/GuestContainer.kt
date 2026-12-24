@@ -1,16 +1,16 @@
 package com.github.asl.rosetta
 
 import android.os.ParcelFileDescriptor
+import com.github.asl.container.ExecSessionControl
+import com.github.asl.container.SentryControl
+import com.github.asl.container.SentryControlBinder
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.process.Boss
 import com.github.asl.process.EmployeeTree
-import com.github.asl.sys.core.ExecSessionControl
-import com.github.asl.sys.core.SentryControl
-import com.github.asl.sys.core.SentryControlBinder
-import com.github.asl.sys.core.SentryRole
+import com.github.asl.sys.sentry.SentryRole
 import kotlin.time.Duration
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext

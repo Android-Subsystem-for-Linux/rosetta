@@ -275,7 +275,7 @@ def _check_starlark_dag_and_docs_refs(
     forbidden_cat: dict[str, set[str]] = {
         k: set(v) for k, v in rules["forbidden_category_deps"].items()
     }
-    internal_rules: list[dict[str, str]] = rules["forbid_internal_deps"]
+    forbid_sibling_cats: set[str] = set(rules.get("forbid_sibling_module_deps", []))
 
     bazel_packages: set[str] = {""}
     pkg_targets: dict[str, set[str]] = {}
@@ -305,24 +305,28 @@ def _check_starlark_dag_and_docs_refs(
         extractor = _StarlarkLabelExtractor()
         extractor.visit(tree)
 
-        src_cat = rel.split("/", 1)[0] if "/" in rel else ""
+        src_parts = rel.split("/")
+        src_cat = src_parts[0] if len(src_parts) > 1 else ""
         for raw, pkg in extractor.dep_labels:
             if not pkg:
                 continue
-            dst_cat = pkg.split("/", 1)[0]
+            dst_parts = pkg.split("/")
+            dst_cat = dst_parts[0]
             if dst_cat in forbidden_cat.get(src_cat, set()):
                 errors.append(
                     f"DAG violation: '{rel}' ({src_cat}/) must not depend on '{raw}' ({dst_cat}/)"
                 )
-            for rule in internal_rules:
-                except_p = rule["except_to_prefix"].rstrip("/")
-                allowed_sub = pkg == except_p or pkg.startswith(except_p + "/")
-                if (
-                    rel.startswith(rule["from_prefix"])
-                    and pkg.startswith(rule["to_prefix"])
-                    and not allowed_sub
-                ):
-                    errors.append(f"DAG violation: '{rel}' must not depend on sibling '{raw}'")
+            if (
+                src_cat in forbid_sibling_cats
+                and dst_cat == src_cat
+                and len(src_parts) >= 3
+                and len(dst_parts) >= 2
+                and src_parts[1] != dst_parts[1]
+            ):
+                errors.append(
+                    f"DAG violation: '{rel}' ({src_cat}/{src_parts[1]}/) must not depend on "
+                    f"sibling '{raw}' ({dst_cat}/{dst_parts[1]}/)"
+                )
 
     return bazel_packages, pkg_targets, dynamic_target_pkgs
 

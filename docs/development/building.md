@@ -121,8 +121,8 @@ flowchart TB
     end
     subgraph CoreNative["2. 核心内核、引擎、DBT 与扩展原生层"]
         Engine["runtime/engine/go<br/>rules_go · gobind_native_library<br/>libasl.engine.so"]
-        Sentry["runtime/core/go/sentry<br/>rules_go · stateify · gobind_native_library<br/>libasl.core.sentry.so"]
-        Shim["runtime/core/rust<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.core.shim.so"]
+        Sentry["runtime/sentry/go<br/>rules_go · stateify · gobind_native_library<br/>libasl.sentry.so"]
+        Shim["runtime/executor/rust<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.executor.so"]
         ExtNative["runtime/{audio,bluetooth,camera,codec,display,tpm}/rust<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/Kumquat/gfxstream<br/>AMediaCodec · CameraX · libtpms"]
         Proto & Abi --> Engine & Sentry
         Dbus --> Sentry & ExtNative
@@ -152,8 +152,9 @@ flowchart TB
 | 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（`//contracts/proto:{hosted_jvm,devtools_jvm,hosted_go,grpcjsb_jvm,grpcjsb_ts,dashboard_jvm,dashboard_ts,dashboard_display_jvm,dashboard_display_ts}`、Python 与 Rust 同源生成，及独立于 `:all_protos` 的通用 `gobind` IR `//contracts/proto:{gobind_ir_go,gobind_ir_java}`）、NDK Binder `aidl/executor`、3 套 Android 跨进程 Parcel 契约（`process`/`hosted`/`display`）、5 套 P2P D-Bus 控制面契约与全仓 5 套跨组件二进制/线协议 ABI（`abi/go/{hosted,netring}`、`abi/rust/{input,kms,shim}`） |
 | 应用与基准 | `app/`、`app/{base,devtools,display,arcane,artwork,benchmark}/` | `app/base` 应用壳、`app/devtools`（`split_devtools` 轻量桥接）、`app/display`（`split_display` 显示界面，经 `hilt_feature_bridge` 接入 `base` Hilt）、内置 [Arcane 原生 Bazel 目标](forks.md#arcane-构建) `linux/arm64` OCI 镜像（`app/arcane`）、视觉设计源文件（`app/artwork`）、启动页位图派生（`//app/base:splash_portraits`）、纯清单权限/FGS/厂商公开库聚合（`feature_permissions`、`feature_native_libs`、`merged_fgs_manifest`）、Baseline/Startup Profile、单包/`base` + 10 Split APK/11 模块 AAB 打包及全矩阵审计门禁 |
 | 通用框架与外部绑定 | `framework/{binder,dbus,decorfs,foundation,gobind,grpcjsb,hilt,media,ndk,netstack,process,startup}/`、`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}/` | 跨语言基础底座（`foundation/{go,kotlin,rust/{core,jni}}`：Android 底座含 `.split` 双路 `ApkServiceLoader`、`libasl.foundation.jni.so`、`.os` `AppGlobals` 与 JNA NDK 互操作；Go `logcat` 含 `stdioinit` 与 `proctitle`；零依赖 Rust `asl_foundation`）、跨 Split 全组件 Hilt 桥接运行时（`hilt`）、WebView gRPC 框架（`grpcjsb/{kotlin,ts}`）、协程 Binder RPC、全 APK 唯一纯 Kotlin JNA Go 绑定运行时（`gobind/{go,kotlin}`）、中立 Go 基础设施（`decorfs`/`netstack`）、P2P D-Bus（`dbus`）、NDK 兼容层（`ndk`）、跨进程媒体原语（`media`）、并发启动 DAG、512 槽多进程框架，以及 `bindings/` 下独立 16 KB 对齐第三方原生库封装（含 `libbluez_shared`/`libtpms`/`libcrypto`） |
-| 核心内核与执行端 | `runtime/core/{go/{mountspec,sentry},kotlin,rust}/` | 纯路径常量（`go/mountspec`）、Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.core.sentry.so`）、Rust DBT 执行端（`libasl.core.shim.so` 与 UniFFI 绑定）与核心角色 Kotlin 适配层（消费 `:sentry_gobind`、`:shim_uniffi` 与 `//framework/gobind/kotlin`） |
-| 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥）与 Kotlin `EngineRole`/`EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//runtime/core/kotlin` 公开 `SentryControl` 契约） |
+| 容器内核域 | `runtime/sentry/{go,kotlin}/` | Go gVisor 内核与薄 `fsimpl/decorfs`（`libasl.sentry.so`）与 Kotlin `SentryRole`（消费 `:sentry_gobind`、`//framework/container/kotlin:{driver,control}` 与 `//framework/gobind/kotlin`） |
+| DBT 执行端域 | `runtime/executor/{kotlin,rust}/` | Rust DBT 执行端（Cargo crate `shim`，`libasl.executor.so` 与 UniFFI 绑定）与 Kotlin `ExecutorRole` |
+| 容器引擎（可选） | `runtime/engine/{go,kotlin}/` | Go 容器引擎（`libasl.engine.so`，dockerd + embedded containerd + BuildKit + 扁平网桥，消费 `//framework/container/go/mountspec`）与 Kotlin `EngineRole` / 纯薄 `:api` `EngineControl`（消费 `:engine_gobind`、`//framework/gobind/kotlin` 与 `//framework/container/kotlin:{driver,control}`） |
 | 显示、媒体与外设扩展 | `runtime/{display,audio,codec,camera,bluetooth,tpm}/` | 服务端 `DisplayRole`（`libasl.display.so`/`libgfxstream_backend.so`）与独立前台显示客户端层 `runtime/display/{kotlin,rust}/client`（`libasl.display.client.so`）；独立音视频/摄像头角色 `AudioRole`/`CodecRole`/`CameraRole`（`libasl.{audio,codec,camera}.so`）；蓝牙 `BluetoothRole`（`libasl.bluetooth.so` + `libbluez_shared.so`）与虚拟 TPM `TpmRole`（`libasl.tpm.so`） |
 | 客体载荷 | `guest/{audio,codec,glibc,graphics,inference,init,xta64}/` | 打包为 `core.erofs`（`opt/{glibc,init,xta64}`）与 4 张独立 16 KiB 特征镜像 `features/{audio,codec,display,inference}.erofs` 的客体只读载荷（音频配置、独立 `guest/codec/vaapi`、私有 glibc、图形栈、推理客体上下文指南、静态 `tini` 与 `xta64` `boot`） |
 | 开发者工具（可选） | `devtools/{kotlin,python/{common,cli}}/` | 宿主共享传输底座（`devtools/python/common`，`adb_sync` 原生支持多 APK Split 哈希与 `install-multiple`）、跨平台双架构 Cosmopolitan Python + 根 `uv` Workspace Fat APE CLI（`assets/host/devtools`）与 `:boss` 进程 `DevToolsProvider` 接入层（归属可选 `split_devtools`，全量单包一并聚合） |
@@ -164,7 +165,7 @@ flowchart TB
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
 | DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `assets/dexopt/baseline.prof{,m}`（分包 Release 经 R8 `--feature` 联合闭世界编译 `base` 与全部 10 个 Split 并共享 `link_feature_resources` 产出的分包 `R.jar`） |
-| `libasl.engine.so`、`libasl.core.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
+| `libasl.engine.so`、`libasl.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
 | 9 个自研宿主 Rust `.so`（`libasl.{foundation.jni,core.shim,audio,bluetooth,camera,codec,display,display.client,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（`rules_rust` 默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 独立切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
@@ -175,7 +176,7 @@ flowchart TB
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
-| **`base`**（核心、引擎与共用基础库） | 8 | `libasl.core.sentry.so`、`libasl.core.shim.so`、`libasl.engine.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`（被 `display`/`codec`/`camera` 三方共用） |
+| **`base`**（核心、引擎与共用基础库） | 8 | `libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`（被 `display`/`codec`/`camera` 三方共用） |
 | **`split_display`**（显示服务端与客户端） | 7 | `libasl.display.so`、`libasl.display.client.so`、`libgfxstream_backend.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`（另含独立分包 `res/`，包 ID `0x81`） |
 | **`split_audio`**（音频） | 8 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so` |
 | **`split_codec`**（硬件视频编解码） | 1 | `libasl.codec.so` |

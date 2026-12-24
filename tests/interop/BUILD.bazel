@@ -18,9 +18,9 @@ go_test(
     ],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        "//runtime/core/go/sentry/pkg/sentry/extensions/bluetooth",
-        "//runtime/core/go/sentry/pkg/sentry/extensions/v4l2",
-        "//runtime/core/go/sentry/pkg/sentry/extensions/vtpm",
+        "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
+        "//runtime/sentry/go/pkg/sentry/extensions/v4l2",
+        "//runtime/sentry/go/pkg/sentry/extensions/vtpm",
         "@com_github_google_go_tpm//tpm2",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",

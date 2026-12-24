@@ -63,19 +63,10 @@
     "framework": ["runtime", "guest", "devtools", "app"],
     "runtime": ["guest", "devtools", "app"],
     "guest": ["bindings", "runtime", "devtools", "app"],
-    "devtools": ["bindings", "guest", "app"],
+    "devtools": ["bindings", "runtime", "guest", "app"],
     "tools": ["framework", "runtime", "devtools", "app"]
   },
-  "forbid_internal_deps": [
-    {
-      "from_prefix": "runtime/core/",
-      "to_prefix": "runtime/",
-      "except_to_prefix": "runtime/core"
-    },
-    {
-      "from_prefix": "devtools/",
-      "to_prefix": "runtime/",
-      "except_to_prefix": "runtime/core"
-    }
+  "forbid_sibling_module_deps": [
+    "runtime"
   ]
 }

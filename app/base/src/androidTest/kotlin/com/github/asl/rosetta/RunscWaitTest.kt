@@ -1,9 +1,9 @@
 package com.github.asl.rosetta
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.container.SentryControlBinder
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.process.Boss
-import com.github.asl.sys.core.SentryControlBinder
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds

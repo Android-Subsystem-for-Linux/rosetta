@@ -8,12 +8,9 @@ import com.github.asl.parcel.process.RoleKey
  * check on the hot lookup path and falls back to live PackageManager inspection on cache misses or
  * [keys] enumeration so dynamically installed Split APKs become visible without process restart.
  */
-class RoleFactoryRegistry private constructor(private val cache: SplitServiceCache<Index>) {
-    private class Index(
-        val factories: Map<RoleKey, RoleFactory<*, *>>,
-        val byType: Map<Class<*>, RoleFactory<*, *>>,
-    )
-
+class RoleFactoryRegistry private constructor(
+    private val cache: SplitServiceCache<Map<RoleKey, RoleFactory<*, *>>>,
+) {
     constructor(factories: Iterable<RoleFactory<*, *>>) : this(
         SplitServiceCache.static(buildIndex(factories)),
     )
@@ -31,25 +28,14 @@ class RoleFactoryRegistry private constructor(private val cache: SplitServiceCac
     )
 
     fun find(key: RoleKey): RoleFactory<*, *>? {
-        cache.get(checkLive = false).factories[key]?.let { return it }
-        return if (cache.supportsLiveRefresh) cache.get(checkLive = true).factories[key] else null
+        cache.get(checkLive = false)[key]?.let { return it }
+        return if (cache.supportsLiveRefresh) cache.get(checkLive = true)[key] else null
     }
 
     fun get(key: RoleKey): RoleFactory<*, *> =
         requireNotNull(find(key)) { "Unknown role: ${key.value}" }
 
-    fun <Factory : RoleFactory<*, *>> get(type: Class<Factory>): Factory {
-        val match = cache.get(checkLive = false).byType[type] ?: if (cache.supportsLiveRefresh) {
-            cache.get(checkLive = true).byType[type]
-        } else {
-            null
-        }
-        return requireNotNull(
-            type.cast(requireNotNull(match) { "Unregistered factory: ${type.name}" }),
-        )
-    }
-
-    fun keys(): Set<RoleKey> = cache.get(checkLive = true).factories.keys
+    fun keys(): Set<RoleKey> = cache.get(checkLive = true).keys
 
     companion object {
         val shared: RoleFactoryRegistry by lazy { discover() }
@@ -58,15 +44,14 @@ class RoleFactoryRegistry private constructor(private val cache: SplitServiceCac
             SplitServiceCache.discover(RoleFactory::class.java, ::buildIndex),
         )
 
-        private fun buildIndex(factories: Iterable<RoleFactory<*, *>>): Index {
-            val map = buildMap {
-                factories.forEach { factory ->
-                    check(put(factory.key, factory) == null) {
-                        "Duplicate RoleFactory: ${factory.key.value}"
-                    }
+        private fun buildIndex(
+            factories: Iterable<RoleFactory<*, *>>,
+        ): Map<RoleKey, RoleFactory<*, *>> = buildMap {
+            factories.forEach { factory ->
+                check(put(factory.key, factory) == null) {
+                    "Duplicate RoleFactory: ${factory.key.value}"
                 }
             }
-            return Index(factories = map, byType = map.values.associateBy { it.javaClass })
         }
     }
 }

@@ -1,6 +1,6 @@
 package com.github.asl.sys.inference
 
-import com.github.asl.sys.core.DriverPlan
+import com.github.asl.container.DriverPlan
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals

@@ -41,7 +41,7 @@ def _run_interop(
 def run_queue(ctx: DeviceContext, *, reuse: str, rounds: int, event: str) -> None:
     _run_interop(
         ctx,
-        "//runtime/core/rust:queue_peer",
+        "//runtime/executor/rust:queue_peer",
         "//tests/hosted/queue-tests:queue_probe",
         [f"-rounds={rounds}", f"-reuse={reuse}", f"-event={event}"],
         emission=True,
@@ -51,7 +51,7 @@ def run_queue(ctx: DeviceContext, *, reuse: str, rounds: int, event: str) -> Non
 def run_syscall(ctx: DeviceContext) -> None:
     _run_interop(
         ctx,
-        "//runtime/core/rust:syscall_peer",
+        "//runtime/executor/rust:syscall_peer",
         "//tests/hosted/syscall-tests:syscall_probe",
         [],
         emission=False,
@@ -59,7 +59,7 @@ def run_syscall(ctx: DeviceContext) -> None:
 
 
 def run_execution(ctx: DeviceContext) -> None:
-    probe = bazel_build_single(ctx, "", "//runtime/core/rust:execution_probe")
+    probe = bazel_build_single(ctx, "", "//runtime/executor/rust:execution_probe")
     rootfs = os.path.join(ctx.report, "guest", "rootfs")
     copy_file(probe, os.path.join(rootfs, "probe"), 0o755)
     hosted_once(ctx, rootfs, "/probe")

@@ -110,13 +110,14 @@ _APP_BASE_CODE_DEPS = [
     "//contracts/parcel/process",
     "//contracts/proto:dashboard_jvm",
     "//framework/binder/runtime",
+    "//framework/container/kotlin:control",
+    "//framework/container/kotlin:driver",
     "//framework/foundation/kotlin",
     "//framework/grpcjsb/kotlin",
     "//framework/hilt",
     "//framework/process/runtime",
     "//framework/startup/hilt",
-    "//runtime/core/kotlin",
-    "//runtime/engine/kotlin",
+    "//runtime/engine/kotlin:api",
     "//runtime/inference/kotlin/api:backend_api",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
@@ -266,6 +267,12 @@ android_library(
     ] + _APP_BASE_CODE_DEPS,
 )
 
+_APP_BASE_RUNTIME_PACK_DEPS = [
+    "//runtime/engine/kotlin",
+    "//runtime/executor/kotlin",
+    "//runtime/sentry/kotlin",
+]
+
 # Packaging-only surface (omits :app_res because android_binary compiles static_res directly).
 android_library(
     name = "app_base_pack_lib",
@@ -275,7 +282,7 @@ android_library(
         ":app_assets",
         ":app_impl_ksp_resources",
         ":app_transformed",
-    ] + _APP_BASE_CODE_DEPS,
+    ] + _APP_BASE_CODE_DEPS + _APP_BASE_RUNTIME_PACK_DEPS,
 )
 
 # --- Instrumentation test library, static analysis & JVM unit tests ---
@@ -289,7 +296,7 @@ _ANDROID_TEST_EXTRA_DEPS = [
     "@android_maven//:androidx_test_runner",
     "@android_maven//:junit_junit",
     "@android_maven//:net_java_dev_jna_jna",
-]
+] + _APP_BASE_RUNTIME_PACK_DEPS
 
 kt_jvm_library(
     name = "app_android_test_lib",

@@ -1,6 +1,6 @@
 # Go `asl` 队列与 Rust 执行端互通
 
-测试直接调用当前 `runtime/core/go/sentry/pkg/sentry/platform/asl` 的 `dispatchQueue`、`ContextSlot` 与 `futexWait`/`waitDetaching` 原语，不复制共享结构、取票协议或门铃等待实现。Bazel 测试目标只在显式构建时向 `asl` 包加入测试驱动源码，不修改 `runtime/core` 文件或产品构建链。
+测试直接调用当前 `runtime/sentry/go/pkg/sentry/platform/asl` 的 `dispatchQueue`、`ContextSlot` 与 `futexWait`/`waitDetaching` 原语，不复制共享结构、取票协议或门铃等待实现。Bazel 测试目标只在显式构建时向 `asl` 包加入测试驱动源码，不修改 `runtime/sentry` 文件或产品构建链。
 
 ```sh
 bazel run --config=local //tests/device -- queue --serial SERIAL --reuse released

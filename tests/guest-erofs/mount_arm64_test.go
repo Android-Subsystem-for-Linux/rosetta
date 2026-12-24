@@ -10,9 +10,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/sentry/boot"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot"
 	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"

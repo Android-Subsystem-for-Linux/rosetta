@@ -8,7 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.asl.sys.core.SentryControl
+import com.github.asl.container.SentryControl
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer

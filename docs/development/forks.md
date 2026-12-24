@@ -29,7 +29,7 @@ flowchart TB
 
 ## gVisor 补丁系列
 
-文件系统全部在树外 [decorfs](../subsystems/decorfs/internals.md#原生-vfs-实现与-exclusive-缓存)，执行平台全部在树外 `runtime/core/go/sentry/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
+文件系统全部在树外 [decorfs](../subsystems/decorfs/internals.md#原生-vfs-实现与-exclusive-缓存)，执行平台全部在树外 `runtime/sentry/go/pkg/sentry/platform/asl`（见 [asl 执行平台](../subsystems/kernel/asl-platform.md)），`pkg/sentry/fsimpl/gofer` 保持上游零定制。
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|

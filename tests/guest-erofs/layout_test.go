@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	goerofs "github.com/erofs/go-erofs"
 )
 

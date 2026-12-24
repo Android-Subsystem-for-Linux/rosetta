@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [生命周期与复用](lifecycle.md) · [Binder 协议](../ipc/binder.md) · [模块与 KSP](../../architecture/modules.md#ksp-的职责) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`framework/process/` · `framework/foundation/kotlin/` · `contracts/parcel/process/` · `runtime/core/kotlin/`
+> 对应代码：`framework/process/` · `framework/foundation/kotlin/` · `framework/container/kotlin/` · `contracts/parcel/process/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/`
 
 **ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理一棵通用 Employee 进程树，不认识容器、Docker 或 runsc；每个 Employee 进程通过 SPI 注册的 `RoleFactory` 承载一个固定业务角色（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`codec`、`camera`、`display`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。**
 
@@ -31,7 +31,7 @@ flowchart TB
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
 | `RoleFactoryRegistry` | 进程级懒初始化单例 `RoleFactoryRegistry.shared`（零 Hilt 依赖）：经双路 `ApkServiceLoader` 读取 SPI，维护 `RoleKey → RoleFactory` 映射并在热路径按内存 `splitSourceDirs` 指纹检查、缓存未命中或 `keys()` 枚举时按 `PackageManager` 实时刷新 |
 | `DevToolsProvider` | `devtools/kotlin` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
-| `AssetFileProvider` | `runtime/core/kotlin` 的非导出 `ContentProvider`；同样驻留 `:boss` 进程以复用唯一 FGS 生命周期，按逻辑镜像名直接打开 APK 内无压缩 `ZIP_STORED` EROFS 切片，经 `ProxyAssetFds`（单 FD AppFuse `Os.pread` 代理优先 + 跨进程安全 APK/Split 指纹持久化缓存回退）向 Sentry 共享只读 `core.erofs`、`fonts.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 且 `splitSourceDirs` 变化时自动刷新 `assetContext` 重试，与 `framework/process` 完全解耦 |
+| `SentryRole` 进程内 `ProxyAssetFds.Pool` | `runtime/sentry/kotlin` 直接在 Sentry 进程内按逻辑镜像名打开 APK 内无压缩 `ZIP_STORED` EROFS 切片，经 `framework/foundation/kotlin` `ProxyAssetFds`（单 FD AppFuse `Os.pread` 代理优先 + 跨进程安全 APK/Split 指纹持久化缓存回退）向本容器及 executor 共享只读 `core.erofs`、`fonts.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 时自动刷新 `AssetManager` 重试，跨 `:boss` 崩溃重启认养不受影响 |
 
 ### 前台服务通知与插件化动态 FGS 租约
 
@@ -119,7 +119,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : Any>(
 出生参数只包含不可变值对象，不携带 FD、Binder 或原生堆指针；资源在专用引导方法交付。`EmployeeStore` 使用各 `RoleFactory.argumentsSerializer` 将出生参数持久化为 JSON（`Parcelable` 仅用于 IPC），schema 与 `BOOT_COUNT` 见[存储布局与数据库](../../architecture/storage-layout.md#bossdb事务与-employee-出生记录)。
 
 - **1:1 不可变角色绑定**：每个活 Employee 只固定绑定一个 `Role`，同组件的后续绑定返回原 `EmployeeControl`/`Role` 引用，不同出生参数不能重设活实例；`EmployeeTree.recover()` 在解码持久化出生参数前先经 `EmployeeStore.purgeUnknownRoles()` 清理已卸载可选 Split 残留的未知 `RoleKey` 行，避免 `:boss` 启动崩环。
-- **双路 SPI 发现、热刷新与 `ContainerDriver` 契约**：`RoleFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何角色）。在 `isolatedSplits="false"` 下，`ApkServiceLoader` 同时合并 `META-INF/services/<fqcn>`（`base` / 全量单包 / JVM 测试）与各 Split 独占的 `assets/asl-services/<module>/<fqcn>`（按模块名排序并按实现类名去重后再解析构造器与实例化），兼顾 `adb install-multiple` 与 `bundletool --mode=universal` 融合包；`RoleFactoryRegistry`、`RuntimePermissionRegistry`、`FeatureHiltBridge` 与 `runtime/core/kotlin` 的 `ContainerDriverRegistry`（消费同域 `//runtime/core/kotlin:driver_api` 的 `ContainerDriver`/`DriverPlan`/`FeatureNotInstalledException` SPI，按显式特性注解映射表校验并在缺失扩展时抛出继承自 `UnsupportedOperationException` 的 `FeatureNotInstalledException`）统一复用 `SplitServiceCache<T>` 按 `splitSourceDirs` 指纹刷新；release 混淆规则保留 `RoleFactory`、`ContainerDriver` 与 `FeatureHiltContributor` 接口及提供者无参构造器。
+- **双路 SPI 发现、热刷新与 `ContainerDriver` 契约**：`RoleFactoryRegistry` 仅缓存无状态 `Factory`（不预启动任何角色）。在 `isolatedSplits="false"` 下，`ApkServiceLoader` 同时合并 `META-INF/services/<fqcn>`（`base` / 全量单包 / JVM 测试）与各 Split 独占的 `assets/asl-services/<module>/<fqcn>`（按模块名排序并按实现类名去重后再解析构造器与实例化），兼顾 `adb install-multiple` 与 `bundletool --mode=universal` 融合包；`RoleFactoryRegistry`、`RuntimePermissionRegistry`、`FeatureHiltBridge` 与 `framework/container/kotlin:driver` 的 `ContainerDriverRegistry`（同目标承载 `ContainerDriver`/`DriverPlan`/`Singleton*`/`HostFontImage`/`HostFontImageRegistry`，按显式特性注解映射表校验并在缺失扩展时抛出 `framework/foundation/kotlin` 的 `FeatureNotInstalledException`）统一复用 `SplitServiceCache<T>` 按 `splitSourceDirs` 指纹刷新；release 混淆规则保留 `RoleFactory`、`ContainerDriver` 与 `FeatureHiltContributor` 接口及提供者无参构造器。
 
 ---
 

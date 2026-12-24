@@ -1,0 +1,38 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_LINUX_OR_ANDROID_ARM64 = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+go_library(
+    name = "assets",
+    srcs = [
+        "memory.go",
+        "resources.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets",
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/sentry/go/pkg/hosted/proxy",
+        "@dev_gvisor_gvisor//pkg/fd",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "assets_test",
+    srcs = ["resource_fd_linux_test.go"],
+    embed = [":assets"],
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    deps = [
+        "//framework/container/go/mountspec",
+        "@com_github_erofs_go_erofs//:go-erofs",
+        "@dev_gvisor_gvisor//pkg/erofs",
+        "@org_golang_x_sys//unix",
+    ],
+)

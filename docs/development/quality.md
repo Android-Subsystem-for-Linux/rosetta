@@ -14,7 +14,7 @@ flowchart TB
 
 | 语言 / 领域 | 静态检查与格式门禁 | 宿主单元测试覆盖 |
 |---|---|---|
-| **Go** | `golangci-lint`（`gofmt`/`govet`/`staticcheck`/`ineffassign`/`unused`/`errcheck`）覆盖单根 `go.mod` 全仓包：`contracts/abi/go/{hosted,netring}`、`framework/{decorfs,foundation/go/{logcat,proctitle},gobind/go,netstack/{netring,gateway}}`、`runtime/core/go/{mountspec,sentry}`、`runtime/engine/go` 全包（`golangci_lint_test`）、`tests/{guest-erofs,hosted,interop}` 与宿主工具/测试（`go_tools_lint_test`，含 `tools/gobind/go` 与 `tools/goexport`） | `tools/{erofs-packer,gobind/go}`（指令/方向分析与生成物语法/类型检查单测）、`tests/{devtools,guest-erofs,interop}`（`tests/guest-erofs` 校验 `//guest:core_erofs` 宿主布局与 QEMU ARM64 挂载；`tests/interop` 运行 Go Sentry 扩展 ↔ Rust `bluetooth`/`camera`/`tpm` 宿主互操作黑盒测试）、`contracts/abi/go/{hosted,netring}`、`framework/{decorfs,gobind/go,netstack/{netring,gateway}}`（`framework/decorfs:decorfs_test` 在非 root Linux 宿主运行，`internal/statx` 跨平台运行）、`runtime/core/go/mountspec`、`runtime/engine/go/internal/{layer,network}` 及 Linux 兼容 `runtime/core/go/sentry` 包（`assets`、`fsimpl/decorfs` VFS 单测、`hosted/*`、`extensions/{binfmt,bluetooth,ntsync,v4l2,vinput,vtpm,internal/hostdev}` 纯 Go 单测） |
+| **Go** | `golangci-lint`（`gofmt`/`govet`/`staticcheck`/`ineffassign`/`unused`/`errcheck`）覆盖单根 `go.mod` 全仓包：`contracts/abi/go/{hosted,netring}`、`framework/{container/go/mountspec,decorfs,foundation/go/{logcat,proctitle},gobind/go,netstack/{netring,gateway}}`、`runtime/sentry/go`、`runtime/engine/go` 全包（`golangci_lint_test`）、`tests/{guest-erofs,hosted,interop}` 与宿主工具/测试（`go_tools_lint_test`，含 `tools/gobind/go` 与 `tools/goexport`） | `tools/{erofs-packer,gobind/go}`（指令/方向分析与生成物语法/类型检查单测）、`tests/{devtools,guest-erofs,interop}`（`tests/guest-erofs` 校验 `//guest:core_erofs` 宿主布局与 QEMU ARM64 挂载；`tests/interop` 运行 Go Sentry 扩展 ↔ Rust `bluetooth`/`camera`/`tpm` 宿主互操作黑盒测试）、`contracts/abi/go/{hosted,netring}`、`framework/{decorfs,gobind/go,netstack/{netring,gateway}}`（`framework/decorfs:decorfs_test` 在非 root Linux 宿主运行，`internal/statx` 跨平台运行）、`framework/container/go/mountspec`、`runtime/engine/go/internal/{layer,network}` 及 Linux 兼容 `runtime/sentry/go` 包（`assets`、`fsimpl/decorfs` VFS 单测、`hosted/*`、`extensions/{binfmt,bluetooth,ntsync,v4l2,vinput,vtpm,internal/hostdev}` 纯 Go 单测） |
 | **Rust**（38 个目标） | `//bazel/lint:rustfmt_test`、`//bazel/lint:no_handwritten_c_ffi`（禁止手写 C FFI，仅放行 `global_asm!`、`#[cxx::bridge]` 与 `bindings/mimalloc/src/lib.rs`）与全量 Clippy（`-Dwarnings`） | 覆盖全部 Rust crate：`contracts/abi/rust/{input,kms,shim}`、`contracts/dbus`、`bindings/{adrenotools,bluez/rust,game-activity,libtpms,libyuv,mimalloc,oboe,pulseaudio,zstd}`、`framework/{dbus,foundation/rust/{core,jni},media,ndk}`、`runtime/{audio,bluetooth,camera,codec,core,tpm}/rust`、`runtime/display/rust/{server,client}`、`guest/{codec/vaapi,graphics/{agent,drm-uapi,egl,gbm},xta64}`、`tests/graphics`、`tools/*` 与 `bazel/toolchains/smoke` |
 | **C / C++** | `//bazel/lint:clang_format_test`（NDK `clang-format --dry-run -Werror` 覆盖全仓自研 `.c`/`.cc`/`.cpp`/`.h`/`.hpp`） | 宿主无 GPU C++ 单测：`//runtime/display/rust/server:gfxstream_glsl_tests`（7 项）与 `//guest/graphics:mobileglues_tests`（4 项） |
 | **Starlark** | `//bazel/lint:buildifier_test`（跨平台惰性工具链检查全仓 `BUILD.bazel`/`MODULE.bazel`/`.bzl`，排除 `3rdparty/`） | — |
@@ -43,7 +43,7 @@ bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test
 
 # 定点子集
 bazel test //devtools/python/common/... //devtools/python/cli/... //tests/device/...  # Python Monorepo 单测与 mypy --strict
-bazel test //runtime/core/rust/...                                      # shim 宿主单测与 Clippy
+bazel test //runtime/executor/rust/...                                  # shim 宿主单测与 Clippy
 bazel test //app:all                                                    # App Lint、Detekt、ktlint、Debug/Release APK 审计
 bazel test //bazel/lint/...                                             # buildifier、clang-format、ruff、py_scripts_typecheck、go_tools_lint、rustfmt、手写 C FFI、依赖单一来源与仓库布局门禁
 ```
@@ -75,4 +75,4 @@ Detekt 通过 `KtJvmInfo.module_jars` 还原测试目标的 `internal` 访问权
 CLI 与补丁源码取自 `MODULE.bazel` 中同一 Detekt 版本。Bazel 从发行包移除补丁覆盖的类，仅编译对应的三个源文件。升级 Kotlin 或 Detekt 时需一起核对分析 API 和插件兼容性。
 
 - Go 侧无平台豁免规则；Rust 的局部例外就地写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
-- APK `AssetFileProvider` 资产交付链路依赖 Android 进程内的 `StorageManager`/AppFuse 与 `ContentProvider`，宿主上只做 `ResourceManager` 接口契约与打包审计，真实交付由设备仪器测试覆盖。
+- Android 进程内 `ProxyAssetFds` 资产交付链路依赖系统 `StorageManager`/AppFuse，宿主上只做 `ResourceManager` 接口契约与打包审计，真实交付由设备仪器测试（`ProxyAssetFdsAndroidTest`）覆盖。

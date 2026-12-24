@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/mountspec"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/assets"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/core/go/sentry/pkg/roles/sentry"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/roles/sentry"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 )

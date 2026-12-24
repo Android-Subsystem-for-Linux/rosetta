@@ -1,8 +1,8 @@
 package com.github.asl.sys.codec
 
+import com.github.asl.container.ContainerDriver
+import com.github.asl.container.DriverPlan
 import com.github.asl.parcel.process.RoleKey
-import com.github.asl.sys.core.ContainerDriver
-import com.github.asl.sys.core.DriverPlan
 import com.google.auto.service.AutoService
 
 @AutoService(ContainerDriver::class)

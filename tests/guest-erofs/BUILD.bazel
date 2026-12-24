@@ -12,7 +12,7 @@ go_test(
         "//guest/inference:inference_erofs",
     ],
     deps = [
-        "//runtime/core/go/mountspec",
+        "//framework/container/go/mountspec",
         "@com_github_erofs_go_erofs//:go-erofs",
     ],
 )
@@ -33,9 +33,9 @@ go_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
-        "//runtime/core/go/mountspec",
-        "//runtime/core/go/sentry/assets",
-        "//runtime/core/go/sentry/pkg/sentry/boot",
+        "//framework/container/go/mountspec",
+        "//runtime/sentry/go/assets",
+        "//runtime/sentry/go/pkg/sentry/boot",
         "@com_github_erofs_go_erofs//:go-erofs",
         "@com_github_opencontainers_runtime_spec//specs-go",
         "@dev_gvisor_gvisor//pkg/abi/linux",

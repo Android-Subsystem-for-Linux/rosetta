@@ -9,7 +9,6 @@ import com.github.asl.process.EmployeeHost
 import com.github.asl.process.Role
 import com.github.asl.process.RoleFactory
 import com.github.asl.process.RoleLaunchPolicy
-import com.github.asl.sys.core.SentryRole
 import com.github.asl.sys.engine.gobind.engine.Daemon
 import com.github.asl.sys.engine.gobind.engine.start
 import com.google.auto.service.AutoService
@@ -44,7 +43,7 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
             EngineControlBinder.asBinder(endpoint, scope)
     }
 
-    private val sentryRole = environment.roles.get(SentryRole.Factory::class.java).key
+    private val sentryRole = environment.roles.get(SENTRY_ROLE_KEY).key
     private val daemonReady = CompletableDeferred<Daemon>()
     private val containers = EngineContainerHost(sentryRole, daemonReady, scope)
     private val lifecycleMutex = Mutex()
@@ -109,6 +108,8 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     }
 
     private companion object {
+        val SENTRY_ROLE_KEY = RoleKey("sentry")
+
         /** Sentries run arm64 programs directly and x86_64 programs through xta64. */
         const val PLATFORMS = "linux/arm64,linux/amd64"
     }

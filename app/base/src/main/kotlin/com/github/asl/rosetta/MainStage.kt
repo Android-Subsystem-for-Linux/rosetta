@@ -18,12 +18,12 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.asl.foundation.split.ApkServiceLoader
+import com.github.asl.foundation.split.FeatureNotInstalledException
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.dashboard.DashboardScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardSnapshot
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import com.github.asl.sys.core.FeatureNotInstalledException
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 

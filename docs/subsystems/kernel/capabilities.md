@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [容器网络](network.md) · [运行期资产与 rootfs](assets-and-rootfs.md) · [checkpoint](checkpoint.md) · [上游测试接入](../../testing/upstream-tests.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/core/go/sentry/pkg/sentry/boot/` · `runtime/core/go/sentry/pkg/sentry/extensions/`
+> 对应代码：`runtime/sentry/go/pkg/sentry/boot/` · `runtime/sentry/go/pkg/sentry/extensions/`
 
 **Sentry 使用上游 VFS、cgroupfs、netstack、host TTY 与 memfd 装配容器内核，并按需注册扩展字符设备。本页说明根挂载、宿主 UDS 身份、虚拟 cgroup、PTY、多容器沙箱、扩展设备（含 `/dev/ntsync`）以及内存文件与用量统计；网络栈、网卡接入与端口转发见[容器网络](network.md)。**
 
@@ -26,7 +26,7 @@ flowchart TB
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
     Root --> Loader["容器 /mnt/asl（0555 tmpfs 骨架，装配后封口只读）"]
-    Src["多 EROFS 镜像<br/>assets/core.erofs + features/{display,codec,audio,inference}.erofs + fonts.erofs"] -->|"AssetFileProvider + 核心预挂/特征与字体懒挂至 /mnt/asl/opt/*"| Loader
+    Src["多 EROFS 镜像<br/>assets/core.erofs + features/{display,codec,audio,inference}.erofs + fonts.erofs"] -->|"SentryRole 进程内 ProxyAssetFds.Pool + 核心预挂/特征与字体懒挂至 /mnt/asl/opt/*"| Loader
 ```
 
 空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
@@ -101,7 +101,7 @@ OCI annotation `dev.asl.sandbox.multi-container=true` 为单个 Sentry 启用多
 
 ## 虚拟设备节点
 
-Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备与协议族（位于 `runtime/core/go/sentry/pkg/sentry/extensions/`；公共层 `extensions/internal/hostdev/` 承载共享 P2P D-Bus 拨号与错误/FD 辅助、`SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出）：
+Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备与协议族（位于 `runtime/sentry/go/pkg/sentry/extensions/`；公共层 `extensions/internal/hostdev/` 承载共享 P2P D-Bus 拨号与错误/FD 辅助、`SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出）：
 
 | 节点 / 接口 | 用途与开启条件 | 详细文档 |
 |---|---|---|
@@ -118,7 +118,7 @@ Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核
 
 ## NT 同步设备
 
-**无需 Android 宿主内核模块，Sentry 内置提供标准 `/dev/ntsync` 字符设备（`runtime/core/go/sentry/pkg/sentry/extensions/ntsync`），供 Wine/Proton 等程序以原版 Linux ioctl 实现 Windows NT 信号量、递归互斥量和事件同步原语。** 测试与验证见[测试与复现](../../testing/ntsync-validation.md)。
+**无需 Android 宿主内核模块，Sentry 内置提供标准 `/dev/ntsync` 字符设备（`runtime/sentry/go/pkg/sentry/extensions/ntsync`），供 Wine/Proton 等程序以原版 Linux ioctl 实现 Windows NT 信号量、递归互斥量和事件同步原语。** 测试与验证见[测试与复现](../../testing/ntsync-validation.md)。
 
 ### 接入与生命周期
 

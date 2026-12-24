@@ -158,6 +158,41 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         self.assertIn("app/base/", errors[0])
         self.assertIn("'src/'", errors[0])
 
+    def test_repo_layout_forbids_sibling_module_deps(self) -> None:
+        rules = {
+            "forbidden_category_deps": {"devtools": ["runtime"]},
+            "forbid_sibling_module_deps": ["runtime"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp)
+            (repo_dir / "sentry_build").write_text(
+                'kt_android_module(name = "sentry", deps = ["//runtime/sentry/go:lib", "//runtime/executor/kotlin"])\n',
+                encoding="utf-8",
+            )
+            (repo_dir / "devtools_build").write_text(
+                'kt_android_module(name = "devtools", deps = ["//runtime/sentry/kotlin"])\n',
+                encoding="utf-8",
+            )
+            manifest = {
+                "sentry_build": "runtime/sentry/kotlin/BUILD.bazel",
+                "devtools_build": "devtools/kotlin/BUILD.bazel",
+            }
+            errors: list[str] = []
+            repo_layout_test._check_starlark_dag_and_docs_refs(rules, manifest, repo_dir, errors)
+
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(
+            any("runtime/sentry/" in e and "//runtime/executor/kotlin" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any(
+                "devtools/kotlin/BUILD.bazel" in e and "//runtime/sentry/kotlin" in e
+                for e in errors
+            ),
+            errors,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

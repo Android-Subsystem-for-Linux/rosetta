@@ -1,0 +1,555 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:hosted_abi.bzl", "hosted_abi_rs")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+load(":fingerprint.bzl", "shim_fingerprint_env")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "asm_srcs",
+    srcs = glob(["src/**/*.S"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "src/runtime/hosted/executor_binder.cc",
+        "src/runtime/hosted/executor_binder.hpp",
+        "tests/guest/execution_device.c",
+    ],
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+_SHIM_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/bin/**"],
+)
+
+_SHIM_ASM = glob(["src/**/*.S"])
+
+_SHIM_DICT = ["src/runtime/cache/dict.zstd"]
+
+_SHIM_FINGERPRINT_SRCS = glob(
+    [
+        "src/**/*.rs",
+        "src/**/*.S",
+        "src/**/*.zstd",
+    ],
+    exclude = [
+        "src/bin/**",
+        "src/**/tests/**",
+        "src/**/tests.rs",
+    ],
+)
+
+hosted_abi_rs(
+    name = "hosted_arm64_rs",
+    out = "hosted_arm64.rs",
+    wire = "//contracts/abi/go/hosted",
+)
+
+rust_binary(
+    name = "shim_proto_gen",
+    srcs = ["build_tools/proto_gen.rs"],
+    edition = "2024",
+    visibility = ["//visibility:private"],
+    deps = ["@crates//:prost-build"],
+)
+
+genrule(
+    name = "asl_hosted_proto_rs",
+    srcs = ["//contracts/proto:asl/hosted/executor.proto"],
+    outs = ["asl.hosted.rs"],
+    cmd = "$(execpath :shim_proto_gen) $(execpath //bazel/rules:protoc) contracts/proto $(execpath //contracts/proto:asl/hosted/executor.proto) $@",
+    tools = [
+        ":shim_proto_gen",
+        "//bazel/rules:protoc",
+    ],
+)
+
+rust_binary(
+    name = "shim_fingerprint_gen",
+    srcs = ["build_tools/fingerprint_gen.rs"],
+    edition = "2024",
+    visibility = ["//visibility:private"],
+    deps = ["@crates//:xxhash-rust"],
+)
+
+_SHIM_FINGERPRINT_INPUTS = [
+    "Cargo.toml",
+    "build_tools/fingerprint_gen.rs",
+    "build_tools/proto_gen.rs",
+    "fingerprint.bzl",
+    "//:Cargo.lock",
+    "//contracts/abi/rust/shim:Cargo.toml",
+    "//contracts/abi/rust/shim:sources",
+] + _SHIM_FINGERPRINT_SRCS
+
+_SHIM_FINGERPRINT_NAMED_FILES = {
+    "asl.hosted.rs": ":asl_hosted_proto_rs",
+    "hosted_arm64.rs": ":hosted_arm64_rs",
+    "proto/asl/hosted/executor.proto": "//contracts/proto:asl/hosted/executor.proto",
+}
+
+shim_fingerprint_env(
+    name = "shim_fingerprint_env",
+    srcs = _SHIM_FINGERPRINT_INPUTS,
+    named_files = _SHIM_FINGERPRINT_NAMED_FILES,
+)
+
+shim_fingerprint_env(
+    name = "shim_emission_fingerprint_env",
+    srcs = _SHIM_FINGERPRINT_INPUTS,
+    crate_features = ["emission"],
+    named_files = _SHIM_FINGERPRINT_NAMED_FILES,
+)
+
+# Android-only cxx_build bridge; editing non-binder Rust sources no longer rebuilds executor_binder.cc.
+cargo_build_script(
+    name = "shim_binder_build",
+    srcs = ["binder_build.rs"],
+    build_script_env = {
+        "EXECUTOR_AIDL_INCLUDE_DIR": "$(execpath //contracts/aidl/executor:executor_ndk_aidl_include_dir)",
+    },
+    crate_name = "build_script_binder",
+    data = [
+        "binder_build.rs",
+        "src/runtime/hosted/binder.rs",
+        "src/runtime/hosted/executor_binder.cc",
+        "src/runtime/hosted/executor_binder.hpp",
+        "//contracts/aidl/executor:executor_ndk_aidl_include_dir",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:cxx-build"],
+)
+
+_SHIM_COMPILE_DATA = [
+    "Cargo.toml",
+    ":asl_hosted_proto_rs",
+    ":hosted_arm64_rs",
+] + _SHIM_ASM + _SHIM_DICT
+
+_COMMON_DEPS = [
+    "//contracts/abi/rust/shim:asl_abi_shim",
+    "//bindings/mimalloc:asl_mimalloc",
+    "//bindings/zstd:asl_zstd",
+    "@crates//:dynasmrt",
+    "@crates//:foldhash",
+    "@crates//:postcard",
+    "@crates//:prost",
+    "@crates//:serde",
+    "@crates//:thiserror",
+    "@crates//:xxhash-rust",
+    "@crates//:yaxpeax-arch",
+    "@crates//:yaxpeax-arm",
+    "@crates//:yaxpeax-x86",
+    "@crates//:zerocopy",
+]
+
+_AARCH64_LINUX_ANDROID_DEPS = [
+    "@crates//:libc",
+    "@crates//:linux-raw-sys",
+    "@crates//:log",
+    "@crates//:rustix",
+]
+
+_ANDROID_ONLY_DEPS = [
+    ":shim_binder_build",
+    "@crates//:android_logger",
+    "@crates//:cxx",
+    "@crates//:ndk-sys",
+    "@crates//:uniffi",
+]
+
+_ANDROID_ONLY_LINK_DEPS = [
+    "//contracts/aidl/executor:executor_ndk_aidl",
+]
+
+config_setting(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+_PLATFORM_DEPS = select({
+    "@platforms//os:android": _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+    ":linux_arm64": _AARCH64_LINUX_ANDROID_DEPS,
+    "//conditions:default": [],
+})
+
+_PLATFORM_LINK_DEPS = select({
+    "@platforms//os:android": _ANDROID_ONLY_LINK_DEPS,
+    "//conditions:default": [],
+})
+
+_PROC_MACRO_DEPS = [
+    "@crates//:dynasm",
+]
+
+rust_shared_library(
+    name = "asl_executor_so_raw",
+    srcs = _SHIM_SRCS,
+    compile_data = _SHIM_COMPILE_DATA,
+    crate_name = "shim",
+    edition = "2024",
+    link_deps = _ANDROID_ONLY_LINK_DEPS,
+    proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_env_files = [":shim_fingerprint_env"],
+    rustc_flags = ["-Clink-arg=-Wl,-soname,libasl.executor.so"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+)
+
+android_elf_audit(
+    name = "libasl_executor_so",
+    out = "libasl.executor.so",
+    elf = ":asl_executor_so_raw",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+        "//bindings/mimalloc:libmimalloc_so",
+        "//bindings/zstd:libzstd_so",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libasl_executor_so",
+    target_compatible_with = _ANDROID_ARM64,
+    visibility = ["//runtime/executor/kotlin:__pkg__"],
+)
+
+rust_library(
+    name = "shim",
+    srcs = _SHIM_SRCS,
+    compile_data = _SHIM_COMPILE_DATA,
+    crate_name = "shim",
+    edition = "2024",
+    link_deps = _PLATFORM_LINK_DEPS,
+    proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_env_files = [":shim_fingerprint_env"],
+    deps = _COMMON_DEPS + _PLATFORM_DEPS,
+)
+
+rust_test(
+    name = "shim_unit_test",
+    # runtime/tests.rs 以 #[path] 复用集成测试的寄存器占用表。
+    compile_data = ["tests/support/registers.rs"],
+    crate = ":shim",
+)
+
+# Runs the in-process ARM64 DBT execution, SHC3 persistent cache, and memory/file tests under
+# prebuilt static qemu-aarch64 on Linux x86_64 / RBE. Tests requiring subprocess self-reexec,
+# process_vm_readv (ENOSYS in qemu-user), ptrace, seccomp, or real EL0 cache/LSE hardware
+# remain covered on real Android ARM64 devices (`tests/device -- shim`).
+_SHIM_QEMU_RUNTIME_FILTERS = [
+    "runtime::asm::tests",
+    "runtime::cache::codec",
+    "runtime::cache::tests",
+    "runtime::context::tests",
+    "runtime::files::tests::lifetime",
+    "runtime::files::tests::rights::access_rights",
+    "runtime::files::tests::rights::mutable_file_status",
+    "runtime::files::tests::transaction",
+    "runtime::hosted::code::tests",
+    "runtime::hosted::descriptors",
+    "runtime::memory::address_space::tests::files",
+    "runtime::memory::address_space::tests::permissions",
+    "runtime::memory::address_space::tests::projection",
+    "runtime::memory::address_space::tests::protocol",
+    "runtime::memory::address_space::tests::watch",
+    "runtime::memory::ledger::tests",
+    "runtime::memory::reservation::tests::files",
+    "runtime::signal::recovery::tests",
+    "runtime::tests::address_space",
+    "runtime::tests::arena",
+    "runtime::tests::call_region",
+    "runtime::tests::counter",
+    "runtime::tests::execution",
+    "runtime::tests::faults",
+    "runtime::tests::protocol_geometry",
+    "runtime::tests::pstate",
+    "runtime::tests::regions",
+    "runtime::tests::registers",
+    "runtime::tests::signal_info",
+    "runtime::tests::structure",
+    "runtime::tests::target",
+    "runtime::tests::undefined",
+    "runtime::tests::x87_",
+]
+
+_SHIM_QEMU_X64_SHARDS = {
+    "x64_simd": ["runtime::tests::x64_simd"],
+    "x64_atomic": ["runtime::tests::x64_atomic"],
+    "x64_core": [
+        "runtime::tests::x64_conditions",
+        "runtime::tests::x64_control",
+        "runtime::tests::x64_liveness",
+        "runtime::tests::x64_operands",
+        "runtime::tests::x64_rotate",
+        "runtime::tests::x64_ymm",
+    ],
+}
+
+_SHIM_QEMU_X64_SKIP_ARGS = [
+    item
+    for filters in _SHIM_QEMU_X64_SHARDS.values()
+    for f in filters
+    for item in ("--skip", f)
+]
+
+qemu_aarch64_test(
+    name = "shim_qemu_runtime_test",
+    size = "medium",
+    src = ":shim_unit_test",
+    compilation_mode = "opt",
+    test_args = ["--test-threads=1"] + _SHIM_QEMU_RUNTIME_FILTERS,
+    use_gnu_sysroot = True,
+)
+
+[
+    qemu_aarch64_test(
+        name = "shim_qemu_%s_test" % shard_name,
+        size = "medium",
+        src = ":shim_unit_test",
+        compilation_mode = "opt",
+        test_args = ["--test-threads=1"] + filters,
+        use_gnu_sysroot = True,
+    )
+    for shard_name, filters in _SHIM_QEMU_X64_SHARDS.items()
+]
+
+# Remainder shard ensures newly added runtime::tests::x64_* tests are never silently skipped.
+qemu_aarch64_test(
+    name = "shim_qemu_x64_other_test",
+    size = "medium",
+    src = ":shim_unit_test",
+    compilation_mode = "opt",
+    test_args = [
+        "--test-threads=1",
+        "runtime::tests::x64_",
+    ] + _SHIM_QEMU_X64_SKIP_ARGS,
+    use_gnu_sysroot = True,
+)
+
+test_suite(
+    name = "shim_qemu_test",
+    tests = [
+        ":shim_qemu_runtime_test",
+        ":shim_qemu_x64_atomic_test",
+        ":shim_qemu_x64_core_test",
+        ":shim_qemu_x64_other_test",
+        ":shim_qemu_x64_simd_test",
+    ],
+)
+
+rust_binary(
+    name = "shim_cache_dict",
+    srcs = ["src/bin/shim_cache_dict.rs"],
+    edition = "2024",
+    deps = [
+        ":shim",
+        "//bindings/zstd:asl_zstd_dict",
+        "@crates//:clap",
+        "@crates//:goblin",
+    ],
+)
+
+rust_clippy_test(
+    name = "shim_clippy_host_test",
+    targets = [
+        ":shim",
+        ":shim_cache_dict",
+        ":shim_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "shim_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_executor_so_raw"],
+)
+
+rust_test(
+    name = "test_a64_frontend",
+    srcs = ["tests/a64_frontend.rs"] + glob(["tests/a64_frontend/**/*.rs"]),
+    crate_root = "tests/a64_frontend.rs",
+    edition = "2024",
+    deps = [":shim"],
+)
+
+rust_test(
+    name = "test_compiler_ir",
+    srcs = [
+        "tests/compiler_ir.rs",
+        "tests/support/registers.rs",
+    ] + glob(["tests/compiler_ir/**/*.rs"]),
+    crate_root = "tests/compiler_ir.rs",
+    edition = "2024",
+    deps = [
+        ":shim",
+        "//contracts/abi/rust/shim:asl_abi_shim",
+    ],
+)
+
+rust_test(
+    name = "test_x64_frontend",
+    srcs = [
+        "tests/support/atomic.rs",
+        "tests/x64_frontend.rs",
+    ] + glob(["tests/x64_frontend/**/*.rs"]),
+    crate_root = "tests/x64_frontend.rs",
+    edition = "2024",
+    deps = [":shim"],
+)
+
+# Device peer binaries (run via `bazel run //tests/device -- hosted|queue|syscall`).
+rust_library(
+    name = "shim_emission",
+    srcs = _SHIM_SRCS,
+    compile_data = _SHIM_COMPILE_DATA,
+    crate_features = ["emission"],
+    crate_name = "shim",
+    edition = "2024",
+    link_deps = _ANDROID_ONLY_LINK_DEPS,
+    proc_macro_deps = _PROC_MACRO_DEPS,
+    rustc_env_files = [":shim_emission_fingerprint_env"],
+    tags = ["manual"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = _COMMON_DEPS + _AARCH64_LINUX_ANDROID_DEPS + _ANDROID_ONLY_DEPS,
+)
+
+rust_binary(
+    name = "hosted_peer",
+    srcs = [
+        "examples/hosted_peer.rs",
+        "examples/hosted_peer/logging.rs",
+        "examples/hosted_peer/peer.rs",
+        "examples/hosted_peer/transport.rs",
+    ],
+    crate_root = "examples/hosted_peer.rs",
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":shim",
+        "@crates//:log",
+        "@crates//:prost",
+        "@crates//:rustix",
+    ],
+)
+
+rust_binary(
+    name = "hosted_peer_emission",
+    srcs = [
+        "examples/hosted_peer.rs",
+        "examples/hosted_peer/logging.rs",
+        "examples/hosted_peer/peer.rs",
+        "examples/hosted_peer/transport.rs",
+    ],
+    crate_features = ["emission"],
+    crate_root = "examples/hosted_peer.rs",
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":shim_emission",
+        "@crates//:log",
+        "@crates//:prost",
+        "@crates//:rustix",
+    ],
+)
+
+rust_binary(
+    name = "queue_peer",
+    srcs = [
+        "examples/queue_peer.rs",
+        "examples/queue_peer/layout.rs",
+        "examples/queue_peer/peer.rs",
+    ],
+    crate_root = "examples/queue_peer.rs",
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":shim",
+        "@crates//:libc",
+    ],
+)
+
+rust_binary(
+    name = "syscall_peer",
+    srcs = [
+        "examples/syscall_peer.rs",
+        "examples/syscall_peer/peer.rs",
+    ],
+    crate_root = "examples/syscall_peer.rs",
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":shim",
+        "@crates//:libc",
+    ],
+)
+
+# Static ARM64 musl guest probe for `/dev/shim` execution entry (replaces Zig).
+genrule(
+    name = "shim_execution_h",
+    srcs = ["//contracts/abi/rust/shim:src/lib.rs"],
+    outs = ["include/shim_execution.h"],
+    cmd = "$(execpath //tools/xta64-bindings:xta64-bindings) header $@ $(execpath //contracts/abi/rust/shim:src/lib.rs)",
+    tools = ["//tools/xta64-bindings"],
+)
+
+cc_binary(
+    name = "execution_probe_raw",
+    srcs = [
+        "tests/guest/execution_device.c",
+        ":shim_execution_h",
+    ],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-I$(GENDIR)/runtime/executor/rust/include",
+    ],
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:musl",
+    ],
+)
+
+platform_binary(
+    name = "execution_probe",
+    src = ":execution_probe_raw",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_musl",
+)

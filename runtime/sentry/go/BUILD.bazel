@@ -1,0 +1,53 @@
+load("//bazel/rules:gobind.bzl", "gobind_native_library")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+gobind_native_library(
+    name = "libasl_sentry",
+    clinkopts = [
+        "-landroid",
+        "-lbinder_ndk",
+    ],
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    init_deps = ["//framework/foundation/go/logcat/stdioinit"],
+    kotlin_package = "com.github.asl.sys.sentry.gobind",
+    lib_name = "asl.sentry",
+    runtime_go_dep = "//framework/gobind/go",
+    runtime_package = "com.github.asl.gobind",
+    deps = [
+        "//runtime/sentry/go/pkg/hosted/proxy",
+        "//runtime/sentry/go/pkg/roles/sentry",
+    ],
+)
+
+_LINT_TARGETS = [
+    "//runtime/sentry/go/assets",
+    "//runtime/sentry/go/pkg/hosted/bytestream",
+    "//runtime/sentry/go/pkg/hosted/files",
+    "//runtime/sentry/go/pkg/hosted/host",
+    "//runtime/sentry/go/pkg/hosted/proxy",
+    "//runtime/sentry/go/pkg/roles/sentry",
+    "//runtime/sentry/go/pkg/sentry/boot",
+    "//runtime/sentry/go/pkg/sentry/extensions/binfmt",
+    "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
+    "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
+    "//runtime/sentry/go/pkg/sentry/extensions/ntsync",
+    "//runtime/sentry/go/pkg/sentry/extensions/shim",
+    "//runtime/sentry/go/pkg/sentry/extensions/v4l2",
+    "//runtime/sentry/go/pkg/sentry/extensions/vinput",
+    "//runtime/sentry/go/pkg/sentry/extensions/virtgpu",
+    "//runtime/sentry/go/pkg/sentry/extensions/vtpm",
+    "//runtime/sentry/go/pkg/sentry/extensions/xta64",
+    "//runtime/sentry/go/pkg/sentry/fsimpl/decorfs",
+    "//runtime/sentry/go/pkg/sentry/fsimpl/hostfonts",
+    "//runtime/sentry/go/pkg/sentry/platform/asl",
+]
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = _LINT_TARGETS,
+)

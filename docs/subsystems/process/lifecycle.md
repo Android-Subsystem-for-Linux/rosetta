@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [进程树与角色架构](architecture.md) · [asl 执行平台](../kernel/asl-platform.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`framework/process/` · `runtime/core/kotlin/` · `runtime/core/go/sentry/pkg/sentry/platform/asl/`
+> 对应代码：`framework/process/` · `framework/container/kotlin/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/` · `runtime/sentry/go/pkg/sentry/platform/asl/`
 
 **Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee 并持有其出生记录；除 `executor` 外，其余 8 类角色（`engine`、`audio`、`bluetooth`、`codec`、`camera`、`sentry`、`display`、`tpm`）均声明 `retainSelf = true` 自行保活以跨越 Boss 重启；Sentry 另持有 `executor` 及可选 `display`/`tpm` 子进程的重要绑定用于共享资源回收前的死亡确认。任何 Employee 都只在原 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活原实例并自动重放活跃 FGS 租约，不创建替代进程。**
 
@@ -28,7 +28,7 @@ flowchart TB
 ## 启动
 
 - **前台服务确认与动态租约**：Boss 在每次 `onStartCommand` 中同步调用 `BossFgsController.ensureForeground()` 再返回 `START_STICKY`，保证已有绑定实例收到新的前台启动请求时不会把活跃动态 FGS 类型（如 `microphone` / `camera`）覆盖回纯 `specialUse`。初始化由原就绪门协调，不新增状态接口。
-- **可转储状态（`PR_SET_DUMPABLE`）**：`EmployeeService` 在 `onCreate` 中、角色加载各自 Go 原生库（`libasl.engine.so` 或 `libasl.core.sentry.so`，由模块 `GobindModule` 经 `framework/gobind` `GoRuntime.load` 懒加载触发）之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
+- **可转储状态（`PR_SET_DUMPABLE`）**：`EmployeeService` 在 `onCreate` 中、角色加载各自 Go 原生库（`libasl.engine.so` 或 `libasl.sentry.so`，由模块 `GobindModule` 经 `framework/gobind` `GoRuntime.load` 懒加载触发）之前将进程设为可转储。zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，导致 `/proc/self/auxv` 不可读，Go 运行时与 gVisor 均无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 退化为 `LDXR`/`STXR` 独占循环，无法进跳转表且失去 AES/CRC 指令）。安全影响见[安全模型](../../architecture/security.md)。
 - **重要绑定与交付顺序**：新建使用 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES`（API 29+ 经后台 `Executor` 回调，不阻塞主线程）；Sentry 对 `executor` 的保活连接同样使用 `BIND_IMPORTANT` 并核对原 `EmployeeControl`/角色 Binder。连接建立后 Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（`EmployeeService` 内部由 `EmployeeHostBridge` 托管并在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再把记录提交为 `READY` 并返回 endpoint；角色的首次业务初始化（`SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后进行。
 - **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`sentry`、`display`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定；关停时先完成 `Role.close()` 并自动释放所有残留 `ForegroundLease`，最后才释放自身保活，防止无其他客户端时 AMS 在关停途中销毁 Service。
 
@@ -109,7 +109,7 @@ stateDiagram-v2
 
 ### 池策略与清理边界
 
-| 维度 | 契约与参数（`runtime/core/go/sentry/pkg/sentry/platform/asl/pool.go`） |
+| 维度 | 契约与参数（`runtime/sentry/go/pkg/sentry/platform/asl/pool.go`） |
 |---|---|
 | 所有权 | 每个 Sentry 独立池；空闲 `executor` 仍活着、仍占 512 槽位之一与重要绑定，不跨容器、不改角色复用 |
 | 自适应目标 | 保留目标为 `clamp(ceil(peak / 2), 1, 8)`（单父进程串行 `fork+exec` 时 `peak=3` 保留 2 个，避免每次退池重建）；归还时若已达目标则立即转入异步退役队列（深度 64，串行执行） |
