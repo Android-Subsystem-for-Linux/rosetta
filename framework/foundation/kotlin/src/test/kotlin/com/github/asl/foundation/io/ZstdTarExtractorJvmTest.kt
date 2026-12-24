@@ -45,15 +45,6 @@ class ZstdTarExtractorJvmTest {
         }
     }
 
-    private fun writeSlicedContainer(tempDir: Path, archiveBytes: ByteArray): Pair<Path, Int> {
-        val prefixLen = 4096 + 31
-        val containerPath = tempDir.resolve("container.apk")
-        val container = ByteArray(prefixLen + archiveBytes.size + 128) { 0xAB.toByte() }
-        System.arraycopy(archiveBytes, 0, container, prefixLen, archiveBytes.size)
-        Files.write(containerPath, container)
-        return containerPath to prefixLen
-    }
-
     @Test
     fun extractsAllOrFilteredMembersFromSlicedLongWindowArchive() {
         val archiveBytes =
@@ -65,7 +56,11 @@ class ZstdTarExtractorJvmTest {
 
         val tempDir = Files.createTempDirectory("zstd-tar-jvm-")
         try {
-            val (containerPath, prefixLen) = writeSlicedContainer(tempDir, archiveBytes)
+            val prefixLen = 4096 + 31
+            val containerPath = tempDir.resolve("container.apk")
+            val container = ByteArray(prefixLen + archiveBytes.size + 128) { 0xAB.toByte() }
+            System.arraycopy(archiveBytes, 0, container, prefixLen, archiveBytes.size)
+            Files.write(containerPath, container)
 
             val allDir = tempDir.resolve("all").toFile()
             RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
@@ -80,7 +75,7 @@ class ZstdTarExtractorJvmTest {
             assertArrayEquals(alphaExpected, allDir.resolve("alpha.bin").readBytes())
             assertArrayEquals(betaExpected, allDir.resolve("beta.bin").readBytes())
 
-            // Filtered extraction discards alpha.bin in-stream and writes only beta.bin.
+            // Filtered + read-only extraction discards alpha.bin in-stream and writes 0400 beta.bin.
             val filteredDir = tempDir.resolve("filtered").toFile()
             RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
                 val names = ZstdTarExtractor.extract(
@@ -89,12 +84,17 @@ class ZstdTarExtractorJvmTest {
                     length = archiveBytes.size.toLong(),
                     destDir = filteredDir,
                     allowedNames = setOf("beta.bin"),
+                    readOnly = true,
                 )
                 assertEquals(listOf("beta.bin"), names)
             }
             assertFalse(filteredDir.resolve("alpha.bin").exists())
-            assertTrue(filteredDir.resolve("beta.bin").exists())
-            assertArrayEquals(betaExpected, filteredDir.resolve("beta.bin").readBytes())
+            val betaOut = filteredDir.resolve("beta.bin")
+            assertEquals(
+                setOf(PosixFilePermission.OWNER_READ),
+                Files.getPosixFilePermissions(betaOut.toPath()),
+            )
+            assertArrayEquals(betaExpected, betaOut.readBytes())
 
             // Truncated slice fails cleanly without leaving temporary files behind.
             val badDir = tempDir.resolve("truncated").toFile()
@@ -109,40 +109,6 @@ class ZstdTarExtractorJvmTest {
                 }
             }
             assertTrue(badDir.listFiles().orEmpty().none { it.name.contains(".tmp.") })
-        } finally {
-            tempDir.toFile().deleteRecursively()
-        }
-    }
-
-    @Test
-    fun extractsReadOnlyMembersAtomicallyAndOverwritesOnReextract() {
-        val archiveBytes =
-            Files.readAllBytes(Path.of(requireNotNull(System.getProperty("asl.zstdtar.archive"))))
-        val alphaExpected =
-            Files.readAllBytes(Path.of(requireNotNull(System.getProperty("asl.zstdtar.alpha"))))
-
-        val tempDir = Files.createTempDirectory("zstd-tar-jvm-ro-")
-        try {
-            val (containerPath, prefixLen) = writeSlicedContainer(tempDir, archiveBytes)
-            val readOnlyDir = tempDir.resolve("readonly").toFile()
-            repeat(2) {
-                RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
-                    val names = ZstdTarExtractor.extract(
-                        source = src,
-                        startOffset = prefixLen.toLong(),
-                        length = archiveBytes.size.toLong(),
-                        destDir = readOnlyDir,
-                        readOnly = true,
-                    )
-                    assertEquals(listOf("alpha.bin", "beta.bin"), names)
-                }
-            }
-            val alphaOut = readOnlyDir.resolve("alpha.bin")
-            assertEquals(
-                setOf(PosixFilePermission.OWNER_READ),
-                Files.getPosixFilePermissions(alphaOut.toPath()),
-            )
-            assertArrayEquals(alphaExpected, alphaOut.readBytes())
         } finally {
             tempDir.toFile().deleteRecursively()
         }

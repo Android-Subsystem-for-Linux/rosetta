@@ -37,24 +37,16 @@ class CompressedNativeBundleAndroidTest {
             "compressed-bundle-android-test-",
         ).toFile()
         try {
-            val store = CompressedNativeBundle.Store(
-                rootDirProvider = { tempRoot },
-                loader = CompressedNativeBundle.defaultLoaderBackend,
-                extractToDir = { _, _, destDir, _ ->
-                    val target = File(destDir, TEST_LIB_FILE)
-                    copyEntryFromInstalledApks(appInfo, "lib/arm64-v8a/$TEST_LIB_FILE", target)
-                    Os.chmod(target.absolutePath, OsConstants.S_IRUSR)
-                    listOf(TEST_LIB_FILE)
-                },
-            )
-
-            val mounted = store.mount(
-                assets = app.assets,
+            val mounted = CompressedNativeBundle.mount(
+                rootDir = tempRoot,
                 bundleId = "android-test-zstd",
                 version = "1.0",
-                assetPath = "synthetic",
                 requiredFiles = listOf(TEST_LIB_FILE),
-            )
+            ) { destDir ->
+                val target = File(destDir, TEST_LIB_FILE)
+                copyEntryFromInstalledApks(appInfo, "lib/arm64-v8a/$TEST_LIB_FILE", target)
+                Os.chmod(target.absolutePath, OsConstants.S_IRUSR)
+            }
             val libFile = mounted.file(TEST_LIB_FILE)
             assertEquals(
                 setOf(PosixFilePermission.OWNER_READ),
@@ -83,9 +75,7 @@ class CompressedNativeBundleAndroidTest {
             ZipFile(apkPath).use { apk ->
                 val entry = apk.getEntry(entryName) ?: return@use
                 apk.getInputStream(entry).use { input ->
-                    FileOutputStream(target).use { output ->
-                        input.copyTo(output)
-                    }
+                    FileOutputStream(target).use { output -> input.copyTo(output) }
                 }
                 return
             }

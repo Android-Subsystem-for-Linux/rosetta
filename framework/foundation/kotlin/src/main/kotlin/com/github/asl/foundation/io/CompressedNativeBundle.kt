@@ -25,24 +25,22 @@ import java.util.concurrent.ConcurrentHashMap
 object CompressedNativeBundle {
     private const val ROOT_DIR_NAME = "native-bundles"
     private const val READY_MARKER = ".ready"
-    private const val READY_MARKER_NEW = ".ready.new"
-    private const val READY_MARKER_BACKUP = ".ready.bak"
-    private val SAFE_SEGMENT_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
     private val WRITE_PERMISSIONS = setOf(
         PosixFilePermission.OWNER_WRITE,
         PosixFilePermission.GROUP_WRITE,
         PosixFilePermission.OTHERS_WRITE,
     )
 
+    private val bundleLocks = ConcurrentHashMap<String, Any>()
+    private val soLoaderLock = Any()
+    private var soLoaderInitialized = false
+    private val mountedDirs = HashSet<String>()
+
     /** Handle to a verified, mounted native-library bundle directory in the current process. */
-    class Mounted internal constructor(
-        val directory: File,
-        private val loadShortName: (String) -> Unit,
-    ) {
+    class Mounted internal constructor(val directory: File) {
         /** Returns the verified file [name] inside [directory], throwing if missing. */
         @Throws(IOException::class)
         fun file(name: String): File {
-            validateFileName(name)
             val resolved = File(directory, name)
             if (!resolved.isFile) {
                 throw IOException("Bundle file missing: ${resolved.absolutePath}")
@@ -52,8 +50,7 @@ object CompressedNativeBundle {
 
         /** Loads a single library by short name (without `lib` prefix or `.so` suffix). */
         fun loadLibrary(shortName: String) {
-            validateShortName(shortName)
-            loadShortName(shortName)
+            SoLoader.loadLibrary(shortName)
         }
 
         /** Loads an ordered list of libraries by short name via [SoLoader]. */
@@ -63,176 +60,6 @@ object CompressedNativeBundle {
             }
         }
     }
-
-    internal interface LoaderBackend {
-        @Throws(IOException::class)
-        fun ensureMounted(directory: File)
-
-        fun loadLibrary(shortName: String)
-    }
-
-    private object SoLoaderBackend : LoaderBackend {
-        private val lock = Any()
-        private var initialized = false
-        private val mountedDirs = HashSet<String>()
-
-        override fun ensureMounted(directory: File) {
-            val canonical = directory.canonicalFile
-            val key = canonical.path
-            synchronized(lock) {
-                if (!initialized) {
-                    SoLoader.init(
-                        AppGlobals.application,
-                        SoLoader.SOLOADER_DISABLE_BACKUP_SOSOURCE or
-                            SoLoader.SOLOADER_ENABLE_SYSTEM_FALLBACK,
-                    )
-                    initialized = true
-                }
-                if (key !in mountedDirs) {
-                    SoLoader.prependSoSource(
-                        DirectorySoSource(canonical, DirectorySoSource.RESOLVE_DEPENDENCIES),
-                    )
-                    mountedDirs.add(key)
-                }
-            }
-        }
-
-        override fun loadLibrary(shortName: String) {
-            SoLoader.loadLibrary(shortName)
-        }
-    }
-
-    internal class Store(
-        private val rootDirProvider: () -> File,
-        private val loader: LoaderBackend,
-        private val extractToDir: (
-            assets: AssetManager,
-            assetPath: String,
-            destDir: File,
-            maxWindowLog: Int,
-        ) -> List<String>,
-    ) {
-        private val bundleLocks = ConcurrentHashMap<String, Any>()
-
-        @Throws(IOException::class)
-        fun mount(
-            assets: AssetManager,
-            bundleId: String,
-            version: String,
-            assetPath: String,
-            requiredFiles: Collection<String>,
-            maxWindowLog: Int = ZstdTarExtractor.DEFAULT_MAX_WINDOW_LOG,
-        ): Mounted {
-            validateSegment(bundleId, "bundleId")
-            validateSegment(version, "version")
-            require(assetPath.isNotBlank()) { "assetPath must not be blank" }
-            require(requiredFiles.isNotEmpty()) { "requiredFiles must not be empty" }
-            val normalizedRequired = requiredFiles.map { name ->
-                validateFileName(name)
-                name
-            }.distinct()
-
-            val versionDir = ensureExtracted(
-                assets = assets,
-                bundleId = bundleId,
-                version = version,
-                assetPath = assetPath,
-                requiredFiles = normalizedRequired,
-                maxWindowLog = maxWindowLog,
-            )
-            loader.ensureMounted(versionDir)
-            return Mounted(directory = versionDir, loadShortName = loader::loadLibrary)
-        }
-
-        @Throws(IOException::class)
-        private fun ensureExtracted(
-            assets: AssetManager,
-            bundleId: String,
-            version: String,
-            assetPath: String,
-            requiredFiles: List<String>,
-            maxWindowLog: Int,
-        ): File {
-            val inProcessLock = bundleLocks.computeIfAbsent(bundleId) { Any() }
-            synchronized(inProcessLock) {
-                val rootDir = rootDirProvider()
-                ensureDirectory(rootDir)
-                val lockFile = File(rootDir, ".$bundleId.lock")
-                FileChannel.open(
-                    lockFile.toPath(),
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.WRITE,
-                ).use { channel ->
-                    channel.lock().use {
-                        val bundleRoot = File(rootDir, bundleId)
-                        val versionDir = File(bundleRoot, version)
-                        if (isReadyAndIntact(versionDir, version, requiredFiles)) {
-                            pruneStaleSiblings(bundleRoot, keepName = version)
-                            return versionDir
-                        }
-                        reextract(
-                            assets = assets,
-                            bundleRoot = bundleRoot,
-                            versionDir = versionDir,
-                            version = version,
-                            assetPath = assetPath,
-                            requiredFiles = requiredFiles,
-                            maxWindowLog = maxWindowLog,
-                        )
-                        return versionDir
-                    }
-                }
-            }
-        }
-
-        @Throws(IOException::class)
-        private fun reextract(
-            assets: AssetManager,
-            bundleRoot: File,
-            versionDir: File,
-            version: String,
-            assetPath: String,
-            requiredFiles: List<String>,
-            maxWindowLog: Int,
-        ) {
-            // Invalidate readiness first so a SIGKILL mid-extraction never leaves a stale marker.
-            AtomicFile(File(versionDir, READY_MARKER)).delete()
-            pruneStaleSiblings(bundleRoot, keepName = version)
-            clearDirectoryContents(versionDir)
-            ensureDirectory(versionDir)
-
-            val extracted = extractToDir(assets, assetPath, versionDir, maxWindowLog)
-            if (extracted.isEmpty()) {
-                throw IOException("Bundle archive $assetPath contained no extracted files")
-            }
-
-            val missingOrWritable = requiredFiles.filterNot { isIntactReadOnlyFile(versionDir, it) }
-            if (missingOrWritable.isNotEmpty()) {
-                throw IOException(
-                    "Incomplete or writable bundle extraction from $assetPath in " +
-                        "${versionDir.absolutePath}: $missingOrWritable",
-                )
-            }
-            writeReadyMarker(versionDir, version)
-        }
-    }
-
-    internal val defaultLoaderBackend: LoaderBackend = SoLoaderBackend
-
-    private val defaultStore = Store(
-        rootDirProvider = { File(AppGlobals.application.noBackupFilesDir, ROOT_DIR_NAME) },
-        loader = defaultLoaderBackend,
-        extractToDir = { assets, assetPath, destDir, maxWindowLog ->
-            ZstdTarExtractor.extractAsset(
-                assets = assets,
-                assetPath = assetPath,
-                destDir = destDir,
-                allowedNames = emptySet(),
-                maxWindowLog = maxWindowLog,
-                readOnly = true,
-            )
-        },
-    )
 
     /**
      * Ensures the compressed native bundle at [assetPath] is atomically extracted as read-only
@@ -247,46 +74,117 @@ object CompressedNativeBundle {
         assetPath: String,
         requiredFiles: Collection<String>,
         maxWindowLog: Int = ZstdTarExtractor.DEFAULT_MAX_WINDOW_LOG,
-    ): Mounted = defaultStore.mount(
-        assets = assets,
+    ): Mounted = mount(
+        rootDir = File(AppGlobals.application.noBackupFilesDir, ROOT_DIR_NAME),
         bundleId = bundleId,
         version = version,
-        assetPath = assetPath,
         requiredFiles = requiredFiles,
-        maxWindowLog = maxWindowLog,
-    )
+    ) { destDir ->
+        val extracted = ZstdTarExtractor.extractAsset(
+            assets = assets,
+            assetPath = assetPath,
+            destDir = destDir,
+            allowedNames = emptySet(),
+            maxWindowLog = maxWindowLog,
+            readOnly = true,
+        )
+        if (extracted.isEmpty()) {
+            throw IOException("Bundle archive $assetPath contained no extracted files")
+        }
+    }
 
-    private fun validateSegment(value: String, label: String) {
-        require(value.isNotEmpty() && SAFE_SEGMENT_REGEX.matches(value)) {
+    @Throws(IOException::class)
+    internal fun mount(
+        rootDir: File,
+        bundleId: String,
+        version: String,
+        requiredFiles: Collection<String>,
+        extractToDir: (File) -> Unit,
+    ): Mounted {
+        val versionDir = extractIfNeeded(rootDir, bundleId, version, requiredFiles, extractToDir)
+        registerSoSource(versionDir)
+        return Mounted(versionDir)
+    }
+
+    @Throws(IOException::class)
+    internal fun extractIfNeeded(
+        rootDir: File,
+        bundleId: String,
+        version: String,
+        requiredFiles: Collection<String>,
+        extractToDir: (File) -> Unit,
+    ): File {
+        requireSingleSegment(bundleId, "bundleId")
+        requireSingleSegment(version, "version")
+        require(requiredFiles.isNotEmpty()) { "requiredFiles must not be empty" }
+
+        val inProcessLock = bundleLocks.computeIfAbsent(bundleId) { Any() }
+        synchronized(inProcessLock) {
+            ensureDirectory(rootDir)
+            val lockFile = File(rootDir, ".$bundleId.lock")
+            FileChannel.open(
+                lockFile.toPath(),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+            ).use { channel ->
+                channel.lock().use {
+                    val bundleRoot = File(rootDir, bundleId)
+                    val versionDir = File(bundleRoot, version)
+                    if (isReadyAndIntact(versionDir, version, requiredFiles)) {
+                        pruneStaleSiblings(bundleRoot, keepName = version)
+                        return versionDir
+                    }
+                    reextract(bundleRoot, versionDir, version, requiredFiles, extractToDir)
+                    return versionDir
+                }
+            }
+        }
+    }
+
+    private fun reextract(
+        bundleRoot: File,
+        versionDir: File,
+        version: String,
+        requiredFiles: Collection<String>,
+        extractToDir: (File) -> Unit,
+    ) {
+        // Invalidate readiness first so a crash mid-extraction never leaves a stale marker.
+        AtomicFile(File(versionDir, READY_MARKER)).delete()
+        pruneStaleSiblings(bundleRoot, keepName = version)
+        versionDir.listFiles()?.forEach { it.deleteRecursively() }
+        ensureDirectory(versionDir)
+
+        extractToDir(versionDir)
+        val broken = requiredFiles.filterNot { isIntactReadOnlyFile(versionDir, it) }
+        if (broken.isNotEmpty()) {
+            throw IOException("Incomplete or writable bundle files in $versionDir: $broken")
+        }
+        writeReadyMarker(versionDir, version)
+    }
+
+    private fun registerSoSource(directory: File) {
+        val canonical = directory.canonicalFile
+        synchronized(soLoaderLock) {
+            if (!soLoaderInitialized) {
+                SoLoader.init(
+                    AppGlobals.application,
+                    SoLoader.SOLOADER_DISABLE_BACKUP_SOSOURCE or
+                        SoLoader.SOLOADER_ENABLE_SYSTEM_FALLBACK,
+                )
+                soLoaderInitialized = true
+            }
+            if (canonical.path !in mountedDirs) {
+                SoLoader.prependSoSource(
+                    DirectorySoSource(canonical, DirectorySoSource.RESOLVE_DEPENDENCIES),
+                )
+                mountedDirs.add(canonical.path)
+            }
+        }
+    }
+
+    private fun requireSingleSegment(value: String, label: String) {
+        require(value.isNotEmpty() && value != "." && value != ".." && '/' !in value) {
             "Invalid $label segment: '$value'"
-        }
-    }
-
-    private fun validateFileName(name: String) {
-        require(
-            name.isNotEmpty() &&
-                name != "." &&
-                name != ".." &&
-                name != READY_MARKER &&
-                name != READY_MARKER_NEW &&
-                name != READY_MARKER_BACKUP &&
-                '/' !in name &&
-                '\\' !in name &&
-                '\u0000' !in name,
-        ) {
-            "Unsafe bundle filename: '$name'"
-        }
-    }
-
-    private fun validateShortName(shortName: String) {
-        require(
-            shortName.isNotBlank() &&
-                '/' !in shortName &&
-                '\\' !in shortName &&
-                '\u0000' !in shortName &&
-                !shortName.endsWith(".so"),
-        ) {
-            "Expected library short name without path or .so suffix, got '$shortName'"
         }
     }
 
@@ -300,7 +198,7 @@ object CompressedNativeBundle {
     private fun isReadyAndIntact(
         versionDir: File,
         expectedVersion: String,
-        requiredFiles: List<String>,
+        requiredFiles: Collection<String>,
     ): Boolean = readReadyMarker(versionDir) == expectedVersion &&
         requiredFiles.all { isIntactReadOnlyFile(versionDir, it) }
 
@@ -316,9 +214,7 @@ object CompressedNativeBundle {
     private fun readReadyMarker(dir: File): String? {
         val marker = File(dir, READY_MARKER)
         if (!marker.isFile) return null
-        return runCatching {
-            AtomicFile(marker).readFully().decodeToString().trim()
-        }.getOrNull()
+        return runCatching { AtomicFile(marker).readFully().decodeToString().trim() }.getOrNull()
     }
 
     private fun writeReadyMarker(dir: File, version: String) {
@@ -334,18 +230,10 @@ object CompressedNativeBundle {
     }
 
     private fun pruneStaleSiblings(bundleRoot: File, keepName: String) {
-        val children = bundleRoot.listFiles() ?: return
-        for (child in children) {
+        bundleRoot.listFiles()?.forEach { child ->
             if (child.name != keepName) {
                 child.deleteRecursively()
             }
-        }
-    }
-
-    private fun clearDirectoryContents(dir: File) {
-        val children = dir.listFiles() ?: return
-        for (child in children) {
-            child.deleteRecursively()
         }
     }
 }
