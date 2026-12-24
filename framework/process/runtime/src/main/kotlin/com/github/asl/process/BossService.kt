@@ -13,7 +13,6 @@ import android.os.IBinder
 import android.util.Log
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import com.github.asl.foundation.io.ZstdBundles
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
@@ -201,11 +200,8 @@ class BossService : LifecycleService() {
     private val rootBinder: IBinder by lazy {
         BossBinder.asBinder(
             object : Boss {
-                override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee {
-                    val activeTree = tree.await()
-                    ZstdBundles.syncIfSplitsChanged()
-                    return activeTree.spawn(request, null)
-                }
+                override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
+                    tree.await().spawn(request, null)
 
                 override suspend fun find(name: String): NamedEmployee? = tree.await().find(name)
 

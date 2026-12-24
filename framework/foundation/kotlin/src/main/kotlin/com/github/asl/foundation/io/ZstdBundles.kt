@@ -42,9 +42,6 @@ object ZstdBundles {
     }
     private val bundleLocks = ConcurrentHashMap<String, Any>()
 
-    @Volatile
-    private var lastSyncedFingerprint: String? = null
-
     /**
      * Discovers and extracts all applicable [ZstdBundle] SPIs in parallel on [Dispatchers.IO].
      *
@@ -68,13 +65,6 @@ object ZstdBundles {
                 throw IOException("Bundle archive ${bundle.assetPath} contained no files")
             }
         }
-        lastSyncedFingerprint = ApkServiceLoader.inMemorySplitFingerprint()
-    }
-
-    /** Re-runs [extractAll] only when installed Split APKs changed since the last sync. */
-    suspend fun syncIfSplitsChanged() {
-        if (lastSyncedFingerprint == ApkServiceLoader.inMemorySplitFingerprint()) return
-        extractAll()
     }
 
     /** Returns the verified extracted directory for [bundleId], or `null` if unavailable. */
