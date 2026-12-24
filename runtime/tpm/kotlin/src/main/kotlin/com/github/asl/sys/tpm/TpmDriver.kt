@@ -4,8 +4,8 @@ import android.util.Log
 import com.github.asl.container.ContainerDriver
 import com.github.asl.container.DriverPlan
 import com.github.asl.container.SingletonDispatcher
-import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.KeyStoreEnvelope
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.parcel.process.EmployeeRequest
 import com.google.auto.service.AutoService
 import java.io.File
@@ -46,7 +46,7 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
     }
 
     override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
-        deleteContainerState(AppGlobals.application.dataDir, containerId)
+        deleteContainerState(ProcessContext.application.dataDir, containerId)
     }
 
     internal fun deleteContainerState(dataDir: File, containerId: String) {

@@ -157,7 +157,7 @@ class AndroidCaCertStore internal constructor(
         }
 
         private fun registerTrustStoreReceiver(onChanged: () -> Unit): AutoCloseable {
-            val app = AppGlobals.application
+            val app = ProcessContext.application
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     if (intent?.action == KeyChain.ACTION_TRUST_STORE_CHANGED) {

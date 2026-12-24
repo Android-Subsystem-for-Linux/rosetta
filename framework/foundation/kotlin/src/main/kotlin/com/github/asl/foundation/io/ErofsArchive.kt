@@ -9,7 +9,7 @@ import com.github.asl.foundation.bindings.ErofsEntryType
 import com.github.asl.foundation.bindings.ErofsException
 import com.github.asl.foundation.bindings.NativeErofsArchive
 import com.github.asl.foundation.bindings.NativeErofsFile
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -97,7 +97,7 @@ class ErofsArchive private constructor(
     @Throws(IOException::class)
     fun getSharedEntryFd(
         path: String,
-        context: Context = AppGlobals.application,
+        context: Context = ProcessContext.application,
     ): ParcelFileDescriptor {
         ensureOpen("getSharedEntryFd($path)")
         val normalized = normalizeEntryPath(path)
@@ -106,8 +106,10 @@ class ErofsArchive private constructor(
 
     /** Returns an independent `dup()` of [getSharedEntryFd] safe for callers to `.use {}` / close. */
     @Throws(IOException::class)
-    fun dupEntryFd(path: String, context: Context = AppGlobals.application): ParcelFileDescriptor =
-        getSharedEntryFd(path, context).dup()
+    fun dupEntryFd(
+        path: String,
+        context: Context = ProcessContext.application,
+    ): ParcelFileDescriptor = getSharedEntryFd(path, context).dup()
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -304,15 +306,17 @@ class ErofsArchive private constructor(
 
         /** Opens uncompressed `ZIP_STORED` [assetName] in APK or installed Split APK `assets/`. */
         @Throws(IOException::class)
-        fun openAsset(assetName: String, context: Context = AppGlobals.application): ErofsArchive =
-            ProxyAssetFds.openAssetFd(context, assetName).use { afd ->
-                open(
-                    source = afd.parcelFileDescriptor,
-                    startOffset = afd.startOffset,
-                    length = afd.length,
-                    archiveId = "asset:$assetName",
-                )
-            }
+        fun openAsset(
+            assetName: String,
+            context: Context = ProcessContext.application,
+        ): ErofsArchive = ProcessContext.openAssetFd(assetName, context).use { afd ->
+            open(
+                source = afd.parcelFileDescriptor,
+                startOffset = afd.startOffset,
+                length = afd.length,
+                archiveId = "asset:$assetName",
+            )
+        }
 
         /**
          * Opens an uncompressed EROFS archive stored inside `[startOffset .. startOffset + length)`

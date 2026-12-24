@@ -2,6 +2,7 @@ package com.github.asl.sys.inference
 
 import android.content.Context
 import android.util.Log
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.process.ManagedSessionRole
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
@@ -97,7 +98,7 @@ internal class InferenceSession private constructor(
         }
 
         private fun discoverExternalBackends(): List<ExternalBackendSpec> {
-            val freshContext = ApkServiceLoader.freshPackageContext()
+            val freshContext = ProcessContext.freshPackageContext()
             val providers = runCatching {
                 ApkServiceLoader.load(InferenceBackendProvider::class.java)
             }.onFailure { err ->

@@ -6,7 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.os.QueuedWork
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -127,7 +127,7 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
 
     companion object {
         private fun createConnectivityRegistrar(): NetworkRegistrar {
-            val cm = AppGlobals.application.getSystemService(ConnectivityManager::class.java)
+            val cm = ProcessContext.application.getSystemService(ConnectivityManager::class.java)
                 ?: error("ConnectivityManager 不可用")
             return NetworkRegistrar { spec, sink ->
                 val request = buildNetworkRequest(spec)

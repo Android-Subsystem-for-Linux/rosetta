@@ -247,15 +247,4 @@ class ProxyAssetFdsTest {
             executor.shutdownNow()
         }
     }
-
-    @Test
-    fun validateAssetNameAcceptsRelativePathsAndRejectsTraversal() {
-        ProxyAssetFds.validateAssetName("core.erofs")
-        ProxyAssetFds.validateAssetName("features/display.erofs")
-        for (invalid in listOf("", "/", "../core.erofs", "a//b", "./core.erofs", "a/b\u0000c")) {
-            assertThrows("Expected rejection for $invalid", IllegalArgumentException::class.java) {
-                ProxyAssetFds.validateAssetName(invalid)
-            }
-        }
-    }
 }

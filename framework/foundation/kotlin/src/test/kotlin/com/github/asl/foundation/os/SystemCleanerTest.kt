@@ -11,23 +11,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class AppGlobalsTest {
-    @Test
-    fun applicationResolvesViaActivityThreadAndCachesIdempotently() {
-        val first = AppGlobals.application
-        val second = AppGlobals.application
-        assertNotNull(first)
-        assertSame(first, second)
-    }
-
+class SystemCleanerTest {
     @Test
     fun explicitCleanRunsActionOnceAndIsIdempotent() {
-        val cleaner = AppGlobals.FallbackCleaner()
+        val cleaner = SystemCleaner.FallbackCleaner()
         val target = Any()
         val runs = AtomicInteger(0)
 
@@ -47,7 +37,7 @@ class AppGlobalsTest {
 
     @Test
     fun unreferencedObjectDrainsViaGcSentinelOnIoDispatcher() {
-        val cleaner = AppGlobals.FallbackCleaner()
+        val cleaner = SystemCleaner.FallbackCleaner()
         val runs = AtomicInteger(0)
         val latch = CountDownLatch(1)
         val cleanupThread = AtomicReference<Thread?>()
@@ -76,7 +66,7 @@ class AppGlobalsTest {
 
     @Test
     fun idleCleanerAutoDisarmsAndRearms() = runBlocking {
-        val cleaner = AppGlobals.FallbackCleaner()
+        val cleaner = SystemCleaner.FallbackCleaner()
         assertFalse(cleaner.isArmedForTest)
 
         val target = Any()
@@ -108,7 +98,7 @@ class AppGlobalsTest {
 
     @Test
     fun cleanupExceptionDoesNotKillSubsequentCleanups() {
-        val cleaner = AppGlobals.FallbackCleaner()
+        val cleaner = SystemCleaner.FallbackCleaner()
 
         val explicitTarget = Any()
         val explicitThrowing = cleaner.register(explicitTarget) {
@@ -149,7 +139,7 @@ class AppGlobalsTest {
     fun cleanerRegisterEndToEndWorksUnderMockableAndroidJar() {
         val explicitTarget = Any()
         val explicitRuns = AtomicInteger(0)
-        val cleanable = AppGlobals.cleaner.register(explicitTarget) {
+        val cleanable = SystemCleaner.cleaner.register(explicitTarget) {
             explicitRuns.incrementAndGet()
         }
         cleanable.clean()
@@ -159,23 +149,19 @@ class AppGlobalsTest {
 
         val gcLatch = CountDownLatch(1)
         val gcRuns = AtomicInteger(0)
-        registerUnreferencedOnAppGlobals {
+        registerUnreferenced(SystemCleaner.cleaner) {
             gcRuns.incrementAndGet()
             gcLatch.countDown()
         }
         assertTrue(
-            "Expected AppGlobals.cleaner.register to reclaim unreferenced object",
+            "Expected SystemCleaner.cleaner.register to reclaim unreferenced object",
             awaitLatchWithGc(gcLatch),
         )
         assertEquals(1, gcRuns.get())
     }
 
-    private fun registerUnreferenced(cleaner: AppGlobals.Cleaner, action: Runnable) {
+    private fun registerUnreferenced(cleaner: SystemCleaner.Cleaner, action: Runnable) {
         cleaner.register(Any(), action)
-    }
-
-    private fun registerUnreferencedOnAppGlobals(action: Runnable) {
-        AppGlobals.cleaner.register(Any(), action)
     }
 
     private fun awaitLatchWithGc(latch: CountDownLatch): Boolean {

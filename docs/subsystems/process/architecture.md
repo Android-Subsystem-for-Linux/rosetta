@@ -31,7 +31,7 @@ flowchart TB
 | `EmployeeService` | `@EmployeeProcess(count = 512, name = "employee")` 的公共基类，处理出生冻结、角色创建、`retainSelf` 保活与自终止；跨进程死亡观察复用 `DeathHandle`（幂等 `AutoCloseable` `DeathRecipient`） |
 | `RoleFactoryRegistry` | 进程级懒初始化单例 `RoleFactoryRegistry.shared`（零 Hilt 依赖）：经双路 `ApkServiceLoader` 读取 SPI，维护 `RoleKey → RoleFactory` 映射并在热路径按内存 `splitSourceDirs` 指纹检查、缓存未命中或 `keys()` 枚举时按 `PackageManager` 实时刷新 |
 | `DevToolsProvider` | `devtools/kotlin` 的 [CLI 接入层](../devtools/overview.md)；驻留 `:boss` 进程复用唯一 FGS 生命周期以避开 Android 14+ Cached App Freezer，代码与作用域与 Boss 严格隔离，仅经公开 `Boss`/`SentryControl` 操作容器 |
-| `SentryRole` 进程内 `ProxyAssetFds.Pool` | `runtime/sentry/kotlin` 直接在 Sentry 进程内按逻辑镜像名打开 APK 内无压缩 `ZIP_STORED` EROFS 切片，经 `framework/foundation/kotlin` `ProxyAssetFds`（单 FD AppFuse `Os.pread` 代理优先 + 跨进程安全 APK/Split 指纹持久化缓存回退）向本容器及 executor 共享只读 `core.erofs`、`fonts.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 时自动刷新 `AssetManager` 重试，跨 `:boss` 崩溃重启认养不受影响 |
+| `SentryRole` 进程内 `ProxyAssetFds.Pool` | `runtime/sentry/kotlin` 直接在 Sentry 进程内按逻辑镜像名打开 APK 内无压缩 `ZIP_STORED` EROFS 切片，经 `framework/foundation/kotlin` `ProxyAssetFds`（单 FD AppFuse `Os.pread` 代理优先 + 跨进程安全 APK/Split 指纹持久化缓存回退）向本容器及 executor 共享只读 `core.erofs`、`fonts.erofs` 与 `features/*.erofs`，遇到 `FileNotFoundException` 时经 `ProcessContext.openAssetFd` 自动刷新重试，跨 `:boss` 崩溃重启认养不受影响 |
 
 ### 前台服务通知与插件化动态 FGS 租约
 

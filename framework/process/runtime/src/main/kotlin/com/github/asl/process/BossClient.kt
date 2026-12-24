@@ -7,7 +7,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
 import com.github.asl.binder.BinderRpc
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,7 +47,7 @@ object BossClient {
         fun retry(startForeground: Boolean = false) {
             if (closed.get()) return
             if (startForeground) {
-                val app = AppGlobals.application
+                val app = ProcessContext.application
                 app.startForegroundService(bossIntent(app))
             }
             synchronized(lock) { if (!closed.get() && refCount > 0) ensureBoundLocked() }
@@ -88,7 +88,7 @@ object BossClient {
 
     fun acquire(startForeground: Boolean = false): Lease {
         if (startForeground) {
-            val app = AppGlobals.application
+            val app = ProcessContext.application
             app.startForegroundService(bossIntent(app))
         }
         val lease = Lease()
@@ -113,7 +113,7 @@ object BossClient {
         val connection = createConnection()
         activeConnection = connection
         _state.value = State.Connecting
-        val app = AppGlobals.application
+        val app = ProcessContext.application
         // While the UI is in front, AMS gives a BIND_IMPORTANT service the client's top-app
         // scheduling group, and the Boss's own BIND_IMPORTANT passes it on to the employees.
         // In the foreground group the scheduler keeps their bursty threads on the little cores.
@@ -153,6 +153,6 @@ object BossClient {
     private fun unbindLocked() {
         val connection = activeConnection ?: return
         activeConnection = null
-        runCatching { AppGlobals.application.unbindService(connection) }.onFailure {}
+        runCatching { ProcessContext.application.unbindService(connection) }.onFailure {}
     }
 }

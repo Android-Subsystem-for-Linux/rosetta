@@ -84,10 +84,10 @@ kt_jvm_library(
 java_test(
     name = "engine_container_host_test",
     test_class = "com.github.asl.sys.engine.EngineContainerHostTest",
-    # app_globals_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
+    # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
     # do not sort
     runtime_deps = [
-        "//framework/foundation/kotlin:app_globals_jvm_test_stub",
+        "//framework/foundation/kotlin:process_context_jvm_test_stub",
         ":unit_tests_lib",
     ],
 )

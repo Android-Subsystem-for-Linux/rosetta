@@ -241,11 +241,11 @@ kt_jvm_library(
 java_test(
     name = "split_hilt_e2e_test",
     test_class = "com.github.asl.hilt.e2e.SplitHiltEndToEndTest",
-    # patched_context_wrapper and app_globals_jvm_test_stub must precede mockable_android_jar.
+    # patched_context_wrapper and process_context_jvm_test_stub must precede mockable_android_jar.
     # do not sort
     runtime_deps = [
         ":patched_context_wrapper",
-        "//framework/foundation/kotlin:app_globals_jvm_test_stub",
+        "//framework/foundation/kotlin:process_context_jvm_test_stub",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         ":base_transformed",
         ":e2e_test_lib",

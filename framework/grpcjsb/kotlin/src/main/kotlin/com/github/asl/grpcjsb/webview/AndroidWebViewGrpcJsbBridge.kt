@@ -16,7 +16,7 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.grpcjsb.GrpcJsbFrameTransport
 import com.github.asl.grpcjsb.GrpcJsbServer
 import io.grpc.Attributes
@@ -339,7 +339,7 @@ class AndroidWebViewGrpcJsbBridge private constructor(
 
         private fun loadCachedAsset(assetPath: String): String =
             assetCache.computeIfAbsent(assetPath) { path ->
-                AppGlobals.application.assets.open(path).bufferedReader().use { it.readText() }
+                ProcessContext.openAsset(path).bufferedReader().use { it.readText() }
             }
     }
 }

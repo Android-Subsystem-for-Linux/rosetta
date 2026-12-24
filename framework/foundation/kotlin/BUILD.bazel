@@ -48,7 +48,7 @@ kt_jvm_library(
 )
 
 java_library(
-    name = "app_globals_jvm_test_stub",
+    name = "process_context_jvm_test_stub",
     testonly = True,
     srcs = glob(["src/test/java/**/*.java"]),
     deps = ["//bazel/toolchains/android_sdk:mockable_android_jar"],
@@ -105,12 +105,18 @@ java_test(
 )
 
 java_test(
-    name = "app_globals_test",
-    test_class = "com.github.asl.foundation.os.AppGlobalsTest",
-    # app_globals_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
+    name = "system_cleaner_test",
+    test_class = "com.github.asl.foundation.os.SystemCleanerTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "process_context_test",
+    test_class = "com.github.asl.foundation.os.ProcessContextTest",
+    # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
     # do not sort
     runtime_deps = [
-        ":app_globals_jvm_test_stub",
+        ":process_context_jvm_test_stub",
         ":unit_tests_lib",
     ],
 )

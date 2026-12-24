@@ -14,7 +14,7 @@
 
 | 边界方案 | 服务角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
-| `gobind`（JNA + KotlinPoet）与 `//framework/gobind/{go,kotlin}` | `EngineRole`（`libasl.engine.so`）、`SentryRole`（`libasl.sentry.so`）及任意外挂 Go 角色（Kotlin ↔ Go） | 全 APK 唯一 `//framework/gobind/kotlin` Kotlin 运行时与 `//framework/gobind/go` Go 运行时（`GobindModule` 懒加载 `GoRuntime.load`，GC 句柄回收委托 `//framework/foundation/kotlin` `AppGlobals.cleaner`，异步回调默认运行于 `Dispatchers.IO`）；Go 原生 `ctx context.Context` 自动映射双向 `suspend`，取消双端穿透 | 标量/句柄直走寄存器；`//gobind:record` 按宿主原生字节序经 8 槽 4 KB 有界无锁池 `GoCallFrame` 原地编解码（≤ 4080 B 零 `C.malloc` / 零二次 `gobind_free`）；`[]byte` 入口同步拷贝进 Go 堆，空切片严格映为 `ByteArray(0)`；同步热路径支持 `//gobind:direct` `DirectByteBuffer` 零拷贝；集合走 `contracts/proto/` `[]byte`；FD 经 `int64` + `adoptFd`/`detachFd` 显式移交 |
+| `gobind`（JNA + KotlinPoet）与 `//framework/gobind/{go,kotlin}` | `EngineRole`（`libasl.engine.so`）、`SentryRole`（`libasl.sentry.so`）及任意外挂 Go 角色（Kotlin ↔ Go） | 全 APK 唯一 `//framework/gobind/kotlin` Kotlin 运行时与 `//framework/gobind/go` Go 运行时（`GobindModule` 懒加载 `GoRuntime.load`，GC 句柄回收委托 `//framework/foundation/kotlin` `SystemCleaner.cleaner`，异步回调默认运行于 `Dispatchers.IO`）；Go 原生 `ctx context.Context` 自动映射双向 `suspend`，取消双端穿透 | 标量/句柄直走寄存器；`//gobind:record` 按宿主原生字节序经 8 槽 4 KB 有界无锁池 `GoCallFrame` 原地编解码（≤ 4080 B 零 `C.malloc` / 零二次 `gobind_free`）；`[]byte` 入口同步拷贝进 Go 堆，空切片严格映为 `ByteArray(0)`；同步热路径支持 `//gobind:direct` `DirectByteBuffer` 零拷贝；集合走 `contracts/proto/` `[]byte`；FD 经 `int64` + `adoptFd`/`detachFd` 显式移交 |
 | `UniFFI 0.33`（同步 / Tokio 异步） | `foundation/rust/jni`、`ExecutorRole`、`display/rust/client`、`TpmRole`（同步，零 Tokio）；`AudioRole`、`BluetoothRole`、`CameraRole`、`CodecRole`、`DisplayRole`（Tokio 异步） | 同步零拷贝直调或 `#[uniffi::export(async_runtime = "tokio")]` 暴露 `suspend` 与 `mpsc` 事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `createExecutorBinder` 取 `+1` `AIBinder*`，再经 `//framework/foundation/kotlin` 的 `com.github.asl.foundation.os.LibBinderNdk` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步 NDK 事务承载 `attach` / `createThread` / `filesUpdated`，`oneway` 承载 `setProcessName` / `setProcessPriority`，不经 Kotlin/JVM | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 生成 C++ `Bp`/`Bn` 绑定；`ExecutorBootstrap` / `ExecutorReady` / `FilesUpdate` 走 PB bytes，入参 FD 经 `BorrowedScopedFd`/`BorrowedScopedFdVector` + `dup_borrowed` 交接，`attach` 返回的 `/proc/self/{fd,limits}` FD 由 `ScopedFileDescriptor` 移交后自动关闭本地副本 |
 
@@ -52,7 +52,7 @@ flowchart LR
     GoRt["//framework/gobind/go（手写 Go）<br/>abi.h · sync.Pool 帧 · 原生字节序编解码"] --> So
     GoC --> So["go_binary(c-shared) + android_elf_audit<br/>libasl.engine.so · libasl.sentry.so"]
     KtSrc --> KtLib["kt_android_library（strict_kotlinc_options）<br/>:engine_gobind · :sentry_gobind"]
-    Rt["//framework/gobind/kotlin（手写 Kotlin）<br/>GoRuntime · GoCallFrame · GoBuffer · AppGlobals.cleaner"] --> KtLib
+    Rt["//framework/gobind/kotlin（手写 Kotlin）<br/>GoRuntime · GoCallFrame · GoBuffer · SystemCleaner.cleaner"] --> KtLib
 ```
 
 ### 双 Action 管线与显式导出指令
@@ -67,7 +67,7 @@ flowchart LR
 | `//gobind:record` | 纯值 `struct`（须值 `T` 传/返） | 纯 Kotlin `data class`（含 `encodedSize()`，经原生字节序 `GoCallFrame` 一次按值传递，含 `ByteArray` 字段自动生成 `equals`/`hashCode`） |
 | `//gobind:direct <param>` | 仅同步顶层函数或 `object` 方法的 `[]byte` 入参（禁用于异步 `ctx`、返回值、`record` 与 `interface`） | 映射为 `java.nio.ByteBuffer`；校验 `isDirect && !isReadOnly` 后经 `GoCallFrame.directBufferAddr` 传裸 `Long` 地址 → Go `unsafe.Slice` 零拷贝传递（`remaining() == 0` 传 `0L` 安全放行 `allocateDirect(0)`） |
 
-### 共享运行时、多 Go 角色拆分与 `AppGlobals.cleaner`
+### 共享运行时、多 Go 角色拆分与 `SystemCleaner.cleaner`
 
 受 Go `c-shared` 单进程单运行时约束，结合 Employee 单进程终生承载单一角色的架构，全仓通过 `//framework/gobind/kotlin`（Kotlin）、`//framework/gobind/go`（Go）与 `//bazel/rules:gobind.bzl` 支持任意数量的独立 Go 角色 `.so`：
 
@@ -75,9 +75,9 @@ flowchart LR
 - **单进程单 Go 库守卫与懒加载**：`GoRuntime.load(libName, dispatcher)` 不依赖 Android `Context`，严格维护 `loadedLibrary` 状态机（同库幂等、同进程跨库抛 `IllegalStateException`、未加载拦截）；各角色模块的 `GobindModule` 在首次调用时惰性触发加载，多包模块（如 `sentry` + `proxy`）共享唯一的模块级 `GobindModule` 回调分派器：
   - `//runtime/engine/go` → `libasl.engine.so`（`:engine_gobind`，包 `com.github.asl.sys.engine.gobind`；零 gVisor 内核、`libbinder_ndk` 与 `libc++_shared.so` 依赖）；
   - `//runtime/sentry/go` → `libasl.sentry.so`（`:sentry_gobind`，包 `com.github.asl.sys.sentry.gobind`；零 Moby/BuildKit/Containerd 依赖）。
-- **GC 句柄回收与 `//framework/foundation/kotlin` `AppGlobals.cleaner`**：
+- **GC 句柄回收与 `//framework/foundation/kotlin` `SystemCleaner.cleaner`**：
   - Go 持有 Kotlin 代理时挂 `runtime.AddCleanup` 释放 `HandleMap` ID，并在每次回调返回后调 `runtime.KeepAlive` 防提前回收；
-  - Kotlin `Handle` / `GoProxy` 直接通过 `//framework/foundation/kotlin` `AppGlobals.cleaner` 兜底释放 Go 句柄（`//tests/gobind/kotlin` 宿主集成测试亦直接消费真实 `//framework/gobind/kotlin` 与 `AppGlobals.cleaner`）：API 33+ 经 `@RequiresApi(33)` 隔离类委托系统 `android.system.SystemCleaner.cleaner()`（零额外线程）；API 29–32 采用 `ReferenceQueue` + `PhantomReference` + 非内联 `GcSentinel.finalize()` 唤醒 `CoroutineScope(SupervisorJob() + Dispatchers.IO)` 排空队列（零常驻阻塞线程、活跃表空时自动撤防、`yield()` 规避 `FinalizerDaemon`/`ReferenceQueueDaemon` 竞态，并由 `framework/foundation/kotlin/consumer-rules.pro` 保留 `GcSentinel.finalize()`，经 `//framework/foundation/kotlin:app_globals_test` 回归守护）。
+  - Kotlin `Handle` / `GoProxy` 直接通过 `//framework/foundation/kotlin` `SystemCleaner.cleaner` 兜底释放 Go 句柄（`//tests/gobind/kotlin` 宿主集成测试亦直接消费真实 `//framework/gobind/kotlin` 与 `SystemCleaner.cleaner`）：API 33+ 经 `@RequiresApi(33)` 隔离类委托系统 `android.system.SystemCleaner.cleaner()`（零额外线程）；API 29–32 采用 `ReferenceQueue` + `PhantomReference` + 非内联 `GcSentinel.finalize()` 唤醒 `CoroutineScope(SupervisorJob() + Dispatchers.IO)` 排空队列（零常驻阻塞线程、活跃表空时自动撤防、`yield()` 规避 `FinalizerDaemon`/`ReferenceQueueDaemon` 竞态，并由 `framework/foundation/kotlin/consumer-rules.pro` 保留 `GcSentinel.finalize()`，经 `//framework/foundation/kotlin:system_cleaner_test` 回归守护）。
 
 ### 传输分配策略与双向协程不变量
 

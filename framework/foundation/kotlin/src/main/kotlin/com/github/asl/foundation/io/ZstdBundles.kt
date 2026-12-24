@@ -5,7 +5,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
 import androidx.core.util.AtomicFile
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
 import java.io.IOException
@@ -36,42 +36,40 @@ object ZstdBundles {
      * Returns the ready directory, or `null` if extraction fails (logging the error and leaving no
      * `.ready` marker so future calls retry cleanly).
      */
-    fun ensureReady(
-        bundle: ZstdBundle,
-        context: Context = ApkServiceLoader.freshPackageContext(),
-    ): File? = try {
-        ProxyAssetFds.openAssetFd(context, bundle.assetPath).use { afd ->
-            if (afd.length < 0L) {
-                throw IOException("Asset ${bundle.assetPath} has unknown length")
-            }
-            val stat = Os.fstat(afd.fileDescriptor)
-            val readyToken = "${bundle.version}:${afd.startOffset}:${afd.length}:" +
-                "${stat.st_dev}:${stat.st_ino}:${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}"
-            ensureReady(
-                rootDir = defaultRootDir(),
-                bundle = bundle,
-                readyToken = readyToken,
-            ) { destDir ->
-                val extracted = ZstdTarExtractor.extract(
-                    source = afd.parcelFileDescriptor,
-                    startOffset = afd.startOffset,
-                    length = afd.length,
-                    destDir = destDir,
-                    allowedNames = emptySet(),
-                    maxWindowLog = bundle.maxWindowLog,
-                )
-                if (extracted.isEmpty()) {
-                    throw IOException("Bundle archive ${bundle.assetPath} contained no files")
+    fun ensureReady(bundle: ZstdBundle, context: Context = ProcessContext.application): File? =
+        try {
+            ProcessContext.openAssetFd(bundle.assetPath, context).use { afd ->
+                if (afd.length < 0L) {
+                    throw IOException("Asset ${bundle.assetPath} has unknown length")
+                }
+                val stat = Os.fstat(afd.fileDescriptor)
+                val readyToken = "${bundle.version}:${afd.startOffset}:${afd.length}:" +
+                    "${stat.st_dev}:${stat.st_ino}:${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}"
+                ensureReady(
+                    rootDir = defaultRootDir(),
+                    bundle = bundle,
+                    readyToken = readyToken,
+                ) { destDir ->
+                    val extracted = ZstdTarExtractor.extract(
+                        source = afd.parcelFileDescriptor,
+                        startOffset = afd.startOffset,
+                        length = afd.length,
+                        destDir = destDir,
+                        allowedNames = emptySet(),
+                        maxWindowLog = bundle.maxWindowLog,
+                    )
+                    if (extracted.isEmpty()) {
+                        throw IOException("Bundle archive ${bundle.assetPath} contained no files")
+                    }
                 }
             }
+        } catch (err: IOException) {
+            Log.e(TAG, "Failed to prepare ZstdBundle ${bundle.id}@${bundle.version}", err)
+            null
+        } catch (err: ErrnoException) {
+            Log.e(TAG, "Failed to stat ZstdBundle ${bundle.id}@${bundle.version}", err)
+            null
         }
-    } catch (err: IOException) {
-        Log.e(TAG, "Failed to prepare ZstdBundle ${bundle.id}@${bundle.version}", err)
-        null
-    } catch (err: ErrnoException) {
-        Log.e(TAG, "Failed to stat ZstdBundle ${bundle.id}@${bundle.version}", err)
-        null
-    }
 
     /**
      * Deletes extracted bundle directories whose owning Split APK is no longer installed.
@@ -148,7 +146,7 @@ object ZstdBundles {
     }
 
     private fun defaultRootDir(): File =
-        File(AppGlobals.application.noBackupFilesDir, ROOT_DIR_NAME)
+        File(ProcessContext.application.noBackupFilesDir, ROOT_DIR_NAME)
 
     private fun ensureDirectory(dir: File) {
         if (dir.isDirectory) return

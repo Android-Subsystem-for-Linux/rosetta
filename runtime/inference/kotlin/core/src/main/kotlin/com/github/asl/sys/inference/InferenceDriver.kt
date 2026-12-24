@@ -6,7 +6,7 @@ import com.github.asl.container.ContainerDriver
 import com.github.asl.container.SingletonContainerDriver
 import com.github.asl.container.SingletonDispatcher
 import com.github.asl.container.SingletonPeeker
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import com.google.auto.service.AutoService
 
 /**
@@ -31,7 +31,8 @@ class InferenceDriver :
 
     override suspend fun onContainerStopped(containerId: String, peeker: SingletonPeeker) {
         if (containerId.isEmpty()) return
-        if (!InferencePaths.socketDirectory(AppGlobals.application.dataDir, containerId).exists()) {
+        val dataDir = ProcessContext.application.dataDir
+        if (!InferencePaths.socketDirectory(dataDir, containerId).exists()) {
             return
         }
         val endpoint = peeker.peek(InferenceRole.KEY) ?: return
@@ -40,7 +41,7 @@ class InferenceDriver :
 
     override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
         if (containerId.isEmpty()) return
-        val app = AppGlobals.application
+        val app = ProcessContext.application
         val dataDir = app.dataDir
         if (!InferencePaths.hasContainerState(dataDir, containerId)) return
         dispatcher.ifRunning(InferenceRole.KEY) { endpoint ->

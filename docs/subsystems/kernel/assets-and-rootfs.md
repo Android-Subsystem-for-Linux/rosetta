@@ -96,7 +96,7 @@ sequenceDiagram
     participant E as executor
     S->>H: 启动内核打开 core.erofs，容器按需懒打开 features/*.erofs / fonts.erofs
     opt 该镜像首次打开
-        H->>H: 经 ProxyAssetFds.openAssetFd 打开切片（ENOENT 时 createPackageContext 刷新重试一次）
+        H->>H: 经 ProcessContext.openAssetFd 打开切片（按指纹单槽缓存，未命中时刷新重试一次）
         H->>K: 经 ProxyAssetFds.openAssetSliceFd 注册只读 AppFuse 代理（QueuedWork.handler + Os.pread）
         K-->>H: 原始 proxy FD（偏移 0）
         H->>K: PROT_READ + MAP_SHARED 试映射一页并解除
@@ -113,7 +113,7 @@ sequenceDiagram
     E->>K: 直接按镜像内偏移 mmap（命中内核 FUSE page cache 后零额外拷贝）
 ```
 
-- **`ProxyAssetFds` 共享底座、进程内资产池与 Split 热刷新**：`framework/foundation/kotlin` 的 `ProxyAssetFds` 统一提供单飞共享 FD 池（`Pool`）、自动刷新 `AssetManager` 的 `openAssetFd`、`openAssetSliceFd` 与底层 `openMappableProxyFd`（同时服务 `SentryRole`、`ErofsArchive` 与 `ZstdBundles`）：优先以 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，按需试映射一页（`SentryRole` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）；若 `StorageManager` 不可用或试映射失败（`EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`），则按作用域与 FD 切片元数据指纹及精确长度校验 `<cacheDir>/<cacheSubdir>/<scope>/<sliceTag>/<sha256(key)>.asset`，未命中时经 `FileChannel.transferTo`（APK 切片）或 `extractToFd`（EROFS 条目）写入跨进程唯一 `File.createTempFile` 并原子 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 落盘同时清扫同作用域旧版本目录。`SentryRole` 进程内直接持有 `ProxyAssetFds.Pool`（跨 `attachHost` Boss 认养保持不变，在 `SentryRole.close()` 的 `runtime?.stop()` 与 `children.close()` 之后释放），使本容器的 Sentry 及其全部 executor 共享同一内核 inode 与页缓存，且 `:boss` 崩溃重启绝不导致存活容器的 AppFuse 映射报 `EIO`/`SIGBUS`。
+- **`ProxyAssetFds` 共享底座、进程内资产池与 Split 热刷新**：`framework/foundation/kotlin` 的 `ProxyAssetFds` 统一提供单飞共享 FD 池（`Pool`）、经 `ProcessContext.openAssetFd`（零热路径 PM IPC、按指纹单槽缓存与未命中刷新重试）打开切片的 `openAssetSliceFd` 与底层 `openMappableProxyFd`（同时服务 `SentryRole`、`ErofsArchive` 与 `ZstdBundles`）：优先以 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，按需试映射一页（`SentryRole` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）；若 `StorageManager` 不可用或试映射失败（`EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`），则按作用域与 FD 切片元数据指纹及精确长度校验 `<cacheDir>/<cacheSubdir>/<scope>/<sliceTag>/<sha256(key)>.asset`，未命中时经 `FileChannel.transferTo`（APK 切片）或 `extractToFd`（EROFS 条目）写入跨进程唯一 `File.createTempFile` 并原子 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 落盘同时清扫同作用域旧版本目录。`SentryRole` 进程内直接持有 `ProxyAssetFds.Pool`（跨 `attachHost` Boss 认养保持不变，在 `SentryRole.close()` 的 `runtime?.stop()` 与 `children.close()` 之后释放），使本容器的 Sentry 及其全部 executor 共享同一内核 inode 与页缓存，且 `:boss` 崩溃重启绝不导致存活容器的 AppFuse 映射报 `EIO`/`SIGBUS`。
 - **通用宿主侧 EROFS 读取器（`ErofsArchive`）**：`framework/foundation/rust/jni` 基于纯 Rust `erofs-rs 0.3.0`（零 `unsafe`）在无锁 `pread` FD 切片（`FdSliceImage`）上提供 `NativeErofsArchive`，兼容非 16 KiB 页对齐的 APK `ZIP_STORED` 切片；Kotlin 侧 `ErofsArchive` 提供 `openEntryStream(path)`（WebView 流式读取）以及复用 `ProxyAssetFds` 的 `getSharedEntryFd(path)` / `dupEntryFd(path)`（偏移 0 可 `MAP_PRIVATE` 映射的 `ParcelFileDescriptor`，供 Compose `Font(fileDescriptor = ...)` 等原生 FD 消费方直接使用）。
 - **零补丁上游 EROFS 懒挂载与骨架封口**：`boot.New` 以 `ifd=<fd>` 与唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 持有 `resources` 与受 `r.mu` 保护的进程级缓存 `erofsMounts map[string]*vfs.Mount`（`Close()` 逐一 `DecRef`）。构建容器/子容器挂载命名空间时，在 `/mnt/asl` 挂内部 `tmpfs`（`mode=0555`），以 `0o555` 建 `/mnt/asl/opt`、`/mnt/asl/run` 与挂载点，只读绑定 `core.erofs` 内 `opt/{glibc,init,xta64}`（OCI `ro` `bind` 落在 `<dataDir>/assets/...` 如 `--init` 同样直接派生只读子挂载），并按当前容器/子容器自身 `spec.Annotations` 懒挂特征镜像与共享字体；待 `spec.Mounts` 装配 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（子挂载如可写 `/mnt/asl/run/xdg` 不受影响）。
 - **standalone / 测试模式**：调用方自行提供字节切片并经 `assets.NewMemory(images)` 写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`）：`tests/hosted/hosted-tests` 自行 `go:embed` `//guest:core_erofs` 注入 `sentry.BootWithTransport`，`tests/guest-erofs` 负责真实 `core.erofs` 宿主布局与 QEMU 挂载校验，`boot_test` 使用内存合成的微型 16 KiB EROFS。
@@ -152,9 +152,9 @@ sequenceDiagram
 
 `DevToolsProvider`（`:boss` 进程，归属可选 `split_devtools`）提供三条路由：
 
-- `/host/devtools`：经 `AssetManager.open` 流式写入新管道供宿主机拉取（未命中时经 `ApkServiceLoader.freshPackageContext` 刷新 `AssetManager` 重试；无缓存 FD 或暂存文件；Windows 拉取后另存为 `devtools.exe`）；
+- `/host/devtools`：经 `ProcessContext.openAsset` 流式写入新管道供宿主机拉取（未命中时按指纹单槽缓存刷新 `AssetManager` 重试；无缓存 FD 或暂存文件；Windows 拉取后另存为 `devtools.exe`）；
 - `/attach/<port>/<token>`：runsc 接入握手，见[启动握手与流协议](../devtools/protocol.md)；
-- `/help`：按设备语言返回 `devtools/kotlin/src/main/res/values*/strings.xml` 中的 `devtools_provider_help` 字符串资源（分包模式下由 `pack_feature_split` 以 `--package-id 0x80` 编译打包进 `split_devtools` 独立 `resources.arsc`）：
+- `/help`：经 `ProcessContext.withFreshResources` 按设备语言返回 `devtools/kotlin/src/main/res/values*/strings.xml` 中的 `devtools_provider_help` 字符串资源（分包模式下由 `pack_feature_split` 以 `--package-id 0x80` 编译打包进 `split_devtools` 独立 `resources.arsc`，热装后未命中自动刷新重试）：
 
 ```sh
 adb shell -T content read --uri content://com.github.asl.rosetta.devtools/help

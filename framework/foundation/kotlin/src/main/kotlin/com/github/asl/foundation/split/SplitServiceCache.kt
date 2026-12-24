@@ -1,5 +1,7 @@
 package com.github.asl.foundation.split
 
+import com.github.asl.foundation.os.ProcessContext
+
 /**
  * Thread-safe snapshot cache that invalidates and reloads when installed Split APKs change.
  * Supports cheap in-memory fingerprint checks on hot paths and live PackageManager checks on misses.
@@ -61,8 +63,8 @@ class SplitServiceCache<T : Any> private constructor(
             service: Class<S>,
             transform: (List<S>) -> T,
         ): SplitServiceCache<T> = dynamic(
-            inMemoryFingerprint = ApkServiceLoader::inMemorySplitFingerprint,
-            liveFingerprint = ApkServiceLoader::splitFingerprint,
+            inMemoryFingerprint = ProcessContext::inMemorySplitFingerprint,
+            liveFingerprint = ProcessContext::splitFingerprint,
             loader = { transform(ApkServiceLoader.load(service)) },
         )
     }

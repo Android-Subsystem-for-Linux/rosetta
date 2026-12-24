@@ -1,10 +1,7 @@
 package com.github.asl.foundation.os
 
-import android.annotation.SuppressLint
-import android.app.Application
 import android.os.Build
 import android.util.Log
-import android.view.inspector.WindowInspector
 import androidx.annotation.RequiresApi
 import java.lang.ref.PhantomReference
 import java.lang.ref.Reference
@@ -20,15 +17,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
 /**
- * Shared process-wide globals: the process [Application] instance and the shared [Cleaner] for
- * native handle reclamation.
+ * Shared process-wide [Cleaner] for native handle reclamation.
  *
- * [cleaner] delegates to [android.system.SystemCleaner.cleaner] on API 33+ (zero extra threads),
- * and on API 29-32 drains a [ReferenceQueue] on [Dispatchers.IO] woken by a finalizable GC
- * sentinel so no dedicated thread blocks in `ReferenceQueue.remove()`.
+ * Delegates to [android.system.SystemCleaner.cleaner] on API 33+ (zero extra threads), and on
+ * API 29-32 drains a [ReferenceQueue] on [Dispatchers.IO] woken by a finalizable GC sentinel so
+ * no dedicated thread blocks in `ReferenceQueue.remove()`.
  */
-object AppGlobals {
-    private const val TAG = "AppGlobals"
+object SystemCleaner {
+    private const val TAG = "SystemCleaner"
 
     fun interface Cleanable {
         fun clean()
@@ -38,29 +34,11 @@ object AppGlobals {
         fun register(obj: Any, action: Runnable): Cleanable
     }
 
-    val application: Application by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        resolveApplication()
-    }
-
     val cleaner: Cleaner by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Api33Cleaner.create()
         } else {
             FallbackCleaner()
-        }
-    }
-
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun resolveApplication(): Application {
-        val fromWindow = WindowInspector.getGlobalWindowViews()
-            .firstOrNull()
-            ?.context
-            ?.applicationContext as? Application
-        val resolved = fromWindow ?: Class.forName("android.app.ActivityThread")
-            .getMethod("currentApplication")
-            .invoke(null) as? Application
-        return checkNotNull(resolved) {
-            "Application is not yet initialized in this process"
         }
     }
 

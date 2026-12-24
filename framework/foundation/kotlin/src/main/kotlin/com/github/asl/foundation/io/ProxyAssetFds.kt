@@ -1,7 +1,6 @@
 package com.github.asl.foundation.io
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.content.res.AssetFileDescriptor
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
@@ -11,6 +10,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.os.QueuedWork
 import java.io.File
 import java.io.FileDescriptor
@@ -127,37 +127,6 @@ object ProxyAssetFds {
         }
     }
 
-    /** Validates a relative APK asset path (no empty, `.`, `..`, or NUL segments). */
-    fun validateAssetName(name: String) {
-        require(
-            '\u0000' !in name && name.split('/').all {
-                it.isNotEmpty() && it != "." && it != ".."
-            },
-        ) {
-            "Invalid asset name: $name"
-        }
-    }
-
-    /**
-     * Opens an uncompressed `ZIP_STORED` APK/Split asset FD, refreshing `AssetManager` via
-     * [Context.createPackageContext] once on [FileNotFoundException] to pick up hot-installed splits.
-     */
-    @Throws(IOException::class)
-    fun openAssetFd(context: Context, assetName: String): AssetFileDescriptor {
-        validateAssetName(assetName)
-        return try {
-            context.assets.openFd(assetName)
-        } catch (notFound: FileNotFoundException) {
-            val pkg = context.packageName ?: throw notFound
-            val refreshed = try {
-                context.createPackageContext(pkg, 0)
-            } catch (_: PackageManager.NameNotFoundException) {
-                throw notFound
-            }
-            refreshed.assets.openFd(assetName)
-        }
-    }
-
     /**
      * Opens an uncompressed `ZIP_STORED` APK/Split asset as an offset-0 mappable read-only FD
      * backed by AppFuse `pread`, falling back to `<cacheDir>/<cacheSubdir>/<scope>/<sliceFp>/`.
@@ -169,7 +138,7 @@ object ProxyAssetFds {
         cacheSubdir: String,
         requireSharedMapping: Boolean,
     ): ParcelFileDescriptor {
-        val afd = openAssetFd(context, assetName)
+        val afd = ProcessContext.openAssetFd(assetName, context)
         var handedOff = false
         return try {
             val length = afd.length
@@ -190,7 +159,7 @@ object ProxyAssetFds {
                     AssetSliceCallback(afd)
                 },
                 extractTo = { temp ->
-                    openAssetFd(context, assetName).use { srcAfd ->
+                    ProcessContext.openAssetFd(assetName, context).use { srcAfd ->
                         val srcOffset = srcAfd.startOffset
                         srcAfd.createInputStream().use { input ->
                             FileOutputStream(temp).use { output ->

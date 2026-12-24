@@ -8,8 +8,8 @@
 -keep interface * extends com.sun.jna.Library { *; }
 -keepclassmembers class * extends com.sun.jna.* { public *; }
 
-# Keep GcSentinel.finalize() for AppGlobals.cleaner API 29-32 GC wakeup under R8.
--keepclassmembers class com.github.asl.foundation.os.AppGlobals$FallbackCleaner$GcSentinel {
+# Keep GcSentinel.finalize() for SystemCleaner.cleaner API 29-32 GC wakeup under R8.
+-keepclassmembers class com.github.asl.foundation.os.SystemCleaner$FallbackCleaner$GcSentinel {
     protected void finalize();
 }
 

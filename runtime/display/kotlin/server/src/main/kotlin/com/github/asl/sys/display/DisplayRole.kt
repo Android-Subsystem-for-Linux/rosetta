@@ -9,6 +9,7 @@ import android.view.Display
 import android.view.Surface
 import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.foundation.os.LibAndroid
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.parcel.display.DisplayState
 import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeEnvironment
@@ -360,7 +361,8 @@ class DisplayRole(arguments: DisplayArguments, environment: EmployeeEnvironment)
     }
 
     private fun resolveVulkanHookLibDir(): String {
-        val appInfo = applicationContext.applicationInfo
+        val appInfo = ProcessContext.liveApplicationInfo(applicationContext)
+            ?: applicationContext.applicationInfo
         val nativeDir = appInfo.nativeLibraryDir
         if (!nativeDir.isNullOrEmpty() && File(nativeDir, HOOK_LIB_NAME).isFile) {
             return nativeDir

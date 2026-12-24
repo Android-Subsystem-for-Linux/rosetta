@@ -1,11 +1,9 @@
 package com.github.asl.foundation.split
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.util.Log
 import com.github.asl.foundation.io.openNonAsset
-import com.github.asl.foundation.os.AppGlobals
+import com.github.asl.foundation.os.ProcessContext
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -23,43 +21,19 @@ object ApkServiceLoader {
     private const val META_INF_SERVICES_PREFIX = "META-INF/services/"
     private const val SPLIT_SERVICES_DIR = "asl-services"
 
-    /** Returns a deterministic fingerprint of installed APK/Split paths from PackageManager. */
-    fun splitFingerprint(): String = formatFingerprint(liveApplicationInfo(AppGlobals.application))
-
-    /** Returns an in-memory fingerprint of APK/Split paths without Binder IPC to PackageManager. */
-    fun inMemorySplitFingerprint(): String =
-        formatFingerprint(AppGlobals.application.applicationInfo)
-
-    /**
-     * Returns a [Context] whose [android.content.res.AssetManager] reflects the latest installed
-     * Split APKs, creating a refreshed package context only when [splitFingerprint] changed.
-     */
-    fun freshPackageContext(): Context {
-        val app = AppGlobals.application
-        val current = inMemorySplitFingerprint()
-        val live = splitFingerprint()
-        if (current == live) return app
-        val pkg = app.packageName ?: return app
-        return try {
-            app.createPackageContext(pkg, 0)
-        } catch (error: PackageManager.NameNotFoundException) {
-            Log.w(TAG, "createPackageContext failed for $pkg; keeping existing context", error)
-            app
-        }
-    }
-
     fun <Service : Any> load(
         service: Class<Service>,
         classLoader: ClassLoader? = service.classLoader,
     ): List<Service> {
-        val app = AppGlobals.application
-        val assetContext = freshPackageContext()
+        val app = ProcessContext.application
+        val assetContext = ProcessContext.freshPackageContext()
         val effectiveLoader = classLoader ?: ClassLoader.getSystemClassLoader()
         val isAppLoader = classLoader != null &&
             classLoader === app.classLoader &&
             service.classLoader === classLoader
         val metaPath = "$META_INF_SERVICES_PREFIX${service.name}"
-        val hasSplits = !liveApplicationInfo(app)?.splitSourceDirs.isNullOrEmpty()
+        val hasSplits = isAppLoader &&
+            !ProcessContext.liveApplicationInfo(app)?.splitSourceDirs.isNullOrEmpty()
 
         return loadFromSources(
             service = service,
@@ -185,31 +159,6 @@ object ApkServiceLoader {
             lines.map { it.substringBefore('#').trim { ch -> ch <= ' ' } }
                 .filter { it.isNotEmpty() }
                 .forEach(into::add)
-        }
-    }
-
-    private fun liveApplicationInfo(context: Context): ApplicationInfo? {
-        val pm = context.packageManager
-        val pkg = context.packageName
-        if (pm != null && pkg != null) {
-            try {
-                return pm.getApplicationInfo(pkg, 0)
-            } catch (_: PackageManager.NameNotFoundException) {
-                // Fall through to context.applicationInfo.
-            }
-        }
-        return context.applicationInfo
-    }
-
-    private fun formatFingerprint(info: ApplicationInfo?): String {
-        if (info == null) return ""
-        val splits = info.splitSourceDirs?.sorted().orEmpty()
-        return buildString {
-            append(info.sourceDir.orEmpty())
-            for (split in splits) {
-                append('\u0000')
-                append(split)
-            }
         }
     }
 }

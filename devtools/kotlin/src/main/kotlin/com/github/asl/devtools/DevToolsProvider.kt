@@ -1,15 +1,13 @@
 package com.github.asl.devtools
 
-import android.content.res.Resources
 import android.net.Uri
 import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import com.github.asl.foundation.io.openPipe
-import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.os.BaseContentProvider
-import com.github.asl.foundation.split.ApkServiceLoader
+import com.github.asl.foundation.os.ProcessContext
 import com.google.protobuf.Empty
 import io.grpc.Status
 import java.io.ByteArrayInputStream
@@ -99,21 +97,11 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
             "非法下载路径: ${uri.path}"
         }
         val path = "$HOST/$HOST_BINARY"
-        val app = AppGlobals.application
         val asset = try {
-            app.assets.open(path)
+            ProcessContext.openAsset(path)
         } catch (error: FileNotFoundException) {
-            val refreshed = ApkServiceLoader.freshPackageContext()
-            if (refreshed === app) {
-                throw FileNotFoundException("APK 缺少 $path: ${error.message}")
-                    .apply { initCause(error) }
-            }
-            try {
-                refreshed.assets.open(path)
-            } catch (retryError: FileNotFoundException) {
-                throw FileNotFoundException("APK 缺少 $path: ${retryError.message}")
-                    .apply { initCause(retryError) }
-            }
+            throw FileNotFoundException("APK 缺少 $path: ${error.message}")
+                .apply { initCause(error) }
         }
         return openPipe(scope, asset)
     }
@@ -125,14 +113,9 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
         require(uri.path == "/$HELP" && uri.query == null && uri.fragment == null) {
             "非法帮助路径: ${uri.path}"
         }
-        val app = AppGlobals.application
         val currentAuthority = authority
-        val text = try {
-            app.getString(R.string.devtools_provider_help, currentAuthority)
-        } catch (error: Resources.NotFoundException) {
-            val refreshed = ApkServiceLoader.freshPackageContext()
-            if (refreshed === app) throw error
-            refreshed.getString(R.string.devtools_provider_help, currentAuthority)
+        val text = ProcessContext.withFreshResources {
+            it.getString(R.string.devtools_provider_help, currentAuthority)
         }
         return openPipe(scope, text.toByteArray().inputStream())
     }
@@ -185,7 +168,7 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
 
     companion object {
         val authority: String
-            get() = "${AppGlobals.application.packageName}.devtools"
+            get() = "${ProcessContext.application.packageName}.devtools"
 
         private val STARTUP_TIMEOUT = 90.seconds
         private val RETRY_DELAY = 0.25.seconds
