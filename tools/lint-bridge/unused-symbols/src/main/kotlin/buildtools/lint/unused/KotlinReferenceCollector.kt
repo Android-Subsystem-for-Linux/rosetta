@@ -3,9 +3,9 @@ package buildtools.lint.unused
 import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.KaCallableMemberCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaDelegatedPropertyCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaForLoopCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleCall
 import org.jetbrains.kotlin.analysis.api.resolution.calls
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
@@ -25,14 +25,12 @@ import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.kdoc.psi.api.KDoc
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
-import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
-import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstructorDelegationCall
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
@@ -174,15 +172,13 @@ internal object KotlinReferenceCollector {
             is KtCallElement -> {
                 element.resolveSymbol()?.let(resolved::add)
                 element.resolveToCall()?.calls?.forEach { call ->
-                    if (call is KaSimpleCall<*, *>) resolved.add(call.signature.symbol)
+                    if (call is KaCallableMemberCall<*, *>) {
+                        resolved.add(call.partiallyAppliedSymbol.signature.symbol)
+                    }
                 }
             }
 
             is KtCallableReferenceExpression -> element.resolveSymbol()?.let(resolved::add)
-
-            is KtArrayAccessExpression -> element.resolveSymbol()?.let(resolved::add)
-
-            is KtCollectionLiteralExpression -> element.resolveSymbol()?.let(resolved::add)
 
             is KtWhenConditionInRange -> element.resolveSymbol()?.let(resolved::add)
 
@@ -283,7 +279,7 @@ internal object KotlinReferenceCollector {
             }
 
             is KaValueParameterSymbol -> {
-                symbol.primaryConstructorProperty?.let { prop ->
+                symbol.generatedPrimaryConstructorProperty?.let { prop ->
                     resolveId(prop)?.let(out::add)
                     addClassOwner(prop.containingSymbol)
                 }

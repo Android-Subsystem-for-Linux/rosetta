@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [质量检查](quality.md) · [第三方依赖](third-party.md) · [上游测试](../testing/upstream-tests.md) · [术语表](../guide/glossary.md)
 
-**本仓库采用全仓库单一 Bazel（Bzlmod + BuildBuddy RBE）构建：仓库根的 Bazel 直接构建全部跨平台原生与客体产物、Kotlin/KSP2/Room/Hilt/Android Lint/Detekt/ktlint/D8/R8/Baseline Profile 与最终 APK，各业务模块无手工 `build.gradle.kts`。** 仓库根提供极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）：直接用 Android Studio 打开仓库根目录即可开箱同步全部模块（无本机 Bazel 时自动按 `.bazelversion` 下载并校验 SHA-256），且在 AS 中点击 Run/Debug 实际 100% 由 Bazel 编译出包；宿主命令行 `devtools` 由 Bazel 独立构建为跨平台 Fat APE，连接设备使用。
+**本仓库采用全仓库单一 Bazel（Bzlmod + BuildBuddy RBE）构建：仓库根的 Bazel 直接构建全部跨平台原生与客体产物、Kotlin/KSP2/Room/Hilt/Android Lint/Qodana/ktlint/D8/R8/Baseline Profile 与最终 APK，各业务模块无手工 `build.gradle.kts`。** 仓库根提供极薄的 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）：直接用 Android Studio 打开仓库根目录即可开箱同步全部模块（无本机 Bazel 时自动按 `.bazelversion` 下载并校验 SHA-256），且在 AS 中点击 Run/Debug 实际 100% 由 Bazel 编译出包；宿主命令行 `devtools` 由 Bazel 独立构建为跨平台 Fat APE，连接设备使用。
 
 ## 环境
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 仓库根统一构建引擎；由 Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go（根 `go.mod`）、Rust（根 `Cargo.toml`）、Kotlin、Node.js 与 `aspect_rules_js`/`aspect_rules_esbuild`/`aspect_rules_ts`（根 `pnpm-lock.yaml` 与 `@arcane_npm`）、`rules_oci`、Cosmopolitan Python（`devtools/python/cli`）、`protoc` 等全部宿主与交叉工具链；通过 Android Studio 打开仓库根时，若本机未安装匹配版本会由 `tools/gradle-bridge` 自动从官方 Releases 下载并校验 SHA-256 |
 | JDK | 启动 `./gradlew` 需要 17 及以上 | Gradle daemon 固定用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机没有时自动下载；Bazel 编译使用自带远端/本地 JDK |
-| Android SDK / NDK | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION` 与 Kotlin/KSP/Hilt/AGP/gRPC/JNA（`5.19.1`）/ktlint 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang` 与 `clang-format`（全仓零 CMake/Ninja 依赖；宿主 Python 统一由 `rules_python` 封闭 CPython 3.14 提供，`cosmo-python` 专供 `devtools` Fat APE） |
+| Android SDK / NDK | 以 [bazel/toolchains/android_versions.bzl](../../bazel/toolchains/android_versions.bzl) 为准 | `ANDROID_COMPILE_SDK`、`ANDROID_TARGET_SDK`、`ANDROID_MIN_SDK`、`ANDROID_NDK_VERSION`、`ANDROID_BUILD_TOOLS_VERSION` 与 Kotlin/KSP/Hilt/AGP/gRPC/JNA（`5.19.1`）/ktlint/Qodana 版本的唯一声明点；Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接读取该文件并复用 NDK 内置 LLVM/Clang/LLD、`libclang` 与 `clang-format`（全仓零 CMake/Ninja 依赖；宿主 Python 统一由 `rules_python` 封闭 CPython 3.14 提供，`cosmo-python` 专供 `devtools` Fat APE） |
 
 ### BuildBuddy RBE 远端执行
 
@@ -106,7 +106,7 @@ bazel run --config=local //tests/device -- --help
 仓库直接用 Android Studio 打开根目录即可使用，**各业务子模块不维护任何 `build.gradle.kts`**。根目录仅保留极薄的 Gradle Wrapper 与 [settings.gradle.kts](../../settings.gradle.kts)（应用通用插件 `id("build.bazel.ide")`，实现位于 `tools/gradle-bridge/`）：
 
 1. **自包含 Bazel 引导**：按 `bazel.bin` / `BAZEL_BIN` / `local.properties` → 本机 `bazelisk` 或与 `.bazelversion` 匹配的 `bazel`（支持 `PATH`、Homebrew、WinGet、Scoop、登录 Shell）的顺序查找；若缺失（或 `bazel.toolchain.mode=download`），自动从 GitHub Releases 下载对应平台的官方二进制与 `.sha256`，校验通过后缓存到 `~/.gradle/bazel-toolchains/`，并自动注入 NDK 内置 `python3` 与 `ANDROID_HOME`/`ANDROID_NDK_HOME`。
-2. **自动发现、跨模块与三方库源码跳转**：Gradle Sync 时先通过 `bazel query` 自动发现 `ideTargetScopes`（默认 `//...`）下的全部 Kotlin/Java/Android 源码目标与 Hilt 组件（零手工目标清单，可通过 `no-ide` / `manual` tag 按目标排除），再运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`；在内存中动态 `include` 全仓库全部 Kotlin/Android 模块（含 `tools/*` 与 `tests/*`，并自动保留 `mockable_android_jar`、`detekt_runtime` / `detekt_analysis` 等非源码预构建 JAR）、建立模块间 `project(":...")` 依赖并按 `maven_coordinates`（`isTransitive = false`）映射全部三方 Maven 依赖（支持原生关联 `-sources.jar` 跳转源码）；同时将 Gradle 输出重定向到 `.ide/build/`，并在根项目（`:`）应用 Gradle 内置 `idea` 插件排除 `bazel-*` 及临时构建目录，避免 Bazel 写出产物时触发 AS 反复重索引。
+2. **自动发现、跨模块与三方库源码跳转**：Gradle Sync 时先通过 `bazel query` 自动发现 `ideTargetScopes`（默认 `//...`）下的全部 Kotlin/Java/Android 源码目标与 Hilt 组件（零手工目标清单，可通过 `no-ide` / `manual` tag 按目标排除），再运行通用 Bazel Aspect（`//bazel/ide:project_info.bzl`），将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 的 `.srcjar` 与生成资源展开至被忽略的 `.ide/generated/`；在内存中动态 `include` 全仓库全部 Kotlin/Android 模块（含 `tools/*` 与 `tests/*`，并自动保留 `mockable_android_jar` 等非源码预构建 JAR）、建立模块间 `project(":...")` 依赖并按 `maven_coordinates`（`isTransitive = false`）映射全部三方 Maven 依赖（支持原生关联 `-sources.jar` 跳转源码）；同时将 Gradle 输出重定向到 `.ide/build/`，并在根项目（`:`）应用 Gradle 内置 `idea` 插件排除 `bazel-*` 及临时构建目录，避免 Bazel 写出产物时触发 AS 反复重索引。
 3. **100% Bazel 编译与原生安装调试 / 签名出包**：插件通过 AGP 9 `SingleArtifact.APK` 替换与 Bundle 任务改接，将 `:app:base:assembleDebug`、`:app:base:assembleRelease`、`:app:base:assembleDebugAndroidTest` 及 `:app:base:bundleDebug`、`:app:base:bundleRelease` 完整委托给 `BazelBuildApkTask` / `BazelBuildBundleTask`（零 Gradle Kotlin/D8/R8/AAPT2 执行），并写入标准 `output-metadata.json` 与 `redirect.txt`，同时将最终 APK/AAB 零拷贝硬链镜像至仓库根可见的 `build/outputs/{apk,bundle}/...`。在 Android Studio 中直接点击 **Run ▶**、**Debug 🐞**、**Build APKs / App Bundles**、**Generate Signed App Bundle or APK**（自动读取向导注入的 `android.injected.signing.*` 与 `android.injected.apk.location` 在本地重签并导出，不将私钥传入 Bazel/RBE 缓存）或运行单测与 AndroidTest，全部体验与原生 Gradle 工程保持一致。
 
 ## 构建架构与边界

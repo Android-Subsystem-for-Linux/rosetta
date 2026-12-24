@@ -1,8 +1,7 @@
-load("@rules_java//java:defs.bzl", "java_binary", "java_import")
-load("@rules_java//java:java_single_jar.bzl", "java_single_jar")
+load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -26,40 +25,32 @@ kt_jvm_binary(
     ],
 )
 
-# Remove the three recompiled source files' classes so runtime behavior is independent of classpath order.
-java_single_jar(
-    name = "detekt_distribution",
-    exclude_pattern = "dev/detekt/core/(parser/.*|settings/(EnvironmentAware|EnvironmentFacade|NullPrintStream).*)[.]class",
-    deps = ["@detekt_cli_all//file"],
-)
-
-java_import(
-    name = "detekt_runtime",
-    jars = [":detekt_distribution"],
-)
-
-# Detekt's standalone analysis session needs the same FIR plugins as kotlinc.
 kt_jvm_library(
-    name = "detekt_analysis",
-    srcs = ["@detekt_core_src//:analysis_sources"],
-    deps = [":detekt_runtime"],
-)
-
-java_binary(
-    name = "detekt_cli_base",
-    main_class = "dev.detekt.cli.Main",
-    runtime_deps = [
-        ":detekt_analysis",
+    name = "qodana_bridge_lib",
+    srcs = ["src/main/kotlin/buildtools/lint/QodanaBridgeMain.kt"],
+    plugins = ["//bazel/toolchains/kotlin:serialization_plugin"],
+    deps = [
+        "//tools/bridge-common:bridge_common",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
-java_binary(
-    name = "detekt_cli",
-    main_class = "dev.detekt.cli.Main",
-    runtime_deps = [
-        ":detekt_analysis",
-        "//tools/lint-bridge/rules:coroutine_ide_rules",
+kt_jvm_library(
+    name = "qodana_bridge_tests_lib",
+    testonly = True,
+    srcs = ["src/test/kotlin/buildtools/lint/QodanaBridgeTest.kt"],
+    associates = [":qodana_bridge_lib"],
+    deps = [
+        "@android_maven//:junit_junit",
     ],
+)
+
+java_test(
+    name = "qodana_bridge_test",
+    size = "small",
+    test_class = "buildtools.lint.QodanaBridgeTest",
+    runtime_deps = [":qodana_bridge_tests_lib"],
 )
 
 java_import(
@@ -78,15 +69,27 @@ ktlint_test(
     srcs = [
         "src/main/kotlin/buildtools/lint/LintBridgeMain.kt",
         "src/main/kotlin/buildtools/lint/MockableJarMain.kt",
+        "src/main/kotlin/buildtools/lint/QodanaBridgeMain.kt",
+        "src/test/kotlin/buildtools/lint/QodanaBridgeTest.kt",
     ],
 )
 
-detekt_test(
-    name = "lint_bridge_detekt_test",
+kotlin_analysis_target(
+    name = "lint_bridge_kotlin_analysis",
     targets = [":lint_bridge"],
 )
 
-detekt_test(
-    name = "mockable_jar_detekt_test",
+kotlin_analysis_target(
+    name = "mockable_jar_kotlin_analysis",
     targets = [":mockable_jar"],
+)
+
+kotlin_analysis_target(
+    name = "qodana_bridge_kotlin_analysis",
+    targets = [":qodana_bridge_lib"],
+)
+
+kotlin_analysis_target(
+    name = "qodana_bridge_tests_kotlin_analysis",
+    targets = [":qodana_bridge_tests_lib"],
 )

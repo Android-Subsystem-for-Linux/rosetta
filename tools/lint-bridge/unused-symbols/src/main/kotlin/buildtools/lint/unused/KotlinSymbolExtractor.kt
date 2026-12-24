@@ -215,7 +215,8 @@ internal object KotlinSymbolExtractor {
                         for (param in constructor.valueParameters) {
                             if (!param.hasValOrVar()) continue
                             val valParamSym = param.symbol as? KaValueParameterSymbol ?: continue
-                            val propSym = valParamSym.primaryConstructorProperty ?: continue
+                            val propSym = valParamSym.generatedPrimaryConstructorProperty
+                                ?: continue
                             val rawId = KotlinReferenceCollector.canonicalSymbolId(
                                 session,
                                 propSym,
@@ -522,7 +523,7 @@ internal object KotlinSymbolExtractor {
     )
     private val ENTRY_SUPER_CLASSES = setOf(
         "com/google/devtools/ksp/processing/SymbolProcessorProvider",
-        "dev/detekt/api/RuleSetProvider",
+        "com/android/tools/lint/client/api/IssueRegistry",
         "org/junit/rules/TestRule",
         "org/junit/rules/TestWatcher",
         "androidx/test/runner/AndroidJUnitRunner",

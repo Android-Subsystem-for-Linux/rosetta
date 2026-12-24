@@ -202,7 +202,7 @@ class UnusedSymbolsTest {
                 languageVersion = "2.5",
                 apiVersion = "2.5",
                 jvmTarget = "17",
-                freeCompilerArgs = emptyList(),
+                friends = emptyList(),
             )
             return UnusedSymbolsAnalyzerMain.analyze(listOf(index))
                 .map { "${it.file}:${it.line}: ${it.message}" }

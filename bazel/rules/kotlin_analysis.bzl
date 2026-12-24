@@ -1,28 +1,27 @@
-"""Type-resolved Detekt for handwritten Kotlin sources."""
+"""Shared Kotlin analysis input metadata for whole-repo inspection and unused-symbol gates."""
 
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("@rules_kotlin//src/main/starlark/core/compile:common.bzl", "KtJvmInfo")
 load("@rules_kotlin//src/main/starlark/core/plugin:providers.bzl", "KtCompilerPluginInfo")
-load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
-
-def _paths(ctx, files):
-    return ctx.configuration.host_path_separator.join([f.short_path for f in files])
 
 KotlinAnalysisInputsInfo = provider(
-    doc = "Handwritten Kotlin analysis inputs exported by detekt_test for whole-repo symbol indexing.",
+    doc = "Handwritten Kotlin analysis inputs exported for whole-repo Qodana and unused-symbol gates.",
     fields = [
+        "module_id",
+        "is_test",
         "srcs",
         "classpath",
         "plugins",
         "friends",
+        "self_jars",
         "compiled_jars",
         "resource_jars",
     ],
 )
 
 _TargetMetadataInfo = provider(
-    doc = "Kotlin compiler plugins, generated dep jars, and resource jars collected from a target's rule attributes.",
-    fields = ["plugins", "generated_jars", "resource_jars"],
+    doc = "Kotlin compiler plugins, generated dep jars, resource jars, and testonly flag from a target.",
+    fields = ["plugins", "generated_jars", "resource_jars", "is_test"],
 )
 
 def _target_metadata_impl(_target, ctx):
@@ -38,49 +37,43 @@ def _target_metadata_impl(_target, ctx):
             gen_jars.extend(dep[JavaInfo].runtime_output_jars)
         elif KtJvmInfo in dep and not [f for f in dep[KtJvmInfo].srcs if f.is_source]:
             gen_jars.extend(dep[JavaInfo].runtime_output_jars)
+    is_test = bool(getattr(ctx.rule.attr, "testonly", False)) or ctx.rule.kind.endswith("_test")
     return [_TargetMetadataInfo(
         plugins = plugins,
         generated_jars = depset(gen_jars),
         resource_jars = depset(res_jars),
+        is_test = is_test,
     )]
 
 _target_metadata = aspect(implementation = _target_metadata_impl)
 
-def _detekt_test_impl(ctx):
+def _kotlin_analysis_target_impl(ctx):
     srcs = []
     plugins = []
     compiled_jars = []
     generated_jar_sets = []
     resource_jar_sets = []
+    self_jars = []
+    is_test = False
     for target in ctx.attr.targets:
         srcs.extend([f for f in target[KtJvmInfo].srcs if f.is_source and f.extension == "kt"])
-        plugins.extend(target[_TargetMetadataInfo].plugins)
+        meta = target[_TargetMetadataInfo]
+        plugins.extend(meta.plugins)
+        is_test = is_test or meta.is_test
         compiled_jars.extend(target[JavaInfo].runtime_output_jars)
-        generated_jar_sets.append(target[_TargetMetadataInfo].generated_jars)
-        resource_jar_sets.append(target[_TargetMetadataInfo].resource_jars)
+        generated_jar_sets.append(meta.generated_jars)
+        resource_jar_sets.append(meta.resource_jars)
+        self_jars.extend(target[JavaInfo].runtime_output_jars)
+        for out in target[JavaInfo].java_outputs:
+            if out.class_jar:
+                self_jars.append(out.class_jar)
+            if out.compile_jar:
+                self_jars.append(out.compile_jar)
 
-    # Include generated bindings as bytecode and use the same internal visibility as kotlinc.
     cp = depset(ctx.files._stdlib, transitive = [
         dep[JavaInfo].transitive_compile_time_jars
         for dep in ctx.attr.targets
     ])
-    runner = ctx.actions.declare_file(ctx.label.name + ".sh")
-    command = [
-        ctx.executable.cli.short_path,
-        "--analysis-mode=full",
-        "--fail-on-severity=Warning",
-        "--language-version=" + KOTLIN_LANGUAGE_VERSION,
-        "--api-version=" + KOTLIN_LANGUAGE_VERSION,
-        "--jvm-target=" + KOTLIN_JVM_TARGET,
-        "--config=" + ctx.file.config.short_path,
-        "--classpath=" + _paths(ctx, cp.to_list()),
-        "--input=" + _paths(ctx, srcs),
-    ]
-    plugin_jars = depset(transitive = [p.classpath for p in plugins])
-    compiler_args = ["-Xplugin=" + jar.short_path for jar in plugin_jars.to_list()]
-    for plugin in plugins:
-        for option in plugin.options:
-            compiler_args.extend(["-P", "plugin:%s:%s=%s" % (plugin.id, option.key, option.value)])
     friends = depset(
         compiled_jars,
         transitive = [t[KtJvmInfo].module_jars for t in ctx.attr.targets] + [
@@ -88,42 +81,35 @@ def _detekt_test_impl(ctx):
             for t in ctx.attr.targets
         ],
     )
-    friends_list = friends.to_list()
-    if friends_list:
-        compiler_args.append("-Xfriend-paths=" + ",".join([f.short_path for f in friends_list]))
-    if compiler_args:
-        command.extend(["--"] + compiler_args)
-    ctx.actions.write(runner, '#!/usr/bin/env bash\nexec "' + '" "'.join(command) + '"\n', is_executable = True)
-    runfiles = ctx.runfiles(
-        files = srcs + [ctx.file.config],
-        transitive_files = depset(transitive = [cp, plugin_jars, friends]),
-    )
+    pkg_part = ctx.label.package.replace("/", "_") if ctx.label.package else "root"
+    module_id = pkg_part + "__" + ctx.label.name
+
     return [
-        DefaultInfo(executable = runner, runfiles = runfiles.merge(ctx.attr.cli[DefaultInfo].default_runfiles)),
         KotlinAnalysisInputsInfo(
+            module_id = module_id,
+            is_test = is_test,
             srcs = srcs,
             classpath = cp,
             plugins = plugins,
             friends = friends,
+            self_jars = depset(self_jars),
             compiled_jars = depset(compiled_jars, transitive = generated_jar_sets),
             resource_jars = depset(transitive = resource_jar_sets),
         ),
     ]
 
-_detekt_test = rule(
-    implementation = _detekt_test_impl,
-    test = True,
+_kotlin_analysis_target = rule(
+    implementation = _kotlin_analysis_target_impl,
     attrs = {
         "targets": attr.label_list(mandatory = True, providers = [JavaInfo, KtJvmInfo], aspects = [_target_metadata]),
-        "config": attr.label(default = Label("//bazel/lint:detekt.yml"), allow_single_file = True),
-        "cli": attr.label(default = Label("//tools/lint-bridge:detekt_cli"), executable = True, cfg = "exec"),
         "_stdlib": attr.label(default = Label("@android_maven//:org_jetbrains_kotlin_kotlin_stdlib")),
     },
 )
 
-def detekt_test(name, visibility = None, **kwargs):
-    _detekt_test(
+def kotlin_analysis_target(name, visibility = None, testonly = True, **kwargs):
+    _kotlin_analysis_target(
         name = name,
+        testonly = testonly,
         visibility = visibility or ["//bazel/lint:__pkg__"],
         **kwargs,
     )

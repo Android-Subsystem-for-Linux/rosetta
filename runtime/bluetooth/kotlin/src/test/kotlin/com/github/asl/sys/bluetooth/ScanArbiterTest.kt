@@ -216,7 +216,7 @@ class ScanArbiterTest {
         // Insert MAX_CACHED_DEVICES devices (0..127).
         for (i in 0 until ScanArbiter.MAX_CACHED_DEVICES) {
             now += 10L
-            val addr = String.format(Locale.US, "AA:BB:CC:DD:%02X:%02X", i shr 8, i and 0xFF)
+            val addr = String.format(Locale.US, "AA:BB:CC:DD:00:%02X", i)
             driver.leCallback?.invoke(fakeDevice(addr))
         }
         // Refresh device #0 so it becomes the MOST recently seen (device #1 is now LRU).

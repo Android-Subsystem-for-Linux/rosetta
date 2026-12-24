@@ -17,7 +17,7 @@ import java.nio.channels.WritableByteChannel
  * Interruptible NIO [WritableByteChannel] backed by a Rust shared-memory ring (`memfd`) and
  * `SOCK_SEQPACKET` control socket.
  *
- * Normal [close] publishes a clean EOF terminal frame unless [finish] was already called or this
+ * Normal [WritableByteChannel.close] publishes a clean EOF terminal frame unless [finish] was already called or this
  * handle was handed off via [writeToParcel]. Call [finish] with a non-null message to propagate an
  * explicit producer error to the consumer.
  */

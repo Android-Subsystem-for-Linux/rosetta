@@ -61,7 +61,6 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
     }
 
     // A failed attach is part of the protobuf result, never a binary stream error.
-    @Suppress("TooGenericExceptionCaught")
     private fun attachResult(uri: Uri): ParcelFileDescriptor {
         val result = try {
             val segments = uri.pathSegments
@@ -132,7 +131,6 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
     }
 
     // A session failure must not cancel other CLI clients or management work.
-    @Suppress("TooGenericExceptionCaught")
     private suspend fun serve(port: Int, token: String) {
         val started = TimeSource.Monotonic.markNow()
         val task = currentCoroutineContext().job

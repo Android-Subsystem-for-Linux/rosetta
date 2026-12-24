@@ -1,7 +1,7 @@
 load("@rules_java//java:defs.bzl", "java_plugin", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -129,27 +129,27 @@ ktlint_test(
     ]),
 )
 
-detekt_test(
-    name = "hilt_bridge_lib_detekt_test",
+kotlin_analysis_target(
+    name = "hilt_bridge_lib_kotlin_analysis",
     targets = [":hilt_bridge_lib"],
 )
 
-detekt_test(
-    name = "hilt_aggregate_detekt_test",
+kotlin_analysis_target(
+    name = "hilt_aggregate_kotlin_analysis",
     targets = [":hilt_aggregate"],
 )
 
-detekt_test(
-    name = "hilt_transform_detekt_test",
+kotlin_analysis_target(
+    name = "hilt_transform_kotlin_analysis",
     targets = [":hilt_transform"],
 )
 
-detekt_test(
-    name = "hilt_feature_bridge_detekt_test",
+kotlin_analysis_target(
+    name = "hilt_feature_bridge_kotlin_analysis",
     targets = [":hilt_feature_bridge"],
 )
 
-detekt_test(
-    name = "unit_tests_lib_detekt_test",
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
     targets = [":unit_tests_lib"],
 )

@@ -1,0 +1,54 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+
+package(default_visibility = ["//visibility:public"])
+
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
+kt_jvm_library(
+    name = "kotlin_policy_checks",
+    srcs = _MAIN_SRCS,
+    resource_strip_prefix = "tools/lint-bridge/checks/src/main/resources",
+    resources = ["src/main/resources/META-INF/services/com.android.tools.lint.client.api.IssueRegistry"],
+    deps = [
+        "@build_tools_maven//:com_android_tools_lint_lint",
+    ],
+)
+
+kt_jvm_library(
+    name = "checks_tests_lib",
+    testonly = True,
+    srcs = _TEST_SRCS,
+    deps = [
+        ":kotlin_policy_checks",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@build_tools_maven//:com_android_tools_lint_lint",
+    ],
+)
+
+java_test(
+    name = "kotlin_policy_detector_test",
+    size = "small",
+    test_class = "buildtools.lint.checks.KotlinPolicyDetectorTest",
+    runtime_deps = [":checks_tests_lib"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = _MAIN_SRCS + _TEST_SRCS,
+)
+
+kotlin_analysis_target(
+    name = "kotlin_policy_checks_kotlin_analysis",
+    targets = [":kotlin_policy_checks"],
+)
+
+kotlin_analysis_target(
+    name = "checks_tests_lib_kotlin_analysis",
+    targets = [":checks_tests_lib"],
+)

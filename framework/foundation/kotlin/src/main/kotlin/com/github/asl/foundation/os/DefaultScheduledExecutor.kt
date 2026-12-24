@@ -109,11 +109,7 @@ object DefaultScheduledExecutor : AbstractExecutorService(), ScheduledExecutorSe
         val nanos = unit.toNanos(delay)
         if (nanos <= 0L) return 0L
         val millis = nanos / NANOS_PER_MILLI
-        return if (nanos % NANOS_PER_MILLI != 0L && millis < Long.MAX_VALUE) {
-            millis + 1L
-        } else {
-            millis
-        }
+        return if (nanos % NANOS_PER_MILLI != 0L) millis + 1L else millis
     }
 
     private class ScheduledTask<V> :

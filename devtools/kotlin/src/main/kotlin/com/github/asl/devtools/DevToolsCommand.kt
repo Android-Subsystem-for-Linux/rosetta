@@ -53,7 +53,6 @@ import kotlinx.serialization.json.put
 internal class DevToolsCommand(private val boss: Boss, private val session: DevToolsSession) {
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
-    @Suppress("TooGenericExceptionCaught")
     suspend fun execute(start: Start): Int = try {
         dispatch(start)
     } catch (error: CancellationException) {
@@ -544,8 +543,6 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
         return 0
     }
 
-    // Detekt's SuspendFunInFinallySection only matches bare NonCancellable, not NonCancellable + Dispatcher.
-    @Suppress("SuspendFunInFinallySection")
     private suspend fun waitForContainer(id: String): Int {
         session.stopInput()
         val employee = named(id)
@@ -565,8 +562,6 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
     }
 
     /** Owns a new container until foreground completion or successful detached launch. */
-    // Detekt's SuspendFunInFinallySection only matches bare NonCancellable, not NonCancellable + Dispatcher.
-    @Suppress("SuspendFunInFinallySection")
     private suspend fun run(
         config: ContainerConfig,
         detach: Boolean,
@@ -590,8 +585,6 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
         }
     }
 
-    // Detekt's SuspendFunInFinallySection only matches bare NonCancellable, not NonCancellable + Dispatcher.
-    @Suppress("SuspendFunInFinallySection")
     private suspend fun exec(request: Exec): Int = coroutineScope {
         val target = container(request.containerId)
         val stdio = RunscStdio(session, this)

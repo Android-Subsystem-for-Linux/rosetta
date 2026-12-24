@@ -169,7 +169,7 @@ class StartupTaskProcessorTest {
                         retryOnFailure = true,
                     )
                     @Trigger("boot", "lazy", processes = [Processes.MAIN, ":daemon"])
-                    suspend fun startServers(
+                    fun startServers(
                         plugins: Set<@JvmSuppressWildcards String>,
                         @Task("logging") logging: Unit,
                         @Task("config") config: List<String>?,

@@ -58,7 +58,6 @@ object ProxyAssetFds {
         private val closed = AtomicBoolean()
 
         /** Returns the cached FD for [key] (creating it once under single-flight coordination). */
-        @Suppress("TooGenericExceptionCaught")
         @Throws(IOException::class)
         fun getOrOpen(key: String, create: () -> ParcelFileDescriptor): ParcelFileDescriptor {
             if (closed.get()) throw IOException("FD pool closed: $key")

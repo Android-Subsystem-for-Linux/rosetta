@@ -1,6 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
-load("@workspace_starlark//:kotlin_detekt_targets.bzl", "KOTLIN_DETEKT_TARGETS")
+load("@workspace_starlark//:kotlin_analysis_targets.bzl", "KOTLIN_ANALYSIS_TARGETS")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+load("//bazel/rules:kotlin_inspect.bzl", "kotlin_inspect_test")
 load("//bazel/rules:kotlin_unused_symbols.bzl", "kotlin_unused_symbols_test")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
 load(":mypy.bzl", "mypy_test")
@@ -8,8 +9,8 @@ load(":mypy.bzl", "mypy_test")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
-    "detekt.yml",
     "format.py",
+    "qodana.yaml",
     "repo_layout_rules.json",
     "run_mypy.py",
     "starlark_walk.json",
@@ -237,6 +238,7 @@ _PY_SCRIPT_TARGETS = [
     "//bazel/toolchains:py_srcs",
     "//bazel/toolchains/android_sdk:py_srcs",
     "//bazel/toolchains/ndk:py_srcs",
+    "//bazel/toolchains/qodana:py_srcs",
     "//bazel/toolchains/smoke:py_srcs",
     "//bindings/bluez:py_srcs",
     "//guest/graphics:py_srcs",
@@ -270,16 +272,13 @@ mypy_test(
     srcs = _PY_SCRIPT_TARGETS,
 )
 
-# Strip custom IDE rule set for bootstrapping Detekt on tools/lint-bridge/rules itself.
-genrule(
-    name = "detekt_base_config",
-    srcs = ["detekt.yml"],
-    outs = ["detekt_base.yml"],
-    cmd = "awk '/^coroutines-ide:/{exit} {print}' $< > $@",
+kotlin_inspect_test(
+    name = "kotlin_inspect_test",
+    analysis_targets = KOTLIN_ANALYSIS_TARGETS,
 )
 
 kotlin_unused_symbols_test(
     name = "kotlin_unused_symbols_test",
     size = "small",
-    detekt_tests = KOTLIN_DETEKT_TARGETS,
+    analysis_targets = KOTLIN_ANALYSIS_TARGETS,
 )

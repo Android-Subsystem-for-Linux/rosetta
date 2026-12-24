@@ -353,8 +353,7 @@ internal object DisplayVirtualMousePod {
                         alpha = 0.55f,
                     )
                 }
-                val stepY = grooveStepPx
-                val offset = ((tickPhase % stepY) + stepY) % stepY
+                val offset = ((tickPhase % grooveStepPx) + grooveStepPx) % grooveStepPx
                 val insetX = 8.dp.toPx()
                 var y = offset
                 while (y < size.height - 4.dp.toPx()) {
@@ -367,7 +366,7 @@ internal object DisplayVirtualMousePod {
                             cap = StrokeCap.Round,
                         )
                     }
-                    y += stepY
+                    y += grooveStepPx
                 }
             }
         }

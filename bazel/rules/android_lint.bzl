@@ -17,6 +17,7 @@ _DEFAULT_DISABLED_ISSUES = [
 ]
 
 _DEFAULT_ENABLED_ISSUES = [
+    "DefaultLocale",
     "StopShip",
     "UnusedIds",
 ]
@@ -24,8 +25,8 @@ _DEFAULT_ENABLED_ISSUES = [
 def _android_lint_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     sdk_extras = ctx.toolchains["//bazel/toolchains/android_sdk:extras_toolchain_type"].extras
-    cp_sets = [depset([android_sdk.android_jar]), depset(ctx.files._kotlin_stdlib)]
-    lint_jar_sets = []
+    cp_sets = [depset([android_sdk.android_jar] + ctx.files._kotlin_stdlib)]
+    lint_jar_sets = [depset(ctx.attr._policy_checks[JavaInfo].runtime_output_jars)]
     for d in ctx.attr.deps:
         if JavaInfo in d:
             cp_sets.append(d[JavaInfo].transitive_compile_time_jars)
@@ -116,6 +117,10 @@ android_lint_test = rule(
         "_kotlin_stdlib": attr.label(
             default = Label("@android_maven//:org_jetbrains_kotlin_kotlin_stdlib"),
             allow_files = True,
+        ),
+        "_policy_checks": attr.label(
+            default = Label("//tools/lint-bridge/checks:kotlin_policy_checks"),
+            providers = [JavaInfo],
         ),
         "_lint_bridge": attr.label(
             default = Label("//tools/lint-bridge:lint_bridge"),

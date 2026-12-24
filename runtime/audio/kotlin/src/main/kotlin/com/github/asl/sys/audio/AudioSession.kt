@@ -343,7 +343,7 @@ internal class AudioSession private constructor(
     }
 
     private inner class FocusListener : AudioManager.OnAudioFocusChangeListener {
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val request: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)

@@ -1,4 +1,4 @@
-"""Bzlmod extension exposing workspace Starlark files, layout inventory, and Detekt target list."""
+"""Bzlmod extension exposing workspace Starlark files, layout inventory, and Kotlin analysis targets."""
 
 def _is_starlark_file(name, exact_names, suffixes):
     if name in exact_names:
@@ -106,11 +106,11 @@ def _find_call_name_kw(text, open_paren_idx):
         i += 1
     return None
 
-def _collect_detekt_targets(pkg, text, out_targets):
-    """Discovers top-level `detekt_test` and `kt_android_module` targets in a BUILD.bazel file."""
+def _collect_kotlin_analysis_targets(pkg, text, out_targets):
+    """Discovers top-level `kotlin_analysis_target` and `kt_android_module` targets in a BUILD.bazel file."""
     prefixes = (
-        ("detekt_test", ""),
-        ("kt_android_module", "_detekt_test"),
+        ("kotlin_analysis_target", ""),
+        ("kt_android_module", "_kotlin_analysis"),
     )
     i = 0
     n = len(text)
@@ -269,7 +269,7 @@ def _starlark_repo_impl(rctx):
     collected = sorted(collected, key = lambda item: item[0])
     manifest = {}
     staged_srcs = []
-    detekt_targets = []
+    kotlin_analysis_targets = []
     for idx, (rel, src_path) in enumerate(collected):
         prefix = "srcs/f" + str(idx)
 
@@ -279,14 +279,14 @@ def _starlark_repo_impl(rctx):
             staged = prefix + ".BUILD.bazel"
             if not rel.startswith("3rdparty/"):
                 pkg = rel.rsplit("/", 1)[0] if "/" in rel else ""
-                _collect_detekt_targets(pkg, rctx.read(src_path), detekt_targets)
+                _collect_kotlin_analysis_targets(pkg, rctx.read(src_path), kotlin_analysis_targets)
         else:
             staged = prefix + "_" + src_path.basename
         rctx.symlink(src_path, staged)
         manifest[staged] = rel
         staged_srcs.append(staged)
 
-    detekt_targets = sorted({t: True for t in detekt_targets}.keys())
+    kotlin_analysis_targets = sorted({t: True for t in kotlin_analysis_targets}.keys())
     extra_collected = sorted(extra_collected, key = lambda item: item[0])
     extra_manifest = {}
     staged_extra = []
@@ -318,8 +318,8 @@ def _starlark_repo_impl(rctx):
     rctx.file("extra_manifest.json", json.encode_indent(extra_manifest, indent = "  ") + "\n", executable = False)
     rctx.file("layout_manifest.json", json.encode_indent(layout_manifest, indent = "  ") + "\n", executable = False)
     rctx.file(
-        "kotlin_detekt_targets.bzl",
-        "KOTLIN_DETEKT_TARGETS = " + json.encode_indent(detekt_targets, indent = "    ") + "\n",
+        "kotlin_analysis_targets.bzl",
+        "KOTLIN_ANALYSIS_TARGETS = " + json.encode_indent(kotlin_analysis_targets, indent = "    ") + "\n",
         executable = False,
     )
     rctx.file(
@@ -328,7 +328,7 @@ def _starlark_repo_impl(rctx):
 
 exports_files([
     "extra_manifest.json",
-    "kotlin_detekt_targets.bzl",
+    "kotlin_analysis_targets.bzl",
     "layout_manifest.json",
     "manifest.json",
 ])

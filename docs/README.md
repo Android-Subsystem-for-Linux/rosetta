@@ -160,7 +160,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [构建指南](development/building.md) | 全仓库单一 Bazel 构建、BuildBuddy RBE、Android Studio 桥接、30+2 原生库 16 KB 对齐与发布包 |
-| [质量门禁与审计](development/quality.md) | 全语言 Lint/单测、Detekt 类型解析与线程门禁、手写 C FFI 门禁、ELF API 29/16 KB 与 APK/AAB 审计 |
+| [质量门禁与审计](development/quality.md) | 全语言 Lint/单测、Qodana K2 语义与数据流分析、Android Lint 线程与策略门禁、手写 C FFI 门禁、ELF API 29/16 KB 与 APK/AAB 审计 |
 | [第三方依赖管理](development/third-party.md) | `MODULE.bazel` 固定版本叠加层、预编译工具链与 Python 职责解耦、只读子模块与单一来源门禁 |
 | [上游子模块分支与补丁维护](development/forks.md) | 9 个只读子模块（gVisor、moby/buildkit/platforms/sys、Arcane、MobileGlues、gfxstream、Mesa）的基线与补丁清单 |
 

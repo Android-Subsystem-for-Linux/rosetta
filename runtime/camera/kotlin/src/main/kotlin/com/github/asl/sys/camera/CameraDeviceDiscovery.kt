@@ -75,7 +75,7 @@ internal object CameraDeviceDiscovery {
      */
     fun orderCameras(entries: List<RawCameraEntry>): List<DiscoveredCamera> {
         val sorted = entries.sortedWith(
-            compareBy<RawCameraEntry>(
+            compareBy(
                 { facingRank(it.facing) },
                 { it.cameraId.toIntOrNull() ?: Int.MAX_VALUE },
                 { it.cameraId },
@@ -167,7 +167,7 @@ internal object CameraDeviceDiscovery {
         val valid = availableRanges.filter { (low, high) -> low > 0 && high >= low }
         if (valid.isEmpty()) return null
         return valid.minWith(
-            compareBy<Pair<Int, Int>>(
+            compareBy(
                 { (low, high) -> if (low == target && high == target) 0 else 1 },
                 { (low, high) -> if (target in low..high) 0 else 1 },
                 { (_, high) -> kotlin.math.abs(high - target) },

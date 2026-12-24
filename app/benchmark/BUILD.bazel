@@ -2,7 +2,7 @@ load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
 load("//bazel/rules:apk_pack.bzl", "pack_apk")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 
 package(default_visibility = ["//visibility:public"])
@@ -75,7 +75,7 @@ ktlint_test(
     srcs = _SRCS,
 )
 
-detekt_test(
-    name = "benchmark_detekt_test",
+kotlin_analysis_target(
+    name = "benchmark_kotlin_analysis",
     targets = [":benchmark_lib"],
 )

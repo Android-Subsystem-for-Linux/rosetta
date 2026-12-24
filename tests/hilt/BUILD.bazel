@@ -2,7 +2,6 @@ load("@rules_java//java:defs.bzl", "java_import", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
 load(
     "//bazel/rules:hilt.bzl",
     "hilt_aggregate",
@@ -10,6 +9,7 @@ load(
     "hilt_feature_bridge",
     "hilt_transform",
 )
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 
 package(default_visibility = ["//visibility:private"])
@@ -259,18 +259,18 @@ ktlint_test(
     srcs = _BASE_SRCS + _SPLIT_SRCS + _ALL_TEST_SRCS,
 )
 
-detekt_test(
-    name = "base_detekt_test",
+kotlin_analysis_target(
+    name = "base_kotlin_analysis",
     targets = [":base_impl"],
 )
 
-detekt_test(
-    name = "split_detekt_test",
+kotlin_analysis_target(
+    name = "split_kotlin_analysis",
     targets = [":split_impl"],
 )
 
-detekt_test(
-    name = "e2e_test_detekt_test",
+kotlin_analysis_target(
+    name = "e2e_test_kotlin_analysis",
     targets = [
         ":context_wrapper_patcher",
         ":e2e_test_lib",

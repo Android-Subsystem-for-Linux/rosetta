@@ -19,6 +19,7 @@ import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -123,7 +124,15 @@ class ExecutorPressureTest {
         val fixture = Fixture(this)
         try {
             val container = fixture.start(run = false, command = listOf("/missing-init"))
-            assertTrue(runCatching { fixture.run(container) }.isFailure)
+            val failed = try {
+                fixture.run(container)
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                true
+            }
+            assertTrue(failed)
             fixture.awaitStopped(container)
             assertTrue(fixture.tree.list().none { it.parent == container.employee })
             fixture.delete(container)
@@ -255,7 +264,7 @@ class ExecutorPressureTest {
 
     private class Fixture(scope: CoroutineScope) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val platformCache = app.codeCacheDir
+        val platformCache: File = app.codeCacheDir
         private val directory = TestFixtures.tempDir(app.cacheDir, "executor-pressure")
         private val roles = RoleFactoryRegistry.discover()
         private val context = TestFixtures.DatabaseContext(app, directory, isolateAppDirs = true)

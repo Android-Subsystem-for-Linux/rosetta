@@ -1,0 +1,76 @@
+# High-signal Kotlin K2 semantic and DFA inspection profile for Qodana JVM Community.
+# Formatting belongs to ktlint; compiler diagnostics belong to strict_kotlinc_options;
+# whole-repo unused symbols belong to kotlin_unused_symbols_test; team policy bans belong
+# to Android Lint custom checks.
+version: "1.0"
+profile:
+  name: empty
+include:
+  # Data-flow analysis & probable bugs
+  - name: KotlinConstantConditions
+  - name: ConstantConditionIf
+  - name: KotlinUnreachableCode
+  - name: EmptyRange
+  - name: UnsatisfiedRange
+  - name: ShiftOutOfRange
+  - name: FilterIsInstanceResultIsAlwaysEmpty
+  - name: RedundantOperationOnEmptyContainer
+  - name: ArrayInDataClass
+  - name: KotlinArrayToString
+  - name: KotlinCovariantEquals
+  - name: KotlinEqualsBetweenInconvertibleTypes
+  - name: EqualsOrHashCode
+  - name: UnusedUnaryOperator
+  - name: UnusedDataClassCopyResult
+  - name: DeferredResultUnused
+  - name: UnusedFlow
+  - name: KDocUnresolvedReference
+  # Coroutines
+  - name: SuspiciousImplicitCoroutineScopeReceiverAccess
+  - name: ConvertLongToDuration
+  - name: SuspendCoroutineLacksCancellationGuarantees
+  - name: CoroutineContextWithJob
+  - name: RunBlockingInSuspendFunction
+  - name: RedundantSuspendModifier
+  - name: SuppressedCancellationException
+  # High-signal redundancy & standard library
+  - name: HasPlatformType
+  - name: KotlinUnusedImport
+  - name: MayBeConstant
+  - name: ProtectedInFinal
+  - name: PackageDirectoryMismatch
+  - name: NestedLambdaShadowedImplicitParameter
+  - name: RedundantConstructorKeyword
+  - name: RedundantCompanionReference
+  - name: RedundantSemicolon
+  - name: RedundantIf
+  - name: RedundantElseInIf
+  - name: RedundantElvisReturnNull
+  - name: RedundantEmptyInitializerBlock
+  - name: RedundantExplicitClose
+  - name: RedundantNullableReturnType
+  - name: RedundantLambdaArrow
+  - name: RedundantAsSequence
+  - name: RedundantCollectionOperation
+  - name: RedundantCompareCall
+  - name: KotlinRedundantOverride
+  - name: KotlinDoubleNegation
+  - name: SimplifyBooleanWithConstants
+  - name: UnnecessaryVariable
+  - name: UselessCallOnCollection
+  - name: UselessCallOnFlow
+  - name: UselessCallOnNotNull
+  - name: SimplifiableCallChain
+  - name: ReplaceCollectionCountWithSize
+  - name: ReplaceSizeZeroCheckWithIsEmpty
+  - name: ReplaceJavaStaticMethodWithKotlinAnalog
+  - name: RemoveExplicitTypeArguments
+  - name: RemoveEmptyClassBody
+  - name: RemoveEmptyPrimaryConstructor
+  - name: RemoveEmptyParenthesesFromAnnotationEntry
+  - name: RemoveEmptyParenthesesFromLambdaCall
+  - name: ControlFlowWithEmptyBody
+  - name: EmptyFinallyBlock
+  - name: EmptyTryBlock
+  - name: UnusedReceiverParameter
+failThreshold: 0

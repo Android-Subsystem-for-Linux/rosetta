@@ -197,6 +197,8 @@ use_repo(
 
 register_toolchains("//bazel/toolchains/ruff:all")
 
+register_toolchains("//bazel/toolchains/qodana:all")
+
 starlark_sources = use_extension("//bazel/lint:starlark_repo.bzl", "starlark_sources")
 use_repo(starlark_sources, "workspace_starlark")
 

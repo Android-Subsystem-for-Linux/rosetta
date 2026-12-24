@@ -8,7 +8,6 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.util.Arrays
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -83,7 +82,7 @@ class KeyStoreEnvelope(private val keyProvider: KeyProvider = AndroidKeyStorePro
         }
         val key = keyProvider.getExistingKey(alias)
             ?: throw GeneralSecurityException("Missing KeyStore key for alias '$alias'")
-        val iv = Arrays.copyOfRange(envelope, HEADER_SIZE, ciphertextOffset)
+        val iv = envelope.copyOfRange(HEADER_SIZE, ciphertextOffset)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.updateAAD(aad)

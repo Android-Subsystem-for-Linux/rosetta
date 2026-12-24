@@ -6,7 +6,7 @@ enum class FailurePolicy {
     FAIL_FAST,
 
     /**
-     * Isolate the failure of this task: record it in [StartupStats] and notify listeners without
+     * Isolate the failure of this task: record it in `StartupStats` and notify listeners without
      * aborting unrelated sibling tasks in the same trigger batch.
      */
     ISOLATE,

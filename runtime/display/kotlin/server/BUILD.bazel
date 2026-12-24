@@ -1,7 +1,7 @@
 load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
 
@@ -93,12 +93,12 @@ alias(
     actual = ":display",
 )
 
-detekt_test(
-    name = "unit_tests_lib_detekt_test",
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
     targets = [":unit_tests_lib"],
 )
 
-detekt_test(
-    name = "android_test_lib_detekt_test",
+kotlin_analysis_target(
+    name = "android_test_lib_kotlin_analysis",
     targets = [":android_test_lib"],
 )

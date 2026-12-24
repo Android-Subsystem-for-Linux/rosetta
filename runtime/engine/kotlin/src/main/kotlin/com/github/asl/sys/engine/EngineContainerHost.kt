@@ -59,9 +59,18 @@ internal class EngineContainerHost(
     }
     private val singletonDispatcher = SingletonDispatcher { roleKey, block ->
         scope.launch {
-            val endpoint = runCatching { host.get()?.peekSingleton(roleKey) }.getOrNull()
-                ?: return@launch
-            runCatching { block(endpoint) }.onFailure { err ->
+            val endpoint = try {
+                host.get()?.peekSingleton(roleKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@launch
+            try {
+                block(endpoint)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
                 Log.w(TAG, "Async singleton cleanup for ${roleKey.value} failed", err)
             }
         }

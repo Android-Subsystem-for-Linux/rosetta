@@ -143,7 +143,6 @@ internal class DevToolsSession(
     }
 
     // Startup failures use the same Error/Exit path as command failures.
-    @Suppress("TooGenericExceptionCaught")
     private suspend fun connect(timeout: Duration) {
         try {
             withTimeout(timeout) {
@@ -314,7 +313,7 @@ internal class DevToolsSession(
 
     private suspend fun awaitSocketClose(fd: FileDescriptor) {
         try {
-            suspendCancellableCoroutine<Unit> { wait ->
+            suspendCancellableCoroutine { wait ->
                 // A half-close leaves input readable at EOF. Wait for a hangup or error.
                 QueuedWork.queue.addOnFileDescriptorEventListener(
                     fd,

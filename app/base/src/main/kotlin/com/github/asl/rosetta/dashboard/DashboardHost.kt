@@ -283,8 +283,9 @@ class DashboardHost @Inject constructor(
     }
 
     /**
-     * Joins any in-flight startup DAG (including one launched from [RosettaApplication.onCreate])
-     * and waits for the first measured frame on [lifecycle].
+     * Joins any in-flight startup DAG (including one launched from
+     * [com.github.asl.rosetta.RosettaApplication.onCreate]) and waits for the first measured frame
+     * on [lifecycle].
      */
     suspend fun awaitFirstFrame(lifecycle: Lifecycle): DashboardBridge.Frame {
         withContext(Dispatchers.Main.immediate) {

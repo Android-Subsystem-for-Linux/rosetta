@@ -206,20 +206,18 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
     ) {
         var mem = -1
         var tx = -1
-        var rx = -1
         var transferred = false
         try {
             val native = role.requireNative()
             mem = ringMemFd.detachFd()
             tx = txEventFd.detachFd()
-            rx = rxEventFd.detachFd()
+            val rx = rxEventFd.detachFd()
             transferred = true
             native.addNetworkInterface(config, mem.toLong(), tx.toLong(), rx.toLong())
         } finally {
             if (!transferred) {
                 if (mem >= 0) runCatching { ParcelFileDescriptor.adoptFd(mem).close() }.onFailure {}
                 if (tx >= 0) runCatching { ParcelFileDescriptor.adoptFd(tx).close() }.onFailure {}
-                if (rx >= 0) runCatching { ParcelFileDescriptor.adoptFd(rx).close() }.onFailure {}
             }
             runCatching { ringMemFd.close() }.onFailure {}
             runCatching { txEventFd.close() }.onFailure {}

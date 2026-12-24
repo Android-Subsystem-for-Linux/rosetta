@@ -26,7 +26,7 @@ object UnusedSymbolsAnalyzerMain {
 
     @JvmStatic
     fun main(rawArgs: Array<String>) {
-        val parser = ArgParser.parse(expandArgs(rawArgs))
+        val parser = ArgParser.parse(rawArgs)
         val indexFiles = parser.paths("--index", absolute = true)
         val xmlFiles = parser.paths("--xml", absolute = true)
         val serviceFiles = parser.paths("--service-file", absolute = true)
@@ -263,22 +263,6 @@ object UnusedSymbolsAnalyzerMain {
             val cleaned = raw.substringBefore('#').trim()
             if (cleaned.isNotEmpty()) out += cleaned.replace('.', '/')
         }
-    }
-
-    private fun expandArgs(rawArgs: Array<String>): Array<String> {
-        if (rawArgs.none { it.startsWith("@") }) return rawArgs
-        return buildList(rawArgs.size) {
-            for (arg in rawArgs) {
-                if (arg.startsWith("@") && arg.length > 1) {
-                    addAll(
-                        Files.readAllLines(Path.of(arg.substring(1)), StandardCharsets.UTF_8)
-                            .filter { it.isNotEmpty() },
-                    )
-                } else {
-                    add(arg)
-                }
-            }
-        }.toTypedArray()
     }
 
     private val CLASS_KINDS = setOf("CLASS", "OBJECT", "INTERFACE", "ENUM")

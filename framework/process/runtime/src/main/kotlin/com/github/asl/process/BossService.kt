@@ -53,7 +53,6 @@ class BossService : LifecycleService() {
     @Volatile private var openedDatabase: BossDatabase? = null
 
     // Startup owns partially created managers and must report failure to every waiter.
-    @Suppress("TooGenericExceptionCaught")
     override fun onCreate() {
         super.onCreate()
         val priorShutdown = synchronized(shutdownLock) { pendingShutdown }
@@ -247,7 +246,13 @@ class BossService : LifecycleService() {
         runCatching {
             withTimeout(SHUTDOWN_TIMEOUT) {
                 val currentTree = if (tree.isCompleted && !tree.isCancelled) {
-                    runCatching { tree.await() }.getOrNull()
+                    try {
+                        tree.await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
                 } else {
                     null
                 }

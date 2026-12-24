@@ -112,7 +112,7 @@ internal class UpstreamGuest(val boss: Boss) {
         private var failure: String? = null
         private var cancelled = false
 
-        @Suppress("TooGenericExceptionCaught") // Preserve other cases after a single guest fails.
+        // Preserve other cases after a single guest fails.
         suspend fun run(): Result {
             try {
                 withTimeout(remaining(deadline)) {
@@ -162,7 +162,7 @@ internal class UpstreamGuest(val boss: Boss) {
             timings["start"] = secondsSince(stage)
         }
 
-        @Suppress("TooGenericExceptionCaught") // Output failures are part of this guest result.
+        // Output failures are part of this guest result.
         private suspend fun release() = withContext(Dispatchers.IO) {
             val cleanup = System.nanoTime()
             container?.let { target ->
@@ -188,7 +188,6 @@ internal class UpstreamGuest(val boss: Boss) {
         }
 
         // Ordinary teardown errors must not leak the remaining resources.
-        @Suppress("TooGenericExceptionCaught")
         private inline fun recordFailure(action: () -> Unit) {
             try {
                 action()
@@ -303,8 +302,6 @@ internal class UpstreamGuest(val boss: Boss) {
 
         private fun secondsSince(start: Long) = (System.nanoTime() - start) / 1e9
 
-        // Detekt's SuspendFunInFinallySection only recognizes bare NonCancellable, not NonCancellable + Dispatcher.
-        @Suppress("SuspendFunInFinallySection")
         suspend fun <T> withBoss(context: Context, action: suspend (UpstreamGuest) -> T): T =
             coroutineScope {
                 val ready = CompletableDeferred<Boss>(coroutineContext.job)

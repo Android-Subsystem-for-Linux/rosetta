@@ -2,7 +2,6 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "dbus_codegen_go_signal_store.patch",
-    "detekt_analysis.patch",
     "godbus_unix_fd_array.patch",
     "http_rfc3986_pct_encoded_host.patch",
     "kishonti_gfxbench_headless_vk.patch",

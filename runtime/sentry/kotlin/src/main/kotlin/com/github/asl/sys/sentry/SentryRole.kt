@@ -233,17 +233,30 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             withContext(NonCancellable) {
                 releaseCaCertsSession()
                 releaseNetworkBinding()
-                runCatching { created?.stop() }.onFailure {}
+                try {
+                    created?.stop()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
                 for (driver in readySingletons.asReversed()) {
-                    runCatching {
+                    try {
                         driver.onContainerStopped(
                             arguments.containerId,
                             bossHost::peekSingleton,
                         )
-                    }.onFailure {}
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
                 }
                 for (id in spawnedAuxiliaryIds) {
-                    runCatching { bossHost.stop(id) }.onFailure {}
+                    try {
+                        bossHost.stop(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }.getOrThrow()

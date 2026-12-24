@@ -1,7 +1,7 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -118,32 +118,32 @@ ktlint_test(
     ],
 )
 
-detekt_test(
-    name = "apk_zip_support_detekt_test",
+kotlin_analysis_target(
+    name = "apk_zip_support_kotlin_analysis",
     targets = [":apk_zip_support"],
 )
 
-detekt_test(
-    name = "apk_packer_detekt_test",
+kotlin_analysis_target(
+    name = "apk_packer_kotlin_analysis",
     targets = [":apk_packer"],
 )
 
-detekt_test(
-    name = "aab_packer_detekt_test",
+kotlin_analysis_target(
+    name = "aab_packer_kotlin_analysis",
     targets = [":aab_packer"],
 )
 
-detekt_test(
-    name = "feature_split_packer_detekt_test",
+kotlin_analysis_target(
+    name = "feature_split_packer_kotlin_analysis",
     targets = [":feature_split_packer_lib"],
 )
 
-detekt_test(
-    name = "feature_split_packer_test_detekt_test",
+kotlin_analysis_target(
+    name = "feature_split_packer_test_kotlin_analysis",
     targets = [":feature_split_packer_test_lib"],
 )
 
-detekt_test(
-    name = "splash_portraits_detekt_test",
+kotlin_analysis_target(
+    name = "splash_portraits_kotlin_analysis",
     targets = [":splash_portraits"],
 )

@@ -18,6 +18,7 @@ import java.util.ServiceLoader
 import java.util.UUID
 import java.util.concurrent.Executor
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -159,13 +160,29 @@ class RoleFactoryTest {
         val launch = TestFixtures.executorLaunch()
         val retired = CompletableDeferred<Unit>()
         manager.onDeath = { id ->
-            assertTrue(runCatching { manager.callEmployee(id) { it.connect() } }.isFailure)
+            val failed = try {
+                manager.callEmployee(id) { it.connect() }
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                true
+            }
+            assertTrue(failed)
             retired.complete(Unit)
         }
         try {
             manager.reserve(launch, null, null)
             withTimeout(5.seconds) {
-                assertTrue(runCatching { manager.connect(launch) }.isFailure)
+                val connectFailed = try {
+                    manager.connect(launch)
+                    false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    true
+                }
+                assertTrue(connectFailed)
                 retired.await()
                 manager.awaitDeath(launch.id)
             }

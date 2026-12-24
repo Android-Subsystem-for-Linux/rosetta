@@ -1,21 +1,15 @@
 """Whole-repository Kotlin unused-symbol analysis rule (parallel per-target indexing + aggregation)."""
 
 load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
-load(":detekt.bzl", "KotlinAnalysisInputsInfo")
+load(":kotlin_analysis.bzl", "KotlinAnalysisInputsInfo")
 
 def _kotlin_unused_symbols_test_impl(ctx):
     index_files = []
-    for detekt_target in ctx.attr.detekt_tests:
-        info = detekt_target[KotlinAnalysisInputsInfo]
+    for analysis_target in ctx.attr.analysis_targets:
+        info = analysis_target[KotlinAnalysisInputsInfo]
         if not info.srcs:
             continue
-        safe_name = (
-            detekt_target.label.package.replace("/", "_") +
-            "__" +
-            detekt_target.label.name +
-            ".kindex"
-        )
-        out = ctx.actions.declare_file(ctx.label.name + "_indexes/" + safe_name)
+        out = ctx.actions.declare_file(ctx.label.name + "_indexes/" + info.module_id + ".kindex")
 
         args = ctx.actions.args()
         args.use_param_file("@%s", use_always = True)
@@ -30,26 +24,16 @@ def _kotlin_unused_symbols_test_impl(ctx):
         args.add_all(info.classpath, before_each = "--cp")
         args.add_all(info.compiled_jars, before_each = "--compiled-jar")
         args.add_all(info.resource_jars, before_each = "--resource-jar")
-
-        plugin_jars = depset(transitive = [p.classpath for p in info.plugins])
-        for jar in plugin_jars.to_list():
-            args.add("--compiler-arg", "-Xplugin=" + jar.path)
-        for plugin in info.plugins:
-            for option in plugin.options:
-                args.add("--compiler-arg", "-P")
-                args.add("--compiler-arg", "plugin:%s:%s=%s" % (plugin.id, option.key, option.value))
-        friends_list = info.friends.to_list()
-        if friends_list:
-            args.add("--compiler-arg", "-Xfriend-paths=" + ",".join([f.path for f in friends_list]))
+        args.add_all(info.friends, before_each = "--friend")
 
         ctx.actions.run(
             mnemonic = "KotlinSymbolIndex",
-            progress_message = "Indexing Kotlin symbols for %s" % detekt_target.label,
+            progress_message = "Indexing Kotlin symbols for %s" % analysis_target.label,
             executable = ctx.executable._indexer,
             arguments = [args],
             inputs = depset(
                 direct = info.srcs,
-                transitive = [info.classpath, info.compiled_jars, info.resource_jars, plugin_jars, info.friends],
+                transitive = [info.classpath, info.compiled_jars, info.resource_jars, info.friends],
             ),
             outputs = [out],
         )
@@ -86,7 +70,7 @@ kotlin_unused_symbols_test = rule(
     implementation = _kotlin_unused_symbols_test_impl,
     test = True,
     attrs = {
-        "detekt_tests": attr.label_list(mandatory = True, providers = [KotlinAnalysisInputsInfo]),
+        "analysis_targets": attr.label_list(mandatory = True, providers = [KotlinAnalysisInputsInfo]),
         "xml_files": attr.label_list(allow_files = [".xml"]),
         "service_files": attr.label_list(allow_files = True),
         "_indexer": attr.label(

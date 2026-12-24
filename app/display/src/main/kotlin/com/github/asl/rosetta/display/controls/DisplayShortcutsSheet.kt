@@ -39,7 +39,7 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
  * common combos, sticky modifiers + D-pad/edit keys, and F1-F12.
  */
 internal object DisplayShortcutsSheet {
-    private data class ComboSpec(val labelRes: Int, val keys: String, val codes: IntArray)
+    private class ComboSpec(val labelRes: Int, val keys: String, val codes: IntArray)
 
     private val COMBO_SPECS = buildList {
         val labelsByKeys = mapOf(

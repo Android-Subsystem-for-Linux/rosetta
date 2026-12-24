@@ -85,7 +85,7 @@ internal class UpstreamTarget(
         private val errors = mutableListOf<String>()
         private var rc = 0
 
-        @Suppress("TooGenericExceptionCaught") // Preserve failures and remaining shard coverage.
+        // Preserve failures and remaining shard coverage.
         suspend fun run(
             execute: suspend (OciSpec, List<String>, File, Long) -> UpstreamRunReport,
         ): ShardReport {

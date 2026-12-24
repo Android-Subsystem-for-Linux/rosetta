@@ -17,7 +17,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
    - 限制 `rules_python` `python.toolchain(...)` 全仓只允许声明**唯一一个**宿主 CPython 版本（当前 `3.14.10`），禁止多版本并存；
    - 禁止 `Cargo.lock` 引入 `protoc-bin-vendored`（Rust `prost-build` 统一消费 Bazel 提供的唯一 `@protobuf//:protoc`）；
    - 审计根 `uv.lock`：`cosmo-python` 分发闭包成员（`asl-devtools-common`、`devtools-cli`）与 `test` 组传递依赖必须全部提供纯 Python `*-py3-none-any.whl` / `*-py2.py3-none-any.whl`（宿主 CPython 工具如 `tests/device` 及 `dev` 组 `mypy` 可按平台拉取原生 wheel），且全锁文件禁止引入 `buf`/`bufbuild`/`grpcio`/`grpcio-tools`/`mypy-protobuf`/`protoc`/`protoc-bin-vendored`/`protoc-wheel-0`；
-   - 校验 `bazel/toolchains/android_versions.bzl` ↔ `MODULE.bazel` 单源版本一致：强制 Kotlin、KSP、Hilt、AGP、gRPC、ktlint 与跨 `@android_maven` / `@build_tools_maven` 双仓统一的 JNA（`JNA_VERSION = "5.19.1"`）零漂移。
+   - 校验 `bazel/toolchains/android_versions.bzl` ↔ `MODULE.bazel` 单源版本一致：强制 Kotlin、KSP、Hilt、AGP、gRPC、ktlint、Qodana 与跨 `@android_maven` / `@build_tools_maven` 双仓统一的 JNA（`JNA_VERSION = "5.19.1"`）零漂移。
 2. **仓库架构约定**（依赖评审把关，不重复引入外包构建层）：
    - 不引入 `rules_pkg`、`vcpkg`、`corrosion` 与 Zig；
    - 跨仓库复用唯一 `@crates//:bindgen`（由 `rules_rust` 与 NDK `libclang` 提供），不引入重复版本的 `bindgen`。
@@ -49,6 +49,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | `@cosmo_python` | `3.12.12`（`metaist/cosmo-python`） | 专供 `devtools/python/cli` 跨平台双架构（`x86_64` + `aarch64`）单文件 Fat APE 打包与 APE 宿主验证的 Cosmopolitan Python 分发底座，经 `remote_deps.file` 固定 |
 | `@py_deps` | 见根 `uv.lock` | 经 `//bazel/rules:uv_lock.bzl` 按角色离线解析：`devtools/python/common`（`h2`）、`devtools/python/cli`（`protobuf`、`grpclib`、`click`、`prometheus-client`）与 `test` 组（`pytest`）强制纯 Python `py3-none-any.whl` 以适配 `cosmo-python`；宿主 CPython 工具（`tests/device` 及 `dev` 组 `mypy 2.5.0`/`librt`/`ast-serialize`/`types-*`）按平台与 ABI 惰性拉取原生 wheel |
 | `@ruff_tools` | `0.17.8` | 跨平台 6 架构固定摘要的独立 Ruff 二进制工具链（`bazel/toolchains/ruff/`），负责全仓 Python 代码检查与格式化 |
+| `@qodana_jvm_community_*` | `2026.3`（`263.8789.51`） | 跨平台 6 架构（Linux / macOS / Windows × `amd64` / `arm64`）官方 JetBrains Qodana JVM Community 工具链（`bazel/toolchains/qodana/`，经 `remote_deps.file` 惰性拉取并自动校验官方 `.sha256`），负责 `//bazel/lint:kotlin_inspect_test` 全仓 Kotlin K2 语义与数据流分析 |
 | `@protobuf-ts/{plugin,runtime,runtime-rpc}` | `2.11.1` | 经根 `pnpm-workspace.yaml`（`catalog:`）与 `pnpm-lock.yaml` 跨 `framework/grpcjsb/ts`（`@asl/grpcjsb`）、`app/shell-bridge`（`@rosetta/shell-bridge`）与 `tools/ts-proto` 统一锁定，并由 `aspect_rules_js` `npm_translate_lock` 原生翻译为细粒度 Bazel 目标（`3rdparty/arcane/pnpm-lock.yaml` 独立经 `@arcane_npm` 锁定 Arcane 前端），配合全仓唯一 `@protobuf//:protoc` 与 `//tools/ts-proto:protoc_gen_ts` 生成 TS 桩并经 `npm_package` 链接 `@asl/grpcjsb` |
 | `@expat` | `2.11.0` | 供编译期主机工具 `@wayland//:wayland_scanner` 解析 Wayland XML 协议使用，不链接进 Android 产物 |
 | `@liblinkernsbypass` | `aa397589` | 原版零补丁 `bylaws/liblinkernsbypass`（BSD-2-Clause，独立 16 KB 对齐 `liblinkernsbypass.so`，仅导出 `android_linker_ns.h` 9 个公开符号，由 `//bindings/adrenotools` 审计供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载） |

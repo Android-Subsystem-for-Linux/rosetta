@@ -14,10 +14,10 @@ import org.objectweb.asm.tree.VarInsnNode
 /**
  * Surgical ASM rewriter for Hilt-generated `Hilt_*` base classes.
  *
- * 1. When [injectorHook] is set, rewrites only the 5-instruction `*_GeneratedInjector` call site
+ * 1. When `injectorHook` is set, rewrites only the 5-instruction `*_GeneratedInjector` call site
  *    inside `inject()` and `inject(Context)` so Hilt's idempotency flags, synchronization locks,
  *    `@OptionalInject` guards, `isInEditMode()`, and `wasInjectedByHilt()` stay intact.
- * 2. When [viewModelFactoryHook] is set, wraps the return value of
+ * 2. When `viewModelFactoryHook` is set, wraps the return value of
  *    `DefaultViewModelFactories.get{Activity,Fragment}Factory(...)` inside
  *    `getDefaultViewModelProviderFactory()` with zero extra local variables and zero frame delta.
  */

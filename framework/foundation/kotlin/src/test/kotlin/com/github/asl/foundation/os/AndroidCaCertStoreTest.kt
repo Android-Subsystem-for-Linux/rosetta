@@ -85,7 +85,7 @@ class AndroidCaCertStoreTest {
         val certB = ByteArray(48) { 0x22 }
         val certC = ByteArray(48) { 0x33 }
         val reloadDone = Channel<Unit>(Channel.UNLIMITED)
-        val currentCerts = AtomicReference<() -> List<ByteArray>> { listOf(certA) }
+        val currentCerts = AtomicReference { listOf(certA) }
         val triggerRef = AtomicReference<(() -> Unit)?>(null)
         val unregistered = AtomicInteger(0)
         val loadCount = AtomicInteger(0)

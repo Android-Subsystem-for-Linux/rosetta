@@ -84,8 +84,6 @@ class LifecycleServiceTest {
         }
     }
 
-    // Detekt's SuspendFunInFinallySection only recognizes bare NonCancellable, not NonCancellable + Dispatcher.
-    @Suppress("SuspendFunInFinallySection")
     @Test
     fun destructionCancelsAnUnfinishedEmployeeConnection() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext

@@ -1,7 +1,7 @@
 load("@rules_android//android:rules.bzl", "android_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:hilt.bzl", "hilt_feature_bridge", "hilt_transform")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_kt_android_library")
 
 package(default_visibility = ["//app:__pkg__"])
@@ -124,7 +124,7 @@ ktlint_test(
     srcs = _SRCS,
 )
 
-detekt_test(
-    name = "display_detekt_test",
+kotlin_analysis_target(
+    name = "display_kotlin_analysis",
     targets = [":display_impl"],
 )

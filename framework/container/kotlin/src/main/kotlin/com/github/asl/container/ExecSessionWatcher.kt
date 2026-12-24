@@ -8,7 +8,7 @@ import com.github.asl.parcel.process.EmployeeInfo
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Links an [ExecSessionControl] exit listener and a [DeathHandle] together so [onExit] is
+ * Links an [ExecSessionControl] exit listener and a [DeathHandle] together so `onExit` is
  * delivered at most once with either the process exit code or [EmployeeInfo.KILLED_EXIT_CODE].
  */
 object ExecSessionWatcher {

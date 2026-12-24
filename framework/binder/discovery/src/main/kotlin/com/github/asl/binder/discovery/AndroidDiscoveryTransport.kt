@@ -209,7 +209,6 @@ internal class AndroidDiscoveryTransport(
     }
 
     // Cross-process query reply boundary: peer may die, freeze, or reject a timed-out query.
-    @Suppress("TooGenericExceptionCaught")
     private fun deliverSnapshot(
         replyBinder: IBinder,
         snapshot: DiscoveryStore.LocalSnapshot,

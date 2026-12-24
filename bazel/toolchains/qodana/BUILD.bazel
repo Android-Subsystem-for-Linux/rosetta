@@ -1,0 +1,19 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+load(":defs.bzl", "qodana_toolchains")
+
+package(default_visibility = ["//visibility:public"])
+
+py_binary(
+    name = "extract_qodana",
+    srcs = ["extract_qodana.py"],
+)
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["extract_qodana.py"],
+)
+
+qodana_toolchains(
+    name = "toolchain_type",
+    repo_prefix = "qodana_jvm_community",
+)

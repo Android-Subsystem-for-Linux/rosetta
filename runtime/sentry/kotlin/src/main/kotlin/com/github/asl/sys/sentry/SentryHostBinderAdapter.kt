@@ -21,6 +21,7 @@ import com.github.asl.sys.sentry.gobind.proxy.SentryHostProxy
 import com.github.asl.sys.sentry.gobind.proxy.SpawnedExecutor
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
@@ -108,7 +109,12 @@ class SentryHostBinderAdapter(
 
         override suspend fun abort() {
             withContext(NonCancellable) {
-                runCatching { host.stop(employee.id) }.onFailure {}
+                try {
+                    host.stop(employee.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
                 children.awaitExecutorDeath(employee)
             }
         }

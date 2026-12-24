@@ -30,7 +30,7 @@ class SplitServiceCache<T : Any> private constructor(
         val memFp = memProvider()
         val current = snapshot
         if (!checkLive && current.inMemory == memFp) return current.value
-        val liveFp = if (checkLive || current.inMemory != memFp) liveProvider() else current.live
+        val liveFp = liveProvider()
         if (current.inMemory == memFp && current.live == liveFp) return current.value
         return synchronized(lock) {
             val latest = snapshot

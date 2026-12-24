@@ -206,7 +206,8 @@ object LintBridgeMain {
             cfg.androidJar?.let { jar ->
                 val apiVersions = jar.parent.resolve("data/api-versions.xml")
                 require(Files.isRegularFile(apiVersions)) {
-                    "Missing Android SDK api-versions.xml at $apiVersions (NewApi check would be silently skipped)"
+                    "Missing Android SDK api-versions.xml at $apiVersions " +
+                        "(NewApi check would be silently skipped)"
                 }
                 val sdkDir = jar.parent.parent.parent
                 appendLine("  <sdk dir=\"${escape(sdkDir.toString())}\"/>")

@@ -116,7 +116,7 @@ class EmployeeStore internal constructor(
     }
 
     /**
-     * Removes persisted rows whose [RoleKey] is no longer registered (for example after an
+     * Removes persisted rows whose `RoleKey` is no longer registered (for example after an
      * optional Split APK was uninstalled) before recovery decodes their arguments.
      */
     suspend fun purgeUnknownRoles(): List<EmployeeRow> = database.transaction {

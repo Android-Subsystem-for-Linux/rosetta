@@ -1,7 +1,7 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,8 +23,7 @@ kt_jvm_library(
     srcs = _MAIN_SRCS,
     deps = [
         "//tools/bridge-common:bridge_common",
-        "//tools/lint-bridge:detekt_analysis",
-        "//tools/lint-bridge:detekt_runtime",
+        "@build_tools_maven//:com_android_tools_lint_lint",
         "@build_tools_maven//:org_ow2_asm_asm",
     ],
 )
@@ -63,12 +62,12 @@ ktlint_test(
     srcs = _MAIN_SRCS + _TEST_SRCS,
 )
 
-detekt_test(
-    name = "unused_symbols_lib_detekt_test",
+kotlin_analysis_target(
+    name = "unused_symbols_lib_kotlin_analysis",
     targets = [":unused_symbols_lib"],
 )
 
-detekt_test(
-    name = "unused_symbols_test_lib_detekt_test",
+kotlin_analysis_target(
+    name = "unused_symbols_test_lib_kotlin_analysis",
     targets = [":unused_symbols_test_lib"],
 )

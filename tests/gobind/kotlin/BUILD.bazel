@@ -1,8 +1,8 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
 load("//bazel/rules:gobind.bzl", "gobind_jvm_test_bindings")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -89,12 +89,12 @@ ktlint_test(
     ],
 )
 
-detekt_test(
-    name = "tests_detekt_test",
+kotlin_analysis_target(
+    name = "tests_kotlin_analysis",
     targets = [":tests_lib"],
 )
 
-detekt_test(
-    name = "benchmark_lib_detekt_test",
+kotlin_analysis_target(
+    name = "benchmark_lib_kotlin_analysis",
     targets = [":benchmark_lib"],
 )

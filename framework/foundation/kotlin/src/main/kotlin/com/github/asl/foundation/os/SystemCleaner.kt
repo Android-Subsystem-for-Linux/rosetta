@@ -9,11 +9,11 @@ import java.lang.ref.ReferenceQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.yield
 
 /**
@@ -112,8 +112,8 @@ object SystemCleaner {
         }
 
         private suspend fun awaitGc() {
-            suspendCoroutine { cont ->
-                armSentinel { cont.resume(Unit) }
+            suspendCancellableCoroutine { cont ->
+                armSentinel { if (cont.isActive) cont.resume(Unit) }
             }
         }
 

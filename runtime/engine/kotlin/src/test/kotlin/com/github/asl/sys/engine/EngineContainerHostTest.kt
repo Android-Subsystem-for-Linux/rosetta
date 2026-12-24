@@ -2,7 +2,6 @@ package com.github.asl.sys.engine
 
 import com.github.asl.container.ContainerDriver
 import com.github.asl.parcel.process.RoleKey
-import com.github.asl.sys.engine.gobind.engine.Daemon
 import java.util.ServiceLoader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +32,7 @@ class EngineContainerHostTest {
             )
             val host = EngineContainerHost(
                 sentryRole = RoleKey("sentry"),
-                daemonReady = CompletableDeferred<Daemon>(),
+                daemonReady = CompletableDeferred(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )
             host.destroyContainer("moby:container-42")

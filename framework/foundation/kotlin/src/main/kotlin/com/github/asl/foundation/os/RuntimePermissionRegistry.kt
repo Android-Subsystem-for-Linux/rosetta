@@ -68,7 +68,7 @@ class RuntimePermissionRegistry private constructor(
                     }
                     add(permission)
                 }
-                sortWith(compareBy<RuntimePermission>({ it.order }, { it.id }))
+                sortWith(compareBy({ it.order }, { it.id }))
             }
     }
 }

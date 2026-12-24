@@ -107,7 +107,7 @@ Protobuf schema 只在顶层 `contracts/proto/` 定义一次（ASL 运行期协�
 | App 与框架 | App 提供界面、默认选择和业务流程；`framework/` 与 `runtime/` 提供通用运行机制，依赖方向单向由 App 指向框架，见[模块职责](modules.md) |
 | 命名边界 | `ASL`（组织与内部子系统/框架/契约/guest 表面）与 `Rosetta`（对外旗舰 App 产品名与内置控制台）严格分离，见下文[内部与对外命名边界](#内部与对外命名边界) |
 | 构建基础设施 | `bazel/` 工具链与规则、CI 与构建辅助脚本采用项目无关的通用命名（如 `@ndk_tools`、`@android_sdk_tools`、`buildtools.*`），不硬编码 `rosetta` 或 `asl`；产物与业务专有名由调用方显式传参 |
-| Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定、级联回收与插件化动态 FGS 租约；生产 Kotlin 代码统一收口至 `QueuedWork` 与 `Dispatchers.IO`（Detekt `ForbiddenImport` 门禁） |
+| Android 与进程 | Android 管理所有 Employee Service；Boss 负责创建、绑定、级联回收与插件化动态 FGS 租约；生产 Kotlin 代码统一收口至 `QueuedWork` 与 `Dispatchers.IO`（Android Lint `ForbiddenImport` 门禁） |
 | gVisor 与执行端 | Sentry 通过自研原生 `platform/asl` 与 `shim` 协作，协议单源定义于 `contracts/abi/go/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | 文件与资源 | rootfs 由调用方提供；运行时资源由统一 `Resources` 抽象（`OpenImageFD(name)`）拆分为无压缩 16 KiB EROFS 镜像（APK/Split 内以 `ZIP_STORED` 直存 `core.erofs`、`fonts.erofs` 与 `features/{display,codec,audio,inference}.erofs`，由 `SentryRole` 进程内经 `ProxyAssetFds.Pool` 与 `ProxyAssetFds.openAssetSliceFd` 交付偏移 0 共享 FD），在 `/mnt/asl/` `0555` `tmpfs` 骨架上经上游 `fsimpl/erofs` 按能力只读懒挂载，配合只读 `fsimpl/hostfonts` 共享 Android 系统与宿主字体后封口，见[运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全与隐私 | 所有 Employee 共用应用 UID，仅对执行线程安装轻量 seccomp；摄像头、麦克风与蓝牙按权限/FGS 租约门禁管理，静态密钥经 AndroidKeyStore 保护，见[安全模型](security.md) |

@@ -308,7 +308,7 @@ internal class DashboardLaunchScreen(
         var switchedBars = false
         phaseJob = scope.launch(AndroidUiDispatcher.Main) {
             animateDuration(duration) { ms ->
-                val fraction = if (duration > 0L) (ms / duration).coerceIn(0f, 1f) else 1f
+                val fraction = (ms / duration).coerceIn(0f, 1f)
                 when {
                     docked -> {
                         val settle = STANDARD.transform(phase(ms, 0f, 120f))

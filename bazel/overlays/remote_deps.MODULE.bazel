@@ -246,21 +246,48 @@ remote_deps.file(
     url = _GRPC_JAVA_BASE + "-windows-x86_64.exe",
 )
 
-# Keep the standalone CLI distributions off the Kotlin compiler and APK classpaths.
-_DETEKT_VERSION = "2.0.0-alpha.8"
+# Keep standalone CLI linters off the Kotlin compiler and APK classpaths.
+_QODANA_MAJOR = "2026.3"
 
-_DETEKT_BASE = "https://repo1.maven.org/maven2/dev/detekt/"
+_QODANA_BUILD = "263.8789.51"
+
+_QODANA_BASE = "https://download.jetbrains.com/qodana/" + _QODANA_MAJOR + "/qodana-QDJVMC-" + _QODANA_BUILD
 
 remote_deps.file(
-    name = "detekt_cli_all",
-    downloaded_file_path = "detekt-cli-all.jar",
-    url = _DETEKT_BASE + "detekt-cli/{0}/detekt-cli-{0}-all.jar".format(_DETEKT_VERSION),
+    name = "qodana_jvm_community_linux_amd64",
+    downloaded_file_path = "qodana.tar.gz",
+    sha256_url = _QODANA_BASE + ".tar.gz.sha256",
+    url = _QODANA_BASE + ".tar.gz",
 )
-remote_deps.archive(
-    name = "detekt_core_src",
-    build_file = "//bazel/overlays:detekt_core.BUILD.bazel",
-    patches = ["//bazel/patches:detekt_analysis.patch"],
-    url = _DETEKT_BASE + "detekt-core/{0}/detekt-core-{0}-sources.jar".format(_DETEKT_VERSION),
+remote_deps.file(
+    name = "qodana_jvm_community_linux_arm64",
+    downloaded_file_path = "qodana.tar.gz",
+    sha256_url = _QODANA_BASE + "-aarch64.tar.gz.sha256",
+    url = _QODANA_BASE + "-aarch64.tar.gz",
+)
+remote_deps.file(
+    name = "qodana_jvm_community_windows_amd64",
+    downloaded_file_path = "qodana.zip",
+    sha256_url = _QODANA_BASE + ".win.zip.sha256",
+    url = _QODANA_BASE + ".win.zip",
+)
+remote_deps.file(
+    name = "qodana_jvm_community_windows_arm64",
+    downloaded_file_path = "qodana.zip",
+    sha256_url = _QODANA_BASE + "-aarch64.win.zip.sha256",
+    url = _QODANA_BASE + "-aarch64.win.zip",
+)
+remote_deps.file(
+    name = "qodana_jvm_community_darwin_amd64",
+    downloaded_file_path = "qodana.sit",
+    sha256_url = _QODANA_BASE + ".sit.sha256",
+    url = _QODANA_BASE + ".sit",
+)
+remote_deps.file(
+    name = "qodana_jvm_community_darwin_arm64",
+    downloaded_file_path = "qodana.sit",
+    sha256_url = _QODANA_BASE + "-aarch64.sit.sha256",
+    url = _QODANA_BASE + "-aarch64.sit",
 )
 remote_deps.file(
     name = "ktlint_cli_all",
@@ -375,8 +402,6 @@ use_repo(
     "bluez",
     "box64_src",
     "cosmo_python",
-    "detekt_cli_all",
-    "detekt_core_src",
     "expat",
     "glm",
     "guest_tritonclient_wheels",
@@ -404,6 +429,12 @@ use_repo(
     "protoc_gen_grpc_java_windows_x86_64",
     "pulseaudio",
     "qnn_runtime_aar",
+    "qodana_jvm_community_darwin_amd64",
+    "qodana_jvm_community_darwin_arm64",
+    "qodana_jvm_community_linux_amd64",
+    "qodana_jvm_community_linux_arm64",
+    "qodana_jvm_community_windows_amd64",
+    "qodana_jvm_community_windows_arm64",
     "speexdsp",
     "test_mobilenetv2_fp32",
     "test_mobilenetv2_int8",

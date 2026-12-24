@@ -1,6 +1,6 @@
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:detekt.bzl", "detekt_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -14,7 +14,7 @@ ktlint_test(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
 )
 
-detekt_test(
-    name = "annotations_detekt_test",
+kotlin_analysis_target(
+    name = "annotations_kotlin_analysis",
     targets = [":annotations"],
 )

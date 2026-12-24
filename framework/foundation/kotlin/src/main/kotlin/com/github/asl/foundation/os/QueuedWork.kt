@@ -14,7 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.android.asCoroutineDispatcher
 
 /**
- * 进程内唯一共享的后台 `Looper`/`Handler` 底座（配合 detekt `ForbiddenImport` 约束各模块不私建
+ * 进程内唯一共享的后台 `Looper`/`Handler` 底座（配合 Android Lint `ForbiddenImport` 约束各模块不私建
  * `HandlerThread`，避免多进程架构下每个进程累积闲置常驻线程）。
  *
  * 通过反射仅借用系统 `android.app.QueuedWork` 线程的 `Looper` 构造独立 `Handler(looper)`，

@@ -28,7 +28,7 @@ internal object BinderReplyRouter : Binder(REPLY_ROUTER_DESCRIPTOR) {
 
     private val nextCallId = AtomicLong(1L)
     private val pending = ConcurrentHashMap<Long, PendingCall<*>>()
-    private val deathTracker = BinderDeathTracker<Long> { ids ->
+    private val deathTracker = BinderDeathTracker { ids ->
         val error = DeadObjectException()
         for (id in ids) {
             pending.remove(id)?.fail(error)

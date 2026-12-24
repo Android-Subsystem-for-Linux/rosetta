@@ -290,17 +290,17 @@ class DisplayRole(arguments: DisplayArguments, environment: EmployeeEnvironment)
             is NativeDisplayEvent.Ready -> updateState {
                 copy(
                     ready = event.ready,
-                    kmsActive = if (event.ready) kmsActive else false,
-                    firstFramePresented = if (event.ready) firstFramePresented else false,
-                    imeActive = if (event.ready) imeActive else false,
-                    imeHasCursorRect = if (event.ready) imeHasCursorRect else false,
+                    kmsActive = event.ready && kmsActive,
+                    firstFramePresented = event.ready && firstFramePresented,
+                    imeActive = event.ready && imeActive,
+                    imeHasCursorRect = event.ready && imeHasCursorRect,
                     imeCursorX = if (event.ready) imeCursorX else 0f,
                     imeCursorY = if (event.ready) imeCursorY else 0f,
                     imeCursorWidth = if (event.ready) imeCursorWidth else 0f,
                     imeCursorHeight = if (event.ready) imeCursorHeight else 0f,
-                    imeInsetsReserved = if (event.ready) imeInsetsReserved else false,
+                    imeInsetsReserved = event.ready && imeInsetsReserved,
                     imeContentPurpose = if (event.ready) imeContentPurpose else 0,
-                    idleInhibited = if (event.ready) idleInhibited else false,
+                    idleInhibited = event.ready && idleInhibited,
                 )
             }
 

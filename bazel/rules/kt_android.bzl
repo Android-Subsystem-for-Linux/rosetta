@@ -5,9 +5,9 @@ load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":aidl.bzl", "aidl_srcjar")
 load(":android_lint.bzl", "android_lint_test", "ktlint_test")
-load(":detekt.bzl", "detekt_test")
 load(":fgs_manifest.bzl", "encode_service_fgs_tags")
 load(":hilt.bzl", "hilt_transform")
+load(":kotlin_analysis.bzl", "kotlin_analysis_target")
 load(":ksp2.bzl", "ksp2_generate")
 
 def kt_android_module(
@@ -141,10 +141,10 @@ def kt_android_module(
         plugins.append("//bazel/toolchains/kotlin:serialization_plugin")
 
     fgs_tags = encode_service_fgs_tags(service_fgs_types)
-    detekt_target = name
+    analysis_target = name
     if enable_hilt:
         impl_name = name + "_impl"
-        detekt_target = impl_name
+        analysis_target = impl_name
         transformed_name = name + "_transformed"
         kt_android_library(
             name = impl_name,
@@ -196,9 +196,9 @@ def kt_android_module(
 
     kt_srcs = [s for s in srcs if s.endswith(".kt")]
     if kt_srcs:
-        detekt_test(
-            name = name + "_detekt_test",
-            targets = [":" + detekt_target],
+        kotlin_analysis_target(
+            name = name + "_kotlin_analysis",
+            targets = [":" + analysis_target],
         )
     if enable_ktlint and kt_srcs:
         ktlint_test(
