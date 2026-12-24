@@ -1,0 +1,35 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+rust_binary(
+    name = "ffi-lint",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "@crates//:anyhow",
+        "@crates//:proc-macro2",
+        "@crates//:regex",
+        "@crates//:syn",
+    ],
+)
+
+rust_test(
+    name = "ffi_lint_test",
+    crate = ":ffi-lint",
+)
+
+rust_clippy_test(
+    name = "clippy_test",
+    targets = [
+        ":ffi-lint",
+        ":ffi_lint_test",
+    ],
+)
