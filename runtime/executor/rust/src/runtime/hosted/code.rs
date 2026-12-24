@@ -25,6 +25,8 @@ pub(super) struct Code {
     x64_target: Target,
     /// 执行映像配置的直接调用缓存地址；x64 INT3 产物按其中的条目折叠，见 [`Self::select_x64`]。
     bridge_cache: u64,
+    /// 执行映像配置的原生代码位图地址；复用给不同配置的地址空间时撤销旧 x64 产物。
+    native_code_bitmap: u64,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
     /// 已撤销、但执行线程可能仍在其机器码中的产物，以及只执行一次的产物；
@@ -79,6 +81,7 @@ impl Code {
             target,
             x64_target: target,
             bridge_cache: 0,
+            native_code_bitmap: 0,
             reusable: arena.used(),
             arena,
             entries: BTreeMap::new(),
@@ -207,7 +210,10 @@ impl Code {
                 ExecutionRoundMode::Native => X64FastRound::Native,
                 ExecutionRoundMode::IntegerToFloat => X64FastRound::IntegerToFloat,
             });
-        if target == self.x64_target && config.bridge_cache == self.bridge_cache {
+        if target == self.x64_target
+            && config.bridge_cache == self.bridge_cache
+            && config.native_code_bitmap == self.native_code_bitmap
+        {
             return Ok(());
         }
         let stale: Vec<_> = self
@@ -226,6 +232,7 @@ impl Code {
         }
         self.x64_target = target;
         self.bridge_cache = config.bridge_cache;
+        self.native_code_bitmap = config.native_code_bitmap;
         self.synchronized()
     }
 

@@ -48,7 +48,9 @@ impl State {
             grants_exec,
         )?;
         if !matches!(result, Err(MappingError::Unusable { .. })) {
-            self.set_execution_isa(space.execution_config().map_or(0, |config| config.isa));
+            let config = space.execution_config();
+            self.set_execution_isa(config.map_or(0, |config| config.isa));
+            self.set_native_code_bitmap(config.map_or(0, |config| config.native_code_bitmap));
             // 编辑按区间簿重设了宿主权限；仍可写可执行的监视页重新去写。
             space.rewatch_code(range)?;
         } else {

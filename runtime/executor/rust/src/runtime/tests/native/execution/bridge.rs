@@ -116,6 +116,7 @@ impl Bridge {
             segments: Self::CALLBACK + 0x300,
             floating_point: Self::CALLBACK + 0x340,
             flags: 0,
+            doorbell: 0,
         };
         let floating = ExecutionFloatingPoint {
             mxcsr: 0x5f80,
@@ -216,6 +217,7 @@ impl Bridge {
             segments: 0xc000 - 8,
             floating_point: 0xe000 - 8,
             flags: 0,
+            doorbell: 0,
         };
         Call::writable(fixture, 0x9000, 6 * PAGE);
         for (from, to, size) in [

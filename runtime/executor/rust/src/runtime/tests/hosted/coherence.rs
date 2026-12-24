@@ -183,6 +183,7 @@ impl FoldedGuest {
             segments: Self::STATE + 0x300,
             floating_point: Self::STATE + 0x400,
             flags: 0,
+            doorbell: 0,
         };
         rustix::io::pwrite(
             &backing,

@@ -266,6 +266,7 @@ pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
             segments: ptr::addr_of_mut!(state.segments) as u64,
             floating_point: ptr::addr_of_mut!(state.floating) as u64,
             flags: 0,
+            doorbell: 0,
         };
     }
 }
@@ -276,7 +277,7 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
         let is_32bits = ffi::is_32bits(emu);
         let rip = || ffi::rip(emu) as usize as *mut c_void;
         match event.exit {
-            ExecutionExit::Retry | ExecutionExit::Returned => {}
+            ExecutionExit::Retry | ExecutionExit::Returned | ExecutionExit::NativeTarget => {}
             ExecutionExit::Syscall => ffi::box64::EmuX64Syscall(emu.cast()),
             ExecutionExit::Breakpoint => {
                 // R_RIP 已越过 0xCC；64 位 bridge 登记直调缓存，32 位交由 EmuInt3 -> x86Int3 处理。

@@ -1,3 +1,5 @@
+mod packed;
+
 use super::*;
 
 #[test]

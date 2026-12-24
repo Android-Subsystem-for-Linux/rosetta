@@ -84,10 +84,12 @@ func (*deviceFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.
 func validConfig(config []byte) bool {
 	isa := binary.LittleEndian.Uint32(config[ConfigISA:])
 	cache := binary.LittleEndian.Uint64(config[ConfigBridgeCache:])
+	bitmap := binary.LittleEndian.Uint64(config[ConfigNativeCodeBitmap:])
 	if isa == 0 || isa&^uint32(ISAMask) != 0 ||
 		binary.LittleEndian.Uint16(config[ConfigNaNMode:]) >= NaNModes ||
 		binary.LittleEndian.Uint16(config[ConfigRoundMode:]) >= RoundModes ||
-		cache%BridgeCacheAlign != 0 || cache > math.MaxUint64-BridgeCacheSize {
+		cache%BridgeCacheAlign != 0 || cache > math.MaxUint64-BridgeCacheSize ||
+		(bitmap != 0 && (bitmap%NativeCodeBitmapAlign != 0 || isa&ISAX64 == 0 || bitmap > math.MaxUint64-NativeCodeBitmapAlign)) {
 		return false
 	}
 	for i := range SyscallSlots {

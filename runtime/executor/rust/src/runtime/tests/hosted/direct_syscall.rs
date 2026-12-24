@@ -98,6 +98,7 @@ impl DirectGuest {
             segments: Self::STATE + 0x300,
             floating_point: Self::STATE + 0x400,
             flags,
+            doorbell: 0,
         };
         rustix::io::pwrite(&self.backing, view.as_bytes(), 2 * PAGE + 0x500).unwrap();
     }

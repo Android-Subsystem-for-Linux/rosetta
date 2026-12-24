@@ -17,11 +17,21 @@ shim_interwork_callback_call_guarded:
 add x16, x27, x1
 ldp x2, x3, [x16, #0]
 ldp x4, x5, [x16, #16]
+ldr x13, [x16, #32]
 // 反向回调仅支持 Isa::X64：拒绝未知 view.flags 位、MODE_X86 与未授权 X64。
 bic x16, x5, #{callback_view_flags_mask}
 cbnz x16, shim_interwork_callback_call_slow
 ldr w16, [x28, #{allowed_isa}]
 tbz w16, #{isa_x64_bit}, shim_interwork_callback_call_slow
+// 协作打断门铃（Acquire）：非零时零副作用返回 Retry（尚未压入哨兵返回地址）。
+cbz x13, .Lcb_doorbell_ok
+tst x13, #3
+b.ne shim_interwork_callback_call_slow
+shim_interwork_bounds x13, 4, x14, shim_interwork_callback_call_slow
+add x16, x27, x13
+ldar w17, [x16]
+cbnz w17, .Lenter_doorbell_retry
+.Lcb_doorbell_ok:
 shim_interwork_bounds x2, {registers_size}, x14, shim_interwork_callback_call_slow
 shim_interwork_bounds x3, {segments_size}, x14, shim_interwork_callback_call_slow
 shim_interwork_bounds x4, {floating_size}, x14, shim_interwork_callback_call_slow
@@ -62,16 +72,13 @@ str x7, [x27, x6]
 .global shim_interwork_callback_call_guarded_end
 .hidden shim_interwork_callback_call_guarded_end
 shim_interwork_callback_call_guarded_end:
-// 提交点：按需内联 park 外层 bridge（只用 x7..x10/x13/x16，不碰 x0/x2..x6/x15/x19..x30/sp/d8..d15）。
+// 提交点：按需内联 park 外层 bridge（只用 x1/x7..x10/x16，不碰 x0/x2..x6/x13/x15/x19..x30/sp/d8..d15）。
 cbz x12, 2f
 add x16, x28, #{call}
-add x13, x27, x11
-add x7, x13, #{record_call}
-.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272
-ldp x8, x9, [x16, #\offset]
-stp x8, x9, [x7, #\offset]
-.endr
-add x7, x13, #{record_floating}
+add x1, x27, x11
+add x7, x1, #{record_call}
+shim_interwork_copy_call x16, x7, x8, x9
+add x7, x1, #{record_floating}
 ldr x8, [x28, #{x87_status}]
 ldr w9, [x28, #{x87_selectors}]
 ldr w10, [x28, #{mxcsr}]
@@ -91,6 +98,7 @@ stp x8, x9, [x7, #\offset]
 add x16, x28, #{call}
 stp x2, x3, [x16, #0]
 stp x4, x5, [x16, #16]
+str x13, [x16, #32]
 sub x7, sp, x27
 stp x30, x7, [x16, #{call_resume_pc}]
 ldr x7, [x28, #{flags}]
@@ -122,7 +130,7 @@ stp d14, d15, [x16, #{call_callee_d}+48]
 ldr x7, [x28, #{execution_binding}]
 ldr x8, [x28, #{execution_binding}+8]
 stp x7, x8, [x16, #{call_return_address}]
-str xzr, [x16, #{call_stack_record}]
+stp xzr, xzr, [x16, #{call_stack_record}]
 
 // 载入 x64 完整架构现场：x26 = target_pc，x24 = new_x64_rsp。
 mov x26, x0

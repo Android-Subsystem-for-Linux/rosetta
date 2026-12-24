@@ -87,6 +87,7 @@ impl Call {
             segments: SEGMENTS,
             floating_point: FLOATING,
             flags: 0,
+            doorbell: 0,
         };
         Self::write(fixture, REGISTERS, registers.as_bytes());
         Self::write(fixture, SEGMENTS, ExecutionSegments::default().as_bytes());
@@ -253,6 +254,7 @@ fn entry_copy_fault_keeps_the_call_retryable() {
         segments: SEGMENTS,
         floating_point: FLOATING,
         flags: 0,
+        doorbell: 0,
     };
     Call::write(&fixture, VIEW, view.as_bytes());
     // SAFETY: 此页属于当前夹具，改变权限时没有运行中的执行者。
@@ -563,6 +565,7 @@ fn syscall_dispatch_routes_whitelisted_numbers_to_rust_unless_disabled() {
         segments: SEGMENTS,
         floating_point: FLOATING,
         flags: EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL,
+        doorbell: 0,
     };
     Call::write(&fixture, VIEW, disabled_view.as_bytes());
     let mut state = Call::caller(&mut fixture);

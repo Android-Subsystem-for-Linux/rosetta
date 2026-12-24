@@ -69,6 +69,7 @@ impl State {
                 ExitKind::ExecutionReturn => Gate::bridge_return(frame),
                 ExitKind::ExecutionSyscallResume => Gate::syscall_resume(frame),
                 ExitKind::ExecutionCall => Gate::callback_call(frame),
+                ExitKind::ExecutionEnterPacked => Gate::enter_packed(frame),
                 _ => Err(io::Error::other(format!(
                     "invalid execution transition {kind:?}"
                 ))),

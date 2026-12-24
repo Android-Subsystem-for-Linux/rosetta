@@ -315,6 +315,7 @@ fn callback_nested_inside_bridge_parks_and_restores_outer_bridge() {
         segments: Callback::INNER_PAGE + 0x300,
         floating_point: Callback::INNER_PAGE + 0x340,
         flags: 0,
+        doorbell: 0,
     };
     Call::write(&fixture, Callback::INNER_PAGE, inner_regs.as_bytes());
     Call::write(

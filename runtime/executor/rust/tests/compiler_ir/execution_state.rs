@@ -49,6 +49,7 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
         segments: 0x2000,
         floating_point: 0x3000,
         flags: 0,
+        doorbell: 0,
     };
     caller.begin_execution(view);
     caller.gpr[..16].copy_from_slice(&registers.gpr);
@@ -90,7 +91,7 @@ fn identical_bytes_do_not_grant_an_execution_entry_to_ordinary_source() {
     };
     let binding = ExecutionBinding::at(0x1000, EXECUTION_ENTER as u64, &config).unwrap();
     assert_eq!(binding.return_address(), 0x1000 + EXECUTION_RETURN as u64);
-    assert!(ExecutionBinding::at(0x1000, 24, &config).is_none());
+    assert!(ExecutionBinding::at(0x1000, 28, &config).is_none());
     let service = Source::for_execution_entry(0x1000, binding).unwrap();
     let ordinary = Source::new(Isa::A64, 0x1000, service.segments()[0].bytes()).unwrap();
     let features = A64Features::new(false, false);

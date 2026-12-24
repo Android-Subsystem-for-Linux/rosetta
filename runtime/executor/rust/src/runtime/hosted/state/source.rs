@@ -52,6 +52,11 @@ impl State {
         }
         // 映射和产物统一按 AS→Code 取锁。实际入口权限与依赖前部是两件事。
         let space = self.space.lock().expect("hosted address space poisoned");
+        if isa == Isa::X64 && space.is_native_code(pc)? {
+            return Ok(Entry::Event(Stop::Boundary(
+                crate::ir::ExitKind::ExecutionNativeTarget,
+            )));
+        }
         let base = space.window_base()?;
         let mapping = space.mapping(pc)?;
         if mapping
@@ -187,7 +192,9 @@ impl State {
             let last_page = (end - 1) / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
             let mut p = first_page;
             loop {
-                if space.is_execution_mapping(p).ok()? {
+                if space.is_execution_mapping(p).ok()?
+                    || (isa == Isa::X64 && space.is_native_code(p).ok()?)
+                {
                     return None;
                 }
                 if p == last_page {
@@ -282,6 +289,7 @@ impl State {
                     .select_x64(config)?;
                 self.set_syscall_map(&config.syscall_map);
                 self.set_execution_isa(config.isa);
+                self.set_native_code_bitmap(config.native_code_bitmap);
             }
             return Ok(Ok(
                 Source::for_execution_entry(pc, binding).expect("aligned execution entry")

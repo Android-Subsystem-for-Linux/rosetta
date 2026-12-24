@@ -81,7 +81,15 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
             .unwrap()
             .is_none()
     );
-    assert!(space.execution_entry(24, Isa::A64).unwrap().is_none());
+    assert_eq!(
+        space
+            .execution_entry(asl_abi_shim::EXECUTION_ENTER_PACKED as u64, Isa::A64)
+            .unwrap()
+            .unwrap()
+            .entry,
+        ExecutionEntry::EnterPacked
+    );
+    assert!(space.execution_entry(28, Isa::A64).unwrap().is_none());
     assert!(space.execution_entry(0, Isa::X64).unwrap().is_none());
     // SAFETY: 与上述映射相同，全部编辑在夹具独占期间执行。
     unsafe {
@@ -103,6 +111,52 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
             .nan_mode,
         second.nan_mode
     );
+}
+
+#[test]
+fn native_code_bitmap_validates_window_bounds() {
+    use crate::bootstrap::DescriptorKind;
+    use asl_abi_shim::{EXECUTION_ISA_X64, ExecutionConfig};
+
+    let ok_cfg = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        native_code_bitmap: PAGE,
+        ..ExecutionConfig::default()
+    };
+    let bad_cfg = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        native_code_bitmap: CAPACITY,
+        ..ExecutionConfig::default()
+    };
+    let table = Arc::new(Table::default());
+    table
+        .updated(Update {
+            base_revision: 0,
+            revision: 1,
+            descriptors: vec![
+                (1, 0, DescriptorKind::ExecutionImage as i32),
+                (2, 1, DescriptorKind::ExecutionImage as i32),
+            ],
+            upsert: vec![(10, 1), (11, 2)],
+            removed: Vec::new(),
+            retired: Vec::new(),
+            files: vec![execution_image(ok_cfg), execution_image(bad_cfg)],
+        })
+        .unwrap();
+    let mut space = Fixture::space(table);
+    let rx = libc::PROT_READ | libc::PROT_EXEC;
+    // SAFETY: 夹具独占窗口。
+    unsafe {
+        Fixture::errno(
+            space.map([0, PAGE, rx as u64, SHARED as u64, 11, 0]),
+            libc::EINVAL,
+        );
+        space
+            .map([0, PAGE, rx as u64, SHARED as u64, 10, 0])
+            .unwrap();
+    }
+    // 稀疏未映射的位图页按 false 处理，不报错。
+    assert!(!space.is_native_code(3 * PAGE).unwrap());
 }
 
 #[test]

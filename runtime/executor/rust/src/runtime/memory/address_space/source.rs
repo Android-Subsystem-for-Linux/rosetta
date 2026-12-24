@@ -9,6 +9,65 @@ impl AddressSpace {
         }))
     }
 
+    /// 按 `ExecutionConfig.native_code_bitmap` 判断 `pc` 所在 4 KiB 页是否标记为原生 A64 代码页。
+    /// 位图未配置、`pc` 越界或稀疏位图页未映射/不可读时均按 `false` 处理。
+    pub(in crate::runtime) fn is_native_code(&self, pc: u64) -> io::Result<bool> {
+        let Some(bitmap) = self
+            .execution
+            .as_deref()
+            .map(|config| config.native_code_bitmap)
+            .filter(|&bitmap| bitmap != 0)
+        else {
+            return Ok(false);
+        };
+        let capacity = self.capacity()?;
+        if pc >= capacity {
+            return Ok(false);
+        }
+        let Some(byte_addr) = bitmap.checked_add(pc >> 15).filter(|&addr| addr < capacity) else {
+            return Ok(false);
+        };
+        let Ok((host_addr, 1)) = self.source_range(byte_addr, 1, libc::PROT_READ) else {
+            return Ok(false);
+        };
+        let mut byte = [std::mem::MaybeUninit::<u8>::uninit(); 1];
+        // SAFETY: `source_range` 保证 `host_addr` 位于存活 guest 窗口内。
+        let Ok(1) = (unsafe { self.read_range_uninit(host_addr, &mut byte, true) }) else {
+            return Ok(false);
+        };
+        // SAFETY: 上行已返回 `Ok(1)`，`byte[0]` 已初始化。
+        let value = unsafe { byte[0].assume_init() };
+        Ok(((value >> ((pc >> 12) & 7)) & 1) != 0)
+    }
+
+    /// 检查 `[start, start + len)` 覆盖的任意 4 KiB 页是否在 `native_code_bitmap` 置位。
+    pub(in crate::runtime) fn range_has_native_code(
+        &self,
+        start: u64,
+        len: u64,
+    ) -> io::Result<bool> {
+        if len == 0
+            || self
+                .execution
+                .as_deref()
+                .is_none_or(|config| config.native_code_bitmap == 0)
+        {
+            return Ok(false);
+        }
+        let end = start.saturating_add(len);
+        let mut page = start & !(Self::PAGE_SIZE - 1);
+        while page < end {
+            if self.is_native_code(page)? {
+                return Ok(true);
+            }
+            let Some(next) = page.checked_add(Self::PAGE_SIZE) else {
+                break;
+            };
+            page = next;
+        }
+        Ok(false)
+    }
+
     /// pc 处的执行映像入口；映像的其余偏移与普通映射都不是入口。
     pub(in crate::runtime) fn execution_entry(
         &self,

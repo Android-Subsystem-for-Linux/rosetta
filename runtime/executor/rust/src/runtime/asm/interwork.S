@@ -1,6 +1,6 @@
 // 统一双 ISA 原生互调层：完全取代旧 bridge.S 与 shim_gate_leave/Gate::native。
 //
-// `shim_interwork` 首部是 8 槽 4 字节分支跳板表（与 `shim_interwork_dit` 一一对应），
+// `shim_interwork` 首部是 10 槽 4 字节分支跳板表（与 `shim_interwork_dit` 一一对应），
 // 覆盖全部跨 ISA 热路径：
 //   +0  bridge_call       单字节 INT3 查直接调用缓存（未中直转 leave_breakpoint）
 //   +4  bridge_direct     编译期折叠缓存条目的单字节 INT3 直接调用 A64
@@ -10,6 +10,8 @@
 //   +20 syscall           x64 SYSCALL 8 指令分流（命中直通表走 shim_leave，否则纯汇编切回 A64）
 //   +24 callback_call     EXECUTION_CALL 反向回调入场（A64 -> x64）
 //   +28 callback_return   EXECUTION_CALLBACK_RETURN 反向回调返回（x64 -> A64）
+//   +32 enter_packed      EXECUTION_ENTER_PACKED 寄存器直通入场（A64 -> x64，零 GPR/XMM 拷贝）
+//   +36 native_check      x64 出口未命中查 native_code_bitmap（置位直返 A64）
 //
 // 关键不变量：
 // 1. A64 保留寄存器 x18/x27/x28 的 guest 值永远在 Frame.gpr[18/27/28]（内存到内存拷贝），
@@ -92,6 +94,83 @@ ubfx w17, \mxcsr, #15, #1
 orr x16, x16, x17, lsl #24
 .endm
 
+// 搬运完整 ExecutionCall（304 B = 19 对 16 字节读写）。
+.macro shim_interwork_copy_call src, dst, t0, t1
+.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288
+ldp \t0, \t1, [\src, #\offset]
+stp \t0, \t1, [\dst, #\offset]
+.endr
+.endm
+
+// 内联物化 8/16/32/64 位 ADD/SUB/AND/OR/XOR 与 INC/DEC 延迟标志至 dst；
+// 仅破坏 x16/x17/x26/x29 与 NZCV，绝不改写 x0..x15、x19..x22、x23、x24、x30、q0..q15 或 Frame.flags。
+.macro shim_interwork_materialize_flags dst, slow
+ldr \dst, [x28, #{flags}]
+cbz x22, 85f
+lsr x16, x22, #7
+cbnz x16, \slow
+and w16, w22, #7
+cbz w16, \slow
+cmp w16, #5
+b.hi \slow
+tst w22, #0x20
+b.eq 81f
+cmp w16, #2
+b.hi \slow
+b 82f
+81:
+tbnz w22, #6, \slow
+82:
+ubfx w17, w22, #3, #2
+mov w29, #8
+lsl w29, w29, w17
+mov w17, #64
+sub w29, w17, w29
+mov w17, #0x8d5
+bic \dst, \dst, x17
+eor w17, w21, w21, lsr #4
+and w17, w17, #0xf
+mov w26, #0x9669
+lsr w17, w26, w17
+and w17, w17, #1
+orr \dst, \dst, x17, lsl #2
+cmp w16, #2
+b.hi 84f
+lsl x17, x19, x29
+lsl x26, x20, x29
+b.eq 83f
+adds x17, x17, x26
+cset w26, hs
+b 86f
+83:
+subs x17, x17, x26
+cset w26, lo
+86:
+cset w17, mi
+orr \dst, \dst, x17, lsl #7
+cset w17, eq
+orr \dst, \dst, x17, lsl #6
+cset w17, vs
+orr \dst, \dst, x17, lsl #11
+tst w22, #0x20
+ubfx w17, w22, #6, #1
+csel w26, w17, w26, ne
+orr \dst, \dst, x26
+eor w17, w19, w20
+eor w17, w17, w21
+and w17, w17, #0x10
+orr \dst, \dst, x17
+b 85f
+84:
+lsl x17, x21, x29
+cmp x17, #0
+cset w17, mi
+orr \dst, \dst, x17, lsl #7
+cset w17, eq
+orr \dst, \dst, x17, lsl #6
+85:
+.endm
+
 .text
 .p2align 4
 .global shim_interwork
@@ -105,9 +184,11 @@ b shim_interwork_leave_breakpoint
 b shim_interwork_syscall
 b shim_interwork_callback_call
 b shim_interwork_callback_return
+b shim_interwork_enter_packed
+b shim_interwork_native_check
 
 // DIT 托管的入场（Frame.entry 为 shim_leave_dit）把 Frame.interwork 设为这里，
-// 8 个槽位与 shim_interwork 一一对齐，一律走各自慢路径回 Rust，不在原生代码里切换 ISA。
+// 10 个槽位与 shim_interwork 一一对齐，一律走各自慢路径回 Rust，不在原生代码里切换 ISA。
 .p2align 4
 .global shim_interwork_dit
 .hidden shim_interwork_dit
@@ -120,6 +201,8 @@ b shim_interwork_leave_slow
 b shim_interwork_leave_slow
 b shim_interwork_callback_call_dit
 b shim_interwork_callback_return_slow
+b shim_interwork_enter_packed_dit
+b shim_interwork_native_check_miss
 
 // ============================================================================
 // 1. 正向简单库 bridge（x64 单字节 INT3 <-> A64 目标函数）
@@ -382,10 +465,7 @@ mov w23, #{dirty_all}
 str w23, [x28, #{x64_dirty}]
 add x23, x16, #{record_call}
 add x24, x28, #{call}
-.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272
-ldp x25, x17, [x23, #\offset]
-stp x25, x17, [x24, #\offset]
-.endr
+shim_interwork_copy_call x23, x24, x25, x17
 // ExecutionFloatingPoint：status、selectors|mxcsr<<32、ip、dp、values[8]。
 add x23, x16, #{record_floating}
 ldp x24, x25, [x23]

@@ -135,6 +135,7 @@ impl State {
         let target_pc = u64::from_le_bytes(got_bytes.as_ref().try_into().expect("8-byte GOT"));
         if bridge_cache != 0
             && target_pc >> 47 == 0
+            && !space.is_native_code(target_pc)?
             && space
                 .mapping(target_pc)?
                 .is_some_and(|mapping| mapping.protection & libc::PROT_EXEC != 0)

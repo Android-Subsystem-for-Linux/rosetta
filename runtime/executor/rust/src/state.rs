@@ -38,16 +38,7 @@ pub(crate) struct CallResume {
 use crate::source::Isa;
 
 #[repr(C, align(16))]
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    zerocopy::FromBytes,
-    zerocopy::IntoBytes,
-    zerocopy::KnownLayout,
-    zerocopy::Immutable,
-)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub gpr: [u64; 31],
     pub sp: u64,
@@ -76,8 +67,8 @@ pub struct Frame {
     /// 三种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
     /// 没有表，出口一律回 Rust。interwork 在同一原生调用内切换 ISA 时查对应表。
     pub(crate) tables: [u64; Isa::COUNT],
-    /// `shim_interwork`（或 DIT 下的 `shim_interwork_dit`）的宿主地址：首部为 8 槽
-    /// 4 字节分支表，承载 bridge、enter、leave、syscall 分流与 callback 全部原生互调。
+    /// `shim_interwork`（或 DIT 下的 `shim_interwork_dit`）的宿主地址：首部为 10 槽
+    /// 4 字节分支表，承载 bridge、enter、leave、syscall 分流、callback、packed 与位图快查全部原生互调。
     pub(crate) interwork: u64,
     /// 宿主侧只读 `[AtomicU16; EXECUTION_SYSCALL_SLOTS]` 指针；0 表示关闭直通 syscall。
     pub(crate) syscall_map: u64,
@@ -122,6 +113,8 @@ pub struct Frame {
     pub(crate) helpers: [u64; 2],
     /// x86/x64 段选择子（`0..6` 为 ES/CS/SS/DS/FS/GS，`6..8` 固定为 0 保持 16 字节对齐）。
     pub seg_selectors: [u16; 8],
+    /// `ExecutionConfig.native_code_bitmap` 的 guest 地址；0 表示禁用原生代码位图检测。
+    pub(crate) native_code_bitmap: u64,
 }
 
 impl Frame {
@@ -182,6 +175,7 @@ impl Frame {
             allowed_isa: asl_abi_shim::EXECUTION_ISA_MASK,
             helpers: [0; 2],
             seg_selectors: [0; 8],
+            native_code_bitmap: 0,
         }
     }
 
@@ -201,6 +195,7 @@ impl Frame {
         self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
         self.allowed_isa = 0;
         self.seg_selectors = [0; 8];
+        self.native_code_bitmap = 0;
     }
 
     pub fn isa(&self) -> Isa {
@@ -254,7 +249,7 @@ impl Frame {
     pub const INTERWORK: u32 = core::mem::offset_of!(Self, interwork) as u32;
     pub const SYSCALL_MAP: u32 = core::mem::offset_of!(Self, syscall_map) as u32;
     pub const WINDOW_SIZE: u32 = core::mem::offset_of!(Self, window_size) as u32;
-    /// `shim_interwork` / `shim_interwork_dit` 首部 8 槽 4 字节分支跳板表偏移。
+    /// `shim_interwork` / `shim_interwork_dit` 首部 10 槽 4 字节分支跳板表偏移。
     pub const INTERWORK_BRIDGE_CALL: u32 = 0;
     pub const INTERWORK_BRIDGE_DIRECT: u32 = 4;
     pub const INTERWORK_BRIDGE_RETURN: u32 = 8;
@@ -263,6 +258,8 @@ impl Frame {
     pub const INTERWORK_SYSCALL: u32 = 20;
     pub const INTERWORK_CALLBACK_CALL: u32 = 24;
     pub const INTERWORK_CALLBACK_RETURN: u32 = 28;
+    pub const INTERWORK_ENTER_PACKED: u32 = 32;
+    pub const INTERWORK_NATIVE_CHECK: u32 = 36;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
     pub const X64_FEATURES: u32 = core::mem::offset_of!(Self, x64_features) as u32;
@@ -277,11 +274,12 @@ impl Frame {
     pub const HELPERS: u32 = core::mem::offset_of!(Self, helpers) as u32;
     pub const HELPER_TABLE: u32 = Self::HELPERS + 8;
     pub const SEG_SELECTORS: u32 = core::mem::offset_of!(Self, seg_selectors) as u32;
+    pub const NATIVE_CODE_BITMAP: u32 = core::mem::offset_of!(Self, native_code_bitmap) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
     pub const IC_LINES: usize = 16;
 }
 
-const _: () = assert!(core::mem::size_of::<Frame>() == 1680);
+const _: () = assert!(core::mem::size_of::<Frame>() == 1712);
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
 // 生成码以 LDR/STR 的 12 位缩放立即数或 ADD 12 位无符号立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
@@ -297,3 +295,5 @@ const _: () = assert!(Frame::X64_DIRTY.is_multiple_of(4));
 const _: () = assert!(Frame::ALLOWED_ISA.is_multiple_of(4));
 const _: () = assert!(Frame::HELPERS.is_multiple_of(8));
 const _: () = assert!(Frame::SEG_SELECTORS.is_multiple_of(8));
+const _: () = assert!(Frame::NATIVE_CODE_BITMAP.is_multiple_of(8));
+const _: () = assert!((Frame::NATIVE_CODE_BITMAP as usize + 8) < 4096 * 8);

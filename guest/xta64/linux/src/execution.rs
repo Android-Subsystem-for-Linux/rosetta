@@ -45,6 +45,7 @@ unsafe fn prepare() -> Entries {
             nan_mode: crate::ffi::env_fast_nan() as u16,
             round_mode: crate::ffi::env_fast_round() as u16,
             bridge_cache: crate::bridges::cache_address() as u64,
+            native_code_bitmap: 0,
             syscall_map: crate::syscalls::direct_map(),
         };
         let image = libc::ioctl(

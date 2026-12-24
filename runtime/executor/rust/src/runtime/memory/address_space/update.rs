@@ -84,8 +84,9 @@ impl AddressSpace {
             .and_then(|resource| resource.execution())
             .map(|image| image.config);
         if let Some(config) = execution {
-            // 一个地址空间只有一组 x64 编译条件；直接调用缓存由 interwork 汇编经窗口访问。
+            // 一个地址空间只有一组 x64 编译条件；直接调用缓存与原生代码位图均经窗口访问。
             let capacity = self.capacity()?;
+            let bitmap_bytes = capacity.div_ceil(1 << 15);
             if self
                 .execution
                 .as_deref()
@@ -94,6 +95,11 @@ impl AddressSpace {
                     && config
                         .bridge_cache
                         .checked_add(size_of::<ExecutionBridgeCache>() as u64)
+                        .is_none_or(|end| end > capacity)
+                || config.native_code_bitmap != 0
+                    && config
+                        .native_code_bitmap
+                        .checked_add(bitmap_bytes)
                         .is_none_or(|end| end > capacity)
             {
                 return Err(io::Error::from_raw_os_error(libc::EINVAL).into());

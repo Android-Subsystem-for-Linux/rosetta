@@ -267,7 +267,7 @@ rust_test(
 # process_vm_readv (ENOSYS in qemu-user), ptrace, seccomp, or real EL0 cache/LSE hardware
 # remain covered on real Android ARM64 devices (`tests/device -- shim`).
 _SHIM_QEMU_RUNTIME_FILTERS = [
-    "runtime::asm::tests",
+    "runtime::asm::",
     "runtime::cache::codec",
     "runtime::cache::tests",
     "runtime::context::tests",

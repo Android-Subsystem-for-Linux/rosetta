@@ -75,6 +75,10 @@ pub enum ExitKind {
         segment: u8,
         selector: u16,
     },
+    /// 寄存器直通 x64 入场（`EXECUTION_ENTER_PACKED`）。
+    ExecutionEnterPacked,
+    /// x64 转移目标位于 `native_code_bitmap` 置位页；目标 A64 PC 位于 `Frame.pc`。
+    ExecutionNativeTarget,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -114,6 +118,8 @@ impl ExitKind {
             Self::X86SegmentLoad { segment, selector } => {
                 (29, (segment as u64) | ((selector as u64) << 8))
             }
+            Self::ExecutionEnterPacked => (30, 0),
+            Self::ExecutionNativeTarget => (31, 0),
             Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
@@ -171,6 +177,8 @@ impl ExitKind {
                     selector: ((value >> 24) & 0xffff) as u16,
                 }
             }
+            30 => Self::ExecutionEnterPacked,
+            31 => Self::ExecutionNativeTarget,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -201,8 +209,10 @@ impl ExitKind {
                     | Self::ExecutionSyscallRestart
                     | Self::ExecutionSyscallResume
                     | Self::ExecutionCall
+                    | Self::ExecutionEnterPacked
             ) && length != 4)
             || (kind == Self::ExecutionCallbackReturn && length != 1)
+            || (kind == Self::ExecutionNativeTarget && length != 0)
         {
             return Err(InvalidExit);
         }

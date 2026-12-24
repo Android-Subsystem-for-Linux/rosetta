@@ -58,6 +58,7 @@ impl Block {
             ExecutionEntry::SyscallResume => (ExitKind::ExecutionSyscallResume, 4),
             ExecutionEntry::Call => (ExitKind::ExecutionCall, 4),
             ExecutionEntry::CallbackReturn => (ExitKind::ExecutionCallbackReturn, 1),
+            ExecutionEntry::EnterPacked => (ExitKind::ExecutionEnterPacked, 4),
         };
         let entry = source.start();
         Self {

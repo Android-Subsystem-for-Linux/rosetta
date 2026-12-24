@@ -166,6 +166,7 @@ impl State {
         frame.syscall_map = self.syscall_map.as_ptr() as u64;
         frame.x64_features = Arc::as_ptr(&self.x64_features) as u64;
         frame.allowed_isa = self.execution_isa.load(Ordering::Acquire);
+        frame.native_code_bitmap = self.native_code_bitmap.load(Ordering::Acquire);
         // SAFETY: 沿用 `execute_code` 前提。
         unsafe { context.execute(execution, code, base, &self.control, Some(tables)) }.inspect_err(
             |error| {
@@ -224,6 +225,21 @@ impl State {
                 )?
                 .map_or(X64Stop::Done, X64Stop::Continue));
         }
+        if stop == Stop::Boundary(ExitKind::ExecutionNativeTarget)
+            && context.frame().isa() == Isa::X64
+        {
+            let detail = context.frame().pc;
+            return Ok(self
+                .execution_exit(
+                    context,
+                    ExecutionEvent {
+                        exit: ExecutionExit::NativeTarget,
+                        detail,
+                    },
+                    None,
+                )?
+                .map_or(X64Stop::Done, X64Stop::Continue));
+        }
         if let Some(event) = Self::execution_boundary(stop) {
             return Ok(self
                 .execution_exit(context, event, None)?
@@ -244,7 +260,8 @@ impl State {
                 kind @ (ExitKind::ExecutionEnter
                 | ExitKind::ExecutionReturn
                 | ExitKind::ExecutionSyscallResume
-                | ExitKind::ExecutionCall),
+                | ExitKind::ExecutionCall
+                | ExitKind::ExecutionEnterPacked),
             ) => {
                 if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
                     let fault = self.execution_park(context.frame_mut())?.unwrap_or(fault);

@@ -173,6 +173,7 @@ fn zero_view() -> ExecutionStateView {
         segments: SEGMENTS,
         floating_point: FLOATING,
         flags: EXECUTION_VIEW_ZERO_YMM | EXECUTION_VIEW_ZERO_X87,
+        doorbell: 0,
     }
 }
 

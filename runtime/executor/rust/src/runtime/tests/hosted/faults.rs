@@ -171,6 +171,7 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
         segments: STATE + 0x300,
         floating_point: STATE + 0x400,
         flags: 0,
+        doorbell: 0,
     };
     rustix::io::pwrite(&backing, view.as_bytes(), 2 * PAGE + 0x500).unwrap();
     // STACK (RWX): 0x14000 放一条 `ret`，供 BRIDGE 调用以使 STACK 变为监视页。

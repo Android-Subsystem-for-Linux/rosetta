@@ -19,12 +19,19 @@ mod tests;
 /// 不需要待处理检查。
 pub(in crate::backend) struct NativeLabels {
     pub(in crate::backend) entry: DynamicLabel,
+    /// 仅 `Isa::X64` 可衔接产物拥有共享 3 指令 `INTERWORK_NATIVE_CHECK` 出口桩，
+    /// 不随 `native_code_bitmap` 运行时取值变化，保证 L2 持久缓存通用。
+    pub(in crate::backend) native_check: Option<DynamicLabel>,
 }
 
 impl NativeLabels {
-    pub(in crate::backend) fn new(code: &mut VecAssembler<Aarch64Relocation>) -> Self {
+    pub(in crate::backend) fn new(
+        code: &mut VecAssembler<Aarch64Relocation>,
+        isa: crate::source::Isa,
+    ) -> Self {
         Self {
             entry: code.new_dynamic_label(),
+            native_check: (isa == crate::source::Isa::X64).then(|| code.new_dynamic_label()),
         }
     }
 }
@@ -366,7 +373,7 @@ impl Compiler {
             self.checkpoint_raw(Pc::TargetConstant(pc), 0, false);
             self.code.dynamic_label(vacant);
             self.finish_transfer(ExitTarget::Constant(pc), None);
-            self.leave_with(kind, length);
+            self.leave_chainable(kind, length);
         }
     }
 
@@ -489,8 +496,19 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; br x17; =>miss);
             }
             self.finish_transfer(exit.target, exit.pending);
-            self.leave_with(exit.kind, exit.length);
+            self.leave_chainable(exit.kind, exit.length);
         }
+    }
+
+    fn leave_chainable(&mut self, kind: ExitKind, length: u8) {
+        self.constant(17, kind.encode(length));
+        self.store64(17, Frame::EXIT);
+        let target = self
+            .native
+            .as_ref()
+            .and_then(|native| native.native_check)
+            .unwrap_or(self.stop);
+        dynasm!(self.code; .arch aarch64; b =>target);
     }
 
     fn leave_with(&mut self, kind: ExitKind, length: u8) {
@@ -519,5 +537,15 @@ impl Compiler {
         self.checkpoint_raw(Pc::Exit, 0, false);
         self.code.dynamic_label(stop);
         dynasm!(self.code; .arch aarch64; ldr x17, [x28, host_entry]; br x17);
+        if let Some(native_check) = self.native.as_ref().and_then(|native| native.native_check) {
+            let interwork = Frame::INTERWORK;
+            let offset = Frame::INTERWORK_NATIVE_CHECK;
+            self.code.dynamic_label(native_check);
+            dynasm!(self.code; .arch aarch64
+                ; ldr x17, [x28, interwork]
+                ; add x17, x17, offset
+                ; br x17
+            );
+        }
     }
 }

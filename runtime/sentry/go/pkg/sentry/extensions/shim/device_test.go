@@ -69,4 +69,28 @@ func TestValidConfigBounds(t *testing.T) {
 	if validConfig(cfg) {
 		t.Fatal("accepted out-of-range syscall map slot")
 	}
+
+	cfg = makeValidConfig(ISAX64)
+	binary.LittleEndian.PutUint64(cfg[ConfigNativeCodeBitmap:], NativeCodeBitmapAlign)
+	if !validConfig(cfg) {
+		t.Fatal("rejected valid NativeCodeBitmap")
+	}
+
+	cfg = makeValidConfig(ISAX64)
+	binary.LittleEndian.PutUint64(cfg[ConfigNativeCodeBitmap:], NativeCodeBitmapAlign+8)
+	if validConfig(cfg) {
+		t.Fatal("accepted misaligned NativeCodeBitmap")
+	}
+
+	cfg = makeValidConfig(ISAX64)
+	binary.LittleEndian.PutUint64(cfg[ConfigNativeCodeBitmap:], math.MaxUint64-NativeCodeBitmapAlign+1)
+	if validConfig(cfg) {
+		t.Fatal("accepted overflowing NativeCodeBitmap")
+	}
+
+	cfg = makeValidConfig(ISAX86)
+	binary.LittleEndian.PutUint64(cfg[ConfigNativeCodeBitmap:], NativeCodeBitmapAlign)
+	if validConfig(cfg) {
+		t.Fatal("accepted NativeCodeBitmap without ISAX64")
+	}
 }

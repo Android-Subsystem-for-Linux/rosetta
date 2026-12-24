@@ -43,6 +43,13 @@ impl Gate {
             Self::read(window, argument, view.as_mut_bytes())?;
         }
         let isa = Self::validate_enter_view(view.flags, frame.allowed_isa)?;
+        // SAFETY: 同上；非零门铃在修改 A64 Frame 前以 Acquire 读取。
+        if unsafe { Self::check_doorbell(window, view.doorbell)? } {
+            frame.pc = frame.gpr[30];
+            frame.gpr[0] = ExecutionExit::Retry as u64;
+            frame.gpr[1] = 0;
+            return Ok(());
+        }
         // SAFETY: 同上；小段状态先读，失败时 A64 现场仍可重试。
         unsafe {
             Self::read(window, view.segments, segments.as_mut_bytes())?;
@@ -115,6 +122,13 @@ impl Gate {
             Self::read(window, view_arg, view.as_mut_bytes())?;
         }
         Self::validate_x64_only_view(view.flags, frame.allowed_isa, "EXECUTION_CALL")?;
+        // SAFETY: 同上；门铃触发时未修改 x64 栈与 A64 现场。
+        if unsafe { Self::check_doorbell(window, view.doorbell)? } {
+            frame.pc = frame.gpr[30];
+            frame.gpr[0] = ExecutionExit::Retry as u64;
+            frame.gpr[1] = 0;
+            return Ok(());
+        }
         // SAFETY: 同上。
         unsafe {
             Self::read(window, view.registers, registers.as_mut_bytes())?;
@@ -134,6 +148,56 @@ impl Gate {
         frame.gpr[4] = new_rsp;
         frame.q = registers.vectors;
         frame.finish_execution(Isa::X64, registers.flags, target_pc, segments, &floating);
+        Ok(())
+    }
+
+    /// A64 调用 `EXECUTION_ENTER_PACKED` 的冷路径：
+    /// `x0..x15` = x64 GPR、`q0..q15` = XMM0..15、`x20` = target_pc、`x21` = rflags、`x22` = view_addr。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn enter_packed(frame: &mut Frame) -> io::Result<()> {
+        // SAFETY: 调用方保证信号处置与窗口。
+        unsafe { Self::park(frame) }?;
+        let target_pc = frame.gpr[20];
+        let rflags = frame.gpr[21];
+        let view_addr = frame.gpr[22];
+        let window = (frame.window_base, frame.window_size);
+        let mut view = ExecutionStateView::new_zeroed();
+        let mut segments = ExecutionSegments::new_zeroed();
+        let mut floating = ExecutionFloatingPoint::new_zeroed();
+        let mut ymm_hi = [[0u8; 16]; 16];
+        // SAFETY: 全部读取在修改 A64 Frame 之前完成，任意故障无副作用重试。
+        unsafe {
+            Self::read(window, view_addr, view.as_mut_bytes())?;
+        }
+        Self::validate_x64_only_view(view.flags, frame.allowed_isa, "EXECUTION_ENTER_PACKED")?;
+        Self::host(window, view.registers, size_of::<ExecutionRegisters>())?;
+        // SAFETY: 同上；门铃触发前把实时寄存器落盘至 view.registers，满足冷退全局不变量。
+        if unsafe { Self::check_doorbell(window, view.doorbell)? } {
+            let scalars = [rflags, target_pc];
+            // SAFETY: 窗口与信号处置有效；写入故障保留 A64 现场供重试。
+            unsafe {
+                Self::write(window, view.registers, frame.gpr[..16].as_bytes())?;
+                Self::write(window, view.registers + 128, scalars.as_bytes())?;
+                Self::write(window, view.registers + 144, frame.q[..16].as_bytes())?;
+            }
+            frame.pc = frame.gpr[30];
+            frame.gpr[19] = ExecutionExit::Retry as u64;
+            frame.gpr[20] = 0;
+            frame.gpr[21] = rflags;
+            frame.gpr[22] = view_addr;
+            return Ok(());
+        }
+        // SAFETY: 同上。
+        unsafe {
+            Self::read(window, view.segments, segments.as_mut_bytes())?;
+            Self::read(window, view.floating_point, floating.as_mut_bytes())?;
+            Self::read(window, view.registers + 400, ymm_hi.as_mut_bytes())?;
+        }
+        frame.begin_execution_packed(view, view_addr);
+        frame.q[16..32].copy_from_slice(&ymm_hi);
+        frame.finish_execution(Isa::X64, rflags, target_pc, segments, &floating);
         Ok(())
     }
 
@@ -229,6 +293,8 @@ impl Gate {
             frame.allowed_isa,
             "EXECUTION_SYSCALL_RESUME",
         )?;
+        // SAFETY: 同上；先检查门铃，故障保留 A64 现场供幂等重试。
+        let doorbell_set = unsafe { Self::check_doorbell(window, call.state.doorbell)? };
         // SAFETY: 同上。
         unsafe {
             Self::read(window, call.state.registers, registers.as_mut_bytes())?;
@@ -236,12 +302,45 @@ impl Gate {
             Self::read(window, call.state.floating_point, floating.as_mut_bytes())?;
         }
         let ret_val = frame.gpr[0];
+        if doorbell_set {
+            // 直通 syscall 已完成，将更新后的 RAX 写回公开视图后以 Retry 交回调用方。
+            // SAFETY: 同上；写故障不改写 Frame，支持幂等重试。
+            unsafe { Self::write(window, call.state.registers, ret_val.as_bytes())? };
+            frame.execution = call;
+            frame.gpr[..16].copy_from_slice(&registers.gpr);
+            frame.gpr[0] = ret_val;
+            frame.q = registers.vectors;
+            frame.flags = registers.flags;
+            frame.resume_execution(ExecutionExit::Retry as u64, 0);
+            return Ok(());
+        }
         frame.execution = call;
         frame.gpr[..16].copy_from_slice(&registers.gpr);
         frame.gpr[0] = ret_val;
         frame.q = registers.vectors;
         frame.finish_execution(Isa::X64, registers.flags, registers.pc, segments, &floating);
         Ok(())
+    }
+
+    /// 校验并按 Acquire 语义读取可选的 4 字节对齐协作门铃；非零返回 `Ok(true)`。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    unsafe fn check_doorbell(window: (u64, u64), doorbell: u64) -> io::Result<bool> {
+        if doorbell == 0 {
+            return Ok(false);
+        }
+        if !doorbell.is_multiple_of(4) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("misaligned execution doorbell: {doorbell:#x}"),
+            ));
+        }
+        let mut word = [0u8; 4];
+        // SAFETY: `Self::read` 校验边界并以受保护读访问 guest 窗口；随后 Acquire 屏障建立同步。
+        unsafe { Self::read(window, doorbell, &mut word)? };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        Ok(u32::from_ne_bytes(word) != 0)
     }
 
     /// x86/x64 回到调用方：物化 RFLAGS/EFLAGS，写回公开状态，以 event 恢复 A64 现场。

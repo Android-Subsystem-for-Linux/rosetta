@@ -55,3 +55,42 @@ fn execute_only_sources_are_reported_without_native_reads() {
         Some("---p")
     );
 }
+
+#[test]
+fn native_code_bitmap_reads_set_clear_and_cross_page_ranges() {
+    use crate::bootstrap::DescriptorKind;
+    use asl_abi_shim::{
+        EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig,
+    };
+    use zerocopy::IntoBytes;
+
+    let cfg = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        native_code_bitmap: PAGE,
+        ..ExecutionConfig::default()
+    };
+    let image = rustix::fs::memfd_create(c"shim-exec", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
+    rustix::io::pwrite(&image, cfg.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
+    let table = Arc::new(Table::default());
+    table
+        .updated(Update {
+            base_revision: 0,
+            revision: 1,
+            descriptors: vec![(1, 0, DescriptorKind::ExecutionImage as i32)],
+            upsert: vec![(10, 1)],
+            removed: Vec::new(),
+            retired: Vec::new(),
+            files: vec![image],
+        })
+        .unwrap();
+    let mut space = Fixture::space(table);
+    // SAFETY: 夹具独占窗口。
+    unsafe { space.map(Fixture::arguments(0, PAGE, RX, SHARED, 0)) }.unwrap();
+    Fixture::anonymous(&mut space, PAGE, PAGE, RW);
+    Fixture::store(space.window_base().unwrap() + PAGE, 1u8 << 3);
+    assert!(space.is_native_code(3 * PAGE).unwrap());
+    assert!(!space.is_native_code(2 * PAGE).unwrap());
+    assert!(space.range_has_native_code(2 * PAGE + 0xff0, 0x20).unwrap());
+    assert!(!space.range_has_native_code(2 * PAGE, PAGE).unwrap());
+}

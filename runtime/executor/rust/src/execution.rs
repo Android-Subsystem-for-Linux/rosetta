@@ -3,8 +3,8 @@
 
 use crate::source::Isa;
 use asl_abi_shim::{
-    EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER, EXECUTION_RETURN,
-    EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME, ExecutionConfig,
+    EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER, EXECUTION_ENTER_PACKED,
+    EXECUTION_RETURN, EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME, ExecutionConfig,
 };
 
 /// 执行映像内的入口，由映像偏移决定，不从指令字节推断。
@@ -16,6 +16,7 @@ pub enum ExecutionEntry {
     SyscallResume,
     Call,
     CallbackReturn,
+    EnterPacked,
 }
 
 impl ExecutionEntry {
@@ -27,7 +28,8 @@ impl ExecutionEntry {
             | Self::Return
             | Self::SyscallRestart
             | Self::SyscallResume
-            | Self::Call => Isa::A64,
+            | Self::Call
+            | Self::EnterPacked => Isa::A64,
         }
     }
 }
@@ -43,6 +45,7 @@ pub struct ExecutionBinding {
     pub nan_mode: u16,
     pub round_mode: u16,
     pub bridge_cache: u64,
+    pub native_code_bitmap: u64,
 }
 
 impl ExecutionBinding {
@@ -55,6 +58,7 @@ impl ExecutionBinding {
             EXECUTION_SYSCALL_RESUME => ExecutionEntry::SyscallResume,
             EXECUTION_CALL => ExecutionEntry::Call,
             EXECUTION_CALLBACK_RETURN => ExecutionEntry::CallbackReturn,
+            EXECUTION_ENTER_PACKED => ExecutionEntry::EnterPacked,
             _ => return None,
         };
         Some(Self {
@@ -64,6 +68,7 @@ impl ExecutionBinding {
             nan_mode: config.nan_mode,
             round_mode: config.round_mode,
             bridge_cache: config.bridge_cache,
+            native_code_bitmap: config.native_code_bitmap,
         })
     }
 

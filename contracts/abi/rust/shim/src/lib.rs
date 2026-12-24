@@ -11,6 +11,7 @@
 // - `EXECUTION_SYSCALL_RESTART` / `EXECUTION_SYSCALL_RESUME`：直通 x64 SYSCALL 重启/恢复点
 // - `EXECUTION_CALL`：`ExecutionEvent call(u64 target_pc, const ExecutionStateView*)`
 // - `EXECUTION_CALLBACK_RETURN`：x64 反向回调的哨兵返回点
+// - `EXECUTION_ENTER_PACKED`：寄存器直通 x64 入场（x0..x15/q0..q15/x20=pc/x21=rflags/x22=view）
 // 入口身份来自映射，同样的字节复制到普通内存只是 UDF。
 
 /// x64 的整数与向量架构状态。GPR 顺序为 x86 编码顺序：
@@ -163,6 +164,8 @@ pub struct ExecutionStateView {
     pub segments: u64,
     pub floating_point: u64,
     pub flags: u64,
+    /// 0 表示禁用；非零指向 4 字节对齐的客体 `u32` 协作打断门铃，入场前 Acquire 读非零即返 `Retry`。
+    pub doorbell: u64,
 }
 
 /// enter 返回的原因。SYSCALL 的 RIP 指向下一条指令（RCX/R11 已按 SYSCALL 更新），
@@ -189,6 +192,8 @@ pub enum ExecutionExit {
     /// x86 写入段寄存器（`MOV Sreg, r/m16` 或 `POP Sreg`）：`detail` 低 8 位为段索引
     /// （`EXECUTION_SEG_*`），bits `16..31` 为新 16 位选择子；`pc` 已指向下一条指令。
     SegmentLoad = 9,
+    /// x64 控制流转移至 `ExecutionConfig.native_code_bitmap` 置位页；`detail` 为目标 A64 PC。
+    NativeTarget = 10,
 }
 
 /// 按 AAPCS64 由 x0/x1 返回。
@@ -234,6 +239,7 @@ pub struct ExecutionBridgeCache {
 pub const EXECUTION_BRIDGE_CACHE_ALIGN: usize = 16384;
 pub const EXECUTION_BRIDGE_SLOTS: usize = 4096;
 pub const EXECUTION_BRIDGE_PROBES: usize = 8;
+pub const EXECUTION_NATIVE_CODE_BITMAP_ALIGN: usize = 4096;
 
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +288,7 @@ pub enum ConfigError {
         nan_mode: u16,
         round_mode: u16,
         bridge_cache: u64,
+        native_code_bitmap: u64,
     },
     SyscallOutOfRange {
         index: usize,
@@ -297,9 +304,10 @@ impl core::fmt::Display for ConfigError {
                 nan_mode,
                 round_mode,
                 bridge_cache,
+                native_code_bitmap,
             } => write!(
                 f,
-                "invalid execution config header: isa={isa} nan_mode={nan_mode} round_mode={round_mode} bridge_cache={bridge_cache:#x}"
+                "invalid execution config header: isa={isa} nan_mode={nan_mode} round_mode={round_mode} bridge_cache={bridge_cache:#x} native_code_bitmap={native_code_bitmap:#x}"
             ),
             Self::SyscallOutOfRange { index, entry } => write!(
                 f,
@@ -320,6 +328,7 @@ pub const EXECUTION_SYSCALL_MAX: u16 = 1024;
 /// `SHIM_PREPARE_EXECUTION` 的输入，映像建立后不变。
 /// nan_mode：0 精确、1 原生；round_mode：0 精确、1 原生、2 仅整数转浮点用原生规则。
 /// bridge_cache 可为 0；非零时指向在地址空间存续期间有效的 ExecutionBridgeCache。
+/// native_code_bitmap 可为 0；非零时按页对齐，每 4 KiB 客体页占 1 bit（置位表示原生 A64 代码页）。
 /// syscall_map 按 x64 系统调用号索引，0 表示交给调用方，非零值为目标 A64 系统调用号加一。
 #[repr(C)]
 #[derive(
@@ -338,6 +347,7 @@ pub struct ExecutionConfig {
     pub nan_mode: u16,
     pub round_mode: u16,
     pub bridge_cache: u64,
+    pub native_code_bitmap: u64,
     pub syscall_map: [u16; EXECUTION_SYSCALL_SLOTS],
 }
 
@@ -348,6 +358,7 @@ impl Default for ExecutionConfig {
             nan_mode: 0,
             round_mode: 0,
             bridge_cache: 0,
+            native_code_bitmap: 0,
             syscall_map: [EXECUTION_SYSCALL_NONE; EXECUTION_SYSCALL_SLOTS],
         }
     }
@@ -388,6 +399,15 @@ impl ExecutionConfig {
                 .bridge_cache
                 .checked_add(core::mem::size_of::<ExecutionBridgeCache>() as u64)
                 .is_none();
+        let bitmap_invalid = self.native_code_bitmap != 0
+            && (!self
+                .native_code_bitmap
+                .is_multiple_of(EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64)
+                || (self.isa & EXECUTION_ISA_X64) == 0
+                || self
+                    .native_code_bitmap
+                    .checked_add(EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64)
+                    .is_none());
         if self.isa == 0
             || (self.isa & !EXECUTION_ISA_MASK) != 0
             || self.nan_mode().is_err()
@@ -396,12 +416,14 @@ impl ExecutionConfig {
                 .bridge_cache
                 .is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN as u64)
             || bridge_overflow
+            || bitmap_invalid
         {
             return Err(ConfigError::InvalidHeader {
                 isa: self.isa,
                 nan_mode: self.nan_mode,
                 round_mode: self.round_mode,
                 bridge_cache: self.bridge_cache,
+                native_code_bitmap: self.native_code_bitmap,
             });
         }
         if let Some((index, &entry)) = self
@@ -430,6 +452,7 @@ pub const EXECUTION_SYSCALL_RESTART: usize = 8;
 pub const EXECUTION_SYSCALL_RESUME: usize = 12;
 pub const EXECUTION_CALL: usize = 16;
 pub const EXECUTION_CALLBACK_RETURN: usize = 20;
+pub const EXECUTION_ENTER_PACKED: usize = 24;
 pub const EXECUTION_CONFIG: usize = 2048;
 
 /// Linux `_IOW('S', 0, ExecutionConfig)`；成功时返回一个 O_CLOEXEC 的映像 FD。
@@ -440,9 +463,9 @@ pub const SHIM_PREPARE_EXECUTION: u32 =
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);
 const _: () = assert!(core::mem::size_of::<ExecutionSegments>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
-const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
+const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 40);
 const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 32);
-const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 1040);
+const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 1048);
 const _: () = assert!(
     core::mem::size_of::<ExecutionBridgeCache>().is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN)
 );
@@ -507,5 +530,36 @@ mod tests {
                 "invalid isa={invalid:#x} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn validate_checks_native_code_bitmap_alignment_isa_and_overflow() {
+        let mut config = ExecutionConfig {
+            isa: EXECUTION_ISA_X64,
+            native_code_bitmap: EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64,
+            ..ExecutionConfig::default()
+        };
+        assert_eq!(config.validate(), Ok(()));
+
+        for misaligned in [1, 8, 2048, (EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64) + 1] {
+            config.native_code_bitmap = misaligned;
+            assert!(matches!(
+                config.validate(),
+                Err(ConfigError::InvalidHeader { native_code_bitmap, .. }) if native_code_bitmap == misaligned
+            ));
+        }
+
+        config.native_code_bitmap = u64::MAX - (EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64) + 1;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidHeader { .. })
+        ));
+
+        config.isa = EXECUTION_ISA_X86;
+        config.native_code_bitmap = EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidHeader { isa, .. }) if isa == EXECUTION_ISA_X86
+        ));
     }
 }

@@ -164,6 +164,7 @@ impl Compiler {
                         ExitKind::ExecutionEnter
                             | ExitKind::ExecutionReturn
                             | ExitKind::ExecutionCall
+                            | ExitKind::ExecutionEnterPacked
                     )
             )
         {
@@ -232,6 +233,11 @@ impl Compiler {
                 self.guest_constant(16, pc);
                 self.store64(16, Frame::PC);
                 Frame::INTERWORK_CALLBACK_CALL
+            }
+            (Isa::A64, ExitKind::ExecutionEnterPacked, Value::GuestPc(pc)) => {
+                self.guest_constant(16, pc);
+                self.store64(16, Frame::PC);
+                Frame::INTERWORK_ENTER_PACKED
             }
             (Isa::X64, ExitKind::ExecutionCallbackReturn, Value::GuestPc(pc)) => {
                 self.guest_constant(16, pc);
@@ -338,6 +344,7 @@ impl Compiler {
                     | ExitKind::ExecutionSyscallResume
                     | ExitKind::ExecutionCall
                     | ExitKind::ExecutionCallbackReturn
+                    | ExitKind::ExecutionEnterPacked
             ) {
                 instruction_pc
             } else {

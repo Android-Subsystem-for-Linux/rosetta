@@ -48,6 +48,10 @@ fn emit_shim_go(output: &Path) -> Result<()> {
             offset_of!(ExecutionConfig, bridge_cache) as u64,
         ),
         (
+            "ConfigNativeCodeBitmap",
+            offset_of!(ExecutionConfig, native_code_bitmap) as u64,
+        ),
+        (
             "ConfigSyscallMap",
             offset_of!(ExecutionConfig, syscall_map) as u64,
         ),
@@ -55,6 +59,10 @@ fn emit_shim_go(output: &Path) -> Result<()> {
         ("SyscallMax", EXECUTION_SYSCALL_MAX as u64),
         ("BridgeCacheSize", size_of::<ExecutionBridgeCache>() as u64),
         ("BridgeCacheAlign", EXECUTION_BRIDGE_CACHE_ALIGN as u64),
+        (
+            "NativeCodeBitmapAlign",
+            EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64,
+        ),
         ("ISAX64", EXECUTION_ISA_X64 as u64),
         ("ISAX86", EXECUTION_ISA_X86 as u64),
         ("ISAMask", EXECUTION_ISA_MASK as u64),

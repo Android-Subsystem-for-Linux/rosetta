@@ -15,6 +15,7 @@ shim_interwork_enter_guarded:
 add x16, x27, x0
 ldp x1, x2, [x16, #0]
 ldp x3, x4, [x16, #16]
+ldr x13, [x16, #32]
 // 拒绝未知 view.flags 位，并对称校验目标 ISA（X64/X86）是否获当前地址空间授权。
 bic x16, x4, #{view_flags_mask}
 cbnz x16, shim_interwork_enter_slow
@@ -22,6 +23,15 @@ ldr w16, [x28, #{allowed_isa}]
 ubfx x17, x4, #{view_mode_x86_bit}, #1
 lsr w16, w16, w17
 tbz w16, #0, shim_interwork_enter_slow
+// 协作打断门铃（Acquire）：非零时零副作用返回 Retry。
+cbz x13, .Lenter_doorbell_ok
+tst x13, #3
+b.ne shim_interwork_enter_slow
+shim_interwork_bounds x13, 4, x14, shim_interwork_enter_slow
+add x16, x27, x13
+ldar w17, [x16]
+cbnz w17, .Lenter_doorbell_retry
+.Lenter_doorbell_ok:
 shim_interwork_bounds x1, {registers_size}, x14, shim_interwork_enter_slow
 shim_interwork_bounds x2, {segments_size}, x14, shim_interwork_enter_slow
 shim_interwork_bounds x3, {floating_size}, x14, shim_interwork_enter_slow
@@ -54,10 +64,7 @@ cbz x12, 2f
 add x5, x28, #{call}
 add x6, x27, x11
 add x7, x6, #{record_call}
-.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272
-ldp x8, x9, [x5, #\offset]
-stp x8, x9, [x7, #\offset]
-.endr
+shim_interwork_copy_call x5, x7, x8, x9
 add x7, x6, #{record_floating}
 ldr x8, [x28, #{x87_status}]
 ldr w9, [x28, #{x87_selectors}]
@@ -78,6 +85,7 @@ stp x8, x9, [x7, #\offset]
 add x16, x28, #{call}
 stp x1, x2, [x16, #0]
 stp x3, x4, [x16, #16]
+str x13, [x16, #32]
 sub x5, sp, x27
 stp x30, x5, [x16, #{call_resume_pc}]
 ldr x5, [x28, #{flags}]
@@ -109,7 +117,7 @@ stp d14, d15, [x16, #{call_callee_d}+48]
 ldr x5, [x28, #{execution_binding}]
 ldr x6, [x28, #{execution_binding}+8]
 stp x5, x6, [x16, #{call_return_address}]
-str xzr, [x16, #{call_stack_record}]
+stp xzr, xzr, [x16, #{call_stack_record}]
 
 // 载入 x86/x64 完整架构现场：sp 切宿主栈、32 B segments、160 B floating、656 B registers。
 ldr x16, [x28, #{host_sp}]
@@ -249,6 +257,12 @@ mov x16, #2
 str x16, [x28, #{isa}]
 shim_interwork_cached x26, x29, x24, {lookup}+16, {tables}+16, {x86_leaf_shift}, {x86_leaf_bits}, shim_interwork_enter_abort
 b shim_interwork_enter_window
+.Lenter_doorbell_retry:
+msr nzcv, x15
+mov x0, #0
+mov x1, #0
+shim_interwork_cached x30, x14, x15, {lookup}, {tables}, {a64_leaf_shift}, {a64_leaf_bits}, shim_interwork_leave_abort
+b shim_interwork_leave_window
 .global shim_interwork_enter_slow
 .hidden shim_interwork_enter_slow
 shim_interwork_enter_slow:
@@ -290,77 +304,12 @@ shim_interwork_leave_breakpoint:
 mov x30, #{exit_breakpoint}
 
 .Linterwork_leave_common:
-// x23 = next_pc，x24 = encoded ExitKind，x30 = ExecutionExit（1=Syscall / 2=Breakpoint）。
+// x23 = next_pc，x24 = encoded ExitKind，x30 = ExecutionExit（1=Syscall / 2=Breakpoint / 10=NativeTarget）。
 ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_interwork_leave_slow
 ldr x16, [x28, #{call}]
 cbz x16, shim_interwork_leave_slow
-// 内联物化 8/16/32/64 位 ADD/SUB/AND/OR/XOR 与 INC/DEC 延迟标志至 x25；
-// 提交前绝不改写 x0..x15、x19..x22、q0..q15 或 Frame.flags。
-ldr x25, [x28, #{flags}]
-cbz x22, .Lleave_flags_ready
-lsr x16, x22, #7
-cbnz x16, shim_interwork_leave_slow
-and w16, w22, #7
-cbz w16, shim_interwork_leave_slow
-cmp w16, #5
-b.hi shim_interwork_leave_slow
-tst w22, #0x20
-b.eq 1f
-cmp w16, #2
-b.hi shim_interwork_leave_slow
-b 2f
-1:
-tbnz w22, #6, shim_interwork_leave_slow
-2:
-ubfx w17, w22, #3, #2
-mov w29, #8
-lsl w29, w29, w17
-mov w17, #64
-sub w29, w17, w29
-mov w17, #0x8d5
-bic x25, x25, x17
-eor w17, w21, w21, lsr #4
-and w17, w17, #0xf
-mov w26, #0x9669
-lsr w17, w26, w17
-and w17, w17, #1
-orr x25, x25, x17, lsl #2
-cmp w16, #2
-b.hi .Lleave_flags_logic
-lsl x17, x19, x29
-lsl x26, x20, x29
-b.eq .Lleave_flags_sub
-adds x17, x17, x26
-cset w26, hs
-b .Lleave_flags_arith
-.Lleave_flags_sub:
-subs x17, x17, x26
-cset w26, lo
-.Lleave_flags_arith:
-cset w17, mi
-orr x25, x25, x17, lsl #7
-cset w17, eq
-orr x25, x25, x17, lsl #6
-cset w17, vs
-orr x25, x25, x17, lsl #11
-tst w22, #0x20
-ubfx w17, w22, #6, #1
-csel w26, w17, w26, ne
-orr x25, x25, x26
-eor w17, w19, w20
-eor w17, w17, w21
-and w17, w17, #0x10
-orr x25, x25, x17
-b .Lleave_flags_ready
-.Lleave_flags_logic:
-lsl x17, x21, x29
-cmp x17, #0
-cset w17, mi
-orr x25, x25, x17, lsl #7
-cset w17, eq
-orr x25, x25, x17, lsl #6
-.Lleave_flags_ready:
+shim_interwork_materialize_flags x25, shim_interwork_leave_slow
 .global shim_interwork_leave_guarded
 .hidden shim_interwork_leave_guarded
 shim_interwork_leave_guarded:
@@ -452,9 +401,13 @@ orr x25, x25, #{dirty_x87_mask}
 .hidden shim_interwork_leave_guarded_end
 shim_interwork_leave_guarded_end:
 str w25, [x28, #{x64_dirty}]
-// 提交 A64：按 AAPCS64 返回 (x0=ExecutionExit, x1=0)，清 Frame.execution.state.registers。
+// packed 冷退（Syscall/Breakpoint）：公开状态已全量落盘，按 packed 约定经共享尾返回。
+ldr x14, [x28, #{call_packed}]
+cbnz x14, .Linterwork_leave_packed_commit
+// 提交 A64：按 AAPCS64 返回 (x0=ExecutionExit, x1=detail)，清 Frame.execution.state.registers。
 mov x0, x30
-mov x1, #0
+cmp x30, #{exit_native_target}
+csel x1, x23, xzr, eq
 // 任意 x64 指令边界均有 FPCR == fpcr_from_mxcsr(Frame.mxcsr)，用纯整数指令代替串行 MRS FPCR。
 ldr w13, [x28, #{mxcsr}]
 shim_interwork_fpcr_from_mxcsr w13
@@ -514,6 +467,15 @@ str x30, [x28, #{pc}]
 str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
+.Linterwork_leave_packed_commit:
+ldr x16, [x28, #{call}]
+add x16, x27, x16
+ldr x21, [x16, #128]
+mov x19, x30
+cmp x30, #{exit_native_target}
+csel x20, x23, xzr, eq
+mov x22, x14
+b .Lleave_packed_restore
 .global shim_interwork_leave_slow
 .hidden shim_interwork_leave_slow
 shim_interwork_leave_slow:

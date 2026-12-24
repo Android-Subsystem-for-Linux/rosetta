@@ -43,6 +43,8 @@ pub(super) struct State {
     syscall_map: [AtomicU16; asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
     /// 当前地址空间执行映像授权的 ISA 位掩码（`EXECUTION_ISA_X64` | `EXECUTION_ISA_X86`）。
     execution_isa: AtomicU32,
+    /// 当前地址空间执行映像配置的原生代码位图地址；0 表示禁用。
+    native_code_bitmap: AtomicU64,
     /// 与 `Code.x64_features` 共享的只读特性位图，无锁传入 `Frame.x64_features`。
     x64_features: Arc<AtomicU32>,
     instruction_line: u64,
@@ -92,6 +94,7 @@ impl State {
             syscall_map: [const { AtomicU16::new(asl_abi_shim::EXECUTION_SYSCALL_NONE) };
                 asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
             execution_isa: AtomicU32::new(0),
+            native_code_bitmap: AtomicU64::new(0),
             x64_features,
             instruction_line: Self::cache_geometry()?,
             window_base,
@@ -112,11 +115,16 @@ impl State {
         self.execution_isa.store(isa, Ordering::Release);
     }
 
+    pub(super) fn set_native_code_bitmap(&self, bitmap: u64) {
+        self.native_code_bitmap.store(bitmap, Ordering::Release);
+    }
+
     pub(super) fn clear_syscall_map(&self) {
         for slot in &self.syscall_map {
             slot.store(asl_abi_shim::EXECUTION_SYSCALL_NONE, Ordering::Relaxed);
         }
         self.execution_isa.store(0, Ordering::Release);
+        self.native_code_bitmap.store(0, Ordering::Release);
     }
 
     pub(super) fn notify(&self) -> io::Result<()> {

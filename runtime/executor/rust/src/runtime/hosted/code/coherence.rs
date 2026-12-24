@@ -23,6 +23,15 @@ impl Code {
         if space.execution_entry(code.entry(), code.isa()).ok() != Some(code.execution_entry()) {
             return false;
         }
+        if code.isa() == Isa::X64
+            && code.source_segments().any(|(start, bytes)| {
+                space
+                    .range_has_native_code(start, bytes.len() as u64)
+                    .unwrap_or(true)
+            })
+        {
+            return false;
+        }
         if let Some(bridge_pc) = code.bridge_pc()
             && bridge_pc != code.entry()
             // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
@@ -239,9 +248,15 @@ impl Code {
         let fixup = crate::runtime::signal::Registration::source_fixup();
         Self::overlapping(&self.entries, range)
             .filter(|(_, code)| {
-                !code
-                    .source_segments()
-                    .all(|(start, expected)| space.source_bytes_match_with(start, expected, fixup))
+                (code.isa() == Isa::X64
+                    && code.source_segments().any(|(start, bytes)| {
+                        space
+                            .range_has_native_code(start, bytes.len() as u64)
+                            .unwrap_or(true)
+                    }))
+                    || !code.source_segments().all(|(start, expected)| {
+                        space.source_bytes_match_with(start, expected, fixup)
+                    })
                     || Self::deferred_ready_with(space, code.deferred(), fixup)
             })
             .map(|(&key, _)| key)

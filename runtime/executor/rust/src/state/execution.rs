@@ -32,6 +32,8 @@ pub(crate) struct ExecutionCall {
     pub bridge_cache: u64,
     /// bridge 直接调用期间本调用的 A64 栈记录（guest 地址）；没有时为 0。
     pub stack_record: u64,
+    /// `EXECUTION_ENTER_PACKED` 的 `view_addr`（非零）；常规 `Enter`/`Call` 为 0。
+    pub packed: u64,
 }
 
 #[cfg(all(
@@ -86,6 +88,14 @@ impl Frame {
         call.return_address = return_address;
         call.bridge_cache = bridge_cache;
         call.stack_record = 0;
+        call.packed = 0;
+    }
+
+    /// 保存 `EXECUTION_ENTER_PACKED` 调用方现场并记录非零 `view_addr`。
+    pub fn begin_execution_packed(&mut self, state: ExecutionStateView, view_addr: u64) {
+        debug_assert_ne!(view_addr, 0);
+        self.begin_execution(state);
+        self.execution.packed = view_addr;
     }
 
     /// 导入失败时仍处于 A64 enter 内。保留重试参数和 AAPCS64 非易失向量低半部。
@@ -173,9 +183,13 @@ impl Frame {
         self.x87 = floating.values;
     }
 
-    /// 按 AAPCS64 返回调用方：x0/x1 为事件，Q8–Q15 只恢复被调用方保存的低 64 位。
+    /// 返回调用方：常规调用按 AAPCS64 以 x0/x1 返回事件并恢复 callee-saved；
+    /// `EXECUTION_ENTER_PACKED`（`call.packed != 0`）保持 x0..x15、q0..q15 不动，
+    /// 并以 `x19=exit, x20=detail, x21=rflags, x22=view_addr` 返回。
     pub fn resume_execution(&mut self, exit: u64, detail: u64) {
+        let x64_flags = self.flags;
         let call = &self.execution;
+        let packed_view = call.packed;
         self.pc = call.resume.pc;
         self.sp = call.resume.sp;
         self.flags = call.resume.flags;
@@ -183,15 +197,25 @@ impl Frame {
         self.fpcr = call.resume.fpcr;
         self.fpsr = call.resume.fpsr;
         self.gpr[18] = call.platform;
-        self.gpr[19..30].copy_from_slice(&call.callee_gpr);
         self.gpr[30] = call.resume.pc;
-        for (value, saved) in self.q[8..16].iter_mut().zip(call.callee_d) {
-            value[..8].copy_from_slice(&saved.to_le_bytes());
+        if packed_view != 0 {
+            self.gpr[27] = call.callee_gpr[8];
+            self.gpr[28] = call.callee_gpr[9];
+            self.gpr[19] = exit;
+            self.gpr[20] = detail;
+            self.gpr[21] = x64_flags;
+            self.gpr[22] = packed_view;
+        } else {
+            self.gpr[19..30].copy_from_slice(&call.callee_gpr);
+            for (value, saved) in self.q[8..16].iter_mut().zip(call.callee_d) {
+                value[..8].copy_from_slice(&saved.to_le_bytes());
+            }
+            self.gpr[0] = exit;
+            self.gpr[1] = detail;
         }
-        self.gpr[0] = exit;
-        self.gpr[1] = detail;
         self.isa = Self::isa_index(Isa::A64) as u64;
         self.execution.state.registers = 0;
+        self.execution.packed = 0;
         self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
     }
 }
@@ -264,9 +288,9 @@ impl Frame {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 288);
+const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 304);
 #[cfg(all(
     target_arch = "aarch64",
     any(target_os = "android", target_os = "linux")
 ))]
-const _: () = assert!(ExecutionBridgeRecord::SIZE == 544);
+const _: () = assert!(ExecutionBridgeRecord::SIZE == 560);

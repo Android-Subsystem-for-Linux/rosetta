@@ -283,7 +283,7 @@ impl Compiler {
             count * 2 + 16,
         );
         let stop = code.new_dynamic_label();
-        let native = chainable.then(|| control::NativeLabels::new(&mut code));
+        let native = chainable.then(|| control::NativeLabels::new(&mut code, source.isa()));
         let labels: Labels = targets
             .iter()
             .map(|&pc| (pc, code.new_dynamic_label()))
@@ -354,7 +354,9 @@ impl Compiler {
         if let Some(binding) = source.execution_entry()
             && matches!(
                 binding.entry,
-                crate::execution::ExecutionEntry::Enter | crate::execution::ExecutionEntry::Call
+                crate::execution::ExecutionEntry::Enter
+                    | crate::execution::ExecutionEntry::Call
+                    | crate::execution::ExecutionEntry::EnterPacked
             )
         {
             // 进入时并入 Frame.execution，见 Frame::begin_execution。
