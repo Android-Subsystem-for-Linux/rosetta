@@ -100,6 +100,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | `dev.asl.tpm.name` | `1–64` 字符名 | 配合 `dev.asl.tpm=true` 绑定具名持久化 vTPM 槽位，跨 `docker rm` 保留身份 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md#oci-注解与开关) |
 | `dev.asl.inference` | `true` / `false` | 挂载 `/mnt/asl/run/inference/grpc.sock`（KServe v2 / Triton gRPC）、独立模型仓 `/mnt/inference/models` 与只读上下文指南 `/mnt/asl/opt/inference/README.md`（需已安装 `split_inference`），容器 `/dev/shm` 保持原生 `tmpfs` 并支持零拷贝张量共享 | [宿主加速推理](../subsystems/inference/overview.md) |
 | `dev.asl.fonts` | `true` / `false` | 只读挂载 Android 系统/动态更新字体（`/mnt/asl/opt/fonts/system`）与宿主注册的字体镜像（`/mnt/asl/opt/fonts/host/<id>`），生成 `/mnt/asl/opt/fonts/fonts.conf` 并注入 `FONTCONFIG_FILE`（开启 `dev.asl.display=true` 时默认联动启用；允许共享网络子容器独立开启） | [系统与宿主字体只读共享](../subsystems/kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |
+| `dev.asl.ca-certs` | `true` / `false` | 只读投影宿主机 Android 系统与用户 CA 根证书束至 `/mnt/asl/run/ssl/ca-certificates.crt`（含运行期原子热更新）并注入 `SSL_CERT_FILE`（缺省关闭；允许共享网络子容器独立开启，支持 checkpoint/restore） | [系统与用户 CA 根证书只读同步](../subsystems/kernel/assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
 | `dev.asl.allow-suid` | `true` / `false` | 允许容器内非 root 会话使用 setuid/setgid 位（如桌面容器内免密 `sudo`） | [原生桌面](../subsystems/display/desktop.md#桌面启动脚本) |
 
 > 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth`、`tpm` 或 `inference`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。

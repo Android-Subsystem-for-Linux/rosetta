@@ -26,20 +26,35 @@ func (r *Runtime) hostGraphicsCaps() virtgpu.HostCaps {
 	return r.devices.graphicsCaps
 }
 
-// applyContainerEnv injects runtime-managed graphics/VA-API and fontconfig
-// environment variables on container init and exec without overwriting values
-// already provided by the caller.
-func (r *Runtime) applyContainerEnv(fontsOn bool, env []string) ([]string, error) {
+// applyContainerEnv injects runtime-managed graphics/VA-API, fontconfig, and
+// host CA certificate environment variables on container init and exec without
+// overwriting values already provided by the caller.
+func (r *Runtime) applyContainerEnv(fontsOn, caCertsOn bool, env []string) ([]string, error) {
 	out, err := r.applyGraphicsEnv(env)
 	if err != nil {
 		return nil, err
 	}
-	if !fontsOn || hasEnvVar(out, "FONTCONFIG_FILE") {
+	needFonts := fontsOn && !hasEnvVar(out, "FONTCONFIG_FILE")
+	needCACerts := caCertsOn && !hasEnvVar(out, "SSL_CERT_FILE")
+	if !needFonts && !needCACerts {
 		return out, nil
 	}
-	copied := make([]string, len(out), len(out)+1)
+	extra := 0
+	if needFonts {
+		extra++
+	}
+	if needCACerts {
+		extra++
+	}
+	copied := make([]string, len(out), len(out)+extra)
 	copy(copied, out)
-	return append(copied, guestFontconfigFileEnv), nil
+	if needFonts {
+		copied = append(copied, guestFontconfigFileEnv)
+	}
+	if needCACerts {
+		copied = append(copied, guestSSLCertFileEnv)
+	}
+	return copied, nil
 }
 
 // applyGraphicsEnv injects VK_DRIVER_FILES, the opt-in Zink LD_LIBRARY_PATH

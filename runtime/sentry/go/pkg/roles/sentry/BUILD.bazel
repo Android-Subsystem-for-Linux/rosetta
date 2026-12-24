@@ -6,6 +6,7 @@ go_library(
         "archive_android_arm64.go",
         "boot_android_arm64.go",
         "capabilities_android_arm64.go",
+        "certs_android_arm64.go",
         "connect_android_arm64.go",
         "exec_android_arm64.go",
         "log_android_arm64.go",

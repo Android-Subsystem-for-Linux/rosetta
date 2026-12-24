@@ -1,6 +1,8 @@
 package com.github.asl.sys.engine
 
 import android.os.IBinder
+import android.util.Log
+import com.github.asl.foundation.os.AndroidCaCertStore
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmptyArgument
 import com.github.asl.parcel.process.RoleKey
@@ -13,8 +15,10 @@ import com.github.asl.sys.engine.gobind.engine.Daemon
 import com.github.asl.sys.engine.gobind.engine.start
 import com.google.auto.service.AutoService
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -69,12 +73,23 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         containers.attachHost(host)
         lifecycleMutex.withLock {
             if (daemonReady.isCompleted) return
+            val caCertsPem = withContext(Dispatchers.IO) {
+                try {
+                    AndroidCaCertStore().loadPemBundle()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Throwable) {
+                    Log.w(TAG, "加载 AndroidCAStore 失败，dockerd 将回退至 Go 默认证书扫描", error)
+                    ByteArray(0)
+                }
+            }
             val daemon = try {
                 start(
                     File(applicationContext.dataDir, "engine").path,
                     applicationContext.dataDir.path,
                     "${applicationContext.packageName}.docker",
                     PLATFORMS,
+                    caCertsPem,
                     containers,
                 )
             } catch (error: Throwable) {
@@ -108,6 +123,7 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
     }
 
     private companion object {
+        const val TAG = "AslEngine"
         val SENTRY_ROLE_KEY = RoleKey("sentry")
 
         /** Sentries run arm64 programs directly and x86_64 programs through xta64. */

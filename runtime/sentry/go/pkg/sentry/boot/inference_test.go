@@ -230,7 +230,9 @@ func TestInferenceShmExportBidirectionalSealAndZeroFDLeak(t *testing.T) {
 		}
 	}
 	afterFDs := countOpenFDs(t)
-	if afterFDs != baselineFDs {
+	// Async MemoryFile.Destroy releasers from earlier tests may finish closing
+	// memfds during the loop, so only net FD growth indicates a leak.
+	if afterFDs > baselineFDs {
 		t.Fatalf("FD leak across 500 Lookup/Deliver rounds: before=%d after=%d", baselineFDs, afterFDs)
 	}
 }

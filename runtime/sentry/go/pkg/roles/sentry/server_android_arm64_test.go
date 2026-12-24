@@ -144,3 +144,39 @@ func TestDetachedStdioReadsEOFAndDiscardsOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateCACertsValidationAndPreStartCache(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	pemA := []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+	pemB := []byte("-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n")
+
+	service := &Sentry{}
+	if err := service.UpdateCACerts(canceled, pemA); err == nil {
+		t.Fatal("已取消的 UpdateCACerts 意外成功")
+	}
+	if err := service.UpdateCACerts(context.Background(), nil); err == nil {
+		t.Fatal("空 PEM 的 UpdateCACerts 意外成功")
+	}
+	if err := service.UpdateCACerts(context.Background(), []byte("not-pem")); err == nil {
+		t.Fatal("非法 PEM 的 UpdateCACerts 意外成功")
+	}
+	if err := service.UpdateCACerts(context.Background(), pemA); err != nil {
+		t.Fatalf("首次 UpdateCACerts: %v", err)
+	}
+	if service.caCertsGen != 1 || string(service.caCertsPEM) != string(pemA) {
+		t.Fatalf("caCerts state = (gen=%d, pem=%q)", service.caCertsGen, service.caCertsPEM)
+	}
+	if err := service.UpdateCACerts(context.Background(), pemA); err != nil {
+		t.Fatalf("同内容 UpdateCACerts: %v", err)
+	}
+	if service.caCertsGen != 1 {
+		t.Fatalf("同内容更新不应递增代次: gen=%d", service.caCertsGen)
+	}
+	if err := service.UpdateCACerts(context.Background(), pemB); err != nil {
+		t.Fatalf("更新 UpdateCACerts: %v", err)
+	}
+	if service.caCertsGen != 2 || string(service.caCertsPEM) != string(pemB) {
+		t.Fatalf("caCerts state after update = (gen=%d, pem=%q)", service.caCertsGen, service.caCertsPEM)
+	}
+}

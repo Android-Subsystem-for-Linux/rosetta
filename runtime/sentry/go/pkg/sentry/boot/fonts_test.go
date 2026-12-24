@@ -212,7 +212,7 @@ func TestSharedFontsMountConfigEnvAndIsolation(t *testing.T) {
 	}
 
 	// Root without fonts must not receive FONTCONFIG_FILE.
-	rootEnv, err := r.applyContainerEnv(r.fontsEnabled, []string{"PATH=/bin"})
+	rootEnv, err := r.applyContainerEnv(r.fontsEnabled, r.caCertsEnabled, []string{"PATH=/bin"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,14 +262,14 @@ func TestSharedFontsMountConfigEnvAndIsolation(t *testing.T) {
 	if !sub1.fontsEnabled {
 		t.Fatal("sub-fonts-1 fontsEnabled = false, want true")
 	}
-	subEnv, err := r.applyContainerEnv(sub1.fontsEnabled, []string{"PATH=/bin"})
+	subEnv, err := r.applyContainerEnv(sub1.fontsEnabled, sub1.caCertsEnabled, []string{"PATH=/bin"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := envValue(subEnv, "FONTCONFIG_FILE"); got != mountspec.FontsConfigPath {
 		t.Fatalf("FONTCONFIG_FILE = %q, want %q", got, mountspec.FontsConfigPath)
 	}
-	overrideEnv, err := r.applyContainerEnv(sub1.fontsEnabled, []string{"FONTCONFIG_FILE=/custom/fonts.conf"})
+	overrideEnv, err := r.applyContainerEnv(sub1.fontsEnabled, sub1.caCertsEnabled, []string{"FONTCONFIG_FILE=/custom/fonts.conf"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +387,7 @@ func TestFontsConfOmitsUnmountedDirsAndRejectsCheckpointRestore(t *testing.T) {
 		metadataContainer:      "ckpt-fonts",
 		metadataMounts:         fp,
 		metadataResourceImages: `["core.erofs"]`,
+		metadataCACerts:        "false",
 	}}
 	if _, err := Restore(bootProbePlatform{}, spec, memFile, testCoreResources(t), t.TempDir(), sources, img, bootProbeStdio(t)); err == nil {
 		t.Fatal("Restore unexpectedly succeeded for dev.asl.fonts=true container")

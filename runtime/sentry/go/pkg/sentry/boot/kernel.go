@@ -70,6 +70,9 @@ type RuntimeOptions struct {
 	// HostSystemFonts overrides NDK system font discovery when HostSystemFontsSet is true.
 	HostSystemFonts    []hostfonts.FontEntry
 	HostSystemFontsSet bool
+	// CACertsPEM carries the synthesized host PEM CA root bundle projected
+	// read-only at /mnt/asl/run/ssl/ca-certificates.crt when dev.asl.ca-certs=true.
+	CACertsPEM []byte
 }
 
 var initGlobal struct {
@@ -145,6 +148,7 @@ type Runtime struct {
 	fontsSystemChecked bool       // protected by mu
 	fontsMount         *vfs.Mount // protected by mu
 	fontsEverMounted   bool       // protected by mu
+	caCertsPEM         []byte     // protected by mu
 	decorfs            *decorfs.FilesystemType
 	gateway            *gateway.Gateway
 	localDNS           *gateway.LocalDNS
@@ -215,6 +219,7 @@ type kernelOptions struct {
 	allowSUID        bool
 	multiContainer   bool
 	fontsEnabled     bool
+	caCertsEnabled   bool
 	virtgpuSocket    string
 	codecSocket      string
 	cameraSocket     string
@@ -296,6 +301,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	if opts.fontsEnabled, err = fontsEnabled(spec); err != nil {
 		return opts, err
 	}
+	if opts.caCertsEnabled, err = caCertsEnabled(spec); err != nil {
+		return opts, err
+	}
 	return opts, nil
 }
 
@@ -329,6 +337,10 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		return nil, err
 	}
 	hostFontImages, err := validateHostFontImages(runtimeOpts.HostFontImages)
+	if err != nil {
+		return nil, err
+	}
+	caCertsPEM, err := cloneValidatedCACertsPEM(opts.caCertsEnabled, runtimeOpts.CACertsPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +436,8 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		containerState: containerState{
 			Spec: spec, TaskCreds: taskCreds,
 			pidNS: pidNS, utsNS: utsNS, ipcNS: ipcNS,
-			fontsEnabled: opts.fontsEnabled,
+			fontsEnabled:   opts.fontsEnabled,
+			caCertsEnabled: opts.caCertsEnabled,
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
@@ -434,6 +447,7 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 		hostFontImages:     hostFontImages,
 		hostSystemFonts:    slices.Clone(runtimeOpts.HostSystemFonts),
 		hostSystemFontsSet: runtimeOpts.HostSystemFontsSet,
+		caCertsPEM:         caCertsPEM,
 		decorfs:            decorfsType,
 		sources:            sources,
 		gateway:            opts.network.gateway,

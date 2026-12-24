@@ -2,9 +2,9 @@
 
 [文档目录](../../README.md) · [总体架构](../../architecture/overview.md) · [decorfs](../decorfs/overview.md) · [映射文件](../ipc/executor-channel.md#映射文件协议与闲置缓存) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`framework/container/go/mountspec/` · `framework/container/kotlin/` · `runtime/sentry/go/assets/` · `runtime/sentry/go/pkg/sentry/fsimpl/hostfonts/` · `runtime/sentry/kotlin/` · `framework/foundation/` · `guest/` · `app/fonts/` · `tools/erofs-packer/`
+> 对应代码：`framework/container/go/mountspec/` · `framework/container/kotlin/` · `runtime/sentry/go/assets/` · `runtime/sentry/go/pkg/sentry/boot/` · `runtime/sentry/go/pkg/sentry/fsimpl/hostfonts/` · `runtime/sentry/kotlin/` · `framework/foundation/` · `guest/` · `app/fonts/` · `tools/erofs-packer/`
 
-**容器内看见的文件系统由调用方提供的 rootfs、随 APK/Split 打包的只读运行期 EROFS 镜像（`assets/core.erofs`、`assets/fonts.erofs` 与 `assets/features/{display,codec,audio,inference}.erofs` → `/mnt/asl/`）以及可选只读系统字体投影（`fsimpl/hostfonts` → `/mnt/asl/opt/fonts/system`）组成：运行时不为普通程序内置安装逻辑，全部只读镜像均由 Bazel 在构建期按职责打包为确定性无压缩 16 KiB 块 EROFS（`ZIP_STORED` 直存 APK/Split，零二次解压），运行期由 `SentryRole` 进程内直接经 `ProxyAssetFds.Pool` 与 `ProxyAssetFds.openAssetSliceFd`（AppFuse `Os.pread` 优先 + 跨进程安全缓存副本回退）交付偏移 0 共享 FD（不依赖 `:boss` 进程存活），并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架；宿主 Android 侧亦可经通用 `ErofsArchive` 直接消费同源 `assets/fonts.erofs`。**
+**容器内看见的文件系统由调用方提供的 rootfs、随 APK/Split 打包的只读运行期 EROFS 镜像（`assets/core.erofs`、`assets/fonts.erofs` 与 `assets/features/{display,codec,audio,inference}.erofs` → `/mnt/asl/`）、可选只读系统字体投影（`fsimpl/hostfonts` → `/mnt/asl/opt/fonts/system`）以及可选只读 CA 根证书投影（`tmpfs` → `/mnt/asl/run/ssl/ca-certificates.crt`）组成：运行时不为普通程序内置安装逻辑，全部只读镜像均由 Bazel 在构建期按职责打包为确定性无压缩 16 KiB 块 EROFS（`ZIP_STORED` 直存 APK/Split，零二次解压），运行期由 `SentryRole` 进程内直接经 `ProxyAssetFds.Pool` 与 `ProxyAssetFds.openAssetSliceFd`（AppFuse `Os.pread` 优先 + 跨进程安全缓存副本回退）交付偏移 0 共享 FD（不依赖 `:boss` 进程存活），并由未修改上游 gVisor `fsimpl/erofs` 按容器能力懒挂入 `/mnt/asl/` `0555` 只读骨架；宿主 Android 侧亦可经通用 `ErofsArchive` 直接消费同源 `assets/fonts.erofs`。**
 
 1. **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；Sentry 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
 2. **随 APK/Split 打包的只读运行期 EROFS 镜像（`assets/core.erofs`、`assets/fonts.erofs` 与 `assets/features/{display,codec,audio,inference}.erofs` → `/mnt/asl/`）**：核心镜像提供客体初始化程序、私有 glibc 与 `xta64` 兼容层；四张独立特征镜像分别承载图形与桌面载荷、VA-API 硬编解码驱动、音频客户端配置模板及推理服务客体上下文指南；随包字体镜像 `assets/fonts.erofs` 同时服务宿主 Compose/WebView 与开启字体共享的容器。另有平级的 APK 资产（`assets/host/devtools`、`assets/ui-image.{tar,json}`、`assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js` 与 `assets/licenses/`）供宿主机工具与 App UI 使用，不进入容器 `/mnt/asl/`。
@@ -67,6 +67,7 @@ flowchart TB
     EROFS -->|"按当前容器/子容器能力懒挂"| OptFeat["/mnt/asl/opt/{graphics,codec,audio,inference}"]
     EROFS -->|"HostFontImage SPI 懒挂"| OptFonts
     EROFS -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
+    CAStore["Android KeyStore('AndroidCAStore')<br/>AndroidCaCertStore + ACTION_TRUST_STORE_CHANGED"] -->|"按 dev.asl.ca-certs=true 挂只读 tmpfs · 原子热更新"| RunSSL["容器 /mnt/asl/run/ssl/ca-certificates.crt (0444)"]
     Host["宿主 Audio / Display / Inference<br/>socket + 可写 tmpfs"] -->|"spec.Mounts 装配后 SetMountReadOnly 封口"| Run["容器 /mnt/asl/run/{pulse,display,inference,xdg}"]
 ```
 
@@ -85,7 +86,7 @@ flowchart TB
 
 ### `Resources` 接口、AppFuse 切片代理单 FD 交付与回退
 
-容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName(name)`、`Fonts*` 与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `framework/container/go/mountspec`（供 `runtime/engine/go` 与 `runtime/sentry/go` 共用）；`runtime/sentry/go/assets`（同样零 `guest/` 依赖、零 `embedsrcs`）负责多 EROFS `Resources`/`ResourceManager`（无条件委托 `proxy.AssetFiles`）与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImageFD(name string) (int, error)`，按逻辑镜像名向 Sentry 交付偏移从 0 开始、可读且可共享映射的未压缩 EROFS 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
+容器 `/mnt/asl` 挂载路径常量、`CoreImageName`、`FeatureImageName(name)`、`Fonts*`、`SSLRunMount`/`CACertsFilePath` 与 `SourcePath` 独立定义于零依赖、零 `embedsrcs` 的 `framework/container/go/mountspec`（供 `runtime/engine/go` 与 `runtime/sentry/go` 共用）；`runtime/sentry/go/assets`（同样零 `guest/` 依赖、零 `embedsrcs`）负责多 EROFS `Resources`/`ResourceManager`（无条件委托 `proxy.AssetFiles`）与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImageFD(name string) (int, error)`，按逻辑镜像名向 Sentry 交付偏移从 0 开始、可读且可共享映射的未压缩 EROFS 文件描述符（调用方接管所有权，随后由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`）：
 
 ```mermaid
 sequenceDiagram
@@ -128,6 +129,18 @@ sequenceDiagram
 - **Android 系统与动态更新字体（`/mnt/asl/opt/fonts/system`）**：Sentry 在 Android 侧直接经 NDK `<android/system_fonts.h>`（`ASystemFontIterator`，API 29+，链接 `-landroid`）枚举可读常规字体文件（同时覆盖 `/system/fonts` 与 Android 12+ `/data/fonts/files` 动态更新字体，不扫描不可遍历的 `0771` 父目录），按 `(dev, ino)` 去重、优先让 `/data/fonts/files/` 保留无后缀规范基名，并对同名不同文件附带确定性短 SHA-256 后缀。文件系统由薄只读 `runtime/sentry/go/pkg/sentry/fsimpl/hostfonts`（基于 `kernfs`，标注 `+stateify savable`）承载，进程内单挂载复用、**零常驻宿主 FD**（打开时按需 `open(O_RDONLY)`，映射经 `vfs.GenericConfigureMMap` + `fsutil.MmapFileRefs` 零拷贝直通宿主页缓存，所有 FD 与 VMA 释放后立即关闭宿主 FD）。
 - **宿主随包字体（`/mnt/asl/opt/fonts/host/<id>`）**：框架不硬编码任何 App 字体资产，而是由 `//framework/container/kotlin:driver`（包 `com.github.asl.container`）定义 `HostFontImage` SPI（`id` + `imageName`）；`SentryRole` 经 `HostFontImageRegistry`（`SplitServiceCache`）发现全部提供者并透传给 `Sentry.Boot`，由 Sentry 复用 `ensureErofsMountLocked` 按需懒挂。Rosetta App 在 `app/base` 通过 `@AutoService(HostFontImage::class)` 注册 `RosettaFontImage(id = "bundled", imageName = "fonts.erofs")`，将 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf` 挂入 `/mnt/asl/opt/fonts/host/bundled`。
 - **动态 `fonts.conf`（`/mnt/asl/opt/fonts/fonts.conf`，`0444` 只读）**：Sentry 根据实际挂载的系统与宿主目录动态生成 fontconfig 配置（`<include ignore_missing="yes">/etc/fonts/fonts.conf</include>` 保留容器自有字体、加入各 `/mnt/asl/opt/fonts/host/<id>` 及其 `conf.d`、按需加入 `/mnt/asl/opt/fonts/system` 并附带 `<cachedir prefix="xdg">fontconfig</cachedir>` 与 `<cachedir>/tmp/fontconfig-cache</cachedir>` 兼容只读根文件系统）。
+
+---
+
+## 系统与用户 CA 根证书只读同步
+
+当容器显式声明 `dev.asl.ca-certs=true`（缺省 `false`，独立容器与共享网络子容器均可独立开关；非法值在 `engine`、`SentryRole` 与 `boot` 均立即报错，启用时同时禁止 OCI `spec.Mounts` 覆盖 `/mnt/asl/run/ssl` 的任一祖先目录或子路径）时，Sentry 将宿主机 Android 信任库投影到 `/mnt/asl/run/ssl/ca-certificates.crt` 并自动注入 `SSL_CERT_FILE=/mnt/asl/run/ssl/ca-certificates.crt`（不覆写调用方已设置的 `SSL_CERT_FILE`）：
+
+- **零权限证书采集（`AndroidCaCertStore`）**：`framework/foundation/kotlin` 的 `AndroidCaCertStore` 通过公开 SDK `KeyStore.getInstance("AndroidCAStore")` 读取全部可信 X.509 根证书，自动覆盖 Android 10–13 `/system/etc/security/cacerts`、Android 14+ Conscrypt APEX `/apex/com.android.conscrypt/cacerts`、自动排除系统设置中已停用的系统 CA，并包含用户手动安装的企业/代理/VPN 根证书。证书去重并确定性排序，输出 RFC 7468 纯 LF PEM；坏条目记录警告跳过，有效证书数为 0 时报错。
+- **只读共享 `tmpfs` 与 POSIX 原子热更新**：Sentry 使用未修改上游 gVisor `tmpfs`（`mode=0555`、`DisableDefaultSizeLimit: true`，客体 `ReadOnly: true` 挂载使含 guest uid 0 在内的所有写/删/改名均返回 `EROFS`）承载 `/mnt/asl/run/ssl`，同一 Sentry 内所有启用 `dev.asl.ca-certs=true` 的主/子容器共享同一 `tmpfs` 实例（零宿主文件、零宿主 FD、完整支持 Checkpoint/Restore）。`SentryRole` 按需懒打开 `AndroidCaCertStore.Session`（先在 `QueuedWork.handler` 上以 `RECEIVER_NOT_EXPORTED` 注册受保护系统广播 `KeyChain.ACTION_TRUST_STORE_CHANGED`，再于 `Dispatchers.IO` 读取首包），trust store 变更时通过 `Channel(CONFLATED)` 合并事件、比对 SHA-256 去重后经 `Sentry.UpdateCACerts` 通知内核；内核按需建立临时可写断开挂载（操作完毕立即 `DecRef`，不常驻游离引用），写入 `0444` 临时文件 `.ca-certificates.crt.tmp` 后 `RenameAt` 原子替换 `ca-certificates.crt`——已打开的旧 FD 保持旧 inode 快照读完不撕裂，新 `open()` 立即生效。
+- **`SSL_CERT_FILE` 生态覆盖与需额外配置的工具**：
+  - **直接生效**：OpenSSL 系工具与库（`curl`、`apk`、`wget`、链接 OpenSSL 的 `git`）、Go `crypto/x509`、Rust `openssl` / `rustls-native-certs`、Python 标准库 `ssl`（及启用 `truststore` 的 `pip`）。
+  - **需显式指向 `/mnt/asl/run/ssl/ca-certificates.crt`**：Debian `apt`（GnuTLS，配置 `Acquire::https::CaInfo`）、默认使用内置 `certifi` 的 Python `requests` / 旧版 `pip`（设 `REQUESTS_CA_BUNDLE` / `PIP_CERT`）、GnuTLS 编译的 `git`（设 `GIT_SSL_CAINFO` 或 `http.sslCAInfo`）、旧版 Node.js（设 `NODE_EXTRA_CA_CERTS`）以及 Java/NSS truststore。
 
 ---
 

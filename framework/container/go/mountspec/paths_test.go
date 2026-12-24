@@ -27,3 +27,12 @@ func TestImageNames(t *testing.T) {
 		}()
 	}
 }
+
+func TestCACertsPaths(t *testing.T) {
+	if SSLRunMount != "/mnt/asl/run/ssl" {
+		t.Fatalf("SSLRunMount = %q, want /mnt/asl/run/ssl", SSLRunMount)
+	}
+	if CACertsFilePath != "/mnt/asl/run/ssl/ca-certificates.crt" {
+		t.Fatalf("CACertsFilePath = %q, want /mnt/asl/run/ssl/ca-certificates.crt", CACertsFilePath)
+	}
+}

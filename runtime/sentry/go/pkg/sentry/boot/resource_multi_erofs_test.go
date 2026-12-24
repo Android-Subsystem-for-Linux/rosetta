@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -564,9 +565,12 @@ func TestRestoreRejectsInvalidResourceImagesMetadata(t *testing.T) {
 				metadataContainer:      "bad-meta",
 				metadataMounts:         fp,
 				metadataResourceImages: tc.raw,
+				metadataCACerts:        "false",
 			}}
 			if _, err := Restore(bootProbePlatform{}, spec, memFile, res, t.TempDir(), sources, img, bootProbeStdio(t)); err == nil {
 				t.Fatalf("Restore unexpectedly succeeded for %s=%q", metadataResourceImages, tc.raw)
+			} else if strings.Contains(err.Error(), metadataCACerts) {
+				t.Fatalf("Restore failed on %s instead of %s: %v", metadataCACerts, metadataResourceImages, err)
 			}
 			if len(res.opens) != 0 {
 				t.Fatalf("Restore opened images %v despite invalid metadata", res.opens)

@@ -17,6 +17,7 @@ import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.foundation.net.AndroidNetworkTracker
 import com.github.asl.foundation.net.NetworkBindSpec
 import com.github.asl.foundation.net.NetworkBindingLease
+import com.github.asl.foundation.os.AndroidCaCertStore
 import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
@@ -41,6 +42,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -71,6 +74,11 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     private val executorRole = environment.roles.get(EXECUTOR_ROLE_KEY).key
     private val listeners = BinderCallbackRegistry<SentryListener>()
     private val networkTracker by lazy { AndroidNetworkTracker() }
+    private val caCertStore by lazy { AndroidCaCertStore() }
+    private val caCertsMutex = Mutex()
+    private val caCertsLock = Any()
+    private var caCertsSession: AndroidCaCertStore.Session? = null
+    private var caCertsClosed = false
     private val exitLock = Any()
     private var exited: Int? = null
     private var exitReportJob: Job? = null
@@ -106,6 +114,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             }
             children.close()
         } finally {
+            releaseCaCertsSession()
             releaseNetworkBinding()
             hostAdapter?.close()
             hostAdapter = null
@@ -168,16 +177,23 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
             val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
+            val caCertsEnabled = parseCaCertsEnabled(annotations)
             ensureAuxiliaryRoles(annotations, bossHost, spawnedAuxiliaryIds, readySingletons)
             val lease = acquireNetworkBinding(annotations)
             lease?.awaitInitial()
             check(!closing.get()) { "Sentry stopped while awaiting bound network" }
+            val caSession = if (caCertsEnabled) {
+                openCaCertsSessionForBoot()
+            } else {
+                null
+            }
             val runtime = boot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,
                 arguments.specJson,
                 arguments.rootfs.toByteArray(),
                 fontImages.encodeJson(),
+                caSession?.initialPem ?: ByteArray(0),
                 installAdapter(bossHost),
             )
             created = runtime
@@ -192,8 +208,12 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             }
             native = runtime
             ready.complete(runtime)
+            caSession?.startObserving(scope) { pem ->
+                runtime.updateCACerts(pem)
+            }
             scope.launch {
                 runtime.waitDone()
+                releaseCaCertsSession()
                 releaseNetworkBinding()
                 val pending = synchronized(exitLock) { exitReportJob }
                     ?: runtime.state()
@@ -211,6 +231,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         }.onFailure { error ->
             ready.completeExceptionally(error)
             withContext(NonCancellable) {
+                releaseCaCertsSession()
                 releaseNetworkBinding()
                 runCatching { created?.stop() }.onFailure {}
                 for (driver in readySingletons.asReversed()) {
@@ -259,12 +280,66 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         lease.close()
     }
 
+    private suspend fun openCaCertsSessionForBoot(): AndroidCaCertStore.Session =
+        installCaCertsSession(caCertStore.open())
+
+    private suspend fun ensureCaCertsSessionForSubcontainer() {
+        caCertsMutex.withLock {
+            val alreadyOpen = synchronized(caCertsLock) {
+                check(!caCertsClosed && !closing.get()) { "Sentry is stopping" }
+                caCertsSession != null
+            }
+            if (alreadyOpen) return
+            val runtime = requireNative()
+            val session = caCertStore.open()
+            try {
+                runtime.updateCACerts(session.initialPem)
+            } catch (error: Throwable) {
+                session.close()
+                throw error
+            }
+            installCaCertsSession(session).startObserving(scope) { pem ->
+                runtime.updateCACerts(pem)
+            }
+        }
+    }
+
+    private fun installCaCertsSession(
+        session: AndroidCaCertStore.Session,
+    ): AndroidCaCertStore.Session {
+        val installed = synchronized(caCertsLock) {
+            if (caCertsClosed || closing.get()) {
+                false
+            } else {
+                caCertsSession = session
+                true
+            }
+        }
+        if (!installed) {
+            session.close()
+            error("Sentry stopped while initializing CA certificate store")
+        }
+        return session
+    }
+
+    private fun releaseCaCertsSession() {
+        val session = synchronized(caCertsLock) {
+            caCertsClosed = true
+            caCertsSession.also { caCertsSession = null }
+        }
+        session?.close()
+    }
+
     internal suspend fun prepareSubcontainer(containerId: String, specJson: String) {
         val annotations = parseSpecAnnotations(specJson).annotations.orEmpty()
+        val caCertsEnabled = parseCaCertsEnabled(annotations)
         require(NetworkBindSpec.ANNOTATION_KEY !in annotations) {
             "共享网络子容器不支持单独设置 ${NetworkBindSpec.ANNOTATION_KEY}"
         }
         val plans = drivers.planAll(containerId, annotations, isSubcontainer = true)
+        if (caCertsEnabled) {
+            ensureCaCertsSessionForSubcontainer()
+        }
         if (plans.isEmpty()) return
         val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
         executeDriverPlans(
@@ -376,9 +451,21 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         private val EXECUTOR_ROLE_KEY = RoleKey("executor")
         private const val TAG = "AslSentry"
         private const val NETWORK_ANNOTATION = "dev.gvisor.flag.network"
+        private const val CA_CERTS_ANNOTATION = "dev.asl.ca-certs"
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         private fun parseSpecAnnotations(specJson: String): SpecAnnotations =
             specJsonFormat.decodeFromString(specJson)
+
+        private fun parseCaCertsEnabled(annotations: Map<String, String>): Boolean =
+            when (val raw = annotations[CA_CERTS_ANNOTATION]) {
+                null, "false" -> false
+
+                "true" -> true
+
+                else -> throw IllegalArgumentException(
+                    "Invalid $CA_CERTS_ANNOTATION annotation value: $raw",
+                )
+            }
     }
 }

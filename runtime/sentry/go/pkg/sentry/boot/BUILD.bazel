@@ -13,6 +13,7 @@ _ARM64_LINUX_OR_ANDROID = select({
 
 _BOOT_SRCS = [
     "archive.go",
+    "certs.go",
     "cgroups.go",
     "checkpoint.go",
     "connect.go",
@@ -229,6 +230,7 @@ go_test(
     name = "boot_test",
     srcs = [
         "bluetooth_test.go",
+        "certs_test.go",
         "connect_test.go",
         "decorfs_exclusive_test.go",
         "decorfs_revalidate_test.go",

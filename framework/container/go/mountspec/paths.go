@@ -22,7 +22,7 @@ const (
 	MountPath = "/mnt/asl"
 	// OptMountPath holds read-only static payloads (audio, codec, glibc, graphics, inference, init, xta64).
 	OptMountPath = MountPath + "/opt"
-	// RunMountPath holds runtime mountpoints created as needed (display, inference, pulse, xdg).
+	// RunMountPath holds runtime mountpoints created as needed (display, inference, pulse, ssl, xdg).
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"
@@ -30,6 +30,10 @@ const (
 	DisplayRunMount = RunMountPath + "/display"
 	// InferenceRunMount is the read-only bind target for the per-container KServe v2 gRPC socket dir.
 	InferenceRunMount = RunMountPath + "/inference"
+	// SSLRunMount holds the read-only tmpfs projection of Android system and user CA certificates.
+	SSLRunMount = RunMountPath + "/ssl"
+	// CACertsFilePath is the synthesized PEM CA bundle inside SSLRunMount.
+	CACertsFilePath = SSLRunMount + "/ca-certificates.crt"
 	// InferenceModelsMount is the read-write bind target for the per-container model repository.
 	InferenceModelsMount = "/mnt/inference/models"
 	// XDGRuntimeMount is the writable tmpfs XDG_RUNTIME_DIR mountpoint.

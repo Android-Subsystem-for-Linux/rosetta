@@ -239,6 +239,15 @@ func (r *Runtime) mountResourceSkeletonLocked(ctx context.Context, mns *vfs.Moun
 			return nil, err
 		}
 	}
+	caCertsOn, err := caCertsEnabled(spec)
+	if err != nil {
+		return nil, err
+	}
+	if caCertsOn {
+		if err := r.mountCACertsLocked(ctx, mns, root, mkdir0555); err != nil {
+			return nil, err
+		}
+	}
 	return aslRootMnt, nil
 }
 

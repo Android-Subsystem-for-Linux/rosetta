@@ -45,7 +45,7 @@ flowchart TB
 | `daemon.json` | 首次写入 `{}` 后不覆盖；`EngineControl.readConfig`/`updateConfig` 校验、原子写入并发 `SIGHUP` 热重载（`registry-mirrors`、`insecure-registries` 等）；`EngineControl.probeRegistry` 分步探测镜像源（DNS/TCP/TLS/`/v2/`/鉴权/manifest）；`EngineControl.socketPath` 返回 `docker.sock` 路径供上层挂载 |
 | `containerd.d/00-asl.toml` | 每次启动重写，强制加载 task 运行时、differ `asl` 与 overlayfs snapshotter，先于用户配置合并 |
 | `docker/` | data-root：containerd content store、bolt 元数据与 snapshot 层目录 |
-| `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd socket、checkpoint/临时目录（`XDG_RUNTIME_DIR=run/`、`TMPDIR=run/tmp/`）与每次启动写入的 [`run/resolv.conf`](#内嵌-dns) |
+| `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd socket、checkpoint/临时目录（`XDG_RUNTIME_DIR=run/`、`TMPDIR=run/tmp/`）、每次启动写入的 [`run/resolv.conf`](#内嵌-dns) 与 `run/ca-certificates.crt`（`0600`，`EngineRole` 首次启动 `dockerd` 时从 `AndroidCaCertStore` 单次快照写入，同时设置 `SSL_CERT_FILE` 与不存在的 `SSL_CERT_DIR` 防止 Go `crypto/x509` 回扫 `/system/etc/security/cacerts` 重新加载已停用系统 CA，使 `docker pull`、BuildKit 拉取基础镜像与 `probeRegistry` 信任宿主系统与用户 CA；因 Go `x509.SystemCertPool` 进程级 `sync.Once` 缓存，运行期增删宿主 CA 需重启引擎生效，BuildKit `RUN` 步骤容器不自动注入 `dev.asl.ca-certs=true`） |
 
 固定启动参数为 `--feature embedded-containerd=true`、`--experimental`（开启 checkpoint 路由）、`--userland-proxy=false`（由进程内 bridge 驱动代理端口）与 `--init-path <dataDir>/assets/opt/init/tini`；`iptables`/`ip6tables`/`ip-masq` 保持上游缺省。因 App 进程 seccomp 会直接终止 `mount(2)`/`umount2(2)`，挂载均走 [Android 实现](../../development/forks.md#3rdpartybuildkitplatforms-与-sys)（挂载返回 `EPERM`），`libasl.engine.so` 排除 `btrfs`/`fuseoverlayfs`/`overlay2`/`zfs` graphdriver，层管理统一走 containerd snapshotter。
 
@@ -125,6 +125,8 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |
 | `dev.asl.tpm=true`（可选 `dev.asl.tpm.name`） | 准备 `<dataDir>/run/tpm/<hex16>` 并写入 `dev.asl.tpm.socket`，供 Sentry 派生 `tpm:<containerId>` 并暴露 `/dev/tpm0` + `/dev/tpmrm0` | [虚拟 TPM 2.0](../devices/tpm.md) |
+| `dev.asl.fonts=true\|false` | 校验合法值（允许独立容器与共享网络子容器独立开启），由 Sentry 挂载 `/mnt/asl/opt/fonts` 并注入 `FONTCONFIG_FILE` | [系统与宿主字体只读共享](../kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |
+| `dev.asl.ca-certs=true\|false` | 校验合法值（缺省 `false`，允许独立容器与共享网络子容器独立开启），由 Sentry 投影只读 `/mnt/asl/run/ssl/ca-certificates.crt`、注入 `SSL_CERT_FILE` 并支持运行期原子热更新 | [系统与用户 CA 根证书只读同步](../kernel/assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
 | `dev.asl.network.bind=<目标>` | 校验 `wifi`/`cellular`/`ethernet`/`vpn`/`bluetooth`/`usb`/`iface:<接口名>`（拒绝共享网络子容器覆盖）；`bridge` 模式由 `EngineContainerHost` 持有 `AndroidNetworkTracker` 租约并经 `Daemon.SetContainerNetworkBinding` 写入 `bridgePolicy.ipBindings`，`host` 模式交由 `SentryRole` 直接绑定 | [容器网络](../kernel/network.md#多网络路由绑定devaslnetworkbind) |
 
 ---

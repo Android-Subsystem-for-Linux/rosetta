@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
@@ -47,6 +48,9 @@ const (
 	// metadataResourceImages records the sorted names of EROFS resource images
 	// mounted in the saved kernel so Restore opens those exact FDs.
 	metadataResourceImages = "asl.resource-images"
+	// metadataCACerts records whether the saved root container enabled
+	// dev.asl.ca-certs so Restore verifies consistency and refreshes the bundle.
+	metadataCACerts = "asl.ca-certs"
 )
 
 func parseResourceImages(raw string) ([]string, error) {
@@ -167,6 +171,7 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	header[metadataContainer] = r.ID
 	header[metadataMounts] = mounts
 	header[metadataResourceImages] = string(resourceImages)
+	header[metadataCACerts] = strconv.FormatBool(r.caCertsEnabled)
 
 	k := r.Kernel
 	ctx := k.SupervisorContext()
@@ -226,7 +231,8 @@ func OpenImage(path string) (*Image, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("boot: checkpoint 镜像 %q: %w", path, err)
 	}
-	if metadata[metadataContainer] == "" || metadata[metadataMounts] == "" || metadata[metadataResourceImages] == "" {
+	if metadata[metadataContainer] == "" || metadata[metadataMounts] == "" ||
+		metadata[metadataResourceImages] == "" || metadata[metadataCACerts] == "" {
 		_ = reader.Close()
 		return nil, fmt.Errorf("boot: %q 不是 ASL checkpoint 镜像", path)
 	}
@@ -278,6 +284,17 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 		return nil, err
 	}
 	hostFontImages, err := validateHostFontImages(runtimeOpts.HostFontImages)
+	if err != nil {
+		return nil, err
+	}
+	savedCACerts, err := strconv.ParseBool(image.Metadata[metadataCACerts])
+	if err != nil {
+		return nil, fmt.Errorf("boot: checkpoint %s 元数据非法 %q: %w", metadataCACerts, image.Metadata[metadataCACerts], err)
+	}
+	if savedCACerts != opts.caCertsEnabled {
+		return nil, fmt.Errorf("boot: %s 与 checkpoint 不一致: 镜像 %t，当前 %t", caCertsAnnotation, savedCACerts, opts.caCertsEnabled)
+	}
+	caCertsPEM, err := cloneValidatedCACertsPEM(opts.caCertsEnabled, runtimeOpts.CACertsPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -357,17 +374,36 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 		restoredPIDNS.DecRef(ctx)
 		return nil, err
 	}
+	if opts.caCertsEnabled {
+		if err := refreshRestoredCACerts(k, rootCreds, mns, caCertsPEM); err != nil {
+			ctx := k.SupervisorContext()
+			for _, m := range coreSubmounts {
+				m.DecRef(ctx)
+			}
+			for _, m := range featureMounts {
+				m.DecRef(ctx)
+			}
+			if cgroupNS != nil {
+				cgroupNS.DecRef(ctx)
+			}
+			mns.DecRef(ctx)
+			restoredPIDNS.DecRef(ctx)
+			return nil, err
+		}
+	}
 	r := &Runtime{
 		containerState: containerState{
 			ID: id, Spec: spec, TaskCreds: taskCreds,
-			rootMount: mns,
-			pidNS:     restoredPIDNS,
-			utsNS:     leader.GetUTSNamespace(),
-			ipcNS:     leader.GetIPCNamespace(),
-			cgroupNS:  cgroupNS,
-			cgroup2:   leader.Cgroup2(),
-			limits:    limitSet,
-			initTG:    initTG, initTTY: initTG.TTY(),
+			rootMount:      mns,
+			pidNS:          restoredPIDNS,
+			utsNS:          leader.GetUTSNamespace(),
+			ipcNS:          leader.GetIPCNamespace(),
+			cgroupNS:       cgroupNS,
+			cgroup2:        leader.Cgroup2(),
+			limits:         limitSet,
+			initTG:         initTG,
+			initTTY:        initTG.TTY(),
+			caCertsEnabled: opts.caCertsEnabled,
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
@@ -380,6 +416,7 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 		hostFontImages:     hostFontImages,
 		hostSystemFonts:    slices.Clone(runtimeOpts.HostSystemFonts),
 		hostSystemFontsSet: runtimeOpts.HostSystemFontsSet,
+		caCertsPEM:         caCertsPEM,
 		decorfs:            decorfsType, sources: sources,
 		staged: true, restored: true,
 		gateway: opts.network.gateway,

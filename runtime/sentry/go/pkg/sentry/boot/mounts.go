@@ -242,6 +242,17 @@ func (r *Runtime) mountRootFor(
 	utsNS *kernel.UTSNamespace,
 	ipcNS *kernel.IPCNamespace,
 ) (*vfs.MountNamespace, error) {
+	caCertsOn, err := caCertsEnabled(spec)
+	if err != nil {
+		return nil, err
+	}
+	if caCertsOn {
+		for _, mount := range spec.Mounts {
+			if pathOverlaps(path.Clean(mount.Destination), mountspec.SSLRunMount) {
+				return nil, fmt.Errorf("boot: %s 启用时不允许 OCI 挂载覆盖 %q", caCertsAnnotation, mount.Destination)
+			}
+		}
+	}
 	sources, err := r.prepareMountsFor(spec, specSources)
 	if err != nil {
 		return nil, err
@@ -343,6 +354,10 @@ func (r *Runtime) mountRootFor(
 		}
 	}
 	return mns, nil
+}
+
+func pathOverlaps(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) error {

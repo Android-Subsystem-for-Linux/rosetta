@@ -3,6 +3,7 @@
 package sentry
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,12 +30,16 @@ func Boot(
 	containerID, dataDir, specJSON string,
 	rootfs []byte,
 	hostFontImagesJSON string,
+	caCertsPEM []byte,
 	session proxy.SentryHostProxy,
 ) (*Sentry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s, err := bootWithHost(containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, session, session, hostedhost.New(session, session))
+	s, err := bootWithHost(
+		containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, caCertsPEM,
+		session, session, hostedhost.New(session, session),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +59,7 @@ func BootWithTransport(
 	openTransport func(proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error),
 ) (*Sentry, error) {
 	return bootWithHost(
-		containerID, dataDir, specJSON, rootfs, "", process, apk,
+		containerID, dataDir, specJSON, rootfs, "", nil, process, apk,
 		hostedhost.NewWithTransport(process, apk, openTransport),
 	)
 }
@@ -63,6 +68,7 @@ func bootWithHost(
 	containerID, dataDir, specJSON string,
 	rootfs []byte,
 	hostFontImagesJSON string,
+	caCertsPEM []byte,
 	process proxy.ProcessHost,
 	apk proxy.AssetFiles,
 	host *hostedhost.Host,
@@ -89,6 +95,15 @@ func bootWithHost(
 	if err != nil {
 		return nil, err
 	}
+	var initialCACerts []byte
+	var initialCACertsGen uint64
+	if len(caCertsPEM) > 0 {
+		if err := boot.ValidateCACertsPEM(caCertsPEM); err != nil {
+			return nil, err
+		}
+		initialCACerts = bytes.Clone(caCertsPEM)
+		initialCACertsGen = 1
+	}
 	if apk != nil {
 		// Delegate through Host so SwapHost keeps one unified session surface.
 		apk = host
@@ -99,6 +114,7 @@ func bootWithHost(
 	return &Sentry{
 		containerID: containerID, dataDir: dataDir,
 		spec: spec, sources: srcs, hostFontImages: hostFontImages, host: host, resources: assets.New(apk),
+		caCertsPEM: initialCACerts, caCertsGen: initialCACertsGen,
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
 	}, nil
 }

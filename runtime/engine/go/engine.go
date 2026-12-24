@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -160,12 +161,13 @@ var (
 func Start(
 	ctx context.Context,
 	root, dataDir, apiSocket, platformList string,
+	caCertsPEM []byte,
 	host Host,
 ) (*Daemon, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	d, err := start(root, dataDir, apiSocket, platformList, host)
+	d, err := start(root, dataDir, apiSocket, platformList, caCertsPEM, host)
 	if err != nil {
 		return nil, err
 	}
@@ -181,9 +183,10 @@ func Start(
 // directory whose decorfs state the image layers share with the Sentries.
 // apiSocket names the abstract Unix socket where "adb forward" clients tunnel
 // the Docker API, see apiTunnel. platformList is the comma-separated OCI
-// platforms that host can run, such as "linux/arm64,linux/amd64". The daemon
-// log goes to logcat under the dockerd tag.
-func start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, error) {
+// platforms that host can run, such as "linux/arm64,linux/amd64". caCertsPEM,
+// when valid, configures the daemon process's crypto/x509 trust roots from
+// AndroidCAStore. The daemon log goes to logcat under the dockerd tag.
+func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, host Host) (*Daemon, error) {
 	if err := proctitle.Set("dockerd"); err != nil {
 		log.L.WithError(err).Warn("the engine keeps its component name")
 	}
@@ -251,6 +254,10 @@ func start(root, dataDir, apiSocket, platformList string, host Host) (*Daemon, e
 	if err := os.Setenv("XDG_RUNTIME_DIR", run); err != nil {
 		_ = files.Close()
 		return nil, fmt.Errorf("engine: setting XDG_RUNTIME_DIR: %w", err)
+	}
+	if err := configureEngineCACerts(run, caCertsPEM); err != nil {
+		_ = files.Close()
+		return nil, err
 	}
 	// The daemon's network resolves names through the DNS of its gateway:
 	// Android has no /etc/resolv.conf, and RootlessKit likewise gives rootless
@@ -379,6 +386,53 @@ func writeResolvConf(path string) error {
 		return err
 	}
 	return os.WriteFile(path, gateway.ResolvConf(), 0o644)
+}
+
+func configureEngineCACerts(run string, caCertsPEM []byte) error {
+	caCertsPath := filepath.Join(run, "ca-certificates.crt")
+	if len(caCertsPEM) == 0 {
+		_ = os.Remove(caCertsPath)
+		return nil
+	}
+	if block, _ := pem.Decode(caCertsPEM); block == nil || block.Type != "CERTIFICATE" || len(block.Bytes) == 0 {
+		_ = os.Remove(caCertsPath)
+		daemonLog.Write(logcat.Warn, "ignoring invalid host CA PEM bundle for dockerd")
+		return nil
+	}
+	tmp, err := os.CreateTemp(run, ".ca-certificates.crt-*")
+	if err != nil {
+		return fmt.Errorf("engine: creating temp CA bundle in %s: %w", run, err)
+	}
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return fmt.Errorf("engine: chmod temp CA bundle: %w", err)
+	}
+	if _, err := tmp.Write(caCertsPEM); err != nil {
+		return fmt.Errorf("engine: writing temp CA bundle: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("engine: closing temp CA bundle: %w", err)
+	}
+	if err := os.Rename(tmpPath, caCertsPath); err != nil {
+		return fmt.Errorf("engine: replacing %s: %w", caCertsPath, err)
+	}
+	committed = true
+	if err := os.Setenv("SSL_CERT_FILE", caCertsPath); err != nil {
+		return fmt.Errorf("engine: setting SSL_CERT_FILE: %w", err)
+	}
+	// Point SSL_CERT_DIR at a nonexistent path so Go crypto/x509 skips default
+	// /system/etc/security/cacerts scanning and respects disabled system CAs.
+	if err := os.Setenv("SSL_CERT_DIR", filepath.Join(run, "no-ca-cert-dir")); err != nil {
+		return fmt.Errorf("engine: setting SSL_CERT_DIR: %w", err)
+	}
+	return nil
 }
 
 // writeConfig creates an empty daemon.json in root unless one exists, and
