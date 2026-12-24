@@ -10,7 +10,10 @@ use crate::{
     source::{Bridge, Isa, Reads},
     target::{A64Features, X64AddressWidth},
 };
-use std::fs;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+};
 
 /// 测试用的缓存根目录，离开作用域时删除。
 pub(in crate::runtime) struct Directory(PathBuf);
@@ -132,12 +135,15 @@ fn a_package_published_by_another_process_is_found_without_refresh() {
     let reader = Cache::start(target, directory.path()).unwrap();
     assert!(hit(&reader, &published).is_some());
 
-    // 模拟写者在数据文件追加中途崩溃：在 data_tail 之后留下残缺尾部，
+    // 模拟写者在数据文件追加中途崩溃：在 data_tail 之后留下残缺尾部（严格只追加，不截断），
     // 读者忽略未发布字节，下一个写者从 data_tail 对齐位置覆盖续写。
     let data_path = Generation::path(&directory.group(target), 1, "data");
-    let mut torn = fs::read(&data_path).unwrap();
-    torn.extend_from_slice(&[0xff; 17]);
-    fs::write(&data_path, &torn).unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(&data_path)
+        .unwrap()
+        .write_all(&[0xff; 17])
+        .unwrap();
     let next = artifact(0x2000, 0xd503_203f);
     writer.store_artifact(next.clone());
     writer.flush();
