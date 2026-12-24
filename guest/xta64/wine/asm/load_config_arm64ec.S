@@ -1,4 +1,4 @@
-// ARM64EC PE LoadConfig (328 B / 0x148), CHPE v2 metadata (92 B, 23 fields),
+// ARM64EC PE LoadConfig (328 B / 0x148), CHPE v2 metadata (116 B, 29 fields),
 // .00cfg hybrid dispatch pointers, __icall_helper_arm64ec, and #__chkstk_arm64ec.
 
 .text
@@ -14,16 +14,22 @@ __icall_helper_arm64ec:
     br x11
 
 // ARM64EC stack probe: x15 = allocation size >> 4 (in 16-byte units).
+// 严格逐页探测至目标页底（target_page = (sp - size) & -4096），绝不多探测 1 页。
 .balign 16
 .globl "#__chkstk_arm64ec"
 "#__chkstk_arm64ec":
-    lsl x16, x15, #4
-    mov x17, sp
+    lsl  x16, x15, #4
+    sub  x16, sp, x16
+    and  x16, x16, #-4096
+    mov  x17, sp
+    and  x17, x17, #-4096
 1:
-    sub x17, x17, #0x1000
-    ldr wzr, [x17]
-    subs x16, x16, #0x1000
-    b.hi 1b
+    cmp  x17, x16
+    b.ls 2f
+    sub  x17, x17, #0x1000
+    ldr  wzr, [x17]
+    b    1b
+2:
     ret
 
 .balign 16

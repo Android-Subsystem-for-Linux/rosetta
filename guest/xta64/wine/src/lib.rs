@@ -96,22 +96,35 @@ mod tests {
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
 
+        // 验证 state_to_arm64_context 清零未映射宿主寄存器槽位，且 arm64_exit_fault_to_state 对称重建。
         let mut arm = Arm64NtContext::default();
+        arm.lr = 0xdead_beef;
+        arm.x[10] = 0xcafe_babe;
         state_to_arm64_context(&state, 0x7000_1000, &mut arm);
         assert_eq!(arm.x[8], state.registers.gpr[0]); // RAX -> x8
         assert_eq!(arm.x[0], state.registers.gpr[1]); // RCX -> x0
         assert_eq!(arm.x[4], state.registers.gpr[10]); // R10 -> x4
         assert_eq!(arm.x[18], 0x7000_1000);
+        assert_eq!((arm.lr, arm.x[10]), (0, 0));
         assert_eq!(arm.sp, state.registers.gpr[4]);
         assert_eq!(arm.pc, state.registers.pc);
         assert_eq!(arm.cpsr, rflags_to_nzcv(state.registers.flags));
 
-        // 验证 CONTEXT_EX + XSTATE YMM 高 128 位导出
+        let mut exit_nctx = arm;
+        exit_nctx.x[16] = state.registers.gpr[4];
+        exit_nctx.x[9] = state.registers.pc;
+        exit_nctx.x[6] = u64::from(rflags_to_nzcv(state.registers.flags));
+        let mut rebuilt = Arm64EcThreadState::default();
+        arm64_exit_fault_to_state(&exit_nctx, &mut rebuilt);
+        assert_eq!(rebuilt.registers.gpr, state.registers.gpr);
+        assert_eq!(rebuilt.registers.pc, state.registers.pc);
+        assert_eq!(rebuilt.registers.flags, state.registers.flags);
+
+        // 验证 CONTEXT_EX + XSTATE YMM 高 128 位双向导出/导入，以及 compaction 掩码拒绝。
         #[repr(C, align(16))]
         struct FullXStateBuf {
             ctx: ContextAmd64,
             ex: ContextEx,
-            _pad: [u8; 8],
             xstate: XStateArea,
         }
         let mut buf = FullXStateBuf {
@@ -120,11 +133,11 @@ mod tests {
                 all: ContextChunk::default(),
                 legacy: ContextChunk::default(),
                 xstate: ContextChunk {
-                    offset: (size_of::<ContextEx>() + 8) as i32,
+                    offset: size_of::<ContextEx>() as i32,
                     length: size_of::<XStateArea>() as u32,
                 },
+                _pad: 0,
             },
-            _pad: [0; 8],
             xstate: XStateArea {
                 mask: 0,
                 compaction_mask: 0,
@@ -137,10 +150,18 @@ mod tests {
         unsafe { export_amd64_xstate(&state, &mut buf.ctx) };
         assert_eq!(buf.xstate.mask & XSTATE_MASK_AVX, XSTATE_MASK_AVX);
         assert_eq!(buf.xstate.ymm_high, state.registers.vectors[16..32]);
+
+        let mut imported = Arm64EcThreadState::default();
+        // SAFETY: 同上。
+        unsafe { import_amd64_xstate(&buf.ctx, &mut imported) };
+        assert_eq!(
+            imported.registers.vectors[16..32],
+            state.registers.vectors[16..32]
+        );
     }
 
     #[test]
-    fn wow64_context_round_trip_and_masked_copy() {
+    fn wow64_context_round_trip() {
         let mut state = Wow64ThreadState::default();
         state.init(0);
         state.registers.gpr[0] = 0x1111_2222;
@@ -149,6 +170,9 @@ mod tests {
         state.registers.flags = 0x246;
         state.registers.vectors[3] = [0x33; 16];
         state.floating_point.mxcsr = 0x1fa0;
+        state.floating_point.ip = 0x0040_2222;
+        state.floating_point.dp = 0x0019_3333;
+        state.floating_point.selectors = 0x002b_0023;
         state.floating_point.status = 0x027f | (1u64 << 11 << 16) | (0xfff3u64 << 32);
         state.floating_point.values[1][..10].copy_from_slice(&[9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
 
@@ -162,11 +186,6 @@ mod tests {
             [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
         );
 
-        let mut dst = Wow64Context::default();
-        copy_wow64_context_masked(&mut dst, &ctx, CONTEXT_I386_INTEGER);
-        assert_eq!(dst.eax, 0x1111_2222);
-        assert_eq!(dst.eip, 0);
-
         let mut back = Wow64ThreadState::default();
         back.init(0);
         wow64_context_to_state(&ctx, &mut back);
@@ -175,6 +194,14 @@ mod tests {
         assert_eq!(back.registers.pc, 0x0040_1000);
         assert_eq!(back.registers.vectors[3], [0x33; 16]);
         assert_eq!(back.floating_point.mxcsr, 0x1fa0);
+        assert_eq!(
+            (
+                back.floating_point.ip,
+                back.floating_point.dp,
+                back.floating_point.selectors
+            ),
+            (0x0040_2222, 0x0019_3333, 0x002b_0023)
+        );
         assert_eq!(
             back.floating_point.values[1][..10],
             [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
@@ -199,6 +226,20 @@ mod tests {
         update_processor_information(&mut info, true);
         assert_eq!(info.processor_architecture, 9);
         assert_eq!(info.maximum_processors, 8);
-        assert_ne!(info.processor_feature_bits & 0x0080_0000, 0);
+        // 确认上报 SSE4.1/SSE4.2/NX/CX128/SEP，且绝不虚报未实现的 XSAVE(0x0080_0000)/AVX(0x4000_0000)。
+        assert_ne!(info.processor_feature_bits & 0x0100_0000, 0); // SSE4.1
+        assert_ne!(info.processor_feature_bits & 0x0200_0000, 0); // SSE4.2
+        assert_ne!(info.processor_feature_bits & 0x2000_0000, 0); // NX
+        assert_ne!(info.processor_feature_bits & 0x0010_0000, 0); // CX128
+        assert_ne!(info.processor_feature_bits & 0x0000_1000, 0); // SEP
+        assert_eq!(info.processor_feature_bits & 0x0080_0000, 0); // no XSAVE
+        assert_eq!(info.processor_feature_bits & 0x4000_0000, 0); // no AVX
+
+        let mut info32 = info;
+        update_processor_information(&mut info32, false);
+        assert_eq!(info32.processor_architecture, 0);
+        assert_eq!(info32.processor_feature_bits & 0x0000_1000, 0); // no SEP on x86
+        assert_eq!(info32.processor_feature_bits & 0x0010_0000, 0); // no CX128 on x86
+        assert_eq!(info32.processor_feature_bits & 0x0080_0000, 0); // no XSAVE
     }
 }

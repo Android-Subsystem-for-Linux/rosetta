@@ -1,10 +1,10 @@
 //! 标志位、x87/SSE 浮点、ARM64EC/WoW64 上下文与 CPU 特性换算。
 
 use crate::abi::{
-    Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64_FULL, CONTEXT_AMD64_SEGMENTS,
-    CONTEXT_AMD64_XSTATE, CONTEXT_ARM64_FULL, CONTEXT_I386, CONTEXT_I386_CONTROL,
-    CONTEXT_I386_DEBUG_REGISTERS, CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT,
-    CONTEXT_I386_INTEGER, CONTEXT_I386_SEGMENTS, ContextAmd64, ContextEx, STATUS_ACCESS_VIOLATION,
+    Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64, CONTEXT_AMD64_CONTROL,
+    CONTEXT_AMD64_FLOATING_POINT, CONTEXT_AMD64_FULL, CONTEXT_AMD64_INTEGER,
+    CONTEXT_AMD64_SEGMENTS, CONTEXT_AMD64_XSTATE, CONTEXT_ARM64_FULL, CONTEXT_I386,
+    CONTEXT_I386_FLOATING_POINT, ContextAmd64, ContextEx, STATUS_ACCESS_VIOLATION,
     STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT, STATUS_FLOAT_DENORMAL_OPERAND,
     STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT, STATUS_FLOAT_INVALID_OPERATION,
     STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK, STATUS_FLOAT_UNDERFLOW,
@@ -143,19 +143,61 @@ pub fn state_to_context_amd64(state: &Arm64EcThreadState, ctx: &mut ContextAmd64
 }
 
 pub fn context_amd64_to_state(ctx: &ContextAmd64, state: &mut Arm64EcThreadState) {
-    state.registers.gpr = ctx.gpr;
-    state.registers.pc = ctx.rip;
-    state.registers.flags = u64::from(ctx.eflags | 2);
-    state.segments.selectors = [
-        ctx.seg_es, ctx.seg_cs, ctx.seg_ss, ctx.seg_ds, ctx.seg_fs, ctx.seg_gs,
-    ];
-    xmm_save_to_fp(
-        &ctx.flt_save,
-        16,
-        &mut state.registers,
-        &mut state.floating_point,
-    );
-    state.floating_point.mxcsr = ctx.mx_csr;
+    let flags = ctx.context_flags;
+    let load_all = flags == 0;
+    if load_all || (flags & CONTEXT_AMD64_INTEGER & !CONTEXT_AMD64) != 0 {
+        state.registers.gpr = ctx.gpr;
+    }
+    if load_all || (flags & CONTEXT_AMD64_CONTROL & !CONTEXT_AMD64) != 0 {
+        state.registers.gpr[4] = ctx.gpr[4];
+        state.registers.gpr[5] = ctx.gpr[5];
+        state.registers.pc = ctx.rip;
+        state.registers.flags = u64::from(ctx.eflags | 2);
+        state.segments.selectors[EXECUTION_SEG_CS as usize] = ctx.seg_cs;
+        state.segments.selectors[EXECUTION_SEG_SS as usize] = ctx.seg_ss;
+    }
+    if load_all || (flags & CONTEXT_AMD64_SEGMENTS & !CONTEXT_AMD64) != 0 {
+        state.segments.selectors[EXECUTION_SEG_ES as usize] = ctx.seg_es;
+        state.segments.selectors[EXECUTION_SEG_DS as usize] = ctx.seg_ds;
+        state.segments.selectors[EXECUTION_SEG_FS as usize] = ctx.seg_fs;
+        state.segments.selectors[EXECUTION_SEG_GS as usize] = ctx.seg_gs;
+    }
+    if load_all || (flags & CONTEXT_AMD64_FLOATING_POINT & !CONTEXT_AMD64) != 0 {
+        xmm_save_to_fp(
+            &ctx.flt_save,
+            16,
+            &mut state.registers,
+            &mut state.floating_point,
+        );
+        state.floating_point.mxcsr = ctx.mx_csr;
+    }
+}
+
+/// 定位 `ContextAmd64` 后附的合法 AVX `XStateArea`（校验正偏移、长度与 compaction 掩码）。
+///
+/// # Safety
+///
+/// 调用方须保证 `ctx` 非空，且当 `CONTEXT_AMD64_XSTATE` 置位时其后存在合法 `CONTEXT_EX`。
+unsafe fn locate_avx_xstate(ctx: *const ContextAmd64) -> Option<*mut XStateArea> {
+    // SAFETY: 见函数前提；仅在正偏移、长度达标且非压缩或含 AVX 位时返回指针。
+    unsafe {
+        if ((*ctx).context_flags & CONTEXT_AMD64_XSTATE) == 0 {
+            return None;
+        }
+        let ex = ctx.add(1).cast::<ContextEx>();
+        let offset = (*ex).xstate.offset;
+        if offset <= 0 || ((*ex).xstate.length as usize) < size_of::<XStateArea>() {
+            return None;
+        }
+        let xstate = (ex.cast::<u8>())
+            .offset(offset as isize)
+            .cast::<XStateArea>();
+        let compaction = (*xstate).compaction_mask;
+        if compaction != 0 && (compaction & XSTATE_MASK_AVX) == 0 {
+            return None;
+        }
+        Some(xstate.cast_mut())
+    }
 }
 
 /// 若 `ctx` 紧随合法 `CONTEXT_EX` + `XSTATE` 区域，将 YMM 高 128 位导出至其中。
@@ -165,26 +207,37 @@ pub fn context_amd64_to_state(ctx: &ContextAmd64, state: &mut Arm64EcThreadState
 /// 调用方须保证当 `ctx.context_flags & CONTEXT_AMD64_XSTATE != 0` 时，`ctx` 之后存在
 /// Wine/Windows 分配的合法 `CONTEXT_EX` 与其指向的 `XStateArea`。
 pub unsafe fn export_amd64_xstate(state: &Arm64EcThreadState, ctx: *mut ContextAmd64) {
-    // SAFETY: 仅在调用方已声明 `CONTEXT_AMD64_XSTATE` 且长度覆盖 `XStateArea` 时写入。
+    // SAFETY: `locate_avx_xstate` 已校验正偏移、容量与 compaction 掩码。
     unsafe {
-        if ((*ctx).context_flags & CONTEXT_AMD64_XSTATE) == 0 {
-            return;
+        if let Some(xstate) = locate_avx_xstate(ctx.cast_const()) {
+            (*xstate).mask |= XSTATE_MASK_AVX;
+            (*xstate).ymm_high = *state.registers.vectors[16..32].as_ptr().cast();
         }
-        let ex = ctx.add(1).cast::<ContextEx>();
-        if ((*ex).xstate.length as usize) < size_of::<XStateArea>() {
-            return;
-        }
-        let xstate = (ex.cast::<u8>())
-            .offset((*ex).xstate.offset as isize)
-            .cast::<XStateArea>();
-        (*xstate).mask |= XSTATE_MASK_AVX;
-        (*xstate).ymm_high = *state.registers.vectors[16..32].as_ptr().cast();
     }
 }
 
-/// 将 `Arm64EcThreadState` 映射回 ARM64EC 寄存器布局的 `ARM64_NT_CONTEXT`。
+/// 若 `ctx` 紧随合法 `CONTEXT_EX` + `XSTATE` 区域，对称导入 YMM 高 128 位（未置 AVX 位时清零）。
+///
+/// # Safety
+///
+/// 与 [`export_amd64_xstate`] 相同。
+pub unsafe fn import_amd64_xstate(ctx: *const ContextAmd64, state: &mut Arm64EcThreadState) {
+    // SAFETY: `locate_avx_xstate` 已校验正偏移、容量与 compaction 掩码。
+    unsafe {
+        if let Some(xstate) = locate_avx_xstate(ctx) {
+            if ((*xstate).mask & XSTATE_MASK_AVX) != 0 {
+                state.registers.vectors[16..32].copy_from_slice(&(*xstate).ymm_high);
+            } else {
+                state.registers.vectors[16..32].fill([0; 16]);
+            }
+        }
+    }
+}
+
+/// 将 `Arm64EcThreadState` 映射回 ARM64EC 寄存器布局的 `ARM64_NT_CONTEXT`（先清零避免残留宿主帧）。
 pub fn state_to_arm64_context(state: &Arm64EcThreadState, teb: u64, out: &mut Arm64NtContext) {
     let g = &state.registers.gpr;
+    *out = Arm64NtContext::default();
     out.context_flags = CONTEXT_ARM64_FULL;
     out.cpsr = rflags_to_nzcv(state.registers.flags);
     out.x[0] = g[1]; // RCX
@@ -206,6 +259,30 @@ pub fn state_to_arm64_context(state: &Arm64EcThreadState, teb: u64, out: &mut Ar
     out.sp = g[4]; // RSP
     out.pc = state.registers.pc;
     out.v[..16].copy_from_slice(&state.registers.vectors[..16]);
+}
+
+/// 当故障恰落在 `ExitFunctionEC` 受保护访存窗口内时，从实时 `native_ctx` 重建 `state.registers`。
+pub fn arm64_exit_fault_to_state(native_ctx: &Arm64NtContext, state: &mut Arm64EcThreadState) {
+    let g = &mut state.registers.gpr;
+    g[0] = native_ctx.x[8]; // RAX
+    g[1] = native_ctx.x[0]; // RCX
+    g[2] = native_ctx.x[1]; // RDX
+    g[3] = native_ctx.x[27]; // RBX
+    g[4] = native_ctx.x[16]; // RSP (saved in x16 before sp switch)
+    g[5] = native_ctx.fp; // RBP
+    g[6] = native_ctx.x[25]; // RSI
+    g[7] = native_ctx.x[26]; // RDI
+    g[8] = native_ctx.x[2]; // R8
+    g[9] = native_ctx.x[3]; // R9
+    g[10] = native_ctx.x[4]; // R10
+    g[11] = native_ctx.x[5]; // R11
+    g[12] = native_ctx.x[19]; // R12
+    g[13] = native_ctx.x[20]; // R13
+    g[14] = native_ctx.x[21]; // R14
+    g[15] = native_ctx.x[22]; // R15
+    state.registers.pc = native_ctx.x[9];
+    state.registers.flags = nzcv_to_rflags(native_ctx.x[6] as u32);
+    state.registers.vectors[..16].copy_from_slice(&native_ctx.v[..16]);
 }
 
 pub fn state_to_wow64_context(state: &Wow64ThreadState, ctx: &mut Wow64Context) {
@@ -286,50 +363,23 @@ pub fn wow64_fpu_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) {
         );
     }
     xmm_save_to_fp(&fx, 8, &mut state.registers, &mut state.floating_point);
-    let fsw = ctx.float_save.status_word as u16;
-    let top = ((fsw >> 11) & 7) as usize;
-    state.floating_point.status = u64::from(ctx.float_save.control_word as u16)
-        | (u64::from(fsw) << 16)
-        | (u64::from(ctx.float_save.tag_word as u16) << 32)
-        | (u64::from(fx.error_opcode) << 48);
-    for k in 0..8 {
-        let slot = &mut state.floating_point.values[(top + k) & 7];
-        slot[..10].copy_from_slice(&ctx.float_save.register_area[k * 10..k * 10 + 10]);
-        slot[10..16].fill(0);
-    }
-}
-
-pub fn copy_wow64_context_masked(dst: &mut Wow64Context, src: &Wow64Context, flags: u32) {
-    if (flags & CONTEXT_I386_CONTROL & !CONTEXT_I386) != 0 {
-        dst.ebp = src.ebp;
-        dst.eip = src.eip;
-        dst.seg_cs = src.seg_cs;
-        dst.eflags = src.eflags;
-        dst.esp = src.esp;
-        dst.seg_ss = src.seg_ss;
-    }
-    if (flags & CONTEXT_I386_INTEGER & !CONTEXT_I386) != 0 {
-        dst.edi = src.edi;
-        dst.esi = src.esi;
-        dst.ebx = src.ebx;
-        dst.edx = src.edx;
-        dst.ecx = src.ecx;
-        dst.eax = src.eax;
-    }
-    if (flags & CONTEXT_I386_SEGMENTS & !CONTEXT_I386) != 0 {
-        dst.seg_gs = src.seg_gs;
-        dst.seg_fs = src.seg_fs;
-        dst.seg_es = src.seg_es;
-        dst.seg_ds = src.seg_ds;
-    }
-    if (flags & CONTEXT_I386_FLOATING_POINT & !CONTEXT_I386) != 0 {
-        dst.float_save = src.float_save;
-    }
-    if (flags & CONTEXT_I386_DEBUG_REGISTERS & !CONTEXT_I386) != 0 {
-        dst.dr = src.dr;
-    }
-    if (flags & CONTEXT_I386_EXTENDED_REGISTERS & !CONTEXT_I386) != 0 {
-        dst.extended_registers = src.extended_registers;
+    let flags = ctx.context_flags;
+    if flags == 0 || (flags & CONTEXT_I386_FLOATING_POINT & !CONTEXT_I386) != 0 {
+        let fsw = ctx.float_save.status_word as u16;
+        let top = ((fsw >> 11) & 7) as usize;
+        state.floating_point.status = u64::from(ctx.float_save.control_word as u16)
+            | (u64::from(fsw) << 16)
+            | (u64::from(ctx.float_save.tag_word as u16) << 32)
+            | (u64::from(fx.error_opcode) << 48);
+        state.floating_point.ip = u64::from(ctx.float_save.error_offset);
+        state.floating_point.dp = u64::from(ctx.float_save.data_offset);
+        state.floating_point.selectors = u32::from(ctx.float_save.error_selector as u16)
+            | (u32::from(ctx.float_save.data_selector as u16) << 16);
+        for k in 0..8 {
+            let slot = &mut state.floating_point.values[(top + k) & 7];
+            slot[..10].copy_from_slice(&ctx.float_save.register_area[k * 10..k * 10 + 10]);
+            slot[10..16].fill(0);
+        }
     }
 }
 
@@ -369,33 +419,56 @@ pub const fn is_processor_feature_present(feature: u32, is_64bit: bool) -> u8 {
     }
 }
 
-/// 按 `shim` CPUID 模型填充 `SYSTEM_CPU_INFORMATION`（保留 Wine 预填的 `maximum_processors`）。
+/// 按 Wine `include/winternl.h` `CPU_FEATURE_*` 与 `shim` CPUID 模型填充 `SYSTEM_CPU_INFORMATION`
+/// （保留 Wine 预填的 `maximum_processors`；绝不虚报未实现的 `XSAVE`/`AVX`）。
 pub fn update_processor_information(info: &mut SystemCpuInformation, is_64bit: bool) {
     info.processor_architecture = if is_64bit { 9 } else { 0 };
     info.processor_level = 6;
     info.processor_revision = 0x4501;
-    const COMMON_BITS: u32 = 0x0000_0001 // VME
-        | 0x0000_0002 // TSC
-        | 0x0000_0004 // CMOV
-        | 0x0000_0008 // PGE
-        | 0x0000_0010 // PSE
-        | 0x0000_0020 // MTRR
-        | 0x0000_0040 // CX8
-        | 0x0000_0080 // MMX
-        | 0x0000_0100 // X86
-        | 0x0000_0200 // PAT
-        | 0x0000_0400 // FXSR
-        | 0x0000_1000 // SSE
-        | 0x0000_2000 // SSE2
-        | 0x0000_8000 // PAE
-        | 0x0001_0000 // NX
-        | 0x0002_0000 // SSE3
-        | 0x0004_0000 // SSSE3
-        | 0x0008_0000 // SSE4.1
-        | 0x0010_0000 // SSE4.2
-        | 0x0020_0000; // POPCNT
+    // Wine include/winternl.h `CPU_FEATURE_*` 精确位定义：
+    const CPU_FEATURE_VME: u32 = 0x0000_0005;
+    const CPU_FEATURE_TSC: u32 = 0x0000_0002;
+    const CPU_FEATURE_CMOV: u32 = 0x0000_0008;
+    const CPU_FEATURE_PGE: u32 = 0x0000_0014;
+    const CPU_FEATURE_PSE: u32 = 0x0000_0024;
+    const CPU_FEATURE_MTRR: u32 = 0x0000_0040;
+    const CPU_FEATURE_CX8: u32 = 0x0000_0080;
+    const CPU_FEATURE_MMX: u32 = 0x0000_0100;
+    const CPU_FEATURE_X86: u32 = 0x0000_0200;
+    const CPU_FEATURE_PAT: u32 = 0x0000_0400;
+    const CPU_FEATURE_FXSR: u32 = 0x0000_0800;
+    const CPU_FEATURE_SEP: u32 = 0x0000_1000;
+    const CPU_FEATURE_SSE: u32 = 0x0000_2000;
+    const CPU_FEATURE_SSSE3: u32 = 0x0000_8000;
+    const CPU_FEATURE_SSE2: u32 = 0x0001_0000;
+    const CPU_FEATURE_SSE3: u32 = 0x0008_0000;
+    const CPU_FEATURE_CX128: u32 = 0x0010_0000;
+    const CPU_FEATURE_PAE: u32 = 0x0020_0000;
+    const CPU_FEATURE_SSE41: u32 = 0x0100_0000;
+    const CPU_FEATURE_SSE42: u32 = 0x0200_0000;
+    const CPU_FEATURE_NX: u32 = 0x2000_0000;
+
+    const COMMON_BITS: u32 = CPU_FEATURE_VME
+        | CPU_FEATURE_TSC
+        | CPU_FEATURE_CMOV
+        | CPU_FEATURE_PGE
+        | CPU_FEATURE_PSE
+        | CPU_FEATURE_MTRR
+        | CPU_FEATURE_CX8
+        | CPU_FEATURE_MMX
+        | CPU_FEATURE_X86
+        | CPU_FEATURE_PAT
+        | CPU_FEATURE_FXSR
+        | CPU_FEATURE_SSE
+        | CPU_FEATURE_SSSE3
+        | CPU_FEATURE_SSE2
+        | CPU_FEATURE_SSE3
+        | CPU_FEATURE_PAE
+        | CPU_FEATURE_SSE41
+        | CPU_FEATURE_SSE42
+        | CPU_FEATURE_NX;
     info.processor_feature_bits = if is_64bit {
-        COMMON_BITS | 0x0000_0800 | 0x0040_0000 | 0x0080_0000
+        COMMON_BITS | CPU_FEATURE_SEP | CPU_FEATURE_CX128
     } else {
         COMMON_BITS
     };

@@ -14,7 +14,9 @@ typedef NTSTATUS (*WINE_UNIX_CALL_DISPATCHER)(unsigned long long handle, unsigne
                                               void* args);
 
 // ntdll.dll
-extern void KiUserExceptionDispatcher(void);
+// Under ARM64EC COFF, `__imp_KiUserExceptionDispatcher` resolves to AuxiliaryIAT (the native
+// ARM64 entry), avoiding the x64 import thunk emitted for `&KiUserExceptionDispatcher`.
+extern void* __imp_KiUserExceptionDispatcher;
 extern NTSTATUS NtAllocateVirtualMemory(HANDLE process, void** base_address, ULONG_PTR zero_bits,
                                         SIZE_T* region_size, ULONG allocation_type, ULONG protect);
 extern NTSTATUS NtContinue(const void* context, BOOLEAN alertable);
@@ -24,13 +26,14 @@ extern NTSTATUS NtProtectVirtualMemory(HANDLE process, void** base_address, SIZE
                                        ULONG new_protect, ULONG* old_protect);
 extern NTSTATUS NtQueryInformationThread(HANDLE thread, ULONG info_class, void* info,
                                          ULONG info_len, ULONG* return_len);
+extern NTSTATUS NtQuerySystemInformation(ULONG info_class, void* info, ULONG info_len,
+                                         ULONG* return_len);
 extern NTSTATUS NtRaiseException(const void* exception_record, const void* context,
                                  BOOLEAN first_chance);
 extern NTSTATUS NtSetInformationThread(HANDLE thread, ULONG info_class, const void* info,
                                        ULONG info_len);
 extern void RtlCaptureContext(void* context);
 extern void RtlRaiseException(const void* exception_record);
-extern NTSTATUS RtlWow64GetCurrentCpuArea(USHORT* machine, void** context, void** context_ex);
 extern WINE_UNIX_CALL_DISPATCHER* __imp___wine_unix_call_dispatcher;
 
 // wow64.dll

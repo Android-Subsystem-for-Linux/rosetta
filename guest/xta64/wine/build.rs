@@ -15,32 +15,26 @@ fn main() {
         return;
     }
 
-    let clang_target = match target.as_str() {
-        "arm64ec-pc-windows-msvc" => "arm64ec-pc-windows-msvc",
-        "aarch64-pc-windows-msvc" => "aarch64-pc-windows-msvc",
-        other => other,
-    };
-
     let builder = bindgen::Builder::default()
         .header(header.to_str().expect("wine_imports.h UTF-8"))
         .use_core()
         .detect_include_paths(false)
         .layout_tests(false)
         .generate_comments(false)
-        .clang_arg(format!("--target={clang_target}"))
+        .clang_arg(format!("--target={target}"))
         .clang_arg("-ffreestanding")
         .override_abi(bindgen::Abi::System, ".*")
-        .allowlist_function("KiUserExceptionDispatcher")
+        .allowlist_var("__imp_KiUserExceptionDispatcher")
         .allowlist_function("NtAllocateVirtualMemory")
         .allowlist_function("NtContinue")
         .allowlist_function("NtFreeVirtualMemory")
         .allowlist_function("NtProtectVirtualMemory")
         .allowlist_function("NtQueryInformationThread")
+        .allowlist_function("NtQuerySystemInformation")
         .allowlist_function("NtRaiseException")
         .allowlist_function("NtSetInformationThread")
         .allowlist_function("RtlCaptureContext")
         .allowlist_function("RtlRaiseException")
-        .allowlist_function("RtlWow64GetCurrentCpuArea")
         .allowlist_function("Wow64SystemServiceEx")
         .allowlist_function("Wow64RaiseException")
         .allowlist_var("__imp___wine_unix_call_dispatcher");

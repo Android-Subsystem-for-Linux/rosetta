@@ -92,7 +92,7 @@ core::arch::global_asm!(
 .balign 16
 .globl probe_invoke_packed
 probe_invoke_packed:
-    sub  sp, sp, #112
+    sub  sp, sp, #176
     stp  x19, x20, [sp, #0]
     stp  x21, x22, [sp, #16]
     stp  x23, x24, [sp, #32]
@@ -100,6 +100,10 @@ probe_invoke_packed:
     stp  x27, x28, [sp, #64]
     stp  x29, x30, [sp, #80]
     stp  x1, x18, [sp, #96]
+    stp  d8,  d9,  [sp, #112]
+    stp  d10, d11, [sp, #128]
+    stp  d12, d13, [sp, #144]
+    stp  d14, d15, [sp, #160]
     mov  x16, x0
     ldr  x17, [x16, #0]     // entry
     ldr  x22, [x16, #8]     // view
@@ -115,13 +119,17 @@ probe_invoke_packed:
     stp  x19, x20, [x16, #0]
     stp  x0,  x21, [x16, #16]
     stp  x22, x17, [x16, #32]
+    ldp  d8,  d9,  [sp, #112]
+    ldp  d10, d11, [sp, #128]
+    ldp  d12, d13, [sp, #144]
+    ldp  d14, d15, [sp, #160]
     ldp  x19, x20, [sp, #0]
     ldp  x21, x22, [sp, #16]
     ldp  x23, x24, [sp, #32]
     ldp  x25, x26, [sp, #48]
     ldp  x27, x28, [sp, #64]
     ldp  x29, x30, [sp, #80]
-    add  sp, sp, #112
+    add  sp, sp, #176
     ret
 "#
 );
@@ -163,8 +171,9 @@ fn main() {
     unsafe {
         let bitmap_size = 1usize << 24; // 覆盖至 512 GiB VA 的 4 KiB/bit 位图
         let bitmap = mmap_anon(0, bitmap_size, PROT_RW);
-        let x64_page = mmap_anon(0, 4096, PROT_RWX);
-        let native_page = mmap_anon(0, 4096, PROT_RWX);
+        // 低地址 hint 确保在 39-bit Android 与 48-bit Linux 内核下均落入 512 GiB 位图覆盖范围内。
+        let x64_page = mmap_anon(0x3000_0000, 4096, PROT_RWX);
+        let native_page = mmap_anon(0x3001_0000, 4096, PROT_RWX);
         let native_pc = native_page as u64;
         assert!(
             ((native_pc >> 15) as usize) < bitmap_size,
@@ -286,13 +295,12 @@ fn main() {
         );
         teb32_page.add(0x18).cast::<u32>().write(0x55aa_1234);
 
-        // mov eax, fs:[0x18]; int 0x2e; mov ax, 0x53; mov fs, ax; int 0x2e
-        let x86_code: [u8; 15] = [
+        // mov eax, fs:[0x18]; int 0x2e; mov ax, 0x53; mov fs, ax
+        let x86_code: [u8; 14] = [
             0x64, 0xa1, 0x18, 0x00, 0x00, 0x00, // mov eax, fs:[0x18]
             0xcd, 0x2e, // int 0x2e
             0x66, 0xb8, 0x53, 0x00, // mov ax, 0x53
             0x8e, 0xe0, // mov fs, ax
-            0xcd, // (unused pad; int 0x2e below not needed)
         ];
         ptr::copy_nonoverlapping(x86_code.as_ptr(), x86_page, x86_code.len());
         xta64::flush_icache_range(x86_page.cast(), 64);

@@ -9,32 +9,38 @@ use core::{
 };
 use xta64_wine::{
     abi::{
-        Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64_CONTROL, CONTEXT_AMD64_INTEGER,
-        ChpeV2CpuAreaInfo, ContextAmd64, ExceptionRecord, KiExceptionFrame, PAGE_EXECUTE_MASK,
-        PEB_EC_CODE_BITMAP_OFFSET, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT,
-        STATUS_EMULATION_SYSCALL, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
-        STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_CHPE_V2_OFFSET,
-        TEB_PEB_OFFSET,
+        Arm64EcThreadState, Arm64NtContext, ChpeV2CpuAreaInfo, ContextAmd64, ExceptionRecord,
+        KiExceptionFrame, MEM_COMMIT, PEB_EC_CODE_BITMAP_OFFSET, STATUS_ACCESS_VIOLATION,
+        STATUS_BREAKPOINT, STATUS_EMULATION_SYSCALL, STATUS_ILLEGAL_INSTRUCTION,
+        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_SUCCESS, STATUS_UNSUCCESSFUL,
+        SYSTEM_BASIC_INFORMATION_CLASS, SystemBasicInformation, SystemCpuInformation,
+        TEB_CHPE_V2_OFFSET, TEB_PEB_OFFSET,
     },
     convert::{
-        context_amd64_to_state, export_amd64_xstate, interrupt_vector_to_ntstatus,
-        is_processor_feature_present, linux_fpe_to_ntstatus, state_to_arm64_context,
-        state_to_context_amd64, update_processor_information,
+        arm64_exit_fault_to_state, context_amd64_to_state, export_amd64_xstate,
+        import_amd64_xstate, interrupt_vector_to_ntstatus, is_processor_feature_present,
+        linux_fpe_to_ntstatus, state_to_arm64_context, state_to_context_amd64,
+        update_processor_information,
     },
     ffi, xta64,
 };
+
+const MAX_USER_VA_CAP: u64 = 1u64 << 47;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 #[unsafe(no_mangle)]
 static ARM64EC_ENTER_PACKED: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
 static ARM64EC_X64_RET_STUB: AtomicU64 = AtomicU64::new(0);
+#[unsafe(no_mangle)]
+static ARM64EC_VA_LIMIT: AtomicU64 = AtomicU64::new(MAX_USER_VA_CAP);
 
 core::arch::global_asm!(include_str!("../asm/load_config_arm64ec.S"));
 core::arch::global_asm!(
     include_str!("../asm/arm64ec_entry.S"),
     enter_packed = sym ARM64EC_ENTER_PACKED,
     ret_stub = sym ARM64EC_X64_RET_STUB,
+    ec_va_limit = sym ARM64EC_VA_LIMIT,
     cold_exit = sym arm64ec_handle_cold_exit,
     yield_suspend = sym arm64ec_yield_via_ntcontinue,
 );
@@ -86,24 +92,44 @@ unsafe fn reenter_packed(state: *mut Arm64EcThreadState, emu_stack: u64) -> ! {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn arm64ec_yield_via_ntcontinue(saved_sp: u64) -> ! {
-    let resume_pc: u64;
-    // SAFETY: 读取同 crate 汇编符号 `arm64ec_suspend_resume_trampoline` 地址。
+#[inline(always)]
+fn exit_load_range() -> (u64, u64) {
+    let start: u64;
+    let end: u64;
+    // SAFETY: 读取同 crate 汇编符号 `arm64ec_exit_load_{start,end}` 静态地址。
     unsafe {
         core::arch::asm!(
-            "adrp {0}, arm64ec_suspend_resume_trampoline",
-            "add {0}, {0}, #:lo12:arm64ec_suspend_resume_trampoline",
-            out(reg) resume_pc,
+            "adrp {0}, arm64ec_exit_load_start",
+            "add {0}, {0}, #:lo12:arm64ec_exit_load_start",
+            "adrp {1}, arm64ec_exit_load_end",
+            "add {1}, {1}, #:lo12:arm64ec_exit_load_end",
+            out(reg) start,
+            out(reg) end,
             options(pure, nomem, nostack, preserves_flags),
         );
     }
-    let mut ctx = ContextAmd64::default();
-    ctx.context_flags = CONTEXT_AMD64_CONTROL | CONTEXT_AMD64_INTEGER;
-    ctx.rip = resume_pc;
-    ctx.gpr[4] = saved_sp;
-    // SAFETY: `InSimulation` 已在汇编清零；`NtContinue` 交付挂起/APC 后跳回 `resume_pc`。
+    (start, end)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn arm64ec_yield_via_ntcontinue(state: *const Arm64EcThreadState) -> ! {
+    // SAFETY: `state` 由 `arm64ec_entry.S` 写入完整实时寄存器，`InSimulation` 已清零，`sp` 在 EmulatorStackBase。
     unsafe {
+        let mut ctx = ContextAmd64::default();
+        state_to_context_amd64(&*state, &mut ctx);
+        let [target_x9, branch_x17, _, _] = (*state).suspend_native;
+        if branch_x17 == target_x9 {
+            ctx.rip = target_x9;
+        } else {
+            let resume_pc: u64;
+            core::arch::asm!(
+                "adrp {0}, arm64ec_suspend_resume_trampoline",
+                "add {0}, {0}, #:lo12:arm64ec_suspend_resume_trampoline",
+                out(reg) resume_pc,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+            ctx.rip = resume_pc;
+        }
         ffi::NtContinue(ptr::addr_of!(ctx).cast(), 0);
         core::arch::asm!("brk #0xf003", options(noreturn, nostack));
     }
@@ -169,9 +195,10 @@ unsafe fn dispatch_emulation_syscall(
     state: &Arm64EcThreadState,
     chpe: *mut ChpeV2CpuAreaInfo,
 ) -> ! {
-    // SAFETY: 在客体栈上 16 字节对齐构造 Wine `signal_arm64ec.c` `KiExceptionFrame`，
-    // 清零 `InSimulation` 后切栈尾跳 `ntdll!KiUserExceptionDispatcher`。
+    // SAFETY: 先清零 `InSimulation` 再写客体栈（避免守卫页栈扩展误入 ResetToConsistentState），
+    // 并经 AuxiliaryIAT 读取真实原生 ARM64 `ntdll!KiUserExceptionDispatcher` 地址后切栈尾跳。
     unsafe {
+        (*chpe).in_simulation.store(0, Ordering::Release);
         let frame_addr =
             (state.registers.gpr[4] as usize).saturating_sub(size_of::<KiExceptionFrame>()) & !0xf;
         let frame = frame_addr as *mut KiExceptionFrame;
@@ -179,14 +206,36 @@ unsafe fn dispatch_emulation_syscall(
         state_to_arm64_context(state, xta64::current_teb() as u64, &mut (*frame).context);
         (*frame).record.exception_code = STATUS_EMULATION_SYSCALL;
         (*frame).record.exception_address = state.registers.pc as usize as *mut c_void;
-        (*chpe).in_simulation.store(0, Ordering::Release);
-        let dispatcher = ffi::KiUserExceptionDispatcher as *const () as usize;
+        let dispatcher =
+            ptr::read_volatile(ptr::addr_of!(ffi::__imp_KiUserExceptionDispatcher)) as usize;
+        if dispatcher == 0 {
+            core::arch::asm!("brk #0xf006", options(noreturn, nostack));
+        }
         core::arch::asm!(
             "b arm64ec_dispatch_syscall_to_ki",
             in("x0") frame_addr,
             in("x1") dispatcher,
             options(noreturn),
         );
+    }
+}
+
+unsafe fn query_user_va_limit() -> u64 {
+    let mut basic = SystemBasicInformation::default();
+    let mut ret_len = 0u32;
+    // SAFETY: 查询 `SystemBasicInformation` 获取当前内核/Wine 的 `MaximumUserModeAddress`。
+    let st = unsafe {
+        ffi::NtQuerySystemInformation(
+            SYSTEM_BASIC_INFORMATION_CLASS,
+            ptr::addr_of_mut!(basic).cast(),
+            size_of::<SystemBasicInformation>() as u32,
+            &mut ret_len,
+        )
+    };
+    if st >= 0 && basic.maximum_user_mode_address != 0 {
+        basic.maximum_user_mode_address.min(MAX_USER_VA_CAP)
+    } else {
+        MAX_USER_VA_CAP
     }
 }
 
@@ -199,8 +248,9 @@ pub extern "system" fn ProcessInit() -> i32 {
     if IMAGE_BASE.load(Ordering::Acquire) != 0 {
         return STATUS_SUCCESS;
     }
-    // SAFETY: 读取 PEB->EcCodeBitMap，打开 `/dev/xta64` 并分配 1 页非 EC 区域 x64 `RET` 桩。
+    // SAFETY: 查询用户态 VA 上界、读取 PEB->EcCodeBitMap，打开 `/dev/xta64` 并分配非 EC `RET` 桩。
     unsafe {
+        ARM64EC_VA_LIMIT.store(query_user_va_limit(), Ordering::Release);
         let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, current_ec_bitmap()) else {
             return STATUS_UNSUCCESSFUL;
         };
@@ -219,14 +269,14 @@ pub extern "system" fn ProcessInit() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn ProcessTerm(_handle: *mut c_void, after: u8, _status: i32) {
-    if after == 0 {
+pub extern "system" fn ProcessTerm(handle: *mut c_void, after: i32, _status: i32) {
+    if after == 0 || !xta64::is_current_process(handle) {
         return;
     }
     let base = IMAGE_BASE.swap(0, Ordering::AcqRel);
     if base != 0 {
         ARM64EC_ENTER_PACKED.store(0, Ordering::Release);
-        // SAFETY: 进程终止后置回调，不再有线程调用该映像。
+        // SAFETY: 当前进程终止后置回调，不再有线程调用该映像。
         unsafe { xta64::unmap_image(base) };
     }
 }
@@ -271,13 +321,20 @@ pub extern "system" fn ThreadTerm(handle: *mut c_void, _exit_code: i32) {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BeginSimulation() {
-    // SAFETY: 读取 Wine 填入的 `ChpeV2CpuAreaInfo->ContextAmd64` 切入 x64 执行，不返回。
+    // SAFETY: 读取 Wine 填入的 `ChpeV2CpuAreaInfo->ContextAmd64`（含可选 XSTATE YMM 高位）切入 x64。
     unsafe {
         let chpe = current_chpe();
+        if chpe.is_null() || (*chpe).context_amd64.is_null() || (*chpe).emulator_data[0].is_null() {
+            core::arch::asm!("brk #0xf007", options(noreturn, nostack));
+        }
+        if ARM64EC_ENTER_PACKED.load(Ordering::Acquire) == 0 {
+            core::arch::asm!("brk #0xf008", options(noreturn, nostack));
+        }
         let state = (*chpe).emulator_data[0].cast::<Arm64EcThreadState>();
         (*state).segments.gs = xta64::current_teb() as u64;
         (*state).view.doorbell = (*chpe).suspend_doorbell as u64;
         context_amd64_to_state(&*(*chpe).context_amd64, &mut *state);
+        import_amd64_xstate((*chpe).context_amd64.cast_const(), &mut *state);
         (*chpe).in_simulation.store(1, Ordering::Release);
         reenter_packed(state, (*chpe).emulator_stack_base);
     }
@@ -299,6 +356,13 @@ pub extern "system" fn ResetToConsistentState(
         if state.is_null() {
             (*chpe).in_simulation.store(0, Ordering::Release);
             return;
+        }
+        if !native_ctx.is_null() {
+            let nctx = &*native_ctx.cast::<Arm64NtContext>();
+            let (start, end) = exit_load_range();
+            if (start..end).contains(&nctx.pc) {
+                arm64_exit_fault_to_state(nctx, &mut *state);
+            }
         }
         if !guest_ctx.is_null() {
             let ctx = guest_ctx.cast::<ContextAmd64>();
@@ -353,7 +417,7 @@ pub extern "system" fn BTCpu64NotifyReadFile(
     _handle: *mut c_void,
     addr: *mut c_void,
     size: usize,
-    after: u8,
+    after: i32,
     status: i32,
 ) {
     if after != 0 && status >= 0 {
@@ -363,15 +427,15 @@ pub extern "system" fn BTCpu64NotifyReadFile(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn NotifyMapViewOfSection(
-    _section: *mut c_void,
-    _base: *mut c_void,
-    view_base: *mut c_void,
+    _unk1: *mut c_void,
+    addr: *mut c_void,
+    _unk2: *mut c_void,
     size: usize,
     _alloc_type: u32,
     protect: u32,
 ) -> i32 {
-    if (protect & PAGE_EXECUTE_MASK) != 0 {
-        xta64::notify_code_range(view_base, size);
+    if xta64::is_readable_exec_protect(protect) {
+        xta64::notify_code_range(addr, size);
     }
     STATUS_SUCCESS
 }
@@ -380,27 +444,30 @@ pub extern "system" fn NotifyMapViewOfSection(
 pub extern "system" fn NotifyMemoryAlloc(
     base: *mut c_void,
     size: usize,
-    _alloc_type: u32,
+    alloc_type: u32,
     protect: u32,
-    after: u8,
+    after: i32,
     status: i32,
 ) {
-    if after != 0 && status >= 0 && (protect & PAGE_EXECUTE_MASK) != 0 {
+    if after != 0
+        && status >= 0
+        && (alloc_type & MEM_COMMIT) != 0
+        && xta64::is_readable_exec_protect(protect)
+    {
         xta64::notify_code_range(base, size);
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn NotifyMemoryFree(
-    base: *mut c_void,
-    size: usize,
+    _base: *mut c_void,
+    _size: usize,
     _free_type: u32,
-    after: u8,
-    status: i32,
+    _after: i32,
+    _status: i32,
 ) {
-    if after != 0 && status >= 0 {
-        xta64::notify_code_range(base, size);
-    }
+    // 解除映射或 DECOMMIT（PROT_NONE）已由 Sentry `HostMemory` 驱动 `shim` 自动回收代码缓存；
+    // 释放后执行 `DC CVAU` 会对未映射/不可读页触发 SIGSEGV。
 }
 
 #[unsafe(no_mangle)]
@@ -408,15 +475,15 @@ pub extern "system" fn NotifyMemoryProtect(
     base: *mut c_void,
     size: usize,
     new_protect: u32,
-    after: u8,
+    after: i32,
     status: i32,
 ) {
-    if after != 0 && status >= 0 && (new_protect & PAGE_EXECUTE_MASK) != 0 {
+    if after != 0 && status >= 0 && xta64::is_readable_exec_protect(new_protect) {
         xta64::notify_code_range(base, size);
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn NotifyUnmapViewOfSection(_base: *mut c_void, _after: u8, _status: i32) {
+pub extern "system" fn NotifyUnmapViewOfSection(_base: *mut c_void, _after: i32, _status: i32) {
     // 解除映射已由 Sentry `HostMemory` 驱动 `shim` 自动回收对应页代码缓存。
 }

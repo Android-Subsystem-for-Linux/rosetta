@@ -45,12 +45,29 @@ def parse_def_exports(def_path: str) -> tuple[set[str], set[str]]:
     return all_exports, data_exports
 
 
-def _rva_to_offset(sections: Sequence[tuple[int, int, int, int]], rva: int) -> int:
-    for vaddr, vsize, raw_size, raw_ptr in sections:
-        span = max(vsize, raw_size)
-        if vaddr <= rva < vaddr + span:
-            return raw_ptr + (rva - vaddr)
-    raise RuntimeError(f"RVA 0x{rva:x} not covered by any PE section")
+def _rva_to_offset(sections: Sequence[tuple[int, int, int, int]], rva: int, pe_len: int) -> int:
+    for vaddr, _vsize, raw_size, raw_ptr in sections:
+        if vaddr <= rva < vaddr + raw_size:
+            off = raw_ptr + (rva - vaddr)
+            if off < pe_len:
+                return off
+    raise RuntimeError(f"RVA 0x{rva:x} not backed by raw PE section data")
+
+
+def _parse_export_rvas(exports_out: str) -> dict[str, int]:
+    """Parses `{export_name: rva}` pairs from `llvm-readobj --coff-exports`."""
+    exports: dict[str, int] = {}
+    current_name: str | None = None
+    for line in exports_out.splitlines():
+        name_match = re.match(r"^\s*Name:\s*(\S+)\s*$", line)
+        if name_match:
+            current_name = name_match.group(1)
+            continue
+        rva_match = re.match(r"^\s*RVA:\s*0x([0-9a-fA-F]+)\s*$", line)
+        if rva_match and current_name is not None:
+            exports[current_name] = int(rva_match.group(1), 16)
+            current_name = None
+    return exports
 
 
 def _audit_pe_binary(
@@ -59,6 +76,7 @@ def _audit_pe_binary(
     expected_machine: str,
     require_chpe_v2: bool,
     expected_redirected: int,
+    raw_export_rvas: Mapping[str, int],
 ) -> None:
     with open(dll_path, "rb") as f:
         pe = f.read()
@@ -118,7 +136,7 @@ def _audit_pe_binary(
             f"{dll_path}: missing or undersized LoadConfigTable "
             f"(rva=0x{load_cfg_rva:x}, size=0x{load_cfg_dir_size:x}, want >= 0x148)"
         )
-    lc_off = _rva_to_offset(sections, load_cfg_rva)
+    lc_off = _rva_to_offset(sections, load_cfg_rva, len(pe))
     lc_size: int = struct.unpack_from("<I", pe, lc_off)[0]
     if lc_size < 0x148:
         raise RuntimeError(f"{dll_path}: LoadConfig.Size=0x{lc_size:x} < 0x148")
@@ -127,15 +145,38 @@ def _audit_pe_binary(
     chpe_va: int = struct.unpack_from("<Q", pe, lc_off + 0xC8)[0]
     if chpe_va <= image_base:
         raise RuntimeError(f"{dll_path}: invalid CHPEMetadataPointer=0x{chpe_va:x}")
-    chpe_off = _rva_to_offset(sections, chpe_va - image_base)
-    chpe_version, _, _, _, redir_rva = struct.unpack_from("<IIIII", pe, chpe_off)
+    chpe_off = _rva_to_offset(sections, chpe_va - image_base, len(pe))
+    chpe_version, code_map_rva, code_map_count, _, redir_rva, disp_call, disp_ret = (
+        struct.unpack_from("<IIIIIII", pe, chpe_off)
+    )
     redir_count: int = struct.unpack_from("<I", pe, chpe_off + 0x34)[0]
+    disp_fptr: int = struct.unpack_from("<I", pe, chpe_off + 0x48)[0]
     if chpe_version != 2:
         raise RuntimeError(f"{dll_path}: CHPEMetadata.Version={chpe_version}, expected 2")
+    if code_map_rva == 0 or code_map_count == 0:
+        raise RuntimeError(
+            f"{dll_path}: CHPE CodeMap missing (rva=0x{code_map_rva:x}, count={code_map_count})"
+        )
+    if disp_call == 0 or disp_ret == 0 or disp_fptr == 0:
+        raise RuntimeError(
+            f"{dll_path}: CHPE dispatch pointers incomplete "
+            f"(call=0x{disp_call:x}, ret=0x{disp_ret:x}, fptr=0x{disp_fptr:x})"
+        )
     if redir_rva == 0 or redir_count < expected_redirected:
         raise RuntimeError(
             f"{dll_path}: RedirectionMetadata incomplete "
             f"(rva=0x{redir_rva:x}, count={redir_count}, want >= {expected_redirected})"
+        )
+    redir_off = _rva_to_offset(sections, redir_rva, len(pe))
+    if redir_off + redir_count * 8 > len(pe):
+        raise RuntimeError(f"{dll_path}: RedirectionMetadata overflows PE image")
+    redirected_sources = {
+        struct.unpack_from("<I", pe, redir_off + i * 8)[0] for i in range(redir_count)
+    }
+    bad_raw = [name for name, rva in sorted(raw_export_rvas.items()) if rva in redirected_sources]
+    if bad_raw:
+        raise RuntimeError(
+            f"{dll_path}: raw DATA exports unexpectedly present in RedirectionMetadata: {bad_raw}"
         )
 
 
@@ -154,16 +195,10 @@ def audit_pe(readobj_bin: str, spec: Mapping[str, Any]) -> None:
             f"{sorted(def_data_exports)}"
         )
 
-    _audit_pe_binary(
-        dll_path,
-        expected_machine=expected_machine,
-        require_chpe_v2=require_chpe_v2,
-        expected_redirected=len(expected_exports - raw_exports),
-    )
-
     exports_out = run_tool([readobj_bin, "--coff-exports", dll_path])
     imports_out = run_tool([readobj_bin, "--coff-imports", dll_path])
-    actual_exports = set(re.findall(r"^\s*Name:\s*(\S+)\s*$", exports_out, flags=re.MULTILINE))
+    export_rvas = _parse_export_rvas(exports_out)
+    actual_exports = set(export_rvas)
     actual_imports = {
         m.lower() for m in re.findall(r"^\s*Name:\s*(\S+)\s*$", imports_out, flags=re.MULTILINE)
     }
@@ -180,6 +215,14 @@ def audit_pe(readobj_bin: str, spec: Mapping[str, Any]) -> None:
         raise RuntimeError(
             f"{dll_path}: forbidden PE DLL imports {disallowed}; allowed={sorted(allowed_imports)}"
         )
+
+    _audit_pe_binary(
+        dll_path,
+        expected_machine=expected_machine,
+        require_chpe_v2=require_chpe_v2,
+        expected_redirected=len(expected_exports - raw_exports),
+        raw_export_rvas={name: export_rvas[name] for name in raw_exports},
+    )
 
 
 def main() -> None:

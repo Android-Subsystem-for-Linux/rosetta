@@ -174,10 +174,21 @@ pub fn flush_icache_range(addr: *const c_void, size: usize) {
 #[cfg(not(any(target_arch = "aarch64", target_arch = "arm64ec")))]
 pub fn flush_icache_range(_addr: *const c_void, _size: usize) {}
 
-/// 供两个 DLL 全部内存变更/保护变更回调共用的代码缓存失效入口。
+/// 供两个 DLL 全部可执行内存变更回调共用的代码缓存失效入口。
 #[inline]
 pub fn notify_code_range(addr: *const c_void, size: usize) {
     flush_icache_range(addr, size);
+}
+
+/// 仅对可读且可执行、未带 `PAGE_GUARD` 的映射执行 `DC CVAU` + `IC IVAU`（避免对不可读/守卫页触发 `SIGSEGV`）。
+#[inline]
+pub const fn is_readable_exec_protect(protect: u32) -> bool {
+    (protect & crate::abi::PAGE_EXECUTE_READ_MASK) != 0 && (protect & crate::abi::PAGE_GUARD) == 0
+}
+
+#[inline]
+pub fn is_current_process(handle: *mut c_void) -> bool {
+    handle.is_null() || handle as isize == crate::abi::CURRENT_PROCESS
 }
 
 #[inline]

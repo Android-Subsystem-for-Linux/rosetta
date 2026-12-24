@@ -13,17 +13,17 @@ use core::{
 };
 use xta64_wine::{
     abi::{
-        Arm64NtContext, ExceptionPointers, ExceptionRecord, PAGE_EXECUTE_MASK,
-        STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION,
-        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_NO_MEMORY, STATUS_SUCCESS, STATUS_UNSUCCESSFUL,
-        SystemCpuInformation, TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET, THREAD_WOW64_CONTEXT,
+        Arm64NtContext, ExceptionPointers, ExceptionRecord, MEM_COMMIT, STATUS_ACCESS_VIOLATION,
+        STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
+        STATUS_NO_MEMORY, STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation,
+        TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET, THREAD_WOW64_CONTEXT,
         WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED, WOW64_TLS_EMU,
         WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
     },
     convert::{
-        copy_wow64_context_masked, interrupt_vector_to_ntstatus, is_processor_feature_present,
-        linux_fpe_to_ntstatus, state_to_wow64_context, update_processor_information,
-        wow64_context_to_state, wow64_fpu_to_state,
+        interrupt_vector_to_ntstatus, is_processor_feature_present, linux_fpe_to_ntstatus,
+        state_to_wow64_context, update_processor_information, wow64_context_to_state,
+        wow64_fpu_to_state,
     },
     ffi, xta64,
 };
@@ -73,6 +73,16 @@ unsafe fn calculate_wow64_fs() -> u64 {
 }
 
 #[inline(always)]
+unsafe fn sync_fs_base(state: &mut Wow64ThreadState, seg_fs: u32) {
+    // SAFETY: 非零段选择子指向当前线程 TEB32。
+    state.segments.fs = if seg_fs == 0 {
+        0
+    } else {
+        unsafe { calculate_wow64_fs() }
+    };
+}
+
+#[inline(always)]
 unsafe fn pop_u32(state: &mut Wow64ThreadState) -> u32 {
     let esp = state.registers.gpr[4] as u32;
     state.registers.gpr[4] = u64::from(esp.wrapping_add(4));
@@ -83,9 +93,11 @@ unsafe fn pop_u32(state: &mut Wow64ThreadState) -> u32 {
 unsafe fn handle_bop_or_unix_call(
     state: &mut Wow64ThreadState,
     cpu: *mut Wow64CpuReserved,
+    entry_ctx_ptr: *mut c_void,
     is_unix_call: bool,
 ) {
-    // SAFETY: `cpu` 指向 Wine 当前线程 `WOW64_CPURESERVED`，后接 `WOW64_CONTEXT`。
+    // SAFETY: `cpu` 指向 Wine 当前线程 `WOW64_CPURESERVED`，后接 `WOW64_CONTEXT`；
+    // 调用后显式恢复本帧 `WOW64_TLS_ENTRY_CONTEXT`，防止嵌套用户回调/APC 留下悬空指针。
     unsafe {
         let ctx = cpu_context(cpu);
         let service_id = state.registers.gpr[0] as u32;
@@ -114,6 +126,16 @@ unsafe fn handle_bop_or_unix_call(
         } else {
             ffi::Wow64SystemServiceEx(service_id, (*ctx).esp.wrapping_add(4) as usize as *mut u32)
         };
+        tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
+
+        if ((*cpu).flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0 {
+            // `NtContinue` 与 `NtSetContextThread(GetCurrentThread)` 均更新 `*ctx` 并置 RESET_STATE，
+            // 全量重载（含 `ctx.eax`、全段选择子与 FPU/XMM）保证两者语义一致。
+            (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
+            wow64_context_to_state(&*ctx, state);
+            sync_fs_base(state, (*ctx).seg_fs);
+            return;
+        }
 
         state.registers.gpr[0] = u64::from(status as u32);
         wow64_fpu_to_state(&*ctx, state);
@@ -123,29 +145,17 @@ unsafe fn handle_bop_or_unix_call(
         state.registers.gpr[5] = u64::from((*ctx).ebp);
         state.registers.gpr[4] = u64::from((*ctx).esp);
         state.registers.pc = u64::from((*ctx).eip);
-
-        if ((*cpu).flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0 {
-            (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
-            state.registers.gpr[1] = u64::from((*ctx).ecx);
-            state.registers.gpr[2] = u64::from((*ctx).edx);
-            state.segments.selectors[EXECUTION_SEG_FS as usize] = (*ctx).seg_fs as u16;
-            state.segments.fs = if (*ctx).seg_fs == 0 {
-                0
-            } else {
-                calculate_wow64_fs()
-            };
-            state.registers.flags = u64::from((*ctx).eflags | 2);
-        }
     }
 }
 
 unsafe fn raise_wow64_exception(
     state: &mut Wow64ThreadState,
     cpu: *mut Wow64CpuReserved,
+    entry_ctx_ptr: *mut c_void,
     code: i32,
     pc: u32,
 ) {
-    // SAFETY: 同步寄存器至 `WOW64_CONTEXT` 后转交 `wow64!Wow64RaiseException`，
+    // SAFETY: 同步寄存器至 `WOW64_CONTEXT` 后转交 `wow64!Wow64RaiseException` 并恢复本帧 TLS，
     // 若异常处理返回继续执行则重新载入修改后的 `WOW64_CONTEXT`。
     unsafe {
         let ctx = cpu_context(cpu);
@@ -155,8 +165,10 @@ unsafe fn raise_wow64_exception(
         rec.exception_code = code;
         rec.exception_address = pc as usize as *mut c_void;
         let _ = ffi::Wow64RaiseException(code, ptr::addr_of!(rec).cast());
+        tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
+        (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
         wow64_context_to_state(&*ctx, state);
-        state.segments.fs = calculate_wow64_fs();
+        sync_fs_base(state, (*ctx).seg_fs);
     }
 }
 
@@ -194,13 +206,13 @@ pub extern "system" fn BTCpuProcessInit() -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn BTCpuProcessTerm(_handle: *mut c_void, after: u8, _status: i32) {
-    if after == 0 {
+pub extern "system" fn BTCpuProcessTerm(handle: *mut c_void, after: i32, _status: i32) {
+    if after == 0 || !xta64::is_current_process(handle) {
         return;
     }
     let base = IMAGE_BASE.swap(0, Ordering::AcqRel);
     if base != 0 {
-        // SAFETY: 进程终止后置回调，不再有线程执行该映像。
+        // SAFETY: 当前进程终止后置回调，不再有线程执行该映像。
         unsafe { xta64::unmap_image(base) };
     }
 }
@@ -238,26 +250,31 @@ pub extern "system" fn BTCpuThreadTerm(handle: *mut c_void, _exit_code: i32) {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuSimulate() {
-    // SAFETY: `BTCpuProcessInit` 与 `BTCpuThreadInit` 已完成初始化；循环经 `/dev/xta64` 运行 x86。
+    // SAFETY: 校验 `BTCpuProcessInit`/`BTCpuThreadInit` 状态后经 `/dev/xta64` 循环运行 x86。
     unsafe {
         let image_base = IMAGE_BASE.load(Ordering::Acquire);
         let bop_base = BOP_PAGE.load(Ordering::Acquire) as u64;
+        let cpu = current_cpu_reserved();
+        let state_ptr = tls_slot_ptr(WOW64_TLS_EMU)
+            .read()
+            .cast::<Wow64ThreadState>();
+        if image_base == 0 || bop_base == 0 || cpu.is_null() || state_ptr.is_null() {
+            core::arch::asm!("brk #0xf010", options(noreturn, nostack));
+        }
+
         let bopcode = bop_base + BOP_OFFSET as u64;
         let unxcode = bop_base + UNIX_OFFSET as u64;
         let enter: EnterFn = core::mem::transmute(image_base + EXECUTION_ENTER);
-
-        let cpu = current_cpu_reserved();
         let ctx = cpu_context(cpu);
-        let state = &mut *tls_slot_ptr(WOW64_TLS_EMU)
-            .read()
-            .cast::<Wow64ThreadState>();
+        let state = &mut *state_ptr;
 
         let mut entry_ctx = Arm64NtContext::default();
         ffi::RtlCaptureContext(ptr::addr_of_mut!(entry_ctx).cast());
-        tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(ptr::addr_of_mut!(entry_ctx).cast());
+        let entry_ctx_ptr = ptr::addr_of_mut!(entry_ctx).cast::<c_void>();
+        tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
 
         wow64_context_to_state(&*ctx, state);
-        state.segments.fs = calculate_wow64_fs();
+        sync_fs_base(state, (*ctx).seg_fs);
         state.segments.gs = xta64::current_teb() as u64;
 
         loop {
@@ -267,38 +284,78 @@ pub extern "system" fn BTCpuSimulate() {
 
             let pc = state.registers.pc as u32;
             match event.exit {
-                ExecutionExit::Retry | ExecutionExit::Returned | ExecutionExit::NativeTarget => {}
+                ExecutionExit::Retry | ExecutionExit::Returned | ExecutionExit::NativeTarget => {
+                    // 挂起唤醒或信号打断返回时：若外部 SetThreadContext 置了 RESET_STATE 则重载，
+                    // 否则将最新 x86 现场刷回 WOW64_CONTEXT 供后续 GetThreadContext 读取。
+                    if ((*cpu).flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0 {
+                        (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
+                        wow64_context_to_state(&*ctx, state);
+                        sync_fs_base(state, (*ctx).seg_fs);
+                    } else {
+                        state_to_wow64_context(state, &mut *ctx);
+                    }
+                }
                 ExecutionExit::SegmentLoad => {
                     let (seg, sel) = decode_segment_load(event.detail);
                     state.segments.selectors[seg as usize] = sel;
                     if seg == EXECUTION_SEG_FS {
-                        state.segments.fs = if sel == 0 { 0 } else { calculate_wow64_fs() };
+                        sync_fs_base(state, u32::from(sel));
                     }
                 }
                 ExecutionExit::Interrupt => {
                     let vector = (event.detail & 0xff) as u8;
                     if vector == 0x2e && state.registers.pc == bopcode {
-                        handle_bop_or_unix_call(state, cpu, false);
+                        handle_bop_or_unix_call(state, cpu, entry_ctx_ptr, false);
                     } else if vector == 0x2e && state.registers.pc == unxcode {
-                        handle_bop_or_unix_call(state, cpu, true);
+                        handle_bop_or_unix_call(state, cpu, entry_ctx_ptr, true);
                     } else {
-                        raise_wow64_exception(state, cpu, interrupt_vector_to_ntstatus(vector), pc);
+                        raise_wow64_exception(
+                            state,
+                            cpu,
+                            entry_ctx_ptr,
+                            interrupt_vector_to_ntstatus(vector),
+                            pc,
+                        );
                     }
                 }
                 ExecutionExit::Breakpoint => {
-                    raise_wow64_exception(state, cpu, STATUS_BREAKPOINT, pc.wrapping_sub(1));
+                    raise_wow64_exception(
+                        state,
+                        cpu,
+                        entry_ctx_ptr,
+                        STATUS_BREAKPOINT,
+                        pc.wrapping_sub(1),
+                    );
                 }
                 ExecutionExit::DivideError => {
-                    raise_wow64_exception(state, cpu, STATUS_INTEGER_DIVIDE_BY_ZERO, pc);
+                    raise_wow64_exception(
+                        state,
+                        cpu,
+                        entry_ctx_ptr,
+                        STATUS_INTEGER_DIVIDE_BY_ZERO,
+                        pc,
+                    );
                 }
                 ExecutionExit::FloatingPoint => {
-                    raise_wow64_exception(state, cpu, linux_fpe_to_ntstatus(event.detail), pc);
+                    raise_wow64_exception(
+                        state,
+                        cpu,
+                        entry_ctx_ptr,
+                        linux_fpe_to_ntstatus(event.detail),
+                        pc,
+                    );
                 }
                 ExecutionExit::GeneralProtection => {
-                    raise_wow64_exception(state, cpu, STATUS_ACCESS_VIOLATION, pc);
+                    raise_wow64_exception(state, cpu, entry_ctx_ptr, STATUS_ACCESS_VIOLATION, pc);
                 }
                 ExecutionExit::Unsupported | ExecutionExit::Syscall => {
-                    raise_wow64_exception(state, cpu, STATUS_ILLEGAL_INSTRUCTION, pc);
+                    raise_wow64_exception(
+                        state,
+                        cpu,
+                        entry_ctx_ptr,
+                        STATUS_ILLEGAL_INSTRUCTION,
+                        pc,
+                    );
                 }
             }
         }
@@ -325,19 +382,9 @@ pub extern "system" fn BTCpuGetContext(
     if ctx.is_null() {
         return STATUS_ACCESS_VIOLATION;
     }
-    // SAFETY: 当前线程直接读 `WOW64_TLS_CPURESERVED` 避免递归；跨线程委托 `NtQueryInformationThread`。
+    // SAFETY: 遵循 `wowbox64.c` 统一委托 64 位 `ntdll!NtQueryInformationThread`，
+    // 兼顾伪句柄与 `OpenThread` 真实句柄并由 Wine 自动同步 FloatSave/ExtendedRegisters。
     unsafe {
-        if xta64::is_current_thread(thread) {
-            let mut cur: *mut c_void = ptr::null_mut();
-            let st = ffi::RtlWow64GetCurrentCpuArea(ptr::null_mut(), &mut cur, ptr::null_mut());
-            if st < 0 || cur.is_null() {
-                return if st < 0 { st } else { STATUS_UNSUCCESSFUL };
-            }
-            let dst = &mut *ctx.cast::<Wow64Context>();
-            let flags = dst.context_flags;
-            copy_wow64_context_masked(dst, &*cur.cast::<Wow64Context>(), flags);
-            return STATUS_SUCCESS;
-        }
         ffi::NtQueryInformationThread(
             thread,
             THREAD_WOW64_CONTEXT,
@@ -358,18 +405,8 @@ pub extern "system" fn BTCpuSetContext(
     if ctx.is_null() {
         return STATUS_ACCESS_VIOLATION;
     }
-    // SAFETY: 当前线程直接写 `WOW64_TLS_CPURESERVED` 并置 `RESET_STATE`；跨线程委托 `NtSetInformationThread`。
+    // SAFETY: 遵循 `wowbox64.c` 统一委托 `ntdll!NtSetInformationThread`，自动规范段选择子与标志位。
     unsafe {
-        if xta64::is_current_thread(thread) {
-            let cpu = current_cpu_reserved();
-            if cpu.is_null() {
-                return STATUS_UNSUCCESSFUL;
-            }
-            let src = &*ctx.cast::<Wow64Context>();
-            copy_wow64_context_masked(&mut *cpu_context(cpu), src, src.context_flags);
-            (*cpu).flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
-            return STATUS_SUCCESS;
-        }
         ffi::NtSetInformationThread(
             thread,
             THREAD_WOW64_CONTEXT,
@@ -436,15 +473,15 @@ pub extern "system" fn BTCpuFlushInstructionCacheHeavy(addr: *const c_void, size
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuNotifyMapViewOfSection(
-    _section: *mut c_void,
-    _base: *mut c_void,
-    view_base: *mut c_void,
+    _unk1: *mut c_void,
+    addr: *mut c_void,
+    _unk2: *mut c_void,
     size: usize,
     _alloc_type: u32,
     protect: u32,
 ) -> i32 {
-    if (protect & PAGE_EXECUTE_MASK) != 0 {
-        xta64::notify_code_range(view_base, size);
+    if xta64::is_readable_exec_protect(protect) {
+        xta64::notify_code_range(addr, size);
     }
     STATUS_SUCCESS
 }
@@ -453,12 +490,16 @@ pub extern "system" fn BTCpuNotifyMapViewOfSection(
 pub extern "system" fn BTCpuNotifyMemoryAlloc(
     base: *mut c_void,
     size: usize,
-    _alloc_type: u32,
+    alloc_type: u32,
     protect: u32,
-    after: u8,
+    after: i32,
     status: i32,
 ) {
-    if after != 0 && status >= 0 && (protect & PAGE_EXECUTE_MASK) != 0 {
+    if after != 0
+        && status >= 0
+        && (alloc_type & MEM_COMMIT) != 0
+        && xta64::is_readable_exec_protect(protect)
+    {
         xta64::notify_code_range(base, size);
     }
 }
@@ -470,15 +511,14 @@ pub extern "system" fn BTCpuNotifyMemoryDirty(addr: *mut c_void, size: usize) {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuNotifyMemoryFree(
-    base: *mut c_void,
-    size: usize,
+    _base: *mut c_void,
+    _size: usize,
     _free_type: u32,
-    after: u8,
-    status: i32,
+    _after: i32,
+    _status: i32,
 ) {
-    if after != 0 && status >= 0 {
-        xta64::notify_code_range(base, size);
-    }
+    // 解除映射或 DECOMMIT（PROT_NONE）已由 Sentry `HostMemory` 驱动 `shim` 自动回收代码缓存；
+    // 释放后执行 `DC CVAU` 会对未映射/不可读页触发 SIGSEGV。
 }
 
 #[unsafe(no_mangle)]
@@ -486,10 +526,10 @@ pub extern "system" fn BTCpuNotifyMemoryProtect(
     base: *mut c_void,
     size: usize,
     new_protect: u32,
-    after: u8,
+    after: i32,
     status: i32,
 ) {
-    if after != 0 && status >= 0 && (new_protect & PAGE_EXECUTE_MASK) != 0 {
+    if after != 0 && status >= 0 && xta64::is_readable_exec_protect(new_protect) {
         xta64::notify_code_range(base, size);
     }
 }
@@ -502,7 +542,7 @@ pub extern "system" fn BTCpuNotifyReadFile(
     _handle: *mut c_void,
     addr: *mut c_void,
     size: usize,
-    after: u8,
+    after: i32,
     status: i32,
 ) {
     if after != 0 && status >= 0 {
@@ -511,6 +551,10 @@ pub extern "system" fn BTCpuNotifyReadFile(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn BTCpuNotifyUnmapViewOfSection(_base: *mut c_void, _after: u8, _status: i32) {
+pub extern "system" fn BTCpuNotifyUnmapViewOfSection(
+    _base: *mut c_void,
+    _after: i32,
+    _status: i32,
+) {
     // 解除映射已由 Sentry `HostMemory` 驱动 `shim` 自动回收对应页代码缓存。
 }

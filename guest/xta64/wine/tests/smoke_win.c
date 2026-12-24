@@ -41,7 +41,7 @@ typedef struct {
 } EXCEPTION_RECORD;
 
 #if defined(__x86_64__)
-#define CONTEXT_CONTROL_FLAG 0x00100001u
+#define CONTEXT_CONTROL_INTEGER_FLAG 0x00100003u
 typedef struct __attribute__((aligned(16))) {
   unsigned long long P[6];
   DWORD ContextFlags;
@@ -54,7 +54,7 @@ typedef struct __attribute__((aligned(16))) {
   BYTE Rest[0x4d0 - 0x100];
 } MIN_CONTEXT;
 #else
-#define CONTEXT_CONTROL_FLAG 0x00010001u
+#define CONTEXT_CONTROL_INTEGER_FLAG 0x00010003u
 typedef struct {
   DWORD ContextFlags;
   DWORD Dr[6];
@@ -211,17 +211,19 @@ static int test_suspend_context(void) {
   for (SIZE_T i = 0; i < sizeof(ctx); ++i) {
     p[i] = 0;
   }
-  ctx.ContextFlags = CONTEXT_CONTROL_FLAG;
+  ctx.ContextFlags = CONTEXT_CONTROL_INTEGER_FLAG;
   BOOL ok = GetThreadContext(h, &ctx);
   g_worker_stop = 1;
   ResumeThread(h);
   WaitForSingleObject(h, 5000);
   CloseHandle(h);
+  ULONG_PTR fn_start = (ULONG_PTR)worker_proc;
 #if defined(__x86_64__)
-  return (ok && ctx.Rip != 0) ? 0 : 22;
+  ULONG_PTR ip = (ULONG_PTR)ctx.Rip;
 #else
-  return (ok && ctx.Eip != 0) ? 0 : 22;
+  ULONG_PTR ip = (ULONG_PTR)ctx.Eip;
 #endif
+  return (ok && ip >= fn_start && ip < fn_start + 0x200u) ? 0 : 22;
 }
 
 void mainCRTStartup(void) {

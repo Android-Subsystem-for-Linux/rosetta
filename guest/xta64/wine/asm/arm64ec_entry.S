@@ -10,6 +10,25 @@
 
 .text
 
+// 校验 \target 位于有效用户空间上界内且 PEB->EcCodeBitMap 对应 4 KiB 页位为 1；
+// 否则跳转 \on_x64。仅破坏 x16/x17 与 NZCV（调用方为 ABI 边界，标志位易失）。
+.macro check_ec_bitmap target, on_x64
+    adrp x16, {ec_va_limit}
+    ldr  x16, [x16, #:lo12:{ec_va_limit}]
+    cbz  x16, \on_x64
+    cmp  \target, x16
+    b.hs \on_x64
+    ldr  x16, [x18, #0x60]          // PEB
+    cbz  x16, \on_x64
+    ldr  x16, [x16, #0x368]         // PEB->EcCodeBitMap
+    cbz  x16, \on_x64
+    lsr  x17, \target, #15
+    ldrb w16, [x16, x17]
+    ubfx x17, \target, #12, #3
+    lsr  w16, w16, w17
+    tbz  w16, #0, \on_x64
+.endm
+
 // 1. ExitToX64（__os_arm64x_dispatch_call_no_redirect）：
 //    由 $iexit_thunk 通过 `blr x16` 调用，目标 x64 地址在 x9。
 //    禁止对 sp 执行 8 字节负变址（避免 AArch64 SP 对齐异常 SIGBUS）。
@@ -26,42 +45,15 @@ ExitToX64:
 .globl RetToEntryThunk
 RetToEntryThunk:
     mov  x9, x30
-    ldr  x16, [x18, #0x60]          // PEB
-    ldr  x16, [x16, #0x368]         // PEB->EcCodeBitMap
-    cbz  x16, .Lret_to_x64
-    lsr  x17, x9, #15
-    ldrb w16, [x16, x17]
-    ubfx w17, w9, #12, #3
-    lsr  w16, w16, w17
-    tbz  w16, #0, .Lret_to_x64
-    br   x9
-.Lret_to_x64:
-    mov  x16, sp
-    b    .Lenter_x64_from_ec
+    b    DispatchJump
 
 // 3. DispatchJump（__os_arm64x_dispatch_fptr / __os_arm64x_x64_jump）：
-//    尾跳至目标 x9（调用方已处理返回地址）；位图置位走原生分派，清零进 x64。
+//    无压栈直接跳至目标 x9（如 RtlRestoreContext/longjmp/SEH）；位图置位直接 br x9
+//    （保留原始 x4/x30/sp），清零则以当前 sp 切入 x64。
 .balign 16
 .globl DispatchJump
 DispatchJump:
-    ldr  x16, [x18, #0x60]          // PEB
-    ldr  x16, [x16, #0x368]         // PEB->EcCodeBitMap
-    cbz  x16, .Ljump_to_x64
-    lsr  x17, x9, #15
-    ldrb w16, [x16, x17]
-    ubfx w17, w9, #12, #3
-    lsr  w16, w16, w17
-    tbz  w16, #0, .Ljump_to_x64
-    ldursw x17, [x9, #-4]
-    movz w16, #0x0200
-    movk w16, #0xd63f, lsl #16      // 0xd63f0200 = `blr x16`
-    cmp  w17, w16
-    b.eq .Ljump_native_direct
-    and  x17, x17, #-4
-    add  x17, x9, x17
-    mov  x4, sp
-    br   x17
-.Ljump_native_direct:
+    check_ec_bitmap x9, .Ljump_to_x64
     br   x9
 .Ljump_to_x64:
     mov  x16, sp
@@ -149,13 +141,13 @@ ExitFunctionEC:
     cmp  x19, #10                   // ExecutionExit::NativeTarget
     b.ne .Larm64ec_cold_exit
 
-    // RFLAGS (x21) -> NZCV
-    ubfx x17, x21, #11, #1          // OF -> bit 0
-    bfi  x17, x21, #1, #1           // CF -> bit 1
+    mov  x25, x6                    // RSI -> x25（先腾出 ARM64EC 未映射的 x6 暂存 NZCV）
+    // RFLAGS (x21) -> NZCV 暂存于 x6，待所有分支 cmp/and 结束后于 .Lexit_ec_commit 写回硬件 NZCV。
+    ubfx x6, x21, #11, #1           // OF -> bit 0
+    bfi  x6, x21, #1, #1            // CF -> bit 1
     lsr  x16, x21, #6               // [SF:ZF] -> bits 1:0
-    bfi  x17, x16, #2, #2           // ZF -> bit 2, SF -> bit 3
-    lsl  x17, x17, #28
-    msr  nzcv, x17
+    bfi  x6, x16, #2, #2            // ZF -> bit 2, SF -> bit 3
+    lsl  x6, x6, #28
 
     mov  x17, x20                   // target_pc
     mov  x19, x12                   // R12 -> x19
@@ -163,7 +155,6 @@ ExitFunctionEC:
     mov  x21, x14                   // R14 -> x21
     mov  x22, x15                   // R15 -> x22
 
-    mov  x25, x6                    // RSI -> x25
     mov  x26, x7                    // RDI -> x26
     mov  x27, x3                    // RBX -> x27
     mov  x29, x5                    // RBP -> x29
@@ -179,27 +170,45 @@ ExitFunctionEC:
     mov  x4, x10                    // R10 -> x4
     mov  x5, x11                    // R11 -> x5
 
-    // 区分 ExitThunk 返回（[x9 - 4] == `blr x16`）与 EntryThunk 调用
+// 受保护访存窗口：若以下任一客体读触发 SIGSEGV，此时全部实时寄存器仍在 ARM64EC 槽与
+// x16(RSP)/x9(RIP)/x6(NZCV) 中，ResetToConsistentState 据此区间精确重建现场。
+.globl arm64ec_exit_load_start
+arm64ec_exit_load_start:
+    // ARM64EC ABI：仅当 [x9 - 4] 低 2 位为 0b01 时为 $ientry_thunk 相对偏移；
+    // 其余（含 `blr x16` 0xd63f0200 等普通指令）一律视为 ExitThunk/直接原生目标。
     ldursw x17, [x9, #-4]
-    movz w10, #0x0200
-    movk w10, #0xd63f, lsl #16
-    cmp  w17, w10
-    b.eq .Lexit_ec_return
+    and  w10, w17, #3
+    cmp  w10, #1
+    b.ne .Lexit_ec_return
 
-    // EntryThunk 调用：目标 = x9 + ([x9 - 4] & -4)
+    // EntryThunk 调用：目标 = x9 + (sign_extend([x9 - 4]) & -4)
     and  x17, x17, #-4
     add  x17, x9, x17
-    tst  x16, #15
-    b.eq .Lexit_ec_unaligned_call
+    and  x10, x16, #15
+    cbz  x10, .Lexit_ec_unaligned8_call
+    cmp  x10, #8
+    b.ne .Lexit_ec_unaligned4_call
     // 标准 Win64 CALL（RSP % 16 == 8）：弹出返回地址到 lr，x4 = sp = RSP + 8
     ldr  x30, [x16], #8
+    b    .Lexit_ec_aligned_done
+.Lexit_ec_unaligned4_call:
+    // 极端非 8B 对齐栈（RSP % 8 != 0）：弹出返回地址后将 sp 向下 16B 对齐防 SIGBUS。
+    ldr  x30, [x16], #8
+.globl arm64ec_exit_load_end
+arm64ec_exit_load_end:
+    mov  x4, x16
+    and  x10, x16, #-16
+    mov  sp, x10
+    b    .Lexit_ec_commit
+
+.Lexit_ec_aligned_done:
     mov  x4, x16
     mov  sp, x16
     b    .Lexit_ec_commit
 
-.Lexit_ec_unaligned_call:
+.Lexit_ec_unaligned8_call:
     // 非对齐 Win64 CALL（RSP % 16 == 0）：保留返回地址在栈上以维持 SP 16B 对齐，
-    // 设 x4 = RSP + 8 对齐 32B shadow space，lr 指向位于非 EC 页的 1 字节 x64 `RET` 桩。
+    // 设 x4 = RSP + 8 对齐 32B shadow space，lr 指向非 EC 页的 1 字节 x64 `RET` 桩。
     add  x4, x16, #8
     mov  sp, x16
     adrp x30, {ret_stub}
@@ -212,71 +221,69 @@ ExitFunctionEC:
 
 .Lexit_ec_commit:
     ldr  x10, [x18, #0x1788]        // chpe = TEB->ChpeV2CpuAreaInfo
+    // 恢复硬件 NZCV 后按 SeqCst（stlrb + dmb ish + ldar）发布 InSimulation = 0 并检查门铃，
+    // 消除 Dekker 丢失挂起死锁；若 SIGUSR1 在 stlrb 后到达，usr1_handler 看到完整原生现场。
+    msr  nzcv, x6
+    stlrb wzr, [x10, #0x00]         // chpe->InSimulation = 0 (Release)
+    dmb  ish
     ldr  x11, [x10, #0x20]          // chpe->SuspendDoorbell
     cbz  x11, .Lexit_ec_go
     ldar w16, [x11]
     cbnz w16, .Lexit_ec_suspend
 .Lexit_ec_go:
-    stlrb wzr, [x10, #0x00]         // chpe->InSimulation = 0 (Release)
     br   x17
 
-// 协作挂起冷分支：将合法 ARM64EC 原生现场暂存客体栈（跳过禁用的 x13/x14/x18/x23/x24/x28），
-// 清 InSimulation = 0 后经 NtContinue 交付挂起/APC，唤醒后回到 trampoline 无损恢复并 br x17。
+// 协作挂起冷分支（零客体栈占用）：将实时寄存器写入 Arm64EcThreadState 并切回
+// EmulatorStackBase，经完整 ContextAmd64 调用 NtContinue 交付挂起/APC。
 .Lexit_ec_suspend:
-    sub  sp, sp, #0x1e0
-    stp  x0, x1, [sp, #0x000]
-    stp  x2, x3, [sp, #0x010]
-    stp  x4, x5, [sp, #0x020]
-    stp  x6, x7, [sp, #0x030]
-    stp  x8, x9, [sp, #0x040]
-    stp  x10, x11, [sp, #0x050]
-    stp  x12, x15, [sp, #0x060]
-    stp  x16, x17, [sp, #0x070]
-    stp  x19, x20, [sp, #0x080]
-    stp  x21, x22, [sp, #0x090]
-    stp  x25, x26, [sp, #0x0a0]
-    stp  x27, x29, [sp, #0x0b0]
-    mrs  x11, nzcv
-    stp  x30, x11, [sp, #0x0c0]
-    stp  q0, q1, [sp, #0x0e0]
-    stp  q2, q3, [sp, #0x100]
-    stp  q4, q5, [sp, #0x120]
-    stp  q6, q7, [sp, #0x140]
-    stp  q8, q9, [sp, #0x160]
-    stp  q10, q11, [sp, #0x180]
-    stp  q12, q13, [sp, #0x1a0]
-    stp  q14, q15, [sp, #0x1c0]
-    stlrb wzr, [x10, #0x00]         // chpe->InSimulation = 0 (Release)
-    mov  x0, sp
+    ldr  x11, [x10, #0x30]          // state = chpe->emulator_data[0]
+    mov  x12, sp                    // guest_sp
+    ldr  x16, [x10, #0x08]          // EmulatorStackBase
+    mov  sp, x16
+    sub  x16, x4, x12               // x4_delta (0 或 8)
+    add  x15, x11, #0x380           // &state->suspend_native
+    stp  x9,  x17, [x15, #0]
+    stp  x30, x16, [x15, #16]
+    add  x15, x11, #0x30            // &state->registers
+    stp  x8,  x0,  [x15, #0]        // RAX, RCX
+    stp  x1,  x27, [x15, #16]       // RDX, RBX
+    stp  x12, x29, [x15, #32]       // RSP, RBP
+    stp  x25, x26, [x15, #48]       // RSI, RDI
+    stp  x2,  x3,  [x15, #64]       // R8,  R9
+    stp  x4,  x5,  [x15, #80]       // R10, R11
+    stp  x19, x20, [x15, #96]       // R12, R13
+    stp  x21, x22, [x15, #112]      // R14, R15
+    mov  x16, #0x2
+    ubfx x12, x6, #29, #1
+    orr  x16, x16, x12
+    ubfx x12, x6, #30, #2
+    orr  x16, x16, x12, lsl #6
+    ubfx x12, x6, #28, #1
+    orr  x16, x16, x12, lsl #11
+    stp  x16, x9,  [x15, #128]      // flags, pc = x9
+    stp  q0,  q1,  [x15, #144]
+    stp  q2,  q3,  [x15, #176]
+    stp  q4,  q5,  [x15, #208]
+    stp  q6,  q7,  [x15, #240]
+    stp  q8,  q9,  [x15, #272]
+    stp  q10, q11, [x15, #304]
+    stp  q12, q13, [x15, #336]
+    stp  q14, q15, [x15, #368]
+    mov  x0, x11                    // Arm64EcThreadState*
     bl   {yield_suspend}
     brk  #0xf002
 
+// 仅 EntryThunk 边界协作挂起由 NtContinue 唤醒至此：NtContinue 已按 ContextAmd64
+//（含 SetThreadContext 修改）恢复全部 GPR/XMM/NZCV/SP，此处仅还原 (x9, x17, x30, x4)。
 .balign 16
 .globl arm64ec_suspend_resume_trampoline
 arm64ec_suspend_resume_trampoline:
-    ldp  q0, q1, [sp, #0x0e0]
-    ldp  q2, q3, [sp, #0x100]
-    ldp  q4, q5, [sp, #0x120]
-    ldp  q6, q7, [sp, #0x140]
-    ldp  q8, q9, [sp, #0x160]
-    ldp  q10, q11, [sp, #0x180]
-    ldp  q12, q13, [sp, #0x1a0]
-    ldp  q14, q15, [sp, #0x1c0]
-    ldp  x30, x11, [sp, #0x0c0]
-    msr  nzcv, x11
-    ldp  x19, x20, [sp, #0x080]
-    ldp  x21, x22, [sp, #0x090]
-    ldp  x25, x26, [sp, #0x0a0]
-    ldp  x27, x29, [sp, #0x0b0]
-    ldp  x0, x1, [sp, #0x000]
-    ldp  x2, x3, [sp, #0x010]
-    ldp  x4, x5, [sp, #0x020]
-    ldp  x6, x7, [sp, #0x030]
-    ldp  x8, x9, [sp, #0x040]
-    ldp  x10, x11, [sp, #0x050]
-    ldp  x12, x15, [sp, #0x060]
-    ldp  x16, x17, [sp, #0x070]
-    add  sp, sp, #0x1e0
+    ldr  x16, [x18, #0x1788]
+    ldr  x16, [x16, #0x30]
+    add  x16, x16, #0x380
+    ldp  x9,  x17, [x16, #0]
+    ldp  x30, x16, [x16, #16]
+    add  x4,  sp,  x16
     br   x17
 
 // 6. 冷退分派（ExecutionStateView 已由 shim 精确落盘，sp 仍在 EmulatorStackBase）。
@@ -288,7 +295,7 @@ arm64ec_suspend_resume_trampoline:
     brk  #0xf001
 
 // 7. 切至客体栈并尾跳 ntdll!KiUserExceptionDispatcher（STATUS_EMULATION_SYSCALL）。
-//    x0 = KiExceptionFrame*（16B 对齐），x1 = KiUserExceptionDispatcher 地址。
+//    x0 = KiExceptionFrame*（16B 对齐），x1 = 原生 ARM64 KiUserExceptionDispatcher 地址。
 .balign 16
 .globl arm64ec_dispatch_syscall_to_ki
 arm64ec_dispatch_syscall_to_ki:

@@ -6,11 +6,11 @@ NtContinue
 NtFreeVirtualMemory
 NtProtectVirtualMemory
 NtQueryInformationThread
+NtQuerySystemInformation
 NtRaiseException
 NtSetInformationThread
 RtlCaptureContext
 RtlRaiseException
-RtlWow64GetCurrentCpuArea
 __wine_unix_call_dispatcher DATA
 memcmp
 memcpy

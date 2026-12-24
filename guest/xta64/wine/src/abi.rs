@@ -40,9 +40,11 @@ pub const PAGE_EXECUTE: u32 = 0x10;
 pub const PAGE_EXECUTE_READ: u32 = 0x20;
 pub const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
-pub const PAGE_EXECUTE_MASK: u32 =
-    PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+pub const PAGE_EXECUTE_READ_MASK: u32 =
+    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+pub const PAGE_GUARD: u32 = 0x100;
 pub const THREAD_WOW64_CONTEXT: u32 = 29;
+pub const SYSTEM_BASIC_INFORMATION_CLASS: u32 = 0;
 
 // TEB / PEB 偏移（64 位 Windows / Wine 稳定 ABI）
 pub const TEB_PEB_OFFSET: usize = 0x060;
@@ -213,6 +215,7 @@ pub struct ContextEx {
     pub all: ContextChunk,
     pub legacy: ContextChunk,
     pub xstate: ContextChunk,
+    pub _pad: u64,
 }
 
 #[repr(C)]
@@ -406,6 +409,24 @@ pub struct SystemCpuInformation {
     pub processor_feature_bits: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SystemBasicInformation {
+    pub reserved: u32,
+    pub timer_resolution: u32,
+    pub page_size: u32,
+    pub number_of_physical_pages: u32,
+    pub lowest_physical_page_number: u32,
+    pub highest_physical_page_number: u32,
+    pub allocation_granularity: u32,
+    pub _pad: u32,
+    pub minimum_user_mode_address: u64,
+    pub maximum_user_mode_address: u64,
+    pub active_processors_affinity_mask: u64,
+    pub number_of_processors: i8,
+    pub _tail_pad: [u8; 7],
+}
+
 /// `asl.xtajit64.dll` 线程私有状态（`view` 位于偏移 0 即 `EXECUTION_ENTER_PACKED` `x22`）。
 #[repr(C, align(16))]
 #[derive(Default)]
@@ -415,6 +436,8 @@ pub struct Arm64EcThreadState {
     pub registers: ExecutionRegisters,
     pub segments: ExecutionSegments,
     pub floating_point: ExecutionFloatingPoint,
+    /// EntryThunk 协作挂起恢复元数据：`[target_x9, branch_x17, lr_x30, x4_delta]`。
+    pub suspend_native: [u64; 4],
 }
 
 impl Arm64EcThreadState {
@@ -495,7 +518,7 @@ const _: () = {
     assert!(offset_of!(ContextAmd64, rip) == 0x0f8);
     assert!(offset_of!(ContextAmd64, flt_save) == 0x100);
 
-    assert!(size_of::<ContextEx>() == 24);
+    assert!(size_of::<ContextEx>() == 32);
     assert!(offset_of!(XStateArea, ymm_high) == 0x40);
 
     assert!(size_of::<Arm64NtContext>() == 0x390);
@@ -523,10 +546,14 @@ const _: () = {
     assert!(offset_of!(Wow64Context, extended_registers) == 0x0cc);
     assert!(size_of::<Wow64CpuReserved>() == 4);
     assert!(size_of::<SystemCpuInformation>() == 12);
+    assert!(offset_of!(SystemBasicInformation, minimum_user_mode_address) == 0x20);
+    assert!(offset_of!(SystemBasicInformation, maximum_user_mode_address) == 0x28);
+    assert!(size_of::<SystemBasicInformation>() == 0x40);
 
     assert!(offset_of!(Arm64EcThreadState, view) == 0x000);
     assert!(offset_of!(Arm64EcThreadState, registers) == 0x030);
     assert!(offset_of!(Arm64EcThreadState, segments) == 0x2c0);
     assert!(offset_of!(Arm64EcThreadState, floating_point) == 0x2e0);
-    assert!(size_of::<Arm64EcThreadState>() == 0x380);
+    assert!(offset_of!(Arm64EcThreadState, suspend_native) == 0x380);
+    assert!(size_of::<Arm64EcThreadState>() == 0x3a0);
 };
