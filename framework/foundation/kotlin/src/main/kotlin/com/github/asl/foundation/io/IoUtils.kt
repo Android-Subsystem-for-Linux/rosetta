@@ -3,19 +3,15 @@ package com.github.asl.foundation.io
 import android.content.Context
 import android.content.res.AssetManager
 import android.os.ParcelFileDescriptor
-import android.os.ProxyFileDescriptorCallback
 import android.os.SystemClock
-import android.os.storage.StorageManager
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
 import androidx.core.util.AtomicFile
-import com.github.asl.foundation.os.QueuedWork
 import java.io.File
 import java.io.FileDescriptor
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
@@ -28,16 +24,6 @@ private const val TAG = "FoundationUtils"
 private const val PIPE_CHUNK_BYTES = 4096
 private const val POLL_STEP_MS = 250
 private const val IDLE_WRITE_TIMEOUT_MS = 30_000L
-
-fun openProxyFd(
-    context: Context,
-    mode: Int,
-    callback: ProxyFileDescriptorCallback,
-): ParcelFileDescriptor {
-    val storage = context.getSystemService(StorageManager::class.java)
-        ?: throw FileNotFoundException("StorageManager 不可用")
-    return storage.openProxyFileDescriptor(mode, callback, QueuedWork.handler)
-}
 
 /**
  * Streams [source] into a pipe on [scope] and returns the read end. A compressed APK asset

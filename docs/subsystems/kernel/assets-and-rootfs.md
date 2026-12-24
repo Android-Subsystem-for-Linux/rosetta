@@ -95,14 +95,14 @@ sequenceDiagram
     participant E as executor
     S->>U: 启动内核打开 core.erofs，容器按需懒打开 features/*.erofs / fonts.erofs
     opt 该镜像首次打开
-        U->>U: openFd(name)（ENOENT 且 splitSourceDirs 变化时刷新 assetContext 重试一次）
-        U->>K: 经 ProxyAssetFds 注册只读 AppFuse 代理（QueuedWork.handler + Os.pread APK 切片）
+        U->>U: 经 ProxyAssetFds.openAssetFd 打开切片（ENOENT 时 createPackageContext 刷新重试一次）
+        U->>K: 经 ProxyAssetFds.openAssetSliceFd 注册只读 AppFuse 代理（QueuedWork.handler + Os.pread）
         K-->>U: 原始 proxy FD（偏移 0）
         U->>K: PROT_READ + MAP_SHARED 试映射一页并解除
         alt 映射成功
-            Note over U: 按名缓存代理 FD 至进程退出并回收 cache/asset-fd/
+            Note over U: 经 ProxyAssetFds.Pool 缓存至进程退出并回收该资产 cache/asset-fd/<scope>/
         else AppFuse 不可用或拒绝映射
-            U->>U: 按安装 APK 元数据指纹校验 cacheDir/asset-fd/<apkTag>/<sha256(name)>.asset，不一致则临时文件 + 原子 rename 落盘并清旧
+            U->>U: 按 FD 切片元数据指纹校验 cacheDir/asset-fd/<scope>/<sliceTag>/<scope>.asset，不一致则 FileChannel.transferTo 写入临时文件 + 原子 rename 并清旧
             Note over U: 复用持久化缓存文件只读 FD
         end
     end
@@ -112,7 +112,7 @@ sequenceDiagram
     E->>K: 直接按镜像内偏移 mmap（命中内核 FUSE page cache 后零额外拷贝）
 ```
 
-- **`ProxyAssetFds` 共享底座与 Split 热刷新**：`framework/foundation/kotlin` 提供通用 `ProxyAssetFds.openMappableProxyFd`（同时服务 `AssetFileProvider` 与 `ErofsArchive`）：优先以 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，按需试映射一页（`AssetFileProvider` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）；若 `StorageManager` 不可用或试映射失败（`EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`），则按 APK/FD 版本指纹与精确长度校验 `<cacheDir>/<cacheSubdir>/<versionTag>/<sha256(key)>.asset`，未命中时经跨进程唯一 `File.createTempFile` + 原子 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 落盘并清扫旧版本目录。`AssetFileProvider`（驻留 `:boss` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环）按逻辑名直接对 APK `AssetFileDescriptor` 切片做 `Os.pread`（无二次解压或 LRU），维护 `@Volatile assetContext` 应对 Split APK 热安装刷新，并将每张镜像的原件 FD 缓存至 `:boss` 进程退出以跨全部 Sentry/executor 共享唯一内核 inode 与页缓存。
+- **`ProxyAssetFds` 共享底座与 Split 热刷新**：`framework/foundation/kotlin` 的 `ProxyAssetFds` 统一提供单飞共享 FD 池（`Pool`）、自动刷新 `AssetManager` 的 `openAssetFd`、`openAssetSliceFd` 与底层 `openMappableProxyFd`（同时服务 `AssetFileProvider`、`ErofsArchive` 与 `ZstdBundles`）：优先以 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，按需试映射一页（`AssetFileProvider` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）；若 `StorageManager` 不可用或试映射失败（`EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`），则按作用域与 FD 切片元数据指纹及精确长度校验 `<cacheDir>/<cacheSubdir>/<scope>/<sliceTag>/<sha256(key)>.asset`，未命中时经 `FileChannel.transferTo`（APK 切片）或 `extractToFd`（EROFS 条目）写入跨进程唯一 `File.createTempFile` 并原子 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 落盘同时清扫同作用域旧版本目录。`AssetFileProvider`（驻留 `:boss` 以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结 AppFuse 读取循环）仅薄封装同 UID 鉴权、只读校验与 `ProxyAssetFds.Pool`，将每张镜像的原件 FD 缓存至 `:boss` 进程退出以跨全部 Sentry/executor 共享唯一内核 inode 与页缓存。
 - **通用宿主侧 EROFS 读取器（`ErofsArchive`）**：`framework/foundation/rust/jni` 基于纯 Rust `erofs-rs 0.3.0`（零 `unsafe`）在无锁 `pread` FD 切片（`FdSliceImage`）上提供 `NativeErofsArchive`，兼容非 16 KiB 页对齐的 APK `ZIP_STORED` 切片；Kotlin 侧 `ErofsArchive` 提供 `openEntryStream(path)`（WebView 流式读取）以及复用 `ProxyAssetFds` 的 `getSharedEntryFd(path)` / `dupEntryFd(path)`（偏移 0 可 `MAP_PRIVATE` 映射的 `ParcelFileDescriptor`，供 Compose `Font(fileDescriptor = ...)` 等原生 FD 消费方直接使用）。
 - **零补丁上游 EROFS 懒挂载与骨架封口**：`boot.New` 以 `ifd=<fd>` 与唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 持有 `resources` 与受 `r.mu` 保护的进程级缓存 `erofsMounts map[string]*vfs.Mount`（`Close()` 逐一 `DecRef`）。构建容器/子容器挂载命名空间时，在 `/mnt/asl` 挂内部 `tmpfs`（`mode=0555`），以 `0o555` 建 `/mnt/asl/opt`、`/mnt/asl/run` 与挂载点，只读绑定 `core.erofs` 内 `opt/{glibc,init,xta64}`（OCI `ro` `bind` 落在 `<dataDir>/assets/...` 如 `--init` 同样直接派生只读子挂载），并按当前容器/子容器自身 `spec.Annotations` 懒挂特征镜像与共享字体；待 `spec.Mounts` 装配 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（子挂载如可写 `/mnt/asl/run/xdg` 不受影响）。
 - **standalone / 测试模式**：调用方自行提供字节切片并经 `assets.NewMemory(images)` 写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`）：`tests/hosted/hosted-tests` 自行 `go:embed` `//guest:core_erofs` 注入 `sentry.BootWithTransport`，`tests/guest-erofs` 负责真实 `core.erofs` 宿主布局与 QEMU 挂载校验，`boot_test` 使用内存合成的微型 16 KiB EROFS。

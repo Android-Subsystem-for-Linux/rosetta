@@ -5,21 +5,16 @@ import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.system.ErrnoException
 import android.system.OsConstants
-import android.util.Log
 import com.github.asl.foundation.bindings.ErofsEntryType
 import com.github.asl.foundation.bindings.ErofsException
 import com.github.asl.foundation.bindings.NativeErofsArchive
 import com.github.asl.foundation.bindings.NativeErofsFile
 import com.github.asl.foundation.os.AppGlobals
-import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.nio.Buffer
 import java.nio.ByteBuffer
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (`ZIP_STORED`) or any sliced file descriptor, backed by `libasl.foundation.jni.so` (`erofs-rs`).
  *
  * Exposes streaming reads ([openEntryStream]) and cached offset-0 mappable FDs
- * ([getSharedEntryFd] / [dupEntryFd]) via AppFuse + APK-fingerprinted fallback staging.
+ * ([getSharedEntryFd] / [dupEntryFd]) via [ProxyAssetFds].
  */
 class ErofsArchive private constructor(
     private val native: NativeErofsArchive,
@@ -49,8 +44,7 @@ class ErofsArchive private constructor(
     class IoException(val errno: Int, message: String, cause: Throwable? = null) :
         IOException(message, cause)
 
-    private val sharedFds = ConcurrentHashMap<String, CompletableFuture<ParcelFileDescriptor>>()
-    private val reportedFallback = AtomicBoolean()
+    private val fdPool = ProxyAssetFds.Pool()
     private val closed = AtomicBoolean()
 
     @Throws(IOException::class)
@@ -107,11 +101,7 @@ class ErofsArchive private constructor(
     ): ParcelFileDescriptor {
         ensureOpen("getSharedEntryFd($path)")
         val normalized = normalizeEntryPath(path)
-        sharedFds[normalized]?.let { return awaitEntry(normalized, it) }
-        val pending = CompletableFuture<ParcelFileDescriptor>()
-        val existing = sharedFds.putIfAbsent(normalized, pending)
-        if (existing != null) return awaitEntry(normalized, existing)
-        return createSharedEntry(normalized, context, pending)
+        return fdPool.getOrOpen(normalized) { openEntryProxyFd(normalized, context) }
     }
 
     /** Returns an independent `dup()` of [getSharedEntryFd] safe for callers to `.use {}` / close. */
@@ -121,46 +111,8 @@ class ErofsArchive private constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        val entries = sharedFds.values.toList()
-        sharedFds.clear()
-        for (entry in entries) {
-            entry.thenAccept { fd -> runQuietly { fd.close() } }
-        }
+        fdPool.close()
         native.close()
-    }
-
-    // Must complete pending future and evict on any failure so concurrent waiters never hang.
-    @Suppress("TooGenericExceptionCaught")
-    private fun createSharedEntry(
-        normalizedPath: String,
-        context: Context,
-        pending: CompletableFuture<ParcelFileDescriptor>,
-    ): ParcelFileDescriptor {
-        if (closed.get()) {
-            sharedFds.remove(normalizedPath, pending)
-            val error = IoException(ECANCELED, "getSharedEntryFd($normalizedPath): archive closed")
-            pending.completeExceptionally(error)
-            throw error
-        }
-        return try {
-            val created = openEntryProxyFd(normalizedPath, context)
-            if (closed.get()) {
-                runQuietly { created.close() }
-                sharedFds.remove(normalizedPath, pending)
-                val error = IoException(
-                    ECANCELED,
-                    "getSharedEntryFd($normalizedPath): archive closed",
-                )
-                pending.completeExceptionally(error)
-                throw error
-            }
-            pending.complete(created)
-            created
-        } catch (error: Throwable) {
-            sharedFds.remove(normalizedPath, pending)
-            pending.completeExceptionally(error)
-            throw error
-        }
     }
 
     private fun openEntryProxyFd(normalizedPath: String, context: Context): ParcelFileDescriptor {
@@ -168,66 +120,51 @@ class ErofsArchive private constructor(
             "versionFingerprint is required to open a cached proxy FD for $archiveId/$normalizedPath"
         }
         val appContext = context.applicationContext ?: context
-        val extractor = callActive("openFile($normalizedPath)") { native.openFile(normalizedPath) }
-        return extractor.use { file ->
-            val size = file.size().toLong()
-            try {
-                ProxyAssetFds.openMappableProxyFd(
-                    context = appContext,
-                    cacheSubdir = ENTRY_FD_CACHE_SUBDIR,
-                    versionFingerprint = versionFingerprint,
-                    cacheKey = normalizedPath,
-                    size = size,
-                    requireSharedMapping = false,
-                    openCallback = {
-                        val proxyFile = callActive("openFile($normalizedPath)") {
+        val proxyFile = callActive("openFile($normalizedPath)") { native.openFile(normalizedPath) }
+        var handedOff = false
+        return try {
+            val size = proxyFile.size().toLong()
+            ProxyAssetFds.openMappableProxyFd(
+                context = appContext,
+                cacheSubdir = ENTRY_FD_CACHE_SUBDIR,
+                cacheScope = ProxyAssetFds.sha256Hex(archiveId),
+                versionFingerprint = versionFingerprint,
+                cacheKey = normalizedPath,
+                size = size,
+                requireSharedMapping = false,
+                openCallback = {
+                    handedOff = true
+                    ErofsEntryCallback(proxyFile, size, normalizedPath)
+                },
+                extractTo = { temp ->
+                    try {
+                        callActive("openFile($normalizedPath)") {
                             native.openFile(normalizedPath)
+                        }.use { file ->
+                            ParcelFileDescriptor.open(
+                                temp,
+                                ParcelFileDescriptor.MODE_WRITE_ONLY or
+                                    ParcelFileDescriptor.MODE_TRUNCATE,
+                            ).use { dst ->
+                                callActive("extractTo($normalizedPath)") {
+                                    file.extractToFd(dst.fd).toLong()
+                                }
+                            }
                         }
-                        ErofsEntryCallback(proxyFile, size, normalizedPath)
-                    },
-                    extractTo = { dst ->
-                        callActive("extractTo($normalizedPath)") {
-                            file.extractToFd(dst.fd).toLong()
-                        }
-                    },
-                    cacheScope = ProxyAssetFds.sha256Hex(archiveId),
-                    onFallback = { cause ->
-                        if (reportedFallback.compareAndSet(false, true)) {
-                            Log.i(
-                                TAG,
-                                "AppFuse 不可用或拒绝只读映射，改用 cache 缓存副本: " +
-                                    "$archiveId/$normalizedPath (errno=${cause.errno})",
-                            )
-                        }
-                    },
-                )
-            } catch (error: ErrnoException) {
-                throw IoException(
-                    error.errno,
-                    "openEntryProxyFd($archiveId/$normalizedPath) failed (errno=${error.errno})",
-                    error,
-                )
-            }
+                    } catch (error: IoException) {
+                        throw ErrnoException("extract $normalizedPath", error.errno, error)
+                    }
+                },
+            )
+        } catch (error: ErrnoException) {
+            throw IoException(
+                error.errno,
+                "openEntryProxyFd($archiveId/$normalizedPath) failed (errno=${error.errno})",
+                error,
+            )
+        } finally {
+            if (!handedOff) proxyFile.close()
         }
-    }
-
-    // Unwraps CompletableFuture's ExecutionException directly to its original cause.
-    @Suppress("SwallowedException")
-    private fun awaitEntry(
-        path: String,
-        future: CompletableFuture<ParcelFileDescriptor>,
-    ): ParcelFileDescriptor = try {
-        future.get()
-    } catch (error: ExecutionException) {
-        when (val cause = error.cause) {
-            is IOException -> throw cause
-            is RuntimeException -> throw cause
-            is Error -> throw cause
-            else -> throw IOException("getSharedEntryFd($path) failed", cause ?: error)
-        }
-    } catch (error: InterruptedException) {
-        Thread.currentThread().interrupt()
-        throw IoException(EINTR, "getSharedEntryFd($path) interrupted", error)
     }
 
     private fun ensureOpen(op: String) {
@@ -355,25 +292,20 @@ class ErofsArchive private constructor(
     }
 
     companion object {
-        private const val TAG = "ErofsArchive"
         private const val ENTRY_FD_CACHE_SUBDIR = "erofs-entry-fd"
         private const val INITIAL_STAGING_BYTES = 128 * 1024
         private const val STREAM_BUFFER_BYTES = 64 * 1024
-        private const val EINTR = 4
+
+        // Literal POSIX errno constants keep host JVM unit tests independent of mockable_android_jar.
         private const val EIO = 5
         private const val EBADF = 9
         private const val ENOTDIR = 20
         private const val EISDIR = 21
-        private const val ECANCELED = 125
 
         /** Opens uncompressed `ZIP_STORED` [assetName] in APK or installed Split APK `assets/`. */
         @Throws(IOException::class)
-        fun openAsset(
-            assetName: String,
-            context: Context = ApkServiceLoader.freshPackageContext(),
-        ): ErofsArchive {
-            validateAssetName(assetName)
-            return context.assets.openFd(assetName).use { afd ->
+        fun openAsset(assetName: String, context: Context = AppGlobals.application): ErofsArchive =
+            ProxyAssetFds.openAssetFd(context, assetName).use { afd ->
                 open(
                     source = afd.parcelFileDescriptor,
                     startOffset = afd.startOffset,
@@ -381,7 +313,6 @@ class ErofsArchive private constructor(
                     archiveId = "asset:$assetName",
                 )
             }
-        }
 
         /**
          * Opens an uncompressed EROFS archive stored inside `[startOffset .. startOffset + length)`
@@ -415,16 +346,6 @@ class ErofsArchive private constructor(
                 )
             }
             return ErofsArchive(handle, archiveId, resolvedFingerprint)
-        }
-
-        private fun validateAssetName(name: String) {
-            require(
-                '\u0000' !in name && name.split('/').all {
-                    it.isNotEmpty() && it != "." && it != ".."
-                },
-            ) {
-                "Invalid asset name: $name"
-            }
         }
 
         private fun normalizeEntryPath(rawPath: String): String {

@@ -135,8 +135,8 @@ impl NativeErofsArchive {
     }
 
     pub fn stat(&self, path: String) -> Result<ErofsEntryStat, ErofsError> {
-        let inode = resolve_inode(&self.fs, &path)?;
-        Ok(inode_to_stat(&inode))
+        let resolved = resolve_path(&self.fs, &path)?;
+        Ok(inode_to_stat(&resolved.inode))
     }
 
     pub fn list_dir(&self, path: String) -> Result<Vec<ErofsDirEntry>, ErofsError> {
@@ -166,7 +166,7 @@ impl NativeErofsArchive {
     }
 
     pub fn open_file(&self, path: String) -> Result<Arc<NativeErofsFile>, ErofsError> {
-        let inode = resolve_inode(&self.fs, &path)?;
+        let inode = resolve_path(&self.fs, &path)?.inode;
         if !inode.is_file() {
             return Err(ErofsError::NotAFile { path });
         }
@@ -241,10 +241,6 @@ struct ResolvedPath {
     inode: Inode,
 }
 
-fn resolve_inode(fs: &AsyncEroFS<FdSliceImage>, raw_path: &str) -> Result<Inode, ErofsError> {
-    Ok(resolve_path(fs, raw_path)?.inode)
-}
-
 fn resolve_path(fs: &AsyncEroFS<FdSliceImage>, raw_path: &str) -> Result<ResolvedPath, ErofsError> {
     if raw_path.contains('\0') {
         return Err(ErofsError::InvalidArgument {
@@ -254,27 +250,28 @@ fn resolve_path(fs: &AsyncEroFS<FdSliceImage>, raw_path: &str) -> Result<Resolve
     let mut must_be_dir = raw_path.ends_with('/');
     let initial = normalize_components(raw_path)?;
     let mut pending: Vec<String> = initial.into_iter().rev().collect();
-    let mut resolved_parts: Vec<String> = Vec::new();
-    let mut current =
+    let root_inode =
         block_on_ready(fs.get_inode(fs.super_block().root_inode_id())).map_err(map_erofs_error)?;
+    let mut resolved: Vec<(String, Inode)> = Vec::new();
+    let mut current = root_inode;
     let mut symlinks_followed = 0usize;
 
     while let Some(part) = pending.pop() {
         if !current.is_dir() {
             return Err(ErofsError::NotADirectory {
-                path: format_canonical(&resolved_parts),
+                path: format_canonical(&resolved),
             });
         }
         if part == "." {
             continue;
         }
         if part == ".." {
-            if resolved_parts.pop().is_some() {
-                current = lookup_resolved_dir(fs, &resolved_parts)?;
+            if resolved.pop().is_some() {
+                current = resolved.last().map_or(root_inode, |(_, inode)| *inode);
             }
             continue;
         }
-        let parent_path = format_canonical(&resolved_parts);
+        let parent_path = format_canonical(&resolved);
         let child =
             find_child_inode(fs, &parent_path, &part)?.ok_or_else(|| ErofsError::NotFound {
                 path: raw_path.to_owned(),
@@ -299,16 +296,15 @@ fn resolve_path(fs: &AsyncEroFS<FdSliceImage>, raw_path: &str) -> Result<Resolve
                 }
             }
             if target_str.starts_with('/') {
-                resolved_parts.clear();
-                current = block_on_ready(fs.get_inode(fs.super_block().root_inode_id()))
-                    .map_err(map_erofs_error)?;
+                resolved.clear();
+                current = root_inode;
             }
             for seg in normalize_components(&target_str)?.into_iter().rev() {
                 pending.push(seg);
             }
             continue;
         }
-        resolved_parts.push(part);
+        resolved.push((part, child));
         current = child;
     }
 
@@ -318,27 +314,9 @@ fn resolve_path(fs: &AsyncEroFS<FdSliceImage>, raw_path: &str) -> Result<Resolve
         });
     }
     Ok(ResolvedPath {
-        canonical: format_canonical(&resolved_parts),
+        canonical: format_canonical(&resolved),
         inode: current,
     })
-}
-
-fn lookup_resolved_dir(
-    fs: &AsyncEroFS<FdSliceImage>,
-    parts: &[String],
-) -> Result<Inode, ErofsError> {
-    let mut current =
-        block_on_ready(fs.get_inode(fs.super_block().root_inode_id())).map_err(map_erofs_error)?;
-    let mut prefix: Vec<String> = Vec::with_capacity(parts.len());
-    for part in parts {
-        let parent_path = format_canonical(&prefix);
-        current =
-            find_child_inode(fs, &parent_path, part)?.ok_or_else(|| ErofsError::NotFound {
-                path: format_canonical(parts),
-            })?;
-        prefix.push(part.clone());
-    }
-    Ok(current)
 }
 
 fn find_child_inode(
@@ -372,11 +350,16 @@ fn normalize_components(raw_path: &str) -> Result<Vec<String>, ErofsError> {
     Ok(parts)
 }
 
-fn format_canonical(parts: &[String]) -> String {
+fn format_canonical(parts: &[(String, Inode)]) -> String {
     if parts.is_empty() {
         "/".to_owned()
     } else {
-        format!("/{}", parts.join("/"))
+        let mut out = String::new();
+        for (part, _) in parts {
+            out.push('/');
+            out.push_str(part);
+        }
+        out
     }
 }
 

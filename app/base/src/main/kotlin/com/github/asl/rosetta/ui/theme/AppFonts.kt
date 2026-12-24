@@ -43,34 +43,18 @@ object AppFonts {
     val mono: FontFamily by lazy {
         val variable = archive.getSharedEntryFd(JETBRAINS_MONO)
         FontFamily(
-            Font(
-                fileDescriptor = variable,
-                weight = FontWeight.Normal,
-                variationSettings = FontVariation.Settings(
-                    FontVariation.weight(FontWeight.Normal.weight),
-                ),
-            ),
-            Font(
-                fileDescriptor = variable,
-                weight = FontWeight.Medium,
-                variationSettings = FontVariation.Settings(
-                    FontVariation.weight(FontWeight.Medium.weight),
-                ),
-            ),
-            Font(
-                fileDescriptor = variable,
-                weight = FontWeight.SemiBold,
-                variationSettings = FontVariation.Settings(
-                    FontVariation.weight(FontWeight.SemiBold.weight),
-                ),
-            ),
-            Font(
-                fileDescriptor = variable,
-                weight = FontWeight.Bold,
-                variationSettings = FontVariation.Settings(
-                    FontVariation.weight(FontWeight.Bold.weight),
-                ),
-            ),
+            listOf(
+                FontWeight.Normal,
+                FontWeight.Medium,
+                FontWeight.SemiBold,
+                FontWeight.Bold,
+            ).map { weight ->
+                Font(
+                    fileDescriptor = variable,
+                    weight = weight,
+                    variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+                )
+            },
         )
     }
 

@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
@@ -55,7 +56,14 @@ class AssetFileProviderTest {
             val cacheDir = TestFixtures.tempDir(app.cacheDir, "asset-fallback")
             val fallbackContext = FallbackContext(app, cacheDir)
             val uri = AssetFileProvider.uri(IMAGE_NAME)
-            val stagingRoot = File(cacheDir, "asset-fd")
+            val imageScope = MessageDigest.getInstance("SHA-256")
+                .digest(IMAGE_NAME.toByteArray(Charsets.UTF_8))
+                .toHexString(0, 16)
+            val stagingRoot = File(File(cacheDir, "asset-fd"), imageScope)
+            val siblingAssetFile = File(File(cacheDir, "asset-fd"), "sibling-asset/keep").apply {
+                check(requireNotNull(parentFile).mkdirs())
+                writeText("keep")
+            }
             val staleDir = File(stagingRoot, "stale-old-apk").apply {
                 check(mkdirs())
                 File(this, "old.asset").writeText("obsolete")
@@ -73,6 +81,7 @@ class AssetFileProviderTest {
                 }
                 assertEquals(expectedSize, firstStat.st_size)
                 assertFalse("Stale cache directory must be pruned", staleDir.exists())
+                assertTrue("Sibling asset cache must remain intact", siblingAssetFile.exists())
                 val cachedFile =
                     stagingRoot.walk().single { it.isFile && it.name.endsWith(".asset") }
 

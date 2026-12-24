@@ -1,8 +1,6 @@
 package com.github.asl.foundation.io
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.AssetFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
@@ -10,7 +8,6 @@ import androidx.core.util.AtomicFile
 import com.github.asl.foundation.os.AppGlobals
 import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
@@ -43,7 +40,7 @@ object ZstdBundles {
         bundle: ZstdBundle,
         context: Context = ApkServiceLoader.freshPackageContext(),
     ): File? = try {
-        openAssetFd(context, bundle.assetPath).use { afd ->
+        ProxyAssetFds.openAssetFd(context, bundle.assetPath).use { afd ->
             if (afd.length < 0L) {
                 throw IOException("Asset ${bundle.assetPath} has unknown length")
             }
@@ -97,8 +94,8 @@ object ZstdBundles {
         readyToken: String,
         extractToDir: (File) -> Unit,
     ): File? {
-        requireSingleSegment(bundle.id, "bundleId")
-        requireSingleSegment(bundle.version, "version")
+        ProxyAssetFds.validateSegment(bundle.id, "bundleId")
+        ProxyAssetFds.validateSegment(bundle.version, "version")
         require(bundle.requiredFiles.isNotEmpty()) { "Bundle ${bundle.id} requiredFiles is empty" }
 
         return try {
@@ -115,12 +112,12 @@ object ZstdBundles {
                         val bundleRoot = File(rootDir, bundle.id)
                         val versionDir = File(bundleRoot, bundle.version)
                         if (isReadyAndIntact(versionDir, readyToken, bundle)) {
-                            pruneStaleSiblings(bundleRoot, keepName = bundle.version)
+                            ProxyAssetFds.pruneStaleChildren(bundleRoot, keepName = bundle.version)
                             return versionDir
                         }
                         // Invalidate readiness first so an interrupted extract never leaves stale state.
                         AtomicFile(File(versionDir, READY_MARKER)).delete()
-                        pruneStaleSiblings(bundleRoot, keepName = bundle.version)
+                        ProxyAssetFds.pruneStaleChildren(bundleRoot, keepName = bundle.version)
                         versionDir.listFiles()?.forEach { it.deleteRecursively() }
                         ensureDirectory(versionDir)
 
@@ -150,25 +147,8 @@ object ZstdBundles {
         }
     }
 
-    private fun openAssetFd(context: Context, assetPath: String): AssetFileDescriptor = try {
-        context.assets.openFd(assetPath)
-    } catch (notFound: FileNotFoundException) {
-        val refreshed = try {
-            context.createPackageContext(context.packageName, 0)
-        } catch (_: PackageManager.NameNotFoundException) {
-            throw notFound
-        }
-        refreshed.assets.openFd(assetPath)
-    }
-
     private fun defaultRootDir(): File =
         File(AppGlobals.application.noBackupFilesDir, ROOT_DIR_NAME)
-
-    private fun requireSingleSegment(value: String, label: String) {
-        require(value.isNotEmpty() && value != "." && value != ".." && '/' !in value) {
-            "Invalid $label segment: '$value'"
-        }
-    }
 
     private fun ensureDirectory(dir: File) {
         if (dir.isDirectory) return
@@ -204,14 +184,6 @@ object ZstdBundles {
         } catch (err: Throwable) {
             atomic.failWrite(stream)
             throw err
-        }
-    }
-
-    private fun pruneStaleSiblings(bundleRoot: File, keepName: String) {
-        bundleRoot.listFiles()?.forEach { child ->
-            if (child.name != keepName) {
-                child.deleteRecursively()
-            }
         }
     }
 }
