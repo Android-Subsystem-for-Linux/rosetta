@@ -3,8 +3,12 @@ EXPORTS
 KiUserExceptionDispatcher
 NtAllocateVirtualMemory
 NtContinue
+NtFreeVirtualMemory
 NtProtectVirtualMemory
+NtQueryInformationThread
 NtRaiseException
+NtSetInformationThread
+RtlCaptureContext
 RtlRaiseException
 RtlWow64GetCurrentCpuArea
 __wine_unix_call_dispatcher DATA

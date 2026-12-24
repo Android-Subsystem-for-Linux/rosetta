@@ -18,13 +18,20 @@ extern void KiUserExceptionDispatcher(void);
 extern NTSTATUS NtAllocateVirtualMemory(HANDLE process, void** base_address, ULONG_PTR zero_bits,
                                         SIZE_T* region_size, ULONG allocation_type, ULONG protect);
 extern NTSTATUS NtContinue(const void* context, BOOLEAN alertable);
+extern NTSTATUS NtFreeVirtualMemory(HANDLE process, void** base_address, SIZE_T* region_size,
+                                    ULONG free_type);
 extern NTSTATUS NtProtectVirtualMemory(HANDLE process, void** base_address, SIZE_T* region_size,
                                        ULONG new_protect, ULONG* old_protect);
+extern NTSTATUS NtQueryInformationThread(HANDLE thread, ULONG info_class, void* info,
+                                         ULONG info_len, ULONG* return_len);
 extern NTSTATUS NtRaiseException(const void* exception_record, const void* context,
                                  BOOLEAN first_chance);
+extern NTSTATUS NtSetInformationThread(HANDLE thread, ULONG info_class, const void* info,
+                                       ULONG info_len);
+extern void RtlCaptureContext(void* context);
 extern void RtlRaiseException(const void* exception_record);
 extern NTSTATUS RtlWow64GetCurrentCpuArea(USHORT* machine, void** context, void** context_ex);
-extern WINE_UNIX_CALL_DISPATCHER __wine_unix_call_dispatcher;
+extern WINE_UNIX_CALL_DISPATCHER* __imp___wine_unix_call_dispatcher;
 
 // wow64.dll
 extern NTSTATUS Wow64SystemServiceEx(ULONG number, ULONG* args);

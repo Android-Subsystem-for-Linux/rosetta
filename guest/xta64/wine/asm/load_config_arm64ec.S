@@ -26,6 +26,12 @@ __icall_helper_arm64ec:
     b.hi 1b
     ret
 
+.balign 16
+.globl "#__CxxFrameHandler3"
+"#__CxxFrameHandler3":
+    mov w0, #1
+    ret
+
 .section .00cfg, "dr"
 .balign 8
 .globl __os_arm64x_dispatch_call_no_redirect

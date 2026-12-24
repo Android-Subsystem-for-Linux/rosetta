@@ -1,5 +1,5 @@
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library", "rust_test")
 load("//bazel/rules:pe.bzl", "pe_dll", "pe_import_lib")
 load("//bazel/rules:pe_audit.bzl", "pe_audit")
 load("//bazel/rules:transitions.bzl", "windows_arm64_pe_artifact", "windows_arm64ec_pe_artifact")
@@ -59,15 +59,27 @@ cargo_build_script(
 
 rust_library(
     name = "xta64_wine",
-    srcs = ["src/lib.rs"],
+    srcs = [
+        "src/abi.rs",
+        "src/lib.rs",
+        "src/xta64.rs",
+    ],
     crate_name = "xta64_wine",
     edition = "2024",
-    rustc_flags = _PE_RUSTC_FLAGS,
-    tags = ["manual"],
+    rustc_flags = select({
+        "@platforms//os:windows": _PE_RUSTC_FLAGS,
+        "//conditions:default": [],
+    }),
     deps = [
         ":wine_build_script",
         "//contracts/abi/rust/shim:asl_abi_shim",
     ],
+)
+
+rust_test(
+    name = "xta64_wine_test",
+    size = "small",
+    crate = ":xta64_wine",
 )
 
 # --- 64-bit ARM64EC emulator DLL (`asl.xtajit64.dll`) ---
