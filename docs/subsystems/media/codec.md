@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
-**硬件视频解码与编码独立运行在归属可选 `split_codec` Split APK 的按需空闲退出单例 `CodecRole`（`runtime/codec/`，`SharedSingleton(idleTimeout = 60s)`，经 `CodecDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryRole`）中，与 `DisplayRole` 彻底解耦。容器开启 `--label dev.asl.codec=true`（或开启 `dev.asl.display=true` 且未显式禁用 `dev.asl.codec=false`）且宿主存在硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬件解码）与 `/dev/video33`（V4L2 M2M 硬件编码），并在配合图形容器时加载位于 `split_codec` 的独立客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（`guest/codec/vaapi/`，同目录提供 `asl_drv_video.so` 符号链接供 `libva` 加载）。**
+**ASL 通过独立按需单例 `CodecRole` 为容器提供硬件视频解码与编码服务，与 `DisplayRole` 解耦。** 当宿主机具备硬件编解码器时，Sentry 向启用容器暴露 `/dev/video32`（V4L2 M2M 硬解）与 `/dev/video33`（V4L2 M2M 硬编），并在配合图形容器时提供客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（同目录配 `asl_drv_video.so` 符号链接供 `libva` 加载）。
 
 ```mermaid
 flowchart TB
@@ -40,21 +40,23 @@ flowchart TB
 
 ## 节点划分与启动联动
 
+`CodecRole` 与客体 VA-API 资产归属可选 **`split_codec`** Split APK（`SharedSingleton`，空闲超时 `60s`），经 `CodecDriver` `@AutoService(ContainerDriver::class)` 接入 `SentryRole`。开启 `dev.asl.display=true` 且未显式设置 `dev.asl.codec=false` 时按 `AUTO` 模式自动联动硬件编解码：
+
 | 标签组合 | `/dev/video32`（硬解） | `/dev/video33`（硬编） | `LIBVA_*` 环境变量 |
 | --- | --- | --- | --- |
 | 仅 `dev.asl.codec=true`（无头） | 按宿主硬件能力暴露 | 按宿主硬件能力暴露 | 不注入（无 DRM 节点） |
-| `dev.asl.display=true`（默认 `AUTO` 联动） | 已装 `split_codec` 且宿主有硬件时暴露；未装 `split_codec` 时静默跳过 | 已装 `split_codec` 且宿主有硬件时暴露；未装 `split_codec` 时静默跳过 | 任一节点就绪时注入 `/mnt/asl/opt/codec/lib/dri` |
-| `dev.asl.codec=true` 但未装 `split_codec` | 直接报错 `FeatureNotInstalledException` | 直接报错 `FeatureNotInstalledException` | — |
+| `dev.asl.display=true`（默认 `AUTO` 联动） | 已装 `split_codec` 且宿主有硬件时暴露；缺包时静默跳过 | 已装 `split_codec` 且宿主有硬件时暴露；缺包时静默跳过 | 任一节点就绪时注入 `/mnt/asl/opt/codec/lib/dri` |
+| `dev.asl.codec=true` 但未装 `split_codec` | 抛出 `FeatureNotInstalledException` | 抛出 `FeatureNotInstalledException` | — |
 | `dev.asl.display=true` + `dev.asl.codec=false` | 不暴露 | 不暴露 | 不注入 |
-| 宿主机无硬件编解码器 | 静默不暴露（容器正常启动） | 静默不暴露（容器正常启动） | 不注入 |
+| 宿主机无硬件编解码器 | 静默不暴露，容器正常启动 | 静默不暴露，容器正常启动 | 不注入 |
 
-- **按需自愈**：`CodecRole` 无活跃连接 60 秒后自动退出释放内存；此后容器内再次 `open("/dev/video32")` 或 `open("/dev/video33")` 遇 `ENOENT`/`ECONNREFUSED` 时，Sentry 经 `SentryHostBinderAdapter.ensureSingleton("codec")` 自动唤醒并重试。
-- **单连接配额**：每条连接最多同时持有 4 个编解码实例，防止恶意或泄漏客体耗尽硬件编解码槽位。
-- **Checkpoint / Restore**：与 `dev.asl.display` 一致，启用 `dev.asl.codec` 的容器在 Checkpoint/Restore 时显式拒绝。
+- **按需自愈**：`CodecRole` 无活跃连接 60 秒后自动退出释放内存。此后容器再次打开 `/dev/video32` 或 `/dev/video33` 遇 `ENOENT` / `ECONNREFUSED` 时，Sentry 经 `SentryHostBinderAdapter.ensureSingleton("codec")` 自动唤醒并重试。
+- **单连接配额**：每条连接最多同时持有 4 个编解码实例，防止异常客体耗尽硬件编解码槽位。
+- **Checkpoint / Restore**：启用 `dev.asl.codec` 的容器在 Checkpoint / Restore 时显式拒绝。
 
 ## 解码路径（`/dev/video32`）
 
-保留经过兼容性验证的 Java 异步 `MediaCodec`（`runtime/codec/kotlin/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），复用 `CodecRole` 独占进程内的 `QueuedWork` 串行化命令与回调：
+解码端采用 Java 异步 `MediaCodec`（`runtime/codec/kotlin/.../VideoDecoderHost.kt`），仅接受真实硬件解码器（拒绝 `omx.google.*`、`c2.android.*`、`.sw.`、`ffmpeg`，要求 `isHardwareAccelerated && !isSoftwareOnly`），并复用 `CodecRole` 进程内的 `QueuedWork` 串行化命令与回调：
 
 | 编解码器 | V4L2 FourCC | VA-API Profile | 输出格式 |
 | --- | --- | --- | --- |
@@ -64,20 +66,25 @@ flowchart TB
 | VP9 | `VP90` | Profile 0 / Profile 2 | `NV12`、`P010` |
 | AV1 | `AV01` | Profile 0（Main） | `NV12`、`P010` |
 
-- **输入与输出**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝填入 `MediaCodec` 原生 `DirectByteBuffer`；客体 `libasl.codec.vaapi.so` 在 VA-API 解码提交时由 `VAPictureParameterBuffer*` 确定性合成 Annex-B VPS/SPS/PPS，针对 H.265/HEVC 使用 `num_short_term_ref_pic_sets = 0` / `num_long_term_ref_pics_sps = 0` 并将非 IDR 独立 slice segment header 的 ST-RPS / LT-RPS 段重写为等价内联 RPS（字节对齐后的 CABAC 载荷原样直拷），以确保多参考帧与 B 帧金字塔在有状态硬件解码器上精确重建 DPB 与参考列表；输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途，进入 `LocalFrameStore`；
-- **跨进程零拷贝交付**：解码帧经 `AhbPoolSender` 持久池化租借给 `DisplayRole` 的 `ImportedAhbStore`（物理 `AHardwareBuffer` 仅经侧通道传递一次，每帧仅传 `(pool_id, buf_id, generation)` 与 `acquire_fence`，多方 `release_fence` 经 `SYNC_IOC_MERGE` 合并后归还 `AImage_deleteAsync`）；同进程 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，0 跳跨进程开销。
+- **输入零拷贝**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝直接填入 `MediaCodec` 原生 `DirectByteBuffer`。
+- **VA-API HEVC RPS 改写**：`libasl.codec.vaapi.so` 在提交解码时按 `VAPictureParameterBuffer*` 确定性合成 Annex-B VPS / SPS / PPS。针对 H.265 / HEVC，令 `num_short_term_ref_pic_sets = 0` 且 `num_long_term_ref_pics_sps = 0`，将非 IDR 独立 slice segment header 的 ST-RPS 与 LT-RPS 段重写为等价内联 RPS（字节对齐后的 CABAC 载荷原样直拷），确保多参考帧与 B 帧金字塔在有状态硬件解码器上精确重建 DPB 与参考列表。
+- **`MediaImageReader` 输出**：解码输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途，并登记至 `LocalFrameStore`。
+- **跨进程零拷贝交付**：解码帧经 `AhbPoolSender` 持久池化租借给 `DisplayRole` 的 `ImportedAhbStore`。物理 `AHardwareBuffer` 仅经侧通道传递一次，每帧仅交换 `(pool_id, buf_id, generation)` 与 `acquire_fence`，多方 `release_fence` 经 `SYNC_IOC_MERGE` 合并后归还 `AImage_deleteAsync`。同进程 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，零跨进程跳转。
 
 ## 编码路径（`/dev/video33`）
 
-启动期由 Kotlin `MediaCodecList` 一次性探测真实硬件编码器（H.264 / HEVC，要求支持 `COLOR_FormatSurface`，采集最小/最大分辨率与 `widthAlignment`/`heightAlignment`），运行时全在 Rust NDK `AMediaCodec` 执行（严格仅用 API 21–28 符号与 C 字符串键）：
+启动期由 Kotlin `MediaCodecList` 一次性探测真实硬件编码器（H.264 / HEVC，要求支持 `COLOR_FormatSurface`，采集最小/最大分辨率与宽高对齐约束）。运行期全部在 Rust NDK `AMediaCodec` 执行，严格限定 API 21–28 符号与 C 字符串键：
 
-- **每实例独立 GL 工作线程**：创建实例时才初始化 `EglRecordableContext` + `EglBlitter` + `AMediaCodec_createInputSurface` 窗口 `EGLSurface`，空闲零 EGL 显存，单客体阻塞不拖累其他容器；
+- **每实例独立 GL 工作线程**：创建实例时才初始化 `EglRecordableContext`、`EglBlitter` 与 `AMediaCodec_createInputSurface` 窗口 `EGLSurface`，空闲零 EGL 显存，单客体阻塞不拖累其他容器。
 - **四路输入分发**：
-  1. `LocalCodecFrameDmaBuf`：同进程 `/dev/video32 → /dev/video33` 0 跳直读 `LocalFrameStore`；
-  2. `PooledExternalDmaBuf`：如 `/dev/video0` 摄像头 HW AHB，经 `AhbPoolReceiver` 零拷贝直连 GLES blit；
-  3. `GpuExportableDmaBuf`：Wayland 3D `ColorBuffer` 录屏，先快照 GPU 写围栏再经 `KmsServer` 导出 AHB，并在 `glDrawArrays` 后、`eglSwapBuffers` 前生成的 `release_fence` 经 `ImportReadReleaseFenceFD` 回写 `virtgpu`；
-  4. `CPUBackingDmaBuf` / `V4L2_MEMORY_MMAP`：密封 `memfd` `NV12`/`NV12M`/32bpp RGBA 单 Pass GLES 上传（`GL_R8`+`GL_RG8` / RGBA swizzle）；
-- **时间与码流契约**：`eglPresentationTimeANDROID` 严格单调纳秒；GOP 帧数按 `if gop <= 1 { 0 } else { max(1, (gop + fps/2)/fps) }` 换算秒；软件缓存 `BUFFER_FLAG_CODEC_CONFIG`（SPS/PPS/VPS）并强制前置到每个 IDR；析构严格按“停止编码器与删除 `AMediaCodec` → 销毁 `EGLSurface` → 释放 `ANativeWindow`”顺序执行。
+  1. `LocalCodecFrameDmaBuf`：同进程 `/dev/video32 → /dev/video33` 零跳转直读 `LocalFrameStore`。
+  2. `PooledExternalDmaBuf`：例如 `/dev/video0` 摄像头硬件 AHB，经 `AhbPoolReceiver` 零拷贝直连 GLES blit。
+  3. `GpuExportableDmaBuf`：Wayland 3D `ColorBuffer` 录屏，先快照 GPU 写围栏再经 `KmsServer` 导出 AHB，并在 `glDrawArrays` 后、`eglSwapBuffers` 前导出 `release_fence` 经 `ImportReadReleaseFenceFD` 回写 `virtgpu`。
+  4. `CPUBackingDmaBuf` / `V4L2_MEMORY_MMAP`：密封 `memfd` `NV12` / `NV12M` / 32bpp RGBA 单 Pass GLES 上传（`GL_R8` + `GL_RG8` 或 RGBA swizzle）。
+- **时间与码流契约**：
+  - `eglPresentationTimeANDROID` 严格单调递增（纳秒）；GOP 帧数按 `if gop <= 1 { 0 } else { max(1, (gop + fps/2) / fps) }` 换算秒。
+  - 软件缓存 `BUFFER_FLAG_CODEC_CONFIG`（SPS / PPS / VPS）并强制前置到每个 IDR 帧。
+  - 析构严格按“停止编码器并删除 `AMediaCodec` → 销毁 `EGLSurface` → 释放 `ANativeWindow`”顺序执行。
 
 ## 容器内使用示例
 

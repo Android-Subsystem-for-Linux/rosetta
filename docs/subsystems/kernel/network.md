@@ -4,7 +4,9 @@
 
 > 对应代码：`framework/netstack/` · `framework/foundation/kotlin/src/main/kotlin/com/github/asl/foundation/net/` · `contracts/abi/go/netring/` · `runtime/engine/go/` · `runtime/sentry/go/pkg/sentry/boot/`
 
-**容器默认有一张 `eth0`，经 Sentry 进程内的用户态 NAT 网关访问外网：guest 的 TCP、UDP 与 ping 由 App UID 的普通 Android socket 发出，DNS 交给 Android 解析器，不需要 root、TUN 或 VpnService。需要接近原生的吞吐与延迟时可选 `host` 模式（经 gVisor `hostinet` 直通 Android 宿主内核网络栈）。IPv4 与 IPv6 同时可用，IPv6 的可达性跟随 Android 当前网络。在 `none` 模式下，容器引擎还可通过 `SentryControl` 动态加入基于共享内存环（`netring`）的虚拟网卡（接入 Docker bridge）或建立宿主与容器之间的连接与转发。**
+**容器默认通过 `eth0` 与 Sentry 进程内的用户态 NAT 网关访问外网：TCP、UDP 与 ping 经 App UID 的普通 Android socket 发出，DNS 交由 Android 解析器，无需 root、TUN 或 VpnService。**
+
+需要接近原生的吞吐与延迟时可选 `host` 模式，经 gVisor `hostinet` 直通 Android 宿主内核网络栈。IPv4 与 IPv6 同时可用，IPv6 可达性跟随当前 Android 网络。在 `none` 模式下，容器引擎还可通过 `SentryControl` 动态加入基于共享内存环（`netring`）的虚拟网卡（接入 Docker bridge），或建立宿主与容器之间的连接与转发。
 
 ```mermaid
 flowchart TB
@@ -19,7 +21,9 @@ flowchart TB
     Socket --> Net["Android 网络（Wi-Fi / 蜂窝 / VPN）"]
 ```
 
-`sandbox` 模式的网关是一个独立的 gVisor netstack，与 guest 的 netstack 同在 Sentry 进程，经一对进程内内存链路 `memLinkPair`（1024 槽独立收发队列、5 ms 有界背压、零 `DeepClone`、`HostGSOSupported` 64 KiB 超级包与收发校验和卸载，双方 TCP 均启用 CUBIC 拥塞控制）相连。它在混杂模式下接收发往任意地址的包，在 Android 上为每条流打开一个 socket，再以原目的地址为源把应答写回 guest。这是 slirp4netns 与 gVisor netstack 转发器的做法：guest 看到的是一台普通路由器后的局域网，Android 看到的是 App 自己发起的连接。
+`sandbox` 模式的网关是一个独立的 gVisor netstack，与 guest 的 netstack 同在 Sentry 进程内，通过进程内内存链路 `memLinkPair` 相连。该链路提供 1024 槽独立收发队列、5 ms 有界背压、零 `DeepClone`、64 KiB `HostGSOSupported` 与收发校验和卸载，双方 TCP 均启用 CUBIC 拥塞控制。
+
+网关以混杂模式接收发往任意地址的报文，在 Android 上为每条流打开宿主 socket，再以原目的地址为源将应答写回 guest。这种做法与 slirp4netns 相同：guest 看到普通路由器后的局域网，Android 看到 App 自己发起的连接。
 
 ## 网络模式
 
@@ -35,14 +39,19 @@ flowchart TB
 
 ### 宿主直通模式（`host`）
 
-`dev.gvisor.flag.network=host`（对应 `docker run --network host` 或 `devtools runsc --network=host`）为初始网络命名空间装载 gVisor `hostinet`：guest 的 `socket`/`connect`/`send`/`recv`/`epoll` 直接映射为 App UID 的 Android 宿主内核 socket，不经用户态 netstack 或转发协程，直接利用宿主内核的 TCP/UDP、GSO/GRO 与硬件校验和卸载，吞吐与延迟实测见[网络性能与开销](../../results/network.md)。
+`dev.gvisor.flag.network=host`（对应 `docker run --network host` 或 `devtools runsc --network=host`）为初始网络命名空间装载 gVisor `hostinet`。guest 的 `socket`/`connect`/`send`/`recv`/`epoll` 直接映射为 App UID 的宿主内核 socket，跳过用户态 netstack 与转发协程，充分利用宿主内核 TCP/UDP、GSO/GRO 与硬件校验和卸载（实测见[网络性能与开销](../../results/network.md)）。
 
 | 适配环节 | 实现方式 |
 |---|---|
-| 网卡与地址查询 | Android SELinux 阻止 App 进程通过 `NETLINK_ROUTE` 查询 `RTM_GETLINK`/`RTM_GETADDR` 与读取 `/proc/net/{dev,if_inet6}`；`boot/hostinet_provider.go` 经 Bionic `getifaddrs(3)`（500 ms 快照缓存）配合无绑定 `RTM_GETROUTE`（受阻时由全局地址自动合成路由）通过 `hostinet.InterfaceProvider` 供给网卡、地址与路由表，并跳过受阻的 `/proc/net/dev` 统计读取；IPv6 可用性在 `/proc/net/if_inet6` 不可读时回落到 `AF_INET6` socket 探测 |
-| 透明本地 DNS | Sentry 在 Android `127.0.0.1` / `[::1]` 临时端口启动 `gateway.ServeLocalDNS`（与网关 DNS 共用同一 Android `netd` `android_res_nsend` 全类型解析与网络绑定实现），并通过 `hostinet.AddrRewriter` 在 `Connect`/`SendMsg`/`RecvMsg`/`GetPeerName` 上将客体发往 `10.0.2.3:53`、`127.0.0.53:53` 与 `[fd00::3]:53`（含双栈 IPv4-mapped `::ffff:*`）的 UDP/TCP DNS 流量透明重定向至本地代理并在回包时还原源地址 |
-| 多网络出站绑定 | `hostinet.Stack.SetSocketBinder` 装配 `gateway.HostSocketBinder`，在 `Connect` 首次建连与带目的地址的 `SendMsg` 前将非回环、非未指定出站宿主 socket（含 TCP/UDP/ICMP）经 `android_setsocknetwork` 绑定到容器目标网络，并在每条 `hostinet.Socket` 上原子缓存已绑定的 `net_handle_t` 实现稳态零 fwmarkd IPC |
-| 控制面与限制 | 不支持 `dev.asl.network.ports`、`dev.asl.network.extra-nics`、动态 `addNetworkInterface`/`addRoute`/`redirect`（返回 `EOPNOTSUPP`）以及 `Checkpoint`/`Restore`（宿主内核 socket 状态不可序列化）；`Connect` 直接拨号宿主地址；容器与 Android 宿主共享端口空间，监听低于 1024 的特权端口受 Android App UID 限制返回 `EACCES` |
+| 网卡与地址查询 | `boot/hostinet_provider.go` 通过 Bionic `getifaddrs(3)`（500 ms 快照缓存）与 `RTM_GETROUTE` 经 `hostinet.InterfaceProvider` 提供网卡、地址与路由表，绕过 Android SELinux 对 `NETLINK_ROUTE` 枚举及 `/proc/net/{dev,if_inet6}` 的拦截 |
+| 透明本地 DNS | Sentry 在 `127.0.0.1` / `[::1]` 临时端口启动 `gateway.ServeLocalDNS`，经 `hostinet.AddrRewriter` 透明重定向容器发往默认 DNS 地址的 UDP/TCP 流量并在回包时还原源地址 |
+| 多网络出站绑定 | `hostinet.Stack.SetSocketBinder` 装配 `gateway.HostSocketBinder`，在首次 `Connect` 与带目的地址 `SendMsg` 前经 `android_setsocknetwork` 绑定非回环出站 socket，每条 socket 原子缓存 `net_handle_t` 实现稳态零 fwmarkd IPC |
+| 控制面与限制 | 不支持 `ports`、`extra-nics`、动态 `addNetworkInterface`/`addRoute`/`redirect`（均报 `EOPNOTSUPP`）及 `Checkpoint`/`Restore`；与宿主共享端口空间，绑定 `<1024` 特权端口受 App UID 限制返回 `EACCES` |
+
+`host` 适配细节：
+
+- **路由与 IPv6 探测**：`RTM_GETROUTE` 受阻时按全局地址自动合成路由；跳过受阻的 `/proc/net/dev` 统计读取；`/proc/net/if_inet6` 不可读时回退为 `AF_INET6` socket 探测。
+- **DNS 重定向范围**：`ServeLocalDNS` 与网关共用 Android `netd` `android_res_nsend` 全类型解析与网络绑定；`AddrRewriter` 在 `Connect`/`SendMsg`/`RecvMsg`/`GetPeerName` 上拦截 `10.0.2.3:53`、`127.0.0.53:53` 与 `[fd00::3]:53`（含 IPv4-mapped `::ffff:*`）。
 
 ## 地址
 
@@ -63,9 +72,9 @@ guest 的 IPv6 地址是唯一本地地址（ULA）。glibc、musl 按 RFC 6724 
 
 | 协议 | 行为 |
 |---|---|
-| TCP | 收到 SYN 后先用 Android socket 连接目的地址，连上才与 guest 完成握手，再双向转发；半关闭各方向独立传递，一侧复位时另一侧也复位。连接失败时 `ECONNREFUSED` 回 RST，超时不回包，由 guest 按自己的重传超时结束；不可达类错误按下表回 ICMP。正在连接的 SYN 最多 1024 个，与 Linux 的 `tcp_max_syn_backlog` 缺省值相同，超出的丢弃由 guest 重传 |
-| UDP | guest 的每个源地址与端口对应一个 Android socket（尽力调大 `SO_RCVBUF`/`SO_SNDBUF` 至 4 MiB，由内核按 `rmem_max`/`wmem_max` 钳制）。映射与目的地址无关，只接收 guest 联系过的对端地址与端口发来的报文（RFC 4787），与 Linux MASQUERADE 的外部行为一致。入向采用池化 `recvmmsg`（32 包/批，空闲等待时不占批量缓冲）保留逐包 TTL/跳数限制（回包减一）；出向对单包请求/应答直发以保持低延迟，对 QUIC/流式突发按需启用 `sendmmsg` 批量发送，发送队列满时按路由器丢包，不可达类错误按下表回 ICMP |
-| ping | 经 Android 的 ICMP 与 ICMPv6 数据报 socket 只转发 echo；Android 内核改写的标识符在应答里换回 guest 的值。发往网关与 DNS 地址的 echo 由网关应答 |
+| TCP | 收到 SYN 后先连宿主目标地址，连上再与 guest 完成握手并双向转发；半关闭与复位逐向传递。`ECONNREFUSED` 回 RST，超时静默丢弃，不可达错误回 ICMP；半开队列上限 1024（对齐 Linux `tcp_max_syn_backlog`） |
+| UDP | 每个 guest 源地址/端口对应一个 Android socket（尽力设 4 MiB 收发缓冲），仅接收 guest 联系过的对端报文（RFC 4787，同 Linux MASQUERADE）。入向用池化 `recvmmsg`（32 包/批）保留逐包 TTL/跳数限制减一；出向单包直发、流式突发按需走 `sendmmsg`，满队丢包、不可达回 ICMP |
+| ping | 经 Android ICMP/ICMPv6 数据报 socket 仅转发 echo，应答时还原被内核改写的标识符；发往网关与 DNS 地址的 echo 由网关直接应答 |
 
 Android socket 的不可达错误换成路由器的 ICMP 错误，源地址是同族的网关地址：
 
@@ -93,14 +102,14 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 ## 多网络路由绑定（`dev.asl.network.bind`）
 
-容器可通过 OCI annotation `dev.asl.network.bind`（`devtools runsc --network-bind` 或 `docker run --label dev.asl.network.bind=...`）将出站流量与 DNS 绑定到指定 Android 网络，支持 `sandbox`、`host` 与 Docker `bridge`（含默认网桥与自定义网桥 `127.0.0.11` 上游）；共享网络子容器不支持单独覆盖该配置。
+容器可通过 OCI annotation `dev.asl.network.bind`（`devtools runsc --network-bind` 或 `docker run --label dev.asl.network.bind=...`）将出站流量与 DNS 绑定到指定 Android 网络。该能力覆盖 `sandbox`、`host` 与 Docker `bridge`（含默认网桥与自定义网桥 `127.0.0.11` 上游）；共享网络子容器不支持单独覆盖。
 
 | 项目 | 契约与行为 |
 |---|---|
-| 取值白名单 | 传输类型：`wifi`、`cellular`、`ethernet`、`vpn`、`bluetooth`、`usb`（`usb` 需 Android 12 / API 31+）；或宿主接口名 `iface:<接口名>`（校验 Linux `dev_valid_name`：1–15 字节，不含空白、`/`、`:` 及 `.`/`..`）。非法值启动即报错 |
-| 宿主跟踪与权限 | `framework/foundation/kotlin` 声明普通安装期权限 `ACCESS_NETWORK_STATE` 与 `CHANGE_NETWORK_STATE`（无运行时弹窗）；`AndroidNetworkTracker` 按绑定目标引用计数复用 `ConnectivityManager` 回调（物理传输经 `requestNetwork` 主动拉起并保活单条最佳网络，即使 Wi-Fi 在线也可拉起蜂窝数据；`vpn` 与 `iface:<name>` 经 `registerNetworkCallback` 观察，接口名匹配公开 `LinkProperties.interfaceName` 与 `routes` 中的接口名如 `wlan0`/`rmnet_data0`/`tun0`） |
-| 启动等待与 fail-closed | 启动阶段最多等待 3 秒（`awaitInitial(3.seconds)`）获取首个可用 `net_handle_t`；若目标网络离线则以 **fail-closed** 状态启动——容器内回环与同网桥通信正常，外部 TCP/UDP/ICMP 返回 `ENETUNREACH`（网关模式回 ICMP 不可达）、外部 DNS 返回 `SERVFAIL` |
-| 热切换与断网回收 | 目标网络上下线或切换新 `net_handle_t` 时实时推送至 `Sentry`（`sandbox`/`host`）或 `engine` `Daemon`（`bridgePolicy.ipBindings`）；任意绑定变更立即关闭受影响的活跃 UDP/ICMP NAT 映射（`host` 模式原子比对每 socket 缓存句柄并重新 `android_setsocknetwork`），确保断网零泄漏、重连即刻恢复 |
+| 取值白名单 | 传输类型：`wifi`、`cellular`、`ethernet`、`vpn`、`bluetooth`、`usb`（`usb` 需 Android 12 / API 31+）；或宿主接口名 `iface:<接口名>`（校验 Linux `dev_valid_name`）。非法值启动即报错 |
+| 宿主跟踪与权限 | `framework/foundation/kotlin` 声明安装期权限 `ACCESS_NETWORK_STATE` 与 `CHANGE_NETWORK_STATE`（无运行时弹窗）。`AndroidNetworkTracker` 按目标引用计数复用 `ConnectivityManager` 回调：物理传输用 `requestNetwork` 拉起保活，`vpn` 与 `iface:<name>` 用 `registerNetworkCallback` 观察并匹配 `LinkProperties` 接口名 |
+| 启动等待与 fail-closed | 启动最多等待 3 秒（`awaitInitial(3.seconds)`）获取首个 `net_handle_t`；目标离线时以 **fail-closed** 启动——回环与同网桥正常，外部流量返回 `ENETUNREACH`（网关回 ICMP 不可达）、外部 DNS 返回 `SERVFAIL` |
+| 热切换与断网回收 | 网络上下线或切换新 `net_handle_t` 时实时推送至 `Sentry` 或 `engine` `Daemon`（`bridgePolicy.ipBindings`），立即关闭受影响的活跃 UDP/ICMP 映射（`host` 模式原子比对缓存句柄并重绑），确保断网零泄漏 |
 
 ## 发布端口
 
@@ -133,11 +142,15 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | `SentryControl` 方法 | 行为 |
 |---|---|
-| `addNetworkInterface(ringMemFd, txEventFd, rxEventFd, NetworkInterface)` | 三枚描述符组成一条跨进程共享内存虚拟网卡环（`contracts/abi/go/netring` 与 `framework/netstack/netring`）：1 枚已封存（`F_SEAL_SHRINK\|F_SEAL_GROW\|F_SEAL_SEAL`）的 2 MiB `memfd`（4 KiB 控制页 + 两条 1 MiB gVisor `sharedmem/pipe` 变长帧环）加 2 枚 `EFD_NONBLOCK` `eventfd`，调用后归容器所有。Sentry 以 `netring.Endpoint`（启用 64 KiB `HostGSOSupported` 与收发校验和卸载、50 µs 多核自旋 + Dekker 按需唤醒 + 5 ms 单播有界背压）创建网卡，按消息设置名字、MAC、MTU 与地址，并为每个地址的子网加路由，与 Linux 添加地址时相同。名字已存在时返回 `EEXIST`；`host` 模式返回 `EOPNOTSUPP` |
-| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭共享环并唤醒/排空收发协程后解除映射并关闭三枚 FD；不能移除 `lo` 或 annotation 创建的网卡 |
-| `addRoute(Route)` / `removeRoute(Route)` | 经指定网卡的路由，网关可选；已有相同路由时返回 `EEXIST`，网卡不存在时返回 `ENODEV` |
+| `addNetworkInterface(ringMemFd, txEventFd, rxEventFd, NetworkInterface)` | 以传入的三枚 `netring` 描述符（归容器所有）创建 `netring.Endpoint` 网卡，按消息配置名字、MAC、MTU 与地址，并为每个地址自动加子网路由。重名返回 `EEXIST`；`host` 模式返回 `EOPNOTSUPP` |
+| `removeNetworkInterface(name)` | 移除加入的网卡及经它的路由，关闭共享环、排空收发协程后解除映射并关闭三枚 FD；不能移除 `lo` 或 annotation 创建的网卡 |
+| `addRoute(Route)` / `removeRoute(Route)` | 增删经指定网卡的路由（网关可选）；重复路由返回 `EEXIST`，网卡不存在返回 `ENODEV` |
 
-容器启动前的变更由 Sentry 记下，内核创建后、init 运行前按调用顺序生效，因为 Sentry 的内核在 start 时才创建，而 dockerd 在 task 创建后、启动前配置网络。相比旧版 1500 B `AF_UNIX SOCK_DGRAM` + `fdbased`，`netring` 单槽直接承载 64 KiB GSO 超级帧，将跨进程包率开销降低约 40×，并彻底消除逐帧内核 socket syscall。
+`netring` 链路契约（`contracts/abi/go/netring` 与 `framework/netstack/netring`）：
+
+- **三枚描述符**：1 枚已封存（`F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL`）的 2 MiB `memfd`（4 KiB 控制页 + 两条 1 MiB gVisor `sharedmem/pipe` 变长帧环），以及 2 枚 `EFD_NONBLOCK` `eventfd`。
+- **数据面特性**：`netring.Endpoint` 单槽承载 64 KiB `HostGSOSupported` 超级帧并启用收发校验和卸载，采用 50 µs 多核自旋 + Dekker 按需唤醒 + 5 ms 单播有界背压，通过共享内存环完成跨进程收发，无需逐帧内核 socket syscall。
+- **启动前生效**：容器启动前提交的网卡与路由变更由 Sentry 暂存，在内核创建后、init 运行前按调用顺序生效（配合 dockerd 在 task 创建后、启动前配置网络的时序）。
 
 初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
 
@@ -147,8 +160,8 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 
 | `SentryControl` 方法 | 行为 |
 |---|---|
-| `connect(network, address)` | Sentry 用 netstack 从初始网络命名空间连接 `address`，连上后交付 Unix socket 的一端：`tcp` 是流 socket，Unix socket 与 guest TCP 各方向的 EOF 独立传递，与网关的发布端口共用同一套双向复制；`udp` 是 `SOCK_SEQPACKET`，每条消息一个报文，调用方关闭 FD 时结束，发不出的报文像网络上一样丢失。TCP 连接被拒或 5 秒内未完成时返回错误；只接受运行或暂停中的容器 |
-| `redirect(network, guestAddress, hostAddress)` | Sentry 在初始网络命名空间监听 `guestAddress`，每条 TCP 连接各自连接 Android 上的 `hostAddress` 后双向复制，Android 侧连不上时 guest 收到 RST；UDP 的每个 guest 来源对应一个 Android socket，应答以 `guestAddress` 为源发回，按 conntrack 的缺省时长老化（见[转发规则](#转发规则)）。相同协议与 guest 地址的转发被替换；容器启动前的设置与加入的网卡一样在内核创建时生效 |
+| `connect(network, address)` | 从初始网络命名空间连向 `address` 并交付 Unix socket 一端：`tcp` 为流 socket（独立传递半关闭，与发布端口共用双向复制），`udp` 为按报文收发的 `SOCK_SEQPACKET`（发不出即丢弃）。TCP 被拒或 5 秒超时返回错误；仅接受运行或暂停中的容器 |
+| `redirect(network, guestAddress, hostAddress)` | 在初始网络命名空间监听 `guestAddress`：TCP 按连接拨号宿主 `hostAddress` 并双向复制（连不上回 RST）；UDP 按 guest 来源建宿主 socket 并以 `guestAddress` 为源回包，按 conntrack 老化（见[转发规则](#转发规则)）。同协议同地址的旧规则被替换，启动前配置在内核创建时生效 |
 
 `Connect` 建立的外部端点在 checkpoint 或内核关闭前随 `kernelIO.stop()` 回收；`Redirect` 建立的转发端点随内核关闭回收。Android 上的服务看到的客户端是 Sentry 的 socket，同一设备上的其他 App 也能连接 Android 回环地址上的服务。
 
@@ -173,7 +186,7 @@ UDP 与 ping 的映射按 Linux `nf_conntrack` 的缺省值老化：没有应答
 |---|---|
 | `contracts/abi/go/netring` | 跨进程共享内存虚拟网卡环（`ControlHeader`、`FrameHeader`、64 KiB GSO 标志与布局校验）的唯一线协议定义 |
 | `framework/netstack/netring` | 复用 gVisor `tcpip/link/sharedmem/pipe` 的 `memfd` + `eventfd` 跨进程通道（`Channel`、`PairFDs`）与 `stack.LinkEndpoint`（`Endpoint`） |
-| `framework/netstack/gateway` | 网关与多网桥共用栈：地址与分类策略（`gateway.go`）、进程内双协程内存链路（`memlink.go`）、UDP 缓冲调优与 `recvmmsg`/`sendmmsg` 批量收发（`mmsg.go`）、TCP/UDP/ping NAT（`tcp.go`、`datagram.go`、`packet.go`）、全类型原生 DNS（`dns.go`、`dns_android.go`、`dns_fallback.go`、`local_dns.go`）、NDK 多网络 socket 绑定与 `HostSocketBinder`（`bind.go`、`bind_android.go`、`bind_other.go`）、发布端口（`publish.go`）、128 KiB 池化 TCP 双向转发（`relay.go`）、guest 到 Android 服务的转发（`redirect.go`）、annotation 解析（`config.go`） |
+| `framework/netstack/gateway` | 网关与多网桥共用栈：策略与内存链路（`gateway.go`、`memlink.go`）、TCP/UDP/ping NAT 与 `mmsg` 批量收发（`tcp.go`、`datagram.go`、`packet.go`、`mmsg.go`）、原生 DNS（`dns*.go`、`local_dns.go`）、多网络绑定（`bind*.go`）、端口发布与双向转发（`publish.go`、`relay.go`、`redirect.go`、`config.go`） |
 | `framework/foundation/kotlin/src/main/kotlin/com/github/asl/foundation/net/` | `NetworkBindSpec`、`BoundNetworkState`、`NetworkBindingLease` 与引用计数 `AndroidNetworkTracker`（含 `ACCESS_NETWORK_STATE`/`CHANGE_NETWORK_STATE` 清单） |
 | `runtime/sentry/go/pkg/sentry/boot/{network,network_interfaces,hostinet_provider,hostinet_ifaddrs,connect,redirect}.go` | 为初始网络命名空间装配 `sandbox` / `none` / `host`（`hostinet` + Bionic `getifaddrs` + `LocalDNS` + `HostSocketBinder`）、动态加入 `netring` 网卡与连接/转发；restore 时重建 |
 | `devtools/python/cli/src/devtools_cli/` | `--network`（`sandbox`/`none`/`host`）、`--network-bind` 与 `sandboxexec` 的网络选项解析与 annotation 写入 |

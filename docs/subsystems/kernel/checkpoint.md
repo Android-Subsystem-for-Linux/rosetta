@@ -4,7 +4,9 @@
 
 > 对应代码：`runtime/sentry/go/pkg/sentry/boot/` · `runtime/sentry/kotlin/` · `framework/container/kotlin/` · `runtime/tpm/`
 
-**`runsc checkpoint` 把运行中容器的整个 gVisor 内核保存成 Android 上的一个镜像文件；`runsc restore` 在新的 sentry 里装回这个内核，guest 进程从保存时的位置继续运行。** 机制是上游 gVisor 的 `Kernel.SaveTo` / `Kernel.LoadFrom`：任务、寄存器、内存页、VFS 与网络栈一起序列化。本项目补齐树外对象的保存代码，并在恢复时重建宿主资源：decorfs 的宿主 FD、执行端进程和 stdio。
+**`runsc checkpoint` 把运行中容器的完整 gVisor 内核保存为 Android 上的镜像文件。`runsc restore` 在新 Sentry 中装回该内核，使 guest 进程从保存时的位置继续运行。**
+
+底层复用上游 gVisor 的 `Kernel.SaveTo` / `Kernel.LoadFrom`，将任务、寄存器、内存页、VFS 与网络栈一并序列化。本项目补齐树外对象的保存逻辑，并在恢复时重建 decorfs 宿主 FD、执行端进程与 stdio 等宿主资源。
 
 ```mermaid
 flowchart TB
@@ -58,8 +60,8 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 任务、寄存器、信号、定时器 | 随内核保存；暂停时由 `platform/asl` 取回完整寄存器状态 |
 | guest 内存 | MemoryFile 的已提交页写入镜像，跳过全零页；恢复时装入新的 memfd |
 | tmpfs、procfs、cgroup、devpts | 内容在 MemoryFile 或内核对象中，随内核保存 |
-| [系统与用户 CA 根证书投影](assets-and-rootfs.md#系统与用户-ca-根证书只读同步)（`/mnt/asl/run/ssl/ca-certificates.crt`） | 上游 `tmpfs` 随内核保存，镜像头写入 `asl.ca-certs`（`"true"` / `"false"`）；恢复前先核对与当前 `dev.asl.ca-certs` 一致并校验宿主机 PEM，内核加载后以临时可写挂载原子替换为当前设备最新 CA 束（保存前已打开的旧 FD 保持旧 inode 快照，恢复后的新 `open()`、热更新与 `exec` `SSL_CERT_FILE` 均生效；未启用 CA 证书的镜像恢复后仍允许新建 `dev.asl.ca-certs=true` 子容器） |
-| [多 EROFS 运行资源镜像](assets-and-rootfs.md#多-erofs-镜像与-mntasl-0555-动态只读骨架) | 由上游 `fsimpl/erofs` 按各自镜像名 `UniqueID` 随容器挂载保存，镜像头写入 `asl.resource-images` 排序清单；恢复时仅按清单调用 `Resources.OpenImageFD(name)` 经 `CtxRestoreFilesystemFDMap` 传入对应 FD，gVisor 校验 SuperBlock 一致后重开镜像，并保留 `r.resources` 与从 `/mnt/asl/opt/*` 恢复 `r.coreSubmounts`/`r.erofsMounts`（私有写时复制页按原内存语义恢复） |
+| [系统与用户 CA 根证书投影](assets-and-rootfs.md#系统与用户-ca-根证书只读同步)（`/mnt/asl/run/ssl/ca-certificates.crt`） | 上游 `tmpfs` 随内核保存，镜像头记 `asl.ca-certs`。恢复时校验与当前 `dev.asl.ca-certs` 一致后原子替换为宿主最新 CA 束（旧 FD 保持原快照，未启用 CA 的镜像恢复后仍可建启用 CA 的子容器），机制见[运行期资产与 rootfs](assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
+| [多 EROFS 运行资源镜像](assets-and-rootfs.md#多-erofs-镜像与-mntasl-0555-动态只读骨架) | 按各自镜像名 `UniqueID` 随挂载保存，镜像头记排序清单 `asl.resource-images`。恢复时按清单经 `Resources.OpenImageFD` 重开镜像并还原 `r.coreSubmounts`/`r.erofsMounts`，私有 COW 页按原内存语义恢复 |
 | decorfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
 | 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
@@ -69,7 +71,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前 `r.kernelIO.stop()` 会结束由 `Connect` 建立的[宿主 TCP 转发](../devtools/overview.md#port-forward)并回收对应外部端点（`Redirect` 端点随内核关闭回收）。恢复后可以重新建立转发连接 |
 | [NAT 网关](network.md#资源与生命周期) | 不保存；经 eth0 的 TCP 连接在恢复时终止，网关与发布端口按 restore bundle 重建，UDP 映射从空表开始 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
-| [虚拟 TPM 2.0](../devices/tpm.md)（`/dev/tpm0`、`/dev/tpmrm0`） | 暂停窗口内经 `TpmRole` 无损捕获运行期 `PERMANENT + VOLATILE + SAVE_STATE`，以设备级 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1` 加密并经 `memfd` 内嵌至 `checkpoint.img`（连同已打开 FD 的未读响应尾与 RM 句柄表），不中断原 TPM（支持 `--leave-running` 与同一镜像多次恢复）；恢复时重连目标 `TpmRole`，先验签解密再热装回 `libtpms` 并立即按目标容器密钥落盘 `permall` |
+| [虚拟 TPM 2.0](../devices/tpm.md#热-checkpoint-与-restore)（`/dev/tpm0`、`/dev/tpmrm0`） | 暂停窗口内经 `TpmRole` 捕获运行期状态与未读响应/RM 句柄表，以 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1` 加密内嵌至 `checkpoint.img`（支持 `--leave-running` 与多次恢复）。恢复时验签解密、热装回 `libtpms` 并落盘 `permall` |
 | `/dev/xta64` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
 | executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，[持久翻译缓存](../execution/cache-and-coherence.md#持久缓存的文件)照常复用。x64 的 A64 库调用按 [bridge 返回契约](../execution/x64-compat.md#bridge-直接调用)重建公开状态页的映射 |
 

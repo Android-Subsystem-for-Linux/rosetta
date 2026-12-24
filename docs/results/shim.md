@@ -2,7 +2,11 @@
 
 [文档目录](../README.md) · [测量方法](../testing/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
 
-在四个公开的单线程基准中，shim A64 的速度为原生的 0.63–0.96 倍，shim x64 为同机原版 Box64 的 0.98–1.34 倍：CoreMark 比 Box64 快 34%，SciMark2 快 2%，7-Zip 与 SQLite speedtest1 分别落后 2.2% 与 2.3%；A64 侧 CoreMark 与 SciMark2 分别达到原生的 92.2% 与 96.2%。在同一真机双核 A78 上，当前 `platform/asl` 与统一纯汇编互调层的单线程系统调用往返为 A64 `getpid` 0.75 µs（原生的 5.8 倍）、x64 `getpid` 0.74 µs（原版 Box64 的 4.4 倍，与 shim A64 持平）、x64 8 字节 `pipe` 往返 2.85 µs（3.0 倍，与 shim A64 的 2.75 µs 接近）、`stat(ENOENT)` 2.52 µs（4.8 倍），2 线程 `pipe` 乒乓往返 11.54 µs（1.33 倍）；x64 库调用中 `sin`（28.3 ns）快于原版 Box64（30.6 ns），`strlen` 21.4 ns（1.70 倍），64 元素 `qsort` 回调 42.1 µs（1.73 倍）。以上均为 release 独立 Hosted 路径的实测，不能代表完整 APK 的启动、内存占用或复杂混合服务。
+**以下均为真机双核 A78 上 release 独立 Hosted 路径的实测，不能代表完整 APK 的启动、内存占用或复杂混合服务。**
+
+- **计算基准（4 项单线程）**：shim A64 为原生的 **0.63–0.96 倍**（CoreMark 92.2%、SciMark2 96.2%）；shim x64 为同机原版 Box64 的 **0.98–1.34 倍**（CoreMark 快 34%，SciMark2 快 2%，7-Zip 与 SQLite speedtest1 分别落后 2.2% 与 2.3%）。
+- **系统调用往返**：当前 `platform/asl` 与统一纯汇编互调层下，单线程 A64 `getpid` **0.75 µs**（原生 5.8 倍）、x64 `getpid` **0.74 µs**（原版 Box64 4.4 倍，与 shim A64 持平）、x64 8 字节 `pipe` 往返 **2.85 µs**（3.0 倍，接近 shim A64 的 2.75 µs）、`stat(ENOENT)` **2.52 µs**（4.8 倍），2 线程 `pipe` 乒乓往返 **11.54 µs**（1.33 倍）。
+- **x64 库调用**：`sin` **28.3 ns**（快于原版 Box64 的 30.6 ns），`strlen` **21.4 ns**（1.70 倍），64 元素 `qsort` 回调 **42.1 µs**（1.73 倍）。
 
 ```mermaid
 flowchart TB
@@ -38,15 +42,15 @@ flowchart TB
 | 7-Zip A64（对原生） | 28.19 G（1.20×） | 39.54 G（1.40×） | 0.46 G（3.44×） | 0.06 G（12.4×） | 生成码 94.5%，后端停顿占总周期 46%（4 MiB 字典与 322 M 分支误预测主导） |
 | 7-Zip x64（对 Box64） | 32.53 G（1.08×） | 49.14 G（1.08×） | 0.30 G（1.58×） | 0.10 G（3.15×） | 生成码 95.0%，编译/运行时 1.8%，Sentry 自旋 2.6% |
 
-speedtest1 A64 的主要剩余差距来自大代码足迹下的 L1I 缺失（3.36× 原生）与跨产物间接跳转/返回无硬件返回栈预测（1.85× 原生）；speedtest1 x64 的 L1I 填充（0.91×）与后端停顿（0.97×）均低于原版 Box64，剩余 2.3% 差距主要集中在 `shim_bridge` 跨 ISA 往返（占用户态周期 7.4%，其中返回侧 `LookupCache` 占 3.2%）。CoreMark 与 SciMark2 未单独做 PMU 采样。当前发射路径中可以逐条核对的开销如下：
+speedtest1 A64 的主要剩余差距来自大代码足迹下的 L1I 缺失（3.36× 原生）与跨产物间接跳转/返回缺少硬件返回栈预测（1.85× 原生）；speedtest1 x64 的 L1I 填充（0.91×）与后端停顿（0.97×）均低于原版 Box64，剩余 2.3% 差距主要集中在 `shim_bridge` 跨 ISA 往返（占用户态周期 7.4%，其中返回侧 `LookupCache` 占 3.2%）。CoreMark 与 SciMark2 未单独做 PMU 采样。当前发射路径可逐条核对的开销如下：
 
 | 机制 | 生成代码与条件 |
 |---|---|
-| 跨产物出口查表 | 常数目标 2 条（读出口槽、BR；含 A64/x64 PLT GOT 折叠与 x64 折叠 `INT3` 跨 ISA 出口槽），动态目标命中查找缓存 6–7 条，不中再两级查表；RET 另加弹栈，未命中另走冷路径，见[跳转表](../subsystems/execution/cache-and-coherence.md#原生分派跳转表与发布同步) |
+| 跨产物出口查表 | 常数目标 2 条（读出口槽、BR，含 PLT GOT 与 x64 `INT3` 折叠）；动态目标命中缓存 6–7 条，未中两级查表；RET 另加弹栈，见[跳转表](../subsystems/execution/cache-and-coherence.md#原生分派跳转表与发布同步) |
 | 基址影子与访存地址 | A64 直线段 `x16` 复用、驻留别名直访与循环体空闲 GPR 影子（至多 2 槽），x64 4 槽基址影子（`x29/x30` + 共享 `x25/x26`），见[基址影子](../subsystems/execution/codegen.md#基址影子) |
-| 延迟标志发布 | 记录尚未发布时，用两条 STP 写回四个 64 位字；目标入口依赖该同步，见[恢复约定](../subsystems/execution/recovery.md#精确异常与恢复) |
-| 普通寄存器 PUSH | 2 条：递减 x4，再 STR 到 `[X27, X4]`；CALL 另加返回地址常数。规则见[控制流与栈提交](../subsystems/execution/x64-frontend.md#区域扫描真实栈与地址检查)。Box64 的连续 PUSH2/STP 不能直接代替两次独立的 guest 故障提交 |
-| 条件读取与立即数 ALU | 跨至多 8 条无冲突指令的非相邻标志融合（覆盖 `Jcc`、`CMOVcc`、`SETcc`）与死标志立即数直编，见[延迟标志与原生标志融合](../subsystems/execution/x64-frontend.md#延迟标志与原生标志融合)。任意入口仍按延迟记录按需求值 |
+| 延迟标志发布 | 尚未发布时用两条 STP 写回四个 64 位字；目标入口依赖该同步，见[恢复约定](../subsystems/execution/recovery.md#精确异常与恢复) |
+| 普通寄存器 PUSH | 2 条（递减 `x4`、STR 至 `[X27, X4]`），CALL 另加返回地址常数；Box64 的连续 PUSH2/STP 不能替代两次独立 guest 故障提交，见[控制流与栈提交](../subsystems/execution/x64-frontend.md#区域扫描真实栈与地址检查) |
+| 条件读取与立即数 ALU | 跨至多 8 条无冲突指令的非相邻标志融合（`Jcc`/`CMOVcc`/`SETcc`）与死标志立即数直编，任意入口仍按延迟记录求值，见[延迟标志融合](../subsystems/execution/x64-frontend.md#延迟标志与原生标志融合) |
 
 静态指令数与动态耗时不是同一指标；分析还须说明是否覆盖所有 ISA、产物和恢复点。
 
@@ -77,7 +81,7 @@ speedtest1 A64 的主要剩余差距来自大代码足迹下的 L1I 缺失（3.3
 | 并发 `getpid`（8T） | 0.054 µs | 0.787 µs | 14.5× | 0.670 µs |
 | 2T `pipe` 乒乓往返 | 8.677 µs | 11.542 µs | 1.33× | 78.269 µs |
 
-在双核 `c0` 上，并发 `getpid` 2T–8T 经 [协询等待集](../subsystems/kernel/asl-platform.md#进程模型池化与自适应轮询) 与单队列自旋维持在 0.79–0.81 µs/call；在 8 核 `ff` 下 4T/8T 进一步摊薄至 0.65–0.67 µs/call。`ff` 下 2T `pipe` 乒乓耗时高于 `c0`，主要反映大小核未绑核时的跨簇迁移与唤醒调度延迟。
+在双核 `c0` 上，并发 `getpid` 2T–8T 经[协询等待集](../subsystems/kernel/asl-platform.md#进程模型池化与自适应轮询)与单队列自旋维持在 0.79–0.81 µs/call；在 8 核 `ff` 下 4T/8T 进一步摊薄至 0.65–0.67 µs/call。`ff` 下 2T `pipe` 乒乓耗时高于 `c0`，主要反映大小核未绑核时的跨簇迁移与唤醒调度延迟。
 
 ## 库调用
 

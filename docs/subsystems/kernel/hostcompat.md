@@ -37,7 +37,7 @@ unix.Statx(...) // → hostcompat.Statx(...)
 | `Syscall6` / hostfd.iovecsReadWrite | `preadv2/pwritev2` 的零 flags 兼容；偏移为 -1 时用当前位置 I/O | 在既有 syscall 边界替换前缀，保留 hostfd 原优化；不复制 iovec 或新增缓冲 |
 | `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；只替换底层调用前缀 |
 
-原 `hostsyscall` 的 raw 汇编与低栈职责保持上游。兼容包装不混入其 KVM/systrap 专用调用链；原调用区分 scheduler-aware 与 raw 的行为保留，raw 路径不做初始化、分配、日志或等待。Go 包装使用 `//go:uintptrescapes`，指针实参在调用返回前保持存活；membarrier 的整数实参路径零分配。
+原 `hostsyscall` 的 raw 汇编与低栈职责保持上游，兼容包装不混入其 KVM/systrap 调用链。原调用区分 scheduler-aware 与 raw 的行为保留，raw 路径不做初始化、分配、日志或等待；Go 包装使用 `//go:uintptrescapes` 保证指针实参存活，membarrier 整数实参路径零分配。
 
 ## 回退范围
 
@@ -59,9 +59,15 @@ FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize
 | 原生接口不支持某个参数组合 | 只按明确契约回退，不忽略 flags，不返回虚假的成功 |
 | 能力已确定 | 缓存稳定的平台许可与可安全缓存的探测结果，不在每次 I/O 读 SDK、uname 或 procfs |
 
-Android 的门禁：statx 从 API 30 起允许尝试，membarrier 从 API 29 起允许尝试，依据是 [Android 10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT) 与 [Android 11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。门禁只判断平台调用许可，之后仍可能收到内核 ENOSYS。
+Android 平台门禁与缓存规则：
 
-设备 API 级别由已授权的启动 getter 读取并缓存，只存在于 Android 私有实现，Linux 没有 AndroidApiLevel 空实现。Android 与 Linux 由构建选择实现，不由上层传平台开关。`hostos.KernelVersion` 等上游工具按需复用；内核版本只是线索，不能替代运行结果、厂商回移能力或平台许可。
+| syscall | Android 许可门禁 | 依据与边界 |
+|---|---|---|
+| `statx` | API 30+ 允许尝试 | [Android 11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)；仅判断平台许可，之后仍可能收到内核 `ENOSYS` |
+| `membarrier` | API 29+ 允许尝试 | [Android 10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)；同上，收到内核 `ENOSYS` 时回退 |
+
+- **启动缓存与构建隔离**：设备 API 级别由已授权的启动 getter 读取并缓存，仅存在于 Android 私有实现（Linux 无空实现）。Android 与 Linux 通过构建选择实现，不由上层传入平台开关。
+- **内核版本定位**：`hostos.KernelVersion` 等上游工具按需复用；内核版本仅作辅助线索，不替代运行结果、厂商回移能力或平台许可。
 
 ## decorfs 与上游默认路径
 

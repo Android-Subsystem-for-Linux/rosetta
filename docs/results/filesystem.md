@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [decorfs](../subsystems/decorfs/overview.md) · [原生实现](../subsystems/decorfs/internals.md#原生-vfs-实现与-exclusive-缓存) · [术语表](../guide/glossary.md)
 
-**v2 最终一致性 + Exclusive VFS 缓存架构下，真机 release 实测：默认 `0:0` 创建+删除耗时 39.1 µs（较 v1 4.90 ms 提速约 125×），自定义属主创建+删除耗时 110.9 µs（提速 44×）；VFS 层在 `Exclusive` 模式下 3 级路径 `StatAt` 降至 581 ns（11.4×）、负查找降至 543 ns（14.6×）、overlay `GetXattr(trusted.overlay.opaque)` 降至 510 ns（12.6×）、50 项目录枚举降至 2.52 µs（22.7×）。**
+**v2 最终一致性 + Exclusive VFS 缓存架构下，真机 release 实测：宿主存储层默认 `0:0` 创建+删除降至 39.1 µs（较 v1 4.90 ms 提速约 125×），自定义属主创建+删除降至 110.9 µs（提速 44×）。** Sentry VFS 层在 `Exclusive` 模式下，3 级路径 `StatAt` 降至 581 ns（11.4×）、负查找降至 543 ns（14.6×）、overlay `GetXattr(trusted.overlay.opaque)` 降至 510 ns（12.6×）、50 项目录枚举降至 2.52 µs（22.7×）。
 
 ```mermaid
 flowchart TB

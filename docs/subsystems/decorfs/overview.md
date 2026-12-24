@@ -4,7 +4,9 @@
 
 > 对应代码：`framework/decorfs/` · `runtime/sentry/go/pkg/sentry/fsimpl/decorfs/`
 
-**容器的 rootfs 和宿主 bind 挂载由 decorfs 提供。文件内容直接保存在宿主文件中；容器删除不会删除这些文件，也不会清除仍属于原文件的 guest 所有权和扩展属性。** 存储层采用**最终一致性 + Scrub 扫描修复**模型（类似 btrfs/ZFS），容器 rootfs 与 overlay 镜像层启用 **Exclusive（独占）VFS 缓存**，bind 挂载保持 **Shared（共享重验证）**。调用方通过标准 OCI root/bind 指定来源，普通程序使用 Linux 文件调用，没有专用文件接口。准备 rootfs 的方法见[运行期资产与 rootfs](../kernel/assets-and-rootfs.md)。
+**容器的 rootfs 和宿主 bind 挂载由 decorfs 提供，文件内容直接保存在宿主文件中。删除容器不会删除宿主文件，也不会清除原 inode 关联的 guest 所有权与扩展属性。**
+
+存储层采用**最终一致性 + Scrub 扫描修复**模型（类似 btrfs/ZFS）：容器 rootfs 与 overlay 镜像层启用 **Exclusive（独占）VFS 缓存**，bind 挂载保持 **Shared（共享重验证）**。调用方通过标准 OCI root/bind 指定来源，普通程序使用标准 Linux 文件调用，无专用文件接口（准备 rootfs 见[运行期资产与 rootfs](../kernel/assets-and-rootfs.md)）。
 
 decorfs 由零 gVisor 依赖的中立宿主存储与元数据引擎（`framework/decorfs`）与 Sentry 进程内的薄 gVisor VFS 适配层（`runtime/sentry/go/pkg/sentry/fsimpl/decorfs`）共同组成，在 guest 挂载表中的类型是 `decorfs`。不同容器访问同一宿主 inode 时按真实 `host_dev/host_ino` 共享内容和虚拟属性，没有 `container_id` 分区。
 
@@ -68,13 +70,13 @@ flowchart TB
 | guest `chown`/`chgrp` | 在 App 可管理的 inode 上保存覆盖，不真实切换 Android 文件所有者；单字段 `chown` 只改请求项 |
 | 新建文件 | 属主取调用者 `fsuid`/`fsgid`（SGID 目录属组取目录属组），直接单步在目标名创建真实文件；仅非默认 owner 或复用旧槽 `ino` 时才取子桶 EX 写槽，默认 `0:0` 无旧槽路径零 `flock` |
 | `chmod`/`fchmod` | guest 授权通过后真实修改宿主 mode 并保留 SUID/SGID 清除；实际失败返回错误，不用虚拟 mode 伪造成功 |
-| POSIX ACL | 宿主内核决定真实宿主 ACL 联动（[acl(5)](https://www.man7.org/linux/man-pages/man5/acl.5.html)）；guest access/default ACL 读取为空、设置返回 `EOPNOTSUPP`，`system.posix_acl_*` 不支持（tmpfs ACL 保留原 gVisor 实现） |
+| POSIX ACL | 宿主内核决定真实宿主 ACL 联动，参见 [acl(5)](https://www.man7.org/linux/man-pages/man5/acl.5.html)；guest access/default ACL 读取为空、设置返回 `EOPNOTSUPP`，`system.posix_acl_*` 不支持（tmpfs ACL 沿用上游 gVisor 实现） |
 
 ### 扩展属性与文件能力
 
 `user.*`、`trusted.*` 与 `security.capability` 的字节值、权限、size 与 flags 语义由 decorfs 提供，保存在 inode 槽指向的 [xattr blob](internals.md#xattr-blob)，不写入真实宿主 xattr。`CREATE`/`REPLACE`/`REMOVE` 在同一段桶 EX 内原子判断；`chown` 在同一次槽写入中清除 `security.capability` 并保留其他 xattr 与 l2s 计数。
 
-`state` 页维护全局与分桶的 `security.capability` 计数（`capTotal` / `bucketCap[256]`）：当全局或所在桶计数为 0 时（99.99% 场景），非空普通写入、截断与分配空间的 `DropCapability` 经一次原子读在纳秒级直接返回，不再进入桶观察或锁路径；仅在存在带能力文件时按桶观察并取 EX 清除（参照 Linux [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730) 与 [commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279)）。
+`state` 页维护全局与分桶的 `security.capability` 计数（`capTotal` 与 `bucketCap[256]`）。当全局或所在桶计数为 0 时，普通写入、截断与空间分配的 `DropCapability` 经一次原子读在纳秒级返回，直接跳过桶观察与加锁；仅存在带能力文件时按桶观察并取 EX 清除（参照 Linux [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730) 与 [commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279)）。
 
 ### inode 生命周期与 Scrub 回收
 

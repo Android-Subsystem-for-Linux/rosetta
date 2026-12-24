@@ -14,7 +14,7 @@
 
 ## 1. 活跃播放通路、动态延迟与无锁 Rewind
 
-条件：Honor `YAL-AL10`（Kirin 980，Android 10 / API 29，`aaudio.mmap_policy=2`，`aaudio.mmap_exclusive_policy=2`），源码 `f647e1b7`，`rosetta-release.apk`（全量 `opt`），ARM64 8 核前台。独立 Oboe 探测由 `//tools/device -- audio-oboe` 运行；容器端到端在开启 `--label dev.asl.audio=true` 的 Alpine 3.21 容器内以 `pacat`（48 kHz 立体声 `float32le`）配合 `PULSE_LOG=4`、`pactl list sinks/sink-inputs`、`dumpsys media.audio_flinger` 与 `dumpsys meminfo` 采样。
+条件：Honor `YAL-AL10`（Kirin 980，Android 10 / API 29，`aaudio.mmap_policy=2`，`aaudio.mmap_exclusive_policy=2`），源码 `f647e1b7`，`rosetta-release.apk`（全量 `opt`），ARM64 8 核前台。独立 Oboe 探测由 `//tests/device -- audio-oboe` 运行（测量提交期路径为 `//tools/device`，现已迁至 `//tests/device`）；容器端到端在开启 `--label dev.asl.audio=true` 的 Alpine 3.21 容器内以 `pacat`（48 kHz 立体声 `float32le`）配合 `PULSE_LOG=4`、`pactl list sinks/sink-inputs`、`dumpsys media.audio_flinger` 与 `dumpsys meminfo` 采样。
 
 ### 硬件直通与空闲回收
 
@@ -68,10 +68,10 @@
 
 ## 3. 开销归因与行为特征
 
-1. **AAudio MMAP Exclusive + 动态延迟与无锁 Rewind**：绕过 AudioFlinger Mixer 直通硬件 MMAP DMA 并取消固定 20 ms sink 下限后，低延迟流由 `burst` 驱动相位锁定（`YAL-AL10` 5 ms burst 下最小水线 10 ms，48 kHz/192 帧设备下 8 ms）；长缓冲流保留 64 ms 批量渲染以减少唤醒，同时通过单 `AtomicU64(written, read_end)` + `read_done` 无锁 SPSC Ring 回退在突发短流、音量/静音、Seek 与 Duck 切换时立即释放未提交给硬件的队列。
-2. **多流高吞吐下 `memfd + srbchannel` 收益显著（2.23× 总 CPU 降幅）**：4 路并发低延迟（1.54 MB/s）时，传统 `AF_UNIX` 套接字把全部 PCM 字节逐次穿越 Sentry `decorfs` 与内核缓冲区拷贝，导致 Sentry 飙升至 **103.9%**、4 路 `pacat` 占 **62.3%**、`AudioRole` 占 **21.4%**。启用 `memfd` SHM + `srbchannel` 后，PCM 载荷直接落在共享内存池中零拷贝传递，Sentry 骤降 **-56.8%**（**44.9%**）、`pacat` 骤降 **-61.5%**（**24.0%**）、`AudioRole` 降低 **-29.0%**（**15.2%**），而 4 路并发仅额外增加 **+1.2 MiB PSS** 与每客户端 +2 个 `srbchannel` `eventfd`（109 → 117 FD）。
-3. **单流轻载下 Sentry 成本由执行平台轮询自旋主导（`867d03a8` 基线）**：同会话 6 秒 `/proc/<pid>/io` 采样证实，单流 `40 ms` 开启 `memfd + srbchannel` 后写系统调用 `syscw` 已减少 **45%**（`4,484 → 2,466`），但 Sentry CPU 仅从 **69.9% 降至 64.5%**（-7.7%），因为该 `867d03a8` 历史基线尚处于旧 `systrap` 阶段、低频唤醒时多核空闲自旋占主导（现行 [`platform/asl`](../subsystems/kernel/asl-platform.md) 已改为 `40–160 µs` 自适应轮询）；进入多流持续并发后真实传输成本超越自旋底噪，零拷贝优势全面显现。
-4. **格式转换与多流混音近乎免费**：`s16le` 与 `f32le` 占用几乎一致（84.8% vs 85.4%），从 1 路扩展到 4 路并发时 `AudioRole` 保持在 **15.2%–21.5%**、全程零欠载。
+- **AAudio MMAP Exclusive + 无锁 Rewind → 低延迟与实时响应兼得**：绕过 AudioFlinger Mixer 直通硬件 MMAP DMA 并取消固定 20 ms sink 下限后，低延迟流由 `burst` 锁定相位（`YAL-AL10` 5 ms burst 下最小水线 10 ms；48 kHz / 192 帧设备下 8 ms）。长缓冲流保留 64 ms 批量渲染减少唤醒，并通过单 `AtomicU64(written, read_end)` + `read_done` 无锁 SPSC Ring 在短流插播、音量/静音、Seek 与 Duck 时即时丢弃未提交队列。
+- **`memfd + srbchannel` → 多流高吞吐下总 CPU 降 2.23×**：4 路并发低延迟（1.54 MB/s）时，纯 `AF_UNIX` 套接字将全部 PCM 字节逐次拷贝过 Sentry `decorfs` 与内核缓冲（Sentry **103.9%**、4 路 `pacat` **62.3%**、`AudioRole` **21.4%**）。启用 `memfd + srbchannel` 后 PCM 载荷零拷贝直落共享内存池：Sentry 降 **-56.8%**（**44.9%**）、`pacat` 降 **-61.5%**（**24.0%**）、`AudioRole` 降 **-29.0%**（**15.2%**），仅增 **+1.2 MiB PSS** 与每客户端 +2 个 `eventfd`（109 → 117 FD）。
+- **旧 `systrap` 空闲自旋 → 单流轻载收益被掩盖（`867d03a8` 基线）**：6 秒 `/proc/<pid>/io` 采样显示单流 `40 ms` 开启 `memfd + srbchannel` 后写系统调用 `syscw` 已降 **45%**（`4,484 → 2,466`），但 Sentry CPU 仅从 **69.9% 降至 64.5%**（-7.7%），主因该基线仍处于旧 `systrap` 轮询阶段（现行 [`platform/asl`](../subsystems/kernel/asl-platform.md) 已改为 `40–160 µs` 自适应轮询）；多流并发后真实传输开销超越自旋底噪，零拷贝收益完整显现。
+- **格式转换与多流混音 → 开销极低**：`s16le` 与 `f32le` 总占用几乎一致（84.8% vs 85.4%），从 1 路增至 4 路并发时 `AudioRole` 维持在 **15.2%–21.5%**、全程零欠载。
 
 ---
 

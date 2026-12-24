@@ -2,35 +2,20 @@
 
 [文档目录](../README.md) · [验收契约](../testing/validation.md) · [Box64 官方测试](../testing/x64-validation.md) · [文件系统性能](filesystem.md) · [图形与桌面实测](graphics-and-desktop.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**`9c7e988c` 的 debug APK 在 API 36 ARM64 模拟器上通过 255/259 个基线目标。** 全量通过 254 项，五个未通过目标以同一安装产物分别完整复验，`sigstop_test` 单跑通过。与 Redmi 参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
+**`9c7e988c` 的 debug APK 在 API 36 ARM64 模拟器上通过 255/259 个基线目标。** 全量通过 254 项，五个未通过目标以同一安装产物分别完整复验，`sigstop_test` 单跑通过；与 Redmi 参考轮相比，目标、分片与测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
 
 ## 产物与验证范围
 
-| 项目 | 标识或条件 |
-|---|---|
-| ARM64 验收产物 | `9c7e988c10bb6dbca0103a53ad397633e919b9c1`，API 36，8 个 vCPU，4 KiB 页，Jobs2，dexopt 为 `verify` |
-| ARM64 验收 APK | debug，SHA-256 `dd5d1d563226a45ba5445cad1c7baeceb551982857166747fee2a3a2c6cbbe80`，测试 APK 与真机参考轮相同 |
-| 真机参考轮源码 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` |
-| 真机产品 APK | debug，SHA-256 `4c3baf26eec753f9907ba040d2ce3aba84c5848fc795e1b8777b86d14f2c0687` |
-| 真机测试 APK | SHA-256 `647ec72f0f960c56fbc3cd85f19d66f9defea8a264b4dbc257d11ac1773a7b38` |
-| 真机环境 | Redmi 22101317C（`951bc1ce0622`），API 34，8 核，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 ntsync 使用同一安装产物 |
-| Box64 模拟器轮源码 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` |
-| Box64 模拟器轮产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
-| Box64 模拟器轮测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
-| Box64 模拟器轮环境 | API 36 ARM64，8 个 vCPU，4 KiB 页，dexopt 为 `verify` |
-| 各轮的宿主机 `runsc`（历史 Mac 二进制） | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5`（历史验收使用的宿主机 CLI，现已迁至 Fat APE `devtools`） |
-| decorfs 专项产物 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，APK SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
-| 较早专项产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
+| 轮次 | 源码提交 | 产品 APK SHA-256 | 测试 APK / CLI SHA-256 | 设备与条件 |
+|---|---|---|---|---|
+| ARM64 验收轮 | `9c7e988c10bb6dbca0103a53ad397633e919b9c1` | debug `dd5d1d563226a45ba5445cad1c7baeceb551982857166747fee2a3a2c6cbbe80` | 测试 APK 同真机参考轮（`647ec72f…7b38`）；CLI 见下表注 | API 36 ARM64 模拟器，8 个 vCPU，4 KiB 页，Jobs2，dexopt 为 `verify` |
+| 真机参考轮 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` | debug `4c3baf26eec753f9907ba040d2ce3aba84c5848fc795e1b8777b86d14f2c0687` | 测试 APK `647ec72f0f960c56fbc3cd85f19d66f9defea8a264b4dbc257d11ac1773a7b38` | Redmi 22101317C（`951bc1ce0622`），API 34，8 核，4 KiB 页，dexopt `verify`；ARM64 基线与 ntsync 同一安装产物 |
+| Box64 模拟器轮 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` | debug `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` | 测试 APK `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` | API 36 ARM64 模拟器，8 个 vCPU，4 KiB 页，dexopt 为 `verify` |
+| decorfs 专项 | `a6b5b823fff674656c68393ce89e8e4aff358888` | `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` | — | 空数据安装与挂载专项 |
+| 较早专项 | 基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` + 工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`） | `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` | — | A64 checkpoint/restore、跨容器属主与 decorfs VFS 定点 |
 
-模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
-
-```mermaid
-flowchart TB
-    F["冻结源码 · APK · 原始测试输入"] --> A["ARM64 gVisor 完整目标与分片"]
-    F --> X["Box64 原版 CTest 与参考输出"]
-    F --> C["checkpoint 恢复 · 共享 inode 专项"]
-    A & X & C --> V["原版判定 + 参考通过集合逐层零回退比较"]
-```
+- **历史宿主机 `runsc`（各轮共用 Mac 二进制）**：SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5`（历史验收使用的宿主机 CLI，现已迁至 Fat APE `devtools`）。
+- 模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
 
 ## 验证一览
 
@@ -46,7 +31,7 @@ flowchart TB
 | decorfs Go 包 | API 26、36 通过 | 跨实例换表与 fsync、已换代映射释放、创建与恢复并发、更换所有者清除文件能力，以及原有桶、名字和 FD 用例 |
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | 持久翻译缓存 | 7/7 | 设备上的 shim 库测试 `runtime::cache::`（YAL-AL10，Android 10）：跨实例可见、半个索引项截断、两代轮换、坏包、不可用目录、目录清空后重建、重定位 |
-| 质量与构建 | 通过（已迁至统一 Bazel 质量门） | 历史该轮以旧 Gradle 门禁验证；现行唯一质量门为 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release`，见[质量检查](../development/quality.md) |
+| 质量与构建 | 通过（已迁至统一 Bazel 质量门） | 历史该轮以旧 Gradle 门禁验证；现行唯一质量门见[质量检查](../development/quality.md) |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。API 36 普通 shell 创建宿主 UDS/FIFO 时返回 EACCES。API 26、29 的 userdebug 镜像以 root 通过宿主 UDS/FIFO 与挂载测试，API 36 的完整基线另经测试 APK 运行真实 App 域夹具。
 
@@ -78,7 +63,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 ## x64 gVisor 诊断
 
-完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限。[执行口径](../testing/upstream-tests.md#x64-诊断)
+完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限（[执行口径](../testing/upstream-tests.md#x64-诊断)）。
 
 | 层次 | 结果 |
 |---|---|
@@ -116,6 +101,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 |---|---|
 | 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
+| 尚未采录的较新测试集 | Box32 32 位 24 项官方测试集、Wine PE（`//tests/device -- wine-probe`）与宿主加速推理 `InferenceRole`（`//tests/device -- inference`）的正式设备验收记录尚未补录到本页 |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |

@@ -4,12 +4,14 @@
 
 > 对应代码：`framework/decorfs/` · `runtime/sentry/go/pkg/sentry/fsimpl/decorfs/`
 
-**decorfs 的全部共享状态位于 `<dataDir>/decorfs/`：一页永不替换的 `state` 页（`AFS2`）协调跨进程可见性与快速路径索引，`buckets/` 下 256 个持久桶目录各含一个 `m` 属性映射文件（`AFM2`）与 l2s 承载对象。设计取舍是最终一致性 + Scrub 修复：取消全局名称屏障锁与逐操作待办决定记录，常规文件创建、删除、改名、目录枚举与写入均零 `flock`；进程被杀留下的异常状态由打开时的 Quick Scrub 与定期/崩溃后的全量 `Scrub` 修复并压缩；Sentry VFS 在容器 rootfs / overlay 层启用 `Exclusive` 缓存，bind 挂载保留 `Shared` 重验证。**
+**decorfs 的全部共享状态位于 `<dataDir>/decorfs/`：一页永不替换的 `state` 页（`AFS2`）协调跨进程可见性与快速路径索引，`buckets/` 下 256 个持久桶目录各自存放 `m` 属性映射文件（`AFM2`）与 l2s 承载对象。**
+
+存储层采用最终一致性 + Scrub 修复模型，常规创建、删除、改名、目录枚举与写入均零 `flock`，异常终止留下的残留状态由打开时的 Quick Scrub 与定期/崩溃后的全量 `Scrub` 修复并压缩。Sentry VFS 在容器 rootfs / overlay 层启用 `Exclusive` 缓存，bind 挂载保持 `Shared` 重验证。
 
 ```text
 <dataDir>/decorfs/
   state                          4096 B，mmap（AFS2 v2），永不替换
-  buckets/000..255/m             表头 1 页（无待办记录）+ 双副本槽数组 + xattr arena
+  buckets/000..255/m             表头 1 页 + 双副本槽数组 + xattr arena
   buckets/000..255/m.new         扩容/压缩时的临时文件，rename 原子替换
   buckets/000..255/dac           冷路径临时 DAC 撤销记录（仅 EACCES 补位期间存在）
   buckets/000..255/<object_id>   l2s 承载对象（原 inode）
@@ -47,9 +49,19 @@
 |---|---|
 | `[0, 4096)` | 表头：magic `AFM2`、version `2`、capacity、used、arena 高水位、waste |
 | `[4096, 4096 + capacity × 128)` | 槽数组，按 `(dev, ino)` 开放寻址，墓碑保留探测链；**无槽即无覆盖**，默认 owner 文件完全不建槽 |
-| `[4096 + capacity × 128, arena)` | arena：仅存放 guest xattr 值（不再写入决策日志或路径字符串） |
+| `[4096 + capacity × 128, arena)` | arena：仅存放 guest xattr 值 |
 
-每个槽 128 B，由两份 64 B 副本交替写入（偏移 `0`: `u64 gen`、`8/16`: `dev`/`ino`、`24/28`: `uid`/`gid`、`32`: `links`、`36`: `flags`（`UID`/`GID`/`Cap`/`Xattr`/`Tomb`）、`38`: `u16 crc`、`40/44`: xattr blob 偏移与长度、`48`: `object[16]`）。写入落到非权威副本：先置 `gen` 为奇数 → 写载荷与 CRC32C → 再置 `gen` 为偶数，防止 `SIGKILL` 撕裂表内已有槽。
+每个槽 128 B，由两份 64 B 副本交替写入。写者落到非权威副本时先置 `gen` 为奇数、写载荷与 CRC32C、再置 `gen` 为偶数，防止 `SIGKILL` 撕裂已有槽：
+
+| 副本内偏移 | 类型与字段 | 说明 |
+|---:|---|---|
+| `0` | `u64 gen` | 世代序号（写入中为奇数，提交后为偶数） |
+| `8` / `16` | `u64 dev` / `u64 ino` | 真实宿主设备号与 inode 号 |
+| `24` / `28` | `u32 uid` / `u32 gid` | guest 覆盖属主与属组 |
+| `32` | `u32 links` | l2s 模拟硬链接计数 |
+| `36` / `38` | `u16 flags` / `u16 crc` | 标志位（`UID`/`GID`/`Cap`/`Xattr`/`Tomb`）与 CRC32C 校验 |
+| `40` / `44` | `u32 blobOff` / `u32 blobLen` | xattr blob 在 arena 中的偏移与长度 |
+| `48` | `byte[16] object` | l2s 承载对象标识 |
 
 #### xattr blob
 
@@ -66,11 +78,11 @@
 
 ## 并发协调
 
-同一 `dataDir` 下的所有 Sentry 与 Engine 共享一份 `decorfs/`，取消全局名称屏障锁后仅保留按需的桶锁与罕见首次 l2s 转换锁。
+同一 `dataDir` 下的所有 Sentry 与 Engine 共享一份 `decorfs/`。并发协调不设全局名称屏障锁，仅按需获取参与桶锁与罕见的首次 l2s 转换锁。
 
 ```mermaid
 flowchart TB
-    subgraph LockOrder["全局单向锁序（无全局名称屏障）"]
+    subgraph LockOrder["全局单向锁序"]
         L2S["1. 仅首次 l2s 转换：l2sMu + state 文件 flock"] --> K["2. 参与桶锁（000..255 升序）<br/>进程内 gate RWMutex + 桶目录 flock"]
     end
     subgraph SeqRead["读者无锁观察（seqcount）"]
@@ -111,10 +123,18 @@ flowchart TB
     Check -->|是| Full["Host.Scrub(dataDir)<br/>遍历目录树 → 删孤儿 l2s 对象 · 校准 links · 剪枝死槽 · 重算能力计数 · 压缩桶表"]
 ```
 
-| 阶段 | 触发时机 | 修复与维护内容 |
+| 阶段 | 触发时机 | 范围与摘要 |
 |---|---|---|
-| **Quick Scrub** | 每次 `OpenHost` 自动执行 | 全部使用非阻塞 `LOCK_EX \| LOCK_NB` 探测，绝不干扰存活写者：清理死转换者遗留的 `l2sConverting`；补偶奇数 `lease` 并删除对应桶残留的 `m.new`；按 `state.dacPending` 位图恢复 `<桶>/dac` 记录的临时权限 |
-| **全量 `Host.Scrub(roots...)`** | 引擎启动前若 `NeedsScrub(24h)` 为真（上次发生过崩溃恢复或距上次 Scrub 超过 24 小时），或显式调用 | 1. 扫描前记录 `beforeRename = state.renameEpoch` 与 256 个桶的 `beforeAttr[b]`；<br/>2. 遍历 `roots`（跳过 `decorfs/`），收集全部存活 `fileID` 及每个 l2s 承载对象的真实软链接引用数；<br/>3. 按桶取 EX：仅当 `renameEpoch == beforeRename && attrEpoch[b] == beforeAttr[b]`（遍历期间无并发改名且该桶无元数据写入），才安全删除孤儿 `buckets/<桶>/<object_id>`、校准 `links` 计数、剪枝死槽；<br/>4. 校验并重算全局 `capTotal` 与每桶 `bucketCap`（`renameEpoch` 未变时推进 `lastScrub` 并清除崩溃标记）；<br/>5. 对墓碑过多、arena `waste` 偏高或过度稀疏的桶执行 `compact()` 压缩 |
+| **Quick Scrub** | 每次 `OpenHost` 自动执行 | 非阻塞 `LOCK_EX \| LOCK_NB` 探测，不干扰存活写者：清残留 `l2sConverting`、补偶奇数 `lease` 并删对应桶 `m.new`、按 `state.dacPending` 撤回 `<桶>/dac` 临时权限 |
+| **全量 `Host.Scrub(roots...)`** | 引擎启动前若 `NeedsScrub(24h)` 为真（发生过崩溃恢复或距上次超过 24 小时），或显式调用 | 扫描目录树并逐桶校准 l2s 引用、清理孤儿对象与死槽、重算能力计数并压缩稀疏桶表 |
+
+全量 `Host.Scrub(roots...)` 执行流程：
+
+1. **记录纪元快照**：扫描前记录全局 `beforeRename = state.renameEpoch` 与 256 个桶的 `beforeAttr[b]`。
+2. **遍历存活对象**：遍历 `roots`（跳过 `decorfs/`），收集全部存活 `fileID` 及每个 l2s 承载对象的真实软链接引用数。
+3. **逐桶安全清理**：按桶取 EX；仅当 `renameEpoch == beforeRename && attrEpoch[b] == beforeAttr[b]`（遍历期间无并发改名且该桶无元数据写入），才删除孤儿 `buckets/<桶>/<object_id>`、校准 `links` 计数并剪枝死槽。
+4. **重算能力计数**：校验并重算全局 `capTotal` 与每桶 `bucketCap`；`renameEpoch` 未变时推进 `lastScrub` 并清除崩溃标记。
+5. **压缩桶表**：对墓碑过多、arena `waste` 偏高或过度稀疏的桶执行 `compact()` 收缩容量。
 
 在线保护机制：遍历前记录全局 `beforeRename` 与每桶 `beforeAttr[b]`；所有改名都会递增 `renameEpoch`，新槽创建、l2s 转换与链接变更都会递增 `attrEpoch[b]`。即使在有并发写入或改名时调用 `Scrub`，受影响的桶也会自动跳过当轮破坏性剪枝与孤儿删除，只做安全的租约/能力重算与压缩。
 
@@ -128,7 +148,7 @@ flowchart TB
 
 | 挂载来源 | 缓存模式 | dentry 缓存上限 | 缓存内容与新鲜度保障 |
 |---|---|---|---|
-| OCI 单目录 rootfs | `Exclusive` | 2048 正 dentry（只读 rootfs 为 1000）+ 每目录 1024 负 dentry | 跳过 `revalidatePath`/`revalidateOne`；缓存正/负 dentry、inode 元数据、`dirents`/`childrenSet` 与完整 xattr（含 `hasXattrs == false` 空态）；每次访问前通过 1 ns `inode.attrEpoch != state.attrEpoch[b]` 检查跨挂载/跨容器修改，失配时自动回源刷新；`AT_STATX_FORCE_SYNC` 强制回源 |
+| OCI 单目录 rootfs | `Exclusive` | 2048 正 dentry（只读 1000）+ 每目录 1024 负 dentry | 跳过 `revalidatePath`/`revalidateOne`，缓存正/负 dentry、元数据、`dirents`/`childrenSet` 与完整 xattr（含空态）。每次访问以 1 ns 核对 `inode.attrEpoch == state.attrEpoch[b]`，失配或 `AT_STATX_FORCE_SYNC` 回源刷新 |
 | Overlay 可写上层 | `Exclusive` | 2048 正 dentry + 每目录 1024 负 dentry | 同上，本地 `Create`/`Mkdir`/`Unlink`/`Rename`/`SetXattr`/`Write` 同步维护内存元数据、目录快照与负缓存 |
 | Overlay 只读下层 | `Exclusive` | 1000 正 dentry + 每目录 1024 负 dentry | 与上层 overlay 的 4096 合并缓存配合，避免多层叠加耗尽 `RLIMIT_NOFILE = 32768`；overlay 每次目录查找查询 `trusted.overlay.opaque` 直接命中内存空 xattr 缓存，零宿主调用 |
 | OCI bind 挂载 | `Shared` | 1000 正 dentry（不缓存负 dentry / dirents / xattr） | 保持逐级 `revalidatePath` 与实时宿主属性读取，确保与宿主或其他容器共享目录即时可见；本地写入同时递增 `attrEpoch` 使别名 `Exclusive` 挂载即时感知 |
@@ -139,7 +159,7 @@ flowchart TB
 
 ### 宿主侧调用方
 
-中立宿主存储与元数据引擎位于 **`framework/decorfs/`**（零 `gvisor.dev/*` 与 `stateify` 依赖，仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `framework/decorfs/internal/statx` 内化 Android API 29 `statx`/`fstatat` 兼容回退），由 `runtime/engine/go`（镜像解层、层差异计算、快照/卷清理）与 `runtime/sentry/go/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共同复用同一套 `Host`/`HostFile` API：
+中立宿主存储与元数据引擎位于 **`framework/decorfs/`**，不依赖 `gvisor.dev/*` 或 `stateify`（仅依赖 Go 标准库与 `golang.org/x/sys/unix`，并在 `internal/statx` 内化 Android API 29 `statx`/`fstatat` 回退）。`runtime/engine/go`（镜像解层、层差异计算与卷清理）和 `runtime/sentry/go/pkg/sentry/fsimpl/decorfs`（薄 gVisor VFS 适配层）共用同一套 `Host`/`HostFile` API：
 
 | 入口 | 作用 |
 |---|---|

@@ -14,7 +14,7 @@ flowchart TB
     Boot --> Net["初始 NetworkNamespace<br/>lo · NAT 网关 / 加入网卡（见 network.md）"]
     Boot --> NS["多容器隔离<br/>独立子 PID / Mount / UTS / IPC NS"]
     Boot --> Mem["动态内存文件<br/>memfd_create + pgalloc MemoryFile"]
-    Boot --> Dev["内核扩展虚拟设备与协议<br/>/dev/xta64 · /dev/ntsync · /dev/dri/* · /dev/input/event0..3<br/>/dev/video0..N · /dev/video32..33 · /dev/tpm* · AF_BLUETOOTH"]
+    Boot --> Dev["内核扩展虚拟设备与协议<br/>/dev/xta64 · /dev/ntsync · /dev/dri/* · /dev/input/event0..3<br/>/dev/video0..N · /dev/video32..33 · /dev/tpm* · AF_BLUETOOTH · ShmExporter"]
 ```
 
 ## 根挂载
@@ -24,9 +24,8 @@ flowchart TB
     NS["MountNamespace<br/>不可更换的底层根"] --> Anchor["只读、Locked 的空 tmpfs<br/>仅承载 namespace，不提供 guest 文件"]
     Anchor -->|"MountDisconnected + ConnectMountAt"| Root["正式根：decorfs<br/>计入 mounts，guest 看到这一层"]
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
-    Root --> Other["proc / sys / dev / 独立 tmpfs"]
-    Root --> Loader["容器 /mnt/asl（0555 tmpfs 骨架，装配后封口只读）"]
-    Src["多 EROFS 镜像<br/>assets/core.erofs + features/{display,codec,audio,inference}.erofs + fonts.erofs"] -->|"SentryRole 进程内 ProxyAssetFds.Pool + 核心预挂/特征与字体懒挂至 /mnt/asl/opt/*"| Loader
+    Root --> DevFS["/dev：替换为 gVisor dev 设备文件系统"]
+    Root --> Other["proc / sys / 独立 tmpfs / /mnt/asl（见 assets-and-rootfs.md）"]
 ```
 
 空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
@@ -35,7 +34,7 @@ flowchart TB
 
 `PreparedMount` 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 decorfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
 
-OCI 挂载在 `/dev` 的文件系统不论声明什么类型，都换成 gVisor 的设备文件系统 `dev`，与 runsc 相同：其中有 Sentry 注册的全部设备节点、`fd`/`stdin`/`stdout`/`stderr`/`ptmx` 链接与 `shm`、`pts` 目录，挂载选项不使用。Docker 在 `/dev` 挂的是 tmpfs，设备与链接由 runc 填入；Sentry 不执行 spec 的 `linux.devices`，所以这里必须是设备文件系统。
+OCI 挂载在 `/dev` 的文件系统不论声明何种类型，一律替换为 gVisor 设备文件系统 `dev`（忽略原挂载选项），其中包含 Sentry 注册的全部设备节点、`fd`/`stdin`/`stdout`/`stderr`/`ptmx` 链接以及 `shm`/`pts` 目录。Sentry 不执行 OCI spec 的 `linux.devices`，因此必须由 `dev` 统一提供设备节点；`/mnt/asl` 运行期资产骨架与 EROFS 懒挂载见[运行期资产与 rootfs](assets-and-rootfs.md)。
 
 ## 宿主 UDS 的身份
 
@@ -67,9 +66,10 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 ### cgroup 控制
 
-`SentryControl.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口；未挂载 cgroup2 时，因上游 `cgroupInode.WriteControl` 拒绝 `pids.max`、`cpuset.cpus` 等控制文件，`writeCgroupControl` 直接经对应内部 controller mount 的 VFS 路径（`writeCgroupV1FileLocked`）写入。运行和暂停状态均可调用。路径是虚拟 cgroup 层级内的绝对路径，文件名是组中的控制文件。v1 用控制器选择层级，例如 `cpu /<容器 ID> cpu.shares`。v2 用统一层级路径，例如 `memory / memory.current`。
-
-`SentryControl.updatePidsLimit(limit)` 将正整数写入 guest init 所在的 cgroup v2 子组的 `pids.max`，要求该子组已启用 pids 控制器。gVisor 在 guest fork 和 clone 时执行上限，现有任务保留。当前 `runsc update` 接受 `--pids-limit`。
+- **读写控制文件**：`SentryControl.readCgroupControl(controller, groupPath, name)` 与 `writeCgroupControl(controller, groupPath, name, value)` 复用 gVisor 的 cgroup 控制接口，运行和暂停状态均可调用。`groupPath` 为虚拟 cgroup 层级内的绝对路径，`name` 为组内控制文件名。
+- **cgroup v1**：通过 `controller` 选择层级（例如 `cpu /<容器 ID> cpu.shares`）。未挂载 cgroup2 时，因上游 `cgroupInode.WriteControl` 拒绝 `pids.max`、`cpuset.cpus` 等文件，`writeCgroupControl` 直接经对应内部 controller mount 的 VFS 路径（`writeCgroupV1FileLocked`）写入。
+- **cgroup v2**：使用统一层级路径（例如 `memory / memory.current`）。
+- **`pids` 上限更新**：`SentryControl.updatePidsLimit(limit)` 将正整数写入 guest init 所在 cgroup v2 子组的 `pids.max`（要求该子组已启用 `pids` 控制器）。gVisor 在 guest `fork`/`clone` 时执行上限，现有任务保留；`runsc update` 支持 `--pids-limit`。
 
 ## 容器内的虚拟 PTY
 
@@ -85,7 +85,7 @@ flowchart TB
     Import --> Test["TEST_HOST_PTY_FD=0<br/>原版 ELF 的 termios / winsize / SIGWINCH"]
 ```
 
-PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 dup/close、控制终端、窗口尺寸变化和前台进程组信号使用原上游机制。
+PTY 经既有宿主 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 `dup`/`close`、控制终端、窗口尺寸变化与前台进程组信号沿用 gVisor host TTY 实现。
 
 `start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineRole` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
 
@@ -101,18 +101,19 @@ OCI annotation `dev.asl.sandbox.multi-container=true` 为单个 Sentry 启用多
 
 ## 虚拟设备节点
 
-Sentry 在挂载 `/dev` 设备文件系统（`dev`）前按需注册以下内核扩展设备与协议族（位于 `runtime/sentry/go/pkg/sentry/extensions/`；公共层 `extensions/internal/hostdev/` 承载共享 P2P D-Bus 拨号与错误/FD 辅助、`SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出）：
+Sentry 在挂载 `/dev` 设备文件系统前，按需注册 `runtime/sentry/go/pkg/sentry/extensions/` 下的内核扩展设备与协议族。公共层 `extensions/internal/hostdev/` 提供共享的 P2P D-Bus 拨号与错误/FD 辅助、`SeqpacketClient`、sysfs 目录构造器、`NETLINK_KOBJECT_UEVENT` 广播器、`AhbBroker` 与 `sync_file`/FD 导出。
 
 | 节点 / 接口 | 用途与开启条件 | 详细文档 |
 |---|---|---|
-| `/dev/xta64` | A64 → x86/x64 执行映像设备（始终注册） | [`/dev/xta64` 执行接口](../execution/x64-compat.md#devxta64-执行接口) |
-| `/dev/ntsync` | Linux NT 同步原语设备（始终注册，供 Wine/Proton 等使用） | [NT 同步设备](#nt-同步设备) |
-| `/dev/dri/card0` 与 `/dev/dri/renderD128` | VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`，配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/{card0,card0-DSI-1,renderD128}` 与 `/sys/dev/char/{226:0,226:128}`，支持 KMS master、page-flip、EDID 与 uevent 热插拔；按 `dev.asl.virtgpu.socket` 启用） | [显示架构](../display/architecture.md) |
-| `/dev/input/event0..3` | 4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对鼠标、绝对鼠标，连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` 与 `/sys/dev/char/13:{64..67}`；随 `dev.asl.virtgpu.socket` 启用） | [原生桌面与输入法接入](../display/desktop.md) |
-| `/dev/video0..N` | V4L2 Capture 虚拟摄像头设备（`81:0..N`，后摄 `video0`、前摄 `video1`、外接递增，暴露 `/sys/class/video4linux/video*`；按 `dev.asl.camera.socket` 启用，连接 `CameraRole`） | [摄像头子系统](../media/camera.md) |
-| `/dev/video32` 与 `/dev/video33` | V4L2 M2M 硬件视频解码（`81:32`）与硬件视频编码（`81:33`）设备（暴露 `/sys/class/video4linux/video{32,33}`；按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`） | [硬件视频编解码](../media/codec.md) |
-| `/dev/tpm0` 与 `/dev/tpmrm0` | 虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`）设备（暴露 `/sys/class/{tpm,tpmrm}/*`；按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`） | [虚拟 TPM 2.0](../devices/tpm.md) |
-| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 虚拟蓝牙控制器与 `BTPROTO_{HCI,L2CAP,RFCOMM}` 协议族（按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothRole`；未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT`） | [虚拟蓝牙](../devices/bluetooth.md) |
+| `/dev/xta64` | 始终注册（`extensions/shim/`）；A64 → x86/x64 执行映像设备，同时服务 Linux ELF（`xta64/boot`）与原生 ARM64 Wine PE DLL（`native_code_bitmap` + `doorbell`） | [`/dev/xta64` 执行接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 兼容层](../execution/wine-compat.md) |
+| `/dev/ntsync` | 始终注册；Linux NT 同步原语设备，供 Wine/Proton 等程序使用 | [NT 同步设备](#nt-同步设备) |
+| `/dev/dri/card0` 与 `/dev/dri/renderD128` | 按 `dev.asl.virtgpu.socket` 启用；VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`），配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/*` 与 `/sys/dev/char/*`，支持 KMS master、page-flip、EDID 与 uevent 热插拔 | [显示架构](../display/architecture.md) |
+| `/dev/input/event0..3` | 随 `dev.asl.virtgpu.socket` 启用；4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对/绝对鼠标），连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` | [原生桌面与输入法接入](../display/desktop.md) |
+| `/dev/video0..N` | 按 `dev.asl.camera.socket` 启用，连接 `CameraRole`；V4L2 Capture 虚拟摄像头（`81:0..N`：后摄 `video0`、前摄 `video1`、外接递增），暴露 `/sys/class/video4linux/video*` | [摄像头子系统](../media/camera.md) |
+| `/dev/video32` 与 `/dev/video33` | 按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`），暴露 `/sys/class/video4linux/video{32,33}` | [硬件视频编解码](../media/codec.md) |
+| `/dev/tpm0` 与 `/dev/tpmrm0` | 按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`），暴露 `/sys/class/{tpm,tpmrm}/*` | [虚拟 TPM 2.0](../devices/tpm.md) |
+| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothRole`；提供 `BTPROTO_{HCI,L2CAP,RFCOMM}`，未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` | [虚拟蓝牙](../devices/bluetooth.md) |
+| `ShmExporter`（`dev.asl.Shm1`，无 `/dev/*` 节点） | 按 `dev.asl.inference.socket` 启用（`boot/inference.go`）；经宿主侧 P2P D-Bus 将容器原生 `tmpfs` `/dev/shm` 文件晋升并导出为宿主 `memfd`，供 `InferenceRole` 零拷贝推理 | [宿主加速推理](../inference/overview.md) |
 
 启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码或 `vtpm`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libinput`/`tpm2-tss` 自动枚举设备节点。
 
@@ -162,9 +163,9 @@ flowchart TB
 
 ### 并发与边界
 
-普通对象操作仅取得对象锁。对象上存在 `WAIT_ALL` 时，相关操作进入实例的多对象协调锁；协调者通过对象锁交接取得状态访问权，按原子获胜标记确保一次等待只能完成一次。唤醒方在锁内直接取得对象并提交状态，再通知 Task；因此 pulse 后的 reset 不会让已经完成的获取丢失。所有 guest 内存复制和 Task 睡眠均在同步锁外进行。
-
-扩展只使用 gVisor 公开的 VFS、匿名 FD、Task、时钟和用户内存接口，不修改 gVisor 子模块。时间命名空间仍取决于 gVisor（当前上游没有 `CLONE_NEWTIME` 和 `/proc/self/ns/time`），官方时间命名空间子项会按原测试规则跳过；其余超时使用当前 guest 时钟。设备实例与同步对象均标注 `// +stateify savable`，随 Sentry [checkpoint 与 restore](checkpoint.md) 一起保存和恢复，不写独立数据库或宿主文件。
+- **锁粒度与唤醒**：普通对象操作仅取对象锁；对象上存在 `WAIT_ALL` 时，相关操作进入实例级多对象协调锁，通过对象锁交接取得状态访问权，并以原子获胜标记确保单次等待只完成一次。唤醒方在锁内直接提交获取状态再通知 Task，避免 `pulse` 后的 `reset` 丢失已完成获取；guest 内存复制与 Task 睡眠均在锁外执行。
+- **接口与时间边界**：扩展仅依赖 gVisor 公开的 VFS、匿名 FD、Task、时钟与用户内存接口，不修改 gVisor 子模块。超时使用当前 guest 时钟；因上游 gVisor 尚未支持 `CLONE_NEWTIME` 与 `/proc/self/ns/time`，官方时间命名空间测试子项按原规则跳过。
+- **状态保存**：设备实例与同步对象均标注 `// +stateify savable`，随 Sentry [checkpoint 与 restore](checkpoint.md) 一并保存和恢复，不写独立数据库或宿主文件。
 
 ## 内存文件与用量
 
@@ -182,7 +183,7 @@ flowchart TB
 
 | 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| asl 共享协议区 | 在 `Platform` 共享 `pgalloc.MemoryFile`（`"asl-memory"`，普通可增长 memfd，不加 seal）中为每个 `AddressSpace` 分配固定 `ProtocolBytes`（`0x80B000`）区间，连同 `ProtocolFileOffset` 经 `IExecutor.attach` 一次交付 executor 作为引导条目 | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后归还区间 |
+| asl 共享协议区 | 在共享 `pgalloc.MemoryFile`（`"asl-memory"`，普通可增长 memfd，不加 seal）中为每个 `AddressSpace` 分配 `ProtocolBytes`（`0x80B000`），连同 `ProtocolFileOffset` 经 `IExecutor.attach` 一次交付 executor | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后归还区间 |
 | guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用 `DiskBackedFile` |
 | sentry 内部 `MemoryFile` | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |

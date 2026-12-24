@@ -13,71 +13,84 @@ flowchart TD
     Service -->|是| Domain{"问题属于哪一域？"}
     Domain -->|"运行/文件/网络"| Input["检查 rootfs、权限、网络模式与兼容范围"]
     Domain -->|"显示/媒体"| Media["核对 dev.asl.* 标签、权限/FGS 租约与驱动探测"]
-    Domain -->|"蓝牙/vTPM"| Dev["核对系统权限、设备硬件开关与快照限制"]
+    Domain -->|"蓝牙/vTPM"| Dev["核对系统权限、硬件开关与快照限制"]
+    Domain -->|"推理/字体/CA"| InfCa["核对 Split 安装、后端探针、模型路径与 CA 快照"]
 ```
 
 ## 连接与启动
 
 | 现象 | 检查与处理 |
 |---|---|
-| 多台设备时连错目标 | 用 `adb devices -l` 查看设备，在命令前传 `--device <序列号>`，例如 `devtools --device <序列号> runsc list`；它优先于 `ANDROID_SERIAL` |
-| CLI 提示未知选项或多余参数 | 用 `devtools --help`、`devtools runsc --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在 `devtools` 之后、二级命令之前，`--bundle`、`--all` 等子命令选项放在容器 ID 前 |
-| CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位。部分 ROM 对后台启动有额外限制 |
-| 报 `FeatureNotInstalledException`（提示缺少功能模块） | 当前设备通过 Split APK 按需安装时未包含请求的扩展模块（`display`/`audio`/`codec`/`camera`/`bluetooth`/`tpm` 之一）；改用全量单包安装，或用 `tests/device install --splits --features=...` 补装对应 Split APK |
-| 安装 APK 后容器消失 | 包管理器会重启应用。部署前先结束容器；不要在测试或运行期间安装 |
-| 命令中途断线 | 首次业务 Start 发送后不会自动重放。先用 `list`/`state` 核对状态，再决定下一次操作，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
+| 多台设备时连错目标 | 用 `adb devices -l` 确认序列号，在二级命令前传 `--device <序列号>`；它优先于 `ANDROID_SERIAL` |
+| CLI 提示未知选项或多余参数 | 用 `devtools --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在二级命令前，`--bundle` 等放在容器 ID 前 |
+| CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位；部分 ROM 对后台启动有额外限制 |
+| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`display`/`audio`/`codec`/`camera`/`bluetooth`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
+| 安装 APK 后容器消失 | 包管理器会重启应用；部署前先结束容器，不要在测试或运行期间安装 |
+| 命令中途断线 | 首次业务 Start 发送后不会自动重放；先用 `list`/`state` 核对状态再决定下一步，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
 ## Docker Engine 与 Arcane 管理界面
 
 | 现象 | 检查与处理 |
 |---|---|
-| 启动页超时（45 秒）或弹出错误卡 | 展开错误卡复制原始异常：常见原因包括 `engine` Employee 启动失败、内置 `rosetta/ui` 镜像导入中断或 `rosetta-ui` 容器未在 `127.0.0.1:3552` 监听。先点「重试」，持续失败时抓取 `adb logcat` 并检查 `/data` 剩余空间 |
-| 镜像拉取失败或超时 | 在仪表盘底部引擎状态栏点「Rosetta」检查 `daemon.json` 镜像源并运行连通性探测；注意 Android 对本 App 的联网权限、VPN 与防火墙规则同样作用于容器引擎 |
-| `docker --context asl` 连不上 | 确认宿主机 `devtools docker` 进程仍在运行且对应设备未断开 USB；`adb forward` 隧道异常时重启 `devtools docker` |
-| 切回 App 后 WebView 短暂模糊或重新加载 | Android 在后台回收了 WebView 渲染进程，App 会自动铺模糊截图并恢复状态；恢复失败时点击错误卡重试即可，不影响后台运行中的容器 |
+| 启动页超时（45 秒）或弹出错误卡 | 展开错误卡复制原始异常，排查 `engine` 启动、`rosetta/ui` 导入或 `127.0.0.1:3552` 监听；持续失败时抓 `adb logcat` 并查 `/data` 剩余空间 |
+| 镜像拉取失败或超时 | 点击引擎状态栏「Rosetta」检查 `daemon.json` 镜像源并探测连通性；Android 对本 App 的联网、VPN 与防火墙规则同样作用于引擎 |
+| `docker --context asl` 连不上 | 确认宿主机 `devtools docker` 仍在运行且 USB 未断开；`adb forward` 隧道异常时重启 `devtools docker` |
+| 切回 App 后 WebView 短暂模糊或重载 | Android 后台回收了 WebView 渲染进程，App 会自动铺模糊截图并恢复状态；恢复失败时点击重试即可，不影响后台容器 |
 
 ## 图形显示与渲染
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器列表没有「打开显示器」入口 | 创建容器时须带有 `--label dev.asl.display=true`；未带该标签的容器不会派生 `display:<containerId>` Employee，也不会暴露 `/dev/dri/{card0,renderD128}`、`/dev/input/event0..3` 及挂载 `/mnt/asl/run/{display,xdg}` |
-| 进入显示页黑屏或窗口未出现 | 宿主不提供 Wayland 合成器、也不注入 `WAYLAND_DISPLAY`；先确认容器内已启动 DRM/KMS 合成器/桌面会话（如 `asl-desktop-session` + `phoc`/`kwin_wayland`/`gnome-shell`）或直连 `/dev/dri/card0` 的 KMS 程序。若怀疑特定设备 HWC Overlay 异常，可设置 `adb shell setprop debug.asl.presenter egl` 强制回落 Tier 2 单 Pass GLES 合成对照（恢复默认用空值清空） |
-| 3D 渲染未走 Zink 或自定义 Vulkan 驱动未生效 | 默认走 MobileGlues（GL 4.0 over GLES 3.2）+ GLES 3.2 直通。在容器内设置 `ASL_GL_BACKEND=zink` 时要求宿主硬件 Vulkan ≥ 1.1 且满足 Zink 必需特性，不满足条件或仅有软件 Vulkan（SwiftShader/Lavapipe）时**直接报错拒绝启动**（不会静默回落）。使用 `dev.asl.display.vulkan-driver` 指定自定义驱动时，路径无效或未被实际加载同样报错拒绝静默回退，见[客体渲染栈](../subsystems/display/rendering.md) |
+| 容器列表没有「打开显示器」入口 | 创建容器须带 `--label dev.asl.display=true`；未启用时不会派生 `display:<containerId>`，也不暴露 DRM/输入节点与 `/mnt/asl/run/display` |
+| 进入显示页黑屏或窗口未出现 | 宿主不提供 Wayland 合成器；确认容器内已启动 DRM/KMS 合成器或桌面会话（如 `asl-desktop-session` + `phoc`/`kwin_wayland`/`gnome-shell`） |
+| 特定设备 HWC Overlay 显示异常 | 执行 `adb shell setprop debug.asl.presenter egl` 强制切换 Tier 2 单 Pass GLES 合成对照，恢复默认用空值清空属性 |
+| `ASL_GL_BACKEND=zink` 报错拒绝启动 | Zink 要求宿主硬件 Vulkan ≥ 1.1 且满足必需特性；不满足或仅有软件 Vulkan（SwiftShader/Lavapipe）时直接报错，不静默回落 |
+| 自定义 Vulkan 驱动未生效或报错 | `dev.asl.display.vulkan-driver` 路径无效或驱动未被实际加载时直接拒绝启动，不静默回退，见[客体渲染栈](../subsystems/display/rendering.md) |
 
 ## 硬件视频编解码与摄像头
 
 | 现象 | 检查与处理 |
 |---|---|
-| 没有 `/dev/video32` / `/dev/video33` 或 VA-API 不可用 | 确认容器带有 `--label dev.asl.codec=true`（或 `dev.asl.display=true` 且未设置 `dev.asl.codec=false`）。`CodecRole` 仅在宿主存在真实硬件编解码器时暴露节点（拒绝软件 `c2.android.*` / `OMX.google.*`），无硬件编解码器时静默不暴露且容器正常启动；独立无头 `dev.asl.codec=true` 无 DRM 节点，不注入 `LIBVA_*` 环境变量（需用 V4L2 M2M，如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
-| 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带有 `--label dev.asl.camera=true`。列举设备（`v4l2-ctl --list-devices`）零开镜不需要权限；但实际 `STREAMON` 需要已授予 Android `CAMERA` 权限，且在 Android 11+ 后台启动 `camera` FGS 受系统限制时也会返回 `-EACCES`，请先打开 App 主界面或授予相机权限，见[摄像头子系统](../subsystems/media/camera.md) |
-| `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 的队列走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需要 CPU 读像素请走 `MMAP` 或非 `NV12` 格式 |
+| 容器内没有 `/dev/video32` 或 `/dev/video33` | 确认带有 `dev.asl.codec=true`（或 `dev.asl.display=true` 且未禁用 `codec`）；`CodecRole` 拒绝软件编解码器，宿主无真实硬件编解码器时静默不暴露 |
+| 无头模式 `dev.asl.codec=true` 下 VA-API 不可用 | 无头模式没有 DRM 节点，不注入 `LIBVA_*` 环境变量；请直接使用 V4L2 M2M 接口（如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
+| 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带 `dev.asl.camera=true`；列举设备零开镜无需权限，但 `STREAMON` 需已授予 `CAMERA` 权限且在 Android 11+ 满足 `camera` FGS 前台条件 |
+| `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需 CPU 读像素请用 `MMAP` 或非 `NV12` 格式 |
 
 ## 音频与麦克风
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器内播放无声 | 确认容器创建时带有 `--label dev.asl.audio=true`，且容器内环境变量 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；可在宿主检查 `adb logcat` 是否有 `AudioRole` 启动错误 |
-| 播放被系统静音或切后台后中断 | `AudioRole` 全局持有一份 Android 音频焦点：来电、导航播报或其他媒体应用抢占焦点时，焦点状态机会按 Android 音频焦点回调暂停/降低输出并在焦点归还后恢复；若系统拒绝焦点（logcat 出现 `Android denied audio focus`），关闭占用焦点的其他应用后重试，见[音频子系统](../subsystems/media/audio.md) |
-| 录音（`parec`/`arecord`）立刻返回 `Access denied` 或流被断开 | 确认已授予 App `RECORD_AUDIO` 权限（`asl_input` 实时检查权限，不缓存旧态；`asl_output.monitor` 环回不受影响）。在 Android 11+ 冷后台尝试启动录音若被系统拒绝 `microphone` FGS 租约，也会立即断开客体采集流，需先让 App 进入前台 |
+| 容器内播放无声 | 确认容器带有 `dev.asl.audio=true`，且 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；检查 `adb logcat` 是否有 `AudioRole` 错误 |
+| 播放被静音或切后台后中断 | `AudioRole` 持有全局音频焦点，来电或其他媒体应用抢占时会暂停或降音并在归还后恢复；若 logcat 报 `Android denied audio focus`，关闭占用焦点的应用后重试 |
+| 录音立刻报 `Access denied` 或断开 | 确认已授予 `RECORD_AUDIO` 权限（`asl_input` 实时检查权限；`asl_output.monitor` 不受影响）；Android 11+ 冷后台申请 `microphone` FGS 被拒也会断开采集流，需先打开 App 前台 |
 
 ## 蓝牙与虚拟 TPM
 
 | 现象 | 检查与处理 |
 |---|---|
-| `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` 或 `SetPowered` 报 `RFKILLED` / `PERMISSION_DENIED` | 确认容器带有 `--label dev.asl.bluetooth=true`（子容器不支持）；确认 Android 系统蓝牙已打开并已授予本 App 蓝牙权限（应用层无法静默开启系统蓝牙）。原始 HCI（`HCI_CHANNEL_RAW`/`USER`）与音频 Profile（A2DP/HFP）返回 `EOPNOTSUPP`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| 开启硬件扩展或 `host` 网络的容器无法 `checkpoint` | `dev.asl.display`、`dev.asl.codec`、`dev.asl.camera`、`dev.asl.bluetooth` 以及 `--network host` 模式均显式拒绝 checkpoint/restore；仅 `dev.asl.tpm=true` 支持热 checkpoint/restore（且快照密文绑定当前设备 AndroidKeyStore 密钥，不可跨设备恢复），见 [Checkpoint 与 Restore](../subsystems/kernel/checkpoint.md#契约与限制) |
+| `socket(AF_BLUETOOTH)` 报 `EAFNOSUPPORT` 或 `SetPowered` 失败 | 确认容器带有 `dev.asl.bluetooth=true`（子容器不支持），且系统蓝牙已开并授予蓝牙权限；原始 HCI 与 A2DP/HFP 返回 `EOPNOTSUPP`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| 容器无法 `checkpoint` | 启用 `display`/`codec`/`camera`/`bluetooth`/`inference`/`fonts`、`--network host` 或含子容器时均拒绝；仅 `tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
+
+## 加速推理、字体与 CA 证书
+
+| 现象 | 检查与处理 |
+|---|---|
+| 推理报缺包或未走 NPU 加速 | `dev.asl.inference=true` 需装 `split_inference`；高通 QNN / 联发科 NeuroPilot 仅随独立分包下发，缺包或探针失败自动回退 NNAPI / CPU |
+| 加载模型报符号链接错误或权限拒绝 | `repo.rs` 对 `/mnt/inference/models` 强制 `O_NOFOLLOW` 与越界检查，拒绝符号链接；请将真实模型与权重直接放入模型仓，见[宿主加速推理](../subsystems/inference/overview.md) |
+| `dev.asl.ca-certs=true` 下部分工具报证书错 | `SSL_CERT_FILE` 覆盖 OpenSSL、Go、Rust 与 Python `ssl`；`apt`、`requests`、GnuTLS `git` 等需显式指定 `/mnt/asl/run/ssl/ca-certificates.crt`，见[CA 同步](../subsystems/kernel/assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
+| 新装宿主 CA 后 `docker pull` 仍不信任 | 启用 `dev.asl.ca-certs=true` 的运行中容器会自动热更新 CA 束，但引擎只在启动 `dockerd` 时读取一次 `AndroidCAStore` 快照；变更宿主信任库后需重启应用或引擎才会对镜像拉取生效 |
 
 ## 文件和程序
 
 | 现象 | 检查与处理 |
 |---|---|
-| 提示找不到程序或解释器 | `config.json` 在宿主机上，`root.path` 指向 Android 上的目录。核对命令在 guest 根目录中是否存在、是否有执行权限，以及 ELF 需要的加载器和库 |
-| x64 程序缺少共享库 | 被 Box64 包装的系统库由运行资源提供；未被包装的应用库由 rootfs 提供。`BOX64_LD_LIBRARY_PATH` 使用 guest 路径 |
-| 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root。宿主身份、只读挂载和系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/decorfs/overview.md#所有权权限扩展属性与-inode-生命周期) |
-| App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收。持久输入放在 `files/` 等调用方管理的目录，并检查 `/data` 空间；不存在适用于所有设备的固定剩余空间阈值 |
+| 提示找不到程序或解释器 | `config.json` 在宿主机上，`root.path` 指向 Android 目录；核对目标程序是否存在、具备执行权限以及 ELF 加载器和依赖库完整 |
+| x86 / x86_64 程序缺少共享库 | 被 Box64/Box32 包装的系统库由运行资源提供；未被包装的应用库需放进 rootfs，必要时用 guest 路径设置 `BOX64_LD_LIBRARY_PATH` |
+| 文件显示 root 属主，但仍被拒绝 | guest 的 UID 0 不是 Android root；宿主身份、只读挂载与系统策略仍然生效，见 [decorfs 所有权与权限](../subsystems/decorfs/overview.md#所有权权限扩展属性与-inode-生命周期) |
+| App 的 cache 目录内容消失 | 缓存目录可能被 Android 回收；持久输入应放在 `files/` 等调用方管理目录，并检查 `/data` 剩余空间 |
 | 终端 ioctl 或窗口控制失败 | 当前保留真实宿主错误，不提供 TTY 降级，见[终端边界](../subsystems/kernel/capabilities.md#真实-pty-fd) |
-| App 不在前台时容器明显变慢 | 系统按进程状态把进程放进调度组（cpuset 与 cpu cgroup），见 [Employee 的调度组](../subsystems/process/architecture.md#调度组)。App 在前台时整棵 Employee 树位于 `top-app`；退后台后降到 `foreground` 或 `background`（部分设备仅分配小核）。可用 `adb shell cat /proc/<PID>/cpuset` 查看当前分组，性能测量须注明前后台条件 |
-| 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x86_64 兼容层](../subsystems/execution/x64-compat.md)，不要根据一次失败直接判断是哪一层的问题 |
+| App 不在前台时容器明显变慢 | App 在前台时整棵 Employee 树位于 `top-app`，退后台后降到 `foreground` 或 `background`；可用 `adb shell cat /proc/<PID>/cpuset` 核对，见[调度组](../subsystems/process/architecture.md#调度组) |
+| 未支持指令、信号或系统调用差异 | 先核对[当前限制](../architecture/overview.md#已知限制)与 [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md)，不要仅凭单次失败归因 |
 
 ## 提交问题时带上什么
 

@@ -2,33 +2,33 @@
 
 [文档目录](../README.md) · [显示与图形架构](../subsystems/display/architecture.md) · [原生桌面与输入法接入](../subsystems/display/desktop.md) · [渲染栈](../subsystems/display/rendering.md) · [硬件视频编解码](../subsystems/media/codec.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**本页汇总现行独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
+**本页汇总独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
 
 核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 8 核 `top-app`，`rosetta-release.apk`）：
 
-- **三大未修改原生 Linux 桌面实机跑通**：Phosh、Plasma Mobile / KWin 6 与 GNOME Shell 48.7 均经 `/dev/dri/card0` 开启 Atomic Mode Setting 与硬件 EGL/GLES2 渲染（零 `LD_PRELOAD` / 零私有协议）；Phosh 与 Plasma Mobile 均直接命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + 硬件光标 `AslLayer-3`，零 `AslFallback`），竖屏↔横屏 DRM 热插拔 ~220 ms，全面屏挖孔安全区经 `/mnt/asl/run/display/safe-insets.env` 透传，5× 显示页进出转场零闪烁/零崩溃。
-- **桌面交互流畅度、原生输入与零空闲功耗**：120 Hz 拖拽 Phosh 桌面 **106.2 FPS**、Nautilus `/usr`（Vulkan）**97.3 FPS**；消除 ASG 自旋与打通真内核 `sync_file` Out-Fence 后（`d0afcace`），Nautilus `/usr/bin` 热滚动 **16.6 FPS**（p50 **33.8 ms**，提速 **3.0×**）、Plasma 抽屉滑动 **45.6 FPS**（p50 **17.1 ms**）、桌面静置 10 秒全进程 CPU **0 ms**；`GameActivity` 4.4.2 + `libasl.display.client.so` 实测连续快速输入 **300/300**、中文/退格/回车/Emoji 与双向剪贴板全部正常。
-- **实屏 2D/3D/Vulkan 与 `graphics` 回归**：`phoc` 完整合成器下 `1080×2400` 局部 `256×256` `wl_shm` 达 **83.78 FPS**（全帧 **46.82 FPS**）；`glmark2-es2-wayland` / MobileGlues `glmark2-wayland` 均达 **102 分**，`vkcube` **50.6 FPS**，连续压测 `EGL mtrack` **+0 KiB**；标准化 `graphics` 9 项回归全部与原生像素校验和逐比特一致；显示 Employee 静置开销 Phosh **81.5 / 128.1 MiB**、Plasma Mobile **218.0 MiB Total PSS**。
-- **开源 GPU 基准贴近原生（`2f5f459f`）**：`vkmark` 全 13 场景在 `800×600` 达原生 **99.0%**（4729 vs 4776）、`1080×1920` 达 **94.0%**（1491 vs 1587）；`GFXBench 4.0` 4 项 GPU 受限场景达 **97.7%～100.6%**（5 项几何均值 **85.5%**，`gl_driver2_off` **47.1%**）；`GFXBench 5.0` Aztec Ruins（ES 3.2 + Vulkan）4 项几何均值达原生 **99.3%**（**98.8%～100.0%**）。
-- **硬件视频解码逐比特精确（`867d03a8`）**：Qualcomm Venus V4L2 M2M / VA-API 1080p60（H.264 / HEVC / VP9）全部 `PSNR=inf`，CPU 耗时降低 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
+- **三大未修改原生 Linux 桌面实机跑通**：Phosh、Plasma Mobile / KWin 6 与 GNOME Shell 48.7 均经 `/dev/dri/card0` 开启 Atomic Mode Setting 与硬件 EGL/GLES2（零 `LD_PRELOAD` / 零私有协议）。Phosh 与 Plasma Mobile 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`），横竖屏热插拔 ~220 ms，全面屏安全区经 `/mnt/asl/run/display/safe-insets.env` 透传，5× 进出转场零闪烁/零崩溃。
+- **桌面交互、原生输入与零空闲功耗**：120 Hz 拖拽 Phosh 桌面 **106.2 FPS**、Nautilus `/usr`（Vulkan）**97.3 FPS**；`d0afcace` 消除 ASG 自旋并打通真内核 `sync_file` Out-Fence 后，Nautilus `/usr/bin` 热滚动 **16.6 FPS**（p50 **33.8 ms**，提速 **3.0×**）、Plasma 抽屉 **45.6 FPS**（p50 **17.1 ms**）、静置 10 秒全进程 CPU **0 ms**；`GameActivity` 4.4.2 + `libasl.display.client.so` 连续输入 **300/300**，中文/退格/回车/Emoji 与双向剪贴板正常。
+- **实屏 2D/3D/Vulkan 与回归**：`phoc` 下 `1080×2400` 局部 `256×256` `wl_shm` **83.78 FPS**（全帧 **46.82 FPS**）；`glmark2-es2-wayland` 与 MobileGlues `glmark2-wayland` 均达 **102 分**，`vkcube` **50.6 FPS**，连续压测 `EGL mtrack` **+0 KiB**；`graphics` 9 项回归像素校验和与原生逐比特一致；显示 Employee 静置 PSS 为 Phosh **81.5 / 128.1 MiB**、Plasma Mobile **218.0 MiB**。
+- **开源 GPU 基准（`2f5f459f`）**：`vkmark` 全 13 场景 `800×600` 达原生 **99.0%**（4729 vs 4776）、`1080×1920` **94.0%**（1491 vs 1587）；`GFXBench 4.0` 4 项 GPU 受限场景 **97.7%～100.6%**（5 项几何均值 **85.5%**，`gl_driver2_off` **47.1%**）；`GFXBench 5.0` Aztec Ruins（ES 3.2 + Vulkan）4 项几何均值 **99.3%**（**98.8%～100.0%**）。
+- **硬件视频解码（`867d03a8`）**：Qualcomm Venus V4L2 M2M / VA-API 1080p60（H.264 / HEVC / VP9）全部 `PSNR=inf`，CPU 耗时降 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
 
 ---
 
 ## 1. 独占虚拟 DRM/KMS 桌面实机验收（Release APK）
 
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，143 mm × 318 mm），`rosetta-release.apk`（ARM64 8 核，全量 `opt` + R8），容器基于未修改 Debian Trixie ARM64（Phosh 参考镜像见 [`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)），经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，143 mm × 318 mm），`rosetta-release.apk`（ARM64 8 核，全量 `opt` + R8），未修改 Debian Trixie ARM64（Phosh 参考镜像见 [`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)），经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
 
 | 桌面环境与组件 | 渲染与显示栈 | 实机验收结果 |
 | --- | --- | --- |
-| **Phosh**<br/>`phoc` 0.46 · `wlroots` 0.18.2 · `Xwayland` · `/usr/libexec/phosh --unlocked`（[`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2；主平面 `XRGB8888` 走标准 NDK `R8G8B8A8_UNORM` AHB 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + 硬件光标 `AslLayer-3`，零 `AslFallback`） | **PASS**：1080×2400 @ 120 Hz 首帧直出；桌面拖拽 **106.2 FPS**（p50 8.35 ms）、Nautilus GLES **82.9 FPS** / Vulkan **97.3 FPS**；全面屏挖孔安全区、5× 显示页进出零闪烁、横竖屏热插拔 ~220 ms；`GameActivity` 多点触控/手势/中文输入法、双向剪贴板、Xwayland XIM 与 `asl-guest-agent` **0.00%** 空闲 CPU 全部通过 |
-| **Plasma Mobile / KWin 6**<br/>`startplasma-wayland --xwayland` · `kwin_wayland` 6.3.6 · `dolphin`（[`tests/desktop/plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + `ABGR8888`/`XBGR8888` 协商 + 宿主原生 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo` 正常启动；`kwin_wayland`/`plasmashell`/`dolphin`/`kalk`/`qmlkonsole`/`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0，零 `EGL_BAD_ALLOC`/零软回退）；`--kwin-im` 中文输入、双向剪贴板、Xwayland 与横竖屏热插拔全部通过 |
-| **GNOME Shell 48.7 / Mutter 16**<br/>`gnome-shell --wayland --display-server` · `Xwayland` · `ibus` · `kgx` | Atomic KMS（`/run/udev/tags/seat` 发现主面板）+ 硬件 GBM/`COGL_DRIVER=gles2`（`GL_OES_mapbuffer`）+ HWC `DEVICE` 直扫 | **PASS**：GNOME 48 概览与桌面正常渲染、触控打开应用网格并启动 GTK4 `kgx`、`org.freedesktop.login1.User` 零告警、IBus `asl-ime` 自动装载 |
+| **Phosh**<br/>`phoc` 0.46 · `wlroots` 0.18.2 · `Xwayland` · `/usr/libexec/phosh --unlocked`（[`phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2；主平面 `XRGB8888` 走 NDK `R8G8B8A8_UNORM` AHB 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：1080×2400 @ 120 Hz 首帧直出；桌面拖拽 **106.2 FPS**（p50 8.35 ms）、Nautilus GLES **82.9 FPS** / Vulkan **97.3 FPS**；挖孔安全区、5× 进出零闪烁、横竖屏热插拔 ~220 ms；`GameActivity` 触控/中文输入法、双向剪贴板、Xwayland XIM 与 `asl-guest-agent` **0.00%** 空闲 CPU 全部通过 |
+| **Plasma Mobile / KWin 6**<br/>`startplasma-wayland --xwayland` · `kwin_wayland` 6.3.6 · `dolphin`（[`plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + `ABGR8888`/`XBGR8888` 协商 + 宿主 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo` 正常启动；`kwin_wayland`/`plasmashell`/`dolphin`/`kalk`/`qmlkonsole`/`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0，零 `EGL_BAD_ALLOC`/零软回退）；`--kwin-im` 中文输入、双向剪贴板、Xwayland 与横竖屏热插拔通过 |
+| **GNOME Shell 48.7 / Mutter 16**<br/>`gnome-shell --wayland --display-server` · `Xwayland` · `ibus` · `kgx` | Atomic KMS（`/run/udev/tags/seat`）+ 硬件 GBM/`COGL_DRIVER=gles2`（`GL_OES_mapbuffer`）+ HWC `DEVICE` 直扫 | **PASS**：GNOME 48 概览与桌面正常渲染、触控打开应用网格并启动 GTK4 `kgx`、`org.freedesktop.login1.User` 零告警、IBus `asl-ime` 自动装载 |
 
 ---
 
 ## 2. 独占 KMS 下实屏 2D `wl_shm` 帧率（Release APK）
 
-条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核），在运行中的 `phoc` + `phosh` 桌面内运行纯 Python `wl_shm` Wayland 基准客户端，经 `phoc` 通过统一 `virtio-gpu-asg`（2 MiB 写环 / 256 KiB 步长 / 1 MiB Type-3 大包分块，`GL_EXT_read_format_bgra` 直通）上传纹理，由 `SurfaceControlPresenter`（API 31+ `ASurfaceTransaction_setOnCommit` 流水线化翻页回执 + `OnComplete` 硬件释放围栏）原子提交至 SurfaceFlinger（HWC `DEVICE`，`AslLayer-0` = 1，零 `AslFallback`）。
+条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核）。在 `phoc` + `phosh` 桌面内运行纯 Python `wl_shm` 客户端，经 `virtio-gpu-asg`（2 MiB 写环 / 256 KiB 步长 / 1 MiB Type-3 分块，`GL_EXT_read_format_bgra` 直通）上传，由 `SurfaceControlPresenter`（API 31+ `ASurfaceTransaction_setOnCommit` + `OnComplete` 释放围栏）原子提交至 SurfaceFlinger（HWC `DEVICE`，`AslLayer-0` = 1，零 `AslFallback`）。
 
 | 负载 | 平均 FPS | p50 | p95 |
 | --- | ---: | ---: | ---: |
@@ -84,11 +84,9 @@
 | **8× 连续 GLES 泄漏压测**（5× 全屏 + 3× 窗口 `glmark2-es2-wayland`） | **+0 KiB** | 显示 Employee `EGL mtrack` 稳定 `40,856 → 40,856 KiB`；`SurfaceFlinger` `EGL mtrack` 稳定 `62,016 → 62,016 KiB` |
 | **显示 Employee 静置开销** | **Phosh 81.5 / 128.1 MiB · Plasma 218.0 MiB PSS** | Phosh 冷态静置 Total PSS **81.5 MiB**（Native Heap **15.6 MiB**），热态静置 **128.1 MiB**（`EGL mtrack` 10.0 MiB，10 s 静置 CPU **0.40%**，Sentry **0 ms**）；Plasma Mobile（`kwin_wayland` + `plasmashell` + `Xwayland`）实屏稳态 **218.0 MiB**（`Native Heap` 25.4 MiB，`EGL mtrack` 129.8 MiB，零自旋线程） |
 
----
+### 3.1 `graphics` 标准化图形回归门禁（Release APK）
 
-## 3.1 `graphics` 标准化图形回归门禁（Release APK）
-
-条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（ARM64 8 核，提交 `2f5f459f`），`bazel run --config=rbe_run //tools/device -- graphics --serial 951bc1ce0622 --rounds 2`（原生与客体同源运行并逐项比对像素校验和，下表列出第 1 轮冷态与第 2 轮热态值）：
+条件：Redmi 22101317C（Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（ARM64 8 核，提交 `2f5f459f`），`bazel run --config=rbe_run //tests/device -- graphics --serial 951bc1ce0622 --rounds 2`（测量提交期路径为 `//tools/device`，现已迁至 `//tests/device`；原生与客体同源运行并逐项比对像素校验和，下表列出第 1 轮冷态与第 2 轮热态值）：
 
 | 用例 | Android 原生（第 2 轮 FPS / p95） | 客体第 1 轮（FPS / p95 / max） | 客体第 2 轮（FPS / p95 / max） | 硬件与正确性审计 |
 | --- | ---: | ---: | ---: | --- |
@@ -102,13 +100,16 @@
 | `kms_scanout_abgr8888`（DRM `ABGR8888` 扫描输出） | — | 55.9 / 25.73 / 74.59 ms | **90.9 / 18.33 / 54.10 ms** | Tier 1 **`Layer=1 Fallback=0`**（120 Hz 实屏 VSYNC 配速） |
 | `egl_mtrack_leak`（8× 启停内存审计） | — | `5100 → 5100 KiB (+0 KiB)` | **`5100 → 5100 KiB (+0 KiB)`** | **+0 KiB**（零泄漏） |
 
----
+### 3.2 开源基准 `vkmark` / `GFXBench 4.0` / `GFXBench 5.0` 原生对照（Release APK）
 
-## 3.2 开源基准 `vkmark` / `GFXBench 4.0` / `GFXBench 5.0` 原生对照（Release APK）
+测量条件：
 
-条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，运行时提交 `2f5f459f`，经 `cmd package compile -m speed -f` 编译），`bazel run --config=rbe_run //tools/device -- gpubench --serial 951bc1ce0622 --mask c0 ...`（原生侧通过 `--mask c0` 固定双大核 A78，容器侧保持 `top-app` 前台）。`vkmark` 使用自研三缓冲离屏 WSI 插件（`tests/bench/gpu/vkmark/offscreen_window_system_plugin.cpp`，不依赖 Adreno 619 原厂驱动缺失的 `VK_EXT_headless_surface`），每场景运行 5 秒、覆盖全部 13 个官方默认场景；Kishonti `GFXBench 4.0` 覆盖全部 5 项官方 1920×1080 离屏 ES 3.0 / 3.1 场景（官方默认完整时长 60–62 秒/场景，硬件 ETC2 纹理）；Kishonti `GFXBench 5.0`（Aztec Ruins）覆盖全部 4 项官方 1080p / 1440p 离屏 ES 3.2（`#version 320 es`）与 Headless Vulkan 场景（官方默认完整时长 64.3 秒/场景，硬件 ASTC 纹理），全部日志零 GL/EGL/Vulkan 报错。
+- **设备与产物**：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，运行时提交 `2f5f459f`，经 `cmd package compile -m speed -f` 编译）。
+- **命令与绑核**：`bazel run --config=rbe_run //tests/device -- gpubench --serial 951bc1ce0622 --mask c0 ...`（测量提交期路径为 `//tools/device`，现已迁至 `//tests/device`；原生侧固定双大核 A78，容器侧保持 `top-app` 前台）。
+- **`vkmark` 参数**：自研三缓冲离屏 WSI 插件（`tests/bench/gpu/vkmark/offscreen_window_system_plugin.cpp`，不依赖 Adreno 619 缺失的 `VK_EXT_headless_surface`），每场景 5 秒，覆盖全部 13 项官方默认场景。
+- **`GFXBench` 参数**：4.0 覆盖全部 5 项 1920×1080 离屏 ES 3.0/3.1（官方默认 60–62 秒/场景，硬件 ETC2）；5.0（Aztec Ruins）覆盖全部 4 项 1080p/1440p 离屏 ES 3.2（`#version 320 es`）与 Headless Vulkan（官方默认 64.3 秒/场景，硬件 ASTC）；全部日志零 GL/EGL/Vulkan 报错。
 
-### 总分对照
+#### 总分对照
 
 | 基准套件与口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 说明 |
 | --- | ---: | ---: | ---: | --- |
@@ -117,7 +118,7 @@
 | **`GFXBench 4.0` 1920×1080 离屏**（GLES 3.0 / 3.1，全 5 场景，60–62 s/场景，ETC2） | —（见下表） | —（见下表） | **85.5%**（几何均值） | 4 项 GPU 受限场景达 **97.7%～100.6%**（硬件 ETC2 直通）；CPU draw-call 压测 `gl_driver2_off` 达 **47.1%**（双端启用 `GL_KHR_no_error`） |
 | **`GFXBench 5.0` Aztec Ruins 离屏**（ES 3.2 + Vulkan，全 4 场景，64.3 s/场景，ASTC） | —（见下表） | —（见下表） | **99.3%**（几何均值） | ES 3.2 两档达 **99.4%～100.0%**，Headless Vulkan 两档达 **98.8%～99.0%**；同场景 Vulkan 较 ES 3.2 领先 **+4.0%～+4.5%** |
 
-### `vkmark` 全部 13 项官方场景明细（FPS）
+#### `vkmark` 全部 13 项官方场景明细（FPS）
 
 | 场景 | 800×600 原生 | 800×600 容器 | 800×600 比例 | 1080×1920 原生 | 1080×1920 容器 | 1080×1920 比例 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -136,7 +137,7 @@
 | `[clear] <default>` | 9059 | 9455 | **104.4%** | 2617 | 2509 | **95.9%** |
 | **vkmark Score** | **4776** | **4729** | **99.0%** | **1587** | **1491** | **94.0%** |
 
-### `GFXBench 4.0` 全部 5 项官方 1920×1080 离屏场景明细（FPS）
+#### `GFXBench 4.0` 全部 5 项官方 1920×1080 离屏场景明细（FPS）
 
 条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`，提交 `2f5f459f`，`--mask c0`，官方默认完整时长（60–62 秒/场景），硬件 ETC2 纹理，双端均协商 `OpenGL ES 3.2` 并启用 `EGL_KHR_create_context_no_error`。
 
@@ -149,7 +150,7 @@
 | `gl_fill2_off`（Texturing / Fill 2 1080p 离屏） | GLES 3.0 | 29.29 | 29.48 | **100.6%** | 1822 帧 62.2 s / 1845 帧 62.6 s |
 | **几何均值（5 项）** | — | — | — | **85.5%** | — |
 
-### `GFXBench 5.0` Aztec Ruins 全部 4 项官方离屏场景明细（FPS）
+#### `GFXBench 5.0` Aztec Ruins 全部 4 项官方离屏场景明细（FPS）
 
 条件：Redmi 22101317C（Snapdragon 695 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（运行时提交 `2f5f459f`），`--mask c0`，官方默认完整时长（64.3 秒/场景），硬件 ASTC 纹理；GLES 侧双端协商 `OpenGL ES 3.2`（`#version 320 es`）并启用 `EGL_KHR_create_context_no_error`，Vulkan 侧双端运行 Headless 离屏路径，8 份日志零 GL/EGL/Vulkan 报错。
 
@@ -163,7 +164,11 @@
 
 同场景 Vulkan / OpenGL ES 3.2 对比：Normal 1080p 原生 **105.8%**（19.56 vs 18.49 FPS）、客体 **104.5%**（19.32 vs 18.49 FPS）；High 1440p 原生 **104.3%**（7.11 vs 6.81 FPS）、客体 **104.0%**（7.04 vs 6.77 FPS）。
 
-说明：`vkmark` 中部分场景容器侧略超原生（100.2%–104.4%），源于容器运行在前台 `top-app` 进程获得更高的 Adreno GPU 升频策略，而 `adb shell` 仅绑定双大核 CPU；`GFXBench 4.0` 中 `gl_manhattan_off` / `gl_manhattan31_off` / `gl_alu2_off` / `gl_fill2_off` 四项典型 GPU 负载全部达到原生 **97.7%～100.6%**，而 `gl_driver2_off` 专为放大每帧大量微小 draw call 与状态切换的 CPU 驱动开销，在宿客热路径缓存与 `EGL_KHR_create_context_no_error` 透传落地后达原生 **47.1%**（剩余差距来自 GLES API 跨 ASG 边界序列化与宿主转译分发开销）；`GFXBench 5.0` Aztec Ruins 作为重度 3A 延迟渲染/计算管线与硬件 ASTC 纹理负载，ES 3.2 与 Vulkan 两侧均达原生 **98.8%～100.0%**；桌面内实屏 `glmark2-es2-wayland` 与 MobileGlues `glmark2-wayland` 结果保留在第 3 节。
+结果归因说明：
+
+- **`vkmark`**：部分场景容器侧略超原生（100.2%–104.4%），源于前台 `top-app` 进程获得更高的 Adreno GPU 升频策略，而 `adb shell` 仅绑定双大核 CPU。
+- **`GFXBench 4.0`**：`gl_manhattan_off`、`gl_manhattan31_off`、`gl_alu2_off` 与 `gl_fill2_off` 四项典型 GPU 负载全部达到原生 **97.7%～100.6%**；`gl_driver2_off` 专为放大每帧大量微小 draw call 与状态切换的 CPU 驱动开销，在宿客热路径缓存与 `EGL_KHR_create_context_no_error` 透传落地后达原生 **47.1%**（剩余差距来自 GLES API 跨 ASG 序列化与宿主转译分发开销）。
+- **`GFXBench 5.0`**：Aztec Ruins 作为重度 3A 延迟渲染/计算管线与硬件 ASTC 纹理负载，ES 3.2 与 Vulkan 两侧均达原生 **98.8%～100.0%**；桌面内实屏 `glmark2-es2-wayland` 与 MobileGlues `glmark2-wayland` 结果保留在第 3 节。
 
 ---
 
