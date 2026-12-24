@@ -3,7 +3,6 @@ package com.github.asl.foundation.io
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -26,21 +25,15 @@ class ZstdBundlesTest {
         override fun isApplicable(): Boolean = applicable
     }
 
-    private fun writeReadOnly(dir: File, name: String, content: String) {
-        val target = File(dir, name)
-        target.writeText(content)
-        Files.setPosixFilePermissions(target.toPath(), setOf(PosixFilePermission.OWNER_READ))
-    }
-
     @Test
     fun extractsApplicableBundlesSkipsOnReadyRecoversIsolatesFailureAndPrunesOrphans() =
         runBlocking {
             val root = Files.createTempDirectory("zstd-bundles-test-").toFile()
             try {
                 val staleVersion = File(File(root, "qnn"), "1.0").apply { mkdirs() }
-                writeReadOnly(staleVersion, "libold.so", "old")
+                File(staleVersion, "libold.so").writeText("old")
                 val orphanBundle = File(File(root, "removed-split"), "1.0").apply { mkdirs() }
-                writeReadOnly(orphanBundle, "libgone.so", "gone")
+                File(orphanBundle, "libgone.so").writeText("gone")
 
                 val qnn = StubBundle("qnn", "2.0", listOf("liba.so"))
                 val broken = StubBundle("broken", "1.0", listOf("libbad.so"))
@@ -51,7 +44,7 @@ class ZstdBundlesTest {
                     ZstdBundles.extractAll(root, listOf(qnn, broken, skipped)) { bundle, destDir ->
                         if (bundle.id == "broken") throw IOException("simulated ENOSPC")
                         extracts.incrementAndGet()
-                        writeReadOnly(destDir, "liba.so", "payload")
+                        File(destDir, "liba.so").writeText("payload")
                     }
                 }
 
@@ -68,18 +61,12 @@ class ZstdBundlesTest {
                 runExtract()
                 assertEquals(1, extracts.get())
 
-                // Writable tamper invalidates fast path and recovers to 0400.
+                // Missing or empty member invalidates fast path and recovers cleanly.
                 val libFile = File(qnnDir, "liba.so")
-                Files.setPosixFilePermissions(
-                    libFile.toPath(),
-                    setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
-                )
+                libFile.writeBytes(ByteArray(0))
                 runExtract()
                 assertEquals(2, extracts.get())
-                assertEquals(
-                    setOf(PosixFilePermission.OWNER_READ),
-                    Files.getPosixFilePermissions(libFile.toPath()),
-                )
+                assertTrue(libFile.length() > 0L)
             } finally {
                 root.deleteRecursively()
             }
@@ -95,7 +82,7 @@ class ZstdBundlesTest {
                 async {
                     ZstdBundles.extractAll(root, listOf(bundle)) { _, destDir ->
                         extracts.incrementAndGet()
-                        writeReadOnly(destDir, "liba.so", "concurrent")
+                        File(destDir, "liba.so").writeText("concurrent")
                     }
                 }
             }.awaitAll()

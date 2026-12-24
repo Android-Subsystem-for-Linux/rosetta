@@ -311,12 +311,6 @@
 
     ["androidx.window:window:1.5.1@aar","3c3061966f012fc22f2e99701f683e82e732435ae2f2a1d5b2f99d82bb7b8864",-1837591068,{"requests":[{}]}],
 
-    ["com.facebook.soloader:annotation:0.13.0","7c5972b0b95ad68d9e415df4ea7b585dc3e87d96b868c60dec00708bfab046a8",319594967],
-
-    ["com.facebook.soloader:nativeloader:0.13.0","b1c40a20218cb70dcd7147b16fff39c5252057a512d3abea8083c2fcd4d7c595",-982520715],
-
-    ["com.facebook.soloader:soloader:0.13.0@aar","88d2c960f21fbba6751274bd6e3af5360ddc544d4138cd9afe18a6cc690919ef",1286905202,{"requests":[{}]}],
-
     ["com.google.android:annotations:4.1.1.4","ba734e1e84c09d615af6a09d33034b4f0442f8772dec120efb376d86a565ae15",-2086315184],
 
     ["com.google.api.grpc:proto-google-common-protos:2.64.1","beb8107f340dc0bb04bf40d1a61631a21e450c58aad93c160959f0292136d99f",-1996853528],
@@ -1506,10 +1500,6 @@
       "org.jetbrains.kotlinx:kotlinx-coroutines-android",
       "org.jspecify:jspecify"
     ],
-    "com.facebook.soloader:soloader:aar": [
-      "com.facebook.soloader:annotation",
-      "com.facebook.soloader:nativeloader"
-    ],
     "com.google.api.grpc:proto-google-common-protos": [
       "com.google.protobuf:protobuf-java"
     ],
@@ -1785,9 +1775,6 @@
   },
   "repositories": {
     "https://repo1.maven.org/maven2/": [
-      "com.facebook.soloader:annotation",
-      "com.facebook.soloader:nativeloader",
-      "com.facebook.soloader:soloader:aar",
       "com.google.android:annotations",
       "com.google.api.grpc:proto-google-common-protos",
       "com.google.auto.service:auto-service-annotations",

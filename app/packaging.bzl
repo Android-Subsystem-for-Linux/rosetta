@@ -175,22 +175,21 @@ FEATURE_SPLITS = [
         "title_resource": "@string/feature_inference_qnn_title",
         "include_in_monolithic": False,
         "feature_deps": ["//runtime/inference/kotlin/qnn"],
-        "native_libs": {},
-        "forbidden_entries": [
-            "lib/arm64-v8a/libonnxruntime_providers_qnn.so",
-            "lib/arm64-v8a/libQnnHtpPrepare.so",
-            "lib/arm64-v8a/libQnnHtp.so",
-            "lib/arm64-v8a/libQnnHtpV68Stub.so",
-            "lib/arm64-v8a/libQnnHtpV69Stub.so",
-            "lib/arm64-v8a/libQnnHtpV73Stub.so",
-            "lib/arm64-v8a/libQnnHtpV75Stub.so",
-            "lib/arm64-v8a/libQnnHtpV79Stub.so",
-            "lib/arm64-v8a/libQnnHtpV81Stub.so",
-            "lib/arm64-v8a/libQnnHtpV85Stub.so",
-            "lib/arm64-v8a/libQnnSystem.so",
-        ],
+        "native_libs": {
+            "//bindings/qnn:libonnxruntime_providers_qnn_so": "arm64-v8a/libonnxruntime_providers_qnn.so",
+            "//bindings/qnn:libqnn_htp_prepare_so": "arm64-v8a/libQnnHtpPrepare.so",
+            "//bindings/qnn:libqnn_htp_so": "arm64-v8a/libQnnHtp.so",
+            "//bindings/qnn:libqnn_htp_v68_stub_so": "arm64-v8a/libQnnHtpV68Stub.so",
+            "//bindings/qnn:libqnn_htp_v69_stub_so": "arm64-v8a/libQnnHtpV69Stub.so",
+            "//bindings/qnn:libqnn_htp_v73_stub_so": "arm64-v8a/libQnnHtpV73Stub.so",
+            "//bindings/qnn:libqnn_htp_v75_stub_so": "arm64-v8a/libQnnHtpV75Stub.so",
+            "//bindings/qnn:libqnn_htp_v79_stub_so": "arm64-v8a/libQnnHtpV79Stub.so",
+            "//bindings/qnn:libqnn_htp_v81_stub_so": "arm64-v8a/libQnnHtpV81Stub.so",
+            "//bindings/qnn:libqnn_htp_v85_stub_so": "arm64-v8a/libQnnHtpV85Stub.so",
+            "//bindings/qnn:libqnn_system_so": "arm64-v8a/libQnnSystem.so",
+        },
         "stored_asset_files": {
-            "//bindings/qnn:qnn_tar_zst": "inference/qnn/qnn.tar.zst",
+            "//bindings/qnn:skel_tar_zst": "inference/qnn/skel.tar.zst",
         },
         "compressed_asset_files": {
             "//bindings/qnn:qnn_license_pdf": "licenses/inference/qnn/LICENSE.pdf",
@@ -200,7 +199,7 @@ FEATURE_SPLITS = [
         "required_entries": [
             "assets/asl-services/inference_qnn/com.github.asl.foundation.io.ZstdBundle",
             "assets/asl-services/inference_qnn/com.github.asl.sys.inference.backend.InferenceBackendProvider",
-            "assets/inference/qnn/qnn.tar.zst",
+            "assets/inference/qnn/skel.tar.zst",
             "assets/licenses/inference/qnn/LICENSE.pdf",
             "assets/licenses/inference/qnn/NOTICE.txt",
         ],
@@ -289,12 +288,8 @@ def _build_split_aggregates():
                 forbidden_monolithic_entries.append("assets/" + path.lstrip("/"))
             for path in split["compressed_asset_files"].values():
                 forbidden_monolithic_entries.append("assets/" + path.lstrip("/"))
-            for entry in split.get("forbidden_entries", []):
-                forbidden_monolithic_entries.append(entry)
         for path in split["native_libs"].values():
             forbidden_base_entries.append("lib/" + path)
-        for entry in split.get("forbidden_entries", []):
-            forbidden_base_entries.append(entry)
         for path in split["stored_asset_files"].values():
             forbidden_base_entries.append("assets/" + path.lstrip("/"))
         for entry in split["required_entries"]:

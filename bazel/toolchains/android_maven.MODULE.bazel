@@ -60,7 +60,6 @@ maven.install(
         "androidx.test:runner:1.7.0",
         "androidx.webkit:webkit:1.18.0",
         "androidx.window:window:1.5.1",
-        "com.facebook.soloader:soloader:0.13.0",
         "com.google.auto.service:auto-service-annotations:1.1.1",
         "com.google.dagger:hilt-android:2.61",
         "com.google.devtools.ksp:symbol-processing-api:2.3.16",

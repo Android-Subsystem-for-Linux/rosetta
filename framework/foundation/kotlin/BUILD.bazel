@@ -30,7 +30,6 @@ kt_android_module(
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
-        "@android_maven//:com_facebook_soloader_soloader",
         "@android_maven//:net_java_dev_jna_jna",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
@@ -45,7 +44,6 @@ kt_jvm_library(
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:androidx_test_ext_junit",
-        "@android_maven//:com_facebook_soloader_soloader",
         "@android_maven//:junit_junit",
     ],
 )

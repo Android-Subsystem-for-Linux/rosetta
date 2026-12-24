@@ -21,7 +21,6 @@ object ZstdTarExtractor {
     /**
      * Extracts matching regular files from `[startOffset .. startOffset + length)` of [source] into
      * [destDir]. When [allowedNames] is empty, all regular files in the archive are extracted.
-     * Setting [readOnly] applies mode `0400` via `fchmod` before syncing and persisting each file.
      */
     @Throws(IOException::class)
     fun extract(
@@ -31,7 +30,6 @@ object ZstdTarExtractor {
         destDir: File,
         allowedNames: Set<String> = emptySet(),
         maxWindowLog: Int = DEFAULT_MAX_WINDOW_LOG,
-        readOnly: Boolean = false,
     ): List<String> {
         require(startOffset >= 0L) { "Negative startOffset: $startOffset" }
         require(length >= 0L) { "Negative length: $length" }
@@ -44,7 +42,6 @@ object ZstdTarExtractor {
                 destDir = destDir.absolutePath,
                 allowedNames = allowedNames.sorted(),
                 maxWindowLog = maxWindowLog.toUInt(),
-                readOnly = readOnly,
             )
         } catch (error: ZstdTarException.InvalidArgument) {
             throw IllegalArgumentException("extract($destDir): ${error.detail}", error)
@@ -63,7 +60,6 @@ object ZstdTarExtractor {
         destDir: File,
         allowedNames: Set<String> = emptySet(),
         maxWindowLog: Int = DEFAULT_MAX_WINDOW_LOG,
-        readOnly: Boolean = false,
     ): List<String> = assets.openFd(assetPath).use { afd ->
         if (afd.length < 0L) {
             throw IOException("Asset $assetPath has unknown length")
@@ -75,7 +71,6 @@ object ZstdTarExtractor {
             destDir = destDir,
             allowedNames = allowedNames,
             maxWindowLog = maxWindowLog,
-            readOnly = readOnly,
         )
     }
 }

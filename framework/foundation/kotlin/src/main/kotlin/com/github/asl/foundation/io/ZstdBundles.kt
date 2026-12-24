@@ -8,9 +8,7 @@ import com.github.asl.foundation.split.SplitServiceCache
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
-import java.nio.file.Files
 import java.nio.file.StandardOpenOption
-import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -20,22 +18,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
- * Discovers installed [ZstdBundle] SPIs across base and Split APKs, extracts them atomically as
- * read-only (`0400`) under `<noBackupFilesDir>/zstd-bundles/<id>/<version>/`, prunes superseded
- * versions and uninstalled orphan bundles, and provides read-only directory lookup.
- *
- * Intentionally has zero dependency on `SoLoader`; native library loading lives in
- * [NativeLibraryLoader].
+ * Discovers installed [ZstdBundle] SPIs across base and Split APKs, extracts them atomically under
+ * `<noBackupFilesDir>/zstd-bundles/<id>/<version>/`, prunes superseded versions and uninstalled
+ * orphan bundles, and provides read-only directory lookup.
  */
 object ZstdBundles {
     private const val TAG = "ZstdBundles"
     private const val ROOT_DIR_NAME = "zstd-bundles"
     private const val READY_MARKER = ".ready"
-    private val WRITE_PERMISSIONS = setOf(
-        PosixFilePermission.OWNER_WRITE,
-        PosixFilePermission.GROUP_WRITE,
-        PosixFilePermission.OTHERS_WRITE,
-    )
 
     private val discovered by lazy {
         SplitServiceCache.discover(ZstdBundle::class.java) { it }
@@ -59,7 +49,6 @@ object ZstdBundles {
                 destDir = destDir,
                 allowedNames = emptySet(),
                 maxWindowLog = bundle.maxWindowLog,
-                readOnly = true,
             )
             if (extracted.isEmpty()) {
                 throw IOException("Bundle archive ${bundle.assetPath} contained no files")
@@ -73,14 +62,6 @@ object ZstdBundles {
             ?: discovered.get(checkLive = true).firstOrNull { it.id == bundleId }
             ?: return null
         return readyDir(defaultRootDir(), bundle)
-    }
-
-    /** Returns all verified extracted directories whose [ZstdBundle.containsNativeLibs] is true. */
-    fun readyNativeDirs(): List<File> {
-        val rootDir = defaultRootDir()
-        return discovered.get()
-            .filter { it.containsNativeLibs }
-            .mapNotNull { bundle -> readyDir(rootDir, bundle) }
     }
 
     internal suspend fun extractAll(
@@ -158,12 +139,10 @@ object ZstdBundles {
                     ensureDirectory(versionDir)
 
                     extractToDir(bundle, versionDir)
-                    val broken = bundle.requiredFiles.filterNot {
-                        isIntactReadOnlyFile(versionDir, it)
-                    }
-                    if (broken.isNotEmpty()) {
+                    val missing = bundle.requiredFiles.filterNot { isIntactFile(versionDir, it) }
+                    if (missing.isNotEmpty()) {
                         throw IOException(
-                            "Incomplete or writable bundle files in $versionDir: $broken",
+                            "Incomplete bundle files in $versionDir: $missing",
                         )
                     }
                     writeReadyMarker(versionDir, bundle.version)
@@ -190,15 +169,11 @@ object ZstdBundles {
 
     private fun isReadyAndIntact(versionDir: File, bundle: ZstdBundle): Boolean =
         readReadyMarker(versionDir) == bundle.version &&
-            bundle.requiredFiles.all { isIntactReadOnlyFile(versionDir, it) }
+            bundle.requiredFiles.all { isIntactFile(versionDir, it) }
 
-    private fun isIntactReadOnlyFile(dir: File, name: String): Boolean {
+    private fun isIntactFile(dir: File, name: String): Boolean {
         val target = File(dir, name)
-        if (!target.isFile || target.length() <= 0L) return false
-        return runCatching {
-            val perms = Files.getPosixFilePermissions(target.toPath())
-            PosixFilePermission.OWNER_READ in perms && perms.none { it in WRITE_PERMISSIONS }
-        }.getOrDefault(false)
+        return target.isFile && target.length() > 0L
     }
 
     private fun readReadyMarker(dir: File): String? {

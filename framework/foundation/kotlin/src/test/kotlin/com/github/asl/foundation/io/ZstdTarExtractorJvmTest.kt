@@ -7,7 +7,6 @@ import com.sun.jna.Native
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermission
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,7 +74,7 @@ class ZstdTarExtractorJvmTest {
             assertArrayEquals(alphaExpected, allDir.resolve("alpha.bin").readBytes())
             assertArrayEquals(betaExpected, allDir.resolve("beta.bin").readBytes())
 
-            // Filtered + read-only extraction discards alpha.bin in-stream and writes 0400 beta.bin.
+            // Filtered extraction discards alpha.bin in-stream and writes only beta.bin.
             val filteredDir = tempDir.resolve("filtered").toFile()
             RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
                 val names = ZstdTarExtractor.extract(
@@ -84,16 +83,12 @@ class ZstdTarExtractorJvmTest {
                     length = archiveBytes.size.toLong(),
                     destDir = filteredDir,
                     allowedNames = setOf("beta.bin"),
-                    readOnly = true,
                 )
                 assertEquals(listOf("beta.bin"), names)
             }
             assertFalse(filteredDir.resolve("alpha.bin").exists())
             val betaOut = filteredDir.resolve("beta.bin")
-            assertEquals(
-                setOf(PosixFilePermission.OWNER_READ),
-                Files.getPosixFilePermissions(betaOut.toPath()),
-            )
+            assertTrue(betaOut.exists())
             assertArrayEquals(betaExpected, betaOut.readBytes())
 
             // Truncated slice fails cleanly without leaving temporary files behind.

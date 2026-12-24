@@ -9,7 +9,6 @@ use std::{
 };
 
 use asl_zstd::StreamReader;
-use rustix::fs::{Mode, fchmod};
 use tar::Archive;
 use tempfile::NamedTempFile;
 use thiserror::Error;
@@ -42,7 +41,6 @@ pub fn extract_zstd_tar_from_fd(
     dest_dir: String,
     allowed_names: Vec<String>,
     max_window_log: u32,
-    read_only: bool,
 ) -> Result<Vec<String>, ZstdTarError> {
     let end_offset = validate_args(source_fd, start_offset, length, &dest_dir, max_window_log)?;
     let dup_fd =
@@ -94,7 +92,7 @@ pub fn extract_zstd_tar_from_fd(
                 continue;
             }
 
-            extract_entry_atomically(&mut entry, &dest_path, &name, read_only)?;
+            extract_entry_atomically(&mut entry, &dest_path, &name)?;
             extracted.push(name);
         }
     }
@@ -113,15 +111,10 @@ fn extract_entry_atomically<R: io::Read>(
     entry: &mut R,
     dest_path: &Path,
     name: &str,
-    read_only: bool,
 ) -> Result<(), ZstdTarError> {
     let mut tmp = NamedTempFile::new_in(dest_path)
         .map_err(|err| map_fs_err(&format!("create temp file in {}", dest_path.display()), err))?;
     io::copy(entry, &mut tmp).map_err(|err| map_stream_err(&format!("extract {name}"), err))?;
-    if read_only {
-        fchmod(tmp.as_file(), Mode::RUSR)
-            .map_err(|err| map_fs_err(&format!("fchmod 0400 {name}"), io::Error::from(err)))?;
-    }
     tmp.as_file()
         .sync_all()
         .map_err(|err| map_fs_err(&format!("sync {name}"), err))?;
@@ -225,7 +218,6 @@ fn map_fs_err(op: &str, err: io::Error) -> ZstdTarError {
 mod tests {
     use std::io::Write;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
 
     use asl_zstd::FrameCompressor;
     use tar::{Builder, EntryType, Header};
@@ -286,7 +278,6 @@ mod tests {
             dest.path().to_string_lossy().into_owned(),
             vec!["b.so".to_owned()],
             20,
-            false,
         )
         .unwrap();
         assert_eq!(only_b, vec!["b.so"]);
@@ -301,62 +292,9 @@ mod tests {
             dest_all.path().to_string_lossy().into_owned(),
             vec![],
             20,
-            false,
         )
         .unwrap();
         assert_eq!(all, vec!["a.so", "b.so"]);
-    }
-
-    #[test]
-    fn read_only_extraction_sets_0400_and_allows_atomic_reextract_and_cleanup() {
-        let compressed_v1 =
-            compress_tar(&build_tar_bytes(&[("liba.so", EntryType::Regular, b"v1")]));
-        let src_v1 = write_memfd_file(&compressed_v1);
-        let dest = TempDir::new().unwrap();
-
-        let extracted = extract_zstd_tar_from_fd(
-            src_v1.as_file().as_raw_fd(),
-            0,
-            compressed_v1.len() as u64,
-            dest.path().to_string_lossy().into_owned(),
-            vec![],
-            20,
-            true,
-        )
-        .unwrap();
-        assert_eq!(extracted, vec!["liba.so"]);
-        let lib_path = dest.path().join("liba.so");
-        assert_eq!(
-            fs::metadata(&lib_path).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-        assert_eq!(fs::read(&lib_path).unwrap(), b"v1");
-
-        // Re-extracting over an existing 0o400 file succeeds via atomic rename in the writable dir.
-        let compressed_v2 = compress_tar(&build_tar_bytes(&[(
-            "liba.so",
-            EntryType::Regular,
-            b"v2-updated",
-        )]));
-        let src_v2 = write_memfd_file(&compressed_v2);
-        extract_zstd_tar_from_fd(
-            src_v2.as_file().as_raw_fd(),
-            0,
-            compressed_v2.len() as u64,
-            dest.path().to_string_lossy().into_owned(),
-            vec![],
-            20,
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            fs::metadata(&lib_path).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-        assert_eq!(fs::read(&lib_path).unwrap(), b"v2-updated");
-
-        fs::remove_dir_all(dest.path()).unwrap();
-        assert!(!dest.path().exists());
     }
 
     #[test]
@@ -387,7 +325,6 @@ mod tests {
                 dest.path().to_string_lossy().into_owned(),
                 vec![],
                 20,
-                false,
             )
             .expect_err(&format!("case {label} must fail"));
             assert!(
@@ -407,7 +344,6 @@ mod tests {
                 dest.path().to_string_lossy().into_owned(),
                 vec![],
                 20,
-                false,
             ),
             Err(ZstdTarError::Corrupt { .. })
         ));
@@ -426,7 +362,6 @@ mod tests {
                 dest2.path().to_string_lossy().into_owned(),
                 vec![],
                 20,
-                false,
             ),
             Err(ZstdTarError::Corrupt { .. })
         ));

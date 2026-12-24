@@ -99,7 +99,7 @@ flowchart TB
     A --> P["preferences（隔离预热）"]
     A --> CFG["arcane_config"]
     A --> ENG["boss_engine"]
-    A --> ZB["zstd_bundles<br/>（SPI 并发原子 0o400 解压）"]
+    A --> ZB["zstd_bundles<br/>（SPI 并发原子解压）"]
     ENG --> LP["loopback_default_ip（隔离）"]
     ENG & CFG --> CONT["arcane_container"]
     A --> W["dashboard_browser<br/>（Main 预热 WebView + CookieManager）"]

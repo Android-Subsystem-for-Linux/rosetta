@@ -1,17 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- 容器级多网络绑定查询及按需拉起指定物理/VPN 网络（普通安装期权限，无运行时弹窗）。 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-
-    <!-- soloader 0.13.0 AAR 默认声明 com.facebook.soloader.enabled=false，此处显式启用供 NativeLibraryLoader 使用。 -->
-    <application>
-        <meta-data
-            android:name="com.facebook.soloader.enabled"
-            android:value="true"
-            tools:replace="android:value" />
-    </application>
 
 </manifest>

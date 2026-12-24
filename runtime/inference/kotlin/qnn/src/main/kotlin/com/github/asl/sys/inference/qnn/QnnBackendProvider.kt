@@ -1,26 +1,21 @@
-// Licensed under GNU AGPL-3.0 with the Hardware Acceleration Runtime Linking Exception;
-// see LICENSE and LICENSE-EXCEPTION in the repository root.
-
 package com.github.asl.sys.inference.qnn
 
 import android.content.Context
 import android.system.Os
 import android.util.Log
-import com.github.asl.foundation.io.NativeLibraryLoader
 import com.github.asl.foundation.io.ZstdBundles
 import com.github.asl.foundation.os.DeviceSocInfo
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
 import com.github.asl.sys.inference.backend.PreparedBackend
 import com.github.asl.sys.inference.backend.VendorBackendSupport
 import com.google.auto.service.AutoService
-import java.io.File
 
 /**
  * Qualcomm QNN HTP inference backend SPI implementation shipped inside optional
- * `split_inference_qnn` (excluded from the monolithic APK; see `LICENSE-EXCEPTION`).
+ * `split_inference_qnn` (excluded from the monolithic APK).
  *
- * Consumes the pre-extracted [QnnZstdBundle] directory prepared at startup, sets
- * `ADSP_LIBRARY_PATH`, loads the core QNN libraries through [NativeLibraryLoader], and delegates
+ * Loads host ARM64 QNN libraries directly from `split_inference_qnn`'s `lib/arm64-v8a/`, consumes
+ * the pre-extracted [QnnZstdBundle] Hexagon Skel directory for `ADSP_LIBRARY_PATH`, and delegates
  * HTP hardware probing and Stub/Skel selection directly to `libQnnHtp.so` via FastRPC.
  */
 @AutoService(InferenceBackendProvider::class)
@@ -33,27 +28,40 @@ class QnnBackendProvider : InferenceBackendProvider {
             return null
         }
 
-        val bundleDir = ZstdBundles.readyDir(QnnZstdBundle.ID) ?: run {
-            Log.w(TAG, "QNN ZstdBundle '${QnnZstdBundle.ID}' is not ready on disk")
+        val providerPath = VendorBackendSupport.findNativeLibrary(
+            QnnBackendProvider::class.java,
+            ORT_QNN_PROVIDER_LIB,
+        )
+        val htpPath = VendorBackendSupport.findNativeLibrary(
+            QnnBackendProvider::class.java,
+            QNN_HTP_LIB,
+        )
+        if (providerPath == null || htpPath == null) {
+            Log.w(TAG, "QNN native libraries missing in split classloader")
             return null
         }
 
-        val bundlePath = bundleDir.absolutePath
+        val skelDir = ZstdBundles.readyDir(QnnZstdBundle.ID) ?: run {
+            Log.w(TAG, "QNN Skel ZstdBundle '${QnnZstdBundle.ID}' is not ready on disk")
+            return null
+        }
+
+        val skelPath = skelDir.absolutePath
         Os.setenv(
             ADSP_LIBRARY_PATH_ENV,
-            buildAdspLibraryPath(bundlePath, Os.getenv(ADSP_LIBRARY_PATH_ENV)),
+            buildAdspLibraryPath(skelPath, Os.getenv(ADSP_LIBRARY_PATH_ENV)),
             true,
         )
 
-        try {
-            NativeLibraryLoader.load("QnnSystem", "QnnHtpPrepare", "QnnHtp")
-        } catch (err: UnsatisfiedLinkError) {
-            Log.w(TAG, "Failed to load QNN core libraries from $bundlePath", err)
+        if (!VendorBackendSupport.preloadLibraries(
+                anchorClass = QnnBackendProvider::class.java,
+                libBaseNames = PRELOAD_LIBS,
+                tag = TAG,
+            )
+        ) {
             return null
         }
 
-        val providerPath = File(bundleDir, QnnZstdBundle.ORT_QNN_PROVIDER_FILE).absolutePath
-        val htpPath = File(bundleDir, QnnZstdBundle.QNN_HTP_FILE).absolutePath
         val socModel = DeviceSocInfo.socModel()
         val cacheDir = VendorBackendSupport.epContextCacheDir(
             context = context,
@@ -64,7 +72,7 @@ class QnnBackendProvider : InferenceBackendProvider {
         if (Log.isLoggable(TAG, Log.INFO)) {
             Log.i(
                 TAG,
-                "Prepared QNN HTP backend (soc=$socModel, bundleDir=$bundlePath, " +
+                "Prepared QNN HTP backend (soc=$socModel, skelDir=$skelPath, " +
                     "epContextCache=${cacheDir.absolutePath})",
             )
         }
@@ -87,7 +95,10 @@ class QnnBackendProvider : InferenceBackendProvider {
         const val TAG = QnnZstdBundle.TAG
         const val BACKEND_PRIORITY = 100
         const val ORT_EP_NAME = "QNNExecutionProvider"
+        const val ORT_QNN_PROVIDER_LIB = "onnxruntime_providers_qnn"
+        const val QNN_HTP_LIB = "QnnHtp"
         const val ADSP_LIBRARY_PATH_ENV = "ADSP_LIBRARY_PATH"
+        val PRELOAD_LIBS = listOf("QnnSystem", "QnnHtpPrepare", "QnnHtp")
         private val DEFAULT_VENDOR_ADSP_DIRS = listOf(
             "/vendor/lib/rfsa/adsp",
             "/vendor/dsp/cdsp",

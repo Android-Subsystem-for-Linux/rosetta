@@ -6,8 +6,7 @@ package com.github.asl.foundation.io
  * `<noBackupFilesDir>/zstd-bundles/<id>/<version>/`.
  *
  * Register implementations with `@AutoService(ZstdBundle::class)`; discovery spans base and
- * Split APKs via [com.github.asl.foundation.split.ApkServiceLoader]. Extraction is completely
- * decoupled from native library loading ([NativeLibraryLoader]).
+ * Split APKs via [com.github.asl.foundation.split.ApkServiceLoader].
  */
 interface ZstdBundle {
     /** Stable identifier used as the bundle directory name under `no_backup/zstd-bundles/`. */
@@ -21,9 +20,6 @@ interface ZstdBundle {
 
     /** Member filenames required to treat the extracted bundle directory as intact. */
     val requiredFiles: Collection<String>
-
-    /** Whether extracted members should be added to [NativeLibraryLoader]'s `SoLoader` search path. */
-    val containsNativeLibs: Boolean get() = true
 
     /** Maximum Zstd sliding window log permitted when streaming this archive. */
     val maxWindowLog: Int get() = ZstdTarExtractor.DEFAULT_MAX_WINDOW_LOG
