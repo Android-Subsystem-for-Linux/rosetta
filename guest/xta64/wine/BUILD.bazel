@@ -1,7 +1,8 @@
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library", "rust_test")
-load("//bazel/rules:pe.bzl", "pe_dll", "pe_import_lib")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+load("//bazel/rules:pe.bzl", "pe_c_exe", "pe_dll", "pe_import_lib")
 load("//bazel/rules:pe_audit.bzl", "pe_audit")
+load("//bazel/rules:platform_transition.bzl", "platform_binary")
 load("//bazel/rules:transitions.bzl", "windows_arm64_pe_artifact", "windows_arm64ec_pe_artifact")
 
 package(default_visibility = ["//visibility:public"])
@@ -201,4 +202,61 @@ windows_arm64_pe_artifact(
     name = "asl.xtajit.dll",
     src = ":asl_xtajit_audited",
     out = "asl.xtajit.dll",
+)
+
+# --- 轻量级 Linux A64 真机探针（直连 xta64_wine 与 /dev/xta64，无山寨 PE 加载器） ---
+rust_binary(
+    name = "wine_probe_raw",
+    srcs = ["tests/xta64_wine_probe.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    deps = [
+        ":xta64_wine",
+        "//contracts/abi/rust/shim:asl_abi_shim",
+    ],
+)
+
+platform_binary(
+    name = "wine_probe",
+    src = ":wine_probe_raw",
+    compilation_mode = "opt",
+    platform = "//bazel/platforms:linux_arm64_musl",
+)
+
+# --- 原生 ARM64 Wine 10/11 容器端到端冒烟 PE（x64 与 x86） ---
+pe_import_lib(
+    name = "kernel32_x64_lib",
+    out = "kernel32_x64.lib",
+    def_file = "tests/kernel32_x64.def",
+    machine = "i386:x86-64",
+)
+
+pe_c_exe(
+    name = "smoke_x64",
+    src = "tests/smoke_win.c",
+    out = "smoke_x64.exe",
+    import_libs = [":kernel32_x64_lib"],
+    machine = "X64",
+    target_triple = "x86_64-pc-windows-msvc",
+)
+
+pe_import_lib(
+    name = "kernel32_x86_lib",
+    out = "kernel32_x86.lib",
+    def_file = "tests/kernel32_x86.def",
+    kill_at = True,
+    machine = "i386",
+)
+
+pe_c_exe(
+    name = "smoke_x86",
+    src = "tests/smoke_win.c",
+    out = "smoke_x86.exe",
+    import_libs = [":kernel32_x86_lib"],
+    machine = "X86",
+    target_triple = "i386-pc-windows-msvc",
 )

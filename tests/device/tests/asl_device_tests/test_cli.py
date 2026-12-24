@@ -33,6 +33,7 @@ _EXPECTED_COMMANDS = {
     "syscall",
     "upstream",
     "upstream-compare",
+    "wine-probe",
     "x64-inputs",
 }
 

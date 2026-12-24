@@ -1,0 +1,18 @@
+LIBRARY kernel32.dll
+EXPORTS
+AddVectoredExceptionHandler
+CloseHandle
+CreateThread
+ExitProcess
+FlushInstructionCache
+GetCurrentProcess
+GetStdHandle
+GetThreadContext
+RemoveVectoredExceptionHandler
+ResumeThread
+SuspendThread
+VirtualAlloc
+VirtualFree
+VirtualProtect
+WaitForSingleObject
+WriteFile

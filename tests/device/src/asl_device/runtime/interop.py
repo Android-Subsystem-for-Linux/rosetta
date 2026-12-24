@@ -74,3 +74,10 @@ def run_floating(ctx: DeviceContext) -> None:
     for name in ("ld-linux-aarch64.so.1", "libc.so.6", "libgcc_s.so.1"):
         copy_file(os.path.join(libraries, name), os.path.join(rootfs, "lib", name), 0o755)
     hosted_once(ctx, rootfs, "/xta64_floating_test")
+
+
+def run_wine_probe(ctx: DeviceContext) -> None:
+    probe = bazel_build_single(ctx, "", "//guest/xta64/wine:wine_probe")
+    rootfs = os.path.join(ctx.report, "guest", "rootfs")
+    copy_file(probe, os.path.join(rootfs, "wine_probe"), 0o755)
+    hosted_once(ctx, rootfs, "/wine_probe")

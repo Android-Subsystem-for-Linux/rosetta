@@ -1,4 +1,4 @@
-"""Starlark rules for cross-building freestanding Windows PE import libraries and DLLs using NDK LLVM."""
+"""Starlark rules for cross-building freestanding Windows PE import libraries, DLLs, and EXEs using NDK LLVM."""
 
 def _pe_import_lib_impl(ctx):
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
@@ -6,6 +6,8 @@ def _pe_import_lib_impl(ctx):
 
     args = ctx.actions.args()
     args.add("-m", ctx.attr.machine)
+    if ctx.attr.kill_at:
+        args.add("-k")
     args.add("-d", ctx.file.def_file)
     args.add("-l", out)
 
@@ -30,7 +32,8 @@ pe_import_lib = rule(
     implementation = _pe_import_lib_impl,
     attrs = {
         "def_file": attr.label(mandatory = True, allow_single_file = [".def"]),
-        "machine": attr.string(mandatory = True, values = ["arm64", "arm64ec"]),
+        "kill_at": attr.bool(default = False),
+        "machine": attr.string(mandatory = True, values = ["arm64", "arm64ec", "i386", "i386:x86-64"]),
         "out": attr.string(default = ""),
     },
     toolchains = ["//bazel/toolchains/ndk:tools_toolchain_type"],
@@ -84,6 +87,74 @@ pe_dll = rule(
         "extra_objs": attr.label_list(allow_files = [".o", ".obj"]),
         "linkflags": attr.string_list(),
         "out": attr.string(default = ""),
+    },
+    toolchains = ["//bazel/toolchains/ndk:tools_toolchain_type"],
+)
+
+def _pe_c_exe_impl(ctx):
+    ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
+    obj = ctx.actions.declare_file(ctx.label.name + ".obj")
+    out = ctx.actions.declare_file(ctx.attr.out or (ctx.label.name + ".exe"))
+
+    cc_args = ctx.actions.args()
+    cc_args.add_all([
+        "--target=" + ctx.attr.target_triple,
+        "-ffreestanding",
+        "-fno-stack-protector",
+        "-fno-builtin",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ])
+    cc_args.add("-c", ctx.file.src)
+    cc_args.add("-o", obj)
+
+    ctx.actions.run(
+        executable = ndk.clang,
+        arguments = [cc_args],
+        inputs = depset(
+            direct = [ndk.clang, ctx.file.src],
+            transitive = [ndk.llvm_runtime_libs, ndk.clang_builtin_headers],
+        ),
+        outputs = [obj],
+        mnemonic = "PeCCompile",
+        progress_message = "Compiling PE C %s (%s)" % (ctx.file.src.basename, ctx.attr.target_triple),
+    )
+
+    import_libs = ctx.files.import_libs
+    ld_args = ctx.actions.args()
+    ld_args.add("/MACHINE:" + ctx.attr.machine)
+    ld_args.add("/SUBSYSTEM:CONSOLE")
+    ld_args.add("/NODEFAULTLIB")
+    ld_args.add("/ENTRY:" + ctx.attr.entry)
+    ld_args.add("/Brepro")
+    ld_args.add("/OUT:" + out.path)
+    ld_args.add(obj)
+    ld_args.add_all(import_libs)
+
+    ctx.actions.run(
+        executable = ndk.lld_link,
+        arguments = [ld_args],
+        inputs = depset(
+            direct = [ndk.lld_link, ndk.lld, obj] + import_libs,
+            transitive = [ndk.llvm_runtime_libs],
+        ),
+        outputs = [out],
+        mnemonic = "PeExeLink",
+        progress_message = "Linking PE EXE %s (%s)" % (out.basename, ctx.attr.machine),
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+pe_c_exe = rule(
+    implementation = _pe_c_exe_impl,
+    attrs = {
+        "entry": attr.string(default = "mainCRTStartup"),
+        "import_libs": attr.label_list(allow_files = [".lib"]),
+        "machine": attr.string(mandatory = True, values = ["X64", "X86"]),
+        "out": attr.string(default = ""),
+        "src": attr.label(mandatory = True, allow_single_file = [".c"]),
+        "target_triple": attr.string(mandatory = True),
     },
     toolchains = ["//bazel/toolchains/ndk:tools_toolchain_type"],
 )

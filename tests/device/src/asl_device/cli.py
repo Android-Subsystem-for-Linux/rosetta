@@ -27,7 +27,7 @@ from .runtime.audio import run_audio_oboe
 from .runtime.gotest import run_go_tests, run_runsc_tests
 from .runtime.hosted import run_hosted
 from .runtime.inference import run_inference
-from .runtime.interop import run_execution, run_floating, run_queue, run_syscall
+from .runtime.interop import run_execution, run_floating, run_queue, run_syscall, run_wine_probe
 from .runtime.shim import run_shim
 from .upstream.compare import run_upstream_compare
 from .upstream.ntsync import run_ntsync
@@ -236,6 +236,11 @@ def _register_runtime_commands() -> None:
         run_execution,
     )
     _register("floating", "Run the xta64 x87/MMX conversion probe.", run_floating)
+    _register(
+        "wine-probe",
+        "Run the /dev/xta64 Wine ARM64EC/WoW64 fast-path probe through a static A64 guest.",
+        run_wine_probe,
+    )
     _register(
         "inference",
         "Run KServe v2 / Triton inference E2E tests (raw, /dev/shm, isolation, lifecycle).",
