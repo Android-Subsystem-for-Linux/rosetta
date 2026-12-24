@@ -10,7 +10,7 @@ fn memory() -> Operand {
         base: Value::Register(Register::Gpr(3)),
         index: None,
         displacement: 0,
-        address32: false,
+        address_width: AddressWidth::Bits64,
         segment: None,
     })
 }

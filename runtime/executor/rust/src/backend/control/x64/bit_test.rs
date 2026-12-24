@@ -142,9 +142,9 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; mov x24, X(bit_offset));
         }
         let base = self.read(address.base, 16)?;
-        // 32 位地址覆盖（address32）须在加上有符号位偏移后再截断，且段基址（FS/GS）按 64 位叠加。
+        // 16/32 位地址覆盖须在加上有符号位偏移后再截断；X86 段基址按 32 位回绕，X64 按 64 位叠加。
         let raw = Address {
-            address32: false,
+            address_width: AddressWidth::Bits64,
             segment: None,
             ..address
         };
@@ -165,12 +165,18 @@ impl Compiler {
                 add x16, x16, x17
             );
         }
-        if address.address32 {
-            dynasm!(self.code; .arch aarch64; mov w16, w16);
+        match address.address_width {
+            AddressWidth::Bits16 => dynasm!(self.code; .arch aarch64; and w16, w16, 0xffff),
+            AddressWidth::Bits32 => dynasm!(self.code; .arch aarch64; mov w16, w16),
+            AddressWidth::Bits64 => {}
         }
         if let Some(slot) = address.segment {
             let tls = self.read_tls(slot, 17);
-            dynasm!(self.code; .arch aarch64; add x16, x16, X(tls));
+            if self.isa == Isa::X86 {
+                dynasm!(self.code; .arch aarch64; add w16, W(tls), w16);
+            } else {
+                dynasm!(self.code; .arch aarch64; add x16, x16, X(tls));
+            }
         }
         dynasm!(self.code; .arch aarch64;
             and x24, x24, u64::from(bits - 1);

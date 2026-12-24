@@ -20,11 +20,33 @@ pub enum X87Operation {
         absolute: bool,
     },
     Compare {
-        other: u8,
+        other: X87Source,
         ordered: bool,
         result: X87CompareResult,
         pop: u8,
     },
+    Examine,
+    ConditionalMove {
+        condition: u8,
+        source: u8,
+    },
+    ClearExceptions,
+    Free {
+        index: u8,
+        pop: bool,
+    },
+    StepTop {
+        increment: bool,
+    },
+    SaveState {
+        address: Address,
+        size16: bool,
+    },
+    RestoreState {
+        address: Address,
+        size16: bool,
+    },
+    Transcendental(X87Transcendental),
     Binary {
         kind: X87Binary,
         destination: u8,
@@ -37,6 +59,22 @@ pub enum X87Operation {
         other: u8,
     },
     Wait,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum X87Transcendental {
+    Sin,
+    Cos,
+    SinCos,
+    PartialTan,
+    PartialAtan,
+    TwoXMinusOne,
+    YL2X,
+    YL2XP1,
+    Scale,
+    PartialRemainder,
+    PartialRemainderIeee,
+    Extract,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

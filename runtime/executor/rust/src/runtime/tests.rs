@@ -97,6 +97,7 @@ mod x64_string_compare;
 mod x64_string_segments;
 mod x64_tsc;
 mod x64_unary;
+mod x64_x86;
 mod x64_xsave;
 mod x64_ymm;
 mod x87_arithmetic;

@@ -48,6 +48,7 @@ impl State {
             grants_exec,
         )?;
         if !matches!(result, Err(MappingError::Unusable { .. })) {
+            self.set_execution_isa(space.execution_config().map_or(0, |config| config.isa));
             // 编辑按区间簿重设了宿主权限；仍可写可执行的监视页重新去写。
             space.rewatch_code(range)?;
         } else {

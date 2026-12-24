@@ -48,7 +48,7 @@ fn register_and_memory_forms_decode_all_widths() {
                                 base: Value::Register(Register::Gpr(1)),
                                 index: None,
                                 displacement: 0,
-                                address32: false,
+                                address_width: AddressWidth::Bits64,
                                 segment: None,
                             })
                         } else {

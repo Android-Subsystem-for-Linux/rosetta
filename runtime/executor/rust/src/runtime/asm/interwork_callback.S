@@ -17,6 +17,11 @@ shim_interwork_callback_call_guarded:
 add x16, x27, x1
 ldp x2, x3, [x16, #0]
 ldp x4, x5, [x16, #16]
+// 反向回调仅支持 Isa::X64：拒绝未知 view.flags 位、MODE_X86 与未授权 X64。
+bic x16, x5, #{callback_view_flags_mask}
+cbnz x16, shim_interwork_callback_call_slow
+ldr w16, [x28, #{allowed_isa}]
+tbz w16, #{isa_x64_bit}, shim_interwork_callback_call_slow
 shim_interwork_bounds x2, {registers_size}, x14, shim_interwork_callback_call_slow
 shim_interwork_bounds x3, {segments_size}, x14, shim_interwork_callback_call_slow
 shim_interwork_bounds x4, {floating_size}, x14, shim_interwork_callback_call_slow
@@ -127,6 +132,10 @@ mov sp, x16
 add x16, x27, x3
 ldp x7, x8, [x16]
 stp x7, x8, [x28, #{tls}+16]
+ldp x7, x8, [x16, #16]
+mov w8, w8
+add x17, x28, #{seg_selectors}
+stp x7, x8, [x17]
 add x16, x27, x4
 ldp x7, x8, [x16]
 str x7, [x28, #{x87_status}]
@@ -139,15 +148,15 @@ add x17, x28, #{x87_ip}
 stp x7, x9, [x17]
 ldr x10, [x28, #{x64_features}]
 ldar w10, [x10]
-ldr x11, [x28, #{x64_dirty}]
+ldr w11, [x28, #{x64_dirty}]
 // x87/MMX 128 B：ZERO_X87=1 且未编译 x87/MMX 且本 Frame 已知干净时直接跳过。
 tbz x5, #{view_zero_x87_bit}, .Lcb_x87_dirty
 tbnz w10, #{feature_x87_bit}, .Lcb_x87_dirty
-tbz x11, #{dirty_x87_bit}, .Lcb_x87_done
-bic x11, x11, #{dirty_x87_mask}
+tbz w11, #{dirty_x87_bit}, .Lcb_x87_done
+bic w11, w11, #{dirty_x87_mask}
 b .Lcb_x87_copy
 .Lcb_x87_dirty:
-orr x11, x11, #{dirty_x87_mask}
+orr w11, w11, #{dirty_x87_mask}
 .Lcb_x87_copy:
 ldp q16, q17, [x16, #32]
 ldp q18, q19, [x16, #64]
@@ -170,11 +179,11 @@ str x7, [x28, #{flags}]
 // YMM 高半部 256 B：ZERO_YMM=1 且未编译 256 位 VEX/XSAVE 且本 Frame 已知干净时直接跳过。
 tbz x5, #{view_zero_ymm_bit}, .Lcb_ymm_dirty
 tbnz w10, #{feature_ymm_bit}, .Lcb_ymm_dirty
-tbz x11, #{dirty_ymm_bit}, .Lcb_ymm_done
-bic x11, x11, #{dirty_ymm_mask}
+tbz w11, #{dirty_ymm_bit}, .Lcb_ymm_done
+bic w11, w11, #{dirty_ymm_mask}
 b .Lcb_ymm_copy
 .Lcb_ymm_dirty:
-orr x11, x11, #{dirty_ymm_mask}
+orr w11, w11, #{dirty_ymm_mask}
 .Lcb_ymm_copy:
 ldp q16, q17, [x25, #400]
 ldp q18, q19, [x25, #432]
@@ -193,7 +202,7 @@ stp q26, q27, [x28, #{q}+416]
 stp q28, q29, [x28, #{q}+448]
 stp q30, q31, [x28, #{q}+480]
 .Lcb_ymm_done:
-str x11, [x28, #{x64_dirty}]
+str w11, [x28, #{x64_dirty}]
 ldp q0, q1, [x25, #144]
 ldp q2, q3, [x25, #176]
 ldp q4, q5, [x25, #208]

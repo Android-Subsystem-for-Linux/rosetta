@@ -59,6 +59,7 @@ pub(super) fn successors(
         Operation::X64Jump { .. } | Operation::X64Call { .. } | Operation::X64Return { .. } => {
             (None, false)
         }
+        Operation::X86(X86Operation::Loop { target, .. }) => (Some(Value::Immediate(target)), true),
         _ => (None, true),
     };
     let target = match target {
@@ -66,14 +67,14 @@ pub(super) fn successors(
         _ => None,
     };
     let next = falls_through
-        .then(|| index.get(&instruction.next_pc()).copied())
+        .then(|| index.get(&instruction.next_pc_for(isa)).copied())
         .flatten();
     [target, next]
 }
 
 /// 返回该地址基址对应的硬件 GPR 号（无 32 位截断与段基址）。
 pub(super) fn candidate(isa: Isa, address: &Address, aliases: &Aliases) -> Option<u8> {
-    if address.address32 || address.segment.is_some() {
+    if address.address_width != AddressWidth::Bits64 || address.segment.is_some() {
         return None;
     }
     let Value::Register(register) = address.base else {
@@ -84,6 +85,7 @@ pub(super) fn candidate(isa: Isa, address: &Address, aliases: &Aliases) -> Optio
             Register::Gpr(base) if base < 16 => Some(base),
             _ => None,
         },
+        Isa::X86 => None,
         Isa::A64 => aliases.hardware_gpr(register),
     }
 }
@@ -92,6 +94,10 @@ fn register_bit(isa: Isa, register: Register, aliases: &Aliases) -> u32 {
     match isa {
         Isa::X64 => match register {
             Register::Gpr(index) | Register::HighByte(index) if index < 16 => 1 << index,
+            _ => 0,
+        },
+        Isa::X86 => match register {
+            Register::Gpr(index) | Register::HighByte(index) if index < 8 => 1 << index,
             _ => 0,
         },
         Isa::A64 => aliases.hardware_gpr(register).map_or(0, |hw| 1 << hw),
@@ -375,6 +381,20 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
             kind: ExitKind::Call,
             ..
         } if isa == Isa::A64 => reg(&Register::Gpr(30)),
+        Operation::X86(op) => match op {
+            X86Operation::CarryFlag(_) | X86Operation::Sahf | X86Operation::WriteSegment { .. } => {
+                0
+            }
+            X86Operation::Lahf | X86Operation::Xlat { .. } | X86Operation::Bcd(_) => RAX,
+            X86Operation::Loop { .. } => RCX,
+            X86Operation::PushAll { .. }
+            | X86Operation::PushSegment { .. }
+            | X86Operation::PopSegment { .. } => RSP,
+            X86Operation::PopAll { .. } => 0xff,
+            X86Operation::Enter { .. } => RSP | RBP,
+            X86Operation::Arpl { destination, .. }
+            | X86Operation::ReadSegment { destination, .. } => operand(destination),
+        },
         Operation::Prefetch { .. }
         | Operation::Cache { .. }
         | Operation::Barrier { .. }

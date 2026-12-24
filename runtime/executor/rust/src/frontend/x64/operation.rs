@@ -11,10 +11,13 @@ impl X64 {
         if let Some(result) = self.vector_dispatch() {
             return result;
         }
+        if let Some(result) = self.x87_dispatch() {
+            return result;
+        }
         Ok(match self.vector.opcode {
             // `F3 90` 是 PAUSE：自旋等待提示，映射为 A64 的 YIELD。
             Opcode::NOP if self.pause => Operation::Pause,
-            Opcode::NOP | Opcode::ENDBR64 | Opcode::FNOP => Operation::Nop,
+            Opcode::NOP | Opcode::ENDBR64 | Opcode::ENDBR32 | Opcode::FNOP => Operation::Nop,
             Opcode::PREFETCHNTA | Opcode::PREFETCH0 | Opcode::PREFETCH1 | Opcode::PREFETCH2 => {
                 if self.instruction.operand(0).is_memory() {
                     Operation::Prefetch {
@@ -71,7 +74,7 @@ impl X64 {
             Opcode::FXSAVE | Opcode::FXRSTOR => self.fx_state()?,
             Opcode::XSAVE | Opcode::XRSTOR => Operation::X64XState {
                 restore: self.instruction.opcode() == Opcode::XRSTOR,
-                wide: self.instruction.prefixes.rex().is_some_and(|rex| rex.w()),
+                wide: self.isa == Isa::X64 && self.instruction.prefixes.rex_w(),
                 address: self.address(0, true)?,
             },
             Opcode::XGETBV => Operation::X64Xgetbv,
@@ -79,80 +82,36 @@ impl X64 {
                 store: self.instruction.opcode() == Opcode::STMXCSR,
                 address: self.address(0, true)?,
             },
-            Opcode::FNSTCW | Opcode::FLDCW => Operation::X64FpControl {
-                store: self.instruction.opcode() == Opcode::FNSTCW,
-                environment: false,
-                address: self.address(0, true)?,
-            },
-            Opcode::FNSTENV | Opcode::FLDENV => Operation::X64FpControl {
-                store: self.instruction.opcode() == Opcode::FNSTENV,
-                environment: true,
-                address: self.address(0, true)?,
-            },
-            Opcode::FNSTSW => {
-                let memory = self.instruction.operand(0).is_memory();
-                Operation::X64FpStatus {
-                    destination: if memory {
-                        None
-                    } else {
-                        Some(self.destination()?)
-                    },
-                    address: if memory {
-                        Some(self.address(0, true)?)
-                    } else {
-                        None
-                    },
-                }
-            }
-            Opcode::FNINIT => Operation::X64FpInit,
-            Opcode::FLD => self.x87_load()?,
-            Opcode::FILD => self.x87_load_integer()?,
-            Opcode::FST | Opcode::FSTP => self.x87_store()?,
-            Opcode::FISTTP | Opcode::FISTP => self.x87_store_integer()?,
-            Opcode::FLD1 => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::One),
-            }),
-            Opcode::FLDL2T => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::Log2Ten),
-            }),
-            Opcode::FLDL2E => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::Log2E),
-            }),
-            Opcode::FLDPI => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::Pi),
-            }),
-            Opcode::FLDLG2 => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::Log10Two),
-            }),
-            Opcode::FLDLN2 => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::NaturalLogTwo),
-            }),
-            Opcode::FLDZ => Operation::X87(X87Operation::Load {
-                source: X87Source::Constant(X87Constant::Zero),
-            }),
-            Opcode::FCHS => Operation::X87(X87Operation::Sign { absolute: false }),
-            Opcode::FABS => Operation::X87(X87Operation::Sign { absolute: true }),
-            Opcode::FCOMI => self.x87_compare(true, X87CompareResult::Rflags, 0)?,
-            Opcode::FCOMIP => self.x87_compare(true, X87CompareResult::Rflags, 1)?,
-            Opcode::FUCOMI => self.x87_compare(false, X87CompareResult::Rflags, 0)?,
-            Opcode::FUCOMIP => self.x87_compare(false, X87CompareResult::Rflags, 1)?,
-            Opcode::FUCOMPP => self.x87_compare(false, X87CompareResult::Status, 2)?,
-            Opcode::FADD | Opcode::FADDP | Opcode::FIADD => self.x87_binary(X87Binary::Add)?,
-            Opcode::FSUB | Opcode::FSUBP | Opcode::FISUB => self.x87_binary(X87Binary::Subtract)?,
-            Opcode::FSUBR | Opcode::FSUBRP | Opcode::FISUBR => {
-                self.x87_binary(X87Binary::ReverseSubtract)?
-            }
-            Opcode::FMUL | Opcode::FMULP | Opcode::FIMUL => self.x87_binary(X87Binary::Multiply)?,
-            Opcode::FDIV | Opcode::FDIVP | Opcode::FIDIV => self.x87_binary(X87Binary::Divide)?,
-            Opcode::FDIVR | Opcode::FDIVRP | Opcode::FIDIVR => {
-                self.x87_binary(X87Binary::ReverseDivide)?
-            }
-            Opcode::FSQRT => Operation::X87(X87Operation::SquareRoot),
-            Opcode::FRNDINT => Operation::X87(X87Operation::RoundIntegral),
-            Opcode::FXCH => self.x87_exchange()?,
-            Opcode::WAIT => Operation::X87(X87Operation::Wait),
+            Opcode::CLC => Operation::X86(X86Operation::CarryFlag(X86CarryOp::Clear)),
+            Opcode::STC => Operation::X86(X86Operation::CarryFlag(X86CarryOp::Set)),
+            Opcode::CMC => Operation::X86(X86Operation::CarryFlag(X86CarryOp::Complement)),
+            Opcode::SAHF => Operation::X86(X86Operation::Sahf),
+            Opcode::LAHF => Operation::X86(X86Operation::Lahf),
             Opcode::CLD => Operation::X64DirectionFlag { set: false },
             Opcode::STD => Operation::X64DirectionFlag { set: true },
+            Opcode::ENTER => self.x86_enter()?,
+            Opcode::XLAT => self.x86_xlat()?,
+            Opcode::LOOP => self.x86_loop(None)?,
+            Opcode::LOOPZ => self.x86_loop(Some(true))?,
+            Opcode::LOOPNZ => self.x86_loop(Some(false))?,
+            Opcode::PUSHA | Opcode::PUSHAD if self.isa == Isa::X86 => {
+                Operation::X86(X86Operation::PushAll {
+                    width: self.stack_width(),
+                })
+            }
+            Opcode::POPA | Opcode::POPAD if self.isa == Isa::X86 => {
+                Operation::X86(X86Operation::PopAll {
+                    width: self.stack_width(),
+                })
+            }
+            Opcode::DAA => self.x86_bcd(X86BcdOp::Daa)?,
+            Opcode::DAS => self.x86_bcd(X86BcdOp::Das)?,
+            Opcode::AAA => self.x86_bcd(X86BcdOp::Aaa)?,
+            Opcode::AAS => self.x86_bcd(X86BcdOp::Aas)?,
+            Opcode::AAM => self.x86_bcd_imm(true)?,
+            Opcode::AAD => self.x86_bcd_imm(false)?,
+            Opcode::SALC => self.x86_bcd(X86BcdOp::Salc)?,
+            Opcode::ARPL => self.x86_arpl()?,
             Opcode::MOV => self.mov()?,
             Opcode::MOVZX | Opcode::MOVSX | Opcode::MOVSXD => self.extend()?,
             Opcode::LEA => Operation::Address {
@@ -164,7 +123,7 @@ impl X64 {
                 let source_width = self.width(1)?;
                 let width = if source_width == Width::Byte {
                     Width::Byte
-                } else if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                } else if self.instruction.prefixes.rex_w() {
                     Width::Double
                 } else if self.instruction.prefixes.operand_size() {
                     Width::Half
@@ -188,7 +147,7 @@ impl X64 {
                     },
                     destination: self.destination()?,
                     source: self.operand(1)?,
-                    width: if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                    width: if self.instruction.prefixes.rex_w() {
                         Width::Double
                     } else if self.instruction.prefixes.operand_size() {
                         Width::Half
@@ -266,7 +225,7 @@ impl X64 {
             }
             Opcode::BSWAP => Operation::X64Byteswap {
                 destination: self.destination()?,
-                width: if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                width: if self.instruction.prefixes.rex_w() {
                     Width::Double
                 } else {
                     Width::Word
@@ -283,7 +242,7 @@ impl X64 {
                     DecodedOperand::ImmediateI8 { .. } | DecodedOperand::ImmediateU8 { .. }
                 ) {
                     // yaxpeax 将 BA 立即数形式默认成 64 位；Intel 默认是 32 位。
-                    if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                    if self.instruction.prefixes.rex_w() {
                         Width::Double
                     } else if self.instruction.prefixes.operand_size() {
                         Width::Half
@@ -331,6 +290,9 @@ impl X64 {
                 }
             }
             Opcode::CBW | Opcode::CWDE | Opcode::CDQE => {
+                if self.instruction.opcode() == Opcode::CDQE && self.isa != Isa::X64 {
+                    return Err(self.unsupported());
+                }
                 let (from, to) = match self.instruction.opcode() {
                     Opcode::CBW => (Width::Byte, Width::Half),
                     Opcode::CWDE => (Width::Half, Width::Word),
@@ -346,7 +308,7 @@ impl X64 {
             }
             Opcode::CWD => Operation::X64SignFill { width: Width::Half },
             Opcode::CDQ => Operation::X64SignFill { width: Width::Word },
-            Opcode::CQO => Operation::X64SignFill {
+            Opcode::CQO if self.isa == Isa::X64 => Operation::X64SignFill {
                 width: Width::Double,
             },
             Opcode::DIV => Operation::X64Divide {
@@ -384,7 +346,7 @@ impl X64 {
                 } else {
                     None
                 },
-                address32: self.instruction.prefixes.address_size(),
+                address_width: self.address_width(),
                 source_segment: if self.instruction.opcode() == Opcode::CMPS {
                     self.segment()
                 } else {
@@ -421,7 +383,7 @@ impl X64 {
                     locked: self.instruction.prefixes.lock(),
                 }
             }
-            Opcode::CMPXCHG16B => {
+            Opcode::CMPXCHG16B if self.isa == Isa::X64 => {
                 let Operand::Memory(address) = self.operand(0)? else {
                     return Err(self.unsupported());
                 };
@@ -447,7 +409,7 @@ impl X64 {
                     _ => StringKind::Load,
                 },
                 repeat: self.instruction.prefixes.rep(),
-                address32: self.instruction.prefixes.address_size(),
+                address_width: self.address_width(),
                 source_segment: if self.instruction.opcode() == Opcode::STOS {
                     None
                 } else {
@@ -513,15 +475,25 @@ impl X64 {
             Opcode::LEAVE => Operation::X64Leave {
                 width: self.stack_width(),
             },
-            Opcode::SYSCALL => Operation::Exit {
+            Opcode::SYSCALL if self.isa == Isa::X64 => Operation::Exit {
                 kind: ExitKind::Syscall,
                 target: Value::Immediate(self.next_pc()),
                 condition: None,
             },
             Opcode::JMP => self.jump(None)?,
-            Opcode::JRCXZ | Opcode::JECXZ => self.jump(Some(Condition::Zero {
+            Opcode::JRCXZ if self.isa == Isa::X64 => self.jump(Some(Condition::Zero {
                 register: Register::Gpr(1),
-                wide: self.instruction.opcode() == Opcode::JRCXZ,
+                width: Width::Double,
+                nonzero: false,
+            }))?,
+            Opcode::JECXZ => self.jump(Some(Condition::Zero {
+                register: Register::Gpr(1),
+                width: Width::Word,
+                nonzero: false,
+            }))?,
+            Opcode::JCXZ if self.isa == Isa::X86 => self.jump(Some(Condition::Zero {
+                register: Register::Gpr(1),
+                width: Width::Half,
                 nonzero: false,
             }))?,
             opcode if opcode.is_jcc() => self.jump(Some(Condition::X64(self.condition_code())))?,

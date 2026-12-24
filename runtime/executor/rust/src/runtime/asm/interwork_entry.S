@@ -15,6 +15,13 @@ shim_interwork_enter_guarded:
 add x16, x27, x0
 ldp x1, x2, [x16, #0]
 ldp x3, x4, [x16, #16]
+// 拒绝未知 view.flags 位，并对称校验目标 ISA（X64/X86）是否获当前地址空间授权。
+bic x16, x4, #{view_flags_mask}
+cbnz x16, shim_interwork_enter_slow
+ldr w16, [x28, #{allowed_isa}]
+ubfx x17, x4, #{view_mode_x86_bit}, #1
+lsr w16, w16, w17
+tbz w16, #0, shim_interwork_enter_slow
 shim_interwork_bounds x1, {registers_size}, x14, shim_interwork_enter_slow
 shim_interwork_bounds x2, {segments_size}, x14, shim_interwork_enter_slow
 shim_interwork_bounds x3, {floating_size}, x14, shim_interwork_enter_slow
@@ -104,12 +111,16 @@ ldr x6, [x28, #{execution_binding}+8]
 stp x5, x6, [x16, #{call_return_address}]
 str xzr, [x16, #{call_stack_record}]
 
-// 载入 x64 完整架构现场：sp 切宿主栈、segments、160 B floating、656 B registers。
+// 载入 x86/x64 完整架构现场：sp 切宿主栈、32 B segments、160 B floating、656 B registers。
 ldr x16, [x28, #{host_sp}]
 mov sp, x16
 add x16, x27, x2
 ldp x5, x6, [x16]
 stp x5, x6, [x28, #{tls}+16]
+ldp x5, x6, [x16, #16]
+mov w6, w6
+add x17, x28, #{seg_selectors}
+stp x5, x6, [x17]
 add x16, x27, x3
 ldp x5, x6, [x16]
 str x5, [x28, #{x87_status}]
@@ -122,15 +133,15 @@ add x17, x28, #{x87_ip}
 stp x5, x7, [x17]
 ldr x10, [x28, #{x64_features}]
 ldar w10, [x10]
-ldr x11, [x28, #{x64_dirty}]
+ldr w11, [x28, #{x64_dirty}]
 // x87/MMX 128 B：ZERO_X87=1 且未编译 x87/MMX 且本 Frame 已知干净时直接跳过。
 tbz x4, #{view_zero_x87_bit}, .Lenter_x87_dirty
 tbnz w10, #{feature_x87_bit}, .Lenter_x87_dirty
-tbz x11, #{dirty_x87_bit}, .Lenter_x87_done
-bic x11, x11, #{dirty_x87_mask}
+tbz w11, #{dirty_x87_bit}, .Lenter_x87_done
+bic w11, w11, #{dirty_x87_mask}
 b .Lenter_x87_copy
 .Lenter_x87_dirty:
-orr x11, x11, #{dirty_x87_mask}
+orr w11, w11, #{dirty_x87_mask}
 .Lenter_x87_copy:
 ldp q16, q17, [x16, #32]
 ldp q18, q19, [x16, #64]
@@ -153,11 +164,11 @@ str x5, [x28, #{flags}]
 // YMM 高半部 256 B：ZERO_YMM=1 且未编译 256 位 VEX/XSAVE 且本 Frame 已知干净时直接跳过。
 tbz x4, #{view_zero_ymm_bit}, .Lenter_ymm_dirty
 tbnz w10, #{feature_ymm_bit}, .Lenter_ymm_dirty
-tbz x11, #{dirty_ymm_bit}, .Lenter_ymm_done
-bic x11, x11, #{dirty_ymm_mask}
+tbz w11, #{dirty_ymm_bit}, .Lenter_ymm_done
+bic w11, w11, #{dirty_ymm_mask}
 b .Lenter_ymm_copy
 .Lenter_ymm_dirty:
-orr x11, x11, #{dirty_ymm_mask}
+orr w11, w11, #{dirty_ymm_mask}
 .Lenter_ymm_copy:
 ldp q16, q17, [x25, #400]
 ldp q18, q19, [x25, #432]
@@ -176,7 +187,7 @@ stp q26, q27, [x28, #{q}+416]
 stp q28, q29, [x28, #{q}+448]
 stp q30, q31, [x28, #{q}+480]
 .Lenter_ymm_done:
-str x11, [x28, #{x64_dirty}]
+str w11, [x28, #{x64_dirty}]
 ldp q0, q1, [x25, #144]
 ldp q2, q3, [x25, #176]
 ldp q4, q5, [x25, #208]
@@ -197,6 +208,9 @@ mov x19, #0
 mov x20, #0
 mov x21, #0
 mov x22, #0
+// 此时 x4 已载入 guest RSP/ESP，必须从 Frame.execution.state.flags 读取模式位。
+ldr x16, [x28, #{view_flags}]
+tbnz x16, #{view_mode_x86_bit}, .Lenter_x86
 mov x16, #1
 str x16, [x28, #{isa}]
 shim_interwork_cached x26, x29, x24, {lookup}+8, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_interwork_enter_abort
@@ -220,6 +234,21 @@ str x26, [x28, #{pc}]
 str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
+.Lenter_x86:
+// 保留上方已载入的 x8..x15（防止退场写回破坏调用方视图），仅零扩展 32 位通用寄存器与 EIP。
+mov w0, w0
+mov w1, w1
+mov w2, w2
+mov w3, w3
+mov w4, w4
+mov w5, w5
+mov w6, w6
+mov w7, w7
+mov w26, w26
+mov x16, #2
+str x16, [x28, #{isa}]
+shim_interwork_cached x26, x29, x24, {lookup}+16, {tables}+16, {x86_leaf_shift}, {x86_leaf_bits}, shim_interwork_enter_abort
+b shim_interwork_enter_window
 .global shim_interwork_enter_slow
 .hidden shim_interwork_enter_slow
 shim_interwork_enter_slow:
@@ -389,6 +418,10 @@ ldr x26, [x28, #{call}+{view_segments}]
 add x26, x27, x26
 ldp x16, x17, [x28, #{tls}+16]
 stp x16, x17, [x26]
+add x29, x28, #{seg_selectors}
+ldp x16, x17, [x29]
+mov w17, w17
+stp x16, x17, [x26, #16]
 ldr x26, [x28, #{call}+{view_floating}]
 add x26, x27, x26
 ldr x16, [x28, #{x87_status}]
@@ -418,8 +451,7 @@ orr x25, x25, #{dirty_x87_mask}
 .global shim_interwork_leave_guarded_end
 .hidden shim_interwork_leave_guarded_end
 shim_interwork_leave_guarded_end:
-mov w25, w25
-str x25, [x28, #{x64_dirty}]
+str w25, [x28, #{x64_dirty}]
 // 提交 A64：按 AAPCS64 返回 (x0=ExecutionExit, x1=0)，清 Frame.execution.state.registers。
 mov x0, x30
 mov x1, #0

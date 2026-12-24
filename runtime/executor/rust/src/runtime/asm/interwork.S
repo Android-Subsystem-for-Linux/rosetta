@@ -378,8 +378,8 @@ cmp x23, x24
 b.eq 7f
 msr fpcr, x24
 7:
-mov x23, #{dirty_all}
-str x23, [x28, #{x64_dirty}]
+mov w23, #{dirty_all}
+str w23, [x28, #{x64_dirty}]
 add x23, x16, #{record_call}
 add x24, x28, #{call}
 .irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272

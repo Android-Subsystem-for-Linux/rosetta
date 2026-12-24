@@ -90,7 +90,7 @@ impl Compiler {
         };
         let native = match destination {
             Register::Gpr(index)
-                if index < if self.isa == Isa::X64 { 16 } else { 31 }
+                if index < self.max_gpr()
                     && !Self::reserved(index)
                     && self.aliased(destination).is_none() =>
             {
@@ -118,9 +118,12 @@ impl Compiler {
         source: u8,
         width: Width,
     ) -> Result<(), CompileError> {
-        let Register::Gpr(destination @ 0..=15) = destination else {
+        let Register::Gpr(destination) = destination else {
             return Err(CompileError::Register);
         };
+        if destination >= self.max_gpr() {
+            return Err(CompileError::Register);
+        }
         let source = self.vector_index(source)?;
         let bits = u32::from(width.bits());
         self.code

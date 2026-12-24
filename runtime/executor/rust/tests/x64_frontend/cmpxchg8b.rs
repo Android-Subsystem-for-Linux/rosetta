@@ -20,7 +20,7 @@ fn cmpxchg8b_decodes_memory_and_lock_only() {
                     base: Value::Register(Register::Gpr(7)),
                     index: None,
                     displacement: 0,
-                    address32: false,
+                    address_width: AddressWidth::Bits64,
                     segment: None,
                 },
                 locked,

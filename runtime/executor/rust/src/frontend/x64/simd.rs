@@ -1,9 +1,8 @@
-//! x64 SIMD 传送、移位、重排、掩码与通用寄存器交互；浮点与打包二元归属子模块。
+//! x86/x64 SIMD 传送、移位、重排、掩码与通用寄存器交互；浮点与打包二元归属子模块。
 mod binary;
 mod fp;
 
 use super::*;
-use yaxpeax_x86::long_mode::register_class;
 
 impl X64 {
     pub(super) fn vector_shift(&self) -> Result<Operation, DecodeError> {
@@ -78,7 +77,7 @@ impl X64 {
         }
         Ok(Operation::X64FxState {
             restore: self.vector.opcode == Opcode::FXRSTOR,
-            wide: self.instruction.prefixes.rex().is_some_and(|rex| rex.w()),
+            wide: self.isa == Isa::X64 && self.instruction.prefixes.rex_w(),
             address: self.address(0, true)?,
         })
     }
@@ -133,12 +132,13 @@ impl X64 {
     }
 
     pub(super) fn xmm(&self, index: u8) -> Result<u8, DecodeError> {
+        let max_xmm = if self.isa == Isa::X86 { 8 } else { 16 };
         match self.instruction.operand(index) {
             DecodedOperand::Register { reg }
-                if ((reg.class() == register_class::X
-                    || (self.vector.wide && reg.class() == register_class::Y))
-                    && reg.num() < 16)
-                    || (reg.class() == register_class::MM && reg.num() < 8) =>
+                if ((reg.class() == RegClass::X
+                    || (self.vector.wide && reg.class() == RegClass::Y))
+                    && reg.num() < max_xmm)
+                    || (reg.class() == RegClass::Mm && reg.num() < 8) =>
             {
                 Ok(reg.num())
             }
@@ -200,12 +200,14 @@ impl X64 {
     }
 
     pub(super) fn vector_scalar(&self) -> Result<Operation, DecodeError> {
-        let xmm_destination = matches!(self.instruction.operand(0), DecodedOperand::Register { reg } if reg.class() == register_class::X);
-        let xmm_source = matches!(self.instruction.operand(self.vector.right), DecodedOperand::Register { reg } if reg.class() == register_class::X);
-        let rex_w = if self.vector.vex {
-            self.instruction.prefixes.vex().is_some_and(|vex| vex.w())
+        let xmm_destination = matches!(self.instruction.operand(0), DecodedOperand::Register { reg } if reg.class() == RegClass::X);
+        let xmm_source = matches!(self.instruction.operand(self.vector.right), DecodedOperand::Register { reg } if reg.class() == RegClass::X);
+        let rex_w = if self.isa == Isa::X86 {
+            false
+        } else if self.vector.vex {
+            self.instruction.prefixes.vex_w()
         } else {
-            self.instruction.prefixes.rex().is_some_and(|rex| rex.w())
+            self.instruction.prefixes.rex_w()
         };
         // yaxpeax 2.2把66 0F 6E固定译成MOVQ/r64；该形式实际由REX.W选32/64位。
         // F3 0F 7E及66 0F D6是另一组固定64位形式，不能一并缩为32位。
@@ -237,6 +239,9 @@ impl X64 {
                     width: vector_width,
                 }));
             }
+            if self.isa == Isa::X86 && width == Width::Double {
+                return Err(self.unsupported());
+            }
             let Value::Register(source) = self.value(self.vector.right)? else {
                 return Err(self.unsupported());
             };
@@ -246,6 +251,9 @@ impl X64 {
                 width,
             }))
         } else {
+            if self.isa == Isa::X86 && width == Width::Double {
+                return Err(self.unsupported());
+            }
             Ok(Operation::Vector(VectorOp::ToGeneral {
                 destination: self.destination()?,
                 source: self.xmm(self.vector.right)?,
@@ -259,12 +267,13 @@ impl X64 {
             Opcode::PINSRB => (Width::Byte, 15),
             Opcode::PINSRW => (Width::Half, 7),
             Opcode::PINSRD => (Width::Word, 3),
-            Opcode::PINSRQ => (Width::Double, 1),
+            Opcode::PINSRQ if self.isa == Isa::X64 => (Width::Double, 1),
             _ => return Err(self.unsupported()),
         };
         let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
             return Err(self.unsupported());
         };
+        let max_gpr = if self.isa == Isa::X86 { 8 } else { 16 };
         let source = if self.instruction.operand(self.vector.right).is_memory() {
             Operand::Memory(self.address(self.vector.right, true)?)
         } else {
@@ -273,7 +282,7 @@ impl X64 {
             else {
                 return Err(self.unsupported());
             };
-            if reg.num() >= 16 {
+            if reg.num() >= max_gpr {
                 return Err(self.unsupported());
             }
             Operand::Value(Value::Register(Register::Gpr(reg.num())))
@@ -292,7 +301,7 @@ impl X64 {
             Opcode::PEXTRB => (Width::Byte, 15),
             Opcode::PEXTRW => (Width::Half, 7),
             Opcode::PEXTRD => (Width::Word, 3),
-            Opcode::PEXTRQ => (Width::Double, 1),
+            Opcode::PEXTRQ if self.isa == Isa::X64 => (Width::Double, 1),
             _ => return Err(self.unsupported()),
         };
         let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {

@@ -1,19 +1,20 @@
-//! Box64 唯一的 x64 执行入口。Box64 的兼容层（装载器、wrapping、ABI、信号、线程）
-//! 保持原样，Box64 的解释器与 dynarec 不参与构建；这里经 `/dev/shim` 的执行映像
-//! 运行 x64，返回的事件按 Box64 解释器 `Run` 对同一事件的处理交回兼容层。
+//! Box64 唯一的 x86/x64 执行入口。Box64 的兼容层（装载器、wrapping、ABI、信号、线程）
+//! 保持原样，Box64 的解释器与 dynarec 不参与构建；这里经 `/dev/xta64` 的执行映像
+//! 运行 x86/x64，返回的事件按 Box64 解释器 `Run` 对同一事件的处理交回兼容层。
 
 use crate::ffi;
 use crate::ffi::box64::x64emu_s;
 use crate::{bridges, execution, floating};
 use asl_abi_shim::{
-    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_ZERO_X87, EXECUTION_VIEW_ZERO_YMM,
-    ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionStateView,
+    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_MODE_X86, EXECUTION_VIEW_ZERO_X87,
+    EXECUTION_VIEW_ZERO_YMM, ExecutionEvent, ExecutionExit, ExecutionFloatingPoint,
+    ExecutionSegments, ExecutionStateView,
 };
 use core::{
     cell::Cell,
     ffi::{c_int, c_void},
     ptr,
-    sync::atomic::{Ordering, compiler_fence},
+    sync::atomic::{AtomicI32, Ordering, compiler_fence},
 };
 
 /// 一次 Run 的执行状态。Box64 的信号处理器可以 `siglongjmp` 回 `EmuRun` 的 jmpbuf，
@@ -24,6 +25,7 @@ pub struct RunState {
     pub emu: *mut x64emu_s,
     pub jmpbuf: *const c_void,
     pub view: ExecutionStateView,
+    pub segments: ExecutionSegments,
     pub floating: ExecutionFloatingPoint,
     pub floating_values_zero: bool,
     pub floating_live: ffi::box64::sig_atomic_t,
@@ -104,6 +106,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
             emu,
             jmpbuf: ptr::null(),
             view: ExecutionStateView::default(),
+            segments: ExecutionSegments::default(),
             floating: empty_floating(),
             floating_values_zero: true,
             floating_live: 0,
@@ -136,17 +139,24 @@ pub(crate) unsafe fn step_execution(
         if (*current_emu).df != 0 {
             ffi::box64::UpdateFlags(current_emu);
         }
+        let is_32bits = ffi::is_32bits(current_emu);
+        if is_32bits {
+            AtomicI32::from_ptr(ptr::addr_of_mut!(crate::exports::running32bits))
+                .store(1, Ordering::Relaxed);
+        }
+        sync_segments_in(current_emu, &mut state.segments, is_32bits);
         let x87_zero = floating::import(
             current_emu,
             &mut state.floating,
             &mut state.floating_values_zero,
         );
-        state.view.flags = view_flags(current_emu, x87_zero);
-        // 从这里到导出完成，信号处理器先把公开的 x87 状态导出到 emu。
+        state.view.flags = view_flags(current_emu, x87_zero, is_32bits);
+        // 从这里到导出完成，信号处理器先把公开的段与浮点状态导出到 emu。
         compiler_fence(Ordering::SeqCst);
         state.floating_live = 1;
         compiler_fence(Ordering::SeqCst);
         let event = enter(&state.view);
+        sync_segments_out(current_emu, &state.segments);
         floating::export(
             current_emu,
             &state.floating,
@@ -191,6 +201,32 @@ unsafe fn handle_fork(state: &mut RunState, emu: *mut x64emu_s) -> *mut x64emu_s
     }
 }
 
+pub(crate) unsafe fn sync_segments_in(
+    emu: *mut x64emu_s,
+    segments: &mut ExecutionSegments,
+    is_32bits: bool,
+) {
+    // SAFETY: 调用方保证 `emu` 有效；32 位模式通过 `GetSegmentBaseEmu` 刷新 GDT/LDT 派生基址。
+    unsafe {
+        if is_32bits {
+            ffi::box64::GetSegmentBaseEmu(emu, ffi::box64::_FS as c_int);
+            ffi::box64::GetSegmentBaseEmu(emu, ffi::box64::_GS as c_int);
+        }
+        segments.fs = (*emu).segs_offs[ffi::box64::_FS as usize] as u64;
+        segments.gs = (*emu).segs_offs[ffi::box64::_GS as usize] as u64;
+        segments.selectors = (*emu).segs;
+    }
+}
+
+pub(crate) unsafe fn sync_segments_out(emu: *mut x64emu_s, segments: &ExecutionSegments) {
+    // SAFETY: 调用方保证 `emu` 有效；只写普通标量与定长数组字段，信号处理器可安全重入调用。
+    unsafe {
+        (*emu).segs_offs[ffi::box64::_FS as usize] = segments.fs as usize;
+        (*emu).segs_offs[ffi::box64::_GS as usize] = segments.gs as usize;
+        (*emu).segs = segments.selectors;
+    }
+}
+
 pub(crate) fn empty_floating() -> ExecutionFloatingPoint {
     ExecutionFloatingPoint {
         status: 0,
@@ -202,8 +238,11 @@ pub(crate) fn empty_floating() -> ExecutionFloatingPoint {
     }
 }
 
-pub(crate) unsafe fn view_flags(emu: *const x64emu_s, x87_zero: bool) -> u64 {
+pub(crate) unsafe fn view_flags(emu: *const x64emu_s, x87_zero: bool, is_32bits: bool) -> u64 {
     let mut flags = 0u64;
+    if is_32bits {
+        flags |= EXECUTION_VIEW_MODE_X86 | EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL;
+    }
     // SAFETY: `emu` 有效；`sud_enabled` 仅由当前线程经 prctl 修改。
     if unsafe { (*emu).sud_enabled } != 0 {
         flags |= EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL;
@@ -224,7 +263,7 @@ pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
         state.jmpbuf = (*emu).jmpbuf.cast();
         state.view = ExecutionStateView {
             registers: ptr::addr_of!((*emu).regs) as u64,
-            segments: ptr::addr_of!((*emu).segs_offs[ffi::box64::_FS as usize]) as u64,
+            segments: ptr::addr_of_mut!(state.segments) as u64,
             floating_point: ptr::addr_of_mut!(state.floating) as u64,
             flags: 0,
         };
@@ -234,20 +273,33 @@ pub(crate) unsafe fn bind(state: &mut RunState, emu: *mut x64emu_s) {
 unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
     // SAFETY: 事件由 shim 按契约产生；各处理函数属于 Box64 的公开执行接口。
     unsafe {
+        let is_32bits = ffi::is_32bits(emu);
         let rip = || ffi::rip(emu) as usize as *mut c_void;
         match event.exit {
             ExecutionExit::Retry | ExecutionExit::Returned => {}
             ExecutionExit::Syscall => ffi::box64::EmuX64Syscall(emu.cast()),
             ExecutionExit::Breakpoint => {
-                // R_RIP 已越过 0xCC；bridge 由 x64Int3 调用 A64 wrapper 并把 R_RIP 置于其 RET。
+                // R_RIP 已越过 0xCC；64 位 bridge 登记直调缓存，32 位交由 EmuInt3 -> x86Int3 处理。
                 let mut address = ffi::rip(emu);
-                bridges::note_bridge(emu);
+                if !is_32bits {
+                    bridges::note_bridge(emu);
+                }
                 ffi::box64::EmuInt3(emu.cast(), ptr::addr_of_mut!(address).cast());
                 if YMM_CLEAN.get() && ((*emu).ymm[0].q[0] | (*emu).ymm[0].q[1]) != 0 {
                     mark_ymm_dirty();
                 }
             }
-            ExecutionExit::Interrupt => interrupt(emu, event.detail),
+            ExecutionExit::Interrupt => interrupt(emu, event.detail, is_32bits),
+            ExecutionExit::SegmentLoad => {
+                let (seg, selector) = asl_abi_shim::decode_segment_load(event.detail);
+                let idx = usize::from(seg);
+                (*emu).segs[idx] = selector;
+                if selector == 0 {
+                    (*emu).segs_offs[idx] = 0;
+                } else if idx == ffi::box64::_FS as usize || idx == ffi::box64::_GS as usize {
+                    ffi::box64::GetSegmentBaseEmu(emu, c_int::from(seg));
+                }
+            }
             ExecutionExit::GeneralProtection => {
                 ffi::box64::EmitSignal(emu, ffi::box64::X64_SIGSEGV as c_int, rip(), 0xbad0);
             }
@@ -263,25 +315,32 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
                 );
             }
             ExecutionExit::Unsupported => {
-                ffi::box64::UnimpOpcode(emu, 0);
+                ffi::box64::UnimpOpcode(emu, c_int::from(is_32bits));
                 ffi::box64::EmitSignal(emu, ffi::box64::X64_SIGILL as c_int, rip(), 0);
             }
         }
     }
 }
 
-unsafe fn interrupt(emu: *mut x64emu_s, detail: u64) {
-    // SAFETY: 同 `dispatch`；INT 0x80/INT3 的 RIP 前进规则与 Box64 解释器一致。
+unsafe fn interrupt(emu: *mut x64emu_s, detail: u64, is_32bits: bool) {
+    // SAFETY: 同 `dispatch`；INT 0x80/INT3 的 RIP/EIP 前进规则与 Box64 解释器一致。
     unsafe {
         let vector = (detail & 0xff) as c_int;
         let length = (detail >> 8) & 0xff;
+        let advance = |pc: u64| {
+            if is_32bits {
+                u64::from((pc as u32).wrapping_add(length as u32))
+            } else {
+                pc.wrapping_add(length)
+            }
+        };
         if ffi::wine() != 0 && matches!(vector, 0x2d | 0x2c | 0x29) {
             ffi::box64::EmitInterruption(emu, vector, ffi::rip(emu) as usize as *mut c_void);
         } else if vector == 0x80 {
-            ffi::set_rip(emu, ffi::rip(emu) + length);
+            ffi::set_rip(emu, advance(ffi::rip(emu)));
             ffi::box64::EmuX86Syscall(emu.cast());
         } else if vector == 0x03 {
-            ffi::set_rip(emu, ffi::rip(emu) + length);
+            ffi::set_rip(emu, advance(ffi::rip(emu)));
             ffi::box64::EmitSignal(emu, ffi::box64::X64_SIGTRAP as c_int, ptr::null_mut(), 3);
         } else {
             ffi::box64::EmitInterruption(emu, vector, ffi::rip(emu) as usize as *mut c_void);

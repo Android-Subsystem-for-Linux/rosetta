@@ -517,7 +517,7 @@ rust_binary(
     ],
 )
 
-# Static ARM64 musl guest probe for `/dev/shim` execution entry (replaces Zig).
+# Static ARM64 musl guest probe for `/dev/xta64` execution entry (replaces Zig).
 genrule(
     name = "shim_execution_h",
     srcs = ["//contracts/abi/rust/shim:src/lib.rs"],

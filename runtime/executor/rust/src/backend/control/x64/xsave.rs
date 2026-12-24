@@ -18,6 +18,7 @@ impl Compiler {
         }
         self.x64_alignment(instruction, 64);
         dynasm!(self.code; .arch aarch64; mov x23, x16);
+        let wide = wide && self.isa == Isa::X64;
         if restore {
             self.xsave_validate_image(instruction);
             self.xsave_restore_features(instruction, wide);
@@ -25,7 +26,7 @@ impl Compiler {
             self.xsave_features(instruction, wide);
             self.xsave_header(instruction);
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -120,14 +121,16 @@ impl Compiler {
     }
 
     fn xsave_ymm(&mut self, instruction: &Instruction) {
-        for index in 0..16u8 {
+        let count = if self.isa == Isa::X86 { 8u8 } else { 16u8 };
+        for index in 0..count {
             self.vector_frame_access(16, 16 + index, true);
             self.fx_store_vector(instruction, 576 + u32::from(index) * 16);
         }
     }
 
     fn xsave_restore_ymm(&mut self, instruction: &Instruction) {
-        for index in 0..16u8 {
+        let count = if self.isa == Isa::X86 { 8u8 } else { 16u8 };
+        for index in 0..count {
             self.fx_read_vector(instruction, 576 + u32::from(index) * 16, 16);
             self.vector_frame_access(16, 16 + index, false);
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
@@ -135,7 +138,8 @@ impl Compiler {
     }
 
     fn xsave_init_ymm(&mut self) {
-        for index in 0..16u8 {
+        let count = if self.isa == Isa::X86 { 8u8 } else { 16u8 };
+        for index in 0..count {
             self.vector_zero(16);
             self.vector_frame_access(16, 16 + index, false);
         }
@@ -157,7 +161,8 @@ impl Compiler {
         self.constant(16, 0x1f80);
         self.store64(16, Frame::MXCSR);
         self.x64_mxcsr_apply();
-        for index in 0..16u32 {
+        let count = if self.isa == Isa::X86 { 8u32 } else { 16u32 };
+        for index in 0..count {
             self.code
                 .push_u32(0x6e20_1c00 | (index << 16) | (index << 5) | index);
         }

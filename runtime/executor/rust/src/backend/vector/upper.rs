@@ -25,27 +25,34 @@ pub(in crate::backend) struct VectorState {
 }
 
 impl VectorState {
-    fn narrow(instruction: &Instruction, destination: Option<u8>) -> Self {
+    fn narrow(isa: Isa, instruction: &Instruction, destination: Option<u8>) -> Self {
         Self {
             instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc(),
+            next_pc: instruction.next_pc_for(isa),
             clear_destination: destination,
             memory_offset: 16,
             ..Self::default()
         }
     }
 
-    fn zero_upper(instruction: &Instruction, all: bool) -> Self {
+    fn zero_upper(isa: Isa, instruction: &Instruction, all: bool) -> Self {
+        let clear_mask = match (isa, all) {
+            (Isa::X86, true) => 0x00ff_00ff,
+            (Isa::X86, false) => 0x00ff_0000,
+            (_, true) => u32::MAX,
+            (_, false) => 0xffff_0000,
+        };
         Self {
             instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc(),
-            clear_mask: if all { u32::MAX } else { 0xffff_0000 },
+            next_pc: instruction.next_pc_for(isa),
+            clear_mask,
             memory_offset: 16,
             ..Self::default()
         }
     }
 
     fn wide(
+        isa: Isa,
         instruction: &Instruction,
         operation: VectorOp,
         fast_nan: bool,
@@ -143,7 +150,7 @@ impl VectorState {
             },
             narrow_destination,
             instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc(),
+            next_pc: instruction.next_pc_for(isa),
             clear_destination: None,
             clear_mask: 0,
             memory_offset,
@@ -154,11 +161,16 @@ impl VectorState {
         })
     }
 
-    fn wide_memory(instruction: &Instruction, direction: MemoryDirection, register: u8) -> Self {
+    fn wide_memory(
+        isa: Isa,
+        instruction: &Instruction,
+        direction: MemoryDirection,
+        register: u8,
+    ) -> Self {
         Self {
             wide: true,
             instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc(),
+            next_pc: instruction.next_pc_for(isa),
             memory_offset: 16,
             used: 1 << register,
             destination: (direction == MemoryDirection::Load).then_some(register),
@@ -202,6 +214,7 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         if wide {
             self.vector_state = VectorState::wide(
+                self.isa,
                 instruction,
                 operation,
                 self.x64_fast_nan,
@@ -260,12 +273,13 @@ impl Compiler {
             }
             self.vector_upper_finish(instruction)?;
         } else {
-            self.vector_state = VectorState::narrow(instruction, vector_destination(operation));
+            self.vector_state =
+                VectorState::narrow(self.isa, instruction, vector_destination(operation));
             self.vector(instruction, operation)?;
             if let Some(destination) = self.vector_state.clear_destination {
                 self.vector_zero(16);
                 self.vector_frame_access(16, 16 + destination, false);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
             }
         }
         self.vector_state = VectorState::default();
@@ -326,13 +340,13 @@ impl Compiler {
                 })),
                 ..Layout::default()
             });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+            self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), layout, false);
             if self.vector_state.commit_fp_status {
                 self.vector_fp_status_commit();
             }
             self.vector_frame_access(source, 16 + destination, false);
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -356,9 +370,10 @@ impl Compiler {
             return Err(CompileError::Unsupported("256-bit scalar vector memory"));
         }
         self.vector_state = if wide {
-            VectorState::wide_memory(instruction, direction, register)
+            VectorState::wide_memory(self.isa, instruction, direction, register)
         } else {
             VectorState::narrow(
+                self.isa,
                 instruction,
                 (direction == MemoryDirection::Load).then_some(register),
             )
@@ -391,7 +406,7 @@ impl Compiler {
             if direction == MemoryDirection::Load {
                 self.vector_zero(16);
                 self.vector_frame_access(16, 16 + register, false);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
             }
         }
         self.vector_state = VectorState::default();
@@ -399,15 +414,16 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn x64_zero_upper(&mut self, instruction: &Instruction, all: bool) {
-        self.vector_state = VectorState::zero_upper(instruction, all);
+        self.vector_state = VectorState::zero_upper(self.isa, instruction, all);
         self.vector_zero(16);
-        for index in 0..16u8 {
+        let count = if self.isa == Isa::X86 { 8u8 } else { 16u8 };
+        for index in 0..count {
             if all {
                 self.vector_zero(u32::from(index));
             }
             self.vector_frame_access(16, 16 + index, false);
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         self.vector_state = VectorState::default();
     }
 

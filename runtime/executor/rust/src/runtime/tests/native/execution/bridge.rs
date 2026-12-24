@@ -122,7 +122,11 @@ impl Bridge {
             ..ExecutionFloatingPoint::default()
         };
         Call::write(fixture, Self::CALLBACK, registers.as_bytes());
-        let segments = ExecutionSegments { fs: 0x11, gs: 0x22 };
+        let segments = ExecutionSegments {
+            fs: 0x11,
+            gs: 0x22,
+            ..ExecutionSegments::default()
+        };
         Call::write(fixture, view.segments, segments.as_bytes());
         Call::write(fixture, view.floating_point, floating.as_bytes());
         Call::write(fixture, Self::CALLBACK_VIEW, view.as_bytes());

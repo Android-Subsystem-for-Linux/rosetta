@@ -64,7 +64,7 @@ fn widths_high_bytes_and_memory_keep_their_actual_meaning() {
                 base: Value::Register(Register::Gpr(0)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: Some(Tls::Fs),
             }),
         }
@@ -78,7 +78,7 @@ fn widths_high_bytes_and_memory_keep_their_actual_meaning() {
                 base: Value::Register(Register::Gpr(0)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             }),
             width: Width::Double,

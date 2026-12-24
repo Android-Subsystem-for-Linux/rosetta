@@ -20,8 +20,9 @@ flowchart TB
 | guest / host | guest 是容器里的 Linux 程序及其视图；host 是实际承载它的 Android 系统 | [运行](running.md) |
 | rootfs | 程序看到的根目录内容，例如 `/bin`、`lib`、`etc`；实际输入是设备上的目录或容器引擎的镜像层 | [运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | OCI bundle | 启动配置目录，核心文件是 `config.json`，描述命令、根目录和挂载 | [配置示例](running.md#写-oci-bundle) |
-| ELF | Linux 可执行文件和共享库的常用格式 | [x86_64 兼容层](../subsystems/execution/x64-compat.md) |
-| ISA / A64 / x64 | ISA 是指令集；本文 A64 指 AArch64/arm64，x64 指 x86_64 | [执行引擎概览](../subsystems/execution/overview.md) |
+| ELF | Linux 可执行文件和共享库的常用格式 | [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md) |
+| ISA / A64 / x86 / x64 | ISA 是指令集；本文 A64 指 AArch64/arm64，x86 指 32 位 IA-32（i386），x64 指 64 位 x86_64 | [执行引擎概览](../subsystems/execution/overview.md) |
+| `xta64` | **X86 / X64 to A64**（`64` 指目标架构 A64）：同时覆盖 32 位 x86 与 64 位 x64 的转译与兼容体系，包含内核执行设备 `/dev/xta64`、用户态加载器 `/mnt/asl/opt/xta64/boot` 及两条 `binfmt` 规则 `xta64-x64`（ELF64）与 `xta64-x86`（ELF32） | [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md) |
 | syscall | 系统调用，例如打开文件、创建线程；由 Sentry 提供 Linux 语义 | [总体架构](../architecture/overview.md) |
 | stdio | 标准输入 stdin、标准输出 stdout、错误输出 stderr | [DevTools 协议](../subsystems/devtools/protocol.md) |
 | TTY / PTY | 终端 / 伪终端，用于终端属性、窗口大小和前台进程组等行为 | [内核装配](../subsystems/kernel/capabilities.md#真实-pty-fd) |
@@ -85,7 +86,7 @@ flowchart TB
 | DBT / JIT | 动态二进制翻译 / 运行时生成代码；shim 用前者执行 guest 指令，guest 自己也可能使用 JIT |
 | ABI | 二进制调用约定，包括参数位置、寄存器保存和结构布局 |
 | Artifact / Executable / Arena | 编译结果（代码加恢复信息）/ 它在当前进程中的执行视图 / 保存这些机器码的代码区 |
-| 执行入口 / bridge | 执行入口是 A64 程序经 `/dev/shim` 取得、用来进入 x64 的普通函数；bridge 是把 x64 库调用接到 A64 库函数的入口 |
+| 执行入口 / bridge | 执行入口是 A64 程序经 `/dev/xta64` 取得、用来进入 x86/x64 的普通函数；bridge 是把 x86/x64 库调用接到 A64 库函数的入口 |
 | PC / SP / GPR | 当前指令地址 / 栈指针 / 通用寄存器 |
 | RFLAGS / NZCV | x64 的状态标志 / A64 的负、零、进位、溢出四个标志 |
 | SIMD / lane | 一条指令处理多个数据元素 / 向量中的一个元素位置 |

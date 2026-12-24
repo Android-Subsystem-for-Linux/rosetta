@@ -221,14 +221,14 @@ flowchart TB
 
 本项目的 CLI 提供上述子集；未实现的上游选项会明确报错，见 [DevTools CLI 概览](../subsystems/devtools/overview.md#runsc-命令参考)。
 
-## 4. 运行 x86_64 程序
+## 4. 运行 x86 / x86_64 程序
 
-把 x86_64 ELF 放进 rootfs（或经 Docker 拉取 `linux/amd64` 镜像）后，以相同命令运行。Sentry 根据 ELF 格式选择 APK 中的 xta64 加载器；Box64 兼容层负责装载和库接口，shim 翻译 x64 指令。
+把 32 位 `i386` 或 64 位 `x86_64` ELF 放进 rootfs（或经 Docker 拉取 `linux/386`、`linux/amd64` 镜像）后，以相同命令运行。Sentry 根据 ELF 格式经 `xta64-x86` / `xta64-x64` 规则选择 APK 中的 `xta64`（X86/X64 to A64）加载器；Box64/Box32 兼容层负责装载和库接口，shim 翻译 x86/x64 指令。
 
 | 输入 | 怎么提供 |
 |---|---|
-| 被 Box64 包装的系统库 | 使用 APK 提供的 A64 运行库 |
-| 应用自带、未被包装的 x64 库 | 放进 rootfs；必要时在 `process.env` 设置 guest 路径形式的 `BOX64_LD_LIBRARY_PATH` |
-| 浮点选项 | 在 `process.env` 中设置；含义与限制见 [x64 浮点](../subsystems/execution/x64-frontend.md#浮点运算与处理器状态) |
+| 被 Box64/Box32 包装的系统库 | 使用 APK 提供的 A64 运行库 |
+| 应用自带、未被包装的 x86/x64 库 | 放进 rootfs；必要时在 `process.env` 设置 guest 路径形式的 `BOX64_LD_LIBRARY_PATH` |
+| 浮点选项 | 在 `process.env` 中设置；含义与限制见 [x86 / x64 浮点](../subsystems/execution/x64-frontend.md#浮点运算与处理器状态) |
 
-不要把“支持 x64 入口”理解为所有 x64 软件都兼容。先看 [x64 前端](../subsystems/execution/x64-frontend.md)与 [x86_64 兼容层](../subsystems/execution/x64-compat.md)，失败时按[排查流程](troubleshooting.md)收集信息。
+不要把“支持 x86/x64 入口”理解为所有软件都兼容。先看 [x86 / x64 前端](../subsystems/execution/x64-frontend.md)与 [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md)，失败时按[排查流程](troubleshooting.md)收集信息。

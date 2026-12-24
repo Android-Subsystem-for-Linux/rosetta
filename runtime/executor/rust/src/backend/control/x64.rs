@@ -32,6 +32,7 @@ mod string;
 mod string_compare;
 mod tsc;
 mod unary;
+mod x86;
 mod x87;
 mod xsave;
 use crate::{
@@ -55,11 +56,13 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let target = self.x64_folded_target(target);
         if let Operand::Value(Value::Immediate(address)) = target {
-            let canonical = self
-                .x64_address_width
-                .expect("validated x64 target")
-                .is_canonical(address);
+            let canonical = self.isa != Isa::X64
+                || self
+                    .x64_address_width
+                    .expect("validated x64 target")
+                    .is_canonical(address);
             if canonical
+                && self.isa == Isa::X64
                 && self.native.is_some()
                 && let Some(bridge) = self.reads.bridge().filter(|bridge| bridge.pc == address)
             {
@@ -98,12 +101,18 @@ impl Compiler {
         instruction: &Instruction,
         target: Operand,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported("x64 CALL in non-x64 source"));
+        if !self.isa.is_x86_family() {
+            return Err(CompileError::Unsupported("x64 CALL in non-x86 source"));
         }
-        let width = self.x64_address_width.expect("validated x64 target");
+        let x86 = self.isa == Isa::X86;
         let target = match self.x64_folded_target(target) {
-            Operand::Value(Value::Immediate(address)) if !width.is_canonical(address) => {
+            Operand::Value(Value::Immediate(address))
+                if !x86
+                    && !self
+                        .x64_address_width
+                        .expect("validated x64 target")
+                        .is_canonical(address) =>
+            {
                 return self.exit(
                     ExitKind::X64GeneralProtection,
                     Value::Immediate(instruction.pc),
@@ -115,38 +124,49 @@ impl Compiler {
                 let Some(register) = self.x64_capture_target(instruction, target)? else {
                     return Ok(());
                 };
-                // 压栈是可见副作用，非规范目标必须在它之前报告 #GP。
-                let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
-                self.x64_canonical_register(register, fault);
+                if !x86 {
+                    // 压栈是可见副作用，非规范目标必须在它之前报告 #GP。
+                    let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
+                    self.x64_canonical_register(register, fault);
+                }
                 ExitTarget::Register(register)
             }
         };
-        self.guest_constant(17, instruction.next_pc());
-        dynasm!(self.code; .arch aarch64; sub x4, x4, 8);
+        let bytes = if x86 { 4u32 } else { 8u32 };
+        self.guest_constant(17, instruction.next_pc_for(self.isa));
+        self.x64_sub_sp(bytes);
         let layout = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(4),
                 location: Location::Displaced {
                     hardware: 4,
-                    delta: 8,
+                    delta: i64::from(bytes),
                 },
             }],
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         // 压栈 store 是 CALL 的提交点；之后按转移目标恢复。
-        dynasm!(self.code; .arch aarch64; str x17, [x27, x4]);
+        if x86 {
+            dynasm!(self.code; .arch aarch64; str w17, [x27, x4]);
+        } else {
+            dynasm!(self.code; .arch aarch64; str x17, [x27, x4]);
+        }
         self.checkpoint(target.point(), 0, false);
         self.exit_saved(ExitKind::Call, instruction.length, target, None);
         Ok(())
     }
 
-    /// 来源折叠了常数内存目标的 8 字节时（见 [`crate::source::Reads`]），目标就是读到的值，
+    /// 来源折叠了常数内存目标的 4/8 字节时（见 [`crate::source::Reads`]），目标就是读到的值，
     /// 不再访存。
     fn x64_folded_target(&mut self, target: Operand) -> Operand {
         if let Operand::Memory(address) = target
             && let Some((address, _)) = address.constant()
-            && let Some(value) = self.reads.u64_at(address)
+            && let Some(value) = if self.isa == Isa::X86 {
+                self.reads.u32_at(address).map(u64::from)
+            } else {
+                self.reads.u64_at(address)
+            }
         {
             // 值是 guest 数据，不随产物的 guest PC 平移。
             self.rebase_safe = false;
@@ -156,29 +176,33 @@ impl Compiler {
     }
 
     /// 动态目标所在的原生寄存器：guest GPR 本身（出口不改写它），或捕获到 x23。
-    /// CALL RSP 的目标是压栈前的旧 x4，也须捕获。None 表示常数地址已发射必然
+    /// CALL RSP/ESP 的目标是压栈前的旧 x4，也须捕获。None 表示常数地址已发射必然
     /// 发生的原指令异常。
     fn x64_capture_target(
         &mut self,
         instruction: &Instruction,
         target: Operand,
     ) -> Result<Option<u8>, CompileError> {
+        let x86 = self.isa == Isa::X86;
         match target {
             Operand::Value(value) => {
                 let register = self.read(value, 23)?;
-                if matches!(register, 0..=3 | 5..=15 | 23) {
+                if x86 {
+                    dynasm!(self.code; .arch aarch64; mov w23, W(register));
+                } else if matches!(register, 0..=3 | 5..=15 | 23) {
                     return Ok(Some(register));
+                } else {
+                    self.code
+                        .push_u32(0xaa00_03f7 | (u32::from(register) << 16)); // MOV X23, Xn
                 }
-                self.code
-                    .push_u32(0xaa00_03f7 | (u32::from(register) << 16)); // MOV X23, Xn
             }
             Operand::Memory(address) => {
-                if self.x64_constant_fault(instruction, address, 8)? {
+                let bytes = if x86 { 4 } else { 8 };
+                if self.x64_constant_fault(instruction, address, bytes)? {
                     return Ok(None);
                 }
-                // 与普通内存源操作数相同的最短寻址（常数地址为 `[X27, X16]`）。x23 不是
-                // guest 状态：真实 abort 后无论其值如何都从原指令重来。
-                self.x64_load_source(instruction, address, Width::Double, 23)?;
+                let width = if x86 { Width::Word } else { Width::Double };
+                self.x64_load_source(instruction, address, width, 23)?;
             }
         }
         Ok(Some(23))
@@ -189,11 +213,16 @@ impl Compiler {
         instruction: &Instruction,
         pop_bytes: u16,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
-            return Err(CompileError::Unsupported("x64 RET in non-x64 source"));
+        if !self.isa.is_x86_family() {
+            return Err(CompileError::Unsupported("x64 RET in non-x86 source"));
         }
+        let x86 = self.isa == Isa::X86;
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
+        if x86 {
+            dynasm!(self.code; .arch aarch64; ldr w23, [x27, x4]);
+        } else {
+            dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
+        }
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
         self.exit_saved(
@@ -203,7 +232,7 @@ impl Compiler {
             Some(PendingTransfer {
                 pc: instruction.pc,
                 fault,
-                pop: u32::from(pop_bytes) + 8,
+                pop: u32::from(pop_bytes) + if x86 { 4 } else { 8 },
             }),
         );
         Ok(())

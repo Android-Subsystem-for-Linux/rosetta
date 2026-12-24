@@ -27,7 +27,7 @@ fn offset(base: Register, displacement: i64) -> MemoryAddress {
         base: Value::Register(base),
         index: None,
         displacement,
-        address32: false,
+        address_width: AddressWidth::Bits64,
         segment: None,
     })
 }

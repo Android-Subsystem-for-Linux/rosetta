@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [模块职责](modules.md) · [应用界面与启动](app-ui.md) · [存储布局](storage-layout.md) · [安全模型](security.md) · [术语表](../guide/glossary.md)
 
-**Rosetta 在普通 Android 应用进程中运行 Linux 容器——覆盖完整容器引擎、独占虚拟 DRM/KMS 桌面与 2D/3D/Vulkan 图形、独立硬件视频编解码、摄像头采集、全双工音频、虚拟蓝牙与虚拟 TPM 2.0，无需宿主 root、硬件虚拟化或系统修改。** gVisor 的 Sentry 提供 Linux 内核语义；Rust 执行端 `shim` 将 guest 指令翻译为 A64 机器码在 Android AMS 管理的普通进程内运行；`x86_64` 程序经 `xta64`（Box64 装载、动态链接与库包装）装载后，全部 x64 指令同样由 `shim` 直接翻译执行。
+**Rosetta 在普通 Android 应用进程中运行 Linux 容器——覆盖完整容器引擎、独占虚拟 DRM/KMS 桌面与 2D/3D/Vulkan 图形、独立硬件视频编解码、摄像头采集、全双工音频、虚拟蓝牙与虚拟 TPM 2.0，无需宿主 root、硬件虚拟化或系统修改。** gVisor 的 Sentry 提供 Linux 内核语义；Rust 执行端 `shim` 将 guest 指令翻译为 A64 机器码在 Android AMS 管理的普通进程内运行；`x86` / `x86_64` 程序经 `xta64`（X86/X64 to A64，基于 Box64/Box32 装载、动态链接与库包装）装载后，全部 x86/x64 指令同样由 `shim` 直接翻译执行。
 
 `guest` 是容器内运行的 Linux 程序，`host` 是承载它的 Android 系统。`Sentry` 是 gVisor 的用户态内核，负责系统调用、进程、内存与文件系统；`executor` 是执行 guest 指令的 Employee 进程，内部由 `shim` 完成动态二进制翻译（DBT）。
 
@@ -22,7 +22,7 @@ flowchart TB
     Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference<br/>按需拉起 · 空闲可回收"]
     Edge -->|"SentryControl（顶层）"| S["sentry（按容器）<br/>gVisor 内核 + 同进程 decorfs"]
     Eng -->|"SentryControl（子进程）"| S
-    S -->|"EmployeeHost.spawn"| E["executor（按地址空间）<br/>shim（A64 / x64 DBT）"]
+    S -->|"EmployeeHost.spawn"| E["executor（按地址空间）<br/>shim（A64 / x86 / x64 DBT）"]
     S -.->|"可选具名子进程"| Child["display:&lt;id&gt; · tpm:&lt;id&gt;<br/>虚拟显示与 vTPM 2.0"]
     S <-->|"platform/asl 共享协议区"| E
     UI -.->|"DisplayControl（runtime/display/{kotlin,rust}/client）"| Child
@@ -56,10 +56,10 @@ flowchart TB
 | 输入 | 执行路径 |
 |---|---|
 | `arm64` Linux 程序 | Sentry 装载 ELF → `shim` A64 前端 → A64 机器码 |
-| `x86_64` Linux 程序 | Sentry 识别 ELF → `xta64` 装载与库兼容 → `shim` x64 前端 → A64 机器码 |
-| x64 调用已包装的系统库 | `xta64` 转换调用约定（或经 `ExecutionBridgeCache` 原生直调）→ A64 库 → `shim` A64 前端 |
+| `x86` / `x86_64` Linux 程序 | Sentry 经 `xta64-x86` / `xta64-x64` 规则识别 ELF → `xta64` 装载与库兼容 → `shim` x86/x64 前端 → A64 机器码 |
+| x86/x64 调用已包装的系统库 | `xta64` 转换调用约定（64 位简单库经 `ExecutionBridgeCache` 原生直调）→ A64 库 → `shim` A64 前端 |
 
-ELF 是 Linux 可执行文件格式。`shim` 组成见[执行引擎概览](../subsystems/execution/overview.md)，x64 装载与 `/dev/shim` 见 [x86_64 兼容层](../subsystems/execution/x64-compat.md)。
+ELF 是 Linux 可执行文件格式。`shim` 组成见[执行引擎概览](../subsystems/execution/overview.md)，x86/x64 装载与 `/dev/xta64` 见 [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md)。
 
 ```mermaid
 sequenceDiagram
@@ -82,7 +82,7 @@ sequenceDiagram
     P-->>C: stdout / stderr / Exit
 ```
 
-guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。`shim` 内部用于代码写保护和暂停的通知先在执行端处理；非直通白名单内的 x64 系统调用经 `xta64` 完成调用约定转换。地址、TPIDR 与 syscall 虚拟化见[代码生成](../subsystems/execution/codegen.md)，与 Sentry 的交接见 [Hosted 执行](../subsystems/execution/hosted.md)。
+guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。`shim` 内部用于代码写保护和暂停的通知先在执行端处理；非直通白名单内的 x86/x64 系统调用经 `xta64` 完成调用约定转换。地址、TPIDR 与 syscall 虚拟化见[代码生成](../subsystems/execution/codegen.md)，与 Sentry 的交接见 [Hosted 执行](../subsystems/execution/hosted.md)。
 
 ---
 

@@ -40,6 +40,19 @@ pub mod signals {
     clippy::pedantic,
     clippy::nursery
 )]
+pub mod signal32 {
+    include!(concat!(env!("OUT_DIR"), "/signal32_bindings.rs"));
+}
+
+#[allow(
+    dead_code,
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery
+)]
 pub mod bridge {
     include!(concat!(env!("OUT_DIR"), "/bridge_bindings.rs"));
 }
@@ -73,7 +86,12 @@ const _: () = {
     assert!(offset_of!(x64emu_s, xmm) == offset_of!(ExecutionRegisters, vectors));
     assert!(offset_of!(x64emu_s, ymm) == offset_of!(ExecutionRegisters, vectors) + 16 * 16);
     assert!(align_of::<x64emu_s>() == align_of::<ExecutionRegisters>());
-    assert!(box64::_GS == box64::_FS + 1);
+    assert!(box64::_ES as usize == asl_abi_shim::EXECUTION_SEG_ES as usize);
+    assert!(box64::_CS as usize == asl_abi_shim::EXECUTION_SEG_CS as usize);
+    assert!(box64::_SS as usize == asl_abi_shim::EXECUTION_SEG_SS as usize);
+    assert!(box64::_DS as usize == asl_abi_shim::EXECUTION_SEG_DS as usize);
+    assert!(box64::_FS as usize == asl_abi_shim::EXECUTION_SEG_FS as usize);
+    assert!(box64::_GS as usize == asl_abi_shim::EXECUTION_SEG_GS as usize);
     assert!(size_of::<box64::sig_atomic_t>() == size_of::<i32>());
 };
 
@@ -155,4 +173,14 @@ pub unsafe fn env_fast_round() -> libc::c_int {
 pub unsafe fn wine() -> libc::c_int {
     // SAFETY: 全局 int，只在 Box64 初始化时写入。
     unsafe { *core::ptr::addr_of!(box64::box64_wine) }
+}
+
+/// 当前指令流是否处于 32 位 x86 模式（与 Box64 `dynarec.c` 一致：`CS == 0x23`）。
+///
+/// # Safety
+///
+/// `emu` 必须指向有效的 `x64emu_t`。
+pub unsafe fn is_32bits(emu: *const x64emu_s) -> bool {
+    // SAFETY: 调用方保证 `emu` 有效；Box64 在创建 `x64emu_t` 时总是初始化 `segs[_CS]`。
+    unsafe { (*emu).segs[box64::_CS as usize] == 0x23 }
 }

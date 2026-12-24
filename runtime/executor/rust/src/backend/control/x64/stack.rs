@@ -43,13 +43,15 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let bytes = self.x64_stack_bytes(instruction, width)?;
         match destination {
-            Operand::Value(Value::Register(register @ Register::Gpr(0..=15))) => {
+            Operand::Value(Value::Register(register @ Register::Gpr(index)))
+                if index < if self.isa == Isa::X86 { 8 } else { 16 } =>
+            {
                 self.x64_pop_register(instruction, register, width, 4)
             }
             Operand::Memory(mut address) => {
                 self.x64_stack_top();
                 self.x64_stack_read(instruction, bytes);
-                // RSP不能作为SIB索引；位移合并在32位截断与FS/GS叠加以前进行。
+                // RSP/ESP 不能作为 SIB 索引；位移合并在 16/32 位截断与 FS/GS 叠加以前进行。
                 if address.base == Value::Register(Register::Gpr(4)) {
                     address.displacement = address.displacement.wrapping_add(i64::from(bytes));
                 }
@@ -67,8 +69,8 @@ impl Compiler {
                         },
                     }],
                 );
-                dynasm!(self.code; .arch aarch64; add x4, x4, u32::from(bytes));
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_add_sp(u32::from(bytes));
+                self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
                 Ok(())
             }
             _ => Err(CompileError::Register),
@@ -83,9 +85,11 @@ impl Compiler {
         let bytes = self.x64_stack_bytes(instruction, width)?;
         let materialized = self.code.new_dynamic_label();
         self.zero_condition(22, false, false, materialized);
-        // 正常冷边界已有唯一物化实现；从原 PC 重入后走下面的直接路径。
-        self.exit(ExitKind::Fallthrough, Value::Immediate(instruction.pc), 0)?;
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.constant(23, 2);
+        self.emit_helper_call(crate::helpers::HelperId::X86Flags, 0);
         self.code.dynamic_label(materialized);
+        self.known_flags = None;
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.load64(23, Frame::FLAGS);
         self.x64_stack_push(instruction, bytes, 23);
@@ -112,9 +116,9 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64;
             and x24, x24, x16;
             orr x24, x24, x17;
-            orr x24, x24, 2;
-            add x4, x4, u32::from(bytes)
+            orr x24, x24, 2
         );
+        self.x64_add_sp(u32::from(bytes));
         let before = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(4),
@@ -135,7 +139,7 @@ impl Compiler {
         );
         // flags 是旧恢复区间的最后一次写入；之后按新 PC 和零延迟记录恢复。
         self.store64(24, Frame::FLAGS);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         let deferred = Frame::DEFERRED as i32;
         dynasm!(self.code; .arch aarch64;
             stp xzr, xzr, [x28, deferred];
@@ -163,47 +167,62 @@ impl Compiler {
         base: u8,
     ) -> Result<(), CompileError> {
         let bytes = width.bits() / 8;
+        let x86 = self.isa == Isa::X86;
+        let full_width = if x86 { Width::Word } else { Width::Double };
+        let next_pc = instruction.next_pc_for(self.isa);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         if let Register::Gpr(target @ (0..=3 | 5..=15)) = destination
+            && (!x86 || target < 8)
             && base == 4
-            && width == Width::Double
+            && width == full_width
         {
-            // LDR Xd, [X27, X4]：与全宽 MOV load 相同直接写目的；RSP 随后一条 ADD 提交。
+            // LDR Xt/Wt, [X27, X4]：直接写目的；RSP/ESP 随后一条 ADD 提交。
+            let load_op = if x86 { 0xb860_6800 } else { 0xf860_6800 };
             self.code
-                .push_u32(0xf860_6800 | (4 << 16) | (27 << 5) | u32::from(target));
+                .push_u32(load_op | (4 << 16) | (27 << 5) | u32::from(target));
             self.x64_stack_checkpoint(
                 instruction,
                 vec![Binding {
                     register: Register::Gpr(4),
                     location: Location::Displaced {
                         hardware: 4,
-                        delta: 8,
+                        delta: i64::from(bytes),
                     },
                 }],
             );
-            dynasm!(self.code; .arch aarch64; add x4, x4, 8);
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            self.x64_add_sp(u32::from(bytes));
+            self.checkpoint(Pc::Guest(next_pc), 0, false);
             return Ok(());
         }
-        // LDR/LDRH x23, [x27, Xbase]；x23 只是捕获值。
-        self.code.push_u32(
-            (if bytes == 2 { 0x7860_6800 } else { 0xf860_6800 })
-                | (u32::from(base) << 16)
-                | (27 << 5)
-                | 23,
-        );
+        // LDRH/LDR W/LDR X x23, [x27, Xbase]；x23 只是捕获值。
+        let load_op = match bytes {
+            2 => 0x7860_6800,
+            4 => 0xb860_6800,
+            _ => 0xf860_6800,
+        };
+        self.code
+            .push_u32(load_op | (u32::from(base) << 16) | (27 << 5) | 23);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         if destination == Register::Gpr(4) {
             if width == Width::Half {
-                // 高48位来自推进后的指针，包括低16位的进位。
-                dynasm!(self.code; .arch aarch64;
-                    add x16, XSP(base), u32::from(bytes);
-                    bfi x16, x23, 0, 16;
-                    mov x4, x16);
+                if x86 {
+                    dynasm!(self.code; .arch aarch64;
+                        add w16, WSP(base), u32::from(bytes);
+                        bfi x16, x23, 0, 16;
+                        mov w4, w16);
+                } else {
+                    // 高48位来自推进后的指针，包括低16位的进位。
+                    dynasm!(self.code; .arch aarch64;
+                        add x16, XSP(base), u32::from(bytes);
+                        bfi x16, x23, 0, 16;
+                        mov x4, x16);
+                }
+            } else if x86 {
+                dynasm!(self.code; .arch aarch64; mov w4, w23);
             } else {
                 dynasm!(self.code; .arch aarch64; mov x4, x23);
             }
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            self.checkpoint(Pc::Guest(next_pc), 0, false);
             return Ok(());
         }
         let Register::Gpr(original) = destination else {
@@ -219,7 +238,11 @@ impl Compiler {
         } else {
             Location::Hardware(23)
         };
-        dynasm!(self.code; .arch aarch64; add x4, XSP(base), u32::from(bytes));
+        if x86 {
+            dynasm!(self.code; .arch aarch64; add w4, WSP(base), u32::from(bytes));
+        } else {
+            dynasm!(self.code; .arch aarch64; add x4, XSP(base), u32::from(bytes));
+        }
         self.x64_stack_checkpoint(
             instruction,
             vec![Binding {
@@ -228,7 +251,7 @@ impl Compiler {
             }],
         );
         self.write(destination, 23, width)?;
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(next_pc), 0, false);
         Ok(())
     }
 
@@ -237,11 +260,20 @@ impl Compiler {
             bindings,
             ..Layout::default()
         });
-        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), layout, false);
     }
 
-    fn x64_stack_bytes(&self, instruction: &Instruction, width: Width) -> Result<u8, CompileError> {
-        if self.isa != Isa::X64 || !matches!(width, Width::Half | Width::Double) {
+    pub(in crate::backend::control::x64) fn x64_stack_bytes(
+        &self,
+        instruction: &Instruction,
+        width: Width,
+    ) -> Result<u8, CompileError> {
+        let valid = match self.isa {
+            Isa::X64 => matches!(width, Width::Half | Width::Double),
+            Isa::X86 => matches!(width, Width::Half | Width::Word),
+            Isa::A64 => false,
+        };
+        if !valid {
             return Err(CompileError::X64Stack {
                 isa: self.isa,
                 pc: instruction.pc,

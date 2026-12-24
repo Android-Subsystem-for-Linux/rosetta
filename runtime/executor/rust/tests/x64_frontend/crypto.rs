@@ -70,7 +70,7 @@ fn crypto_memory_sources_do_not_invent_alignment_faults() {
         base: Value::Register(Register::Gpr(3)),
         index: None,
         displacement: 0,
-        address32: false,
+        address_width: AddressWidth::Bits64,
         segment: None,
     };
     assert_eq!(

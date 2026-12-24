@@ -111,11 +111,15 @@ impl X64 {
             Opcode::CVTSI2SD => Width::Double,
             _ => return Err(self.unsupported()),
         };
+        let from = self.width(self.vector.right)?;
+        if self.isa == Isa::X86 && from == Width::Double {
+            return Err(self.unsupported());
+        }
         Ok(Operation::Vector(VectorOp::FromInteger {
             destination: self.xmm(0)?,
             left: self.xmm(self.vector.left)?,
             source: self.operand(self.vector.right)?,
-            from: self.width(self.vector.right)?,
+            from,
             to,
         }))
     }
@@ -136,11 +140,15 @@ impl X64 {
             Opcode::CVTTSS2SI => (Width::Word, true),
             _ => return Err(self.unsupported()),
         };
+        let width = self.width(0)?;
+        if self.isa == Isa::X86 && width == Width::Double {
+            return Err(self.unsupported());
+        }
         Ok(Operation::Vector(VectorOp::ToInteger {
             destination: self.destination()?,
             source,
             from,
-            width: self.width(0)?,
+            width,
             truncate,
         }))
     }

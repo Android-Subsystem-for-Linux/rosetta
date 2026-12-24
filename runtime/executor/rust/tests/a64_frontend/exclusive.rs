@@ -1,8 +1,8 @@
 use shim::{
     frontend::{self, DecodeError},
     ir::{
-        Address, ExitKind, LoadExtension, MemoryAddress, Operation, Ordering, Register, Value,
-        Width,
+        Address, AddressWidth, ExitKind, LoadExtension, MemoryAddress, Operation, Ordering,
+        Register, Value, Width,
     },
     source::Isa,
     target::A64Features,
@@ -99,7 +99,7 @@ fn ordered_accesses_are_regular_acquire_release_memory_operations() {
                     base: Value::Register(if rn == 31 { Register::Sp } else { data(rn) }),
                     index: None,
                     displacement: 0,
-                    address32: false,
+                    address_width: AddressWidth::Bits64,
                     segment: None,
                 });
                 assert_eq!(

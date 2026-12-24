@@ -24,7 +24,7 @@ fn pdep_and_pext_keep_source_and_mask_in_their_actual_places() {
                             base: Value::Register(Register::Gpr(3)),
                             index: None,
                             displacement: 0,
-                            address32: false,
+                            address_width: AddressWidth::Bits64,
                             segment: None,
                         })
                     } else {

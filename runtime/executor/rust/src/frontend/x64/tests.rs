@@ -1,16 +1,18 @@
 use super::{decode, decode_with_extra_length, redundant_prefix};
-use crate::ir::*;
+use crate::{ir::*, source::Isa};
 
 #[test]
 fn only_an_actual_duplicate_can_be_removed() {
     let mut duplicate = [0x66; 15];
     duplicate[14] = 0x50;
-    assert_eq!(redundant_prefix(&duplicate), Some(0));
+    assert_eq!(redundant_prefix(&duplicate, Isa::X64), Some(0));
+    assert_eq!(redundant_prefix(&duplicate, Isa::X86), Some(0));
     let unique = [
         0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x50,
     ];
-    assert_eq!(redundant_prefix(&unique), None);
-    assert_eq!(redundant_prefix(&[0x66; 16]), None);
+    assert_eq!(redundant_prefix(&unique, Isa::X64), None);
+    assert_eq!(redundant_prefix(&unique, Isa::X86), None);
+    assert_eq!(redundant_prefix(&[0x66; 16], Isa::X64), None);
 }
 
 #[test]
@@ -41,7 +43,7 @@ fn crc32_byte_opcode_keeps_byte_width_with_rex_w_and_operand_size_prefix() {
                 base: Value::Register(Register::Gpr(3)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             }),
             Width::Byte,
@@ -107,7 +109,7 @@ fn int_imm8_reports_decoded_length_including_extra_prefix_byte() {
         }
     );
 
-    let prefixed = decode_with_extra_length(&[0xcd, 0x80], 0x1000, 1).unwrap();
+    let prefixed = decode_with_extra_length(Isa::X64, &[0xcd, 0x80], 0x1000, 1).unwrap();
     assert_eq!(prefixed.length, 3);
     assert_eq!(
         prefixed.operation,

@@ -10,7 +10,7 @@ use crate::{
     recovery::Pc,
 };
 use dynasm::dynasm;
-use dynasmrt::{DynamicLabel, DynasmLabelApi};
+use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi};
 
 const CF: u64 = 1;
 const PF: u64 = 1 << 2;
@@ -36,11 +36,19 @@ impl Compiler {
             Condition::A64(condition) => self.native_condition(condition, taken),
             Condition::Zero {
                 register,
-                wide,
+                width,
                 nonzero,
             } => {
                 let register = self.read(Value::Register(register), 16)?;
-                self.zero_condition(register, wide, nonzero, taken);
+                match width {
+                    Width::Double => self.zero_condition(register, true, nonzero, taken),
+                    Width::Word => self.zero_condition(register, false, nonzero, taken),
+                    Width::Half | Width::Byte => {
+                        let mask = width.mask() as u32;
+                        dynasm!(self.code; .arch aarch64; and w16, W(register), mask);
+                        self.zero_condition(16, false, nonzero, taken);
+                    }
+                }
             }
             Condition::Bit {
                 register,

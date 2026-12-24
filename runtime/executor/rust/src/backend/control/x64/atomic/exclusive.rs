@@ -35,7 +35,7 @@ impl Compiler {
             ldr x16, [x16, NativeControl::ATOMIC_EXCLUSIVE]; cbz x16, =>parallel);
         self.exit(
             ExitKind::AtomicComplete,
-            Value::Immediate(instruction.next_pc()),
+            Value::Immediate(instruction.next_pc_for(self.isa)),
             0,
         )?;
         self.code.dynamic_label(parallel);

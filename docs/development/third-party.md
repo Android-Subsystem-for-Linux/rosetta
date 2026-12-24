@@ -27,7 +27,7 @@ Maven（`android_maven_install.json`、`build_tools_maven_install.json`）、Go�
 | 外部仓库 | 版本 | 用途 |
 |---|---|---|
 | `@bluez` | `5.88` | 原版零补丁官方 BlueZ 发布归档（`bazel/overlays/bluez.BUILD.bazel`），**仅编译 7 份 `LGPL-2.1-or-later` `src/shared/{att,gatt-db,gatt-server,gatt-client,gatt-helpers,queue,util}.{c,h}`** 搭配自研 C/C++ epoll/timerfd 反应堆编为独立 16 KB 对齐 `libbluez_shared.so`（动态链接 `libc++_shared.so`，随 APK 打包 `licenses/bluetooth/BlueZ-LGPL-2.1.txt`），由 `//bindings/bluez:bluez_license_audit_test` 强制零 GPL-2.0+ 门禁并经 `bindgen` 供 `libasl.bluetooth.so` 消费 |
-| `@box64_src` | `v0.4.4`（`2f130fab`） | 原版零补丁 `ptitSeb/box64` 源码归档（`bazel/overlays/box64.BUILD.bazel`），供 `guest/xta64` 兼容层构建、官方 34 项测试集清单/语料（`@box64_src//:official_tests_manifest`）及原版对照可执行文件（`@box64_src//:box64_native`）消费 |
+| `@box64_src` | `v0.4.4`（`2f130fab`） | 原版零补丁 `ptitSeb/box64` 源码归档（`bazel/overlays/box64.BUILD.bazel`，启用 `BOX32`），供 `guest/xta64` x86/x64 兼容层构建、官方 34 项 64 位与 24 项 32 位测试集清单/语料（`@box64_src//:official_tests{,32}_manifest`）及原版对照可执行文件（`@box64_src//:box64_native`）消费 |
 | `@oboe` | `1.11.2` | Google Oboe Android 低延迟音频库（`bazel/overlays/oboe.BUILD.bazel` + `bazel/patches/oboe.patch`，编为独立 16 KB 对齐 `liboboe.so` 动态链接 `libc++_shared.so`，由 `//bindings/oboe` 经 `cxx.rs` 薄桥接与审计后供音频域调用） |
 | `@pulseaudio` | `17.0` | 嵌入式宿主 PulseAudio 核心与 Native Protocol（4 个 16 KB 对齐 `.so`：`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`），纯 Bazel `cc_library`/`cc_binary` 编译，禁用 NLS 与动态模块装载，动态链接 `libsndfile.so` / `libspeexdsp.so`，由 `//bindings/pulseaudio` 承载 `ltdl.h` 桩、6 个 `.so` 审计与 `bindgen` 绑定 |
 | `@libsndfile` | `1.2.2` | 采样文件解析（关闭外置编解码器，按上游 `create_symbols_file.py` 版本脚本编为独立 16 KB 对齐 `libsndfile.so`，供 `libpulsecommon-17.0.so` 与 `libpulsecore-17.0.so` 共用） |

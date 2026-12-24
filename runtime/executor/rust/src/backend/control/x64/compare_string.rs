@@ -5,7 +5,7 @@ use super::*;
 struct Iteration {
     kind: CompareStringKind,
     repeat: Option<CompareRepeat>,
-    address32: bool,
+    address_width: AddressWidth,
     source_segment: Option<Tls>,
     width: Width,
 }
@@ -22,7 +22,7 @@ impl Compiler {
         instruction: &Instruction,
         kind: CompareStringKind,
         repeat: Option<CompareRepeat>,
-        address32: bool,
+        address_width: AddressWidth,
         source_segment: Option<Tls>,
         width: Width,
     ) -> Result<(), CompileError> {
@@ -37,7 +37,7 @@ impl Compiler {
             done: self.code.new_dynamic_label(),
         };
         if repeat.is_some() {
-            self.zero_condition(1, !address32, false, labels.done);
+            self.x64_string_count_branch(1, address_width, false, labels.done);
         }
         self.x64_string_step(width);
         if repeat.is_some() {
@@ -49,7 +49,7 @@ impl Compiler {
         let iteration = Iteration {
             kind,
             repeat,
-            address32,
+            address_width,
             source_segment,
             width,
         };
@@ -59,7 +59,7 @@ impl Compiler {
             self.x64_compare_string_body(instruction, iteration, preserve, false, labels)?;
         }
         self.code.dynamic_label(labels.done);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -74,7 +74,7 @@ impl Compiler {
         let Iteration {
             kind,
             repeat,
-            address32,
+            address_width,
             source_segment,
             width,
         } = iteration;
@@ -87,8 +87,8 @@ impl Compiler {
             })
         };
         self.checkpoint(Pc::Guest(instruction.pc), recovery, false);
-        let source = Self::x64_string_address(6, address32, source_segment);
-        let destination = Self::x64_string_address(7, address32, None);
+        let source = Self::x64_string_address(6, address_width, source_segment);
+        let destination = Self::x64_string_address(7, address_width, None);
         if kind == CompareStringKind::Scan {
             let accumulator = self.read(Value::Register(Register::Gpr(0)), 23)?;
             if accumulator != 23 {
@@ -111,22 +111,24 @@ impl Compiler {
         if let Some(mode) = repeat {
             // 提交前先判定是否终止：提交后的恢复 PC 取决于本次是不是最后一次迭代。
             let finish = self.code.new_dynamic_label();
-            if address32 {
-                dynasm!(self.code; .arch aarch64; sub w23, w1, 1);
-            } else {
-                dynasm!(self.code; .arch aarch64; sub x23, x1, 1);
+            match address_width {
+                AddressWidth::Bits16 => {
+                    dynasm!(self.code; .arch aarch64; sub w23, w1, 1; and w23, w23, 0xffff);
+                }
+                AddressWidth::Bits32 => dynasm!(self.code; .arch aarch64; sub w23, w1, 1),
+                AddressWidth::Bits64 => dynasm!(self.code; .arch aarch64; sub x23, x1, 1),
             }
-            self.zero_condition(23, !address32, false, finish);
+            self.zero_condition(23, address_width == AddressWidth::Bits64, false, finish);
             self.x64_bit_condition(16, 6, mode == CompareRepeat::NotEqual, finish);
-            self.x64_compare_string_commit(kind, repeat, address32);
+            self.x64_compare_string_commit(kind, repeat, address_width);
             // 回边仍属于本指令：在此打断时以已推进的计数与指针重新执行 REP。
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
             dynasm!(self.code; .arch aarch64; b =>labels.body);
             self.code.dynamic_label(finish);
             self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         }
-        self.x64_compare_string_commit(kind, repeat, address32);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.x64_compare_string_commit(kind, repeat, address_width);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         if first && repeat.is_some() {
             dynasm!(self.code; .arch aarch64; b =>labels.done);
         }
@@ -137,13 +139,13 @@ impl Compiler {
         &mut self,
         kind: CompareStringKind,
         repeat: Option<CompareRepeat>,
-        address32: bool,
+        address_width: AddressWidth,
     ) {
         let pointers: &[u8] = match kind {
             CompareStringKind::Compare => &[6, 7],
             CompareStringKind::Scan => &[7],
         };
-        self.x64_string_advance_pointers(pointers, repeat.is_some(), address32);
+        self.x64_string_advance_pointers(pointers, repeat.is_some(), address_width);
         if repeat.is_none() {
             dynasm!(self.code; .arch aarch64; mov x19, xzr);
         }

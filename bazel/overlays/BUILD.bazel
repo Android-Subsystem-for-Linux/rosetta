@@ -13,6 +13,7 @@ exports_files([
     "box64_codegen.py",
     "box64_native.bzl",
     "box64_tests_manifest.py",
+    "box64_wrapped.bzl",
     "detekt_core.BUILD.bazel",
     "expat.BUILD.bazel",
     "gfxstream.MODULE.bazel",

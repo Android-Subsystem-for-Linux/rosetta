@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse Box64 upstream tests/CMakeLists.txt into a deterministic 64-bit Linux manifest JSON."""
+"""Parse Box64 upstream tests/CMakeLists.txt into a deterministic 64-bit or 32-bit Linux manifest JSON."""
 
 from __future__ import annotations
 
@@ -37,10 +37,13 @@ def _tokenize(body: str) -> list[str]:
     ]
 
 
-def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
-    """Evaluate non-Android, non-BOX32 box64_add_test() declarations from tests/CMakeLists.txt."""
+def parse_cmake_tests(cmake_text: str, *, mode: str = "64bit") -> list[dict[str, object]]:
+    """Evaluate 64-bit or BOX32 32-bit box64_add_test() declarations from tests/CMakeLists.txt."""
+    if mode not in ("64bit", "32bit"):
+        raise ValueError(f"Unsupported mode: {mode!r}")
+    want_32bit = mode == "32bit"
     active_lines: list[str] = []
-    skip_depth = 0
+    box32_depth = 0
     in_function = False
 
     for line in _strip_comments(cmake_text):
@@ -57,15 +60,20 @@ def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
         if in_function:
             continue
         if re.match(r"^if\s*\(\s*box32\s*\)", lower):
-            skip_depth += 1
+            box32_depth += 1
             continue
-        if skip_depth > 0:
+        if box32_depth > 0:
             if re.match(r"^if\s*\(", lower):
-                skip_depth += 1
-            elif re.match(r"^endif\s*\(", lower):
-                skip_depth -= 1
+                box32_depth += 1
+                continue
+            if re.match(r"^endif\s*\(", lower):
+                box32_depth -= 1
+                continue
+            if want_32bit:
+                active_lines.append(stripped)
             continue
-        active_lines.append(stripped)
+        if not want_32bit:
+            active_lines.append(stripped)
 
     tests: list[dict[str, object]] = []
     for match in _CALL_RE.finditer("\n".join(active_lines)):
@@ -108,15 +116,16 @@ def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
             else:
                 raise ValueError(f"{test_name}: unexpected argument {tok!r}")
 
-        if is_32bit:
+        if is_32bit != want_32bit:
             continue
 
+        subdir = "tests32" if want_32bit else "tests"
         tests.append(
             {
                 "name": test_name,
-                "program": f"tests/test{test_num}",
+                "program": f"{subdir}/test{test_num}",
                 "args": [args2] if args2 else [],
-                "reference": f"tests/ref{ref_num}.txt",
+                "reference": f"{subdir}/ref{ref_num}.txt",
                 "env": env_entries,
             }
         )
@@ -125,20 +134,25 @@ def parse_cmake_tests(cmake_text: str) -> list[dict[str, object]]:
 
 
 def main() -> int:
-    if len(sys.argv) < 3:
+    argv = sys.argv[1:]
+    mode = "64bit"
+    if len(argv) >= 2 and argv[0] == "--mode":
+        mode = argv[1]
+        argv = argv[2:]
+    if len(argv) < 2:
         print(
-            "usage: box64_tests_manifest.py <tests/CMakeLists.txt> <out.json> [data_files...]",
+            "usage: box64_tests_manifest.py [--mode 64bit|32bit] <tests/CMakeLists.txt> <out.json> [data_files...]",
             file=sys.stderr,
         )
         return 2
 
-    cmake_path = pathlib.Path(sys.argv[1])
-    out_path = pathlib.Path(sys.argv[2])
-    data_files = {pathlib.Path(p).as_posix() for p in sys.argv[3:]}
+    cmake_path = pathlib.Path(argv[0])
+    out_path = pathlib.Path(argv[1])
+    data_files = {pathlib.Path(p).as_posix() for p in argv[2:]}
 
-    tests = parse_cmake_tests(cmake_path.read_text(encoding="utf-8"))
+    tests = parse_cmake_tests(cmake_path.read_text(encoding="utf-8"), mode=mode)
     if not tests:
-        print(f"ERROR: no 64-bit tests parsed from {cmake_path}", file=sys.stderr)
+        print(f"ERROR: no {mode} tests parsed from {cmake_path}", file=sys.stderr)
         return 1
 
     if data_files:

@@ -18,7 +18,7 @@
 | [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/{kotlin,rust}/`，`CodecRole`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
 | [runtime/inference/AGENTS.md](runtime/inference/AGENTS.md) | 宿主加速推理扩展（`runtime/inference/{kotlin/{api,core,neuropilot,qnn},rust}/`，`libasl.inference.so`、`InferenceRole`、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝、`split_inference`、`split_inference_qnn`、`split_inference_neuropilot` 与客体上下文指南 `guest/inference/`） |
 | [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/{kotlin,rust}/`）与 Sentry `/dev/tpm*` 桥接 |
-| [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x64 兼容层与 Box64（`guest/xta64/`） |
+| [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x86/x64 兼容层（`xta64` = X86/X64 to A64）与 Box64/Box32（`guest/xta64/`） |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/python/common/`）、宿主 CLI（`devtools/python/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/kotlin/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 组织 fork 子模块：gVisor、Docker Engine 系列、Arcane 与图形栈 |
 

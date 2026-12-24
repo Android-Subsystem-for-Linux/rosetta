@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     subgraph Guest["容器客体渲染路径（/mnt/asl/opt/graphics/）"]
-        X64["5. Box64 x86_64 应用<br/>lib/xta64/ 隔离桥接"] -.->|"ARM64 库 wrapping"| GLES & MG & ZINK & VK
+        X64["5. Box64/Box32 x86·x64 应用<br/>lib/xta64/ 隔离桥接"] -.->|"ARM64 库 wrapping"| GLES & MG & ZINK & VK
         GLES["1. GLES 应用（默认）<br/>libasl.graphics.{egl,gbm}.so · libGLESv2_emulation.so"]
         MG["2. 桌面 GL 应用（默认）<br/>MobileGlues GL 4.0"]
         ZINK["3. 桌面 GL / GLES（ASL_GL_BACKEND=zink）<br/>Mesa Zink GL 4.6"]

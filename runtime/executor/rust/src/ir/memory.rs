@@ -17,12 +17,29 @@ pub enum Rmw {
     Swap = 8,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AddressWidth {
+    Bits16,
+    Bits32,
+    Bits64,
+}
+
+impl AddressWidth {
+    pub const fn mask(self) -> u64 {
+        match self {
+            Self::Bits16 => 0xffff,
+            Self::Bits32 => 0xffff_ffff,
+            Self::Bits64 => u64::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub base: Value,
     pub index: Option<AddressIndex>,
     pub displacement: i64,
-    pub address32: bool,
+    pub address_width: AddressWidth,
     pub segment: Option<Tls>,
 }
 
@@ -38,12 +55,12 @@ impl Address {
         }
         let address = base.wrapping_add(self.displacement as u64);
         Some((
-            if self.address32 {
-                u64::from(address as u32)
-            } else {
-                address
+            match self.address_width {
+                AddressWidth::Bits16 => u64::from(address as u16),
+                AddressWidth::Bits32 => u64::from(address as u32),
+                AddressWidth::Bits64 => address,
             },
-            relative && !self.address32,
+            relative && self.address_width == AddressWidth::Bits64,
         ))
     }
 }

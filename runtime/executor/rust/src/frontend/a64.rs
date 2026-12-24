@@ -34,7 +34,7 @@ fn offset(base: Value, displacement: i64) -> Address {
         base,
         index: None,
         displacement,
-        address32: false,
+        address_width: AddressWidth::Bits64,
         segment: None,
     }
 }
@@ -97,7 +97,11 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
             target: Value::Immediate(target(pc, (word >> 5) & 0x7ffff, 19, 2)),
             condition: Some(Condition::Zero {
                 register: rt,
-                wide: word >> 31 != 0,
+                width: if word >> 31 != 0 {
+                    Width::Double
+                } else {
+                    Width::Word
+                },
                 nonzero: word & (1 << 24) != 0,
             }),
         }

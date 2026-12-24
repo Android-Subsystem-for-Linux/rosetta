@@ -270,7 +270,21 @@ impl Compiler {
                 ..MemoryOperand::direct(fields)
             });
         }
-        let plain = !address.address32 && address.segment.is_none();
+        if register_form
+            && address.address_width == AddressWidth::Bits32
+            && address.segment.is_none()
+            && address.index.is_none()
+            && address.displacement == 0
+            && let Value::Register(base) = address.base
+            && let Some(index) = self.hardware_register(base)
+        {
+            return Ok(MemoryOperand {
+                native_base: true,
+                cached_base: self.a64_reuse_base,
+                ..MemoryOperand::direct(mem_reg_fields(27, u32::from(index), Extend::Uxtw, false))
+            });
+        }
+        let plain = address.address_width == AddressWidth::Bits64 && address.segment.is_none();
         let scale = u32::from(bytes);
         let fields = if plain && address.index.is_none() {
             Self::displacement_fields(address.displacement, scale)
@@ -518,7 +532,7 @@ impl Compiler {
             }
             MemoryAddress::Offset(address) => address,
         };
-        if !address.address32
+        if address.address_width == AddressWidth::Bits64
             && address.segment.is_none()
             && address.index.is_none()
             && address.displacement % scale == 0

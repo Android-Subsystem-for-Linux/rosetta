@@ -14,16 +14,17 @@ use asl_abi_shim::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBri
 use zerocopy::FromBytes;
 
 impl State {
-    /// x64 单指令产物、CET `.plt.sec`（`ENDBR64 + JMP/CALL [m64]`）或 A64 四指令 PLT 产物才可能折叠。
+    /// x64/x86 单指令产物、CET `.plt.sec`（`ENDBR* + JMP/CALL [m]`）或 A64 四指令 PLT 产物才可能折叠。
     pub(super) fn may_fold(block: &Block) -> bool {
         let instructions = block.instructions();
-        match block.source().isa() {
-            Isa::X64 => match instructions {
+        let isa = block.source().isa();
+        match isa {
+            Isa::X64 | Isa::X86 => match instructions {
                 [instruction] => instruction.pc == block.entry(),
                 [nop, jump] => {
                     nop.pc == block.entry()
                         && matches!(nop.operation, Operation::Nop)
-                        && nop.next_pc() == jump.pc
+                        && nop.next_pc_for(isa) == jump.pc
                         && matches!(
                             jump.operation,
                             Operation::X64Jump {
@@ -64,29 +65,52 @@ impl State {
                 None => block,
             });
         }
+        let isa = block.source().isa();
         let instruction = match block.instructions() {
             [instruction] => instruction,
             [_, jump] => jump,
             _ => return Ok(block),
         };
-        let reads = match instruction.operation {
-            Operation::X64Jump {
-                target: Operand::Memory(address),
-            } => match address.constant() {
+        let reads = match (isa, &instruction.operation) {
+            (
+                Isa::X64,
+                Operation::X64Jump {
+                    target: Operand::Memory(address),
+                },
+            ) => match address.constant() {
                 Some((got_addr, _)) => Self::fold_x64_jump(space, bridge_cache, got_addr)?,
                 None => None,
             },
-            Operation::X64Call {
-                target: Operand::Memory(address),
-            } => match address.constant() {
+            (
+                Isa::X86,
+                Operation::X64Jump {
+                    target: Operand::Memory(address),
+                }
+                | Operation::X64Call {
+                    target: Operand::Memory(address),
+                },
+            ) => match address.constant() {
+                Some((address, _)) => Self::fold_bytes(space, address, 4)?
+                    .and_then(|bytes| Reads::new(vec![(address, bytes)], None).ok()),
+                None => None,
+            },
+            (
+                Isa::X64,
+                Operation::X64Call {
+                    target: Operand::Memory(address),
+                },
+            ) => match address.constant() {
                 Some((address, _)) => Self::fold_bytes(space, address, 8)?
                     .and_then(|bytes| Reads::new(vec![(address, bytes)], None).ok()),
                 None => None,
             },
-            Operation::Exit {
-                kind: ExitKind::X64Breakpoint,
-                ..
-            } if instruction.length == 1 && bridge_cache != 0 => {
+            (
+                Isa::X64,
+                Operation::Exit {
+                    kind: ExitKind::X64Breakpoint,
+                    ..
+                },
+            ) if instruction.length == 1 && bridge_cache != 0 => {
                 Self::fold_bridge(space, bridge_cache, instruction.pc)?
             }
             _ => None,

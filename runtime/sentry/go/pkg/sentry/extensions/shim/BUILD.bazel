@@ -1,6 +1,7 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 
 abi_go_bindings(
     name = "abi_generated",
@@ -52,4 +53,22 @@ go_library(
         "@dev_gvisor_gvisor//pkg/usermem",
         "@org_golang_x_sys//unix",
     ],
+)
+
+go_test(
+    name = "shim_test",
+    srcs = ["device_test.go"],
+    embed = [":shim"],
+    target_compatible_with = select({
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+qemu_aarch64_test(
+    name = "shim_qemu_test",
+    size = "small",
+    src = ":shim_test",
+    use_gnu_sysroot = True,
 )

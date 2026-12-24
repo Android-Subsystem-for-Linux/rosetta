@@ -77,12 +77,19 @@ syscall_slots = const EXECUTION_SYSCALL_SLOTS,
 guest_bits = const JumpLayout::GUEST_BITS, root_shift = const JumpLayout::ROOT_SHIFT, root_bits = const JumpLayout::ROOT_BITS,
 a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const JumpLayout::leaf_bits(Isa::A64),
 x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
+x86_leaf_shift = const JumpLayout::leaf_shift(Isa::X86), x86_leaf_bits = const JumpLayout::leaf_bits(Isa::X86),
 lookup = const Frame::LOOKUP, lookup_bits = const JumpLayout::LOOKUP_BITS,
 return_cache = const Frame::RETURN_CACHE,
 x64_features = const Frame::X64_FEATURES,
 x64_dirty = const Frame::X64_DIRTY,
+allowed_isa = const Frame::ALLOWED_ISA,
+seg_selectors = const Frame::SEG_SELECTORS,
+view_flags_mask = const asl_abi_shim::EXECUTION_VIEW_FLAGS_MASK,
+callback_view_flags_mask = const (asl_abi_shim::EXECUTION_VIEW_FLAGS_MASK & !asl_abi_shim::EXECUTION_VIEW_MODE_X86),
 view_zero_ymm_bit = const asl_abi_shim::EXECUTION_VIEW_ZERO_YMM.trailing_zeros(),
 view_zero_x87_bit = const asl_abi_shim::EXECUTION_VIEW_ZERO_X87.trailing_zeros(),
+view_mode_x86_bit = const asl_abi_shim::EXECUTION_VIEW_MODE_X86.trailing_zeros(),
+isa_x64_bit = const asl_abi_shim::EXECUTION_ISA_X64.trailing_zeros(),
 feature_ymm_bit = const Frame::X64_FEATURE_YMM.trailing_zeros(),
 feature_x87_bit = const Frame::X64_FEATURE_X87.trailing_zeros(),
 feature_ymm_hi_bit = const (32 + Frame::X64_FEATURE_YMM.trailing_zeros()),
@@ -112,7 +119,13 @@ const _: () = assert!(
 );
 const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);
-const _: () = assert!(core::mem::size_of::<ExecutionSegments>() <= 4096);
+const _: () = assert!(core::mem::size_of::<ExecutionSegments>() == 32);
+const _: () = assert!(core::mem::offset_of!(ExecutionSegments, selectors) == 16);
+const _: () = assert!(asl_abi_shim::EXECUTION_ISA_X64 == 1);
+const _: () = assert!(asl_abi_shim::EXECUTION_ISA_X86 == 2);
+const _: () = assert!(Frame::isa_index(Isa::A64) == 0);
+const _: () = assert!(Frame::isa_index(Isa::X64) == 1);
+const _: () = assert!(Frame::isa_index(Isa::X86) == 2);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 288);
 const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 32);

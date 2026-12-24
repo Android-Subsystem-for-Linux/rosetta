@@ -1,7 +1,8 @@
-// Package shim implements /dev/shim, the guest Linux device through which an
-// ordinary A64 program obtains the executor's x64 execution entry. The device
-// only creates an immutable execution image; mapping it delivers the image to
-// the current address space's executor over the existing ExecutorControl path.
+// Package shim implements /dev/xta64 (xta64 = X86/X64 to A64), the guest Linux
+// device through which an ordinary A64 program obtains the executor's x86/x64
+// execution entry. The device only creates an immutable execution image; mapping
+// it delivers the image to the current address space's executor over the
+// existing ExecutorControl path.
 package shim
 
 import (
@@ -19,7 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-// Device registers /dev/shim in one Kernel's VFS.
+// Device registers /dev/xta64 in one Kernel's VFS.
 //
 // +stateify savable
 type Device struct{}
@@ -32,7 +33,7 @@ func (d Device) Register(vfsObj *vfs.VirtualFilesystem) error {
 		return err
 	}
 	return vfsObj.RegisterDevice(vfs.CharDevice, major, 0, d, &vfs.RegisterDeviceOptions{
-		GroupName: "shim", Pathname: "shim", FilePerms: 0o666,
+		GroupName: "xta64", Pathname: "xta64", FilePerms: 0o666,
 	})
 }
 
@@ -81,11 +82,12 @@ func (*deviceFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.
 }
 
 func validConfig(config []byte) bool {
+	isa := binary.LittleEndian.Uint32(config[ConfigISA:])
 	cache := binary.LittleEndian.Uint64(config[ConfigBridgeCache:])
-	if binary.LittleEndian.Uint32(config[ConfigISA:]) != ISAX64 ||
+	if isa == 0 || isa&^uint32(ISAMask) != 0 ||
 		binary.LittleEndian.Uint16(config[ConfigNaNMode:]) >= NaNModes ||
 		binary.LittleEndian.Uint16(config[ConfigRoundMode:]) >= RoundModes ||
-		cache%8 != 0 || cache > math.MaxUint64-BridgeCacheSize {
+		cache%BridgeCacheAlign != 0 || cache > math.MaxUint64-BridgeCacheSize {
 		return false
 	}
 	for i := range SyscallSlots {

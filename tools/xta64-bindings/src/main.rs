@@ -1,4 +1,4 @@
-//! `/dev/shim` 与 Box64 的 C 头文件/FFI 检查代码生成（Go 常量已统一收口至 `tools/abi-codegen`）。
+//! `/dev/xta64` 与 Box64 的 C 头文件/FFI 检查代码生成（Go 常量已统一收口至 `tools/abi-codegen`）。
 
 use anyhow::{Result, bail};
 mod execution;

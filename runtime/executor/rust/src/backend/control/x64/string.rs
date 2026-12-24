@@ -5,7 +5,7 @@ use super::*;
 struct Iteration {
     kind: StringKind,
     repeat: bool,
-    address32: bool,
+    address_width: AddressWidth,
     source_segment: Option<Tls>,
     width: Width,
 }
@@ -16,7 +16,7 @@ impl Compiler {
         instruction: &Instruction,
         kind: StringKind,
         repeat: bool,
-        address32: bool,
+        address_width: AddressWidth,
         source_segment: Option<Tls>,
         width: Width,
     ) -> Result<(), CompileError> {
@@ -25,7 +25,7 @@ impl Compiler {
         let done = self.code.new_dynamic_label();
         let body = self.code.new_dynamic_label();
         if repeat {
-            self.zero_condition(1, !address32, false, done);
+            self.x64_string_count_branch(1, address_width, false, done);
         }
         self.x64_string_step(width);
         if kind == StringKind::Store {
@@ -36,24 +36,45 @@ impl Compiler {
         }
         // 字符串不改变 RFLAGS，但地址和循环辅助代码不保留原生 NZCV。
         self.known_flags = None;
-        if repeat && kind == StringKind::Store && width == Width::Byte && !address32 {
+        if repeat
+            && kind == StringKind::Store
+            && width == Width::Byte
+            && address_width == AddressWidth::Bits64
+        {
             self.x64_string_wide_store(instruction, preserve, body, done);
         }
         self.code.dynamic_label(body);
         let iteration = Iteration {
             kind,
             repeat,
-            address32,
+            address_width,
             source_segment,
             width,
         };
         self.x64_string_body(instruction, iteration, preserve)?;
         if repeat {
-            self.zero_condition(1, !address32, true, body);
+            self.x64_string_count_branch(1, address_width, true, body);
         }
         self.code.dynamic_label(done);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
+    }
+
+    pub(super) fn x64_string_count_branch(
+        &mut self,
+        register: u8,
+        address_width: AddressWidth,
+        nonzero: bool,
+        target: DynamicLabel,
+    ) {
+        match address_width {
+            AddressWidth::Bits64 => self.zero_condition(register, true, nonzero, target),
+            AddressWidth::Bits32 => self.zero_condition(register, false, nonzero, target),
+            AddressWidth::Bits16 => {
+                dynasm!(self.code; .arch aarch64; and w16, W(register), 0xffff);
+                self.zero_condition(16, false, nonzero, target);
+            }
+        }
     }
 
     /// `REP STOSB`（`DF=0` 且 64 位地址）：在单个 4 KiB 页内按 16 字节批量写入，
@@ -121,12 +142,12 @@ impl Compiler {
         let Iteration {
             kind,
             repeat,
-            address32,
+            address_width,
             source_segment,
             width,
         } = iteration;
-        let source = Self::x64_string_address(6, address32, source_segment);
-        let destination = Self::x64_string_address(7, address32, None);
+        let source = Self::x64_string_address(6, address_width, source_segment);
+        let destination = Self::x64_string_address(7, address_width, None);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match kind {
             StringKind::Move | StringKind::Store => {
@@ -142,7 +163,7 @@ impl Compiler {
                 self.x64_string_save_old(kind, repeat);
                 let layout = self.x64_string_commit_layout(kind, repeat);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-                self.x64_string_advance(kind, repeat, address32);
+                self.x64_string_advance(kind, repeat, address_width);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
                 self.emit_store(width, 23, 16);
                 self.x64_string_iterated(instruction, repeat);
@@ -154,7 +175,7 @@ impl Compiler {
                 self.x64_string_save_old(kind, repeat);
                 let layout = self.x64_string_commit_layout(kind, repeat);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-                self.x64_string_advance(kind, repeat, address32);
+                self.x64_string_advance(kind, repeat, address_width);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
                 self.emit_load(width, 23, 16);
                 self.write(Register::Gpr(0), 23, width)?;
@@ -170,21 +191,21 @@ impl Compiler {
         let pc = if repeat {
             instruction.pc
         } else {
-            instruction.next_pc()
+            instruction.next_pc_for(self.isa)
         };
         self.checkpoint(Pc::Guest(pc), 0, false);
     }
 
     pub(in crate::backend) fn x64_string_address(
         base: u8,
-        address32: bool,
+        address_width: AddressWidth,
         segment: Option<Tls>,
     ) -> Address {
         Address {
             base: Value::Register(Register::Gpr(base)),
             index: None,
             displacement: 0,
-            address32,
+            address_width,
             segment,
         }
     }
@@ -218,20 +239,31 @@ impl Compiler {
         &mut self,
         pointers: &[u8],
         repeat: bool,
-        address32: bool,
+        address_width: AddressWidth,
     ) {
         for &pointer in pointers {
-            if address32 {
-                dynasm!(self.code; .arch aarch64; add W(pointer), W(pointer), w25);
-            } else {
-                dynasm!(self.code; .arch aarch64; add X(pointer), X(pointer), x25);
+            match address_width {
+                AddressWidth::Bits16 => {
+                    dynasm!(self.code; .arch aarch64;
+                        add w29, W(pointer), w25;
+                        bfi X(pointer), x29, 0, 16
+                    );
+                }
+                AddressWidth::Bits32 => {
+                    dynasm!(self.code; .arch aarch64; add W(pointer), W(pointer), w25);
+                }
+                AddressWidth::Bits64 => {
+                    dynasm!(self.code; .arch aarch64; add X(pointer), X(pointer), x25);
+                }
             }
         }
         if repeat {
-            if address32 {
-                dynasm!(self.code; .arch aarch64; sub w1, w1, 1);
-            } else {
-                dynasm!(self.code; .arch aarch64; sub x1, x1, 1);
+            match address_width {
+                AddressWidth::Bits16 => {
+                    dynasm!(self.code; .arch aarch64; sub w29, w1, 1; bfi x1, x29, 0, 16);
+                }
+                AddressWidth::Bits32 => dynasm!(self.code; .arch aarch64; sub w1, w1, 1),
+                AddressWidth::Bits64 => dynasm!(self.code; .arch aarch64; sub x1, x1, 1),
             }
         }
     }
@@ -271,13 +303,13 @@ impl Compiler {
         })
     }
 
-    fn x64_string_advance(&mut self, kind: StringKind, repeat: bool, address32: bool) {
+    fn x64_string_advance(&mut self, kind: StringKind, repeat: bool, address_width: AddressWidth) {
         let pointers: &[u8] = match kind {
             StringKind::Move => &[6, 7],
             StringKind::Store => &[7],
             StringKind::Load => &[6],
         };
-        self.x64_string_advance_pointers(pointers, repeat, address32);
+        self.x64_string_advance_pointers(pointers, repeat, address_width);
     }
 
     fn x64_string_save_old(&mut self, kind: StringKind, repeat: bool) {

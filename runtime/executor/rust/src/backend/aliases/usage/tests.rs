@@ -35,7 +35,7 @@ fn all_address_condition_and_tls_inputs_contribute_in_stable_slot_order() {
                     shift: 3,
                 }),
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: Some(Tls::Gs),
             }),
             width: Width::Double,

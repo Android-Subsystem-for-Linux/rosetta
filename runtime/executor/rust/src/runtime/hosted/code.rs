@@ -178,7 +178,7 @@ impl Code {
     pub(super) fn target_for(&self, isa: Isa) -> Target {
         match isa {
             Isa::A64 => self.target,
-            Isa::X64 => self.x64_target,
+            Isa::X64 | Isa::X86 => self.x64_target,
         }
     }
 
@@ -212,7 +212,7 @@ impl Code {
         }
         let stale: Vec<_> = self
             .entries
-            .extract_if(.., |&(_, isa), _| isa == Isa::X64)
+            .extract_if(.., |&(_, isa), _| isa.is_x86_family())
             .collect();
         let base_target = self.target;
         self.arena.withdraw_batch(

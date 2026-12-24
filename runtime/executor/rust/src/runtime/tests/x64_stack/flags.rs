@@ -38,12 +38,6 @@ fn pushf_exports_all_flags_and_materializes_at_the_cold_boundary() {
             fixture.execute(&code, &mut actual),
             Stop::Boundary(ExitKind::Fallthrough)
         );
-        assert_eq!(actual, materialized);
-        assert_eq!(actual.gpr[4], STACK);
-        assert_eq!(
-            fixture.execute(&code, &mut actual),
-            Stop::Boundary(ExitKind::Fallthrough)
-        );
         assert_eq!(actual, finished(&materialized, bytes.len(), STACK - width));
         let memory = fixture.bytes();
         assert_eq!(

@@ -36,29 +36,29 @@ fn expected_environment(before: &Frame) -> [u8; 28] {
     put(&mut memory, 0, &(before.x87_status as u16).to_le_bytes());
     put(
         &mut memory,
-        2,
+        4,
         &((before.x87_status >> 16) as u16).to_le_bytes(),
     );
     put(
         &mut memory,
-        4,
+        8,
         &((before.x87_status >> 32) as u16).to_le_bytes(),
     );
-    put(&mut memory, 6, &(before.x87_ip as u32).to_le_bytes());
+    put(&mut memory, 12, &(before.x87_ip as u32).to_le_bytes());
     put(
         &mut memory,
-        10,
+        16,
         &(before.x87_selectors as u16).to_le_bytes(),
     );
     put(
         &mut memory,
-        12,
+        18,
         &((before.x87_status >> 48) as u16).to_le_bytes(),
     );
-    put(&mut memory, 14, &(before.x87_dp as u32).to_le_bytes());
+    put(&mut memory, 20, &(before.x87_dp as u32).to_le_bytes());
     put(
         &mut memory,
-        18,
+        24,
         &((before.x87_selectors >> 16) as u16).to_le_bytes(),
     );
     memory

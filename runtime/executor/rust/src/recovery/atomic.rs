@@ -75,7 +75,7 @@ impl X64AtomicCompletion {
         native: &NativeState,
         result: &mut Frame,
     ) -> Result<(), RecoveryError> {
-        if result.isa() != Isa::X64 {
+        if !result.isa().is_x86_family() {
             return Err(RecoveryError::Operation);
         }
         // 完成区间内 guest 寄存器尚未提交，原生寄存器加 Frame 中的记录即

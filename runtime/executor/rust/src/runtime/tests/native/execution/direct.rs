@@ -190,7 +190,7 @@ fn verify_sticky_skip_and_mmx(
     state.gpr[20] = VIEW;
     state.q[16..32].fill([0xaa; 16]);
     state.x87.fill([0xbb; 16]);
-    state.x64_dirty = u64::from(Frame::X64_DIRTY_ALL);
+    state.x64_dirty = u32::from(Frame::X64_DIRTY_ALL);
     let Stop::Fault(fault) = fixture.execute(&caller_loop, &mut state) else {
         panic!("sticky skip switch loop must reach final BRK");
     };
@@ -202,7 +202,7 @@ fn verify_sticky_skip_and_mmx(
         state.x87, [[0; 16]; 8],
         "dirty Frame.x87 must be flushed to zero"
     );
-    assert_eq!(state.x64_dirty & u64::from(Frame::X64_DIRTY_X87), 0);
+    assert_eq!(state.x64_dirty & u32::from(Frame::X64_DIRTY_X87), 0);
     assert_eq!(
         Call::read::<ExecutionRegisters>(fixture, REGISTERS).gpr[0],
         8

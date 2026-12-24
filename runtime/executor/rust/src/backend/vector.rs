@@ -36,14 +36,16 @@ impl Compiler {
         instruction: &Instruction,
         operation: VectorOp,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::X64 {
+        if !self.isa.is_x86_family() {
             return Err(CompileError::Unsupported(
-                "vector operation requires x64 source",
+                "vector operation requires x86/x64 source",
             ));
         }
         let used = operation.used_registers().ok_or(CompileError::Register)?;
         let valid_mask = if self.mmx_pc.is_some() {
             0xffff_00ff
+        } else if self.isa == Isa::X86 {
+            0x0000_00ff
         } else {
             0x0000_ffff
         };
@@ -315,7 +317,7 @@ impl Compiler {
                 third,
             } => self.vector_hash(instruction, kind, destination, left, right, third)?,
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -327,7 +329,12 @@ impl Compiler {
                 _ => Err(CompileError::Register),
             };
         }
-        if index >= if self.isa == Isa::X64 { 16 } else { 32 } {
+        let limit = match self.isa {
+            Isa::A64 => 32,
+            Isa::X64 => 16,
+            Isa::X86 => 8,
+        };
+        if index >= limit {
             return Err(CompileError::Register);
         }
         Ok(u32::from(index))

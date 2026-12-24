@@ -60,7 +60,8 @@ fn vector_compare_and_test_kill_prior_flags_and_reset_preserved_carry() {
         bytes.extend_from_slice(simd);
         bytes.push(0xc3); // ret
         let instructions = decode_sequence(0x1000, &bytes);
-        let (dead_flags, _) = Compiler::x64_flag_plan(&instructions, &BTreeSet::new(), true);
+        let (dead_flags, _) =
+            Compiler::x64_flag_plan(Isa::X64, &instructions, &BTreeSet::new(), true);
         assert!(dead_flags[0], "ADD flags should be dead before {simd:02x?}");
         assert!(!dead_flags[1], "{simd:02x?} must not be flag-elided");
     }

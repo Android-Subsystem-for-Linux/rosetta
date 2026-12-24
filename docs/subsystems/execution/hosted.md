@@ -67,7 +67,7 @@ Sentry 的中断 pipe 由执行线程自行绑定（[执行端信号](../ipc/exe
 | 编辑 | 处理 |
 |---|---|
 | 改变已有代码 | 暂停、编辑、撤下范围内产物的原生准入、释放已撤销产物、恢复 |
-| 首次映射 `/dev/shim` | 启用 `atomic_sync::enable_x64()` 并暂停排空此前跳过原子同步入口的纯 A64 执行线程 |
+| 首次映射 `/dev/xta64` | 启用 `atomic_sync::enable_x64()` 并暂停排空此前跳过原子同步入口的纯 A64 执行线程 |
 | 整窗 `munmap`（空闲归池） | 暂停、释放 L1 代码区物理页与全部跳转表叶、清空 `x64_features`/`rewritten`，并触发 `purge_thread_heap` 与 `request_collect()` |
 | 只授予 EXEC | 持 AS 锁直接编辑，撤下范围内的原生准入，使新可读的缺边重验 |
 | 只改数据页 | 持 AS 锁直接编辑 |
@@ -101,7 +101,7 @@ sequenceDiagram
 每次从 Rust 入场的顺序是：`确认旧通知 → 检查暂停/停止 → 读取并清除 ContextSlot.Interrupt → 原生入口`。
 
 - **亲和许可移交**：执行线程在亲和自旋与 `DOORBELL_RUN_AFFINE_RET` 续跑路径直接移交已持有的 `ExecutionPermit`（免重复获取/归还读者槽），在 `flush_code`/`flush_pending_ic`/`futex_wait` 或观测到暂停/停止前释放许可并完成两步脱绑，确保 `suspend()` 排空无竞态。
-- **原子排他按需启用**：进程内 `atomic_sync` 仅在首次映射 `/dev/shim` 启用 x64（先强制 `RunControl::suspend` 排空）或独立无表入口时进入读者槽，纯 A64 Hosted 执行零原子同步开销；原生调用另持有[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)会话许可覆盖普通访存，外层 `RunControl` 继续保证取码与映射稳定，两者不改共享 `ContextSlot` 协议。
+- **原子排他按需启用**：进程内 `atomic_sync` 仅在首次映射 `/dev/xta64` 启用 x86/x64（先强制 `RunControl::suspend` 排空）或独立无表入口时进入读者槽，纯 A64 Hosted 执行零原子同步开销；原生调用另持有[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)会话许可覆盖普通访存，外层 `RunControl` 继续保证取码与映射稳定，两者不改共享 `ContextSlot` 协议。
 - **晚到通知**：晚于检查到达的通知由待处理标记接住；内部 `Interrupted` 保留 Context 令牌，已形成的 syscall/故障照常回交。
 
 关闭先置停止，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。

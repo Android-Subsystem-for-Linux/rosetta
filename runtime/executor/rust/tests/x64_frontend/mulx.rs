@@ -35,7 +35,7 @@ fn mulx_decodes_high_low_source_and_width() {
                 base: Value::Register(Register::Gpr(3)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             }),
             width: Width::Double,

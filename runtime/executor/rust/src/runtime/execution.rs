@@ -116,7 +116,7 @@ impl ExecutionThread {
                 "guest address window must be 32-byte aligned",
             ));
         }
-        if frame.isa() == crate::source::Isa::X64 {
+        if frame.isa().is_x86_family() {
             frame.resolve_noop_flags().map_err(io::Error::other)?;
         }
         frame.window_base = window_base;
@@ -170,8 +170,8 @@ impl ExecutionThread {
             frame.entry = 0;
             frame.control = 0;
             frame.pending = 0;
-            frame.tables = [0; 2];
-            frame.lookup = [0; 2];
+            frame.tables = [0; crate::source::Isa::COUNT];
+            frame.lookup = [0; crate::source::Isa::COUNT];
             frame.lookup_scratch = [0; 2];
             frame.return_cache = 0;
             frame.interwork = 0;
@@ -224,18 +224,26 @@ impl ExecutionThread {
 
     fn boundary(frame: &mut Frame, kind: ExitKind) -> io::Result<Stop> {
         frame.materialize_flags().map_err(io::Error::other)?;
+        if let ExitKind::X86SegmentLoad { segment, selector } = kind {
+            frame.seg_selectors[usize::from(segment)] = selector;
+            return Ok(Stop::Boundary(kind));
+        }
         if matches!(kind, ExitKind::X64Interrupt { .. }) {
             return Ok(Stop::Boundary(kind));
         }
         if kind == ExitKind::X64Breakpoint {
-            if frame.isa() != crate::source::Isa::X64 {
-                return Err(io::Error::other("x64 breakpoint requires an x64 frame"));
+            if !frame.isa().is_x86_family() {
+                return Err(io::Error::other(
+                    "x86/x64 breakpoint requires an x86-family frame",
+                ));
             }
             return Ok(Stop::Fault(Fault::kernel(libc::SIGTRAP)));
         }
         if kind == ExitKind::X64GeneralProtection {
-            if frame.isa() != crate::source::Isa::X64 {
-                return Err(io::Error::other("x64 software fault requires an x64 frame"));
+            if !frame.isa().is_x86_family() {
+                return Err(io::Error::other(
+                    "x86/x64 software fault requires an x86-family frame",
+                ));
             }
             let mut fault = Fault::kernel(libc::SIGSEGV);
             // 软件 #GP 使用明确的虚拟数据异常 ESR，不伪造 native PC。
@@ -243,8 +251,10 @@ impl ExecutionThread {
             return Ok(Stop::Fault(fault));
         }
         if kind == ExitKind::X64DivideError {
-            if frame.isa() != crate::source::Isa::X64 {
-                return Err(io::Error::other("x64 divide fault requires an x64 frame"));
+            if !frame.isa().is_x86_family() {
+                return Err(io::Error::other(
+                    "x86/x64 divide fault requires an x86-family frame",
+                ));
             }
             return Ok(Stop::Fault(Fault::software(
                 libc::SIGFPE,
@@ -264,8 +274,10 @@ impl ExecutionThread {
             _ => None,
         };
         if let Some(code) = fp_fault {
-            if frame.isa() != crate::source::Isa::X64 {
-                return Err(io::Error::other("x64 FP fault requires an x64 frame"));
+            if !frame.isa().is_x86_family() {
+                return Err(io::Error::other(
+                    "x86/x64 FP fault requires an x86-family frame",
+                ));
             }
             return Ok(Stop::Fault(Fault::software(libc::SIGFPE, code, frame.pc)));
         }

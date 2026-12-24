@@ -41,6 +41,8 @@ pub(super) struct State {
     watched_count: Arc<AtomicUsize>,
     /// 当前地址空间执行映像声明的 x64→A64 直通系统调用映射表（0 表示不直通，非零为 `a64_nr + 1`）。
     syscall_map: [AtomicU16; asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
+    /// 当前地址空间执行映像授权的 ISA 位掩码（`EXECUTION_ISA_X64` | `EXECUTION_ISA_X86`）。
+    execution_isa: AtomicU32,
     /// 与 `Code.x64_features` 共享的只读特性位图，无锁传入 `Frame.x64_features`。
     x64_features: Arc<AtomicU32>,
     instruction_line: u64,
@@ -89,6 +91,7 @@ impl State {
             watched_count,
             syscall_map: [const { AtomicU16::new(asl_abi_shim::EXECUTION_SYSCALL_NONE) };
                 asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
+            execution_isa: AtomicU32::new(0),
             x64_features,
             instruction_line: Self::cache_geometry()?,
             window_base,
@@ -105,11 +108,15 @@ impl State {
         std::sync::atomic::fence(Ordering::Release);
     }
 
+    pub(super) fn set_execution_isa(&self, isa: u32) {
+        self.execution_isa.store(isa, Ordering::Release);
+    }
+
     pub(super) fn clear_syscall_map(&self) {
         for slot in &self.syscall_map {
             slot.store(asl_abi_shim::EXECUTION_SYSCALL_NONE, Ordering::Relaxed);
         }
-        std::sync::atomic::fence(Ordering::Release);
+        self.execution_isa.store(0, Ordering::Release);
     }
 
     pub(super) fn notify(&self) -> io::Result<()> {

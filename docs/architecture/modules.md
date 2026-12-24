@@ -43,7 +43,7 @@ flowchart TB
     MediaExt & Display --> FwMedia["framework/{media,ndk,dbus}<br/>AhbPool · MediaImageReader · EglBlitter · P2pDbusServer"]
     MediaExt & Display & DevExt & ES --> Bindings["bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,neuropilot,oboe,onnxruntime,pulseaudio,qnn,zstd}<br/>外部第三方原生库独立共享库与安全绑定"]
     FwMedia & FwJni & Display & GCodec & GGraphics --> FwRs["framework/foundation/rust/core<br/>asl_foundation（纯 std 零依赖 sync 底座）"]
-    ES --- X["guest/xta64（Rust + Box64）<br/>x64 兼容层"]
+    ES --- X["guest/xta64（Rust + Box64/Box32）<br/>x86 / x64 兼容层"]
     MediaExt --- GCodec["guest/codec/vaapi<br/>libasl.codec.vaapi.so"]
     Display --- GGraphics["guest/graphics<br/>EGL · GBM · Vulkan · asl-guest-agent"]
     Contracts["contracts/{proto,aidl,parcel,dbus,abi}<br/>全仓单一契约源（零向上依赖）"] --> Container & Sentry & Executor & Engine & FwGo & FwMedia & MediaExt & DevExt & Display & DevTools & Bindings

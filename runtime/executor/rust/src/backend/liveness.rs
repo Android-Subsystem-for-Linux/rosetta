@@ -12,7 +12,7 @@
 mod fusion;
 
 use super::Compiler;
-use crate::ir::*;
+use crate::{ir::*, source::Isa};
 use std::collections::{BTreeSet, HashMap};
 
 type Index = HashMap<u64, usize, foldhash::fast::FixedState>;
@@ -73,7 +73,7 @@ struct Flow {
 }
 
 impl Flow {
-    fn new(instructions: &[Instruction]) -> Self {
+    fn new(isa: Isa, instructions: &[Instruction]) -> Self {
         let index: Index = instructions
             .iter()
             .enumerate()
@@ -83,16 +83,15 @@ impl Flow {
             .iter()
             .map(|instruction| {
                 let edge = |pc: u64| Some(index.get(&pc).copied());
+                let next = instruction.next_pc_for(isa);
                 match instruction.operation {
                     Operation::Exit {
                         kind: ExitKind::Jump,
                         target: Value::Immediate(target),
                         condition,
-                    } => [
-                        edge(target),
-                        condition.and_then(|_| edge(instruction.next_pc())),
-                    ],
-                    _ => [edge(instruction.next_pc()), None],
+                    } => [edge(target), condition.and_then(|_| edge(next))],
+                    Operation::X86(X86Operation::Loop { target, .. }) => [edge(target), edge(next)],
+                    _ => [edge(next), None],
                 }
             })
             .collect();
@@ -113,22 +112,24 @@ impl Flow {
 impl Compiler {
     /// 返回（标志在被读取前必然被覆盖的写入，只经 NZCV 衔接的生产者及其末消费者下标）。
     pub(super) fn x64_flag_plan(
+        isa: Isa,
         instructions: &[Instruction],
         targets: &BTreeSet<u64>,
         fast_nan: bool,
     ) -> (Vec<bool>, Vec<Option<usize>>) {
-        let flow = Flow::new(instructions);
+        let flow = Flow::new(isa, instructions);
         // 出口（RET、间接 JMP、CALL 与离开区域的边）读取全部标志。第二遍只算区域内
-        // 真实读取者，用于 RSP 立即数加减：同 Box64，出口只需要“待定”状态时不提交。
-        let exits = Self::x64_live_in(instructions, &flow, ALL);
-        let readers = Self::x64_live_in(instructions, &flow, 0);
+        // 真实读取者，用于 RSP/ESP 立即数加减：同 Box64，出口只需要“待定”状态时不提交。
+        let exits = Self::x64_live_in(isa, instructions, &flow, ALL);
+        let readers = Self::x64_live_in(isa, instructions, &flow, 0);
         (
-            Self::x64_flags_dead(instructions, &flow, &exits, &readers),
-            Self::x64_flags_fused(instructions, &flow, &exits, targets, fast_nan),
+            Self::x64_flags_dead(isa, instructions, &flow, &exits, &readers),
+            Self::x64_flags_fused(isa, instructions, &flow, &exits, targets, fast_nan),
         )
     }
 
     fn x64_flags_dead(
+        isa: Isa,
         instructions: &[Instruction],
         flow: &Flow,
         exits: &[u8],
@@ -143,7 +144,7 @@ impl Compiler {
                 } else {
                     (exits, ALL)
                 };
-                let effect = Self::x64_position_effect(instructions, position, exit);
+                let effect = Self::x64_position_effect(isa, instructions, position, exit);
                 effect.writes != 0
                     && effect.reads == 0
                     && (effect.writes & flow.live_out(position, live, exit)) == 0
@@ -152,9 +153,9 @@ impl Compiler {
             .collect()
     }
 
-    fn x64_live_in(instructions: &[Instruction], flow: &Flow, exit: u8) -> Vec<u8> {
+    fn x64_live_in(isa: Isa, instructions: &[Instruction], flow: &Flow, exit: u8) -> Vec<u8> {
         let effects: Vec<Effect> = (0..instructions.len())
-            .map(|position| Self::x64_position_effect(instructions, position, exit))
+            .map(|position| Self::x64_position_effect(isa, instructions, position, exit))
             .collect();
         let mut live_in = vec![0u8; instructions.len()];
         loop {
@@ -176,7 +177,12 @@ impl Compiler {
 
     /// RET 与间接 JMP 在出口读取 `exit`。CALL 按 Box64 的规则：前一条直线指令写标志时
     /// 视为把标志传给被调用者，在出口读取；否则调用约定下标志已死。
-    fn x64_position_effect(instructions: &[Instruction], position: usize, exit: u8) -> Effect {
+    fn x64_position_effect(
+        isa: Isa,
+        instructions: &[Instruction],
+        position: usize,
+        exit: u8,
+    ) -> Effect {
         let instruction = &instructions[position];
         match instruction.operation {
             Operation::X64Return { .. } | Operation::X64Jump { .. } => Effect {
@@ -187,7 +193,7 @@ impl Compiler {
             Operation::X64Call { .. } => {
                 let passed = position.checked_sub(1).is_some_and(|previous| {
                     let previous = &instructions[previous];
-                    previous.next_pc() == instruction.pc
+                    previous.next_pc_for(isa) == instruction.pc
                         && Self::x64_flag_effect(&previous.operation).writes != 0
                 });
                 Effect {
@@ -200,7 +206,7 @@ impl Compiler {
         }
     }
 
-    /// 64 位 `ADD/SUB RSP, imm`：栈调整的标志没有编译器生成的读取者。
+    /// 32/64 位 `ADD/SUB ESP/RSP, imm`：栈调整的标志没有编译器生成的读取者。
     fn x64_stack_adjust(operation: &Operation) -> bool {
         matches!(
             operation,
@@ -209,7 +215,7 @@ impl Compiler {
                 destination: Some(BinaryDestination::Register(Register::Gpr(4))),
                 left: Operand::Value(Value::Register(Register::Gpr(4))),
                 right: Operand::Value(Value::Immediate(_)),
-                width: Width::Double,
+                width: Width::Word | Width::Double,
                 flags: Flags::X64,
             }
         )
@@ -304,6 +310,32 @@ impl Compiler {
                 kills: 0,
                 reads: Self::x64_flag_mask_for(*condition),
             },
+            X86(X86Operation::CarryFlag(X86CarryOp::Clear | X86CarryOp::Set)) => Effect::writes(CF),
+            X86(X86Operation::CarryFlag(X86CarryOp::Complement)) => Effect {
+                writes: CF,
+                kills: CF,
+                reads: CF,
+            },
+            X86(X86Operation::Lahf) => Effect {
+                writes: 0,
+                kills: 0,
+                reads: CF | PF | AF | ZF | SF,
+            },
+            X86(X86Operation::Sahf) => Effect::writes(CF | PF | AF | ZF | SF),
+            X86(X86Operation::Loop { condition, .. }) => Effect {
+                writes: 0,
+                kills: 0,
+                reads: if condition.is_some() { ZF } else { 0 },
+            },
+            X86(X86Operation::Arpl { .. }) => Effect::writes(ZF),
+            X86(
+                X86Operation::PushAll { .. }
+                | X86Operation::PopAll { .. }
+                | X86Operation::Enter { .. }
+                | X86Operation::Xlat { .. }
+                | X86Operation::ReadSegment { .. }
+                | X86Operation::PushSegment { .. },
+            ) => Effect::NONE,
             X64PushFlags { .. } => Effect {
                 writes: 0,
                 kills: 0,

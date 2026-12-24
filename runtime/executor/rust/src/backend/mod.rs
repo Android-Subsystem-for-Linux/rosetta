@@ -197,6 +197,15 @@ impl Compiler {
     }
 
     fn checkpoint_raw(&mut self, pc: Pc, layout: u32, memory: bool) {
+        let pc = if self.isa == Isa::X86 {
+            match pc {
+                Pc::Guest(addr) => Pc::Guest(u64::from(addr as u32)),
+                Pc::TargetConstant(addr) => Pc::TargetConstant(u64::from(addr as u32)),
+                other => other,
+            }
+        } else {
+            pc
+        };
         let clear_vectors = self.vector_state.clear_vectors(pc);
         self.restore_point(ActivePoint {
             pc,

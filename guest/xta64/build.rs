@@ -14,6 +14,8 @@ fn base_builder(
     rust_build_support::linux_sysroot_bindgen(sysroot, target, multiarch)
         .clang_arg("-std=gnu11")
         .clang_arg("-DCONFIG_64BIT")
+        .clang_arg("-DBOX32")
+        .clang_arg("-Wno-address-of-packed-member")
         .clang_arg("-DNOGIT")
         .clang_arg("-D__GLIBC_MINOR__=37")
         .clang_arg(format!("-I{}", box64_src.join("src/include").display()))
@@ -24,6 +26,10 @@ fn base_builder(
         .clang_arg(format!(
             "-I{}",
             box64_gen.join("src/wrapped/generated").display()
+        ))
+        .clang_arg(format!(
+            "-I{}",
+            box64_gen.join("src/wrapped32/generated").display()
         ))
 }
 
@@ -70,10 +76,16 @@ fn main() {
         .allowlist_function("EmuFork")
         .allowlist_function("IsBridgeSignature")
         .allowlist_function("UpdateFlags")
+        .allowlist_function("GetSegmentBaseEmu")
         .allowlist_function("PrintfFtrace")
         .allowlist_function("getAlternate")
         .allowlist_var("box64_wine")
+        .allowlist_var("_ES")
+        .allowlist_var("_CS")
+        .allowlist_var("_SS")
+        .allowlist_var("_DS")
         .allowlist_var("_FS")
+        .allowlist_var("_GS")
         .allowlist_var("_RBX")
         .allowlist_var("_RSP")
         .allowlist_var("_RBP")
@@ -100,6 +112,17 @@ fn main() {
         .allowlist_function("xta64_box64_signal_handler")
         .allowlist_function("xta64_x64_signal_handler");
     rust_build_support::write_bindings(signals_builder, "signals_bindings.rs", "signals.c");
+
+    let signal32_tu = box64_src.join("src/libtools/signal32.c");
+    let signal32_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
+        .clang_arg("-include")
+        .clang_arg(signals_interop.to_str().expect("signals.h UTF-8"))
+        .header_contents(
+            "xta64_renamed_signal32.h",
+            &format!("#include \"{}\"", signal32_tu.display()),
+        )
+        .allowlist_function("xta64_x86_signal_handler");
+    rust_build_support::write_bindings(signal32_builder, "signal32_bindings.rs", "signal32.c");
 
     let bridge_interop = manifest.join("interop/bridge.h");
     let bridge_tu = box64_src.join("src/tools/bridge.c");

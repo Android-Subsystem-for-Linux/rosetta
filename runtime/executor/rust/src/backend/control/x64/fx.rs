@@ -19,12 +19,13 @@ impl Compiler {
         }
         self.x64_alignment(instruction, 16);
         dynasm!(self.code; .arch aarch64; mov x23, x16);
+        let wide = wide && self.isa == Isa::X64;
         if restore {
             self.fx_restore(instruction, wide);
         } else {
             self.fx_save(instruction, wide);
         }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -47,10 +48,10 @@ impl Compiler {
             self.fx_x87_slot_address(index);
             dynasm!(self.code; .arch aarch64;
                 ldr x16, [x17];
-                ldrh w18, [x17, 8]
+                ldrh w26, [x17, 8]
             );
             self.fx_store(instruction, 32 + index * 16, 8);
-            dynasm!(self.code; .arch aarch64; mov x16, x18);
+            dynasm!(self.code; .arch aarch64; mov x16, x26);
             self.fx_store(instruction, 40 + index * 16, 2);
         }
     }
@@ -60,7 +61,8 @@ impl Compiler {
         self.fx_store(instruction, 24, 4);
         self.constant(16, MXCSR_MASK);
         self.fx_store(instruction, 28, 4);
-        for index in 0..16u32 {
+        let count = if self.isa == Isa::X86 { 8u32 } else { 16u32 };
+        for index in 0..count {
             self.code
                 .push_u32(0x4ea0_1c00 | (index << 16) | (index << 5) | 16);
             self.fx_store_vector(instruction, 160 + index * 16);
@@ -97,7 +99,7 @@ impl Compiler {
     }
 
     /// 计算逻辑 `ST(logical)` 对应物理槽 `Frame.x87[(TOP + logical) & 7]` 的宿主地址存入 `x17`。
-    fn fx_x87_slot_address(&mut self, logical: u32) {
+    pub(super) fn fx_x87_slot_address(&mut self, logical: u32) {
         self.load64(17, Frame::X87_STATUS);
         dynasm!(self.code; .arch aarch64;
             ubfx x17, x17, 27, 3;
@@ -111,7 +113,8 @@ impl Compiler {
 
     pub(in crate::backend) fn fx_restore_sse(&mut self, instruction: &Instruction) {
         self.fx_restore_mxcsr(instruction);
-        for index in 0..16u32 {
+        let count = if self.isa == Isa::X86 { 8u32 } else { 16u32 };
+        for index in 0..count {
             self.fx_read_vector(instruction, 160 + index * 16, index as u8);
         }
     }

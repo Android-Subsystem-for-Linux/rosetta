@@ -70,7 +70,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | [NAT 网关](network.md#资源与生命周期) | 不保存；经 eth0 的 TCP 连接在恢复时终止，网关与发布端口按 restore bundle 重建，UDP 映射从空表开始 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
 | [虚拟 TPM 2.0](../devices/tpm.md)（`/dev/tpm0`、`/dev/tpmrm0`） | 暂停窗口内经 `TpmRole` 无损捕获运行期 `PERMANENT + VOLATILE + SAVE_STATE`，以设备级 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1` 加密并经 `memfd` 内嵌至 `checkpoint.img`（连同已打开 FD 的未读响应尾与 RM 句柄表），不中断原 TPM（支持 `--leave-running` 与同一镜像多次恢复）；恢复时重连目标 `TpmRole`，先验签解密再热装回 `libtpms` 并立即按目标容器密钥落盘 `permall` |
-| `/dev/shim` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
+| `/dev/xta64` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
 | executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，[持久翻译缓存](../execution/cache-and-coherence.md#持久缓存的文件)照常复用。x64 的 A64 库调用按 [bridge 返回契约](../execution/x64-compat.md#bridge-直接调用)重建公开状态页的映射 |
 
 ## 契约与限制

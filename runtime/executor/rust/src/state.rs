@@ -73,9 +73,9 @@ pub struct Frame {
     /// 本执行线程粘滞待处理字（`AtomicU32`）的地址；入场写入。入场（含 gate
     /// 重新入场）读取它决定是否离场，信号处理只置位不离开生成码。
     pub(crate) pending: u64,
-    /// 两种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
-    /// 没有表，出口一律回 Rust。interwork 在同一原生调用内切换 ISA 时查另一张表。
-    pub(crate) tables: [u64; 2],
+    /// 三种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
+    /// 没有表，出口一律回 Rust。interwork 在同一原生调用内切换 ISA 时查对应表。
+    pub(crate) tables: [u64; Isa::COUNT],
     /// `shim_interwork`（或 DIT 下的 `shim_interwork_dit`）的宿主地址：首部为 8 槽
     /// 4 字节分支表，承载 bridge、enter、leave、syscall 分流与 callback 全部原生互调。
     pub(crate) interwork: u64,
@@ -88,8 +88,7 @@ pub struct Frame {
     pub(crate) exit_code: u64,
     /// 执行映像入口写入的 bridge 返回地址与直接调用缓存地址，进入时并入 `execution`。
     pub(crate) execution_binding: [u64; 2],
-    /// 宿主侧只读 `AtomicU32` 指针（位图：`X64_FEATURE_YMM` | `X64_FEATURE_X87`）；
-    /// 保持 `execution` 与 `Frame` 按 16 字节对齐，满足 `zerocopy::IntoBytes` 无隐式填充。
+    /// 宿主侧只读 `AtomicU32` 指针（位图：`X64_FEATURE_YMM` | `X64_FEATURE_X87`）。
     pub(crate) x64_features: u64,
     /// 当前执行调用：A64 调用方现场与公开状态视图。`state.registers` 为 0 表示没有
     /// 调用，其余字段无效；A64 Frame 中非零表示正处于 bridge 直接调用，外层调用仍留在 Frame。
@@ -108,17 +107,21 @@ pub struct Frame {
     /// 才算完成，生成码只在 DSB 或暂存区满时退场；每次返回 Rust 都会取空。
     pub(crate) ic_count: u64,
     pub(crate) ic_lines: [u64; Frame::IC_LINES],
-    /// 本执行线程两种 ISA 的出口查找缓存（[`JumpLayout::LOOKUP_BITS`]），按
+    /// 本执行线程三种 ISA 的出口查找缓存（[`JumpLayout::LOOKUP_BITS`]），按
     /// [`Frame::isa_index`] 索引；入场写入。
-    pub(crate) lookup: [u64; 2],
+    pub(crate) lookup: [u64; Isa::COUNT],
     /// 出口查表后填缓存时暂存的表项地址与入口。
     pub(crate) lookup_scratch: [u64; 2],
     /// 本执行线程 16 项 L1D 驻留 `bridge_return` 返回缓存基址；入场写入。
     pub(crate) return_cache: u64,
-    /// 本 Frame 中 x64 高半部 YMM（bit 0）与 x87/MMX（bit 1）是否可能非零。
-    pub(crate) x64_dirty: u64,
+    /// 本 Frame 中 x86/x64 高半部 YMM（bit 0）与 x87/MMX（bit 1）是否可能非零。
+    pub(crate) x64_dirty: u32,
+    /// 当前地址空间执行映像授权的 ISA 位掩码（`EXECUTION_ISA_X64` | `EXECUTION_ISA_X86`）。
+    pub(crate) allowed_isa: u32,
     /// 冷路径 Rust Helper 跳板（`[0]`）与函数派发表（`[1]`）的宿主地址；入场写入、离场清零。
     pub(crate) helpers: [u64; 2],
+    /// x86/x64 段选择子（`0..6` 为 ES/CS/SS/DS/FS/GS，`6..8` 固定为 0 保持 16 字节对齐）。
+    pub seg_selectors: [u16; 8],
 }
 
 impl Frame {
@@ -134,22 +137,19 @@ impl Frame {
     pub const X64_DIRTY_ALL: u8 = Self::X64_DIRTY_YMM | Self::X64_DIRTY_X87;
 
     pub fn new(isa: Isa) -> Self {
+        let x86 = isa.is_x86_family();
         Self {
             gpr: [0; 31],
             sp: 0,
             pc: 0,
-            flags: if isa == Isa::X64 { 2 } else { 0 },
+            flags: if x86 { 2 } else { 0 },
             tls: [0; 4],
             q: [[0; 16]; 32],
-            x87_status: if isa == Isa::X64 {
-                0x037f | (0xffff_u64 << 32)
-            } else {
-                0
-            },
+            x87_status: if x86 { 0x037f | (0xffff_u64 << 32) } else { 0 },
             x87_selectors: 0,
             x87_ip: 0,
             x87_dp: 0,
-            mxcsr: if isa == Isa::X64 { 0x1f80 } else { 0 },
+            mxcsr: if x86 { 0x1f80 } else { 0 },
             x87: [[0; 16]; 8],
             fpcr: 0,
             fpsr: 0,
@@ -161,7 +161,7 @@ impl Frame {
             isa: Self::isa_index(isa) as u64,
             control: 0,
             pending: 0,
-            tables: [0; 2],
+            tables: [0; Isa::COUNT],
             interwork: 0,
             syscall_map: 0,
             window_size: 0,
@@ -171,15 +171,17 @@ impl Frame {
             execution: ExecutionCall::default(),
             ic_count: 0,
             ic_lines: [0; Self::IC_LINES],
-            lookup: [0; 2],
+            lookup: [0; Isa::COUNT],
             lookup_scratch: [0; 2],
             return_cache: 0,
-            x64_dirty: if isa == Isa::X64 {
+            x64_dirty: if x86 {
                 0
             } else {
-                u64::from(Self::X64_DIRTY_ALL)
+                u32::from(Self::X64_DIRTY_ALL)
             },
+            allowed_isa: asl_abi_shim::EXECUTION_ISA_MASK,
             helpers: [0; 2],
+            seg_selectors: [0; 8],
         }
     }
 
@@ -196,11 +198,18 @@ impl Frame {
         self.exit_code = 0;
         self.ic_count = 0;
         self.execution.state.registers = 0;
-        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
+        self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
+        self.allowed_isa = 0;
+        self.seg_selectors = [0; 8];
     }
 
     pub fn isa(&self) -> Isa {
-        if self.isa == 0 { Isa::A64 } else { Isa::X64 }
+        match self.isa {
+            0 => Isa::A64,
+            1 => Isa::X64,
+            2 => Isa::X86,
+            other => panic!("invalid Frame.isa value: {other}"),
+        }
     }
 
     pub(crate) fn fpcr_from_mxcsr(mxcsr: u64) -> u64 {
@@ -208,11 +217,12 @@ impl Frame {
         (rounding << 22) | ((mxcsr >> 15 & 1) << 24)
     }
 
-    /// Frame.isa 的取值，也是 Frame.tables 的下标。
+    /// Frame.isa 的取值，也是 Frame.tables 与 Frame.lookup 的下标。
     pub(crate) const fn isa_index(isa: Isa) -> usize {
         match isa {
             Isa::A64 => 0,
             Isa::X64 => 1,
+            Isa::X86 => 2,
         }
     }
 
@@ -263,19 +273,27 @@ impl Frame {
     pub const LOOKUP_SCRATCH: u32 = core::mem::offset_of!(Self, lookup_scratch) as u32;
     pub const RETURN_CACHE: u32 = core::mem::offset_of!(Self, return_cache) as u32;
     pub const X64_DIRTY: u32 = core::mem::offset_of!(Self, x64_dirty) as u32;
+    pub const ALLOWED_ISA: u32 = core::mem::offset_of!(Self, allowed_isa) as u32;
     pub const HELPERS: u32 = core::mem::offset_of!(Self, helpers) as u32;
     pub const HELPER_TABLE: u32 = Self::HELPERS + 8;
+    pub const SEG_SELECTORS: u32 = core::mem::offset_of!(Self, seg_selectors) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
     pub const IC_LINES: usize = 16;
 }
 
+const _: () = assert!(core::mem::size_of::<Frame>() == 1680);
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
-// 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
+// 生成码以 LDR/STR 的 12 位缩放立即数或 ADD 12 位无符号立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
 const _: () = assert!((Frame::LOOKUP_SCRATCH as usize + 16) < 4096 * 8);
-const _: () = assert!((Frame::X64_DIRTY as usize + 8) < 4096 * 8);
+const _: () = assert!((Frame::X64_DIRTY as usize + 4) < 4096 * 4);
+const _: () = assert!((Frame::ALLOWED_ISA as usize + 4) < 4096 * 4);
 const _: () = assert!((Frame::HELPERS as usize + 16) < 4096 * 8);
+const _: () = assert!((Frame::SEG_SELECTORS as usize) < 4096);
+const _: () = assert!((Frame::SEG_SELECTORS as usize + 16) < 4096 * 2);
 const _: () = assert!(Frame::X64_FEATURES.is_multiple_of(8));
 const _: () = assert!(Frame::RETURN_CACHE.is_multiple_of(8));
-const _: () = assert!(Frame::X64_DIRTY.is_multiple_of(8));
+const _: () = assert!(Frame::X64_DIRTY.is_multiple_of(4));
+const _: () = assert!(Frame::ALLOWED_ISA.is_multiple_of(4));
 const _: () = assert!(Frame::HELPERS.is_multiple_of(8));
+const _: () = assert!(Frame::SEG_SELECTORS.is_multiple_of(8));

@@ -40,8 +40,10 @@ _BOX64_COPTS = [
     "-fvisibility=hidden",
     "-fno-pie",
     "-Wno-date-time",
+    "-Wno-address-of-packed-member",
     "-DNOGIT",
     "-DCONFIG_64BIT",
+    "-DBOX32",
 ]
 
 # Step 1: Generate xta64_ffi.h and xta64_abi_check.c from src/exports.rs via cbindgen
@@ -65,7 +67,10 @@ genrule(
 # Step 3a: Box64 translation units compiled with Rosetta interop -include headers
 cc_library(
     name = "box64_signals",
-    srcs = ["@box64_src//:src/libtools/signals.c"],
+    srcs = [
+        "@box64_src//:src/libtools/signal32.c",
+        "@box64_src//:src/libtools/signals.c",
+    ],
     copts = _BOX64_COPTS + [
         "-include",
         "guest/xta64/interop/signals.h",
@@ -315,7 +320,13 @@ py_test(
     name = "box64_official_tests_manifest_test",
     size = "small",
     srcs = ["box64_manifest_test.py"],
-    args = ["$(rootpath @box64_src//:official_tests_manifest)"],
-    data = ["@box64_src//:official_tests_manifest"],
+    args = [
+        "$(rootpath @box64_src//:official_tests_manifest)",
+        "$(rootpath @box64_src//:official_tests32_manifest)",
+    ],
+    data = [
+        "@box64_src//:official_tests32_manifest",
+        "@box64_src//:official_tests_manifest",
+    ],
     main = "box64_manifest_test.py",
 )

@@ -54,7 +54,7 @@ fn all_shiftx_families_decode_source_count_and_width() {
                                 base: Value::Register(Register::Gpr(1)),
                                 index: None,
                                 displacement: 0,
-                                address32: false,
+                                address_width: AddressWidth::Bits64,
                                 segment: None,
                             })
                         } else {

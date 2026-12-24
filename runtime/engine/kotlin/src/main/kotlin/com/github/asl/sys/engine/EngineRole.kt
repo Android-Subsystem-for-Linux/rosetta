@@ -126,7 +126,7 @@ class EngineRole(arguments: EmptyArgument, environment: EmployeeEnvironment) :
         const val TAG = "AslEngine"
         val SENTRY_ROLE_KEY = RoleKey("sentry")
 
-        /** Sentries run arm64 programs directly and x86_64 programs through xta64. */
-        const val PLATFORMS = "linux/arm64,linux/amd64"
+        /** Sentries run arm64 programs directly and x86/x86_64 programs through xta64. */
+        const val PLATFORMS = "linux/arm64,linux/amd64,linux/386"
     }
 }

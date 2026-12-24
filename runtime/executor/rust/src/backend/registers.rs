@@ -11,6 +11,14 @@ use dynasm::dynasm;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 impl Compiler {
+    pub(super) fn max_gpr(&self) -> u8 {
+        match self.isa {
+            Isa::A64 => 31,
+            Isa::X64 => 16,
+            Isa::X86 => 8,
+        }
+    }
+
     pub(super) fn reserved(index: u8) -> bool {
         matches!(index, 16 | 17 | 18 | 27 | 28)
     }
@@ -139,13 +147,11 @@ impl Compiler {
                 self.code.push_u32(0xcb3b_63e0 | u32::from(scratch)); // SUB Xs, SP, X27.
                 scratch
             }
-            Value::Register(Register::HighByte(index)) if self.isa == Isa::X64 && index < 4 => {
+            Value::Register(Register::HighByte(index)) if self.isa.is_x86_family() && index < 4 => {
                 dynasm!(self.code; .arch aarch64; ubfx X(scratch), X(index), 8, 8);
                 scratch
             }
-            Value::Register(Register::Gpr(index))
-                if index < 31 && (self.isa != Isa::X64 || index < 16) =>
-            {
+            Value::Register(Register::Gpr(index)) if index < self.max_gpr() => {
                 if Self::reserved(index) {
                     self.load64(scratch, Frame::register_offset(index));
                     scratch
@@ -227,7 +233,7 @@ impl Compiler {
         let offset = match destination {
             Register::Zero => return Ok(()),
             Register::HighByte(index)
-                if self.isa == Isa::X64 && index < 4 && width == Width::Byte =>
+                if self.isa.is_x86_family() && index < 4 && width == Width::Byte =>
             {
                 dynasm!(self.code; .arch aarch64; bfi X(index), X(source), 8, 8);
                 return Ok(());
@@ -242,7 +248,7 @@ impl Compiler {
                 }
                 return Ok(());
             }
-            Register::Gpr(index) if index < 31 && (self.isa != Isa::X64 || index < 16) => {
+            Register::Gpr(index) if index < self.max_gpr() => {
                 if Self::reserved(index) {
                     Some(Frame::register_offset(index))
                 } else {
@@ -260,7 +266,7 @@ impl Compiler {
             }
         } else if let Register::Gpr(index) = destination {
             match width {
-                Width::Byte | Width::Half if self.isa == Isa::X64 => {
+                Width::Byte | Width::Half if self.isa.is_x86_family() => {
                     let bits = u32::from(width.bits());
                     dynasm!(self.code; .arch aarch64; bfi X(index), X(source), 0, bits);
                 }
@@ -296,7 +302,7 @@ impl Compiler {
         }
         let (source, shift) = match source {
             Value::Register(Register::HighByte(index))
-                if self.isa == Isa::X64 && index < 4 && from == Width::Byte =>
+                if self.isa.is_x86_family() && index < 4 && from == Width::Byte =>
             {
                 (index, 8)
             }
@@ -305,7 +311,7 @@ impl Compiler {
         let bits = u32::from(from.bits());
         let result = match destination {
             Register::Gpr(index)
-                if index < if self.isa == Isa::X64 { 16 } else { 31 }
+                if index < self.max_gpr()
                     && !Self::reserved(index)
                     && self.aliased(destination).is_none()
                     && matches!(to, Width::Word | Width::Double) =>

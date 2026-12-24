@@ -1,6 +1,5 @@
 //! MMX 寄存器银行识别与既有 SIMD 操作描述的复用。
 use super::*;
-use yaxpeax_x86::long_mode::register_class;
 
 impl X64 {
     pub(super) fn mmx_present(&self) -> bool {
@@ -10,7 +9,7 @@ impl X64 {
         (0..self.instruction.operand_count()).any(|index| {
             matches!(
                 self.instruction.operand(index),
-                DecodedOperand::Register { reg } if reg.class() == register_class::MM
+                DecodedOperand::Register { reg } if reg.class() == RegClass::Mm
             )
         })
     }
@@ -53,13 +52,12 @@ impl X64 {
     }
 
     fn mmx_move(&self) -> Result<Operation, DecodeError> {
-        let width = if self.instruction.opcode() == Opcode::MOVQ
-            || self.instruction.prefixes.rex().is_some_and(|rex| rex.w())
-        {
-            Width::Double
-        } else {
-            Width::Word
-        };
+        let width =
+            if self.instruction.opcode() == Opcode::MOVQ || self.instruction.prefixes.rex_w() {
+                Width::Double
+            } else {
+                Width::Word
+            };
         if let Ok(destination) = self.mm(0) {
             if let Ok(source) = self.mm(1) {
                 return Ok(Operation::Mmx(MmxOperation::Move {
@@ -67,11 +65,23 @@ impl X64 {
                     source,
                 }));
             }
+            if self.isa == Isa::X86
+                && width == Width::Double
+                && !self.instruction.operand(1).is_memory()
+            {
+                return Err(self.unsupported());
+            }
             return Ok(Operation::Mmx(MmxOperation::Load {
                 destination,
                 source: self.operand(1)?,
                 width,
             }));
+        }
+        if self.isa == Isa::X86
+            && width == Width::Double
+            && !self.instruction.operand(0).is_memory()
+        {
+            return Err(self.unsupported());
         }
         Ok(Operation::Mmx(MmxOperation::Store {
             destination: self.operand(0)?,
@@ -82,9 +92,7 @@ impl X64 {
 
     fn mm(&self, index: u8) -> Result<u8, DecodeError> {
         match self.instruction.operand(index) {
-            DecodedOperand::Register { reg }
-                if reg.class() == register_class::MM && reg.num() < 8 =>
-            {
+            DecodedOperand::Register { reg } if reg.class() == RegClass::Mm && reg.num() < 8 => {
                 Ok(reg.num())
             }
             _ => Err(self.unsupported()),

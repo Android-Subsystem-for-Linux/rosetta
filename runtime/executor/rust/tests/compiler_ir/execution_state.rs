@@ -33,6 +33,8 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
     let segments = ExecutionSegments {
         fs: 0x1100,
         gs: 0x2200,
+        selectors: [0x2b, 0x23, 0x2b, 0x2b, 0x53, 0x63],
+        reserved: 0,
     };
     let floating = ExecutionFloatingPoint {
         status: 0x1234_ffff_0100_037f,
@@ -51,9 +53,10 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
     caller.begin_execution(view);
     caller.gpr[..16].copy_from_slice(&registers.gpr);
     caller.q = registers.vectors;
-    caller.finish_execution(registers.flags, registers.pc, segments, &floating);
+    caller.finish_execution(Isa::X64, registers.flags, registers.pc, segments, &floating);
     assert_eq!(caller.isa(), Isa::X64);
     assert_eq!(caller.execution_registers(), registers);
+    assert_eq!(caller.execution_segments(), segments);
     assert_eq!(caller.execution_floating_point(), floating);
     assert_eq!(caller.tls[2..], [segments.fs, segments.gs]);
     caller.gpr[0] = 73;

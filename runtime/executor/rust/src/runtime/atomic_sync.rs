@@ -20,7 +20,7 @@ static WAKES: [AtomicI32; SLOT_COUNT] = [const { AtomicI32::new(-1) }; SLOT_COUN
 const ACTIVE: u32 = 1;
 const NOTIFYING: u32 = 2;
 
-/// 单调启用进程级 x64 排他原子同步；须在首次发布 `/dev/shim` 前配合 `RunControl::suspend` 排空活跃 A64 线程。
+/// 单调启用进程级 x86/x64 排他原子同步；须在首次发布 `/dev/xta64` 前配合 `RunControl::suspend` 排空活跃 A64 线程。
 pub(in crate::runtime) fn enable_x64() {
     X64_ENABLED.0.store(true, Ordering::SeqCst);
 }

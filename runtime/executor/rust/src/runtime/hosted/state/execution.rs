@@ -180,6 +180,10 @@ impl State {
                 ExecutionExit::Interrupt,
                 u64::from(vector) | (u64::from(length) << 8),
             ),
+            Stop::Boundary(ExitKind::X86SegmentLoad { segment, selector }) => (
+                ExecutionExit::SegmentLoad,
+                asl_abi_shim::encode_segment_load(segment, selector),
+            ),
             Stop::Boundary(ExitKind::UnsupportedInstruction) => (ExecutionExit::Unsupported, 0),
             _ => return None,
         };

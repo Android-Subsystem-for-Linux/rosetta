@@ -121,6 +121,7 @@ impl Cache {
         hasher.update(&[match source.isa() {
             Isa::A64 => 0u8,
             Isa::X64 => 1u8,
+            Isa::X86 => 2u8,
         }]);
         hasher.update(&((entry & 0xfff) as u16).to_le_bytes());
         hasher.update(&(source.segments().len() as u64).to_le_bytes());
@@ -146,6 +147,7 @@ impl Cache {
         hasher.update(&[match isa {
             Isa::A64 => 0u8,
             Isa::X64 => 1u8,
+            Isa::X86 => 2u8,
         }]);
         hasher.update(&((entry & 0xfff) as u16).to_le_bytes());
         hasher.update(&[prefix.len() as u8]);

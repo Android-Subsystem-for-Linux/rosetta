@@ -66,7 +66,7 @@ def index_box64_data(paths: Sequence[str]) -> dict[str, str]:
     index: dict[str, str] = {}
     for p in paths:
         slash = p.replace("\\", "/")
-        for marker in ("/tests/", "/x64lib/"):
+        for marker in ("/tests/", "/x64lib/", "/tests32/", "/x86lib/"):
             pos = slash.rfind(marker)
             if pos >= 0:
                 index[slash[pos + 1 :]] = p
@@ -79,26 +79,50 @@ def collect_box64_files(
     data_files: Mapping[str, str],
 ) -> dict[str, str]:
     staged: dict[str, str] = {
-        rel: abs_path for rel, abs_path in data_files.items() if rel.startswith("x64lib/")
+        rel: abs_path
+        for rel, abs_path in data_files.items()
+        if rel.startswith(("x64lib/", "x86lib/")) or rel.endswith(".so")
     }
     for test in tests:
         abs_path = data_files.get(test.program)
         if abs_path is None:
             raise RuntimeError(
-                f"{test.name}: missing program {test.program} in @box64_src//:official_tests_data"
+                f"{test.name}: missing program {test.program} in Box64 official test data"
             )
         staged[test.program] = abs_path
     return staged
 
 
-def load_box64_suite(ctx: DeviceContext) -> tuple[str, list[Box64Test], dict[str, str]]:
-    manifest_target = "@box64_src//:official_tests_manifest"
-    data_target = "@box64_src//:official_tests_data"
-    outputs, _ = bazel_build_outputs(ctx, "", manifest_target, data_target)
-    manifest_path = first_target_output(outputs, manifest_target)
-    tests = read_box64_manifest(manifest_path)
-    data_paths = target_outputs(outputs, data_target)
-    return manifest_path, tests, index_box64_data(data_paths)
+def box64_suite_specs(arch: str = "64") -> list[tuple[str, str]]:
+    specs: list[tuple[str, str]] = []
+    if arch in ("64", "all"):
+        specs.append(("@box64_src//:official_tests_manifest", "@box64_src//:official_tests_data"))
+    if arch in ("32", "all"):
+        specs.append(
+            ("@box64_src//:official_tests32_manifest", "@box64_src//:official_tests32_data")
+        )
+    if not specs:
+        raise ValueError(f"unsupported Box64 arch: {arch!r}")
+    return specs
+
+
+def load_box64_suite(
+    ctx: DeviceContext,
+    *,
+    arch: str = "64",
+) -> tuple[list[str], list[Box64Test], dict[str, str]]:
+    specs = box64_suite_specs(arch)
+    targets = [target for pair in specs for target in pair]
+    outputs, _ = bazel_build_outputs(ctx, "", *targets)
+    manifest_paths: list[str] = []
+    tests: list[Box64Test] = []
+    data_paths: list[str] = []
+    for manifest_target, data_target in specs:
+        manifest_path = first_target_output(outputs, manifest_target)
+        manifest_paths.append(manifest_path)
+        tests.extend(read_box64_manifest(manifest_path))
+        data_paths.extend(target_outputs(outputs, data_target))
+    return manifest_paths, tests, index_box64_data(data_paths)
 
 
 def box64_environment() -> dict[str, str]:
@@ -266,10 +290,27 @@ def _execute_box64_runsc(
     run_box64_tests(ctx, "Box64", tests, data_files, _exec_one, _post_check)
 
 
-def run_box64(ctx: DeviceContext, *, list_only: bool) -> None:
-    manifest_src, tests, data_files = load_box64_suite(ctx)
+def run_box64(ctx: DeviceContext, *, arch: str = "64", list_only: bool) -> None:
+    manifest_srcs, tests, data_files = load_box64_suite(ctx, arch=arch)
     manifest_dst = os.path.join(ctx.report, "manifest.json")
-    copy_file(manifest_src, manifest_dst, 0o644)
+    if len(manifest_srcs) == 1:
+        copy_file(manifest_srcs[0], manifest_dst, 0o644)
+    else:
+        write_json(
+            manifest_dst,
+            {
+                "tests": [
+                    {
+                        "name": t.name,
+                        "program": t.program,
+                        "args": list(t.args),
+                        "reference": t.reference,
+                        "env": list(t.env),
+                    }
+                    for t in tests
+                ]
+            },
+        )
     if list_only:
         for test in tests:
             print(test.name)
@@ -285,23 +326,25 @@ def run_box64_suite(
     ctx: DeviceContext,
     *,
     rootfs: str,
+    arch: str = "64",
     manifest: str,
     timeout_sec: float,
 ) -> None:
     if not rootfs:
         raise ValueError("box64-suite requires --rootfs")
-    _, tests, data_files = load_box64_suite(ctx)
+    _, tests, data_files = load_box64_suite(ctx, arch=arch)
     if manifest:
         tests = read_box64_manifest(ctx.path(manifest))
     with prepare_hosted(ctx, ctx.path(rootfs)) as session:
 
         def _exec_one(test: Box64Test, box_env: list[str]) -> tuple[int, bool, bytes]:
             report = os.path.join(ctx.report, test.name)
+            lib_dir = "/box64/x86lib" if test.program.startswith("tests32/") else "/box64/x64lib"
             code = session.run(
                 report,
                 HostedRun(
                     data=f"data-{test.name}",
-                    environment=["BOX64_LD_LIBRARY_PATH=/box64/x64lib", *box_env],
+                    environment=[f"BOX64_LD_LIBRARY_PATH={lib_dir}", *box_env],
                     timeout_sec=timeout_sec,
                     argv=["/boot", f"/box64/{test.program}", *test.args],
                 ),

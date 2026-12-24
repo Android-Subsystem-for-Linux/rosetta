@@ -8,6 +8,7 @@ mod mmx;
 mod string_compare;
 mod system;
 mod vector;
+mod x86;
 mod x87;
 pub use control::{Condition, ExitKind, InvalidExit};
 pub use integer::{
@@ -15,8 +16,8 @@ pub use integer::{
     DoubleShiftKind, MultiplyKind, RotateKind, ShiftKind, ShiftXKind, UnaryKind,
 };
 pub use memory::{
-    Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
-    Ordering, Rmw, SimdRegisters, SimdWidth,
+    Address, AddressIndex, AddressWidth, Extend, IndexMode, LoadExtension, MemoryAddress,
+    MemoryDirection, Ordering, Rmw, SimdRegisters, SimdWidth,
 };
 pub use mmx::MmxOperation;
 pub use string_compare::StringCompareResult;
@@ -27,8 +28,10 @@ pub use vector::{
     VectorOp, VectorPackedConvert, VectorPredicate, VectorShift, VectorShuffle, VectorSource,
     VectorUnary,
 };
+pub use x86::{X86BcdOp, X86CarryOp, X86Operation};
 pub use x87::{
-    X87Binary, X87CompareResult, X87Constant, X87Destination, X87Operation, X87Source, X87Width,
+    X87Binary, X87CompareResult, X87Constant, X87Destination, X87Operation, X87Source,
+    X87Transcendental, X87Width,
 };
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +148,7 @@ pub enum Operation {
         all: bool,
     },
     X87(X87Operation),
+    X86(X86Operation),
     X64Push {
         source: Operand,
         width: Width,
@@ -198,7 +202,7 @@ pub enum Operation {
     X64String {
         kind: StringKind,
         repeat: bool,
-        address32: bool,
+        address_width: AddressWidth,
         source_segment: Option<Tls>,
         width: Width,
     },
@@ -210,7 +214,7 @@ pub enum Operation {
     X64CompareString {
         kind: CompareStringKind,
         repeat: Option<CompareRepeat>,
-        address32: bool,
+        address_width: AddressWidth,
         source_segment: Option<Tls>,
         width: Width,
     },
@@ -311,10 +315,11 @@ pub enum Operation {
         store: bool,
         address: Address,
     },
-    /// x87 控制字或 legacy 环境的读写，不改变 RFLAGS/MXCSR。
+    /// x87 控制字或 legacy 环境的读写，不改变 RFLAGS/MXCSR；`size16` 选 0x66 14 字节模式。
     X64FpControl {
         store: bool,
         environment: bool,
+        size16: bool,
         address: Address,
     },
     /// FNSTSW 写 AX 或内存中的 x87 状态字。
@@ -564,5 +569,9 @@ pub struct Instruction {
 impl Instruction {
     pub fn next_pc(&self) -> u64 {
         self.pc.wrapping_add(u64::from(self.length))
+    }
+
+    pub fn next_pc_for(&self, isa: crate::source::Isa) -> u64 {
+        isa.next_pc(self.pc, self.length)
     }
 }

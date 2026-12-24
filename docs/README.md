@@ -99,17 +99,17 @@ flowchart TB
 | [decorfs 概览与语义](subsystems/decorfs/overview.md) | 宿主 VFS 能力边界、虚拟所有权、DAC 临时权限适配、硬链接模拟（l2s）与使用限制 |
 | [decorfs 内部架构与 VFS 实现](subsystems/decorfs/internals.md) | `AFS2`/`AFM2` 存储布局、无全局锁并发协调、两级 Scrub 修复与 Sentry `Exclusive`/`Shared` VFS 缓存 |
 
-#### 3.6 指令翻译与 x64 兼容（`subsystems/execution/`，7 篇）
+#### 3.6 指令翻译与 x86 / x64 兼容（`subsystems/execution/`，7 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [shim 执行端概览](subsystems/execution/overview.md) | Rust DBT 架构：A64/x64 双前端、共享 IR、纯 Rust Helper、后端发射与能力边界 |
+| [shim 执行端概览](subsystems/execution/overview.md) | Rust DBT 架构：A64 / x86 / x64 三前端、共享 IR、纯 Rust Helper、后端发射与能力边界 |
 | [代码生成](subsystems/execution/codegen.md) | 寄存器契约、基址影子、访存与地址窗口、系统指令、控制流区域与目标 CPU 特性 |
-| [故障与中断恢复](subsystems/execution/recovery.md) | 精确架构状态恢复、x64 延迟标志、部分进度指令与信号处理范围 |
+| [故障与中断恢复](subsystems/execution/recovery.md) | 精确架构状态恢复、x86/x64 延迟标志、部分进度指令与信号处理范围 |
 | [Hosted 执行](subsystems/execution/hosted.md) | Executor 与 Sentry 的线程创建、映射编辑暂停、`RunControl` 无锁许可与关闭回收 |
 | [缓存与代码一致性](subsystems/execution/cache-and-coherence.md) | 源码取码、L1 Arena、`SHC3` L2 持久缓存、两级跳转表与自修改/数据折叠一致性 |
-| [x64 兼容层（Box64 + xta64 + `/dev/shim`）](subsystems/execution/x64-compat.md) | `binfmt` 引导、Box64 ELF 装载/库包装、`/dev/shim` 映像、纯汇编互调层与 bridge 直接调用 |
-| [x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流/原生标志融合、整数、内存序（`STRONGMEM=0`）与跨 16 B 原子、SSE/x87 浮点与 SIMD 向量 |
+| [x86 / x86_64 兼容层（Box64/Box32 + xta64 + `/dev/xta64`）](subsystems/execution/x64-compat.md) | `binfmt`（`xta64-x64` / `xta64-x86`）引导、Box64/Box32 ELF 装载与库包装、`/dev/xta64` 映像、纯汇编互调层与 bridge 直接调用 |
+| [x86 / x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流/原生标志融合、32 位 x86 语义、整数、内存序（`STRONGMEM=0`）与跨 16 B 原子、SSE/x87 浮点与 SIMD 向量 |
 
 ### C. 图形显示、音视频、硬件外设与推理扩展（9 篇）
 

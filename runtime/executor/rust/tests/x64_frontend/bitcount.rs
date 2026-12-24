@@ -53,7 +53,7 @@ fn all_families_decode_with_their_actual_prefixes() {
                                 base: Value::Register(Register::Gpr(1)),
                                 index: None,
                                 displacement: 0,
-                                address32: false,
+                                address_width: AddressWidth::Bits64,
                                 segment: None,
                             })
                         } else {

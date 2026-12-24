@@ -134,9 +134,11 @@ impl State {
         Ok(Some(Cache::fast_key(isa, pc, slice)))
     }
 
-    /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3`、`JMP/CALL [m64]` 或 CET `ENDBR64`）。
+    /// 跳过可能进入折叠路径的入口前缀（A64 `ADRP x16` PLT 桩、x64 `INT3`/`JMP/CALL [m64]`/`ENDBR64`、
+    /// x86 `JMP/CALL [m32]`/`ENDBR32`）。
     fn may_fold_prefix(isa: Isa, prefix: &[u8]) -> bool {
         const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
+        const ENDBR32: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfb];
         match isa {
             Isa::A64 => {
                 prefix.len() >= 4
@@ -148,6 +150,11 @@ impl State {
                 Some(0xcc | 0xff) => true,
                 Some(b) if (b & 0xf0) == 0x40 => prefix.get(1) == Some(&0xff),
                 Some(0xf3) => prefix.starts_with(&ENDBR64) || ENDBR64.starts_with(prefix),
+                _ => false,
+            },
+            Isa::X86 => match prefix.first().copied() {
+                Some(0xff) => true,
+                Some(0xf3) => prefix.starts_with(&ENDBR32) || ENDBR32.starts_with(prefix),
                 _ => false,
             },
         }
@@ -274,6 +281,7 @@ impl State {
                     .expect("hosted code poisoned")
                     .select_x64(config)?;
                 self.set_syscall_map(&config.syscall_map);
+                self.set_execution_isa(config.isa);
             }
             return Ok(Ok(
                 Source::for_execution_entry(pc, binding).expect("aligned execution entry")

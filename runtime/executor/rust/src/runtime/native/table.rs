@@ -1,5 +1,9 @@
 use super::lookup::LookupCache;
-use crate::{runtime::mmap::Mapping, source::Isa, state::JumpLayout};
+use crate::{
+    runtime::mmap::Mapping,
+    source::Isa,
+    state::{Frame, JumpLayout},
+};
 use rustix::mm::ProtFlags;
 use std::{
     io,
@@ -14,7 +18,7 @@ use std::{
 /// 只在 Code 锁内经代码区准入或撤销，整体回收在全部执行者排空后清空。表只保存
 /// 入口地址，产物由 Code 持有到所有执行者经过静止点。
 pub struct JumpTables {
-    tables: [JumpTable; 2],
+    tables: [JumpTable; Isa::COUNT],
     /// 进程内唯一：执行线程据此判断手里的查找缓存是否属于这组表。
     id: u64,
 }
@@ -82,7 +86,11 @@ impl Region {
 impl JumpTables {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
-            tables: [JumpTable::new(Isa::A64)?, JumpTable::new(Isa::X64)?],
+            tables: [
+                JumpTable::new(Isa::A64)?,
+                JumpTable::new(Isa::X64)?,
+                JumpTable::new(Isa::X86)?,
+            ],
             id: IDS.fetch_add(1, Ordering::Relaxed) + 1,
         })
     }
@@ -92,7 +100,7 @@ impl JumpTables {
     }
 
     fn table(&self, isa: Isa) -> &JumpTable {
-        &self.tables[usize::from(isa == Isa::X64)]
+        &self.tables[Frame::isa_index(isa)]
     }
 
     /// 写入 Frame.table 的根地址。

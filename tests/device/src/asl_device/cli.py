@@ -232,7 +232,7 @@ def _register_runtime_commands() -> None:
     _register("syscall", "Run the Go syscall thread against the Rust syscall peer.", run_syscall)
     _register(
         "execution",
-        "Run the /dev/shim execution entry through a static A64 guest.",
+        "Run the /dev/xta64 execution entry through a static A64 guest.",
         run_execution,
     )
     _register("floating", "Run the xta64 x87/MMX conversion probe.", run_floating)
@@ -273,7 +273,7 @@ def _register_runtime_commands() -> None:
 def _register_x64_and_ops_commands() -> None:
     _register(
         "x64-inputs",
-        "Build the xta64 loader and raw x64 guest programs into a rootfs.",
+        "Build the xta64 loader and raw x86/x64 guest programs into a rootfs.",
         run_x64_inputs,
         [
             _opt("--output", default="tests/build/xta64", help="Directory that receives rootfs/."),
@@ -281,27 +281,39 @@ def _register_x64_and_ops_commands() -> None:
                 "--official",
                 is_flag=True,
                 default=False,
-                help="Include @box64_src//:official_tests_manifest programs and x64lib.",
+                help="Include official Box64 manifest programs and runtime libraries.",
+            ),
+            _opt(
+                "--arch",
+                type=click.Choice(("64", "32", "all")),
+                default="64",
+                help="Box64 official suite architecture to stage: 64, 32, or all.",
             ),
             _opt(
                 "--manifest",
                 default="",
-                help="Custom Box64 manifest JSON; also copies its test programs and x64lib.",
+                help="Custom Box64 manifest JSON; also copies its test programs and runtime libs.",
             ),
         ],
     )
     _register(
         "box64",
-        "Run the official Box64 tests through the installed APK and runsc.",
+        "Run the official Box64 (64-bit / 32-bit) tests through the installed APK and runsc.",
         run_box64,
         [
+            _opt(
+                "--arch",
+                type=click.Choice(("64", "32", "all")),
+                default="64",
+                help="Box64 official suite architecture: 64, 32, or all.",
+            ),
             _opt(
                 "--list",
                 "list_only",
                 is_flag=True,
                 default=False,
                 help="Only write manifest.json; no device.",
-            )
+            ),
         ],
     )
     _register(
@@ -311,9 +323,15 @@ def _register_x64_and_ops_commands() -> None:
         [
             _opt("--rootfs", required=True, help="Rootfs from x64-inputs --official."),
             _opt(
+                "--arch",
+                type=click.Choice(("64", "32", "all")),
+                default="64",
+                help="Box64 official suite architecture: 64, 32, or all.",
+            ),
+            _opt(
                 "--manifest",
                 default="",
-                help="Optional Box64 manifest JSON (default @box64_src//:official_tests_manifest).",
+                help="Optional Box64 manifest JSON (default official manifest for --arch).",
             ),
             _opt(
                 "--timeout", "timeout_sec", type=_DURATION, default="2m", help="Per-test deadline."

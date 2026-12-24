@@ -93,7 +93,9 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
          static void (*const xta64_box64_signal_signature)(int32_t, siginfo_t*, void*) =\n\
              my_box64signalhandler;\n\
          static void (*const xta64_x64_signal_signature)(int32_t, siginfo_t*, void*) =\n\
-             my_sigactionhandler;\n\n\
+             my_sigactionhandler;\n\
+         static void (*const xta64_x86_signal_signature)(int32_t, siginfo_t*, void*) =\n\
+             my32_sigactionhandler;\n\n\
          void xta64_abi_check(void)\n\
          {\n\
              (void)xta64_run_signature;\n\
@@ -103,6 +105,7 @@ pub(super) fn xta64_ffi(exports_rs: &Path, interop_signals: &Path, out_dir: &Pat
              (void)xta64_running32bits_signature;\n\
              (void)xta64_box64_signal_signature;\n\
              (void)xta64_x64_signal_signature;\n\
+             (void)xta64_x86_signal_signature;\n\
          }\n";
     let signals_header = interop_signals
         .to_str()

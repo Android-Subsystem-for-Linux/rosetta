@@ -29,7 +29,7 @@ pub unsafe extern "C" fn Run(emu: *mut x64emu_s, step: i32) -> i32 {
     unsafe { run::run(emu.cast(), step) }
 }
 
-/// Box64 反向回调入口；快路径直经 `/dev/shim` `EXECUTION_CALL`，实现见 [`callback`]。
+/// Box64 反向回调入口；64 位快路径直经 `/dev/xta64` `EXECUTION_CALL`，实现见 [`callback`]。
 ///
 /// # Safety
 ///
@@ -40,7 +40,7 @@ pub unsafe extern "C" fn DynaCall(emu: *mut x64emu_s, addr: usize, no_alt: i32) 
     unsafe { callback::dyna_call(emu.cast(), addr, no_alt) }
 }
 
-/// Box64 的 mmap 封装读取它判断是否运行 32 位代码段；BOX32 不接入。
+/// Box64 的 `custommmap.c` 读取它判断是否进入过 32 位代码段，由 [`run`] 在进入 32 位执行前单调置 1。
 #[unsafe(no_mangle)]
 pub static mut running32bits: i32 = 0;
 

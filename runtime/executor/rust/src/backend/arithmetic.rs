@@ -42,12 +42,12 @@ impl Compiler {
                 })),
                 ..Layout::default()
             });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+            self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), layout, false);
             return self.binary_values(kind, destination, left, right, width, flags);
         }
-        if self.isa != crate::source::Isa::X64 || flags != Flags::X64 {
+        if !self.isa.is_x86_family() || flags != Flags::X64 {
             return Err(CompileError::Unsupported(
-                "memory ALU requires x64 flag semantics",
+                "memory ALU requires x86/x64 flag semantics",
             ));
         }
         self.memory_binary(instruction, kind, destination, left, right, width)
@@ -129,7 +129,7 @@ impl Compiler {
         else {
             return Ok(false);
         };
-        if !matches!(width, Width::Word | Width::Double) || target >= 16 {
+        if !matches!(width, Width::Word | Width::Double) || target >= self.max_gpr() {
             return Ok(false);
         }
         let wide = width == Width::Double;

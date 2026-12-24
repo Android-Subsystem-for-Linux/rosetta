@@ -39,7 +39,11 @@ fn compare_string_forms_decode_repeat_and_address_size() {
                         Operation::X64CompareString {
                             kind,
                             repeat,
-                            address32,
+                            address_width: if address32 {
+                                AddressWidth::Bits32
+                            } else {
+                                AddressWidth::Bits64
+                            },
                             source_segment: None,
                             width
                         }

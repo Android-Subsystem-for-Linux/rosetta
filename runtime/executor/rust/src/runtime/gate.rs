@@ -41,6 +41,10 @@ impl Gate {
         // SAFETY: 同上；小段状态先读，失败时 A64 现场仍可重试。
         unsafe {
             Self::read(window, argument, view.as_mut_bytes())?;
+        }
+        let isa = Self::validate_enter_view(view.flags, frame.allowed_isa)?;
+        // SAFETY: 同上；小段状态先读，失败时 A64 现场仍可重试。
+        unsafe {
             Self::read(window, view.segments, segments.as_mut_bytes())?;
             Self::read(window, view.floating_point, floating.as_mut_bytes())?;
         }
@@ -55,7 +59,39 @@ impl Gate {
             frame.abort_execution_enter(argument);
             return Err(error);
         }
-        frame.finish_execution(scalars[0], scalars[1], segments, &floating);
+        frame.finish_execution(isa, scalars[0], scalars[1], segments, &floating);
+        Ok(())
+    }
+
+    fn validate_enter_view(flags: u64, allowed_isa: u32) -> io::Result<Isa> {
+        if flags & !asl_abi_shim::EXECUTION_VIEW_FLAGS_MASK != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid execution view flags: {flags:#x}"),
+            ));
+        }
+        let (isa, required) = if flags & asl_abi_shim::EXECUTION_VIEW_MODE_X86 != 0 {
+            (Isa::X86, asl_abi_shim::EXECUTION_ISA_X86)
+        } else {
+            (Isa::X64, asl_abi_shim::EXECUTION_ISA_X64)
+        };
+        if allowed_isa & required == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("execution mode {isa:?} not enabled by config isa={allowed_isa:#x}"),
+            ));
+        }
+        Ok(isa)
+    }
+
+    fn validate_x64_only_view(flags: u64, allowed_isa: u32, operation: &str) -> io::Result<()> {
+        let isa = Self::validate_enter_view(flags, allowed_isa)?;
+        if isa != Isa::X64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{operation} requires Isa::X64, got {isa:?}"),
+            ));
+        }
         Ok(())
     }
 
@@ -77,6 +113,10 @@ impl Gate {
         // SAFETY: 全部读取与压栈均在修改 A64 Frame 之前完成，任意故障可无副作用重试。
         unsafe {
             Self::read(window, view_arg, view.as_mut_bytes())?;
+        }
+        Self::validate_x64_only_view(view.flags, frame.allowed_isa, "EXECUTION_CALL")?;
+        // SAFETY: 同上。
+        unsafe {
             Self::read(window, view.registers, registers.as_mut_bytes())?;
             Self::read(window, view.segments, segments.as_mut_bytes())?;
             Self::read(window, view.floating_point, floating.as_mut_bytes())?;
@@ -93,18 +133,18 @@ impl Gate {
         frame.gpr[..16].copy_from_slice(&registers.gpr);
         frame.gpr[4] = new_rsp;
         frame.q = registers.vectors;
-        frame.finish_execution(registers.flags, target_pc, segments, &floating);
+        frame.finish_execution(Isa::X64, registers.flags, target_pc, segments, &floating);
         Ok(())
     }
 
-    /// 仅将当前 x64 Frame 写回公开 `ExecutionStateView`，保持 `Frame` 为 `Isa::X64` 不变。
-    /// 供高频 x64 SYSCALL 直通提交前的 L1 预写使用，确保信号与 Checkpoint 随时可见完整现场。
+    /// 仅将当前 x86/x64 Frame 写回公开 `ExecutionStateView`，保持 `Frame.isa` 不变。
+    /// 供高频 x64 SYSCALL 直通提交前的 L1 预写与 `Gate::leave` 复用。
     ///
     /// # Safety
     /// 与 [`Self::enter`] 相同。
     pub(in crate::runtime) unsafe fn export_view(frame: &Frame) -> io::Result<()> {
-        if frame.isa() != Isa::X64 || frame.execution.state.registers == 0 {
-            return Err(io::Error::other("x64 export has no execution call"));
+        if !frame.isa().is_x86_family() || frame.execution.state.registers == 0 {
+            return Err(io::Error::other("x86/x64 export has no execution call"));
         }
         let view = frame.execution.state;
         let window = (frame.window_base, frame.window_size);
@@ -184,6 +224,11 @@ impl Gate {
                 "syscall resume stack record has empty execution view",
             ));
         }
+        Self::validate_x64_only_view(
+            call.state.flags,
+            frame.allowed_isa,
+            "EXECUTION_SYSCALL_RESUME",
+        )?;
         // SAFETY: 同上。
         unsafe {
             Self::read(window, call.state.registers, registers.as_mut_bytes())?;
@@ -195,11 +240,11 @@ impl Gate {
         frame.gpr[..16].copy_from_slice(&registers.gpr);
         frame.gpr[0] = ret_val;
         frame.q = registers.vectors;
-        frame.finish_execution(registers.flags, registers.pc, segments, &floating);
+        frame.finish_execution(Isa::X64, registers.flags, registers.pc, segments, &floating);
         Ok(())
     }
 
-    /// x64 回到调用方：物化 RFLAGS，写回公开状态，以 event 恢复 A64 现场。
+    /// x86/x64 回到调用方：物化 RFLAGS/EFLAGS，写回公开状态，以 event 恢复 A64 现场。
     ///
     /// # Safety
     /// 与 [`Self::enter`] 相同。
@@ -207,11 +252,11 @@ impl Gate {
         frame: &mut Frame,
         event: ExecutionEvent,
     ) -> io::Result<()> {
-        if frame.isa() != Isa::X64 || frame.execution.state.registers == 0 {
-            return Err(io::Error::other("x64 return has no execution call"));
+        if !frame.isa().is_x86_family() || frame.execution.state.registers == 0 {
+            return Err(io::Error::other("x86/x64 return has no execution call"));
         }
         frame.materialize_flags().map_err(io::Error::other)?;
-        if event.exit == ExecutionExit::Syscall {
+        if frame.isa() == Isa::X64 && event.exit == ExecutionExit::Syscall {
             frame.gpr[1] = frame.pc;
             frame.gpr[11] = frame.flags;
         }

@@ -12,7 +12,7 @@ use asl_zstd::{CDict, DDict, compress_with_dict, decompress_with_dict, train_dic
 use clap::{Arg, ArgAction, Command, value_parser};
 use goblin::elf::{
     Elf,
-    header::{EM_AARCH64, EM_X86_64},
+    header::{EM_386, EM_AARCH64, EM_X86_64},
     program_header::{PF_X, PT_LOAD},
 };
 use shim::{
@@ -23,6 +23,7 @@ use shim::{
 };
 
 const PIE_BASE: u64 = 0x0000_5510_0000_0000;
+const PIE_BASE_32: u64 = 0x5655_0000;
 const MIN_INSTRUCTIONS: usize = 3;
 const SCAN_WINDOW: usize = 4096;
 
@@ -94,15 +95,20 @@ fn parse_args() -> Args {
     }
 }
 
-/// 提取 ELF64 的全部可执行 `PT_LOAD` 段 `(vaddr, slice)`。
+/// 提取 ELF32/ELF64 的全部可执行 `PT_LOAD` 段 `(vaddr, slice)`。
 fn exec_segments(bytes: &[u8], expected_isa: Isa) -> Result<Vec<(u64, &[u8])>, String> {
     let elf = Elf::parse(bytes).map_err(|err| format!("parse ELF: {err}"))?;
-    if !elf.is_64 || !elf.little_endian {
-        return Err("not a 64-bit little-endian ELF".into());
+    let expect_64 = expected_isa != Isa::X86;
+    if elf.is_64 != expect_64 || !elf.little_endian {
+        return Err(format!(
+            "unexpected ELF class/endianness for {expected_isa:?}: is_64={} le={}",
+            elf.is_64, elf.little_endian
+        ));
     }
     let expected_machine = match expected_isa {
         Isa::A64 => EM_AARCH64,
         Isa::X64 => EM_X86_64,
+        Isa::X86 => EM_386,
     };
     if elf.header.e_machine != expected_machine {
         return Err(format!(
@@ -172,8 +178,16 @@ fn collect_elf_samples(
             if slice_len < 32 {
                 break;
             }
-            let pc =
-                PIE_BASE.wrapping_add(vaddr).wrapping_add(offset as u64) & !((align as u64) - 1);
+            let base = if isa == Isa::X86 {
+                PIE_BASE_32
+            } else {
+                PIE_BASE
+            };
+            let mut pc =
+                base.wrapping_add(vaddr).wrapping_add(offset as u64) & !((align as u64) - 1);
+            if isa == Isa::X86 {
+                pc = u64::from(pc as u32);
+            }
             let target = targets[out.len() % targets.len()];
             let Ok(source) = Source::new(isa, pc, &seg[offset..offset + slice_len]) else {
                 offset += stride;

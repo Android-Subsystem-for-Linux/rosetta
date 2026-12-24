@@ -25,11 +25,11 @@ impl JumpLayout {
     pub const ROOT_SHIFT: u32 = 20;
     pub const ROOT_BITS: u32 = Self::GUEST_BITS - Self::ROOT_SHIFT;
 
-    /// A64 指令四字节对齐；x64 入口可在任意字节。
+    /// A64 指令四字节对齐；x64/x86 入口可在任意字节。
     pub const fn leaf_shift(isa: Isa) -> u32 {
         match isa {
             Isa::A64 => 2,
-            Isa::X64 => 0,
+            Isa::X64 | Isa::X86 => 0,
         }
     }
 

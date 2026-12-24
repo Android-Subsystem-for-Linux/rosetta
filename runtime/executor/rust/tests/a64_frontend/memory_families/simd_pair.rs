@@ -93,7 +93,7 @@ fn simd_literal_uses_original_guest_pc_including_negative_offset() {
                     base: Value::GuestPc(target),
                     index: None,
                     displacement: 0,
-                    address32: false,
+                    address_width: AddressWidth::Bits64,
                     segment: None,
                 }),
             }

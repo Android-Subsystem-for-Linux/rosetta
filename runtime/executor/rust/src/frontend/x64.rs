@@ -1,8 +1,9 @@
-//! x64 原始编码直接译到共享操作，不生成供 A64 前端再次译码的机器码。
+//! x86/x64 原始编码直接译到共享操作，不生成供 A64 前端再次译码的机器码。
 #![forbid(unsafe_code)]
 
 mod avx;
 mod crypto;
+mod decoded;
 mod hash;
 mod mmx;
 mod operand;
@@ -10,16 +11,15 @@ mod operation;
 mod simd;
 mod stack;
 mod string_compare;
+mod x86;
 mod x87;
 
 use super::DecodeError;
 use crate::{ir::*, source::Isa};
-use yaxpeax_arch::{Decoder, LengthedInstruction, U8Reader};
-use yaxpeax_x86::long_mode::{
-    ConditionCode, InstDecoder, Instruction as Decoded, Opcode, Operand as DecodedOperand,
-};
+use decoded::{Decoded, DecodedOperand, Opcode, RegClass, RegSpec};
 
 struct X64 {
+    isa: Isa,
     instruction: Decoded,
     pc: u64,
     length: u8,
@@ -30,47 +30,51 @@ struct X64 {
 }
 
 pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
-    decode_with_extra_length(&bytes[..bytes.len().min(15)], pc, 0)
+    decode_isa(Isa::X64, bytes, pc)
 }
 
-fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruction, DecodeError> {
-    let instruction = match InstDecoder::default().decode(&mut U8Reader::new(bytes)) {
-        Ok(instruction) => instruction,
+pub fn decode_isa(isa: Isa, bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
+    decode_with_extra_length(isa, &bytes[..bytes.len().min(15)], pc, 0)
+}
+
+fn decode_with_extra_length(
+    isa: Isa,
+    bytes: &[u8],
+    pc: u64,
+    extra: u8,
+) -> Result<Instruction, DecodeError> {
+    let (instruction, length) = match Decoded::decode_raw(isa, bytes, extra) {
+        Ok(decoded) => decoded,
         Err(error) => {
-            if error == yaxpeax_x86::long_mode::DecodeError::TooLong
+            if error.too_long
                 && extra == 0
-                && let Some(index) = redundant_prefix(bytes)
+                && let Some(index) = redundant_prefix(bytes, isa)
             {
                 // yaxpeax 2.2 在慢速循环中先检查已读取字节数，再解释第 15 个
                 // 字节，因而拒绝 14 个前缀加一字节操作码的合法指令。只删除
-                // 一个相同前缀；原长度和 RIP 基准仍由 extra 补回。
+                // 一个相同前缀；原长度和 RIP/EIP 基准仍由 extra 补回。
                 let mut normalized = bytes.to_vec();
                 normalized.remove(index);
-                return decode_with_extra_length(&normalized, pc, 1);
+                return decode_with_extra_length(isa, &normalized, pc, 1);
             }
             return Err(
-                if error == yaxpeax_x86::long_mode::DecodeError::ExhaustedInput
-                    && bytes.len() + usize::from(extra) < 15
-                {
-                    DecodeError::Truncated { isa: Isa::X64, pc }
+                if error.exhausted && bytes.len() + usize::from(extra) < 15 {
+                    DecodeError::Truncated { isa, pc }
                 } else {
-                    DecodeError::Invalid { isa: Isa::X64, pc }
+                    DecodeError::Invalid { isa, pc }
                 },
             );
         }
     };
-    let length = instruction.len().to_const() as u8 + extra;
-    if length > 15 {
-        return Err(DecodeError::Invalid { isa: Isa::X64, pc });
-    }
     let vector = avx::VectorEncoding::new(&instruction);
     let opcode = instruction.opcode();
     let decoder = X64 {
+        isa,
         instruction,
         pc,
         length,
-        int3: opcode == Opcode::INT && is_int3(bytes),
-        pause: opcode == Opcode::NOP && is_pause(bytes),
+        int3: opcode == Opcode::INT && is_int3(bytes, isa),
+        pause: opcode == Opcode::NOP && is_pause(bytes, isa),
         vector,
     };
     decoder.validate_prefixes()?;
@@ -82,27 +86,28 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
     })
 }
 
-fn prefix_end(bytes: &[u8]) -> usize {
+fn is_prefix(byte: u8, isa: Isa) -> bool {
+    matches!(
+        byte,
+        0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3
+    ) || (isa == Isa::X64 && matches!(byte, 0x40..=0x4f))
+}
+
+fn prefix_end(bytes: &[u8], isa: Isa) -> usize {
     bytes
         .iter()
-        .position(|byte| {
-            !matches!(
-                byte,
-                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3 | 0x40
-                    ..=0x4f
-            )
-        })
+        .position(|byte| !is_prefix(*byte, isa))
         .unwrap_or(bytes.len())
 }
 
 /// 第一个非前缀字节是 `0x90` 且前缀里有 `F3`：`F3 90` 即 PAUSE。
-fn is_pause(bytes: &[u8]) -> bool {
-    let index = prefix_end(bytes);
+fn is_pause(bytes: &[u8], isa: Isa) -> bool {
+    let index = prefix_end(bytes, isa);
     bytes.get(index) == Some(&0x90) && bytes[..index].contains(&0xf3)
 }
 
-fn is_int3(bytes: &[u8]) -> bool {
-    let index = prefix_end(bytes);
+fn is_int3(bytes: &[u8], isa: Isa) -> bool {
+    let index = prefix_end(bytes, isa);
     bytes.get(index) == Some(&0xcc)
 }
 
@@ -188,7 +193,7 @@ impl X64 {
         );
         let branch_prefix =
             matches!(self.instruction.opcode(), Opcode::JMP | Opcode::CALL) && prefixes.rep_any();
-        let endbr_prefix = self.instruction.opcode() == Opcode::ENDBR64;
+        let endbr_prefix = matches!(self.instruction.opcode(), Opcode::ENDBR64 | Opcode::ENDBR32);
         let rdssp_prefix = prefixes.rep() && self.rdssp();
         // PAUSE：`F3 90`，自旋循环的常规提示，不是拒绝项。必须没有操作数，否则是
         // CET 的影子栈读写（`F3 0F 1E …`），仍按未支持处理。
@@ -217,15 +222,11 @@ impl X64 {
     }
 }
 
-fn redundant_prefix(bytes: &[u8]) -> Option<usize> {
-    fn prefix(byte: u8) -> bool {
-        matches!(byte, 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)
-    }
-
+fn redundant_prefix(bytes: &[u8], isa: Isa) -> Option<usize> {
     let count = bytes
         .iter()
         .take(16)
-        .take_while(|byte| prefix(**byte))
+        .take_while(|byte| is_prefix(**byte, isa))
         .count();
     if count != 14 {
         return None;
@@ -239,15 +240,28 @@ impl X64 {
     }
 
     fn next_pc(&self) -> u64 {
-        self.pc.wrapping_add(u64::from(self.length()))
+        self.isa.next_pc(self.pc, self.length())
+    }
+
+    fn control_width(&self) -> Width {
+        if self.isa == Isa::X86 {
+            Width::Word
+        } else {
+            Width::Double
+        }
+    }
+
+    fn target_pc(&self, offset: u64) -> u64 {
+        let target = self.next_pc().wrapping_add(offset);
+        if self.isa == Isa::X86 {
+            u64::from(target as u32)
+        } else {
+            target
+        }
     }
 
     fn unsupported(&self) -> DecodeError {
-        DecodeError::Unsupported {
-            isa: Isa::X64,
-            pc: self.pc,
-            detail: format!("{:?}", self.instruction),
-        }
+        self.instruction.unsupported(self.isa, self.pc)
     }
 
     fn multiply(&self, kind: MultiplyKind) -> Result<Operation, DecodeError> {
@@ -282,32 +296,13 @@ impl X64 {
     }
 
     fn condition_code(&self) -> u8 {
-        match self
-            .instruction
-            .opcode()
-            .condition()
-            .expect("x64 condition")
-        {
-            ConditionCode::O => 0,
-            ConditionCode::NO => 1,
-            ConditionCode::B => 2,
-            ConditionCode::AE => 3,
-            ConditionCode::Z => 4,
-            ConditionCode::NZ => 5,
-            ConditionCode::BE => 6,
-            ConditionCode::A => 7,
-            ConditionCode::S => 8,
-            ConditionCode::NS => 9,
-            ConditionCode::P => 10,
-            ConditionCode::NP => 11,
-            ConditionCode::L => 12,
-            ConditionCode::GE => 13,
-            ConditionCode::LE => 14,
-            ConditionCode::G => 15,
-        }
+        self.instruction.condition().expect("x86 condition")
     }
 
     fn mov(&self) -> Result<Operation, DecodeError> {
+        if let Some(op) = self.mov_segment()? {
+            return Ok(op);
+        }
         Ok(if self.instruction.operand(0).is_memory() {
             Operation::Store {
                 source: self.value(1)?,
@@ -405,13 +400,13 @@ impl X64 {
         match self.operand(0)? {
             Operand::Value(Value::Immediate(offset)) => Ok(Operation::Exit {
                 kind: ExitKind::Jump,
-                target: Value::Immediate(self.next_pc().wrapping_add(offset)),
+                target: Value::Immediate(self.target_pc(offset)),
                 condition,
             }),
             target
                 if condition.is_none()
                     && !self.instruction.prefixes.operand_size()
-                    && self.width(0)? == Width::Double =>
+                    && self.width(0)? == self.control_width() =>
             {
                 Ok(Operation::X64Jump { target })
             }
@@ -461,8 +456,11 @@ impl X64 {
         if self.instruction.opcode() != Opcode::MOVSXD {
             return Ok((self.width(1)?, self.width(0)?));
         }
+        if self.isa != Isa::X64 {
+            return Err(self.unsupported());
+        }
         // yaxpeax 2.2 的 Gdq_Ed 固定给 Q/D；63/r 的实际宽度仍由前缀决定。
-        if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+        if self.instruction.prefixes.rex_w() {
             return Ok((Width::Word, Width::Double));
         }
         if self.instruction.prefixes.operand_size() {
@@ -484,8 +482,8 @@ impl X64 {
             Operand::Memory(self.address(0, true)?)
         } else {
             Operand::Value(match self.value(0)? {
-                Value::Immediate(offset) => Value::Immediate(self.next_pc().wrapping_add(offset)),
-                register if self.width(0)? == Width::Double => register,
+                Value::Immediate(offset) => Value::Immediate(self.target_pc(offset)),
+                register if self.width(0)? == self.control_width() => register,
                 _ => return Err(self.unsupported()),
             })
         };

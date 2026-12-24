@@ -38,7 +38,7 @@ fn bit_test_forms_decode_width_offset_and_lock() {
                                     base: Value::Register(Register::Gpr(3)),
                                     index: None,
                                     displacement: 0,
-                                    address32: false,
+                                    address_width: AddressWidth::Bits64,
                                     segment: None,
                                 })
                             } else {
@@ -67,7 +67,7 @@ fn bit_test_forms_decode_width_offset_and_lock() {
                     base: Value::Register(Register::Gpr(3)),
                     index: None,
                     displacement: 0,
-                    address32: false,
+                    address_width: AddressWidth::Bits64,
                     segment: None,
                 }),
                 offset: Value::Immediate(u64::MAX),

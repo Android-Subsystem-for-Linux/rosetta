@@ -51,9 +51,9 @@ impl Compiler {
         target: Value,
         condition: Option<Condition>,
     ) -> Result<(), CompileError> {
-        if self.isa == Isa::X64 && matches!(kind, ExitKind::Call | ExitKind::Return) {
+        if self.isa.is_x86_family() && matches!(kind, ExitKind::Call | ExitKind::Return) {
             return Err(CompileError::Unsupported(
-                "x64 CALL/RET require explicit guest stack effects",
+                "x86/x64 CALL/RET require explicit guest stack effects",
             ));
         }
         // A64 的 B.AL(14) / B.NV(15) 恒成立，按无条件分支处理，不发冷出口或死落空路径。
@@ -73,7 +73,7 @@ impl Compiler {
         }
         if kind == ExitKind::Jump
             && let Value::Immediate(target_pc) = target
-            && (self.isa == Isa::A64
+            && (self.isa != Isa::X64
                 || self
                     .x64_address_width
                     .expect("validated x64 target")
@@ -90,7 +90,7 @@ impl Compiler {
         if let Some(condition) = condition
             && kind == ExitKind::Jump
             && let Value::Immediate(target_pc) = target
-            && (self.isa == Isa::A64
+            && (self.isa != Isa::X64
                 || self
                     .x64_address_width
                     .expect("validated x64 target")
@@ -134,7 +134,7 @@ impl Compiler {
             self.checkpoint(target.point(), layout, false);
             self.guest_constant(30, instruction.next_pc());
             self.exit_saved(kind, instruction.length, target, None);
-        } else if self.isa == Isa::X64 && kind == ExitKind::Jump {
+        } else if self.isa.is_x86_family() && kind == ExitKind::Jump {
             self.x64_jump(instruction, Operand::Value(target))?;
         } else {
             self.exit(kind, target, instruction.length)?;
@@ -158,10 +158,13 @@ impl Compiler {
                 (
                     Isa::X64,
                     ExitKind::X64Breakpoint | ExitKind::Syscall | ExitKind::ExecutionCallbackReturn
-                ) | (
-                    Isa::A64,
-                    ExitKind::ExecutionEnter | ExitKind::ExecutionReturn | ExitKind::ExecutionCall
-                )
+                ) | (Isa::X86, ExitKind::X64Breakpoint)
+                    | (
+                        Isa::A64,
+                        ExitKind::ExecutionEnter
+                            | ExitKind::ExecutionReturn
+                            | ExitKind::ExecutionCall
+                    )
             )
         {
             self.interwork_exit(kind, target, length)?;
@@ -205,7 +208,7 @@ impl Compiler {
                 self.guest_constant(23, next.wrapping_sub(1));
                 Frame::INTERWORK_BRIDGE_CALL
             }
-            (Isa::X64, ExitKind::X64Breakpoint, Value::Immediate(next)) => {
+            (Isa::X64 | Isa::X86, ExitKind::X64Breakpoint, Value::Immediate(next)) => {
                 self.guest_constant(23, next);
                 self.constant(24, kind.encode(length));
                 Frame::INTERWORK_LEAVE_BREAKPOINT

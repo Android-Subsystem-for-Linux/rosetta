@@ -1,13 +1,17 @@
-//! x64 操作数、部分寄存器与有效地址到共享操作的转换。
+//! x86/x64 操作数、部分寄存器与有效地址到共享操作的转换。
 use super::*;
-use yaxpeax_x86::long_mode::{RegSpec, Segment, register_class};
 
 impl X64 {
     pub(super) fn segment(&self) -> Option<Tls> {
-        match self.instruction.prefixes.segment() {
-            Segment::FS => Some(Tls::Fs),
-            Segment::GS => Some(Tls::Gs),
-            _ => None,
+        self.instruction.prefixes.segment()
+    }
+
+    pub(super) fn address_width(&self) -> AddressWidth {
+        match (self.isa, self.instruction.prefixes.address_size()) {
+            (Isa::X64, false) => AddressWidth::Bits64,
+            (Isa::X64, true) | (Isa::X86, false) => AddressWidth::Bits32,
+            (Isa::X86, true) => AddressWidth::Bits16,
+            _ => AddressWidth::Bits64,
         }
     }
 
@@ -21,18 +25,19 @@ impl X64 {
 
     fn register(&self, reg: RegSpec) -> Result<Register, DecodeError> {
         let class = reg.class();
-        if ![
-            register_class::Q,
-            register_class::D,
-            register_class::W,
-            register_class::B,
-            register_class::RB,
-        ]
-        .contains(&class)
-        {
+        let allowed = match self.isa {
+            Isa::X86 => matches!(class, RegClass::D | RegClass::W | RegClass::B) && reg.num() < 8,
+            _ => {
+                matches!(
+                    class,
+                    RegClass::Q | RegClass::D | RegClass::W | RegClass::B | RegClass::Rb
+                ) && reg.num() < 16
+            }
+        };
+        if !allowed {
             return Err(self.unsupported());
         }
-        Ok(if class == register_class::B && reg.num() >= 4 {
+        Ok(if class == RegClass::B && reg.num() >= 4 {
             Register::HighByte(reg.num() - 4)
         } else {
             Register::Gpr(reg.num())
@@ -65,9 +70,7 @@ impl X64 {
         let size = if let DecodedOperand::Register { reg } = self.instruction.operand(index) {
             Some(reg.width())
         } else {
-            self.instruction
-                .mem_size()
-                .and_then(|size| size.bytes_size())
+            self.instruction.mem_size()
         };
         match size {
             Some(1) => Ok(Width::Byte),
@@ -80,13 +83,15 @@ impl X64 {
 
     pub(super) fn address(&self, index: u8, segment: bool) -> Result<Address, DecodeError> {
         let (base, index, displacement) = match self.instruction.operand(index) {
+            DecodedOperand::AbsoluteU16 { addr } => (None, None, i64::from(addr)),
             DecodedOperand::AbsoluteU32 { addr } => {
-                // 无基址 SIB 在 64 位地址模式仍使用有符号 disp32；67 才是零扩展地址。
-                let displacement = if self.instruction.prefixes.address_size() {
-                    i64::from(addr)
-                } else {
-                    i64::from(addr as i32)
-                };
+                // 32 位模式或 x64 的 0x67 覆盖下为零扩展绝对地址；x64 默认 64 位模式为有符号 disp32。
+                let displacement =
+                    if self.isa == Isa::X86 || self.instruction.prefixes.address_size() {
+                        i64::from(addr)
+                    } else {
+                        i64::from(addr as i32)
+                    };
                 (None, None, displacement)
             }
             DecodedOperand::AbsoluteU64 { addr } => (None, None, addr as i64),
@@ -108,9 +113,7 @@ impl X64 {
             _ => return Err(self.unsupported()),
         };
         let base = match base {
-            Some(reg) if reg == RegSpec::rip() || reg == RegSpec::eip() => {
-                Value::GuestPc(self.next_pc())
-            }
+            Some(reg) if reg.class() == RegClass::Ip => Value::GuestPc(self.next_pc()),
             Some(reg) => Value::Register(self.register(reg)?),
             None => Value::Immediate(0),
         };
@@ -127,7 +130,7 @@ impl X64 {
             base,
             index,
             displacement,
-            address32: self.instruction.prefixes.address_size(),
+            address_width: self.address_width(),
             segment: if segment { self.segment() } else { None },
         })
     }

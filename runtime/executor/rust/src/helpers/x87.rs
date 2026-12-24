@@ -93,20 +93,20 @@ pub(crate) fn encode_store_memory(width: X87Width, pop: bool) -> u64 {
     code | (u64::from(pop) << 4)
 }
 
-pub(crate) fn encode_store_integer(width: Width, truncate: bool) -> u64 {
+pub(crate) fn encode_store_integer(width: Width, truncate: bool, pop: bool) -> u64 {
     let code = match width {
         Width::Half => 0,
         Width::Word => 1,
         _ => 2,
     };
-    code | (u64::from(truncate) << 2)
+    code | (u64::from(truncate) << 2) | (u64::from(pop) << 3)
 }
 
-pub(crate) fn encode_compare(other: u8, ordered: bool, rflags: bool, pop: u8) -> u64 {
-    u64::from(other & 7)
-        | (u64::from(ordered) << 3)
-        | (u64::from(rflags) << 4)
-        | (u64::from(pop & 3) << 5)
+pub(crate) fn encode_compare(source_code: u64, ordered: bool, rflags: bool, pop: u8) -> u64 {
+    (source_code & 31)
+        | (u64::from(ordered) << 5)
+        | (u64::from(rflags) << 6)
+        | (u64::from(pop & 3) << 7)
 }
 
 pub(crate) fn encode_binary(kind: X87Binary, destination: u8, source_code: u64, pop: bool) -> u64 {
@@ -121,30 +121,30 @@ pub(crate) fn encode_binary(kind: X87Binary, destination: u8, source_code: u64, 
     op | (u64::from(destination & 7) << 3) | (u64::from(pop) << 6) | (source_code << 8)
 }
 
-fn slot_index(status: u64, logical: usize) -> usize {
+pub(super) fn slot_index(status: u64, logical: usize) -> usize {
     (((status >> 27) as usize) + logical) & 7
 }
 
-fn get_tag(status: u64, phys: usize) -> u64 {
+pub(super) fn get_tag(status: u64, phys: usize) -> u64 {
     (status >> (32 + phys * 2)) & 3
 }
 
-fn set_tag(status: u64, phys: usize, tag: u64) -> u64 {
+pub(super) fn set_tag(status: u64, phys: usize, tag: u64) -> u64 {
     let shift = 32 + phys * 2;
     (status & !(3u64 << shift)) | ((tag & 3) << shift)
 }
 
-fn set_top(status: u64, top: usize) -> u64 {
+pub(super) fn set_top(status: u64, top: usize) -> u64 {
     (status & !0x3800_0000) | (((top & 7) as u64) << 27)
 }
 
-fn pop_status(status: u64) -> u64 {
+pub(super) fn pop_status(status: u64) -> u64 {
     let top = ((status >> 27) & 7) as usize;
     let status = set_tag(status, top, TAG_EMPTY);
     set_top(status, (top + 1) & 7)
 }
 
-fn read_slot(frame: &Frame, logical: usize) -> (Ext80, u64, u32) {
+pub(super) fn read_slot(frame: &Frame, logical: usize) -> (Ext80, u64, u32) {
     let phys = slot_index(frame.x87_status, logical);
     let tag = get_tag(frame.x87_status, phys);
     if tag == TAG_EMPTY {
@@ -158,7 +158,7 @@ fn read_slot(frame: &Frame, logical: usize) -> (Ext80, u64, u32) {
     (Ext80 { sig, exp }, tag, 0)
 }
 
-fn write_slot(frame: &mut Frame, phys: usize, value: Ext80, tag: u64) {
+pub(super) fn write_slot(frame: &mut Frame, phys: usize, value: Ext80, tag: u64) {
     frame.x87_status = set_tag(frame.x87_status, phys, tag);
     let slot = &mut frame.x87[phys];
     *slot = [0; 16];
@@ -186,7 +186,7 @@ pub(super) fn apply_exceptions(mut status: u64, pending: u32) -> (u64, bool) {
     (status, unmasked != 0)
 }
 
-fn set_c1(status: u64, rounded_up: bool) -> u64 {
+pub(super) fn set_c1(status: u64, rounded_up: bool) -> u64 {
     if rounded_up {
         status | (1 << 25)
     } else {
@@ -194,52 +194,19 @@ fn set_c1(status: u64, rounded_up: bool) -> u64 {
     }
 }
 
+const X87_CONSTANTS: [(u64, u16, u64); 7] = [
+    (0x8000_0000_0000_0000, 0x3fff, TAG_VALID),
+    (0xd49a_784b_cd1b_8afe, 0x4000, TAG_VALID),
+    (0xb8aa_3b29_5c17_f0bc, 0x3fff, TAG_VALID),
+    (0xc90f_daa2_2168_c235, 0x4000, TAG_VALID),
+    (0x9a20_9a84_fbcf_f798, 0x3ffd, TAG_VALID),
+    (0xb172_17f7_d1cf_79ac, 0x3ffe, TAG_VALID),
+    (0, 0, TAG_ZERO),
+];
+
 fn constant_value(code: u64) -> (Ext80, u64) {
-    match code {
-        0 => (
-            Ext80 {
-                sig: 0x8000_0000_0000_0000,
-                exp: 0x3fff,
-            },
-            TAG_VALID,
-        ),
-        1 => (
-            Ext80 {
-                sig: 0xd49a_784b_cd1b_8afe,
-                exp: 0x4000,
-            },
-            TAG_VALID,
-        ),
-        2 => (
-            Ext80 {
-                sig: 0xb8aa_3b29_5c17_f0bc,
-                exp: 0x3fff,
-            },
-            TAG_VALID,
-        ),
-        3 => (
-            Ext80 {
-                sig: 0xc90f_daa2_2168_c235,
-                exp: 0x4000,
-            },
-            TAG_VALID,
-        ),
-        4 => (
-            Ext80 {
-                sig: 0x9a20_9a84_fbcf_f798,
-                exp: 0x3ffd,
-            },
-            TAG_VALID,
-        ),
-        5 => (
-            Ext80 {
-                sig: 0xb172_17f7_d1cf_79ac,
-                exp: 0x3ffe,
-            },
-            TAG_VALID,
-        ),
-        _ => (Ext80 { sig: 0, exp: 0 }, TAG_ZERO),
-    }
+    let (sig, exp, tag) = X87_CONSTANTS[usize::try_from(code).unwrap_or(6).min(6)];
+    (Ext80 { sig, exp }, tag)
 }
 
 fn decode_source(frame: &Frame, code: u64, raw_low: u64, raw_high: u64) -> (Ext80, u64, u32) {
@@ -350,6 +317,7 @@ pub(super) extern "C" fn helper_x87_store_integer(
         _ => 64u32,
     };
     let truncate = (packed >> 2) & 1 != 0;
+    let pop = (packed >> 3) & 1 != 0;
     let (val, _, stack_exc) = read_slot(frame, 0);
     let rc = if truncate {
         3
@@ -368,7 +336,7 @@ pub(super) extern "C" fn helper_x87_store_integer(
         return 0;
     }
     ctx.scratch[0] = raw;
-    ctx.scratch[2] = pop_status(status);
+    ctx.scratch[2] = if pop { pop_status(status) } else { status };
     8
 }
 
@@ -446,13 +414,13 @@ fn compare_values(left: Ext80, right: Ext80, ordered: bool, pending: &mut u32) -
 }
 
 pub(super) extern "C" fn helper_x87_compare(frame: &mut Frame, ctx: &mut HelperContext) -> u64 {
-    let packed = ctx.scratch[0];
-    let other = (packed & 7) as usize;
-    let ordered = (packed >> 3) & 1 != 0;
-    let rflags = (packed >> 4) & 1 != 0;
-    let pops = ((packed >> 5) & 3) as usize;
+    let packed = ctx.scratch[2];
+    let source_code = packed & 31;
+    let ordered = (packed >> 5) & 1 != 0;
+    let rflags = (packed >> 6) & 1 != 0;
+    let pops = ((packed >> 7) & 3) as usize;
     let (left, _, e0) = read_slot(frame, 0);
-    let (right, _, e1) = read_slot(frame, other);
+    let (right, _, e1) = decode_source(frame, source_code, ctx.scratch[0], ctx.scratch[1]);
     let mut pending = e0 | e1;
     let cond = compare_values(left, right, ordered, &mut pending);
     let (mut status, fault) = apply_exceptions(frame.x87_status, pending);
@@ -481,13 +449,82 @@ pub(super) extern "C" fn helper_x87_compare(frame: &mut Frame, ctx: &mut HelperC
             2 => 1 << 30,
             _ => 0x4500_0000,
         };
-        status = (status & !0x4500_0000) | bits;
+        status = (status & !0x4700_0000) | bits;
     }
     for _ in 0..pops {
         status = pop_status(status);
     }
     frame.x87_status = status;
     8
+}
+
+fn x87_fxam(frame: &mut Frame) {
+    let phys = slot_index(frame.x87_status, 0);
+    let tag = get_tag(frame.x87_status, phys);
+    let raw = &frame.x87[phys];
+    let sig = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+    let exp = u16::from_le_bytes([raw[8], raw[9]]);
+    let sign = (exp >> 15) != 0;
+    let biased = exp & 0x7fff;
+    let (c3, c2, c0) = match (tag == TAG_EMPTY, biased, sig >> 63, sig & ((1 << 63) - 1)) {
+        (true, _, _, _) => (true, false, true),
+        (false, 0, 0, 0) => (true, false, false),
+        (false, 0, _, _) => (true, true, false),
+        (false, 0x7fff, 1, 0) => (false, true, true),
+        (false, 0x7fff, 1, _) => (false, false, true),
+        (false, _, 0, _) => (false, false, false),
+        (false, _, _, _) => (false, true, false),
+    };
+    let bits = (u64::from(c0) << 24)
+        | (u64::from(sign) << 25)
+        | (u64::from(c2) << 26)
+        | (u64::from(c3) << 30);
+    frame.x87_status = (frame.x87_status & !0x4700_0000) | bits;
+}
+
+/// 杂项 x87 栈操作：`scratch[0]` 低 8 位：0=FXAM, 1=FCMOV(src=bits 8..11), 2=FFREE(idx=8..11, pop=11), 3=StepTop(inc=8)。
+pub(super) extern "C" fn helper_x87_misc(frame: &mut Frame, ctx: &mut HelperContext) -> u64 {
+    let packed = ctx.scratch[0];
+    match packed & 0xff {
+        0 => {
+            x87_fxam(frame);
+            8
+        }
+        1 => {
+            let src = ((packed >> 8) & 7) as usize;
+            let (val, tag, pending) = read_slot(frame, src);
+            let (status, fault) = apply_exceptions(frame.x87_status, pending);
+            if fault {
+                ctx.scratch[0] = status;
+                return 0;
+            }
+            frame.x87_status = status;
+            write_slot(frame, slot_index(status, 0), val, tag);
+            8
+        }
+        2 => {
+            let idx = ((packed >> 8) & 7) as usize;
+            let pop = ((packed >> 11) & 1) != 0;
+            let mut status = set_tag(
+                frame.x87_status,
+                slot_index(frame.x87_status, idx),
+                TAG_EMPTY,
+            );
+            if pop {
+                let top = ((status >> 27) & 7) as usize;
+                status = set_top(status, (top + 1) & 7);
+            }
+            frame.x87_status = status;
+            8
+        }
+        _ => {
+            let inc = ((packed >> 8) & 1) != 0;
+            let top = ((frame.x87_status >> 27) & 7) as usize;
+            let next = if inc { (top + 1) & 7 } else { (top + 7) & 7 };
+            frame.x87_status = set_top(frame.x87_status & !(1 << 25), next);
+            8
+        }
+    }
 }
 
 pub(super) extern "C" fn helper_x87_binary(frame: &mut Frame, ctx: &mut HelperContext) -> u64 {

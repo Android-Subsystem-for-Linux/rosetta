@@ -164,7 +164,7 @@ fn simd_register_offsets_preserve_extension_and_zero_index() {
                         shift
                     }),
                     displacement: 0,
-                    address32: false,
+                    address_width: AddressWidth::Bits64,
                     segment: None,
                 }),
             }

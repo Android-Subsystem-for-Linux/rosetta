@@ -1,4 +1,4 @@
-// 普通 A64 Linux 程序经 /dev/shim 的 ioctl/mmap 调用 x64，不依赖 shim 的私有入口。
+// 普通 A64 Linux 程序经 /dev/xta64 的 ioctl/mmap 调用 x64/x86，不依赖 shim 的私有入口。
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -229,6 +229,48 @@ static void check_callback(void* image) {
   require(munmap(page, 8192) == 0, "release callback mappings");
 }
 
+static void check_x86(void* entry) {
+  uint8_t* page =
+      mmap((void*)0x20000000ULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  require(page != MAP_FAILED && (uintptr_t)page < 0x100000000ULL, "allocate 32-bit x86 page");
+  // 1. 32-bit add eax, 1; mov gs, bx; int 0x80
+  const uint8_t code[] = {0x83, 0xc0, 0x01, 0x8e, 0xeb, 0xcd, 0x80};
+  memcpy(page, code, sizeof(code));
+  require(mprotect(page, 4096, PROT_READ | PROT_EXEC) == 0, "protect x86 code");
+
+  ExecutionRegisters registers = {.flags = 0x202, .pc = (uintptr_t)page};
+  registers.gpr[0] = 41;
+  registers.gpr[3] = 0x0063;  // EBX selector for GS
+  registers.gpr[4] = (uintptr_t)(page + 8192 - 16);
+  ExecutionSegments segments = {0};
+  ExecutionFloatingPoint floating = {.status = 0xffff0000037fULL, .mxcsr = 0x1f80};
+  ExecutionStateView view = {
+      .registers = (uintptr_t)&registers,
+      .segments = (uintptr_t)&segments,
+      .floating_point = (uintptr_t)&floating,
+      .flags = EXECUTION_VIEW_MODE_X86 | EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL,
+  };
+  ExecutionEvent event;
+  do
+    event = ((Entry)entry)(&view);
+  while (event.exit == ExecutionExit_Retry);
+  require(event.exit == ExecutionExit_SegmentLoad, "x86 mov gs triggers SegmentLoad");
+  require((event.detail & 0xff) == EXECUTION_SEG_GS &&
+              ((event.detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff) == 0x0063,
+          "x86 SegmentLoad detail");
+  require(registers.gpr[0] == 42 && segments.selectors[EXECUTION_SEG_GS] == 0x0063,
+          "x86 EAX increment and GS selector writeback");
+
+  do
+    event = ((Entry)entry)(&view);
+  while (event.exit == ExecutionExit_Retry);
+  require(event.exit == ExecutionExit_Interrupt && (event.detail & 0xff) == 0x80 &&
+              ((event.detail >> 8) & 0xff) == 2,
+          "x86 int 0x80 exits with Interrupt(0x80, len=2)");
+  require(registers.pc == (uintptr_t)page + 5, "x86 int 0x80 preserves faulting EIP");
+  require(munmap(page, 8192) == 0, "release x86 page");
+}
+
 static void check_replaced_mapping(void* image, uint64_t target) {
   pid_t child = fork();
   require(child >= 0, "fork replacement probe");
@@ -251,13 +293,13 @@ static void check_replaced_mapping(void* image, uint64_t target) {
 int main(void) {
   struct sigaction action = {.sa_sigaction = unexpected_signal, .sa_flags = SA_SIGINFO};
   require(sigaction(SIGSEGV, &action, NULL) == 0, "install fault diagnostic");
-  int device = open("/dev/shim", O_RDONLY | O_CLOEXEC);
-  require(device >= 0, "open /dev/shim");
+  int device = open("/dev/xta64", O_RDONLY | O_CLOEXEC);
+  require(device >= 0, "open /dev/xta64");
   require(ioctl(device, 0, 0) == -1 && errno == ENOTTY, "unknown ioctl");
   ExecutionConfig config = {
       .isa = 99, .nan_mode = 1, .round_mode = 1, .bridge_cache = (uintptr_t)&bridge_cache};
   require(ioctl(device, SHIM_PREPARE_EXECUTION, &config) == -1 && errno == EINVAL, "invalid ISA");
-  config.isa = EXECUTION_ISA_X64;
+  config.isa = EXECUTION_ISA_X64 | EXECUTION_ISA_X86;
   config.round_mode = EXECUTION_ROUND_MODES;
   require(ioctl(device, SHIM_PREPARE_EXECUTION, &config) == -1 && errno == EINVAL,
           "invalid rounding mode");
@@ -274,6 +316,8 @@ int main(void) {
   fprintf(stderr, "calling mapped entry=%p x64=%p\n", image, code);
   check_call(entry_at(image), (uintptr_t)code, 42);
   fputs("entry passed\n", stderr);
+  check_x86(entry_at(image));
+  fputs("x86 dual-ISA mode passed\n", stderr);
   check_bridge(entry_at(image), code);
   fputs("bridge syscall and nested callback passed\n", stderr);
   check_callback(image);
@@ -294,7 +338,7 @@ int main(void) {
   check_call(entry_at(image), (uintptr_t)code, 45);
   require(munmap(image, EXECUTION_IMAGE_SIZE) == 0 && munmap(code, 4096) == 0, "release mappings");
   puts(
-      "/dev/shim: entry, bridge/callback, indirect jump, fork, close/mmap lifetime and "
+      "/dev/xta64: entry, bridge/callback, indirect jump, fork, close/mmap lifetime and "
       "provenance passed");
   return 0;
 }

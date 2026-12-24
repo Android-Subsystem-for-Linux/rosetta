@@ -28,5 +28,6 @@ pub fn decode(
     match isa {
         Isa::A64 => a64::decode(bytes, pc, features),
         Isa::X64 => x64::decode(bytes, pc),
+        Isa::X86 => x64::decode_isa(Isa::X86, bytes, pc),
     }
 }

@@ -39,7 +39,7 @@ fn modrm_and_accumulator_forms_decode() {
                                 base: Value::Register(Register::Gpr(3)),
                                 index: None,
                                 displacement: 0,
-                                address32: false,
+                                address_width: AddressWidth::Bits64,
                                 segment: None,
                             })
                         } else {

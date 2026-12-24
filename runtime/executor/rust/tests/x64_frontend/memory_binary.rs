@@ -105,7 +105,7 @@ fn read_only_memory_alu_keeps_rip_and_segment_address_rules() {
         else {
             panic!("segment TEST");
         };
-        assert!(address.address32);
+        assert_eq!(address.address_width, AddressWidth::Bits32);
         assert_eq!(address.segment, Some(expected));
     }
     for bytes in [&[0xf0, 0x39, 0x13][..], &[0xf0, 0x85, 0x13][..]] {

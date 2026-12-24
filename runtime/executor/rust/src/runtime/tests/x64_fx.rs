@@ -339,9 +339,9 @@ fn fxsave_and_fxrstor_rotate_x87_slots_by_nonzero_top_and_clear_old_fds() {
     let mut fixture = Fixture::new(CAPACITY);
     let mut env = [0u8; 28];
     env[0..2].copy_from_slice(&0x037f_u16.to_le_bytes());
-    env[4..6].copy_from_slice(&0xffff_u16.to_le_bytes());
-    env[10..12].copy_from_slice(&0x0022_u16.to_le_bytes());
-    env[18..20].copy_from_slice(&0x0011_u16.to_le_bytes());
+    env[8..10].copy_from_slice(&0xffff_u16.to_le_bytes());
+    env[16..18].copy_from_slice(&0x0022_u16.to_le_bytes());
+    env[24..26].copy_from_slice(&0x0011_u16.to_le_bytes());
     fixture.write_bytes(SLOT as usize, &env);
     let mut before = input(&fixture);
     before.x87_selectors = 0xffff | (0xffff << 16);

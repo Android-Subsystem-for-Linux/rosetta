@@ -44,24 +44,24 @@ impl Registration {
             frame.x64_features = std::ptr::from_ref(&CONSERVATIVE_X64_FEATURES) as u64;
         }
         let slot = self.slot();
-        if frame.isa() == Isa::X64 && !atomic_sync::is_x64_enabled() {
+        if frame.isa().is_x86_family() && !atomic_sync::is_x64_enabled() {
             atomic_sync::enable_x64();
         }
-        // Hosted 模式下在 /dev/shim 映射前不会执行 x64，可跳过读槽同步；
+        // Hosted 模式下在 /dev/xta64 映射前不会执行 x86/x64，可跳过读槽同步；
         // 独立入口（tables == None）无 RunControl 排空屏障，保持读槽同步以兼容混合测试。
         let entered_atomic = !exclusive && (tables.is_none() || atomic_sync::is_x64_enabled());
         if entered_atomic {
             self.atomic.enter()?;
         }
         let target = executable.target();
-        // gate 可在本次调用内切换 ISA：入场方式只由 A64 目标的 DIT 决定，x64
-        // 入场时 DIT 取 RFLAGS 第 24 位（恒 0），离场后的 PSTATE 按最终 ISA 合并。
+        // gate 可在本次调用内切换 ISA：入场方式只由 A64 目标的 DIT 决定，x86/x64
+        // 入场时 DIT 取 RFLAGS/EFLAGS 第 24 位（恒 0），离场后的 PSTATE 按最终 ISA 合并。
         let dit = target.guest_a64().dit();
         frame.pending = std::ptr::from_ref(&slot.pending) as u64;
         frame.helpers = asm::helpers();
         frame.exit_code = 0;
-        frame.tables = tables.map_or([0; 2], |tables| {
-            [Isa::A64, Isa::X64].map(|isa| tables.root(isa))
+        frame.tables = tables.map_or([0; Isa::COUNT], |tables| {
+            [Isa::A64, Isa::X64, Isa::X86].map(|isa| tables.root(isa))
         });
         let active = Active {
             mapping: Arc::as_ptr(&executable.mapping),
@@ -109,7 +109,7 @@ impl Registration {
         }
         // A64 离场（含故障/中断恢复）会将 A64 硬件 q16..q31 存入 Frame.q[16..32]，须标记 YMM 脏。
         if frame.isa() == Isa::A64 {
-            frame.x64_dirty |= u64::from(Frame::X64_DIRTY_YMM);
+            frame.x64_dirty |= u32::from(Frame::X64_DIRTY_YMM);
         }
         if let Some(fault) = fault {
             return Ok(Some(Stop::Fault(fault)));
@@ -151,7 +151,7 @@ impl Registration {
             fpsr: frame.fpsr,
             syndrome: None,
         };
-        if frame.isa() == Isa::X64 {
+        if frame.isa().is_x86_family() {
             native.gpr[19..23].copy_from_slice(&frame.deferred);
         }
         let pending = PendingRecovery {

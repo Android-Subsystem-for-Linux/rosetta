@@ -1,10 +1,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-// `/dev/shim` 的唯一 UAPI。C 头文件由 tools/xta64-bindings 生成，
-// Go 常量由 tools/abi-codegen 生成；调用方、Sentry 与 shim 同一构建发布，不保留旧布局。
+// `/dev/xta64` 的唯一 UAPI（`xta64` = X86 / X64 to A64）。C 头文件由 tools/xta64-bindings
+// 生成，Go 常量由 tools/abi-codegen 生成；调用方、Sentry 与 shim 同一构建发布，不保留旧布局。
 //
-// 调用方打开 `/dev/shim`，以 `SHIM_PREPARE_EXECUTION` 和 ExecutionConfig 取得执行映像
+// 调用方打开 `/dev/xta64`，以 `SHIM_PREPARE_EXECUTION` 和 ExecutionConfig 取得执行映像
 // FD，再以 PROT_READ | PROT_EXEC 映射。映像提供固定偏移入口：
 // - `EXECUTION_ENTER`：`ExecutionEvent enter(const ExecutionStateView*)`
 // - `EXECUTION_RETURN`：bridge 直接调用的 A64 返回点
@@ -45,7 +45,32 @@ impl Default for ExecutionRegisters {
     }
 }
 
-/// x64 的线程局部存储段基址，不包含 A64 运行时的 TPIDR。
+/// x86/x64 段索引（与 Box64 `_ES.._GS` 及 x86 ModRM 段编码一致）。
+pub const EXECUTION_SEG_ES: u8 = 0;
+pub const EXECUTION_SEG_CS: u8 = 1;
+pub const EXECUTION_SEG_SS: u8 = 2;
+pub const EXECUTION_SEG_DS: u8 = 3;
+pub const EXECUTION_SEG_FS: u8 = 4;
+pub const EXECUTION_SEG_GS: u8 = 5;
+pub const EXECUTION_SEG_COUNT: usize = 6;
+pub const EXECUTION_SEG_LOAD_SELECTOR_SHIFT: u32 = 16;
+
+/// 编码 `ExecutionExit::SegmentLoad` 的 `detail` 字段（低 8 位段索引，bits `16..31` 选择子）。
+#[inline]
+pub const fn encode_segment_load(segment: u8, selector: u16) -> u64 {
+    (segment as u64) | ((selector as u64) << EXECUTION_SEG_LOAD_SELECTOR_SHIFT)
+}
+
+/// 解码 `ExecutionExit::SegmentLoad` 的 `detail` 字段。
+#[inline]
+pub const fn decode_segment_load(detail: u64) -> (u8, u16) {
+    (
+        (detail & 0xff) as u8,
+        ((detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff) as u16,
+    )
+}
+
+/// x86/x64 的线程局部存储段基址与 6 个段选择子，不包含 A64 运行时的 TPIDR。
 #[repr(C)]
 #[derive(
     Clone,
@@ -62,6 +87,9 @@ impl Default for ExecutionRegisters {
 pub struct ExecutionSegments {
     pub fs: u64,
     pub gs: u64,
+    /// 按 `EXECUTION_SEG_*` 次序保存 ES、CS、SS、DS、FS、GS 当前 16 位选择子。
+    pub selectors: [u16; EXECUTION_SEG_COUNT],
+    pub reserved: u32,
 }
 
 /// x87/MMX 和 SSE 控制状态。status 的四个 16 位字段依次为 FCW、FSW（TOP 位于
@@ -108,8 +136,12 @@ pub const EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL: u64 = 1 << 0;
 pub const EXECUTION_VIEW_ZERO_YMM: u64 = 1 << 1;
 /// 调用方声明入场时 `FTW == 0xffff` 且 `ExecutionFloatingPoint.values[0..8]` 全零。
 pub const EXECUTION_VIEW_ZERO_X87: u64 = 1 << 2;
-pub const EXECUTION_VIEW_FLAGS_MASK: u64 =
-    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL | EXECUTION_VIEW_ZERO_YMM | EXECUTION_VIEW_ZERO_X87;
+/// 本次入场以 32 位 x86 保护模式（`Isa::X86`）执行；清零时以 64 位长模式（`Isa::X64`）执行。
+pub const EXECUTION_VIEW_MODE_X86: u64 = 1 << 3;
+pub const EXECUTION_VIEW_FLAGS_MASK: u64 = EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL
+    | EXECUTION_VIEW_ZERO_YMM
+    | EXECUTION_VIEW_ZERO_X87
+    | EXECUTION_VIEW_MODE_X86;
 
 /// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
 /// 使用自己已有的寄存器存储，不必复制到另一个完整状态对象。
@@ -154,6 +186,9 @@ pub enum ExecutionExit {
     /// `EXECUTION_CALL` 发起的 x64 回调正常 `RET` 命中 `EXECUTION_CALLBACK_RETURN` 返回，
     /// `detail` 携带返回值 `RAX`。
     Returned = 8,
+    /// x86 写入段寄存器（`MOV Sreg, r/m16` 或 `POP Sreg`）：`detail` 低 8 位为段索引
+    /// （`EXECUTION_SEG_*`），bits `16..31` 为新 16 位选择子；`pc` 已指向下一条指令。
+    SegmentLoad = 9,
 }
 
 /// 按 AAPCS64 由 x0/x1 返回。
@@ -353,7 +388,8 @@ impl ExecutionConfig {
                 .bridge_cache
                 .checked_add(core::mem::size_of::<ExecutionBridgeCache>() as u64)
                 .is_none();
-        if self.isa != EXECUTION_ISA_X64
+        if self.isa == 0
+            || (self.isa & !EXECUTION_ISA_MASK) != 0
             || self.nan_mode().is_err()
             || self.round_mode().is_err()
             || !self
@@ -380,7 +416,9 @@ impl ExecutionConfig {
     }
 }
 
-pub const EXECUTION_ISA_X64: u32 = 1;
+pub const EXECUTION_ISA_X64: u32 = 1 << 0;
+pub const EXECUTION_ISA_X86: u32 = 1 << 1;
+pub const EXECUTION_ISA_MASK: u32 = EXECUTION_ISA_X64 | EXECUTION_ISA_X86;
 pub const EXECUTION_NAN_MODES: u16 = 2;
 pub const EXECUTION_ROUND_MODES: u16 = 3;
 
@@ -400,6 +438,7 @@ pub const SHIM_PREPARE_EXECUTION: u32 =
     (1 << 30) | ((core::mem::size_of::<ExecutionConfig>() as u32) << 16) | (0x53 << 8);
 
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);
+const _: () = assert!(core::mem::size_of::<ExecutionSegments>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
 const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 32);
@@ -440,5 +479,33 @@ mod tests {
             config.validate(),
             Err(ConfigError::InvalidHeader { .. })
         ));
+    }
+
+    #[test]
+    fn validate_accepts_x64_and_x86_isa_bitmask() {
+        for isa in [
+            EXECUTION_ISA_X64,
+            EXECUTION_ISA_X86,
+            EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
+        ] {
+            let config = ExecutionConfig {
+                isa,
+                ..ExecutionConfig::default()
+            };
+            assert_eq!(config.validate(), Ok(()), "isa={isa:#x}");
+        }
+        for invalid in [0, 1 << 2, EXECUTION_ISA_MASK | (1 << 2), u32::MAX] {
+            let config = ExecutionConfig {
+                isa: invalid,
+                ..ExecutionConfig::default()
+            };
+            assert!(
+                matches!(
+                    config.validate(),
+                    Err(ConfigError::InvalidHeader { isa, .. }) if isa == invalid
+                ),
+                "invalid isa={invalid:#x} must be rejected"
+            );
+        }
     }
 }

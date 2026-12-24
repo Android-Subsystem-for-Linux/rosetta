@@ -207,6 +207,8 @@ impl Layout {
             result.sp = native.sp.wrapping_sub(saved.window_base);
             result.deferred = [0; 4];
         }
+        // shim_interwork_enter 在 X86 模式下同样加载 16 个 GPR 与 16 个 Q 寄存器，
+        // 须按 16 槽回写以保留外层/宿主高 8 槽；Layout::write 仍按 ISA 限制架构写入上限。
         let registers = if saved.isa() == Isa::A64 { 31 } else { 16 };
         for index in 0..registers {
             if !matches!(index, 16 | 17 | 18 | 27 | 28) {
@@ -272,7 +274,7 @@ impl Layout {
         if let Some(&operation) = self.complete_binary.as_deref() {
             if (saved.isa() == Isa::A64 && !matches!(operation.width, Width::Word | Width::Double))
                 || (operation.flags == Flags::A64 && saved.isa() != Isa::A64)
-                || (operation.flags == Flags::X64 && saved.isa() != Isa::X64)
+                || (operation.flags == Flags::X64 && !saved.isa().is_x86_family())
             {
                 return Err(RecoveryError::Operation);
             }
@@ -318,7 +320,7 @@ impl Layout {
             result
                 .materialize_flags()
                 .map_err(|_| RecoveryError::Flags)?;
-        } else if saved.isa() == Isa::X64 && !self.preserve_deferred {
+        } else if saved.isa().is_x86_family() && !self.preserve_deferred {
             result.deferred = [
                 native.gpr[19],
                 native.gpr[20],
@@ -338,7 +340,7 @@ impl Layout {
             Value::Register(Register::Zero) => Ok(0),
             Value::Register(Register::Sp) => Ok(frame.sp),
             Value::Register(Register::HighByte(index)) => {
-                if frame.isa() != Isa::X64 || index >= 4 {
+                if !frame.isa().is_x86_family() || index >= 4 {
                     return Err(RecoveryError::Register);
                 }
                 Ok((frame.gpr[usize::from(index)] >> 8) & 255)
@@ -362,14 +364,23 @@ impl Layout {
             Register::Zero => {}
             Register::Sp => frame.sp = value,
             Register::HighByte(index) => {
-                if frame.isa() != Isa::X64 || index >= 4 || width != Width::Byte {
+                if !frame.isa().is_x86_family() || index >= 4 || width != Width::Byte {
                     return Err(RecoveryError::Register);
                 }
                 let original = &mut frame.gpr[usize::from(index)];
                 *original = (*original & !0xff00) | (value << 8);
             }
             Register::Gpr(index) => {
-                let partial = frame.isa() == Isa::X64 && matches!(width, Width::Byte | Width::Half);
+                let limit = match frame.isa() {
+                    Isa::A64 => 31,
+                    Isa::X64 => 16,
+                    Isa::X86 => 8,
+                };
+                if usize::from(index) >= limit {
+                    return Err(RecoveryError::Register);
+                }
+                let partial =
+                    frame.isa().is_x86_family() && matches!(width, Width::Byte | Width::Half);
                 let original = frame
                     .gpr
                     .get_mut(usize::from(index))

@@ -193,6 +193,8 @@ fn entry_round_trip_keeps_every_architectural_field() {
     let segments = ExecutionSegments {
         fs: 0x1110,
         gs: 0x2220,
+        selectors: [0x2b, 0x23, 0x2b, 0x2b, 0x53, 0x63],
+        reserved: 0,
     };
     let floating = ExecutionFloatingPoint {
         ip: 0x1234,

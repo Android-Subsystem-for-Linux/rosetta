@@ -44,7 +44,7 @@ impl Compiler {
                     base: Value::Register(base),
                     index: None,
                     displacement,
-                    address32: false,
+                    address_width: AddressWidth::Bits64,
                     segment: None,
                 }),
             width: Width::Double,

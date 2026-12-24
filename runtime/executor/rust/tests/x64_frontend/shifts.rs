@@ -71,7 +71,7 @@ fn memory_forms_decode_all_widths_and_counts() {
                 base: Value::Register(Register::Gpr(0)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             });
             let mut immediate = prefix.to_vec();
@@ -127,7 +127,7 @@ fn implicit_one_forms_decode_for_registers_and_memory() {
                         base: Value::Register(Register::Gpr(0)),
                         index: None,
                         displacement: 0,
-                        address32: false,
+                        address_width: AddressWidth::Bits64,
                         segment: None,
                     })
                 } else {

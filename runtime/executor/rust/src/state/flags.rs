@@ -43,7 +43,7 @@ impl Frame {
     /// A64 帧的 `flags` 是 PSTATE，没有延迟标志（bridge 直接调用在原生代码内切入 A64 时
     /// 不清空 `Frame.deferred`，离场后由这里统一丢弃）。
     pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {
-        if self.isa() != crate::source::Isa::X64 {
+        if !self.isa().is_x86_family() {
             self.deferred = [0; 4];
             return Ok(());
         }

@@ -9,7 +9,7 @@ fn address() -> Address {
         base: Value::Register(Register::Gpr(3)),
         index: None,
         displacement: 0,
-        address32: false,
+        address_width: AddressWidth::Bits64,
         segment: None,
     }
 }
@@ -127,7 +127,7 @@ fn comparisons_keep_order_result_domain_and_pop_count() {
         assert_eq!(
             decode(bytes),
             Operation::X87(X87Operation::Compare {
-                other: if pop == 2 { 1 } else { 2 },
+                other: X87Source::Stack(if pop == 2 { 1 } else { 2 }),
                 ordered,
                 result,
                 pop,

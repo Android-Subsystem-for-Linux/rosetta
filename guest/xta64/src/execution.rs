@@ -1,9 +1,9 @@
-//! `/dev/shim` 执行映像：进程首次调用 `Run` 时打开设备、按 Box64 已解析的浮点
-//! 设置取得映像并映射。映射在地址空间存续期间有效，fork 的子进程继承。
+//! `/dev/xta64` 执行映像：进程首次调用 `Run` 时打开设备、按 Box64 已解析的浮点
+//! 设置申请支持 x86/x64 的映像并映射。映射在地址空间存续期间有效，fork 的子进程继承。
 
 use asl_abi_shim::{
-    EXECUTION_CALL, EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig,
-    ExecutionEvent, ExecutionStateView, SHIM_PREPARE_EXECUTION,
+    EXECUTION_CALL, EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_ISA_X86,
+    ExecutionConfig, ExecutionEvent, ExecutionStateView, SHIM_PREPARE_EXECUTION,
 };
 use std::sync::OnceLock;
 
@@ -36,12 +36,12 @@ pub fn call() -> Call {
 unsafe fn prepare() -> Entries {
     // SAFETY: 设备与映像 FD 在本调用内关闭；mmap 的返回值按 shim 的映像契约使用。
     unsafe {
-        let device = libc::open(c"/dev/shim".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+        let device = libc::open(c"/dev/xta64".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
         if device < 0 {
-            fail(c"open /dev/shim");
+            fail(c"open /dev/xta64");
         }
         let config = ExecutionConfig {
-            isa: EXECUTION_ISA_X64,
+            isa: EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
             nan_mode: crate::ffi::env_fast_nan() as u16,
             round_mode: crate::ffi::env_fast_round() as u16,
             bridge_cache: crate::bridges::cache_address() as u64,

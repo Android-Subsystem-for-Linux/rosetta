@@ -1,12 +1,12 @@
 //! Box64 反向回调（`DynaCall`）直通入口：A64 包装库回调 x64 函数（如 `qsort` 比较器）
-//! 时跳过 `EmuRun`/`SigSetJmp`/`PushExit`，直接经 `/dev/shim` 的 `EXECUTION_CALL` 压入
+//! 时跳过 `EmuRun`/`SigSetJmp`/`PushExit`，直接经 `/dev/xta64` 的 `EXECUTION_CALL` 压入
 //! 哨兵返回地址切入 x64，命中 `EXECUTION_CALLBACK_RETURN` 后纯汇编快返。
-//! 特殊标志（`quitonlongjmp`/`need_jmpbuf`/非空 x87 栈等）原样委托 Box64 `xta64_dyna_call`。
+//! 32 位回调与特殊标志（`quitonlongjmp`/`need_jmpbuf`/非空 x87 栈等）原样委托 Box64 `xta64_dyna_call`。
 
 use crate::ffi;
 use crate::ffi::box64::{x64emu_s, x64flags_t};
 use crate::{execution, floating, run};
-use asl_abi_shim::{ExecutionEvent, ExecutionExit, ExecutionStateView};
+use asl_abi_shim::{ExecutionEvent, ExecutionExit, ExecutionSegments, ExecutionStateView};
 use core::{
     ffi::{c_int, c_void},
     ptr,
@@ -35,6 +35,7 @@ pub unsafe fn dyna_call(emu: *mut x64emu_s, addr: usize, no_alt: c_int) {
     // SAFETY: 调用方保证 `emu` 有效；不满足快路径前提时直接转交原始 C 实现。
     unsafe {
         if (*emu).quit != 0
+            || ffi::is_32bits(emu)
             || (*emu).flags.quitonlongjmp() != 0
             || (*emu).flags.need_jmpbuf() != 0
             || (*emu).jmpbuf.is_null()
@@ -56,14 +57,16 @@ pub unsafe fn dyna_call(emu: *mut x64emu_s, addr: usize, no_alt: c_int) {
             emu,
             jmpbuf: ptr::null(),
             view: ExecutionStateView::default(),
+            segments: ExecutionSegments::default(),
             floating: run::empty_floating(),
             floating_values_zero: true,
             floating_live: 0,
             outer: run::current_run(),
         };
         run::bind(&mut state, emu);
+        run::sync_segments_in(emu, &mut state.segments, false);
         let x87_zero = floating::import(emu, &mut state.floating, &mut state.floating_values_zero);
-        state.view.flags = run::view_flags(emu, x87_zero);
+        state.view.flags = run::view_flags(emu, x87_zero, false);
         let init_status = state.floating.status;
         let init_mxcsr = state.floating.mxcsr;
         run::set_current_run(&mut state);
@@ -97,6 +100,7 @@ unsafe fn dyna_call_slow(
     // `Returned` 或 `quit != 0`，退出清理与原始 `DynaCall` 一致。
     unsafe {
         let mut current_emu = emu;
+        run::sync_segments_out(current_emu, &state.segments);
         floating::export(
             current_emu,
             &state.floating,

@@ -4,7 +4,7 @@ impl Case {
     pub fn compile(self) -> Arc<Executable> {
         let bytes = match (self.isa, self.segment) {
             (Isa::A64, Segment::Artifact) => 0x1400_0000u32.to_le_bytes().to_vec(),
-            (Isa::X64, Segment::Artifact) => vec![0xeb, 0xfe],
+            (Isa::X64 | Isa::X86, Segment::Artifact) => vec![0xeb, 0xfe],
             (Isa::A64, _) => {
                 let mut words = vec![0x9100_1c00u32, 0xd53b_d042];
                 if let Mode::Dit { guest, .. } = self.mode {
@@ -15,6 +15,7 @@ impl Case {
                 words.into_iter().flat_map(u32::to_le_bytes).collect()
             }
             (Isa::X64, _) => vec![0x90, 0x0f, 0x05],
+            (Isa::X86, _) => vec![0x90, 0xcd, 0x80],
         };
         let code = self.build(0x1000, &bytes);
         self.emit(&code, "first");

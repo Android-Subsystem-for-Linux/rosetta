@@ -127,7 +127,7 @@ impl Scanner {
             } else {
                 match decode(isa, bytes, pc, self.features) {
                     Ok(instruction) => instruction,
-                    Err(error) if isa == Isa::X64 => {
+                    Err(error) if isa.is_x86_family() => {
                         self.seen.insert((pc, active));
                         if pc != self.entry {
                             continue; // 后继的截断或未实现指令在实际到达时冷处理。

@@ -278,9 +278,9 @@ impl Compiler {
     }
 
     /// x17 = pc 在本线程本 ISA 查找缓存中的项地址；可能改写 x16（pc 可以就是 x16）。
-    /// x64 的缓存基址按缓存大小对齐、按字节 PC 索引 16 字节的项，PC 低位直接插入基址。
+    /// x64/x86 的缓存基址按缓存大小对齐、按字节 PC 索引 16 字节的项，PC 低位直接插入基址。
     fn lookup_slot(&mut self, pc: u8) {
-        if self.isa == crate::source::Isa::X64 {
+        if self.isa.is_x86_family() {
             self.load64(17, Frame::LOOKUP + 8 * Frame::isa_index(self.isa) as u32);
             dynasm!(self.code; .arch aarch64; bfi x17, X(pc), 4, JumpLayout::LOOKUP_BITS);
             return;
@@ -433,9 +433,17 @@ impl Compiler {
         // 一条 ADD 提交弹栈；RET imm16 的大位移先装入 x16（此时只剩 x17 有用）。
         if pending.pop >= 4096 {
             self.constant(16, u64::from(pending.pop));
-            dynasm!(self.code; .arch aarch64; add x4, x4, x16);
+            if self.isa == crate::source::Isa::X86 {
+                dynasm!(self.code; .arch aarch64; add w4, w4, w16);
+            } else {
+                dynasm!(self.code; .arch aarch64; add x4, x4, x16);
+            }
         } else if pending.pop != 0 {
-            dynasm!(self.code; .arch aarch64; add x4, x4, pending.pop);
+            if self.isa == crate::source::Isa::X86 {
+                dynasm!(self.code; .arch aarch64; add w4, w4, pending.pop);
+            } else {
+                dynasm!(self.code; .arch aarch64; add x4, x4, pending.pop);
+            }
         }
         self.checkpoint_raw(target.point(), 0, false);
     }
@@ -447,7 +455,9 @@ impl Compiler {
                 unreachable!("pending x64 transfer has a register target");
             };
             self.checkpoint_raw(Pc::Guest(pending.pc), 0, false);
-            self.x64_canonical_register(register, pending.fault);
+            if self.isa == crate::source::Isa::X64 {
+                self.x64_canonical_register(register, pending.fault);
+            }
             self.commit_transfer(target, pending);
         }
         match target {

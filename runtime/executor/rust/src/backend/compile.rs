@@ -32,18 +32,18 @@ impl Compiler {
         }
         let mut aliases = aliases::Aliases::plan(&instructions, source.isa())?;
         let chainable = !aliases.is_exclusive() && deferred.is_empty();
-        let targets = Self::control_targets(&instructions, entry_pc, &continuations);
+        let targets = Self::control_targets(source.isa(), &instructions, entry_pc, &continuations);
         let mut entries = vec![entry_pc];
         entries.extend_from_slice(&continuations);
-        if source.isa() == Isa::X64 {
+        if source.isa().is_x86_family() {
             for instruction in &instructions {
                 if Self::needs_atomic_exclusion(&instruction.operation) {
-                    entries.extend([instruction.pc, instruction.next_pc()]);
+                    entries.extend([instruction.pc, instruction.next_pc_for(source.isa())]);
                 }
             }
         }
-        let (dead_flags, fused_flags) = if source.isa() == Isa::X64 {
-            Self::x64_flag_plan(&instructions, &targets, target.x64_fast_nan())
+        let (dead_flags, fused_flags) = if source.isa().is_x86_family() {
+            Self::x64_flag_plan(source.isa(), &instructions, &targets, target.x64_fast_nan())
         } else {
             (Vec::new(), Vec::new())
         };
@@ -163,6 +163,7 @@ impl Compiler {
     }
 
     fn control_targets(
+        isa: Isa,
         instructions: &[Instruction],
         entry_pc: u64,
         continuations: &[u64],
@@ -186,9 +187,14 @@ impl Compiler {
                         kind: ExitKind::Jump,
                         ..
                     }
-                ) || continuations.binary_search(&instruction.next_pc()).is_ok())
+                ) || continuations
+                    .binary_search(&instruction.next_pc_for(isa))
+                    .is_ok())
                     && contains(&target) =>
                 {
+                    Some(target)
+                }
+                Operation::X86(X86Operation::Loop { target, .. }) if contains(&target) => {
                     Some(target)
                 }
                 _ => None,
@@ -196,7 +202,7 @@ impl Compiler {
             .collect();
         targets.extend(continuations.iter().copied());
         for pair in instructions.windows(2) {
-            let next = pair[0].next_pc();
+            let next = pair[0].next_pc_for(isa);
             if next != pair[1].pc && contains(&next) {
                 targets.insert(next);
             }
@@ -414,7 +420,12 @@ impl Compiler {
                     kind: ExitKind::Jump,
                     target: Value::Immediate(target),
                     ..
-                } if target <= instruction.pc => Some(target),
+                }
+                | Operation::X86(X86Operation::Loop { target, .. })
+                    if target <= instruction.pc =>
+                {
+                    Some(target)
+                }
                 _ => None,
             })
             .collect();
@@ -473,11 +484,11 @@ impl Compiler {
                     &mut fused_until,
                     &mut fused_zero_branch,
                 )?;
-                next_pc = instruction.next_pc();
+                next_pc = instruction.next_pc_for(self.isa);
                 continue;
             }
             let atomic =
-                self.isa == Isa::X64 && Self::needs_atomic_exclusion(&instruction.operation);
+                self.isa.is_x86_family() && Self::needs_atomic_exclusion(&instruction.operation);
             if atomic {
                 let carry = match instruction.operation {
                     Operation::X64LockedCarry { .. }
@@ -493,7 +504,7 @@ impl Compiler {
                 self.atomic_resume_at(instruction.pc, carry);
             }
             self.x64_flags_dead = dead_flags.get(position).copied().unwrap_or(false);
-            if self.isa == Isa::X64 && !self.x64_flags_dead {
+            if self.isa.is_x86_family() && !self.x64_flags_dead {
                 self.x64_publish_deferred(&instruction.operation);
             }
             self.a64_reuse_base = self.a64_mapped_base.take();
@@ -507,7 +518,7 @@ impl Compiler {
             }
             self.a64_reuse_base = None;
             self.x64_flags_dead = false;
-            if self.isa == Isa::X64 {
+            if self.isa.is_x86_family() {
                 if !Self::x64_keeps_nzcv(&instruction.operation) {
                     self.known_flags = None;
                 }
@@ -549,9 +560,9 @@ impl Compiler {
             }
             if atomic {
                 self.x64_atomic_complete(instruction)?;
-                self.atomic_resume_at(instruction.next_pc(), None);
+                self.atomic_resume_at(instruction.next_pc_for(self.isa), None);
             }
-            next_pc = instruction.next_pc();
+            next_pc = instruction.next_pc_for(self.isa);
         }
         Ok(next_pc)
     }

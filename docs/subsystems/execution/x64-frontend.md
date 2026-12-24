@@ -1,18 +1,18 @@
-# x64 前端：指令语义、内存序、浮点与向量
+# x86 / x64 前端：指令语义、内存序、浮点与向量
 
-[文档目录](../../README.md) · [执行引擎概览](overview.md) · [x86_64 兼容层](x64-compat.md) · [代码生成](codegen.md) · [精确恢复](recovery.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [执行引擎概览](overview.md) · [x86 / x86_64 兼容层](x64-compat.md) · [代码生成](codegen.md) · [精确恢复](recovery.md) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`runtime/executor/rust/`
 
-**shim 用 `yaxpeax-x86` 译码 x86_64 指令并直接生成 A64 机器码，与 A64 前端共用后端、运行时、跳转表与精确恢复机制。** Box64 dynarec 不参与这条路径；尚未支持的指令明确返回 `Unsupported`，无解释器回退。
+**shim 用 `yaxpeax-x86` 统一译码 32 位 `i386`（`Isa::X86`）与 64 位 `x86_64`（`Isa::X64`）指令并直接生成 A64 机器码，与 A64 前端共用后端、运行时、三级独立跳转表与精确恢复机制。** Box64 dynarec 不参与这条路径；尚未支持的指令明确返回 `Unsupported`，无解释器回退。
 
 ```mermaid
 flowchart TB
-    E["x64 ELF"] --> X["xta64：ELF 装载与库兼容"]
-    X --> D["shim：yaxpeax-x86 译码与区域分析"]
+    E["i386 / x86_64 ELF"] --> X["xta64：ELF32/ELF64 装载与库兼容"]
+    X --> D["shim：yaxpeax-x86（X86/X64）译码与区域分析"]
     D --> A["生成 A64 机器码（含 NEON / LSE）"]
     A --> R["原生执行与精确故障恢复"]
-    R -->|"SYSCALL / 包装库调用"| X
+    R -->|"SYSCALL / INT 0x80 / 包装库调用"| X
     X --> S["A64 系统调用路径 → Sentry"]
 ```
 
@@ -27,7 +27,8 @@ flowchart TB
 | 向量（SIMD） | 已映射 SSE/VEX 指令直接生成 NEON（256 位分半）；**完整 AVX/AVX2 未实现** |
 | 控制流与栈 | 使用 guest 真实栈，无影子返回栈；支持 48/57 位 canonical 地址检查 |
 | 处理器特性 | `CPUID` 不广告 AVX、XSAVE、RDTSCP、CET 或 MPX；用户态 `HLT`/无权 `IN` 在原 RIP 报 `#GP(0)` |
-| 故障 ABI | 精确重建 guest 现场，部分信号信息仍反映 A64 宿主，不等同完整 x64 Linux 异常 ABI |
+| 32 位 `Isa::X86` 模式 | 共享同一后端与恢复表，默认 32 位操作数与地址（含 32 位截断回绕与 `ESP` 栈指针）、`PUSHAD`/`POPAD`/`ENTER`/`LOOP`/`XLAT`/`LAHF`/`SAHF`/BCD/`ARPL`、段选择子同步（`SegmentLoad`）、14/28/94/108 B x87 环境与超越函数；不暴露 `R8–R15`/`XMM8–XMM15` 且 `CPUID` 不广告 `SEP`/`SYSCALL`/`LM` |
+| 故障 ABI | 精确重建 guest 现场，部分信号信息仍反映 A64 宿主，不等同完整 x86/x64 Linux 异常 ABI |
 
 ---
 
@@ -92,7 +93,7 @@ flowchart TB
 
 ### SSE 浮点快速与精确双路径
 
-x64 运行期间 A64 `FPCR` 的 RMode/FZ 始终与 `MXCSR` 同步（`LDMXCSR`/`FXRSTOR`/`XRSTOR` 与进入 x64 时同步）。默认配置与 Box64 相同（`BOX64_DYNAREC_FASTNAN=1`、`BOX64_DYNAREC_FASTROUND=1`，可在 `process.env` 或 Box64 rcfile 设为 `0`/`1`/`2`，经 `/dev/shim` 固定至整个地址空间；非默认选项不入持久缓存）：
+x86/x64 运行期间 A64 `FPCR` 的 RMode/FZ 始终与 `MXCSR` 同步（`LDMXCSR`/`FXRSTOR`/`XRSTOR` 与进入 x86/x64 时同步）。默认配置与 Box64 相同（`BOX64_DYNAREC_FASTNAN=1`、`BOX64_DYNAREC_FASTROUND=1`，可在 `process.env` 或 Box64 rcfile 设为 `0`/`1`/`2`，经 `/dev/xta64` 固定至整个地址空间；非默认选项不入持久缓存）：
 
 | x64 指令 | 快速路径发射 | 与 x86 精确语义差异 | 控制选项 |
 |---|---|---|---|

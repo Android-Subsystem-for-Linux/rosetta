@@ -100,7 +100,7 @@ _ARM64_DYNAREC_PASS_SRCS = [
     "src/dynarec/arm64/updateflags_arm64_pass.c",
 ]
 
-def box64_native_targets(mainobj_core_srcs, wrapped_srcs, base_copts):
+def box64_native_targets(mainobj_core_srcs, wrapped_srcs, wrapped32_srcs, base_copts):
     """Defines upstream unmodified Linux ARM64 Box64 Dynarec targets inside @box64_src."""
     native_copts = base_copts + [
         "-DDYNAREC",
@@ -121,10 +121,12 @@ def box64_native_targets(mainobj_core_srcs, wrapped_srcs, base_copts):
         srcs = mainobj_core_srcs + [
             "src/dynarec/dynarec.c",
             "src/libtools/signals.c",
+            "src/libtools/signal32.c",
             "src/os/sysinfo.c",
             "src/tools/bridge.c",
             ":box64_wrapper_c",
-        ] + wrapped_srcs,
+            ":box64_wrapper32_c",
+        ] + wrapped_srcs + wrapped32_srcs,
         copts = native_copts,
         features = ["-external_include_paths"],
         tags = ["manual"],

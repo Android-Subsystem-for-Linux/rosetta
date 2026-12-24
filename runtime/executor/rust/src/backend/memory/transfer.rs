@@ -45,7 +45,7 @@ impl Compiler {
             ordering != Ordering::Acquire,
         )?;
         let partial =
-            self.isa == Isa::X64 && matches!(destination_width, Width::Byte | Width::Half);
+            self.isa.is_x86_family() && matches!(destination_width, Width::Byte | Width::Half);
         let rebuilt = (!partial)
             .then(|| self.x64_rebuilt_base(destination, address, &operand))
             .flatten();
@@ -74,7 +74,7 @@ impl Compiler {
         self.commit_base(instruction, &operand, &mut bindings)?;
         if target == 17 {
             self.write(destination, target, destination_width)?;
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         }
         if ordering == Ordering::Plain
             && (matches!(destination, Register::Zero)
@@ -126,7 +126,7 @@ impl Compiler {
                 Some(hw)
                     if !partial
                         && a64_alias_safe
-                        && (self.isa != Isa::X64
+                        && (!self.isa.is_x86_family()
                             || preserves_input
                             || rebuilt
                             || !address_input) =>
@@ -152,7 +152,7 @@ impl Compiler {
         let MemoryAddress::Offset(address) = address else {
             return None;
         };
-        (self.isa == Isa::X64
+        (self.isa.is_x86_family()
             && operand.original_base
             && !operand.native_base
             && address.base == Value::Register(destination)

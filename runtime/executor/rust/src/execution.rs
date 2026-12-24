@@ -39,6 +39,7 @@ pub struct ExecutionBinding {
     pub entry: ExecutionEntry,
     /// 映像在 guest 中的起始地址。
     pub image: u64,
+    pub isa: u32,
     pub nan_mode: u16,
     pub round_mode: u16,
     pub bridge_cache: u64,
@@ -59,6 +60,7 @@ impl ExecutionBinding {
         Some(Self {
             entry,
             image,
+            isa: config.isa,
             nan_mode: config.nan_mode,
             round_mode: config.round_mode,
             bridge_cache: config.bridge_cache,

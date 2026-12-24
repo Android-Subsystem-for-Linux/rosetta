@@ -22,7 +22,7 @@ impl Scanner {
     }
 
     pub(super) fn edges(&mut self, instruction: &Instruction, active: bool) {
-        let next = instruction.next_pc();
+        let next = instruction.next_pc_for(self.source.isa());
         match instruction.operation {
             Operation::ExclusiveLoad { .. } => self.pending.push((next, true)),
             Operation::ExclusiveStore { .. } | Operation::ClearExclusive { .. } => {
@@ -54,6 +54,10 @@ impl Scanner {
                 if constant != Some(true) {
                     self.pending.push((next, active));
                 }
+            }
+            Operation::X86(crate::ir::X86Operation::Loop { target, .. }) => {
+                self.pending.push((target, active));
+                self.pending.push((next, active));
             }
             Operation::X64Call { .. } | Operation::X64Return { .. } | Operation::X64Jump { .. } => {
             }

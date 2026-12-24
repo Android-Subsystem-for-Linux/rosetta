@@ -166,7 +166,7 @@ impl Compiler {
         let layout = self.layout(Layout {
             complete_atomic: Some(Box::new(X64AtomicCompletion {
                 pc: instruction.pc,
-                next_pc: instruction.next_pc(),
+                next_pc: instruction.next_pc_for(self.isa),
                 kind,
                 outcome,
                 width,

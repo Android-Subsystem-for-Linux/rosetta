@@ -10,14 +10,30 @@ use std::sync::Arc;
 pub enum Isa {
     A64,
     X64,
+    X86,
 }
 
 impl Isa {
-    /// 代码修改的发现方式是两种 ISA 在运行时唯一的差别。A64 程序须以
-    /// IC IVAU 声明修改；x64 没有该契约（同一线程的 store 立即对后续取指
-    /// 可见），来源页因此去掉宿主写权限，写入以写故障报告给 shim。
+    pub const COUNT: usize = 3;
+
+    pub const fn is_x86_family(self) -> bool {
+        matches!(self, Self::X64 | Self::X86)
+    }
+
+    /// 按 ISA 地址宽度推进 PC；32 位保护模式按 `u32` 回绕。
+    pub const fn next_pc(self, pc: u64, length: u8) -> u64 {
+        let next = pc.wrapping_add(length as u64);
+        match self {
+            Self::X86 => next as u32 as u64,
+            Self::A64 | Self::X64 => next,
+        }
+    }
+
+    /// 代码修改的发现方式区分 A64 与 x86 家族。A64 程序须以 IC IVAU 声明修改；
+    /// x64/x86 没有该契约（同一线程的 store 立即对后续取指可见），来源页因此去掉
+    /// 宿主写权限，写入以写故障报告给 shim。
     pub const fn watches_code_writes(self) -> bool {
-        matches!(self, Self::X64)
+        self.is_x86_family()
     }
 }
 
@@ -265,16 +281,28 @@ impl Reads {
         self.bridge
     }
 
-    /// 完整落在某段读取内的 8 字节小端值。
-    pub fn u64_at(&self, address: u64) -> Option<u64> {
+    fn bytes_at<const N: usize>(&self, address: u64) -> Option<[u8; N]> {
         let index = self
             .segments
             .partition_point(|segment| segment.start <= address)
             .checked_sub(1)?;
         let segment = &self.segments[index];
         let offset = usize::try_from(address - segment.start).ok()?;
-        let bytes = segment.bytes.get(offset..offset.checked_add(8)?)?;
-        Some(u64::from_le_bytes(bytes.try_into().ok()?))
+        segment
+            .bytes
+            .get(offset..offset.checked_add(N)?)?
+            .try_into()
+            .ok()
+    }
+
+    /// 完整落在某段读取内的 4 字节小端值。
+    pub fn u32_at(&self, address: u64) -> Option<u32> {
+        self.bytes_at(address).map(u32::from_le_bytes)
+    }
+
+    /// 完整落在某段读取内的 8 字节小端值。
+    pub fn u64_at(&self, address: u64) -> Option<u64> {
+        self.bytes_at(address).map(u64::from_le_bytes)
     }
 }
 

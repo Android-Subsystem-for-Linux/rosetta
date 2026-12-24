@@ -101,24 +101,36 @@ impl Frame {
         self.execution.state.registers = 0;
     }
 
-    /// 公开寄存器已写入本帧；装入公开的段基址与浮点状态并切换到 x64。
+    /// 公开寄存器已写入本帧；装入公开的段基址/选择子与浮点状态并切换到目标 x86 家族 ISA。
     pub fn finish_execution(
         &mut self,
+        isa: Isa,
         flags: u64,
         pc: u64,
         segments: ExecutionSegments,
         floating: &ExecutionFloatingPoint,
     ) {
+        debug_assert!(isa.is_x86_family());
+        if isa == Isa::X86 {
+            for reg in &mut self.gpr[..8] {
+                *reg = u64::from(*reg as u32);
+            }
+            self.pc = u64::from(pc as u32);
+        } else {
+            self.pc = pc;
+        }
         self.flags = flags;
-        self.pc = pc;
         self.tls[2] = segments.fs;
         self.tls[3] = segments.gs;
+        self.seg_selectors = [0; 8];
+        self.seg_selectors[..asl_abi_shim::EXECUTION_SEG_COUNT]
+            .copy_from_slice(&segments.selectors);
         self.set_execution_floating_point(floating);
         self.fpcr = Self::fpcr_from_mxcsr(self.mxcsr);
         self.fpsr = 0;
         self.deferred = [0; 4];
-        self.isa = Self::isa_index(Isa::X64) as u64;
-        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
+        self.isa = Self::isa_index(isa) as u64;
+        self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
     }
 
     pub fn execution_registers(&self) -> ExecutionRegisters {
@@ -131,9 +143,13 @@ impl Frame {
     }
 
     pub fn execution_segments(&self) -> ExecutionSegments {
+        let mut selectors = [0u16; asl_abi_shim::EXECUTION_SEG_COUNT];
+        selectors.copy_from_slice(&self.seg_selectors[..asl_abi_shim::EXECUTION_SEG_COUNT]);
         ExecutionSegments {
             fs: self.tls[2],
             gs: self.tls[3],
+            selectors,
+            reserved: 0,
         }
     }
 
@@ -176,7 +192,7 @@ impl Frame {
         self.gpr[1] = detail;
         self.isa = Self::isa_index(Isa::A64) as u64;
         self.execution.state.registers = 0;
-        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
+        self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
     }
 }
 
@@ -244,7 +260,7 @@ impl Frame {
             };
         }
         self.isa = Self::isa_index(Isa::X64) as u64;
-        self.x64_dirty = u64::from(Self::X64_DIRTY_ALL);
+        self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
     }
 }
 

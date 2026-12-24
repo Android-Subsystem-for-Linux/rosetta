@@ -33,7 +33,7 @@ fn movbe_decodes_both_memory_directions_and_widths() {
                 base: Value::Register(Register::Gpr(1)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             });
             let register = Operand::Value(Value::Register(Register::Gpr(0)));

@@ -1,6 +1,6 @@
 //! x87 发射：全部 guest 访存（含先写内存后弹栈）留在 Arena，80 位软浮点与栈状态交由冷路径 Helper。
 use super::*;
-use crate::helpers::{HelperId, x87};
+use crate::helpers::{HelperId, x87, x87_transcendental};
 
 impl Compiler {
     pub(in crate::backend) fn x64_x87(
@@ -9,21 +9,35 @@ impl Compiler {
         operation: X87Operation,
     ) -> Result<(), CompileError> {
         match operation {
-            X87Operation::Load { source } => self.x87_load(instruction, source),
+            X87Operation::Load { source } => return self.x87_load(instruction, source),
             X87Operation::Store { destination, pop } => {
-                self.x87_store(instruction, destination, pop)
+                return self.x87_store(instruction, destination, pop);
             }
             X87Operation::StoreInteger {
                 address,
                 width,
                 pop,
                 truncate,
-            } => self.x87_store_integer(instruction, address, width, pop, truncate),
+            } => return self.x87_store_integer(instruction, address, width, pop, truncate),
+            X87Operation::Binary {
+                kind,
+                destination,
+                source,
+                pop,
+            } => return self.x87_binary(instruction, kind, destination, source, pop),
+            X87Operation::SaveState { address, size16 } => {
+                return self.x64_x87_save_state(instruction, address, size16);
+            }
+            X87Operation::RestoreState { address, size16 } => {
+                return self.x64_x87_restore_state(instruction, address, size16);
+            }
+            X87Operation::Wait => {
+                self.x87_wait(instruction);
+                return Ok(());
+            }
             X87Operation::Sign { absolute } => {
                 self.constant(23, u64::from(absolute));
                 self.emit_x87_helper_call(instruction, HelperId::X87Sign);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                Ok(())
             }
             X87Operation::Compare {
                 other,
@@ -31,42 +45,61 @@ impl Compiler {
                 result,
                 pop,
             } => {
+                let Some(source_code) = self.x87_capture_source(instruction, other)? else {
+                    return Ok(());
+                };
                 self.known_flags = None;
                 self.constant(
-                    23,
-                    x87::encode_compare(other, ordered, result == X87CompareResult::Rflags, pop),
+                    25,
+                    x87::encode_compare(
+                        source_code,
+                        ordered,
+                        result == X87CompareResult::Rflags,
+                        pop,
+                    ),
                 );
                 self.emit_x87_helper_call(instruction, HelperId::X87Compare);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                Ok(())
             }
-            X87Operation::Binary {
-                kind,
-                destination,
-                source,
-                pop,
-            } => self.x87_binary(instruction, kind, destination, source, pop),
-            X87Operation::SquareRoot => {
-                self.emit_x87_helper_call(instruction, HelperId::X87Sqrt);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                Ok(())
-            }
+            X87Operation::SquareRoot => self.emit_x87_helper_call(instruction, HelperId::X87Sqrt),
             X87Operation::RoundIntegral => {
                 self.emit_x87_helper_call(instruction, HelperId::X87RoundIntegral);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                Ok(())
             }
             X87Operation::Exchange { other } => {
                 self.constant(23, u64::from(other));
                 self.emit_x87_helper_call(instruction, HelperId::X87Exchange);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                Ok(())
             }
-            X87Operation::Wait => {
-                self.x87_wait(instruction);
-                Ok(())
+            X87Operation::Examine => {
+                self.constant(23, 0);
+                self.emit_x87_helper_call(instruction, HelperId::X87Misc);
+            }
+            X87Operation::ConditionalMove { condition, source } => {
+                let skip = self.code.new_dynamic_label();
+                self.condition(Condition::X64(condition ^ 1), skip)?;
+                self.constant(23, 1 | (u64::from(source & 7) << 8));
+                self.emit_x87_helper_call(instruction, HelperId::X87Misc);
+                self.code.dynamic_label(skip);
+            }
+            X87Operation::ClearExceptions => {
+                self.load64(16, Frame::X87_STATUS);
+                self.constant(17, 0x80ff_0000);
+                dynasm!(self.code; .arch aarch64; bic x16, x16, x17);
+                self.store64(16, Frame::X87_STATUS);
+            }
+            X87Operation::Free { index, pop } => {
+                self.constant(23, 2 | (u64::from(index & 7) << 8) | (u64::from(pop) << 11));
+                self.emit_x87_helper_call(instruction, HelperId::X87Misc);
+            }
+            X87Operation::StepTop { increment } => {
+                self.constant(23, 3 | (u64::from(increment) << 8));
+                self.emit_x87_helper_call(instruction, HelperId::X87Misc);
+            }
+            X87Operation::Transcendental(op) => {
+                self.constant(23, x87_transcendental::encode_transcendental(op));
+                self.emit_x87_helper_call(instruction, HelperId::X87Transcendental);
             }
         }
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
+        Ok(())
     }
 
     fn x87_wait(&mut self, instruction: &Instruction) {
@@ -166,7 +199,7 @@ impl Compiler {
         };
         self.constant(25, code);
         self.emit_x87_helper_call(instruction, HelperId::X87Load);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -186,7 +219,7 @@ impl Compiler {
         };
         self.constant(25, x87::encode_binary(kind, destination, source_code, pop));
         self.emit_x87_helper_call(instruction, HelperId::X87Binary);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -202,7 +235,7 @@ impl Compiler {
             };
             self.constant(23, x87::encode_store_stack(index, pop));
             self.emit_x87_helper_call(instruction, HelperId::X87Store);
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
             return Ok(());
         };
         let bytes = match width {
@@ -229,7 +262,7 @@ impl Compiler {
         }
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.store64(25, Frame::X87_STATUS);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 
@@ -241,9 +274,6 @@ impl Compiler {
         pop: bool,
         truncate: bool,
     ) -> Result<(), CompileError> {
-        if !pop {
-            return Err(CompileError::Unsupported("x87 integer store mode"));
-        }
         if !matches!(width, Width::Half | Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("x87 integer store width"));
         }
@@ -252,14 +282,14 @@ impl Compiler {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; fmov d16, x16);
-        self.constant(23, x87::encode_store_integer(width, truncate));
+        self.constant(23, x87::encode_store_integer(width, truncate, pop));
         self.emit_x87_helper_call(instruction, HelperId::X87StoreInteger);
         dynasm!(self.code; .arch aarch64; fmov x16, d16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.emit_store(width, 23, 16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.store64(25, Frame::X87_STATUS);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
 }

@@ -48,6 +48,7 @@ mod x64_frontend {
     mod string;
     mod string_compare;
     mod unary;
+    mod x86;
     mod x87_stack;
     mod xchg;
     mod xsave;

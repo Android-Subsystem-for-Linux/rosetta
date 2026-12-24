@@ -254,7 +254,11 @@ fn explicit_memory_stack_operands_keep_old_effective_address_inputs() {
                     base: Value::Register(Register::Gpr(4)),
                     index: None,
                     displacement: -8,
-                    address32,
+                    address_width: if address32 {
+                        AddressWidth::Bits32
+                    } else {
+                        AddressWidth::Bits64
+                    },
                     segment,
                 }),
                 width,
@@ -280,7 +284,11 @@ fn rip_relative_and_sib_addresses_use_full_instruction_length_and_actual_prefixe
                     base: Value::GuestPc(PC + bytes.len() as u64),
                     index: None,
                     displacement: -16,
-                    address32,
+                    address_width: if address32 {
+                        AddressWidth::Bits32
+                    } else {
+                        AddressWidth::Bits64
+                    },
                     segment,
                 }),
                 width,
@@ -305,7 +313,7 @@ fn rip_relative_and_sib_addresses_use_full_instruction_length_and_actual_prefixe
                         shift: 3,
                     }),
                     displacement: -16,
-                    address32: true,
+                    address_width: AddressWidth::Bits32,
                     segment: Some(segment),
                 }),
                 width,
@@ -329,7 +337,11 @@ fn displacement_only_sib_sign_extends_only_in_sixty_four_bit_address_mode() {
                     base: Value::Immediate(0),
                     index: None,
                     displacement,
-                    address32,
+                    address_width: if address32 {
+                        AddressWidth::Bits32
+                    } else {
+                        AddressWidth::Bits64
+                    },
                     segment: None,
                 }),
                 Width::Double,
@@ -346,7 +358,7 @@ fn displacement_only_sib_sign_extends_only_in_sixty_four_bit_address_mode() {
         panic!("MOV moffs64");
     };
     assert_eq!(address.displacement, 0xffff_fff0);
-    assert!(!address.address32);
+    assert_eq!(address.address_width, AddressWidth::Bits64);
 }
 
 #[test]
@@ -414,12 +426,40 @@ fn memory_forms_require_only_their_actual_modrm_sib_and_displacement() {
 
 #[test]
 fn segment_lock_and_repeat_operations_are_not_ordinary_stack_operations() {
+    for (bytes, expected) in [
+        (
+            &[0x0f, 0xa0][..],
+            Operation::X86(X86Operation::PushSegment {
+                segment: 4, // FS
+                width: Width::Double,
+            }),
+        ),
+        (
+            &[0x0f, 0xa1],
+            Operation::X86(X86Operation::PopSegment {
+                segment: 4, // FS
+                width: Width::Double,
+            }),
+        ),
+        (
+            &[0x0f, 0xa8],
+            Operation::X86(X86Operation::PushSegment {
+                segment: 5, // GS
+                width: Width::Double,
+            }),
+        ),
+        (
+            &[0x0f, 0xa9],
+            Operation::X86(X86Operation::PopSegment {
+                segment: 5, // GS
+                width: Width::Double,
+            }),
+        ),
+    ] {
+        assert_eq!(decode(bytes).operation, expected, "{bytes:02x?}");
+    }
     for bytes in [
-        &[0x0f, 0xa0][..],
-        &[0x0f, 0xa1],
-        &[0x0f, 0xa8],
-        &[0x0f, 0xa9],
-        &[0xf0, 0x50],
+        &[0xf0, 0x50][..],
         &[0xf0, 0x8f, 0x04, 0x24],
         &[0xf3, 0x50],
         &[0xf2, 0x58],

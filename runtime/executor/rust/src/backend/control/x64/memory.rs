@@ -47,6 +47,9 @@ impl Compiler {
         address: Address,
         bytes: u16,
     ) -> Result<bool, CompileError> {
+        if self.isa != Isa::X64 {
+            return Ok(false);
+        }
         let width = self.x64_address_width.expect("validated x64 target");
         let Some((value, _)) = address.constant() else {
             return Ok(false);
@@ -73,28 +76,56 @@ impl Compiler {
 
     /// x16 = 映射后的栈顶。
     pub(super) fn x64_stack_top(&mut self) {
-        dynasm!(self.code; .arch aarch64; add x16, x27, x4);
+        if self.isa == Isa::X86 {
+            // ADD X16, X27, W4, UXTW
+            self.code.push_u32(0x8b24_4370);
+        } else {
+            dynasm!(self.code; .arch aarch64; add x16, x27, x4);
+        }
     }
 
     pub(super) fn x64_stack_read(&mut self, instruction: &Instruction, bytes: u8) {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        // x23 是 x64 栈操作的捕获值，不对应 guest GPR，也不占延迟标志记录。
-        self.code
-            .push_u32(if bytes == 2 { 0x7940_0217 } else { 0xf940_0217 });
+        // x23 是栈操作的捕获值，不对应 guest GPR，也不占延迟标志记录。
+        self.code.push_u32(match bytes {
+            2 => 0x7940_0217,
+            4 => 0xb940_0217,
+            _ => 0xf940_0217,
+        });
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
     pub(super) fn x64_stack_store(&mut self, instruction: &Instruction, bytes: u8, source: u8) {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code
-            .push_u32((if bytes == 2 { 0x7900_0200 } else { 0xf900_0200 }) | u32::from(source));
+        let op = match bytes {
+            2 => 0x7900_0200,
+            4 => 0xb900_0200,
+            _ => 0xf900_0200,
+        };
+        self.code.push_u32(op | u32::from(source));
     }
 
-    /// 普通压栈：先递减 RSP，再按 `[X27, X4]` 存入 data。store 故障或未执行时 RSP
+    pub(super) fn x64_add_sp(&mut self, bytes: u32) {
+        if self.isa == Isa::X86 {
+            dynasm!(self.code; .arch aarch64; add w4, w4, bytes);
+        } else {
+            dynasm!(self.code; .arch aarch64; add x4, x4, bytes);
+        }
+    }
+
+    pub(super) fn x64_sub_sp(&mut self, bytes: u32) {
+        if self.isa == Isa::X86 {
+            dynasm!(self.code; .arch aarch64; sub w4, w4, bytes);
+        } else {
+            dynasm!(self.code; .arch aarch64; sub x4, x4, bytes);
+        }
+    }
+
+    /// 普通压栈：先递减 RSP/ESP，再按 `[X27, X4]` 存入 data。store 故障或未执行时 RSP/ESP
     /// 由递减后的值加回；store 本身是提交点。与普通 MOV 相同，跨页 store 在后一页
     /// 故障前可能已写入前一页，重做写入相同字节，故障交付给 guest 时可见。
     pub(super) fn x64_stack_push(&mut self, instruction: &Instruction, bytes: u8, data: u8) {
-        dynasm!(self.code; .arch aarch64; sub x4, x4, u32::from(bytes));
+        self.x64_sub_sp(u32::from(bytes));
         let layout = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(4),
@@ -106,14 +137,15 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        // STR/STRH (register) data, [X27, X4]
-        self.code.push_u32(
-            (if bytes == 2 { 0x7820_6800 } else { 0xf820_6800 })
-                | (4 << 16)
-                | (27 << 5)
-                | u32::from(data),
-        );
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        // STRH/STR W/STR X (register) data, [X27, X4]
+        let op = match bytes {
+            2 => 0x7820_6800,
+            4 => 0xb820_6800,
+            _ => 0xf820_6800,
+        };
+        self.code
+            .push_u32(op | (4 << 16) | (27 << 5) | u32::from(data));
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
     }
 
     pub(in crate::backend) fn x64_write_probe(

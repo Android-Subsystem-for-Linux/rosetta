@@ -412,6 +412,8 @@ impl Shadows {
     ) -> Self {
         let (carriers, min_score, max_base) = match isa {
             Isa::X64 => (&X64_REGISTERS[..], 1i64, 16u8),
+            // 32 位保护模式访存始终按 32/16 位回绕，不建立 64 位窗口基址影子。
+            Isa::X86 => return Self::default(),
             Isa::A64 if aliases.is_exclusive() || aliases.free_gprs().is_empty() => {
                 return Self::default();
             }

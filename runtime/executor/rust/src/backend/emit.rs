@@ -39,24 +39,31 @@ impl Compiler {
             Operation::X64CompareString {
                 kind,
                 repeat,
-                address32,
+                address_width,
                 source_segment,
                 width,
             } => self.x64_compare_string(
                 instruction,
                 kind,
                 repeat,
-                address32,
+                address_width,
                 source_segment,
                 width,
             )?,
             Operation::X64String {
                 kind,
                 repeat,
-                address32,
+                address_width,
                 source_segment,
                 width,
-            } => self.x64_string(instruction, kind, repeat, address32, source_segment, width)?,
+            } => self.x64_string(
+                instruction,
+                kind,
+                repeat,
+                address_width,
+                source_segment,
+                width,
+            )?,
             Operation::X64Xadd {
                 destination,
                 source,
@@ -118,8 +125,9 @@ impl Compiler {
             Operation::X64FpControl {
                 store,
                 environment,
+                size16,
                 address,
-            } => self.x64_fp_control(instruction, store, environment, address)?,
+            } => self.x64_fp_control(instruction, store, environment, size16, address)?,
             Operation::X64FpStatus {
                 destination,
                 address,
@@ -215,6 +223,7 @@ impl Compiler {
             Operation::X64Jump { target } => self.x64_jump(instruction, target)?,
             Operation::X64Call { target } => self.x64_call(instruction, target)?,
             Operation::X64Return { pop_bytes } => self.x64_return(instruction, pop_bytes)?,
+            Operation::X86(operation) => self.x86_operation(instruction, operation)?,
             Operation::Pause => self.code.push_u32(0xd503_203f), // YIELD
             Operation::Nop => self.a64_mapped_base = self.a64_reuse_base,
             Operation::A64 {
@@ -244,7 +253,9 @@ impl Compiler {
             } => match address.constant() {
                 // `lea r, [rip+disp]`：未跨 0/u64::MAX 回绕时作为随产物重定位的 guest PC 常数，
                 // 回绕导致有符号偏移溢出时退为非重定位常数。
-                Some((value, true)) if width == Width::Double && !address.address32 => {
+                Some((value, true))
+                    if width == Width::Double && address.address_width == AddressWidth::Bits64 =>
+                {
                     if i64::try_from(i128::from(value) - i128::from(instruction.pc)).is_ok() {
                         self.move_value(instruction, destination, Value::GuestPc(value), width)?
                     } else {
@@ -366,7 +377,7 @@ impl Compiler {
             Operation::VexMemory { .. } => {
                 self.x64_vex_memory(instruction, &instruction.operation)?
             }
-            Operation::SimdMemory { .. } if self.isa == crate::source::Isa::X64 => {
+            Operation::SimdMemory { .. } if self.isa.is_x86_family() => {
                 self.x64_vector_memory(instruction)?;
             }
             Operation::SimdMemory {

@@ -426,7 +426,7 @@ fn x87_stack_helpers_preserve_frame_on_unmasked_fault_and_defer_memory_pop() {
     let mut empty = Frame::new(Isa::X64);
     empty.x87_status &= !1; // unmask IE
     let empty_before = empty.clone();
-    ctx.scratch[0] = encode_store_integer(Width::Word, true);
+    ctx.scratch[0] = encode_store_integer(Width::Word, true, true);
     assert_eq!(x87::helper_x87_store_integer(&mut empty, &mut ctx), 0);
     assert_eq!(empty, empty_before);
     assert_eq!(
@@ -452,7 +452,7 @@ fn x87_stack_helpers_preserve_frame_on_unmasked_fault_and_defer_memory_pop() {
     ctx.scratch[0] = 2; // FXCH ST(2)
     assert_eq!(x87::helper_x87_exchange(&mut st, &mut ctx), 8);
 
-    ctx.scratch[0] = encode_compare(2, true, true, 1);
+    ctx.scratch[2] = encode_compare(2, true, true, 1);
     assert_eq!(x87::helper_x87_compare(&mut st, &mut ctx), 8);
     assert_eq!(st.flags & 0x45, 0x40); // equal -> ZF=1
 
@@ -476,7 +476,7 @@ fn fcomi_materializes_prior_deferred_flags_and_pseudo_zero_never_panics() {
     set_slot(&mut frame, 1, 0x8000_0000_0000_0000, 0x3fff, 0);
     // tag: Sub (2) | Double (3 << 3) = 0x1a
     ctx.deferred = [0, 1, u64::MAX, 0x1a];
-    ctx.scratch[0] = encode_compare(1, true, true, 0);
+    ctx.scratch[2] = encode_compare(1, true, true, 0);
     assert_eq!(x87::helper_x87_compare(&mut frame, &mut ctx), 8);
     assert_eq!(frame.deferred, [0; 4]);
     assert_eq!(ctx.deferred, [0; 4]);

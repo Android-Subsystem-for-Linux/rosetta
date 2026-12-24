@@ -66,7 +66,7 @@ impl State {
                 context.drop_permit();
                 self.flush_pending_ic(&mut context)?;
             }
-            if context.frame().isa() == Isa::X64 {
+            if context.frame().isa().is_x86_family() {
                 match self.handle_x64_stop(context, stop)? {
                     X64Stop::Continue(resumed) => {
                         context = resumed;
@@ -165,6 +165,7 @@ impl State {
         frame.window_size = self.window_size;
         frame.syscall_map = self.syscall_map.as_ptr() as u64;
         frame.x64_features = Arc::as_ptr(&self.x64_features) as u64;
+        frame.allowed_isa = self.execution_isa.load(Ordering::Acquire);
         // SAFETY: 沿用 `execute_code` 前提。
         unsafe { context.execute(execution, code, base, &self.control, Some(tables)) }.inspect_err(
             |error| {
@@ -208,7 +209,9 @@ impl State {
             context.complete_x64_direct_syscall(a64_nr, sp_rec, resume_pc, &self.control)?;
             return Ok(X64Stop::Done);
         }
-        if stop == Stop::Boundary(ExitKind::ExecutionCallbackReturn) {
+        if stop == Stop::Boundary(ExitKind::ExecutionCallbackReturn)
+            && context.frame().isa() == Isa::X64
+        {
             let detail = context.frame().gpr[0];
             return Ok(self
                 .execution_exit(

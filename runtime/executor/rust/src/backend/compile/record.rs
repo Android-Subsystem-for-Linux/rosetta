@@ -133,6 +133,17 @@ impl Compiler {
                 | Operation::X64BitPermute { .. }
                 | Operation::X64String { .. }
                 | Operation::X64Xchg { .. }
+                | Operation::X86(
+                    X86Operation::Loop { .. }
+                        | X86Operation::PushAll { .. }
+                        | X86Operation::PopAll { .. }
+                        | X86Operation::Enter { .. }
+                        | X86Operation::Xlat { .. }
+                        | X86Operation::ReadSegment { .. }
+                        | X86Operation::PushSegment { .. }
+                        | X86Operation::WriteSegment { .. }
+                        | X86Operation::PopSegment { .. },
+                )
         )
     }
 
@@ -212,7 +223,7 @@ impl Compiler {
                 target,
                 condition: Some(Condition::Zero {
                     register: Register::Gpr(reg),
-                    wide,
+                    width: if wide { Width::Double } else { Width::Word },
                     nonzero,
                 }),
             },
@@ -221,9 +232,9 @@ impl Compiler {
         self.emit(&rewritten)
     }
 
-    /// 扫描本块指令涉及的 x64 扩展状态特性位图（`Frame::X64_FEATURE_YMM` / `Frame::X64_FEATURE_X87`）。
+    /// 扫描本块指令涉及的 x86/x64 扩展状态特性位图（`Frame::X64_FEATURE_YMM` / `Frame::X64_FEATURE_X87`）。
     pub(super) fn x64_features(isa: Isa, instructions: &[Instruction]) -> u8 {
-        if isa != Isa::X64 {
+        if !isa.is_x86_family() {
             return 0;
         }
         const ALL: u8 = Frame::X64_FEATURE_YMM | Frame::X64_FEATURE_X87;
@@ -238,7 +249,12 @@ impl Compiler {
                 | Operation::VexMemory { wide: true, .. } => {
                     features |= Frame::X64_FEATURE_YMM;
                 }
-                Operation::X87(_) | Operation::Mmx(_) | Operation::X64FxState { .. } => {
+                Operation::X87(_)
+                | Operation::Mmx(_)
+                | Operation::X64FxState { .. }
+                | Operation::X64FpControl { .. }
+                | Operation::X64FpStatus { .. }
+                | Operation::X64FpInit => {
                     features |= Frame::X64_FEATURE_X87;
                 }
                 Operation::X64XState { .. } => {

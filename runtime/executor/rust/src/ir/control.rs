@@ -1,13 +1,13 @@
 //! 条件与可精确重试的冷出口；维护地址由完整现场中的原 Xt 取得。
 
-use super::Register;
+use super::{Register, Width};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {
     A64(u8),
     Zero {
         register: Register,
-        wide: bool,
+        width: Width,
         nonzero: bool,
     },
     Bit {
@@ -69,6 +69,12 @@ pub enum ExitKind {
     ExecutionCall,
     /// x64 反向回调的哨兵返回点；x64 RET 命中后向 A64 调用方返回 `ExecutionExit::Returned`。
     ExecutionCallbackReturn,
+    /// x86/x64 段寄存器加载（`MOV Sreg, r/m16` / `POP Sreg`）：`EIP` 已推进至下一指令，
+    /// `segment` 为段编号（0..6），`selector` 为已写入的新 16 位选择子。
+    X86SegmentLoad {
+        segment: u8,
+        selector: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -105,6 +111,9 @@ impl ExitKind {
             Self::ExecutionSyscallResume => (26, 0),
             Self::ExecutionCall => (27, 0),
             Self::ExecutionCallbackReturn => (28, 0),
+            Self::X86SegmentLoad { segment, selector } => {
+                (29, (segment as u64) | ((selector as u64) << 8))
+            }
             Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
@@ -112,10 +121,16 @@ impl ExitKind {
 
     #[inline]
     pub fn decode(value: u64) -> Result<(Self, u8), InvalidExit> {
-        if (value & 255 == 24 && value >> 24 != 0) || (value & 255 != 24 && value >> 16 != 0) {
+        let code = value & 255;
+        let extra_invalid = match code {
+            24 => value >> 24 != 0,
+            29 => value >> 40 != 0,
+            _ => value >> 16 != 0,
+        };
+        if extra_invalid {
             return Err(InvalidExit);
         }
-        let kind = match value & 255 {
+        let kind = match code {
             0 => Self::Fallthrough,
             1 => Self::Jump,
             2 => Self::Call,
@@ -146,6 +161,16 @@ impl ExitKind {
             26 => Self::ExecutionSyscallResume,
             27 => Self::ExecutionCall,
             28 => Self::ExecutionCallbackReturn,
+            29 => {
+                let segment = ((value >> 16) & 0xff) as u8;
+                if usize::from(segment) >= asl_abi_shim::EXECUTION_SEG_COUNT {
+                    return Err(InvalidExit);
+                }
+                Self::X86SegmentLoad {
+                    segment,
+                    selector: ((value >> 24) & 0xffff) as u16,
+                }
+            }
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -163,6 +188,7 @@ impl ExitKind {
                     | Self::X64Underflow
                     | Self::X64DenormalOperand
                     | Self::X64Interrupt { .. }
+                    | Self::X86SegmentLoad { .. }
             ) && length == 0)
             || (matches!(
                 kind,

@@ -177,17 +177,49 @@ impl Compiler {
                 source = 16;
             }
         }
-        // 剩余的截断、段基址与窗口加法：ADD 的扩展寄存器形式同时完成 32 位零扩展。
-        if address.segment.is_some() {
+        // 剩余的截断、段基址与窗口加法。
+        // Isa::X86 保护模式 32 位线性地址必须先对 `(seg_base + ea) mod 2^32` 回绕再加窗口基址 X27。
+        if address.segment.is_some() || address.address_width == AddressWidth::Bits16 {
             flush(self, &mut last);
+        }
+        if address.address_width == AddressWidth::Bits16 {
+            dynasm!(self.code; .arch aarch64; and w16, W(source as u8), 0xffff);
+            source = 16;
         }
         let tls = address
             .segment
             .map(|slot| u32::from(self.read_tls(slot, 17)));
-        let mut addends = tls.into_iter().chain(window.then_some(27));
         let result = u32::from(result);
+        if self.isa == crate::source::Isa::X86 {
+            if let Some(tls) = tls {
+                dynasm!(self.code; .arch aarch64; add w16, W(tls as u8), W(source as u8));
+                if window {
+                    self.code.push_u32(with_rd(add_reg(16, 27, 16), result));
+                } else if result != 16 {
+                    dynasm!(self.code; .arch aarch64; mov X(result as u8), x16);
+                }
+            } else if window {
+                flush(self, &mut last);
+                let word = if address.address_width == AddressWidth::Bits32 {
+                    add_extended_reg(16, 27, source, Extend::Uxtw, 0)
+                } else {
+                    add_reg(16, 27, source)
+                };
+                self.code.push_u32(with_rd(word, result));
+            } else if address.address_width == AddressWidth::Bits32 {
+                flush(self, &mut last);
+                dynasm!(self.code; .arch aarch64; mov W(result as u8), W(source as u8));
+            } else if let Some(word) = last.take() {
+                self.code.push_u32(with_rd(word, result));
+            } else if source != result {
+                dynasm!(self.code; .arch aarch64; mov X(result as u8), X(source as u8));
+            }
+            return Ok(());
+        }
+        let mut addends = tls.into_iter().chain(window.then_some(27));
+        let narrow32 = address.address_width == AddressWidth::Bits32;
         match addends.next() {
-            None if address.address32 => {
+            None if narrow32 => {
                 flush(self, &mut last);
                 dynasm!(self.code; .arch aarch64; mov W(result as u8), W(source as u8))
             }
@@ -201,7 +233,7 @@ impl Compiler {
             Some(first) => {
                 flush(self, &mut last);
                 // ADD Xd, Xn, Xm / ADD Xd, Xn, Wm, UXTW。
-                let mut word = if address.address32 {
+                let mut word = if narrow32 {
                     add_extended_reg(16, first, source, Extend::Uxtw, 0)
                 } else {
                     add_reg(16, first, source)

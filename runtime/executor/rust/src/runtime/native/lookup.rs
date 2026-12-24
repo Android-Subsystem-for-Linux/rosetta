@@ -1,5 +1,8 @@
 use super::table::Region;
-use crate::{source::Isa, state::JumpLayout};
+use crate::{
+    source::Isa,
+    state::{Frame, JumpLayout},
+};
 use std::{
     io,
     sync::{
@@ -8,7 +11,7 @@ use std::{
     },
 };
 
-/// 一个执行线程的出口查找缓存，两种 ISA 各 `2^LOOKUP_BITS` 项。每项是取反的
+/// 一个执行线程的出口查找缓存，三种 ISA 各 `2^LOOKUP_BITS` 项。每项是取反的
 /// guest PC 与入口：生成码在动态出口先比对这一项，不中才走两级跳转表，查到后由
 /// 本线程写回这一项（对应 QEMU 的 tb_jmp_cache、FEX 的每线程 L1 查找缓存）。热目标
 /// 集中在几十页内，不像跳转表的叶那样按 guest 地址铺开。
@@ -66,11 +69,13 @@ static CACHES: Mutex<Vec<Weak<LookupCache>>> = Mutex::new(Vec::new());
 /// 被信号中断，恢复路径发现该代际推进后清掉本线程缓存，避免残留已撤下的陈旧项。
 static FORGET_EPOCH: AtomicU64 = AtomicU64::new(0);
 
+const ALL_ISAS: [Isa; Isa::COUNT] = [Isa::A64, Isa::X64, Isa::X86];
+
 impl LookupCache {
     fn new() -> io::Result<Self> {
         let cache = Self {
-            // 每半按自身大小对齐：x64 生成码用 BFI 把 PC 低位直接插入基址。
-            region: Region::aligned(4 * ENTRIES, 16 * ENTRIES)?,
+            // 每段按自身大小（256 KiB）对齐：x64/x86 生成码用 BFI 把 PC 低位直接插入基址。
+            region: Region::aligned(2 * Isa::COUNT * ENTRIES, 16 * ENTRIES)?,
             return_cache: ReturnCache::new(),
             tables: AtomicU64::new(0),
         };
@@ -98,7 +103,7 @@ impl LookupCache {
 
     /// 未写过的页读出 0。取反后为全 1 的 PC 落在最后一项，只有最后一项需要显式写空值。
     fn reset_vacant(&self) {
-        for isa in [Isa::A64, Isa::X64] {
+        for isa in ALL_ISAS {
             self.pc(isa, ENTRIES - 1).store(
                 JumpLayout::lookup_vacant(isa, ENTRIES - 1),
                 Ordering::Relaxed,
@@ -107,16 +112,17 @@ impl LookupCache {
     }
 
     fn pc(&self, isa: Isa, index: usize) -> &AtomicU64 {
-        self.region.entry(2 * (Self::half(isa) * ENTRIES + index))
+        self.region
+            .entry(2 * (Self::section(isa) * ENTRIES + index))
     }
 
-    fn half(isa: Isa) -> usize {
-        usize::from(isa == Isa::X64)
+    const fn section(isa: Isa) -> usize {
+        Frame::isa_index(isa)
     }
 
     /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 `Frame.lookup` 与
     /// `Frame.return_cache` 的基址。
-    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<([u64; 2], u64)> {
+    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<([u64; Isa::COUNT], u64)> {
         if self.tables.load(Ordering::Relaxed) != tables {
             // SAFETY: 所属线程尚未进入生成码，不读取 region；并发 forget 仅向保持映射的匿名页写空值。
             unsafe { self.region.clear() }?;
@@ -124,23 +130,20 @@ impl LookupCache {
             self.return_cache.clear();
             self.tables.store(tables, Ordering::Relaxed);
         }
-        Ok((
-            [Isa::A64, Isa::X64].map(|isa| self.base(isa)),
-            self.return_cache.base(),
-        ))
+        Ok((ALL_ISAS.map(|isa| self.base(isa)), self.return_cache.base()))
     }
 
     fn base(&self, isa: Isa) -> u64 {
-        self.region.base() + (Self::half(isa) * ENTRIES * 16) as u64
+        self.region.base() + (Self::section(isa) * ENTRIES * 16) as u64
     }
 
     /// 没有跳转表的执行使用的缓存：生成码只在查表命中后写回，没有表就不会写，
     /// 全部项保持为空。
-    pub(in crate::runtime) fn empty() -> ([u64; 2], u64) {
+    pub(in crate::runtime) fn empty() -> ([u64; Isa::COUNT], u64) {
         static EMPTY: OnceLock<LookupCache> = OnceLock::new();
         let cache = EMPTY.get_or_init(|| Self::new().expect("empty lookup cache"));
         (
-            [Isa::A64, Isa::X64].map(|isa| cache.base(isa)),
+            ALL_ISAS.map(|isa| cache.base(isa)),
             cache.return_cache.base(),
         )
     }

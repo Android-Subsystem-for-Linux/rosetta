@@ -33,7 +33,7 @@ impl VectorEncoding {
         });
         let vex = mapped.is_some()
             || (matches!(original, Opcode::VPERMILPS | Opcode::VPERMILPD) && immediate.is_none());
-        let wide = vex && instruction.prefixes.vex().is_some_and(|prefix| prefix.l());
+        let wide = vex && instruction.prefixes.vex_l();
         let inputs = count - u8::from(immediate.is_some());
         Self {
             opcode: mapped.unwrap_or(original),

@@ -3,8 +3,8 @@ use shim::{
     backend::Compiler,
     frontend,
     ir::{
-        Address, AddressIndex, Condition, ExitKind, Extend, Operand, Operation, Register, Tls,
-        Value, X87Operation,
+        Address, AddressIndex, AddressWidth, Condition, ExitKind, Extend, Operand, Operation,
+        Register, Tls, Value, Width, X87Operation,
     },
     recovery::Pc,
     source::{Isa, Source},
@@ -41,7 +41,7 @@ fn x87_environment_decodes_control_status_init_and_wait() {
         base: Value::Register(Register::Gpr(3)),
         index: None,
         displacement: 0,
-        address32: false,
+        address_width: AddressWidth::Bits64,
         segment: None,
     };
     for (bytes, store, environment) in [
@@ -55,6 +55,7 @@ fn x87_environment_decodes_control_status_init_and_wait() {
             Operation::X64FpControl {
                 store,
                 environment,
+                size16: false,
                 address,
             }
         );
@@ -142,7 +143,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
                 base: Value::Register(Register::Gpr(4)),
                 index: None,
                 displacement: -8,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             },
         ),
@@ -156,7 +157,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
                     shift: 1,
                 }),
                 displacement: 8,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             },
         ),
@@ -166,7 +167,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
                 base: Value::GuestPc(PC + 6),
                 index: None,
                 displacement: -16,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             },
         ),
@@ -176,7 +177,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
                 base: Value::Register(Register::Gpr(0)),
                 index: None,
                 displacement: 16,
-                address32: true,
+                address_width: AddressWidth::Bits32,
                 segment: Some(Tls::Fs),
             },
         ),
@@ -186,7 +187,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
                 base: Value::Register(Register::Gpr(0)),
                 index: None,
                 displacement: 0,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: Some(Tls::Gs),
             },
         ),
@@ -205,9 +206,9 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
 
 #[test]
 fn counter_branches_select_rcx_or_ecx_without_touching_flags() {
-    for (bytes, wide, target) in [
-        (&[0xe3, 0x05][..], true, PC + 7),
-        (&[0x67, 0xe3, 0x05][..], false, PC + 8),
+    for (bytes, width, target) in [
+        (&[0xe3, 0x05][..], Width::Double, PC + 7),
+        (&[0x67, 0xe3, 0x05][..], Width::Word, PC + 8),
     ] {
         assert_eq!(
             decode(bytes).operation,
@@ -216,7 +217,7 @@ fn counter_branches_select_rcx_or_ecx_without_touching_flags() {
                 target: Value::Immediate(target),
                 condition: Some(Condition::Zero {
                     register: Register::Gpr(1),
-                    wide,
+                    width,
                     nonzero: false,
                 }),
             }
@@ -235,7 +236,7 @@ fn branch_prefixes_preserve_indirect_jump_and_call_targets() {
                 base: Value::GuestPc(PC + 7),
                 index: None,
                 displacement: -16,
-                address32: false,
+                address_width: AddressWidth::Bits64,
                 segment: None,
             })
         }

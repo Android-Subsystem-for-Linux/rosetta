@@ -1,6 +1,6 @@
 //! x64 算术标志生产者与消费者的跨指令 NZCV 融合规划。
 use super::{ALL, Flow, Index};
-use crate::{backend::Compiler, ir::*};
+use crate::{backend::Compiler, ir::*, source::Isa};
 use std::collections::BTreeSet;
 
 /// 非相邻 x64 标志融合允许跨过的最大指令间隔（`consumer_pos - position`）。
@@ -20,6 +20,7 @@ impl Compiler {
     /// 消费者（块内 Jcc、寄存器源 32/64 位 CMOVcc 或寄存器目的 SETcc），且末消费者之后
     /// 标志全死、中间条件分支的转移目标同样标志全死：只设置 NZCV，不写延迟记录。
     pub(super) fn x64_flags_fused(
+        isa: Isa,
         instructions: &[Instruction],
         flow: &Flow,
         live: &[u8],
@@ -35,12 +36,12 @@ impl Compiler {
                     let Some(candidate) = instructions.get(at) else {
                         break;
                     };
-                    if candidate.pc != instructions[at - 1].next_pc()
+                    if candidate.pc != instructions[at - 1].next_pc_for(isa)
                         || targets.contains(&candidate.pc)
                     {
                         break;
                     }
-                    if Self::x64_fuse_consumer(candidate, producer, &flow.index) {
+                    if Self::x64_fuse_consumer(isa, candidate, producer, &flow.index) {
                         if flow.live_out(at, live, ALL) == 0 {
                             return Some(at);
                         }
@@ -124,14 +125,21 @@ impl Compiler {
         None
     }
 
-    fn x64_fuse_consumer(instruction: &Instruction, producer: FuseProducer, index: &Index) -> bool {
+    fn x64_fuse_consumer(
+        isa: Isa,
+        instruction: &Instruction,
+        producer: FuseProducer,
+        index: &Index,
+    ) -> bool {
         match instruction.operation {
             Operation::Exit {
                 kind: ExitKind::Jump,
                 target: Value::Immediate(target),
                 condition: Some(Condition::X64(code)),
             } => {
-                if !index.contains_key(&target) || !index.contains_key(&instruction.next_pc()) {
+                if !index.contains_key(&target)
+                    || !index.contains_key(&instruction.next_pc_for(isa))
+                {
                     return false;
                 }
                 match producer {

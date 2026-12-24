@@ -12,9 +12,16 @@ impl Location {
             Self::GuestAddress(index) => Ok(Self::Hardware(index)
                 .read(native, frame)?
                 .wrapping_sub(frame.window_base)),
-            Self::Displaced { hardware, delta } => Ok(Self::Hardware(hardware)
-                .read(native, frame)?
-                .wrapping_add_signed(delta)),
+            Self::Displaced { hardware, delta } => {
+                let value = Self::Hardware(hardware)
+                    .read(native, frame)?
+                    .wrapping_add_signed(delta);
+                Ok(if frame.isa() == Isa::X86 {
+                    u64::from(value as u32)
+                } else {
+                    value
+                })
+            }
             Self::VectorLane { vector, lane } => native
                 .q
                 .get(usize::from(vector))
@@ -28,8 +35,9 @@ impl Location {
                 shift,
                 width,
             } => {
-                if frame.isa() != Isa::X64
-                    || original >= 16
+                let max_gpr = if frame.isa() == Isa::X86 { 8 } else { 16 };
+                if !frame.isa().is_x86_family()
+                    || original >= max_gpr
                     || width == Width::Double
                     || (shift != 0 && (shift != 8 || width != Width::Byte))
                 {
@@ -49,7 +57,8 @@ impl Location {
                 original,
                 width,
             } => {
-                if frame.isa() != Isa::X64 || original >= 16 || width == Width::Byte {
+                let max_gpr = if frame.isa() == Isa::X86 { 8 } else { 16 };
+                if !frame.isa().is_x86_family() || original >= max_gpr || width == Width::Byte {
                     return Err(RecoveryError::Operation);
                 }
                 let hardware = if Self::Hardware(predicate).read(native, frame)? != 0 {
