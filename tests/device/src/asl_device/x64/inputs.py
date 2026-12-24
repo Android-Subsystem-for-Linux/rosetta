@@ -30,15 +30,15 @@ def run_x64_inputs(
     targets = list(
         dict.fromkeys(
             [
-                "//guest/xta64:boot",
-                "//guest/xta64/tests/guest:all_probes",
+                "//guest/xta64/linux:boot",
+                "//guest/xta64/linux/tests/guest:all_probes",
                 "@box64_src//:official_tests_data",
                 *(target for pair in specs for target in pair),
             ]
         )
     )
     outputs, _ = bazel_build_outputs(ctx, "", *targets)
-    boot_elf = first_target_output(outputs, "//guest/xta64:boot")
+    boot_elf = first_target_output(outputs, "//guest/xta64/linux:boot")
     copy_file(boot_elf, os.path.join(rootfs, "boot"), 0o755)
 
     data_targets = list(
@@ -51,7 +51,7 @@ def run_x64_inputs(
         raise RuntimeError("missing tests/test01 in @box64_src//:official_tests_data")
     copy_file(test01, os.path.join(rootfs, "dynamic"), 0o755)
 
-    for probe in outputs.get("//guest/xta64/tests/guest:all_probes", []):
+    for probe in outputs.get("//guest/xta64/linux/tests/guest:all_probes", []):
         copy_file(probe, os.path.join(rootfs, os.path.basename(probe)), 0o755)
 
     if official or manifest:

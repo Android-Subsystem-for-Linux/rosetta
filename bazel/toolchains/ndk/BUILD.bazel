@@ -28,11 +28,14 @@ toolchain_type(name = "tools_toolchain_type")
         "clang",
         "clangxx",
         "lld",
+        "lld_link",
         "llvm_ar",
+        "llvm_dlltool",
         "llvm_nm",
         "llvm_objcopy",
         "llvm_objdump",
         "llvm_readelf",
+        "llvm_readobj",
         "llvm_strip",
         "clang_format",
         "clang_builtin_headers",
@@ -118,6 +121,22 @@ _CC_TOOLCHAIN_TARGETS = (
             "@platforms//os:linux",
             "@platforms//cpu:x86_64",
             "//bazel/platforms:gnu",
+        ],
+    ),
+    (
+        "windows_arm64_pe",
+        [
+            "@platforms//os:windows",
+            "@platforms//cpu:aarch64",
+            "//bazel/platforms:pe_arm64",
+        ],
+    ),
+    (
+        "windows_arm64ec_pe",
+        [
+            "@platforms//os:windows",
+            "@platforms//cpu:aarch64",
+            "//bazel/platforms:pe_arm64ec",
         ],
     ),
 )

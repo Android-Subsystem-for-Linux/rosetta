@@ -1,0 +1,4 @@
+LIBRARY wow64.dll
+EXPORTS
+Wow64RaiseException
+Wow64SystemServiceEx

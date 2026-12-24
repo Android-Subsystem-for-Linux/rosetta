@@ -99,11 +99,15 @@ register_toolchains(
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_gnu",
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_musl",
     "//bazel/toolchains/ndk:toolchain_rbe_linux_x86_64_gnu",
+    "//bazel/toolchains/ndk:toolchain_rbe_windows_arm64_pe",
+    "//bazel/toolchains/ndk:toolchain_rbe_windows_arm64ec_pe",
     "//bazel/toolchains/ndk:toolchain_local_ndk_tools",
     "//bazel/toolchains/ndk:toolchain_local_android_arm64_api29",
     "//bazel/toolchains/ndk:toolchain_local_linux_arm64_gnu",
     "//bazel/toolchains/ndk:toolchain_local_linux_arm64_musl",
     "//bazel/toolchains/ndk:toolchain_local_linux_x86_64_gnu",
+    "//bazel/toolchains/ndk:toolchain_local_windows_arm64_pe",
+    "//bazel/toolchains/ndk:toolchain_local_windows_arm64ec_pe",
 )
 
 # ---------------------------------------------------------------------------

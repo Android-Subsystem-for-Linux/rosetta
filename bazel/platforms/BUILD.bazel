@@ -43,6 +43,26 @@ constraint_value(
 )
 
 constraint_setting(
+    name = "pe_abi",
+    default_constraint_value = ":pe_none",
+)
+
+constraint_value(
+    name = "pe_none",
+    constraint_setting = ":pe_abi",
+)
+
+constraint_value(
+    name = "pe_arm64",
+    constraint_setting = ":pe_abi",
+)
+
+constraint_value(
+    name = "pe_arm64ec",
+    constraint_setting = ":pe_abi",
+)
+
+constraint_setting(
     name = "exec_env",
     default_constraint_value = ":local",
 )
@@ -116,5 +136,25 @@ platform(
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
         ":gnu",
+    ],
+)
+
+# Windows ARM64 无 CRT PE 交叉编译平台（NDK LLVM lld-link + rustc aarch64-pc-windows-msvc）
+platform(
+    name = "windows_arm64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        ":pe_arm64",
+    ],
+)
+
+# Windows ARM64EC 无 CRT PE 交叉编译平台（NDK LLVM lld-link + rustc arm64ec-pc-windows-msvc）
+platform(
+    name = "windows_arm64ec",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        ":pe_arm64ec",
     ],
 )

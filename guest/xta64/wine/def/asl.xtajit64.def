@@ -1,0 +1,22 @@
+LIBRARY asl.xtajit64.dll
+EXPORTS
+ExitToX64 DATA
+DispatchJump DATA
+RetToEntryThunk DATA
+BeginSimulation
+BTCpu64FlushInstructionCache
+BTCpu64IsProcessorFeaturePresent
+BTCpu64NotifyMemoryDirty
+BTCpu64NotifyReadFile
+FlushInstructionCacheHeavy
+NotifyMapViewOfSection
+NotifyMemoryAlloc
+NotifyMemoryFree
+NotifyMemoryProtect
+NotifyUnmapViewOfSection
+ProcessInit
+ProcessTerm
+ResetToConsistentState
+ThreadInit
+ThreadTerm
+UpdateProcessorInformation

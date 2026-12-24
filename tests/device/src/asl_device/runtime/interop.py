@@ -66,7 +66,7 @@ def run_execution(ctx: DeviceContext) -> None:
 
 
 def run_floating(ctx: DeviceContext) -> None:
-    binary = bazel_build_single(ctx, "", "//guest/xta64:xta64_floating_test")
+    binary = bazel_build_single(ctx, "", "//guest/xta64/linux:xta64_floating_test")
     libc_path = ctx.resolve_data("guest_libc")
     libraries = os.path.dirname(libc_path)
     rootfs = os.path.join(ctx.report, "rootfs")

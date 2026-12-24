@@ -5,6 +5,8 @@ Serves all Android and Linux cross-compilation targets with zero standalone LLVM
 - `linux_arm64_gnu`     (aarch64-unknown-linux-gnu + Debian glibc 2.37 + libc++ 18 headers)
 - `linux_arm64_musl`    (aarch64-unknown-linux-musl + Debian musl-dev + libgcc-13-dev, static)
 - `linux_x86_64_gnu`    (x86_64-unknown-linux-gnu + Debian glibc 2.44)
+- `windows_arm64_pe`    (aarch64-pc-windows-msvc freestanding PE, zero sysroot)
+- `windows_arm64ec_pe`  (arm64ec-pc-windows-msvc freestanding PE, zero sysroot)
 """
 
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
@@ -60,12 +62,14 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
     ndk_root = ctx.label.workspace_root + "/prebuilt"
     ndk_abs = ctx.attr.ndk_prebuilt_abs
 
-    # Use clang as the driver across all 4 targets so C files compile without
+    ld_bin = "prebuilt/bin/lld-link" if mode in ("windows_arm64_pe", "windows_arm64ec_pe") else "prebuilt/bin/ld.lld"
+
+    # Use clang as the driver across all targets so C files compile without
     # C++-mode warnings and non-C++ guest binaries never implicitly link libc++.
     tool_paths = [
         tool_path(name = "gcc", path = "prebuilt/bin/clang" + exe),
         tool_path(name = "cpp", path = "prebuilt/bin/clang++" + exe),
-        tool_path(name = "ld", path = "prebuilt/bin/ld.lld" + exe),
+        tool_path(name = "ld", path = ld_bin + exe),
         tool_path(name = "ar", path = "prebuilt/bin/llvm-ar" + exe),
         tool_path(name = "nm", path = "prebuilt/bin/llvm-nm" + exe),
         tool_path(name = "objcopy", path = "prebuilt/bin/llvm-objcopy" + exe),
@@ -190,6 +194,20 @@ def _ndk_llvm_cc_toolchain_config_impl(ctx):
         ])
         target_cpu = "aarch64"
         target_libc = "musl"
+
+    elif mode in ("windows_arm64_pe", "windows_arm64ec_pe"):
+        target_triple = "arm64ec-pc-windows-msvc" if mode == "windows_arm64ec_pe" else "aarch64-pc-windows-msvc"
+        supports_pic_enabled = False
+        compile_flags.extend([
+            "--target=" + target_triple,
+            "-ffreestanding",
+        ])
+        link_flags.extend([
+            "--target=" + target_triple,
+            "-nostdlib",
+        ])
+        target_cpu = "aarch64"
+        target_libc = "msvc"
     else:
         fail("unsupported NDK LLVM toolchain mode: " + mode)
 
@@ -296,6 +314,8 @@ ndk_llvm_cc_toolchain_config = rule(
                 "linux_arm64_gnu",
                 "linux_arm64_musl",
                 "linux_x86_64_gnu",
+                "windows_arm64_pe",
+                "windows_arm64ec_pe",
             ],
         ),
         "sysroot": attr.label(),

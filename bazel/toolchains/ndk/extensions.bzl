@@ -126,6 +126,32 @@ cc_toolchain(
         prebuilt_abs = prebuilt_abs,
     )
 
+def _render_pe_cc_toolchain(mode, is_windows_bzl, prebuilt_abs):
+    return """ndk_llvm_cc_toolchain_config(
+    name = "{mode}_config",
+    is_windows = {is_windows_bzl},
+    mode = "{mode}",
+    ndk_prebuilt_abs = "{prebuilt_abs}",
+)
+
+cc_toolchain(
+    name = "cc_toolchain_{mode}",
+    all_files = ":llvm_tool_files",
+    ar_files = ":ar_tool_files",
+    as_files = ":llvm_tool_files",
+    compiler_files = ":llvm_tool_files",
+    dwp_files = ":empty",
+    linker_files = ":llvm_tool_files",
+    objcopy_files = ":objcopy_tool_files",
+    strip_files = ":strip_tool_files",
+    toolchain_config = ":{mode}_config",
+    toolchain_identifier = "ndk-llvm-{mode}",
+)""".format(
+        mode = mode,
+        is_windows_bzl = is_windows_bzl,
+        prebuilt_abs = prebuilt_abs,
+    )
+
 def _render_common_ndk_build(
         exe,
         libclang_rel,
@@ -146,6 +172,12 @@ def _render_common_ndk_build(
             ("linux_arm64_musl", linux_arm64_musl_sysroot),
             ("linux_x86_64_gnu", linux_x86_64_gnu_sysroot),
         )
+    ] + [
+        _render_pe_cc_toolchain(mode, is_windows_bzl, prebuilt_abs)
+        for mode in (
+            "windows_arm64_pe",
+            "windows_arm64ec_pe",
+        )
     ])
     return """load("@rules_cc//cc:defs.bzl", "cc_import", "cc_toolchain")
 load("{config_bzl}", "ndk_llvm_cc_toolchain_config")
@@ -162,13 +194,16 @@ _UNUSED_LLVM_TOOL_EXCLUDES = {unused_llvm_tool_excludes}
 filegroup(name = "clang", srcs = ["prebuilt/bin/clang{exe}"])
 filegroup(name = "clangxx", srcs = ["prebuilt/bin/clang++{exe}"])
 filegroup(name = "llvm_ar", srcs = ["prebuilt/bin/llvm-ar{exe}"])
+filegroup(name = "llvm_dlltool", srcs = ["prebuilt/bin/llvm-dlltool{exe}"])
 filegroup(name = "llvm_objcopy", srcs = ["prebuilt/bin/llvm-objcopy{exe}"])
 filegroup(name = "llvm_objdump", srcs = ["prebuilt/bin/llvm-objdump{exe}"])
 filegroup(name = "llvm_readelf", srcs = ["prebuilt/bin/llvm-readelf{exe}"])
+filegroup(name = "llvm_readobj", srcs = ["prebuilt/bin/llvm-readobj{exe}"])
 filegroup(name = "llvm_nm", srcs = ["prebuilt/bin/llvm-nm{exe}"])
 filegroup(name = "llvm_strip", srcs = ["prebuilt/bin/llvm-strip{exe}"])
 filegroup(name = "clang_format", srcs = ["prebuilt/bin/clang-format{exe}"])
 filegroup(name = "lld", srcs = ["prebuilt/bin/ld.lld{exe}"])
+filegroup(name = "lld_link", srcs = ["prebuilt/bin/lld-link{exe}"])
 filegroup(name = "libclang_files", srcs = ["{libclang_rel}"])
 filegroup(
     name = "llvm_runtime_libs",
@@ -250,11 +285,14 @@ ndk_tools_toolchain(
     libclang_files = ":libclang_files",
     libclang_runtime_files = ":libclang_runtime_files",
     lld = ":lld",
+    lld_link = ":lld_link",
     llvm_ar = ":llvm_ar",
+    llvm_dlltool = ":llvm_dlltool",
     llvm_nm = ":llvm_nm",
     llvm_objcopy = ":llvm_objcopy",
     llvm_objdump = ":llvm_objdump",
     llvm_readelf = ":llvm_readelf",
+    llvm_readobj = ":llvm_readobj",
     llvm_runtime_libs = ":llvm_runtime_libs",
     llvm_strip = ":llvm_strip",
     llvm_tool_files = ":llvm_tool_files",

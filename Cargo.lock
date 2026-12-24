@@ -3166,6 +3166,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xta64-wine"
+version = "0.1.0"
+dependencies = [
+ "asl-abi-shim",
+ "bindgen",
+ "rust-build-support",
+]
+
+[[package]]
 name = "xxhash-rust"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

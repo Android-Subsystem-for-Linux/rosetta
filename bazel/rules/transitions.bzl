@@ -106,6 +106,16 @@ linux_guest_opt_artifact = make_single_file_rule(
     extra_attrs = {"extra_rustc_flags": attr.string_list()},
 )
 
+windows_arm64_pe_artifact = make_single_file_rule(
+    _make_opt_transition("//bazel/platforms:windows_arm64"),
+    extra_attrs = {"executable": attr.bool(default = False)},
+)
+
+windows_arm64ec_pe_artifact = make_single_file_rule(
+    _make_opt_transition("//bazel/platforms:windows_arm64ec"),
+    extra_attrs = {"executable": attr.bool(default = False)},
+)
+
 def _android_arm64_build_transition_impl(_settings, attr):
     is_release = attr.build_mode == "release"
     return {

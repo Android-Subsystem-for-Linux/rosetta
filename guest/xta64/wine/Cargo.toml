@@ -1,0 +1,17 @@
+[package]
+name = "xta64-wine"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "xta64_wine"
+crate-type = ["rlib"]
+
+[dependencies]
+asl-abi-shim = { workspace = true }
+
+[build-dependencies]
+bindgen = "0.73"
+rust-build-support = { workspace = true, features = ["bindgen"] }

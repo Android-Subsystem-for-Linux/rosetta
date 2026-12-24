@@ -35,6 +35,24 @@ rust.repository_set(
     ],
     target_triple = "aarch64-unknown-linux-musl",
 )
+rust.repository_set(
+    name = "rust_cross_macos_aarch64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64",
+    ],
+    target_triple = "aarch64-pc-windows-msvc",
+)
+rust.repository_set(
+    name = "rust_cross_macos_aarch64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64ec",
+    ],
+    target_triple = "arm64ec-pc-windows-msvc",
+)
 
 # --- macOS x86_64 ---
 rust.repository_set(
@@ -66,6 +84,24 @@ rust.repository_set(
         "//bazel/platforms:musl",
     ],
     target_triple = "aarch64-unknown-linux-musl",
+)
+rust.repository_set(
+    name = "rust_cross_macos_x86_64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64",
+    ],
+    target_triple = "aarch64-pc-windows-msvc",
+)
+rust.repository_set(
+    name = "rust_cross_macos_x86_64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64ec",
+    ],
+    target_triple = "arm64ec-pc-windows-msvc",
 )
 
 # --- Linux x86_64 ---
@@ -99,6 +135,24 @@ rust.repository_set(
     ],
     target_triple = "aarch64-unknown-linux-musl",
 )
+rust.repository_set(
+    name = "rust_cross_linux_x86_64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64",
+    ],
+    target_triple = "aarch64-pc-windows-msvc",
+)
+rust.repository_set(
+    name = "rust_cross_linux_x86_64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64ec",
+    ],
+    target_triple = "arm64ec-pc-windows-msvc",
+)
 
 # --- Linux ARM64 ---
 rust.repository_set(
@@ -121,6 +175,24 @@ rust.repository_set(
         "//bazel/platforms:musl",
     ],
     target_triple = "aarch64-unknown-linux-musl",
+)
+rust.repository_set(
+    name = "rust_cross_linux_aarch64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64",
+    ],
+    target_triple = "aarch64-pc-windows-msvc",
+)
+rust.repository_set(
+    name = "rust_cross_linux_aarch64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64ec",
+    ],
+    target_triple = "arm64ec-pc-windows-msvc",
 )
 
 # --- Windows x86_64 ---
@@ -154,6 +226,24 @@ rust.repository_set(
     ],
     target_triple = "aarch64-unknown-linux-musl",
 )
+rust.repository_set(
+    name = "rust_cross_windows_x86_64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64",
+    ],
+    target_triple = "aarch64-pc-windows-msvc",
+)
+rust.repository_set(
+    name = "rust_cross_windows_x86_64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64ec",
+    ],
+    target_triple = "arm64ec-pc-windows-msvc",
+)
 
 # --- Windows ARM64 ---
 rust.repository_set(
@@ -185,6 +275,15 @@ rust.repository_set(
         "//bazel/platforms:musl",
     ],
     target_triple = "aarch64-unknown-linux-musl",
+)
+rust.repository_set(
+    name = "rust_cross_windows_aarch64",
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:pe_arm64ec",
+    ],
+    target_triple = "arm64ec-pc-windows-msvc",
 )
 rust.toolchain(
     edition = "2024",
@@ -262,7 +361,8 @@ crate.from_cargo(
         "//guest/graphics/drm-uapi:Cargo.toml",
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",
-        "//guest/xta64:Cargo.toml",
+        "//guest/xta64/linux:Cargo.toml",
+        "//guest/xta64/wine:Cargo.toml",
         "//runtime/audio/rust:Cargo.toml",
         "//runtime/bluetooth/rust:Cargo.toml",
         "//runtime/camera/rust:Cargo.toml",

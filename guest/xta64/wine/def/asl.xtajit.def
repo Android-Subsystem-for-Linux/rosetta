@@ -1,0 +1,24 @@
+LIBRARY asl.xtajit.dll
+EXPORTS
+BTCpuFlushInstructionCache2
+BTCpuFlushInstructionCacheHeavy
+BTCpuGetBopCode
+BTCpuGetContext
+BTCpuIsProcessorFeaturePresent
+BTCpuNotifyMapViewOfSection
+BTCpuNotifyMemoryAlloc
+BTCpuNotifyMemoryDirty
+BTCpuNotifyMemoryFree
+BTCpuNotifyMemoryProtect
+BTCpuNotifyProcessExecuteFlagsChange
+BTCpuNotifyReadFile
+BTCpuNotifyUnmapViewOfSection
+BTCpuProcessInit
+BTCpuProcessTerm
+BTCpuResetToConsistentState
+BTCpuSetContext
+BTCpuSimulate
+BTCpuThreadInit
+BTCpuThreadTerm
+BTCpuUpdateProcessorInformation
+__wine_get_unix_opcode

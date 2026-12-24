@@ -104,7 +104,8 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/drm-uapi:rust_srcs",
     "//guest/graphics/egl:rust_srcs",
     "//guest/graphics/gbm:rust_srcs",
-    "//guest/xta64:rust_srcs",
+    "//guest/xta64/linux:rust_srcs",
+    "//guest/xta64/wine:rust_srcs",
     "//runtime/audio/rust:rust_srcs",
     "//runtime/bluetooth/rust:rust_srcs",
     "//runtime/camera/rust:rust_srcs",
@@ -146,7 +147,10 @@ rust_ffi_lint_test(
     size = "small",
     srcs = _RUST_2024_TARGETS,
     allow_files = ["bindings/mimalloc/src/lib.rs"],
-    data = ["//runtime/executor/rust:asm_srcs"],
+    data = [
+        "//guest/xta64/wine:asm_srcs",
+        "//runtime/executor/rust:asm_srcs",
+    ],
 )
 
 workspace_formatter(
@@ -163,7 +167,8 @@ _CPP_FORMAT_TARGETS = [
     "//guest/codec/vaapi:cpp_srcs",
     "//guest/graphics/drm-uapi:cpp_srcs",
     "//guest/graphics/egl:cpp_srcs",
-    "//guest/xta64:cpp_srcs",
+    "//guest/xta64/linux:cpp_srcs",
+    "//guest/xta64/wine:cpp_srcs",
     "//runtime/display/rust/server:cpp_srcs",
     "//runtime/executor/rust:cpp_srcs",
     "//runtime/sentry/go/pkg/hosted/host:cpp_srcs",
@@ -235,7 +240,7 @@ _PY_SCRIPT_TARGETS = [
     "//bazel/toolchains/smoke:py_srcs",
     "//bindings/bluez:py_srcs",
     "//guest/graphics:py_srcs",
-    "//guest/xta64:py_srcs",
+    "//guest/xta64/linux:py_srcs",
     "//tests/bench/gpu:py_srcs",
     "//tests/inference:py_script_srcs",
 ]

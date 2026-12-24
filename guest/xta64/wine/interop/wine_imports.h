@@ -1,0 +1,31 @@
+// Minimal freestanding ntdll.dll / wow64.dll import signatures for bindgen.
+// Uses built-in 64-bit Windows LLP64 scalar types so zero sysroot headers are needed.
+#pragma once
+
+typedef int NTSTATUS;
+typedef unsigned int ULONG;
+typedef unsigned short USHORT;
+typedef unsigned char BOOLEAN;
+typedef void* HANDLE;
+typedef unsigned long long ULONG_PTR;
+typedef unsigned long long SIZE_T;
+
+typedef NTSTATUS (*WINE_UNIX_CALL_DISPATCHER)(unsigned long long handle, unsigned int code,
+                                              void* args);
+
+// ntdll.dll
+extern void KiUserExceptionDispatcher(void);
+extern NTSTATUS NtAllocateVirtualMemory(HANDLE process, void** base_address, ULONG_PTR zero_bits,
+                                        SIZE_T* region_size, ULONG allocation_type, ULONG protect);
+extern NTSTATUS NtContinue(const void* context, BOOLEAN alertable);
+extern NTSTATUS NtProtectVirtualMemory(HANDLE process, void** base_address, SIZE_T* region_size,
+                                       ULONG new_protect, ULONG* old_protect);
+extern NTSTATUS NtRaiseException(const void* exception_record, const void* context,
+                                 BOOLEAN first_chance);
+extern void RtlRaiseException(const void* exception_record);
+extern NTSTATUS RtlWow64GetCurrentCpuArea(USHORT* machine, void** context, void** context_ex);
+extern WINE_UNIX_CALL_DISPATCHER __wine_unix_call_dispatcher;
+
+// wow64.dll
+extern NTSTATUS Wow64SystemServiceEx(ULONG number, ULONG* args);
+extern NTSTATUS Wow64RaiseException(int code, const void* exception_record);
