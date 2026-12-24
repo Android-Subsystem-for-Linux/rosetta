@@ -5,13 +5,13 @@
   <exec>/mnt/asl/opt/graphics/bin/asl-guest-agent --ibus</exec>
   <version>1.0</version>
   <author>ASL</author>
-  <license>GPL-3.0-only</license>
+  <license>AGPL-3.0-only</license>
   <textdomain>asl-ime</textdomain>
   <engines>
     <engine>
       <name>asl-ime</name>
       <language>other</language>
-      <license>GPL-3.0-only</license>
+      <license>AGPL-3.0-only</license>
       <author>ASL</author>
       <layout>us</layout>
       <longname>ASL Host Keyboard</longname>

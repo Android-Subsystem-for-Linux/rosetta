@@ -31,7 +31,7 @@ bundle_tree(
     name = "payload_files",
     files = {
         ":asl_vaapi_so_audited": "lib/dri/libasl.codec.vaapi.so",
-        "//:LICENSE": "licenses/ASL-GPL-3.0.txt",
+        "//:LICENSE": "licenses/ASL-AGPL-3.0.txt",
         "@linux_arm64_gnu_sysroot//:libva_license": "licenses/libva-LICENSE.txt",
     },
     sha256sums = True,

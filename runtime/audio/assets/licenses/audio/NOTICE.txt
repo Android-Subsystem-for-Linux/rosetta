@@ -1,6 +1,6 @@
 Rosetta Android audio
 
-Rosetta audio code is distributed under the GNU General Public License v3.
+Rosetta audio code is distributed under the GNU Affero General Public License v3.
 The corresponding source and build files are in runtime/audio,
 bindings/oboe and bindings/pulseaudio of
 https://github.com/Android-Subsystem-for-Linux/rosetta

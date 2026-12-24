@@ -65,4 +65,4 @@ Employee 使用同一个 Android 应用 UID，共享应用权限。在决定运�
 
 ## 许可证与协作
 
-本仓库以 [GPL-3.0](LICENSE) 发布。第三方组件保留各自的许可证与版权头。贡献范围、提交和代码规则见 [AGENTS.md](AGENTS.md)。
+本仓库以 [AGPL-3.0](LICENSE) 发布。第三方组件保留各自的许可证与版权头。贡献范围、提交和代码规则见 [AGENTS.md](AGENTS.md)。

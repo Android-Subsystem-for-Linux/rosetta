@@ -11,7 +11,7 @@ import com.google.auto.service.AutoService
 
 /**
  * MediaTek NeuroPilot inference backend SPI implementation shipped inside optional
- * `split_inference_neuropilot` (excluded from the GPL-3.0 monolithic APK).
+ * `split_inference_neuropilot` (excluded from the AGPL-3.0 monolithic APK).
  *
  * Follows the upstream `onnxruntime-ep-neuropilot` v0.4.0 plugin wiring: verifies the on-device
  * Neuron adapter (`libneuronusdk_adapter.mtk.so`), preloads the sibling `libneuron_op_capability.so`

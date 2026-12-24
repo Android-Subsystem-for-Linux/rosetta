@@ -10,7 +10,7 @@ bundle_tree(
         src: src
         for src in _LICENSE_ASSETS
     } | {
-        "//:LICENSE": "licenses/audio/Rosetta-GPL-3.0.txt",
+        "//:LICENSE": "licenses/audio/Rosetta-AGPL-3.0.txt",
         "@oboe//:LICENSE": "licenses/audio/Oboe-LICENSE.txt",
         "@libsndfile//:COPYING": "licenses/audio/libsndfile-copyright.txt",
         "@pulseaudio//:LGPL": "licenses/audio/PulseAudio-LGPL.txt",

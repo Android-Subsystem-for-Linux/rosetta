@@ -14,7 +14,7 @@ import java.io.File
 
 /**
  * Qualcomm QNN HTP inference backend SPI implementation shipped inside optional
- * `split_inference_qnn` (excluded from the GPL-3.0 monolithic APK).
+ * `split_inference_qnn` (excluded from the AGPL-3.0 monolithic APK).
  *
  * Consumes the pre-extracted [QnnZstdBundle] directory prepared at startup, sets
  * `ADSP_LIBRARY_PATH`, loads the core QNN libraries through [NativeLibraryLoader], and delegates

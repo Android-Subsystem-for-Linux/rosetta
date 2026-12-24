@@ -181,7 +181,7 @@ graphics_assets_bundle(
     },
     config_json = ":config.json",
     license_files = {
-        "//:LICENSE": "ASL-GPL-3.0.txt",
+        "//:LICENSE": "ASL-AGPL-3.0.txt",
         "@gfxstream//:LICENSE": "gfxstream-LICENSE.txt",
         "@libdrm//:LICENSE": "libdrm-LICENSE.txt",
         "@mesa//:docs/license.rst": "mesa-LICENSE.txt",
