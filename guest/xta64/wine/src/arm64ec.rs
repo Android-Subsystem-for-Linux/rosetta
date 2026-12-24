@@ -10,13 +10,14 @@ use core::{
 use xta64_wine::{
     abi::{
         Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64_CONTROL, CONTEXT_AMD64_INTEGER,
-        CURRENT_PROCESS, CURRENT_THREAD, ChpeV2CpuAreaInfo, ContextAmd64, ExceptionRecord,
-        KiExceptionFrame, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_MASK,
-        PAGE_EXECUTE_READ, PAGE_READWRITE, PEB_EC_CODE_BITMAP_OFFSET, STATUS_ACCESS_VIOLATION,
-        STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT, STATUS_EMULATION_SYSCALL,
-        STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_NO_MEMORY,
-        STATUS_STACK_BUFFER_OVERRUN, STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation,
-        TEB_CHPE_V2_OFFSET, TEB_PEB_OFFSET, context_amd64_to_state, export_amd64_xstate,
+        ChpeV2CpuAreaInfo, ContextAmd64, ExceptionRecord, KiExceptionFrame, PAGE_EXECUTE_MASK,
+        PEB_EC_CODE_BITMAP_OFFSET, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT,
+        STATUS_EMULATION_SYSCALL, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
+        STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_CHPE_V2_OFFSET,
+        TEB_PEB_OFFSET,
+    },
+    convert::{
+        context_amd64_to_state, export_amd64_xstate, interrupt_vector_to_ntstatus,
         is_processor_feature_present, linux_fpe_to_ntstatus, state_to_arm64_context,
         state_to_context_amd64, update_processor_information,
     },
@@ -85,40 +86,6 @@ unsafe fn reenter_packed(state: *mut Arm64EcThreadState, emu_stack: u64) -> ! {
     }
 }
 
-/// 分配 1 页非 EC 区域的 x64 `RET` (`0xC3`) 桩，供非对齐 Win64 栈调用 EntryThunk 返回时使用。
-unsafe fn alloc_x64_ret_stub() -> Result<u64, i32> {
-    let mut base: *mut c_void = ptr::null_mut();
-    let mut size: u64 = 4096;
-    // SAFETY: 调用 ntdll 虚拟内存 API 分配一页并切为只读可执行。
-    unsafe {
-        let st = ffi::NtAllocateVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut base,
-            0,
-            &mut size,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        );
-        if st < 0 {
-            return Err(st);
-        }
-        base.cast::<u8>().write(0xC3); // x64 near RET
-        let mut old_prot = 0u32;
-        let st = ffi::NtProtectVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut base,
-            &mut size,
-            PAGE_EXECUTE_READ,
-            &mut old_prot,
-        );
-        if st < 0 {
-            return Err(st);
-        }
-        xta64::flush_icache_range(base, 16);
-        Ok(base as u64)
-    }
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn arm64ec_yield_via_ntcontinue(saved_sp: u64) -> ! {
     let resume_pc: u64;
@@ -166,8 +133,7 @@ extern "C" fn arm64ec_handle_cold_exit(
             || (exit_raw == ExecutionExit::Interrupt as u64 && (detail & 0xff) == 0x2e)
         {
             if exit_raw == ExecutionExit::Interrupt as u64 {
-                let len = (detail >> 8) & 0xff;
-                (*state).registers.pc = (*state).registers.pc.wrapping_add(len);
+                (*state).registers.pc = (*state).registers.pc.wrapping_add((detail >> 8) & 0xff);
             }
             dispatch_emulation_syscall(&*state, chpe);
         }
@@ -182,12 +148,9 @@ extern "C" fn arm64ec_handle_cold_exit(
             x if x == ExecutionExit::DivideError as u64 => STATUS_INTEGER_DIVIDE_BY_ZERO,
             x if x == ExecutionExit::FloatingPoint as u64 => linux_fpe_to_ntstatus(detail),
             x if x == ExecutionExit::GeneralProtection as u64 => STATUS_ACCESS_VIOLATION,
-            x if x == ExecutionExit::Interrupt as u64 => match detail & 0xff {
-                0x29 => STATUS_STACK_BUFFER_OVERRUN,
-                0x2c => STATUS_ASSERTION_FAILURE,
-                0x2d => STATUS_BREAKPOINT,
-                _ => STATUS_ACCESS_VIOLATION,
-            },
+            x if x == ExecutionExit::Interrupt as u64 => {
+                interrupt_vector_to_ntstatus((detail & 0xff) as u8)
+            }
             _ => STATUS_ILLEGAL_INSTRUCTION,
         };
         rec.exception_address = pc as usize as *mut c_void;
@@ -236,14 +199,13 @@ pub extern "system" fn ProcessInit() -> i32 {
     if IMAGE_BASE.load(Ordering::Acquire) != 0 {
         return STATUS_SUCCESS;
     }
-    // SAFETY: 读取当前进程 PEB->EcCodeBitMap，打开 `/dev/xta64` 并分配 1 页 x64 RET 桩。
+    // SAFETY: 读取 PEB->EcCodeBitMap，打开 `/dev/xta64` 并分配 1 页非 EC 区域 x64 `RET` 桩。
     unsafe {
-        let bitmap = current_ec_bitmap();
-        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, bitmap) else {
+        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, current_ec_bitmap()) else {
             return STATUS_UNSUCCESSFUL;
         };
-        let stub = match alloc_x64_ret_stub() {
-            Ok(addr) => addr,
+        let stub = match xta64::alloc_rx_stub_page(0, &[(0, &[0xC3])]) {
+            Ok(page) => page as u64,
             Err(status) => {
                 xta64::unmap_image(base);
                 return status;
@@ -280,21 +242,12 @@ pub extern "system" fn ThreadInit() -> i32 {
         if !(*chpe).emulator_data[0].is_null() {
             return STATUS_SUCCESS;
         }
-        let mut base: *mut c_void = ptr::null_mut();
-        let mut size: u64 = 4096;
-        let st = ffi::NtAllocateVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut base,
-            0,
-            &mut size,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        );
-        if st < 0 || base.is_null() {
-            return if st < 0 { st } else { STATUS_NO_MEMORY };
-        }
-        let state = base.cast::<Arm64EcThreadState>();
-        (*state).init(xta64::current_teb() as u64, (*chpe).suspend_doorbell as u64);
+        let base = match xta64::alloc_rw_page(0) {
+            Ok(page) => page,
+            Err(status) => return status,
+        };
+        (*base.cast::<Arm64EcThreadState>())
+            .init(xta64::current_teb() as u64, (*chpe).suspend_doorbell as u64);
         (*chpe).emulator_data[0] = base;
     }
     STATUS_SUCCESS
@@ -302,27 +255,17 @@ pub extern "system" fn ThreadInit() -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn ThreadTerm(handle: *mut c_void, _exit_code: i32) {
-    if !handle.is_null() && handle as isize != CURRENT_THREAD {
+    if !xta64::is_current_thread(handle) {
         return;
     }
     // SAFETY: 仅在终止当前线程时释放自身 `emulator_data[0]` 关联页。
     unsafe {
         let chpe = current_chpe();
-        if chpe.is_null() {
-            return;
+        if !chpe.is_null() {
+            let base = (*chpe).emulator_data[0];
+            (*chpe).emulator_data[0] = ptr::null_mut();
+            xta64::free_page(base);
         }
-        let mut base = (*chpe).emulator_data[0];
-        if base.is_null() {
-            return;
-        }
-        (*chpe).emulator_data[0] = ptr::null_mut();
-        let mut size: u64 = 0;
-        let _ = ffi::NtFreeVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut base,
-            &mut size,
-            MEM_RELEASE,
-        );
     }
 }
 

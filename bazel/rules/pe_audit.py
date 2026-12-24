@@ -45,7 +45,7 @@ def parse_def_exports(def_path: str) -> tuple[set[str], set[str]]:
     return all_exports, data_exports
 
 
-def _rva_to_offset(pe: bytes, sections: Sequence[tuple[int, int, int, int]], rva: int) -> int:
+def _rva_to_offset(sections: Sequence[tuple[int, int, int, int]], rva: int) -> int:
     for vaddr, vsize, raw_size, raw_ptr in sections:
         span = max(vsize, raw_size)
         if vaddr <= rva < vaddr + span:
@@ -118,7 +118,7 @@ def _audit_pe_binary(
             f"{dll_path}: missing or undersized LoadConfigTable "
             f"(rva=0x{load_cfg_rva:x}, size=0x{load_cfg_dir_size:x}, want >= 0x148)"
         )
-    lc_off = _rva_to_offset(pe, sections, load_cfg_rva)
+    lc_off = _rva_to_offset(sections, load_cfg_rva)
     lc_size: int = struct.unpack_from("<I", pe, lc_off)[0]
     if lc_size < 0x148:
         raise RuntimeError(f"{dll_path}: LoadConfig.Size=0x{lc_size:x} < 0x148")
@@ -127,7 +127,7 @@ def _audit_pe_binary(
     chpe_va: int = struct.unpack_from("<Q", pe, lc_off + 0xC8)[0]
     if chpe_va <= image_base:
         raise RuntimeError(f"{dll_path}: invalid CHPEMetadataPointer=0x{chpe_va:x}")
-    chpe_off = _rva_to_offset(pe, sections, chpe_va - image_base)
+    chpe_off = _rva_to_offset(sections, chpe_va - image_base)
     chpe_version, _, _, _, redir_rva = struct.unpack_from("<IIIII", pe, chpe_off)
     redir_count: int = struct.unpack_from("<I", pe, chpe_off + 0x34)[0]
     if chpe_version != 2:

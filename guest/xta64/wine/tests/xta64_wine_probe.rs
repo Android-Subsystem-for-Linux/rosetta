@@ -186,13 +186,7 @@ fn main() {
         let teb_addr = fake_teb.as_ptr() as u64;
         let doorbell = AtomicU32::new(0);
 
-        let mut ec_state = Arm64EcThreadState {
-            view: Default::default(),
-            _pad: 0,
-            registers: Default::default(),
-            segments: Default::default(),
-            floating_point: Default::default(),
-        };
+        let mut ec_state = Arm64EcThreadState::default();
         ec_state.init(teb_addr, ptr::addr_of!(doorbell) as u64);
 
         // x64 测试载荷：add rax, rcx; add rax, gs:[0x30]; stc; jmp r11
@@ -303,14 +297,7 @@ fn main() {
         ptr::copy_nonoverlapping(x86_code.as_ptr(), x86_page, x86_code.len());
         xta64::flush_icache_range(x86_page.cast(), 64);
 
-        let mut w_state = Wow64ThreadState {
-            view: Default::default(),
-            in_simulation: Default::default(),
-            _pad: [0; 23],
-            registers: Default::default(),
-            segments: Default::default(),
-            floating_point: Default::default(),
-        };
+        let mut w_state = Wow64ThreadState::default();
         w_state.init(EXECUTION_VIEW_MODE_X86 | EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL);
         w_state.segments.fs = teb32_page as u64;
         w_state.registers.pc = x86_page as u64;

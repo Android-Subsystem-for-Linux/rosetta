@@ -179,3 +179,97 @@ pub fn flush_icache_range(_addr: *const c_void, _size: usize) {}
 pub fn notify_code_range(addr: *const c_void, size: usize) {
     flush_icache_range(addr, size);
 }
+
+#[inline]
+pub fn is_current_thread(handle: *mut c_void) -> bool {
+    handle.is_null() || handle as isize == crate::abi::CURRENT_THREAD
+}
+
+/// 分配 1 页读写内存（`zero_bits` 控制 32 位地址上界，失败返回 NTSTATUS）。
+///
+/// # Safety
+///
+/// 仅在 Windows/Wine 进程 `ntdll.dll` 已就绪后调用。
+#[cfg(target_os = "windows")]
+pub unsafe fn alloc_rw_page(zero_bits: u64) -> Result<*mut c_void, i32> {
+    use crate::abi::{CURRENT_PROCESS, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_NO_MEMORY};
+    let mut base: *mut c_void = core::ptr::null_mut();
+    let mut size: u64 = 4096;
+    // SAFETY: 参数为有效栈槽；`NtAllocateVirtualMemory` 由 `ntdll.dll` 导入。
+    let st = unsafe {
+        crate::ffi::NtAllocateVirtualMemory(
+            CURRENT_PROCESS as *mut c_void,
+            &mut base,
+            zero_bits,
+            &mut size,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if st < 0 || base.is_null() {
+        Err(if st < 0 { st } else { STATUS_NO_MEMORY })
+    } else {
+        Ok(base)
+    }
+}
+
+/// 释放由 `alloc_rw_page` 分配的整页内存。
+///
+/// # Safety
+///
+/// `base` 必须来自 `alloc_rw_page` 且不再被任何线程访问。
+#[cfg(target_os = "windows")]
+pub unsafe fn free_page(mut base: *mut c_void) {
+    use crate::abi::{CURRENT_PROCESS, MEM_RELEASE};
+    if !base.is_null() {
+        let mut size: u64 = 0;
+        // SAFETY: 按 `MEM_RELEASE` 约定 `size = 0` 释放整段保留区。
+        unsafe {
+            let _ = crate::ffi::NtFreeVirtualMemory(
+                CURRENT_PROCESS as *mut c_void,
+                &mut base,
+                &mut size,
+                MEM_RELEASE,
+            );
+        }
+    }
+}
+
+/// 分配 1 页桩代码、按 `(offset, bytes)` 写入后切换为 `PAGE_EXECUTE_READ` 并刷新指令缓存。
+///
+/// # Safety
+///
+/// 调用方保证全部 `(offset, bytes)` 不越出 4 KiB 页范围，且运行在 Windows/Wine 进程内。
+#[cfg(target_os = "windows")]
+pub unsafe fn alloc_rx_stub_page(
+    zero_bits: u64,
+    writes: &[(usize, &[u8])],
+) -> Result<*mut c_void, i32> {
+    use crate::abi::{CURRENT_PROCESS, PAGE_EXECUTE_READ};
+    // SAFETY: 写入位于刚分配的 4 KiB 读写页内；任一阶段失败自动释放防泄漏。
+    unsafe {
+        let mut base = alloc_rw_page(zero_bits)?;
+        for &(offset, bytes) in writes {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                base.cast::<u8>().add(offset),
+                bytes.len(),
+            );
+        }
+        let mut size: u64 = 4096;
+        let mut old_prot = 0u32;
+        let st = crate::ffi::NtProtectVirtualMemory(
+            CURRENT_PROCESS as *mut c_void,
+            &mut base,
+            &mut size,
+            PAGE_EXECUTE_READ,
+            &mut old_prot,
+        );
+        if st < 0 {
+            free_page(base);
+            return Err(st);
+        }
+        flush_icache_range(base, 64);
+        Ok(base)
+    }
+}

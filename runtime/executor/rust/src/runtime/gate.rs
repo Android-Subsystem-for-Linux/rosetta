@@ -250,7 +250,7 @@ impl Gate {
         }
     }
 
-    /// 将当前 `Frame.execution`（288 B）写入 A64 栈 `sp_rec`，供直通 syscall 阻塞迁移、
+    /// 将当前 `Frame.execution`（304 B）写入 A64 栈 `sp_rec`，供直通 syscall 阻塞迁移、
     /// 异步信号返回或 Checkpoint 恢复后无损重建。
     ///
     /// # Safety

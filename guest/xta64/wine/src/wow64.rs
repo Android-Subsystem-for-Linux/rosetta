@@ -13,17 +13,17 @@ use core::{
 };
 use xta64_wine::{
     abi::{
-        Arm64NtContext, CURRENT_PROCESS, CURRENT_THREAD, ExceptionPointers, ExceptionRecord,
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_MASK, PAGE_EXECUTE_READ, PAGE_READWRITE,
-        STATUS_ACCESS_VIOLATION, STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT,
-        STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_NO_MEMORY,
-        STATUS_STACK_BUFFER_OVERRUN, STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation,
-        TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET, THREAD_WOW64_CONTEXT,
+        Arm64NtContext, ExceptionPointers, ExceptionRecord, PAGE_EXECUTE_MASK,
+        STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION,
+        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_NO_MEMORY, STATUS_SUCCESS, STATUS_UNSUCCESSFUL,
+        SystemCpuInformation, TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET, THREAD_WOW64_CONTEXT,
         WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED, WOW64_TLS_EMU,
         WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
-        copy_wow64_context_masked, is_processor_feature_present, linux_fpe_to_ntstatus,
-        state_to_wow64_context, update_processor_information, wow64_context_to_state,
-        wow64_fpu_to_state,
+    },
+    convert::{
+        copy_wow64_context_masked, interrupt_vector_to_ntstatus, is_processor_feature_present,
+        linux_fpe_to_ntstatus, state_to_wow64_context, update_processor_information,
+        wow64_context_to_state, wow64_fpu_to_state,
     },
     ffi, xta64,
 };
@@ -99,14 +99,11 @@ unsafe fn handle_bop_or_unix_call(
             let code = pop_u32(state);
             let args = pop_u32(state);
             (*ctx).esp = state.registers.gpr[4] as u32;
-            let dispatcher_slot =
-                ptr::read_volatile(ptr::addr_of!(ffi::__imp___wine_unix_call_dispatcher));
-            let dispatcher = if dispatcher_slot.is_null() {
-                None
-            } else {
-                ptr::read_volatile(dispatcher_slot)
-            };
-            match dispatcher {
+            let slot = ptr::read_volatile(ptr::addr_of!(ffi::__imp___wine_unix_call_dispatcher));
+            match (!slot.is_null())
+                .then(|| ptr::read_volatile(slot))
+                .flatten()
+            {
                 Some(f) => f(
                     handle_lo | (handle_hi << 32),
                     code,
@@ -172,42 +169,22 @@ pub extern "system" fn BTCpuProcessInit() -> i32 {
     if IMAGE_BASE.load(Ordering::Acquire) != 0 {
         return STATUS_SUCCESS;
     }
+    const INT2E_RET: [u8; 3] = [0xCD, 0x2E, 0xC3];
     // SAFETY: 在 <4 GiB 分配 1 页写入 `bopcode`/`unxcode`（`CD 2E C3`），并映射 `/dev/xta64` x86 映像。
     unsafe {
-        let mut page: *mut c_void = ptr::null_mut();
-        let mut size: u64 = 4096;
-        let st = ffi::NtAllocateVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut page,
+        let page = match xta64::alloc_rx_stub_page(
             0x7fff_ffff,
-            &mut size,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        );
-        if st < 0 || page.is_null() || (page as usize) >= (1usize << 32) {
-            return if st < 0 { st } else { STATUS_NO_MEMORY };
-        }
-        let stub: [u8; 3] = [0xCD, 0x2E, 0xC3]; // int 0x2e; ret
-        ptr::copy_nonoverlapping(stub.as_ptr(), page.cast::<u8>().add(BOP_OFFSET), stub.len());
-        ptr::copy_nonoverlapping(
-            stub.as_ptr(),
-            page.cast::<u8>().add(UNIX_OFFSET),
-            stub.len(),
-        );
-        let mut old_prot = 0u32;
-        let st = ffi::NtProtectVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut page,
-            &mut size,
-            PAGE_EXECUTE_READ,
-            &mut old_prot,
-        );
-        if st < 0 {
-            return st;
-        }
-        xta64::flush_icache_range(page, 64);
-
+            &[(BOP_OFFSET, &INT2E_RET), (UNIX_OFFSET, &INT2E_RET)],
+        ) {
+            Ok(p) if (p as usize) < (1usize << 32) => p,
+            Ok(p) => {
+                xta64::free_page(p);
+                return STATUS_NO_MEMORY;
+            }
+            Err(status) => return status,
+        };
         let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X86, 0) else {
+            xta64::free_page(page);
             return STATUS_UNSUCCESSFUL;
         };
         BOP_PAGE.store(page as usize, Ordering::Release);
@@ -235,21 +212,11 @@ pub extern "system" fn BTCpuThreadInit() -> i32 {
         if !tls_slot_ptr(WOW64_TLS_EMU).read().is_null() {
             return STATUS_SUCCESS;
         }
-        let mut base: *mut c_void = ptr::null_mut();
-        let mut size: u64 = 4096;
-        let st = ffi::NtAllocateVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut base,
-            0,
-            &mut size,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        );
-        if st < 0 || base.is_null() {
-            return if st < 0 { st } else { STATUS_NO_MEMORY };
-        }
-        let state = base.cast::<Wow64ThreadState>();
-        (*state).init(WOW64_VIEW_FLAGS);
+        let base = match xta64::alloc_rw_page(0) {
+            Ok(page) => page,
+            Err(status) => return status,
+        };
+        (*base.cast::<Wow64ThreadState>()).init(WOW64_VIEW_FLAGS);
         tls_slot_ptr(WOW64_TLS_EMU).write(base);
     }
     STATUS_SUCCESS
@@ -257,24 +224,15 @@ pub extern "system" fn BTCpuThreadInit() -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuThreadTerm(handle: *mut c_void, _exit_code: i32) {
-    if !handle.is_null() && handle as isize != CURRENT_THREAD {
+    if !xta64::is_current_thread(handle) {
         return;
     }
     // SAFETY: 仅在终止当前线程时释放自身 `WOW64_TLS_EMU` 关联页。
     unsafe {
         let slot = tls_slot_ptr(WOW64_TLS_EMU);
-        let mut base = slot.read();
-        if base.is_null() {
-            return;
-        }
+        let base = slot.read();
         slot.write(ptr::null_mut());
-        let mut size: u64 = 0;
-        let _ = ffi::NtFreeVirtualMemory(
-            CURRENT_PROCESS as *mut c_void,
-            &mut base,
-            &mut size,
-            MEM_RELEASE,
-        );
+        xta64::free_page(base);
     }
 }
 
@@ -307,6 +265,7 @@ pub extern "system" fn BTCpuSimulate() {
             let event = enter(&state.view);
             state.in_simulation.store(0, Ordering::Release);
 
+            let pc = state.registers.pc as u32;
             match event.exit {
                 ExecutionExit::Retry | ExecutionExit::Returned | ExecutionExit::NativeTarget => {}
                 ExecutionExit::SegmentLoad => {
@@ -323,50 +282,23 @@ pub extern "system" fn BTCpuSimulate() {
                     } else if vector == 0x2e && state.registers.pc == unxcode {
                         handle_bop_or_unix_call(state, cpu, true);
                     } else {
-                        let code = match vector {
-                            0x29 => STATUS_STACK_BUFFER_OVERRUN,
-                            0x2c => STATUS_ASSERTION_FAILURE,
-                            0x2d => STATUS_BREAKPOINT,
-                            _ => STATUS_ACCESS_VIOLATION,
-                        };
-                        raise_wow64_exception(state, cpu, code, state.registers.pc as u32);
+                        raise_wow64_exception(state, cpu, interrupt_vector_to_ntstatus(vector), pc);
                     }
                 }
                 ExecutionExit::Breakpoint => {
-                    let pc = (state.registers.pc as u32).wrapping_sub(1);
-                    raise_wow64_exception(state, cpu, STATUS_BREAKPOINT, pc);
+                    raise_wow64_exception(state, cpu, STATUS_BREAKPOINT, pc.wrapping_sub(1));
                 }
                 ExecutionExit::DivideError => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        STATUS_INTEGER_DIVIDE_BY_ZERO,
-                        state.registers.pc as u32,
-                    );
+                    raise_wow64_exception(state, cpu, STATUS_INTEGER_DIVIDE_BY_ZERO, pc);
                 }
                 ExecutionExit::FloatingPoint => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        linux_fpe_to_ntstatus(event.detail),
-                        state.registers.pc as u32,
-                    );
+                    raise_wow64_exception(state, cpu, linux_fpe_to_ntstatus(event.detail), pc);
                 }
                 ExecutionExit::GeneralProtection => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        STATUS_ACCESS_VIOLATION,
-                        state.registers.pc as u32,
-                    );
+                    raise_wow64_exception(state, cpu, STATUS_ACCESS_VIOLATION, pc);
                 }
                 ExecutionExit::Unsupported | ExecutionExit::Syscall => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        STATUS_ILLEGAL_INSTRUCTION,
-                        state.registers.pc as u32,
-                    );
+                    raise_wow64_exception(state, cpu, STATUS_ILLEGAL_INSTRUCTION, pc);
                 }
             }
         }
@@ -395,7 +327,7 @@ pub extern "system" fn BTCpuGetContext(
     }
     // SAFETY: 当前线程直接读 `WOW64_TLS_CPURESERVED` 避免递归；跨线程委托 `NtQueryInformationThread`。
     unsafe {
-        if thread.is_null() || thread as isize == CURRENT_THREAD {
+        if xta64::is_current_thread(thread) {
             let mut cur: *mut c_void = ptr::null_mut();
             let st = ffi::RtlWow64GetCurrentCpuArea(ptr::null_mut(), &mut cur, ptr::null_mut());
             if st < 0 || cur.is_null() {
@@ -428,7 +360,7 @@ pub extern "system" fn BTCpuSetContext(
     }
     // SAFETY: 当前线程直接写 `WOW64_TLS_CPURESERVED` 并置 `RESET_STATE`；跨线程委托 `NtSetInformationThread`。
     unsafe {
-        if thread.is_null() || thread as isize == CURRENT_THREAD {
+        if xta64::is_current_thread(thread) {
             let cpu = current_cpu_reserved();
             if cpu.is_null() {
                 return STATUS_UNSUCCESSFUL;

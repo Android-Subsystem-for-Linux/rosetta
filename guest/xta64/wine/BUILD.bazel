@@ -62,6 +62,7 @@ rust_library(
     name = "xta64_wine",
     srcs = [
         "src/abi.rs",
+        "src/convert.rs",
         "src/lib.rs",
         "src/xta64.rs",
     ],

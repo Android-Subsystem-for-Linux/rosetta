@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod abi;
+pub mod convert;
 pub mod xta64;
 
 pub mod ffi {
@@ -25,7 +26,7 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::abi::*;
+    use super::{abi::*, convert::*};
     use core::mem::size_of;
 
     #[test]
@@ -55,13 +56,7 @@ mod tests {
 
     #[test]
     fn context_amd64_and_arm64_mapping_round_trip() {
-        let mut state = Arm64EcThreadState {
-            view: Default::default(),
-            _pad: 0,
-            registers: Default::default(),
-            segments: Default::default(),
-            floating_point: Default::default(),
-        };
+        let mut state = Arm64EcThreadState::default();
         state.init(0x7000_1000, 0x7000_2000);
         for i in 0..16 {
             state.registers.gpr[i] = 0x1000 + i as u64;
@@ -85,13 +80,7 @@ mod tests {
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
 
-        let mut restored = Arm64EcThreadState {
-            view: Default::default(),
-            _pad: 0,
-            registers: Default::default(),
-            segments: Default::default(),
-            floating_point: Default::default(),
-        };
+        let mut restored = Arm64EcThreadState::default();
         restored.init(0x7000_1000, 0);
         context_amd64_to_state(&ctx, &mut restored);
         assert_eq!(restored.registers.gpr, state.registers.gpr);
@@ -152,14 +141,7 @@ mod tests {
 
     #[test]
     fn wow64_context_round_trip_and_masked_copy() {
-        let mut state = Wow64ThreadState {
-            view: Default::default(),
-            in_simulation: Default::default(),
-            _pad: [0; 23],
-            registers: Default::default(),
-            segments: Default::default(),
-            floating_point: Default::default(),
-        };
+        let mut state = Wow64ThreadState::default();
         state.init(0);
         state.registers.gpr[0] = 0x1111_2222;
         state.registers.gpr[4] = 0x0019_ff00;
@@ -185,14 +167,7 @@ mod tests {
         assert_eq!(dst.eax, 0x1111_2222);
         assert_eq!(dst.eip, 0);
 
-        let mut back = Wow64ThreadState {
-            view: Default::default(),
-            in_simulation: Default::default(),
-            _pad: [0; 23],
-            registers: Default::default(),
-            segments: Default::default(),
-            floating_point: Default::default(),
-        };
+        let mut back = Wow64ThreadState::default();
         back.init(0);
         wow64_context_to_state(&ctx, &mut back);
         assert_eq!(back.registers.gpr[0], 0x1111_2222);
