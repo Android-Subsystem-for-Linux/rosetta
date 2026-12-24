@@ -176,11 +176,11 @@ impl Compiler {
         Ok(())
     }
 
-    /// 跨 ISA 原生互调统一经 `Frame.interwork` 首部 8 槽 4 字节分支表进入 `interwork.S`：
+    /// 跨 ISA 原生互调统一经 `Frame.interwork` 首部 10 槽 4 字节分支表进入 `interwork.S`：
     /// - 单字节 INT3 查直接调用缓存（已折叠条目直接进 `INTERWORK_BRIDGE_DIRECT`）；
     /// - 带前缀 INT3（`length > 1`）直接进 `INTERWORK_LEAVE_BREAKPOINT`；
-    /// - x64 SYSCALL 进 `INTERWORK_SYSCALL`（白名单命中走 `shim_leave` 直交 Sentry，否则纯汇编退回 A64）；
-    /// - 映像 `Enter`/`Return`/`Call`/`CallbackReturn` 写入 `Frame.pc` 后进入对应槽。
+    /// - x64 SYSCALL 进 `INTERWORK_SYSCALL`（非 packed 且命中白名单直交 Sentry，否则纯汇编退回 A64）；
+    /// - 映像 `Enter`/`Return`/`Call`/`CallbackReturn`/`EnterPacked` 与 `NativeCheck` 对应各槽。
     ///
     /// 转移前被打断时按 `instruction_pc` 重做本指令。
     fn interwork_exit(

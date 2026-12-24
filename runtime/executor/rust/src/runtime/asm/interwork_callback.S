@@ -275,6 +275,8 @@ ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_interwork_callback_return_slow
 ldr x26, [x28, #{call}]
 cbz x26, shim_interwork_callback_return_slow
+ldr x16, [x28, #{call_packed}]
+cbnz x16, shim_interwork_callback_return_slow
 ldr x16, [x28, #{x87_status}]
 ubfx x17, x16, #32, #16
 mov w25, #0xffff

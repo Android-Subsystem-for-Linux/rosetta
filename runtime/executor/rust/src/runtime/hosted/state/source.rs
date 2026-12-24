@@ -421,7 +421,20 @@ impl State {
         pc: u64,
         isa: Isa,
     ) -> io::Result<Option<Option<Arc<Executable>>>> {
-        let longest = if isa == Isa::A64 { 4 } else { 15 };
+        let mut longest = if isa == Isa::A64 { 4 } else { 15 };
+        if isa != Isa::A64 {
+            let page_size = AddressSpace::PAGE_SIZE;
+            let in_page = (page_size - (pc & (page_size - 1))) as usize;
+            if longest > in_page {
+                let next_page = (pc & !(page_size - 1)).wrapping_add(page_size);
+                if next_page == 0
+                    || space.is_execution_mapping(next_page)?
+                    || (isa == Isa::X64 && space.is_native_code(next_page)?)
+                {
+                    longest = in_page;
+                }
+            }
+        }
         let Ok(bytes) = space.read_code(pc, longest) else {
             return Ok(None);
         };

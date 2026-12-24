@@ -26,34 +26,32 @@ ldp x26, x29, [x16, #24]
 bic x16, x26, #{callback_view_flags_mask}
 cbnz x16, shim_interwork_enter_packed_slow
 shim_interwork_bounds x17, {registers_size}, x23, shim_interwork_enter_packed_slow
-shim_interwork_bounds x24, {segments_size}, x23, shim_interwork_enter_packed_slow
-shim_interwork_bounds x25, {floating_size}, x23, shim_interwork_enter_packed_slow
-// 协作打断门铃（Acquire）：非零时先写回实时寄存器至 view.registers 再返 Retry。
+// 协作打断门铃（Acquire）：非零时写回实时寄存器至已校验 view.registers（x17）再返 Retry。
 cbz x29, .Lpacked_doorbell_ok
 tst x29, #3
 b.ne shim_interwork_enter_packed_slow
 shim_interwork_bounds x29, 4, x23, shim_interwork_enter_packed_slow
 add x16, x27, x29
-ldar w17, [x16]
-cbnz w17, .Lpacked_doorbell_retry
+ldar w16, [x16]
+cbnz w16, .Lpacked_doorbell_retry
 .Lpacked_doorbell_ok:
+shim_interwork_bounds x24, {segments_size}, x23, shim_interwork_enter_packed_slow
+shim_interwork_bounds x25, {floating_size}, x23, shim_interwork_enter_packed_slow
+// 边界校验全部完成后不再需要 x23（window_size），改存已校验 view.registers，绝不重读客体内存。
+mov x23, x17
 add x16, x27, x24
 ldrb w17, [x16]
 ldrb w17, [x16, #{segments_size}-1]
 add x16, x27, x25
 ldrb w17, [x16]
 ldrb w17, [x16, #{floating_size}-1]
-add x16, x27, x22
-ldr x17, [x16, #0]
-add x16, x27, x17
+add x16, x27, x23
 ldrb w17, [x16, #400]
 ldrb w17, [x16, #{registers_size}-1]
 b shim_interwork_enter_packed_guarded_end
 .Lpacked_doorbell_retry:
-// 全局不变量：非 NativeTarget 返回前将实时寄存器落盘至 view.registers（写故障转 _slow 重试）。
-add x16, x27, x22
-ldr x16, [x16, #0]
-add x16, x27, x16
+// 全局不变量：非 NativeTarget 返回前将实时寄存器落盘至已校验 view.registers（写故障转 _slow）。
+add x16, x27, x17
 stp x0, x1, [x16, #0]
 stp x2, x3, [x16, #16]
 stp x4, x5, [x16, #32]
@@ -77,11 +75,11 @@ b .Lpacked_doorbell_return
 shim_interwork_enter_packed_guarded_end:
 // 提交点：保存 A64 调用方最小返回现场（sp/lr/flags/tls/fpcr/fpsr/x18/x27/x28）至 Frame.execution。
 add x16, x28, #{call}
-add x17, x27, x22
-ldr x17, [x17, #0]
-stp x17, x24, [x16, #0]
+stp x23, x24, [x16, #0]
 stp x25, x26, [x16, #16]
 str x29, [x16, #32]
+// 保留已校验 view.registers 到 x17，供下方 YMM 高半部载入（不重读客体内存）。
+mov x17, x23
 sub x23, sp, x27
 stp x30, x23, [x16, #{call_resume_pc}]
 ldr x23, [x28, #{flags}]

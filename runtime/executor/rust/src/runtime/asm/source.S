@@ -193,3 +193,20 @@ shim_source_unreadable:
     mov w0, #-1
     ret
 .size shim_source_unreadable, .-shim_source_unreadable
+
+// C ABI: x0 = actual 4-byte-aligned guest source, x1 = host *mut u32 destination.
+// Single-copy atomic Acquire load; return 0 on success or the fault address from siginfo.
+.p2align 4
+.global shim_source_load_u32_acquire
+.hidden shim_source_load_u32_acquire
+.type shim_source_load_u32_acquire, %function
+shim_source_load_u32_acquire:
+    hint #34
+.global shim_source_load_u32_acquire4
+.hidden shim_source_load_u32_acquire4
+shim_source_load_u32_acquire4:
+    ldar w3, [x0]
+    str w3, [x1]
+    mov w0, #0
+    ret
+.size shim_source_load_u32_acquire, .-shim_source_load_u32_acquire

@@ -281,6 +281,9 @@ shim_interwork_syscall:
 // x0 = RAX (x64_nr)，x23 = next_pc，x24 = encoded ExitKind::Syscall。
 ldr x16, [x28, #{call}]
 cbz x16, shim_interwork_leave_slow
+// packed 路径未保存 A64 callee_gpr/callee_d，不走直通系统调用，直接冷退交调用方。
+ldr x16, [x28, #{call_packed}]
+cbnz x16, shim_interwork_leave_syscall
 ldr x16, [x28, #{view_flags}]
 tbnz x16, #0, shim_interwork_leave_syscall
 ldr x16, [x28, #{syscall_map}]
@@ -336,14 +339,12 @@ stp q10, q11, [x26, #304]
 stp q12, q13, [x26, #336]
 stp q14, q15, [x26, #368]
 // YMM 高半部 256 B：view.flags 声明全零且未编译 256 位 VEX/XSAVE 时跳过写回。
-// 将 *x64_features 暂存在 x25[32..63]、x64_dirty 在 x25[0..31]，单次 LDAR 供 YMM 与 x87 共用。
+// 全程保持 x25 为物化后的 RFLAGS，不在 _guarded 外重读客体内存。
 ldr x16, [x28, #{view_flags}]
+tbz x16, #{view_zero_ymm_bit}, .Lleave_ymm_write
 ldr x17, [x28, #{x64_features}]
 ldar w17, [x17]
-ldr w25, [x28, #{x64_dirty}]
-orr x25, x25, x17, lsl #32
-tbz x16, #{view_zero_ymm_bit}, .Lleave_ymm_write
-tbz x25, #{feature_ymm_hi_bit}, .Lleave_ymm_done
+tbz w17, #{feature_ymm_bit}, .Lleave_ymm_done
 .Lleave_ymm_write:
 ldp q16, q17, [x28, #{q}+256]
 ldp q18, q19, [x28, #{q}+288]
@@ -361,7 +362,6 @@ stp q24, q25, [x26, #528]
 stp q26, q27, [x26, #560]
 stp q28, q29, [x26, #592]
 stp q30, q31, [x26, #624]
-orr x25, x25, #{dirty_ymm_mask}
 .Lleave_ymm_done:
 ldr x26, [x28, #{call}+{view_segments}]
 add x26, x27, x26
@@ -384,7 +384,9 @@ stp x16, x17, [x26, #16]
 // x87/MMX 128 B：view.flags 声明全零且未编译 x87/MMX 时跳过写回。
 ldr x16, [x28, #{view_flags}]
 tbz x16, #{view_zero_x87_bit}, .Lleave_x87_write
-tbz x25, #{feature_x87_hi_bit}, .Lleave_x87_done
+ldr x17, [x28, #{x64_features}]
+ldar w17, [x17]
+tbz w17, #{feature_x87_bit}, .Lleave_x87_done
 .Lleave_x87_write:
 add x29, x28, #{x87}
 ldp q16, q17, [x29, #0]
@@ -395,15 +397,28 @@ stp q16, q17, [x26, #32]
 stp q18, q19, [x26, #64]
 stp q20, q21, [x26, #96]
 stp q22, q23, [x26, #128]
-orr x25, x25, #{dirty_x87_mask}
 .Lleave_x87_done:
 .global shim_interwork_leave_guarded_end
 .hidden shim_interwork_leave_guarded_end
 shim_interwork_leave_guarded_end:
-str w25, [x28, #{x64_dirty}]
-// packed 冷退（Syscall/Breakpoint）：公开状态已全量落盘，按 packed 约定经共享尾返回。
-ldr x14, [x28, #{call_packed}]
-cbnz x14, .Linterwork_leave_packed_commit
+ldr x16, [x28, #{view_flags}]
+ldr x17, [x28, #{x64_features}]
+ldar w17, [x17]
+ldr w26, [x28, #{x64_dirty}]
+tbz x16, #{view_zero_ymm_bit}, 1f
+tbz w17, #{feature_ymm_bit}, 2f
+1:
+orr w26, w26, #{dirty_ymm_mask}
+2:
+tbz x16, #{view_zero_x87_bit}, 3f
+tbz w17, #{feature_x87_bit}, 4f
+3:
+orr w26, w26, #{dirty_x87_mask}
+4:
+str w26, [x28, #{x64_dirty}]
+// packed 冷退（Syscall/Breakpoint）：用空闲 x16 查 call_packed（绝不覆盖活寄存器 x14）。
+ldr x16, [x28, #{call_packed}]
+cbnz x16, .Linterwork_leave_packed_commit
 // 提交 A64：按 AAPCS64 返回 (x0=ExecutionExit, x1=detail)，清 Frame.execution.state.registers。
 mov x0, x30
 cmp x30, #{exit_native_target}
@@ -468,13 +483,13 @@ str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
 .Linterwork_leave_packed_commit:
-ldr x16, [x28, #{call}]
-add x16, x27, x16
-ldr x21, [x16, #128]
+mov x21, x25
+cmp x30, #{exit_syscall}
+csel x1, x23, x1, eq
+csel x11, x21, x11, eq
 mov x19, x30
-cmp x30, #{exit_native_target}
-csel x20, x23, xzr, eq
-mov x22, x14
+mov x20, #0
+mov x22, x16
 b .Lleave_packed_restore
 .global shim_interwork_leave_slow
 .hidden shim_interwork_leave_slow

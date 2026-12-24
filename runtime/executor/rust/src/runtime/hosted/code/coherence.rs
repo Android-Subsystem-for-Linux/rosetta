@@ -34,8 +34,9 @@ impl Code {
         }
         if let Some(bridge_pc) = code.bridge_pc()
             && bridge_pc != code.entry()
-            // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
-            && !unsafe { space.matches_code(bridge_pc, &[0xcc]) }
+            && ((code.isa() == Isa::X64 && space.is_native_code(bridge_pc).unwrap_or(true))
+                // SAFETY: 沿用 `runnable` 前提：已放行同步信号并持有执行或编辑许可。
+                || !unsafe { space.matches_code(bridge_pc, &[0xcc]) })
         {
             return false;
         }

@@ -94,6 +94,7 @@ impl State {
         };
         if frame.isa() != crate::source::Isa::X64
             || frame.execution.state.registers == 0
+            || frame.execution.packed != 0
             || frame.execution.state.flags & EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL != 0
         {
             return None;
@@ -107,7 +108,7 @@ impl State {
         )
     }
 
-    /// 高频 x64 SYSCALL 直通前的 L1 预写：把当前 x64 状态落盘到公开视图，并将 288 B
+    /// 高频 x64 SYSCALL 直通前的 L1 预写：把当前 x64 状态落盘到公开视图，并将 304 B
     /// `ExecutionCall` 写入 A64 栈 `sp_rec`。监视页写故障原地解除并重试；真实缺页或栈界
     /// 异常返回 `Ok(None)`，由调用方无副作用回退到常规 `ExecutionExit::Syscall`。
     pub(super) fn prepare_x64_direct_syscall(

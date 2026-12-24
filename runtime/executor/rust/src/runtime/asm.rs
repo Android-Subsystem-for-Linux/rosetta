@@ -102,8 +102,6 @@ view_mode_x86_bit = const asl_abi_shim::EXECUTION_VIEW_MODE_X86.trailing_zeros()
 isa_x64_bit = const asl_abi_shim::EXECUTION_ISA_X64.trailing_zeros(),
 feature_ymm_bit = const Frame::X64_FEATURE_YMM.trailing_zeros(),
 feature_x87_bit = const Frame::X64_FEATURE_X87.trailing_zeros(),
-feature_ymm_hi_bit = const (32 + Frame::X64_FEATURE_YMM.trailing_zeros()),
-feature_x87_hi_bit = const (32 + Frame::X64_FEATURE_X87.trailing_zeros()),
 dirty_ymm_bit = const Frame::X64_DIRTY_YMM.trailing_zeros(),
 dirty_x87_bit = const Frame::X64_DIRTY_X87.trailing_zeros(),
 dirty_ymm_mask = const Frame::X64_DIRTY_YMM,
@@ -197,6 +195,7 @@ unsafe extern "C" {
     pub(super) fn shim_source_probe(source: *const u8) -> i32;
     fn shim_source_copy(destination: *mut u8, source: *const u8, length: usize) -> u64;
     fn shim_guest_write(destination: *mut u8, source: *const u8, length: usize) -> u64;
+    fn shim_source_load_u32_acquire(source: *const u32, destination: *mut u32) -> u64;
     fn shim_source_load16();
     fn shim_source_load8();
     fn shim_source_load4();
@@ -205,6 +204,7 @@ unsafe extern "C" {
     fn shim_source_copy1();
     fn shim_guest_write16();
     fn shim_guest_write1();
+    fn shim_source_load_u32_acquire4();
     fn shim_copy_fault();
     fn shim_source_probe4();
     fn shim_source_unreadable();
@@ -257,6 +257,16 @@ pub(super) unsafe fn guest_write(destination: u64, source: &[u8]) -> Result<(), 
     // SAFETY: The caller holds the guest window and synchronous fault handler.
     let fault = unsafe { shim_guest_write(destination as *mut u8, source.as_ptr(), source.len()) };
     if fault == 0 { Ok(()) } else { Err(fault) }
+}
+
+/// Same signal and lifetime contract as source_matches; reads one 4-byte-aligned
+/// u32 with single-copy atomic Acquire semantics.
+#[inline]
+pub(super) unsafe fn source_load_u32_acquire(source: u64) -> Result<u32, u64> {
+    let mut value = 0u32;
+    // SAFETY: Caller guarantees 4-byte alignment, live guest window, and synchronous fault handler.
+    let fault = unsafe { shim_source_load_u32_acquire(source as *const u32, &mut value) };
+    if fault == 0 { Ok(value) } else { Err(fault) }
 }
 
 /// Same signal and lifetime contract as source_matches; reads exactly four bytes.

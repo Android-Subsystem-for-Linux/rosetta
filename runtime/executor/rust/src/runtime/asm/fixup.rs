@@ -98,6 +98,10 @@ pub(in crate::runtime) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
             shim_guest_write16 as *const () as u64,
             shim_guest_write1 as *const () as u64,
         ),
+        (
+            shim_source_load_u32_acquire4 as *const () as u64,
+            shim_source_load_u32_acquire4 as *const () as u64,
+        ),
     ] {
         if (start..=end).contains(&pc) {
             return Some(AccessFixup::CopyFault(shim_copy_fault as *const () as u64));
