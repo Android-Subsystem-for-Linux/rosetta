@@ -156,7 +156,7 @@ flowchart TB
 
 ## 启动页素材管线
 
-角色原图存放在 `app/artwork/`。Bazel（`//app/base:splash_portraits`）在构建期将静态肖像按 288 dp 画布采样为 ldpi～xxxhdpi 六种密度的 PNG 供 API 29–30 使用，API 31+ 则播放原生动画矢量图。
+构建期消费的启动页静态肖像（`mascot-splash-still.png`）存放在 `app/artwork/`（其余角色设定与品牌展示图归档于 `docs/assets/mascot/`，详见[看板娘与视觉设定](../guide/mascot.md)）。Bazel（`//app/base:splash_portraits`）在构建期将静态肖像按 288 dp 画布采样为 ldpi～xxxhdpi 六种密度的 PNG 供 API 29–30 使用，API 31+ 则播放原生动画矢量图。
 
 [App Lint 配置](../../app/base/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对 Split 清单 `dist:title` 消费的 `feature_*_title` 配置 `UnusedResources` 豁免。显示 HUD 图标与文案归属 `app/graphics/src/main/res/`，随 `split_graphics` 以 `--package-id 0x81` 独立打包。
 

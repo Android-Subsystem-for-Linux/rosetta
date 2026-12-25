@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64`、`x86` 与 `x86_64` Linux 程序及原生 ARM64 Wine ARM64EC/WoW64 载荷，无需 root 或硬件虚拟化。系统涵盖容器引擎、桌面图形、音视频、摄像头、蓝牙、USB 原始设备直通、虚拟 TPM 2.0 与 KServe v2 加速推理。文档按**六层阅读路径**组织（共 **58 篇**正式文档），其中核心子系统层按**四个架构层次、十一个内聚域**自底向上排布；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
+Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64`、`x86` 与 `x86_64` Linux 程序及原生 ARM64 Wine ARM64EC/WoW64 载荷，无需 root 或硬件虚拟化。系统涵盖容器引擎、桌面图形、音视频、摄像头、蓝牙、USB 原始设备直通、虚拟 TPM 2.0 与 KServe v2 加速推理。文档按**六层阅读路径**组织（共 **59 篇**正式文档），其中核心子系统层按**四个架构层次、十一个内聚域**自底向上排布；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ## 按目标快速导航
 
@@ -16,7 +16,7 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 
 ```mermaid
 flowchart TB
-    L1["第 1 层 · guide（3 篇）<br/>上手运行 · 故障排查 · 术语速查"] --> L2["第 2 层 · architecture（5 篇）<br/>总体架构 · 模块 · UI · 存储 · 安全"]
+    L1["第 1 层 · guide（4 篇）<br/>上手运行 · 故障排查 · 术语 · 看板娘"] --> L2["第 2 层 · architecture（5 篇）<br/>总体架构 · 模块 · UI · 存储 · 安全"]
     L2 --> L3A["第 3 层 A · 底座（5 篇）<br/>process（2） · ipc（3）"]
     L3A --> L3B["第 3 层 B · 核心执行（17 篇）<br/>kernel（6） · engine（1） · decorfs（2） · execution（8）"]
     L3B --> L3C["第 3 层 C · 图形、媒体、外设与推理（10 篇）<br/>graphics（3） · media（3） · devices（3） · inference（1）"]
@@ -28,7 +28,7 @@ flowchart TB
 
 ---
 
-## 1. 快速上手（`guide/`，3 篇）
+## 1. 快速上手（`guide/`，4 篇）
 
 面向新用户与排错场景，不假设了解内部实现。
 
@@ -37,6 +37,7 @@ flowchart TB
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI、`dev.asl.*` 能力标签速查、底层 `devtools runsc` 与 x86/x64/Wine 运行 |
 | [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频、蓝牙/USB/vTPM、加速推理/字体/CA 与程序文件排错 |
 | [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、RoleLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
+| [看板娘与视觉设定](guide/mascot.md) | Rosetta 旗舰 App 看板娘官方三视图、异色瞳/金钥设计、主题色板、品牌素材归档与启动页资源边界 |
 
 ## 2. 全局架构（`architecture/`，5 篇）
 

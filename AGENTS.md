@@ -52,7 +52,7 @@
   - **多语言模块**（同时含 ≥ 2 种语言，如 `runtime/*`、`devtools/`、`framework/{foundation,container,gobind,grpcjsb}/`、`bindings/bluez/`、`contracts/abi/`、`tools/gobind/`、`tests/gobind/`）必须在模块下按**完整小写标准语言名**分子目录：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`、`ts/`（可选 `assets/` 承载纯非代码静态资源）。
   - **单语言模块**（如 `framework/{binder,hilt,startup,process,decorfs,netstack,dbus,media,ndk}/`、大部分 `bindings/*` 与 `tools/*`）直接在模块根放置该语言源码与子包，不套多余的 `<lang>/` 外壳；仅含 1–2 个薄 `cgo`/`cxx`/`bindgen`/汇编胶水文件的桥接层归属主语言目录，不单拆 `c/`/`cpp/`。
   - **语言内部自由与 Kotlin 源根铁律**：语言目录内部按该语言惯例组织（Rust crate/workspace、Go 包、Kotlin 子模块、Python `src/`）；全仓所有非 `.kts` 的 `.kt` 源码必须位于 `src/{main,test,androidTest}/kotlin/` 下，禁止 `src/*/java/**/*.kt` 或目录根直放 `.kt`。
-- **文档与规则双向同步**：`docs/` 保持 6 层读者视角目录，禁止放置 `BUILD.bazel` / `.bzl` 或被任何构建目标引用（设计源文件归 `app/artwork/`）；全部 `docs/subsystems/**/*.md` 顶部须维护受门禁校验的 `对应代码：` 声明；`3rdparty/*/` 之外的每个 `AGENTS.md` 必须配同目录 `CLAUDE.md -> AGENTS.md` 符号链接，并与本文件顶部的模块规则索引表一一对应。
+- **文档与规则双向同步**：`docs/` 保持 6 层读者视角目录，禁止放置 `BUILD.bazel` / `.bzl` 或被任何构建目标引用（构建期引用的设计源文件归 `app/artwork/`，其余品牌与文档展示图归 `docs/assets/`）；全部 `docs/subsystems/**/*.md` 顶部须维护受门禁校验的 `对应代码：` 声明；`3rdparty/*/` 之外的每个 `AGENTS.md` 必须配同目录 `CLAUDE.md -> AGENTS.md` 符号链接，并与本文件顶部的模块规则索引表一一对应。
 
 ### 构建与依赖
 

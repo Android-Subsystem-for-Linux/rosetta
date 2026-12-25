@@ -73,7 +73,7 @@ flowchart TB
 | 工程基础设施 | `tools/` | 离线构建期代码生成、打包器与 Android Studio 桥接，零产品依赖 | 仅 `contracts/` |
 | 工程基础设施 | `tests/` | 独立测试、基准、上游测试接线与真机编排总控（`device/`），不进入产品 | 按需消费被测层 |
 | 外部与文档 | `3rdparty/` | 9 个只读组织 fork 子模块（工作分支 `rosetta`），构建期零写入 | — |
-| 外部与文档 | `docs/` | 六层读者文档与临时 `todo/`，禁止放置 `BUILD.bazel` 或作为构建输入 | — |
+| 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`：横幅、展板、矢量架构图与角色设定图）与临时 `todo/`，禁止放置 `BUILD.bazel` 或作为构建输入 | — |
 
 ### 2. 模块内语言目录规则（Level 1 → Level 2）
 
@@ -105,7 +105,7 @@ flowchart TB
 | `app/graphics/` | Kotlin | 归属 `split_graphics` 的显示前端子包（资源 ID `0x81`）：`DisplayActivityOverride`、`DisplayDashboardActivity`、显示转场与悬浮 HUD，见[App 与启动架构](app-ui.md) |
 | `app/arcane/` | Bazel OCI | 消费只读 fork `@arcane`，构建并封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/fonts/` | Bazel EROFS | 将 HarmonyOS Sans SC、JetBrains Mono Variable 与 fontconfig 配置打为无压缩 `assets/fonts.erofs`，宿客同源复用 |
-| `app/artwork/` | SVG / PNG | App 启动图标、主题图标与自适应前景矢量源文件，构建期生成 Android 资源 |
+| `app/artwork/` | PNG | 构建期消费的 App 启动页肖像源文件（`mascot-splash-still.png`），生成 API 29–30 多密度 Android 资源（非构建品牌/角色图归档于 `docs/assets/mascot/`） |
 | `app/benchmark/` | Kotlin | Macrobenchmark 冷启动基准，生成 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
 | `devtools/python/{common,cli}/` | Python | `common` 提供跨平台检测、ADB 与 HTTP/2 底座；`cli` 基于 `cosmo-python` 打出双架构 Fat APE `assets/host/devtools`，见[devtools 总览](../subsystems/devtools/overview.md) |
 | `devtools/kotlin/` | Kotlin | 归属 `split_devtools` 的 `:boss` 调试提供器 `DevToolsProvider`（资源 ID `0x80`），经 `Boss` 与 `BinderDiscovery` 协作，零 `runtime/` 依赖 |

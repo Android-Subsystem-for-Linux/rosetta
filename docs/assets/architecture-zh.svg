@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="960" viewBox="0 0 1120 960" role="img" aria-labelledby="title desc">
+  <title id="title">Rosetta (ASL) 系统架构</title>
+  <desc id="desc">Android App 与宿主机 CLI 经 BossService 编排普通应用 UID 下的三大核心角色：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs v2）以及池化的 Rust shim DBT 执行端（ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
+  <defs>
+    <linearGradient id="canvas" x1="0" y1="0" x2=".95" y2="1">
+      <stop offset="0%" stop-color="#fdf5fa"/>
+      <stop offset="100%" stop-color="#f1e6f8"/>
+    </linearGradient>
+    <linearGradient id="process" x1="0" y1="0" x2="1" y2=".7">
+      <stop offset="0%" stop-color="#35163a"/>
+      <stop offset="52%" stop-color="#221029"/>
+      <stop offset="100%" stop-color="#140919"/>
+    </linearGradient>
+    <linearGradient id="boss" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#d63c7b"/>
+      <stop offset="100%" stop-color="#8b256e"/>
+    </linearGradient>
+    <linearGradient id="fastpath" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffd7e8"/>
+      <stop offset="55%" stop-color="#ffe7cf"/>
+      <stop offset="100%" stop-color="#fff0c2"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2=".2" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity=".11"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity=".04"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.25" fill="#ff9cc4" opacity=".28"/>
+    </pattern>
+    <style>
+      svg {
+        --ink: #27112c;
+        --sub: #624a68;
+        --accent: #c93474;
+        --wire: #9a5d8e;
+        --edge: #e3cce0;
+        --card-bg: #ffffff;
+        --card-stroke: #e4cfe2;
+        --badge-pink: #c93474;
+        --badge-mint: #168a65;
+        --badge-violet: #6d28d9;
+        --badge-gold: #b4690e;
+      }
+      @media (prefers-color-scheme: dark) {
+        .background { fill: #150b18; }
+        svg {
+          --ink: #faf2f8;
+          --sub: #cbb8ce;
+          --accent: #ff80b5;
+          --wire: #b97cae;
+          --edge: #4e2d54;
+          --card-bg: #221127;
+          --card-stroke: #503159;
+          --badge-pink: #ff85b3;
+          --badge-mint: #6af0c8;
+          --badge-violet: #d2adff;
+          --badge-gold: #ffd166;
+        }
+      }
+      text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Segoe UI", Arial, sans-serif; fill: var(--ink); }
+      .edge { stroke: var(--edge); }
+      .topcard { fill: var(--card-bg); stroke: var(--card-stroke); stroke-width: 1.8; }
+      .title-lg { font-size: 27px; font-weight: 800; letter-spacing: -.4px; }
+      .label { font-size: 21px; font-weight: 700; letter-spacing: -.2px; }
+      .label-sm { font-size: 18.5px; font-weight: 700; letter-spacing: -.2px; }
+      .sub-sm { font-size: 14.8px; fill: var(--sub); }
+      .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; font-weight: 700; }
+      .white { fill: #ffffff; }
+      .inside { font-size: 16.5px; fill: #e3d2e8; }
+      .wire { fill: none; stroke: var(--wire); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+      .link { fill: none; stroke: #d796c6; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+      .icon { fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+    <rect id="module" width="310" height="232" rx="19" fill="url(#glass)" stroke="#f6b4d6" stroke-opacity=".34" stroke-width="1.5"/>
+    <rect id="extcard" width="246" height="162" rx="18" class="topcard"/>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="1" y="1" width="1118" height="958" rx="32" class="background edge" fill="url(#canvas)" stroke-width="2"/>
+
+  <!-- Row 1: Entry Points & BossService -->
+  <rect x="34" y="34" width="318" height="96" rx="18" class="topcard"/>
+  <g transform="translate(56 59)" class="icon">
+    <rect x="0" y="0" width="28" height="46" rx="6"/>
+    <path d="M10 38h8"/>
+  </g>
+  <text x="102" y="74" class="label-sm">Android App</text>
+  <text x="102" y="102" class="sub-sm">Compose · 内置 Arcane 界面</text>
+
+  <rect x="386" y="34" width="338" height="96" rx="18" class="topcard"/>
+  <g transform="translate(410 61)" class="icon">
+    <rect x="0" y="0" width="44" height="36" rx="7"/>
+    <path d="m11 13 7 6-7 6m12 0h10"/>
+  </g>
+  <text x="472" y="74" class="label-sm">宿主机 CLI（Fat APE）</text>
+  <text x="472" y="102" class="sub-sm">docker --context asl · runsc</text>
+
+  <rect x="768" y="34" width="318" height="96" rx="18" fill="url(#boss)"/>
+  <g transform="translate(792 60)" stroke="#ffd166" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="20" cy="8" r="6"/>
+    <circle cx="6" cy="36" r="5"/>
+    <circle cx="20" cy="36" r="5"/>
+    <circle cx="34" cy="36" r="5"/>
+    <path d="M20 14v17M20 22H6v9M20 22h14v9"/>
+  </g>
+  <text x="850" y="75" class="label-sm white">BossService（:boss）</text>
+  <text x="850" y="102" style="font-size:14.8px;fill:#ffe1ef;">10 类角色 · 级联回收 · FGS 租约</text>
+
+  <!-- Connectors Row 1 -> Row 2 -->
+  <path class="wire" d="M193 130v48m-8-8 8 8 8-8"/>
+  <path class="wire" d="M555 130v48m-8-8 8 8 8-8"/>
+  <path class="wire" d="M927 130v48m-8-8 8 8 8-8"/>
+
+  <!-- Row 2: Core Execution Process Tree -->
+  <rect x="32" y="182" width="1056" height="516" rx="26" fill="url(#process)" class="edge" stroke-width="2"/>
+  <rect x="32" y="182" width="1056" height="84" rx="26" fill="url(#grid)"/>
+
+  <g transform="translate(66 208)" stroke="#ffd166" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="34" height="30" rx="6"/>
+    <path d="M0 10h34M8 5h3M15 5h3"/>
+  </g>
+  <text x="116" y="233" class="title-lg white">核心执行进程树（普通应用 UID）</text>
+  <text x="1052" y="231" class="inside" text-anchor="end" style="fill:#ff9ec4;font-weight:600;">零 Root · 零 KVM · base.apk</text>
+
+  <!-- 3 Core Peer Modules -->
+  <use href="#module" x="66" y="266"/>
+  <use href="#module" x="405" y="266"/>
+  <use href="#module" x="744" y="266"/>
+
+  <g transform="translate(221 322)" stroke="#6af0c8" stroke-width="2.8" stroke-linejoin="round" fill="none">
+    <path d="M-36 14 0 32 36 14 0-4Z" fill="#21554b"/>
+    <path d="M-36 0 0 18 36 0 0-18Z" fill="#2c7565"/>
+    <path d="M-36-14 0 4 36-14 0-32Z" fill="#46aa91"/>
+  </g>
+  <g transform="translate(560 322)" stroke="#ff85b3" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <path d="M0-32 30-18v18c0 18-13 30-30 36-17-6-30-18-30-36v-18Z" fill="#6b2248" fill-opacity=".55"/>
+    <path d="M-12 0 0 10 14-8"/>
+  </g>
+  <g transform="translate(899 322)" stroke="#ffd166" stroke-width="2.8" stroke-linecap="round" fill="none">
+    <path d="M-16-34v68M0-34v68M16-34v68M-34-16h68M-34 0h68M-34 16h68"/>
+    <rect x="-25" y="-25" width="50" height="50" rx="7" fill="#4b3114"/>
+    <rect x="-12" y="-12" width="24" height="24" rx="3" fill="#b37218"/>
+  </g>
+
+  <g text-anchor="middle">
+    <text x="221" y="398" class="label white">engine（常驻）</text>
+    <text x="221" y="434" class="inside">dockerd + containerd</text>
+    <text x="221" y="462" class="inside">BuildKit · 扁平 L2 虚拟网桥</text>
+
+    <text x="560" y="398" class="label white">sentry（按容器）</text>
+    <text x="560" y="434" class="inside">gVisor 内核 · decorfs v2</text>
+    <text x="560" y="462" class="inside">EROFS · 进程内 USB 直通</text>
+
+    <text x="899" y="398" class="label white">executor（shim DBT）</text>
+    <text x="899" y="434" class="inside">单层 Rust 动态二进制翻译</text>
+    <text x="899" y="462" class="inside">ARM64 · x86 / x64 · Wine</text>
+  </g>
+
+  <path class="link" d="M376 382h29m-7-7 7 7-7 7"/>
+  <path class="link" d="M715 382h29m-7-7 7 7-7 7M722 375l-7 7 7 7"/>
+  <path class="link" d="M221 498v16q0 14 14 14h650q14 0 14-14v-16M560 498v60"/>
+  <circle cx="560" cy="528" r="5.5" fill="#ffd166"/>
+
+  <!-- Fast Path Highlight Bar -->
+  <rect x="66" y="558" width="988" height="108" rx="18" fill="url(#fastpath)"/>
+  <path d="M104 612h14l9-22 15 42 10-20h14" stroke="#8a1c52" stroke-width="3.8" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="192" y="606" class="label" style="fill:#2a0d22;">platform/asl 与 /dev/xta64</text>
+  <text x="192" y="637" style="font-size:16px;font-weight:600;fill:#6e2d53;">共享内存高速通道</text>
+  <path d="M518 581v62" stroke="#c88ca8" stroke-width="2"/>
+  <text x="548" y="605" style="font-size:16.8px;font-weight:600;fill:#2e1227;">亲和门铃直通（0.74 µs）· IExecutor NDK Binder</text>
+  <text x="548" y="636" style="font-size:16px;fill:#5b2b49;">ARM64、Box64/32 与 Wine PE 全链路零双重翻译</text>
+
+  <!-- Row 2 -> Row 3 Branching Bus -->
+  <path class="wire" d="M560 698v30M155 728h810"/>
+  <path class="wire" d="M155 728v32m-7-7 7 7 7-7"/>
+  <path class="wire" d="M425 728v32m-7-7 7 7 7-7"/>
+  <path class="wire" d="M695 728v32m-7-7 7 7 7-7"/>
+  <path class="wire" d="M965 728v32m-7-7 7 7 7-7"/>
+
+  <!-- Row 3: 4 Modular Split Extension Cards -->
+  <use href="#extcard" x="32" y="762"/>
+  <use href="#extcard" x="302" y="762"/>
+  <use href="#extcard" x="572" y="762"/>
+  <use href="#extcard" x="842" y="762"/>
+
+  <rect x="52" y="782" width="104" height="24" rx="12" fill="#f25c94" fill-opacity=".18"/>
+  <text x="104" y="799" text-anchor="middle" style="font-size:12px;font-weight:700;fill:var(--badge-pink);">按容器子进程</text>
+  <text x="52" y="838" class="label-sm">graphics 与 tpm</text>
+  <text x="52" y="868" class="sub-sm">DRM/KMS · Vulkan 1.4</text>
+  <text x="52" y="892" class="sub-sm">HWC 直扫 · vTPM 2.0 TEE</text>
+
+  <rect x="322" y="782" width="116" height="24" rx="12" fill="#3edba8" fill-opacity=".18"/>
+  <text x="380" y="799" text-anchor="middle" style="font-size:12px;font-weight:700;fill:var(--badge-mint);">AHB 零拷贝池</text>
+  <text x="322" y="838" class="label-sm">audio · codec · cam</text>
+  <text x="322" y="868" class="sub-sm">PulseAudio + Oboe MMAP</text>
+  <text x="322" y="892" class="sub-sm">V4L2/VA-API · CameraX</text>
+
+  <rect x="592" y="782" width="106" height="24" rx="12" fill="#9b5de5" fill-opacity=".18"/>
+  <text x="645" y="799" text-anchor="middle" style="font-size:12px;font-weight:700;fill:var(--badge-violet);">公开 SDK 虚拟化</text>
+  <text x="592" y="838" class="label-sm">bluetooth（hci0）</text>
+  <text x="592" y="868" class="sub-sm">BlueZ 5.88 AF_BLUETOOTH</text>
+  <text x="592" y="892" class="sub-sm">BLE GATT · RFCOMM · CoC</text>
+
+  <rect x="862" y="782" width="114" height="24" rx="12" fill="#f5a623" fill-opacity=".18"/>
+  <text x="919" y="799" text-anchor="middle" style="font-size:12px;font-weight:700;fill:var(--badge-gold);">NPU + /dev/shm</text>
+  <text x="862" y="838" class="label-sm">inference 推理</text>
+  <text x="862" y="868" class="sub-sm">KServe v2 / Triton gRPC</text>
+  <text x="862" y="892" class="sub-sm">ORT · QNN · NeuroPilot</text>
+</svg>
