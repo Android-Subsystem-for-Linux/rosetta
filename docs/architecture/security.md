@@ -35,7 +35,7 @@ flowchart TB
 | **容器网络与端口发布** | guest 流量以 App UID 普通 socket 发出，受 Android 联网权限、VPN 与防火墙约束；`sandbox`/`bridge` 网关可访局域网、不转发 `127/8` 与 `::1` | `runsc` 端口发布默认绑 `127.0.0.1`；App 启动自动向 `daemon.json` 写入 `"ip": "127.0.0.1"` 收敛 Docker 发布端口，见[容器网络](../subsystems/kernel/network.md) |
 | **内置 Arcane WebUI** | 仅监听 `127.0.0.1:3552` 并需凭据认证；WebView 同源 gRPC 桥接仅对内置 WebView 本机主帧开放 | 凭据经 AndroidKeyStore 硬件 TEE 密钥 AES-256-GCM 静态加密存于 `files/arcane-secrets.enc`（不入备份）；启动期经临时 `_FILE` 注入，`/api/health` 就绪后立即清除 |
 | **容器虚拟 TPM 2.0** | 定位为静态密钥保护与标准 TPM 2.0 接口，而非同 UID 提权隔离边界 | 持久状态与 `checkpoint.img` 热快照均经 AndroidKeyStore AES-256-GCM 加密且排除云备份，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
-| **摄像头、麦克风与蓝牙** | 三类外设均需容器显式声明 `dev.asl.*` 标签并遵守 Android 运行期权限门禁 | 摄像头零开镜列举、`STREAMON` 校验 `CAMERA` 并租借 FGS、停流 0 ms 熄灭绿点；麦克风实时校验 `RECORD_AUDIO` 并租借 FGS；蓝牙 12+ `neverForLocation` |
+| **摄像头、麦克风、蓝牙与 USB** | 四类外设均需容器显式声明 `dev.asl.*` 标签并遵守 Android 权限门禁 | 摄像头零开镜列举、`STREAMON` 校验 `CAMERA` 并租借 FGS、停流 0 ms 熄灭绿点；麦克风实时校验 `RECORD_AUDIO` 并租借 FGS；蓝牙 12+ `neverForLocation`；USB 零弹窗只读列举、首次读写经 `UsbManager.requestPermission` 逐设备弹窗授权并租借 `connectedDevice` FGS |
 | **加速推理（`InferenceRole`）** | 全局共享宿主单例同时服务多容器，需防止不可信模型路径逃逸及客体篡改 `/dev/shm` 诱发宿主崩溃 | 每容器隔离 UDS 与模型仓；模型加载 `O_NOFOLLOW` 并拷贝私有暂存；`memfd` 施 `F_SEAL_SHRINK` + `MmapRaw` 防 `SIGBUS`/UB，布尔输入先拷后验，见[宿主加速推理](../subsystems/inference/overview.md) |
 | **宿主 CA 证书同步** | 容器 `dev.asl.ca-certs` 默认关闭；开启后以只读 `0444` 投影宿主信任库，guest uid 0 亦无法修改 | 引擎与 Sentry 均通过公开 `AndroidCAStore` 读取信任库；引擎启动期将快照写入 `0600` 文件并设不存在的 `SSL_CERT_DIR`，避免回扫 `/system/etc/security/cacerts` 重新纳入已停用的系统 CA |
 | **宿主机工具与 Docker API** | 能经 adb 连接设备者即可完全控制 `dockerd` 与全部容器，信任边界等同本机 `docker` 组 | 隧道 `SO_PEERCRED` 与 `DevToolsProvider` 均仅放行 App UID、root（0）与 shell（2000）；每条 `adb reverse` gRPC 流校验一次性 `x-asl-token` |

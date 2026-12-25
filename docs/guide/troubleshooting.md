@@ -13,7 +13,7 @@ flowchart TD
     Service -->|是| Domain{"问题属于哪一域？"}
     Domain -->|"运行/文件/网络"| Input["检查 rootfs、权限、网络模式与兼容范围"]
     Domain -->|"显示/媒体"| Media["核对 dev.asl.* 标签、权限/FGS 租约与驱动探测"]
-    Domain -->|"蓝牙/vTPM"| Dev["核对系统权限、硬件开关与快照限制"]
+    Domain -->|"蓝牙/USB/vTPM"| Dev["核对系统权限、硬件开关与快照限制"]
     Domain -->|"推理/字体/CA"| InfCa["核对 Split 安装、后端探针、模型路径与 CA 快照"]
 ```
 

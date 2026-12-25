@@ -4,7 +4,7 @@
 
 > 对应代码：`framework/binder/` · `framework/foundation/kotlin/` · `framework/container/kotlin/` · `contracts/parcel/`
 
-**Binder 只承载低频的管理、引导与控制面，包括 Employee 进程树、容器内核控制、executor 引导与映射控制、显示/媒体/外设/推理宿主接口以及 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由 `framework/binder/` 的 `@BinderService` 声明与 KSP2 生成的强类型 `Proxy`/`Stub` 承载；Go ↔ Rust 控制面使用单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` NDK Binder。guest 执行走 `platform/asl` 共享协议区，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API、蓝牙与音视频/推理数据走各自原生通道。
+**Binder 只承载低频的管理、引导与控制面，包括 Employee 进程树、容器内核控制、executor 引导与映射控制、显示/媒体/外设/推理宿主接口以及 DevTools 接入。** Kotlin ↔ Kotlin 跨进程接口全部由 `framework/binder/` 的 `@BinderService` 声明与 KSP2 生成的强类型 `Proxy`/`Stub` 承载；Go ↔ Rust 控制面使用单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` NDK Binder。guest 执行走 `platform/asl` 共享协议区，中断走[信号 pipe](executor-channel.md#执行端信号-pipe)，持久缓存由执行端直读写，Docker API、蓝牙/USB 与音视频/推理数据走各自原生通道。
 
 ---
 
@@ -22,7 +22,7 @@ flowchart TB
     subgraph Endpoints["角色专属接口"]
         CoreEP["核心执行与引擎接口<br/>SentryControl · IExecutor(NDK) · EngineControl"]
         MediaEP["显示与媒体接口<br/>DisplayControl · AudioControl · CodecControl · CameraControl"]
-        DevEP["外设与推理接口<br/>BluetoothControl · TpmControl · InferenceControl"]
+        DevEP["外设与推理接口<br/>BluetoothControl · UsbControl · TpmControl · InferenceControl"]
     end
     C --> CoreEP & MediaEP & DevEP
     Prov -->|"SentryControl"| CoreEP
@@ -42,6 +42,7 @@ flowchart TB
 | `DisplayControl` / `DisplaySessionListener` | App / 测试 ↔ `DisplayRole` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
 | `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体角色 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
 | `BluetoothControl` | App / Sentry / 测试 → `BluetoothRole` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（授予权限后即时刷新适配器状态） |
+| `UsbControl` | App / Sentry / 测试 → `UsbRole` | 全 `suspend`：`socketPath()`（`run/usb/usb.sock`） |
 | `TpmControl` | Sentry / 测试 → `TpmRole` | 同步：`socketPath()`（返回 `<dataDir>/run/tpm/<hex16>/tpm`） |
 | `InferenceControl` | Sentry / Engine / 测试 → `InferenceRole` | 全 `suspend`：`caps()`（能力摘要 JSON）、`bindContainer(containerId)`、`unbindContainer(containerId)` |
 | `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `BinderDiscovery` 广播发现，见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |

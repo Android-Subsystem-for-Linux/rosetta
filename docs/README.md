@@ -35,7 +35,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI、`dev.asl.*` 能力标签速查、底层 `devtools runsc` 与 x86/x64/Wine 运行 |
-| [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频、蓝牙/vTPM、加速推理/字体/CA 与程序文件排错 |
+| [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频、蓝牙/USB/vTPM、加速推理/字体/CA 与程序文件排错 |
 | [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、RoleLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
 
 ## 2. 全局架构（`architecture/`，5 篇）
@@ -173,7 +173,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [测试与工具索引](testing/overview.md) | 宿主单测、设备规则、`//tests/device` Python 工具集与各子系统验证入口 |
-| [统一验收契约](testing/validation.md) | 进程/Employee、显示/媒体、蓝牙/vTPM、内核、存储、执行与安全模型的验收检查项 |
+| [统一验收契约](testing/validation.md) | 进程/Employee、显示/媒体、蓝牙/USB/vTPM、内核、存储、执行与安全模型的验收检查项 |
 | [性能测量方法](testing/performance.md) | 分层对照口径、优化分析必需证据、设备条件与报告规范 |
 | [gVisor 上游测试接入](testing/upstream-tests.md) | 固定 release 的目标分片、超时口径、隔离执行器与比较器规则 |
 | [Box64 官方测试验证](testing/x64-validation.md) | x86 / x86_64 官方测试集的原测试件保留规则、对照运行与判定口径 |

@@ -116,6 +116,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : Any>(
 | `engine`（可选） | `Persistent`，无父进程，名 `engine` | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`，按 task 派生 `sentry` |
 | `audio`（可选） | `SharedSingleton`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局嵌入式 PulseAudio 17.0 + Oboe 输出与按需采集（租借 `microphone` FGS），见[音频子系统](../media/audio.md) |
 | `bluetooth`（可选） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（`<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../devices/bluetooth.md) |
+| `usb`（可选，`split_usb`） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需 USB 原始设备直通桥接（`<dataDir>/run/usb/usb.sock`，租借 `connectedDevice` FGS），见[USB 直通](../devices/usb.md) |
 | `codec`（可选） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 硬件视频编解码服务（Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + AHB 池），见[视频编解码](../media/codec.md) |
 | `camera`（可选） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | CameraX 1.7.0 摄像头采集服务（CPU `memfd` + 硬件 AHB 零拷贝，租借 `camera` FGS），见[摄像头子系统](../media/camera.md) |
 | `inference`（可选，`split_inference`） | `SharedSingleton(idleTimeout=null)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 宿主加速推理服务（每容器隔离 KServe v2 gRPC + `dev.asl.Shm1` 零拷贝 `/dev/shm`），见[加速推理](../inference/overview.md) |
@@ -149,7 +150,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : Any>(
 | 全局唯一名 | 顶层与具名子 Employee（如 `display:<containerId>`）共享全局唯一名字空间；同名记录存在时 `spawn` 报错 |
 | 死亡记录 | 命名的非常驻顶层 Employee 意外死亡后，记录保留为 `DEAD` 与退出码（未上报 `exited` 时记 `137`），直至 `stopEmployee` 删除；主动停止或未命名实例死亡直接删记录 |
 | 常驻角色 | `Persistent` 角色（`engine`）意外死亡后从 `1 s` 起翻倍退避重启至 `60 s`，连续存活满 `60 s` 后重置 |
-| 共享单例角色 | `SharedSingleton` 角色（`audio`、`bluetooth`、`codec`、`camera`、`inference`）经 `ensureSingleton` 按需拉起或自愈，支持 `trim()` 回收与可选 `idleTimeout` 自动退出 |
+| 共享单例角色 | `SharedSingleton` 角色（`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`）经 `ensureSingleton` 按需拉起或自愈，支持 `trim()` 回收与可选 `idleTimeout` 自动退出 |
 | 组件压力 | 512 槽位耗尽时并发调用所有 `READY` Employee 的 `EmployeeControl.trim()`，最多等待 `20 s` 释放槽位后重试一次；不终止活跃 guest |
 
 ### 管理接口速览

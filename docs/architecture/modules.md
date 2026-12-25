@@ -167,7 +167,7 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 |---|---|---|
 | **通用框架与契约层** | `framework/{foundation/kotlin,container/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*` | 提供 Android 基础原语、容器业务 SPI、协程 Binder RPC、跨 Split Hilt 桥接、Boss/Employee 引擎与并发启动 DAG |
 | **角色扩展点** | `Role` / `RoleFactory` / `RoleLaunchPolicy` | 标注 `@AutoService` 并由 `ApkServiceLoader` 发现，经进程级懒初始化单例 `RoleFactoryRegistry.shared` 路由 |
-| **子系统角色层** | `runtime/*/kotlin`（10 域）与 `runtime/display/kotlin/client` | 承载 10 类角色实现与各自 `@BinderService` 接口；10 个运行时域彼此零依赖，统一消费 `framework/container/kotlin` |
+| **子系统角色层** | `runtime/*/kotlin`（11 域）与 `runtime/display/kotlin/client` | 承载 11 类角色实现与各自 `@BinderService` 接口；11 个运行时域彼此零依赖，统一消费 `framework/container/kotlin` |
 | **持久化记录层** | `framework/process/runtime`（`EmployeeStore` / `BossDatabase`） | 仅由 Boss 维护公共出生快照与 Employee 父子关系；框架不强制 Role 依赖 `BossDatabase` |
 
 ---
@@ -189,7 +189,7 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 | `runtime/sentry/go/pkg/roles/sentry` | Sentry 角色与 `Boot` 导出入口（`libasl.sentry.so`），见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `runtime/sentry/go/pkg/sentry/boot` | 容器启动装配、挂载表、CA 证书同步、图形/编解码环境变量、网络与 checkpoint/restore，见[内核能力](../subsystems/kernel/capabilities.md) |
 | `runtime/sentry/go/pkg/sentry/platform/asl` | 树外原生 `platform/asl` 执行平台、共享协议区与空闲 executor 复用池，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
-| `runtime/sentry/go/pkg/sentry/extensions/` | 树外虚拟设备扩展：`binfmt`、`bluetooth`、`ntsync`、`shim`、`v4l2`、`vinput`、`virtgpu`、`vtpm`、`xta64` 及公共 `internal/hostdev` |
+| `runtime/sentry/go/pkg/sentry/extensions/` | 树外虚拟设备扩展：`binfmt`、`bluetooth`、`ntsync`、`usb`、`v4l2`、`vinput`、`virtgpu`、`vtpm`、`xta64` 及公共 `internal/hostdev` |
 | `runtime/sentry/go/pkg/sentry/fsimpl/{decorfs,hostfonts}` | 薄 gVisor VFS 适配层：`decorfs`（`Exclusive`/`Shared` 缓存）与零常驻 FD 只读 `hostfonts` 系统字体挂载 |
 | `runtime/sentry/go/pkg/hosted/` | 共享字节流、映射 FD 关联、NDK Binder 控制与地址空间代理，见[Executor 通道](../subsystems/ipc/executor-channel.md) |
 | `runtime/sentry/go/assets` | 多 EROFS `Resources`/`ResourceManager` 与内存后端 `MemoryResources`，交付 `core.erofs`、`fonts.erofs` 与 `features/*.erofs` FD，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |

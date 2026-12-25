@@ -15,7 +15,7 @@
 | 边界方案 | 服务角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
 | `gobind`（JNA + KotlinPoet） | `EngineRole`（`libasl.engine.so`）、`SentryRole`（`libasl.sentry.so`）及任意 Go 角色 | 共享 `//framework/gobind/{go,kotlin}` 运行时；Go `context.Context` 双向映射 `suspend` 协程 | 标量直走寄存器，`record` 经 4 KB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
-| `UniFFI 0.33`（10 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`display/rust/client`、`tpm`、`inference`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
+| `UniFFI 0.33`（11 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`display/rust/client`、`tpm`、`inference`）与 6 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`、`usb`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步事务承载 `attach`/`createThread`/`filesUpdated`，`oneway` 承载进程名与优先级同步，不经 JVM | `contracts/aidl/executor/` 单源生成 C++ 绑定；复合消息走 PB bytes，FD 借用与回传详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 
 ```mermaid

@@ -36,7 +36,7 @@ flowchart TB
 | Sentry | gVisor 用户态内核；每个容器或共享网络栈的多容器沙箱运行独立 Sentry | [内核能力](../subsystems/kernel/capabilities.md) |
 | executor / Employee | executor 是执行 guest 指令的角色；Employee 是承载固定角色的 Android Service 进程 | [角色与进程树](../subsystems/process/architecture.md) |
 | Boss | 唯一前台服务 `BossService`，负责 Employee 进程树、级联回收与动态 FGS 租约，不感知容器业务 | [角色与进程树](../subsystems/process/architecture.md) |
-| `RoleLaunchPolicy` | 角色启动策略：`OnDemand`（`sentry`/`executor`/`display`/`tpm`）、`Persistent`（`engine`）与 `SharedSingleton`（`audio`/`bluetooth`/`codec`/`camera`/`inference`） | [角色与进程树](../subsystems/process/architecture.md) |
+| `RoleLaunchPolicy` | 角色启动策略：`OnDemand`（`sentry`/`executor`/`display`/`tpm`）、`Persistent`（`engine`）与 `SharedSingleton`（`audio`/`bluetooth`/`usb`/`codec`/`camera`/`inference`） | [角色与进程树](../subsystems/process/architecture.md) |
 | `ForegroundLease` | 角色经 `EmployeeEnvironment` 向 Boss 动态租借的 `FOREGROUND_SERVICE_TYPE_*` 掩码，释放后保留 5 s 宽限期并在认养时重放 | [角色与进程树](../subsystems/process/architecture.md) |
 | `EmployeeHost` | Boss 交给 Employee 的身份句柄，用于派生子进程、唤醒共享单例、报告退出码与租借 FGS 类型 | [角色与进程树](../subsystems/process/architecture.md) |
 | `ContainerDriver` | `framework/container` 的容器扩展装配 SPI，解耦 `SentryRole`/`EngineRole` 与各可选子系统 | [仓库布局](../architecture/modules.md) |
@@ -50,7 +50,7 @@ flowchart TB
 | Binder / `@BinderService` / `BinderReplyRouter` | Android IPC / 纯 Kotlin 协程 Binder RPC 注解 / O(1) `BinderProxy` 回包多路复用与双向取消路由器 | [Binder RPC](../subsystems/ipc/binder.md) |
 | `BinderDiscovery` | `framework/binder/discovery` 提供的无 Broker 同 UID 去中心化动态端点发现机制 | [Binder RPC](../subsystems/ipc/binder.md) |
 | `gobind` | Kotlin ↔ Go 双 Action 绑定管线（Protobuf IR + JNA + KotlinPoet），支持双向 `suspend` 协程与值类型 | [Kotlin ↔ Go](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
-| `UniFFI` | Kotlin ↔ Rust 绑定（10 个宿主库）：3 零 Tokio 同步（`foundation/rust/jni`、`executor/rust`、`display/rust/client`）；2 内置 Tokio 同步（`tpm`/`inference`）；5 Tokio 异步（`audio`/`bluetooth`/`camera`/`codec`/`display/rust/server`） | [Kotlin ↔ Rust](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
+| `UniFFI` | Kotlin ↔ Rust 绑定（11 个宿主库）：3 零 Tokio 同步（`foundation/rust/jni`、`executor/rust`、`display/rust/client`）；2 内置 Tokio 同步（`tpm`/`inference`）；6 Tokio 异步（`audio`/`bluetooth`/`camera`/`codec`/`display/rust/server`/`usb`） | [Kotlin ↔ Rust](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | gRPC / Protobuf | 远程调用与结构化序列化协议；schema 单源维护于 `contracts/proto/`（`asl/`、`gobind/ir.proto`、`grpcjsb/frame.proto`） | [Protobuf 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约) |
 | FD / PFD | 文件描述符是进程内整数句柄；`ParcelFileDescriptor` 用于跨 Binder 传递 FD，跨进程数字不通用 | [Binder RPC](../subsystems/ipc/binder.md) |
 | `platform/asl` / stub | Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是 executor 承载的高位逻辑协议区 | [asl 执行平台](../subsystems/kernel/asl-platform.md) |
