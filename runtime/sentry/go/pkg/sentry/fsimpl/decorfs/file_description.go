@@ -5,11 +5,8 @@ package decorfs
 import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/log"
-	fslock "gvisor.dev/gvisor/pkg/sentry/fsimpl/lock"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/pkg/sync"
 )
 
 // +stateify savable
@@ -17,8 +14,6 @@ type fileDescription struct {
 	vfsfd vfs.FileDescription
 	vfs.FileDescriptionDefaultImpl
 	vfs.LockFD
-
-	lockLogging sync.Once `state:"nosave"`
 }
 
 func (fd *fileDescription) filesystem() *filesystem {
@@ -32,10 +27,7 @@ func (fd *fileDescription) dentry() *dentry {
 // Stat implements vfs.FileDescriptionImpl.Stat.
 func (fd *fileDescription) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
 	d := fd.dentry()
-	validMask := uint32(linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID | linux.STATX_ATIME | linux.STATX_MTIME | linux.STATX_CTIME | linux.STATX_SIZE | linux.STATX_BLOCKS | linux.STATX_BTIME)
-	if d.inode.hostFile() != nil {
-		validMask |= linux.STATX_NLINK
-	}
+	const validMask = linux.STATX_MODE | linux.STATX_NLINK | linux.STATX_UID | linux.STATX_GID | linux.STATX_ATIME | linux.STATX_MTIME | linux.STATX_CTIME | linux.STATX_SIZE | linux.STATX_BLOCKS | linux.STATX_BTIME
 	if !d.inode.isSynthetic() && opts.Mask&validMask != 0 && opts.Sync != linux.AT_STATX_DONT_SYNC &&
 		(opts.Sync == linux.AT_STATX_FORCE_SYNC || d.inode.needsHostRefresh()) {
 		// Prefer a stream's opened FD when refreshing its host metadata.
@@ -82,34 +74,11 @@ func (fd *fileDescription) RemoveXattr(ctx context.Context, name string) error {
 	return fd.dentry().removeXattr(ctx, auth.CredentialsFromContext(ctx), name)
 }
 
-// LockBSD implements vfs.FileDescriptionImpl.LockBSD.
-func (fd *fileDescription) LockBSD(ctx context.Context, uid fslock.UniqueID, ownerPID int32, t fslock.LockType, block bool) error {
-	fd.lockLogging.Do(func() {
-		log.Infof("decorfs flock is scoped to this Kernel.")
-	})
-	return fd.LockFD.LockBSD(ctx, uid, ownerPID, t, block)
-}
-
-// LockPOSIX implements vfs.FileDescriptionImpl.LockPOSIX.
-func (fd *fileDescription) LockPOSIX(ctx context.Context, uid fslock.UniqueID, ownerPID int32, t fslock.LockType, r fslock.LockRange, block bool) error {
-	fd.lockLogging.Do(func() {
-		log.Infof("decorfs range lock is scoped to this Kernel.")
-	})
-	return fd.Locks().LockPOSIX(ctx, uid, ownerPID, t, r, block)
-}
-
-// UnlockPOSIX implements vfs.FileDescriptionImpl.UnlockPOSIX.
-func (fd *fileDescription) UnlockPOSIX(ctx context.Context, uid fslock.UniqueID, r fslock.LockRange) error {
-	return fd.Locks().UnlockPOSIX(ctx, uid, r)
-}
-
-// resolvingPath is just a wrapper around *vfs.ResolvingPath. It additionally
-// holds some information around the intent behind resolving the path.
+// resolvingPath wraps *vfs.ResolvingPath with whether resolution stops at the
+// parent directory instead of the final path component.
 type resolvingPath struct {
 	*vfs.ResolvingPath
 
-	// excludeLast indicates whether the intent is to resolve until the last path
-	// component. If true, the last path component should remain unresolved.
 	excludeLast bool
 }
 

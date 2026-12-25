@@ -20,14 +20,13 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cleanup"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/rand"
-	"gvisor.dev/gvisor/pkg/safemem"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
@@ -77,8 +76,12 @@ func (d *dentry) restoreDeletedDirectory(ctx context.Context, opts *vfs.Complete
 	// Recreate the directory on the host filesystem. This will be deleted later.
 	parent := d.parent.Load()
 	restoreName, err := d.createForRestore("directory", func() error {
-		_, err := parent.inode.host.mkdir(d.name, linux.FileMode(d.inode.mode.Load()), auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()), false /* createDentry */)
-		return err
+		file, err := parent.inode.file.Mkdir(d.name, d.inode.mode.Load(), d.inode.uid.Load(), d.inode.gid.Load())
+		if err != nil {
+			return err
+		}
+		file.Close()
+		return nil
 	})
 	defer restoreName()
 	if err != nil {
@@ -86,7 +89,7 @@ func (d *dentry) restoreDeletedDirectory(ctx context.Context, opts *vfs.Complete
 	}
 	// Restore the directory.
 	if err := d.restoreFile(ctx, opts); err != nil {
-		if err := parent.inode.host.file.Unlink(d.name, linux.AT_REMOVEDIR); err != nil {
+		if err := parent.inode.file.Unlink(d.name, linux.AT_REMOVEDIR); err != nil {
 			log.Warningf("failed to clean up recreated deleted directory %q: %v", genericDebugPathname(d.inode.fs, d), err)
 		}
 		return fmt.Errorf("failed to restore deleted directory: %w", err)
@@ -101,31 +104,43 @@ func (d *dentry) restoreDeletedDirectory(ctx context.Context, opts *vfs.Complete
 func (d *dentry) restoreDeletedRegularFile(ctx context.Context, opts *vfs.CompleteRestoreOptions, filesToDelete map[*dentry]string) error {
 	// Recreate the file on the host filesystem (this is temporary).
 	parent := d.parent.Load()
-	var h handle
+	fd := -1
 	restoreName, err := d.createForRestore("file", func() error {
-		var err error
-		_, h, err = parent.inode.host.openCreate(d.name, linux.O_WRONLY, linux.FileMode(d.inode.mode.Load()), auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()), false /* createDentry */)
-		return err
+		file, openedFD, err := parent.inode.file.Create(d.name, linux.O_WRONLY, d.inode.mode.Load(), d.inode.uid.Load(), d.inode.gid.Load())
+		if err != nil {
+			return err
+		}
+		file.Close()
+		fd = openedFD
+		return nil
 	})
 	defer restoreName()
 	if err != nil {
 		return fmt.Errorf("failed to re-create deleted file %q: %w", genericDebugPathname(d.inode.fs, d), err)
 	}
-	defer h.close(ctx)
+	defer func() { _ = unix.Close(fd) }()
 	// In case of errors, clean up the recreated file.
 	unlinkCU := cleanup.Make(func() {
-		if err := parent.inode.host.file.Unlink(d.name, 0 /* flags */); err != nil {
+		if err := parent.inode.file.Unlink(d.name, 0 /* flags */); err != nil {
 			log.Warningf("failed to clean up recreated deleted file %q: %v", genericDebugPathname(d.inode.fs, d), err)
 		}
 	})
 	defer unlinkCU.Clean()
 	// Write the file data to the recreated file.
-	n, err := h.writeFromBlocksAt(ctx, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(d.inode.savedDeletedData)), 0)
-	if err != nil {
-		return fmt.Errorf("failed to write deleted file %q: %w", genericDebugPathname(d.inode.fs, d), err)
-	}
-	if n != uint64(len(d.inode.savedDeletedData)) {
-		return fmt.Errorf("failed to write all of deleted file %q: wrote %d bytes, expected %d", genericDebugPathname(d.inode.fs, d), n, len(d.inode.savedDeletedData))
+	for done := 0; done < len(d.inode.savedDeletedData); {
+		n, err := unix.Pwrite(fd, d.inode.savedDeletedData[done:], int64(done))
+		if n > 0 {
+			done += n
+		}
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to write deleted file %q: %w", genericDebugPathname(d.inode.fs, d), err)
+		}
+		if n == 0 {
+			return fmt.Errorf("failed to write all of deleted file %q: wrote %d bytes, expected %d", genericDebugPathname(d.inode.fs, d), done, len(d.inode.savedDeletedData))
+		}
 	}
 	d.inode.savedDeletedData = nil
 	// Restore the file. Note that timestamps may not match since we re-created

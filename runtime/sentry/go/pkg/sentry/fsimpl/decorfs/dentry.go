@@ -58,15 +58,17 @@ type dentry struct {
 
 	// If cached is true, this dentry is part of filesystem.dentryCache. cached
 	// is protected by cachingMu.
-	cached bool
+	cached bool `state:"nosave"`
 
-	// cacheEntry links dentry into filesystem.dentryCache.dentries. It is
-	// protected by filesystem.dentryCache.mu.
-	cacheEntry dentryListElem
+	// cachePrev and cacheNext link dentry into filesystem.dentryCache.
+	// Protected by filesystem.dentryCache.mu.
+	cachePrev *dentry `state:"nosave"`
+	cacheNext *dentry `state:"nosave"`
 
-	// syncableListEntry links dentry into filesystem.syncableDentries. It is
-	// protected by filesystem.syncMu.
-	syncableListEntry dentryListElem
+	// syncPrev and syncNext link dentry into filesystem.syncableDentries.
+	// Protected by filesystem.syncMu.
+	syncPrev *dentry
+	syncNext *dentry
 
 	// opMu synchronizes operations on this dentry. Operations that mutate
 	// the dentry tree must hold this lock for writing. Operations that
@@ -109,13 +111,6 @@ type dentry struct {
 	forMountpoint bool
 }
 
-// +stateify savable
-type dentryListElem struct {
-	// d is the dentry that this elem represents.
-	d *dentry
-	dentryEntry
-}
-
 func (fs *filesystem) inoFromKey(key inoKey) uint64 {
 	fs.inoMu.Lock()
 	defer fs.inoMu.Unlock()
@@ -134,8 +129,6 @@ func (fs *filesystem) nextIno() uint64 {
 
 // init must be called before first use of d.
 func (d *dentry) init() {
-	d.cacheEntry.d = d
-	d.syncableListEntry.d = d
 	d.vfsd.Init(d)
 	refs.Register(d)
 }
@@ -145,9 +138,6 @@ func (d *dentry) WriteCount() *vfs.WriteCount {
 	return &d.inode.writeCount
 }
 
-// Preconditions: !d.inode.isSynthetic().
-// Preconditions: d.inode.metadataMu is locked.
-// +checklocks:d.inode.metadataMu
 func (d *dentry) IncRef() {
 	// d.refs may be 0 if d.inode.fs.renameMu is locked, which serializes against
 	// d.checkCachingLocked().
@@ -292,7 +282,7 @@ func (d *dentry) checkCachingLocked(ctx context.Context, renameMuWriteLocked, ke
 		return
 	}
 	if refs > 0 {
-		// fs.dentryCache.dentries is permitted to contain dentries with non-zero
+		// fs.dentryCache is permitted to contain dentries with non-zero
 		// refs, which are skipped by fs.evictCachedDentryLocked() upon reaching
 		// the end of the LRU. But it is still beneficial to remove d from the
 		// cache as we are already holding d.cachingMu. Keeping a cleaner cache
@@ -374,15 +364,15 @@ func (d *dentry) checkCachingLocked(ctx context.Context, renameMuWriteLocked, ke
 	d.inode.fs.dentryCache.mu.Lock()
 	// If d is already cached, just move it to the front of the LRU.
 	if d.cached {
-		d.inode.fs.dentryCache.dentries.Remove(&d.cacheEntry)
-		d.inode.fs.dentryCache.dentries.PushFront(&d.cacheEntry)
+		d.inode.fs.dentryCache.remove(d)
+		d.inode.fs.dentryCache.pushFront(d)
 		d.inode.fs.dentryCache.mu.Unlock()
 		d.cachingMu.Unlock()
 		return
 	}
 	// Cache the dentry, then evict the least recently used cached dentry if
 	// the cache becomes over-full.
-	d.inode.fs.dentryCache.dentries.PushFront(&d.cacheEntry)
+	d.inode.fs.dentryCache.pushFront(d)
 	d.inode.fs.dentryCache.dentriesLen++
 	d.cached = true
 	shouldEvict := d.inode.fs.dentryCache.dentriesLen > d.inode.fs.dentryCache.maxCachedDentries
@@ -404,7 +394,7 @@ func (d *dentry) checkCachingLocked(ctx context.Context, renameMuWriteLocked, ke
 func (d *dentry) removeFromCacheLocked() {
 	if d.cached {
 		d.inode.fs.dentryCache.mu.Lock()
-		d.inode.fs.dentryCache.dentries.Remove(&d.cacheEntry)
+		d.inode.fs.dentryCache.remove(d)
 		d.inode.fs.dentryCache.dentriesLen--
 		d.inode.fs.dentryCache.mu.Unlock()
 		d.cached = false
@@ -426,15 +416,15 @@ func (fs *filesystem) evictAllCachedDentriesLocked(ctx context.Context, keepRena
 // +checklocks:fs.renameMu
 func (fs *filesystem) evictCachedDentryLocked(ctx context.Context, keepRenameMu bool) bool {
 	fs.dentryCache.mu.Lock()
-	victim := fs.dentryCache.dentries.Back()
+	victim := fs.dentryCache.tail
 	fs.dentryCache.mu.Unlock()
 	if victim == nil {
-		// fs.dentryCache.dentries may have become empty between when it was
+		// fs.dentryCache may have become empty between when it was
 		// checked and when we locked fs.dentryCache.mu.
 		return false
 	}
 	// Each filesystem owns its cache, so the victim is always fs's.
-	victim.d.evictLocked(ctx, keepRenameMu) // +checklocksforce: owned as precondition.
+	victim.evictLocked(ctx, keepRenameMu) // +checklocksforce: owned as precondition.
 	return true
 }
 
@@ -455,7 +445,7 @@ func (d *dentry) evictLocked(ctx context.Context, keepRenameMu bool) {
 	d.cachingMu.Lock()
 	d.removeFromCacheLocked()
 	// d.refs or d.inode.watches.Size() may have become non-zero from an earlier path
-	// resolution since it was inserted into fs.dentryCache.dentries.
+	// resolution since it was inserted into fs.dentryCache.
 	if d.refs.Load() != 0 || d.inode.watches.Size() != 0 {
 		d.cachingMu.Unlock()
 		return
@@ -490,14 +480,14 @@ func (d *dentry) evictLocked(ctx context.Context, keepRenameMu bool) {
 
 // destroyDisconnected destroys an uncached, unparented dentry. There are no
 // locking preconditions.
-func (d *dentry) destroyDisconnected(ctx context.Context, destroyInode bool) {
+func (d *dentry) destroyDisconnected(destroyInode bool) {
 	if destroyInode {
-		d.inode.destroy(ctx, d)
+		d.inode.destroy()
 	}
 	if !d.inode.isSynthetic() {
 		// Remove d from the set of syncable dentries.
 		d.inode.fs.syncMu.Lock()
-		d.inode.fs.syncableDentries.Remove(&d.syncableListEntry)
+		d.inode.fs.syncableDentries.remove(d)
 		d.inode.fs.syncMu.Unlock()
 	}
 
@@ -527,25 +517,15 @@ func (d *dentry) destroyLocked(ctx context.Context, keepRenameMu bool) {
 		panic("dentry.destroyLocked() called with references on the dentry")
 	}
 
-	destroyInode := false
-	// Remove the inode from the inode map.
-	d.inode.fs.inodeMu.Lock()
-	d.inode.refs.DecRef(func() {
-		destroyInode = true
-		if !d.isDir() {
-			// Only non-directory inodes are cached in inodeByKey.
-			delete(d.inode.fs.inodeByKey, d.inode.inoKey)
-		}
-	})
-	d.inode.fs.inodeMu.Unlock()
+	destroyInode := d.inode.fs.decInodeRef(d)
 
 	if keepRenameMu {
-		d.destroyDisconnected(ctx, destroyInode)
+		d.destroyDisconnected(destroyInode)
 	} else {
 		// Allow the following to proceed without renameMu locked to improve
 		// scalability.
 		d.inode.fs.renameMu.Unlock()
-		d.destroyDisconnected(ctx, destroyInode)
+		d.destroyDisconnected(destroyInode)
 		d.inode.fs.renameMu.Lock()
 	}
 

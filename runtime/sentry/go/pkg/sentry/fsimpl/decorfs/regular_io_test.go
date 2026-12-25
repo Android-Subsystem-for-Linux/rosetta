@@ -10,10 +10,10 @@ import (
 )
 
 func TestFailedWriteDoesNotGrowObservedSize(t *testing.T) {
-	i := hostInode{}
-	i.inode.init(&i)
+	var i inode
+	i.init(nil, false /* synthetic */)
 	i.size.Store(3)
-	rw := dentryReadWriter{d: &dentry{inode: &i.inode}, off: 16}
+	rw := dentryReadWriter{d: &dentry{inode: &i}, off: 16}
 	i.metadataMu.Lock()
 	n, err := rw.WriteFromBlocks(safemem.BlockSeqOf(safemem.BlockFromSafeSlice([]byte("data"))))
 	i.metadataMu.Unlock()

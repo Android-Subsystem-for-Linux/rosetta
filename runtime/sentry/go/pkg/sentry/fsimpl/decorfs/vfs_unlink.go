@@ -72,7 +72,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 		// Look the child up before the Landlock check, so that a missing
 		// child fails with ENOENT rather than with the denial. Callers
 		// without a domain do not pay for the lookup.
-		if _, err := fs.getChildLocked(ctx, parent, name, &ds); err != nil {
+		if _, err := fs.getChildLocked(parent, name, false /* checkForRace */, &ds); err != nil {
 			return err
 		}
 		removeAccessFS := uint64(linux.LANDLOCK_ACCESS_FS_REMOVE_FILE)
@@ -96,7 +96,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 			return linuxerr.ENOENT
 		}
 	} else {
-		child, err = fs.getChildLocked(ctx, parent, name, &ds)
+		child, err = fs.getChildLocked(parent, name, false /* checkForRace */, &ds)
 		if err != nil {
 			return err
 		}
@@ -168,7 +168,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 			return linuxerr.ENOENT
 		}
 	} else if child == nil || !child.inode.isSynthetic() {
-		if err := parent.inode.host.file.Unlink(name, flags); err != nil {
+		if err := parent.inode.file.Unlink(name, flags); err != nil {
 			if child != nil {
 				vfsObj.AbortDeleteDentry(&child.vfsd) // +checklocksforce: see above.
 			}
@@ -309,7 +309,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	// directory, we need to check for write permission on it.
 	oldParent.opMu.Lock()
 	defer oldParent.opMu.Unlock()
-	renamed, err := fs.getChildLocked(ctx, oldParent, oldName, &ds)
+	renamed, err := fs.getChildLocked(oldParent, oldName, false /* checkForRace */, &ds)
 	if err != nil {
 		return err
 	}
@@ -330,7 +330,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	if newParent.isDeleted() {
 		return linuxerr.ENOENT
 	}
-	replaced, err := fs.getChildLocked(ctx, newParent, newName, &ds) // +checklocksforce: newParent.opMu taken if newParent != oldParent.
+	replaced, err := fs.getChildLocked(newParent, newName, false /* checkForRace */, &ds) // +checklocksforce: newParent.opMu taken if newParent != oldParent.
 	if err != nil && !linuxerr.Equals(linuxerr.ENOENT, err) {
 		return err
 	}
@@ -426,7 +426,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return linuxerr.EINVAL
 		}
-		if err := srcParent.inode.host.file.Rename(srcName, dstParent.inode.host.file, dstName, linux.RENAME_NOREPLACE); err != nil {
+		if err := srcParent.inode.file.Rename(srcName, dstParent.inode.file, dstName, linux.RENAME_NOREPLACE); err != nil {
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return err
 		}
@@ -435,7 +435,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return linuxerr.EINVAL
 		}
-		if err := oldParent.inode.host.file.Rename(oldName, newParent.inode.host.file, newName, opts.Flags); err != nil {
+		if err := oldParent.inode.file.Rename(oldName, newParent.inode.file, newName, opts.Flags); err != nil {
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return err
 		}
@@ -446,7 +446,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		if replaced.isDir() {
 			flags = linux.AT_REMOVEDIR
 		}
-		if err := newParent.inode.host.file.Unlink(newName, flags); err != nil {
+		if err := newParent.inode.file.Unlink(newName, flags); err != nil {
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return err
 		}

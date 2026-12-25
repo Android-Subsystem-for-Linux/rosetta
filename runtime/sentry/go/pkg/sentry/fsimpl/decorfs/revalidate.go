@@ -25,19 +25,13 @@ import (
 	"gvisor.dev/gvisor/pkg/sync"
 )
 
-type errPartialRevalidation struct{}
+type revalidateAction uint8
 
-// Error implements error.Error.
-func (errPartialRevalidation) Error() string {
-	return "partial revalidation"
-}
-
-type errRevalidationStepDone struct{}
-
-// Error implements error.Error.
-func (errRevalidationStepDone) Error() string {
-	return "stop revalidation"
-}
+const (
+	revalidateContinue revalidateAction = iota
+	revalidatePartial
+	revalidateDone
+)
 
 // revalidatePath checks cached dentries for external modification. Host file
 // attributes are refreshed and cache is invalidated in case the dentry has been
@@ -85,8 +79,8 @@ func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFile
 }
 
 // revalidate revalidates path components in rp until done returns true, or
-// until a mount point or symlink is reached. Traversing ".." releases the
-// collected inode locks before starting from the parent.
+// until a mount point or symlink is reached. Traversing ".." flushes the
+// collected chain before restarting from the parent.
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
@@ -96,78 +90,54 @@ func (fs *filesystem) revalidate(ctx context.Context, rp resolvingPath, start *d
 
 done:
 	for cur := start; !rp.done(); {
-		var err error
-		cur, err = fs.revalidateStep(ctx, rp, cur, state)
-		if err != nil {
-			var partial errPartialRevalidation
-			var stepDone errRevalidationStepDone
-			switch {
-			case errors.As(err, &partial):
-				if err := state.doRevalidation(ctx, rp.VirtualFilesystem(), ds); err != nil {
-					return err
-				}
-
-				// Reset state to release any remaining locks and restart from where
-				// stepping stopped.
-				state.reset(cur /* start */, true /* refreshStart */)
-
-			case errors.As(err, &stepDone):
-				break done
-
-			default:
+		var action revalidateAction
+		cur, action = fs.revalidateStep(ctx, rp, cur, state)
+		switch action {
+		case revalidateContinue:
+		case revalidatePartial:
+			if err := state.doRevalidation(ctx, rp.VirtualFilesystem(), ds); err != nil {
 				return err
 			}
+			state.reset(cur /* start */, true /* refreshStart */)
+		case revalidateDone:
+			break done
 		}
 	}
 	return state.doRevalidation(ctx, rp.VirtualFilesystem(), ds)
 }
 
-// revalidateStep walks one element of the path and updates revalidationState
-// with the dentry if needed. It may also stop the stepping or ask for a
-// partial revalidation. Partial revalidation requires the caller to revalidate
-// the current revalidationState, release all locks, and resume stepping.
-// In case a symlink is hit, revalidation stops and the caller is responsible
-// for calling revalidate again after the symlink is resolved. Revalidation may
-// also stop for other reasons, like hitting a child not in the cache.
-//
-// Returns:
-//   - (dentry, nil): step worked, continue stepping.`
-//   - (dentry, errPartialRevalidation): revalidation should be done with the
-//     state gathered so far. Then continue stepping with the remainder of the
-//     path, starting at `dentry`.
-//   - (nil, errRevalidationStepDone): revalidation doesn't need to step any
-//     further. It hit a symlink, a mount point, or an uncached dentry.
+// revalidateStep walks one element of the path and updates state with the
+// dentry if needed.
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - !rp.Done().
-func (*filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dentry, state *revalidateState) (*dentry, error) {
+func (*filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dentry, state *revalidateState) (*dentry, revalidateAction) {
 	switch name := rp.Component(); name {
 	case ".":
 		// Do nothing.
 
 	case "..":
 		// Partial revalidation is required when ".." is hit because metadata locks
-		// can only be acquired from parent to child to avoid deadlocks.
+		// are acquired parent-to-child during doRevalidation.
 		parent := d.parent.Load()
 		if isRoot, err := rp.CheckRoot(ctx, &d.vfsd); err != nil {
-			return nil, errRevalidationStepDone{}
+			return nil, revalidateDone
 		} else if isRoot || parent == nil {
 			rp.Advance()
-			return d, errPartialRevalidation{}
+			return d, revalidatePartial
 		}
 		// We must assume that d.parent is correct, because if d has been moved
-		// elsewhere on the host so that its parent has changed,
-		// we have no way of determining its new parent's location in the
-		// filesystem.
+		// elsewhere on the host so that its parent has changed, we have no way
+		// of determining its new parent's location in the filesystem.
 		//
 		// Call rp.CheckMount() before updating d.parent's metadata, since if
 		// we traverse to another mount then d.parent's metadata is irrelevant.
 		if err := rp.CheckMount(ctx, &parent.vfsd); err != nil {
-			return nil, errRevalidationStepDone{}
+			return nil, revalidateDone
 		}
 		rp.Advance()
-		return parent, errPartialRevalidation{}
+		return parent, revalidatePartial
 
 	default:
 		d.childrenMu.Lock()
@@ -175,21 +145,21 @@ func (*filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dent
 		d.childrenMu.Unlock()
 		if !ok || child == nil {
 			// child is not cached, no need to validate any further.
-			return nil, errRevalidationStepDone{}
+			return nil, revalidateDone
 		}
 
 		state.add(child)
 
 		// Symlink must be resolved before continuing with revalidation.
 		if child.inode.isSymlink() {
-			return nil, errRevalidationStepDone{}
+			return nil, revalidateDone
 		}
 
 		d = child
 	}
 
 	rp.Advance()
-	return d, nil
+	return d, revalidateContinue
 }
 
 // Precondition: fs.renameMu must be locked.
@@ -202,9 +172,9 @@ func (d *dentry) invalidate(ctx context.Context, vfsObj *vfs.VirtualFilesystem, 
 		parent.childrenMu.Lock()
 		defer parent.childrenMu.Unlock()
 
-		// Since the opMu was just reacquired above, re-check that the
-		// parent's child with this name is still the same. Do not touch it if
-		// it has been replaced with a different one.
+		// Since opMu was just reacquired above, re-check that the parent's child
+		// with this name is still the same. Do not touch it if it has been
+		// replaced with a different one.
 		if child := parent.children[d.name]; child == d {
 			// Invalidate dentry so it gets reloaded next time it's accessed.
 			delete(parent.children, d.name)
@@ -253,7 +223,7 @@ func (d *dentry) invalidate(ctx context.Context, vfsObj *vfs.VirtualFilesystem, 
 		*ds = appendDentry(*ds, d)
 
 		if d.isDir() {
-			toInvalidate = d.disownAllChildrenForInvalidation(ctx, vfsObj, toInvalidate, ds)
+			toInvalidate = d.disownAllChildrenForInvalidation(toInvalidate, ds)
 		}
 	}
 }
@@ -271,7 +241,7 @@ func (d *dentry) deleteSynthetic(parent *dentry, ds **[]*dentry) {
 // dentry.invalidate(), removed synthetic dentries are marked deleted.
 //
 // Precondition: fs.renameMu must be locked.
-func (d *dentry) disownAllChildrenForInvalidation(_ context.Context, _ *vfs.VirtualFilesystem, children []*dentry, ds **[]*dentry) []*dentry {
+func (d *dentry) disownAllChildrenForInvalidation(children []*dentry, ds **[]*dentry) []*dentry {
 	d.opMu.RLock()
 	defer d.opMu.RUnlock()
 	d.childrenMu.Lock()
@@ -290,29 +260,25 @@ func (d *dentry) disownAllChildrenForInvalidation(_ context.Context, _ *vfs.Virt
 	return children
 }
 
-// revalidateStatePool caches revalidateState instances to save array
-// allocations for dentries and names.
+// revalidateStatePool caches revalidateState instances to avoid per-walk
+// slice allocations.
 var revalidateStatePool = sync.Pool{
 	New: func() any {
 		return &revalidateState{}
 	},
 }
 
-// revalidateState keeps state related to a revalidation request. It keeps track
-// of {name, dentry} list being revalidated, as well as metadata locks on the
-// dentries. The list must be in ancestry order, in other words `n` must be
-// `n-1` child.
+// revalidateState tracks an ancestry-ordered chain of cached dentries to
+// revalidate starting from start.
 type revalidateState struct {
-	// start is the dentry where to start the revalidation of dentries.
+	// start is the dentry where revalidation begins.
 	start *dentry
 
-	// refreshStart indicates whether the attributes of the start dentry should
-	// be refreshed.
+	// refreshStart indicates whether the attributes of start should be refreshed.
 	refreshStart bool
 
-	// dentries is the list of dentries that need to be revalidated. The first
-	// dentry is a child of start and each successive dentry is a child of the
-	// previous.
+	// dentries is the list of dentries to revalidate; each entry is a child of
+	// the preceding entry, with dentries[0] a child of start.
 	dentries []*dentry
 }
 
@@ -323,8 +289,6 @@ func makeRevalidateState(start *dentry, refreshStart bool) *revalidateState {
 	return r
 }
 
-// release must be called after the caller is done with this object. It releases
-// all metadata locks and resources.
 func (r *revalidateState) release() {
 	r.reset(nil /* start */, false /* refreshStart */)
 	revalidateStatePool.Put(r)
@@ -337,9 +301,6 @@ func (r *revalidateState) add(d *dentry) {
 	r.dentries = append(r.dentries, d)
 }
 
-// reset releases all metadata locks and resets all fields to allow this
-// instance to be reused.
-// +checklocksignore
 func (r *revalidateState) reset(start *dentry, refreshStart bool) {
 	r.start = start
 	r.refreshStart = refreshStart
@@ -351,19 +312,18 @@ func (r *revalidateState) doRevalidation(ctx context.Context, vfsObj *vfs.Virtua
 	if r.start.inode.isSynthetic() {
 		return nil
 	}
-	start := r.start.inode.host
 	if r.refreshStart {
-		if err := start.updateMetadata(ctx); err != nil {
+		if err := r.start.inode.updateMetadata(ctx); err != nil {
 			return err
 		}
 	}
 
-	parent := start
+	parent := r.start.inode
 	for _, d := range r.dentries {
 		var stat unix.Statx_t
 		// Lock metadata *before* getting attributes for d.
 		d.inode.metadataMu.Lock()
-		err := parent.file.RevalidateChild(d.name, d.inode.hostFile(), &stat)
+		err := parent.file.RevalidateChild(d.name, d.inode.file, &stat)
 		if err != nil && !errors.Is(err, unix.ENOENT) {
 			d.inode.metadataMu.Unlock()
 			return err
@@ -387,11 +347,11 @@ func (r *revalidateState) doRevalidation(ctx context.Context, vfsObj *vfs.Virtua
 		}
 
 		// The file at this path hasn't changed. Just update cached metadata.
-		d.inode.host.updateMetadataFromStatxLocked(&stat) // +checklocksforce: i.metadataMu is locked above.
+		d.inode.updateMetadataFromStatxLocked(&stat) // +checklocksforce: d.inode.metadataMu is locked above.
 		d.inode.metadataMu.Unlock()
 
 		// Advance parent.
-		parent = d.inode.host
+		parent = d.inode
 	}
 	return nil
 }

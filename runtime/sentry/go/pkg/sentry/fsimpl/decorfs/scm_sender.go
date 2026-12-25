@@ -33,10 +33,6 @@ const (
 	pipeBridgeIdleLimit  = 30 * time.Second
 )
 
-type nativeHostFD interface {
-	HostFD() int
-}
-
 type hostFDExporter interface {
 	ExportHostFD() (int, func(bool), error)
 }
@@ -162,7 +158,7 @@ func exportGuestFileFD(ctx context.Context, file *vfs.FileDescription) (int, fun
 		}
 		return hostFD, nil, nil
 	}
-	if native, ok := file.Impl().(nativeHostFD); ok {
+	if native, ok := file.Impl().(vfs.HostFDProvider); ok {
 		if hostFD := native.HostFD(); hostFD >= 0 {
 			return hostFD, nil, nil
 		}

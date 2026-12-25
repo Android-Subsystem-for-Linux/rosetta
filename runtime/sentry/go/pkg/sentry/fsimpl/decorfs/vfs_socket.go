@@ -17,6 +17,8 @@
 package decorfs
 
 import (
+	"path/filepath"
+
 	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -28,14 +30,13 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/syserr"
 	"gvisor.dev/gvisor/pkg/waiter"
-	"gvisor.dev/gvisor/runsc/config"
 )
 
 func (i *inode) isSocket() bool {
 	return i.fileType() == linux.S_IFSOCK
 }
 
-// endpoint is an decorfs-backed transport.BoundEndpoint.
+// endpoint is a decorfs-backed transport.BoundEndpoint.
 //
 // An endpoint's lifetime is the time between when filesystem.BoundEndpointAt()
 // is called and either BoundEndpoint.BidirectionalConnect or
@@ -110,9 +111,16 @@ func (e *endpoint) UnidirectionalConnect(ctx context.Context) (transport.Sender,
 }
 
 func (e *endpoint) newSender(ctx context.Context, sockType linux.SockType, queue *waiter.Queue) (*transport.SCMSender, *hostPeerCreds, *syserr.Error) {
-	e.dentry.inode.fs.renameMu.RLock()
-	hostSockFD, err := e.dentry.inode.host.connect(sockType)
-	e.dentry.inode.fs.renameMu.RUnlock()
+	i := e.dentry.inode
+	i.fs.renameMu.RLock()
+	var hostSockFD int
+	var err error
+	if i.file == nil || !i.fs.hostUDS.AllowOpen() {
+		err = unix.EPERM
+	} else {
+		hostSockFD, err = i.file.ConnectSocket(int(sockType))
+	}
+	i.fs.renameMu.RUnlock()
 	if err != nil {
 		return nil, nil, syserr.FromError(err)
 	}
@@ -173,22 +181,35 @@ func (s *hostBoundSocket) Accept(_ context.Context) (int, error) {
 	return fd, err
 }
 
-func bindSocket(parent *hostdecorfs.HostFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostdecorfs.HostFile, transport.BoundSocketFD, error) {
-	if parent == nil || !policy.AllowCreate() {
-		return nil, nil, unix.EPERM
+// Precondition: opts.Endpoint != nil and implements transport.HostBoundEndpoint.
+func (i *inode) bindAt(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions, d *dentry) (*dentry, error) {
+	if i.file == nil || !i.fs.hostUDS.AllowCreate() {
+		return nil, unix.EPERM
 	}
-	child, listener, pin, err := parent.BindSocket(name, int(sockType), uint32(mode), uint32(uid), uint32(gid))
+	sockType := opts.Endpoint.(transport.Endpoint).Type()
+	file, listener, pin, err := i.file.BindSocket(name, int(sockType), uint32(opts.Mode), uint32(creds.FilesystemKUID), uint32(creds.FilesystemKGID))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return child, &hostBoundSocket{fd: listener, file: pin}, nil
-}
-
-func connectSocket(file *hostdecorfs.HostFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
-	if file == nil || !policy.AllowOpen() {
-		return -1, unix.EPERM
+	bound := &hostBoundSocket{fd: listener, file: pin}
+	hbep := opts.Endpoint.(transport.HostBoundEndpoint)
+	if err := hbep.SetBoundSocketFD(ctx, bound); err != nil {
+		dev, ino := file.ID()
+		cleanupErr := i.file.UnlinkIfSame(name, dev, ino, 0)
+		file.Close()
+		if cleanupErr != nil {
+			log.Warningf("error unlinking socket %q after bind failure: %v", filepath.Join(genericDebugPathname(i.fs, d), name), cleanupErr)
+		}
+		return nil, err
 	}
-	return file.ConnectSocket(int(sockType))
+	child, err := i.fs.newHostDentry(file)
+	if err != nil {
+		hbep.ResetBoundSocketFD(ctx)
+		return nil, err
+	}
+	child.inode.endpoint = opts.Endpoint
+	child.IncRef()
+	return child, nil
 }
 
 // BoundEndpointAt implements vfs.FilesystemImpl.BoundEndpointAt.

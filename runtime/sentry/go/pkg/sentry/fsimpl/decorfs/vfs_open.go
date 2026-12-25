@@ -5,6 +5,7 @@ package decorfs
 import (
 	"sync"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -229,7 +230,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		// Exec opens need a readable handle even without read permission;
 		// the sentry must read the executable to load it.
 		needReadHandle := ats.MayRead() || opts.FileExec
-		if err := d.ensureSharedHandle(ctx, needReadHandle, ats.MayWrite(), trunc, noHandle); err != nil {
+		if err := d.ensureSharedHandle(ctx, needReadHandle, ats.MayWrite(), trunc, -1); err != nil {
 			return nil, err
 		}
 		fd, err := newRegularFileFD(mnt, d, opts.Flags, rp.Credentials())
@@ -242,7 +243,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 			return nil, linuxerr.EINVAL
 		}
 		if !d.inode.isSynthetic() {
-			if err := d.ensureSharedHandle(ctx, ats&vfs.MayRead != 0, false /* write */, false /* trunc */, noHandle); err != nil {
+			if err := d.ensureSharedHandle(ctx, ats&vfs.MayRead != 0, false /* write */, false /* trunc */, -1); err != nil {
 				return nil, err
 			}
 		}
@@ -285,13 +286,10 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 	}
 
 	if trunc {
-		// If no errors occurred so far then update file size in memory. This
-		// step is required even if !d.inode.isSynthetic() because
-		// d.mappings has to be updated.
-		// d.metadataMu has already been acquired if trunc == true.
+		// Update file size in memory so truncated mappings are invalidated.
+		// d.inode.metadataMu was already acquired above.
 		d.inode.updateSizeLocked(0)
-
-		if d.inode.isSynthetic() || d.inode.fs.exclusive {
+		if d.inode.fs.exclusive {
 			d.touchCMtimeLocked()
 		}
 	}
@@ -320,7 +318,7 @@ func (d *dentry) openSpecialFile(ctx context.Context, mnt *vfs.Mount, opts *vfs.
 	// sentry must read the executable to load it.
 	needReadHandle := ats.MayRead() || opts.FileExec
 retry:
-	h, err := d.openHandle(needReadHandle, ats.MayWrite(), opts.Flags&linux.O_TRUNC != 0)
+	hostFD, err := d.openHandle(needReadHandle, ats.MayWrite(), opts.Flags&linux.O_TRUNC != 0)
 	if err != nil {
 		if isBlockingOpenOfNamedPipe && ats == vfs.MayWrite && linuxerr.Equals(linuxerr.ENXIO, err) {
 			// An attempt to open a named pipe with O_WRONLY|O_NONBLOCK fails
@@ -337,19 +335,19 @@ retry:
 		}
 		return nil, err
 	}
-	if isBlockingOpenOfNamedPipe && ats == vfs.MayRead && h.fd >= 0 {
+	if isBlockingOpenOfNamedPipe && ats == vfs.MayRead && hostFD >= 0 {
 		// Release renameMu while blocking.
 		d.inode.fs.renameMu.RUnlock()
-		err := blockUntilNonblockingPipeHasWriter(ctx, h.fd)
+		err := blockUntilNonblockingPipeHasWriter(ctx, hostFD)
 		d.inode.fs.renameMu.RLock()
 		if err != nil {
-			h.close(ctx)
+			_ = unix.Close(int(hostFD))
 			return nil, err
 		}
 	}
-	fd, err := newSpecialFileFD(h, mnt, d, opts.Flags, auth.CredentialsFromContext(ctx))
+	fd, err := newSpecialFileFD(hostFD, mnt, d, opts.Flags, auth.CredentialsFromContext(ctx))
 	if err != nil {
-		h.close(ctx)
+		_ = unix.Close(int(hostFD))
 		return nil, err
 	}
 	return &fd.vfsfd, nil
@@ -386,8 +384,13 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 		kgid = auth.KGID(d.inode.gid.Load())
 	}
 
-	child, h, err := d.inode.host.openCreate(name, opts.Flags&linux.O_ACCMODE, opts.Mode, creds.FilesystemKUID, kgid, true /* createDentry */)
+	file, openedFD, err := d.inode.file.Create(name, opts.Flags&linux.O_ACCMODE, uint32(opts.Mode), uint32(creds.FilesystemKUID), uint32(kgid))
 	if err != nil {
+		return nil, false, err
+	}
+	child, err := d.inode.fs.newHostDentry(file)
+	if err != nil {
+		_ = unix.Close(openedFD)
 		return nil, false, err
 	}
 
@@ -404,7 +407,7 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 	}
 
 	d.inode.watches.Notify(withCheckCachingList(ctx, ds), name, linux.IN_CREATE, 0, vfs.PathEvent, false /* unlinked */)
-	if err := child.ensureSharedHandle(ctx, vfs.MayReadFileWithOpenFlags(opts.Flags), vfs.MayWriteFileWithOpenFlags(opts.Flags), false, h); err != nil {
+	if err := child.ensureSharedHandle(ctx, vfs.MayReadFileWithOpenFlags(opts.Flags), vfs.MayWriteFileWithOpenFlags(opts.Flags), false, int32(openedFD)); err != nil {
 		return nil, false, err
 	}
 	fd, err := newRegularFileFD(mnt, child, opts.Flags, creds)

@@ -3,6 +3,8 @@
 package decorfs
 
 import (
+	"fmt"
+
 	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -11,6 +13,83 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
+
+// +checklocks:i.metadataMu
+func (i *inode) updateMetadataLocked(fd int32) error {
+	handleMuRLocked := false
+	if fd < 0 {
+		// Prefer open FDs over the O_PATH control FD, and prefer a writable FD
+		// over a readable one so recent writes are visible immediately.
+		i.handleMu.RLock()
+		switch {
+		case i.writeFD.RacyLoad() >= 0:
+			fd = i.writeFD.RacyLoad()
+			handleMuRLocked = true
+		case i.readFD.RacyLoad() >= 0:
+			fd = i.readFD.RacyLoad()
+			handleMuRLocked = true
+		default:
+			fd = int32(i.file.FD())
+			i.handleMu.RUnlock()
+		}
+	}
+
+	var stat unix.Statx_t
+	hasXattrs, epoch, err := i.file.StatWithHint(int(fd), &stat)
+	if handleMuRLocked {
+		// handleMu must be released before updateMetadataFromStatxLocked().
+		i.handleMu.RUnlock() // +checklocksforce: complex case.
+	}
+	if err != nil {
+		return err
+	}
+	i.updateMetadataFromStatxLocked(&stat)
+	i.attrEpoch.Store(epoch)
+	i.xattrsLoaded = !hasXattrs
+	i.xattrs = nil
+	return nil
+}
+
+// updateMetadataFromStatxLocked updates cached metadata after a host statx.
+// +checklocks:i.metadataMu
+func (i *inode) updateMetadataFromStatxLocked(stat *unix.Statx_t) {
+	if got, want := uint32(stat.Mode)&unix.S_IFMT, i.fileType(); got != want {
+		panic(fmt.Sprintf("decorfs.inode file type changed from %#o to %#o", want, got))
+	}
+	if stat.Mask&linux.STATX_MODE != 0 {
+		i.mode.Store(uint32(stat.Mode))
+	}
+	if stat.Mask&linux.STATX_UID != 0 {
+		i.uid.Store(stat.Uid)
+	}
+	if stat.Mask&linux.STATX_GID != 0 {
+		i.gid.Store(stat.Gid)
+	}
+	if stat.Blksize != 0 {
+		i.blockSize.Store(stat.Blksize)
+	}
+	if stat.Mask&linux.STATX_ATIME != 0 {
+		i.atime.Store(dentryTimestamp(stat.Atime))
+	}
+	if stat.Mask&linux.STATX_MTIME != 0 {
+		i.mtime.Store(dentryTimestamp(stat.Mtime))
+	}
+	if stat.Mask&linux.STATX_CTIME != 0 {
+		i.ctime.Store(dentryTimestamp(stat.Ctime))
+	}
+	if stat.Mask&linux.STATX_BTIME != 0 {
+		i.btime.Store(dentryTimestamp(stat.Btime))
+		i.btimeValid.Store(true)
+	} else {
+		i.btimeValid.Store(false)
+	}
+	if stat.Mask&linux.STATX_NLINK != 0 {
+		i.nlink.Store(stat.Nlink)
+	}
+	if stat.Mask&linux.STATX_SIZE != 0 {
+		i.updateSizeLocked(stat.Size)
+	}
+}
 
 // Precondition: fs.renameMu is locked.
 func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs.SetStatOptions, mnt *vfs.Mount) error {
@@ -57,8 +136,8 @@ func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs
 	return d.inode.setHostStatLocked(stat, opts.ClearPrivs)
 }
 
-// setHostStatLocked keeps truncation serialized with mapped-page writeback.
-// The caller holds metadataMu; partial failures still publish a completed resize.
+// setHostStatLocked updates host metadata under metadataMu; partial failures
+// still publish a completed resize.
 func (i *inode) setHostStatLocked(stat *linux.Statx, clearPrivs bool) error {
 	resize := stat.Mask&linux.STATX_SIZE != 0
 	opts := hostdecorfs.SetStatOptions{
@@ -88,26 +167,19 @@ func (i *inode) setHostStatLocked(stat *linux.Statx, clearPrivs bool) error {
 		opts.Mask |= hostdecorfs.SetStatMtime
 	}
 	i.handleMu.RLock()
-	if resize {
-		i.dataMu.Lock()
-	}
-	failed, err := i.host.file.SetStat(&opts, clearPrivs)
+	failed, err := i.file.SetStat(&opts, clearPrivs)
 	i.handleMu.RUnlock()
 	if opts.Mask&hostdecorfs.SetStatMode != 0 {
 		stat.Mask |= linux.STATX_MODE
 		stat.Mode = uint16(opts.Mode)
 	}
-	if resize {
-		if failed&hostdecorfs.SetStatSize == 0 {
-			i.updateSizeAndUnlockDataMuLocked(stat.Size) // +checklocksforce: resize holds dataMu.
-		} else {
-			i.dataMu.Unlock() // +checklocksforce: resize holds dataMu.
-		}
+	if resize && failed&hostdecorfs.SetStatSize == 0 {
+		i.updateSizeLocked(stat.Size)
 	}
 	if err != nil {
 		return err
 	}
-	return i.host.updateMetadataLocked(noHandle) // +checklocksforce: caller holds metadataMu.
+	return i.updateMetadataLocked(-1) // +checklocksforce: caller holds metadataMu.
 }
 
 // Precondition: i.metadataMu is locked.

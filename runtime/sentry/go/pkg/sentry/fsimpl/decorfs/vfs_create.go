@@ -10,6 +10,7 @@ import (
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/pipe"
+	"gvisor.dev/gvisor/pkg/sentry/socket/unix/transport"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
@@ -61,7 +62,7 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	}
 	parent.childrenMu.Unlock()
 	checkExistence := func() error {
-		if child, err := fs.getChildLocked(ctx, parent, name, &ds); err != nil && !linuxerr.Equals(linuxerr.ENOENT, err) {
+		if child, err := fs.getChildLocked(parent, name, false /* checkForRace */, &ds); err != nil && !linuxerr.Equals(linuxerr.ENOENT, err) {
 			return err
 		} else if child != nil {
 			return linuxerr.EEXIST
@@ -176,7 +177,11 @@ func (fs *filesystem) LinkAt(ctx context.Context, rp *vfs.ResolvingPath, vd vfs.
 		if d.inode.isSynthetic() {
 			return nil, linuxerr.EOPNOTSUPP
 		}
-		return parent.inode.host.link(d, name)
+		file, err := parent.inode.file.Link(d.inode.file, name)
+		if err != nil {
+			return nil, err
+		}
+		return fs.newHostDentry(file)
 	}, nil)
 
 	if err == nil {
@@ -206,7 +211,11 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 			mode |= linux.S_ISGID
 		}
 
-		child, err := parent.inode.host.mkdir(name, mode, creds.FilesystemKUID, kgid, true /* createDentry */)
+		var child *dentry
+		file, err := parent.inode.file.Mkdir(name, uint32(mode), uint32(creds.FilesystemKUID), uint32(kgid))
+		if err == nil {
+			child, err = fs.newHostDentry(file)
+		}
 		if err == nil {
 			child.forMountpoint = opts.ForSyntheticMountpoint
 			return child, nil
@@ -246,7 +255,7 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 		return rp.CheckLandlockMknod(ctx, &parent.vfsd, &opts)
 	}, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
 		creds := rp.Credentials()
-		if child, err := parent.inode.host.mknod(ctx, name, creds, &opts, parent); err == nil {
+		if child, err := parent.inode.mknod(ctx, name, creds, &opts, parent); err == nil {
 			return child, nil
 		} else if !linuxerr.Equals(linuxerr.EPERM, err) {
 			return nil, err
@@ -289,11 +298,27 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 	}, nil)
 }
 
+func (i *inode) mknod(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions, d *dentry) (*dentry, error) {
+	if _, ok := opts.Endpoint.(transport.HostBoundEndpoint); ok {
+		return i.bindAt(ctx, name, creds, opts, d)
+	}
+	file, err := i.file.Mknod(name, uint32(opts.Mode), uint32(creds.FilesystemKUID), uint32(creds.FilesystemKGID), opts.DevMinor, opts.DevMajor)
+	if err != nil {
+		return nil, err
+	}
+	return i.fs.newHostDentry(file)
+}
+
 // SymlinkAt implements vfs.FilesystemImpl.SymlinkAt.
 func (fs *filesystem) SymlinkAt(ctx context.Context, rp *vfs.ResolvingPath, target string) error {
 	return fs.doCreateAt(ctx, rp, false /* dir */, func(parent *dentry) error {
 		return rp.CheckLandlockCreate(ctx, &parent.vfsd, linux.ModeSymlink)
 	}, func(parent *dentry, name string, _ **[]*dentry) (*dentry, error) {
-		return parent.inode.host.symlink(name, target, rp.Credentials())
+		creds := rp.Credentials()
+		file, err := parent.inode.file.Symlink(name, target, uint32(creds.FilesystemKUID), uint32(creds.FilesystemKGID))
+		if err != nil {
+			return nil, err
+		}
+		return fs.newHostDentry(file)
 	}, nil)
 }

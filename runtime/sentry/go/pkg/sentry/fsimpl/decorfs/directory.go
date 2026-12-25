@@ -19,6 +19,7 @@ package decorfs
 import (
 	"fmt"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -142,7 +143,7 @@ func (fs *filesystem) newSyntheticDentry(opts *createSyntheticOpts) *dentry {
 		panic(fmt.Sprintf("failed to create synthetic file of unrecognized type: %v", opts.mode.FileType()))
 	}
 
-	child.inode.init(nil)
+	child.inode.init(nil, true /* synthetic */)
 	child.init()
 	return child
 }
@@ -251,21 +252,22 @@ func (d *dentry) getDirents() ([]vfs.Dirent, error) {
 			// have been opened when the calling directoryFD was opened.
 			panic("decorfs.dentry.getDirents called without a readable handle")
 		}
-		err := d.inode.host.getDirentsLocked(func(name string, key inoKey, dType uint8) {
-			dirent := vfs.Dirent{
-				Name:    name,
-				Ino:     d.inode.fs.inoFromKey(key),
-				NextOff: int64(len(dirents) + 1),
-				Type:    dType,
-			}
-			dirents = append(dirents, dirent)
-			if realChildren != nil {
-				realChildren[name] = struct{}{}
-			}
-		})
+		entries, err := d.inode.file.ReadDir(int(d.inode.readFD.RacyLoad()))
 		d.inode.handleMu.RUnlock()
 		if err != nil {
 			return nil, err
+		}
+		for _, e := range entries {
+			key := inoKey{ino: e.Ino, devMinor: unix.Minor(e.Dev), devMajor: unix.Major(e.Dev)}
+			dirents = append(dirents, vfs.Dirent{
+				Name:    e.Name,
+				Ino:     d.inode.fs.inoFromKey(key),
+				NextOff: int64(len(dirents) + 1),
+				Type:    e.Type,
+			})
+			if realChildren != nil {
+				realChildren[e.Name] = struct{}{}
+			}
 		}
 	}
 

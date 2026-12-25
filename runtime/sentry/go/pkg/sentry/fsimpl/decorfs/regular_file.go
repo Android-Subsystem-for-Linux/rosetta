@@ -3,12 +3,10 @@
 package decorfs
 
 import (
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/metric"
-	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -37,9 +35,6 @@ func newRegularFileFD(mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Crede
 	}); err != nil {
 		return nil, err
 	}
-	if fd.vfsfd.IsWritable() && (d.inode.mode.Load()&0111 != 0) {
-		metric.SuspiciousOperationsMetric.Increment(&metric.SuspiciousOperationsTypeOpenedWriteExecuteFile)
-	}
 	return fd, nil
 }
 
@@ -48,11 +43,29 @@ func (*regularFileFD) Release(context.Context) {
 }
 
 // Allocate implements vfs.FileDescriptionImpl.Allocate.
-func (fd *regularFileFD) Allocate(ctx context.Context, mode, offset, length uint64) error {
+func (fd *regularFileFD) Allocate(_ context.Context, mode, offset, length uint64) error {
 	d := fd.dentry()
-	return d.doAllocate(ctx, offset, length, func() error {
-		return d.inode.allocate(mode, offset, length)
-	})
+	d.inode.metadataMu.Lock()
+	defer d.inode.metadataMu.Unlock()
+
+	if err := d.inode.file.DropCapability(); err != nil {
+		return err
+	}
+	d.inode.handleMu.RLock()
+	err := unix.Fallocate(int(d.inode.writeFD.RacyLoad()), uint32(mode), int64(offset), int64(length))
+	d.inode.handleMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	if size := offset + length; size > d.inode.size.RacyLoad() {
+		d.inode.updateSizeLocked(size)
+	}
+	if d.inode.fs.exclusive {
+		d.touchCMtimeLocked()
+	} else {
+		d.inode.file.BumpAttr()
+	}
+	return nil
 }
 
 // PRead implements vfs.FileDescriptionImpl.PRead.
@@ -63,13 +76,7 @@ func (fd *regularFileFD) PRead(ctx context.Context, dst usermem.IOSequence, offs
 	if opts.Flags&^linux.RWF_HIPRI != 0 {
 		return 0, linuxerr.EOPNOTSUPP
 	}
-	d := fd.dentry()
-	if fd.vfsfd.StatusFlags()&linux.O_DIRECT != 0 {
-		if err := d.writeback(ctx, offset, dst.NumBytes()); err != nil {
-			return 0, err
-		}
-	}
-	rw := getDentryReadWriter(ctx, d, offset)
+	rw := getDentryReadWriter(ctx, fd.dentry(), offset)
 	defer putDentryReadWriter(rw)
 	return dst.CopyOutFrom(ctx, rw)
 }
@@ -118,12 +125,7 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 	}
 	src = src.TakeFirst64(limit)
 	if src.NumBytes() > 0 {
-		if err := d.inode.host.file.DropCapability(); err != nil {
-			return 0, offset, err
-		}
-	}
-	if flags&linux.O_DIRECT != 0 {
-		if err := fd.writeCache(ctx, d, offset, src); err != nil {
+		if err := d.inode.file.DropCapability(); err != nil {
 			return 0, offset, err
 		}
 	}
@@ -131,7 +133,7 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 	defer putDentryReadWriter(rw)
 	n, err := src.CopyInTo(ctx, rw)
 	if n > 0 {
-		if finishErr := fd.finishWrite(ctx, flags, offset, n); finishErr != nil {
+		if finishErr := fd.finishWrite(ctx, flags); finishErr != nil {
 			if err == nil {
 				return 0, offset, finishErr
 			}
@@ -145,66 +147,25 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 }
 
 // Precondition: fd.dentry().inode.metadataMu is locked.
-func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, length int64) error {
-	if length == 0 {
-		return nil
-	}
+func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32) error {
 	d := fd.dentry()
 	if d.inode.fs.exclusive {
 		d.touchCMtimeLocked()
-	} else if !d.inode.isSynthetic() {
+	} else {
 		// Notify any Exclusive mount aliasing this host inode that size/mtime changed.
-		d.inode.host.file.BumpAttr()
+		d.inode.file.BumpAttr()
 	}
 	if mode := d.inode.mode.Load(); vfs.ClearSUIDAndSGID(mode) != mode {
-		actual, err := d.inode.host.file.ClearModePrivileges()
+		actual, err := d.inode.file.ClearModePrivileges()
 		if err != nil {
 			return err
 		}
 		d.inode.mode.Store(actual)
 	}
 	if flags&(linux.O_DSYNC|linux.O_SYNC) != 0 {
-		if err := d.writeback(ctx, offset, length); err != nil {
-			return err
-		}
 		if err := d.syncHostFile(ctx, flags&linux.O_SYNC != linux.O_SYNC); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func (*regularFileFD) writeCache(ctx context.Context, d *dentry, offset int64, src usermem.IOSequence) error {
-	// Write dirty cached pages that will be touched by the write back to
-	// the host file.
-	if err := d.writeback(ctx, offset, src.NumBytes()); err != nil {
-		return err
-	}
-
-	// Remove touched pages from the cache.
-	pgstart := hostarch.PageRoundDown(uint64(offset))
-	pgend, ok := hostarch.PageRoundUp(uint64(offset + src.NumBytes()))
-	if !ok {
-		return linuxerr.EINVAL
-	}
-	mr := memmap.MappableRange{Start: pgstart, End: pgend}
-	var freed []memmap.FileRange
-
-	d.inode.dataMu.Lock()
-	d.inode.cache.RemoveRangeWith(mr, func(cseg fsutil.FileRangeIterator) {
-		freed = append(freed, memmap.FileRange{Start: cseg.Value(), End: cseg.Value() + cseg.Range().Length()})
-	})
-	d.inode.dataMu.Unlock()
-
-	// Invalidate mappings of removed pages.
-	d.inode.mapsMu.Lock()
-	d.inode.mappings.Invalidate(mr, memmap.InvalidateOpts{})
-	d.inode.mapsMu.Unlock()
-
-	// Finally free pages removed from the cache.
-	mf := d.inode.fs.mf
-	for _, freedFR := range freed {
-		mf.DecRef(freedFR)
 	}
 	return nil
 }
@@ -238,10 +199,8 @@ func regularFileSeekLocked(ctx context.Context, d *dentry, fdOffset, offset int6
 		offset += fdOffset
 	case linux.SEEK_END, linux.SEEK_DATA, linux.SEEK_HOLE:
 		// Ensure file size is up to date.
-		if !d.inode.isSynthetic() {
-			if err := d.inode.refreshIfNeeded(ctx); err != nil {
-				return 0, err
-			}
+		if err := d.inode.refreshIfNeeded(ctx); err != nil {
+			return 0, err
 		}
 		size := int64(d.inode.size.Load())
 		// For SEEK_DATA and SEEK_HOLE, treat the file as a single contiguous
@@ -271,13 +230,17 @@ func regularFileSeekLocked(ctx context.Context, d *dentry, fdOffset, offset int6
 
 // Sync implements vfs.FileDescriptionImpl.Sync.
 func (fd *regularFileFD) Sync(ctx context.Context, opts vfs.SyncOptions) error {
-	return fd.dentry().syncCachedFile(ctx, false /* forFilesystemSync */, opts.DataOnly)
+	return fd.dentry().syncHostFile(ctx, opts.DataOnly)
 }
 
 // ConfigureMMap implements vfs.FileDescriptionImpl.ConfigureMMap.
 func (fd *regularFileFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {
 	d := fd.dentry()
-	if d.inode.mmapFD.Load() < 0 {
+	d.inode.handleMu.RLock()
+	rfd := d.inode.readFD.RacyLoad()
+	wfd := d.inode.writeFD.RacyLoad()
+	d.inode.handleMu.RUnlock()
+	if rfd < 0 || (!opts.Private && opts.MaxPerms.Write && wfd != rfd) {
 		return linuxerr.ENODEV
 	}
 	opts.SentryOwnedContent = false

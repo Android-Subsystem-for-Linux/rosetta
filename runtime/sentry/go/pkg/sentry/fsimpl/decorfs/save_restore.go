@@ -18,9 +18,7 @@ package decorfs
 
 import (
 	goContext "context"
-	"errors"
 	"fmt"
-	"io"
 
 	hostdecorfs "github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
 	"golang.org/x/sys/unix"
@@ -31,9 +29,6 @@ import (
 	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/refs"
-	"gvisor.dev/gvisor/pkg/safemem"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
-	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
@@ -87,9 +82,9 @@ func (fs *filesystem) PrepareSave(ctx context.Context, _ vfs.PrepareSaveOptions)
 	fs.savedDentryRW = make(map[*dentry]savedDentryRW)
 
 	fs.syncMu.Lock()
-	for sffd := fs.specialFileFDs.Front(); sffd != nil; sffd = sffd.Next() {
+	for sffd := range fs.specialFileFDs {
 		if sffd.dentry().inode.fileType() == linux.S_IFIFO && sffd.vfsfd.IsReadable() {
-			if err := sffd.savePipeData(ctx); err != nil {
+			if err := sffd.savePipeData(); err != nil {
 				fs.syncMu.Unlock()
 				return err
 			}
@@ -97,9 +92,9 @@ func (fs *filesystem) PrepareSave(ctx context.Context, _ vfs.PrepareSaveOptions)
 	}
 	// Save file data for deleted regular files which are still accessible via
 	// open application FDs.
-	for sd := fs.syncableDentries.Front(); sd != nil; sd = sd.Next() {
-		if sd.d.vfsd.IsDead() {
-			if err := sd.d.prepareSaveDead(ctx); err != nil {
+	for d := fs.syncableDentries.head; d != nil; d = d.syncNext {
+		if d.vfsd.IsDead() {
+			if err := d.prepareSaveDead(ctx); err != nil {
 				fs.syncMu.Unlock()
 				return err
 			}
@@ -107,7 +102,7 @@ func (fs *filesystem) PrepareSave(ctx context.Context, _ vfs.PrepareSaveOptions)
 	}
 	fs.syncMu.Unlock()
 
-	// Flush cached data to the host files.
+	// Flush host files.
 	if err := fs.Sync(ctx); err != nil {
 		return err
 	}
@@ -117,20 +112,26 @@ func (fs *filesystem) PrepareSave(ctx context.Context, _ vfs.PrepareSaveOptions)
 // Preconditions:
 //   - fd represents a pipe.
 //   - fd is readable.
-func (fd *specialFileFD) savePipeData(ctx context.Context) error {
+func (fd *specialFileFD) savePipeData() error {
 	fd.bufMu.Lock()
 	defer fd.bufMu.Unlock()
 	var buf [hostarch.MinPageSize]byte
 	for {
-		n, err := fd.handle.readToBlocksAt(ctx, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(buf[:])), ^uint64(0))
-		if n != 0 {
+		n, err := unix.Read(int(fd.hostFD), buf[:])
+		if n > 0 {
 			fd.buf = append(fd.buf, buf[:n]...)
 		}
+		if err == unix.EINTR {
+			continue
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) || linuxerr.Equals(linuxerr.EAGAIN, err) {
+			if linuxerr.Equals(linuxerr.EAGAIN, err) {
 				break
 			}
 			return err
+		}
+		if n == 0 {
+			break
 		}
 	}
 	if len(fd.buf) != 0 {
@@ -147,14 +148,12 @@ func (d *dentry) prepareSaveDead(ctx context.Context) error {
 		return fmt.Errorf("decorfs.dentry(%q).prepareSaveDead: invalidated dentries can't be saved", genericDebugPathname(d.inode.fs, d))
 	}
 	if d.inode.isRegularFile() {
-		if !d.inode.isSynthetic() {
-			// Get updated metadata for d in case we need to perform metadata
-			// validation during restore.
-			if err := d.inode.updateMetadata(ctx); err != nil {
-				return err
-			}
+		// Get updated metadata for d in case we need to perform metadata
+		// validation during restore.
+		if err := d.inode.updateMetadata(ctx); err != nil {
+			return err
 		}
-		if err := d.prepareSaveDeletedRegularFile(ctx); err != nil {
+		if err := d.prepareSaveDeletedRegularFile(); err != nil {
 			return err
 		}
 	}
@@ -178,44 +177,42 @@ func (d *dentry) saveHandleRW() {
 // Preconditions:
 //   - d.inode.isRegularFile()
 //   - d.isDeleted()
-func (d *dentry) prepareSaveDeletedRegularFile(ctx context.Context) error {
+func (d *dentry) prepareSaveDeletedRegularFile() error {
 	d.inode.handleMu.RLock()
 	defer d.inode.handleMu.RUnlock()
-	h := d.inode.readHandle()
-	if !d.inode.isReadHandleOk() {
-		impl := d.inode.host
-		if impl == nil {
+	fd := int(d.inode.readFD.RacyLoad())
+	if fd < 0 {
+		if d.inode.file == nil {
 			return fmt.Errorf("deleted file %q has no host file", genericDebugPathname(d.inode.fs, d))
 		}
-		opened, err := impl.openHandle(linux.O_RDONLY)
+		opened, err := d.inode.file.Open(unix.O_RDONLY)
 		if err != nil {
 			return fmt.Errorf("failed to open read handle for deleted file %q: %w", genericDebugPathname(d.inode.fs, d), err)
 		}
-		defer opened.close(ctx)
-		h = opened
+		defer func() { _ = unix.Close(opened) }()
+		fd = opened
 	}
-	d.inode.dataMu.RLock()
-	defer d.inode.dataMu.RUnlock()
 	d.inode.savedDeletedData = make([]byte, d.inode.size.Load())
-	done := uint64(0)
-	for done < uint64(len(d.inode.savedDeletedData)) {
-		n, err := h.readToBlocksAt(ctx, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(d.inode.savedDeletedData[done:])), done)
-		done += n
+	for done := 0; done < len(d.inode.savedDeletedData); {
+		n, err := unix.Pread(fd, d.inode.savedDeletedData[done:], int64(done))
+		if n > 0 {
+			done += n
+		}
+		if err == unix.EINTR {
+			continue
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
 			return fmt.Errorf("failed to read deleted file %q: %w", genericDebugPathname(d.inode.fs, d), err)
 		}
-	}
-	if done < uint64(len(d.inode.savedDeletedData)) {
-		return fmt.Errorf("failed to read all of deleted file %q: read %d bytes, expected %d", genericDebugPathname(d.inode.fs, d), done, len(d.inode.savedDeletedData))
+		if n == 0 {
+			return fmt.Errorf("failed to read all of deleted file %q: read %d bytes, expected %d", genericDebugPathname(d.inode.fs, d), done, len(d.inode.savedDeletedData))
+		}
 	}
 	return nil
 }
 
 func (d *dentry) prepareSaveRecursive(ctx context.Context) error {
-	if d.inode.isRegularFile() && !d.inode.isSynthetic() {
+	if d.inode.isRegularFile() {
 		// Get updated metadata for d in case we need to perform metadata
 		// validation during restore.
 		if err := d.inode.updateMetadata(ctx); err != nil {
@@ -257,15 +254,9 @@ func (fs *filesystem) BeforeResume(_ context.Context) {
 }
 
 // afterLoad is invoked by stateify.
-func (fs *filesystem) afterLoad(ctx goContext.Context) {
-	fs.mf = pgalloc.MemoryFileFromContext(ctx)
-}
-
-// afterLoad is invoked by stateify.
 func (i *inode) afterLoad(goContext.Context) {
 	i.readFD = atomicbitops.FromInt32(-1)
 	i.writeFD = atomicbitops.FromInt32(-1)
-	i.mmapFD = atomicbitops.FromInt32(-1)
 }
 
 // afterLoad is invoked by stateify.
@@ -277,7 +268,7 @@ func (d *dentry) afterLoad(goContext.Context) {
 
 // afterLoad is invoked by stateify.
 func (fd *specialFileFD) afterLoad(goContext.Context) {
-	fd.handle.fd = -1
+	fd.hostFD = -1
 }
 
 // saveParent is called by stateify.
@@ -300,7 +291,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 	if err != nil {
 		return vfs.PrependErrMsg(fmt.Sprintf("failed to resolve mount source %q", fs.source), err)
 	}
-	if err := fs.root.inode.host.restoreFile(ctx, root, &opts, fs.root); err != nil {
+	if err := fs.root.inode.restoreFile(ctx, root, &opts, fs.root); err != nil {
 		return vfs.PrependErrMsg("failed to restore root", err)
 	}
 
@@ -323,19 +314,19 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 	// non-readable pipe FDs are opened last to ensure that they don't get
 	// ENXIO if another specialFileFD represents the read end of the same pipe.
 	haveWriteOnlyPipes := false
-	for fd := fs.specialFileFDs.Front(); fd != nil; fd = fd.Next() {
+	for fd := range fs.specialFileFDs {
 		if fd.dentry().inode.fileType() == linux.S_IFIFO && !fd.vfsfd.IsReadable() {
 			haveWriteOnlyPipes = true
 			continue
 		}
-		if err := fd.completeRestore(ctx); err != nil {
+		if err := fd.completeRestore(); err != nil {
 			return err
 		}
 	}
 	if haveWriteOnlyPipes {
-		for fd := fs.specialFileFDs.Front(); fd != nil; fd = fd.Next() {
+		for fd := range fs.specialFileFDs {
 			if fd.dentry().inode.fileType() == linux.S_IFIFO && !fd.vfsfd.IsReadable() {
-				if err := fd.completeRestore(ctx); err != nil {
+				if err := fd.completeRestore(); err != nil {
 					return err
 				}
 			}
@@ -343,7 +334,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 	}
 
 	for leafD, name := range filesToDelete {
-		if err := leafD.parent.Load().inode.host.file.Unlink(name, 0 /* flags */); err != nil {
+		if err := leafD.parent.Load().inode.file.Unlink(name, 0 /* flags */); err != nil {
 			return fmt.Errorf("failed to clean up recreated deleted file %q: %w", genericDebugPathname(fs, leafD), err)
 		}
 	}
@@ -360,7 +351,7 @@ func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRest
 		for leafD := range leafDirectories {
 			// The name in dirsToDelete is the one used to create the temporary
 			// directory, which may differ from leafD.name.
-			if err := leafD.parent.Load().inode.host.file.Unlink(dirsToDelete[leafD], linux.AT_REMOVEDIR); err != nil {
+			if err := leafD.parent.Load().inode.file.Unlink(dirsToDelete[leafD], linux.AT_REMOVEDIR); err != nil {
 				return fmt.Errorf("failed to clean up recreated deleted directory %q: %w", genericDebugPathname(fs, leafD), err)
 			}
 			delete(dirsToDelete, leafD)
@@ -393,31 +384,28 @@ func (d *dentry) restoreDescendantsRecursive(ctx context.Context, opts *vfs.Comp
 
 // restoreFile reopens d by name below its restored parent.
 func (d *dentry) restoreFile(ctx context.Context, opts *vfs.CompleteRestoreOptions) error {
-	it := d.inode.host
+	i := d.inode
 	// With inode sharing, another dentry may already have restored the inode.
-	if it.file != nil {
+	if i.file != nil {
 		return nil
 	}
-	parent := d.parent.Load().inode.host.file
+	parent := d.parent.Load().inode.file
 	file, err := parent.Lookup(d.name)
 	if err != nil {
 		if !d.isDir() || !d.forMountpoint {
-			return fmt.Errorf("failed to walk %q of type %#o in mount %q: %w", genericDebugPathname(it.fs, d), linux.FileMode(it.fileType()), it.fs.source, err)
+			return fmt.Errorf("failed to walk %q of type %#o in mount %q: %w", genericDebugPathname(i.fs, d), linux.FileMode(i.fileType()), i.fs.source, err)
 		}
 		// Recreate directories that were created for mount points, since a
 		// restore does not mount again.
-		if _, err := d.parent.Load().inode.host.mkdir(d.name, linux.FileMode(it.mode.Load()), auth.KUID(it.uid.Load()), auth.KGID(it.gid.Load()), false /* createDentry */); err != nil {
-			return fmt.Errorf("failed to create mountpoint directory at %q in mount %q: %w", genericDebugPathname(it.fs, d), it.fs.source, err)
-		}
-		if file, err = parent.Lookup(d.name); err != nil {
-			return fmt.Errorf("failed to open %q in mount %q: %w", genericDebugPathname(it.fs, d), it.fs.source, err)
+		if file, err = parent.Mkdir(d.name, i.mode.Load(), i.uid.Load(), i.gid.Load()); err != nil {
+			return fmt.Errorf("failed to create mountpoint directory at %q in mount %q: %w", genericDebugPathname(i.fs, d), i.fs.source, err)
 		}
 	}
-	return it.restoreFile(ctx, file, opts, d)
+	return i.restoreFile(ctx, file, opts, d)
 }
 
 // restoreFile takes ownership of file.
-func (i *hostInode) restoreFile(ctx context.Context, file *hostdecorfs.HostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
+func (i *inode) restoreFile(ctx context.Context, file *hostdecorfs.HostFile, opts *vfs.CompleteRestoreOptions, d *dentry) error {
 	var stat unix.Statx_t
 	hasXattrs, epoch, err := file.StatWithHint(file.FD(), &stat)
 	if err != nil {
@@ -438,7 +426,7 @@ func (i *hostInode) restoreFile(ctx context.Context, file *hostdecorfs.HostFile,
 	// inodeByKey contains non-directory inodes only.
 	if !d.isDir() {
 		i.fs.inodeMu.Lock()
-		i.fs.inodeByKey[i.inoKey] = &i.inode
+		i.fs.inodeByKey[i.inoKey] = i
 		i.fs.inodeMu.Unlock()
 	}
 
@@ -457,31 +445,29 @@ func (i *hostInode) restoreFile(ctx context.Context, file *hostdecorfs.HostFile,
 			}
 		}
 	}
-	if !i.isSynthetic() {
-		i.updateMetadataFromStatxLocked(&stat)
-		i.attrEpoch.Store(epoch)
-		i.xattrsLoaded = !hasXattrs
-		i.xattrs = nil
-	}
+	i.updateMetadataFromStatxLocked(&stat)
+	i.attrEpoch.Store(epoch)
+	i.xattrsLoaded = !hasXattrs
+	i.xattrs = nil
 
 	if rw, ok := i.fs.savedDentryRW[d]; ok {
-		if err := d.ensureSharedHandle(ctx, rw.read, rw.write, false /* trunc */, noHandle); err != nil {
+		if err := d.ensureSharedHandle(ctx, rw.read, rw.write, false /* trunc */, -1); err != nil {
 			return fmt.Errorf("failed to restore file handles (read=%t, write=%t) for %q in mount %q: %w", rw.read, rw.write, genericDebugPathname(i.fs, d), i.fs.source, err)
 		}
 	}
 	return nil
 }
 
-func (fd *specialFileFD) completeRestore(ctx context.Context) error {
+func (fd *specialFileFD) completeRestore() error {
 	d := fd.dentry()
-	h, err := d.openHandle(fd.vfsfd.IsReadable(), fd.vfsfd.IsWritable(), false /* trunc */)
+	hostFD, err := d.openHandle(fd.vfsfd.IsReadable(), fd.vfsfd.IsWritable(), false /* trunc */)
 	if err != nil {
 		return fmt.Errorf("failed to open handle for specialFileFD for %q: %w", genericDebugPathname(d.inode.fs, d), err)
 	}
-	if err := fdnotifier.AddFD(h.fd, &fd.queue); err != nil {
-		h.close(ctx)
+	if err := fdnotifier.AddFD(hostFD, &fd.queue); err != nil {
+		_ = unix.Close(int(hostFD))
 		return fmt.Errorf("failed to register restored stream for %q: %w", genericDebugPathname(d.inode.fs, d), err)
 	}
-	fd.handle = h
+	fd.hostFD = hostFD
 	return nil
 }

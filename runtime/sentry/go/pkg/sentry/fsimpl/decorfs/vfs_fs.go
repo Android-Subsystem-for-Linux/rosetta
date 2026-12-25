@@ -8,11 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/refs"
-	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
-	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/sync"
 	"gvisor.dev/gvisor/runsc/config"
@@ -33,11 +30,77 @@ type dentryCache struct {
 	maxCachedDentries uint64
 	// mu protects the below fields.
 	mu sync.Mutex `state:"nosave"`
-	// dentries contains all dentries with 0 references. Due to race conditions,
-	// it may also contain dentries with non-zero references.
-	dentries dentryList
-	// dentriesLen is the number of dentries in dentries.
-	dentriesLen uint64
+	// head and tail link dentries with 0 references (head=MRU, tail=LRU). Due to
+	// race conditions, the list may also contain dentries with non-zero
+	// references.
+	head *dentry `state:"nosave"`
+	tail *dentry `state:"nosave"`
+	// dentriesLen is the number of dentries in the cache.
+	dentriesLen uint64 `state:"nosave"`
+}
+
+func (c *dentryCache) pushFront(d *dentry) {
+	d.cachePrev = nil
+	d.cacheNext = c.head
+	if c.head != nil {
+		c.head.cachePrev = d
+	} else {
+		c.tail = d
+	}
+	c.head = d
+}
+
+func (c *dentryCache) remove(d *dentry) {
+	if d.cachePrev != nil {
+		d.cachePrev.cacheNext = d.cacheNext
+	} else if c.head == d {
+		c.head = d.cacheNext
+	}
+	if d.cacheNext != nil {
+		d.cacheNext.cachePrev = d.cachePrev
+	} else if c.tail == d {
+		c.tail = d.cachePrev
+	}
+	d.cachePrev = nil
+	d.cacheNext = nil
+}
+
+// +stateify savable
+type syncableDentryList struct {
+	head *dentry
+	tail *dentry
+	len  int
+}
+
+func (l *syncableDentryList) pushBack(d *dentry) {
+	d.syncNext = nil
+	d.syncPrev = l.tail
+	if l.tail != nil {
+		l.tail.syncNext = d
+	} else {
+		l.head = d
+	}
+	l.tail = d
+	l.len++
+}
+
+func (l *syncableDentryList) remove(d *dentry) {
+	inList := d.syncPrev != nil || d.syncNext != nil || l.head == d
+	if d.syncPrev != nil {
+		d.syncPrev.syncNext = d.syncNext
+	} else if l.head == d {
+		l.head = d.syncNext
+	}
+	if d.syncNext != nil {
+		d.syncNext.syncPrev = d.syncPrev
+	} else if l.tail == d {
+		l.tail = d.syncPrev
+	}
+	d.syncPrev = nil
+	d.syncNext = nil
+	if inList {
+		l.len--
+	}
 }
 
 // FilesystemType constructs decorfs mounts and owns their shared host state.
@@ -54,10 +117,6 @@ type FilesystemType struct {
 // +stateify savable
 type filesystem struct {
 	vfsfs vfs.Filesystem
-
-	// mf is used to allocate memory that caches regular file contents. mf is
-	// immutable.
-	mf *pgalloc.MemoryFile `state:"nosave"`
 
 	// Host special-file policies are immutable.
 	hostUDS  config.HostUDS
@@ -99,8 +158,8 @@ type filesystem struct {
 	// syncableDentries contains all non-synthetic dentries. specialFileFDs
 	// contains all open specialFileFDs. These fields are protected by syncMu.
 	syncMu           sync.Mutex `state:"nosave"`
-	syncableDentries dentryList
-	specialFileFDs   specialFDList
+	syncableDentries syncableDentryList
+	specialFileFDs   map[*specialFileFD]struct{}
 
 	// inoByKey maps previously-observed device ID and host inode numbers to
 	// internal inode numbers assigned to those files. inoByKey is not preserved
@@ -150,12 +209,29 @@ func (fs *filesystem) getOrCreateInode(inoKey inoKey, dontCache bool, onCacheHit
 	defer fs.inodeMu.Unlock()
 	if cachedInode, ok := fs.inodeByKey[inoKey]; ok {
 		onCacheHit()
-		cachedInode.incRef()
+		cachedInode.refs++
 		return cachedInode
 	}
 	inode := createInode()
 	fs.inodeByKey[inoKey] = inode
 	return inode
+}
+
+// decInodeRef drops one dentry reference on d.inode and removes non-directory
+// host inodes from inodeByKey when the last reference is released.
+func (fs *filesystem) decInodeRef(d *dentry) bool {
+	fs.inodeMu.Lock()
+	d.inode.refs--
+	if d.inode.refs < 0 {
+		fs.inodeMu.Unlock()
+		panic("decorfs: inode reference count became negative")
+	}
+	destroy := d.inode.refs == 0
+	if destroy && !d.isDir() && !d.inode.isSynthetic() {
+		delete(fs.inodeByKey, d.inode.inoKey)
+	}
+	fs.inodeMu.Unlock()
+	return destroy
 }
 
 // DrainDentryCache implements vfs.FilesystemImpl.DrainDentryCache.
@@ -170,25 +246,9 @@ func (fs *filesystem) DrainDentryCache(ctx context.Context) error {
 func (fs *filesystem) Release(ctx context.Context) {
 	fs.released.Store(1)
 
-	mf := fs.mf
 	fs.syncMu.Lock()
-	for elem := fs.syncableDentries.Front(); elem != nil; elem = elem.Next() {
-		d := elem.d
+	for d := fs.syncableDentries.head; d != nil; d = d.syncNext {
 		d.inode.handleMu.Lock()
-		d.inode.dataMu.Lock()
-		if d.inode.isWriteHandleOk() {
-			// Write dirty mapping data to the host file.
-			h := d.inode.writeHandle()
-			if err := fsutil.SyncDirtyAll(ctx, &d.inode.cache, &d.inode.dirty, d.inode.size.Load(), mf, h.writeFromBlocksAt); err != nil {
-				log.Warningf("decorfs.filesystem.Release: failed to flush dentry: %v", err)
-			}
-			// TODO(jamieliu): Do we need to flushf/fsync d?
-		}
-		// Discard cached pages.
-		d.inode.cache.DropAll(mf)
-		d.inode.dirty.RemoveAllAndAccount()
-		d.inode.dataMu.Unlock()
-		// Close host FDs if they exist.
 		d.inode.closeHostFDs()
 		d.inode.handleMu.Unlock()
 	}

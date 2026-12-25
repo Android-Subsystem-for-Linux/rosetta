@@ -19,11 +19,13 @@ package decorfs
 import (
 	"fmt"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
+	"gvisor.dev/gvisor/pkg/sentry/hostfd"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/sync"
@@ -31,14 +33,13 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// specialFileFD owns a nonblocking host FIFO or socket handle. Character
-// devices are opened by the VFS device registry, not by this file description.
+// specialFileFD owns a nonblocking host FIFO or socket FD. Character devices
+// are opened by the VFS device registry, not by this file description.
 //
 // +stateify savable
 type specialFileFD struct {
 	fileDescription
-	specialFDEntry
-	handle handle `state:"nosave"`
+	hostFD int32 `state:"nosave"`
 	queue  waiter.Queue
 
 	// Save drains a readable FIFO into buf; restore consumes it before the
@@ -48,42 +49,46 @@ type specialFileFD struct {
 	buf     []byte
 }
 
-func newSpecialFileFD(h handle, mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Credentials) (*specialFileFD, error) {
-	fd := &specialFileFD{handle: h}
+func newSpecialFileFD(hostFD int32, mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Credentials) (*specialFileFD, error) {
+	fd := &specialFileFD{hostFD: hostFD}
 	fd.Init(&d.inode.locks)
-	if err := fdnotifier.AddFD(h.fd, &fd.queue); err != nil {
+	if err := fdnotifier.AddFD(hostFD, &fd.queue); err != nil {
 		return nil, err
 	}
 	if err := fd.vfsfd.Init(fd, flags, creds, mnt, &d.vfsd, &vfs.FileDescriptionOptions{
 		AllowDirectIO: true, DenyPRead: true, DenyPWrite: true, SpecialFile: true,
 	}); err != nil {
-		fdnotifier.RemoveFD(h.fd)
+		fdnotifier.RemoveFD(hostFD)
 		return nil, err
 	}
 	d.inode.fs.syncMu.Lock()
-	d.inode.fs.specialFileFDs.PushBack(fd)
+	if d.inode.fs.specialFileFDs == nil {
+		d.inode.fs.specialFileFDs = make(map[*specialFileFD]struct{})
+	}
+	d.inode.fs.specialFileFDs[fd] = struct{}{}
 	d.inode.fs.syncMu.Unlock()
 	return fd, nil
 }
 
-func (fd *specialFileFD) Release(ctx context.Context) {
-	if fd.handle.fd >= 0 {
-		fdnotifier.RemoveFD(fd.handle.fd)
-		fd.handle.close(ctx)
+func (fd *specialFileFD) Release(_ context.Context) {
+	if fd.hostFD >= 0 {
+		fdnotifier.RemoveFD(fd.hostFD)
+		_ = unix.Close(int(fd.hostFD))
+		fd.hostFD = -1
 	}
 	fs := fd.filesystem()
 	fs.syncMu.Lock()
-	fs.specialFileFDs.Remove(fd)
+	delete(fs.specialFileFDs, fd)
 	fs.syncMu.Unlock()
 }
 
 func (fd *specialFileFD) Readiness(mask waiter.EventMask) waiter.EventMask {
-	return fdnotifier.NonBlockingPoll(fd.handle.fd, mask)
+	return fdnotifier.NonBlockingPoll(fd.hostFD, mask)
 }
 
 func (fd *specialFileFD) EventRegister(e *waiter.Entry) error {
 	fd.queue.EventRegister(e)
-	if err := fdnotifier.UpdateFD(fd.handle.fd); err != nil {
+	if err := fdnotifier.UpdateFD(fd.hostFD); err != nil {
 		fd.queue.EventUnregister(e)
 		return err
 	}
@@ -92,8 +97,8 @@ func (fd *specialFileFD) EventRegister(e *waiter.Entry) error {
 
 func (fd *specialFileFD) EventUnregister(e *waiter.Entry) {
 	fd.queue.EventUnregister(e)
-	if err := fdnotifier.UpdateFD(fd.handle.fd); err != nil {
-		panic(fmt.Sprintf("decorfs: updating stream FD %d notifier: %v", fd.handle.fd, err))
+	if err := fdnotifier.UpdateFD(fd.hostFD); err != nil {
+		panic(fmt.Sprintf("decorfs: updating stream FD %d notifier: %v", fd.hostFD, err))
 	}
 }
 
@@ -123,9 +128,9 @@ func (fd *specialFileFD) Read(ctx context.Context, dst usermem.IOSequence, opts 
 			return buffered, err
 		}
 	}
-	rw := getHandleReadWriter(ctx, &fd.handle)
+	rw := hostfd.GetReadWriterAt(fd.hostFD, -1, 0)
 	n, err := dst.CopyOutFrom(ctx, rw)
-	putHandleReadWriter(rw)
+	hostfd.PutReadWriterAt(rw)
 	if linuxerr.Equals(linuxerr.EAGAIN, err) {
 		err = linuxerr.ErrWouldBlock
 	}
@@ -136,9 +141,9 @@ func (fd *specialFileFD) Write(ctx context.Context, src usermem.IOSequence, opts
 	if opts.Flags&^linux.RWF_HIPRI != 0 {
 		return 0, linuxerr.EOPNOTSUPP
 	}
-	rw := getHandleReadWriter(ctx, &fd.handle)
+	rw := hostfd.GetReadWriterAt(fd.hostFD, -1, 0)
 	n, err := src.CopyInTo(ctx, rw)
-	putHandleReadWriter(rw)
+	hostfd.PutReadWriterAt(rw)
 	if linuxerr.Equals(linuxerr.EAGAIN, err) {
 		err = linuxerr.ErrWouldBlock
 	}
@@ -149,5 +154,5 @@ func (fd *specialFileFD) updateMetadata(_ context.Context) error {
 	d := fd.dentry()
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
-	return d.inode.host.updateMetadataLocked(fd.handle)
+	return d.inode.updateMetadataLocked(fd.hostFD)
 }

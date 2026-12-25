@@ -130,7 +130,7 @@ func (fs *filesystem) stepLocked(ctx context.Context, rp resolvingPath, d *dentr
 		rp.Advance()
 		return parent, false, nil
 	}
-	child, err := fs.getChildAndWalkPathLocked(ctx, d, rp, ds)
+	child, err := fs.getChildLocked(d, name, true /* checkForRace */, ds)
 	if err != nil {
 		return nil, false, err
 	}
@@ -154,89 +154,44 @@ func (fs *filesystem) stepLocked(ctx context.Context, rp resolvingPath, d *dentr
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
-//   - parent.opMu must be locked.
+//   - If checkForRace is false, parent.opMu must be held for writing; otherwise
+//     parent.opMu must be held for reading.
 //   - parent.isDir().
 //   - name is not "." or "..".
 //   - parent and the dentry at name have been revalidated.
 //
-// +checklocks:parent.opMu
-func (fs *filesystem) getChildLocked(ctx context.Context, parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
+// +checklocksread:parent.opMu
+func (fs *filesystem) getChildLocked(parent *dentry, name string, checkForRace bool, ds **[]*dentry) (*dentry, error) {
 	if child, err := parent.getCachedChildLocked(name); child != nil || err != nil {
 		return child, err
 	}
-	// We don't need to check for race here because parent.opMu is held for
-	// writing.
-	return fs.loadChildLocked(ctx, parent, name, false /* checkForRace */, ds)
-}
-
-// loadChildLocked is similar to getChildLocked, with the additional
-// precondition that the child identified by name does not exist in cache.
-//
-// If checkForRace argument is true, then this method will check to see if the
-// call has raced with another host lookup, and will handle the race if
-// so.
-//
-// Preconditions:
-//   - If checkForRace is false, then parent.opMu must be held for writing.
-//   - Otherwise, parent.opMu must be held for reading.
-//
-// Postcondition: The returned dentry is already cached appropriately.
-//
-// +checklocksread:parent.opMu
-func (fs *filesystem) loadChildLocked(ctx context.Context, parent *dentry, name string, checkForRace bool, ds **[]*dentry) (*dentry, error) {
-	child, err := parent.inode.host.getHostChild(name)
-	// Cache the result appropriately in the dentry tree.
+	file, err := parent.inode.file.Lookup(name)
 	if err != nil {
 		if linuxerr.Equals(linuxerr.ENOENT, err) {
 			parent.childrenMu.Lock()
-			defer parent.childrenMu.Unlock()
 			parent.cacheNegativeChildLocked(name)
+			parent.childrenMu.Unlock()
 		}
+		return nil, err
+	}
+	child, err := fs.newHostDentry(file)
+	if err != nil {
 		return nil, err
 	}
 
 	parent.childrenMu.Lock()
-	defer parent.childrenMu.Unlock()
-
 	if checkForRace {
-		// See if we raced with another host lookup that added
-		// to the cache.
+		// Concurrent readers may have inserted this child while the host lookup ran.
 		if cachedChild, ok := parent.children[name]; ok && cachedChild != nil {
-			// We raced. Destroy our child and return the cached
-			// one. This child has no handles, no data, and has not
-			// been cached, so destruction is quick and painless.
-			destroyInode := false
-			fs.inodeMu.Lock()
-			child.inode.refs.DecRef(func() {
-				destroyInode = true
-				if !child.isDir() {
-					// Only non-directory inodes are cached in inodeByKey.
-					delete(fs.inodeByKey, child.inode.inoKey)
-				}
-			})
-			fs.inodeMu.Unlock()
-			child.destroyDisconnected(ctx, destroyInode)
-
-			// All good. Return the cached child.
+			parent.childrenMu.Unlock()
+			child.destroyDisconnected(fs.decInodeRef(child))
 			return cachedChild, nil
 		}
-		// No race, continue with the child we got.
 	}
 	parent.cacheNewChildLocked(child, name)
 	appendNewChildDentry(ds, parent, child)
+	parent.childrenMu.Unlock()
 	return child, nil
-}
-
-// getChildAndWalkPathLocked is the same as getChildLocked, except that it
-// may prefetch the entire path represented by rp.
-//
-// +checklocksread:parent.opMu
-func (fs *filesystem) getChildAndWalkPathLocked(ctx context.Context, parent *dentry, rp resolvingPath, ds **[]*dentry) (*dentry, error) {
-	if child, err := parent.getCachedChildLocked(rp.Component()); child != nil || err != nil {
-		return child, err
-	}
-	// Concurrent readers may have inserted this child while the host lookup ran.
-	return fs.loadChildLocked(ctx, parent, rp.Component(), true /* checkForRace */, ds)
 }
 
 // getCachedChildLocked returns a child dentry if it was cached earlier. If no
@@ -271,18 +226,11 @@ func (d *dentry) getCachedChildLocked(name string) (*dentry, error) {
 	return nil, nil
 }
 
-// walkParentDirLocked resolves all but the last path component of rp to an
-// existing directory, starting from the given directory (which is usually
-// rp.Start().Impl().(*dentry)). It does not check that the returned directory
-// is searchable by the provider of rp.
+// walkLocked resolves rp starting from d until rp.done() is true.
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
-//   - !rp.Done().
-//   - If !d.inode.isSynthetic(), then d's cached metadata must be up
-//     to date.
-func (fs *filesystem) walkParentDirLocked(ctx context.Context, vfsRP *vfs.ResolvingPath, d *dentry, ds **[]*dentry) (*dentry, error) {
-	rp := resolvingPathParent(vfsRP)
+func (fs *filesystem) walkLocked(ctx context.Context, rp resolvingPath, d *dentry, ds **[]*dentry) (*dentry, error) {
 	if err := fs.revalidatePath(ctx, rp, d, ds); err != nil {
 		return nil, err
 	}
@@ -299,6 +247,21 @@ func (fs *filesystem) walkParentDirLocked(ctx context.Context, vfsRP *vfs.Resolv
 				return nil, err
 			}
 		}
+	}
+	return d, nil
+}
+
+// walkParentDirLocked resolves all but the last path component of rp to an
+// existing directory, starting from d. It does not check that the returned
+// directory is searchable by the provider of rp.
+//
+// Preconditions:
+//   - fs.renameMu must be locked.
+//   - !rp.Done().
+func (fs *filesystem) walkParentDirLocked(ctx context.Context, vfsRP *vfs.ResolvingPath, d *dentry, ds **[]*dentry) (*dentry, error) {
+	d, err := fs.walkLocked(ctx, resolvingPathParent(vfsRP), d, ds)
+	if err != nil {
+		return nil, err
 	}
 	if !d.isDir() {
 		return nil, linuxerr.ENOTDIR
@@ -311,23 +274,9 @@ func (fs *filesystem) walkParentDirLocked(ctx context.Context, vfsRP *vfs.Resolv
 // Preconditions: fs.renameMu must be locked.
 func (fs *filesystem) resolveLocked(ctx context.Context, vfsRP *vfs.ResolvingPath, ds **[]*dentry) (*dentry, error) {
 	rp := resolvingPathFull(vfsRP)
-	d := rp.Start().Impl().(*dentry)
-	if err := fs.revalidatePath(ctx, rp, d, ds); err != nil {
+	d, err := fs.walkLocked(ctx, rp, rp.Start().Impl().(*dentry), ds)
+	if err != nil {
 		return nil, err
-	}
-	for !rp.done() {
-		d.opMu.RLock()
-		next, followedSymlink, err := fs.stepLocked(ctx, rp, d, true /* mayFollowSymlinks */, ds)
-		d.opMu.RUnlock()
-		if err != nil {
-			return nil, err
-		}
-		d = next
-		if followedSymlink {
-			if err := fs.revalidatePath(ctx, rp, d, ds); err != nil {
-				return nil, err
-			}
-		}
 	}
 	if rp.MustBeDir() && !d.isDir() {
 		return nil, linuxerr.ENOTDIR

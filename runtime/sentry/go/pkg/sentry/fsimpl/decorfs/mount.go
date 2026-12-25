@@ -12,7 +12,6 @@ import (
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
-	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/runsc/config"
 )
@@ -122,16 +121,11 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 	if !opts.InternalMount || !ok || m == nil || m.fs != ft || m.file == nil {
 		return nil, nil, linuxerr.EINVAL
 	}
-	mf := pgalloc.MemoryFileFromContext(ctx)
-	if mf == nil {
-		return nil, nil, linuxerr.EINVAL
-	}
 	devMinor, err := vfsObj.GetAnonBlockDevMinor()
 	if err != nil {
 		return nil, nil, err
 	}
 	fs := &filesystem{
-		mf:         mf,
 		clock:      ktime.RealtimeClockFromContext(ctx),
 		devMinor:   devMinor,
 		inoByKey:   make(map[inoKey]uint64),

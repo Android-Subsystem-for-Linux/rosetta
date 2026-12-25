@@ -36,9 +36,9 @@ func TestInodeReleaseClosesTheOwningHostReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(file.Close)
-	inode := hostInode{file: file}
-	inode.inode.init(&inode)
-	inode.closeHostFDs()
+	var i inode
+	i.init(file, false /* synthetic */)
+	i.closeHostFDs()
 	if fd := file.FD(); fd != -1 {
 		t.Fatalf("released inode retained a stale host descriptor: %d", fd)
 	}
@@ -48,7 +48,7 @@ func TestInodeReleaseClosesTheOwningHostReference(t *testing.T) {
 	}
 	defer func() { _ = unix.Close(fd) }()
 	file.Close()
-	inode.closeHostFDs()
+	i.closeHostFDs()
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 		t.Fatalf("repeated cleanup closed a reused descriptor %d: %v", fd, err)
 	}

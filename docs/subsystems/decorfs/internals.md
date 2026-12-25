@@ -155,7 +155,7 @@ flowchart TB
 
 ### 数据句柄与映射边界
 
-普通文件读写保持直接宿主 `preadv2`/`pwritev2` 与零拷贝 `mmapFD` 映射，不在 `MemoryFile` 双重缓冲常规读写，以避免 `mmap`/读写一致性分裂及 Android PSS 内存翻倍（LMK 风险）。`O_APPEND` 在 `Exclusive` 模式下 `attrEpoch` 未变时直接复用内存 `inode.size`，免去每次追加的 `statx`。
+普通文件读写保持直接宿主 `preadv2`/`pwritev2` 与基于 `readFD` 的零拷贝宿主 FD 映射，不在 `MemoryFile` 双重缓冲常规读写，以避免 `mmap`/读写一致性分裂及 Android PSS 内存翻倍（LMK 风险）。`O_APPEND` 在 `Exclusive` 模式下 `attrEpoch` 未变时直接复用内存 `inode.size`，免去每次追加的 `statx`。
 
 ### 宿主侧调用方
 
@@ -186,9 +186,9 @@ flowchart TB
 | 文件 | 职责 |
 |---|---|
 | `mount.go` / `vfs_fs.go` | 挂载选项（`Exclusive`/`ReadOnly`）、Kernel 共享实例与 VFS 生命周期 |
-| `dentry.go` / `inode*.go` / `host_inode.go` | 名称与 inode 身份、元数据与 `attrEpoch` 新鲜度、数据句柄与映射（直接持有 `*decorfs.Host` / `*decorfs.HostFile`） |
+| `dentry.go` / `inode*.go` | 名称与 inode 身份、元数据与 `attrEpoch` 新鲜度、共享数据句柄与映射（直接持有 `*decorfs.Host` / `*decorfs.HostFile`） |
 | `vfs_*.go` / `xattr_vfs.go` / `revalidate.go` | 路径解析、正/负 dentry 缓存、xattr 缓存、Shared 重验证与名字变更 |
-| `regular_*.go` / `handle.go` / `directory.go` / `special_file.go` / `host_named_pipe.go` | 普通数据 I/O、共享数据句柄、目录快照缓存、宿主流与命名管道非阻塞打开/`POLLHUP` 感知 |
+| `regular_*.go` / `directory.go` / `special_file.go` / `host_named_pipe.go` | 普通数据 I/O 与直映、目录快照缓存、宿主流与命名管道非阻塞打开/`POLLHUP` 感知 |
 | `save_restore.go` / `restore_deleted.go` | checkpoint 的保存（自动剥离负 dentry）与恢复 |
 
 支持范围和限制见[使用与能力](overview.md)，实测对比见[宿主文件系统性能](../../results/filesystem.md)。

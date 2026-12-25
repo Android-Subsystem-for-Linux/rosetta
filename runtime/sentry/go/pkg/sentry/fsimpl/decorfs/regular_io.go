@@ -3,10 +3,10 @@
 package decorfs
 
 import (
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/safemem"
-	"gvisor.dev/gvisor/pkg/sentry/fsutil"
-	"gvisor.dev/gvisor/pkg/sentry/memmap"
+	"gvisor.dev/gvisor/pkg/sentry/hostfd"
 	"gvisor.dev/gvisor/pkg/sync"
 )
 
@@ -38,8 +38,13 @@ func (rw *dentryReadWriter) ReadToBlocks(dsts safemem.BlockSeq) (uint64, error) 
 	}
 	rw.d.inode.handleMu.RLock()
 	defer rw.d.inode.handleMu.RUnlock()
-	h := rw.d.inode.readHandle()
-	n, err := h.readToBlocksAt(rw.ctx, dsts, rw.off)
+	fd := rw.d.inode.readFD.RacyLoad()
+	if fd < 0 {
+		return 0, unix.EBADF
+	}
+	rw.ctx.UninterruptibleSleepStart()
+	n, err := hostfd.Preadv2(fd, dsts, int64(rw.off), 0 /* flags */)
+	rw.ctx.UninterruptibleSleepFinish()
 	rw.off += n
 	return n, err
 }
@@ -52,38 +57,16 @@ func (rw *dentryReadWriter) WriteFromBlocks(srcs safemem.BlockSeq) (uint64, erro
 	}
 	rw.d.inode.handleMu.RLock()
 	defer rw.d.inode.handleMu.RUnlock()
-	h := rw.d.inode.writeHandle()
-	n, err := h.writeFromBlocksAt(rw.ctx, srcs, rw.off)
+	fd := rw.d.inode.writeFD.RacyLoad()
+	if fd < 0 {
+		return 0, unix.EBADF
+	}
+	rw.ctx.UninterruptibleSleepStart()
+	n, err := hostfd.Pwritev2(fd, srcs, int64(rw.off), 0 /* flags */)
+	rw.ctx.UninterruptibleSleepFinish()
 	rw.off += n
-	if n != 0 {
-		rw.d.inode.dataMu.Lock()
-		if rw.off > rw.d.inode.size.Load() {
-			rw.d.inode.size.Store(rw.off)
-		}
-		rw.d.inode.dataMu.Unlock()
+	if n != 0 && rw.off > rw.d.inode.size.RacyLoad() {
+		rw.d.inode.size.Store(rw.off)
 	}
 	return n, err
-}
-
-func (d *dentry) writeback(ctx context.Context, offset, size int64) error {
-	if size == 0 {
-		return nil
-	}
-	d.inode.handleMu.RLock()
-	defer d.inode.handleMu.RUnlock()
-	h := d.inode.writeHandle()
-	d.inode.dataMu.Lock()
-	defer d.inode.dataMu.Unlock()
-	dentrySize := d.inode.size.Load()
-	if uint64(offset) >= dentrySize {
-		return nil
-	}
-	end := int64(dentrySize)
-	if rend := offset + size; rend > offset && rend < end {
-		end = rend
-	}
-	return fsutil.SyncDirty(ctx, memmap.MappableRange{
-		Start: uint64(offset),
-		End:   uint64(end),
-	}, &d.inode.cache, &d.inode.dirty, dentrySize, d.inode.fs.mf, h.writeFromBlocksAt)
 }

@@ -12,20 +12,26 @@ import (
 // Sync implements vfs.FilesystemImpl.Sync. Streams have no buffered data to sync.
 func (fs *filesystem) Sync(ctx context.Context) error {
 	fs.syncMu.Lock()
-	ds := make([]*dentry, 0, fs.syncableDentries.Len())
-	for elem := fs.syncableDentries.Front(); elem != nil; elem = elem.Next() {
-		ds = append(ds, elem.d)
+	ds := make([]*dentry, 0, fs.syncableDentries.len)
+	for d := fs.syncableDentries.head; d != nil; d = d.syncNext {
+		ds = append(ds, d)
 	}
 	fs.syncMu.Unlock()
 
 	// Return the first error we encounter, but sync everything we can
 	// regardless.
 	var retErr error
-
-	// Sync syncable dentries.
 	for _, d := range ds {
-		if err := d.syncCachedFile(ctx, true /* forFilesystemSync */, false /* dataOnly */); err != nil {
-			ctx.Infof("decorfs.filesystem.Sync: dentry.syncCachedFile failed: %v", err)
+		d.inode.handleMu.RLock()
+		err := d.syncHostFileLocked(ctx, false /* dataOnly */)
+		writable := d.inode.isRegularFile() && d.inode.isWriteHandleOk()
+		d.inode.handleMu.RUnlock()
+		if err != nil {
+			if !writable {
+				ctx.Debugf("decorfs.filesystem.Sync: syncing non-writable or non-regular-file dentry failed: %v", err)
+				continue
+			}
+			ctx.Infof("decorfs.filesystem.Sync: dentry.syncHostFileLocked failed: %v", err)
 			if retErr == nil {
 				retErr = err
 			}
@@ -100,7 +106,7 @@ func (fs *filesystem) StatFSAt(ctx context.Context, rp *vfs.ResolvingPath) (linu
 	for d.inode.isSynthetic() {
 		d = d.parent.Load()
 	}
-	statFS, err := d.inode.host.file.StatFS()
+	statFS, err := d.inode.file.StatFS()
 	if err != nil {
 		return linux.Statfs{}, err
 	}
