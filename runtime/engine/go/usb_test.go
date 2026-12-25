@@ -9,7 +9,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
-func TestSentrySpecUsbAnnotation(t *testing.T) {
+func TestSentrySpecUSBAnnotation(t *testing.T) {
 	dataDir := t.TempDir()
 	container := "moby:abcdef0123456789"
 
@@ -17,22 +17,23 @@ func TestSentrySpecUsbAnnotation(t *testing.T) {
 		Version:     "1.0.2",
 		Annotations: map[string]string{usbAnnotation: "true"},
 	}, dataDir, container)
-	wantDir := filepath.Join(dataDir, "run", "usb")
-	if _, err := os.Stat(wantDir); err != nil {
-		t.Fatalf("usb directory not created: %v", err)
+	if got := spec.Annotations[usbAnnotation]; got != "true" {
+		t.Fatalf("%s = %q, want \"true\"", usbAnnotation, got)
 	}
-	wantSock := filepath.Join(wantDir, "usb.sock")
-	if got := spec.Annotations[usbSocketAnnotation]; got != wantSock {
-		t.Fatalf("%s = %q, want %q", usbSocketAnnotation, got, wantSock)
+	if _, err := os.Stat(filepath.Join(dataDir, "run", "usb")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected run/usb host directory created: err=%v", err)
+	}
+	if _, ok := spec.Annotations["dev.asl.usb.socket"]; ok {
+		t.Fatalf("unexpected legacy dev.asl.usb.socket annotation")
 	}
 
-	// Disabled or omitted must leave dev.asl.usb.socket unset.
+	// Disabled or omitted must remain valid without creating host directories.
 	specFalse := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
 		Annotations: map[string]string{usbAnnotation: "false"},
 	}, dataDir, container)
-	if _, ok := specFalse.Annotations[usbSocketAnnotation]; ok {
-		t.Fatalf("unexpected %s annotation when disabled", usbSocketAnnotation)
+	if got := specFalse.Annotations[usbAnnotation]; got != "false" {
+		t.Fatalf("%s = %q, want \"false\"", usbAnnotation, got)
 	}
 
 	// Invalid annotation value must be rejected.

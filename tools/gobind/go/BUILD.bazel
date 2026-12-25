@@ -9,6 +9,7 @@ go_library(
         "analyze_types.go",
         "directives.go",
         "emit_bridge.go",
+        "emit_codec.go",
         "emit_proxy.go",
         "emit_runtime.go",
         "main.go",

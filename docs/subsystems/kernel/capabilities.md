@@ -113,7 +113,7 @@ Sentry 在挂载 `/dev` 设备文件系统前，按需注册 `runtime/sentry/go/
 | `/dev/video32` 与 `/dev/video33` | 按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`），暴露 `/sys/class/video4linux/video{32,33}` | [硬件视频编解码](../media/codec.md) |
 | `/dev/tpm0` 与 `/dev/tpmrm0` | 按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`），暴露 `/sys/class/{tpm,tpmrm}/*` | [虚拟 TPM 2.0](../devices/tpm.md) |
 | `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothRole`；提供 `BTPROTO_{HCI,L2CAP,RFCOMM}`，未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` | [虚拟蓝牙](../devices/bluetooth.md) |
-| `/dev/bus/usb/<BBB>/<DDD>` 与 `/sys/bus/usb/devices/*` | 按 `dev.asl.usb.socket` 启用，经 P2P D-Bus `dev.asl.Usb1` + `SCM_RIGHTS` 连接 `UsbRole`；动态暴露 `189:*` 节点、只读虚拟 Root Hub、动态 sysfs、`/run/udev` 与热插拔 uevent，并在进程内直调真实内核 `usbdevfs` ioctl | [USB 原始设备直通](../devices/usb.md) |
+| `/dev/bus/usb/<BBB>/<DDD>` 与 `/sys/bus/usb/devices/*` | 按 `dev.asl.usb=true` 启用，在 `SentryRole` 同进程内经 `gobind`（`USBHost` + `USBDeviceSnapshot`）直连 Android `UsbManager`；动态暴露 `189:*` 节点、只读虚拟 Root Hub、动态 sysfs、`/run/udev` 与热插拔 uevent，并在进程内直调真实内核 `usbdevfs` ioctl | [USB 原始设备直通](../devices/usb.md) |
 | `ShmExporter`（`dev.asl.Shm1`，无 `/dev/*` 节点） | 按 `dev.asl.inference.socket` 启用（`boot/inference.go`）；经宿主侧 P2P D-Bus 将容器原生 `tmpfs` `/dev/shm` 文件晋升并导出为宿主 `memfd`，供 `InferenceRole` 零拷贝推理 | [宿主加速推理](../inference/overview.md) |
 
 启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码、`vtpm` 或 `usb`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libusb`/`libinput`/`tpm2-tss` 自动枚举设备节点（`usb` 热插拔时由内核扩展按新设备原子刷新）。

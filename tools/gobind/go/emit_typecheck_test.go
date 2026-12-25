@@ -228,4 +228,6 @@ func (*Reader) ReadFloat32() (float32, error) { return 0, nil }
 func (*Reader) ReadFloat64() (float64, error) { return 0, nil }
 func (*Reader) ReadString() (string, error) { return "", nil }
 func (*Reader) ReadBytes() ([]byte, error) { return nil, nil }
+func (*Reader) Remaining() int { return 0 }
+func (*Reader) ReadSliceLen() (int, error) { return 0, nil }
 `

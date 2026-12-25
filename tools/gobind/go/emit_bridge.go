@@ -25,6 +25,8 @@ type bridgeEmitter struct {
 	rtGoPkg    string
 	pkgIdx     map[string]int
 	ifaces     map[typeKey]*irpb.Interface
+	sliceElems map[string]*irpb.TypeRef
+	sliceOrder []string
 	usesC      bool
 	usesRT     bool
 	stdImports map[string]bool
@@ -43,6 +45,7 @@ func newBridgeEmitter(mod *irpb.Module, rtGoPkg string) *bridgeEmitter {
 		rtGoPkg:    rtGoPkg,
 		pkgIdx:     make(map[string]int, len(mod.Packages)),
 		ifaces:     map[typeKey]*irpb.Interface{},
+		sliceElems: map[string]*irpb.TypeRef{},
 		stdImports: map[string]bool{},
 		usedPkgs:   map[int]bool{},
 	}
@@ -56,7 +59,9 @@ func newBridgeEmitter(mod *irpb.Module, rtGoPkg string) *bridgeEmitter {
 }
 
 func (e *bridgeEmitter) emit() ([]byte, error) {
+	e.collectSlices()
 	e.emitRecordCodecs()
+	e.emitSliceCodecs()
 	e.emitEntrypoints()
 	e.emitProxies()
 
@@ -124,48 +129,11 @@ func (e *bridgeEmitter) goTypeExpr(ref *irpb.TypeRef) string {
 		return "*" + e.pkgAlias(k.Handle.GoImportPath) + "." + k.Handle.GoName
 	case *irpb.TypeRef_Iface:
 		return e.pkgAlias(k.Iface.GoImportPath) + "." + k.Iface.GoName
+	case *irpb.TypeRef_Slice:
+		return "[]" + e.goTypeExpr(k.Slice)
 	default:
 		panic(fmt.Sprintf("unsupported TypeRef %T", ref.Kind))
 	}
-}
-
-func (e *bridgeEmitter) emitRecordCodecs() {
-	for pkgIdx, pkg := range e.mod.Packages {
-		for _, rec := range pkg.Records {
-			e.emitRecordWriter(pkgIdx, pkg.GoImportPath, rec)
-			e.emitRecordReader(pkgIdx, pkg.GoImportPath, rec)
-		}
-	}
-}
-
-func (e *bridgeEmitter) emitRecordWriter(pkgIdx int, pkgPath string, rec *irpb.Record) {
-	e.usesRT = true
-	goType := e.pkgAlias(pkgPath) + "." + rec.GoName
-	if len(rec.Fields) == 0 {
-		fmt.Fprintf(&e.body, "func gobindWriteRecord_%d_%s(_ *gobindrt.Writer, _ %s) {}\n\n", pkgIdx, rec.GoName, goType)
-		return
-	}
-	fmt.Fprintf(&e.body, "func gobindWriteRecord_%d_%s(w *gobindrt.Writer, v %s) {\n", pkgIdx, rec.GoName, goType)
-	for _, f := range rec.Fields {
-		e.emitWireWrite("w", "v."+f.GoName, f.Type)
-	}
-	e.body.WriteString("}\n\n")
-}
-
-func (e *bridgeEmitter) emitRecordReader(pkgIdx int, pkgPath string, rec *irpb.Record) {
-	e.usesRT = true
-	goType := e.pkgAlias(pkgPath) + "." + rec.GoName
-	if len(rec.Fields) == 0 {
-		fmt.Fprintf(&e.body, "func gobindReadRecord_%d_%s(_ *gobindrt.Reader) (%s, error) {\n\treturn %s{}, nil\n}\n\n", pkgIdx, rec.GoName, goType, goType)
-		return
-	}
-	fmt.Fprintf(&e.body, "func gobindReadRecord_%d_%s(r *gobindrt.Reader) (%s, error) {\n", pkgIdx, rec.GoName, goType)
-	fmt.Fprintf(&e.body, "\tvar out %s\n\tvar err error\n", goType)
-	for _, f := range rec.Fields {
-		fmt.Fprintf(&e.body, "\tout.%s, err = %s\n", f.GoName, e.wireReadExpr("r", f.Type))
-		fmt.Fprintf(&e.body, "\tif err != nil {\n\t\treturn %s{}, err\n\t}\n", goType)
-	}
-	e.body.WriteString("\treturn out, nil\n}\n\n")
 }
 
 func (e *bridgeEmitter) emitEntrypoints() {
@@ -380,6 +348,10 @@ func (e *bridgeEmitter) emitSyncReturnWrite(ref *irpb.TypeRef) {
 		e.body.WriteString("\t_w := gobindrt.NewFrameWriter(_frame)\n")
 		fmt.Fprintf(&e.body, "\tgobindWriteRecord_%s(&_w, _res)\n", e.recordSuffix(k.Record))
 		e.body.WriteString("\t_ret = _w.FinishFrame(_frame, gobindrt.StatusOK)\n")
+	case *irpb.TypeRef_Slice:
+		e.body.WriteString("\t_w := gobindrt.NewFrameWriter(_frame)\n")
+		fmt.Fprintf(&e.body, "\tgobindWriteSlice_%s(&_w, _res)\n", e.sliceSuffix(k.Slice))
+		e.body.WriteString("\t_ret = _w.FinishFrame(_frame, gobindrt.StatusOK)\n")
 	case *irpb.TypeRef_Handle, *irpb.TypeRef_Iface:
 		e.body.WriteString("\tif _res == nil {\n\t\t_ret = gobindrt.WriteFrameErr(_frame, gobindrt.StatusError, \"nil handle returned\")\n\t\treturn\n\t}\n")
 		e.body.WriteString("\t_ret = gobindrt.WriteFrameScalar(_frame, gobindrt.PutHandle(_res))\n")
@@ -443,6 +415,11 @@ func (e *bridgeEmitter) emitAsyncReturnWrite(ref *irpb.TypeRef) {
 		fmt.Fprintf(&e.body, "\t\tgobindWriteRecord_%s(_w, _res)\n", e.recordSuffix(k.Record))
 		e.body.WriteString("\t\tgobindrt.SendGoDone(_cid, gobindrt.StatusOK, 0, _w.Bytes())\n")
 		e.body.WriteString("\t\t_relW()\n")
+	case *irpb.TypeRef_Slice:
+		e.body.WriteString("\t\t_w, _relW := gobindrt.AcquireWriter()\n")
+		fmt.Fprintf(&e.body, "\t\tgobindWriteSlice_%s(_w, _res)\n", e.sliceSuffix(k.Slice))
+		e.body.WriteString("\t\tgobindrt.SendGoDone(_cid, gobindrt.StatusOK, 0, _w.Bytes())\n")
+		e.body.WriteString("\t\t_relW()\n")
 	case *irpb.TypeRef_Handle, *irpb.TypeRef_Iface:
 		e.body.WriteString("\t\tif _res == nil {\n")
 		e.body.WriteString("\t\t\tgobindrt.SendGoDoneString(_cid, gobindrt.StatusError, \"nil handle returned\")\n")
@@ -482,6 +459,8 @@ func (e *bridgeEmitter) emitWireWrite(writerVar, expr string, ref *irpb.TypeRef)
 		fmt.Fprintf(&e.body, "\t%s.%s(%s)\n", wDot, lookupPrimitiveSpec(k.Primitive).writeMethod, expr)
 	case *irpb.TypeRef_Record:
 		fmt.Fprintf(&e.body, "\tgobindWriteRecord_%s(%s, %s)\n", e.recordSuffix(k.Record), writerVar, expr)
+	case *irpb.TypeRef_Slice:
+		fmt.Fprintf(&e.body, "\tgobindWriteSlice_%s(%s, %s)\n", e.sliceSuffix(k.Slice), writerVar, expr)
 	default:
 		panic(fmt.Sprintf("unsupported emitWireWrite type %T", ref.Kind))
 	}
@@ -494,6 +473,8 @@ func (e *bridgeEmitter) wireReadExpr(readerVar string, ref *irpb.TypeRef) string
 		return fmt.Sprintf("%s.%s()", rDot, lookupPrimitiveSpec(k.Primitive).readMethod)
 	case *irpb.TypeRef_Record:
 		return fmt.Sprintf("gobindReadRecord_%s(%s)", e.recordSuffix(k.Record), readerVar)
+	case *irpb.TypeRef_Slice:
+		return fmt.Sprintf("gobindReadSlice_%s(%s)", e.sliceSuffix(k.Slice), readerVar)
 	default:
 		panic(fmt.Sprintf("unsupported wireReadExpr type %T", ref.Kind))
 	}

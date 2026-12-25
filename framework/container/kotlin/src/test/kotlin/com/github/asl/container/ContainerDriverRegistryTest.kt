@@ -104,12 +104,11 @@ class ContainerDriverRegistryTest {
         assertEquals("inference", missingInference.featureId)
         assertEquals("dev.asl.inference", missingInference.annotation)
 
-        // Explicit usb=true when split_usb is absent throws FeatureNotInstalledException.
-        val missingUsb = assertThrows(FeatureNotInstalledException::class.java) {
-            registry.planAll("cid-2", mapOf("dev.asl.usb" to "true"))
-        }
-        assertEquals("usb", missingUsb.featureId)
-        assertEquals("dev.asl.usb", missingUsb.annotation)
+        // Built-in base capabilities like dev.asl.usb=true never require an optional Split driver.
+        assertEquals(
+            emptyList<Pair<ContainerDriver, DriverPlan>>(),
+            registry.planAll("cid-2", mapOf("dev.asl.usb" to "true")),
+        )
     }
 
     @Test

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "asset_files.go",
         "proxy.go",
+        "usb_host.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/hosted/proxy",
     visibility = ["//visibility:public"],

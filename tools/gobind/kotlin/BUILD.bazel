@@ -12,6 +12,7 @@ kt_jvm_library(
         "src/main/kotlin/buildtools/gobind/codegen/KotlinEmitterHelpers.kt",
         "src/main/kotlin/buildtools/gobind/codegen/KotlinPoetEmitter.kt",
         "src/main/kotlin/buildtools/gobind/codegen/NativeCallEmitter.kt",
+        "src/main/kotlin/buildtools/gobind/codegen/WireCodecEmitter.kt",
     ],
     visibility = ["//visibility:private"],
     deps = [
@@ -59,6 +60,7 @@ ktlint_test(
         "src/main/kotlin/buildtools/gobind/codegen/KotlinEmitterHelpers.kt",
         "src/main/kotlin/buildtools/gobind/codegen/KotlinPoetEmitter.kt",
         "src/main/kotlin/buildtools/gobind/codegen/NativeCallEmitter.kt",
+        "src/main/kotlin/buildtools/gobind/codegen/WireCodecEmitter.kt",
         "src/test/kotlin/buildtools/gobind/codegen/KotlinPoetEmitterTest.kt",
     ],
 )

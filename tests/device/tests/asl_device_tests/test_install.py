@@ -23,7 +23,7 @@ def test_parse_install_features() -> None:
     assert "inference" in SPLIT_FEATURES
     assert "inference_qnn" in SPLIT_FEATURES
     assert "inference_neuropilot" in SPLIT_FEATURES
-    assert "usb" in SPLIT_FEATURES
+    assert "usb" not in SPLIT_FEATURES
     assert parse_install_features("graphics, audio , graphics") == ["graphics", "audio"]
     assert resolve_install_targets(
         release=False,

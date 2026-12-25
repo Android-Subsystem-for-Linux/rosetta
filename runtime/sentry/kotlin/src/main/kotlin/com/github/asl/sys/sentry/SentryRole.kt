@@ -33,6 +33,7 @@ import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.sentry.gobind.sentry.Sentry
 import com.github.asl.sys.sentry.gobind.sentry.StreamDescriptors
 import com.github.asl.sys.sentry.gobind.sentry.boot
+import com.github.asl.sys.sentry.usb.UsbHostSession
 import com.google.auto.service.AutoService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -79,6 +80,9 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
     private val caCertsLock = Any()
     private var caCertsSession: AndroidCaCertStore.Session? = null
     private var caCertsClosed = false
+    private val usbSessionLock = Any()
+    private var usbSession: UsbHostSession? = null
+    private var usbSessionClosed = false
     private val exitLock = Any()
     private var exited: Int? = null
     private var exitReportJob: Job? = null
@@ -101,6 +105,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
 
     override suspend fun close() {
         closing.set(true)
+        synchronized(usbSessionLock) { usbSession }?.beginShutdown()
         try {
             if (initialized.get()) {
                 val runtime = try {
@@ -114,6 +119,9 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             }
             children.close()
         } finally {
+            withContext(NonCancellable) {
+                releaseUsbSession()
+            }
             releaseCaCertsSession()
             releaseNetworkBinding()
             hostAdapter?.close()
@@ -178,12 +186,18 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             check(!closing.get()) { "Sentry is stopping" }
             val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
             val caCertsEnabled = parseCaCertsEnabled(annotations)
+            val usbEnabled = parseUsbEnabled(annotations)
             ensureAuxiliaryRoles(annotations, bossHost, spawnedAuxiliaryIds, readySingletons)
             val lease = acquireNetworkBinding(annotations)
             lease?.awaitInitial()
             check(!closing.get()) { "Sentry stopped while awaiting bound network" }
             val caSession = if (caCertsEnabled) {
                 openCaCertsSessionForBoot()
+            } else {
+                null
+            }
+            val activeUsbSession = if (usbEnabled) {
+                openUsbSessionForBoot()
             } else {
                 null
             }
@@ -194,6 +208,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
                 arguments.rootfs.toByteArray(),
                 fontImages.encodeJson(),
                 caSession?.initialPem ?: ByteArray(0),
+                activeUsbSession?.initialDevices.orEmpty(),
                 installAdapter(bossHost),
             )
             created = runtime
@@ -211,8 +226,14 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             caSession?.startObserving(scope) { pem ->
                 runtime.updateCACerts(pem)
             }
+            activeUsbSession?.startObserving(
+                scope = scope,
+                onAttached = runtime::usbDeviceAttached,
+                onDetached = runtime::usbDeviceDetached,
+            )
             scope.launch {
                 runtime.waitDone()
+                releaseUsbSession()
                 releaseCaCertsSession()
                 releaseNetworkBinding()
                 val pending = synchronized(exitLock) { exitReportJob }
@@ -231,6 +252,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         }.onFailure { error ->
             ready.completeExceptionally(error)
             withContext(NonCancellable) {
+                releaseUsbSession()
                 releaseCaCertsSession()
                 releaseNetworkBinding()
                 try {
@@ -343,9 +365,37 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         session?.close()
     }
 
+    private suspend fun openUsbSessionForBoot(): UsbHostSession {
+        val session = UsbHostSession.open(applicationContext, environment)
+        val installed = synchronized(usbSessionLock) {
+            if (usbSessionClosed || closing.get()) {
+                false
+            } else {
+                usbSession = session
+                true
+            }
+        }
+        if (!installed) {
+            session.close()
+            error("Sentry stopped while initializing USB host session")
+        }
+        return session
+    }
+
+    private suspend fun releaseUsbSession() {
+        val session = synchronized(usbSessionLock) {
+            usbSessionClosed = true
+            usbSession.also { usbSession = null }
+        }
+        session?.close()
+    }
+
     internal suspend fun prepareSubcontainer(containerId: String, specJson: String) {
         val annotations = parseSpecAnnotations(specJson).annotations.orEmpty()
         val caCertsEnabled = parseCaCertsEnabled(annotations)
+        require(!parseUsbEnabled(annotations)) {
+            "共享网络子容器不支持单独设置 $USB_ANNOTATION"
+        }
         require(NetworkBindSpec.ANNOTATION_KEY !in annotations) {
             "共享网络子容器不支持单独设置 ${NetworkBindSpec.ANNOTATION_KEY}"
         }
@@ -401,6 +451,7 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
             host = host,
             children = children,
             executorRole = executorRole,
+            usbSessionProvider = { synchronized(usbSessionLock) { usbSession } },
             onExit = ::exitedWith,
             onBossLost = { Log.w(TAG, "Waiting for Boss adoption") },
         )
@@ -465,19 +516,26 @@ class SentryRole(arguments: SentryArguments, environment: EmployeeEnvironment) :
         private const val TAG = "AslSentry"
         private const val NETWORK_ANNOTATION = "dev.gvisor.flag.network"
         private const val CA_CERTS_ANNOTATION = "dev.asl.ca-certs"
+        private const val USB_ANNOTATION = "dev.asl.usb"
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         private fun parseSpecAnnotations(specJson: String): SpecAnnotations =
             specJsonFormat.decodeFromString(specJson)
 
         private fun parseCaCertsEnabled(annotations: Map<String, String>): Boolean =
-            when (val raw = annotations[CA_CERTS_ANNOTATION]) {
+            parseBoolAnnotation(annotations, CA_CERTS_ANNOTATION)
+
+        private fun parseUsbEnabled(annotations: Map<String, String>): Boolean =
+            parseBoolAnnotation(annotations, USB_ANNOTATION)
+
+        private fun parseBoolAnnotation(annotations: Map<String, String>, key: String): Boolean =
+            when (val raw = annotations[key]) {
                 null, "false" -> false
 
                 "true" -> true
 
                 else -> throw IllegalArgumentException(
-                    "Invalid $CA_CERTS_ANNOTATION annotation value: $raw",
+                    "Invalid $key annotation value: $raw",
                 )
             }
     }

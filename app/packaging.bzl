@@ -144,21 +144,6 @@ FEATURE_SPLITS = [
         ],
     },
     {
-        "name": "usb",
-        "title_resource": "@string/feature_usb_title",
-        "feature_deps": ["//runtime/usb/kotlin"],
-        "native_libs": {
-            "//runtime/usb/rust:libasl_usb_so": "arm64-v8a/libasl.usb.so",
-        },
-        "stored_asset_files": {},
-        "compressed_asset_files": {},
-        "stored_asset_dirs": {},
-        "required_entries": [
-            "assets/asl-services/usb/com.github.asl.process.RoleFactory",
-            "assets/asl-services/usb/com.github.asl.container.ContainerDriver",
-        ],
-    },
-    {
         "name": "inference",
         "title_resource": "@string/feature_inference_title",
         "include_in_monolithic": True,

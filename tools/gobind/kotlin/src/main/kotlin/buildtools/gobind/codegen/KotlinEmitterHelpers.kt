@@ -20,10 +20,10 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.DOUBLE
 import com.squareup.kotlinpoet.FLOAT
 import com.squareup.kotlinpoet.FileSpec
-import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.INT
-import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.LIST
 import com.squareup.kotlinpoet.LONG
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.STRING
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.U_INT
@@ -152,6 +152,8 @@ object KotlinEmitterHelpers {
 
                 TypeRef.KindCase.IFACE -> iface(ref.iface).className
 
+                TypeRef.KindCase.SLICE -> LIST.parameterizedBy(kotlinType(ref.slice))
+
                 TypeRef.KindCase.KIND_NOT_SET, null ->
                     throw IllegalArgumentException("Unset TypeRef kind")
             }
@@ -268,7 +270,7 @@ object KotlinEmitterHelpers {
         TypeRef.KindCase.PRIMITIVE ->
             ref.primitive == Primitive.STRING || ref.primitive == Primitive.BYTES
 
-        TypeRef.KindCase.RECORD -> true
+        TypeRef.KindCase.RECORD, TypeRef.KindCase.SLICE -> true
 
         TypeRef.KindCase.HANDLE, TypeRef.KindCase.IFACE -> false
 
@@ -299,12 +301,13 @@ object KotlinEmitterHelpers {
 
         TypeRef.KindCase.HANDLE, TypeRef.KindCase.IFACE -> LONG
 
-        TypeRef.KindCase.RECORD, TypeRef.KindCase.KIND_NOT_SET, null ->
+        TypeRef.KindCase.RECORD,
+        TypeRef.KindCase.SLICE,
+        TypeRef.KindCase.KIND_NOT_SET,
+        null,
+        ->
             throw IllegalArgumentException("Not a JNA scalar type: ${ref.kindCase}")
     }
-
-    fun isByteArrayField(ref: TypeRef): Boolean =
-        ref.kindCase == TypeRef.KindCase.PRIMITIVE && ref.primitive == Primitive.BYTES
 
     fun gobindNativeClass(pkg: Package): ClassName = ClassName(pkg.kotlinPackage, "GobindNative")
 
@@ -320,67 +323,6 @@ object KotlinEmitterHelpers {
         for (ktPkg in nativePkgs) {
             appendLine("-keep class $ktPkg.GobindNative { *; }")
         }
-    }
-
-    fun encodedSizeExpr(valueCode: CodeBlock, ref: TypeRef, index: ModuleIndex): CodeBlock =
-        when (ref.kindCase) {
-            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
-                Primitive.BOOL -> CodeBlock.of("1")
-
-                Primitive.INT32, Primitive.UINT32, Primitive.FLOAT32 -> CodeBlock.of("4")
-
-                Primitive.INT64, Primitive.UINT64, Primitive.FLOAT64 -> CodeBlock.of("8")
-
-                Primitive.STRING -> CodeBlock.of(
-                    "4 + %T.utf8Length(%L)",
-                    index.goBufferWriter,
-                    valueCode,
-                )
-
-                Primitive.BYTES -> CodeBlock.of("4 + (%L).size", valueCode)
-
-                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null ->
-                    throw IllegalArgumentException("Unsupported primitive: ${ref.primitive}")
-            }
-
-            TypeRef.KindCase.RECORD -> CodeBlock.of("(%L).encodedSize()", valueCode)
-
-            TypeRef.KindCase.HANDLE, TypeRef.KindCase.IFACE -> CodeBlock.of("8")
-
-            TypeRef.KindCase.KIND_NOT_SET, null ->
-                throw IllegalArgumentException("Unset TypeRef kind")
-        }
-
-    fun sumEncodedSizeExpr(terms: List<CodeBlock>): CodeBlock {
-        if (terms.isEmpty()) {
-            return CodeBlock.of("0")
-        }
-        var constSum = 0
-        val dynamicTerms = ArrayList<CodeBlock>()
-        for (term in terms) {
-            val literal = term.toString().toIntOrNull()
-            if (literal != null) {
-                constSum += literal
-            } else {
-                dynamicTerms += term
-            }
-        }
-        if (dynamicTerms.isEmpty()) {
-            return CodeBlock.of("%L", constSum)
-        }
-        val allTerms = ArrayList<CodeBlock>(dynamicTerms.size + if (constSum != 0) 1 else 0)
-        if (constSum != 0) {
-            allTerms += CodeBlock.of("%L", constSum)
-        }
-        allTerms += dynamicTerms
-        val out = CodeBlock.builder()
-        for ((i, term) in allTerms.withIndex()) {
-            if (i > 0) {
-                out.add(" + ")
-            }
-            out.add("%L", term)
-        }
-        return out.build()
     }
 
     fun decodeScalarExpr(scalarExpr: CodeBlock, ref: TypeRef, index: ModuleIndex): CodeBlock =
@@ -419,152 +361,11 @@ object KotlinEmitterHelpers {
                 scalarExpr,
             )
 
-            TypeRef.KindCase.RECORD, TypeRef.KindCase.KIND_NOT_SET, null ->
-                throw IllegalArgumentException("Not a scalar type: ${ref.kindCase}")
-        }
-
-    fun encodeBufferValue(writerName: String, valueCode: CodeBlock, ref: TypeRef): CodeBlock =
-        when (ref.kindCase) {
-            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
-                Primitive.BOOL -> CodeBlock.of("%N.writeBool(%L)\n", writerName, valueCode)
-
-                Primitive.INT32 -> CodeBlock.of("%N.writeInt32(%L)\n", writerName, valueCode)
-
-                Primitive.UINT32 -> CodeBlock.of(
-                    "%N.writeInt32((%L).toInt())\n",
-                    writerName,
-                    valueCode,
-                )
-
-                Primitive.INT64 -> CodeBlock.of("%N.writeInt64(%L)\n", writerName, valueCode)
-
-                Primitive.UINT64 -> CodeBlock.of(
-                    "%N.writeInt64((%L).toLong())\n",
-                    writerName,
-                    valueCode,
-                )
-
-                Primitive.FLOAT32 -> CodeBlock.of("%N.writeFloat32(%L)\n", writerName, valueCode)
-
-                Primitive.FLOAT64 -> CodeBlock.of("%N.writeFloat64(%L)\n", writerName, valueCode)
-
-                Primitive.STRING -> CodeBlock.of("%N.writeString(%L)\n", writerName, valueCode)
-
-                Primitive.BYTES -> CodeBlock.of("%N.writeBytes(%L)\n", writerName, valueCode)
-
-                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null ->
-                    throw IllegalArgumentException("Unsupported primitive: ${ref.primitive}")
-            }
-
-            TypeRef.KindCase.RECORD -> CodeBlock.of("(%L).encodeTo(%N)\n", valueCode, writerName)
-
-            TypeRef.KindCase.HANDLE,
-            TypeRef.KindCase.IFACE,
+            TypeRef.KindCase.RECORD,
+            TypeRef.KindCase.SLICE,
             TypeRef.KindCase.KIND_NOT_SET,
             null,
-            -> throw IllegalArgumentException("Not a wire buffer kind: ${ref.kindCase}")
+            ->
+                throw IllegalArgumentException("Not a scalar type: ${ref.kindCase}")
         }
-
-    fun decodeBufferExpr(readerExpr: CodeBlock, ref: TypeRef, index: ModuleIndex): CodeBlock =
-        when (ref.kindCase) {
-            TypeRef.KindCase.PRIMITIVE -> when (ref.primitive) {
-                Primitive.BOOL -> CodeBlock.of("%L.readBool()", readerExpr)
-
-                Primitive.INT32 -> CodeBlock.of("%L.readInt32()", readerExpr)
-
-                Primitive.UINT32 -> CodeBlock.of("%L.readInt32().toUInt()", readerExpr)
-
-                Primitive.INT64 -> CodeBlock.of("%L.readInt64()", readerExpr)
-
-                Primitive.UINT64 -> CodeBlock.of("%L.readInt64().toULong()", readerExpr)
-
-                Primitive.FLOAT32 -> CodeBlock.of("%L.readFloat32()", readerExpr)
-
-                Primitive.FLOAT64 -> CodeBlock.of("%L.readFloat64()", readerExpr)
-
-                Primitive.STRING -> CodeBlock.of("%L.readString()", readerExpr)
-
-                Primitive.BYTES -> CodeBlock.of("%L.readBytes()", readerExpr)
-
-                Primitive.PRIMITIVE_UNSPECIFIED, Primitive.UNRECOGNIZED, null ->
-                    throw IllegalArgumentException("Unsupported primitive: ${ref.primitive}")
-            }
-
-            TypeRef.KindCase.RECORD -> CodeBlock.of(
-                "%T.decodeFrom(%L)",
-                index.record(ref.record).className,
-                readerExpr,
-            )
-
-            TypeRef.KindCase.HANDLE -> CodeBlock.of(
-                "%T(%T.requireHandle(%L.readInt64()))",
-                index.handle(ref.handle).className,
-                index.goRuntime,
-                readerExpr,
-            )
-
-            TypeRef.KindCase.IFACE -> CodeBlock.of(
-                "%T(%T.requireHandle(%L.readInt64()))",
-                index.iface(ref.iface).proxyClassName,
-                index.goRuntime,
-                readerExpr,
-            )
-
-            TypeRef.KindCase.KIND_NOT_SET, null ->
-                throw IllegalArgumentException("Unset TypeRef kind")
-        }
-
-    fun buildRecordEquals(rec: Record, className: ClassName): FunSpec {
-        val body = CodeBlock.builder()
-            .addStatement("if (this === other) return true")
-            .addStatement("if (other !is %T) return false", className)
-        for (field in rec.fieldsList) {
-            if (isByteArrayField(field.type)) {
-                body.addStatement(
-                    "if (!this.%N.contentEquals(other.%N)) return false",
-                    field.kotlinName,
-                    field.kotlinName,
-                )
-            } else {
-                body.addStatement(
-                    "if (this.%N != other.%N) return false",
-                    field.kotlinName,
-                    field.kotlinName,
-                )
-            }
-        }
-        body.addStatement("return true")
-        return FunSpec.builder("equals")
-            .addModifiers(KModifier.OVERRIDE)
-            .addParameter("other", com.squareup.kotlinpoet.ANY.copy(nullable = true))
-            .returns(BOOLEAN)
-            .addCode(body.build())
-            .build()
-    }
-
-    fun buildRecordHashCode(rec: Record): FunSpec {
-        val fields = rec.fieldsList
-        val body = CodeBlock.builder()
-
-        fun hashExpr(field: buildtools.gobind.ir.Field): CodeBlock =
-            if (isByteArrayField(field.type)) {
-                CodeBlock.of("this.%N.contentHashCode()", field.kotlinName)
-            } else {
-                CodeBlock.of("this.%N.hashCode()", field.kotlinName)
-            }
-        if (fields.size == 1) {
-            body.addStatement("return %L", hashExpr(fields[0]))
-        } else {
-            body.addStatement("var __gobind_hash = %L", hashExpr(fields[0]))
-            for (i in 1 until fields.size) {
-                body.addStatement("__gobind_hash = 31 * __gobind_hash + %L", hashExpr(fields[i]))
-            }
-            body.addStatement("return __gobind_hash")
-        }
-        return FunSpec.builder("hashCode")
-            .addModifiers(KModifier.OVERRIDE)
-            .returns(INT)
-            .addCode(body.build())
-            .build()
-    }
 }

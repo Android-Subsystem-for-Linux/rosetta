@@ -4,12 +4,12 @@
 
 > 对应代码：`framework/process/` · `framework/container/kotlin/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/` · `runtime/sentry/go/pkg/sentry/platform/asl/`
 
-**Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee，并持久化其出生记录；除 `executor` 外，其余 10 类角色（`engine`、`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm`）均声明 `retainSelf = true` 以跨越 Boss 重启。** 任何 Employee 仅在对应 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活实例并自动重放活跃 FGS 租约，不创建替代进程。
+**Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee，并持久化其出生记录；除 `executor` 外，其余 9 类角色（`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm`）均声明 `retainSelf = true` 以跨越 Boss 重启。** 任何 Employee 仅在对应 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活实例并自动重放活跃 FGS 租约，不创建替代进程。
 
 ```mermaid
 flowchart TB
     Boss["Boss：EmployeeTree"] -->|"Persistent 常驻"| Perm["engine"]
-    Boss -->|"SharedSingleton 按需单例"| Single["audio · bluetooth · usb · codec · camera · inference"]
+    Boss -->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference"]
     Boss --> RS["sentry（runsc 容器，命名）"]
     Perm --> S["sentry（docker 容器）"]
     S --> Pool["stub available 列表 / 空闲复用"]
@@ -36,7 +36,7 @@ flowchart TB
   - Boss 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定，API 29+ 经后台 `Executor` 回调以避免阻塞主线程。Sentry 同样对 `executor` 及可选 `graphics`/`tpm` 子进程持有 `BIND_IMPORTANT` 连接，用于共享资源回收前的死亡确认。
   - 连接建立后，Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（框架内部在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再提交 `READY` 状态并返回 endpoint。
   - 角色的首次业务初始化（如 `SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后执行。
-- **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定。关停时先完成 `Role.close()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
+- **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定。关停时先完成 `Role.close()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
 
 ---
 

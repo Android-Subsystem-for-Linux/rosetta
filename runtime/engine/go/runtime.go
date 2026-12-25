@@ -157,7 +157,6 @@ const (
 	bluetoothAnnotation            = "dev.asl.bluetooth"
 	bluetoothSocketAnnotation      = "dev.asl.bluetooth.socket"
 	usbAnnotation                  = "dev.asl.usb"
-	usbSocketAnnotation            = "dev.asl.usb.socket"
 	inferenceAnnotation            = "dev.asl.inference"
 	inferenceSocketAnnotation      = "dev.asl.inference.socket"
 	guestXdgRuntimeDirEnv          = "XDG_RUNTIME_DIR=" + mountspec.XDGRuntimeMount
@@ -190,9 +189,9 @@ const (
 //   - dev.asl.bluetooth=true: ensures the shared BluetoothRole socket
 //     directory exists and configures Sentry's virtual AF_BLUETOOTH stack and
 //     /sys/class/bluetooth/hci0 controller;
-//   - dev.asl.usb=true: ensures the shared UsbRole socket directory exists and
-//     configures Sentry's virtual /dev/bus/usb, /sys/bus/usb, /run/udev, and
-//     NETLINK_KOBJECT_UEVENT USB raw passthrough bridge;
+//   - dev.asl.usb=true: validates the USB raw passthrough toggle (rejected on
+//     shared-network subcontainers) so Sentry enables its in-process UsbManager
+//     bridge and virtual /dev/bus/usb, /sys/bus/usb, /run/udev, and uevent hub;
 //   - dev.asl.inference=true: prepares per-container InferenceRole socket and
 //     model directories (preserving native tmpfs /dev/shm) and wires Sentry's
 //     host-only P2P D-Bus shm exporter socket;
@@ -258,7 +257,7 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 	if err := configureSingletonSocket(&spec, dataDir, shared.netPID != 0, bluetoothAnnotation, bluetoothSocketAnnotation, "bluetooth", "bt.sock"); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := configureSingletonSocket(&spec, dataDir, shared.netPID != 0, usbAnnotation, usbSocketAnnotation, "usb", "usb.sock"); err != nil {
+	if err := validateStandaloneBoolAnnotation(&spec, usbAnnotation, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureInference(&spec, dataDir, container, shared.netPID != 0); err != nil {
@@ -273,6 +272,16 @@ func validateBoolAnnotation(spec *specs.Spec, key string) error {
 		return nil
 	}
 	return fmt.Errorf("invalid %s annotation %q", key, value)
+}
+
+func validateStandaloneBoolAnnotation(spec *specs.Spec, key string, isSubcontainer bool) error {
+	if err := validateBoolAnnotation(spec, key); err != nil {
+		return err
+	}
+	if isSubcontainer && spec.Annotations[key] == "true" {
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", key, errdefs.ErrNotImplemented)
+	}
+	return nil
 }
 
 func configureAudio(spec *specs.Spec, dataDir string) error {

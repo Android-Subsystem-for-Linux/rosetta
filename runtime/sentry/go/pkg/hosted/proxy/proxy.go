@@ -36,10 +36,11 @@ type ProcessHost interface {
 	ContainerExited(code int64)
 }
 
-// SentryHostProxy is the Android binding for process callbacks and APK assets.
+// SentryHostProxy is the Android binding for process callbacks, APK assets, and USB host access.
 //
 //gobind:export
 type SentryHostProxy interface {
 	ProcessHost
 	AssetFiles
+	USBHost
 }

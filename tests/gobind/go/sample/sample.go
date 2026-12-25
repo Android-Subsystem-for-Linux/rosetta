@@ -421,3 +421,44 @@ func DriveConcurrentCallbacks(ctx context.Context, host samplebase.CombinedHost,
 	}
 	return total.Load(), nil
 }
+
+// SliceTreeRecord tests nested slices of records, primitive slices, and [][]byte.
+//
+//gobind:record
+type SliceTreeRecord struct {
+	Label   string
+	Numbers []uint32
+	Blobs   [][]byte
+	Items   []RichRecord
+}
+
+// SliceHost exercises sync and async Kotlin callbacks with slice parameters and return values.
+//
+//gobind:export
+type SliceHost interface {
+	SyncEchoSlices(items []SliceTreeRecord) []SliceTreeRecord
+	AsyncEchoSlices(ctx context.Context, items []SliceTreeRecord) ([]SliceTreeRecord, error)
+}
+
+//gobind:export
+func RoundTripSliceTree(in []SliceTreeRecord) []SliceTreeRecord {
+	return in
+}
+
+//gobind:export
+func RoundTripSliceTreeAsync(ctx context.Context, in []SliceTreeRecord) ([]SliceTreeRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+//gobind:export
+func DriveSyncSliceCallback(host SliceHost, in []SliceTreeRecord) []SliceTreeRecord {
+	return host.SyncEchoSlices(in)
+}
+
+//gobind:export
+func DriveAsyncSliceCallback(ctx context.Context, host SliceHost, in []SliceTreeRecord) ([]SliceTreeRecord, error) {
+	return host.AsyncEchoSlices(ctx, in)
+}

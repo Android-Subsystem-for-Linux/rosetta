@@ -17,7 +17,7 @@ flowchart TB
 | 语言 / 领域 | 静态检查与格式门禁 | 宿主单元测试覆盖 |
 |---|---|---|
 | **Go** | `golangci-lint`（`gofmt`/`govet`/`staticcheck`/`ineffassign`/`unused`/`errcheck`）覆盖单根 `go.mod` 全仓包与宿主工具（`go_tools_lint_test`）。 | `contracts/abi/go/*`、`framework/{container/go/mountspec,decorfs,gobind/go,netstack}`、`runtime/{engine,sentry}/go` Linux 兼容包、`tools/{erofs-packer,gobind/go}` 与 `tests/{guest-erofs,interop}`。 |
-| **Rust** | `rustfmt_test`、全量 Clippy（`-Dwarnings`）与 `no_handwritten_c_ffi`（`_RUST_2024_TARGETS`；`global_asm!` 扫描含 `guest/xta64/wine` 与 `runtime/executor/rust`，仅放行 `#[cxx::bridge]` 与 `mimalloc`）。 | 全仓 Rust crate：`contracts/*`、`bindings/*`、`framework/*`、`runtime/{audio,bluetooth,camera,codec,graphics,executor,inference,tpm,usb}/rust`、`guest/{codec/vaapi,graphics/*,xta64/{linux,wine}}`、`tests/graphics` 与 `tools/*`。 |
+| **Rust** | `rustfmt_test`、全量 Clippy（`-Dwarnings`）与 `no_handwritten_c_ffi`（`_RUST_2024_TARGETS`；`global_asm!` 扫描含 `guest/xta64/wine` 与 `runtime/executor/rust`，仅放行 `#[cxx::bridge]` 与 `mimalloc`）。 | 全仓 Rust crate：`contracts/*`、`bindings/*`、`framework/*`、`runtime/{audio,bluetooth,camera,codec,graphics,executor,inference,tpm}/rust`、`guest/{codec/vaapi,graphics/*,xta64/{linux,wine}}`、`tests/graphics` 与 `tools/*`。 |
 | **C / C++** | `clang_format_test`（NDK `clang-format --dry-run -Werror` 覆盖全仓自研 C/C++ 源码与头文件）。 | 宿主无 GPU 单测：`//runtime/graphics/rust/server:gfxstream_glsl_tests`（6 项）与 `//guest/graphics:mobileglues_tests`（4 项）。 |
 | **Starlark** | `buildifier_test`（跨平台惰性工具链检查全仓 `BUILD.bazel`/`MODULE.bazel`/`.bzl`，排除 `3rdparty/`）。 | — |
 | **Python** | `ruff_check_test` / `ruff_format_test` 覆盖 `devtools/python/*`、`tests/{device,inference}` 与构建脚本；`mypy --strict` 覆盖以上包及 `py_scripts_typecheck_test`（含 `tests/inference` 打包脚本）。 | `//devtools/python/common:common_test`、`//devtools/python/cli:devtools_host_test`（Fat APE）与 `//tests/device:device_test`。 |
@@ -32,7 +32,7 @@ flowchart TB
 | `pe_audit` | `//bazel/rules:pe_audit.bzl`（NDK `llvm-readobj`）审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2 `LoadConfig` 与 `RedirectionMetadata`、20 项 `.def` 导出、仅 `ntdll.dll` 导入）与 `asl.xtajit.dll`（ARM64、22 项 `.def` 导出、仅 `ntdll.dll`/`wow64.dll` 导入）。 |
 | `bluez_license_audit_test` | `//bindings/bluez:bluez_license_audit_test` 校验 `libbluez_shared.so` 仅编译上游 BlueZ `LGPL-2.1-or-later` 源码，禁止任何 GPL-2.0+ 路径或头文件。 |
 | `guest_elf_audit` | 覆盖 `guest/{graphics,codec,xta64}` 客体二进制：校验 GLIBC ≤ 2.38、无 `DF_STATIC_TLS` / `DT_RUNPATH`、合规 `DT_RPATH`、符号隔离、Zink `NT_GNU_BUILD_ID` 与零 `libc++.so.1`。 |
-| `//app:rosetta_*_audit_test` 与 `//tests/split-smoke:*` | 审计 Debug/Release `base` + 11 个可选 Split APK、单体 APK 与 12 模块 AAB（`bundletool validate` + `build-apks`），核心不变量见下节清单。 |
+| `//app:rosetta_*_audit_test` 与 `//tests/split-smoke:*` | 审计 Debug/Release `base` + 10 个可选 Split APK、单体 APK 与 11 模块 AAB（`bundletool validate` + `build-apks`），核心不变量见下节清单。 |
 | `//bazel/lint:no_duplicate_deps` | 校验外部依赖单一来源、`rules_python` 唯一宿主 CPython 版本、`cosmo-python` 纯 Python wheel 闭包、`Cargo.lock` 禁 `protoc-bin-vendored`/`buf`/`cmake`，以及 `android_versions.bzl` ↔ `MODULE.bazel` 版本零漂移。 |
 | `//bazel/lint:repo_layout_test` | 校验 12 顶层分类白名单、二级标准语言目录、Kotlin `src/*/kotlin/` 源根、`docs/` 零构建文件与 `对应代码：` 路径存活、`AGENTS.md` ↔ `CLAUDE.md` 双射、全仓顶层依赖无环 DAG 与 `tests/device` 防腐规则。 |
 

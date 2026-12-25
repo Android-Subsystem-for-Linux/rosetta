@@ -5,11 +5,14 @@ import buildtools.gobind.sample.sample.ExecSession
 import buildtools.gobind.sample.sample.ExecSessionListener
 import buildtools.gobind.sample.sample.Host
 import buildtools.gobind.sample.sample.RichRecord
+import buildtools.gobind.sample.sample.SliceHost
+import buildtools.gobind.sample.sample.SliceTreeRecord
 import buildtools.gobind.sample.sample.StreamDescriptors
 import buildtools.gobind.sample.sample.asyncFailUTF8
 import buildtools.gobind.sample.sample.asyncInternalTimeout
 import buildtools.gobind.sample.sample.asyncPanic
 import buildtools.gobind.sample.sample.awaitCancelFromKotlin
+import buildtools.gobind.sample.sample.driveAsyncSliceCallback
 import buildtools.gobind.sample.sample.driveCancelRacePreservesSuccess
 import buildtools.gobind.sample.sample.driveCancelWaitsForFinally
 import buildtools.gobind.sample.sample.driveConcurrentCallbacks
@@ -19,6 +22,7 @@ import buildtools.gobind.sample.sample.drivePreCanceledHold
 import buildtools.gobind.sample.sample.driveSyncCallbackString
 import buildtools.gobind.sample.sample.driveSyncEchoBoxFailureReleasesHandle
 import buildtools.gobind.sample.sample.driveSyncReentrant
+import buildtools.gobind.sample.sample.driveSyncSliceCallback
 import buildtools.gobind.sample.sample.driveSyncVoidNotice
 import buildtools.gobind.sample.sample.driveThrowBeforeSuspend
 import buildtools.gobind.sample.sample.driveTwoIfacesAndBox
@@ -35,16 +39,20 @@ import buildtools.gobind.sample.sample.primitivesEcho
 import buildtools.gobind.sample.sample.resetCounters
 import buildtools.gobind.sample.sample.roundTripRecord
 import buildtools.gobind.sample.sample.roundTripRecordAsync
+import buildtools.gobind.sample.sample.roundTripSliceTree
+import buildtools.gobind.sample.sample.roundTripSliceTreeAsync
 import buildtools.gobind.sample.sample.syncFailUTF8
 import buildtools.gobind.sample.sample.syncPanic
 import buildtools.gobind.sample.sample.syncStringOfSize
 import buildtools.gobind.sample.sample.transformDirect
 import buildtools.gobind.sample.samplebase.CombinedHost
 import buildtools.gobind.sample.samplebase.MetaRecord
+import com.github.asl.gobind.GoBufferReader
 import com.github.asl.gobind.GoCallFrame
 import com.github.asl.gobind.GoException
 import com.github.asl.gobind.GoRuntime
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -525,6 +533,55 @@ class GobindJnaIntegrationTest {
             }
         } finally {
             box.close()
+        }
+    }
+
+    @Test
+    fun sliceRecordsAndNestedSlicesRoundTrip(): Unit = runBlocking {
+        assertEquals(emptyList<SliceTreeRecord>(), roundTripSliceTree(emptyList()))
+        assertEquals(emptyList<SliceTreeRecord>(), roundTripSliceTreeAsync(emptyList()))
+
+        val input = listOf(
+            SliceTreeRecord(
+                label = "hub-1",
+                numbers = listOf(1u, 2u, 4294967295u),
+                blobs = listOf(byteArrayOf(1, 2, 3), ByteArray(0)),
+                items = listOf(
+                    RichRecord(
+                        meta = MetaRecord(label = "usb", version = 7u),
+                        payload = byteArrayOf(0x12, 0x01),
+                        flags = 0xdeadbeefu,
+                        seq = 99uL,
+                    ),
+                ),
+            ),
+            SliceTreeRecord(
+                label = "empty-children",
+                numbers = emptyList(),
+                blobs = emptyList(),
+                items = emptyList(),
+            ),
+        )
+        assertEquals(input, roundTripSliceTree(input))
+        assertEquals(input, roundTripSliceTreeAsync(input))
+
+        val sliceHost = object : SliceHost {
+            override fun syncEchoSlices(items: List<SliceTreeRecord>): List<SliceTreeRecord> =
+                items.reversed()
+
+            override suspend fun asyncEchoSlices(
+                items: List<SliceTreeRecord>,
+            ): List<SliceTreeRecord> = items.reversed()
+        }
+        assertEquals(input.reversed(), driveSyncSliceCallback(sliceHost, input))
+        assertEquals(input.reversed(), driveAsyncSliceCallback(sliceHost, input))
+
+        // Truncated slice header with huge length must throw GoException, not OutOfMemoryError.
+        val truncated = ByteBuffer.allocate(4).order(ByteOrder.nativeOrder()).putInt(Int.MAX_VALUE)
+        truncated.flip()
+        val reader = GoBufferReader(truncated)
+        assertThrows(GoException::class.java) {
+            reader.readSlice { reader.readInt32() }
         }
     }
 

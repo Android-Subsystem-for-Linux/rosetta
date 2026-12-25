@@ -18,7 +18,6 @@ SPLIT_FEATURES: tuple[str, ...] = (
     "codec",
     "camera",
     "bluetooth",
-    "usb",
     "tpm",
     "inference",
     "inference_qnn",

@@ -16,6 +16,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/hostfonts"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -59,7 +60,6 @@ const (
 	SingletonCameraRole    = "camera"
 	SingletonBluetoothRole = "bluetooth"
 	SingletonInferenceRole = "inference"
-	SingletonUSBRole       = "usb"
 )
 
 // RuntimeOptions configures optional host callbacks for a Sentry Runtime.
@@ -78,6 +78,12 @@ type RuntimeOptions struct {
 	// CACertsPEM carries the synthesized host PEM CA root bundle projected
 	// read-only at /mnt/asl/run/ssl/ca-certificates.crt when dev.asl.ca-certs=true.
 	CACertsPEM []byte
+	// USBHost provides in-process Android UsbManager open/lease callbacks when
+	// dev.asl.usb=true.
+	USBHost usb.Host
+	// InitialUSBDevices seeds the container USB Hub with devices attached before
+	// guest init starts.
+	InitialUSBDevices []usb.DeviceSnapshot
 }
 
 var initGlobal struct {
@@ -235,7 +241,7 @@ type kernelOptions struct {
 	tpmSocket        string
 	bluetoothSocket  string
 	inferenceSocket  string
-	usbSocket        string
+	usbEnabled       bool
 	network          networkConfig
 }
 
@@ -308,8 +314,8 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	if raw, ok := spec.Annotations["dev.asl.inference.socket"]; ok {
 		opts.inferenceSocket = raw
 	}
-	if raw, ok := spec.Annotations["dev.asl.usb.socket"]; ok {
-		opts.usbSocket = raw
+	if opts.usbEnabled, err = usbEnabled(spec); err != nil {
+		return opts, err
 	}
 	if opts.fontsEnabled, err = fontsEnabled(spec); err != nil {
 		return opts, err

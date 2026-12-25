@@ -51,10 +51,11 @@ type Host struct {
 type hostSession struct {
 	process proxy.ProcessHost
 	apk     proxy.AssetFiles
+	usb     proxy.USBHost
 }
 
-func New(process proxy.ProcessHost, apk proxy.AssetFiles) *Host {
-	return &Host{session: hostSession{process: process, apk: apk}}
+func New(process proxy.ProcessHost, apk proxy.AssetFiles, usb proxy.USBHost) *Host {
+	return &Host{session: hostSession{process: process, apk: apk, usb: usb}}
 }
 
 // NewWithTransport lets standalone CLI test harnesses substitute the NDK Binder
@@ -86,7 +87,7 @@ func (*Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
 
 func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 	h.mu.Lock()
-	h.session = hostSession{process: session, apk: session}
+	h.session = hostSession{process: session, apk: session, usb: session}
 	h.mu.Unlock()
 }
 
@@ -105,6 +106,23 @@ func (h *Host) OpenAssetFD(ctx context.Context, name string) (int64, error) {
 		return -1, err
 	}
 	return h.sessionSnapshot().apk.OpenAssetFD(ctx, name)
+}
+
+func (h *Host) OpenUSBDevice(ctx context.Context, deviceID int64, requestPermission bool) (proxy.USBOpenResult, error) {
+	if err := ctx.Err(); err != nil {
+		return proxy.USBOpenResult{FD: -1}, err
+	}
+	usb := h.sessionSnapshot().usb
+	if usb == nil {
+		return proxy.USBOpenResult{FD: -1, Errno: int64(unix.ENODEV)}, nil
+	}
+	return usb.OpenUSBDevice(ctx, deviceID, requestPermission)
+}
+
+func (h *Host) ReleaseUSBLease() {
+	if usb := h.sessionSnapshot().usb; usb != nil {
+		usb.ReleaseUSBLease()
+	}
 }
 
 func (h *Host) sessionSnapshot() hostSession {

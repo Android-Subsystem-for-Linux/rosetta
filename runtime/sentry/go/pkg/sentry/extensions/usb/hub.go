@@ -5,133 +5,38 @@ package usb
 import (
 	"bytes"
 	stdctx "context"
-	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
-	"github.com/godbus/dbus/v5"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-const (
-	usbObjectPath        = dbus.ObjectPath("/dev/asl/Usb")
-	usbInitialProbeLimit = 5 * time.Second
-	usbConnectTimeout    = 5 * time.Second
-	usbOpenTimeout       = 90 * time.Second
-	usbCloseLeaseTimeout = 2 * time.Second
-	usbMinBackoff        = 100 * time.Millisecond
-	usbMaxBackoff        = 2 * time.Second
-)
+const usbOpenTimeout = 90 * time.Second
 
-// EnsureHostFunc wakes or restarts the host UsbRole singleton on ENOENT/ECONNREFUSED.
-type EnsureHostFunc = hostdev.EnsureHostFunc
-
-type usbIfaceRecord struct {
-	configValue   uint8
-	ifaceNumber   uint8
-	altSetting    uint8
-	ifaceClass    uint8
-	ifaceSubclass uint8
-	ifaceProtocol uint8
-	numEndpoints  uint8
-	ifaceName     string
-}
-
-type usbDeviceRecord struct {
-	deviceID          uint32
-	busNum            uint8
-	devNum            uint8
-	portNum           uint8
-	vendorID          uint16
-	productID         uint16
-	bcdDevice         uint16
-	bcdUSB            uint16
-	deviceClass       uint8
-	deviceSubclass    uint8
-	deviceProtocol    uint8
-	maxPacketSize0    uint8
-	numConfigurations uint8
-	activeConfig      uint8
-	speedCode         uint8
-	hasPermission     bool
-	manufacturer      string
-	product           string
-	serial            string
-	rawDescriptors    []byte
-	interfaces        []usbIfaceRecord
-
-	gen     uint64
-	vfsImpl *usbCharDevice
-}
-
-func (d *usbDeviceRecord) sysfsName() string {
-	return fmt.Sprintf("%d-%d", d.busNum, d.portNum)
-}
-
-func (d *usbDeviceRecord) ifaceSysfsName(iface usbIfaceRecord) string {
-	return fmt.Sprintf("%s:%d.%d", d.sysfsName(), iface.configValue, iface.ifaceNumber)
-}
-
-func (d *usbDeviceRecord) metaEqual(other *usbDeviceRecord) bool {
-	return d.deviceID == other.deviceID &&
-		d.busNum == other.busNum &&
-		d.devNum == other.devNum &&
-		d.portNum == other.portNum &&
-		d.vendorID == other.vendorID &&
-		d.productID == other.productID &&
-		d.bcdDevice == other.bcdDevice &&
-		d.bcdUSB == other.bcdUSB &&
-		d.deviceClass == other.deviceClass &&
-		d.deviceSubclass == other.deviceSubclass &&
-		d.deviceProtocol == other.deviceProtocol &&
-		d.maxPacketSize0 == other.maxPacketSize0 &&
-		d.numConfigurations == other.numConfigurations &&
-		d.activeConfig == other.activeConfig &&
-		d.speedCode == other.speedCode &&
-		d.hasPermission == other.hasPermission &&
-		d.manufacturer == other.manufacturer &&
-		d.product == other.product &&
-		d.serial == other.serial &&
-		bytes.Equal(d.rawDescriptors, other.rawDescriptors) &&
-		slices.Equal(d.interfaces, other.interfaces)
-}
-
-type usbBusState struct {
-	busNum     uint8
-	superSpeed bool
-	gen        uint64
-	vfsImpl    *usbCharDevice
-}
-
-// Hub owns the container-wide USB device registry, hotplug P2P D-Bus loop,
-// dynamic /dev/bus/usb + /sys/bus/usb + /run/udev synchronization, and uevents.
+// Hub owns the container-wide USB device registry, deterministic bus/dev/port
+// slot allocation, dynamic /dev/bus/usb + /sys/bus/usb + /run/udev sync, and
+// netlink uevent broadcasts backed directly by an in-process Host.
 type Hub struct {
-	kernel     *kernel.Kernel
-	socketPath string
-	ensureHost EnsureHostFunc
+	kernel *kernel.Kernel
+	host   Host
 
-	// applyMu serializes all topology + VFS/devnode/udev/uevent side effects.
+	// applyMu serializes all topology + VFS/devnode/udev/uevent side effects
+	// and acts as the shutdown barrier against Hub.Close().
 	// Lock ordering: applyMu -> mu (never acquire applyMu while holding mu).
 	applyMu sync.Mutex
 
-	mu        sync.RWMutex
-	rootCreds *auth.Credentials
-	devices   map[uint32]*usbDeviceRecord
-	buses     map[uint8]*usbBusState
-	mnsList   []*vfs.MountNamespace
-	nextGen   uint64
-
-	connMu       sync.Mutex
-	conn         *dbus.Conn
-	proxy        *Usb1
-	connReady    chan struct{}
-	reconnectNow chan struct{}
+	mu         sync.RWMutex
+	rootCreds  *auth.Credentials
+	devices    map[uint32]*usbDeviceRecord
+	buses      map[uint8]*usbBusState
+	usedBusDev map[busDevKey]struct{}
+	usedPorts  map[uint8]map[uint8]struct{}
+	mnsList    []*vfs.MountNamespace
+	nextGen    uint64
 
 	nextSeqnum atomic.Uint64
 	started    atomic.Bool
@@ -139,54 +44,45 @@ type Hub struct {
 
 	ctx    stdctx.Context
 	cancel stdctx.CancelFunc
-	wg     sync.WaitGroup
 }
 
-// NewHub creates a USB Hub and performs a bounded initial ListDevices probe so
-// already-attached USB devices exist in VFS, sysfs, and /run/udev before init runs.
-func NewHub(k *kernel.Kernel, socketPath string, ensureHost EnsureHostFunc) *Hub {
+// NewHub creates a USB Hub and synchronously seeds any initially attached
+// devices so they exist in VFS, sysfs, and /run/udev before guest init runs.
+func NewHub(k *kernel.Kernel, host Host, initial []DeviceSnapshot) *Hub {
 	ctx, cancel := stdctx.WithCancel(stdctx.Background())
 	h := &Hub{
-		kernel:       k,
-		socketPath:   socketPath,
-		ensureHost:   ensureHost,
-		devices:      make(map[uint32]*usbDeviceRecord),
-		buses:        make(map[uint8]*usbBusState),
-		connReady:    make(chan struct{}),
-		reconnectNow: make(chan struct{}, 1),
-		ctx:          ctx,
-		cancel:       cancel,
+		kernel:     k,
+		host:       host,
+		devices:    make(map[uint32]*usbDeviceRecord, len(initial)),
+		buses:      make(map[uint8]*usbBusState),
+		usedBusDev: make(map[busDevKey]struct{}, len(initial)),
+		usedPorts:  make(map[uint8]map[uint8]struct{}),
+		ctx:        ctx,
+		cancel:     cancel,
 	}
-	if socketPath != "" {
-		probeCtx, probeCancel := stdctx.WithTimeout(ctx, usbInitialProbeLimit)
-		if err := h.probeInitialDevices(probeCtx); err != nil {
-			log.Warningf("usb: initial probe of %q failed, background loop will retry: %v", socketPath, err)
-		}
-		probeCancel()
+	for _, snap := range initial {
+		h.applyDeviceSnapshot(snap, false /* emitUevent */)
 	}
 	return h
 }
 
-// Start registers the root container MountNamespace and spawns the background
-// hotplug watch loop. Safe to call once during boot.Stage().
+// Start registers the root container MountNamespace and enables dynamic uevent
+// emission for subsequent hotplug changes. Safe to call once during boot.Stage().
 func (h *Hub) Start(creds *auth.Credentials, mns *vfs.MountNamespace) {
 	if h == nil || !h.started.CompareAndSwap(false, true) {
 		return
 	}
 	h.applyMu.Lock()
-	h.mu.Lock()
-	h.rootCreds = creds
-	if mns != nil {
-		mns.IncRef()
-		h.mnsList = append(h.mnsList, mns)
+	if !h.closed.Load() {
+		h.mu.Lock()
+		h.rootCreds = creds
+		if mns != nil {
+			mns.IncRef()
+			h.mnsList = append(h.mnsList, mns)
+		}
+		h.mu.Unlock()
 	}
-	h.mu.Unlock()
 	h.applyMu.Unlock()
-	if h.socketPath == "" {
-		return
-	}
-	h.wg.Add(1)
-	go h.runLoop()
 }
 
 // AddMountNamespace tracks an additional container MountNamespace (e.g. a
@@ -245,22 +141,14 @@ func (h *Hub) RemoveMountNamespace(mns *vfs.MountNamespace) {
 	}
 }
 
-// Close stops the hotplug loop, closes the P2P D-Bus link, unregisters all VFS
-// USB char devices, and releases all MountNamespace references.
+// Close cancels in-flight host opens, unregisters all VFS USB char devices,
+// and releases all MountNamespace references. Acquiring applyMu guarantees no
+// concurrent hotplug or enrich call touches Kernel VFS after Close returns.
 func (h *Hub) Close() {
 	if h == nil || !h.closed.CompareAndSwap(false, true) {
 		return
 	}
 	h.cancel()
-	h.connMu.Lock()
-	conn := h.conn
-	h.conn = nil
-	h.proxy = nil
-	h.connMu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-	h.wg.Wait()
 
 	h.applyMu.Lock()
 	defer h.applyMu.Unlock()
@@ -270,6 +158,8 @@ func (h *Hub) Close() {
 	h.devices = make(map[uint32]*usbDeviceRecord)
 	buses := h.buses
 	h.buses = make(map[uint8]*usbBusState)
+	h.usedBusDev = make(map[busDevKey]struct{})
+	h.usedPorts = make(map[uint8]map[uint8]struct{})
 	mnsList := h.mnsList
 	h.mnsList = nil
 	h.mu.Unlock()
@@ -286,6 +176,23 @@ func (h *Hub) Close() {
 			mns.DecRef(ctx)
 		}
 	}
+}
+
+// OnDeviceAttached registers a newly attached device or merges updated Android
+// metadata onto an existing device without overwriting hardware-enriched fields.
+func (h *Hub) OnDeviceAttached(snap DeviceSnapshot) {
+	if h == nil {
+		return
+	}
+	h.applyDeviceSnapshot(snap, h.started.Load())
+}
+
+// OnDeviceDetached removes a detached device and frees its bus/dev/port slots.
+func (h *Hub) OnDeviceDetached(deviceID uint32) {
+	if h == nil {
+		return
+	}
+	h.applyDeviceRemove(deviceID, h.started.Load())
 }
 
 func (h *Hub) snapshotMNS() []*vfs.MountNamespace {
@@ -308,108 +215,189 @@ func (h *Hub) releaseMNS(list []*vfs.MountNamespace) {
 	}
 }
 
-func (h *Hub) reconcileDevices(incoming []*usbDeviceRecord, emitUevent bool) {
-	seen := make(map[uint32]struct{}, len(incoming))
-	for _, rec := range incoming {
-		seen[rec.deviceID] = struct{}{}
-	}
-	h.mu.RLock()
-	var toRemove []uint32
-	for id := range h.devices {
-		if _, ok := seen[id]; !ok {
-			toRemove = append(toRemove, id)
-		}
-	}
-	h.mu.RUnlock()
-
-	for _, id := range toRemove {
-		h.applyDeviceRemove(id, emitUevent)
-	}
-	for _, rec := range incoming {
-		h.applyDeviceUpsert(rec, emitUevent)
-	}
-}
-
 type upsertOutcome struct {
-	isNewBus    bool
-	newBusImpl  *usbCharDevice
-	isNewDev    bool
-	changed     bool
-	prevToUnreg *usbDeviceRecord
+	isNewBus   bool
+	newBusImpl *usbCharDevice
+	isNewDev   bool
+	changed    bool
+	rec        *usbDeviceRecord
 }
 
-func (h *Hub) upsertStateLocked(rec *usbDeviceRecord, allowInsert bool) upsertOutcome {
-	var out upsertOutcome
+func (h *Hub) applyDeviceSnapshot(snap DeviceSnapshot, emitUevent bool) {
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
+	if h.closed.Load() {
+		return
+	}
+	out := h.upsertSnapshotLocked(snap)
+	h.applyUpsertEffects(out, emitUevent)
+}
+
+func (h *Hub) upsertSnapshotLocked(snap DeviceSnapshot) upsertOutcome {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	existing, exists := h.devices[rec.deviceID]
-	if !exists && !allowInsert {
-		return out
-	}
-
-	bus, hasBus := h.buses[rec.busNum]
-	if !hasBus {
-		h.nextGen++
-		out.newBusImpl = &usbCharDevice{hub: h, busNum: rec.busNum, isRootHub: true}
-		bus = &usbBusState{
-			busNum:     rec.busNum,
-			superSpeed: rec.speedCode >= speedSuper,
-			gen:        h.nextGen,
-			vfsImpl:    out.newBusImpl,
+	if existing, exists := h.devices[snap.DeviceID]; exists {
+		next := *existing
+		next.rawDescriptors = existing.rawDescriptors
+		next.interfaces = existing.interfaces
+		next.hasPermission = existing.hasPermission || snap.HasPermission
+		if snap.Manufacturer != "" {
+			next.manufacturer = snap.Manufacturer
 		}
-		h.buses[rec.busNum] = bus
-		out.isNewBus = true
-	} else if rec.speedCode >= speedSuper && !bus.superSpeed {
-		bus.superSpeed = true
+		if snap.Product != "" {
+			next.product = snap.Product
+		}
+		if snap.Serial != "" {
+			next.serial = snap.Serial
+		}
+		if existing.metaEqual(&next) {
+			return upsertOutcome{}
+		}
 		h.nextGen++
-		bus.gen = h.nextGen
+		next.gen = h.nextGen
+		rec := &next
+		h.devices[snap.DeviceID] = rec
+		return upsertOutcome{changed: true, rec: rec}
 	}
 
-	if !exists {
-		h.nextGen++
-		rec.gen = h.nextGen
-		rec.vfsImpl = &usbCharDevice{hub: h, deviceID: rec.deviceID, busNum: rec.busNum}
-		h.devices[rec.deviceID] = rec
-		out.isNewDev = true
-		out.changed = true
-	} else if !existing.metaEqual(rec) {
-		sameNode := existing.busNum == rec.busNum && existing.devNum == rec.devNum
-		h.nextGen++
-		rec.gen = h.nextGen
-		if sameNode {
-			rec.vfsImpl = existing.vfsImpl
+	busNum, devNum, ok := h.allocBusDevLocked(snap.BusNum, snap.DevNum)
+	if !ok {
+		return upsertOutcome{}
+	}
+	portNum, ok := h.allocPortLocked(busNum)
+	if !ok {
+		return upsertOutcome{}
+	}
+
+	bcdUSB := uint16(snap.BcdUSB)
+	if bcdUSB == 0 {
+		bcdUSB = 0x0200
+	}
+	var activeConfig uint8
+	if len(snap.Configs) > 0 {
+		if uint8(snap.Configs[0].ConfigValue) != 0 {
+			activeConfig = uint8(snap.Configs[0].ConfigValue)
 		} else {
-			out.prevToUnreg = existing
-			rec.vfsImpl = &usbCharDevice{hub: h, deviceID: rec.deviceID, busNum: rec.busNum}
+			activeConfig = 1
 		}
-		h.devices[rec.deviceID] = rec
-		out.changed = true
 	}
-	return out
+	speed := InferSpeedFromBcdUSB(bcdUSB)
+	isNewBus, newBusImpl := h.ensureBusLocked(busNum, speed)
+
+	h.nextGen++
+	rec := &usbDeviceRecord{
+		deviceID:          snap.DeviceID,
+		busNum:            busNum,
+		devNum:            devNum,
+		portNum:           portNum,
+		vendorID:          uint16(snap.VendorID),
+		productID:         uint16(snap.ProductID),
+		bcdUSB:            bcdUSB,
+		deviceClass:       uint8(snap.DeviceClass),
+		deviceSubclass:    uint8(snap.DeviceSubclass),
+		deviceProtocol:    uint8(snap.DeviceProtocol),
+		maxPacketSize0:    DefaultMaxPacketSize0(bcdUSB),
+		numConfigurations: clampUint8(len(snap.Configs)),
+		activeConfig:      activeConfig,
+		speedCode:         speed,
+		hasPermission:     snap.HasPermission,
+		manufacturer:      snap.Manufacturer,
+		product:           snap.Product,
+		serial:            snap.Serial,
+		rawDescriptors:    SynthesizeRawDescriptors(snap),
+		interfaces:        ExtractActiveInterfaces(snap, activeConfig),
+		gen:               h.nextGen,
+		vfsImpl:           &usbCharDevice{hub: h, deviceID: snap.DeviceID, busNum: busNum},
+	}
+
+	h.usedBusDev[busDevKey{bus: busNum, dev: devNum}] = struct{}{}
+	if h.usedPorts[busNum] == nil {
+		h.usedPorts[busNum] = make(map[uint8]struct{})
+	}
+	h.usedPorts[busNum][portNum] = struct{}{}
+	h.devices[snap.DeviceID] = rec
+	return upsertOutcome{
+		isNewBus:   isNewBus,
+		newBusImpl: newBusImpl,
+		isNewDev:   true,
+		changed:    true,
+		rec:        rec,
+	}
 }
 
-func (h *Hub) applyUpsertEffects(rec *usbDeviceRecord, out upsertOutcome, emitUevent bool) {
-	if !out.changed {
+// enrichFromOpen merges hardware-exact descriptors, serial number, and
+// kernel-reported link speed into an already-attached device after openDevice
+// succeeds. Returns false if the Hub is closed or the device detached in flight.
+func (h *Hub) enrichFromOpen(deviceID uint32, rawDescriptors []byte, serial string, speedCode uint8) bool {
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
+	if h.closed.Load() {
+		return false
+	}
+
+	h.mu.Lock()
+	existing, exists := h.devices[deviceID]
+	if !exists {
+		h.mu.Unlock()
+		return false
+	}
+	next := *existing
+	next.rawDescriptors = existing.rawDescriptors
+	next.interfaces = existing.interfaces
+	next.hasPermission = true
+	if serial != "" {
+		next.serial = serial
+	}
+	if speedCode != speedUnknown {
+		next.speedCode = speedCode
+	}
+	if parsed, ok := ParseRawDescriptors(rawDescriptors); ok {
+		next.bcdUSB = parsed.bcdUSB
+		next.deviceClass = parsed.deviceClass
+		next.deviceSubclass = parsed.deviceSubclass
+		next.deviceProtocol = parsed.deviceProtocol
+		next.maxPacketSize0 = parsed.maxPacketSize0
+		next.vendorID = parsed.vendorID
+		next.productID = parsed.productID
+		next.bcdDevice = parsed.bcdDevice
+		next.numConfigurations = parsed.numConfigurations
+		if next.activeConfig == 0 && parsed.firstConfigValue != 0 {
+			next.activeConfig = parsed.firstConfigValue
+		}
+		next.rawDescriptors = bytes.Clone(rawDescriptors)
+	}
+
+	var out upsertOutcome
+	if !existing.metaEqual(&next) {
+		h.ensureBusLocked(next.busNum, next.speedCode)
+		h.nextGen++
+		next.gen = h.nextGen
+		rec := &next
+		h.devices[deviceID] = rec
+		out = upsertOutcome{changed: true, rec: rec}
+	}
+	h.mu.Unlock()
+
+	h.applyUpsertEffects(out, h.started.Load())
+	return true
+}
+
+func (h *Hub) applyUpsertEffects(out upsertOutcome, emitUevent bool) {
+	if !out.changed || out.rec == nil {
 		return
 	}
+	rec := out.rec
 	mnsList := h.snapshotMNS()
 	defer h.releaseMNS(mnsList)
 
-	if out.prevToUnreg != nil {
-		h.unregisterVFSNode(out.prevToUnreg.busNum, out.prevToUnreg.devNum, out.prevToUnreg.vfsImpl)
-		for _, mns := range mnsList {
-			h.removeDevNodeInMNS(mns, out.prevToUnreg.busNum, out.prevToUnreg.devNum, false)
-			h.syncUdevEntry(mns, out.prevToUnreg, true)
-		}
-	}
 	if out.isNewBus {
 		_ = h.registerVFSNode(rec.busNum, 1, 0o444, out.newBusImpl)
 		for _, mns := range mnsList {
 			h.createDevNodeInMNS(mns, rec.busNum, 1, 0o444)
 		}
 	}
-	if out.isNewDev || out.prevToUnreg != nil {
+	if out.isNewDev {
 		_ = h.registerVFSNode(rec.busNum, rec.devNum, 0o666, rec.vfsImpl)
 		for _, mns := range mnsList {
 			h.createDevNodeInMNS(mns, rec.busNum, rec.devNum, 0o666)
@@ -427,25 +415,12 @@ func (h *Hub) applyUpsertEffects(rec *usbDeviceRecord, out upsertOutcome, emitUe
 	}
 }
 
-func (h *Hub) applyDeviceUpsert(rec *usbDeviceRecord, emitUevent bool) {
-	h.applyMu.Lock()
-	defer h.applyMu.Unlock()
-	out := h.upsertStateLocked(rec, true /* allowInsert */)
-	h.applyUpsertEffects(rec, out, emitUevent)
-}
-
-// updateOpenedDevice enriches metadata for an already-attached device after
-// OpenDevice returns without resurrecting a device removed concurrently.
-func (h *Hub) updateOpenedDevice(rec *usbDeviceRecord) {
-	h.applyMu.Lock()
-	defer h.applyMu.Unlock()
-	out := h.upsertStateLocked(rec, false /* allowInsert */)
-	h.applyUpsertEffects(rec, out, true)
-}
-
 func (h *Hub) applyDeviceRemove(deviceID uint32, emitUevent bool) {
 	h.applyMu.Lock()
 	defer h.applyMu.Unlock()
+	if h.closed.Load() {
+		return
+	}
 
 	h.mu.Lock()
 	removed, ok := h.devices[deviceID]
@@ -454,6 +429,13 @@ func (h *Hub) applyDeviceRemove(deviceID uint32, emitUevent bool) {
 		return
 	}
 	delete(h.devices, deviceID)
+	delete(h.usedBusDev, busDevKey{bus: removed.busNum, dev: removed.devNum})
+	if ports := h.usedPorts[removed.busNum]; ports != nil {
+		delete(ports, removed.portNum)
+		if len(ports) == 0 {
+			delete(h.usedPorts, removed.busNum)
+		}
+	}
 	busStillUsed := false
 	for _, dev := range h.devices {
 		if dev.busNum == removed.busNum {
@@ -503,9 +485,17 @@ func (h *Hub) getDevice(deviceID uint32) (*usbDeviceRecord, bool) {
 func (h *Hub) updateActiveConfig(deviceID uint32, cfgVal uint8) {
 	h.mu.Lock()
 	if dev, ok := h.devices[deviceID]; ok && dev.activeConfig != cfgVal {
-		dev.activeConfig = cfgVal
+		next := *dev
+		next.activeConfig = cfgVal
 		h.nextGen++
-		dev.gen = h.nextGen
+		next.gen = h.nextGen
+		h.devices[deviceID] = &next
 	}
 	h.mu.Unlock()
+}
+
+func (h *Hub) releaseHostLease() {
+	if h.host != nil {
+		h.host.ReleaseLease()
+	}
 }

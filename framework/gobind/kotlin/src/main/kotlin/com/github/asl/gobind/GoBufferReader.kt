@@ -19,6 +19,24 @@ class GoBufferReader(private val buf: ByteBuffer) {
         return buf.getInt()
     }
 
+    fun remaining(): Int = buf.remaining()
+
+    fun readSliceLength(): Int {
+        val len = readInt32()
+        if (len < 0) {
+            throw GoException("truncated gobind buffer")
+        }
+        return len
+    }
+
+    inline fun <T> readSlice(readElem: () -> T): List<T> {
+        val len = readSliceLength()
+        if (len == 0) return emptyList()
+        val out = ArrayList<T>(minOf(len, remaining()))
+        repeat(len) { out.add(readElem()) }
+        return out
+    }
+
     fun readInt64(): Long {
         requireBytes(8)
         return buf.getLong()

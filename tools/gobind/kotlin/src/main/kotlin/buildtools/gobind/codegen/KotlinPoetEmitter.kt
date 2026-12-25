@@ -6,19 +6,19 @@ import buildtools.gobind.codegen.KotlinEmitterHelpers.EmittedOutput
 import buildtools.gobind.codegen.KotlinEmitterHelpers.ModuleIndex
 import buildtools.gobind.codegen.KotlinEmitterHelpers.RUNNABLE
 import buildtools.gobind.codegen.KotlinEmitterHelpers.buildProguardRules
-import buildtools.gobind.codegen.KotlinEmitterHelpers.buildRecordEquals
-import buildtools.gobind.codegen.KotlinEmitterHelpers.buildRecordHashCode
-import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeBufferExpr
-import buildtools.gobind.codegen.KotlinEmitterHelpers.encodeBufferValue
-import buildtools.gobind.codegen.KotlinEmitterHelpers.encodedSizeExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.fileSpecBuilder
 import buildtools.gobind.codegen.KotlinEmitterHelpers.functionsFileName
 import buildtools.gobind.codegen.KotlinEmitterHelpers.gobindNativeClass
 import buildtools.gobind.codegen.KotlinEmitterHelpers.hasNativeMethods
-import buildtools.gobind.codegen.KotlinEmitterHelpers.isByteArrayField
 import buildtools.gobind.codegen.KotlinEmitterHelpers.renderFiles
 import buildtools.gobind.codegen.KotlinEmitterHelpers.sanitizeKdoc
-import buildtools.gobind.codegen.KotlinEmitterHelpers.sumEncodedSizeExpr
+import buildtools.gobind.codegen.WireCodecEmitter.buildRecordEquals
+import buildtools.gobind.codegen.WireCodecEmitter.buildRecordHashCode
+import buildtools.gobind.codegen.WireCodecEmitter.containsByteArray
+import buildtools.gobind.codegen.WireCodecEmitter.decodeBufferExpr
+import buildtools.gobind.codegen.WireCodecEmitter.encodeBufferValue
+import buildtools.gobind.codegen.WireCodecEmitter.encodedSizeExpr
+import buildtools.gobind.codegen.WireCodecEmitter.sumEncodedSizeExpr
 import buildtools.gobind.ir.Handle
 import buildtools.gobind.ir.Interface
 import buildtools.gobind.ir.Module
@@ -196,7 +196,7 @@ object KotlinPoetEmitter {
         typeBuilder.primaryConstructor(ctor.build())
         typeBuilder.addFunction(encodedSizeFun)
         typeBuilder.addFunction(encodeBuilder.build())
-        if (rec.fieldsList.any { isByteArrayField(it.type) }) {
+        if (rec.fieldsList.any { containsByteArray(it.type) }) {
             typeBuilder.addFunction(buildRecordEquals(rec, className))
             typeBuilder.addFunction(buildRecordHashCode(rec))
         }

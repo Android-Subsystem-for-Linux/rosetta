@@ -31,14 +31,15 @@ func Boot(
 	rootfs []byte,
 	hostFontImagesJSON string,
 	caCertsPEM []byte,
+	initialUSBDevices []proxy.USBDeviceSnapshot,
 	session proxy.SentryHostProxy,
 ) (*Sentry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s, err := bootWithHost(
-		containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, caCertsPEM,
-		session, session, hostedhost.New(session, session),
+		containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, caCertsPEM, initialUSBDevices,
+		session, session, hostedhost.New(session, session, session),
 	)
 	if err != nil {
 		return nil, err
@@ -59,7 +60,7 @@ func BootWithTransport(
 	openTransport func(proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error),
 ) (*Sentry, error) {
 	return bootWithHost(
-		containerID, dataDir, specJSON, rootfs, "", nil, process, apk,
+		containerID, dataDir, specJSON, rootfs, "", nil, nil, process, apk,
 		hostedhost.NewWithTransport(process, apk, openTransport),
 	)
 }
@@ -69,6 +70,7 @@ func bootWithHost(
 	rootfs []byte,
 	hostFontImagesJSON string,
 	caCertsPEM []byte,
+	initialUSBDevices []proxy.USBDeviceSnapshot,
 	process proxy.ProcessHost,
 	apk proxy.AssetFiles,
 	host *hostedhost.Host,
@@ -108,6 +110,10 @@ func bootWithHost(
 		// Delegate through Host so SwapHost keeps one unified session surface.
 		apk = host
 	}
+	usbSnapshots := make(map[uint32]proxy.USBDeviceSnapshot, len(initialUSBDevices))
+	for _, dev := range initialUSBDevices {
+		usbSnapshots[dev.DeviceID] = dev
+	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
 	cpuid.Initialize()
 	done, finish := context.WithCancel(context.Background())
@@ -115,6 +121,7 @@ func bootWithHost(
 		containerID: containerID, dataDir: dataDir,
 		spec: spec, sources: srcs, hostFontImages: hostFontImages, host: host, resources: assets.New(apk),
 		caCertsPEM: initialCACerts, caCertsGen: initialCACertsGen,
-		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
+		usbSnapshots: usbSnapshots,
+		status:       hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
 	}, nil
 }

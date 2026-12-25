@@ -4,7 +4,7 @@
 
 > 对应代码：`framework/process/` · `framework/foundation/kotlin/` · `framework/container/kotlin/` · `contracts/parcel/process/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/`
 
-**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理通用 Employee 进程树，不感知容器、Docker 或 runsc。** 每个 Employee 进程通过 SPI 注册的 `RoleFactory` 承载一个固定业务角色（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`usb`、`codec`、`camera`、`graphics`、`inference`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。
+**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理通用 Employee 进程树，不感知容器、Docker 或 runsc。** 每个 Employee 进程通过 SPI 注册的 `RoleFactory` 承载一个固定业务角色（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`codec`、`camera`、`graphics`、`inference`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。
 
 ```mermaid
 flowchart TB
@@ -15,7 +15,7 @@ flowchart TB
     EM -->|"BIND_INCLUDE_CAPABILITIES"| ES["EmployeeService（LifecycleService · 512 槽位）"]
     ES -->|"EmployeeHost（每 Employee 独立身份 + FGS 租约）"| Tree
     ES --> Reg["RoleFactoryRegistry<br/>SPI 只读映射"]
-    Reg --> Role["固定 Role 实例<br/>engine · audio · bluetooth · usb · codec · camera · inference · sentry · graphics · tpm · executor"]
+    Reg --> Role["固定 Role 实例<br/>engine · audio · bluetooth · codec · camera · inference · sentry · graphics · tpm · executor"]
 ```
 
 ---
@@ -42,7 +42,7 @@ flowchart TB
 `framework/process/runtime` 自身清单保持纯净，仅声明 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE` 与 `foregroundServiceType="specialUse"`，不含硬件业务权限：
 
 - **构建期权限与类型聚合**：
-  - 硬件模块通过 `kt_android_module` 的 `service_fgs_types` 属性与自身清单声明 FGS 类型和权限，例如 `runtime/audio` 声明 `microphone` + `RECORD_AUDIO`，`runtime/camera` 声明 `camera` + `CAMERA`，`runtime/usb` 声明 `connectedDevice` + `FOREGROUND_SERVICE_CONNECTED_DEVICE`。
+  - 硬件模块通过 `kt_android_module` 的 `service_fgs_types` 属性与自身清单声明 FGS 类型和权限，例如 `runtime/audio` 声明 `microphone` + `RECORD_AUDIO`，`runtime/camera` 声明 `camera` + `CAMERA`，`runtime/sentry` 声明 `connectedDevice` + `FOREGROUND_SERVICE_CONNECTED_DEVICE`。
   - `app/BUILD.bazel` 经 `bazel/rules/fgs_manifest.bzl`（`merged_fgs_manifest`）与纯清单库 `feature_permissions` 将声明并入 `base` 清单，不引入扩展代码或 AAR。
   - 各可选 Split APK 独立分发后，`BossService` 仍保留完整 FGS 类型与权限声明，由 `apk_audit_test` 校验闭环。
 - **运行期自省与仲裁**：
@@ -116,11 +116,10 @@ abstract class Role<Arguments : Parcelable, Endpoint : Any>(
 | `engine`（可选） | `Persistent`，无父进程，名 `engine` | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 首次 `attachHost` 启动 `dockerd` + embedded `containerd`，按 task 派生 `sentry` |
 | `audio`（可选） | `SharedSingleton`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局嵌入式 PulseAudio 17.0 + Oboe 输出与按需采集（租借 `microphone` FGS），见[音频子系统](../media/audio.md) |
 | `bluetooth`（可选） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需蓝牙桥接（`<dataDir>/run/bluetooth/bt.sock`），见[虚拟蓝牙](../devices/bluetooth.md) |
-| `usb`（可选，`split_usb`） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 全局按需 USB 原始设备直通桥接（`<dataDir>/run/usb/usb.sock`，租借 `connectedDevice` FGS），见[USB 直通](../devices/usb.md) |
 | `codec`（可选） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 硬件视频编解码服务（Java `MediaCodec` 解码 + Rust NDK `AMediaCodec` 编码 + AHB 池），见[视频编解码](../media/codec.md) |
 | `camera`（可选） | `SharedSingleton(idleTimeout=60s)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | CameraX 1.7.0 摄像头采集服务（CPU `memfd` + 硬件 AHB 零拷贝，租借 `camera` FGS），见[摄像头子系统](../media/camera.md) |
 | `inference`（可选，`split_inference`） | `SharedSingleton(idleTimeout=null)`，无父进程 | `retainSelf=true` | `EmptyArgument`（`contracts/parcel/process`） | 宿主加速推理服务（每容器隔离 KServe v2 gRPC + `dev.asl.Shm1` 零拷贝 `/dev/shm`），见[加速推理](../inference/overview.md) |
-| `sentry` | `OnDemand`，父进程 `engine` 或无 | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`/`specJson`/`rootfs`/可选 `bundlePath`） | 启动 Go Kernel、同进程 decorfs 与内置 EROFS 资产池（见[资源与 rootfs](../kernel/assets-and-rootfs.md)）；管理 `executor`、具名辅助子进程与共享单例 |
+| `sentry` | `OnDemand`，父进程 `engine` 或无 | `retainSelf=true` | `SentryArguments`（`contracts/parcel/hosted`：`containerId`/`specJson`/`rootfs`/可选 `bundlePath`） | 启动 Go Kernel、同进程 decorfs、内置 EROFS 资产池（见[资源与 rootfs](../kernel/assets-and-rootfs.md)）与进程内 USB 原始设备直通（按需租借 `connectedDevice` FGS，见[USB 直通](../devices/usb.md)）；管理 `executor`、具名辅助子进程与共享单例 |
 | `graphics`（可选，`split_graphics`） | `OnDemand`，`sentry` 子进程 `graphics:<containerId>` | `retainSelf=true` | `GraphicsArguments`（`runtime/graphics/kotlin/server`：`containerId`/可选 `vulkanDriverPath`） | 硬件 EGL/Vulkan 探测、Kumquat GPU、虚拟 DRM/KMS、`evdev` 输入集线器与 VSYNC 呈现，见[图形架构](../graphics/architecture.md) |
 | `tpm`（可选，`split_tpm`） | `OnDemand`，`sentry` 子进程 `tpm:<containerId>` | `retainSelf=true` | `TpmArguments`（`runtime/tpm/kotlin`：`containerId`/可选 `slotName`） | 每容器虚拟 TPM 2.0 服务（`libtpms`），见[虚拟 TPM](../devices/tpm.md) |
 | `executor` | `OnDemand`，`sentry` 子进程 | `retainSelf=false` | `ExecutorArguments`（`contracts/parcel/hosted`：`nativeThreads`） | 构造 NDK Binder `IExecutor`；由父 Sentry 经 `attach` 交付引导配置与 FD，不调用 `EmployeeHost` |
@@ -150,7 +149,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : Any>(
 | 全局唯一名 | 顶层与具名子 Employee（如 `graphics:<containerId>`）共享全局唯一名字空间；同名记录存在时 `spawn` 报错 |
 | 死亡记录 | 命名的非常驻顶层 Employee 意外死亡后，记录保留为 `DEAD` 与退出码（未上报 `exited` 时记 `137`），直至 `stopEmployee` 删除；主动停止或未命名实例死亡直接删记录 |
 | 常驻角色 | `Persistent` 角色（`engine`）意外死亡后从 `1 s` 起翻倍退避重启至 `60 s`，连续存活满 `60 s` 后重置 |
-| 共享单例角色 | `SharedSingleton` 角色（`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`）经 `ensureSingleton` 按需拉起或自愈，支持 `trim()` 回收与可选 `idleTimeout` 自动退出 |
+| 共享单例角色 | `SharedSingleton` 角色（`audio`、`bluetooth`、`codec`、`camera`、`inference`）经 `ensureSingleton` 按需拉起或自愈，支持 `trim()` 回收与可选 `idleTimeout` 自动退出 |
 | 组件压力 | 512 槽位耗尽时并发调用所有 `READY` Employee 的 `EmployeeControl.trim()`，最多等待 `20 s` 释放槽位后重试一次；不终止活跃 guest |
 
 ### 管理接口速览

@@ -57,7 +57,7 @@ type usbdevFD struct {
 	readOnly  bool
 
 	hostFD        int
-	leaseID       uint64
+	hasLease      bool
 	notifierAdded bool
 	pool          *urbPool
 	wq            waiter.Queue
@@ -120,7 +120,7 @@ func (h *Hub) openDevice(ctx context.Context, deviceID uint32, mnt *vfs.Mount, d
 		return &fd.file, nil
 	}
 
-	leaseID, hostFD, err := h.openDeviceInterruptible(ctx, deviceID)
+	hostFD, err := h.openDeviceInterruptible(ctx, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -131,13 +131,13 @@ func (h *Hub) openDevice(ctx context.Context, deviceID uint32, mnt *vfs.Mount, d
 		busNum:   rec.busNum,
 		readOnly: false,
 		hostFD:   hostFD,
-		leaseID:  leaseID,
+		hasLease: true,
 		pool:     newURBPool(maxInFlightBytesPerFD),
 		inflight: make(map[uintptr]*pendingURB),
 	}
 	if err := fdnotifier.AddFD(int32(hostFD), &fd.wq); err != nil {
 		_ = unix.Close(hostFD)
-		h.closeHostLease(leaseID)
+		h.releaseHostLease()
 		return nil, err
 	}
 	fd.notifierAdded = true
@@ -149,54 +149,70 @@ func (h *Hub) openDevice(ctx context.Context, deviceID uint32, mnt *vfs.Mount, d
 	}); err != nil {
 		fdnotifier.RemoveFD(int32(hostFD))
 		_ = unix.Close(hostFD)
-		h.closeHostLease(leaseID)
+		h.releaseHostLease()
 		return nil, err
 	}
 	return &fd.file, nil
 }
 
-func (h *Hub) openDeviceInterruptible(ctx context.Context, deviceID uint32) (uint64, int, error) {
-	// dialCtx is cancelled if the guest task is interrupted, whereas rpcCtx stays
-	// bound to h.ctx with usbOpenTimeout so an already-sent D-Bus OpenDevice reply
-	// is always received and its SCM_RIGHTS FD + lease deterministically closed.
-	dialCtx, cancelDial := stdctx.WithTimeout(h.ctx, usbConnectTimeout)
-	rpcCtx, cancelRPC := stdctx.WithTimeout(h.ctx, usbOpenTimeout)
+// openHostDevice acquires an owned kernel usbdevfs FD from the in-process Host
+// and enriches Hub metadata. Guarantees never returning both hostFD >= 0 and a
+// non-nil error so lease ownership stays unambiguous.
+func (h *Hub) openHostDevice(ctx stdctx.Context, deviceID uint32, requestPermission bool) (int, error) {
+	if h.host == nil || h.closed.Load() {
+		return -1, linuxerr.ENODEV
+	}
+	res, err := h.host.OpenDevice(ctx, deviceID, requestPermission)
+	if err != nil {
+		if h.closed.Load() {
+			return -1, linuxerr.ENODEV
+		}
+		return -1, err
+	}
+	if res.FD < 0 {
+		return -1, linuxerr.EIO
+	}
+	speed := probeFDSpeed(res.FD)
+	if !h.enrichFromOpen(deviceID, res.RawDescriptors, res.Serial, speed) {
+		_ = unix.Close(res.FD)
+		h.releaseHostLease()
+		return -1, linuxerr.ENODEV
+	}
+	return res.FD, nil
+}
+
+func (h *Hub) openDeviceInterruptible(ctx context.Context, deviceID uint32) (int, error) {
+	openCtx, cancelOpen := stdctx.WithTimeout(h.ctx, usbOpenTimeout)
 	type openOutcome struct {
-		leaseID uint64
-		hostFD  int
-		err     error
+		hostFD int
+		err    error
 	}
 	resCh := make(chan openOutcome, 1)
 	doneCh := make(chan struct{})
 	go func() {
-		defer cancelRPC()
-		leaseID, _, hostFD, err := h.openHostDevice(dialCtx, rpcCtx, deviceID, true)
-		resCh <- openOutcome{leaseID: leaseID, hostFD: hostFD, err: err}
+		defer cancelOpen()
+		hostFD, err := h.openHostDevice(openCtx, deviceID, true)
+		resCh <- openOutcome{hostFD: hostFD, err: err}
 		close(doneCh)
 	}()
 
 	if t := kernel.TaskFromContext(ctx); t != nil {
 		if err := t.Block(doneCh); err != nil {
-			cancelDial()
+			cancelOpen()
 			go func() {
 				res := <-resCh
-				if res.err == nil {
-					if res.hostFD >= 0 {
-						_ = unix.Close(res.hostFD)
-					}
-					if res.leaseID != 0 {
-						h.closeHostLease(res.leaseID)
-					}
+				if res.err == nil && res.hostFD >= 0 {
+					_ = unix.Close(res.hostFD)
+					h.releaseHostLease()
 				}
 			}()
-			return 0, -1, linuxerr.ConvertIntr(err, linuxerr.ERESTARTSYS)
+			return -1, linuxerr.ConvertIntr(err, linuxerr.ERESTARTSYS)
 		}
 	} else {
 		<-doneCh
 	}
-	cancelDial()
 	res := <-resCh
-	return res.leaseID, res.hostFD, res.err
+	return res.hostFD, res.err
 }
 
 func (fd *usbdevFD) descriptorBytes() ([]byte, error) {
@@ -327,7 +343,7 @@ func (fd *usbdevFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 
 // Release implements vfs.FileDescriptionImpl.Release.
 // Safety order: RemoveFD -> close(hostFD) (kernel usb_kill_urb synchronously)
-// -> Munmap all remaining off-heap URB blocks -> release UsbRole lease.
+// -> Munmap all remaining off-heap URB blocks -> release host FGS lease.
 func (fd *usbdevFD) Release(context.Context) {
 	if fd.notifierAdded {
 		fdnotifier.RemoveFD(int32(fd.hostFD))
@@ -359,8 +375,8 @@ func (fd *usbdevFD) Release(context.Context) {
 		}
 		fd.pool.destroy()
 	}
-	if fd.leaseID != 0 {
-		fd.hub.closeHostLease(fd.leaseID)
-		fd.leaseID = 0
+	if fd.hasLease {
+		fd.hasLease = false
+		fd.hub.releaseHostLease()
 	}
 }

@@ -159,6 +159,45 @@ func TestEmitGoBridgeRichModule(t *testing.T) {
 	verifyRichBridgeInvariants(t, mod, files["gobind_bridge.go"])
 }
 
+func TestEmitGoBridgeSlices(t *testing.T) {
+	src := `package sl
+
+import "context"
+
+//gobind:record
+type Leaf struct {
+	Code  uint32
+	Blobs [][]byte
+}
+
+//gobind:record
+type Tree struct {
+	Leaves []Leaf
+	Matrix [][]int32
+}
+
+//gobind:export
+type Host interface {
+	SyncFetch(ids []uint32) ([]Tree, error)
+	AsyncFetch(ctx context.Context, tags []string) ([][]int32, error)
+}
+
+//gobind:export
+func EchoSync(in []Tree) []Tree { return in }
+
+//gobind:export
+func EchoAsync(ctx context.Context, h Host, in [][]string) ([]Leaf, error) { return nil, nil }
+`
+	files := emitSinglePkg(t, "example.com/sl", "sl.go", src)
+	brSrc := files["gobind_bridge.go"]
+	parseAndCheckImports(t, "gobind_bridge.go", brSrc)
+	assertContainsAll(t, "gobind_bridge.go", brSrc, []string{
+		"gobindWriteSlice_",
+		"gobindReadSlice_",
+		"ReadSliceLen()",
+	})
+}
+
 func verifyRichMainFile(t *testing.T, mainSrc string) {
 	t.Helper()
 	mainFile := parseAndCheckImports(t, "gobind_main.go", mainSrc)

@@ -38,7 +38,6 @@
     <string name="feature_codec_title">Hardware Video Codec</string>
     <string name="feature_camera_title">Camera</string>
     <string name="feature_bluetooth_title">Bluetooth</string>
-    <string name="feature_usb_title">USB Devices</string>
     <string name="feature_inference_title">AI Inference</string>
     <string name="feature_inference_qnn_title">Qualcomm QNN AI Accelerator</string>
     <string name="feature_inference_neuropilot_title">MediaTek NeuroPilot AI Accelerator</string>

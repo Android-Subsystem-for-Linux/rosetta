@@ -22,7 +22,7 @@ flowchart TB
     subgraph Endpoints["角色专属接口"]
         CoreEP["核心执行与引擎接口<br/>SentryControl · IExecutor(NDK) · EngineControl"]
         MediaEP["图形与媒体接口<br/>GraphicsControl · AudioControl · CodecControl · CameraControl"]
-        DevEP["外设与推理接口<br/>BluetoothControl · UsbControl · TpmControl · InferenceControl"]
+        DevEP["外设与推理接口<br/>BluetoothControl · TpmControl · InferenceControl"]
     end
     C --> CoreEP & MediaEP & DevEP
     Prov -->|"SentryControl"| CoreEP
@@ -42,7 +42,6 @@ flowchart TB
 | `GraphicsControl` / `GraphicsSessionListener` | App / 测试 ↔ `GraphicsRole` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
 | `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体角色 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
 | `BluetoothControl` | App / Sentry / 测试 → `BluetoothRole` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（授予权限后即时刷新适配器状态） |
-| `UsbControl` | App / Sentry / 测试 → `UsbRole` | 全 `suspend`：`socketPath()`（`run/usb/usb.sock`） |
 | `TpmControl` | Sentry / 测试 → `TpmRole` | 同步：`socketPath()`（返回 `<dataDir>/run/tpm/<hex16>/tpm`） |
 | `InferenceControl` | Sentry / Engine / 测试 → `InferenceRole` | 全 `suspend`：`caps()`（能力摘要 JSON）、`bindContainer(containerId)`、`unbindContainer(containerId)` |
 | `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `BinderDiscovery` 广播发现，见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |

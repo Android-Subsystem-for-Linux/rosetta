@@ -8,7 +8,7 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 |---|---|
 | 第一次在手机上跑容器、桌面或硬件扩展 | [运行指南](guide/running.md) → [容器能力开关](guide/running.md#容器能力开关devasl-标签) → [常见问题](guide/troubleshooting.md) |
 | 判断自己的 Linux / Wine 软件能否运行 | [已知限制](architecture/overview.md#已知限制) → [内核能力](subsystems/kernel/capabilities.md) → [x86 / x64 兼容层](subsystems/execution/x64-compat.md) → [Wine 仿真器](subsystems/execution/wine-compat.md) → [验收结果](results/acceptance.md) |
-| 快速看懂全局架构、11 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
+| 快速看懂全局架构、10 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
 | 了解图形、桌面、音频、网络与指令执行开销 | [图形与桌面性能](results/graphics-and-desktop.md) · [音频性能](results/audio.md) · [网络性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
 | 了解图形显示、硬编解码、摄像头、蓝牙、USB、vTPM 与推理设计 | [图形架构](subsystems/graphics/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [USB 直通](subsystems/devices/usb.md) · [虚拟 TPM](subsystems/devices/tpm.md) · [加速推理](subsystems/inference/overview.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
@@ -40,11 +40,11 @@ flowchart TB
 
 ## 2. 全局架构（`architecture/`，5 篇）
 
-先建立心智模型：11 类角色如何分层、仓库模块如何划分、App 与磁盘数据如何组织、安全与隐私边界在哪里。
+先建立心智模型：10 类角色如何分层、仓库模块如何划分、App 与磁盘数据如何组织、安全与隐私边界在哪里。
 
 | 文档 | 内容摘要 |
 |---|---|
-| [总体架构](architecture/overview.md) | 11 类角色分层、进程树、ARM64/x86/x64/Wine 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
+| [总体架构](architecture/overview.md) | 10 类角色分层、进程树、ARM64/x86/x64/Wine 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
 | [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、显示转场、并发冷启动 DAG、Arcane WebView 桥接与统一运行期权限 |
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全角色端点、`tpm/` 加密存储、`boss.db` 契约与崩溃行为 |
@@ -62,7 +62,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [角色、进程树与管理链](subsystems/process/architecture.md) | `Role`/`RoleFactory` SPI、11 类角色与 `RoleLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
+| [角色、进程树与管理链](subsystems/process/architecture.md) | `Role`/`RoleFactory` SPI、10 类角色与 `RoleLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
 | [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、`retainSelf`、Boss 重启认养与租约重放、父死子停级联回收与自适应空闲 executor 复用池 |
 
 #### 3.2 跨进程与跨语言通信（`subsystems/ipc/`，3 篇）
@@ -70,7 +70,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [Binder RPC 与共享字节通道](subsystems/ipc/binder.md) | `framework/binder` 协程 Binder RPC、全量控制接口、无 Broker 服务发现与零拷贝共享字节通道 |
-| [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（双 Action `gobind` + JNA）、Kotlin ↔ Rust（UniFFI 0.33 全部 11 库 + NDK Binder）与 `contracts/` 同源生成 |
+| [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（双 Action `gobind` + JNA）、Kotlin ↔ Rust（UniFFI 0.33 全部 10 库 + NDK Binder）与 `contracts/` 同源生成 |
 | [Executor 通道与映射文件](subsystems/ipc/executor-channel.md) | `IExecutor` NDK Binder 控制面、信号 pipe、Sentry procfs FD 压力采样与映射 FD 交付/自适应闲置缓存 |
 
 ### B. 核心容器与指令执行（17 篇）
@@ -135,7 +135,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothRole` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
-| [USB 原始设备直通（USB Passthrough）](subsystems/devices/usb.md) | `UsbRole` 按需单例、公开 `UsbManager` 授权、内核 `usbdevfs` FD 零中转、动态 `/dev/bus/usb` + sysfs/udev 与热插拔 uevent |
+| [USB 原始设备直通（USB Passthrough）](subsystems/devices/usb.md) | `SentryRole` 内置 `UsbHostSession`、公开 `UsbManager` 授权、同进程 `gobind` 传递内核 `usbdevfs` FD、动态 `/dev/bus/usb` + sysfs/udev 与热插拔 uevent |
 | [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmRole`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
 
 #### 3.10 宿主硬件加速推理（`subsystems/inference/`，1 篇）

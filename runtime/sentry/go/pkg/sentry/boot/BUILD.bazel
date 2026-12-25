@@ -141,6 +141,7 @@ _BOOT_TEST_PLATFORM_DEPS = [
     "//runtime/sentry/go/assets",
     "//runtime/sentry/go/pkg/sentry/extensions/binfmt",
     "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/dbusmock",
+    "//runtime/sentry/go/pkg/sentry/extensions/usb",
     "//runtime/sentry/go/pkg/sentry/fsimpl/decorfs",
     "//runtime/sentry/go/pkg/sentry/fsimpl/hostfonts",
     "@com_github_erofs_go_erofs//:go-erofs",

@@ -10,7 +10,6 @@ pub mod errno;
 pub mod inference;
 pub mod shm;
 pub mod tpm;
-pub mod usb;
 
 pub use errno::{
     ERROR_PREFIX, Errno, ErrnoError, Result, dbus_err_to_errno, errno_to_dbus, errno_with_msg,
@@ -70,7 +69,6 @@ pub fn introspect_by_names(names: &[String]) -> std::result::Result<String, Stri
     let shm = shm::ShmInterface::introspect_stub();
     let shm_sink = shm::ShmSinkInterface::introspect_stub();
     let tpm = tpm::TpmInterface::introspect_stub();
-    let usb = usb::UsbInterface::introspect_stub();
     let mut selected: Vec<&dyn Interface> = Vec::with_capacity(names.len());
     for name in names {
         match name.as_str() {
@@ -82,7 +80,6 @@ pub fn introspect_by_names(names: &[String]) -> std::result::Result<String, Stri
             "shm" => selected.push(&shm),
             "shm_sink" => selected.push(&shm_sink),
             "tpm" => selected.push(&tpm),
-            "usb" => selected.push(&usb),
             other => return Err(format!("unknown D-Bus contract interface: {other}")),
         }
     }
@@ -104,7 +101,6 @@ mod tests {
             "shm",
             "shm_sink",
             "tpm",
-            "usb",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -119,7 +115,6 @@ mod tests {
             "dev.asl.Shm1",
             "dev.asl.ShmSink1",
             "dev.asl.Tpm1",
-            "dev.asl.Usb1",
         ] {
             assert!(
                 xml.contains(&format!("interface name=\"{iface}\"")),
@@ -134,9 +129,6 @@ mod tests {
         assert!(xml.contains("signal name=\"Incoming\""));
         assert!(xml.contains("signal name=\"FrameReady\""));
         assert!(xml.contains("signal name=\"OutputReady\""));
-        assert!(xml.contains("method name=\"OpenDevice\""));
-        assert!(xml.contains("signal name=\"DeviceAdded\""));
-        assert!(xml.contains("(uyyyqqqqyyyyyyybsssaya(yyyyyyys))"));
 
         let err = introspect_by_names(&["unknown".to_owned()]).expect_err("unknown interface");
         assert!(err.contains("unknown"));

@@ -4,4 +4,10 @@
     <!-- 容器网络出口使用应用的 INTERNET 权限。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 内置 USB 原始设备直通（dev.asl.usb=true）：仅按需请求 connectedDevice FGS 租约。 -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
 </manifest>

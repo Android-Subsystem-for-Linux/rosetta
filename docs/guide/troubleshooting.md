@@ -69,7 +69,7 @@ flowchart TD
 | 现象 | 检查与处理 |
 |---|---|
 | `socket(AF_BLUETOOTH)` 报 `EAFNOSUPPORT` 或 `SetPowered` 失败 | 确认容器带有 `dev.asl.bluetooth=true`（子容器不支持），且系统蓝牙已开并授予蓝牙权限；原始 HCI 与 A2DP/HFP 返回 `EOPNOTSUPP`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| 容器内看不到 `/dev/bus/usb` 或读写打开报 `EACCES` | 确认带有 `dev.asl.usb=true`（子容器不支持）并已安装 `split_usb`；首次读写打开时需在 Android 屏幕确认逐设备权限弹窗，部分被内核驱动占用的接口调用 `USBDEVFS_DISCONNECT` 可能因 OEM SELinux 返回 `EACCES`/`EBUSY`，见[USB 直通](../subsystems/devices/usb.md) |
+| 容器内看不到 `/dev/bus/usb` 或读写打开报 `EACCES` | 确认带有 `dev.asl.usb=true`（子容器不支持）；首次读写打开时需在 Android 屏幕确认逐设备权限弹窗，部分被内核驱动占用的接口调用 `USBDEVFS_DISCONNECT` 可能因 OEM SELinux 返回 `EACCES`/`EBUSY`，见[USB 直通](../subsystems/devices/usb.md) |
 | 容器无法 `checkpoint` | 启用 `graphics`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或含子容器时均拒绝；仅 `tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
 
 ## 加速推理、字体与 CA 证书

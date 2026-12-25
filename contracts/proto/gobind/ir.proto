@@ -47,6 +47,7 @@ message TypeRef {
     TypeName record = 2;
     TypeName handle = 3;
     TypeName iface = 4;
+    TypeRef slice = 5;
   }
 }
 

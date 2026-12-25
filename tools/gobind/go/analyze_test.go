@@ -568,6 +568,38 @@ type R struct {
 `,
 			wantErr: "duplicate Kotlin field name \"url\"",
 		},
+		{
+			name: "slice of handle rejected",
+			src: `package bad
+//gobind:object
+type Box struct{}
+//gobind:export
+func Take(boxes []*Box) {}
+`,
+			wantErr: "slice element must be a primitive",
+		},
+		{
+			name: "slice of interface rejected",
+			src: `package bad
+//gobind:export
+type Listener interface { OnEvent() }
+//gobind:export
+func Take(ls []Listener) {}
+`,
+			wantErr: "slice element must be a primitive",
+		},
+		{
+			name: "record field slice of handle rejected",
+			src: `package bad
+//gobind:object
+type Box struct{}
+//gobind:record
+type R struct {
+	Boxes []*Box
+}
+`,
+			wantErr: "slice element must be a primitive",
+		},
 	}
 
 	for _, tc := range cases {
@@ -587,5 +619,70 @@ type R struct {
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestAnalyzeSliceTypesAndNestedRecords(t *testing.T) {
+	src := `package sl
+
+import "context"
+
+//gobind:record
+type Leaf struct {
+	ID    uint32
+	Blob  []byte
+	Blobs [][]byte
+}
+
+//gobind:record
+type Tree struct {
+	Leaves []Leaf
+	Matrix [][]int32
+	Names  []string
+}
+
+//gobind:export
+type Host interface {
+	Fetch(ctx context.Context, ids []uint32) ([]Tree, error)
+}
+
+//gobind:export
+func Echo(in []Tree) []Tree { return in }
+
+//gobind:export
+func EchoAsync(ctx context.Context, h Host, in [][]string) ([][]string, error) { return in, nil }
+`
+	fset, inputs := typeCheckPackages(t, []testPkgSpec{
+		{importPath: "example.com/sl", files: map[string]string{"sl.go": src}},
+	})
+	mod, err := analyzeModule(fset, analyzeConfig{
+		libName:        "sl",
+		kotlinPackage:  "com.example",
+		runtimePackage: "com.example.rt",
+	}, inputs)
+	if err != nil {
+		t.Fatalf("analyzeModule slices failed: %v", err)
+	}
+	pkg := mod.Packages[0]
+	if len(pkg.Records) != 2 {
+		t.Fatalf("records = %d, want 2", len(pkg.Records))
+	}
+	var treeRec *irpb.Record
+	for _, r := range pkg.Records {
+		if r.GoName == "Tree" {
+			treeRec = r
+		}
+	}
+	if treeRec == nil {
+		t.Fatalf("Tree record not found")
+	}
+	if treeRec.Fields[0].Type.GetSlice().GetRecord().GetGoName() != "Leaf" {
+		t.Errorf("Tree.Leaves type = %+v, want []Leaf", treeRec.Fields[0].Type)
+	}
+	if treeRec.Fields[1].Type.GetSlice().GetSlice().GetPrimitive() != irpb.Primitive_INT32 {
+		t.Errorf("Tree.Matrix type = %+v, want [][]int32", treeRec.Fields[1].Type)
+	}
+	if treeRec.Fields[2].Type.GetSlice().GetPrimitive() != irpb.Primitive_STRING {
+		t.Errorf("Tree.Names type = %+v, want []string", treeRec.Fields[2].Type)
 	}
 }

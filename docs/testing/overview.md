@@ -92,6 +92,6 @@ bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --roo
 | `tests/desktop` | Phosh、Plasma Mobile 等原生 Linux 桌面容器参考镜像与验收夹具 |
 | `tests/inference` | 宿主加速推理 KServe v2 / Triton 客体测试 rootfs、QEMU 导入冒烟与设备端端到端套件 |
 | `tests/ntsync` | Linux 官方 `ntsync` selftests 与补充契约/性能探针，见 [tests/ntsync](../../tests/ntsync/README.md) |
-| `tests/interop`、`tests/guest-erofs` | Go Sentry 扩展 ↔ Rust 蓝牙/摄像头/TPM/USB 宿主互操作测试；`core.erofs` 布局与 QEMU ARM64 挂载测试 |
+| `tests/interop`、`tests/guest-erofs` | Go Sentry 扩展 ↔ Rust 蓝牙/摄像头/TPM 宿主互操作测试；`core.erofs` 布局与 QEMU ARM64 挂载测试 |
 | `tests/hilt`、`tests/split-smoke`、`tests/gobind` | Split Hilt 2.61 端到端单测、最小 Split APK/AAB 冒烟审计与 JVM ↔ Go JNA 集成测试 |
 | `tests/bench/{cpu,gpu,net}` | 公开基准套件：[CPU（cpubench）](../../tests/bench/cpu/README.md)、GPU（GFXBench 4.0/5.0 与 `vkmark`）、[网络（netbench）](../../tests/bench/net/README.md) |

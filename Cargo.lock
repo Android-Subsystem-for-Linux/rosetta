@@ -522,25 +522,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-usb"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "asl-dbus",
- "asl-dbus-contracts",
- "asl-foundation",
- "async-trait",
- "futures-core",
- "log",
- "rustix",
- "syscalls",
- "thiserror 2.0.21",
- "tokio",
- "uniffi",
- "zbus",
-]
-
-[[package]]
 name = "asl-vaapi"
 version = "0.1.0"
 dependencies = [

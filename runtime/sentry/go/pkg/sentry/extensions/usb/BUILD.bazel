@@ -1,21 +1,13 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:dbus_go.bzl", "dbus_go_bindings")
-
-dbus_go_bindings(
-    name = "usb_dbus_generated",
-    out = "usb_dbus_generated.go",
-    interfaces = ["usb"],
-    introspector = "//contracts/dbus:dbus_introspect",
-    pkg = "usb",
-    strip_prefix = "dev.asl.",
-)
 
 _USB_SRCS = [
-    "client.go",
+    "descriptors.go",
     "devnode.go",
     "fd.go",
+    "host.go",
     "hub.go",
     "ioctl.go",
+    "registry.go",
     "sysfs.go",
     "sysfs_device.go",
     "uapi.go",
@@ -26,7 +18,7 @@ _USB_SRCS = [
 
 go_library(
     name = "usb",
-    srcs = _USB_SRCS + [":usb_dbus_generated"],
+    srcs = _USB_SRCS,
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb",
     target_compatible_with = select({
         "@platforms//os:linux": [],
@@ -35,8 +27,8 @@ go_library(
     }),
     visibility = ["//visibility:public"],
     deps = [
+        "//runtime/sentry/go/pkg/hosted/proxy",
         "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
-        "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
@@ -69,7 +61,19 @@ go_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/fspath",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/memutil",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/dev",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@org_golang_x_sys//unix",
     ],
 )

@@ -19,6 +19,8 @@ import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.EmployeeHost
 import com.github.asl.sys.sentry.gobind.proxy.SentryHostProxy
 import com.github.asl.sys.sentry.gobind.proxy.SpawnedExecutor
+import com.github.asl.sys.sentry.gobind.proxy.USBOpenResult
+import com.github.asl.sys.sentry.usb.UsbHostSession
 import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -27,12 +29,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-class SentryHostBinderAdapter(
+internal class SentryHostBinderAdapter(
     private val context: Context,
     private val assetPool: ProxyAssetFds.Pool,
     private val host: EmployeeHost,
     private val children: SentryChildBindings,
     private val executorRole: RoleKey,
+    private val usbSessionProvider: () -> UsbHostSession?,
     private val onExit: (Int) -> Unit,
     onBossLost: () -> Unit,
 ) : SentryHostProxy,
@@ -84,6 +87,15 @@ class SentryHostBinderAdapter(
 
     override suspend fun ensureSingleton(roleKey: String) {
         host.ensureSingleton(RoleKey(roleKey))
+    }
+
+    override suspend fun openUSBDevice(deviceID: Long, requestPermission: Boolean): USBOpenResult {
+        val session = usbSessionProvider() ?: return UsbHostSession.errorResult(OsConstants.ENODEV)
+        return session.openDevice(deviceID, requestPermission)
+    }
+
+    override fun releaseUSBLease() {
+        usbSessionProvider()?.releaseLease()
     }
 
     override fun containerExited(code: Long) = onExit(code.toInt())

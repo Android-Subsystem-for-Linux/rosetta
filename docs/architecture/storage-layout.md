@@ -20,7 +20,6 @@
 │   ├── arcane-secrets/              # App 启动期临时只读目录（0700），健康检查就绪后立即清除
 │   ├── audio/pulse/native           # AudioRole：按需共享单例 PulseAudio Unix socket（保留父目录 inode）
 │   ├── bluetooth/bt.sock            # BluetoothRole：按需共享单例 P2P D-Bus（dev.asl.Bluetooth1）端点
-│   ├── usb/usb.sock                 # UsbRole：按需共享单例 P2P D-Bus（dev.asl.Usb1）端点
 │   ├── codec/video                  # CodecRole：按需共享单例 P2P D-Bus（dev.asl.Codec1）端点
 │   ├── camera/camera                # CameraRole：按需共享单例 P2P D-Bus（dev.asl.Camera1）端点
 │   ├── graphics/<hex16>/            # GraphicsRole：按容器派生的 gpu / kms / input 与 s/{agent,host.env}
@@ -49,7 +48,6 @@
 | `engine/` | `daemon.json`、`containerd.d/`、`docker/` 与 `run/`（含 `0600` `ca-certificates.crt`） | `EngineRole`（`dockerd` + containerd） | 上游 boltdb + decorfs 解层清理；`engine/run/ca-certificates.crt` 在启动期原子写入一次 `AndroidCAStore` 快照，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioRole` | 按需共享单例监听，保留目录 inode、重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
 | `run/bluetooth/` | 全局蓝牙 P2P D-Bus 端点 `bt.sock` | `BluetoothRole` | 按需共享单例监听，多容器复用同一 UDS，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| `run/usb/` | 全局 USB 直通 P2P D-Bus 端点 `usb.sock` | `UsbRole` | 按需 60 s 空闲退出单例，多容器复用同一 UDS 并经 `SCM_RIGHTS` 传递内核 `usbdevfs` FD，见[USB 直通](../subsystems/devices/usb.md) |
 | `run/codec/` | 全局视频编解码 P2P D-Bus 端点 `video` | `CodecRole` | 按需 60 s 空闲退出单例，`/dev/video32` 与 `/dev/video33` 共用，见[硬件编解码](../subsystems/media/codec.md) |
 | `run/camera/` | 全局摄像头 P2P D-Bus 端点 `camera` | `CameraRole` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头](../subsystems/media/camera.md) |
 | `run/graphics/<hex16>/` | 单容器 `gpu`/`kms`/`input` 套接字与只读 `s/{agent,host.env}` | `EngineRole` 建目录、`GraphicsRole` 监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出，容器停止时移除 |

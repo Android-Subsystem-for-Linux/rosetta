@@ -35,9 +35,9 @@ func (a *analyzer) buildRecord(
 			return nil, err
 		}
 		switch ref.Kind.(type) {
-		case *irpb.TypeRef_Primitive, *irpb.TypeRef_Record:
+		case *irpb.TypeRef_Primitive, *irpb.TypeRef_Record, *irpb.TypeRef_Slice:
 		default:
-			return nil, fmt.Errorf("record %s.%s field %s must be a primitive or //gobind:record", pkgPath, name, f.Name())
+			return nil, fmt.Errorf("record %s.%s field %s must be a primitive, //gobind:record, or slice", pkgPath, name, f.Name())
 		}
 		ktName := goToKotlinIdent(f.Name())
 		if strings.HasPrefix(ktName, "__gobind_") {
@@ -282,6 +282,18 @@ func (a *analyzer) buildFunction(
 func (a *analyzer) resolveTypeRef(desc string, t types.Type) (*irpb.TypeRef, error) {
 	if isByteSlice(t) {
 		return &irpb.TypeRef{Kind: &irpb.TypeRef_Primitive{Primitive: irpb.Primitive_BYTES}}, nil
+	}
+	if sl, ok := t.(*types.Slice); ok {
+		elemRef, err := a.resolveTypeRef(desc+" element", sl.Elem())
+		if err != nil {
+			return nil, err
+		}
+		switch elemRef.Kind.(type) {
+		case *irpb.TypeRef_Primitive, *irpb.TypeRef_Record, *irpb.TypeRef_Slice:
+			return &irpb.TypeRef{Kind: &irpb.TypeRef_Slice{Slice: elemRef}}, nil
+		default:
+			return nil, fmt.Errorf("%s: slice element must be a primitive, //gobind:record, or slice", desc)
+		}
 	}
 	if basic, ok := t.(*types.Basic); ok {
 		prim, ok := basicToPrimitive(basic.Kind())

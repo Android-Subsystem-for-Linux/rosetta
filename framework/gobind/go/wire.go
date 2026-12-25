@@ -126,6 +126,23 @@ func NewReader(buf []byte) Reader {
 	return Reader{buf: buf}
 }
 
+// Remaining returns the number of unread bytes left in the buffer.
+func (r *Reader) Remaining() int {
+	return len(r.buf) - r.off
+}
+
+// ReadSliceLen reads a non-negative 32-bit slice length prefix.
+func (r *Reader) ReadSliceLen() (int, error) {
+	n32, err := r.ReadInt32()
+	if err != nil {
+		return 0, err
+	}
+	if n32 < 0 {
+		return 0, fmt.Errorf("gobind: negative slice length %d", n32)
+	}
+	return int(n32), nil
+}
+
 // ReadBool reads a 1-byte boolean.
 func (r *Reader) ReadBool() (bool, error) {
 	if len(r.buf)-r.off < 1 {

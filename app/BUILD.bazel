@@ -41,20 +41,12 @@ android_library(
 )
 
 android_library(
-    name = "usb_permissions_manifest",
-    custom_package = "com.github.asl.rosetta.feature_permissions.usb",
-    exports_manifest = 1,
-    manifest = "//runtime/usb/kotlin:src/main/AndroidManifest.xml",
-)
-
-android_library(
     name = "feature_permissions",
     custom_package = "com.github.asl.rosetta.feature_permissions",
     exports = [
         ":audio_permissions_manifest",
         ":bluetooth_permissions_manifest",
         ":camera_permissions_manifest",
-        ":usb_permissions_manifest",
     ],
 )
 
@@ -93,7 +85,6 @@ _FEATURE_RUNTIME_DEPS = [
     "//runtime/graphics/kotlin/client",
     "//runtime/graphics/kotlin/server",
     "//runtime/tpm/kotlin",
-    "//runtime/usb/kotlin",
 ]
 
 _FEATURE_PACK_DEPS = [
@@ -105,7 +96,6 @@ _FEATURE_PACK_DEPS = [
     "//runtime/codec/kotlin",
     "//runtime/inference/kotlin/core",
     "//runtime/tpm/kotlin",
-    "//runtime/usb/kotlin",
 ]
 
 # merged_fgs_manifest only inspects Bazel tags via aspect and emits a pure manifest-only library.
@@ -273,7 +263,7 @@ _APK_VARIANTS = [
     for v in _APK_VARIANTS
 ]
 
-# --- 11 Dynamic Feature Split APKs & 12-Module AABs (debug + release) ---
+# --- 10 Dynamic Feature Split APKs & 11-Module AABs (debug + release) ---
 
 [
     filegroup(

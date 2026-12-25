@@ -136,6 +136,84 @@ class KotlinPoetEmitterTest {
     }
 
     @Test
+    fun emitsSliceRecordsNestedSlicesAndByteArrayListEquality() {
+        val leafRef = recRef("example.com/sl", "Leaf")
+        val treeRef = recRef("example.com/sl", "Tree")
+        val bytesSliceRef = sliceRef(prim(Primitive.BYTES))
+        val intMatrixRef = sliceRef(sliceRef(prim(Primitive.INT32)))
+        val module = Module.newBuilder()
+            .setLibName("sl")
+            .setKotlinPackage("org.example.bind")
+            .setRuntimePackage("org.example.rt")
+            .addPackages(
+                Package.newBuilder()
+                    .setGoName("sl")
+                    .setGoImportPath("example.com/sl")
+                    .setKotlinPackage("org.example.bind.sl")
+                    .addRecords(
+                        Record.newBuilder()
+                            .setGoName("Leaf")
+                            .addFields(field("Code", "code", prim(Primitive.UINT32)))
+                            .addFields(field("Blobs", "blobs", bytesSliceRef)),
+                    )
+                    .addRecords(
+                        Record.newBuilder()
+                            .setGoName("Tree")
+                            .addFields(field("Leaves", "leaves", sliceRef(leafRef)))
+                            .addFields(field("Matrix", "matrix", intMatrixRef))
+                            .addFields(field("Fixed", "fixed", sliceRef(prim(Primitive.INT32)))),
+                    )
+                    .addInterfaces(
+                        Interface.newBuilder()
+                            .setGoName("SliceCallback")
+                            .setUsedKotlinToGo(true)
+                            .addMethods(
+                                fn("SyncEcho", "syncEcho", 3, ret = sliceRef(treeRef))
+                                    .addParams(param("items", "items", sliceRef(treeRef))),
+                            )
+                            .addMethods(
+                                fn("AsyncEcho", "asyncEcho", 4, async = true, ret = intMatrixRef)
+                                    .setReturnsError(true)
+                                    .addParams(param("rows", "rows", intMatrixRef)),
+                            ),
+                    )
+                    .addFunctions(
+                        fn("Echo", "echo", 1, ret = sliceRef(treeRef))
+                            .addParams(param("items", "items", sliceRef(treeRef))),
+                    )
+                    .addFunctions(
+                        fn("EchoAsync", "echoAsync", 2, async = true, ret = intMatrixRef)
+                            .setReturnsError(true)
+                            .addParams(param("rows", "rows", intMatrixRef)),
+                    ),
+            )
+            .build()
+
+        val out = KotlinPoetEmitter.emit(module)
+        val leaf = out.files.getValue("org/example/bind/sl/Leaf.kt")
+        assertTrue(leaf.contains("val blobs: List<ByteArray>"))
+        assertTrue(leaf.contains("override fun equals(other: Any?): Boolean"))
+        assertTrue(leaf.contains("override fun hashCode(): Int"))
+        assertTrue(leaf.contains("contentEquals"))
+        assertTrue(leaf.contains("contentHashCode"))
+
+        val tree = out.files.getValue("org/example/bind/sl/Tree.kt")
+        assertTrue(tree.contains("val leaves: List<Leaf>"))
+        assertTrue(tree.contains("val matrix: List<List<Int>>"))
+        assertTrue(tree.contains("(this.fixed).size * 4"))
+        assertTrue(tree.contains("readSlice {"))
+
+        val funcs = out.files.getValue("org/example/bind/sl/SlFunctions.kt")
+        assertTrue(funcs.contains("fun echo(items: List<Tree>): List<Tree>"))
+        assertTrue(funcs.contains("suspend fun echoAsync(rows: List<List<Int>>): List<List<Int>>"))
+
+        val mod = out.files.getValue("org/example/bind/GobindModule.kt")
+        assertFalse(mod.contains("{ __gobind_w -> {"))
+        assertTrue(mod.contains("GoRuntime.writeOutRecord(outFrame,"))
+        assertTrue(mod.contains("GoRuntime.launchCallbackRecord(cbId,"))
+    }
+
+    @Test
     fun emitsHandlesEmbeddedInterfacesGoProxyAndCallbacks() {
         val out = KotlinPoetEmitter.emit(buildHandlesAndInterfacesModule())
         assertTrue(out.proguard.contains("-keep class org.example.bind.GobindModule { *; }"))
@@ -537,6 +615,8 @@ class KotlinPoetEmitterTest {
         TypeRef.newBuilder().setRecord(typeName(pkg, name)).build()
 
     private fun prim(p: Primitive): TypeRef = TypeRef.newBuilder().setPrimitive(p).build()
+
+    private fun sliceRef(elem: TypeRef): TypeRef = TypeRef.newBuilder().setSlice(elem).build()
 
     private fun param(go: String, kt: String, ref: TypeRef, direct: Boolean = false): Param =
         Param.newBuilder()

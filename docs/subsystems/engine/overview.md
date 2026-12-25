@@ -127,7 +127,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `dev.asl.codec=true` | 准备 `<dataDir>/run/codec` 并写入 `dev.asl.codec.socket`（`<dataDir>/run/codec/video`），供 Sentry 暴露 `/dev/video32` 与 `/dev/video33` | [硬件视频编解码](../media/codec.md) |
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |
-| `dev.asl.usb=true` | 准备 `<dataDir>/run/usb` 并写入 `dev.asl.usb.socket`（`<dataDir>/run/usb/usb.sock`），供 Sentry 启用动态 `/dev/bus/usb`、sysfs/udev 与热插拔 uevent | [USB 直通](../devices/usb.md) |
+| `dev.asl.usb=true` | 校验合法布尔值（拒绝共享网络子容器，不创建宿主套接字目录），由 `SentryRole` 在进程内激活 `UsbHostSession` 并启用动态 `/dev/bus/usb`、sysfs/udev 与热插拔 uevent | [USB 直通](../devices/usb.md) |
 | `dev.asl.tpm=true`（可选 `dev.asl.tpm.name`） | 准备 `<dataDir>/run/tpm/<hex16>` 并写入 `dev.asl.tpm.socket`，供 Sentry 派生 `tpm:<containerId>` 并暴露 `/dev/tpm0` + `/dev/tpmrm0` | [虚拟 TPM 2.0](../devices/tpm.md) |
 | `dev.asl.inference=true` | 准备 `<dataDir>/run/inference/<hex16>/{s,dbus.sock}` 与 `run/inference/models/<hex16>`，只读 bind `/mnt/asl/run/inference`、可写 bind `/mnt/inference/models`，注入 `dev.asl.inference.socket`；拒绝共享网络子容器 | [加速推理](../inference/overview.md) |
 | `dev.asl.fonts=true\|false` | 校验合法值（允许独立容器与共享网络子容器独立开启），由 Sentry 挂载 `/mnt/asl/opt/fonts` 并注入 `FONTCONFIG_FILE` | [系统与宿主字体只读共享](../kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |

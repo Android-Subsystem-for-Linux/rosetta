@@ -15,7 +15,7 @@
 | 边界方案 | 服务角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
 | `gobind`（JNA + KotlinPoet） | `EngineRole`（`libasl.engine.so`）、`SentryRole`（`libasl.sentry.so`）及任意 Go 角色 | 共享 `//framework/gobind/{go,kotlin}` 运行时；Go `context.Context` 双向映射 `suspend` 协程 | 标量直走寄存器，`record` 经 4 KB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
-| `UniFFI 0.33`（11 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`graphics/rust/client`、`tpm`、`inference`）与 6 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`graphics/rust/server`、`usb`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
+| `UniFFI 0.33`（10 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`graphics/rust/client`、`tpm`、`inference`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`graphics/rust/server`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步事务承载 `attach`/`createThread`/`filesUpdated`，`oneway` 承载进程名与优先级同步，不经 JVM | `contracts/aidl/executor/` 单源生成 C++ 绑定；复合消息走 PB bytes，FD 借用与回传详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 
 ```mermaid
@@ -64,7 +64,7 @@ flowchart LR
 |---|---|---|
 | `//gobind:export` | 顶层函数、`interface` | 顶层函数（含 `ctx context.Context` 映射为 `suspend fun`）；Kotlin `interface`（自动判定 Go 代理或 Kotlin 回调） |
 | `//gobind:object` | 有状态 `struct`（须 `*T` 传/返） | `class Foo : AutoCloseable`，单调原子句柄 + `reachabilityFence` 防并发回收，`close()` 同步释放 |
-| `//gobind:record` | 纯值 `struct`（须值 `T` 传/返） | 纯 Kotlin `data class`（含 `encodedSize()`），经原生字节序 `GoCallFrame` 一次值传递 |
+| `//gobind:record` | 纯值 `struct`（须值 `T` 传/返；支持原语、嵌套 `record` 与任意嵌套切片 `[]T ↔ List<T>`） | 纯 Kotlin `data class`（含 `encodedSize()`），经原生字节序 `GoCallFrame` 一次值传递 |
 | `//gobind:direct <param>` | 仅同步顶层函数或 `object` 方法的 `[]byte` 入参 | 映射为可写 `DirectByteBuffer`；传裸 `Long` 地址给 Go `unsafe.Slice` 零拷贝访问，空缓冲传 `0L` |
 
 ### 共享运行时与多 Go 角色拆分
@@ -116,7 +116,7 @@ flowchart LR
 
 `sentry.Boot`（位于 `runtime/sentry/go/pkg/roles/sentry`，Kotlin 顶层 `suspend fun boot(...)`）一次传入 `ctx`、`containerID`、`dataDir`、OCI `specJSON`、编码 `Rootfs` bytes、`hostFontImagesJSON`、可选 `caCertsPEM` 与 `SentryHostProxy`。
 
-`SentryHostProxy` 包装本 Employee 的 `EmployeeHost`：`SpawnExecutor`、`EnsureSingleton` 与 `OpenAssetFD` 为 `suspend fun`，`ContainerExited` 为同步；`SpawnedExecutor` 的 `ID`/`TakeBinder` 同步、`Detach`/`Abort` 为 `suspend`。Boss 重启认养后经 `SwapHost` 替换 host。OCI root/bind 由 Sentry 内 decorfs 直接装配，见 [decorfs](../decorfs/overview.md)。
+`SentryHostProxy` 包装本 Employee 的 `EmployeeHost` 与进程内 `USBHost`：`SpawnExecutor`、`EnsureSingleton`、`OpenAssetFD` 与 `OpenUSBDevice` 为 `suspend fun`，`ContainerExited` 与 `ReleaseUSBLease` 为同步；`SpawnedExecutor` 的 `ID`/`TakeBinder` 同步、`Detach`/`Abort` 为 `suspend`。Boss 重启认养后经 `SwapHost` 替换 host。OCI root/bind 由 Sentry 内 decorfs 直接装配，见 [decorfs](../decorfs/overview.md)。
 
 | 方法分组 | 典型方法与调用模式 | 参数与返回契约 |
 |---|---|---|
@@ -126,7 +126,7 @@ flowchart LR
 | cgroup 与文件 | `ReadCgroupControl` / `WriteCgroupControl` / `UpdatePidsLimit`；`StatPath` / `ArchivePath` / `ExtractToDir`（均 `suspend`） | cgroup 传字符串与 `int64`（见[cgroup 控制](../kernel/capabilities.md#cgroup-控制)）；文件操作移交管道 FD 与 `ExtractOptions` bytes，返回 `PathStat` / `FileOpResult` bytes |
 | 流式导出与跟踪 | `ReadFile` / `DumpStacks` / `Profile` / `MetricMetadata` / `ExportMetrics` / `TraceMetadata` / `StreamTrace`（同步建链）；`CreateTrace` / `ListTrace` / `DeleteTrace`（同步） | 流式方法返回 `//gobind:record` `StreamDescriptors`，由 Kotlin 构造 [`SharedReadableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel)；trace 使用 `trace.proto` |
 | 网络与转发 | `Connect` / `Redirect` / `AddNetworkInterface` / `RemoveNetworkInterface` / `AddRoute` / `RemoveRoute`（`suspend`）；`SetNetworkBinding(pinned, handle)`（同步） | `Connect` 连上后交付 Unix socket FD；网卡传 `NetworkInterface` bytes 与三枚 `netring` FD（出错时 Go 全关闭），路由传 `Route` bytes；`SetNetworkBinding` 更新容器多网络绑定（见[容器网络](../kernel/network.md)） |
-| 能力与诊断 | `SwapHost`、`Signal`、`SignalForeground`、`ExecutorUsage`、`CPUFeatures`、`SyscallCompatibility`、`SetLogLevel`（同步）；`UpdateCACerts`（`suspend`） | 返回 `ExecutorUsageSnapshot`、`CpuFeatures`、`SyscallCompatibility` 编码字节；`UpdateCACerts` 接收宿主机 CA PEM 字节并原子刷新 `/mnt/asl/run/ssl/ca-certificates.crt` |
+| 能力与诊断 | `SwapHost`、`Signal`、`SignalForeground`、`ExecutorUsage`、`CPUFeatures`、`SyscallCompatibility`、`SetLogLevel`、`USBDeviceAttached`、`USBDeviceDetached`（同步）；`UpdateCACerts`（`suspend`） | 返回 `ExecutorUsageSnapshot`、`CpuFeatures`、`SyscallCompatibility` 编码字节；`UpdateCACerts` 接收宿主机 CA PEM 字节并原子刷新 `/mnt/asl/run/ssl/ca-certificates.crt`；`USBDeviceAttached`/`USBDeviceDetached` 以纯值 `//gobind:record` `USBDeviceSnapshot` 同步推送 USB 热插拔事件 |
 
 #### `engine.Start`
 
@@ -148,7 +148,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 
 ## Kotlin ↔ Rust（`UniFFI 0.33` 与 `AIDL NDK Binder`）
 
-全部 **11 个**宿主原生 Rust 库由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成私有 Kotlin 绑定（由同域 Kotlin 模块封装或受控转出）。Android NDK 系统库的 JNA 绑定统一收口在 `//framework/foundation/kotlin` 的 `com.github.asl.foundation.os` 子包：`LibBinderNdk` 封装 `libbinder_ndk.so`，`LibAndroid` 封装 `libandroid.so`。Go 与 Rust 均零 `<jni.h>`，共用 JNA `5.19.1` 运行时。
+全部 **10 个**宿主原生 Rust 库由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成私有 Kotlin 绑定（由同域 Kotlin 模块封装或受控转出）。Android NDK 系统库的 JNA 绑定统一收口在 `//framework/foundation/kotlin` 的 `com.github.asl.foundation.os` 子包：`LibBinderNdk` 封装 `libbinder_ndk.so`，`LibAndroid` 封装 `libandroid.so`。Go 与 Rust 均零 `<jni.h>`，共用 JNA `5.19.1` 运行时。
 
 ### 同步导出（5 个库：3 个零 Tokio + 2 个内置 Tokio）
 
@@ -160,7 +160,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 | `runtime/tpm/rust`（`libasl.tpm.so`，`TpmRole`） | `NativeTpmSession`（`open`/`shutdown`）；同步回调 `TpmStateStore`（`load`/`store`/`delete`/`sealCheckpoint`/`unsealCheckpoint`） | 单容器独占进程，内置单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus；经同步回调委托 Kotlin `EncryptedTpmStateStore` 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
 | `runtime/inference/rust`（`libasl.inference.so`，`InferenceRole`） | `openInferenceServer`、`NativeInferenceServer`（`bindContainer`/`unbindContainer`/`isIdle`/`trim`/`capabilities`/`shutdown`） | 同步 UniFFI，内置 2 线程 Tokio 运行时承载每容器 KServe v2 gRPC 与 `dev.asl.Inference1`/`Shm1` P2P D-Bus，见[加速推理](../inference/overview.md) |
 
-### Tokio 异步导出（6 个库，`async_runtime = "tokio"`）
+### Tokio 异步导出（5 个库，`async_runtime = "tokio"`）
 
 | 原生库与所属角色 | 主要对象与方法 | 所有权与线程模型 |
 |---|---|---|
@@ -169,7 +169,6 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 | `runtime/graphics/rust/server`（`libasl.graphics.so`，`GraphicsRole`） | `NativeGraphicsSession`（`open`/`gpuInfo`/`openInputChannel`/`attachWindow`/`detachWindow`/视口与剪贴板/`nextGraphicsEvent`/`shutdown`） | 窗口附着/分离投递至 `asl-vsync` 线程等回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传，见[图形架构](../graphics/architecture.md) |
 | `runtime/codec/rust`（`libasl.codec.so`，`CodecRole`） | `NativeCodecSession`（`open`/`isIdle`/`nextCodecEvent`/`nextVideoCommand`/`videoFillInputBuffer`/`videoCompleteCommand`/`videoOn*`/`shutdown`） | 解码命令经 `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；编码由每实例独立 NDK `AMediaCodec` GL 线程执行，见[硬件视频编解码](../media/codec.md) |
 | `runtime/camera/rust`（`libasl.camera.so`，`CameraRole`） | `NativeCameraSession`（`open`/`onCpuFrame`/`updateStreamTransform`/`reportStreamError`/`activeStreamCount`/`shutdown`）；异步回调 `CameraHost` | P2P D-Bus（`dev.asl.Camera1`）运行在 Tokio，异步回调 Kotlin 启停流；CPU 通路零拷贝写入 `memfd`，HW 通路维护独立 GL 线程，见[摄像头子系统](../media/camera.md) |
-| `runtime/usb/rust`（`libasl.usb.so`，`UsbRole`） | `NativeUsbSession`、`NativeUsbFd`（`dup` 接管内核 FD）与异步回调 `UsbHost` | P2P D-Bus（`dev.asl.Usb1`）运行在 Tokio，维护稳定端口槽位、合成描述符与连接级租约，经 `SCM_RIGHTS` 直交内核 `usbdevfs` FD 至 Sentry，见[USB 直通](../devices/usb.md) |
 
 除轻量的 `libasl.foundation.jni.so`（全部错误经强类型 UniFFI 异常上抛）外，其余业务 Rust 库均在加载时初始化 Android logcat 后端，不经回调回传日志。UniFFI 错误通过 `#[derive(uniffi::Error)]` 映射为强类型 Kotlin 异常，NDK Binder 通过 `ndk::ScopedAStatus` 返回明确状态。
 
@@ -177,7 +176,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 
 ## P2P D-Bus 控制面契约（`contracts/dbus/`）
 
-非实时跨进程控制面统一使用无 `dbus-daemon` 的点对点 D-Bus（`AF_UNIX SOCK_STREAM` + SASL `EXTERNAL`/`ANONYMOUS` 鉴权 + 原生 `SCM_RIGHTS` FD 传递），以 `contracts/dbus/`（Rust `zbus 6.7.0` `#[zbus::interface]`，共 **8 模块 / 9 接口**）为唯一定义源：
+非实时跨进程控制面统一使用无 `dbus-daemon` 的点对点 D-Bus（`AF_UNIX SOCK_STREAM` + SASL `EXTERNAL`/`ANONYMOUS` 鉴权 + 原生 `SCM_RIGHTS` FD 传递），以 `contracts/dbus/`（Rust `zbus 6.7.0` `#[zbus::interface]`，共 **7 模块 / 8 接口**）为唯一定义源：
 
 - **Rust 服务端与客户端**：共用 `//framework/dbus`（`P2pDbusServer`、`AuthMode` 与 `Errno` ↔ `dev.asl.Error.<NAME>` 双向映射）；Rust 客户端直接使用 `#[zbus::interface(proxy(...))]` 生成的代理。
 - **Go 客户端（Sentry）**：构建期由 `//contracts/dbus:dbus_introspect` 从 `zbus` trait 导出标准 freedesktop Introspection XML，再经 `//bazel/rules:dbus_go.bzl` 驱动 `dbus-codegen-go` 生成强类型 `godbus/dbus/v5` 客户端。运行期由 `hostdev` 统一管理鉴权、单例自愈、FIFO FD 信号派发与 `FD_CLOEXEC`。
@@ -185,7 +184,6 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 | 接口与对象路径 | 消费双端 | 说明 |
 |---|---|---|
 | `dev.asl.Bluetooth1`（`/dev/asl/Bluetooth`） | Sentry `extensions/bluetooth` ↔ `BluetoothRole` | 控制器管理与流建链控制面；实际 MGMT/ATT/RFCOMM/L2CAP 数据通道经 `SCM_RIGHTS` 传递 `SOCK_SEQPACKET` FD |
-| `dev.asl.Usb1`（`/dev/asl/Usb`） | Sentry `extensions/usb` ↔ `UsbRole` | USB 设备列举、热插拔信号与租约控制面；`OpenDevice` 经 `SCM_RIGHTS` 直接交付 Android 内核 `usbdevfs` FD |
 | `dev.asl.GraphicsAgent1`（`/dev/asl/GraphicsAgent`） | 客体 `asl-guest-agent` ↔ `GraphicsRole` `AgentBridge` | 输入法、光标与遮挡、双向剪贴板、输出管理、软键盘开关与防休眠 |
 | `dev.asl.Tpm1`（`/dev/asl/Tpm`） | Sentry `extensions/vtpm` ↔ `TpmRole` | TPM 2.0 原始帧透传及字节数组（`ay`）热快照与恢复 |
 | `dev.asl.Camera1`（`/dev/asl/Camera`） | Sentry `extensions/v4l2` ↔ `CameraRole` | 虚拟摄像头列表、流启停、帧就绪与错误信号、跨进程 AHB 池注册 |
@@ -207,7 +205,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 跨组件二进制/线协议 ABI 统一维护在 `contracts/aidl/executor/`、`contracts/abi/go/{hosted,netring}/` 与 `contracts/abi/rust/{input,kms,shim}/`（共 **6 套**），构建期单向同步：
 
 - **Go ↔ Kotlin**：`contracts/proto/gobind/ir.proto` + `tools/gobind/{go,kotlin}` + `framework/gobind/{go,kotlin}` + `tools/goexport` + `//bazel/rules:gobind.bzl`。
-- **Rust ↔ Kotlin**：`tools/uniffi-bindgen` 驱动 **11 个**宿主原生 Rust 库生成私有 Kotlin 绑定。
+- **Rust ↔ Kotlin**：`tools/uniffi-bindgen` 驱动 **10 个**宿主原生 Rust 库生成私有 Kotlin 绑定。
 - **Go ↔ Rust 二进制 ABI**：`tools/hosted-abi` 从 `contracts/abi/go/hosted` 生成 Rust 常量与偏移核对；`tools/abi-codegen` 从 `contracts/abi/rust/{shim,kms,input}` 生成 Go 常量与结构体。
 
 ```mermaid

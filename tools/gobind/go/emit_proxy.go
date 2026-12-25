@@ -262,6 +262,17 @@ func (e *bridgeEmitter) emitProxySyncDecodeReturn(m *irpb.Function) {
 		}
 		e.body.WriteString("\t}\n")
 		e.emitProxyValReturn(m, "_val", "\t")
+	case *irpb.TypeRef_Slice:
+		e.body.WriteString("\t_r := gobindrt.NewReader(_data)\n")
+		fmt.Fprintf(&e.body, "\t_val, _err := gobindReadSlice_%s(&_r)\n", e.sliceSuffix(k.Slice))
+		e.body.WriteString("\tif _err != nil {\n")
+		if m.ReturnsError {
+			e.emitProxyErrReturn(m, "_err", "\t\t")
+		} else {
+			e.body.WriteString("\t\tpanic(_err.Error())\n")
+		}
+		e.body.WriteString("\t}\n")
+		e.emitProxyValReturn(m, "_val", "\t")
 	case *irpb.TypeRef_Handle:
 		e.body.WriteString("\t_h := _scalar\n")
 		e.emitProxyTakeHandle(m, k.Handle, "\t")
@@ -339,6 +350,13 @@ func (e *bridgeEmitter) emitProxyAsyncDecodeReturn(m *irpb.Function) {
 	case *irpb.TypeRef_Record:
 		e.body.WriteString("\t\t_r := gobindrt.NewReader(_res.Data)\n")
 		fmt.Fprintf(&e.body, "\t\t_val, _err := gobindReadRecord_%s(&_r)\n", e.recordSuffix(k.Record))
+		e.body.WriteString("\t\tif _err != nil {\n")
+		e.emitProxyErrReturn(m, "_err", "\t\t\t")
+		e.body.WriteString("\t\t}\n")
+		e.body.WriteString("\t\treturn _val, nil\n")
+	case *irpb.TypeRef_Slice:
+		e.body.WriteString("\t\t_r := gobindrt.NewReader(_res.Data)\n")
+		fmt.Fprintf(&e.body, "\t\t_val, _err := gobindReadSlice_%s(&_r)\n", e.sliceSuffix(k.Slice))
 		e.body.WriteString("\t\tif _err != nil {\n")
 		e.emitProxyErrReturn(m, "_err", "\t\t\t")
 		e.body.WriteString("\t\t}\n")

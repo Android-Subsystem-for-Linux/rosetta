@@ -38,15 +38,15 @@ flowchart TB
     Sentry <-->|"platform/asl 共享协议区"| Executor["executor Employee<br/>shim 指令翻译 · A64 / x86 / x64"]
     Sentry -.->|"KMS · evdev · GPU"| Graphics["graphics Employee<br/>虚拟图形与呈现"]
     Sentry -.->|"音频 · 硬编解码 · 摄像头"| Media["媒体 Employee · 按需单例<br/>audio · codec · camera"]
-    Sentry -.->|"AF_BLUETOOTH · /dev/bus/usb/* · /dev/tpm*"| Devices["外设 Employee<br/>bluetooth · usb · tpm"]
+    Sentry -.->|"AF_BLUETOOTH · /dev/tpm*"| Devices["外设 Employee<br/>bluetooth · tpm"]
     Sentry -.->|"KServe v2 gRPC · Shm1"| Inference["inference Employee · 按需单例<br/>ONNX Runtime + 厂商 NPU SPI"]
 ```
 
-Boss 管理 Android Employee 进程树，通过 SPI 承载 **11 类职责清晰的角色**：
+Boss 管理 Android Employee 进程树，通过 SPI 承载 **10 类职责清晰的角色**：
 
-- **核心执行**：唯一常驻角色 `engine` 提供 Docker/containerd 引擎与扁平网络交换；每个容器运行独立 `sentry`（gVisor 内核与同进程 `decorfs`），按需派生 `executor`（Rust DBT 执行端 `shim`）。`arm64` 程序直接进入 `shim`。Linux `x86`/`x86_64` 经 `guest/xta64/linux/`（Box64/Box32）、原生 ARM64 Wine 10/11 经 `guest/xta64/wine/` 接入 `/dev/xta64`，全部由 `shim` 单层翻译为 A64。
+- **核心执行**：唯一常驻角色 `engine` 提供 Docker/containerd 引擎与扁平网络交换；每个容器运行独立 `sentry`（gVisor 内核、同进程 `decorfs` 与内置 USB 原始设备直通），按需派生 `executor`（Rust DBT 执行端 `shim`）。`arm64` 程序直接进入 `shim`。Linux `x86`/`x86_64` 经 `guest/xta64/linux/`（Box64/Box32）、原生 ARM64 Wine 10/11 经 `guest/xta64/wine/` 接入 `/dev/xta64`，全部由 `shim` 单层翻译为 A64。
 - **图形与媒体扩展**：按容器派生的 `graphics` 承载虚拟 DRM/KMS、`evdev` 输入、Kumquat GPU 与 `ASurfaceControl` 呈现。按需共享单例 `audio`、`codec` 与 `camera` 分别提供 PulseAudio + Oboe 音频、硬件编解码与 CameraX 采集，并通过持久 AHB 池零拷贝互通。
-- **硬件外设与加速推理**：按需共享单例 `bluetooth` 基于公开 Android SDK 虚拟化蓝牙，`usb` 基于公开 `UsbManager` 与内核 `usbdevfs` FD 提供零中转 USB 原始设备直通，按容器派生的 `tpm` 基于 `libtpms` 与 AndroidKeyStore 提供软件 TPM 2.0 及热快照。按需共享单例 `inference` 提供 KServe v2 gRPC 推理服务与 `/dev/shm` 零拷贝张量传输。
+- **硬件外设与加速推理**：按需共享单例 `bluetooth` 基于公开 Android SDK 虚拟化蓝牙，按容器派生的 `tpm` 基于 `libtpms` 与 AndroidKeyStore 提供软件 TPM 2.0 及热快照；USB 原始设备直通由 `sentry` 进程内直接经公开 `UsbManager` 与内核 `usbdevfs` FD 零中转提供。按需共享单例 `inference` 提供 KServe v2 gRPC 推理服务与 `/dev/shm` 零拷贝张量传输。
 
 [总体架构](docs/architecture/overview.md) · [容器引擎](docs/subsystems/engine/overview.md) · [x86 / x64 兼容层](docs/subsystems/execution/x64-compat.md) · [Wine ARM64EC / WoW64](docs/subsystems/execution/wine-compat.md)
 

@@ -3,12 +3,9 @@
 package boot
 
 import (
-	stdcontext "context"
-	"errors"
-	"path/filepath"
 	"testing"
-	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -16,7 +13,7 @@ import (
 )
 
 func TestUSBSysfsIsolationAndCheckpointRejection(t *testing.T) {
-	// Without dev.asl.usb.socket, /sys/bus/usb must not exist.
+	// Without dev.asl.usb=true, /sys/bus/usb must not exist.
 	rOff, ctxOff, rootOff, _ := stageTestRuntime(
 		t,
 		"usb-disabled",
@@ -33,14 +30,13 @@ func TestUSBSysfsIsolationAndCheckpointRejection(t *testing.T) {
 		t.Fatal("expected /sys/bus/usb to be absent when USB is disabled")
 	}
 
-	// With dev.asl.usb.socket, /sys/bus/usb/devices, /sys/devices/platform/asl-usb,
+	// With dev.asl.usb=true, /sys/bus/usb/devices, /sys/devices/platform/asl-usb,
 	// and /run/udev/control exist even when zero USB devices are attached, and
 	// checkpoint/restore are rejected.
-	sockPath := filepath.Join(t.TempDir(), "usb.sock")
 	rOn, ctxOn, rootOn, _ := stageTestRuntime(
 		t,
 		"usb-enabled",
-		map[string]string{"dev.asl.usb.socket": sockPath},
+		map[string]string{"dev.asl.usb": "true"},
 		[]specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
 		nil,
 	)
@@ -67,23 +63,41 @@ func TestUSBSysfsIsolationAndCheckpointRejection(t *testing.T) {
 	}
 	if err := validateRestoreDevices(
 		&specs.Spec{},
-		kernelOptions{usbSocket: sockPath},
+		kernelOptions{usbEnabled: true},
 	); err == nil {
-		t.Fatal("expected restore to be rejected for dev.asl.usb.socket")
+		t.Fatal("expected restore to be rejected when usbEnabled=true")
 	}
 }
 
-func TestUSBSingletonSelfHeal(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "missing-usb.sock")
+func TestUSBInvalidAnnotationAndInitialDevices(t *testing.T) {
 	rootfs := t.TempDir()
+	badSpec := &specs.Spec{
+		Version:     "1.0.2",
+		Root:        &specs.Root{Path: rootfs},
+		Process:     &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
+		Annotations: map[string]string{"dev.asl.usb": "yes"},
+		Mounts:      []specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
+	}
+	if _, err := NewWithOptions(
+		bootProbePlatform{},
+		badSpec,
+		1,
+		nil,
+		testCoreResources(t),
+		t.TempDir(),
+		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
+		RuntimeOptions{},
+	); err == nil {
+		t.Fatal("expected invalid dev.asl.usb annotation to be rejected")
+	}
+
 	spec := &specs.Spec{
 		Version:     "1.0.2",
 		Root:        &specs.Root{Path: rootfs},
 		Process:     &specs.Process{Args: []string{"/bin/sh"}, Cwd: "/"},
-		Annotations: map[string]string{"dev.asl.usb.socket": sockPath},
+		Annotations: map[string]string{"dev.asl.usb": "true"},
 		Mounts:      []specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
 	}
-	healed := make(chan string, 1)
 	r, err := NewWithOptions(
 		bootProbePlatform{},
 		spec,
@@ -93,26 +107,24 @@ func TestUSBSingletonSelfHeal(t *testing.T) {
 		t.TempDir(),
 		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
 		RuntimeOptions{
-			EnsureSingleton: func(_ stdcontext.Context, roleKey string) error {
-				select {
-				case healed <- roleKey:
-				default:
-				}
-				return errors.New("test host unavailable")
-			},
+			InitialUSBDevices: []usb.DeviceSnapshot{{
+				DeviceID:  1001,
+				BusNum:    1,
+				DevNum:    2,
+				VendorID:  0x0483,
+				ProductID: 0x3748,
+				BcdUSB:    0x0200,
+			}},
 		},
 	)
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
 	}
 	defer r.Close()
-
-	select {
-	case got := <-healed:
-		if got != SingletonUSBRole {
-			t.Fatalf("EnsureSingleton roleKey = %q, want %q", got, SingletonUSBRole)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for usb EnsureSingleton self-heal")
+	if r.USBHub() == nil {
+		t.Fatal("expected non-nil USBHub when dev.asl.usb=true")
+	}
+	if _, ok := r.USBHub().UdevEntries()["c189:1"]; !ok {
+		t.Fatal("expected initial USB device udev entry c189:1 before init")
 	}
 }

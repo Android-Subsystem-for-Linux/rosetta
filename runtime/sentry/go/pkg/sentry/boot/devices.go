@@ -37,7 +37,6 @@ type kernelDeviceSet struct {
 	tpm                *vtpm.Device
 	bt                 *bluetooth.Stack
 	usb                *usb.Hub
-	usbRequested       bool
 	inferenceSocket    string
 	ensureInference    hostdev.EnsureHostFunc
 	inference          *inferenceSession
@@ -52,11 +51,32 @@ func (d *kernelDeviceSet) hasSysfsOrUdev() bool {
 	return d.virtgpuEnabled() || len(d.v4l2Nodes) > 0 || d.tpm != nil || d.bt != nil || d.usb != nil
 }
 
+func usbEnabled(spec *specs.Spec) (bool, error) {
+	if spec == nil || spec.Annotations == nil {
+		return false, nil
+	}
+	raw, ok := spec.Annotations["dev.asl.usb"]
+	if !ok || raw == "false" {
+		return false, nil
+	}
+	if raw == "true" {
+		return true, nil
+	}
+	return false, fmt.Errorf("boot: dev.asl.usb must be \"true\" or \"false\", got %q", raw)
+}
+
+// USBHub returns the container's virtual USB Hub when dev.asl.usb=true, or nil.
+func (r *Runtime) USBHub() *usb.Hub {
+	if r == nil {
+		return nil
+	}
+	return r.devices.usb
+}
+
 func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOptions) (kernelDeviceSet, error) {
 	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
 	var ensureBluetooth bluetooth.EnsureHostFunc
 	var ensureInference hostdev.EnsureHostFunc
-	var ensureUSB usb.EnsureHostFunc
 	if runtimeOpts.EnsureSingleton != nil {
 		ensureCodec = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonCodecRole)
@@ -70,16 +90,12 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 		ensureInference = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonInferenceRole)
 		}
-		ensureUSB = func(ctx stdcontext.Context) error {
-			return runtimeOpts.EnsureSingleton(ctx, SingletonUSBRole)
-		}
 	}
 
 	out := kernelDeviceSet{
 		ahbBroker:          hostdev.NewAhbBroker(),
 		codecRequested:     opts.codecSocket != "",
 		cameraRequested:    opts.cameraSocket != "",
-		usbRequested:       opts.usbSocket != "",
 		inferenceSocket:    opts.inferenceSocket,
 		ensureInference:    ensureInference,
 		inferenceRequested: opts.inferenceSocket != "",
@@ -129,8 +145,8 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 		}
 	}
 
-	if opts.usbSocket != "" {
-		out.usb = usb.NewHub(k, opts.usbSocket, ensureUSB)
+	if opts.usbEnabled {
+		out.usb = usb.NewHub(k, runtimeOpts.USBHost, runtimeOpts.InitialUSBDevices)
 	}
 
 	ok = true
@@ -317,7 +333,7 @@ func (d *kernelDeviceSet) validateCheckpoint(spec *specs.Spec) error {
 		d.cameraRequested,
 		d.bt != nil,
 		d.inferenceRequested || d.inference != nil,
-		d.usbRequested || d.usb != nil,
+		d.usb != nil,
 	)
 }
 
@@ -328,7 +344,7 @@ func validateRestoreDevices(spec *specs.Spec, opts kernelOptions) error {
 		opts.cameraSocket != "",
 		opts.bluetoothSocket != "",
 		opts.inferenceSocket != "",
-		opts.usbSocket != "",
+		opts.usbEnabled,
 	); err != nil {
 		return err
 	}
@@ -358,7 +374,7 @@ func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCo
 	if hasInference || anns["dev.asl.inference"] == "true" || anns["dev.asl.inference.socket"] != "" {
 		return fmt.Errorf("boot: 开启 NPU 推理的容器不支持 %s", op)
 	}
-	if hasUSB || anns["dev.asl.usb"] == "true" || anns["dev.asl.usb.socket"] != "" {
+	if hasUSB || anns["dev.asl.usb"] == "true" {
 		return fmt.Errorf("boot: 开启 USB 直通的容器不支持 %s", op)
 	}
 	return nil

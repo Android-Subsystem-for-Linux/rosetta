@@ -8,10 +8,12 @@ import buildtools.gobind.codegen.KotlinEmitterHelpers.NATIVE_LIBRARY
 import buildtools.gobind.codegen.KotlinEmitterHelpers.POINTER
 import buildtools.gobind.codegen.KotlinEmitterHelpers.REFERENCE
 import buildtools.gobind.codegen.KotlinEmitterHelpers.callbackArgsMode
-import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeBufferExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeScalarExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.fileSpecBuilder
 import buildtools.gobind.codegen.KotlinEmitterHelpers.isWireType
+import buildtools.gobind.codegen.WireCodecEmitter.decodeBufferExpr
+import buildtools.gobind.codegen.WireCodecEmitter.encodeBufferValue
+import buildtools.gobind.codegen.WireCodecEmitter.encodedSizeExpr
 import buildtools.gobind.ir.Function
 import buildtools.gobind.ir.Primitive
 import buildtools.gobind.ir.TypeName as IrTypeName
@@ -287,6 +289,18 @@ internal object CallbackModuleEmitter {
                 index.goRuntime,
             )
 
+            TypeRef.KindCase.SLICE -> {
+                body.add(
+                    "%T.writeOutRecord(outFrame, %L) { __gobind_w ->\n",
+                    index.goRuntime,
+                    encodedSizeExpr(CodeBlock.of("__gobind_res"), ref, index),
+                )
+                body.indent()
+                body.add(encodeBufferValue("__gobind_w", CodeBlock.of("__gobind_res"), ref))
+                body.unindent()
+                body.add("}\n")
+            }
+
             else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
         }
     }
@@ -352,6 +366,18 @@ internal object CallbackModuleEmitter {
                 body.endControlFlow()
             }
 
+            TypeRef.KindCase.SLICE -> {
+                body.beginControlFlow(
+                    "%T.launchCallbackRecord(cbId, { __gobind_v -> %L }, " +
+                        "{ __gobind_v, __gobind_w -> %L })",
+                    index.goRuntime,
+                    encodedSizeExpr(CodeBlock.of("__gobind_v"), ref, index),
+                    encodeBufferValue("__gobind_w", CodeBlock.of("__gobind_v"), ref),
+                )
+                body.addStatement("__gobind_target.%N(%L)", fn.kotlinName, callArgs)
+                body.endControlFlow()
+            }
+
             else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
         }
     }
@@ -385,7 +411,12 @@ internal object CallbackModuleEmitter {
                 valueName,
             )
 
-            TypeRef.KindCase.HANDLE, TypeRef.KindCase.RECORD, TypeRef.KindCase.KIND_NOT_SET, null ->
+            TypeRef.KindCase.HANDLE,
+            TypeRef.KindCase.RECORD,
+            TypeRef.KindCase.SLICE,
+            TypeRef.KindCase.KIND_NOT_SET,
+            null,
+            ->
                 throw IllegalArgumentException("Not a direct scalar return kind: ${ref.kindCase}")
         }
 }

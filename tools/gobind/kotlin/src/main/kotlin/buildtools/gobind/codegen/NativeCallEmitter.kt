@@ -4,15 +4,16 @@ import buildtools.gobind.codegen.KotlinEmitterHelpers.ModuleIndex
 import buildtools.gobind.codegen.KotlinEmitterHelpers.NATIVE
 import buildtools.gobind.codegen.KotlinEmitterHelpers.REFERENCE
 import buildtools.gobind.codegen.KotlinEmitterHelpers.decodeScalarExpr
-import buildtools.gobind.codegen.KotlinEmitterHelpers.encodeBufferValue
-import buildtools.gobind.codegen.KotlinEmitterHelpers.encodedSizeExpr
 import buildtools.gobind.codegen.KotlinEmitterHelpers.fileSpecBuilder
 import buildtools.gobind.codegen.KotlinEmitterHelpers.hasWireArgs
 import buildtools.gobind.codegen.KotlinEmitterHelpers.isWireParam
 import buildtools.gobind.codegen.KotlinEmitterHelpers.isWireType
 import buildtools.gobind.codegen.KotlinEmitterHelpers.jnaScalarType
 import buildtools.gobind.codegen.KotlinEmitterHelpers.sanitizeKdoc
-import buildtools.gobind.codegen.KotlinEmitterHelpers.sumEncodedSizeExpr
+import buildtools.gobind.codegen.WireCodecEmitter.decodeBufferExpr
+import buildtools.gobind.codegen.WireCodecEmitter.encodeBufferValue
+import buildtools.gobind.codegen.WireCodecEmitter.encodedSizeExpr
+import buildtools.gobind.codegen.WireCodecEmitter.sumEncodedSizeExpr
 import buildtools.gobind.ir.Function
 import buildtools.gobind.ir.Package
 import buildtools.gobind.ir.Param
@@ -284,6 +285,16 @@ internal object NativeCallEmitter {
                 index.goBufferReader,
             )
 
+            TypeRef.KindCase.SLICE -> CodeBlock.of(
+                "{ _, __gobind_buf -> val __gobind_r = %T(__gobind_buf); %L }",
+                index.goBufferReader,
+                decodeBufferExpr(
+                    CodeBlock.of("__gobind_r"),
+                    ref,
+                    index,
+                ),
+            )
+
             else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")
         }
     }
@@ -469,7 +480,11 @@ internal object NativeCallEmitter {
                 param.kotlinName,
             )
 
-            TypeRef.KindCase.RECORD, TypeRef.KindCase.KIND_NOT_SET, null ->
+            TypeRef.KindCase.RECORD,
+            TypeRef.KindCase.SLICE,
+            TypeRef.KindCase.KIND_NOT_SET,
+            null,
+            ->
                 throw IllegalArgumentException("Not a scalar param kind: ${param.type.kindCase}")
         }
 
@@ -518,6 +533,12 @@ internal object NativeCallEmitter {
                 "return %T.takeSyncRecord(__gobind_status, __gobind_frame) { %T.decodeFrom(it) }",
                 index.goRuntime,
                 index.record(ref.record).className,
+            )
+
+            TypeRef.KindCase.SLICE -> body.addStatement(
+                "return %T.takeSyncRecord(__gobind_status, __gobind_frame) { __gobind_r -> %L }",
+                index.goRuntime,
+                decodeBufferExpr(CodeBlock.of("__gobind_r"), ref, index),
             )
 
             else -> throw IllegalArgumentException("Unexpected wire return kind: ${ref.kindCase}")

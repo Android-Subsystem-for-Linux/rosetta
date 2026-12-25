@@ -34,7 +34,6 @@ members = [
     "runtime/graphics/rust/server",
     "runtime/inference/rust",
     "runtime/tpm/rust",
-    "runtime/usb/rust",
     "tests/graphics",
     "tools/abi-codegen",
     "tools/ffi-lint",
