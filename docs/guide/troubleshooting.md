@@ -24,7 +24,7 @@ flowchart TD
 | 多台设备时连错目标 | 用 `adb devices -l` 确认序列号，在二级命令前传 `--device <序列号>`；它优先于 `ANDROID_SERIAL` |
 | CLI 提示未知选项或多余参数 | 用 `devtools --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在二级命令前，`--bundle` 等放在容器 ID 前 |
 | CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位；部分 ROM 对后台启动有额外限制 |
-| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`display`/`audio`/`codec`/`camera`/`bluetooth`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
+| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`display`/`audio`/`codec`/`camera`/`bluetooth`/`usb`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
 | 安装 APK 后容器消失 | 包管理器会重启应用；部署前先结束容器，不要在测试或运行期间安装 |
 | 命令中途断线 | 首次业务 Start 发送后不会自动重放；先用 `list`/`state` 核对状态再决定下一步，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
@@ -64,12 +64,13 @@ flowchart TD
 | 播放被静音或切后台后中断 | `AudioRole` 持有全局音频焦点，来电或其他媒体应用抢占时会暂停或降音并在归还后恢复；若 logcat 报 `Android denied audio focus`，关闭占用焦点的应用后重试 |
 | 录音立刻报 `Access denied` 或断开 | 确认已授予 `RECORD_AUDIO` 权限（`asl_input` 实时检查权限；`asl_output.monitor` 不受影响）；Android 11+ 冷后台申请 `microphone` FGS 被拒也会断开采集流，需先打开 App 前台 |
 
-## 蓝牙与虚拟 TPM
+## 蓝牙、USB 与虚拟 TPM
 
 | 现象 | 检查与处理 |
 |---|---|
 | `socket(AF_BLUETOOTH)` 报 `EAFNOSUPPORT` 或 `SetPowered` 失败 | 确认容器带有 `dev.asl.bluetooth=true`（子容器不支持），且系统蓝牙已开并授予蓝牙权限；原始 HCI 与 A2DP/HFP 返回 `EOPNOTSUPP`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| 容器无法 `checkpoint` | 启用 `display`/`codec`/`camera`/`bluetooth`/`inference`/`fonts`、`--network host` 或含子容器时均拒绝；仅 `tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
+| 容器内看不到 `/dev/bus/usb` 或读写打开报 `EACCES` | 确认带有 `dev.asl.usb=true`（子容器不支持）并已安装 `split_usb`；首次读写打开时需在 Android 屏幕确认逐设备权限弹窗，部分被内核驱动占用的接口调用 `USBDEVFS_DISCONNECT` 可能因 OEM SELinux 返回 `EACCES`/`EBUSY`，见[USB 直通](../subsystems/devices/usb.md) |
+| 容器无法 `checkpoint` | 启用 `display`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或含子容器时均拒绝；仅 `tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
 
 ## 加速推理、字体与 CA 证书
 

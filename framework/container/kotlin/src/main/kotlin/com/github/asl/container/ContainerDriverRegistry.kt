@@ -120,6 +120,7 @@ class ContainerDriverRegistry private constructor(
             FeatureAnnotation("dev.asl.codec", "codec", booleanFlag = true),
             FeatureAnnotation("dev.asl.camera", "camera", booleanFlag = true),
             FeatureAnnotation("dev.asl.bluetooth", "bluetooth", booleanFlag = true),
+            FeatureAnnotation("dev.asl.usb", "usb", booleanFlag = true),
             FeatureAnnotation("dev.asl.inference", "inference", booleanFlag = true),
             FeatureAnnotation("dev.asl.tpm", "tpm", booleanFlag = true),
             FeatureAnnotation("dev.asl.tpm.name", "tpm", booleanFlag = false),

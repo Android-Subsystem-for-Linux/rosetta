@@ -40,6 +40,7 @@ class ContainerDriverRegistryTest {
             "dev.asl.codec" to "false",
             "dev.asl.camera" to "false",
             "dev.asl.bluetooth" to "false",
+            "dev.asl.usb" to "false",
             "dev.asl.inference" to "false",
             "dev.asl.tpm" to "false",
         )
@@ -102,6 +103,13 @@ class ContainerDriverRegistryTest {
         }
         assertEquals("inference", missingInference.featureId)
         assertEquals("dev.asl.inference", missingInference.annotation)
+
+        // Explicit usb=true when split_usb is absent throws FeatureNotInstalledException.
+        val missingUsb = assertThrows(FeatureNotInstalledException::class.java) {
+            registry.planAll("cid-2", mapOf("dev.asl.usb" to "true"))
+        }
+        assertEquals("usb", missingUsb.featureId)
+        assertEquals("dev.asl.usb", missingUsb.annotation)
     }
 
     @Test

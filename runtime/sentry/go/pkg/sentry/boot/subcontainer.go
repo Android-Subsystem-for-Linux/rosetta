@@ -293,6 +293,7 @@ func (r *Runtime) CreateSubcontainer(id string, spec *specs.Spec, sources Source
 		r.subs = make(map[string]*containerState)
 	}
 	r.subs[id] = sub
+	r.devices.addUSBMountNamespace(mns)
 	return nil
 }
 
@@ -505,6 +506,7 @@ func (r *Runtime) DestroySubcontainer(id string) error {
 		}
 	}
 	ctx := r.Kernel.SupervisorContext()
+	r.devices.removeUSBMountNamespace(sub.rootMount)
 	sub.release(ctx)
 	if mns != nil {
 		defer mns.DecRef(ctx)

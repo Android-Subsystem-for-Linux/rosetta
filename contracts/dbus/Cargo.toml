@@ -15,5 +15,6 @@ path = "src/bin/dbus_introspect.rs"
 
 [dependencies]
 async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
 syscalls = { version = "0.8.1", default-features = false }
 zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }

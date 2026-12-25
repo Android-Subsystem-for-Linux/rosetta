@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.github.asl.sys.usb.bindings"
+cdylib_name = "asl.usb"
+android = true
+android_cleaner = true

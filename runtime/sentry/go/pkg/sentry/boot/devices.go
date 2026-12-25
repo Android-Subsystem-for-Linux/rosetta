@@ -10,6 +10,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/v4l2"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/vinput"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/virtgpu"
@@ -35,6 +36,8 @@ type kernelDeviceSet struct {
 	cameraRequested    bool
 	tpm                *vtpm.Device
 	bt                 *bluetooth.Stack
+	usb                *usb.Hub
+	usbRequested       bool
 	inferenceSocket    string
 	ensureInference    hostdev.EnsureHostFunc
 	inference          *inferenceSession
@@ -46,13 +49,14 @@ func (d *kernelDeviceSet) virtgpuEnabled() bool {
 }
 
 func (d *kernelDeviceSet) hasSysfsOrUdev() bool {
-	return d.virtgpuEnabled() || len(d.v4l2Nodes) > 0 || d.tpm != nil || d.bt != nil
+	return d.virtgpuEnabled() || len(d.v4l2Nodes) > 0 || d.tpm != nil || d.bt != nil || d.usb != nil
 }
 
 func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOptions) (kernelDeviceSet, error) {
 	var ensureCodec, ensureCamera v4l2.EnsureHostFunc
 	var ensureBluetooth bluetooth.EnsureHostFunc
 	var ensureInference hostdev.EnsureHostFunc
+	var ensureUSB usb.EnsureHostFunc
 	if runtimeOpts.EnsureSingleton != nil {
 		ensureCodec = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonCodecRole)
@@ -66,12 +70,16 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 		ensureInference = func(ctx stdcontext.Context) error {
 			return runtimeOpts.EnsureSingleton(ctx, SingletonInferenceRole)
 		}
+		ensureUSB = func(ctx stdcontext.Context) error {
+			return runtimeOpts.EnsureSingleton(ctx, SingletonUSBRole)
+		}
 	}
 
 	out := kernelDeviceSet{
 		ahbBroker:          hostdev.NewAhbBroker(),
 		codecRequested:     opts.codecSocket != "",
 		cameraRequested:    opts.cameraSocket != "",
+		usbRequested:       opts.usbSocket != "",
 		inferenceSocket:    opts.inferenceSocket,
 		ensureInference:    ensureInference,
 		inferenceRequested: opts.inferenceSocket != "",
@@ -119,6 +127,10 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 		if err := out.tpm.Register(vfsObj); err != nil {
 			return kernelDeviceSet{}, fmt.Errorf("boot: 注册虚拟 TPM 2.0 设备: %w", err)
 		}
+	}
+
+	if opts.usbSocket != "" {
+		out.usb = usb.NewHub(k, opts.usbSocket, ensureUSB)
 	}
 
 	ok = true
@@ -184,7 +196,29 @@ func (d *kernelDeviceSet) startInference(k *kernel.Kernel, creds *auth.Credentia
 	d.inference = startInferenceSession(d.inferenceSocket, k, creds, mns, d.ensureInference)
 }
 
+func (d *kernelDeviceSet) startUSB(creds *auth.Credentials, mns *vfs.MountNamespace) {
+	if d.usb != nil {
+		d.usb.Start(creds, mns)
+	}
+}
+
+func (d *kernelDeviceSet) addUSBMountNamespace(mns *vfs.MountNamespace) {
+	if d.usb != nil {
+		d.usb.AddMountNamespace(mns)
+	}
+}
+
+func (d *kernelDeviceSet) removeUSBMountNamespace(mns *vfs.MountNamespace) {
+	if d.usb != nil {
+		d.usb.RemoveMountNamespace(mns)
+	}
+}
+
 func (d *kernelDeviceSet) close(k *kernel.Kernel) {
+	if d.usb != nil {
+		d.usb.Close()
+		d.usb = nil
+	}
 	if d.inference != nil {
 		d.inference.close(k)
 		d.inference = nil
@@ -224,6 +258,9 @@ func (d *kernelDeviceSet) buildCustomSysfs() *sys.CustomSysfs {
 	}
 	if d.bt != nil {
 		d.bt.PopulateSysfs(custom)
+	}
+	if d.usb != nil {
+		d.usb.PopulateSysfs(custom)
 	}
 	return custom
 }
@@ -267,6 +304,9 @@ func (d *kernelDeviceSet) udevEntries() map[string]string {
 			entries[fmt.Sprintf("c%d:%d", rmMajor, vtpm.RMMinor)] = "I:1000000\nG:systemd\nQ:systemd\n"
 		}
 	}
+	if d.usb != nil {
+		maps.Copy(entries, d.usb.UdevEntries())
+	}
 	return entries
 }
 
@@ -277,6 +317,7 @@ func (d *kernelDeviceSet) validateCheckpoint(spec *specs.Spec) error {
 		d.cameraRequested,
 		d.bt != nil,
 		d.inferenceRequested || d.inference != nil,
+		d.usbRequested || d.usb != nil,
 	)
 }
 
@@ -287,6 +328,7 @@ func validateRestoreDevices(spec *specs.Spec, opts kernelOptions) error {
 		opts.cameraSocket != "",
 		opts.bluetoothSocket != "",
 		opts.inferenceSocket != "",
+		opts.usbSocket != "",
 	); err != nil {
 		return err
 	}
@@ -296,7 +338,7 @@ func validateRestoreDevices(spec *specs.Spec, opts kernelOptions) error {
 	return nil
 }
 
-func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCodec, hasCamera, hasBT, hasInference bool) error {
+func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCodec, hasCamera, hasBT, hasInference, hasUSB bool) error {
 	var anns map[string]string
 	if spec != nil {
 		anns = spec.Annotations
@@ -315,6 +357,9 @@ func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCo
 	}
 	if hasInference || anns["dev.asl.inference"] == "true" || anns["dev.asl.inference.socket"] != "" {
 		return fmt.Errorf("boot: 开启 NPU 推理的容器不支持 %s", op)
+	}
+	if hasUSB || anns["dev.asl.usb"] == "true" || anns["dev.asl.usb.socket"] != "" {
+		return fmt.Errorf("boot: 开启 USB 直通的容器不支持 %s", op)
 	}
 	return nil
 }

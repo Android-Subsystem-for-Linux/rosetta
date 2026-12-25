@@ -115,6 +115,7 @@ _RUST_2024_TARGETS = [
     "//runtime/executor/rust:rust_srcs",
     "//runtime/inference/rust:rust_srcs",
     "//runtime/tpm/rust:rust_srcs",
+    "//runtime/usb/rust:rust_srcs",
     "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",
     "//tools/ffi-lint:rust_srcs",

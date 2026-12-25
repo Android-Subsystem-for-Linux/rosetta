@@ -372,6 +372,7 @@ crate.from_cargo(
         "//runtime/executor/rust:Cargo.toml",
         "//runtime/inference/rust:Cargo.toml",
         "//runtime/tpm/rust:Cargo.toml",
+        "//runtime/usb/rust:Cargo.toml",
         "//tests/graphics:Cargo.toml",
         "//tools/abi-codegen:Cargo.toml",
         "//tools/ffi-lint:Cargo.toml",

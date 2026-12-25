@@ -113,7 +113,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `Exec` | 打开 FIFO（`-t` 分配 PTY），调 `SentryControl.exec` 在目标容器命名空间启动；`ResizePty` 与 `ISIG` 走 `ExecSessionControl.signalForeground`。容器 init 退出时存活 exec 按 `SIGKILL`（137）结束 |
 | `Pids` / `Stats` / 事件 | `Pids` 经 `SentryControl.processes` 返回 `ps -ef` 列（`docker top` 仅支持缺省 `-ef`）；`Stats` 转 cgroup v2 Metrics（CPU/任务数按容器，内存/网卡按 Sentry）；按 shim 语义发布全部 `Task*` 事件 |
 
-- **共享网络子容器约束**：`Create` 拒绝在共享网络子容器上启用 `display`、`codec`、`camera`、`bluetooth`、`tpm`、`inference` 或 `network.bind`。
+- **共享网络子容器约束**：`Create` 拒绝在共享网络子容器上启用 `display`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference` 或 `network.bind`。
 - **退出与永久销毁**：主容器与子容器各自的 `SentryListener.onExit` 独立记录退出码并唤醒 `Wait`；只要仍有未销毁子容器，主容器先退出也不会停止 Sentry。`docker rm` 触发的 `ContainerDriverRegistry.onContainerRemoved` 由各驱动执行持久清理，例如 `InferenceDriver` 清理 `run/inference/models/<hex16>/` 与 staging 目录，`TpmDriver` 清理匿名 `tpm/c/<hex32>/` 与 KeyStore 别名。
 
 ### 能力标签装配
@@ -127,6 +127,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `dev.asl.codec=true` | 准备 `<dataDir>/run/codec` 并写入 `dev.asl.codec.socket`（`<dataDir>/run/codec/video`），供 Sentry 暴露 `/dev/video32` 与 `/dev/video33` | [硬件视频编解码](../media/codec.md) |
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |
+| `dev.asl.usb=true` | 准备 `<dataDir>/run/usb` 并写入 `dev.asl.usb.socket`（`<dataDir>/run/usb/usb.sock`），供 Sentry 启用动态 `/dev/bus/usb`、sysfs/udev 与热插拔 uevent | [USB 直通](../devices/usb.md) |
 | `dev.asl.tpm=true`（可选 `dev.asl.tpm.name`） | 准备 `<dataDir>/run/tpm/<hex16>` 并写入 `dev.asl.tpm.socket`，供 Sentry 派生 `tpm:<containerId>` 并暴露 `/dev/tpm0` + `/dev/tpmrm0` | [虚拟 TPM 2.0](../devices/tpm.md) |
 | `dev.asl.inference=true` | 准备 `<dataDir>/run/inference/<hex16>/{s,dbus.sock}` 与 `run/inference/models/<hex16>`，只读 bind `/mnt/asl/run/inference`、可写 bind `/mnt/inference/models`，注入 `dev.asl.inference.socket`；拒绝共享网络子容器 | [加速推理](../inference/overview.md) |
 | `dev.asl.fonts=true\|false` | 校验合法值（允许独立容器与共享网络子容器独立开启），由 Sentry 挂载 `/mnt/asl/opt/fonts` 并注入 `FONTCONFIG_FILE` | [系统与宿主字体只读共享](../kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |

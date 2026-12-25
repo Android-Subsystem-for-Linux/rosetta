@@ -15,7 +15,7 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 13 | 宿主兼容、cpuid、binfmt、overlay、hostinet 扩展、进程名/优先级通知、UDS/tmpfs/eventfd 零拷贝、动态 sysfs/uevent 与 `RawSockAddr` 接缝 |
+| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 14 | 宿主兼容、cpuid、binfmt、overlay、hostinet 扩展、进程名/优先级通知、UDS/tmpfs/eventfd 零拷贝、动态 sysfs（含 `DynamicDirProvider`）/uevent 与 `RawSockAddr` 接缝 |
 | `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 6 | App UID/GID、Linux 平台、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack/DNS、进程与单调统计、标签转发 |
 | `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 2 | 无宿主 mount 分层快照/导出（含 `SnapshotFS` 缓存与非 root `Chown`）、Android 平台探测与资源采样适配 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
@@ -46,6 +46,7 @@ flowchart TB
 | `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 为 `fsimpl/sys` `CustomDir` 增加 `Dynamic` 只读回调；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅并导出 `BroadcastMulticast`。 | 支撑树外 `virtgpu`/`vinput` 暴露 `/sys/class/drm/card0-DSI-1/*` 并向 `libudev` 投递热插拔 uevent。 |
 | `hostinet: support pluggable interface queries, address rewriting, outbound socket binding, and restricted /proc/net` | 为 `hostinet.Stack` 新增 `InterfaceProvider`、`AddrRewriter` 与 `SocketBinder`（配 `Socket.boundNet` 原子缓存），以及 `/proc/net/if_inet6` 受阻时的 `AF_INET6` 探测回退。 | Android App UID 受 SELinux 限制无法使用 `NETLINK_ROUTE` 与 `/proc/net/*`，且多网络路由须对宿主 socket 调用 `android_setsocknetwork`。 |
 | `abi/linux: add RawSockAddr for out-of-tree socket families` | 在 `pkg/abi/linux/socket.go` 新增 `RawSockAddr` / `NewRawSockAddr` 通用包装；蓝牙 UAPI 常量全部保留在树外 `extensions/bluetooth/`。 | `linux.SockAddr` 含未导出标记方法，树外协议族需该接缝序列化自定义 `sockaddr`。 |
+| `fsimpl/sys: add DynamicDirProvider for dynamic sysfs subtrees and /sys/dev/char` | 在 `pkg/sentry/fsimpl/sys` 新增 `DynamicDirProvider`（`EntryValid`/`Lookup`/`List`）、`CustomDir.DynamicProvider` 与 `CustomSysfs.DevCharProvider`，支持按条目代际失效的实时动态目录/文件/符号链接子树。 | 供树外热插拔设备（如 USB `/sys/devices/platform/asl-usb`、`/sys/bus/usb/devices`、`/sys/dev/char/189:*`）实时暴露与回收节点，不失效存活兄弟 dentry。 |
 
 ### 升级 gVisor
 

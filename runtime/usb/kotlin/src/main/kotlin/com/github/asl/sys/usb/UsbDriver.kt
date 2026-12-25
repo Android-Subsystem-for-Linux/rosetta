@@ -1,0 +1,8 @@
+package com.github.asl.sys.usb
+
+import com.github.asl.container.ContainerDriver
+import com.github.asl.container.SingletonContainerDriver
+import com.google.auto.service.AutoService
+
+@AutoService(ContainerDriver::class)
+class UsbDriver : SingletonContainerDriver(id = "usb")

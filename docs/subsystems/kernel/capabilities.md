@@ -14,7 +14,7 @@ flowchart TB
     Boot --> Net["初始 NetworkNamespace<br/>lo · NAT 网关 / 加入网卡（见 network.md）"]
     Boot --> NS["多容器隔离<br/>独立子 PID / Mount / UTS / IPC NS"]
     Boot --> Mem["动态内存文件<br/>memfd_create + pgalloc MemoryFile"]
-    Boot --> Dev["内核扩展虚拟设备与协议<br/>/dev/xta64 · /dev/ntsync · /dev/dri/* · /dev/input/event0..3<br/>/dev/video0..N · /dev/video32..33 · /dev/tpm* · AF_BLUETOOTH · ShmExporter"]
+    Boot --> Dev["内核扩展虚拟设备与协议<br/>/dev/xta64 · /dev/ntsync · /dev/dri/* · /dev/input/event0..3<br/>/dev/video0..N · /dev/video32..33 · /dev/tpm* · /dev/bus/usb/* · AF_BLUETOOTH · ShmExporter"]
 ```
 
 ## 根挂载
@@ -113,9 +113,10 @@ Sentry 在挂载 `/dev` 设备文件系统前，按需注册 `runtime/sentry/go/
 | `/dev/video32` 与 `/dev/video33` | 按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`），暴露 `/sys/class/video4linux/video{32,33}` | [硬件视频编解码](../media/codec.md) |
 | `/dev/tpm0` 与 `/dev/tpmrm0` | 按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`），暴露 `/sys/class/{tpm,tpmrm}/*` | [虚拟 TPM 2.0](../devices/tpm.md) |
 | `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothRole`；提供 `BTPROTO_{HCI,L2CAP,RFCOMM}`，未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` | [虚拟蓝牙](../devices/bluetooth.md) |
+| `/dev/bus/usb/<BBB>/<DDD>` 与 `/sys/bus/usb/devices/*` | 按 `dev.asl.usb.socket` 启用，经 P2P D-Bus `dev.asl.Usb1` + `SCM_RIGHTS` 连接 `UsbRole`；动态暴露 `189:*` 节点、只读虚拟 Root Hub、动态 sysfs、`/run/udev` 与热插拔 uevent，并在进程内直调真实内核 `usbdevfs` ioctl | [USB 原始设备直通](../devices/usb.md) |
 | `ShmExporter`（`dev.asl.Shm1`，无 `/dev/*` 节点） | 按 `dev.asl.inference.socket` 启用（`boot/inference.go`）；经宿主侧 P2P D-Bus 将容器原生 `tmpfs` `/dev/shm` 文件晋升并导出为宿主 `memfd`，供 `InferenceRole` 零拷贝推理 | [宿主加速推理](../inference/overview.md) |
 
-启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码或 `vtpm`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libinput`/`tpm2-tss` 自动枚举设备节点。
+启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码、`vtpm` 或 `usb`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libusb`/`libinput`/`tpm2-tss` 自动枚举设备节点（`usb` 热插拔时由内核扩展按新设备原子刷新）。
 
 ## NT 同步设备
 

@@ -47,7 +47,7 @@ git submodule update --init --recursive
 ## 常用命令
 
 ```sh
-# 构建 Debug / Release 单包、base + 10 Split APK 与 11 模块 App Bundle (.aab)
+# 构建 Debug / Release 单包、base + 11 Split APK 与 12 模块 App Bundle (.aab)
 # 产物固定落在 bazel-bin/app/outputs/{apk,bundle}/...
 bazel build //app:rosetta_debug //app:rosetta_debug_splits //app:rosetta_debug_aab
 bazel build //app:rosetta_release //app:rosetta_release_splits //app:rosetta_release_aab
@@ -94,8 +94,8 @@ bazel run --config=local //tests/device -- --help
 | Debug Base / Split APKs | `bazel-bin/app/outputs/apk/debug/splits/rosetta-debug-{base,split-*}.apk` | — |
 | Release Base / Split APKs | `bazel-bin/app/outputs/apk/release/splits/rosetta-release-{base,split-*}.apk` | — |
 | AndroidTest APK | `bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk` | `build/outputs/apk/androidTest/debug/rosetta-androidTest.apk` |
-| Debug AAB（11 模块） | `bazel-bin/app/outputs/bundle/debug/rosetta-debug.aab` | `build/outputs/bundle/debug/rosetta-debug.aab` |
-| Release AAB（11 模块） | `bazel-bin/app/outputs/bundle/release/rosetta-release.aab` | `build/outputs/bundle/release/rosetta-release.aab` |
+| Debug AAB（12 模块） | `bazel-bin/app/outputs/bundle/debug/rosetta-debug.aab` | `build/outputs/bundle/debug/rosetta-debug.aab` |
+| Release AAB（12 模块） | `bazel-bin/app/outputs/bundle/release/rosetta-release.aab` | `build/outputs/bundle/release/rosetta-release.aab` |
 | Benchmark APK | `bazel-bin/app/benchmark/outputs/apk/release/benchmark-release.apk` | — |
 | 宿主 CLI（Fat APE） | `bazel-bin/devtools/python/cli/devtools` | — |
 
@@ -117,14 +117,14 @@ flowchart TB
     subgraph Contracts["1. 契约层（contracts/）"]
         Proto["contracts/proto<br/>JVM · Go · Python · Rust · TypeScript · gobind IR"]
         Parcel["contracts/parcel/{process,hosted,display}<br/>3 套 Android 跨进程 Parcel 契约"]
-        Dbus["contracts/dbus<br/>7 模块 / 8 接口 P2P D-Bus 控制面契约"]
+        Dbus["contracts/dbus<br/>8 模块 / 9 接口 P2P D-Bus 控制面契约"]
         Abi["contracts/aidl/executor · contracts/abi/{go,rust}/*<br/>AIDL 与 5 套跨组件二进制/线协议 ABI"]
     end
     subgraph CoreNative["2. 核心内核、引擎、DBT 与扩展原生层"]
         Engine["runtime/engine/go<br/>rules_go · gobind_native_library<br/>libasl.engine.so"]
         Sentry["runtime/sentry/go<br/>rules_go · stateify · gobind_native_library<br/>libasl.sentry.so"]
         Shim["runtime/executor/rust<br/>hosted-abi · rules_rust · UniFFI<br/>libasl.executor.so"]
-        ExtNative["runtime/{audio,bluetooth,camera,codec,display,inference,tpm}/rust<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/gfxstream<br/>AMediaCodec · CameraX · ONNX Runtime · libtpms"]
+        ExtNative["runtime/{audio,bluetooth,camera,codec,display,inference,tpm,usb}/rust<br/>PulseAudio · Oboe · BlueZ LGPL · KMS/gfxstream<br/>AMediaCodec · CameraX · ONNX Runtime · libtpms · usbdevfs"]
         Proto & Abi --> Engine & Sentry
         Dbus --> Sentry & ExtNative
         Abi --> Shim
@@ -140,7 +140,7 @@ flowchart TB
     subgraph AndroidPack["4. Android 框架、KSP/Hilt 与 APK/Split/AAB 打包"]
         Codegen["tools/{ksp2-bridge,hilt-bridge}<br/>Startup · Employee 512 槽 · Room · Hilt Split 桥接 · FGS 合并"]
         Adapters["framework/* + app/{base,devtools,display} + runtime/*/kotlin<br/>+ runtime/display/kotlin/client + devtools/kotlin"]
-        App["pack_apk · 10× pack_feature_split · 11 模块 pack_aab<br/>//app:rosetta_{debug,release}{,_base,_splits,_aab}（D8/R8 + profgen）"]
+        App["pack_apk · 11× pack_feature_split · 12 模块 pack_aab<br/>//app:rosetta_{debug,release}{,_base,_splits,_aab}（D8/R8 + profgen）"]
         Proto & Engine & Sentry & Shim & ExtNative & Codegen --> Adapters
         Adapters & GuestPkg & ExtraPkg --> App
     end
@@ -152,11 +152,11 @@ flowchart TB
 
 | 领域 | 目录 | 构建职责摘要 |
 |---|---|---|
-| 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（含独立 `gobind` IR 与 TS/Python/Rust/Go/JVM 绑定）、NDK Binder AIDL、3 套 Parcel、7 模块 / 8 接口 P2P D-Bus（`DisplayAgent1`、`Bluetooth1`、`Camera1`、`Codec1`、`Inference1`、`Shm1`、`ShmSink1`、`Tpm1`）与 5 套二进制/线协议 ABI。 |
-| 应用与基准 | `app/{base,devtools,display,arcane,artwork,benchmark,fonts,profiles,shell-bridge}/` | Rosetta 产品壳、可选 UI Split（`devtools`/`display`）、[Arcane OCI 镜像](forks.md#arcane-构建)、`fonts.erofs`、WebView 桥接、Baseline/Startup Profile 与单包/`base` + 10 Split APK/11 模块 AAB 打包审计。 |
+| 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（含独立 `gobind` IR 与 TS/Python/Rust/Go/JVM 绑定）、NDK Binder AIDL、3 套 Parcel、8 模块 / 9 接口 P2P D-Bus（`DisplayAgent1`、`Bluetooth1`、`Camera1`、`Codec1`、`Inference1`、`Shm1`、`ShmSink1`、`Tpm1`、`Usb1`）与 5 套二进制/线协议 ABI。 |
+| 应用与基准 | `app/{base,devtools,display,arcane,artwork,benchmark,fonts,profiles,shell-bridge}/` | Rosetta 产品壳、可选 UI Split（`devtools`/`display`）、[Arcane OCI 镜像](forks.md#arcane-构建)、`fonts.erofs`、WebView 桥接、Baseline/Startup Profile 与单包/`base` + 11 Split APK/12 模块 AAB 打包审计。 |
 | 框架与绑定 | `framework/*`（含 `framework/container/`）、`bindings/*` | 跨语言基础底座、容器契约、协程 Binder/Hilt/Startup/512 槽多进程、GoBind/GrpcJSB、decorfs/netstack、D-Bus/Media/NDK，以及 12 个外部原生库绑定（含 `onnxruntime`/`qnn`/`neuropilot`）。 |
 | 核心运行时 | `runtime/{sentry,executor,engine}/{go,kotlin,rust}/` | 容器内核 `libasl.sentry.so`、Rust DBT 执行端 `libasl.executor.so`、可选容器引擎 `libasl.engine.so` 及对应 Kotlin Role。 |
-| 扩展运行时 | `runtime/{display,audio,codec,camera,bluetooth,inference,tpm}/` | 显示服务端与前台客户端、音频、硬编解码、摄像头、虚拟蓝牙、宿主加速推理（ORT + QNN/NeuroPilot SPI）与虚拟 TPM 2.0 角色及原生库。 |
+| 扩展运行时 | `runtime/{display,audio,codec,camera,bluetooth,inference,tpm,usb}/` | 显示服务端与前台客户端、音频、硬编解码、摄像头、虚拟蓝牙、宿主加速推理（ORT + QNN/NeuroPilot SPI）、虚拟 TPM 2.0 与 USB 原始设备直通角色及原生库。 |
 | 客体载荷 | `guest/{audio,codec,glibc,graphics,inference,init,xta64}/` | 组装 `core.erofs` 与 4 张 16 KiB `features/*.erofs`；`guest/xta64` 同步经 `windows_arm64_pe` / `windows_arm64ec_pe` 工具链构建 [Wine PE 仿真 DLL](../subsystems/execution/wine-compat.md)（`opt/xta64/wine/asl.xtajit{64,}.dll`）。 |
 | 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主传输底座、`cosmo-python` Fat APE CLI（`assets/host/devtools`）与 `:boss` `DevToolsProvider`（归属 `split_devtools`）。 |
 | 构建与测试 | `bazel/`、`tools/`、`tests/` | Starlark 规则/工具链/审计门禁、离线代码生成与打包/IDE 桥接，以及独立设备总控（`tests/device`）与各集成/基准测试套件。 |
@@ -165,13 +165,13 @@ flowchart TB
 
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
-| DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `baseline.prof{,m}`；分包 Release 经 R8 `--feature` 联合编译 `base` 与 10 个 Split 并共享 `R.jar` |
+| DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `baseline.prof{,m}`；分包 Release 经 R8 `--feature` 联合编译 `base` 与 11 个 Split 并共享 `R.jar` |
 | `libasl.engine.so`、`libasl.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
-| 10 个自研宿主 Rust `.so`（`libasl.{foundation.jni,executor,audio,bluetooth,camera,codec,display,display.client,inference,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
+| 11 个自研宿主 Rust `.so`（`libasl.{foundation.jni,executor,audio,bluetooth,camera,codec,display,display.client,inference,tpm,usb}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通与联发科厂商分包共 50 个）
+### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 38 个 / 含可选高通与联发科厂商分包共 51 个）
 
 全部 `.so` 按 Android arm64 API 29 构建，16 KB 页对齐、API 29 符号、PE DLL 与 APK/Split/AAB 打包不变量均由质量门自动审计，规则明细见[质量检查 — 二进制、APK/AAB 与依赖审计](quality.md#二进制apkaab-与依赖审计)：
 
@@ -183,6 +183,7 @@ flowchart TB
 | **`split_codec`**（硬件视频编解码） | 1 | `libasl.codec.so` |
 | **`split_camera`**（摄像头） | 1 + 2 | 仓库构建：`libasl.camera.so`；CameraX 1.7.0 AAR：`libimage_processing_util_jni.so`、`libsurface_util_jni.so` |
 | **`split_bluetooth`**（虚拟蓝牙） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
+| **`split_usb`**（USB 原始设备直通） | 1 | `libasl.usb.so` |
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
 | **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
 | **`split_inference_qnn`**（高通 QNN HTP，仅 Split/AAB） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0）；另附 `assets/inference/qnn/skel.tar.zst`（16.91 MiB，`ZstdBundle` SPI 按需解包） |

@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64`、`x86` 与 `x86_64` Linux 程序及原生 ARM64 Wine ARM64EC/WoW64 载荷，无需 root 或硬件虚拟化。系统涵盖容器引擎、桌面图形、音视频、摄像头、蓝牙、虚拟 TPM 2.0 与 KServe v2 加速推理。文档按**六层阅读路径**组织（共 **57 篇**正式文档），其中核心子系统层按**四个架构层次、十一个内聚域**自底向上排布；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
+Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内运行 `arm64`、`x86` 与 `x86_64` Linux 程序及原生 ARM64 Wine ARM64EC/WoW64 载荷，无需 root 或硬件虚拟化。系统涵盖容器引擎、桌面图形、音视频、摄像头、蓝牙、USB 原始设备直通、虚拟 TPM 2.0 与 KServe v2 加速推理。文档按**六层阅读路径**组织（共 **58 篇**正式文档），其中核心子系统层按**四个架构层次、十一个内聚域**自底向上排布；遇到陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ## 按目标快速导航
 
@@ -8,18 +8,18 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 |---|---|
 | 第一次在手机上跑容器、桌面或硬件扩展 | [运行指南](guide/running.md) → [容器能力开关](guide/running.md#容器能力开关devasl-标签) → [常见问题](guide/troubleshooting.md) |
 | 判断自己的 Linux / Wine 软件能否运行 | [已知限制](architecture/overview.md#已知限制) → [内核能力](subsystems/kernel/capabilities.md) → [x86 / x64 兼容层](subsystems/execution/x64-compat.md) → [Wine 仿真器](subsystems/execution/wine-compat.md) → [验收结果](results/acceptance.md) |
-| 快速看懂全局架构、10 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
+| 快速看懂全局架构、11 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
 | 了解图形、桌面、音频、网络与指令执行开销 | [图形与桌面性能](results/graphics-and-desktop.md) · [音频性能](results/audio.md) · [网络性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
-| 了解图形显示、硬编解码、摄像头、蓝牙、vTPM 与推理设计 | [显示架构](subsystems/display/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [虚拟 TPM](subsystems/devices/tpm.md) · [加速推理](subsystems/inference/overview.md) |
+| 了解图形显示、硬编解码、摄像头、蓝牙、USB、vTPM 与推理设计 | [显示架构](subsystems/display/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [USB 直通](subsystems/devices/usb.md) · [虚拟 TPM](subsystems/devices/tpm.md) · [加速推理](subsystems/inference/overview.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
-| 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems33-篇)对应专题 |
+| 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems34-篇)对应专题 |
 
 ```mermaid
 flowchart TB
     L1["第 1 层 · guide（3 篇）<br/>上手运行 · 故障排查 · 术语速查"] --> L2["第 2 层 · architecture（5 篇）<br/>总体架构 · 模块 · UI · 存储 · 安全"]
     L2 --> L3A["第 3 层 A · 底座（5 篇）<br/>process（2） · ipc（3）"]
     L3A --> L3B["第 3 层 B · 核心执行（17 篇）<br/>kernel（6） · engine（1） · decorfs（2） · execution（8）"]
-    L3B --> L3C["第 3 层 C · 显示、媒体、外设与推理（9 篇）<br/>display（3） · media（3） · devices（2） · inference（1）"]
+    L3B --> L3C["第 3 层 C · 显示、媒体、外设与推理（10 篇）<br/>display（3） · media（3） · devices（3） · inference（1）"]
     L3B --> L3D["第 3 层 D · 宿主工具链（2 篇）<br/>devtools（2）"]
     L2 --> L4["第 4 层 · development（4 篇）<br/>Bazel 构建 · 质量门 · 三方依赖 · Fork 补丁"]
     L4 --> L5["第 5 层 · testing（6 篇）<br/>测试矩阵 · 验收契约 · 性能方法 · 专项测试"]
@@ -40,11 +40,11 @@ flowchart TB
 
 ## 2. 全局架构（`architecture/`，5 篇）
 
-先建立心智模型：10 类角色如何分层、仓库模块如何划分、App 与磁盘数据如何组织、安全与隐私边界在哪里。
+先建立心智模型：11 类角色如何分层、仓库模块如何划分、App 与磁盘数据如何组织、安全与隐私边界在哪里。
 
 | 文档 | 内容摘要 |
 |---|---|
-| [总体架构](architecture/overview.md) | 10 类角色分层、进程树、ARM64/x86/x64/Wine 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
+| [总体架构](architecture/overview.md) | 11 类角色分层、进程树、ARM64/x86/x64/Wine 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
 | [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、显示转场、并发冷启动 DAG、Arcane WebView 桥接与统一运行期权限 |
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全角色端点、`tpm/` 加密存储、`boss.db` 契约与崩溃行为 |
@@ -52,7 +52,7 @@ flowchart TB
 
 ---
 
-## 3. 核心子系统（`subsystems/`，33 篇）
+## 3. 核心子系统（`subsystems/`，34 篇）
 
 按 **4 个架构层次 × 11 个内聚子域**自底向上组织，记录现行设计、协议契约与不变量。
 
@@ -62,7 +62,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [角色、进程树与管理链](subsystems/process/architecture.md) | `Role`/`RoleFactory` SPI、10 类角色与 `RoleLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
+| [角色、进程树与管理链](subsystems/process/architecture.md) | `Role`/`RoleFactory` SPI、11 类角色与 `RoleLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
 | [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、`retainSelf`、Boss 重启认养与租约重放、父死子停级联回收与自适应空闲 executor 复用池 |
 
 #### 3.2 跨进程与跨语言通信（`subsystems/ipc/`，3 篇）
@@ -70,7 +70,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [Binder RPC 与共享字节通道](subsystems/ipc/binder.md) | `framework/binder` 协程 Binder RPC、全量控制接口、无 Broker 服务发现与零拷贝共享字节通道 |
-| [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（双 Action `gobind` + JNA）、Kotlin ↔ Rust（UniFFI 0.33 全部 10 库 + NDK Binder）与 `contracts/` 同源生成 |
+| [跨语言原生绑定与 Protobuf](subsystems/ipc/native-bindings.md) | Kotlin ↔ Go（双 Action `gobind` + JNA）、Kotlin ↔ Rust（UniFFI 0.33 全部 11 库 + NDK Binder）与 `contracts/` 同源生成 |
 | [Executor 通道与映射文件](subsystems/ipc/executor-channel.md) | `IExecutor` NDK Binder 控制面、信号 pipe、Sentry procfs FD 压力采样与映射 FD 交付/自适应闲置缓存 |
 
 ### B. 核心容器与指令执行（17 篇）
@@ -112,7 +112,7 @@ flowchart TB
 | [原生 ARM64 Wine 10/11 仿真器（ARM64EC / WoW64）](subsystems/execution/wine-compat.md) | `guest/xta64/wine/` 无 CRT 薄 PE DLL（`asl.xtajit64.dll` / `asl.xtajit.dll`）、`/dev/xta64` packed/bitmap/doorbell 热路径与 `pe_audit` |
 | [x86 / x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流与原生标志融合、32 位 x86 语义、整数、内存序与跨 16 B 原子、SSE/x87 浮点与 SIMD 向量 |
 
-### C. 图形显示、音视频、硬件外设与推理扩展（9 篇）
+### C. 图形显示、音视频、硬件外设与推理扩展（10 篇）
 
 #### 3.7 图形与显示（`subsystems/display/`，3 篇）
 
@@ -130,11 +130,12 @@ flowchart TB
 | [硬件视频编解码](subsystems/media/codec.md) | 独立单例 `CodecRole`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与客体 VA-API 驱动 |
 | [摄像头子系统](subsystems/media/camera.md) | 独立单例 `CameraRole`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
 
-#### 3.9 硬件外设虚拟化（`subsystems/devices/`，2 篇）
+#### 3.9 硬件外设虚拟化（`subsystems/devices/`，3 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
 | [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothRole` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
+| [USB 原始设备直通（USB Passthrough）](subsystems/devices/usb.md) | `UsbRole` 按需单例、公开 `UsbManager` 授权、内核 `usbdevfs` FD 零中转、动态 `/dev/bus/usb` + sysfs/udev 与热插拔 uevent |
 | [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmRole`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
 
 #### 3.10 宿主硬件加速推理（`subsystems/inference/`，1 篇）

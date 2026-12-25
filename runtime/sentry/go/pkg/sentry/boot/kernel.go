@@ -55,6 +55,7 @@ const (
 	SingletonCameraRole    = "camera"
 	SingletonBluetoothRole = "bluetooth"
 	SingletonInferenceRole = "inference"
+	SingletonUSBRole       = "usb"
 )
 
 // RuntimeOptions configures optional host callbacks for a Sentry Runtime.
@@ -226,6 +227,7 @@ type kernelOptions struct {
 	tpmSocket        string
 	bluetoothSocket  string
 	inferenceSocket  string
+	usbSocket        string
 	network          networkConfig
 }
 
@@ -297,6 +299,9 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 	}
 	if raw, ok := spec.Annotations["dev.asl.inference.socket"]; ok {
 		opts.inferenceSocket = raw
+	}
+	if raw, ok := spec.Annotations["dev.asl.usb.socket"]; ok {
+		opts.usbSocket = raw
 	}
 	if opts.fontsEnabled, err = fontsEnabled(spec); err != nil {
 		return opts, err

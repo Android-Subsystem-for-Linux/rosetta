@@ -84,7 +84,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 地址容量 | 恢复前承诺镜像记录的逻辑地址上限；新 executor 的容量不足时 restore 失败 |
 | 宿主 socket | `dev.gvisor.flag.host-uds` 允许 guest 在 decorfs 中绑定宿主 UNIX socket；这种 socket 没有可保存的状态，存在时 checkpoint 报 `Cannot save endpoint with bound host socket`，容器继续运行。未开启该策略时 guest 的 UNIX socket 只在内核内，可以保存 |
 | 多容器沙箱 | 沙箱内存在子容器（`len(r.subs) > 0`）时不支持 checkpoint，直接报错返回 |
-| 硬件扩展、共享字体与 `host` 网络 | 开启 `dev.asl.display`（或 `virtgpu.socket`）、`dev.asl.codec`、`dev.asl.camera`、`dev.asl.bluetooth`、`dev.asl.inference`、`dev.asl.fonts`（含曾为子容器挂载过共享字体的沙箱）以及 `--network host`（`hostinet` 宿主内核 socket 不可序列化）的容器不支持 checkpoint/restore，直接报错返回 |
+| 硬件扩展、共享字体与 `host` 网络 | 开启 `dev.asl.display`（或 `virtgpu.socket`）、`dev.asl.codec`、`dev.asl.camera`、`dev.asl.bluetooth`、`dev.asl.usb`、`dev.asl.inference`、`dev.asl.fonts`（含曾为子容器挂载过共享字体的沙箱）以及 `--network host`（`hostinet` 宿主内核 socket 不可序列化）的容器不支持 checkpoint/restore，直接报错返回 |
 | 系统与用户 CA 根证书 | 镜像头 `asl.ca-certs` 必须与恢复 spec 的 `dev.asl.ca-certs` 一致；不一致或启用时缺少有效宿主机 PEM 在内核加载前直接报错 |
 | 虚拟 TPM 2.0 | 含 TPM 设备的镜像恢复时目标容器必须启用 `dev.asl.tpm=true`（允许匿名或具名目标槽位）；不含 TPM 设备的镜像不能在启用 `dev.asl.tpm=true` 的容器上恢复。快照密文绑定当前设备的 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1`，跨设备恢复会验签失败 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |

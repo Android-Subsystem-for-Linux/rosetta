@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [术语](glossary.md) · [排查问题](troubleshooting.md)
 
-本页带你从源码构建调试 APK，并通过手机 App、主机 Docker CLI 或底层 `devtools runsc` 运行 `arm64`、`x86` 与 `x86_64` Linux 容器。容器可按需开启桌面图形、音频、硬编解码、摄像头、蓝牙、虚拟 TPM 2.0 与 KServe v2 加速推理。除 `adb shell` 后的设备命令外，示例均在**宿主机仓库根目录**执行。
+本页带你从源码构建调试 APK，并通过手机 App、主机 Docker CLI 或底层 `devtools runsc` 运行 `arm64`、`x86` 与 `x86_64` Linux 容器。容器可按需开启桌面图形、音频、硬编解码、摄像头、蓝牙、USB 原始设备直通、虚拟 TPM 2.0 与 KServe v2 加速推理。除 `adb shell` 后的设备命令外，示例均在**宿主机仓库根目录**执行。
 
 ```mermaid
 flowchart TB
@@ -41,7 +41,7 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 git clone --recursive <仓库地址>
 cd rosetta
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
-# 或按需安装 Split APK（仅 base，或指定可选扩展：display,audio,codec,camera,bluetooth,tpm,inference,inference_qnn,inference_neuropilot,devtools）
+# 或按需安装 Split APK（仅 base，或指定可选扩展：display,audio,codec,camera,bluetooth,usb,tpm,inference,inference_qnn,inference_neuropilot,devtools）
 # bazel run --config=local //tests/device -- install --splits --features=display,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
@@ -99,6 +99,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32` 硬解与 `/dev/video33` 硬编；可无头单独启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/codec.md) |
 | `dev.asl.camera` | `true` / `false` | 暴露 `/dev/video0..N` V4L2 Capture 虚拟摄像头；零开镜列举，`STREAMON` 时校验 `CAMERA` 权限并点亮系统绿点 | [摄像头子系统](../subsystems/media/camera.md) |
 | `dev.asl.bluetooth` | `true` / `false` | 暴露 `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（BLE 扫描/GATT、RFCOMM、L2CAP CoC 与 BLE 外设），需授予蓝牙权限 | [虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| `dev.asl.usb` | `true` / `false` | 暴露动态 `/dev/bus/usb/<BBB>/<DDD>`、`/sys/bus/usb/devices/*`、`/run/udev` 与 uevent 热插拔；零弹窗列举，首次读写打开按设备触发 Android 系统授权弹窗 | [USB 原始设备直通](../subsystems/devices/usb.md) |
 | `dev.asl.tpm` | `true` / `false` | 暴露 `/dev/tpm0` 与 `/dev/tpmrm0` 软件 TPM 2.0，由 AndroidKeyStore 硬件 TEE 静态加密并支持热 checkpoint/restore | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `dev.asl.tpm.name` | `1–64` 字符名 | 配合 `dev.asl.tpm=true` 绑定具名持久化 vTPM 槽位，跨 `docker rm` 保留身份 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md#oci-注解与开关) |
 | `dev.asl.inference` | `true` / `false` | 挂载 `grpc.sock`、可写模型仓 `/mnt/inference/models` 与只读指南，需装 `split_inference`；支持 `/dev/shm` 零拷贝 | [宿主加速推理](../subsystems/inference/overview.md) |
@@ -107,7 +108,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | `dev.asl.network.bind` | 传输类型或 `iface:<名>` | 将容器出站流量与 DNS 绑定到指定 Android 网络（`wifi`/`cellular`/`ethernet`/`vpn`/`bluetooth`/`usb`/`iface:<接口名>`），目标离线时 fail-closed | [多网络路由绑定](../subsystems/kernel/network.md#多网络路由绑定devaslnetworkbind) |
 | `dev.asl.allow-suid` | `true` / `false` | 允许容器内非 root 会话使用 setuid/setgid 位（如桌面容器内免密 `sudo`） | [原生桌面](../subsystems/display/desktop.md#桌面启动脚本) |
 
-> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth`、`tpm`、`inference` 或覆盖 `dev.asl.network.bind`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
+> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference` 或覆盖 `dev.asl.network.bind`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
 
 ### 使用 Docker CLI
 

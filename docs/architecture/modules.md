@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    App["app/ 打包与审计中心<br/>10 Split · AAB · 单包 · app/arcane · app/artwork"] --> AppBase["app/base · base.apk<br/>MainActivity · Dashboard"]
+    App["app/ 打包与审计中心<br/>11 Split · AAB · 单包 · app/arcane · app/artwork"] --> AppBase["app/base · base.apk<br/>MainActivity · Dashboard"]
     AppBase --> ShellBridge["app/shell-bridge · TS<br/>shell_bridge.js"]
     AppBase --> AppFonts["app/fonts · EROFS<br/>assets/fonts.erofs"]
     AppBase --> Container["framework/container/{go,kotlin}<br/>mountspec · ContainerDriver · SentryControl"]
@@ -20,7 +20,7 @@ flowchart TB
     App -. "base 聚合" .-> Sentry & Executor & Engine
     App -. "可选 Split 聚合" .-> AppDisplay & AppDevTools
     App -. "媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}<br/>AudioRole · CodecRole · CameraRole"]
-    App -. "外设 Split" .-> DevExt["runtime/{bluetooth,tpm}<br/>BluetoothRole · TpmRole"]
+    App -. "外设 Split" .-> DevExt["runtime/{bluetooth,tpm,usb}<br/>BluetoothRole · TpmRole · UsbRole"]
     App -. "推理 Split" .-> InfExt["runtime/inference<br/>InferenceRole · split_inference{,_qnn,_neuropilot}"]
     Engine["runtime/engine/{go,kotlin}<br/>EngineRole · dockerd · containerd"] --> Container
     DevTools & MediaExt & DevExt & Display & InfExt --> Container
@@ -64,7 +64,7 @@ flowchart TB
 |---|---|---|---|
 | 产品与入口 | `app/` | Rosetta Android App、Macrobenchmark、内置 `app/arcane/` OCI 镜像、共享字体镜像与 `app/artwork/` 设计源 | `runtime/`、`guest/`、`devtools/`、`framework/`、`bindings/`、`contracts/` |
 | 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:boss` 调试提供器（`devtools/kotlin/`） | `framework/`、`contracts/`（零 `runtime/` 依赖） |
-| 运行时与客体 | `runtime/` | 10 个平级宿主运行时域：`sentry/`、`executor/`、`engine/`、`display/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`inference/`、`tpm/` | `framework/`、`bindings/`、`contracts/`（10 个子域间双向零依赖） |
+| 运行时与客体 | `runtime/` | 11 个平级宿主运行时域：`sentry/`、`executor/`、`engine/`、`display/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`inference/`、`tpm/`、`usb/` | `framework/`、`bindings/`、`contracts/`（11 个子域间双向零依赖） |
 | 运行时与客体 | `guest/` | 打入 EROFS 挂至 `/mnt/asl/opt/*` 的 7 项 Linux ARM64 客体载荷：`audio/`、`codec/`、`glibc/`、`graphics/`、`inference/`、`init/`、`xta64/` | `framework/foundation/rust/core`、`contracts/` |
 | 基础与契约 | `framework/` | 自研跨领域通用与容器框架：`foundation/`、`container/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` | `bindings/`、`contracts/` |
 | 基础与契约 | `bindings/` | 外部第三方 C/C++ 原生库与 Prefab 独立共享库封装、ELF/许可证审计与安全绑定 | 仅外部 `@*` 与 `contracts/` |
@@ -98,7 +98,7 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `app/` | Bazel | 顶层分发打包与审计中心：权限/厂商库/FGS 清单聚合、Profile 打包、11 模块 AAB、10 Split APK、单包 APK 与全矩阵审计，见[构建指南](../development/building.md) |
+| `app/` | Bazel | 顶层分发打包与审计中心：权限/厂商库/FGS 清单聚合、Profile 打包、12 模块 AAB、11 Split APK、单包 APK 与全矩阵审计，见[构建指南](../development/building.md) |
 | `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：唯一入口 `MainActivity`、`MainStage`、Arcane 仪表盘 WebView 与同源 gRPC 宿主、启动任务与统一权限弹窗，见[App 与启动架构](app-ui.md) |
 | `app/shell-bridge/` | TypeScript | 仪表盘 WebView 壳脚本 `@rosetta/shell-bridge`，消费 `@asl/grpcjsb` 与 TS Proto，产出 `assets/dashboard/shell_bridge.js`（兼容 Chromium 74+） |
 | `app/devtools/` | Kotlin | 归属 `split_devtools` 的轻量桥接模块，经 `MainStageContributor` SPI 与 `BinderDiscovery` 发布 `DisplayExtension` 端点 |
@@ -128,7 +128,7 @@ flowchart TB
 | `framework/media/` | Rust | `asl_media`：跨进程媒体原语共享库（`MediaImageReader`、`AhbPool`、GLES3 `EglBlitter`、`RawMmap` 与同步围栏合并） |
 | `framework/dbus/` | Rust | `asl_dbus`：无 `dbus-daemon` 的点对点 D-Bus（`zbus 6.7.0`）通用服务端底座 `P2pDbusServer`，支持 `SCM_RIGHTS` FD 传递 |
 | `bindings/` | C/C++、Rust、Bazel | 12 个外部第三方原生库与 Prefab 独立共享库封装（`adrenotools`、`bluez`、`libtpms`、`oboe`、`onnxruntime`、`pulseaudio`、`qnn`、`neuropilot`、`zstd` 等），见 [bindings/AGENTS.md](../../bindings/AGENTS.md) |
-| `contracts/` | Protobuf、AIDL、Kotlin、Rust、Go | 全仓单一契约源：`proto/{asl,gobind,grpcjsb}/`、`aidl/executor/`、`parcel/`、`dbus/`（**7 模块 / 8 接口**，自动生成 Go 客户端）与 `abi/{go,rust}/` |
+| `contracts/` | Protobuf、AIDL、Kotlin、Rust、Go | 全仓单一契约源：`proto/{asl,gobind,grpcjsb}/`、`aidl/executor/`、`parcel/`、`dbus/`（**8 模块 / 9 接口**，自动生成 Go 客户端）与 `abi/{go,rust}/` |
 
 ### 3. 运行时、客体载荷与工程基础设施（`runtime/`、`guest/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`）
 
@@ -142,6 +142,7 @@ flowchart TB
 | `runtime/codec/` | Kotlin、Rust | 硬件视频编解码域：`libasl.codec.so` + Java `VideoDecoderHost` + Rust NDK `AMediaCodec` 编码器，注册按需单例 `CodecRole`，见[硬件编解码](../subsystems/media/codec.md) |
 | `runtime/camera/` | Kotlin、Rust | 摄像头域：`libasl.camera.so` + CameraX 1.7.0，提供 `/dev/video0..N` CPU/AHB 零拷贝多路扇出，注册按需单例 `CameraRole` 与 `camera` FGS，见[摄像头](../subsystems/media/camera.md) |
 | `runtime/bluetooth/` | Kotlin、Rust | 虚拟蓝牙域：基于公开 Android SDK 与 BlueZ 5.88 LGPL 产 `libasl.bluetooth.so`，注册按需单例 `BluetoothRole`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| `runtime/usb/` | Kotlin、Rust | USB 原始设备直通域：基于公开 Android `UsbManager` 与内核 `usbdevfs` FD 产 `libasl.usb.so`，注册按需单例 `UsbRole` 与 `connectedDevice` FGS，见[USB 直通](../subsystems/devices/usb.md) |
 | `runtime/tpm/` | Kotlin、Rust | 虚拟 TPM 2.0 域：基于 `libtpms` 与 AndroidKeyStore 产 `libasl.tpm.so`，注册具名子角色 `TpmRole` 与 `TpmDriver`，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `runtime/inference/` | Kotlin、Rust | 宿主加速推理域：`kotlin/api` 厂商 SPI、`kotlin/core` `InferenceRole`、`kotlin/{qnn,neuropilot}` 独立厂商分包与 Rust KServe v2 gRPC/`Shm1`，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），打入 `core.erofs` 与 `features/*.erofs`，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |

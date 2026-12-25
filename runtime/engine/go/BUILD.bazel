@@ -137,6 +137,7 @@ go_test(
         "pty_test.go",
         "task_test.go",
         "tpm_test.go",
+        "usb_test.go",
     ],
     embed = [":engine"],
     target_compatible_with = [

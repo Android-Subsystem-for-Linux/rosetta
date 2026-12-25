@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [模块职责](modules.md) · [应用界面与启动](app-ui.md) · [存储布局](storage-layout.md) · [安全模型](security.md) · [术语表](../guide/glossary.md)
 
-**Rosetta 在普通 Android 应用进程中运行 `arm64`、`x86` 与 `x86_64` Linux 容器以及原生 ARM64 Wine ARM64EC/WoW64 载荷，无需宿主 root、硬件虚拟化或系统修改。** 它提供完整容器引擎、虚拟 DRM/KMS 桌面与 2D/3D/Vulkan 图形、硬件视频编解码、摄像头采集、全双工音频、虚拟蓝牙、虚拟 TPM 2.0 与 KServe v2 加速推理。
+**Rosetta 在普通 Android 应用进程中运行 `arm64`、`x86` 与 `x86_64` Linux 容器以及原生 ARM64 Wine ARM64EC/WoW64 载荷，无需宿主 root、硬件虚拟化或系统修改。** 它提供完整容器引擎、虚拟 DRM/KMS 桌面与 2D/3D/Vulkan 图形、硬件视频编解码、摄像头采集、全双工音频、虚拟蓝牙、USB 原始设备直通、虚拟 TPM 2.0 与 KServe v2 加速推理。
 
 - **内核与执行**：gVisor `Sentry` 提供 Linux 内核语义，负责系统调用、进程、内存与文件系统；Rust 执行端 `shim` 在 Android AMS 管理的 `executor` 进程中将 guest 指令翻译为 A64 机器码。
 - **跨架构兼容**：Linux `x86` / `x86_64` ELF 经 `guest/xta64/linux/`（Box64/Box32 装载与库包装）接入 `/dev/xta64`。原生 ARM64 Wine 10/11 载荷经 `guest/xta64/wine/` 接入，全部指令统一由 `shim` 单层翻译执行。
@@ -11,7 +11,7 @@
 
 ## 进程与角色分层
 
-所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 **10 类** SPI 注册角色之一：
+所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 **11 类** SPI 注册角色之一：
 
 ```mermaid
 flowchart TB
@@ -20,7 +20,7 @@ flowchart TB
     UI["App 界面<br/>MainActivity · Compose"] --> Boss["BossService · :boss 唯一 FGS<br/>Employee 进程树 · 动态 FGS 租约"]
     Edge -->|"Boss"| Boss
     Boss -.->|"Persistent 常驻"| Eng
-    Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference<br/>按需拉起 · 空闲可回收"]
+    Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · usb · codec · camera · inference<br/>按需拉起 · 空闲可回收"]
     Edge -->|"SentryControl · 顶层"| S["sentry · 按容器<br/>gVisor 内核 + 同进程 decorfs"]
     Eng -->|"SentryControl · 子进程"| S
     S -->|"EmployeeHost.spawn"| E["executor · 按地址空间<br/>shim · A64 / x86 / x64 DBT"]
@@ -29,7 +29,7 @@ flowchart TB
     UI -.->|"DisplayControl · 前台客户端"| Child
 ```
 
-### 控制面与 10 类角色分工
+### 控制面与 11 类角色分工
 
 | 分类 | 角色 / 组件 | 分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
@@ -43,12 +43,13 @@ flowchart TB
 | **显示与媒体** | `codec` | `split_codec` | `SharedSingleton`（60 s 空闲退出） | 硬件视频编解码：Java `MediaCodec` 硬解（`/dev/video32`）与 Rust NDK `AMediaCodec` 硬编（`/dev/video33`），见[硬件编解码](../subsystems/media/codec.md) |
 | **显示与媒体** | `camera` | `split_camera` | `SharedSingleton`（60 s 空闲退出） | CameraX 1.7.0 虚拟摄像头 `/dev/video0..N`，支持 CPU `memfd` 与硬件 AHB 零拷贝扇出，见[摄像头](../subsystems/media/camera.md) |
 | **硬件外设** | `bluetooth` | `split_bluetooth` | `SharedSingleton`（60 s 空闲退出） | 基于公开 Android SDK 与 BlueZ 5.88 LGPL 的多容器蓝牙虚拟化，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| **硬件外设** | `usb` | `split_usb` | `SharedSingleton`（60 s 空闲退出） | 基于公开 Android `UsbManager` 与内核 `usbdevfs` FD 的 USB 原始设备直通，见[USB 直通](../subsystems/devices/usb.md) |
 | **硬件外设** | `tpm` | `split_tpm` | `OnDemand`（`sentry` 具名子进程） | 每容器独立软件 TPM 2.0（`libtpms` + AndroidKeyStore 静态加密与热快照），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | **加速推理** | `inference` | `split_inference` + 厂商分包 | `SharedSingleton`（零绑定可回收） | KServe v2 gRPC 宿主加速推理（ONNX Runtime 1.32.0 + 厂商 NPU SPI + `dev.asl.Shm1` 零拷贝 `/dev/shm`），见[宿主加速推理](../subsystems/inference/overview.md) |
 
 ### 动态分包与缺装语义
 
-- **11 模块按需分发**：除 `base` 外，提供 10 个可选 Split：`display`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`。含专有厂商运行库的 `split_inference_qnn` 与 `split_inference_neuropilot` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随动态分包下发而不并入单体 APK。
+- **12 模块按需分发**：除 `base` 外，提供 11 个可选 Split：`display`、`audio`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`。含专有厂商运行库的 `split_inference_qnn` 与 `split_inference_neuropilot` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随动态分包下发而不并入单体 APK。
 - **缺装快速失败**：未安装对应 Split 时，请求其 `dev.asl.*` 能力或打开显示入口会抛出 `FeatureNotInstalledException`。未装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（已有宿主二进制仍可经 `devtools docker` 直连引擎），基础容器与仪表盘不受影响。
 - **进程命名与 SPI 扩展**：`engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），AMS 组件名与 Boss 身份保持不变。新角色实现 `Role` 与 `@AutoService(RoleFactory::class)` 即可接入，见[角色、进程树与管理链](../subsystems/process/architecture.md)。
 
@@ -97,7 +98,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `/attach` 建立单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools 总览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `@BinderService` + KSP2 生成强类型代理，`BinderReplyRouter` 多路复用 `suspend` 回包与双向取消；同 UID 动态发现走 `BinderDiscovery`，大块数据走共享内存字节通道 | [Binder RPC](../subsystems/ipc/binder.md) |
 | Kotlin ↔ Go | 双 Action `gobind`（Protobuf IR + JNA + KotlinPoet）与唯一共享运行时，支持双向 `suspend` 协程与值类型；`libasl.engine.so` 与 `libasl.sentry.so` 独立加载 | [Kotlin ↔ Go](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
-| Kotlin ↔ Rust | `UniFFI 0.33` 覆盖全部 10 个宿主 Rust 库：3 个零 Tokio 同步、2 个内置 Tokio 同步、5 个 Tokio 异步导出，均无手写 JNI | [Kotlin ↔ Rust](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
+| Kotlin ↔ Rust | `UniFFI 0.33` 覆盖全部 11 个宿主 Rust 库：3 个零 Tokio 同步、2 个内置 Tokio 同步、6 个 Tokio 异步导出，均无手写 JNI | [Kotlin ↔ Rust](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | sentry ↔ executor | 控制面（引导、建线程、映射 FD、进程名/优先级）直走单向 `IExecutor` NDK Binder；数据面走 `platform/asl` 共享协议区；中断与终止走内核信号 pipe | [Executor 通道](../subsystems/ipc/executor-channel.md) |
 
 所有跨语言 Protobuf schema 均在 `contracts/proto/` 单源定义，覆盖运行期 `asl/`、绑定中间表示 `gobind/ir.proto` 与 WebView 帧协议 `grpcjsb/frame.proto`。Bazel 按需向 Go、JVM、Python、Rust 与 TypeScript 同源生成，见[Protobuf 与二进制 ABI 契约](../subsystems/ipc/native-bindings.md#protobuf-与二进制-abi-契约)。
@@ -122,7 +123,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | 维度 | 内部统一 `asl` / `ASL` | 对外旗舰 App 保留 `Rosetta` / `rosetta` |
 |---|---|---|
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
-| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.<domain>[.<part>].so`（共 12 个自研宿主库）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
+| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.<domain>[.<part>].so`（共 13 个自研宿主库）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
 | Guest 表面与系统符号 | 路径与变量 `/mnt/asl/`、`ASL_*`；客体库 `libasl.graphics.{egl,gbm,vulkan}.so`、`libasl.codec.vaapi.so`（`asl_drv_video.so` 符号链接）；守护进程与线程前缀 `asl-*`/`AslLayer-*` | —（不向客体暴露 `rosetta`） |
 | 契约、标签与 CLI | Protobuf `contracts/proto/{asl,grpcjsb}/`、OCI 标签 `dev.asl.*`、头 `x-asl-token`、CLI 套接字与 context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`--rosetta-*` |
 | 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标、Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
@@ -138,8 +139,8 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | 地址窗口 336 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口上限受宿主连续 VA 空洞制约；`io_uring` 与 `nftables` 保持关闭 |
 | 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不提供跨容器或 App 数据隔离，见[安全模型](security.md) |
 | 网络 | DNS 经 `android_res_nsend` 透传全部 `IN` 类记录；`sandbox`/`bridge` 不转发远端 ICMP 错误且无组播/mDNS 与原始套接字，端口发布默认绑 `127.0.0.1`；`host` 模式不可 checkpoint 且无 `<1024` 特权端口，见[容器网络](../subsystems/kernel/network.md#限制) |
-| Checkpoint 范围 | 开启 `display`/`codec`/`camera`/`bluetooth`/`inference`/`fonts`、`--network host` 或多容器沙箱均不支持 checkpoint；`tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
+| Checkpoint 范围 | 开启 `display`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或多容器沙箱均不支持 checkpoint；`tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
 | fork 成本 | 无空闲 executor 时需等待 Android 拉起新进程，复用仍有映射与页管理开销，见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | rootfs/overlay 启用 `Exclusive` 缓存按 `attrEpoch` 做 `O(1)` 校验，常规增删零 `flock`；`Shared` bind 挂载仍需逐级重验，冷遍历与硬链接仍有桶锁开销，见[文件系统性能](../results/filesystem.md) |
 | x86 / x86_64 与 Wine | 能力边界取决于 Linux Box64/Box32 兼容层、Wine ARM64EC/WoW64 仿真器与 `shim` x86/x64 前端，见 [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)、[Wine 仿真器](../subsystems/execution/wine-compat.md)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |
-| 图形与硬件外设 | 硬件 Vulkan 探测要求 Vulkan ≥ 1.1（否则回落 GLES 3.2 + MobileGlues GL 4.0）；蓝牙基于公开 SDK，不开放原始 HCI 与 A2DP/HFP；摄像头与麦克风受运行期权限和后台 FGS 策略约束 |
+| 图形与硬件外设 | 硬件 Vulkan 探测要求 Vulkan ≥ 1.1（否则回落 GLES 3.2 + MobileGlues GL 4.0）；蓝牙基于公开 SDK，不开放原始 HCI 与 A2DP/HFP；USB 直通需逐设备经 Android 弹窗授权，内核占用设备的驱动解绑受 OEM SELinux 策略制约；摄像头与麦克风受运行期权限和后台 FGS 策略约束 |

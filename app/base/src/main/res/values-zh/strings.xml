@@ -38,6 +38,7 @@
     <string name="feature_codec_title">硬件视频编解码</string>
     <string name="feature_camera_title">摄像头</string>
     <string name="feature_bluetooth_title">蓝牙</string>
+    <string name="feature_usb_title">USB 设备</string>
     <string name="feature_inference_title">AI 推理</string>
     <string name="feature_inference_qnn_title">高通 QNN AI 加速</string>
     <string name="feature_inference_neuropilot_title">联发科 NeuroPilot AI 加速</string>

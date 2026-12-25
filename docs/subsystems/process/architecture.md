@@ -4,7 +4,7 @@
 
 > 对应代码：`framework/process/` · `framework/foundation/kotlin/` · `framework/container/kotlin/` · `contracts/parcel/process/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/`
 
-**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理通用 Employee 进程树，不感知容器、Docker 或 runsc。** 每个 Employee 进程通过 SPI 注册的 `RoleFactory` 承载一个固定业务角色（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`codec`、`camera`、`display`、`inference`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。
+**ASL 采用两层进程架构：`BossService` 是 `:boss` 进程中的唯一前台服务（FGS），只管理通用 Employee 进程树，不感知容器、Docker 或 runsc。** 每个 Employee 进程通过 SPI 注册的 `RoleFactory` 承载一个固定业务角色（`engine`、`sentry`、`executor` 及可选的 `audio`、`bluetooth`、`usb`、`codec`、`camera`、`display`、`inference`、`tpm`），父子关系、动态 FGS 租约与生命周期策略由框架统一托管。
 
 ```mermaid
 flowchart TB
@@ -15,7 +15,7 @@ flowchart TB
     EM -->|"BIND_INCLUDE_CAPABILITIES"| ES["EmployeeService（LifecycleService · 512 槽位）"]
     ES -->|"EmployeeHost（每 Employee 独立身份 + FGS 租约）"| Tree
     ES --> Reg["RoleFactoryRegistry<br/>SPI 只读映射"]
-    Reg --> Role["固定 Role 实例<br/>engine · audio · bluetooth · codec · camera · inference · sentry · display · tpm · executor"]
+    Reg --> Role["固定 Role 实例<br/>engine · audio · bluetooth · usb · codec · camera · inference · sentry · display · tpm · executor"]
 ```
 
 ---
@@ -42,7 +42,7 @@ flowchart TB
 `framework/process/runtime` 自身清单保持纯净，仅声明 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE` 与 `foregroundServiceType="specialUse"`，不含硬件业务权限：
 
 - **构建期权限与类型聚合**：
-  - 硬件模块通过 `kt_android_module` 的 `service_fgs_types` 属性与自身清单声明 FGS 类型和权限，例如 `runtime/audio` 声明 `microphone` + `RECORD_AUDIO`，`runtime/camera` 声明 `camera` + `CAMERA`。
+  - 硬件模块通过 `kt_android_module` 的 `service_fgs_types` 属性与自身清单声明 FGS 类型和权限，例如 `runtime/audio` 声明 `microphone` + `RECORD_AUDIO`，`runtime/camera` 声明 `camera` + `CAMERA`，`runtime/usb` 声明 `connectedDevice` + `FOREGROUND_SERVICE_CONNECTED_DEVICE`。
   - `app/BUILD.bazel` 经 `bazel/rules/fgs_manifest.bzl`（`merged_fgs_manifest`）与纯清单库 `feature_permissions` 将声明并入 `base` 清单，不引入扩展代码或 AAR。
   - 各可选 Split APK 独立分发后，`BossService` 仍保留完整 FGS 类型与权限声明，由 `apk_audit_test` 校验闭环。
 - **运行期自省与仲裁**：
