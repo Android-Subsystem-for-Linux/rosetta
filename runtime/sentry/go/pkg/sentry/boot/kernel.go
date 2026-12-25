@@ -28,6 +28,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/version"
 	"gvisor.dev/gvisor/pkg/sentry/loader"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
@@ -43,6 +44,9 @@ import (
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/unix"
 	_ "gvisor.dev/gvisor/pkg/sentry/syscalls/linux"
 )
+
+// kernelRelease is the Linux uname(2) release string advertised by ASL Sentry.
+const kernelRelease = "4.19.0-gvisor-standard-ASL"
 
 // MultiContainerAnnotation enables isolated per-container child PID namespaces
 // with ReserveInitTID on the root PID namespace, so subcontainers can join this
@@ -83,6 +87,10 @@ var initGlobal struct {
 
 func initProcessGlobals() error {
 	initGlobal.once.Do(func() {
+		if err := version.SetRelease(kernelRelease); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 内核版本: %w", err)
+			return
+		}
 		if err := rand.Init(); err != nil {
 			initGlobal.err = fmt.Errorf("boot: 随机源: %w", err)
 			return
