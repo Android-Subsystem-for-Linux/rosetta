@@ -18,8 +18,6 @@ pub(crate) mod surface_control_api;
 mod surface_control_slots;
 
 #[cfg(all(target_os = "android", feature = "android-display"))]
-use std::ffi::c_void;
-#[cfg(all(target_os = "android", feature = "android-display"))]
 use std::ptr::NonNull;
 #[cfg(all(target_os = "android", feature = "android-display"))]
 use std::sync::Arc;
@@ -69,7 +67,12 @@ pub trait FramePresenter {
     fn needs_choreographer_pacing(&self) -> bool {
         self.tier() != PresenterTier::SurfaceControl
     }
-    fn attach(&mut self, window: NonNull<c_void>, width: i32, height: i32) -> Result<(), String>;
+    fn attach(
+        &mut self,
+        window: NonNull<ndk_sys::ANativeWindow>,
+        width: i32,
+        height: i32,
+    ) -> Result<(), String>;
     fn detach(&mut self);
     fn present(
         &mut self,

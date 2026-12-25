@@ -15,5 +15,5 @@ pub mod egl;
 pub mod surface_control;
 #[cfg(target_os = "android")]
 pub mod sync_file;
-#[cfg(target_os = "android")]
 pub mod system;
+pub mod window;

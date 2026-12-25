@@ -17,6 +17,7 @@ fn main() {
     generate_sync_file();
     generate_egl_gles();
     generate_ahb_ext();
+    generate_system_properties();
 }
 
 fn generate_surface_control() {
@@ -153,5 +154,22 @@ fn generate_ahb_ext() {
         ahb_ext_builder,
         "ahb_ext_sys.rs",
         "Android AHardwareBuffer API 31+ typedefs",
+    );
+}
+
+fn generate_system_properties() {
+    // 7. NDK API 29 Bionic <sys/system_properties.h> and <android/api-level.h> bindings.
+    let sys_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
+        .header_contents(
+            "system_wrapper.h",
+            "#include <android/api-level.h>\n\
+             #include <sys/system_properties.h>\n",
+        )
+        .allowlist_function("__system_property_(find|read_callback)|android_get_device_api_level")
+        .allowlist_type("prop_info");
+    rust_build_support::write_bindings(
+        sys_builder,
+        "system_sys.rs",
+        "Android Bionic system properties and API level",
     );
 }

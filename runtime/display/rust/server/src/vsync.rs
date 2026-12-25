@@ -453,10 +453,7 @@ fn attach_state(
     if width <= 0 || height <= 0 {
         return Err(format!("attach_window invalid dimensions {width}x{height}"));
     }
-    if let Err(err) = state
-        .presenter
-        .attach(new_win.ptr().cast::<c_void>(), width, height)
-    {
+    if let Err(err) = state.presenter.attach(new_win.ptr(), width, height) {
         detach_state(state);
         return Err(err);
     }

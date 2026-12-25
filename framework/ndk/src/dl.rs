@@ -7,16 +7,6 @@ use std::sync::OnceLock;
 
 use libloading::os::unix::Library;
 
-/// Returns a non-owning process-lifetime view of `RTLD_DEFAULT`.
-pub(crate) fn rtld_default() -> &'static Library {
-    static DEFAULT: OnceLock<ManuallyDrop<Library>> = OnceLock::new();
-    DEFAULT.get_or_init(|| {
-        // SAFETY: `RTLD_DEFAULT` is a pseudo-handle that must never be passed to `dlclose`;
-        // `ManuallyDrop` inside a `'static` `OnceLock` ensures `Library::drop` never runs.
-        ManuallyDrop::new(unsafe { Library::from_raw(libc::RTLD_DEFAULT) })
-    })
-}
-
 /// Returns a process-lifetime `Library` for `libandroid.so`, falling back to `RTLD_DEFAULT`.
 pub(crate) fn libandroid() -> &'static Library {
     static LIB: OnceLock<ManuallyDrop<Library>> = OnceLock::new();
@@ -75,21 +65,4 @@ pub(crate) unsafe fn load_bindgen_fn<OptFn: Copy + Default>(lib: &Library, name:
     unsafe { lib.get::<OptFn>(name) }
         .ok()
         .map_or_default(|sym| *sym)
-}
-
-/// Resolves a function pointer from `lib_name`, keeping the library loaded for process lifetime
-/// if found, or dropping/closing it and falling back to `RTLD_DEFAULT`.
-///
-/// # Safety
-/// `T` must match the exact C ABI function pointer signature of `sym_name`.
-pub(crate) unsafe fn load_sym_from<T: Copy>(lib_name: &str, sym_name: &CStr) -> Option<T> {
-    // SAFETY: Opening Android system library `lib_name`; closed automatically on drop if unused.
-    if let Ok(lib) = unsafe { Library::open(Some(lib_name), libc::RTLD_NOW | libc::RTLD_LOCAL) }
-        && let Some(sym) = unsafe { load_sym::<T>(&lib, sym_name) }
-    {
-        std::mem::forget(lib);
-        return Some(sym);
-    }
-    // SAFETY: Fallback lookup in global `RTLD_DEFAULT` scope.
-    unsafe { load_sym::<T>(rtld_default(), sym_name) }
 }

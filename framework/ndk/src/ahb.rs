@@ -1,10 +1,24 @@
-//! Private AOSP `libnativewindow.so` `AHardwareBuffer_getNativeHandle` wrapper and
-//! `<cutils/native_handle.h>` header validation.
+//! Android `AHardwareBuffer` RAII wrapper, NDK API 31+ `AHardwareBuffer_getId` extension,
+//! AOSP `libnativewindow.so` `AHardwareBuffer_getNativeHandle` / `AHardwareBuffer_createFromHandle`
+//! wrappers, and `<cutils/native_handle.h>` header validation.
 
 use std::ffi::c_int;
 
 pub const NATIVE_HANDLE_MAX_FDS: c_int = 1024;
 pub const NATIVE_HANDLE_MAX_INTS: c_int = 1024;
+
+/// Handle wrap method for AOSP `libnativewindow.so` `AHardwareBuffer_createFromHandle`.
+/// Values match AOSP `<vndk/hardware_buffer.h>` `CreateFromHandleMethod` /
+/// `GraphicBuffer::HandleWrapMethod`.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateFromHandleMethod {
+    /// Registers an unregistered Gralloc `native_handle_t`; on success the new `AHardwareBuffer`
+    /// takes ownership of the handle.
+    Register = 2,
+    /// Clones `handle` and registers the clone; caller retains ownership of the original handle.
+    Clone = 3,
+}
 
 /// Header prefix of AOSP `<cutils/native_handle.h>` `native_handle_t`,
 /// followed immediately in memory by `num_fds` file descriptors and `num_ints` ints.
@@ -16,14 +30,41 @@ pub struct NativeHandle {
     pub num_ints: c_int,
 }
 
-/// Validates a `<cutils/native_handle.h>` pointer and returns its borrowed FD slice.
+/// Validated borrowed view of a `<cutils/native_handle.h>` `native_handle_t`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeHandleParts<'a> {
+    pub fds: &'a [c_int],
+    pub ints: &'a [c_int],
+}
+
+/// Validates basic descriptor invariants before calling `AHardwareBuffer_createFromHandle`.
+pub fn validate_create_from_handle_desc(
+    width: u32,
+    height: u32,
+    layers: u32,
+    format: u32,
+) -> Result<(), String> {
+    if width == 0 || height == 0 || layers == 0 {
+        return Err(format!(
+            "AHardwareBuffer_createFromHandle invalid geometry {width}x{height}x{layers}"
+        ));
+    }
+    if format == 0 {
+        return Err("AHardwareBuffer_createFromHandle invalid format=0".to_owned());
+    }
+    Ok(())
+}
+
+/// Validates a `<cutils/native_handle.h>` pointer and returns its borrowed FD and int slices.
 ///
 /// # Safety
-/// If non-null, `nh` must point to a live `native_handle_t` whose trailing `data[0..num_fds]`
-/// array remains valid and immutable for the entire lifetime `'a`.
-pub unsafe fn native_handle_fds<'a>(nh: *const NativeHandle) -> Result<&'a [c_int], String> {
+/// If non-null, `nh` must point to a live `native_handle_t` whose trailing
+/// `data[0..num_fds + num_ints]` array remains valid and immutable for the entire lifetime `'a`.
+pub unsafe fn native_handle_parts<'a>(
+    nh: *const NativeHandle,
+) -> Result<NativeHandleParts<'a>, String> {
     if nh.is_null() {
-        return Err("AHardwareBuffer_getNativeHandle returned null".to_owned());
+        return Err("AHardwareBuffer native_handle pointer is null".to_owned());
     }
     if !(nh as usize).is_multiple_of(std::mem::align_of::<NativeHandle>()) {
         return Err(format!("AHB native_handle pointer misaligned: {nh:p}"));
@@ -52,9 +93,25 @@ pub unsafe fn native_handle_fds<'a>(nh: *const NativeHandle) -> Result<&'a [c_in
     }
 
     let num_fds = hdr.num_fds as usize;
-    // SAFETY: Per `<cutils/native_handle.h>`, `data[0..num_fds]` immediately follows `NativeHandle`
-    // and remains valid for `'a`.
-    Ok(unsafe { std::slice::from_raw_parts(nh.add(1).cast::<c_int>(), num_fds) })
+    let num_ints = hdr.num_ints as usize;
+    // SAFETY: Per `<cutils/native_handle.h>`, `data[0..num_fds + num_ints]` immediately follows
+    // `NativeHandle` and remains valid for `'a`.
+    let data = unsafe { nh.add(1).cast::<c_int>() };
+    // SAFETY: `data[0..num_fds]` holds the file descriptors for `'a`.
+    let fds = unsafe { std::slice::from_raw_parts(data, num_fds) };
+    // SAFETY: `data[num_fds..num_fds + num_ints]` holds the vendor integer payload for `'a`.
+    let ints = unsafe { std::slice::from_raw_parts(data.add(num_fds), num_ints) };
+    Ok(NativeHandleParts { fds, ints })
+}
+
+/// Validates a `<cutils/native_handle.h>` pointer and returns its borrowed FD slice.
+///
+/// # Safety
+/// If non-null, `nh` must point to a live `native_handle_t` whose trailing
+/// `data[0..num_fds + num_ints]` array remains valid and immutable for the entire lifetime `'a`.
+pub unsafe fn native_handle_fds<'a>(nh: *const NativeHandle) -> Result<&'a [c_int], String> {
+    // SAFETY: Caller satisfies `native_handle_parts`'s safety contract for `'a`.
+    Ok(unsafe { native_handle_parts(nh) }?.fds)
 }
 
 #[cfg(target_os = "android")]
@@ -67,9 +124,11 @@ mod android_ahb {
     use std::ptr::NonNull;
     use std::sync::OnceLock;
 
-    use crate::dl::{libnativewindow, load_bindgen_fn, load_sym_from};
+    use crate::dl::{libnativewindow, load_bindgen_fn, load_sym};
 
-    use super::{NativeHandle, native_handle_fds};
+    use super::{
+        CreateFromHandleMethod, NativeHandle, native_handle_parts, validate_create_from_handle_desc,
+    };
 
     #[allow(
         non_camel_case_types,
@@ -83,6 +142,12 @@ mod android_ahb {
     }
 
     type AhbGetNativeHandleFn = unsafe extern "C" fn(buffer: *const c_void) -> *const NativeHandle;
+    type AhbCreateFromHandleFn = unsafe extern "C" fn(
+        desc: *const ndk_sys::AHardwareBuffer_Desc,
+        handle: *const NativeHandle,
+        method: i32,
+        out_buffer: *mut *mut ndk_sys::AHardwareBuffer,
+    ) -> c_int;
 
     fn status_to_io_error(rc: c_int, op: &str) -> io::Error {
         if let Some(errno) = rc.checked_neg().filter(|&e| e > 0) {
@@ -155,6 +220,40 @@ mod android_ahb {
             }
             let ptr = NonNull::new(out).ok_or_else(|| {
                 io::Error::other("AHardwareBuffer_allocate returned null on success")
+            })?;
+            Ok(Self { ptr })
+        }
+
+        /// Wraps an authentic Gralloc `native_handle_t` into a new `OwnedAhb` via AOSP
+        /// `libnativewindow.so` `AHardwareBuffer_createFromHandle`.
+        ///
+        /// Vendor Gralloc `IMapper::importBuffer` requires `handle` to be a complete
+        /// Gralloc-allocated `native_handle_t` matching `desc` (not an arbitrary bare DMA-BUF FD).
+        ///
+        /// # Safety
+        /// `handle` must point to a valid, live Gralloc `native_handle_t` whose FDs and vendor
+        /// ints match `desc`. When `method` is [`CreateFromHandleMethod::Register`], `handle` must
+        /// be unregistered and ownership transfers to the returned `OwnedAhb` on success.
+        pub unsafe fn create_from_handle(
+            desc: &ndk_sys::AHardwareBuffer_Desc,
+            handle: *const NativeHandle,
+            method: CreateFromHandleMethod,
+        ) -> io::Result<Self> {
+            validate_create_from_handle_desc(desc.width, desc.height, desc.layers, desc.format)
+                .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+            // SAFETY: Caller guarantees `handle` points to a live `native_handle_t`.
+            unsafe { native_handle_parts(handle) }
+                .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+            let create_fn = ahb_create_from_handle_fn()?;
+            let mut out: *mut ndk_sys::AHardwareBuffer = std::ptr::null_mut();
+            // SAFETY: `desc` and `handle` are validated, `method` is a valid AOSP
+            // `CreateFromHandleMethod`, and `out` is valid stack output storage.
+            let rc = unsafe { create_fn(desc, handle, method as i32, &mut out) };
+            if rc != 0 {
+                return Err(status_to_io_error(rc, "AHardwareBuffer_createFromHandle"));
+            }
+            let ptr = NonNull::new(out).ok_or_else(|| {
+                io::Error::other("AHardwareBuffer_createFromHandle returned null on success")
             })?;
             Ok(Self { ptr })
         }
@@ -274,8 +373,8 @@ mod android_ahb {
         let cached = *GET_NATIVE_HANDLE.get_or_init(|| {
             // SAFETY: Matches AOSP `const native_handle_t* AHardwareBuffer_getNativeHandle(const AHardwareBuffer*)`.
             unsafe {
-                load_sym_from::<AhbGetNativeHandleFn>(
-                    "libnativewindow.so",
+                load_sym::<AhbGetNativeHandleFn>(
+                    libnativewindow(),
                     c"AHardwareBuffer_getNativeHandle",
                 )
             }
@@ -285,6 +384,46 @@ mod android_ahb {
         })
     }
 
+    fn ahb_create_from_handle_fn() -> io::Result<AhbCreateFromHandleFn> {
+        static CREATE_FROM_HANDLE: OnceLock<Option<AhbCreateFromHandleFn>> = OnceLock::new();
+        let cached = *CREATE_FROM_HANDLE.get_or_init(|| {
+            // SAFETY: Matches AOSP `<vndk/hardware_buffer.h>` `AHardwareBuffer_createFromHandle`.
+            unsafe {
+                load_sym::<AhbCreateFromHandleFn>(
+                    libnativewindow(),
+                    c"AHardwareBuffer_createFromHandle",
+                )
+            }
+        });
+        cached.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "AHardwareBuffer_createFromHandle symbol unavailable in libnativewindow.so",
+            )
+        })
+    }
+
+    /// Queries and validates the borrowed `native_handle_t*` backing an `AHardwareBuffer*` via
+    /// AOSP's `AHardwareBuffer_getNativeHandle` symbol in `libnativewindow.so`.
+    ///
+    /// # Safety
+    /// `buffer` must point to a live `AHardwareBuffer` whose reference count stays non-zero for
+    /// as long as the caller dereferences the returned pointer.
+    pub unsafe fn hardware_buffer_native_handle(
+        buffer: *const c_void,
+    ) -> Result<NonNull<NativeHandle>, String> {
+        if buffer.is_null() {
+            return Err("AHardwareBuffer pointer is null".to_owned());
+        }
+        let get_native_handle = ahb_get_native_handle_fn()?;
+        // SAFETY: Caller guarantees `buffer` is a live `AHardwareBuffer`.
+        let nh = unsafe { get_native_handle(buffer) };
+        // SAFETY: `nh` is owned by `buffer`; validate header & bounds before returning.
+        let _ = unsafe { native_handle_parts(nh) }?;
+        NonNull::new(nh.cast_mut())
+            .ok_or_else(|| "AHardwareBuffer_getNativeHandle returned null".to_owned())
+    }
+
     /// Queries the borrowed native file descriptors backing an `AHardwareBuffer*` via AOSP's
     /// private `AHardwareBuffer_getNativeHandle` symbol in `libnativewindow.so`.
     ///
@@ -292,20 +431,17 @@ mod android_ahb {
     /// `buffer` must point to a live `AHardwareBuffer` whose reference count stays non-zero for
     /// the entire lifetime `'a` of the returned slice.
     pub unsafe fn hardware_buffer_fds<'a>(buffer: *const c_void) -> Result<&'a [c_int], String> {
-        if buffer.is_null() {
-            return Err("AHardwareBuffer pointer is null".to_owned());
-        }
-        let get_native_handle = ahb_get_native_handle_fn()?;
         // SAFETY: Caller guarantees `buffer` is a live `AHardwareBuffer` for `'a`.
-        let nh = unsafe { get_native_handle(buffer) };
-        // SAFETY: `nh` is owned by `buffer` and remains valid for `'a`.
-        unsafe { native_handle_fds(nh) }
+        let nh = unsafe { hardware_buffer_native_handle(buffer) }?;
+        // SAFETY: `nh` was validated above and stays live for `'a`.
+        Ok(unsafe { native_handle_parts(nh.as_ptr()) }?.fds)
     }
 }
 
 #[cfg(target_os = "android")]
 pub use android_ahb::{
-    OwnedAhb, hardware_buffer_fds, recv_handle_from_unix_socket, send_handle_to_unix_socket,
+    OwnedAhb, hardware_buffer_fds, hardware_buffer_native_handle, recv_handle_from_unix_socket,
+    send_handle_to_unix_socket,
 };
 
 #[cfg(test)]
@@ -319,18 +455,99 @@ mod tests {
     }
 
     #[test]
-    fn extracts_valid_fd_slice() {
+    fn extracts_valid_fd_and_int_slices() {
         let handle = TestHandle {
             hdr: NativeHandle {
                 version: std::mem::size_of::<NativeHandle>() as c_int,
                 num_fds: 2,
-                num_ints: 1,
+                num_ints: 2,
             },
-            data: [11, 22, 99],
+            data: [11, 22, 99, -7],
         };
         // SAFETY: `handle` lives for the duration of the borrow and matches `native_handle_t` layout.
+        let parts = unsafe { native_handle_parts(std::ptr::addr_of!(handle.hdr)) }.unwrap();
+        assert_eq!(parts.fds, &[11, 22]);
+        assert_eq!(parts.ints, &[99, -7]);
+        // SAFETY: Same live handle layout.
         let fds = unsafe { native_handle_fds(std::ptr::addr_of!(handle.hdr)) }.unwrap();
         assert_eq!(fds, &[11, 22]);
+    }
+
+    #[test]
+    fn validates_create_from_handle_desc_and_methods() {
+        assert_eq!(CreateFromHandleMethod::Register as i32, 2);
+        assert_eq!(CreateFromHandleMethod::Clone as i32, 3);
+        assert!(validate_create_from_handle_desc(64, 64, 1, 1).is_ok());
+        assert!(validate_create_from_handle_desc(0, 64, 1, 1).is_err());
+        assert!(validate_create_from_handle_desc(64, 0, 1, 1).is_err());
+        assert!(validate_create_from_handle_desc(64, 64, 0, 1).is_err());
+        assert!(validate_create_from_handle_desc(64, 64, 1, 0).is_err());
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_create_from_handle_clone_roundtrip() {
+        let usage = ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0
+            | ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN.0;
+        let format = ndk_sys::AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM.0;
+        let src = OwnedAhb::allocate(64, 64, format, usage).expect("allocate source AHB");
+        let desc = src.describe();
+
+        let sentinel: u32 = 0xDEAD_BEEF;
+        let mut src_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `src` is live and allocated with CPU write usage.
+        let lock_rc = unsafe {
+            ndk_sys::AHardwareBuffer_lock(
+                src.as_ptr(),
+                ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN.0,
+                -1,
+                std::ptr::null(),
+                &mut src_ptr,
+            )
+        };
+        assert_eq!(lock_rc, 0, "lock source AHB failed: {lock_rc}");
+        assert!(!src_ptr.is_null());
+        // SAFETY: `src_ptr` points to at least 64x64 RGBA8 pixels while locked.
+        unsafe { std::ptr::write(src_ptr.cast::<u32>(), sentinel) };
+        src.unlock().expect("unlock source AHB");
+
+        // SAFETY: `src` stays alive across `hardware_buffer_native_handle` and `create_from_handle`.
+        let nh = unsafe { hardware_buffer_native_handle(src.as_ptr().cast()) }
+            .expect("get source native_handle");
+        // SAFETY: `nh` is an authentic Gralloc `native_handle_t` matching `desc`, cloned into `cloned`.
+        let cloned = unsafe {
+            OwnedAhb::create_from_handle(&desc, nh.as_ptr(), CreateFromHandleMethod::Clone)
+        }
+        .expect("create_from_handle(Clone) should succeed for Gralloc handle");
+
+        let cloned_desc = cloned.describe();
+        assert_eq!(cloned_desc.width, desc.width);
+        assert_eq!(cloned_desc.height, desc.height);
+        assert_eq!(cloned_desc.layers, desc.layers);
+        assert_eq!(cloned_desc.format, desc.format);
+        assert_eq!(cloned_desc.usage, desc.usage);
+        assert_eq!(cloned_desc.stride, desc.stride);
+
+        // Drop source first to verify `cloned` owns its independent cloned Gralloc handle.
+        drop(src);
+
+        let mut dst_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `cloned` is live and allocated with CPU read usage.
+        let lock_rc = unsafe {
+            ndk_sys::AHardwareBuffer_lock(
+                cloned.as_ptr(),
+                ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN.0,
+                -1,
+                std::ptr::null(),
+                &mut dst_ptr,
+            )
+        };
+        assert_eq!(lock_rc, 0, "lock cloned AHB failed: {lock_rc}");
+        assert!(!dst_ptr.is_null());
+        // SAFETY: `dst_ptr` points to the same Gralloc pixel backing while locked.
+        let read_back = unsafe { std::ptr::read(dst_ptr.cast::<u32>()) };
+        cloned.unlock().expect("unlock cloned AHB");
+        assert_eq!(read_back, sentinel);
     }
 
     #[test]

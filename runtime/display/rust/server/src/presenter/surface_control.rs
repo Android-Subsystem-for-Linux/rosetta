@@ -2,7 +2,6 @@
 //! `ASurfaceTransaction` commits (zero GPU blit HWC `DEVICE` direct scanout + hardware release fences).
 
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::os::fd::IntoRawFd;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -364,11 +363,16 @@ impl FramePresenter for SurfaceControlPresenter {
         self.window_egl_mode
     }
 
-    fn attach(&mut self, window: NonNull<c_void>, width: i32, height: i32) -> Result<(), String> {
+    fn attach(
+        &mut self,
+        window: NonNull<ndk_sys::ANativeWindow>,
+        width: i32,
+        height: i32,
+    ) -> Result<(), String> {
         self.detach();
         // SAFETY: `window` is a valid live `ANativeWindow*` kept alive until `detach()`.
         let Some(root) = NonNull::new(unsafe {
-            ASurfaceControl_createFromWindow(window.as_ptr().cast(), c"AslRoot".as_ptr())
+            ASurfaceControl_createFromWindow(window.as_ptr(), c"AslRoot".as_ptr())
         }) else {
             // Non-SurfaceFlinger windows (e.g. app-side SurfaceTexture) have no parent SurfaceControl.
             warn!(

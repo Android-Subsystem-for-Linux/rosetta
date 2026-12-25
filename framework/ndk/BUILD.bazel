@@ -75,5 +75,8 @@ rust_clippy_test(
 rust_clippy_test(
     name = "ndk_compat_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":asl_ndk_compat"],
+    targets = [
+        ":asl_ndk_compat",
+        ":ndk_compat_unit_test",
+    ],
 )

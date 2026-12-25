@@ -2,14 +2,14 @@
 //! non-SurfaceFlinger offscreen AHB fallback composer and `debug.asl.presenter=egl` override).
 
 use std::collections::HashMap;
-use std::ffi::{c_int, c_uint, c_void};
+use std::ffi::{c_int, c_uint};
 use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
 use asl_ndk_compat::ahb::OwnedAhb;
 use asl_ndk_compat::egl::*;
-use log::{error, warn};
+use log::{error, info, warn};
 
 use crate::bridge::{ASL_BLEND_NONE, AslComposeLayer, FrameResult};
 use crate::imported_ahb::ExternalLeasePin;
@@ -362,7 +362,12 @@ impl FramePresenter for NativeEglPresenter {
         PresenterTier::NativeEgl
     }
 
-    fn attach(&mut self, window: NonNull<c_void>, width: i32, height: i32) -> Result<(), String> {
+    fn attach(
+        &mut self,
+        window: NonNull<ndk_sys::ANativeWindow>,
+        width: i32,
+        height: i32,
+    ) -> Result<(), String> {
         self.detach();
         let attrs = [EGL_NONE];
         // SAFETY: `window` is a live `ANativeWindow*` kept alive by `VsyncPresenter` until `detach()`.
@@ -370,7 +375,7 @@ impl FramePresenter for NativeEglPresenter {
             eglCreateWindowSurface(
                 self.egl.display(),
                 self.egl.config(),
-                window.as_ptr().cast(),
+                window.as_ptr(),
                 attrs.as_ptr(),
             )
         };
@@ -385,9 +390,28 @@ impl FramePresenter for NativeEglPresenter {
             unsafe { eglDestroySurface(self.egl.display(), surf) };
             return Err(err);
         }
-        // AChoreographer already paces frames to VSYNC; avoid redundant swap blocking.
+        // Probe after `eglCreateWindowSurface` connects the producer so compositor-populated
+        // fields (default size, transform hint, swap-interval bounds) are initialized.
+        // SAFETY: `window` is a live `ANativeWindow*` kept alive until `detach()`.
+        let metrics = unsafe { asl_ndk_compat::window::probe_window_metrics(window) };
+        // AChoreographer already paces frames to VSYNC; request 0 clamped to the window's
+        // supported swap-interval range.
+        let swap_interval = asl_ndk_compat::window::clamp_swap_interval(
+            0,
+            metrics.min_swap_interval,
+            metrics.max_swap_interval,
+        );
         // SAFETY: `surf` is current on `self.egl.display()`.
-        unsafe { eglSwapInterval(self.egl.display(), 0) };
+        if unsafe { eglSwapInterval(self.egl.display(), swap_interval) } == EGL_FALSE {
+            warn!(
+                "eglSwapInterval({swap_interval}) failed for {width}x{height} window (err=0x{:x}, metrics={metrics:?})",
+                egl_err()
+            );
+        } else {
+            info!(
+                "NativeEglPresenter attached ({width}x{height}): swap_interval={swap_interval}, metrics={metrics:?}"
+            );
+        }
         self.window_surface = surf;
         Ok(())
     }
