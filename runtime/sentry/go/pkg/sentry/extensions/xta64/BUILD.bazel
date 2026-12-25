@@ -1,8 +1,33 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
+load("//bazel/rules:go_stateify.bzl", "go_stateify")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
+
+abi_go_bindings(
+    name = "abi_generated",
+    out = "abi_generated.go",
+    args = ["shim-go"],
+    generator = "//tools/abi-codegen",
+)
+
+_XTA64_SRCS = [
+    "device.go",
+    "image.go",
+    ":abi_generated",
+]
+
+go_stateify(
+    name = "xta64_state_autogen",
+    srcs = _XTA64_SRCS,
+    out = "xta64_state_autogen.go",
+    fullpkg = "runtime/sentry/go/pkg/sentry/extensions/xta64",
+)
 
 go_library(
     name = "xta64",
-    srcs = ["runtime_arm64.go"],
+    srcs = _XTA64_SRCS + [
+        ":xta64_state_autogen",  # keep
+    ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/xta64",
     target_compatible_with = select({
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
@@ -10,13 +35,40 @@ go_library(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     visibility = ["//visibility:public"],
-    deps = select({
-        "@io_bazel_rules_go//go/platform:android_arm64": [
-            "//framework/container/go/mountspec",
-        ],
-        "@io_bazel_rules_go//go/platform:linux_arm64": [
-            "//framework/container/go/mountspec",
-        ],
-        "//conditions:default": [],
+    deps = [
+        "//contracts/proto:hosted_go",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/safemem",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/fsutil",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+        "@dev_gvisor_gvisor//pkg/state",  # keep
+        "@dev_gvisor_gvisor//pkg/sync",
+        "@dev_gvisor_gvisor//pkg/usermem",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "xta64_test",
+    srcs = ["device_test.go"],
+    embed = [":xta64"],
+    target_compatible_with = select({
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
     }),
+)
+
+qemu_aarch64_test(
+    name = "xta64_qemu_test",
+    size = "small",
+    src = ":xta64_test",
+    use_gnu_sysroot = True,
 )

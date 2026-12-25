@@ -42,7 +42,7 @@ flowchart TB
 | 音频输出探针 | `//tests/device -- audio-oboe --serial <序列号>`（独立 Oboe 通路/欠载/延迟探测）与容器端 `TestGuestPulsePlayback`。 |
 | CPU 与网络基准 | `cpubench`（CoreMark/SciMark2/7-Zip/SQLite 四路对照）与 `netbench`（`iperf3` + `netperf` 7 路径吞吐、延迟与 CPU 归因），见[性能测量方法](performance.md)。 |
 
-QEMU user-mode ARM64 覆盖的 5 组 `qemu_aarch64_test` 为：`//contracts/abi/go/hosted:hosted_qemu_test`、`//runtime/sentry/go/pkg/sentry/boot:boot_qemu_test`、`//runtime/sentry/go/pkg/sentry/extensions/shim:shim_qemu_test`、`//runtime/executor/rust:shim_qemu_test` 与 `//tests/guest-erofs:guest_erofs_mount_qemu_test`（另含 `//tests/inference:rootfs_import_smoke_test`）。
+QEMU user-mode ARM64 覆盖的 5 组 `qemu_aarch64_test` 为：`//contracts/abi/go/hosted:hosted_qemu_test`、`//runtime/sentry/go/pkg/sentry/boot:boot_qemu_test`、`//runtime/sentry/go/pkg/sentry/extensions/xta64:xta64_qemu_test`、`//runtime/executor/rust:shim_qemu_test` 与 `//tests/guest-erofs:guest_erofs_mount_qemu_test`（另含 `//tests/inference:rootfs_import_smoke_test`）。
 
 ### 宿主 runsc 集成测试
 

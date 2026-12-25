@@ -1,9 +1,9 @@
-// Package shim implements /dev/xta64 (xta64 = X86/X64 to A64), the guest Linux
+// Package xta64 implements /dev/xta64 (xta64 = X86/X64 to A64), the guest Linux
 // device through which an ordinary A64 program obtains the executor's x86/x64
 // execution entry. The device only creates an immutable execution image; mapping
 // it delivers the image to the current address space's executor over the
 // existing ExecutorControl path.
-package shim
+package xta64
 
 import (
 	"encoding/binary"

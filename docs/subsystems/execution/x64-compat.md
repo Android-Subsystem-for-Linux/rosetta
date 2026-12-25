@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [执行引擎概览](overview.md) · [Wine ARM64EC / WoW64](wine-compat.md) · [x86 / x64 前端](x64-frontend.md) · [精确恢复](recovery.md) · [Box64 官方测试](../../testing/x64-validation.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`guest/xta64/linux/` · `contracts/abi/rust/shim/` · `runtime/executor/rust/` · `runtime/sentry/go/pkg/sentry/extensions/shim/` · `runtime/sentry/go/pkg/sentry/extensions/xta64/`
+> 对应代码：`guest/xta64/linux/` · `contracts/abi/rust/shim/` · `runtime/executor/rust/` · `runtime/sentry/go/pkg/sentry/extensions/xta64/`
 
 `xta64` 意为 **X86 / X64 to A64**，`64` 指目标架构 A64。平台中立设备 `/dev/xta64` 与纯汇编互调层 `interwork` 同时承接两条单层翻译路径：Linux 32/64 位 ELF 由 `guest/xta64/linux/`（Box64/Box32）驱动，原生 ARM64 Wine 10/11 的 ARM64EC 与 WoW64 PE 载荷由 `guest/xta64/wine/` 驱动（见 [Wine 兼容层](wine-compat.md)）。全部指令交由单一 `shim` 执行引擎，零双重翻译。
 
@@ -105,7 +105,7 @@ sequenceDiagram
 
 实现分布：
 
-- 设备与映像：`runtime/sentry/go/pkg/sentry/extensions/shim/`
+- 设备与映像：`runtime/sentry/go/pkg/sentry/extensions/xta64/`
 - 执行端导入：`runtime/executor/rust/src/runtime/files/execution.rs`
 - 纯汇编互调层：`runtime/executor/rust/src/runtime/asm/{interwork.S,interwork_entry.S,interwork_callback.S,interwork_packed.S}`
 - 缺页/DIT/非空 x87 冷回退：`runtime/executor/rust/src/runtime/gate.rs`

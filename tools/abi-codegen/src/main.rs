@@ -73,7 +73,7 @@ fn emit_shim_go(output: &Path) -> Result<()> {
     ];
     emit_go_constants(
         "contracts/abi/rust/shim/src/lib.rs",
-        "shim",
+        "xta64",
         &constants,
         output,
     )

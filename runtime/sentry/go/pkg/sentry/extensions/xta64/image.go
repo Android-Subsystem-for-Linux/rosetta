@@ -1,4 +1,4 @@
-package shim
+package xta64
 
 import (
 	goContext "context"
@@ -56,7 +56,7 @@ func (b *imageBacking) afterLoad(goContext.Context) {
 		}
 	}
 	if err != nil {
-		panic(fmt.Sprintf("shim: 恢复执行映像: %v", err))
+		panic(fmt.Sprintf("xta64: 恢复执行映像: %v", err))
 	}
 }
 

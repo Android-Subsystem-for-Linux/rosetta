@@ -1,6 +1,6 @@
 //go:build (linux || android) && arm64
 
-package shim
+package xta64
 
 import (
 	"encoding/binary"

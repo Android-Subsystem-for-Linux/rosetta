@@ -105,7 +105,7 @@ Sentry 在挂载 `/dev` 设备文件系统前，按需注册 `runtime/sentry/go/
 
 | 节点 / 接口 | 用途与开启条件 | 详细文档 |
 |---|---|---|
-| `/dev/xta64` | 始终注册（`extensions/shim/`）；A64 → x86/x64 执行映像设备，同时服务 Linux ELF（`xta64/boot`）与原生 ARM64 Wine PE DLL（`native_code_bitmap` + `doorbell`） | [`/dev/xta64` 执行接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 兼容层](../execution/wine-compat.md) |
+| `/dev/xta64` | 始终注册（`extensions/xta64/`）；A64 → x86/x64 执行映像设备，同时服务 Linux ELF（`xta64/boot`）与原生 ARM64 Wine PE DLL（`native_code_bitmap` + `doorbell`） | [`/dev/xta64` 执行接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 兼容层](../execution/wine-compat.md) |
 | `/dev/ntsync` | 始终注册；Linux NT 同步原语设备，供 Wine/Proton 等程序使用 | [NT 同步设备](#nt-同步设备) |
 | `/dev/dri/card0` 与 `/dev/dri/renderD128` | 按 `dev.asl.virtgpu.socket` 启用；VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`），配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/*` 与 `/sys/dev/char/*`，支持 KMS master、page-flip、EDID 与 uevent 热插拔 | [显示架构](../display/architecture.md) |
 | `/dev/input/event0..3` | 随 `dev.asl.virtgpu.socket` 启用；4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对/绝对鼠标），连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` | [原生桌面与输入法接入](../display/desktop.md) |

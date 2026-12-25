@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/binfmt"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/xta64"
 )
 
 func elfHeader(class byte, osabi byte, typ uint16, machine uint16) []byte {
@@ -29,9 +28,9 @@ func TestInstallSystemFormatsXta64(t *testing.T) {
 	installSystemFormats(registry)
 
 	wantEnv := []string{
-		"BOX64_RCFILE=" + xta64.ConfigPath,
+		"BOX64_RCFILE=" + xta64Box64RC,
 		"BOX64_DYNACACHE=1",
-		"BOX64_DYNACACHE_FOLDER=" + xta64.Box64CachePath,
+		"BOX64_DYNACACHE_FOLDER=" + box64CachePath,
 	}
 
 	positive := []struct {
@@ -53,10 +52,10 @@ func TestInstallSystemFormatsXta64(t *testing.T) {
 			if match == nil {
 				t.Fatalf("Match returned nil for %s", tc.name)
 			}
-			if match.Interpreter != xta64.LoaderPath {
-				t.Fatalf("Interpreter = %q, want %q", match.Interpreter, xta64.LoaderPath)
+			if match.Interpreter != xta64Loader {
+				t.Fatalf("Interpreter = %q, want %q", match.Interpreter, xta64Loader)
 			}
-			wantArgv := []string{xta64.LoaderPath, tc.binPath, "--flag"}
+			wantArgv := []string{xta64Loader, tc.binPath, "--flag"}
 			if !slices.Equal(match.Argv, wantArgv) {
 				t.Fatalf("Argv = %#v, want %#v", match.Argv, wantArgv)
 			}

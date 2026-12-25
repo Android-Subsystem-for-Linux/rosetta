@@ -10,7 +10,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/binfmt"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/ntsync"
-	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/shim"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/xta64"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/hostfonts"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -72,7 +72,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType 
 	if err := (ntsync.Device{}).Register(vfsObj); err != nil {
 		return nil, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
 	}
-	if err := (shim.Device{}).Register(vfsObj); err != nil {
+	if err := (xta64.Device{}).Register(vfsObj); err != nil {
 		return nil, fmt.Errorf("boot: 注册执行设备: %w", err)
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
