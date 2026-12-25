@@ -1,7 +1,6 @@
 package com.github.asl.process
 
 import android.content.Context
-import android.content.Intent
 import android.os.IBinder
 import android.os.Process
 import com.github.asl.binder.BinderRpc
@@ -23,11 +22,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Common lifecycle only. Role business and database details stay outside this class. */
+/** Common lifecycle only. Employee business logic and database details stay outside this class. */
 class EmployeeManager(
     private val context: Context,
     internal val store: EmployeeStore,
     private val scope: CoroutineScope,
+    private val handoff: EmployeeSlotHandoff = EmployeeSlotHandoff.forContext(context),
 ) {
     private class Connection(
         val launch: EmployeeLaunch,
@@ -60,9 +60,7 @@ class EmployeeManager(
 
     private val mutex = Mutex()
     private val connections = mutableMapOf<EmployeeId, Connection>()
-    private val components = (0 until EmployeeServiceGroup.Count).map {
-        EmployeeServiceGroup.of(it).name
-    }
+    private val components = EmployeeSlots.allComponents()
 
     @Volatile
     private var closed = false
@@ -80,12 +78,19 @@ class EmployeeManager(
         recovering: Boolean = false,
         expected: EmployeeRef? = null,
     ): EmployeeConnection {
+        check(!closed)
         val record = requireNotNull(store.get(launch.id))
         check(record.launch == launch && record.state != ProcessState.DEAD)
         val name = requireNotNull(record.component)
+        if (!recovering) {
+            val slotIndex = requireNotNull(EmployeeSlots.parseSlotIndex(name)) {
+                "Invalid employee slot component: $name"
+            }
+            handoff.write(slotIndex, record.id, record.launch.type, record.argumentsJson)
+        }
         val binding = ServiceBinding(
             context,
-            Intent().setClassName(context, name).putExtra(EXTRA_LAUNCH, launch),
+            EmployeeSlots.bindIntent(context, name, launch.id),
             Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES or
                 if (recovering) 0 else Context.BIND_AUTO_CREATE,
             launch.id,
@@ -152,7 +157,7 @@ class EmployeeManager(
         store.ready(id, connection.component)
     }
 
-    /** Calls the Employee's management interface, which every role shares. */
+    /** Calls the Employee's management interface, which every Employee service shares. */
     suspend fun <Result> callEmployee(
         id: EmployeeId,
         action: suspend (EmployeeControl) -> Result,
@@ -163,11 +168,11 @@ class EmployeeManager(
         return connection.binding.call { action(remote) }
     }
 
-    /** The role endpoint of a connected Employee, or null. */
-    suspend fun roleEndpoint(id: EmployeeId): IBinder? {
+    /** The business endpoint of a connected Employee, or null. */
+    suspend fun endpoint(id: EmployeeId): IBinder? {
         val connection = mutex.withLock { connections[id] } ?: return null
         if (!connection.ready.isCompleted || connection.ready.isCancelled) return null
-        return connection.ready.await().roleEndpoint
+        return connection.ready.await().endpoint
     }
 
     suspend fun stop(id: EmployeeId) {
@@ -201,8 +206,22 @@ class EmployeeManager(
         }
     }
 
+    /** Removes stale handoff files and leftover `.tmp` entries not owned by any live DB record. */
+    suspend fun pruneSlotHandoffs() {
+        val occupied = store.all()
+            .mapNotNull { it.component?.let(EmployeeSlots::parseSlotIndex) }
+            .toSet()
+        handoff.prune(occupied)
+    }
+
     private suspend fun departed(id: EmployeeId, component: String) {
-        if (closed || !store.dead(id, component)) return
+        if (closed) return
+        // Delete handoff before releasing UNIQUE(component) in boss.db to eliminate TOCTOU races
+        // with a concurrent spawn reusing the same slot.
+        EmployeeSlots.parseSlotIndex(component)?.let { slotIndex ->
+            handoff.delete(slotIndex, expectedId = id)
+        }
+        if (!store.dead(id, component)) return
         try {
             onDeath(id)
         } finally {
@@ -216,9 +235,5 @@ class EmployeeManager(
             connections.values.toList().also { connections.clear() }
         }
         owned.forEach { it.close() }
-    }
-
-    companion object {
-        const val EXTRA_LAUNCH = "asl.employee.launch"
     }
 }

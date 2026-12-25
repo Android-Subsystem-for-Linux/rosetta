@@ -2,7 +2,6 @@ package com.github.asl.devtools
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Handler
 import android.os.IBinder
@@ -11,7 +10,7 @@ import com.github.asl.binder.BinderRpc
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
-import com.github.asl.process.BossService
+import com.github.asl.process.BossClient
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -25,7 +24,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Shared, self-healing binding from [DevToolsProvider] to [BossService]'s [Boss]. */
+/** Shared, self-healing binding from [DevToolsProvider] to `BossService`'s [Boss]. */
 class BossConnector(
     private val scope: CoroutineScope,
     private val context: Context = ProcessContext.application,
@@ -133,7 +132,7 @@ class BossConnector(
             registered = true
             try {
                 if (!context.bindService(
-                        Intent(context, BossService::class.java),
+                        BossClient.serviceIntent(context),
                         this,
                         0,
                     )

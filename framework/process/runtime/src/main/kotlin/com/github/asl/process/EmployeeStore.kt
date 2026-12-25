@@ -9,10 +9,11 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class EmployeeStore internal constructor(
     private val database: BossDatabase,
-    private val factories: RoleFactoryRegistry,
+    private val factories: EmployeeFactoryRegistry,
 ) {
     data class Record(
         val launch: EmployeeLaunch,
+        val argumentsJson: String,
         val component: String?,
         val parent: EmployeeId?,
         val name: String?,
@@ -39,7 +40,7 @@ class EmployeeStore internal constructor(
         parent: EmployeeId?,
         name: String?,
     ): String {
-        val snapshot = factories.get(launch.role).encodeArguments(launch.arguments)
+        val snapshot = factories.get(launch.type).encodeArguments(launch.arguments)
         return database.transaction {
             if (parent != null) {
                 val owner = dao.get(parent)
@@ -64,7 +65,7 @@ class EmployeeStore internal constructor(
             }
             if (chosenIdx < 0) throw ComponentsExhausted()
             val component = components[chosenIdx]
-            dao.insert(EmployeeRow(launch.id, launch.role, snapshot, component, parent, name))
+            dao.insert(EmployeeRow(launch.id, launch.type, snapshot, component, parent, name))
             nextComponentCursor.set((chosenIdx + 1) % count)
             component
         }
@@ -116,11 +117,11 @@ class EmployeeStore internal constructor(
     }
 
     /**
-     * Removes persisted rows whose `RoleKey` is no longer registered (for example after an
+     * Removes persisted rows whose `EmployeeType` is no longer registered (for example after an
      * optional Split APK was uninstalled) before recovery decodes their arguments.
      */
-    suspend fun purgeUnknownRoles(): List<EmployeeRow> = database.transaction {
-        val unknown = dao.all().filter { factories.find(it.role) == null }
+    suspend fun purgeUnknownTypes(): List<EmployeeRow> = database.transaction {
+        val unknown = dao.all().filter { factories.find(it.type) == null }
         for (row in unknown) {
             dao.delete(row.id)
         }
@@ -128,18 +129,19 @@ class EmployeeStore internal constructor(
     }
 
     private fun record(row: EmployeeRow) = Record(
-        EmployeeLaunch(
+        launch = EmployeeLaunch(
             row.id,
-            row.role,
-            factories.get(row.role).decodeArguments(row.argumentsJson),
+            row.type,
+            factories.get(row.type).decodeArguments(row.argumentsJson),
         ),
-        row.component,
-        row.parent,
-        row.name,
-        row.state,
-        row.instanceToken,
-        row.pid,
-        row.uid,
-        row.exitCode,
+        argumentsJson = row.argumentsJson,
+        component = row.component,
+        parent = row.parent,
+        name = row.name,
+        state = row.state,
+        instanceToken = row.instanceToken,
+        pid = row.pid,
+        uid = row.uid,
+        exitCode = row.exitCode,
     )
 }

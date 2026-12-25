@@ -15,7 +15,7 @@ import com.github.asl.foundation.os.LibBinderNdk
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.process.EmployeeHost
 import com.github.asl.sys.sentry.gobind.proxy.SentryHostProxy
 import com.github.asl.sys.sentry.gobind.proxy.SpawnedExecutor
@@ -34,7 +34,7 @@ internal class SentryHostBinderAdapter(
     private val assetPool: ProxyAssetFds.Pool,
     private val host: EmployeeHost,
     private val children: SentryChildBindings,
-    private val executorRole: RoleKey,
+    private val executorType: EmployeeType,
     private val usbSessionProvider: () -> UsbHostSession?,
     private val onExit: (Int) -> Unit,
     onBossLost: () -> Unit,
@@ -69,7 +69,7 @@ internal class SentryHostBinderAdapter(
 
     override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
         val spawned = host.spawn(
-            EmployeeRequest(executorRole, ExecutorArguments(nativeThreads.toInt())),
+            EmployeeRequest(executorType, ExecutorArguments(nativeThreads.toInt())),
         )
         var retained = false
         try {
@@ -86,7 +86,7 @@ internal class SentryHostBinderAdapter(
     }
 
     override suspend fun ensureSingleton(roleKey: String) {
-        host.ensureSingleton(RoleKey(roleKey))
+        host.ensureSingleton(EmployeeType(roleKey))
     }
 
     override suspend fun openUSBDevice(deviceID: Long, requestPermission: Boolean): USBOpenResult {

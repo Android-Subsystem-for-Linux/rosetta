@@ -11,7 +11,7 @@ import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeLaunch
-import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.proto.hosted.ExecOverrides
 import com.github.asl.proto.hosted.ExecRequest
 import com.github.asl.proto.hosted.ExecutorPhase
@@ -65,7 +65,7 @@ internal object TestFixtures {
 
     fun executorLaunch(threads: Int = 2): EmployeeLaunch = EmployeeLaunch(
         EmployeeId(UUID.randomUUID().toString()),
-        RoleKey("executor"),
+        EmployeeType("executor"),
         ExecutorArguments(threads),
     )
 

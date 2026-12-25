@@ -1,7 +1,7 @@
 package com.github.asl.sys.engine
 
 import com.github.asl.container.ContainerDriver
-import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.EmployeeType
 import java.util.ServiceLoader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +31,7 @@ class EngineContainerHostTest {
                 ServiceLoader.load(ContainerDriver::class.java).toList().isEmpty(),
             )
             val host = EngineContainerHost(
-                sentryRole = RoleKey("sentry"),
+                sentryType = EmployeeType("sentry"),
                 daemonReady = CompletableDeferred(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )

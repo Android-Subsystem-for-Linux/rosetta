@@ -34,7 +34,7 @@ kt_android_module(
         "//framework/container/kotlin:control",
         "//framework/container/kotlin:driver",
         "//framework/foundation/kotlin",
-        "//framework/process/runtime",
+        "//framework/process/api",
         "@android_maven//:androidx_core_core",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
@@ -51,7 +51,7 @@ kt_jvm_library(
     deps = [
         ":sentry_gobind",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/process/runtime",
+        "//framework/process/api",
         "@android_maven//:junit_junit",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",

@@ -19,7 +19,7 @@ flowchart TB
             CD --> Diff["differ asl"]
             CD --> RT["task 运行时"]
         end
-        RT <-->|"engine.Host"| Role["EngineRole（Kotlin）"]
+        RT <-->|"engine.Host"| Role["EngineService（Kotlin）"]
     end
     Diff -->|"decorfs 宿主 API"| FS["镜像层目录 + decorfs/"]
     Role -->|"EmployeeHost.spawn · SentryControl"| S["Sentry Employee（容器子进程）"]
@@ -33,8 +33,8 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | `runtime/engine/`：Go 构建 `libasl.engine.so`（不依赖 gVisor 与 `libbinder_ndk`）；Kotlin 拆薄 `:api` 与 `EngineRole`（`Persistent`），零兄弟域依赖，`:boss` 不加载 Go。详见[模块与依赖](../../architecture/modules.md)与 [engine 约定](../../../runtime/engine/AGENTS.md) |
-| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `attachHost` 调 `engine.Start` 惰性加载 `libasl.engine.so`（见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
+| 模块位置 | `runtime/engine/`：Go 构建 `libasl.engine.so`（不依赖 gVisor 与 `libbinder_ndk`）；Kotlin 拆薄 `:api` 与 `EngineService`（`Persistent`），零兄弟域依赖，`:boss` 不加载 Go。详见[模块与依赖](../../architecture/modules.md)与 [engine 约定](../../../runtime/engine/AGENTS.md) |
+| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `onHostAttached` 调 `engine.Start` 惰性加载 `libasl.engine.so`（见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 含进程级全局状态，同一进程不可二次启动；logrus 写 logcat（标签 `dockerd`），进程显示名设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64`、`linux/amd64` 与 `linux/386`（x86/x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入基于 moby tag 的 `dockerversion` |
 
@@ -47,7 +47,7 @@ flowchart TB
 | `docker/` | data-root：containerd content store、bolt 元数据与 snapshot 层目录 |
 | `run/` | exec-root：`docker.sock`、pid 文件、embedded containerd socket、checkpoint/临时目录（`XDG_RUNTIME_DIR=run/`、`TMPDIR=run/tmp/`）、每次启动写入的 [`run/resolv.conf`](#内嵌-dns) 与 `run/ca-certificates.crt` |
 
-**引擎 CA 证书信任策略（`run/ca-certificates.crt`）**：`EngineRole` 首次启动 `dockerd` 时从 `AndroidCaCertStore` 写入单次快照（权限 `0600`），同时设置 `SSL_CERT_FILE` 与不存在的 `SSL_CERT_DIR`。这可防止 Go `crypto/x509` 回扫 `/system/etc/security/cacerts` 加载已停用的系统 CA，使 `docker pull`、BuildKit 与 `probeRegistry` 均与宿主 CA 一致；运行期增删宿主 CA 需重启引擎生效，BuildKit `RUN` 步骤容器不自动注入 `dev.asl.ca-certs=true`。
+**引擎 CA 证书信任策略（`run/ca-certificates.crt`）**：`EngineService` 首次启动 `dockerd` 时从 `AndroidCaCertStore` 写入单次快照（权限 `0600`），同时设置 `SSL_CERT_FILE` 与不存在的 `SSL_CERT_DIR`。这可防止 Go `crypto/x509` 回扫 `/system/etc/security/cacerts` 加载已停用的系统 CA，使 `docker pull`、BuildKit 与 `probeRegistry` 均与宿主 CA 一致；运行期增删宿主 CA 需重启引擎生效，BuildKit `RUN` 步骤容器不自动注入 `dev.asl.ca-certs=true`。
 
 固定启动参数为 `--feature embedded-containerd=true`、`--experimental`（开启 checkpoint 路由）、`--userland-proxy=false`（由进程内 bridge 驱动代理端口）与 `--init-path <dataDir>/assets/opt/init/tini`；`iptables`/`ip6tables`/`ip-masq` 保持上游缺省。因 Android App seccomp 禁止 `mount(2)`/`umount2(2)`，`libasl.engine.so` 排除 `btrfs`/`fuseoverlayfs`/`overlay2`/`zfs` graphdriver，层管理统一走 containerd snapshotter。
 
@@ -127,12 +127,12 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `dev.asl.codec=true` | 准备 `<dataDir>/run/codec` 并写入 `dev.asl.codec.socket`（`<dataDir>/run/codec/video`），供 Sentry 暴露 `/dev/video32` 与 `/dev/video33` | [硬件视频编解码](../media/codec.md) |
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |
-| `dev.asl.usb=true` | 校验合法布尔值（拒绝共享网络子容器，不创建宿主套接字目录），由 `SentryRole` 在进程内激活 `UsbHostSession` 并启用动态 `/dev/bus/usb`、sysfs/udev 与热插拔 uevent | [USB 直通](../devices/usb.md) |
+| `dev.asl.usb=true` | 校验合法布尔值（拒绝共享网络子容器，不创建宿主套接字目录），由 `SentryService` 在进程内激活 `UsbHostSession` 并启用动态 `/dev/bus/usb`、sysfs/udev 与热插拔 uevent | [USB 直通](../devices/usb.md) |
 | `dev.asl.tpm=true`（可选 `dev.asl.tpm.name`） | 准备 `<dataDir>/run/tpm/<hex16>` 并写入 `dev.asl.tpm.socket`，供 Sentry 派生 `tpm:<containerId>` 并暴露 `/dev/tpm0` + `/dev/tpmrm0` | [虚拟 TPM 2.0](../devices/tpm.md) |
 | `dev.asl.inference=true` | 准备 `<dataDir>/run/inference/<hex16>/{s,dbus.sock}` 与 `run/inference/models/<hex16>`，只读 bind `/mnt/asl/run/inference`、可写 bind `/mnt/inference/models`，注入 `dev.asl.inference.socket`；拒绝共享网络子容器 | [加速推理](../inference/overview.md) |
 | `dev.asl.fonts=true\|false` | 校验合法值（允许独立容器与共享网络子容器独立开启），由 Sentry 挂载 `/mnt/asl/opt/fonts` 并注入 `FONTCONFIG_FILE` | [系统与宿主字体只读共享](../kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |
 | `dev.asl.ca-certs=true\|false` | 校验合法值（缺省 `false`，允许独立容器与共享网络子容器独立开启），由 Sentry 投影只读 `/mnt/asl/run/ssl/ca-certificates.crt`、注入 `SSL_CERT_FILE` 并支持热更新 | [系统与用户 CA 根证书只读同步](../kernel/assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
-| `dev.asl.network.bind=<目标>` | 校验 `wifi`/`cellular`/`ethernet`/`vpn`/`bluetooth`/`usb`/`iface:<接口名>`（拒绝共享网络子容器）；`bridge` 模式由引擎写入 `bridgePolicy.ipBindings`，`host` 模式交由 `SentryRole` 绑定 | [容器网络](../kernel/network.md#多网络路由绑定devaslnetworkbind) |
+| `dev.asl.network.bind=<目标>` | 校验 `wifi`/`cellular`/`ethernet`/`vpn`/`bluetooth`/`usb`/`iface:<接口名>`（拒绝共享网络子容器）；`bridge` 模式由引擎写入 `bridgePolicy.ipBindings`，`host` 模式交由 `SentryService` 绑定 | [容器网络](../kernel/network.md#多网络路由绑定devaslnetworkbind) |
 
 ---
 

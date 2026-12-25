@@ -4,7 +4,7 @@ import android.content.Context
 
 /**
  * SPI implemented by optional vendor inference Split APKs (e.g. Qualcomm QNN, MediaTek NeuroPilot)
- * and discovered via `ApkServiceLoader` by `InferenceRole`.
+ * and discovered via `ApkServiceLoader` by `InferenceService`.
  */
 interface InferenceBackendProvider {
     /** Short stable backend identifier (e.g. `"qnn"`, `"neuropilot"`). */

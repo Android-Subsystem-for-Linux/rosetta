@@ -24,7 +24,7 @@ kt_android_module(
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
-    manifest = "src/main/AndroidManifest.xml",
+    manifest = None,
     exports = [
         "//contracts/parcel/graphics",
     ],
@@ -35,7 +35,7 @@ kt_android_module(
         "//framework/binder/runtime",
         "//framework/container/kotlin:driver",
         "//framework/foundation/kotlin",
-        "//framework/process/runtime",
+        "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
@@ -61,7 +61,7 @@ kt_jvm_library(
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [
-        ("graphics_role_config_test", "GraphicsRoleConfigTest"),
+        ("graphics_arguments_test", "GraphicsArgumentsTest"),
     ]
 ]
 

@@ -90,7 +90,7 @@ flowchart TB
 | `asl-zstd` | 经 `//bindings/zstd` 动态链接独立 `libzstd.so`，负责 `SHC3` 持久缓存的 Zstd L3 与静态 64 KiB 字典编解码 |
 | `asl-abi-shim` | `//contracts/abi/rust/shim` 单源 `/dev/xta64` 执行接口与 `ExecutionBridgeCache` ABI 契约 |
 | `log`、`android_logger`、`thiserror` | 执行线程冷路径初始化 Android 日志后端与结构化错误类型 |
-| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorRole` 导出单函数 `create_executor_binder`；`cxx` 桥接 NDK `BnExecutor` 与 Rust `EndpointState`；引导与映射消息来自 `contracts/proto/` |
+| `uniffi`、`cxx`、`prost` | `uniffi` 向 `ExecutorService` 导出单函数 `create_executor_binder`；`cxx` 桥接 NDK `BnExecutor` 与 Rust `EndpointState`；引导与映射消息来自 `contracts/proto/` |
 | `libc`、`rustix`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生系统 API 与零拷贝布局转换 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | A64 机器码汇编与 A64 / x86 / x64 三种 ISA 解码 |
 | `serde`、`postcard`、`xxhash-rust` | Artifact 序列化、内容校验与缓存身份；持久存储由 executor 直接读写 [`code_cache/shim` 文件](cache-and-coherence.md#持久缓存的文件) |

@@ -1,4 +1,4 @@
-"""Hermetic KSP2 bridge rule supporting multi-round processing, extra outputs, and persistent workers."""
+"""Hermetic KSP2 bridge rule supporting multi-round processing and persistent workers."""
 
 load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
@@ -11,12 +11,7 @@ def _ksp2_generate_impl(ctx):
     java_srcjar = ctx.actions.declare_file(ctx.attr.name + "_java.srcjar")
     res_jar = ctx.actions.declare_file(ctx.attr.name + "_res.jar")
 
-    extra_output_files = {}
     outputs = [kt_srcjar, java_srcjar, res_jar]
-    for opt_key, filename in ctx.attr.extra_outputs.items():
-        f = ctx.actions.declare_file(filename)
-        extra_output_files[opt_key] = f
-        outputs.append(f)
 
     cp_sets = []
     for dep in ctx.attr.deps:
@@ -46,8 +41,6 @@ def _ksp2_generate_impl(ctx):
 
     for k in sorted(ctx.attr.options.keys()):
         args.add("--option", "%s=%s" % (k, ctx.attr.options[k]))
-    for k in sorted(extra_output_files.keys()):
-        args.add("--option", "%s=%s" % (k, extra_output_files[k].path))
 
     args.add("--out-kt-srcjar", kt_srcjar.path)
     args.add("--out-java-srcjar", java_srcjar.path)
@@ -77,8 +70,6 @@ def _ksp2_generate_impl(ctx):
         "java_srcjar": depset([java_srcjar]),
         "res_jar": depset([res_jar]),
     }
-    for opt_key, f in extra_output_files.items():
-        output_groups[opt_key.replace(".", "_")] = depset([f])
 
     return [
         DefaultInfo(files = depset([kt_srcjar, java_srcjar])),
@@ -93,7 +84,6 @@ ksp2_generate = rule(
         "deps": attr.label_list(providers = [JavaInfo]),
         "plugins": attr.label_list(providers = [JavaInfo], mandatory = True, cfg = "exec"),
         "options": attr.string_dict(),
-        "extra_outputs": attr.string_dict(),
         "module_name": attr.string(),
         "jvm_target": attr.string(default = KOTLIN_JVM_TARGET),
         "language_version": attr.string(default = KOTLIN_LANGUAGE_VERSION),

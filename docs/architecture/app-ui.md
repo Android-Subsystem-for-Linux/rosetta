@@ -81,7 +81,7 @@ flowchart LR
 
 ### 全屏显示与前台客户端交互
 
-`DisplayScreen` 经 `DisplayController` 与 `runtime/graphics/{kotlin,rust}/client` 绑定目标容器的 `GraphicsRole`：
+`DisplayScreen` 经 `DisplayController` 与 `runtime/graphics/{kotlin,rust}/client` 绑定目标容器的 `GraphicsService`：
 
 - **全面屏适配**：显示表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；`DisplayEdgeTracker` 统一处理挖孔、系统手势区与旋转，详见[全面屏适配](../subsystems/graphics/desktop.md#全面屏挖孔系统手势与旋转)；系统导航栏安全区独立供原生 HUD 避让。
 - **触控、手势与输入法**：`libasl.graphics.client.so` 在 `ALooper` 线程处理多点直触、触控板、触控指针与 `1.0×–4.0×` 缩放平移。同时承载三指手势、`GameTextInput` 中文/Emoji 输入与双向剪贴板同步，经 `SOCK_SEQPACKET` 直发 `InputHub`。

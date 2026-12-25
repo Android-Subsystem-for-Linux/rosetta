@@ -40,6 +40,10 @@ import kotlinx.coroutines.withTimeout
 class BossService : LifecycleService() {
     @Inject lateinit var startupEngine: StartupEngine
 
+    @Inject lateinit var factories: EmployeeFactoryRegistry
+
+    @Inject lateinit var slotHandoff: EmployeeSlotHandoff
+
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val fgsController by lazy {
         BossFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
@@ -61,17 +65,17 @@ class BossService : LifecycleService() {
                 priorShutdown?.join()
                 val opened = startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
                 openedDatabase = opened
-                val roles = RoleFactoryRegistry.shared
                 employees = EmployeeManager(
                     this@BossService,
-                    opened.employeeStore(roles),
+                    opened.employeeStore(factories),
                     scope,
+                    slotHandoff,
                 )
                 val created = EmployeeTree(
                     employees,
                     opened,
                     scope,
-                    roles,
+                    factories,
                     fgsController,
                 )
                 created.recover()

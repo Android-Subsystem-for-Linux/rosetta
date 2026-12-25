@@ -8,15 +8,15 @@
 |---|---|
 | [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jni}}/`、`framework/container/{go,kotlin}/`、`framework/{binder,hilt,startup,process,gobind,grpcjsb,decorfs,netstack,dbus,media,ndk}/` |
 | [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,neuropilot,oboe,onnxruntime,pulseaudio,qnn,zstd}/`） |
-| [runtime/sentry/AGENTS.md](runtime/sentry/AGENTS.md) | 容器内核域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/sentry/go/`，`libasl.sentry.so`）与 Kotlin（`runtime/sentry/kotlin/`，`SentryRole`） |
-| [runtime/executor/AGENTS.md](runtime/executor/AGENTS.md) | DBT 执行端域：Rust 执行端（`runtime/executor/rust/`，Cargo crate `shim`，`libasl.executor.so`、DBT 持久缓存）与 Kotlin（`runtime/executor/kotlin/`，`ExecutorRole`） |
-| [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineRole`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
+| [runtime/sentry/AGENTS.md](runtime/sentry/AGENTS.md) | 容器内核域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/sentry/go/`，`libasl.sentry.so`）与 Kotlin（`runtime/sentry/kotlin/`，`SentryService`） |
+| [runtime/executor/AGENTS.md](runtime/executor/AGENTS.md) | DBT 执行端域：Rust 执行端（`runtime/executor/rust/`，Cargo crate `shim`，`libasl.executor.so`、DBT 持久缓存）与 Kotlin（`runtime/executor/kotlin/`，`ExecutorService`） |
+| [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineService`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |
 | [runtime/graphics/AGENTS.md](runtime/graphics/AGENTS.md) | 宿主图形服务（`runtime/graphics/{kotlin,rust}/server/`）、显示客户端层（`runtime/graphics/{kotlin,rust}/client/`）与客体图形栈（`guest/graphics/`） |
 | [runtime/audio/AGENTS.md](runtime/audio/AGENTS.md) | 宿主音频扩展、嵌入式 PulseAudio、Oboe 输出/采集（`runtime/audio/{kotlin,rust,assets}/`）与 Guest 音频配置（`guest/audio/`） |
-| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`runtime/bluetooth/{kotlin,rust}/`，`libasl.bluetooth.so`、`BluetoothRole`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
-| [runtime/camera/AGENTS.md](runtime/camera/AGENTS.md) | 宿主摄像头采集扩展（`runtime/camera/{kotlin,rust}/`，`CameraRole`、CameraX 1.7.0、`/dev/video0..N` 与 CPU/AHB 零拷贝） |
-| [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/{kotlin,rust}/`，`CodecRole`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
-| [runtime/inference/AGENTS.md](runtime/inference/AGENTS.md) | 宿主加速推理扩展（`runtime/inference/{kotlin/{api,core,neuropilot,qnn},rust}/`，`libasl.inference.so`、`InferenceRole`、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝、`split_inference`、`split_inference_qnn`、`split_inference_neuropilot` 与客体上下文指南 `guest/inference/`） |
+| [runtime/bluetooth/AGENTS.md](runtime/bluetooth/AGENTS.md) | 宿主蓝牙虚拟化扩展（`runtime/bluetooth/{kotlin,rust}/`，`libasl.bluetooth.so`、`BluetoothService`、`ScanArbiter`、Nordic BLE GATT、RFCOMM/L2CAP CoC 与 BLE Peripheral） |
+| [runtime/camera/AGENTS.md](runtime/camera/AGENTS.md) | 宿主摄像头采集扩展（`runtime/camera/{kotlin,rust}/`，`CameraService`、CameraX 1.7.0、`/dev/video0..N` 与 CPU/AHB 零拷贝） |
+| [runtime/codec/AGENTS.md](runtime/codec/AGENTS.md) | 宿主硬件视频编解码扩展（`runtime/codec/{kotlin,rust}/`，`CodecService`、Java `MediaCodec` 解码、Rust NDK `AMediaCodec` 编码与 `guest/codec/vaapi/`） |
+| [runtime/inference/AGENTS.md](runtime/inference/AGENTS.md) | 宿主加速推理扩展（`runtime/inference/{kotlin/{api,core,neuropilot,qnn},rust}/`，`libasl.inference.so`、`InferenceService`、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝、`split_inference`、`split_inference_qnn`、`split_inference_neuropilot` 与客体上下文指南 `guest/inference/`） |
 | [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/{kotlin,rust}/`）与 Sentry `/dev/tpm*` 桥接 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x86/x64 兼容层（`xta64` = X86/X64 to A64）与 Box64/Box32（`guest/xta64/`） |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/python/common/`）、宿主 CLI（`devtools/python/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/kotlin/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |

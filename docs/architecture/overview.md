@@ -50,7 +50,7 @@ flowchart TB
 
 - **11 模块按需分发**：除 `base` 外，提供 10 个可选 Split：`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`。含专有厂商运行库的 `split_inference_qnn` 与 `split_inference_neuropilot` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随动态分包下发而不并入单体 APK。
 - **缺装快速失败**：未安装对应 Split 时，请求其 `dev.asl.*` 能力或打开显示入口会抛出 `FeatureNotInstalledException`。未装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（已有宿主二进制仍可经 `devtools docker` 直连引擎），基础容器与仪表盘不受影响。
-- **进程命名与 SPI 扩展**：`engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），AMS 组件名与 Boss 身份保持不变。新角色实现 `Role` 与 `@AutoService(RoleFactory::class)` 即可接入，见[角色、进程树与管理链](../subsystems/process/architecture.md)。
+- **进程命名与 SPI 扩展**：`engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），AMS 组件名与 Boss 身份保持不变。新业务服务直接继承 `EmployeeService` 并以 `@AutoService(EmployeeFactory::class)` 注册即可接入，见[服务、进程树与管理链](../subsystems/process/architecture.md)。
 
 ---
 

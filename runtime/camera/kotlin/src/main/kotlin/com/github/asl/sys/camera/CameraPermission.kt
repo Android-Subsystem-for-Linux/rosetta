@@ -6,7 +6,7 @@ import android.content.pm.PackageManager
 import com.github.asl.foundation.os.RuntimePermission
 import com.google.auto.service.AutoService
 
-/** Declares runtime camera permission for [CameraRole] capture (`/dev/video0..N`). */
+/** Declares runtime camera permission for [CameraService] capture (`/dev/video0..N`). */
 @AutoService(RuntimePermission::class)
 class CameraPermission : RuntimePermission {
     override val id: String = ID

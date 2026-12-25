@@ -164,7 +164,7 @@ internal class DisplayConnection(
 
     /**
      * Synchronously detaches the remote surface inside `SurfaceHolder.Callback.surfaceDestroyed`
-     * so `GraphicsRole` releases its cross-process `ANativeWindow` before Android tears it down.
+     * so `GraphicsService` releases its cross-process `ANativeWindow` before Android tears it down.
      */
     fun detachSurfaceBlocking() {
         attachSurfaceJob?.cancel()

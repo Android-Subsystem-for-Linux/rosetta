@@ -10,16 +10,16 @@ import com.github.asl.parcel.hosted.SentryState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** [SentryControl] surface for [SentryRole], delegating lifecycle ownership back to it. */
-internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
-    override suspend fun initialize(): SentryState = role.bootSentry()
+/** [SentryControl] surface for [SentryService], delegating lifecycle ownership back to it. */
+internal class SentryEndpoint(private val service: SentryService) : SentryControl {
+    override suspend fun initialize(): SentryState = service.bootSentry()
 
-    override fun addListener(listener: SentryListener) = role.addExitListener(listener)
+    override fun addListener(listener: SentryListener) = service.addExitListener(listener)
 
-    override fun removeListener(listener: SentryListener) = role.removeExitListener(listener)
+    override fun removeListener(listener: SentryListener) = service.removeExitListener(listener)
 
     override suspend fun start(stdio: Array<ParcelFileDescriptor?>) = withStdio(stdio) {
-        role.requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+        service.requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
     }
 
     override suspend fun createSubcontainer(
@@ -29,8 +29,8 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
         pidTargetId: String,
         ipcTargetId: String,
     ) {
-        role.prepareSubcontainer(containerId, specJson)
-        role.requireNative().createSubcontainer(
+        service.prepareSubcontainer(containerId, specJson)
+        service.requireNative().createSubcontainer(
             containerId,
             specJson,
             rootfs,
@@ -44,7 +44,7 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
         stdio: Array<ParcelFileDescriptor?>,
         listener: SentryListener?,
     ) = withStdio(stdio) {
-        val runtime = role.requireNative()
+        val runtime = service.requireNative()
         runtime.startSubcontainer(
             containerId,
             fdOf(stdio, 0),
@@ -52,7 +52,7 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
             fdOf(stdio, 2),
         )
         if (listener != null) {
-            role.roleScope.launch {
+            service.serviceScope.launch {
                 val code = try {
                     runtime.waitSubcontainer(containerId)
                 } catch (cancel: CancellationException) {
@@ -66,52 +66,57 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
     }
 
     override suspend fun destroySubcontainer(containerId: String) {
-        role.requireNative().destroySubcontainer(containerId)
+        service.requireNative().destroySubcontainer(containerId)
     }
 
     override suspend fun pause() {
-        role.requireNative().pause()
+        service.requireNative().pause()
     }
 
     override suspend fun resume() {
-        role.requireNative().resume()
+        service.requireNative().resume()
     }
 
     override suspend fun checkpoint(imagePath: String, leaveRunning: Boolean) {
-        role.requireNative().checkpoint(imagePath, leaveRunning)
+        service.requireNative().checkpoint(imagePath, leaveRunning)
     }
 
     override suspend fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) =
         withStdio(stdio) {
-            role.requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+            service.requireNative().restore(
+                imagePath,
+                fdOf(stdio, 0),
+                fdOf(stdio, 1),
+                fdOf(stdio, 2),
+            )
         }
 
     override fun signal(containerId: String, signo: Int, all: Boolean) {
-        role.requireNative().signal(containerId, signo.toLong(), all)
+        service.requireNative().signal(containerId, signo.toLong(), all)
     }
 
     override fun signalForeground(containerId: String, signo: Int) {
-        role.requireNative().signalForeground(containerId, signo.toLong())
+        service.requireNative().signalForeground(containerId, signo.toLong())
     }
 
-    override fun state(): SentryState = role.currentState()
+    override fun state(): SentryState = service.currentState()
 
-    override fun executorUsage(): ByteArray = role.requireNative().executorUsage()
+    override fun executorUsage(): ByteArray = service.requireNative().executorUsage()
 
     override suspend fun processes(containerId: String): ByteArray =
-        role.requireNative().processes(containerId)
+        service.requireNative().processes(containerId)
 
     override suspend fun memoryUsage(full: Boolean): ByteArray =
-        role.requireNative().memoryUsage(full)
+        service.requireNative().memoryUsage(full)
 
     override suspend fun stats(containerId: String): ByteArray =
-        role.requireNative().stats(containerId)
+        service.requireNative().stats(containerId)
 
     override suspend fun readCgroupControl(
         controller: String,
         groupPath: String,
         name: String,
-    ): String = role.requireNative().readCgroupControl(controller, groupPath, name)
+    ): String = service.requireNative().readCgroupControl(controller, groupPath, name)
 
     override suspend fun writeCgroupControl(
         controller: String,
@@ -119,62 +124,62 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
         name: String,
         value: String,
     ) {
-        role.requireNative().writeCgroupControl(controller, groupPath, name, value)
+        service.requireNative().writeCgroupControl(controller, groupPath, name, value)
     }
 
     override suspend fun updatePidsLimit(limit: Long) {
-        role.requireNative().updatePidsLimit(limit)
+        service.requireNative().updatePidsLimit(limit)
     }
 
     override fun readFile(path: String, offset: Long, size: Long): SharedReadableChannel =
-        role.adoptStream(role.requireNative().readFile(path, offset, size))
+        service.adoptStream(service.requireNative().readFile(path, offset, size))
 
     override fun dumpStacks(): SharedReadableChannel =
-        role.adoptStream(role.requireNative().dumpStacks())
+        service.adoptStream(service.requireNative().dumpStacks())
 
     override fun profile(request: ByteArray): SharedReadableChannel =
-        role.adoptStream(role.requireNative().profile(request))
+        service.adoptStream(service.requireNative().profile(request))
 
     override fun metricMetadata(): SharedReadableChannel =
-        role.adoptStream(role.requireNative().metricMetadata())
+        service.adoptStream(service.requireNative().metricMetadata())
 
     override fun exportMetrics(prefix: String, filter: String): SharedReadableChannel =
-        role.adoptStream(role.requireNative().exportMetrics(prefix, filter))
+        service.adoptStream(service.requireNative().exportMetrics(prefix, filter))
 
     override fun createTrace(request: ByteArray) {
-        role.requireNative().createTrace(request)
+        service.requireNative().createTrace(request)
     }
 
     override fun deleteTrace(name: String) {
-        role.requireNative().deleteTrace(name)
+        service.requireNative().deleteTrace(name)
     }
 
-    override fun listTrace(): ByteArray = role.requireNative().listTrace()
+    override fun listTrace(): ByteArray = service.requireNative().listTrace()
 
     override fun traceMetadata(): SharedReadableChannel =
-        role.adoptStream(role.requireNative().traceMetadata())
+        service.adoptStream(service.requireNative().traceMetadata())
 
     override fun streamTrace(): SharedReadableChannel =
-        role.adoptStream(role.requireNative().streamTrace())
+        service.adoptStream(service.requireNative().streamTrace())
 
-    override fun cpuFeatures(): ByteArray = role.requireNative().cpuFeatures()
+    override fun cpuFeatures(): ByteArray = service.requireNative().cpuFeatures()
 
     override fun syscallCompatibility(os: String, arch: String): ByteArray =
-        role.requireNative().syscallCompatibility(os, arch)
+        service.requireNative().syscallCompatibility(os, arch)
 
     override fun setLogLevel(level: Int) {
-        role.requireNative().setLogLevel(level.toLong())
+        service.requireNative().setLogLevel(level.toLong())
     }
 
     override suspend fun statPath(containerId: String, path: String): ByteArray =
-        role.requireNative().statPath(containerId, path)
+        service.requireNative().statPath(containerId, path)
 
     override suspend fun archivePath(
         containerId: String,
         path: String,
         output: ParcelFileDescriptor,
     ): ByteArray = output.use { pfd ->
-        role.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
+        service.requireNative().archivePath(containerId, path, pfd.detachFd().toLong())
     }
 
     override suspend fun extractToDir(
@@ -183,7 +188,7 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
         options: ByteArray,
         input: ParcelFileDescriptor,
     ): ByteArray = input.use { pfd ->
-        role.requireNative().extractToDir(
+        service.requireNative().extractToDir(
             containerId,
             path,
             options,
@@ -192,10 +197,10 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
     }
 
     override suspend fun connect(network: String, address: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.adoptFd(role.requireNative().connect(network, address).toInt())
+        ParcelFileDescriptor.adoptFd(service.requireNative().connect(network, address).toInt())
 
     override suspend fun redirect(network: String, guestAddress: String, hostAddress: String) {
-        role.requireNative().redirect(network, guestAddress, hostAddress)
+        service.requireNative().redirect(network, guestAddress, hostAddress)
     }
 
     override suspend fun addNetworkInterface(
@@ -208,7 +213,7 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
         var tx = -1
         var transferred = false
         try {
-            val native = role.requireNative()
+            val native = service.requireNative()
             mem = ringMemFd.detachFd()
             tx = txEventFd.detachFd()
             val rx = rxEventFd.detachFd()
@@ -226,15 +231,15 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
     }
 
     override suspend fun removeNetworkInterface(name: String) {
-        role.requireNative().removeNetworkInterface(name)
+        service.requireNative().removeNetworkInterface(name)
     }
 
     override suspend fun addRoute(route: ByteArray) {
-        role.requireNative().addRoute(route)
+        service.requireNative().addRoute(route)
     }
 
     override suspend fun removeRoute(route: ByteArray) {
-        role.requireNative().removeRoute(route)
+        service.requireNative().removeRoute(route)
     }
 
     override suspend fun exec(
@@ -242,7 +247,7 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
         request: ByteArray,
         stdio: Array<ParcelFileDescriptor?>,
     ): ExecSessionControl = withStdio(stdio) {
-        val session = role.requireNative().exec(
+        val session = service.requireNative().exec(
             containerId,
             request,
             fdOf(stdio, 0),
@@ -259,7 +264,7 @@ internal class SentryEndpoint(private val role: SentryRole) : SentryControl {
             }
 
             override fun addListener(listener: ExecSessionListener) {
-                role.roleScope.launch {
+                service.serviceScope.launch {
                     val code = try {
                         session.waitExit()
                     } catch (cancel: CancellationException) {

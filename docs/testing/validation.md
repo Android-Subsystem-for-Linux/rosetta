@@ -67,13 +67,13 @@ flowchart TB
 | 领域 | 必须覆盖 |
 |---|---|
 | 显示与桌面 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直扫与 Tier 2 `NativeEglPresenter` 降级对照、三大原生桌面与显示客户端层（`runtime/graphics/{kotlin,rust}/client`）、2D/3D/Vulkan 渲染、空闲零 VSYNC 与 60 s 空闲退出自愈，见[图形架构](../subsystems/graphics/architecture.md)与[图形实测](../results/graphics-and-desktop.md)。 |
-| 硬件视频编解码 | `CodecRole` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝通路，见[硬件视频编解码](../subsystems/media/codec.md)。 |
-| 摄像头 | `CameraRole` 静态零开镜列举、`/dev/video0..N` 确定性 CPU/HW 选路与 `camera` FGS 租约（停流 0 ms 熄灯），见[摄像头](../subsystems/media/camera.md)。 |
-| 音频 | 按需单例 `AudioRole` 空闲零唤醒、`asl_output` AAudio MMAP Exclusive/Fast Track 与多流混音、`asl_input` 麦克风权限实时门禁与 `microphone` FGS 租约（停录 0 ms 熄灯、不干涉 `monitor`），见[音频](../subsystems/media/audio.md)与[音频实测](../results/audio.md)。 |
-| 虚拟蓝牙 | `BluetoothRole` 按需单例拉起/回收、多容器 `ScanArbiter` 限频、BLE GATT / RFCOMM / L2CAP CoC 与 `neverForLocation` 权限刷新，见[虚拟蓝牙](../subsystems/devices/bluetooth.md)。 |
-| USB 原始设备直通 | `SentryRole` 内置 `UsbHostSession`（进程内 `gobind`）、`O_RDONLY` 零弹窗列举、`O_RDWR` 单飞弹窗授权（`connectedDevice` FGS）、内核 `usbdevfs` 异步 URB 与热插拔 sysfs/udev/uevent，见[USB 原始设备直通](../subsystems/devices/usb.md)。 |
-| 虚拟 TPM 2.0 | `TpmRole` `/dev/tpm0` + `/dev/tpmrm0` RM 句柄自动回收、AndroidKeyStore 静态加密（匿名槽随 `docker rm` 销毁、具名槽保留）及热 checkpoint/restore（含 `--leave-running` 与跨容器多次恢复），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md)。 |
-| 宿主加速推理 | `InferenceRole` 与 `split_inference{,_qnn,_neuropilot}`（含未安装 `split_inference` 显式报错）、原版 `tritonclient[grpc]` KServe v2 推理、通用 `dev.asl.Shm1` 零拷贝 `/dev/shm` 与防 `SIGBUS`、双容器隔离、模型仓保留与 LMK 重建；入口 `//tests/device -- inference`，见[宿主加速推理](../subsystems/inference/overview.md)。 |
+| 硬件视频编解码 | `CodecService` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝通路，见[硬件视频编解码](../subsystems/media/codec.md)。 |
+| 摄像头 | `CameraService` 静态零开镜列举、`/dev/video0..N` 确定性 CPU/HW 选路与 `camera` FGS 租约（停流 0 ms 熄灯），见[摄像头](../subsystems/media/camera.md)。 |
+| 音频 | 按需单例 `AudioService` 空闲零唤醒、`asl_output` AAudio MMAP Exclusive/Fast Track 与多流混音、`asl_input` 麦克风权限实时门禁与 `microphone` FGS 租约（停录 0 ms 熄灯、不干涉 `monitor`），见[音频](../subsystems/media/audio.md)与[音频实测](../results/audio.md)。 |
+| 虚拟蓝牙 | `BluetoothService` 按需单例拉起/回收、多容器 `ScanArbiter` 限频、BLE GATT / RFCOMM / L2CAP CoC 与 `neverForLocation` 权限刷新，见[虚拟蓝牙](../subsystems/devices/bluetooth.md)。 |
+| USB 原始设备直通 | `SentryService` 内置 `UsbHostSession`（进程内 `gobind`）、`O_RDONLY` 零弹窗列举、`O_RDWR` 单飞弹窗授权（`connectedDevice` FGS）、内核 `usbdevfs` 异步 URB 与热插拔 sysfs/udev/uevent，见[USB 原始设备直通](../subsystems/devices/usb.md)。 |
+| 虚拟 TPM 2.0 | `TpmService` `/dev/tpm0` + `/dev/tpmrm0` RM 句柄自动回收、AndroidKeyStore 静态加密（匿名槽随 `docker rm` 销毁、具名槽保留）及热 checkpoint/restore（含 `--leave-running` 与跨容器多次恢复），见[虚拟 TPM 2.0](../subsystems/devices/tpm.md)。 |
+| 宿主加速推理 | `InferenceService` 与 `split_inference{,_qnn,_neuropilot}`（含未安装 `split_inference` 显式报错）、原版 `tritonclient[grpc]` KServe v2 推理、通用 `dev.asl.Shm1` 零拷贝 `/dev/shm` 与防 `SIGBUS`、双容器隔离、模型仓保留与 LMK 重建；入口 `//tests/device -- inference`，见[宿主加速推理](../subsystems/inference/overview.md)。 |
 
 ## 宿主文件系统验收
 

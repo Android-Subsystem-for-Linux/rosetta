@@ -16,27 +16,29 @@ flowchart TB
     AppDevTools --> DevTools["devtools/{kotlin,python}<br/>DevToolsProvider · Fat APE CLI"]
     AppGraphics["app/graphics · split_graphics<br/>DisplayDashboardActivity · HUD"] --> AppBase
     AppGraphics --> GfxClient["runtime/graphics/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient"]
-    AppGraphics --> Graphics["runtime/graphics/{kotlin,rust}/server<br/>GraphicsRole · KMS · Kumquat"]
+    AppGraphics --> Graphics["runtime/graphics/{kotlin,rust}/server<br/>GraphicsService · KMS · Kumquat"]
     App -. "base 聚合" .-> Sentry & Executor & Engine
     App -. "可选 Split 聚合" .-> AppGraphics & AppDevTools
-    App -. "媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}<br/>AudioRole · CodecRole · CameraRole"]
-    App -. "外设 Split" .-> DevExt["runtime/{bluetooth,tpm}<br/>BluetoothRole · TpmRole"]
-    App -. "推理 Split" .-> InfExt["runtime/inference<br/>InferenceRole · split_inference{,_qnn,_neuropilot}"]
-    Engine["runtime/engine/{go,kotlin}<br/>EngineRole · dockerd · containerd"] --> Container
+    App -. "媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}<br/>AudioService · CodecService · CameraService"]
+    App -. "外设 Split" .-> DevExt["runtime/{bluetooth,tpm}<br/>BluetoothService · TpmService"]
+    App -. "推理 Split" .-> InfExt["runtime/inference<br/>InferenceService · split_inference{,_qnn,_neuropilot}"]
+    Engine["runtime/engine/{go,kotlin}<br/>EngineService · dockerd · containerd"] --> Container
     DevTools & MediaExt & DevExt & Graphics & InfExt --> Container
     subgraph Sentry["runtime/sentry/{go,kotlin}"]
-        SK["sentry/kotlin · SentryRole"] -->|"gobind"| SG["sentry/go · gVisor + decorfs"]
+        SK["sentry/kotlin · SentryService"] -->|"gobind"| SG["sentry/go · gVisor + decorfs"]
     end
     subgraph Executor["runtime/executor/{kotlin,rust}"]
-        EK["executor/kotlin · ExecutorRole"] -->|"UniFFI + NDK Binder"| ES["executor/rust · shim DBT"]
+        EK["executor/kotlin · ExecutorService"] -->|"UniFFI + NDK Binder"| ES["executor/rust · shim DBT"]
     end
     SK --> Container
     SG -. "IExecutor NDK Binder" .-> ES
     Engine & SG --> FwGo["framework/{decorfs,netstack,foundation/go}"]
     SK & Engine --> FwGobind["framework/gobind/{go,kotlin}"]
-    SK & EK & Engine & MediaExt & DevExt & Graphics & InfExt --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Role SPI"]
-    Proc & FwGobind & Container --> FwJni["framework/foundation/{kotlin,rust/jni}"]
-    Proc & Container & EngineApi --> Binder["framework/binder<br/>@BinderService · BinderDiscovery"]
+    SK & EK & Engine & MediaExt & DevExt & Graphics & InfExt --> ProcApi["framework/process/api<br/>EmployeeService · EmployeeFactory SPI"]
+    AppBase --> Proc["framework/process/runtime<br/>BossService · Room · Hilt · 虚拟槽位分派"]
+    Proc --> ProcApi
+    ProcApi & Proc & FwGobind & Container --> FwJni["framework/foundation/{kotlin,rust/jni}"]
+    ProcApi & Container & EngineApi --> Binder["framework/binder<br/>@BinderService · BinderDiscovery"]
     Proc --> Startup
     MediaExt & Graphics --> FwMedia["framework/{media,ndk,dbus}"]
     DevExt & InfExt --> FwDbus["framework/dbus"]
@@ -47,7 +49,7 @@ flowchart TB
     Graphics --- GGraphics["guest/graphics"]
     InfExt --- GInf["guest/inference"]
     Contracts["contracts/{proto,aidl,parcel,dbus,abi}<br/>全仓单一契约源"] --> Container & Sentry & Executor & Engine & FwGo & FwMedia & MediaExt & DevExt & Graphics & InfExt & DevTools & Bindings
-    KSP["framework/process/{annotations,ksp}<br/>512 Service 槽与清单生成"] --> Proc
+    SlotGen["bazel/rules:process_manifest.bzl<br/>512 虚拟 Service 槽位清单与常量生成"] --> ProcApi & Proc
 ```
 
 ---
@@ -119,7 +121,7 @@ flowchart TB
 | `framework/binder/` | Kotlin | `@BinderService` 协程 Binder RPC（KSP2 生成、`BinderReplyRouter` `O(1)` 多路复用与双向取消）及无 Broker 服务发现 `BinderDiscovery`，见[Binder 协议](../subsystems/ipc/binder.md) |
 | `framework/hilt/` | Kotlin | 跨 Split APK 全组件 Hilt 2.61 桥接运行时，配合 `tools/hilt-bridge` 让动态分包原生使用 `@AndroidEntryPoint` 与 `@HiltViewModel` |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`@Task`/`@Trigger`），支持按进程隔离路由、单飞缓存与传递失效，见[App 与启动架构](app-ui.md) |
-| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架：KSP2 生成 512 槽位 Service 与清单，`runtime` 提供 `BossService`、进程树、动态 FGS、Room（`boss.db`）与 Role SPI，见[角色与进程树](../subsystems/process/architecture.md) |
+| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（拆分为 `api/` 轻量契约与 `runtime/` 编排两个子模块）：Bazel 规则生成 512 虚拟槽位清单与常量，`SplitComponentFactory` `EmployeeServiceOverride` + Hilt `ProcessHiltModule` 直驱业务 `EmployeeService` 子类，Room（`boss.db`）与动态 FGS，见[服务与进程树](../subsystems/process/architecture.md) |
 | `framework/gobind/` | Go、Kotlin | Go ↔ Kotlin 唯一共享双端运行时：`kotlin` 提供 `GoRuntime`、JNA 帧池与 `SystemCleaner` 回收；`go` 提供 C ABI 垫片、帧池与原生字节序编解码，见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `framework/grpcjsb/` | Kotlin、TypeScript | 通用 WebView 同源 gRPC 桥接框架，基于 `grpcjsb/frame.proto` 提供 `@asl/grpcjsb`、`GrpcJsbServer` 与三级自适应 WebView 传输 |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主存储与元数据引擎（256 桶锁、`AFS2`/`AFM2`、`l2s`、两级 Scrub），供 `engine` 与 `sentry` 共用，见 [decorfs](../subsystems/decorfs/overview.md) |
@@ -134,16 +136,16 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `runtime/sentry/` | Go、Kotlin | 容器内核域：gVisor 内核、薄 `decorfs`/`hostfonts` VFS、多 EROFS 懒挂载、`dev.asl.ca-certs` 同步、内置 USB 原始设备直通（`libasl.sentry.so`）与 `SentryRole`，见 [runtime/sentry/AGENTS.md](../../runtime/sentry/AGENTS.md) |
-| `runtime/executor/` | Kotlin、Rust | DBT 执行端域：Rust crate `shim`（A64 / x86 / x64 DBT、持久缓存与 `IExecutor` 服务端，`libasl.executor.so`）与 `ExecutorRole`，见[执行引擎概览](../subsystems/execution/overview.md) |
-| `runtime/engine/` | Go、Kotlin | 容器引擎域：进程内 `dockerd`/containerd/BuildKit 与扁平网桥（`libasl.engine.so`），Kotlin 拆出纯接口 `:api`（`EngineControl`）供 `app/base` 并行编译，见[容器引擎](../subsystems/engine/overview.md) |
-| `runtime/graphics/` | Kotlin、Rust + C++ | 图形域：`server/` 承载 `GraphicsRole`、虚拟 DRM/KMS、`evdev`、Kumquat GPU 与 Tier 1/2 呈现；`client/` 承载前台 `DisplayActivity`、`DisplayClient` 与输入引擎，见[图形架构](../subsystems/graphics/architecture.md) |
-| `runtime/audio/` | Kotlin、Rust、Assets | 音频域：组合 PulseAudio 与 Oboe 产 `libasl.audio.so`，注册按需单例 `AudioRole` 与 `microphone` FGS，见[音频系统](../subsystems/media/audio.md) |
-| `runtime/codec/` | Kotlin、Rust | 硬件视频编解码域：`libasl.codec.so` + Java `VideoDecoderHost` + Rust NDK `AMediaCodec` 编码器，注册按需单例 `CodecRole`，见[硬件编解码](../subsystems/media/codec.md) |
-| `runtime/camera/` | Kotlin、Rust | 摄像头域：`libasl.camera.so` + CameraX 1.7.0，提供 `/dev/video0..N` CPU/AHB 零拷贝多路扇出，注册按需单例 `CameraRole` 与 `camera` FGS，见[摄像头](../subsystems/media/camera.md) |
-| `runtime/bluetooth/` | Kotlin、Rust | 虚拟蓝牙域：基于公开 Android SDK 与 BlueZ 5.88 LGPL 产 `libasl.bluetooth.so`，注册按需单例 `BluetoothRole`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| `runtime/tpm/` | Kotlin、Rust | 虚拟 TPM 2.0 域：基于 `libtpms` 与 AndroidKeyStore 产 `libasl.tpm.so`，注册具名子角色 `TpmRole` 与 `TpmDriver`，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
-| `runtime/inference/` | Kotlin、Rust | 宿主加速推理域：`kotlin/api` 厂商 SPI、`kotlin/core` `InferenceRole`、`kotlin/{qnn,neuropilot}` 独立厂商分包与 Rust KServe v2 gRPC/`Shm1`，见[宿主加速推理](../subsystems/inference/overview.md) |
+| `runtime/sentry/` | Go、Kotlin | 容器内核域：gVisor 内核、薄 `decorfs`/`hostfonts` VFS、多 EROFS 懒挂载、`dev.asl.ca-certs` 同步、内置 USB 原始设备直通（`libasl.sentry.so`）与 `SentryService`，见 [runtime/sentry/AGENTS.md](../../runtime/sentry/AGENTS.md) |
+| `runtime/executor/` | Kotlin、Rust | DBT 执行端域：Rust crate `shim`（A64 / x86 / x64 DBT、持久缓存与 `IExecutor` 服务端，`libasl.executor.so`）与 `ExecutorService`，见[执行引擎概览](../subsystems/execution/overview.md) |
+| `runtime/engine/` | Go、Kotlin | 容器引擎域：进程内 `dockerd`/containerd/BuildKit 与扁平网桥（`libasl.engine.so`），Kotlin 拆出纯接口 `:api`（`EngineControl`）供 `app/base` 并行编译，`EngineService` 常驻运行，见[容器引擎](../subsystems/engine/overview.md) |
+| `runtime/graphics/` | Kotlin、Rust + C++ | 图形域：`server/` 承载 `GraphicsService`、虚拟 DRM/KMS、`evdev`、Kumquat GPU 与 Tier 1/2 呈现；`client/` 承载前台 `DisplayActivity`、`DisplayClient` 与输入引擎，见[图形架构](../subsystems/graphics/architecture.md) |
+| `runtime/audio/` | Kotlin、Rust、Assets | 音频域：组合 PulseAudio 与 Oboe 产 `libasl.audio.so`，注册按需单例 `AudioService` 与 `microphone` FGS，见[音频系统](../subsystems/media/audio.md) |
+| `runtime/codec/` | Kotlin、Rust | 硬件视频编解码域：`libasl.codec.so` + Java `VideoDecoderHost` + Rust NDK `AMediaCodec` 编码器，注册按需单例 `CodecService`，见[硬件编解码](../subsystems/media/codec.md) |
+| `runtime/camera/` | Kotlin、Rust | 摄像头域：`libasl.camera.so` + CameraX 1.7.0，提供 `/dev/video0..N` CPU/AHB 零拷贝多路扇出，注册按需单例 `CameraService` 与 `camera` FGS，见[摄像头](../subsystems/media/camera.md) |
+| `runtime/bluetooth/` | Kotlin、Rust | 虚拟蓝牙域：基于公开 Android SDK 与 BlueZ 5.88 LGPL 产 `libasl.bluetooth.so`，注册按需单例 `BluetoothService`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| `runtime/tpm/` | Kotlin、Rust | 虚拟 TPM 2.0 域：基于 `libtpms` 与 AndroidKeyStore 产 `libasl.tpm.so`，注册具名子服务 `TpmService` 与 `TpmDriver`，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `runtime/inference/` | Kotlin、Rust | 宿主加速推理域：`kotlin/api` 厂商 SPI、`kotlin/core` `InferenceService`、`kotlin/{qnn,neuropilot}` 独立厂商分包与 Rust KServe v2 gRPC/`Shm1`，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），打入 `core.erofs` 与 `features/*.erofs`，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `bazel/` | Starlark、Python | 项目无关命名的通用构建规则、工具链、第三方 overlay、补丁与静态门禁，见[构建指南](../development/building.md) |
 | `tools/` | Go、Kotlin、Rust、Python、JS | 19 个离线构建期工具，含 `gobind`、`erofs-packer`、`ffi-lint`、`hilt-bridge`、`ksp2-bridge`、`gradle-bridge`、`uniffi-bindgen`、`xta64-bindings` 等 |
@@ -164,10 +166,10 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 
 | 层级 | 模块范围 | 职责定位 |
 |---|---|---|
-| **通用框架与契约层** | `framework/{foundation/kotlin,container/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*` | 提供 Android 基础原语、容器业务 SPI、协程 Binder RPC、跨 Split Hilt 桥接、Boss/Employee 引擎与并发启动 DAG |
-| **角色扩展点** | `Role` / `RoleFactory` / `RoleLaunchPolicy` | 标注 `@AutoService` 并由 `ApkServiceLoader` 发现，经进程级懒初始化单例 `RoleFactoryRegistry.shared` 路由 |
-| **子系统角色层** | `runtime/*/kotlin`（10 域）与 `runtime/graphics/kotlin/client` | 承载 10 类角色实现与各自 `@BinderService` 接口；10 个运行时域彼此零依赖，统一消费 `framework/container/kotlin` |
-| **持久化记录层** | `framework/process/runtime`（`EmployeeStore` / `BossDatabase`） | 仅由 Boss 维护公共出生快照与 Employee 父子关系；框架不强制 Role 依赖 `BossDatabase` |
+| **通用框架与契约层** | `framework/{foundation/kotlin,container/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*` | 提供 Android 基础原语、容器业务 SPI、协程 Binder RPC、跨 Split Hilt 桥接、Boss/Employee 引擎（`process/api` 与 `process/runtime`）与并发启动 DAG |
+| **服务扩展点** | `EmployeeService` / `ManagedSessionService` / `EmployeeFactory` / `EmployeeLaunchPolicy` | 业务服务直接继承零参 `EmployeeService`，以 `@AutoService(EmployeeFactory::class)` 注册并由 `ApkServiceLoader` 发现，经 Hilt `ProcessHiltModule` 注入 `EmployeeFactoryRegistry` 与 `EmployeeBirth` |
+| **子系统服务层** | `runtime/*/kotlin`（10 域）与 `runtime/graphics/kotlin/client` | 仅依赖 `framework/process/api` 与 `framework/container/kotlin`，承载 10 类业务服务实现；10 个运行时域彼此零依赖 |
+| **持久化记录层** | `framework/process/runtime`（`EmployeeStore` / `BossDatabase` / `EmployeeSlotHandoff`） | 仅由 `:boss` 维护公共出生快照、父子关系与槽位交接文件；业务服务零 Room/Boss 依赖 |
 
 ---
 
@@ -195,14 +197,13 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 
 ---
 
-## KSP 的职责
+## 虚拟槽位清单生成
 
 ```mermaid
 flowchart TB
-    Annotation["@EmployeeProcess(count=512, name=employee)"] --> Processor["KSP2 Service 生成器"]
-    Processor --> Classes["EmployeeServiceGroup<br/>Process0…511"]
-    Processor --> Index["Count / of(index)<br/>零反射组件索引"]
-    Processor --> Manifest["非导出 Service 清单<br/>:employee0…511"]
+    Rule["bazel/rules:process_manifest.bzl<br/>process_slot_manifest(count=512)"] --> Manifest["AndroidManifest.xml<br/>512 个非导出虚拟 Service 槽位<br/>EmployeeSlot0..511 -> :employee0..511"]
+    Rule --> Consts["EmployeeSlotManifest<br/>COUNT / CLASS_PREFIX / PROCESS_PREFIX"]
+    Manifest --> SCF["SplitComponentFactory<br/>EmployeeServiceOverride.instantiate"]
 ```
 
-注解只有 `count` 和 `name`，经 `//tools/ksp2-bridge` 在 Bazel 沙箱内确定性生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目。统一组件池上限 512，所有角色共用，不预启动进程。角色发现与构建边界见[角色、进程树与管理链](../subsystems/process/architecture.md)。
+Bazel 规则 `//bazel/rules:process_manifest.bzl` 在构建期确定性生成 512 个非导出虚拟 `<service>` 清单声明与零反射常量对象 `EmployeeSlotManifest`（不再为 512 个槽位生成 512 个空壳 Service 类或维护专用 KSP 处理器）。统一组件池上限 512，所有服务类型共用，不预启动进程，运行期由 `SplitComponentFactory` + `EmployeeServiceOverride` 拦截并直接实例化对应 `EmployeeService` 子类，详见[服务、进程树与管理链](../subsystems/process/architecture.md)。

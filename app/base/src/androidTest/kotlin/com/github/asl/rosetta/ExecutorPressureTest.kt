@@ -10,10 +10,10 @@ import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.process.BossDatabase
+import com.github.asl.process.EmployeeFactoryRegistry
 import com.github.asl.process.EmployeeManager
-import com.github.asl.process.EmployeeServiceGroup
+import com.github.asl.process.EmployeeSlots
 import com.github.asl.process.EmployeeTree
-import com.github.asl.process.RoleFactoryRegistry
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import java.io.File
@@ -266,12 +266,12 @@ class ExecutorPressureTest {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         val platformCache: File = app.codeCacheDir
         private val directory = TestFixtures.tempDir(app.cacheDir, "executor-pressure")
-        private val roles = RoleFactoryRegistry.discover()
+        private val factories = EmployeeFactoryRegistry.discover()
         private val context = TestFixtures.DatabaseContext(app, directory, isolateAppDirs = true)
         val database = BossDatabase.open(context)
-        private val store = database.employeeStore(roles)
+        private val store = database.employeeStore(factories)
         private val employees = EmployeeManager(context, store, scope)
-        val tree = EmployeeTree(employees, database, scope, roles)
+        val tree = EmployeeTree(employees, database, scope, factories)
         private val containers = mutableListOf<GuestContainer>()
         private val reservations = mutableListOf<Pair<EmployeeId, String>>()
 
@@ -370,15 +370,15 @@ class ExecutorPressureTest {
         suspend fun fillReservations(owner: EmployeeId) {
             val occupied = database.employees().all().mapNotNull { it.component }.toSet()
             database.transaction {
-                for (index in 0 until EmployeeServiceGroup.Count) {
-                    val component = EmployeeServiceGroup.of(index).name
+                for (index in 0 until EmployeeSlots.COUNT) {
+                    val component = EmployeeSlots.componentName(index)
                     if (component in occupied) continue
                     val launch = TestFixtures.executorLaunch(NATIVE_THREADS)
                     store.reserve(launch, listOf(component), owner, null)
                     reservations.add(launch.id to component)
                 }
             }
-            assertEquals(EmployeeServiceGroup.Count, database.employees().all().size)
+            assertEquals(EmployeeSlots.COUNT, database.employees().all().size)
         }
 
         suspend fun releaseReservations(count: Int) {

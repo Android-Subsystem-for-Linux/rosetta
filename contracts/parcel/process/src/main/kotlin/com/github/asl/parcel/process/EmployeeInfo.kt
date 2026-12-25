@@ -7,7 +7,7 @@ import kotlinx.parcelize.Parcelize
 @Parcelize
 data class EmployeeInfo(
     val id: EmployeeId,
-    val role: RoleKey,
+    val type: EmployeeType,
     val name: String?,
     val parent: EmployeeId?,
     val component: String?,

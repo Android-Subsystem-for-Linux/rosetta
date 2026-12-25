@@ -261,7 +261,7 @@ internal class GattClientManager(
                     BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
                 )
                     .fail { _, status ->
-                        Log.w(BluetoothRole.TAG, "BLE WriteCommand failed status=$status")
+                        Log.w(BluetoothService.TAG, "BLE WriteCommand failed status=$status")
                     }
                     .invalid { release() }
                     .then { _ -> release() }
@@ -387,7 +387,7 @@ internal class GattClientManager(
 
         internal fun mapExceptionToAttStatus(error: Throwable): Int = when (error) {
             is SecurityException -> {
-                Log.w(BluetoothRole.TAG, "Protected GATT operation blocked by Android", error)
+                Log.w(BluetoothService.TAG, "Protected GATT operation blocked by Android", error)
                 ATT_ERR_AUTHORIZATION
             }
 
@@ -402,7 +402,7 @@ internal class GattClientManager(
             -> ATT_ERR_UNLIKELY
 
             else -> {
-                Log.w(BluetoothRole.TAG, "GATT operation failed", error)
+                Log.w(BluetoothService.TAG, "GATT operation failed", error)
                 ATT_ERR_UNLIKELY
             }
         }

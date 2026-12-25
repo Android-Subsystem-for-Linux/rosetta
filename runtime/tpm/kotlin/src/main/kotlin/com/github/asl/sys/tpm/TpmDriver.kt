@@ -11,7 +11,7 @@ import com.google.auto.service.AutoService
 import java.io.File
 
 /**
- * Container driver for virtual TPM 2.0: launches a per-container [TpmRole] Employee and purges
+ * Container driver for virtual TPM 2.0: launches a per-container [TpmService] Employee and purges
  * anonymous per-container encrypted TPM state, runtime socket directory, and its AndroidKeyStore
  * wrapping key when Docker removes the container (`docker rm`). Named TPM instances
  * (`dev.asl.tpm.name`) are left intact for reuse across container recreations.
@@ -38,7 +38,7 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
         }
         return DriverPlan.PerContainer(
             EmployeeRequest(
-                role = TpmRole.KEY,
+                type = TpmService.TYPE,
                 arguments = TpmArguments(containerId, annotations[NAME_ANNOTATION]),
                 name = "tpm:$containerId",
             ),

@@ -286,7 +286,10 @@ _APK_VARIANTS = [
             s["name"],
         ),
         base_apk = ":app_base.apk",
-        base_deps = ["//app/base:app_base_lib"],
+        base_deps = [
+            "//app/base:app_base_lib",
+            "//app/base:app_base_pack_lib",
+        ],
         build_mode = mode,
         compressed_asset_files = s["compressed_asset_files"],
         dex_zip = (":rosetta_release_split_%s_dex" % s["name"]) if mode == "release" else None,
@@ -439,7 +442,8 @@ pack_apk(
 _BASE_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.container.HostFontImage",
     "META-INF/services/com.github.asl.foundation.os.RuntimePermission",
-    "META-INF/services/com.github.asl.process.RoleFactory",
+    "META-INF/services/com.github.asl.foundation.split.ServiceOverride",
+    "META-INF/services/com.github.asl.process.EmployeeFactory",
     "assets/dashboard/shell_bridge.js",
     "assets/fonts.erofs",
     "assets/grpcjsb/bootstrap.js",

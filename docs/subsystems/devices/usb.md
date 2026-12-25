@@ -10,7 +10,7 @@
 
 USB 直通遵循“同进程 `gobind` 单跳控制面 + 直调内核 `usbdevfs` FD 零中转数据面”设计，全链路只维护唯一一份设备注册表：
 
-- **Sentry Kotlin `UsbHostSession`（进程内控制面）**：仅在独立根容器声明 `dev.asl.usb=true` 时由 `SentryRole` 懒创建（归属 `base.apk`，零第三方 `.so`）。通过 `UsbDeviceMonitor` 先注册 `ACTION_USB_DEVICE_{ATTACHED,DETACHED}` 广播再读 `UsbManager.getDeviceList()` 采集初始快照，借有序 `Channel` 零丢失推送至 Go 侧；通过 `UsbPermissionCoordinator` 执行按 `deviceId` 单飞去重、串行排队、拔出即时唤醒、拒绝抑制与超时退避的 `UsbManager.requestPermission` 授权（广播 Action 绑定进程 PID 与实例序号，避免同 UID 下多 `sentry` 进程交叉误收）；打开设备时用 `ParcelFileDescriptor.fromFd(conn.fileDescriptor)`（底层 `F_DUPFD_CLOEXEC`）复制内核 `usbdevfs` open file description 后立即关闭 `UsbDeviceConnection`，并按进程内精确打开 FD 计数向 `BossService` 租借/归还 `connectedDevice` FGS。
+- **Sentry Kotlin `UsbHostSession`（进程内控制面）**：仅在独立根容器声明 `dev.asl.usb=true` 时由 `SentryService` 懒创建（归属 `base.apk`，零第三方 `.so`）。通过 `UsbDeviceMonitor` 先注册 `ACTION_USB_DEVICE_{ATTACHED,DETACHED}` 广播再读 `UsbManager.getDeviceList()` 采集初始快照，借有序 `Channel` 零丢失推送至 Go 侧；通过 `UsbPermissionCoordinator` 执行按 `deviceId` 单飞去重、串行排队、拔出即时唤醒、拒绝抑制与超时退避的 `UsbManager.requestPermission` 授权（广播 Action 绑定进程 PID 与实例序号，避免同 UID 下多 `sentry` 进程交叉误收）；打开设备时用 `ParcelFileDescriptor.fromFd(conn.fileDescriptor)`（底层 `F_DUPFD_CLOEXEC`）复制内核 `usbdevfs` open file description 后立即关闭 `UsbDeviceConnection`，并按进程内精确打开 FD 计数向 `BossService` 租借/归还 `connectedDevice` FGS。
 - **`gobind` 原生线性边界**：`runtime/sentry/go/pkg/hosted/proxy/usb_host.go` 单源定义 `//gobind:record`（`USBDeviceSnapshot`/`USBConfig`/`USBInterface`/`USBEndpoint`/`USBOpenResult`）与 `USBHost` 接口（`OpenUSBDevice` 双向可取消 `suspend` 回调、`ReleaseUSBLease` 同步回调）。初始设备列表随 `Boot` 传入，热插拔事件经 `Sentry.USBDeviceAttached`/`USBDeviceDetached` 异步推送，零 Protobuf / D-Bus / Rust 中转开销。
 - **Sentry Go `extensions/usb`（唯一注册表与零中转数据面）**：`Hub` 统一承担 `(busNum, devNum, portNum)` 确定性槽位分配、USB 2.0/3.0 二进制描述符合成与硬件 `rawDescriptors` 解析、`USBDEVFS_GET_SPEED` 探测，以及动态 devtmpfs / sysfs / `/run/udev` / uevent 维护；接收内核 `usbdevfs` FD 后在进程内直调 `USBDEVFS_*` ioctl，并通过 `fdnotifier` epoll 与进程外 `mmap` 的 off-heap URB 缓冲池承载异步 `SUBMITURB` / `DISCARDURB` / `REAPURB` 与可中断同步 `CONTROL`/`BULK`。
 
@@ -24,7 +24,7 @@ flowchart LR
             Hub["extensions/usb.Hub<br/>唯一设备表 · 槽位分配 · 描述符合成/解析<br/>动态 devtmpfs / sysfs / udev / uevent"]
             Data["usbdevFD<br/>直调内核 USBDEVFS_* ioctl · fdnotifier epoll<br/>off-heap mmap URB 池（64 MiB/FD）"]
         end
-        subgraph Kt["SentryRole（Kotlin · 仅 dev.asl.usb=true 懒启）"]
+        subgraph Kt["SentryService（Kotlin · 仅 dev.asl.usb=true 懒启）"]
             Session["UsbHostSession<br/>UsbDeviceMonitor · UsbPermissionCoordinator<br/>ParcelFileDescriptor.fromFd · connectedDevice FGS"]
         end
     end
@@ -70,8 +70,8 @@ docker --context asl run -it --rm \
 ## 权限、FGS 与生命周期
 
 - **无常驻危险权限**：USB 直通不新增运行时 `Manifest.permission`，仅在 `runtime/sentry/kotlin/src/main/AndroidManifest.xml` 声明 `<uses-feature android:name="android.hardware.usb.host" android:required="false" />` 与 `FOREGROUND_SERVICE_CONNECTED_DEVICE`（自动随 `base` 合并），并在 `runtime/sentry/kotlin/BUILD.bazel` 通过 `service_fgs_types` 向 `BossService` 贡献 `connectedDevice`。
-- **精确 level-triggered `connectedDevice` 前台服务租约**：`UsbHostSession` 按进程内实际打开的 `usbdevfs` FD 原子计数（`activeOpenFds`）驱动 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)`（`0 -> >0` 租借、`>0 -> 0` 归还），多个容器并发由 `BossFgsController` 原子合并位掩码，Boss 重启认养（`attachHost`）时框架自动重放活跃租约且不重建 `UsbHostSession`。
-- **两阶段优雅关闭**：`SentryRole.close()` 在 `runtime?.stop()` 之前先调用 `usbSession.beginShutdown()` 立即停止广播监听并解除在途 60 s 授权弹窗等待，避免关停卡死；`finally`（以及 `waitDone()` 与 `bootSentry().onFailure`）调用 `usbSession.close()` 归还 FGS 租约并取消内部协程作用域。
+- **精确 level-triggered `connectedDevice` 前台服务租约**：`UsbHostSession` 按进程内实际打开的 `usbdevfs` FD 原子计数（`activeOpenFds`）驱动 `EmployeeService.acquireForegroundService(FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)`（`0 -> >0` 租借、`>0 -> 0` 归还），多个容器并发由 `BossFgsController` 原子合并位掩码，Boss 重启认养（`onHostAttached`）时框架自动重放活跃租约且不重建 `UsbHostSession`。
+- **两阶段优雅关闭**：`SentryService.onClose()` 在 `runtime?.stop()` 之前先调用 `usbSession.beginShutdown()` 立即停止广播监听并解除在途 60 s 授权弹窗等待，避免关停卡死；`finally`（以及 `waitDone()` 与 `bootSentry().onFailure`）调用 `usbSession.close()` 归还 FGS 租约并取消内部协程作用域。
 
 ## 模块与契约索引
 

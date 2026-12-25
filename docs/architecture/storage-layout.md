@@ -9,26 +9,28 @@
 ├── databases/boss.db                # Boss（Kotlin / Room）：Employee 进程树与启动快照
 ├── code_cache/
 │   ├── shim/<group>/                # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与追加 Zstd 翻译缓存
-│   └── inference/                   # InferenceRole：staging/<hex16>/ 外部权重暂存与 ep_context/ 编译缓存
+│   └── inference/                   # InferenceService：staging/<hex16>/ 外部权重暂存与 ep_context/ 编译缓存
 ├── cache/
-│   ├── asset-fd/                    # SentryRole（ProxyAssetFds）：AppFuse 不可用时的 EROFS 副本缓存
+│   ├── asset-fd/                    # SentryService（ProxyAssetFds）：AppFuse 不可用时的 EROFS 副本缓存
 │   └── erofs-entry-fd/              # ErofsArchive：AppFuse 不可用时的 EROFS 单条目副本缓存
 ├── decorfs/                         # Sentry / Engine（framework/decorfs）：state 页与 buckets/000..255/
-├── engine/                          # EngineRole（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
-│   └── run/ca-certificates.crt      # EngineRole 启动期 CA 束快照（0600，供 dockerd 拉取镜像验签）
-├── run/                             # ASL 跨角色运行时 IPC 与临时只读注入端点（不入备份）
+├── engine/                          # EngineService（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
+│   └── run/ca-certificates.crt      # EngineService 启动期 CA 束快照（0600，供 dockerd 拉取镜像验签）
+├── run/                             # ASL 跨服务运行时 IPC 与临时只读注入端点（不入备份）
 │   ├── arcane-secrets/              # App 启动期临时只读目录（0700），健康检查就绪后立即清除
-│   ├── audio/pulse/native           # AudioRole：按需共享单例 PulseAudio Unix socket（保留父目录 inode）
-│   ├── bluetooth/bt.sock            # BluetoothRole：按需共享单例 P2P D-Bus（dev.asl.Bluetooth1）端点
-│   ├── codec/video                  # CodecRole：按需共享单例 P2P D-Bus（dev.asl.Codec1）端点
-│   ├── camera/camera                # CameraRole：按需共享单例 P2P D-Bus（dev.asl.Camera1）端点
-│   ├── graphics/<hex16>/            # GraphicsRole：按容器派生的 gpu / kms / input 与 s/{agent,host.env}
-│   ├── inference/                   # InferenceRole：按容器隔离的 <hex16>/{dbus.sock,s/grpc.sock} 与 models/<hex16>/
-│   └── tpm/<hex16>/tpm              # TpmRole：按容器派生的 P2P D-Bus（dev.asl.Tpm1）端点
-├── tpm/                             # TpmRole（不入备份）：AndroidKeyStore AES-256-GCM 加密的 libtpms 持久状态
+│   ├── audio/pulse/native           # AudioService：按需共享单例 PulseAudio Unix socket（保留父目录 inode）
+│   ├── bluetooth/bt.sock            # BluetoothService：按需共享单例 P2P D-Bus（dev.asl.Bluetooth1）端点
+│   ├── codec/video                  # CodecService：按需共享单例 P2P D-Bus（dev.asl.Codec1）端点
+│   ├── camera/camera                # CameraService：按需共享单例 P2P D-Bus（dev.asl.Camera1）端点
+│   ├── graphics/<hex16>/            # GraphicsService：按容器派生的 gpu / kms / input 与 s/{agent,host.env}
+│   ├── inference/                   # InferenceService：按容器隔离的 <hex16>/{dbus.sock,s/grpc.sock} 与 models/<hex16>/
+│   └── tpm/<hex16>/tpm              # TpmService：按容器派生的 P2P D-Bus（dev.asl.Tpm1）端点
+├── tpm/                             # TpmService（不入备份）：AndroidKeyStore AES-256-GCM 加密的 libtpms 持久状态
 │   ├── c/<hex32>/                   # 匿名按容器绑定的 vTPM 状态（docker rm 时随 KeyStore 别名销毁）
 │   └── n/<hex32>/                   # 具名持久化 vTPM 状态（dev.asl.tpm.name，跨 docker rm 保留）
-├── no_backup/zstd-bundles/<id>/<ver>/ # ZstdBundles：按需解压的固件载荷、.ready 标记与 .<id>.lock（不入云备份）
+├── no_backup/
+│   ├── employee-slots/<slotIndex>   # EmployeeSlotHandoff：:boss 原子写入、:employeeN 实例化单次读取的出生交接 JSON（不入云备份）
+│   └── zstd-bundles/<id>/<ver>/     # ZstdBundles：按需解压的固件载荷、.ready 标记与 .<id>.lock（不入云备份）
 └── files/                           # App 层（Context.filesDir），ASL 运行时不触碰
     ├── arcane-secrets.enc           # App（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文
     ├── projects/                    # App：bind 挂载进 rosetta-ui 的 Compose 项目目录
@@ -40,20 +42,21 @@
 |---|---|---|---|
 | `databases/boss.db` | `employees`、`boss_state` | `:boss`（Kotlin / Room） | `AndroidSQLiteDriver`、WAL、`synchronous=NORMAL`、busy timeout 5 s |
 | `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust `shim`） | `SHC3` 跨进程无锁 `MAP_SHARED` 哈希表 + 目录 `flock` 追加 Zstd 包，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
-| `code_cache/inference/` | `staging/<hex16>/` 与 `ep_context/<vendor>/<ver>/<soc>/` | `InferenceRole`（Rust） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译图，按版本目录自动清理过期缓存 |
+| `code_cache/inference/` | `staging/<hex16>/` 与 `ep_context/<vendor>/<ver>/<soc>/` | `InferenceService`（Rust） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译图，按版本目录自动清理过期缓存 |
+| `no_backup/employee-slots/` | `<slotIndex>` 出生交接 JSON（`employeeId`、`type`、`argumentsJson`） | `framework/process/runtime`（`EmployeeSlotHandoff`） | 位于 `noBackupFilesDir` 不入云备份；`:boss` 持槽位期间原子 `rename` 写入，`:employeeN` 实例化单次读取，死亡先验 ID 删除，`recover()` 清扫孤儿 |
 | `no_backup/zstd-bundles/<id>/<ver>/` | 按需从 `.tar.zst` 解压的固件载荷、含 APK 指纹的 `.ready` 标记与父目录锁 | `framework/foundation`（`ZstdBundles`） | 位于 `noBackupFilesDir` 不入云备份；首次激活以进程内锁 + 文件锁原子解压并感知覆盖安装，`:boss` 后台回收已卸载分包孤儿 |
-| `cache/asset-fd/` | `<assetHash>/<sliceTag>/<assetHash>.asset` EROFS 副本 | `SentryRole` / `ProxyAssetFds` | 仅在 AppFuse 不可用时按资产作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
+| `cache/asset-fd/` | `<assetHash>/<sliceTag>/<assetHash>.asset` EROFS 副本 | `SentryService` / `ProxyAssetFds` | 仅在 AppFuse 不可用时按资产作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
 | `cache/erofs-entry-fd/` | `<archiveHash>/<sliceTag>/<sha256>.asset` 条目副本 | `framework/foundation`（`ErofsArchive`） | 仅在 AppFuse 不可用时按归档作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
 | `decorfs/` | `state` 页与 `buckets/000..255/` 属性表及 `l2s` 对象 | `framework/decorfs`（Sentry / Engine 共用） | `AFS2`/`AFM2` 共享 `mmap` + `attrEpoch` + 256 桶 `flock` + 两级 Scrub，见 [decorfs 内部实现](../subsystems/decorfs/internals.md) |
-| `engine/` | `daemon.json`、`containerd.d/`、`docker/` 与 `run/`（含 `0600` `ca-certificates.crt`） | `EngineRole`（`dockerd` + containerd） | 上游 boltdb + decorfs 解层清理；`engine/run/ca-certificates.crt` 在启动期原子写入一次 `AndroidCAStore` 快照，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
-| `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioRole` | 按需共享单例监听，保留目录 inode、重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
-| `run/bluetooth/` | 全局蓝牙 P2P D-Bus 端点 `bt.sock` | `BluetoothRole` | 按需共享单例监听，多容器复用同一 UDS，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| `run/codec/` | 全局视频编解码 P2P D-Bus 端点 `video` | `CodecRole` | 按需 60 s 空闲退出单例，`/dev/video32` 与 `/dev/video33` 共用，见[硬件编解码](../subsystems/media/codec.md) |
-| `run/camera/` | 全局摄像头 P2P D-Bus 端点 `camera` | `CameraRole` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头](../subsystems/media/camera.md) |
-| `run/graphics/<hex16>/` | 单容器 `gpu`/`kms`/`input` 套接字与只读 `s/{agent,host.env}` | `EngineRole` 建目录、`GraphicsRole` 监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出，容器停止时移除 |
-| `run/inference/{<hex16>,models/<hex16>}/` | 单容器 `dbus.sock`、只读 `s/grpc.sock` 与可写模型仓 `models/<hex16>/` | `EngineRole` 建目录、`InferenceRole` 监听 | `docker stop` 移除 `<hex16>/` 保留 `models/<hex16>/`；`docker rm` 清理两者，见[宿主加速推理](../subsystems/inference/overview.md) |
-| `run/tpm/<hex16>/` | 单容器 `tpm` P2P D-Bus 套接字 | `EngineRole` 建目录、`TpmRole` 监听 | `SHA-256(containerId)` 前 16 位，容器停止时移除（不触碰持久状态） |
-| `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` 状态密文 | `TpmRole`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名槽 `c/` 随 `docker rm` 销毁，具名槽 `n/` 持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `engine/` | `daemon.json`、`containerd.d/`、`docker/` 与 `run/`（含 `0600` `ca-certificates.crt`） | `EngineService`（`dockerd` + containerd） | 上游 boltdb + decorfs 解层清理；`engine/run/ca-certificates.crt` 在启动期原子写入一次 `AndroidCAStore` 快照，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
+| `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioService` | 按需共享单例监听，保留目录 inode、重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |
+| `run/bluetooth/` | 全局蓝牙 P2P D-Bus 端点 `bt.sock` | `BluetoothService` | 按需共享单例监听，多容器复用同一 UDS，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| `run/codec/` | 全局视频编解码 P2P D-Bus 端点 `video` | `CodecService` | 按需 60 s 空闲退出单例，`/dev/video32` 与 `/dev/video33` 共用，见[硬件编解码](../subsystems/media/codec.md) |
+| `run/camera/` | 全局摄像头 P2P D-Bus 端点 `camera` | `CameraService` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头](../subsystems/media/camera.md) |
+| `run/graphics/<hex16>/` | 单容器 `gpu`/`kms`/`input` 套接字与只读 `s/{agent,host.env}` | `EngineService` 建目录、`GraphicsService` 监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出，容器停止时移除 |
+| `run/inference/{<hex16>,models/<hex16>}/` | 单容器 `dbus.sock`、只读 `s/grpc.sock` 与可写模型仓 `models/<hex16>/` | `EngineService` 建目录、`InferenceService` 监听 | `docker stop` 移除 `<hex16>/` 保留 `models/<hex16>/`；`docker rm` 清理两者，见[宿主加速推理](../subsystems/inference/overview.md) |
+| `run/tpm/<hex16>/` | 单容器 `tpm` P2P D-Bus 套接字 | `EngineService` 建目录、`TpmService` 监听 | `SHA-256(containerId)` 前 16 位，容器停止时移除（不触碰持久状态） |
+| `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` 状态密文 | `TpmService`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名槽 `c/` 随 `docker rm` 销毁，具名槽 `n/` 持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `files/arcane-secrets.enc` & `run/arcane-secrets/` & `files/projects/` | 加密的 `rosetta-ui` 凭据（`0600`）、启动期临时 `_FILE` 目录与 Compose 项目 | App 主进程 | `KeyStoreEnvelope` 静态加密；`/run/secrets:ro` 挂载在 `/api/health` 就绪后立即销毁临时文件 |
 | `files/datastore/` | `rosetta_prefs.preferences_pb`（界面与显示偏好） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
 
@@ -73,8 +76,8 @@ Employee 的启动记录与父进程、名字在同一挂起短事务中提交�
 
 | 字段 | 契约 |
 |---|---|
-| `employee_id`、`role_key` | 标识实例及角色；角色名来自 `RoleFactory` 注册，不使用中央角色枚举 |
-| `arguments_json` | 由 `RoleFactory` 的 `KSerializer` 保存不可变启动参数；Sentry 参数含 OCI 原文与 `bundlePath`，供 [`state` 快照](../subsystems/devtools/overview.md#state)使用 |
+| `employee_id`、`employee_type` | 标识实例及服务类型；类型来自 `EmployeeFactory` 注册，不使用中央类型枚举 |
+| `arguments_json` | 由 `EmployeeFactory` 的 `KSerializer` 保存不可变启动参数；Sentry 参数含 OCI 原文与 `bundlePath`，供 [`state` 快照](../subsystems/devtools/overview.md#state)使用 |
 | `parent`、`name` | 创建者 `employee_id`（顶层为空）；全表唯一的 Employee 名字（顶层与具名子 Employee 共用），见[进程树](../subsystems/process/architecture.md#进程树) |
 | `component` | 512 槽位统一唯一约束；原实例 Binder 确认死亡后才释放槽位 |
 | `state`、`instance_token`、`pid`/`uid` | 生命周期状态与诊断身份，不能代替原 Binder 的死亡确认 |

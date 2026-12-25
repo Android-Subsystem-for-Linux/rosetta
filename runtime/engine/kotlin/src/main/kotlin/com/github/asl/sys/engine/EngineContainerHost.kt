@@ -19,7 +19,7 @@ import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.process.EmployeeHost
 import com.github.asl.proto.hosted.Rootfs
@@ -44,7 +44,7 @@ import org.json.JSONObject
 
 /** Runs the containers of containerd tasks; FDs from Go belong to the callee. */
 internal class EngineContainerHost(
-    private val sentryRole: RoleKey,
+    private val sentryType: EmployeeType,
     private val daemonReady: Deferred<Daemon>,
     private val scope: CoroutineScope,
 ) : Host {
@@ -54,13 +54,13 @@ internal class EngineContainerHost(
     private val networkTracker by lazy { AndroidNetworkTracker() }
 
     @Volatile private var closed = false
-    private val singletonPeeker = SingletonPeeker { roleKey ->
-        host.get()?.peekSingleton(roleKey)
+    private val singletonPeeker = SingletonPeeker { type ->
+        host.get()?.peekSingleton(type)
     }
-    private val singletonDispatcher = SingletonDispatcher { roleKey, block ->
+    private val singletonDispatcher = SingletonDispatcher { type, block ->
         scope.launch {
             val endpoint = try {
-                host.get()?.peekSingleton(roleKey)
+                host.get()?.peekSingleton(type)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -71,7 +71,7 @@ internal class EngineContainerHost(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                Log.w(TAG, "Async singleton cleanup for ${roleKey.value} failed", err)
+                Log.w(TAG, "Async singleton cleanup for ${type.value} failed", err)
             }
         }
     }
@@ -125,7 +125,7 @@ internal class EngineContainerHost(
         }
         val bindSpec = parseBridgeNetworkBind(specJSON)
         val arguments = SentryArguments(containerID, specJSON, Rootfs.parseFrom(rootfs))
-        val spawned = requireHost().spawn(EmployeeRequest(sentryRole, arguments))
+        val spawned = requireHost().spawn(EmployeeRequest(sentryType, arguments))
         val sandbox = Sandbox(containerID, spawned)
         var created = false
         try {
@@ -357,7 +357,7 @@ internal class EngineContainerHost(
         if (!annotations.has(NetworkBindSpec.ANNOTATION_KEY)) return null
         val spec = NetworkBindSpec.parse(annotations.getString(NetworkBindSpec.ANNOTATION_KEY))
         val networkMode = annotations.optString(NETWORK_ANNOTATION, "sandbox")
-        // host / sandbox 模式由 SentryRole 自身绑定，Engine 仅接管 none（Docker 网桥）。
+        // host / sandbox 模式由 SentryService 自身绑定，Engine 仅接管 none（Docker 网桥）。
         return spec.takeIf { networkMode == "none" }
     }
 

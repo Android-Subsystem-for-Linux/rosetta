@@ -2,8 +2,8 @@ package com.github.asl.container
 
 import com.github.asl.foundation.split.FeatureNotInstalledException
 import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.EmptyArgument
-import com.github.asl.parcel.process.RoleKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -62,7 +62,7 @@ class ContainerDriverRegistryTest {
                         if (ann["dev.asl.graphics"] == "true") {
                             DriverPlan.PerContainer(
                                 EmployeeRequest(
-                                    RoleKey("graphics"),
+                                    EmployeeType("graphics"),
                                     EmptyArgument,
                                     name = "graphics:$cid",
                                 ),
@@ -129,7 +129,7 @@ class ContainerDriverRegistryTest {
                 id = "audio",
                 planner = { _, ann, _ ->
                     if (ann["dev.asl.audio"] == "true") {
-                        DriverPlan.SharedSingleton(RoleKey("audio"))
+                        DriverPlan.SharedSingleton(EmployeeType("audio"))
                     } else {
                         null
                     }
@@ -150,7 +150,7 @@ class ContainerDriverRegistryTest {
 
         // Fingerprint unchanged uses cache.
         assertEquals(
-            listOf(DriverPlan.SharedSingleton(RoleKey("audio"))),
+            listOf(DriverPlan.SharedSingleton(EmployeeType("audio"))),
             registry
                 .planAll("cid-4", mapOf("dev.asl.audio" to "true"), isSubcontainer = true)
                 .map { it.second },

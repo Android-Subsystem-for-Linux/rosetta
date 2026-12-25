@@ -8,7 +8,7 @@ import com.github.asl.dashboard.display.proto.ListDisplaysResponse
 import com.github.asl.parcel.graphics.DisplayState
 import com.github.asl.process.Boss
 import com.github.asl.sys.graphics.GraphicsControlBinder
-import com.github.asl.sys.graphics.GraphicsRole
+import com.github.asl.sys.graphics.GraphicsService
 import com.github.asl.sys.graphics.GraphicsSockets
 import com.google.protobuf.Empty
 import io.grpc.Status
@@ -41,7 +41,7 @@ class DisplayBridgeServiceImpl(private val boss: Boss) :
         }
         val builder = ListDisplaysResponse.newBuilder()
         for (info in employees) {
-            if (info.role != GraphicsRole.KEY) continue
+            if (info.type != GraphicsService.TYPE) continue
             val name = info.name ?: continue
             val state = queryDisplayByEmployeeName(name) ?: continue
             builder.addDisplays(toProto(GraphicsSockets.containerIdFromEmployeeName(name), state))

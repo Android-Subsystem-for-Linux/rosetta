@@ -1,12 +1,11 @@
 package com.github.asl.sys.sentry
 
 import android.content.Context
-import android.content.Intent
 import android.util.Log
 import com.github.asl.binder.BinderRpc
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRef
-import com.github.asl.process.EmployeeManager
+import com.github.asl.process.EmployeeSlots
 import com.github.asl.process.ServiceBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,12 +33,11 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
 
     suspend fun retainExecutor(employee: EmployeeRef) = retain(executors, employee)
 
-    /** Retains a non-executor child Employee (such as GraphicsRole) until Sentry closes or it dies. */
+    /** Retains a non-executor child Employee (such as GraphicsService) until Sentry closes or it dies. */
     suspend fun retainAuxiliary(employee: EmployeeRef) = retain(auxiliary, employee)
 
     private suspend fun retain(target: MutableMap<EmployeeId, BoundChild>, employee: EmployeeRef) {
-        val intent = Intent().setClassName(context, employee.component)
-            .putExtra(EmployeeManager.EXTRA_LAUNCH, employee.launch)
+        val intent = EmployeeSlots.bindIntent(context, employee.component, employee.id)
         val binding = ServiceBinding(
             context,
             intent,

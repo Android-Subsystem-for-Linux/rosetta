@@ -1,22 +1,15 @@
 package com.github.asl.sys.bluetooth
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.os.IBinder
 import android.util.Log
 import com.github.asl.foundation.os.RuntimePermission
-import com.github.asl.process.BossBinder
-import com.github.asl.process.BossService
+import com.github.asl.process.BossClient
 import com.google.auto.service.AutoService
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeoutOrNull
 
-/** Declares runtime Bluetooth permissions for [BluetoothRole] across Android 10–17 (API 29–37). */
+/** Declares runtime Bluetooth permissions for [BluetoothService] across Android 10–17 (API 29–37). */
 @AutoService(RuntimePermission::class)
 class BluetoothRuntimePermission : RuntimePermission {
     override val id: String = ID
@@ -36,62 +29,29 @@ class BluetoothRuntimePermission : RuntimePermission {
             context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
         if (hasAny) {
-            refreshRunningRole(context.applicationContext)
+            refreshRunningService(context.applicationContext)
         }
     }
 
-    private suspend fun refreshRunningRole(appContext: Context) {
-        val connected = CompletableDeferred<IBinder?>()
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                deliver(service)
-            }
-
-            override fun onServiceDisconnected(name: ComponentName) = Unit
-
-            override fun onBindingDied(name: ComponentName) {
-                deliver(null)
-            }
-
-            override fun onNullBinding(name: ComponentName) {
-                deliver(null)
-            }
-
-            private fun deliver(binder: IBinder?) {
-                if (!connected.complete(binder)) {
-                    Log.d(BluetoothRole.TAG, "Ignoring late BossService binding callback")
-                }
-            }
-        }
-        var bound = false
+    private suspend fun refreshRunningService(appContext: Context) {
         try {
-            val intent = Intent(appContext, BossService::class.java)
-            bound = appContext.bindService(intent, connection, 0)
-            if (!bound) return
-            val refreshed = withTimeoutOrNull(BOSS_BIND_TIMEOUT) {
-                val binder = connected.await() ?: return@withTimeoutOrNull false
-                val endpoint = BossBinder.asClient(binder)
-                    .find(BluetoothRole.KEY.value)
-                    ?.endpoint
-                    ?: return@withTimeoutOrNull false
+            val refreshed = BossClient.withBossIfRunning(appContext, BOSS_BIND_TIMEOUT) { boss ->
+                val endpoint = boss.find(BluetoothService.TYPE.value)?.endpoint
+                    ?: return@withBossIfRunning false
                 BluetoothControlBinder.asClient(endpoint).refreshAdapter()
                 true
             }
             if (refreshed == null) {
-                Log.d(BluetoothRole.TAG, "BossService unavailable; skipping Bluetooth refresh")
+                Log.d(BluetoothService.TAG, "BossService unavailable; skipping Bluetooth refresh")
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             Log.w(
-                BluetoothRole.TAG,
-                "Failed to refresh BluetoothRole after permission grant",
+                BluetoothService.TAG,
+                "Failed to refresh BluetoothService after permission grant",
                 error,
             )
-        } finally {
-            if (bound) {
-                runCatching { appContext.unbindService(connection) }.onFailure {}
-            }
         }
     }
 

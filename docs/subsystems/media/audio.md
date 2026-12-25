@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/audio/` · `guest/audio/` · `bindings/pulseaudio/` · `bindings/oboe/`
 
-**ASL 通过全局按需单例 Employee 进程 `AudioRole` 为容器提供低延迟全双工音频服务，内置嵌入式 PulseAudio 17.0 与 Google Oboe 播放和麦克风采集管线。** 声明 `--label dev.asl.audio=true` 的容器自动挂载同一 PulseAudio 套接字并获得 `PULSE_SERVER` 变量，多容器并发播放与录音由单一实例原生混音和分发；空闲时彻底关闭硬件流并释放音频焦点与麦克风前台服务租约，保持零 CPU 唤醒。
+**ASL 通过全局按需单例 Employee 进程 `AudioService` 为容器提供低延迟全双工音频服务，内置嵌入式 PulseAudio 17.0 与 Google Oboe 播放和麦克风采集管线。** 声明 `--label dev.asl.audio=true` 的容器自动挂载同一 PulseAudio 套接字并获得 `PULSE_SERVER` 变量，多容器并发播放与录音由单一实例原生混音和分发；空闲时彻底关闭硬件流并释放音频焦点与麦克风前台服务租约，保持零 CPU 唤醒。
 
 ```mermaid
 flowchart TB
@@ -16,7 +16,7 @@ flowchart TB
         UDS["decorfs 宿主 UDS（/mnt/asl/run/pulse/native）<br/>同 UID SO_PASSCRED · SCM_RIGHTS（memfd / eventfd）"]
     end
     PAApp --> UDS
-    subgraph AudioEmployee["3. Android AudioRole（按需共享单例 Employee）"]
+    subgraph AudioEmployee["3. Android AudioService（按需共享单例 Employee）"]
         PA["asl-pa 线程：嵌入式 PulseAudio 17.0<br/>pa_core（memfd SHM + srbchannel=true）<br/>SINK_INPUT / SOURCE_OUTPUT hook（按 asl_input 过滤）"]
         Sink["asl-sink 线程（nice -16）<br/>asl_output（48 kHz 立体声 f32）<br/>playback_wake + 滞回水线 + 10 ms Duck"]
         Source["asl-source 线程（nice -16）<br/>asl_input（48 kHz 单声道 f32）<br/>capture_wake + 64 KiB memblock 子切片"]
@@ -39,12 +39,12 @@ flowchart TB
 
 ## 进程隔离与零空闲设计
 
-`runtime/audio/kotlin`（包 `com.github.asl.sys.audio`，归属可选 **`split_audio`**）通过 `AudioDriver` SPI 接入 `SentryRole`，并注册共享单例 `AudioRole`（`RoleKey("audio")`、`SharedSingleton(EmptyArgument)`、`retainSelf = true`），固定监听 `<dataDir>/run/audio/pulse/native`。
+`runtime/audio/kotlin`（包 `com.github.asl.sys.audio`，归属可选 **`split_audio`**）通过 `AudioDriver` SPI 接入 `SentryService`，并注册共享单例 `AudioService`（`EmployeeType("audio")`、`SharedSingleton(EmptyArgument)`、`retainSelf = true`），固定监听 `<dataDir>/run/audio/pulse/native`。
 
 音频模块对其他 `runtime/*` 兄弟零依赖，Sentry 进程也不加载 `libasl.audio.so`。未安装 `split_audio` 时，请求 `dev.asl.audio=true` 直接抛出 `FeatureNotInstalledException`，未启用音频的容器与 Boss 不受影响。
 
 - **持久化目录同 inode**：`Endpoint::reserve` 永久保留 `<dataDir>/run/audio/pulse/` 目录，重启时仅重建其下的 `native` socket 文件，确保运行中容器的 `decorfs` bind 挂载持续指向同一目录 inode。
-- **按需拉起与跨重启保活**：空载时不预启动 `AudioRole`。首个 `dev.asl.audio=true` 容器（含共享网络子容器）经 `EmployeeHost.ensureSingleton` 拉起并共享该实例。Boss 重启期间 `AudioRole` 因 `retainSelf = true` 保持存活并由新 Boss 认养；组件槽位紧张触发 `trim()` 且 `AudioServer.isIdle()` 为真（零客户端、无排空回放或采集流）时自动退出回收。
+- **按需拉起与跨重启保活**：空载时不预启动 `AudioService`。首个 `dev.asl.audio=true` 容器（含共享网络子容器）经 `EmployeeHost.ensureSingleton` 拉起并共享该实例。Boss 重启期间 `AudioService` 因 `retainSelf = true` 保持存活并由新 Boss 认养；组件槽位紧张触发 `trim()` 且 `AudioServer.isIdle()` 为真（零客户端、无排空回放或采集流）时自动退出回收。
 - **空闲零开销**：
   - **播放侧**：全部客体播放流停止后，在 ≤ 500 ms 尾帧排空后彻底关闭 Oboe 输出流并放弃 `USAGE_MEDIA` 音频焦点。
   - **采集侧**：`asl_input` 活跃流归零的瞬间（0 ms，零尾排空）关闭 Oboe 输入流、释放 `PostBuffer` 内存块并退还 `FOREGROUND_SERVICE_TYPE_MICROPHONE` 租约，使 Android 12+ 麦克风隐私绿点立即熄灭、CPU 占用回落至 0%（实测见[音频真机性能与开销](../../results/audio.md)）。
@@ -94,14 +94,14 @@ flowchart TB
 - **独立采集 Actor 与 `BossService` 麦克风 FGS 租约**：
   - **与播放焦点解耦**：采集生命周期独立于 `FocusStateMachine`，录音不申请 `USAGE_MEDIA` 焦点，也不受播放焦点丢失影响。
   - **异步唤醒实时零 JNI**：`asl_input` 需求变化经 `watch` 通道（`CaptureDemand` 含 `active` 与 `generation`）和 `AudioServer.nextCaptureDemand()` 异步通知采集 Actor，实时线程 `asl-source` 零 JNI / ART 回调。
-  - **按 API 租约与吊销强杀**：API 30+ 经 `EmployeeEnvironment.acquireForegroundService(FOREGROUND_SERVICE_TYPE_MICROPHONE, onRevoked = ...)` 向 `BossService` 租用麦克风 FGS（`runtime/audio/kotlin/BUILD.bazel` 通过 `service_fgs_types` 自动聚合到清单）；API 29 仅校验 `RECORD_AUDIO`。若冷后台被拒或 Boss 重启触发 `onRevoked`，`setCaptureAuthorized(false)` 立即关闭 Oboe 输入流并经 `outq` 在主循环调用 `pa_source_output_kill` 断开 `asl_input` 全部客体流，杜绝空转。
+  - **按 API 租约与吊销强杀**：API 30+ 经 `EmployeeService.acquireForegroundService(FOREGROUND_SERVICE_TYPE_MICROPHONE, onRevoked = ...)` 向 `BossService` 租用麦克风 FGS（`runtime/audio/kotlin/BUILD.bazel` 通过 `service_fgs_types` 自动聚合到清单）；API 29 仅校验 `RECORD_AUDIO`。若冷后台被拒或 Boss 重启触发 `onRevoked`，`setCaptureAuthorized(false)` 立即关闭 Oboe 输入流并经 `outq` 在主循环调用 `pa_source_output_kill` 断开 `asl_input` 全部客体流，杜绝空转。
 
 ## 容器接入与客体客户端配置
 
 `guest/audio/assets/` 经 `//guest/audio:audio_erofs` 打包为 16 KiB EROFS 镜像 `assets/features/audio.erofs`，容器声明 `dev.asl.audio=true` 时由 Sentry 懒挂至 `/mnt/asl/opt/audio/`（资产挂载机制见[运行期资产](../kernel/assets-and-rootfs.md)）：
 
 - **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<dataDir>/run/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
-- **手动 OCI / runsc 容器**：声明 `dev.asl.audio=true` 注解以触发 `SentryRole` 拉起 `AudioRole`，增加 `/mnt/asl/run/pulse` 只读 bind（源目录取自 `AudioRole.socketDirectory(context)`）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。
+- **手动 OCI / runsc 容器**：声明 `dev.asl.audio=true` 注解以触发 `SentryService` 拉起 `AudioService`，增加 `/mnt/asl/run/pulse` 只读 bind（源目录取自 `AudioService.socketDirectory(context)`）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。
 
 | 客体音频框架 | 配置方式 | 验证命令 |
 | --- | --- | --- |

@@ -19,34 +19,31 @@ flowchart TB
     Tree -.->|"每 Employee 独立身份"| H["EmployeeHost<br/>子进程 · 单例唤醒 · 动态 FGS"]
     Tree --> E["EmployeeControl<br/>connect · attachHost · trim · stop"]
     E --> C["EmployeeConnection<br/>出生描述 + 角色专属 Binder"]
-    subgraph Endpoints["角色专属接口"]
+    subgraph Endpoints["服务专属接口（纯 Unix 套接字服务继承默认空令牌 Binder）"]
         CoreEP["核心执行与引擎接口<br/>SentryControl · IExecutor(NDK) · EngineControl"]
-        MediaEP["图形与媒体接口<br/>GraphicsControl · AudioControl · CodecControl · CameraControl"]
-        DevEP["外设与推理接口<br/>BluetoothControl · TpmControl · InferenceControl"]
+        MediaEP["图形与外设接口<br/>GraphicsControl · BluetoothControl · InferenceControl"]
     end
-    C --> CoreEP & MediaEP & DevEP
+    C --> CoreEP & MediaEP
     Prov -->|"SentryControl"| CoreEP
-    UI --> CoreEP & MediaEP & DevEP
+    UI --> CoreEP & MediaEP
 ```
 
 | 接口 | 调用方向 | 传输模式与核心方法 |
 |---|---|---|
 | `Boss` | App / Provider / 测试 → Boss | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
-| `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`ensureSingleton(RoleKey)`、`peekSingleton(RoleKey)`、`stop(child)`、`exited(code)`、`acquireForegroundService(token, typeMask)`、`releaseForegroundService(token)` |
+| `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`ensureSingleton(EmployeeType)`、`peekSingleton(EmployeeType)`、`stop(child)`、`exited(code)`、`acquireForegroundService(token, typeMask)`、`releaseForegroundService(token)` |
 | `EmployeeControl` | Boss → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
-| `SentryControl` | 父进程 / DevTools → `SentryRole` | `suspend`：容器与子容器生命周期、进程/统计/cgroup 控制、网络转发、文件归档与 `exec`；同步：瞬时状态/能力查询、信号、trace 会话与非阻塞 `SharedReadableChannel` 建链（详见[原生绑定](native-bindings.md#入口与角色方法契约)） |
-| `SentryListener` | `SentryRole` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
-| `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryRole` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
-| `EngineControl` | App / 测试 → `EngineRole` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
+| `SentryControl` | 父进程 / DevTools → `SentryService` | `suspend`：容器与子容器生命周期、进程/统计/cgroup 控制、网络转发、文件归档与 `exec`；同步：瞬时状态/能力查询、信号、trace 会话与非阻塞 `SharedReadableChannel` 建链（详见[原生绑定](native-bindings.md#入口与角色方法契约)） |
+| `SentryListener` | `SentryService` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
+| `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryService` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
+| `EngineControl` | App / 测试 → `EngineService` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
 | `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ 绑定：承载 `attach`、`createThread`、`filesUpdated` 以及 `oneway setProcessName` / `setProcessPriority`，详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
-| `GraphicsControl` / `GraphicsSessionListener` | App / 测试 ↔ `GraphicsRole` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
-| `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体角色 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
-| `BluetoothControl` | App / Sentry / 测试 → `BluetoothRole` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（授予权限后即时刷新适配器状态） |
-| `TpmControl` | Sentry / 测试 → `TpmRole` | 同步：`socketPath()`（返回 `<dataDir>/run/tpm/<hex16>/tpm`） |
-| `InferenceControl` | Sentry / Engine / 测试 → `InferenceRole` | 全 `suspend`：`caps()`（能力摘要 JSON）、`bindContainer(containerId)`、`unbindContainer(containerId)` |
+| `GraphicsControl` / `GraphicsSessionListener` | App / 测试 ↔ `GraphicsService` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
+| `BluetoothControl` | 权限回调 → `BluetoothService` | `suspend`：`refreshAdapter()`（授予权限后即时刷新适配器状态） |
+| `InferenceControl` | Sentry / Engine / 测试 → `InferenceService` | 全 `suspend`：`bindContainer(containerId)`、`unbindContainer(containerId)` |
 | `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `BinderDiscovery` 广播发现，见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |
 
-`EmployeeControl` 只承载进程层公共动作，不接受 role 字符串或通用命令。`EmployeeConnection` 携带业务 `IBinder`：服务端由 `RoleFactory.asBinder` 暴露，调用方经 KSP 生成的 `<Interface>Binder.asClient` 获取代理。OCI root/bind 由 Sentry 内 decorfs 直接挂载；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
+`EmployeeControl` 只承载进程层公共动作，不接受类型字符串或通用命令。`EmployeeConnection` 携带业务 `IBinder`：由 `EmployeeService.createEndpointBinder()` 提供（`AudioService`/`CameraService`/`CodecService`/`TpmService` 等纯 Unix 套接字服务继承默认空令牌 `Binder()`），有自定义控制面的服务由调用方经 KSP 生成的 `<Interface>Binder.asClient` 获取代理。OCI root/bind 由 Sentry 内 decorfs 直接挂载；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 
 ---
 
@@ -155,11 +152,11 @@ flowchart TB
 
 | 类型 | 关键字段与用途 |
 |---|---|
-| `EmployeeId` / `RoleKey` | 唯一进程出生 ID / 稳定角色标识（不依赖混淆类名） |
-| `EmployeeRequest` / `EmployeeLaunch` | 角色 `role` 与不可变值参数 `arguments`；`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
-| `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `roleEndpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
-| `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `state`、`exitCode`） |
-| 各角色出生参数 | 按角色各自定义不可变 `Parcelable` 参数，完整清单见[角色清单与参数边界](../process/architecture.md#角色清单与参数边界) |
-| 角色结果与状态类型 | `SentryState`（状态/`exitCode`/`pid`）、`DisplayState`（KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap`/`ExecutorReady`/`ProcessList`/`ExecutorUsageSnapshot` 为 `contracts/proto/` 单源 PB bytes |
+| `EmployeeId` / `EmployeeType` | 唯一进程出生 ID / 稳定服务类型标识（不依赖混淆类名） |
+| `EmployeeRequest` / `EmployeeLaunch` | 服务类型 `type` 与不可变值参数 `arguments`；`EmployeeRequest` 附可选全局唯一 `name`，`EmployeeLaunch` 附 `EmployeeId` |
+| `EmployeeDescription` / `EmployeeConnection` / `EmployeeRef` | 出生描述（`launch`、`instanceToken`、`pid`/`uid`）、连接结果（`description` + `endpoint`）、可传递引用（`launch`、`component`、`instanceToken`、`binder`） |
+| `SpawnedEmployee` / `NamedEmployee` / `EmployeeInfo` | 创建返回（`EmployeeRef` + `endpoint`）、按名查询结果（已死时 `endpoint` 为空）、进程树状态快照（含 `type`、`state`、`exitCode`） |
+| 各服务出生参数 | 按服务各自定义不可变 `Parcelable` 参数，完整清单见[服务清单与参数边界](../process/architecture.md#服务清单与参数边界) |
+| 服务结果与状态类型 | `SentryState`（状态/`exitCode`/`pid`）、`DisplayState`（KMS 活跃、首帧呈现、剪贴板、IME 光标与独占区状态）；`ExecutorBootstrap`/`ExecutorReady`/`ProcessList`/`ExecutorUsageSnapshot` 为 `contracts/proto/` 单源 PB bytes |
 
-`Role` 从 Android `Context` 读取目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。
+`EmployeeService` 子类直接作为 Android `Service` 读取 `Context` 目录（如 Sentry 的 `dataDir`、Executor 的 `codeCacheDir`），不经 `EmployeeLaunch` 或引导 PB 传递；FD 与 Binder 不入启动快照或数据库，不传原生堆指针。

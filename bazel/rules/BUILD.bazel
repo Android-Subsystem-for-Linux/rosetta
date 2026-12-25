@@ -89,6 +89,8 @@ exports_files([
     "pe_audit.bzl",
     "pe_audit.py",
     "platform_transition.bzl",
+    "process_manifest.bzl",
+    "process_manifest_codegen.py",
     "protoc.bzl",
     "py_proto_codegen.py",
     "py_toolchain.bzl",
@@ -127,4 +129,16 @@ py_test(
     size = "small",
     srcs = ["pack_tar_test.py"],
     deps = [":pack_tar_lib"],
+)
+
+py_library(
+    name = "process_manifest_codegen_lib",
+    srcs = ["process_manifest_codegen.py"],
+)
+
+py_test(
+    name = "process_manifest_test",
+    size = "small",
+    srcs = ["process_manifest_test.py"],
+    deps = [":process_manifest_codegen_lib"],
 )

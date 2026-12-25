@@ -1,13 +1,13 @@
 package com.github.asl.container
 
-import com.github.asl.parcel.process.RoleKey
+import com.github.asl.parcel.process.EmployeeType
 
-/** Base [ContainerDriver] for optional features backed by a single shared [RoleKey] Employee. */
+/** Base [ContainerDriver] for optional features backed by a single shared [EmployeeType] Employee. */
 abstract class SingletonContainerDriver(
     final override val id: String,
     private val allowSubcontainer: Boolean = false,
     private val annotation: String = "dev.asl.$id",
-    private val roleKey: RoleKey = RoleKey(id),
+    private val type: EmployeeType = EmployeeType(id),
 ) : ContainerDriver {
     override fun plan(
         containerId: String,
@@ -16,7 +16,7 @@ abstract class SingletonContainerDriver(
     ): DriverPlan? = if (
         ContainerDriver.requireEnabled(annotations, annotation, isSubcontainer, allowSubcontainer)
     ) {
-        DriverPlan.SharedSingleton(roleKey)
+        DriverPlan.SharedSingleton(type)
     } else {
         null
     }

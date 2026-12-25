@@ -30,7 +30,7 @@ _DEPS = [
     "//framework/foundation/kotlin",
     "//framework/grpcjsb/kotlin",
     "//framework/hilt",
-    "//framework/process/runtime",
+    "//framework/process/api",
     "//runtime/graphics/kotlin/client",
     "//runtime/graphics/kotlin/server",
     "@android_maven//:androidx_activity_activity_compose",

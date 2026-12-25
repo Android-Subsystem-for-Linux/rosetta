@@ -8,11 +8,11 @@ import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeDescription
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.BossDatabase
+import com.github.asl.process.EmployeeFactoryRegistry
 import com.github.asl.process.EmployeeStore
-import com.github.asl.process.RoleFactoryRegistry
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -32,7 +32,7 @@ class ProcessDatabaseTest {
     fun birthSnapshotsAndUnifiedComponentOwnershipSurviveReopen() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-db")
-        val roles = RoleFactoryRegistry.discover()
+        val factories = EmployeeFactoryRegistry.discover()
         val context = TestFixtures.DatabaseContext(app, directory)
         var database = BossDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
@@ -40,13 +40,13 @@ class ProcessDatabaseTest {
         val births = listOf(
             EmployeeLaunch(
                 owner,
-                RoleKey("sentry"),
+                EmployeeType("sentry"),
                 SentryArguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
             ),
-            EmployeeLaunch(executor, RoleKey("executor"), ExecutorArguments(2)),
+            EmployeeLaunch(executor, EmployeeType("executor"), ExecutorArguments(2)),
         )
         try {
-            var store = database.employeeStore(roles)
+            var store = database.employeeStore(factories)
             val components = listOf("employee0", "employee1", "employee2")
             store.reserve(births[0], components, null, "test")
             store.reserve(births[1], components, owner, "child-test")
@@ -64,7 +64,7 @@ class ProcessDatabaseTest {
             store.ready(executor, executorComponent)
             database.close()
             database = BossDatabase.open(context)
-            store = database.employeeStore(roles)
+            store = database.employeeStore(factories)
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
             assertEquals("birth", store.get(executor)?.instanceToken)
@@ -88,14 +88,14 @@ class ProcessDatabaseTest {
     fun deviceBootRetiresEmployees() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-boot")
-        val roles = RoleFactoryRegistry.discover()
+        val factories = EmployeeFactoryRegistry.discover()
         val context = TestFixtures.DatabaseContext(app, directory)
         val database = BossDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
         try {
             assertEquals(false, database.enterDeviceBoot(10))
-            database.employeeStore(roles).reserve(
-                EmployeeLaunch(owner, RoleKey("sentry"), SentryArguments("test", "{}")),
+            database.employeeStore(factories).reserve(
+                EmployeeLaunch(owner, EmployeeType("sentry"), SentryArguments("test", "{}")),
                 listOf("employee0"),
                 null,
                 "test",

@@ -36,7 +36,7 @@ flowchart TB
 |---|---|
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI、`dev.asl.*` 能力标签速查、底层 `devtools runsc` 与 x86/x64/Wine 运行 |
 | [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频、蓝牙/USB/vTPM、加速推理/字体/CA 与程序文件排错 |
-| [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、RoleLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
+| [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、EmployeeLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
 | [看板娘与视觉设定](guide/mascot.md) | Rosetta 旗舰 App 看板娘官方三视图、异色瞳/金钥设计、主题色板、品牌素材归档与启动页资源边界 |
 
 ## 2. 全局架构（`architecture/`，5 篇）
@@ -63,7 +63,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [角色、进程树与管理链](subsystems/process/architecture.md) | `Role`/`RoleFactory` SPI、10 类角色与 `RoleLaunchPolicy`、插件化动态 FGS 租约、Linux 进程显示名与调度组 |
+| [服务、进程树与管理链](subsystems/process/architecture.md) | `EmployeeService`/`EmployeeFactory` SPI、10 类服务与 `EmployeeLaunchPolicy`、虚拟槽位交接、Hilt 注入、动态 FGS 租约与调度组 |
 | [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、`retainSelf`、Boss 重启认养与租约重放、父死子停级联回收与自适应空闲 executor 复用池 |
 
 #### 3.2 跨进程与跨语言通信（`subsystems/ipc/`，3 篇）
@@ -119,7 +119,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [图形与显示总体架构](subsystems/graphics/architecture.md) | `GraphicsRole`、虚拟 DRM/KMS、多线程 Kumquat GPU、Tier 1/2 呈现、前台显示客户端层与跨进程 AHB 互通 |
+| [图形与显示总体架构](subsystems/graphics/architecture.md) | `GraphicsService`、虚拟 DRM/KMS、多线程 Kumquat GPU、Tier 1/2 呈现、前台显示客户端层与跨进程 AHB 互通 |
 | [原生桌面、输入法与剪贴板接入](subsystems/graphics/desktop.md) | 虚拟 DRM/KMS 热插拔、`evdev`/`udev`、软键盘光标避让、`asl-guest-agent` 与 Phosh / Plasma Mobile / GNOME 原生桌面 |
 | [客体渲染栈](subsystems/graphics/rendering.md) | `libasl.graphics.{egl,gbm,vulkan}.so`、Vulkan 1.1–1.4、MobileGlues / Mesa Zink、GLES 3.2、Box64 图形隔离与审计 |
 
@@ -127,23 +127,23 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [音频系统](subsystems/media/audio.md) | `AudioRole` 按需单例、嵌入式 PulseAudio 17.0、Oboe/AAudio 输出（`asl_output`）与麦克风采集（`asl_input`） |
-| [硬件视频编解码](subsystems/media/codec.md) | 独立单例 `CodecRole`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与客体 VA-API 驱动 |
-| [摄像头子系统](subsystems/media/camera.md) | 独立单例 `CameraRole`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
+| [音频系统](subsystems/media/audio.md) | `AudioService` 按需单例、嵌入式 PulseAudio 17.0、Oboe/AAudio 输出（`asl_output`）与麦克风采集（`asl_input`） |
+| [硬件视频编解码](subsystems/media/codec.md) | 独立单例 `CodecService`、Java `MediaCodec` 硬解（`/dev/video32`）、Rust NDK `AMediaCodec` 硬编（`/dev/video33`）与客体 VA-API 驱动 |
+| [摄像头子系统](subsystems/media/camera.md) | 独立单例 `CameraService`、CameraX 1.7.0、`/dev/video0..N` V4L2 Capture、确定性 CPU/HW 选路与多路扇出 |
 
 #### 3.9 硬件外设虚拟化（`subsystems/devices/`，3 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothRole` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
-| [USB 原始设备直通（USB Passthrough）](subsystems/devices/usb.md) | `SentryRole` 内置 `UsbHostSession`、公开 `UsbManager` 授权、同进程 `gobind` 传递内核 `usbdevfs` FD、动态 `/dev/bus/usb` + sysfs/udev 与热插拔 uevent |
-| [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmRole`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
+| [虚拟蓝牙（Bluetooth）](subsystems/devices/bluetooth.md) | `BluetoothService` 按需单例、公开 Android SDK 桥接、`/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH`（MGMT / GATT / RFCOMM / L2CAP） |
+| [USB 原始设备直通（USB Passthrough）](subsystems/devices/usb.md) | `SentryService` 内置 `UsbHostSession`、公开 `UsbManager` 授权、同进程 `gobind` 传递内核 `usbdevfs` FD、动态 `/dev/bus/usb` + sysfs/udev 与热插拔 uevent |
+| [虚拟 TPM 2.0（vTPM）](subsystems/devices/tpm.md) | `TpmService`、`libtpms`、AndroidKeyStore 硬件 TEE 静态加密、`/dev/tpm0` + `/dev/tpmrm0` 与热 checkpoint/restore |
 
 #### 3.10 宿主硬件加速推理（`subsystems/inference/`，1 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [宿主加速推理（KServe v2 / Triton）](subsystems/inference/overview.md) | `InferenceRole` 按需单例、`split_inference` + 厂商 SPI、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝 `/dev/shm` 与防 `SIGBUS` 隔离 |
+| [宿主加速推理（KServe v2 / Triton）](subsystems/inference/overview.md) | `InferenceService` 按需单例、`split_inference` + 厂商 SPI、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝 `/dev/shm` 与防 `SIGBUS` 隔离 |
 
 ### D. 宿主机开发者工具（2 篇）
 

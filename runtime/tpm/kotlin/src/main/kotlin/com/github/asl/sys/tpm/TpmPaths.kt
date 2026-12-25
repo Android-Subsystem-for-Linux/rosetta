@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 /**
  * Deterministic host socket, persistent encrypted NVRAM directory, and AndroidKeyStore alias
- * derivation shared by [TpmRole] and [TpmDriver].
+ * derivation shared by [TpmService] and [TpmDriver].
  *
  * Socket path matches `runtime/engine/go/runtime.go`:
  * `<dataDir>/run/tpm/<sha256(containerId)[0..16]>/tpm`.

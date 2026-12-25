@@ -18,7 +18,7 @@ flowchart TB
         P["DevToolsProvider<br/>（:boss · split_devtools）"]
         S["BossService<br/>（:boss 唯一 FGS · 进程树）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
-        Eng["EngineRole<br/>dockerd + containerd"]
+        Eng["EngineService<br/>dockerd + containerd"]
         App["主进程宿主 + DevToolsStageContributor<br/>DisplayExtension (@BinderService)"]
         P -->|"Boss"| S
         P -->|"SentryControl"| W
@@ -52,7 +52,7 @@ flowchart TB
 
 `devtools [--device <序列号>] docker [--socket <本机监听地址>] [--context <名字>]` 在宿主机暴露标准 Docker API 端点，并创建或更新指向它的 docker context（默认 `asl`）。macOS / Linux 默认监听 `~/.asl/docker.sock`，Windows 默认监听 `\\.\pipe\asl-docker`；若本机未安装 `docker` CLI 且未显式指定 `--context`，则输出 `export DOCKER_HOST=...`。
 
-该链路直接经 `adb forward` 连接设备端 `EngineRole` 抽象 Unix socket，不经过 `DevToolsProvider` 或 gRPC。启动时触发 `am start-foreground-service` 拉起 FGS 并建立 `adb forward` 监听，每条客户端连接按需打开 HTTP/2 `CONNECT` 流并在错误时自动重建，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli)。
+该链路直接经 `adb forward` 连接设备端 `EngineService` 抽象 Unix socket，不经过 `DevToolsProvider` 或 gRPC。启动时触发 `am start-foreground-service` 拉起 FGS 并建立 `adb forward` 监听，每条客户端连接按需打开 HTTP/2 `CONNECT` 流并在错误时自动重建，详见[容器引擎 — Docker API](../engine/overview.md#docker-api)与[运行指南](../../guide/running.md#使用-docker-cli)。
 
 ---
 

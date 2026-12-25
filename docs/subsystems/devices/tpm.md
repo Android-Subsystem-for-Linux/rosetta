@@ -8,7 +8,7 @@
 
 ## 整体架构
 
-由于 `libtpms` 使用进程级全局 C 状态，每个启用 TPM 的容器由 `SentryRole` 经 Boss 派生独立的 `tpm:<containerId>` Employee（`TpmRole`），采用与 `graphics:<containerId>` 一致的父子生命周期与级联回收模型：
+由于 `libtpms` 使用进程级全局 C 状态，每个启用 TPM 的容器由 `SentryService` 经 Boss 派生独立的 `tpm:<containerId>` Employee（`TpmService`），采用与 `graphics:<containerId>` 一致的父子生命周期与级联回收模型：
 
 ```mermaid
 flowchart LR
@@ -40,7 +40,7 @@ flowchart LR
 | --- | --- | --- |
 | `dev.asl.tpm` | `"true"` / `"false"`（缺省关闭） | 为独立容器派生 `tpm:<containerId>` Employee，并暴露 `/dev/tpm0`、`/dev/tpmrm0`、sysfs 与 udev 条目。未知值报错，不支持共享网络子容器，未安装可选 `split_tpm` 时返回 `FeatureNotInstalledException` |
 | `dev.asl.tpm.name` | 1～64 字节 `[A-Za-z0-9._-]`（禁止 `.`、`..`） | 可选，须配合 `dev.asl.tpm=true`。绑定具名持久化槽位（`tpm/n/<hex32>/`），跨 `docker rm` 保留身份；不设时使用匿名槽位（`tpm/c/<hex32>/`） |
-| `dev.asl.tpm.socket` | 宿主机绝对路径 | 内部注解，由 `EngineRole` 在 `sentrySpec` 中自动填充为 `<dataDir>/run/tpm/<hex16>/tpm` 供 Sentry 连接 |
+| `dev.asl.tpm.socket` | 宿主机绝对路径 | 内部注解，由 `EngineService` 在 `sentrySpec` 中自动填充为 `<dataDir>/run/tpm/<hex16>/tpm` 供 Sentry 连接 |
 
 ```sh
 # 需先在宿主机启动 Docker 隧道：devtools docker
@@ -83,13 +83,13 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 
 1. **保存（`PrepareCheckpoint`）**：
    - 在 `Kernel.Pause()` 与 `ReceiveTaskStates()` 之后、所有客体任务静止的窗口内，Sentry 调用 `dev.asl.Tpm1.Snapshot`。
-   - `TpmRole` 通过 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT`、`VOLATILE` 与 `SAVE_STATE`）；该操作纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动。
+   - `TpmService` 通过 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT`、`VOLATILE` 与 `SAVE_STATE`）；该操作纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动。
    - 状态经版本与 CRC 打包后，以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文，直接作为 D-Bus 字节数组（`ay`）回传 Sentry。
 2. **单文件原子提交**：密文暂存于 `vtpm.Device.savedSnapshot`（`+stateify savable`），随 `Kernel.SaveTo` 一并写入 `checkpoint.img`（含已打开 `/dev/tpm0`、`/dev/tpmrm0` FD 的未读响应尾与 RM 句柄表），提交后立即清空内存副本。
 3. **恢复（`afterLoad`）**：
    - 恢复目标容器须声明 `dev.asl.tpm=true`，允许匿名或具名目标槽位。
-   - `Kernel.LoadFrom` 触发 `vtpm.Device.afterLoad`，重连目标 `TpmRole` 套接字并经 `dev.asl.Tpm1.Restore` 传入密文字节数组（`ay`）。
-   - `TpmRole` 先验签解密并校验快照帧，随后通过 `TPMLIB_SetState` + `TPMLIB_MainInit` 热替换状态（不发送额外 `TPM2_Startup`，完整保留 PCR、会话与瞬态对象），并立即用目标容器的 KeyStore 密钥将最新 `permall` 落盘。验签失败时直接报错，目标原有磁盘状态不受破坏。
+   - `Kernel.LoadFrom` 触发 `vtpm.Device.afterLoad`，重连目标 `TpmService` 套接字并经 `dev.asl.Tpm1.Restore` 传入密文字节数组（`ay`）。
+   - `TpmService` 先验签解密并校验快照帧，随后通过 `TPMLIB_SetState` + `TPMLIB_MainInit` 热替换状态（不发送额外 `TPM2_Startup`，完整保留 PCR、会话与瞬态对象），并立即用目标容器的 KeyStore 密钥将最新 `permall` 落盘。验签失败时直接报错，目标原有磁盘状态不受破坏。
 
 ## 契约边界与实现位置
 
@@ -99,7 +99,7 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 | `bindings/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）及 `bindgen` 封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座（经 `//bazel/rules:dbus_go.bzl` 自动生成 Go 客户端） |
 | `framework/container/kotlin:driver` | 宿主容器驱动 SPI（`ContainerDriver`、`DriverPlan`、`ContainerDriverRegistry`） |
-| `runtime/tpm/rust`、`runtime/tpm/kotlin`（`split_tpm`） | `libasl.tpm.so`（会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmArguments`、`TpmRole`、`EncryptedTpmStateStore` 与 `TpmDriver` |
+| `runtime/tpm/rust`、`runtime/tpm/kotlin`（`split_tpm`） | `libasl.tpm.so`（会话服务与 `tpm2-protocol` 帧解析）、UniFFI 绑定、`TpmArguments`、`TpmService`、`EncryptedTpmStateStore` 与 `TpmDriver` |
 | `runtime/sentry/go/pkg/sentry/extensions/vtpm` | Sentry `/dev/tpm0`、`/dev/tpmrm0`、sysfs、`+stateify savable` 与热快照收发 |
 | `runtime/engine/go` | `dev.asl.tpm*` 注解校验、套接字目录准备与 Docker `container destroy` 清理转发 |
 

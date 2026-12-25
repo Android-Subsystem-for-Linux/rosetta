@@ -5,5 +5,5 @@ import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
 
 @Parcelize
-data class EmployeeConnection(val description: EmployeeDescription, val roleEndpoint: IBinder) :
+data class EmployeeConnection(val description: EmployeeDescription, val endpoint: IBinder) :
     Parcelable

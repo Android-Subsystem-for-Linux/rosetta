@@ -51,7 +51,7 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器内没有 `/dev/video32` 或 `/dev/video33` | 确认带有 `dev.asl.codec=true`（或 `dev.asl.graphics=true` 且未禁用 `codec`）；`CodecRole` 拒绝软件编解码器，宿主无真实硬件编解码器时静默不暴露 |
+| 容器内没有 `/dev/video32` 或 `/dev/video33` | 确认带有 `dev.asl.codec=true`（或 `dev.asl.graphics=true` 且未禁用 `codec`）；`CodecService` 拒绝软件编解码器，宿主无真实硬件编解码器时静默不暴露 |
 | 无头模式 `dev.asl.codec=true` 下 VA-API 不可用 | 无头模式没有 DRM 节点，不注入 `LIBVA_*` 环境变量；请直接使用 V4L2 M2M 接口（如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
 | 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带 `dev.asl.camera=true`；列举设备零开镜无需权限，但 `STREAMON` 需已授予 `CAMERA` 权限且在 Android 11+ 满足 `camera` FGS 前台条件 |
 | `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需 CPU 读像素请用 `MMAP` 或非 `NV12` 格式 |
@@ -60,8 +60,8 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器内播放无声 | 确认容器带有 `dev.asl.audio=true`，且 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；检查 `adb logcat` 是否有 `AudioRole` 错误 |
-| 播放被静音或切后台后中断 | `AudioRole` 持有全局音频焦点，来电或其他媒体应用抢占时会暂停或降音并在归还后恢复；若 logcat 报 `Android denied audio focus`，关闭占用焦点的应用后重试 |
+| 容器内播放无声 | 确认容器带有 `dev.asl.audio=true`，且 `PULSE_SERVER` 为 `unix:/mnt/asl/run/pulse/native`；检查 `adb logcat` 是否有 `AudioService` 错误 |
+| 播放被静音或切后台后中断 | `AudioService` 持有全局音频焦点，来电或其他媒体应用抢占时会暂停或降音并在归还后恢复；若 logcat 报 `Android denied audio focus`，关闭占用焦点的应用后重试 |
 | 录音立刻报 `Access denied` 或断开 | 确认已授予 `RECORD_AUDIO` 权限（`asl_input` 实时检查权限；`asl_output.monitor` 不受影响）；Android 11+ 冷后台申请 `microphone` FGS 被拒也会断开采集流，需先打开 App 前台 |
 
 ## 蓝牙、USB 与虚拟 TPM

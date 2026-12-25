@@ -20,7 +20,7 @@ class InferenceDriver :
     SingletonContainerDriver(
         id = "inference",
         allowSubcontainer = false,
-        roleKey = InferenceRole.KEY,
+        type = InferenceService.TYPE,
     ) {
     override suspend fun onSingletonReady(endpoint: IBinder, containerId: String) {
         InferenceControlBinder.asClient(endpoint).bindContainer(containerId)
@@ -35,7 +35,7 @@ class InferenceDriver :
         if (!InferencePaths.socketDirectory(dataDir, containerId).exists()) {
             return
         }
-        val endpoint = peeker.peek(InferenceRole.KEY) ?: return
+        val endpoint = peeker.peek(InferenceService.TYPE) ?: return
         InferenceControlBinder.asClient(endpoint).unbindContainer(containerId)
     }
 
@@ -44,7 +44,7 @@ class InferenceDriver :
         val app = ProcessContext.application
         val dataDir = app.dataDir
         if (!InferencePaths.hasContainerState(dataDir, containerId)) return
-        dispatcher.ifRunning(InferenceRole.KEY) { endpoint ->
+        dispatcher.ifRunning(InferenceService.TYPE) { endpoint ->
             InferenceControlBinder.asClient(endpoint).unbindContainer(containerId)
         }
         val socketDir = InferencePaths.socketDirectory(dataDir, containerId)

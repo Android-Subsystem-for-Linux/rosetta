@@ -52,10 +52,10 @@ internal object CameraDeviceDiscovery {
         val ids = try {
             manager.cameraIdList
         } catch (error: CameraAccessException) {
-            Log.w(CameraRole.TAG, "CameraManager.cameraIdList failed", error)
+            Log.w(CameraService.TAG, "CameraManager.cameraIdList failed", error)
             return emptyList()
         } catch (error: RuntimeException) {
-            Log.w(CameraRole.TAG, "CameraManager unavailable", error)
+            Log.w(CameraService.TAG, "CameraManager unavailable", error)
             return emptyList()
         }
 
@@ -120,10 +120,10 @@ internal object CameraDeviceDiscovery {
         val chars = try {
             manager.getCameraCharacteristics(cameraId)
         } catch (error: CameraAccessException) {
-            Log.w(CameraRole.TAG, "Skipping camera $cameraId: characteristics failed", error)
+            Log.w(CameraService.TAG, "Skipping camera $cameraId: characteristics failed", error)
             return null
         } catch (error: IllegalArgumentException) {
-            Log.w(CameraRole.TAG, "Skipping invalid camera $cameraId", error)
+            Log.w(CameraService.TAG, "Skipping invalid camera $cameraId", error)
             return null
         }
 

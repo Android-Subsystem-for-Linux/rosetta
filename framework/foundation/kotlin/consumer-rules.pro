@@ -13,9 +13,11 @@
     protected void finalize();
 }
 
-# Keep ActivityOverride SPI contract and provider zero-arg constructors for SplitComponentFactory.
+# Keep ActivityOverride & ServiceOverride SPI contracts and provider zero-arg constructors.
 -keep interface com.github.asl.foundation.split.ActivityOverride { *; }
 -keep class * implements com.github.asl.foundation.split.ActivityOverride { public <init>(); }
+-keep interface com.github.asl.foundation.split.ServiceOverride { *; }
+-keep class * implements com.github.asl.foundation.split.ServiceOverride { public <init>(); }
 
 # Keep ZstdBundle SPI contract and provider zero-arg constructors for ApkServiceLoader.
 -keep interface com.github.asl.foundation.io.ZstdBundle { *; }

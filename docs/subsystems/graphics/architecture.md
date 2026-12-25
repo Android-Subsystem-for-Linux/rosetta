@@ -4,10 +4,10 @@
 
 > 对应代码：`runtime/graphics/` · `app/graphics/` · `contracts/parcel/graphics/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/sentry/go/pkg/sentry/extensions/virtgpu/`
 
-**宿主 `GraphicsRole` 为每个启用图形的容器派生独立 Android Employee 进程，提供虚拟 DRM/KMS 显示、Linux `evdev` 输入与硬件 GPU 加速服务。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器以 DRM Master 身份独占 `/dev/dri/card0`，经零拷贝扫描输出至 Android 屏幕。
+**宿主 `GraphicsService` 为每个启用图形的容器派生独立 Android Employee 进程，提供虚拟 DRM/KMS 显示、Linux `evdev` 输入与硬件 GPU 加速服务。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器以 DRM Master 身份独占 `/dev/dri/card0`，经零拷贝扫描输出至 Android 屏幕。
 
-- **虚拟硬件与渲染服务**：`GraphicsRole` 集中承载 4 平面 Atomic KMS（`KmsServer`）、4 节点 `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、跨进程外部 AHB 管理（`ImportedAhbStore`）与分层呈现管线。
-- **独立媒体角色互通**：硬件视频编解码与摄像头采集分别解耦至按需单例 `CodecRole` 与 `CameraRole`，通过持久池化 `AHardwareBuffer` 与 `GraphicsRole` 跨进程零拷贝交换帧缓冲。
+- **虚拟硬件与渲染服务**：`GraphicsService` 集中承载 4 平面 Atomic KMS（`KmsServer`）、4 节点 `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、跨进程外部 AHB 管理（`ImportedAhbStore`）与分层呈现管线。
+- **独立媒体服务互通**：硬件视频编解码与摄像头采集分别解耦至按需单例 `CodecService` 与 `CameraService`，通过持久池化 `AHardwareBuffer` 与 `GraphicsService` 跨进程零拷贝交换帧缓冲。
 - **纯标准 Linux 协议面**：容器按需组合 `--label dev.asl.{graphics,codec,camera,audio}=true`，通过 `/dev/dri/{card0,renderD128}`、`DMA-BUF`、`sync_file` / `drm_syncobj`、`/dev/input/event0..3`、`NETLINK_KOBJECT_UEVENT`、`/sys/class/{drm,input,video4linux}`、`/run/udev/`、EGL/GBM/GLES、桌面 OpenGL、Vulkan、V4L2 与 VA-API 驱动宿主硬件，不引入私有显示协议或软件渲染回退。
 
 ```mermaid
@@ -27,13 +27,13 @@ flowchart TB
     Comp --> KMSDev & Evdev
     GLVK --> KMSDev & V4L2
     subgraph Host["3. Android 媒体与显示 Employee 进程"]
-        KMSSrv["GraphicsRole：KmsServer（&lt;dir&gt;/kms）<br/>4 平面提交 · Dumb AHB · 3D ColorBuffer AHB 导出"]
-        InHub["GraphicsRole：InputHub + AgentBridge"]
-        KQ["GraphicsRole：KumquatServer + libgfxstream_backend.so"]
-        REG["GraphicsRole：SyncobjRegistry · ImportedAhbStore"]
-        PRES["GraphicsRole：VsyncPresenter（Tier 1/2）"]
-        CODEC["CodecRole（SharedSingleton）<br/>Java 硬解 · Rust NDK 硬编 · LocalFrameStore"]
-        CAM["CameraRole（SharedSingleton）<br/>CameraX 1.7.0 · CPU memfd · 4 槽正向 AHB 池"]
+        KMSSrv["GraphicsService：KmsServer（&lt;dir&gt;/kms）<br/>4 平面提交 · Dumb AHB · 3D ColorBuffer AHB 导出"]
+        InHub["GraphicsService：InputHub + AgentBridge"]
+        KQ["GraphicsService：KumquatServer + libgfxstream_backend.so"]
+        REG["GraphicsService：SyncobjRegistry · ImportedAhbStore"]
+        PRES["GraphicsService：VsyncPresenter（Tier 1/2）"]
+        CODEC["CodecService（SharedSingleton）<br/>Java 硬解 · Rust NDK 硬编 · LocalFrameStore"]
+        CAM["CameraService（SharedSingleton）<br/>CameraX 1.7.0 · CPU memfd · 4 槽正向 AHB 池"]
         KQ --> REG
         KMSSrv <--> REG
         KMSSrv --> PRES
@@ -52,7 +52,7 @@ flowchart TB
 - 本文（`graphics/`）：独占虚拟 DRM/KMS 架构、分层呈现、显式同步、前台显示客户端层与跨进程 AHB 互通
 - [原生桌面、输入法与剪贴板接入](desktop.md)：虚拟 DRM/KMS、`evdev` / `udev` 热插拔、`asl-guest-agent` 与三大原生桌面及 Xwayland 接入
 - [渲染栈（Vulkan / Zink / MobileGlues / EGL / Box64）](rendering.md)：Vulkan 1.1–1.4 能力探测、桌面 GL 双路径、EGL/GBM/GLES 与 x86_64 隔离
-- 独立媒体角色（`media/`）：[硬件视频编解码](../media/codec.md)（`CodecRole`）、[摄像头子系统](../media/camera.md)（`CameraRole`）与[音频子系统](../media/audio.md)（`AudioRole`）
+- 独立媒体服务（`media/`）：[硬件视频编解码](../media/codec.md)（`CodecService`）、[摄像头子系统](../media/camera.md)（`CameraService`）与[音频子系统](../media/audio.md)（`AudioService`）
 - 真机测量结果见[图形与桌面渲染实测](../../results/graphics-and-desktop.md)与[音频实测](../../results/audio.md)。
 
 ## 宿主无头渲染与按 API 分层呈现
@@ -127,23 +127,23 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsRole` Employee。如需在单个容器内替换宿主 Vulkan 驱动（如加载开源 Mesa Turnip），可附加 `--label dev.asl.graphics.vulkan-driver=<宿主 .so 绝对路径>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
+容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需在单个容器内替换宿主 Vulkan 驱动（如加载开源 Mesa Turnip），可附加 `--label dev.asl.graphics.vulkan-driver=<宿主 .so 绝对路径>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |
 | `<dir>/gpu` + `<dir>/kms` | `/dev/dri/card0`（`226:0`）、`/dev/dri/renderD128`（`226:128`） | Sentry `virtgpu` 连接宿主 `KumquatServer` 与 `KmsServer` |
 | `<dir>/input` | `/dev/input/event0..3`（`13:64..67`） | Sentry `vinput` 连接宿主 `InputHub`（触控、键盘、相对鼠标、绝对指点） |
-| `<dataDir>/run/codec/video` | `/dev/video32`（`81:32`）、`/dev/video33`（`81:33`） | Sentry V4L2 M2M 连接单例 `CodecRole`（`dev.asl.codec=true` 或随显示自动联动） |
-| `<dataDir>/run/camera/camera` | `/dev/video0..N`（`81:0..N`） | Sentry V4L2 Capture 连接单例 `CameraRole`（`dev.asl.camera=true`） |
+| `<dataDir>/run/codec/video` | `/dev/video32`（`81:32`）、`/dev/video33`（`81:33`） | Sentry V4L2 M2M 连接单例 `CodecService`（`dev.asl.codec=true` 或随显示自动联动） |
+| `<dataDir>/run/camera/camera` | `/dev/video0..N`（`81:0..N`） | Sentry V4L2 Capture 连接单例 `CameraService`（`dev.asl.camera=true`） |
 | `<dir>/s/`（只读 bind） | `/mnt/asl/run/graphics/{agent,host.env}` | 客体 `asl-guest-agent` 连接 `AgentBridge`（P2P D-Bus `dev.asl.GraphicsAgent1`），并读取宿主时区 `ASL_HOST_TZ` |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs` | `/run/udev/{control,data/c*}` | 挂载在 `spec.Mounts` 之后，提供静态设备库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽 |
 | APK `assets/features/{graphics,codec}.erofs` | `/mnt/asl/opt/{graphics,codec}/` | 上游 `fsimpl/erofs` 按能力懒挂；承载客体图形库、ICD、`asl-guest-agent` 与独立 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so` 及 `asl_drv_video.so` 软链 |
 
-引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecRole` 探测能力为初始进程与 `docker exec` 自动注入环境变量，显式 `-e` 优先：
+引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecService` 探测能力为初始进程与 `docker exec` 自动注入环境变量，显式 `-e` 优先：
 
 - **始终注入（显示容器）**：`XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private`，并在 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`。`WAYLAND_DISPLAY` 与 `MG_DIR_PATH` 由客体会话脚本（如 `asl-desktop-session`）按需设置，不由 Engine 或 Sentry 预注入。
-- **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖，不满足直接报错；当且仅当 `virtgpu` 与 `CodecRole` 均就绪时注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/codec/lib/dri`。
+- **按能力位条件注入**：`HOST_CAP_VULKAN` 注入 `VK_DRIVER_FILES`；仅当显式设置 `ASL_GL_BACKEND=zink` 且宿主置位 `HOST_CAP_ZINK` 时注入 Zink 覆盖，不满足直接报错；当且仅当 `virtgpu` 与 `CodecService` 均就绪时注入 `LIBVA_DRIVER_NAME=asl` 与 `LIBVA_DRIVERS_PATH=/mnt/asl/opt/codec/lib/dri`。
 - **隔离保证**：未声明对应 `dev.asl.{graphics,codec,camera}` 标签的容器不暴露相应设备节点或环境变量。
 
 ## 前台显示客户端层与服务端分工
@@ -154,8 +154,8 @@ flowchart TB
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 | --- | --- | --- |
-| **服务端**（`runtime/graphics/{kotlin,rust}/server`） | `graphics:<containerId>` Employee | 注册 `GraphicsRole`、`GraphicsDriver` SPI 与 `GraphicsControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.graphics.so`、`libgfxstream_backend.so`） |
+| **服务端**（`runtime/graphics/{kotlin,rust}/server`） | `graphics:<containerId>` Employee | 注册 `GraphicsService`、`GraphicsDriver` SPI 与 `GraphicsControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.graphics.so`、`libgfxstream_backend.so`） |
 | **前台客户端层**（`runtime/graphics/{kotlin,rust}/client`） | 调用方前台进程（`:main`） | 消费 `libasl.graphics.client.so`（Jetpack `GameActivity` 4.4.2 + Rust `ALooper` 引擎），对外暴露 `DisplayActivity` 与 `DisplayClient`（含直出 UniFFI `DisplayInputClient`），一站式闭环 `BossClient` 发现、Surface 代次附着、输入通道、视口缩放、1.0× 软键盘光标抬升、震动与屏幕常亮 |
 | **旗舰 App 界面**（`app/graphics` 与 `3rdparty/arcane`） | `:main` / `rosetta-ui` | `app/graphics` 经 `DisplayActivityOverride` 接管入口承载全屏显示、转场遮罩与悬浮 HUD，详见[应用界面与启动管线](../../architecture/app-ui.md)；`3rdparty/arcane` 仅在本地环境展示能力开关与实时 `kmsActive` 状态 |
 
-关联的硬件编解码与摄像头运行在独立 `split_codec` / `split_camera` 单例 Employee（`CodecRole` / `CameraRole`，空闲 60 s 自动退出），经 `framework/media` 的 `AhbPoolSender` / `AhbPoolReceiver` 与 `GraphicsRole` 零拷贝交换 AHB，详见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md)。
+关联的硬件编解码与摄像头运行在独立 `split_codec` / `split_camera` 单例 Employee（`CodecService` / `CameraService`，空闲 60 s 自动退出），经 `framework/media` 的 `AhbPoolSender` / `AhbPoolReceiver` 与 `GraphicsService` 零拷贝交换 AHB，详见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md)。

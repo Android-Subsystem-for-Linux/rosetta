@@ -25,7 +25,7 @@ flowchart TB
 
 `ExecutorBootstrap` 只携带单次附着的运行时参数，不包含 Android 组件、槽位或执行端实际基址。静态协议区布局与状态机常量由 `tools/hosted-abi` 在编译期从 `contracts/abi/go/hosted` 直接生成给 Rust。
 
-缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorRole` 构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入引导 PB，详见[持久缓存的文件](../execution/cache-and-coherence.md#持久缓存的文件)。
+缓存目录来自 Kotlin 的 `Context.codeCacheDir`，由 `ExecutorService` 构造 `IExecutor` 端点时传入 Rust（桥接机制见[原生绑定 — Kotlin ↔ Rust](native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder)），不进入引导 PB，详见[持久缓存的文件](../execution/cache-and-coherence.md#持久缓存的文件)。
 
 | `ExecutorBootstrap` 字段 | 类型 | 含义 |
 |---|---|---|

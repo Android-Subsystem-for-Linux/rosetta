@@ -48,7 +48,7 @@ object InferencePaths {
 
     /**
      * Scans `<dataDir>/run/inference/` for live `<hex16>/s` directories belonging to running
-     * containers so a freshly respawned `InferenceRole` (e.g. after Android LMK) re-binds them.
+     * containers so a freshly respawned `InferenceService` (e.g. after Android LMK) re-binds them.
      */
     fun scanActiveContainerKeys(dataDir: File): List<String> = runRoot(dataDir)
         .listFiles()

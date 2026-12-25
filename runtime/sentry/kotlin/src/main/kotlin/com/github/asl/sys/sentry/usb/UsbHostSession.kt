@@ -6,7 +6,6 @@ import android.hardware.usb.UsbManager
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
 import com.github.asl.sys.sentry.gobind.proxy.USBDeviceSnapshot
 import com.github.asl.sys.sentry.gobind.proxy.USBOpenResult
@@ -29,7 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * In-process Android `UsbManager` session owned by `SentryRole` when `dev.asl.usb=true`.
+ * In-process Android `UsbManager` session owned by `SentryService` when `dev.asl.usb=true`.
  *
  * Bridges initial/hotplug device snapshots into Go Sentry over an ordered [Channel], duplicates
  * kernel `usbdevfs` FDs via `ParcelFileDescriptor.fromFd` (`F_DUPFD_CLOEXEC`) with immediate
@@ -242,7 +241,11 @@ internal class UsbHostSession internal constructor(
             rawDescriptors = ByteArray(0),
         )
 
-        suspend fun open(context: Context, environment: EmployeeEnvironment): UsbHostSession {
+        suspend fun open(
+            context: Context,
+            parentScope: CoroutineScope,
+            acquireForegroundService: suspend (Int, (() -> Unit)?) -> ForegroundLease?,
+        ): UsbHostSession {
             val appContext = context.applicationContext
             val manager = appContext.getSystemService(Context.USB_SERVICE) as? UsbManager
             if (manager == null) {
@@ -275,13 +278,13 @@ internal class UsbHostSession internal constructor(
             }
             return UsbHostSession(
                 initialDevices = initial,
-                parentScope = environment.scope,
+                parentScope = parentScope,
                 events = events,
                 ioDispatcher = Dispatchers.IO,
                 acquireFgsLease = { onRevoked ->
-                    environment.acquireForegroundService(
+                    acquireForegroundService(
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-                        onRevoked = onRevoked,
+                        onRevoked,
                     )
                 },
                 opener = { deviceId, requestPermission ->

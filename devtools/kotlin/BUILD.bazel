@@ -23,7 +23,7 @@ kt_android_module(
         "//framework/binder/runtime",
         "//framework/container/kotlin:control",
         "//framework/foundation/kotlin",
-        "//framework/process/runtime",
+        "//framework/process/api",
         "@android_maven//:io_grpc_grpc_okhttp",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",

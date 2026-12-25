@@ -1,6 +1,7 @@
 package com.github.asl.sys.audio
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
@@ -9,9 +10,8 @@ import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import com.github.asl.foundation.os.QueuedWork
-import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
-import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.ManagedSessionService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -36,9 +36,10 @@ import kotlinx.coroutines.withContext
 internal class AudioSession private constructor(
     private val manager: AudioManager,
     private val server: AudioServer,
-    private val environment: EmployeeEnvironment,
+    parentScope: CoroutineScope,
+    private val acquireForegroundService: suspend (Int, (() -> Unit)?) -> ForegroundLease?,
     private val hasRecordPermission: () -> Boolean,
-) : ManagedSessionRole.Session {
+) : ManagedSessionService.Session {
     private sealed interface Event {
         data class Demand(val activity: PlaybackActivity) : Event
 
@@ -57,7 +58,7 @@ internal class AudioSession private constructor(
     private var activeCaptureToken: Any? = null
 
     private val scope = CoroutineScope(
-        environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
     )
     private val events = Channel<Event>(Channel.UNLIMITED)
     private val captureDemandActive = AtomicBoolean(false)
@@ -73,7 +74,7 @@ internal class AudioSession private constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                Log.w(AudioRole.TAG, "Audio activity loop failed", error)
+                Log.w(AudioService.TAG, "Audio activity loop failed", error)
             } finally {
                 events.close()
             }
@@ -88,7 +89,7 @@ internal class AudioSession private constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                Log.w(AudioRole.TAG, "Audio capture demand loop failed", error)
+                Log.w(AudioService.TAG, "Audio capture demand loop failed", error)
             } finally {
                 captureEvents.close()
             }
@@ -110,7 +111,7 @@ internal class AudioSession private constructor(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    Log.w(AudioRole.TAG, "Applying audio focus $mode failed", error)
+                    Log.w(AudioService.TAG, "Applying audio focus $mode failed", error)
                 }
             }
         }
@@ -146,7 +147,7 @@ internal class AudioSession private constructor(
         try {
             server.setCaptureAuthorized(authorized)
         } catch (error: Exception) {
-            Log.w(AudioRole.TAG, "Applying capture authorization=$authorized failed", error)
+            Log.w(AudioService.TAG, "Applying capture authorization=$authorized failed", error)
         }
     }
 
@@ -233,9 +234,9 @@ internal class AudioSession private constructor(
         }
         val token = Any()
         var revoked = false
-        val lease = environment.acquireForegroundService(
+        val lease = acquireForegroundService(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            onRevoked = {
+            {
                 synchronized(captureAuthLock) {
                     revoked = true
                     if (activeCaptureToken === token || activeCaptureToken == null) {
@@ -247,7 +248,7 @@ internal class AudioSession private constructor(
             },
         )
         if (lease == null) {
-            Log.w(AudioRole.TAG, "Microphone foreground service lease denied")
+            Log.w(AudioService.TAG, "Microphone foreground service lease denied")
             synchronized(captureAuthLock) {
                 activeCaptureToken = null
                 applyCaptureAuthorizedLocked(false)
@@ -304,7 +305,7 @@ internal class AudioSession private constructor(
                 val mode = stateMachine.onRequestResult(action.generation, outcome)
                 if (outcome == FocusStateMachine.RequestOutcome.FAILED) {
                     setRequest(null)
-                    Log.w(AudioRole.TAG, "Android denied audio focus")
+                    Log.w(AudioService.TAG, "Android denied audio focus")
                 } else {
                     setRequest(next)
                 }
@@ -371,11 +372,12 @@ internal class AudioSession private constructor(
 
     companion object {
         suspend fun open(
+            appContext: Context,
             manager: AudioManager,
             path: File,
-            environment: EmployeeEnvironment,
+            parentScope: CoroutineScope,
+            acquireForegroundService: suspend (Int, (() -> Unit)?) -> ForegroundLease?,
         ): AudioSession {
-            val appContext = environment.context.applicationContext
             val hasRecordPermission = {
                 appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
@@ -389,7 +391,8 @@ internal class AudioSession private constructor(
                 AudioSession(
                     manager = manager,
                     server = server,
-                    environment = environment,
+                    parentScope = parentScope,
+                    acquireForegroundService = acquireForegroundService,
                     hasRecordPermission = hasRecordPermission,
                 )
             } catch (error: Throwable) {

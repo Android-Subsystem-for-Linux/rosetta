@@ -87,7 +87,7 @@ flowchart TB
 
 PTY 经既有宿主 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 `dup`/`close`、控制终端、窗口尺寸变化与前台进程组信号沿用 gVisor host TTY 实现。
 
-`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineRole` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
+`start/exec` 的 stdio 在每次远程 Binder 调用时复制。调用层（App / `EngineService` / `DevToolsProvider`）在返回、失败或取消时关闭本层持有的 PFD；Sentry 将收到的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。
 
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
 
@@ -109,12 +109,12 @@ Sentry 在挂载 `/dev` 设备文件系统前，按需注册 `runtime/sentry/go/
 | `/dev/ntsync` | 始终注册；Linux NT 同步原语设备，供 Wine/Proton 等程序使用 | [NT 同步设备](#nt-同步设备) |
 | `/dev/dri/card0` 与 `/dev/dri/renderD128` | 按 `dev.asl.virtgpu.socket` 启用；VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`），配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/*` 与 `/sys/dev/char/*`，支持 KMS master、page-flip、EDID 与 uevent 热插拔 | [图形架构](../graphics/architecture.md) |
 | `/dev/input/event0..3` | 随 `dev.asl.virtgpu.socket` 启用；4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对/绝对鼠标），连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` | [原生桌面与输入法接入](../graphics/desktop.md) |
-| `/dev/video0..N` | 按 `dev.asl.camera.socket` 启用，连接 `CameraRole`；V4L2 Capture 虚拟摄像头（`81:0..N`：后摄 `video0`、前摄 `video1`、外接递增），暴露 `/sys/class/video4linux/video*` | [摄像头子系统](../media/camera.md) |
-| `/dev/video32` 与 `/dev/video33` | 按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`），暴露 `/sys/class/video4linux/video{32,33}` | [硬件视频编解码](../media/codec.md) |
-| `/dev/tpm0` 与 `/dev/tpmrm0` | 按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`），暴露 `/sys/class/{tpm,tpmrm}/*` | [虚拟 TPM 2.0](../devices/tpm.md) |
-| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothRole`；提供 `BTPROTO_{HCI,L2CAP,RFCOMM}`，未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` | [虚拟蓝牙](../devices/bluetooth.md) |
-| `/dev/bus/usb/<BBB>/<DDD>` 与 `/sys/bus/usb/devices/*` | 按 `dev.asl.usb=true` 启用，在 `SentryRole` 同进程内经 `gobind`（`USBHost` + `USBDeviceSnapshot`）直连 Android `UsbManager`；动态暴露 `189:*` 节点、只读虚拟 Root Hub、动态 sysfs、`/run/udev` 与热插拔 uevent，并在进程内直调真实内核 `usbdevfs` ioctl | [USB 原始设备直通](../devices/usb.md) |
-| `ShmExporter`（`dev.asl.Shm1`，无 `/dev/*` 节点） | 按 `dev.asl.inference.socket` 启用（`boot/inference.go`）；经宿主侧 P2P D-Bus 将容器原生 `tmpfs` `/dev/shm` 文件晋升并导出为宿主 `memfd`，供 `InferenceRole` 零拷贝推理 | [宿主加速推理](../inference/overview.md) |
+| `/dev/video0..N` | 按 `dev.asl.camera.socket` 启用，连接 `CameraService`；V4L2 Capture 虚拟摄像头（`81:0..N`：后摄 `video0`、前摄 `video1`、外接递增），暴露 `/sys/class/video4linux/video*` | [摄像头子系统](../media/camera.md) |
+| `/dev/video32` 与 `/dev/video33` | 按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecService`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`），暴露 `/sys/class/video4linux/video{32,33}` | [硬件视频编解码](../media/codec.md) |
+| `/dev/tpm0` 与 `/dev/tpmrm0` | 按 `dev.asl.tpm.socket` 启用，连接 `TpmService`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`），暴露 `/sys/class/{tpm,tpmrm}/*` | [虚拟 TPM 2.0](../devices/tpm.md) |
+| `/sys/class/bluetooth/hci0` 与 `AF_BLUETOOTH` | 按 `dev.asl.bluetooth.socket` 启用，经 P2P D-Bus `dev.asl.Bluetooth1` + `SCM_RIGHTS` 连接 `BluetoothService`；提供 `BTPROTO_{HCI,L2CAP,RFCOMM}`，未启用时 `socket(AF_BLUETOOTH)` 返回 `EAFNOSUPPORT` | [虚拟蓝牙](../devices/bluetooth.md) |
+| `/dev/bus/usb/<BBB>/<DDD>` 与 `/sys/bus/usb/devices/*` | 按 `dev.asl.usb=true` 启用，在 `SentryService` 同进程内经 `gobind`（`USBHost` + `USBDeviceSnapshot`）直连 Android `UsbManager`；动态暴露 `189:*` 节点、只读虚拟 Root Hub、动态 sysfs、`/run/udev` 与热插拔 uevent，并在进程内直调真实内核 `usbdevfs` ioctl | [USB 原始设备直通](../devices/usb.md) |
+| `ShmExporter`（`dev.asl.Shm1`，无 `/dev/*` 节点） | 按 `dev.asl.inference.socket` 启用（`boot/inference.go`）；经宿主侧 P2P D-Bus 将容器原生 `tmpfs` `/dev/shm` 文件晋升并导出为宿主 `memfd`，供 `InferenceService` 零拷贝推理 | [宿主加速推理](../inference/overview.md) |
 
 启用任一需要 udev 数据库的设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码、`vtpm` 或 `usb`）时，`boot/mounts.go` 均在 `spec.Mounts` 之后挂载只读 tmpfs `/run/udev`（防止 `--tmpfs /run` 遮盖），预填 `/run/udev/{control,data/c*,tags/*}` 供未修改 `libudev`/`libusb`/`libinput`/`tpm2-tss` 自动枚举设备节点（`usb` 热插拔时由内核扩展按新设备原子刷新）。
 

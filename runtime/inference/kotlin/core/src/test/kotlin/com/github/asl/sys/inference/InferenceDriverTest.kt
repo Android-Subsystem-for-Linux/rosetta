@@ -22,7 +22,7 @@ class InferenceDriverTest {
             mapOf("dev.asl.inference" to "true"),
             isSubcontainer = false,
         )
-        assertEquals(DriverPlan.SharedSingleton(InferenceRole.KEY), plan)
+        assertEquals(DriverPlan.SharedSingleton(InferenceService.TYPE), plan)
 
         assertThrows(IllegalArgumentException::class.java) {
             driver.plan("cid-2", mapOf("dev.asl.inference" to "true"), isSubcontainer = true)

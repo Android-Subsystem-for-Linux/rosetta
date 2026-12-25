@@ -20,8 +20,8 @@ import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.NamedEmployee
-import com.github.asl.parcel.process.RoleKey
 import com.github.asl.process.Boss
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
@@ -335,7 +335,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
 
     private suspend fun listContainers(request: ListContainers) {
         val ids = boss.listEmployees()
-            .filter { it.role == SENTRY && it.parent == null }
+            .filter { it.type == SENTRY && it.parent == null }
             .mapNotNull { it.name }
         val containers = coroutineScope {
             ids.map { id ->
@@ -616,7 +616,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
 
     private companion object {
         const val TAG = "DevToolsCommand"
-        val SENTRY = RoleKey("sentry")
+        val SENTRY = EmployeeType("sentry")
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)

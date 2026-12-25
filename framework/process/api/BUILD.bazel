@@ -1,0 +1,90 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+load("//bazel/rules:process_manifest.bzl", "process_slot_manifest")
+
+package(default_visibility = ["//visibility:public"])
+
+process_slot_manifest(
+    name = "employee_slots",
+    package_name = "com.github.asl.process",
+    component_prefix = "EmployeeSlot",
+    count = 512,
+    object_name = "EmployeeSlotManifest",
+    process_prefix = "employee",
+    visibility = ["//framework/process/runtime:__pkg__"],
+)
+
+kt_android_module(
+    name = "api",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.process.contract",
+    enable_hilt = True,
+    ksp_plugins = ["//framework/binder/ksp"],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    exports = [
+        "//contracts/parcel/process",
+        "//framework/binder/runtime",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_service",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+    deps = [
+        ":employee_slots_consts",
+        "//contracts/parcel/process",
+        "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
+        "@android_maven//:androidx_annotation_annotation",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_service",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":api_impl"],
+    deps = [
+        ":employee_slots_consts",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/process",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
+    ],
+)
+
+[
+    java_test(
+        name = test_name,
+        test_class = "com.github.asl.process." + cls,
+        runtime_deps = [":unit_tests_lib"],
+    )
+    for test_name, cls in [
+        ("employee_birth_store_test", "EmployeeBirthStoreTest"),
+        ("employee_factory_registry_test", "EmployeeFactoryRegistryTest"),
+        ("employee_host_bridge_test", "EmployeeHostBridgeTest"),
+        ("employee_slots_test", "EmployeeSlotsTest"),
+        ("managed_session_gate_test", "ManagedSessionGateTest"),
+    ]
+]
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
+)

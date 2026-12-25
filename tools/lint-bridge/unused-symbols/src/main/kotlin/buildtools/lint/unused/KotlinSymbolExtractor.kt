@@ -518,7 +518,7 @@ internal object KotlinSymbolExtractor {
         "Module", "InstallIn", "Provides", "Binds", "IntoSet", "IntoMap",
         "BindsOptionalOf", "Multibinds", "EntryPoint", "EarlyEntryPoint", "Inject",
         "Entity", "Dao", "Database", "TypeConverter", "Query", "Insert", "Update",
-        "Delete", "Upsert", "BinderService", "ProcessSpec", "ProcessService",
+        "Delete", "Upsert", "BinderService",
         "StartupTask", "SplitEntryPoint",
     )
     private val ENTRY_SUPER_CLASSES = setOf(

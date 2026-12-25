@@ -60,7 +60,7 @@ impl ExternalEpSpec {
     }
 }
 
-/// Summary of runtime capabilities reported to Kotlin `InferenceControl.caps()`.
+/// Summary of runtime capabilities reported via `NativeInferenceServer::capabilities()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendCapabilities {
     pub ort_library_path: String,

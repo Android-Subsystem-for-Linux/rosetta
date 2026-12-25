@@ -74,7 +74,7 @@ class BluetoothSessionTest {
             onServerRequest = { _, _ -> },
         )
 
-        val host = BluetoothRole.HostBridge(
+        val host = BluetoothService.HostBridge(
             scope = this,
             createBondFn = { true },
             fetchUuidsFn = { listOf("00001101-0000-1000-8000-00805f9b34fb") },

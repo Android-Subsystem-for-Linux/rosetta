@@ -27,11 +27,11 @@ import androidx.camera.lifecycle.ExperimentalCameraProviderConfiguration
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
 import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.foundation.os.QueuedWork
-import com.github.asl.process.EmployeeEnvironment
 import com.github.asl.process.ForegroundLease
-import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.ManagedSessionService
 import com.github.asl.sys.camera.bindings.CameraException
 import com.github.asl.sys.camera.bindings.CameraHost
 import com.github.asl.sys.camera.bindings.NativeCameraSession
@@ -66,11 +66,14 @@ import kotlinx.coroutines.withContext
  */
 internal class CameraSessionHost private constructor(
     private val appContext: Context,
-    private val environment: EmployeeEnvironment,
+    private val lifecycleOwner: LifecycleOwner,
+    parentScope: CoroutineScope,
+    private val acquireForegroundService: suspend (Int, (() -> Unit)?) -> ForegroundLease?,
+    private val notifyIdleStateChanged: () -> Unit,
     private val camerasByIndex: Map<UInt, CameraDeviceDiscovery.DiscoveredCamera>,
     private val idleFlag: AtomicBoolean,
 ) : CameraHost,
-    ManagedSessionRole.Session {
+    ManagedSessionService.Session {
     private data class BindingKey(val cameraIndex: UInt, val mode: UInt)
 
     private class ActiveBinding(
@@ -83,7 +86,7 @@ internal class CameraSessionHost private constructor(
     private class ActiveFgsLease(val token: Any, val lease: ForegroundLease)
 
     private val scope = CoroutineScope(
-        environment.scope.coroutineContext + SupervisorJob(environment.scope.coroutineContext.job),
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
     )
     private val lifecycleMutex = Mutex()
     private val sessionRef = AtomicReference<NativeCameraSession?>(null)
@@ -108,7 +111,7 @@ internal class CameraSessionHost private constructor(
 
     override fun onActiveStreamsChanged(activeCount: UInt) {
         idleFlag.set(activeCount == 0u)
-        environment.notifyIdleStateChanged()
+        notifyIdleStateChanged()
     }
 
     override suspend fun startStream(
@@ -144,11 +147,11 @@ internal class CameraSessionHost private constructor(
         val camera = camerasByIndex[cameraIndex]
             ?: throw CameraException.NoDevice("unknown camera $cameraIndex")
         if (!hasCameraPermission()) {
-            Log.w(CameraRole.TAG, "Camera permission denied for camera $cameraIndex")
+            Log.w(CameraService.TAG, "Camera permission denied for camera $cameraIndex")
             throw CameraException.PermissionDenied("CAMERA permission denied")
         }
         if (!ensureCameraFgsLease()) {
-            Log.w(CameraRole.TAG, "Camera foreground service lease denied")
+            Log.w(CameraService.TAG, "Camera foreground service lease denied")
             throw CameraException.PermissionDenied("camera foreground service lease denied")
         }
 
@@ -167,25 +170,25 @@ internal class CameraSessionHost private constructor(
             rollbackIfIdle()
             throw cancel
         } catch (error: SecurityException) {
-            Log.w(CameraRole.TAG, "CameraX security failure on camera $cameraIndex", error)
+            Log.w(CameraService.TAG, "CameraX security failure on camera $cameraIndex", error)
             rollbackIfIdle()
             throw CameraException.PermissionDenied(error.message ?: "security exception").apply {
                 initCause(error)
             }
         } catch (error: CameraUnavailableException) {
-            Log.w(CameraRole.TAG, "Camera $cameraIndex unavailable", error)
+            Log.w(CameraService.TAG, "Camera $cameraIndex unavailable", error)
             rollbackIfIdle()
             throw CameraException.Busy(error.message ?: "camera unavailable").apply {
                 initCause(error)
             }
         } catch (error: IllegalArgumentException) {
-            Log.w(CameraRole.TAG, "Camera $cameraIndex bind rejected", error)
+            Log.w(CameraService.TAG, "Camera $cameraIndex bind rejected", error)
             rollbackIfIdle()
             throw CameraException.Busy(error.message ?: "camera bind rejected").apply {
                 initCause(error)
             }
         } catch (error: Exception) {
-            Log.w(CameraRole.TAG, "Camera $cameraIndex start failed", error)
+            Log.w(CameraService.TAG, "Camera $cameraIndex start failed", error)
             rollbackIfIdle()
             throw CameraException.Io(error.message ?: "camera start failed").apply {
                 initCause(error)
@@ -257,7 +260,7 @@ internal class CameraSessionHost private constructor(
             } else {
                 baseConfig
             }
-            provider.bindToLifecycle(environment.lifecycleOwner, selector, sessionConfig)
+            provider.bindToLifecycle(lifecycleOwner, selector, sessionConfig)
             ActiveBinding(
                 camera = camera,
                 mode = mode,
@@ -328,7 +331,7 @@ internal class CameraSessionHost private constructor(
             )
             session.onCpuFrame(meta, yBuf, uBuf, vBuf)
         } catch (error: Exception) {
-            Log.w(CameraRole.TAG, "CPU camera frame delivery failed", error)
+            Log.w(CameraService.TAG, "CPU camera frame delivery failed", error)
         } finally {
             imageProxy.close()
         }
@@ -362,7 +365,7 @@ internal class CameraSessionHost private constructor(
             val surface = try {
                 LibAndroid.nativeWindowToSurface(surfaceWindow)
             } catch (error: Throwable) {
-                Log.w(CameraRole.TAG, "nativeWindowToSurface failed", error)
+                Log.w(CameraService.TAG, "nativeWindowToSurface failed", error)
                 request.willNotProvideSurface()
                 return@setSurfaceProvider
             }
@@ -384,7 +387,7 @@ internal class CameraSessionHost private constructor(
                 provider?.unbind(removed.useCase)
             }
         }
-        environment.notifyIdleStateChanged()
+        notifyIdleStateChanged()
     }
 
     private suspend fun handleFgsRevoked(token: Any) {
@@ -399,7 +402,7 @@ internal class CameraSessionHost private constructor(
         if (cutoffGen > 0uL) {
             sessionRef.get()?.forceStopStreamsUpTo(cutoffGen)
         }
-        environment.notifyIdleStateChanged()
+        notifyIdleStateChanged()
     }
 
     private suspend fun teardownAllBindingsLocked() {
@@ -433,9 +436,9 @@ internal class CameraSessionHost private constructor(
         if (fgsLease != null) return true
         val token = Any()
         val revoked = AtomicBoolean(false)
-        val lease = environment.acquireForegroundService(
+        val lease = acquireForegroundService(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
-            onRevoked = {
+            {
                 revoked.set(true)
                 sessionRef.get()?.reportStreamError(
                     UInt.MAX_VALUE,
@@ -551,13 +554,20 @@ internal class CameraSessionHost private constructor(
         private val cameraXConfigured = AtomicBoolean(false)
 
         suspend fun open(
+            appContext: Context,
+            lifecycleOwner: LifecycleOwner,
             socketFile: File,
             cameras: List<CameraDeviceDiscovery.DiscoveredCamera>,
-            environment: EmployeeEnvironment,
+            parentScope: CoroutineScope,
+            acquireForegroundService: suspend (Int, (() -> Unit)?) -> ForegroundLease?,
+            notifyIdleStateChanged: () -> Unit,
         ): CameraSessionHost {
             val host = CameraSessionHost(
-                appContext = environment.context.applicationContext,
-                environment = environment,
+                appContext = appContext,
+                lifecycleOwner = lifecycleOwner,
+                parentScope = parentScope,
+                acquireForegroundService = acquireForegroundService,
+                notifyIdleStateChanged = notifyIdleStateChanged,
                 camerasByIndex = cameras.associateBy { it.info.cameraIndex },
                 idleFlag = AtomicBoolean(true),
             )

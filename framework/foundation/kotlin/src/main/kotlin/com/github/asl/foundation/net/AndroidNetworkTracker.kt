@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 按 [NetworkBindSpec] 引用计数管理 Android `ConnectivityManager` 监听与主动拉起租约，
- * 供 `SentryRole` 与 `EngineContainerHost` 共用。
+ * 供 `SentryService` 与 `EngineContainerHost` 共用。
  */
 class AndroidNetworkTracker internal constructor(private val registrar: NetworkRegistrar) {
     constructor() : this(createConnectivityRegistrar())

@@ -57,7 +57,7 @@ internal class BleAdvertisingManager(
                 status: Int,
             ) {
                 if (status != ADVERTISE_SUCCESS) {
-                    Log.w(BluetoothRole.TAG, "BLE advertising start failed status=$status")
+                    Log.w(BluetoothService.TAG, "BLE advertising start failed status=$status")
                 }
             }
         }
@@ -77,10 +77,10 @@ internal class BleAdvertisingManager(
             advCallbacks[key] = callback
             true
         } catch (error: SecurityException) {
-            Log.w(BluetoothRole.TAG, "BLE advertising denied by Android", error)
+            Log.w(BluetoothService.TAG, "BLE advertising denied by Android", error)
             false
         } catch (error: IllegalArgumentException) {
-            Log.w(BluetoothRole.TAG, "BLE advertising rejected by Android", error)
+            Log.w(BluetoothService.TAG, "BLE advertising rejected by Android", error)
             false
         }
     }

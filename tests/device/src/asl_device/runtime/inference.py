@@ -279,7 +279,7 @@ def run_inference(
 
             inf_pid = _find_inference_pid(ws)
             if inf_pid is None:
-                raise RuntimeError("could not locate running InferenceRole PID after suite run")
+                raise RuntimeError("could not locate running InferenceService PID after suite run")
             res_before = _sample_pid_resources(ws, inf_pid)
 
             stress_out, _ = docker.exec_container_stream(
@@ -346,6 +346,6 @@ def run_inference(
         print(json.dumps(summary, indent=2, sort_keys=True))
         if fd_delta is not None and fd_delta > 2:
             raise RuntimeError(
-                f"InferenceRole FD leak detected across {stress_rounds} rounds: "
+                f"InferenceService FD leak detected across {stress_rounds} rounds: "
                 f"before={res_before['fd_count']} after={res_after['fd_count']}"
             )

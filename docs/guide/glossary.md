@@ -36,12 +36,12 @@ flowchart TB
 | Sentry | gVisor 用户态内核；每个容器或共享网络栈的多容器沙箱运行独立 Sentry | [内核能力](../subsystems/kernel/capabilities.md) |
 | executor / Employee | executor 是执行 guest 指令的角色；Employee 是承载固定角色的 Android Service 进程 | [角色与进程树](../subsystems/process/architecture.md) |
 | Boss | 唯一前台服务 `BossService`，负责 Employee 进程树、级联回收与动态 FGS 租约，不感知容器业务 | [角色与进程树](../subsystems/process/architecture.md) |
-| `RoleLaunchPolicy` | 角色启动策略：`OnDemand`（`sentry`/`executor`/`graphics`/`tpm`）、`Persistent`（`engine`）与 `SharedSingleton`（`audio`/`bluetooth`/`codec`/`camera`/`inference`） | [角色与进程树](../subsystems/process/architecture.md) |
-| `ForegroundLease` | 角色经 `EmployeeEnvironment` 向 Boss 动态租借的 `FOREGROUND_SERVICE_TYPE_*` 掩码，释放后保留 5 s 宽限期并在认养时重放 | [角色与进程树](../subsystems/process/architecture.md) |
+| `EmployeeLaunchPolicy` | Employee 服务启动策略：`OnDemand`（`sentry`/`executor`/`graphics`/`tpm`）、`Persistent`（`engine`）与 `SharedSingleton`（`audio`/`bluetooth`/`codec`/`camera`/`inference`） | [服务与进程树](../subsystems/process/architecture.md) |
+| `ForegroundLease` | 服务经 `EmployeeService.acquireForegroundService` 向 Boss 动态租借的 `FOREGROUND_SERVICE_TYPE_*` 掩码，释放后保留 5 s 宽限期并在认养时重放 | [服务与进程树](../subsystems/process/architecture.md) |
 | `EmployeeHost` | Boss 交给 Employee 的身份句柄，用于派生子进程、唤醒共享单例、报告退出码与租借 FGS 类型 | [角色与进程树](../subsystems/process/architecture.md) |
-| `ContainerDriver` | `framework/container` 的容器扩展装配 SPI，解耦 `SentryRole`/`EngineRole` 与各可选子系统 | [仓库布局](../architecture/modules.md) |
+| `ContainerDriver` | `framework/container` 的容器扩展装配 SPI，解耦 `SentryService`/`EngineService` 与各可选子系统 | [仓库布局](../architecture/modules.md) |
 | `ProcessContext` | 进程级宿主 `Application` 访问入口，并统一处理 Split APK 资产与资源热刷新，禁止静态缓存 `Context` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| `ProxyAssetFds` | 只读偏移 0 可映射 FD 底座（AppFuse 优先 + 指纹缓存回退），由 `SentryRole` 进程内直接交付 EROFS 镜像 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| `ProxyAssetFds` | 只读偏移 0 可映射 FD 底座（AppFuse 优先 + 指纹缓存回退），由 `SentryService` 进程内直接交付 EROFS 镜像 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `ErofsArchive` | 基于纯 Rust `erofs-rs` 的宿主只读 EROFS 读取器，供 Compose 字体与 WebView 流式读取 `fonts.erofs` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `ZstdBundles` | Split APK 内固实 `.tar.zst` 载荷（如 QNN Skel）的按需原子解压、APK 指纹校验与卸载孤儿回收框架 | [存储布局](../architecture/storage-layout.md) |
 | `SystemCleaner` | `framework/foundation` 跨版本原生句柄回收器：API 33+ 委托系统 `SystemCleaner`，API 29–32 走 `ReferenceQueue` 无常驻线程清理 | [原生绑定边界](../subsystems/ipc/native-bindings.md) |
@@ -68,8 +68,8 @@ flowchart TB
 | `Zink` / `MobileGlues` | 客体桌面 OpenGL 双后端：默认 MobileGlues（GL 4.0 over GLES 3.2）；显式设 `ASL_GL_BACKEND=zink` 时走 Mesa Zink（GL 4.6 over Vulkan） | [客体渲染栈](../subsystems/graphics/rendering.md) |
 | `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 摄像头、`/dev/video32` 硬解、`/dev/video33` 硬编及 `libasl.codec.vaapi.so` 驱动 | [硬件视频编解码](../subsystems/media/codec.md) · [摄像头](../subsystems/media/camera.md) |
 | `AAudio Fast Track` / `asl_input` | Oboe 低延迟音频通路：回放 `asl_output` 优先 MMAP Exclusive/Fast Track，采集 `asl_input` 走低延迟 `VoiceRecognition` | [音频系统](../subsystems/media/audio.md) |
-| `vTPM` / `KeyStoreEnvelope` | `TpmRole` 提供的软件 TPM 2.0，其状态、热快照与 Arcane 凭据共用 AndroidKeyStore AES-256-GCM 共享信封 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
-| `InferenceRole` / `KServe v2` | 按需共享单例宿主加速推理服务，通过标准 KServe v2（Triton）gRPC 与 `dev.asl.Shm1` 零拷贝 `/dev/shm` 对接容器 | [宿主加速推理](../subsystems/inference/overview.md) |
+| `vTPM` / `KeyStoreEnvelope` | `TpmService` 提供的软件 TPM 2.0，其状态、热快照与 Arcane 凭据共用 AndroidKeyStore AES-256-GCM 共享信封 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `InferenceService` / `KServe v2` | 按需共享单例宿主加速推理服务，通过标准 KServe v2（Triton）gRPC 与 `dev.asl.Shm1` 零拷贝 `/dev/shm` 对接容器 | [宿主加速推理](../subsystems/inference/overview.md) |
 | `hostfonts` / `AndroidCaCertStore` | 零常驻 FD 系统字体只读 VFS（`/mnt/asl/opt/fonts/system`）/ 零权限读取系统与用户 CA 束的信任库适配器（`dev.asl.ca-certs`） | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 
 ## 文件与内存

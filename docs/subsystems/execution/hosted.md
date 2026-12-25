@@ -12,7 +12,7 @@ Hosted 是 shim 在 executor 进程中承接 `platform/asl` 的运行形态。Go
 
 ```mermaid
 flowchart LR
-    K["ExecutorRole（Kotlin）"] -->|"UniFFI: create_executor_binder()"| U["shim（Rust）"]
+    K["ExecutorService（Kotlin）"] -->|"UniFFI: create_executor_binder()"| U["shim（Rust）"]
     U -->|"cxx::bridge 构造"| C["BnExecutor（C++ NDK Binder）<br/>IExecutor.aidl"]
     C -->|"+1 AIBinder*"| K
     K -->|"JNA libbinder_ndk.so<br/>toJavaBinder()"| IB["IBinder → 返回 Sentry"]
@@ -23,7 +23,7 @@ flowchart LR
     S <-->|"asl 共享协议区（MappingChannel · DispatchQueue · ContextSlot）"| EX
 ```
 
-- **UniFFI 入口**：`shim` 仅向 `ExecutorRole` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`，返回带 `+1` 引用计数的 `AIBinder*` 指针值；Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 转换为 `IBinder` 交回 Sentry。
+- **UniFFI 入口**：`shim` 仅向 `ExecutorService` 导出单个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`，返回带 `+1` 引用计数的 `AIBinder*` 指针值；Kotlin 侧经 JNA 调用 `libbinder_ndk.so` 转换为 `IBinder` 交回 Sentry。
 - **NDK Binder 桥接**：`IExecutor` 由单源 `.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，经 `cxx` 转发到 Rust `EndpointState`，Go 与 Rust 均不导出手工 JNI 函数。
 - **Rust 内部控制接口**：`Executor` 仅对 Rust 侧（`EndpointState`、`hosted_peer` 与测试）公开 `open`、`ready`、`create_thread`、`files_updated`、`set_process_name`、`set_process_priority` 与 `close`，其中 `close` 与 `Drop` 共用停止与线程 join 逻辑。
 

@@ -23,7 +23,6 @@ kt_android_module(
     custom_package = "com.github.asl.sys.camera",
     enable_hilt = False,
     ksp_plugins = [
-        "//framework/binder/ksp",
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
@@ -34,10 +33,9 @@ kt_android_module(
     deps = [
         ":camera_uniffi",
         "//contracts/parcel/process",
-        "//framework/binder/runtime",
         "//framework/container/kotlin:driver",
         "//framework/foundation/kotlin",
-        "//framework/process/runtime",
+        "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_annotation_annotation_experimental",
         "@android_maven//:androidx_camera_camera_camera2",

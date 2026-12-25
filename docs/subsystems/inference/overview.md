@@ -8,7 +8,7 @@
 
 ## 整体架构
 
-全局共享单例 `InferenceRole`（归属可选 `split_inference` 分包，`SharedSingleton`、`idleTimeout = null`）承载单一进程内的 ONNX Runtime 实例与多容器路由；每个启用推理的容器获得完全隔离的 Unix 域套接字与模型目录，互不串扰：
+全局共享单例 `InferenceService`（归属可选 `split_inference` 分包，`SharedSingleton`、`idleTimeout = null`）承载单一进程内的 ONNX Runtime 实例与多容器路由；每个启用推理的容器获得完全隔离的 Unix 域套接字与模型目录，互不串扰：
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
         Exp["hostdev.ShmExporter<br/>dev.asl.Shm1.Lookup"]
         Tmpfs["gVisor tmpfs<br/>PrepareHostMemFD"]
     end
-    subgraph Inf["InferenceRole 单例 Employee（Kotlin + Rust）"]
+    subgraph Inf["InferenceService 单例 Employee（Kotlin + Rust）"]
         Grpc["tonic KServe v2 gRPC<br/>run/inference/&lt;hex16&gt;/s/grpc.sock (0666)"]
         Dbus["P2P D-Bus 桥<br/>run/inference/&lt;hex16&gt;/dbus.sock (0600)<br/>Inference1.Attach · ShmSink1.Deliver"]
         ShmReg["ShmRegion<br/>F_SEAL_SHRINK + MmapRaw"]
@@ -47,13 +47,13 @@ flowchart LR
 | 项目 | 路径 / 注解 | 权限与生命周期 |
 | --- | --- | --- |
 | 能力开关 | `dev.asl.inference="true"` | 默认关闭；缺 `split_inference` 时抛出 `FeatureNotInstalledException`；共享网络子容器（`--network container:<id>`）返回 `ErrNotImplemented`；开启后禁止 checkpoint / restore |
-| 内部 D-Bus 注解 | `dev.asl.inference.socket` | 由 `EngineRole` 注入为 `<dataDir>/run/inference/<hex16>/dbus.sock`，不向容器暴露 |
+| 内部 D-Bus 注解 | `dev.asl.inference.socket` | 由 `EngineService` 注入为 `<dataDir>/run/inference/<hex16>/dbus.sock`，不向容器暴露 |
 | 容器可见 gRPC 端点 | `<dataDir>/run/inference/<hex16>/s` → `/mnt/asl/run/inference`（`bind,ro`） | 目录 `0755`、`grpc.sock` `0666`；`docker stop` 清理 `<hex16>/` 并解绑监听器 |
 | 容器上下文指南 | `features/inference.erofs` → `/mnt/asl/opt/inference`（只读 EROFS） | 启用 `dev.asl.inference=true` 时按需懒挂，内含 `README.md` 便于容器内代理与开发者发现协议与路径 |
 | 容器模型仓库 | `<dataDir>/run/inference/models/<hex16>` → `/mnt/inference/models`（`bind,rw`） | 目录 `0777`；`docker stop && docker start` 保留模型仓，`docker rm` 永久清理 |
 | 宿主私有暂存区 | `<codeCacheDir>/inference/staging/<hex16>/` | 仅在含外部权重文件时复制使用，加载完毕即删；`InferenceSession.open` 启动时清扫残留 |
 
-`<hex16>` 取 `SHA-256(containerId)` 前 8 字节的 16 位小写十六进制，与 `graphics` / `tpm` 一致，防止超出 Android `108 B` `sun_path` 上限。`SentryRole.executeDriverPlans` 在 `Sentry.boot()` 之前同步调用 `InferenceDriver.onSingletonReady` 完成套接字绑定，消除启动竞态。若 `InferenceRole` 被系统 LMK 回收，新实例启动时自动扫描 `<dataDir>/run/inference/<hex16>/s` 重新绑定存活容器，Sentry 侧 `inferenceSession` 重连循环也会自动拉起单例并重新 `Attach()`。
+`<hex16>` 取 `SHA-256(containerId)` 前 8 字节的 16 位小写十六进制，与 `graphics` / `tpm` 一致，防止超出 Android `108 B` `sun_path` 上限。`SentryService.executeDriverPlans` 在 `Sentry.boot()` 之前同步调用 `InferenceDriver.onSingletonReady` 完成套接字绑定，消除启动竞态。若 `InferenceService` 被系统 LMK 回收，新实例启动时自动扫描 `<dataDir>/run/inference/<hex16>/s` 重新绑定存活容器，Sentry 侧 `inferenceSession` 重连循环也会自动拉起单例并重新 `Attach()`。
 
 ## KServe v2 gRPC 协议面
 
@@ -103,7 +103,7 @@ flowchart LR
 
 | 分包与单体包含 | 资产与原生库 | 加载机制与许可证 |
 | --- | --- | --- |
-| **`split_inference`**<br/>`include_in_monolithic = True`（纳入 11 模块 AAB 与单包 APK） | `libasl.inference.so`、`libonnxruntime.so`（1.32.0，16 KiB `PT_LOAD`，API 29 审计）、`assets/features/inference.erofs`（懒挂至 `/mnt/asl/opt/inference/README.md`） | `InferenceRole` 与 `InferenceDriver` SPI；许可证位于 `assets/licenses/inference/{onnxruntime,triton-common}-LICENSE.txt`（MIT + BSD-3-Clause） |
+| **`split_inference`**<br/>`include_in_monolithic = True`（纳入 11 模块 AAB 与单包 APK） | `libasl.inference.so`、`libonnxruntime.so`（1.32.0，16 KiB `PT_LOAD`，API 29 审计）、`assets/features/inference.erofs`（懒挂至 `/mnt/asl/opt/inference/README.md`） | `InferenceService` 与 `InferenceDriver` SPI；许可证位于 `assets/licenses/inference/{onnxruntime,triton-common}-LICENSE.txt`（MIT + BSD-3-Clause） |
 | **`split_inference_qnn`**<br/>`include_in_monolithic = False`（仅 AAB 与独立 Split） | 11 个 16 KB 宿主 `.so`（`libonnxruntime_providers_qnn.so` 2.9.0、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so` 2.53.0）；7 个 Hexagon ELF32 Skel 固实压缩包 `assets/inference/qnn/skel.tar.zst`（127.72 MiB → **16.91 MiB**，`-19 --long=25`，`ZIP_STORED`） | `QnnBackendProvider`（`priority = 100`）与 `QnnZstdBundle` SPI；`app/base` 聚合 `libcdsprpc.so` `uses-native-library`（18 符号闭包审计）；MIT + Qualcomm AI Stack License（`assets/licenses/inference/qnn/`） |
 | **`split_inference_neuropilot`**<br/>`include_in_monolithic = False`（仅 AAB 与独立 Split） | 官方 `onnxruntime-ep-neuropilot` v0.4.0 双 `.so`（`libonnxruntime_providers_neuropilot.so` 2.43 MB、`libneuron_op_capability.so` 1.73 MB，均过 16 KB / API 29 审计） | `NeuroPilotBackendProvider`（`priority = 90`）SPI；`app/base` 聚合 `libneuronusdk_adapter.mtk.so` `uses-native-library`；MIT License（`assets/licenses/inference/neuropilot/MIT-LICENSE.txt`） |
 

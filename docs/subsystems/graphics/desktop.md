@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/graphics/` · `app/graphics/` · `guest/graphics/agent/` · `guest/graphics/assets/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/vinput/`
 
-**容器内的未修改原生 Linux 桌面合成器通过标准 Linux 内核设备接口独占整块屏幕运行。** 宿主 `GraphicsRole` 经 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件及 Android 原生输入法、剪贴板与防休眠桥接，整体呈现与同步机制见[图形与显示架构](architecture.md)。
+**容器内的未修改原生 Linux 桌面合成器通过标准 Linux 内核设备接口独占整块屏幕运行。** 宿主 `GraphicsService` 经 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件及 Android 原生输入法、剪贴板与防休眠桥接，整体呈现与同步机制见[图形与显示架构](architecture.md)。
 
 ```mermaid
 flowchart TB
@@ -36,7 +36,7 @@ Sentry `virtgpu`（`runtime/sentry/go/pkg/sentry/extensions/virtgpu/`）与宿�
 | --- | --- |
 | **设备与主控** | `/dev/dri/card0`（`226:0`）与 `/dev/dri/renderD128`（`226:128`）同挂于 `/sys/devices/platform/virtio_gpu/drm/`，共享 GEM、PRIME 与 syncobj 表；支持 `SET_MASTER` / `DROP_MASTER`、`GETMAGIC` / `AUTH_MAGIC` 与 `Epollable` 异步事件队列 |
 | **拓扑与平面** | 1× `Connector`（`DSI-1`，含 128 B EDID 1.4 与横竖屏双模式）、1× `Encoder`、1× `CRTC` 与 4× `Plane`（`Primary` + 2×`Overlay` + `Cursor`） |
-| **初始模式** | `GraphicsRole` 启动即读取 Android 默认显示的物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按原生分辨率与 HiDPI 物理尺寸完成首帧模式设置 |
+| **初始模式** | `GraphicsService` 启动即读取 Android 默认显示的物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按原生分辨率与 HiDPI 物理尺寸完成首帧模式设置 |
 | **wlroots 原地旋转** | 绑定 `zwlr_output_manager_v1` 的合成器（Phosh、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 上原地切换横竖屏模式与 1/120 量化缩放，Sentry 保持 `link-status = Good (0)` 不拆毁活跃输出 |
 | **KWin / Mutter 热插拔** | 未启用 `zwlr_output_manager_v1` 的合成器由 Sentry 更新 EDID 与 sysfs 模式、置位 `link-status = Bad (1)`（下次 `ALLOW_MODESET` 提交清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1 与组 2 广播 `HOTPLUG=1` |
 | **零拷贝与 2D Dumb** | 3D 与外部视频/摄像头 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `ImportedAhbStore` 零拷贝直交 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
@@ -70,7 +70,7 @@ flowchart LR
     Insets["DisplayActivity.windowEdges<br/>+ displaySurface"] --> Tracker["DisplayEdgeTracker<br/>（主线程合帧，尺寸配对后才发布）"]
     Tracker -- "Surface 边距（避开挖孔）" --> SV["SurfaceView 布局（纯黑衬底）"]
     Tracker -- "SurfaceEdges（挖孔 + 28–32 dp 手势带）" --> Guard["libasl.graphics.client.so<br/>EdgeGuard"]
-    Tracker -- "updateSafeArea（铺满时为物理挖孔）" --> Bridge["GraphicsRole → AgentBridge<br/>SafeArea 信号 / GetInitialState"]
+    Tracker -- "updateSafeArea（铺满时为物理挖孔）" --> Bridge["GraphicsService → AgentBridge<br/>SafeArea 信号 / GetInitialState"]
     Bridge --> Zones["asl-guest-agent<br/>overlay 层 layer-shell 独占区"]
 ```
 

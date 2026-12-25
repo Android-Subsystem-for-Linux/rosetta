@@ -4,11 +4,11 @@
 
 ## 模块边界
 
-- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`，归属可选 `split_tpm` Split APK，同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证）只依赖 `//framework/{foundation/kotlin,binder/runtime,process/runtime}`、`//contracts/parcel/process` 与 `//framework/container/kotlin:driver`，同包持有 `TpmArguments`，以 `@AutoService(RoleFactory::class)` 注册命名子角色 `RoleKey("tpm")`（`TpmRole`），并以 `@AutoService(ContainerDriver::class)` 注册 `TpmDriver`（承载容器启动与 `onContainerRemoved` 销毁清理），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`。未安装 `split_tpm` 时请求 `dev.asl.tpm=true` 抛出 `FeatureNotInstalledException`，未开启 vTPM 的容器与 Boss 保持原行为。
+- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`，归属可选 `split_tpm` Split APK，同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证）只依赖 `//framework/{foundation/kotlin,process/api}`、`//contracts/parcel/process` 与 `//framework/container/kotlin:driver`（复用默认空令牌 `Binder`，零 `@BinderService` 依赖），同包持有 `TpmArguments`，以 `@AutoService(EmployeeFactory::class)` 注册命名子服务 `EmployeeType("tpm")`（`TpmService`），并以 `@AutoService(ContainerDriver::class)` 注册 `TpmDriver`（承载容器启动与 `onContainerRemoved` 销毁清理），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`。未安装 `split_tpm` 时请求 `dev.asl.tpm=true` 抛出 `FeatureNotInstalledException`，未开启 vTPM 的容器与 Boss 保持原行为。
 - `runtime/tpm/rust`（Rust，`libasl.tpm.so`）消费 `//framework/dbus`、`//contracts/dbus` 与 `//bindings/libtpms`（`libtpms.so` 动态链接 `libcrypto.so`，均纳入 Android API 29 与 16 KB 页对齐 ELF 审计），在 `<dataDir>/run/tpm/<hex16>/tpm` 暴露 P2P D-Bus 接口 `dev.asl.Tpm1`（`/dev/asl/Tpm`），使用同步 UniFFI 0.33（内部单线程 Tokio 承载 D-Bus 连接）向 Kotlin 暴露 `NativeTpmSession` 与 `TpmStateStore` 回调接口。
 
 ## 关键不变量
 
 - `libtpms` 底层源自 TCG/MS TPM 2.0 参考实现，使用进程全局 C 静态变量，因此**每开启 `dev.asl.tpm=true` 的容器独占一个 `tpm:<containerId>` Employee 进程**，不得在同进程并发实例化多颗 TPM。
 - 运行时持久态（`permall` 等）经 `//framework/foundation/kotlin` 的 `KeyStoreEnvelope`（`AndroidKeyStore` 硬件 TEE 不可导出 `AES-256-GCM`）加密后原子写入 `<dataDir>/tpm/{c,n}/<hex32>/<blob>.bin`（`0600`），AAD 绑定 `<bucket>:<hex32>:<blob>`；匿名态 `c/` 随 `docker rm` 清理，具名态 `n/`（`dev.asl.tpm.name`）跨容器重建复用。
-- 热 checkpoint/restore 通过 `TPMLIB_GetState`/`TPMLIB_SetState` 覆盖 `PERMANENT + VOLATILE + SAVE_STATE`，经 D-Bus `ay` 字节数组在 Sentry 与 `TpmRole` 间传输，并使用本机全局快照密钥 `asl.tpm.checkpoint.v1` 加密后随 `checkpoint.img` 单文件原子保存；恢复前必须先验签解密再切换 `libtpms` 状态，成功后立即以目标容器对应的 KeyStore 密钥落盘 `permall`。
+- 热 checkpoint/restore 通过 `TPMLIB_GetState`/`TPMLIB_SetState` 覆盖 `PERMANENT + VOLATILE + SAVE_STATE`，经 D-Bus `ay` 字节数组在 Sentry 与 `TpmService` 间传输，并使用本机全局快照密钥 `asl.tpm.checkpoint.v1` 加密后随 `checkpoint.img` 单文件原子保存；恢复前必须先验签解密再切换 `libtpms` 状态，成功后立即以目标容器对应的 KeyStore 密钥落盘 `permall`。

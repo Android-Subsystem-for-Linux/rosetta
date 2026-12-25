@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
-import com.github.asl.process.ManagedSessionRole
+import com.github.asl.process.ManagedSessionService
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
 import com.github.asl.sys.inference.bindings.ExternalBackendSpec
 import com.github.asl.sys.inference.bindings.NativeInferenceServer
@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 internal class InferenceSession private constructor(
     private val context: Context,
     private val native: NativeInferenceServer,
-) : ManagedSessionRole.Session {
+) : ManagedSessionService.Session {
     private val closed = AtomicBoolean(false)
 
     override val isIdle: Boolean get() = closed.get() || native.isIdle()
@@ -38,11 +38,6 @@ internal class InferenceSession private constructor(
         withContext(Dispatchers.IO) {
             native.unbindContainer(key)
         }
-    }
-
-    fun caps(): String {
-        val info = native.capabilities()
-        return info.backends.joinToString(",")
     }
 
     fun trim() {

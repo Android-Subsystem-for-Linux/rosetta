@@ -36,7 +36,7 @@ flowchart TB
   - Boss 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定，API 29+ 经后台 `Executor` 回调以避免阻塞主线程。Sentry 同样对 `executor` 及可选 `graphics`/`tpm` 子进程持有 `BIND_IMPORTANT` 连接，用于共享资源回收前的死亡确认。
   - 连接建立后，Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（框架内部在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再提交 `READY` 状态并返回 endpoint。
   - 角色的首次业务初始化（如 `SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后执行。
-- **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定。关停时先完成 `Role.close()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
+- **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm` 由 `EmployeeService` 在 `onStartEmployee()` 前建立自身保活绑定。关停时先完成 `EmployeeService.onClose()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
 
 ---
 
@@ -84,14 +84,14 @@ flowchart TB
 
 1. **先停后代、保活至死亡**：`EmployeeControl.stop(expectedId)` 是异步请求。Binder 确认死亡前不得释放重要绑定，否则 Android 可能冻结仍在清理的 Employee。
 2. **Sentry 子绑定回收**：Sentry 关闭子绑定集合时先封闭新绑定，再请求全部 `executor` 与辅助子进程（`graphics`、`tpm`）自终止，等各自 Binder 死亡后才结束观察作用域；死亡回调负责移除与解绑。
-3. **先解绑再退役**：死亡回调先立即 `unbindService` 再执行记录退役与槽位释放，防止 `AUTO_CREATE` 拉起新进程。关闭与解绑均幂等；`stopSelf`、解绑、空闲或超时都不算死亡，未确认终结时保留组件占用。
+3. **先解绑再退役**：死亡回调先立即 `unbindService`，随后按 `expectedId` 校验删除槽位交接文件，最后执行记录退役与槽位释放，防止 `AUTO_CREATE` 拉起新进程或误删新槽位交接。关闭与解绑均幂等；`stopSelf`、解绑、空闲或超时都不算死亡，未确认终结时保留组件占用。
 4. **身份隔离**：`EmployeeControl.stop` 校验 `expectedId` 仅终止出生 ID 匹配的实例；`EmployeeHost.stop` 仅允许停止调用者自己的子进程；绝不依据 executor 自报 PID 查杀其他进程。
 
 ### 错误、engine 重启与设备重启
 
 - **错误边界**：普通业务错误经 Binder 返回，不终止 Employee；调用超时或取消才请求停止。`GoException` 经 `BinderRpc` 转为可序列化的 `IllegalStateException`。不同出生参数的重复绑定返回空绑定，不令现有实例崩溃。
 - **engine 重启**：`engine` 意外死亡时其全部 Sentry 级联停止。Boss 按退避重启 `engine`，`dockerd` 启动后按无 live-restore 语义将容器记为退出并执行重启策略，宿主文件与数据目录不受影响。
-- **设备重启**：Boss 通过公开 SDK [`Settings.Global.BOOT_COUNT`](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内重连。值变化时在同一 Room 事务中清空 `employees` 表（保留宿主文件元数据），登记新 `BOOT_COUNT` 并启动常驻角色；读取失败直接报错。
+- **设备重启**：Boss 通过公开 SDK [`Settings.Global.BOOT_COUNT`](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内重连。值变化时在同一 Room 事务中清空 `employees` 表（保留宿主文件元数据）并清理 `noBackupFilesDir/employee-slots/` 交接目录，登记新 `BOOT_COUNT` 并启动常驻服务；读取失败直接报错。
 - **停止后的 runsc 容器**：容器 init 退出时 Sentry 经 `EmployeeHost.exited` 上报退出码、通知 `SentryListener`，待 executor 停止后自终止。runsc 容器保留命名 `DEAD` 记录供 `state`/`list`/`wait` 查询（未上报前死亡记 `137`），`runsc delete` 删除记录但不清除共享宿主文件属性。memfd 在最后 FD 与映射释放后由内核回收。
 
 ---

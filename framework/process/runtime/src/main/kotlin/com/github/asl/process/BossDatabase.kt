@@ -18,12 +18,12 @@ import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.github.asl.parcel.process.EmployeeId
+import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.parcel.process.RoleKey
 
 @Database(
     entities = [BossDatabase.BossState::class, BossDatabase.EmployeeRow::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(BossDatabase.Values::class)
@@ -50,7 +50,7 @@ abstract class BossDatabase : RoomDatabase() {
     )
     data class EmployeeRow(
         @PrimaryKey @ColumnInfo(name = "employee_id") val id: EmployeeId,
-        @ColumnInfo(name = "role_key") val role: RoleKey,
+        @ColumnInfo(name = "employee_type") val type: EmployeeType,
         @ColumnInfo(name = "arguments_json") val argumentsJson: String,
         val component: String?,
         val parent: EmployeeId? = null,
@@ -71,9 +71,9 @@ abstract class BossDatabase : RoomDatabase() {
 
         @TypeConverter fun stateValue(value: ProcessState): String = value.name
 
-        @TypeConverter fun role(value: String): RoleKey = RoleKey(value)
+        @TypeConverter fun employeeType(value: String): EmployeeType = EmployeeType(value)
 
-        @TypeConverter fun roleValue(value: RoleKey): String = value.value
+        @TypeConverter fun employeeTypeValue(value: EmployeeType): String = value.value
     }
 
     @Dao
@@ -165,7 +165,8 @@ abstract class BossDatabase : RoomDatabase() {
 
     abstract fun bossState(): BossStateDao
 
-    fun employeeStore(roles: RoleFactoryRegistry): EmployeeStore = EmployeeStore(this, roles)
+    fun employeeStore(factories: EmployeeFactoryRegistry): EmployeeStore =
+        EmployeeStore(this, factories)
 
     /** After a device reboot no Employee of the previous boot is alive. */
     suspend fun enterDeviceBoot(bootCount: Int): Boolean = transaction {

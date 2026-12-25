@@ -2,7 +2,6 @@ package com.github.asl.process
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
 import com.github.asl.foundation.os.RuntimePermission
@@ -30,7 +29,7 @@ class BossNotificationPermission : RuntimePermission {
 
     override suspend fun onGranted(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isGranted(context)) {
-            context.startForegroundService(Intent(context, BossService::class.java))
+            context.startForegroundService(BossClient.serviceIntent(context))
         }
     }
 

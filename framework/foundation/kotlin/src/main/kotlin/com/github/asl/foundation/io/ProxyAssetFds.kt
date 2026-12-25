@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared AppFuse proxy, single-flight FD [Pool], and slice-fingerprinted persistent staging
- * primitive for read-only offset-0 mappable file descriptors (used by `SentryRole` EROFS mounts
+ * primitive for read-only offset-0 mappable file descriptors (used by `SentryService` EROFS mounts
  * and host [ErofsArchive] entry FDs).
  */
 object ProxyAssetFds {

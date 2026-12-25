@@ -3,7 +3,6 @@ package com.github.asl.sys.graphics
 import com.github.asl.container.ContainerDriver
 import com.github.asl.container.DriverPlan
 import com.github.asl.parcel.process.EmployeeRequest
-import com.github.asl.parcel.process.RoleKey
 import com.google.auto.service.AutoService
 
 @AutoService(ContainerDriver::class)
@@ -26,7 +25,7 @@ class GraphicsDriver : ContainerDriver {
         }
         return DriverPlan.PerContainer(
             EmployeeRequest(
-                role = ROLE_KEY,
+                type = GraphicsService.TYPE,
                 arguments = GraphicsArguments(containerId, annotations[VULKAN_DRIVER_ANNOTATION]),
                 name = "graphics:$containerId",
             ),
@@ -36,6 +35,5 @@ class GraphicsDriver : ContainerDriver {
     private companion object {
         const val ANNOTATION = "dev.asl.graphics"
         const val VULKAN_DRIVER_ANNOTATION = "dev.asl.graphics.vulkan-driver"
-        val ROLE_KEY = RoleKey("graphics")
     }
 }

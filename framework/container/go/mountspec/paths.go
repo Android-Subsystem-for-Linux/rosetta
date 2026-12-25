@@ -26,7 +26,7 @@ const (
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"
-	// GraphicsRunMount is the read-only bind target for the host GraphicsRole agent socket dir.
+	// GraphicsRunMount is the read-only bind target for the host GraphicsService agent socket dir.
 	GraphicsRunMount = RunMountPath + "/graphics"
 	// InferenceRunMount is the read-only bind target for the per-container KServe v2 gRPC socket dir.
 	InferenceRunMount = RunMountPath + "/inference"

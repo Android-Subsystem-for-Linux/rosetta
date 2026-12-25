@@ -18,19 +18,24 @@ object BossStartupTasks {
 
     @Task(name = TASK_DATABASE, retryOnFailure = true)
     @Trigger(Triggers.STARTUP, processes = [":boss"])
-    suspend fun openDatabase(@ApplicationContext context: Context): BossDatabase =
-        withContext(Dispatchers.IO) {
-            val database = BossDatabase.open(context)
-            try {
-                database.enterDeviceBoot(
+    suspend fun openDatabase(
+        @ApplicationContext context: Context,
+        slotHandoff: EmployeeSlotHandoff,
+    ): BossDatabase = withContext(Dispatchers.IO) {
+        val database = BossDatabase.open(context)
+        try {
+            if (database.enterDeviceBoot(
                     Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT),
                 )
-                database
-            } catch (error: Throwable) {
-                database.close()
-                throw error
+            ) {
+                slotHandoff.clearAll()
             }
+            database
+        } catch (error: Throwable) {
+            database.close()
+            throw error
         }
+    }
 
     @Task(name = TASK_PRUNE_ZSTD_BUNDLES, failurePolicy = FailurePolicy.ISOLATE)
     @Trigger(Triggers.STARTUP, processes = [":boss"])
