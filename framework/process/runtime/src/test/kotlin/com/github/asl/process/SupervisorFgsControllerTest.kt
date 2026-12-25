@@ -16,7 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class BossFgsControllerTest {
+class SupervisorFgsControllerTest {
     private class FakeBinder : IBinder {
         private val recipients = mutableListOf<IBinder.DeathRecipient>()
 
@@ -53,7 +53,7 @@ class BossFgsControllerTest {
         val applied = mutableListOf<Int>()
         val allowed = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        val controller = BossFgsController(
+        val controller = SupervisorFgsController(
             scope = this,
             allowedMask = allowed,
             applyForeground = { mask ->
@@ -99,7 +99,7 @@ class BossFgsControllerTest {
         val applied = mutableListOf<Int>()
         val cam = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         var rejectCamera = true
-        val controller = BossFgsController(
+        val controller = SupervisorFgsController(
             scope = this,
             allowedMask = cam,
             applyForeground = { mask ->
@@ -131,7 +131,7 @@ class BossFgsControllerTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun rejectsUndeclaredCapabilityBits() = runTest {
-        val controller = BossFgsController(
+        val controller = SupervisorFgsController(
             scope = this,
             allowedMask = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
             applyForeground = { true },

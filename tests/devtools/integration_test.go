@@ -153,8 +153,8 @@ func TestAndroidProvider(t *testing.T) {
 	t.Run("cancel_blocked_stdin", func(t *testing.T) {
 		fixture.controlSession(t, true)
 	})
-	t.Run("boss_process_death", func(t *testing.T) {
-		fixture.bossDeath(t)
+	t.Run("supervisor_process_death", func(t *testing.T) {
+		fixture.supervisorDeath(t)
 	})
 	fixture.waitAbsent(t, "")
 	if reverse := fixture.adb(t, "reverse", "--list"); strings.TrimSpace(reverse) != "" {
@@ -283,11 +283,11 @@ func (f *androidFixture) waitRunning(t *testing.T, id string, detail func() stri
 	}
 }
 
-func (f *androidFixture) crashBoss(t *testing.T) {
+func (f *androidFixture) crashSupervisor(t *testing.T) {
 	t.Helper()
-	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:boss"))
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.asl.rosetta:supervisor"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
-		t.Fatalf("ambiguous Boss PID %q", pid)
+		t.Fatalf("ambiguous Supervisor PID %q", pid)
 	}
 	f.adb(t, "shell", "am", "crash", pid)
 }
@@ -386,7 +386,7 @@ func (f *androidFixture) waitAbsent(t *testing.T, id string) {
 	}
 }
 
-func (f *androidFixture) bossDeath(t *testing.T) {
+func (f *androidFixture) supervisorDeath(t *testing.T) {
 	t.Helper()
 	bundle := f.newBundle(t, []string{"sleep", "60"})
 	command := bundle.runCmd(t)
@@ -394,11 +394,11 @@ func (f *androidFixture) bossDeath(t *testing.T) {
 	started := startCmd(t, command)
 	f.waitRunning(t, id, nil)
 	wait := f.startWait(t, id, true)
-	f.crashBoss(t)
-	started.waitFailure(t, 15*time.Second, "process death appeared as successful CLI completion", "CLI did not observe Boss process death")
+	f.crashSupervisor(t)
+	started.waitFailure(t, 15*time.Second, "process death appeared as successful CLI completion", "CLI did not observe Supervisor process death")
 	wait.finished(t)
 	if wait.err == nil || wait.stdout.Len() != 0 || wait.stderr.Len() == 0 {
-		t.Fatalf("wait did not report Boss death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)
+		t.Fatalf("wait did not report Supervisor death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)
 	}
 	// The original run owner died; explicit management cleanup uses the recovered public API.
 	if output, err := f.runsc(t.Context(), "delete", id).CombinedOutput(); err != nil {

@@ -40,7 +40,7 @@ import (
 const (
 	// metadataContainer is the container ID inside the saved kernel: task
 	// container IDs, cgroup paths and stdio restore keys keep it, so a restore
-	// under another Boss container ID needs no remapping.
+	// under another Supervisor container ID needs no remapping.
 	metadataContainer = "asl.container"
 	// metadataMounts pins the OCI root and mounts; decorfs reopens saved dentries
 	// below the same sources.

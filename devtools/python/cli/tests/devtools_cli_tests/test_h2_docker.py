@@ -483,7 +483,9 @@ class H2DockerTest(unittest.TestCase):
             cancel = CancelToken()
             try:
                 async with stub.Attach.open(metadata=[("x-asl-token", session.token)]) as stream:
-                    await stream.send_message(edge_pb2.UpFrame(boss_connected=empty_pb2.Empty()))
+                    await stream.send_message(
+                        edge_pb2.UpFrame(supervisor_connected=empty_pb2.Empty())
+                    )
                     down = await stream.recv_message()
                     assert down is not None and down.WhichOneof("kind") == "start"
 

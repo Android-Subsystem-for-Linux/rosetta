@@ -51,7 +51,7 @@
 | `github.com/google/go-tpm` / `tpm2-protocol` | `v0.9.8` / `1.7.2` | Go 侧供 Sentry `vtpm` 解析 `/dev/tpmrm0` 命令响应；Rust 侧供 `runtime/tpm/rust` 构造 `TPM2_Startup` 与帧解析。 |
 | `github.com/erofs/go-erofs` / `erofs-rs` | `v0.3.2` / `0.3.0` | Go `go-erofs` 供 `//tools/erofs-packer` 生成确定性 16 KiB 无压缩 EROFS；Rust `erofs-rs` 供 `framework/foundation` 随机读取 EROFS 资产。 |
 | `no.nordicsemi.android:ble{,-ktx}` | `2.11.0` | 为 `runtime/bluetooth/kotlin` 的 `GattClientManager` 提供串行 GATT 队列与协程挂起扩展。 |
-| `androidx.lifecycle:lifecycle-service` | `2.11.1` | 为 `BossService` 与 `EmployeeService` 提供标准 `LifecycleOwner` 与 `lifecycleScope`。 |
+| `androidx.lifecycle:lifecycle-service` | `2.11.1` | 为 `SupervisorService` 与 `EmployeeService` 提供标准 `LifecycleOwner` 与 `lifecycleScope`。 |
 | `androidx.camera:camera-{core,camera2,lifecycle}` | `1.7.0` | 为 `CameraService` 提供 `ImageAnalysis`（CPU）与 `Preview`（HW AHB）采集通路，保留其 2 个 16 KB 对齐 JNI 库。 |
 | `androidx.games:games-activity` | `4.4.2` | 为前台显示客户端 `DisplayActivity` 与 `bindings/game-activity` 提供原生输入、软键盘、触控与生命周期桥接。 |
 | `net.java.dev.jna:jna{,-platform}` | `5.19.1` | 跨 `@android_maven` 与 `@build_tools_maven` 统一锁定，支撑 `framework/gobind/kotlin`、UniFFI 0.33、`framework/foundation/kotlin` `.os` NDK 调用与宿主集成测试。 |

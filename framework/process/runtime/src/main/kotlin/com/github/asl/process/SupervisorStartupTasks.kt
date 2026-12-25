@@ -11,18 +11,18 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Declarative startup tasks executed only in the `:boss` process. */
-object BossStartupTasks {
-    const val TASK_DATABASE = "boss_database"
-    const val TASK_PRUNE_ZSTD_BUNDLES = "boss_prune_zstd_bundles"
+/** Declarative startup tasks executed only in the `:supervisor` process. */
+object SupervisorStartupTasks {
+    const val TASK_DATABASE = "supervisor_database"
+    const val TASK_PRUNE_ZSTD_BUNDLES = "supervisor_prune_zstd_bundles"
 
     @Task(name = TASK_DATABASE, retryOnFailure = true)
-    @Trigger(Triggers.STARTUP, processes = [":boss"])
+    @Trigger(Triggers.STARTUP, processes = [":supervisor"])
     suspend fun openDatabase(
         @ApplicationContext context: Context,
         slotHandoff: EmployeeSlotHandoff,
-    ): BossDatabase = withContext(Dispatchers.IO) {
-        val database = BossDatabase.open(context)
+    ): SupervisorDatabase = withContext(Dispatchers.IO) {
+        val database = SupervisorDatabase.open(context)
         try {
             if (database.enterDeviceBoot(
                     Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT),
@@ -38,7 +38,7 @@ object BossStartupTasks {
     }
 
     @Task(name = TASK_PRUNE_ZSTD_BUNDLES, failurePolicy = FailurePolicy.ISOLATE)
-    @Trigger(Triggers.STARTUP, processes = [":boss"])
+    @Trigger(Triggers.STARTUP, processes = [":supervisor"])
     suspend fun pruneOrphanZstdBundles() = withContext(Dispatchers.IO) {
         ZstdBundles.pruneOrphans()
     }

@@ -14,8 +14,8 @@ import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import com.github.asl.parcel.graphics.DisplayState
-import com.github.asl.process.Boss
-import com.github.asl.process.BossClient
+import com.github.asl.process.Supervisor
+import com.github.asl.process.SupervisorClient
 import com.github.asl.sys.graphics.DisplayMetrics
 import com.github.asl.sys.graphics.GraphicsControl
 import com.github.asl.sys.graphics.GraphicsControlBinder
@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Manages the shared [BossClient] lease, `graphics:<containerId>` endpoint discovery,
+ * Manages the shared [SupervisorClient] lease, `graphics:<containerId>` endpoint discovery,
  * generation-guarded surface attach/detach, `SOCK_SEQPACKET` input channel opening, and
  * [GraphicsControl] IPC for [DisplayClient].
  */
@@ -52,10 +52,10 @@ internal class DisplayConnection(
 
         data object Binding : ConnectionPhase
 
-        data class Bound(val boss: Boss) : ConnectionPhase
+        data class Bound(val supervisor: Supervisor) : ConnectionPhase
 
         data class Connected(
-            val boss: Boss,
+            val supervisor: Supervisor,
             val endpoint: GraphicsControl,
             val deathHandle: DeathHandle,
         ) : ConnectionPhase
@@ -89,8 +89,8 @@ internal class DisplayConnection(
     @Volatile
     private var connectionPhase: ConnectionPhase = ConnectionPhase.Disconnected
 
-    private var bossLease: BossClient.Lease? = null
-    private var bossObserveJob: Job? = null
+    private var supervisorLease: SupervisorClient.Lease? = null
+    private var supervisorObserveJob: Job? = null
     private var connectJob: Job? = null
     private var attachSurfaceJob: Job? = null
     private var surfaceAttachment: SurfaceAttachment? = null
@@ -121,29 +121,33 @@ internal class DisplayConnection(
             displayManager.registerDisplayListener(displayListener, mainHandler)
             displayListenerRegistered = true
         }
-        bindBoss()
+        bindSupervisor()
     }
 
     fun retry() {
-        val boss = when (val phase = connectionPhase) {
+        val supervisor = when (val phase = connectionPhase) {
             ConnectionPhase.Disconnected -> {
-                bossLease?.retry() ?: bindBoss()
+                supervisorLease?.retry() ?: bindSupervisor()
                 return
             }
 
             ConnectionPhase.Binding -> {
-                bossLease?.retry()
+                supervisorLease?.retry()
                 return
             }
 
-            is ConnectionPhase.Bound -> phase.boss
+            is ConnectionPhase.Bound -> phase.supervisor
 
             is ConnectionPhase.Connected -> {
-                detachEndpoint(nextPhase = ConnectionPhase.Bound(phase.boss))
-                phase.boss
+                detachEndpoint(nextPhase = ConnectionPhase.Bound(phase.supervisor))
+                phase.supervisor
             }
         }
-        if (BinderRpc.binderOf(boss).isBinderAlive) discover(boss) else bossLease?.retry()
+        if (BinderRpc.binderOf(supervisor).isBinderAlive) {
+            discover(supervisor)
+        } else {
+            supervisorLease?.retry()
+        }
     }
 
     fun onSurfaceAvailable(surface: Surface, width: Int, height: Int): Boolean {
@@ -226,8 +230,8 @@ internal class DisplayConnection(
     }
 
     override fun close() {
-        bossObserveJob?.cancel()
-        bossObserveJob = null
+        supervisorObserveJob?.cancel()
+        supervisorObserveJob = null
         connectJob?.cancel()
         connectJob = null
         attachSurfaceJob?.cancel()
@@ -238,8 +242,8 @@ internal class DisplayConnection(
         }
         detachEndpoint(nextPhase = ConnectionPhase.Disconnected)
         surfaceAttachment = null
-        bossLease?.close()
-        bossLease = null
+        supervisorLease?.close()
+        supervisorLease = null
     }
 
     private inline fun send(block: (GraphicsControl) -> Unit) {
@@ -250,35 +254,39 @@ internal class DisplayConnection(
         }
     }
 
-    private fun bindBoss() {
-        if (bossLease != null) return
-        val lease = BossClient.acquire(startForeground = false)
-        bossLease = lease
+    private fun bindSupervisor() {
+        if (supervisorLease != null) return
+        val lease = SupervisorClient.acquire(startForeground = false)
+        supervisorLease = lease
         connectionPhase = ConnectionPhase.Binding
-        bossObserveJob = scope.launch {
-            lease.state.collect(::handleBossState)
+        supervisorObserveJob = scope.launch {
+            lease.state.collect(::handleSupervisorState)
         }
     }
 
-    private fun handleBossState(state: BossClient.State) {
+    private fun handleSupervisorState(state: SupervisorClient.State) {
         when (state) {
-            BossClient.State.Connecting -> if (connectionPhase is ConnectionPhase.Disconnected) {
-                connectionPhase = ConnectionPhase.Binding
+            SupervisorClient.State.Connecting ->
+                if (connectionPhase is ConnectionPhase.Disconnected) {
+                    connectionPhase = ConnectionPhase.Binding
+                }
+
+            is SupervisorClient.State.Connected -> {
+                detachEndpoint(nextPhase = ConnectionPhase.Bound(state.supervisor))
+                discover(state.supervisor)
             }
 
-            is BossClient.State.Connected -> {
-                detachEndpoint(nextPhase = ConnectionPhase.Bound(state.boss))
-                discover(state.boss)
-            }
+            SupervisorClient.State.Disconnected ->
+                resetSupervisor(ConnectionPhase.Disconnected, null)
 
-            BossClient.State.Disconnected -> resetBoss(ConnectionPhase.Disconnected, null)
+            SupervisorClient.State.Reconnecting -> resetSupervisor(
+                ConnectionPhase.Binding,
+                DisplayClient.UnavailableReason.DISCONNECTED,
+            )
 
-            BossClient.State.Reconnecting ->
-                resetBoss(ConnectionPhase.Binding, DisplayClient.UnavailableReason.DISCONNECTED)
-
-            is BossClient.State.Failed -> resetBoss(
+            is SupervisorClient.State.Failed -> resetSupervisor(
                 ConnectionPhase.Disconnected,
-                if (state.failure == BossClient.Failure.BINDING_DIED) {
+                if (state.failure == SupervisorClient.Failure.BINDING_DIED) {
                     DisplayClient.UnavailableReason.DISCONNECTED
                 } else {
                     DisplayClient.UnavailableReason.BIND_FAILED
@@ -287,28 +295,31 @@ internal class DisplayConnection(
         }
     }
 
-    private fun resetBoss(nextPhase: ConnectionPhase, reason: DisplayClient.UnavailableReason?) {
+    private fun resetSupervisor(
+        nextPhase: ConnectionPhase,
+        reason: DisplayClient.UnavailableReason?,
+    ) {
         connectJob?.cancel()
         connectJob = null
         detachEndpoint(nextPhase = nextPhase, notifyUnavailable = reason)
     }
 
-    private fun discover(boss: Boss) {
+    private fun discover(supervisor: Supervisor) {
         connectJob?.cancel()
         client.onUnavailableChanged(null)
         connectJob = scope.launch {
-            val found = findDisplayWithRetry(boss)
+            val found = findDisplayWithRetry(supervisor)
             if (found == null) {
-                if ((connectionPhase as? ConnectionPhase.Bound)?.boss === boss) {
+                if ((connectionPhase as? ConnectionPhase.Bound)?.supervisor === supervisor) {
                     client.onUnavailableChanged(DisplayClient.UnavailableReason.NOT_FOUND)
                 }
                 return@launch
             }
-            attachDiscoveredEndpoint(boss, found)
+            attachDiscoveredEndpoint(supervisor, found)
         }
     }
 
-    private suspend fun attachDiscoveredEndpoint(boss: Boss, found: GraphicsControl) {
+    private suspend fun attachDiscoveredEndpoint(supervisor: Supervisor, found: GraphicsControl) {
         val binder = BinderRpc.binderOf(found)
         var pfd: ParcelFileDescriptor? = null
         var deathHandle: DeathHandle? = null
@@ -322,7 +333,7 @@ internal class DisplayConnection(
                         if (active.endpoint === found) {
                             Log.w(TAG, "Display endpoint process died for container=$containerId")
                             detachEndpoint(
-                                nextPhase = ConnectionPhase.Bound(active.boss),
+                                nextPhase = ConnectionPhase.Bound(active.supervisor),
                                 notifyUnavailable = DisplayClient.UnavailableReason.DISCONNECTED,
                             )
                         }
@@ -334,7 +345,7 @@ internal class DisplayConnection(
                 pfd = found.openInputChannel()
                 found.state()
             }
-            if ((connectionPhase as? ConnectionPhase.Bound)?.boss !== boss) {
+            if ((connectionPhase as? ConnectionPhase.Bound)?.supervisor !== supervisor) {
                 return
             }
             val ownedHandle = checkNotNull(deathHandle)
@@ -342,7 +353,7 @@ internal class DisplayConnection(
             val channel = pfd
             pfd = null
             connectionPhase = ConnectionPhase.Connected(
-                boss = boss,
+                supervisor = supervisor,
                 endpoint = found,
                 deathHandle = ownedHandle,
             )
@@ -357,12 +368,12 @@ internal class DisplayConnection(
             attachCurrentSurface()
         } catch (error: RemoteException) {
             Log.w(TAG, "Display endpoint disconnected during attach", error)
-            if ((connectionPhase as? ConnectionPhase.Bound)?.boss === boss) {
+            if ((connectionPhase as? ConnectionPhase.Bound)?.supervisor === supervisor) {
                 client.onUnavailableChanged(DisplayClient.UnavailableReason.DISCONNECTED)
             }
         } catch (error: IllegalStateException) {
             Log.w(TAG, "Display endpoint unavailable during attach", error)
-            if ((connectionPhase as? ConnectionPhase.Bound)?.boss === boss) {
+            if ((connectionPhase as? ConnectionPhase.Bound)?.supervisor === supervisor) {
                 client.onUnavailableChanged(DisplayClient.UnavailableReason.DISCONNECTED)
             }
         } finally {
@@ -378,12 +389,12 @@ internal class DisplayConnection(
         }
     }
 
-    private suspend fun findDisplayWithRetry(boss: Boss): GraphicsControl? {
+    private suspend fun findDisplayWithRetry(supervisor: Supervisor): GraphicsControl? {
         val candidates = GraphicsSockets.employeeNameCandidates(containerId)
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
                 val foundBinder = try {
-                    boss.find(name)?.endpoint
+                    supervisor.find(name)?.endpoint
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Throwable) {

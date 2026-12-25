@@ -7,8 +7,8 @@ import android.system.OsConstants
 import android.webkit.CookieManager
 import com.github.asl.binder.BinderRpc
 import com.github.asl.foundation.io.writeAtomic0600
-import com.github.asl.process.Boss
-import com.github.asl.process.BossClient
+import com.github.asl.process.Supervisor
+import com.github.asl.process.SupervisorClient
 import com.github.asl.rosetta.R
 import com.github.asl.sys.engine.EngineControl
 import com.github.asl.sys.engine.EngineControlBinder
@@ -43,7 +43,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-/** Boots Boss, loads the bundled Arcane OCI image, and starts the container. */
+/** Boots Supervisor, loads the bundled Arcane OCI image, and starts the container. */
 @Singleton
 class ArcaneBootstrap @Inject constructor(
     @ApplicationContext context: Context,
@@ -115,24 +115,24 @@ class ArcaneBootstrap @Inject constructor(
         @SerialName("HostConfig") val hostConfig: ContainerHostConfig,
     )
 
-    /** Live Binder connection to `:boss` and the persistent Docker engine employee. */
+    /** Live Binder connection to `:supervisor` and the persistent Docker engine employee. */
     class EngineConnection(
-        val boss: Boss,
+        val supervisor: Supervisor,
         val engine: EngineControl,
         val socketPath: String,
         val docker: DockerSocketClient,
-        private val bossLease: AutoCloseable,
+        private val supervisorLease: AutoCloseable,
     ) : AutoCloseable {
         private val closed = AtomicBoolean(false)
 
         fun isAlive(): Boolean = !closed.get() &&
-            BinderRpc.binderOf(boss).isBinderAlive &&
+            BinderRpc.binderOf(supervisor).isBinderAlive &&
             BinderRpc.binderOf(engine).isBinderAlive
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
             docker.close()
-            bossLease.close()
+            supervisorLease.close()
         }
     }
 
@@ -142,7 +142,7 @@ class ArcaneBootstrap @Inject constructor(
         private val secrets: ArcaneCredentials.Secrets,
         private val httpClient: OkHttpClient,
     ) : AutoCloseable {
-        val boss: Boss get() = connection.boss
+        val supervisor: Supervisor get() = connection.supervisor
         val engine: EngineControl get() = connection.engine
         val docker: DockerSocketClient get() = connection.docker
         val landingUrl = "$ARCANE_ORIGIN/containers"
@@ -226,17 +226,17 @@ class ArcaneBootstrap @Inject constructor(
 
     suspend fun connectEngine(): EngineConnection {
         val generation = synchronized(connectionLock) { connectionGeneration }
-        val lease = BossClient.acquire(startForeground = true)
+        val lease = SupervisorClient.acquire(startForeground = true)
         val connection = try {
-            val boss = withTimeout(ENGINE_TIMEOUT) { lease.awaitBoss() }
-            val engine = awaitEngine(boss)
+            val supervisor = withTimeout(ENGINE_TIMEOUT) { lease.awaitSupervisor() }
+            val engine = awaitEngine(supervisor)
             val socketPath = engine.socketPath()
             EngineConnection(
-                boss = boss,
+                supervisor = supervisor,
                 engine = engine,
                 socketPath = socketPath,
                 docker = DockerSocketClient(socketPath, baseHttpClient),
-                bossLease = lease,
+                supervisorLease = lease,
             )
         } catch (error: Throwable) {
             lease.close()
@@ -328,16 +328,17 @@ class ArcaneBootstrap @Inject constructor(
         return Session(connection, config.secrets, requestHttpClient)
     }
 
-    private suspend fun awaitEngine(boss: Boss): EngineControl = withTimeout(ENGINE_TIMEOUT) {
-        var interval = POLL_INITIAL_INTERVAL
-        var endpoint = boss.find(ENGINE_ROLE_NAME)?.endpoint
-        while (endpoint == null) {
-            delay(interval)
-            interval = nextPollInterval(interval)
-            endpoint = boss.find(ENGINE_ROLE_NAME)?.endpoint
+    private suspend fun awaitEngine(supervisor: Supervisor): EngineControl =
+        withTimeout(ENGINE_TIMEOUT) {
+            var interval = POLL_INITIAL_INTERVAL
+            var endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
+            while (endpoint == null) {
+                delay(interval)
+                interval = nextPollInterval(interval)
+                endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
+            }
+            EngineControlBinder.asClient(endpoint)
         }
-        EngineControlBinder.asClient(endpoint)
-    }
 
     /**
      * Waits until dockerd answers on its Unix socket by inspecting the dashboard container

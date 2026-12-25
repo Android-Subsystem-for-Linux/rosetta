@@ -103,7 +103,7 @@ class TunnelForward:
             if self.port != failed_port:
                 return True
             try:
-                await self._device.start_boss(cancel)
+                await self._device.start_supervisor(cancel)
             except Exception as start_exc:
                 _report_error(self._on_error, str(start_exc))
             old_port = self.port
@@ -342,7 +342,7 @@ class LoopbackDockerBridge:
     async def _serve(self) -> None:
         device = AsyncAdbDevice(self._serial, self._adb_bin)
         await device.resolve(self._cancel)
-        await device.start_boss(self._cancel)
+        await device.start_supervisor(self._cancel)
         fwd_port = await device.forward(DOCKER_TUNNEL_REMOTE, self._cancel)
         pool = H2ConnectPool("127.0.0.1", fwd_port)
         forward = TunnelForward(device, fwd_port, pool)

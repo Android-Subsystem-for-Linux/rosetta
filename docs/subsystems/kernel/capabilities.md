@@ -192,7 +192,7 @@ flowchart TB
 | DBT 持久缓存 | 普通文件，`code_cache/shim/<group>/` 下按代追加的数据与索引，由 executor 的 Rust 缓存线程读写，见[持久缓存的文件](../execution/cache-and-coherence.md#持久缓存的文件) | 不是 memfd：进程内只留键表，包内容留在页缓存由各 executor 共享；命中后在本进程 Arena 发布再执行 |
 | decorfs / stdio | 真实普通文件 / 流 FD | 保留真实文件语义，不视为内存降级 |
 
-动态内存文件通过 `memfd_create` 创建、`ftruncate` 扩缩并经 `MAP_SHARED` 跨进程共享；各方解除映射并关闭所持 FD 后由内核立即回收。仅重启界面或 Boss 不保证释放存活 Employee 的引用，动态内存也没有宿主临时目录或残留扫描。静态资源的只读 FD 及其回收遵循[运行期资产与 rootfs](assets-and-rootfs.md)，Android 的 `statx`/`membarrier`/I/O 兼容见 [hostcompat](hostcompat.md)。
+动态内存文件通过 `memfd_create` 创建、`ftruncate` 扩缩并经 `MAP_SHARED` 跨进程共享；各方解除映射并关闭所持 FD 后由内核立即回收。仅重启界面或 Supervisor 不保证释放存活 Employee 的引用，动态内存也没有宿主临时目录或残留扫描。静态资源的只读 FD 及其回收遵循[运行期资产与 rootfs](assets-and-rootfs.md)，Android 的 `statx`/`membarrier`/I/O 兼容见 [hostcompat](hostcompat.md)。
 
 ### 容器内存用量
 

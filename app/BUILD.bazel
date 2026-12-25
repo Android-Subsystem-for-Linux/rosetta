@@ -18,7 +18,7 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 # Pure manifest-only permission aggregation from optional feature modules so base APK keeps
-# BossService foreground-service & device permissions without pulling in any feature code/AARs.
+# SupervisorService foreground-service & device permissions without pulling in any feature code/AARs.
 android_library(
     name = "audio_permissions_manifest",
     custom_package = "com.github.asl.rosetta.feature_permissions.audio",
@@ -100,10 +100,10 @@ _FEATURE_PACK_DEPS = [
 
 # merged_fgs_manifest only inspects Bazel tags via aspect and emits a pure manifest-only library.
 merged_fgs_manifest(
-    name = "boss_fgs_manifest",
+    name = "supervisor_fgs_manifest",
     base_types = ["specialUse"],
     custom_package = "com.github.asl.rosetta.fgs_manifest",
-    service = "com.github.asl.process.BossService",
+    service = "com.github.asl.process.SupervisorService",
     deps = ["//app/base:app_base_pack_lib"] + _FEATURE_RUNTIME_DEPS,
 )
 
@@ -116,7 +116,7 @@ _MANIFEST_VALUES = {
 }
 
 _APP_BASE_PACK_DEPS = [
-    ":boss_fgs_manifest",
+    ":supervisor_fgs_manifest",
     ":feature_native_libs",
     ":feature_permissions",
     "//app/base:app_base_pack_lib",
@@ -463,7 +463,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
     apk_audit_test(
         name = "rosetta_%s_base_audit_test" % mode,
         apk = ":rosetta_%s_base" % mode,
-        fgs_manifests = [":boss_fgs_manifest_info"],
+        fgs_manifests = [":supervisor_fgs_manifest_info"],
         forbidden_asset_prefixes = [
             "features/",
             "host/",
@@ -498,7 +498,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
     apk_audit_test(
         name = "rosetta_%s_audit_test" % mode,
         apk = ":rosetta_%s" % mode,
-        fgs_manifests = [":boss_fgs_manifest_info"],
+        fgs_manifests = [":supervisor_fgs_manifest_info"],
         forbidden_asset_prefixes = ["mnt/"],
         forbidden_entries = SPLIT_AGGREGATES.forbidden_monolithic_entries,
         min_process_prefix_counts = {":employee": "512"},

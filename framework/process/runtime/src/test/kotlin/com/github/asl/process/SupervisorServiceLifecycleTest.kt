@@ -5,7 +5,7 @@ import android.os.Build
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class BossServiceLifecycleTest {
+class SupervisorServiceLifecycleTest {
     @Suppress("DEPRECATION") // FOREGROUND_SERVICE_TYPE_NONE is the explicit 0 mask on API 29-33.
     @Test
     fun resolveForegroundServiceTypeUsesExplicitMaskPerApiLevel() {
@@ -13,17 +13,20 @@ class BossServiceLifecycleTest {
         for (sdk in Build.VERSION_CODES.Q..Build.VERSION_CODES.TIRAMISU) {
             assertEquals(
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE,
-                BossService.resolveForegroundServiceType(sdk, 0),
+                SupervisorService.resolveForegroundServiceType(sdk, 0),
             )
-            assertEquals(mic, BossService.resolveForegroundServiceType(sdk, mic))
+            assertEquals(mic, SupervisorService.resolveForegroundServiceType(sdk, mic))
         }
         assertEquals(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            BossService.resolveForegroundServiceType(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, 0),
+            SupervisorService.resolveForegroundServiceType(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, 0),
         )
         assertEquals(
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or mic,
-            BossService.resolveForegroundServiceType(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, mic),
+            SupervisorService.resolveForegroundServiceType(
+                Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                mic,
+            ),
         )
     }
 }

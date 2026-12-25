@@ -162,9 +162,9 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 
 - **为什么采用 DBT + AMS Service 进程池（免幻影进程查杀、`minSdk 29` / `targetSdk 37`）** — Android 10+ 禁止从应用可写数据目录执行宿主 `execve()`（SELinux W^X），Android 12+ 又通过幻影进程杀手（Phantom Process Killer）强制查杀超过 32 个的无托管 `fork()` 子进程。Rosetta 从架构底层根除这两道限制：全部工作端均运行于 512 槽位 AMS 托管 `Service` 进程池（`:employee0..511`），由 Rust 动态翻译引擎 `shim` 经 `platform/asl` 共享内存门铃在内存内直译执行 `arm64`、Linux `x86`/`x86_64`（Box64/Box32）与 Wine ARM64EC/WoW64——零宿主 `execve()`、零开发者选项、免 ADB 即可稳定运行。
 - **用户态 Linux 内核（`Sentry`）** — 每个容器运行独立的 gVisor `Sentry` 进程，同进程承载 `decorfs` v2 POSIX 存储、进程内零中转 `usbdevfs` 直通，并将无压缩 16 KiB EROFS 客体载荷只读懒挂至 `/mnt/asl/`。
-- **模块化进程树与动态分包** — 单一 `:boss` 监管进程（`BossService`）在 **11 个 App Bundle 模块**（`base` + 10 个可选分包）上调度 **10 类 SPI 角色**，具备父死子停级联回收、动态 FGS 租约与无 Broker 的 P2P D-Bus（`zbus` ↔ `godbus`，支持 `SCM_RIGHTS` FD 传递）。
+- **模块化进程树与动态分包** — 单一 `:supervisor` 监管进程（`SupervisorService`）在 **11 个 App Bundle 模块**（`base` + 10 个可选分包）上调度 **10 类 SPI 角色**，具备父死子停级联回收、动态 FGS 租约与无 Broker 的 P2P D-Bus（`zbus` ↔ `godbus`，支持 `SCM_RIGHTS` FD 传递）。
 
-[![Rosetta 系统架构：BossService 编排核心执行进程树（engine、sentry、executor）经 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
+[![Rosetta 系统架构：SupervisorService 编排核心执行进程树（engine、sentry、executor）经 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
 
 <details>
 <summary>10 类 SPI 角色、11 模块动态分包与跨语言 IPC 边界</summary>

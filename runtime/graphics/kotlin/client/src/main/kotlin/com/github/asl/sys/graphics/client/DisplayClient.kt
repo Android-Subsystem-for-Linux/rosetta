@@ -28,7 +28,7 @@ import kotlinx.coroutines.withContext
 /**
  * Turnkey foreground display client for a guest container.
  *
- * Orchestrates [DisplayActivity]'s hardware surface and focus/lifecycle hooks, `BossClient`
+ * Orchestrates [DisplayActivity]'s hardware surface and focus/lifecycle hooks, `SupervisorClient`
  * endpoint discovery and generation-guarded `GraphicsControl` attachment, UniFFI
  * [DisplayInputClient] (`SOCK_SEQPACKET` input + `ALooper` UI events), display cutout and
  * system-gesture handling, bidirectional clipboard sync, soft-keyboard state reconciliation,

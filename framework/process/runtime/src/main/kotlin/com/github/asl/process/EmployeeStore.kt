@@ -4,11 +4,11 @@ import com.github.asl.parcel.process.EmployeeDescription
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.process.BossDatabase.EmployeeRow
+import com.github.asl.process.SupervisorDatabase.EmployeeRow
 import java.util.concurrent.atomic.AtomicInteger
 
 class EmployeeStore internal constructor(
-    private val database: BossDatabase,
+    private val database: SupervisorDatabase,
     private val factories: EmployeeFactoryRegistry,
 ) {
     data class Record(

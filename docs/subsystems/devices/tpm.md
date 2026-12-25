@@ -8,7 +8,7 @@
 
 ## 整体架构
 
-由于 `libtpms` 使用进程级全局 C 状态，每个启用 TPM 的容器由 `SentryService` 经 Boss 派生独立的 `tpm:<containerId>` Employee（`TpmService`），采用与 `graphics:<containerId>` 一致的父子生命周期与级联回收模型：
+由于 `libtpms` 使用进程级全局 C 状态，每个启用 TPM 的容器由 `SentryService` 经 Supervisor 派生独立的 `tpm:<containerId>` Employee（`TpmService`），采用与 `graphics:<containerId>` 一致的父子生命周期与级联回收模型：
 
 ```mermaid
 flowchart LR

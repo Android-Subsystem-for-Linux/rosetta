@@ -4,13 +4,13 @@
 
 > 对应代码：`framework/process/` · `framework/container/kotlin/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/` · `runtime/sentry/go/pkg/sentry/platform/asl/`
 
-**Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee，并持久化其出生记录；除 `executor` 外，其余 9 类角色（`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm`）均声明 `retainSelf = true` 以跨越 Boss 重启。** 任何 Employee 仅在对应 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活实例并自动重放活跃 FGS 租约，不创建替代进程。
+**Supervisor 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee，并持久化其出生记录；除 `executor` 外，其余 9 类角色（`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm`）均声明 `retainSelf = true` 以跨越 Supervisor 重启。** 任何 Employee 仅在对应 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Supervisor 重启时沿进程树认养存活实例并自动重放活跃 FGS 租约，不创建替代进程。
 
 ```mermaid
 flowchart TB
-    Boss["Boss：EmployeeTree"] -->|"Persistent 常驻"| Perm["engine"]
-    Boss -->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference"]
-    Boss --> RS["sentry（runsc 容器，命名）"]
+    Sup["Supervisor：EmployeeTree"] -->|"Persistent 常驻"| Perm["engine"]
+    Sup -->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference"]
+    Sup --> RS["sentry（runsc 容器，命名）"]
     Perm --> S["sentry（docker 容器）"]
     S --> Pool["stub available 列表 / 空闲复用"]
     S -.-> Sub["可选具名子进程：graphics · tpm"]
@@ -27,14 +27,14 @@ flowchart TB
 
 ## 启动
 
-- **前台服务确认与动态租约**：Boss 在每次 `onStartCommand` 中同步调用 `BossFgsController.ensureForeground()` 再返回 `START_STICKY`，保证新前台启动请求不会把活跃动态 FGS 类型（如 `microphone` / `camera` / `connectedDevice`）覆盖回纯 `specialUse`。初始化由就绪门统一协调。
+- **前台服务确认与动态租约**：Supervisor 在每次 `onStartCommand` 中同步调用 `SupervisorFgsController.ensureForeground()` 再返回 `START_STICKY`，保证新前台启动请求不会把活跃动态 FGS 类型（如 `microphone` / `camera` / `connectedDevice`）覆盖回纯 `specialUse`。初始化由就绪门统一协调。
 - **可转储状态（`PR_SET_DUMPABLE`）**：
   - `EmployeeService` 在 `onCreate` 中、角色懒加载 Go 原生库（`libasl.engine.so` 或 `libasl.sentry.so`）之前将进程设为可转储。
   - zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，会导致 `/proc/self/auxv` 不可读，使 Go 与 gVisor 无法取得 vDSO 和 `AT_HWCAP`。
   - 缺失 `AT_HWCAP` 时，glibc 与 V8 会退化为 `LDXR`/`STXR` 独占循环并失去 AES/CRC 指令。安全影响见[安全模型](../../architecture/security.md)。
 - **重要绑定与交付顺序**：
-  - Boss 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定，API 29+ 经后台 `Executor` 回调以避免阻塞主线程。Sentry 同样对 `executor` 及可选 `graphics`/`tpm` 子进程持有 `BIND_IMPORTANT` 连接，用于共享资源回收前的死亡确认。
-  - 连接建立后，Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（框架内部在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再提交 `READY` 状态并返回 endpoint。
+  - Supervisor 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定，API 29+ 经后台 `Executor` 回调以避免阻塞主线程。Sentry 同样对 `executor` 及可选 `graphics`/`tpm` 子进程持有 `BIND_IMPORTANT` 连接，用于共享资源回收前的死亡确认。
+  - 连接建立后，Supervisor 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（框架内部在 Supervisor 重启认养时自动重放活跃 `ForegroundLease`），再提交 `READY` 状态并返回 endpoint。
   - 角色的首次业务初始化（如 `SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后执行。
 - **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm` 由 `EmployeeService` 在 `onStartEmployee()` 前建立自身保活绑定。关停时先完成 `EmployeeService.onClose()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
 
@@ -44,7 +44,7 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-    participant T as 新 Boss
+    participant T as 新 Supervisor
     participant P as 存活的顶层 Employee
     participant C as 它的子进程
     T->>P: 无 AUTO_CREATE 观察绑定 + EmployeeControl.connect 核对描述与令牌
@@ -64,7 +64,7 @@ sequenceDiagram
 | 其余记录 | `STARTING` 残缺引导、父进程已死或未被列出的记录一律停止并退役；命名顶层 `DEAD` 记录保留 |
 | 无 Binder 时的退役条件 | 仅当公开 AMS 信息同时确认 Service 与对应进程均不存在时才退役；查询不确定或进程仍在时保留占用。连接失效先于死亡回调发布，避免回收链互等 |
 
-Boss 死亡期间，存活的 Sentry 感知旧 host Binder 死亡并等待认养：此时无法创建新 executor，已有地址空间继续运行；期间结束的 runsc 容器无法上报退出码，恢复时随认养失败一并清理。
+Supervisor 死亡期间，存活的 Sentry 感知旧 host Binder 死亡并等待认养：此时无法创建新 executor，已有地址空间继续运行；期间结束的 runsc 容器无法上报退出码，恢复时随认养失败一并清理。
 
 ---
 
@@ -90,8 +90,8 @@ flowchart TB
 ### 错误、engine 重启与设备重启
 
 - **错误边界**：普通业务错误经 Binder 返回，不终止 Employee；调用超时或取消才请求停止。`GoException` 经 `BinderRpc` 转为可序列化的 `IllegalStateException`。不同出生参数的重复绑定返回空绑定，不令现有实例崩溃。
-- **engine 重启**：`engine` 意外死亡时其全部 Sentry 级联停止。Boss 按退避重启 `engine`，`dockerd` 启动后按无 live-restore 语义将容器记为退出并执行重启策略，宿主文件与数据目录不受影响。
-- **设备重启**：Boss 通过公开 SDK [`Settings.Global.BOOT_COUNT`](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内重连。值变化时在同一 Room 事务中清空 `employees` 表（保留宿主文件元数据）并清理 `noBackupFilesDir/employee-slots/` 交接目录，登记新 `BOOT_COUNT` 并启动常驻服务；读取失败直接报错。
+- **engine 重启**：`engine` 意外死亡时其全部 Sentry 级联停止。Supervisor 按退避重启 `engine`，`dockerd` 启动后按无 live-restore 语义将容器记为退出并执行重启策略，宿主文件与数据目录不受影响。
+- **设备重启**：Supervisor 通过公开 SDK [`Settings.Global.BOOT_COUNT`](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内重连。值变化时在同一 Room 事务中清空 `employees` 表（保留宿主文件元数据）并清理 `noBackupFilesDir/employee-slots/` 交接目录，登记新 `BOOT_COUNT` 并启动常驻服务；读取失败直接报错。
 - **停止后的 runsc 容器**：容器 init 退出时 Sentry 经 `EmployeeHost.exited` 上报退出码、通知 `SentryListener`，待 executor 停止后自终止。runsc 容器保留命名 `DEAD` 记录供 `state`/`list`/`wait` 查询（未上报前死亡记 `137`），`runsc delete` 删除记录但不清除共享宿主文件属性。memfd 在最后 FD 与映射释放后由内核回收。
 
 ---
@@ -121,8 +121,8 @@ stateDiagram-v2
 | 自适应目标 | 保留目标为 `clamp(ceil(peak / 2), 1, 8)`（单父进程串行 `fork+exec` 时 `peak=3` 保留 2 个）；归还时已达目标则转入异步退役队列（深度 64，串行执行） |
 | 两级超时淘汰 | 池非空时挂 `45 s` 单次定时器：到期退役空闲满 `45 s` 的实例，最热实例保留至 `90 s`；`active > 0` 时按 `max(active, peak / 2)` 衰减 `peak` 并裁撤超额实例，池空时置 `peak = active` |
 | 保留与清理 | 保留 `EmployeeId`、地址窗口、线程与 seccomp、共享协议区、NDK Binder 与闲置映射文件引用（见[映射文件协议](../ipc/executor-channel.md#映射文件协议与闲置缓存)）；清理 guest 映射、翻译入口与寄存器/TLS/信号。整窗 `unmap` 同步释放 L1 Arena、跳转表叶与堆页，热代码按需从共享 L2 回填，详见[L1 Arena 与回收](../execution/cache-and-coherence.md#取码l1-arena-与-l2-持久缓存) |
-| 热路径零管理开销 | `Active`/`Cleaning`/`Idle`/`Retiring` 仅维护在 Sentry 内存，借出/归还不调 Boss、不写 Room、不重新 `attach`；`SentryControl.executorUsage()` 按需返回快照 |
-| 压力与关闭 | 槽位耗尽时 Boss 调 `EmployeeControl.trim()`，Sentry 取出全部 `Idle` 实例并在锁外走正常退役；容器关闭先封池再退役全部实例，最后销毁平台 MemoryFile |
+| 热路径零管理开销 | `Active`/`Cleaning`/`Idle`/`Retiring` 仅维护在 Sentry 内存，借出/归还不调 Supervisor、不写 Room、不重新 `attach`；`SentryControl.executorUsage()` 按需返回快照 |
+| 压力与关闭 | 槽位耗尽时 Supervisor 调 `EmployeeControl.trim()`，Sentry 取出全部 `Idle` 实例并在锁外走正常退役；容器关闭先封池再退役全部实例，最后销毁平台 MemoryFile |
 | 进程显示名与优先级 | 清理期保留最后 guest 名，进入 `available` 时异步发布 `swapper` 并重置 nice 为 `baseNice`；再次承载 guest 后按注册顺序选代表 ThreadGroup 发布新名与优先级偏移（`vfork`/`CLONE_VM` 子进程不抢占存活代表） |
 
 ### 最终退役

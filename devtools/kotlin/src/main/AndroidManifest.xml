@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- CLI 只经 shell(UID 2000)与 root 访问 openFile，Provider 因此导出并声明 DUMP。
-     运行在 :boss 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，
-     代码上仍仅经公开 Binder RPC 与 framework/process 端点注册表协作，与 App 主进程及 Boss 内部作用域隔离。 -->
+     运行在 :supervisor 进程以复用唯一 FGS 生命周期避免 Android 14+ Cached App Freezer 冻结，
+     代码上仍仅经公开 Binder RPC 与 framework/process 端点注册表协作，与 App 主进程及 Supervisor 内部作用域隔离。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
         <provider
             android:name="com.github.asl.devtools.DevToolsProvider"
             android:authorities="${applicationId}.devtools"
-            android:process=":boss"
+            android:process=":supervisor"
             android:exported="true"
             android:permission="android.permission.DUMP" />
     </application>

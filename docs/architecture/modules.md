@@ -35,7 +35,7 @@ flowchart TB
     Engine & SG --> FwGo["framework/{decorfs,netstack,foundation/go}"]
     SK & Engine --> FwGobind["framework/gobind/{go,kotlin}"]
     SK & EK & Engine & MediaExt & DevExt & Graphics & InfExt --> ProcApi["framework/process/api<br/>EmployeeService · EmployeeFactory SPI"]
-    AppBase --> Proc["framework/process/runtime<br/>BossService · Room · Hilt · 虚拟槽位分派"]
+    AppBase --> Proc["framework/process/runtime<br/>SupervisorService · Room · Hilt · 虚拟槽位分派"]
     Proc --> ProcApi
     ProcApi & Proc & FwGobind & Container --> FwJni["framework/foundation/{kotlin,rust/jni}"]
     ProcApi & Container & EngineApi --> Binder["framework/binder<br/>@BinderService · BinderDiscovery"]
@@ -65,7 +65,7 @@ flowchart TB
 | 分组 | 顶层目录 | 职责定位 | 允许依赖的顶层目录 |
 |---|---|---|---|
 | 产品与入口 | `app/` | Rosetta Android App、Macrobenchmark、内置 `app/arcane/` OCI 镜像、共享字体镜像与 `app/artwork/` 设计源 | `runtime/`、`guest/`、`devtools/`、`framework/`、`bindings/`、`contracts/` |
-| 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:boss` 调试提供器（`devtools/kotlin/`） | `framework/`、`contracts/`（零 `runtime/` 依赖） |
+| 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:supervisor` 调试提供器（`devtools/kotlin/`） | `framework/`、`contracts/`（零 `runtime/` 依赖） |
 | 运行时与客体 | `runtime/` | 10 个平级宿主运行时域：`sentry/`、`executor/`、`engine/`、`graphics/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`inference/`、`tpm/` | `framework/`、`bindings/`、`contracts/`（10 个子域间双向零依赖） |
 | 运行时与客体 | `guest/` | 打入 EROFS 挂至 `/mnt/asl/opt/*` 的 7 项 Linux ARM64 客体载荷：`audio/`、`codec/`、`glibc/`、`graphics/`、`inference/`、`init/`、`xta64/` | `framework/foundation/rust/core`、`contracts/` |
 | 基础与契约 | `framework/` | 自研跨领域通用与容器框架：`foundation/`、`container/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` | `bindings/`、`contracts/` |
@@ -110,7 +110,7 @@ flowchart TB
 | `app/artwork/` | PNG | 构建期消费的 App 启动页肖像源文件（`mascot-splash-still.png`），生成 API 29–30 多密度 Android 资源（非构建品牌/角色图归档于 `docs/assets/mascot/`） |
 | `app/benchmark/` | Kotlin | Macrobenchmark 冷启动基准，生成 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
 | `devtools/python/{common,cli}/` | Python | `common` 提供跨平台检测、ADB 与 HTTP/2 底座；`cli` 基于 `cosmo-python` 打出双架构 Fat APE `assets/host/devtools`，见[devtools 总览](../subsystems/devtools/overview.md) |
-| `devtools/kotlin/` | Kotlin | 归属 `split_devtools` 的 `:boss` 调试提供器 `DevToolsProvider`（资源 ID `0x80`），经 `Boss` 与 `BinderDiscovery` 协作，零 `runtime/` 依赖 |
+| `devtools/kotlin/` | Kotlin | 归属 `split_devtools` 的 `:supervisor` 调试提供器 `DevToolsProvider`（资源 ID `0x80`），经 `Supervisor` 与 `BinderDiscovery` 协作，零 `runtime/` 依赖 |
 
 ### 2. 通用框架与外部原生绑定（`framework/`、`bindings/`、`contracts/`）
 
@@ -121,7 +121,7 @@ flowchart TB
 | `framework/binder/` | Kotlin | `@BinderService` 协程 Binder RPC（KSP2 生成、`BinderReplyRouter` `O(1)` 多路复用与双向取消）及无 Broker 服务发现 `BinderDiscovery`，见[Binder 协议](../subsystems/ipc/binder.md) |
 | `framework/hilt/` | Kotlin | 跨 Split APK 全组件 Hilt 2.61 桥接运行时，配合 `tools/hilt-bridge` 让动态分包原生使用 `@AndroidEntryPoint` 与 `@HiltViewModel` |
 | `framework/startup/` | Kotlin | 声明式并发启动 DAG 框架（`@Task`/`@Trigger`），支持按进程隔离路由、单飞缓存与传递失效，见[App 与启动架构](app-ui.md) |
-| `framework/process/` | Kotlin | 通用多进程 Boss/Employee 框架（拆分为 `api/` 轻量契约与 `runtime/` 编排两个子模块）：Bazel 规则生成 512 虚拟槽位清单与常量，`SplitComponentFactory` `EmployeeServiceOverride` + Hilt `ProcessHiltModule` 直驱业务 `EmployeeService` 子类，Room（`boss.db`）与动态 FGS，见[服务与进程树](../subsystems/process/architecture.md) |
+| `framework/process/` | Kotlin | 通用多进程 Supervisor/Employee 框架（拆分为 `api/` 轻量契约与 `runtime/` 编排两个子模块）：Bazel 规则生成 512 虚拟槽位清单与常量，`SplitComponentFactory` `EmployeeServiceOverride` + Hilt `ProcessHiltModule` 直驱业务 `EmployeeService` 子类，Room（`supervisor.db`）与动态 FGS，见[服务与进程树](../subsystems/process/architecture.md) |
 | `framework/gobind/` | Go、Kotlin | Go ↔ Kotlin 唯一共享双端运行时：`kotlin` 提供 `GoRuntime`、JNA 帧池与 `SystemCleaner` 回收；`go` 提供 C ABI 垫片、帧池与原生字节序编解码，见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `framework/grpcjsb/` | Kotlin、TypeScript | 通用 WebView 同源 gRPC 桥接框架，基于 `grpcjsb/frame.proto` 提供 `@asl/grpcjsb`、`GrpcJsbServer` 与三级自适应 WebView 传输 |
 | `framework/decorfs/` | Go | 零 gVisor 依赖的中立宿主存储与元数据引擎（256 桶锁、`AFS2`/`AFM2`、`l2s`、两级 Scrub），供 `engine` 与 `sentry` 共用，见 [decorfs](../subsystems/decorfs/overview.md) |
@@ -166,10 +166,10 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 
 | 层级 | 模块范围 | 职责定位 |
 |---|---|---|
-| **通用框架与契约层** | `framework/{foundation/kotlin,container/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*` | 提供 Android 基础原语、容器业务 SPI、协程 Binder RPC、跨 Split Hilt 桥接、Boss/Employee 引擎（`process/api` 与 `process/runtime`）与并发启动 DAG |
+| **通用框架与契约层** | `framework/{foundation/kotlin,container/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*` | 提供 Android 基础原语、容器业务 SPI、协程 Binder RPC、跨 Split Hilt 桥接、Supervisor/Employee 引擎（`process/api` 与 `process/runtime`）与并发启动 DAG |
 | **服务扩展点** | `EmployeeService` / `ManagedSessionService` / `EmployeeFactory` / `EmployeeLaunchPolicy` | 业务服务直接继承零参 `EmployeeService`，以 `@AutoService(EmployeeFactory::class)` 注册并由 `ApkServiceLoader` 发现，经 Hilt `ProcessHiltModule` 注入 `EmployeeFactoryRegistry` 与 `EmployeeBirth` |
 | **子系统服务层** | `runtime/*/kotlin`（10 域）与 `runtime/graphics/kotlin/client` | 仅依赖 `framework/process/api` 与 `framework/container/kotlin`，承载 10 类业务服务实现；10 个运行时域彼此零依赖 |
-| **持久化记录层** | `framework/process/runtime`（`EmployeeStore` / `BossDatabase` / `EmployeeSlotHandoff`） | 仅由 `:boss` 维护公共出生快照、父子关系与槽位交接文件；业务服务零 Room/Boss 依赖 |
+| **持久化记录层** | `framework/process/runtime`（`EmployeeStore` / `SupervisorDatabase` / `EmployeeSlotHandoff`） | 仅由 `:supervisor` 维护公共出生快照、父子关系与槽位交接文件；业务服务零 Room/Supervisor 依赖 |
 
 ---
 

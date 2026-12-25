@@ -8,11 +8,11 @@ import com.github.asl.foundation.os.RuntimePermission
 import com.google.auto.service.AutoService
 
 /**
- * Declares Android 13+ notification permission for [BossService]'s running-status foreground
+ * Declares Android 13+ notification permission for [SupervisorService]'s running-status foreground
  * service.
  */
 @AutoService(RuntimePermission::class)
-class BossNotificationPermission : RuntimePermission {
+class SupervisorNotificationPermission : RuntimePermission {
     override val id: String = ID
     override val order: Int = ORDER
 
@@ -29,7 +29,7 @@ class BossNotificationPermission : RuntimePermission {
 
     override suspend fun onGranted(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isGranted(context)) {
-            context.startForegroundService(BossClient.serviceIntent(context))
+            context.startForegroundService(SupervisorClient.serviceIntent(context))
         }
     }
 

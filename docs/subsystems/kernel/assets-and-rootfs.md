@@ -126,7 +126,7 @@ sequenceDiagram
 - **统一入口**：`framework/foundation/kotlin` 的 `ProxyAssetFds` 为 `SentryService`、`ErofsArchive` 与 `ZstdBundles` 提供单飞共享 FD 池（`Pool`）、经 `ProcessContext.openAssetFd` 打开切片的 `openAssetSliceFd`（按指纹单槽缓存、未命中刷新重试，零热路径 PM IPC）以及 `openMappableProxyFd`。
 - **AppFuse 优先**：优先通过 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，并按需试映射一页（`SentryService` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）。
 - **持久化缓存回退**：若 `StorageManager` 不可用或试映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则按作用域、切片元数据指纹及精确长度校验 `<cacheDir>/<cacheSubdir>/<scope>/<sliceTag>/<sha256(key)>.asset`。未命中时通过 `FileChannel.transferTo`（APK 切片）或 `extractToFd`（EROFS 条目）写入唯一临时文件，以 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 原子落盘并清理同作用域旧目录。
-- **进程内生命周期**：`SentryService` 在进程内直接持有 `ProxyAssetFds.Pool`，跨 `onHostAttached` Boss 认养保持不变，在 `SentryService.onClose()` 完成 `runtime?.stop()` 与 `children.close()` 后释放。本容器的 Sentry 与全部 executor 共享同一内核 inode 与页缓存，`:boss` 崩溃重启不会导致存活容器的 AppFuse 映射报 `EIO`/`SIGBUS`。
+- **进程内生命周期**：`SentryService` 在进程内直接持有 `ProxyAssetFds.Pool`，跨 `onHostAttached` Supervisor 认养保持不变，在 `SentryService.onClose()` 完成 `runtime?.stop()` 与 `children.close()` 后释放。本容器的 Sentry 与全部 executor 共享同一内核 inode 与页缓存，`:supervisor` 崩溃重启不会导致存活容器的 AppFuse 映射报 `EIO`/`SIGBUS`。
 
 #### 宿主读取、懒挂载与子系统覆盖
 
@@ -175,10 +175,10 @@ sequenceDiagram
 
 - **`assets/host/devtools`**：单一双架构（`x86_64` + `aarch64`）Fat APE 可执行文件，由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 打包并以 ZIP `STORED` 存入可选 `split_devtools` 与全量单包（基础 `base.apk` 不含 `host/` 资产）。
 - **`assets/fonts.erofs`**：无压缩 16 KiB EROFS 镜像（`//app/fonts:fonts_erofs`，ZIP `STORED`），封装 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`。宿主由 `AppFonts` 经 `ErofsArchive` 驱动 Compose `Font(fileDescriptor = ...)` 与 WebView `/__rosetta_fonts/`，客体经 `RosettaFontImage` SPI 共享挂载，宿客零重复打包。
-- **分包固实固件归档（`ZstdBundle` SPI）**：按需硬件加速分包（如 `split_inference_qnn` 的 `assets/inference/qnn/skel.tar.zst`）以固实 `.tar.zst`（ZIP `STORED`）存放 NPU/DSP 固件，首次激活时由 `ZstdBundles` 原子解压至 `<noBackupFilesDir>/zstd-bundles/<id>/<ver>/`，卸载后由 `:boss` 自动回收孤儿目录。
+- **分包固实固件归档（`ZstdBundle` SPI）**：按需硬件加速分包（如 `split_inference_qnn` 的 `assets/inference/qnn/skel.tar.zst`）以固实 `.tar.zst`（ZIP `STORED`）存放 NPU/DSP 固件，首次激活时由 `ZstdBundles` 原子解压至 `<noBackupFilesDir>/zstd-bundles/<id>/<ver>/`，卸载后由 `:supervisor` 自动回收孤儿目录。
 - **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接）、`assets/dashboard/shell_bridge.js`（仪表盘壳脚本）与 `assets/licenses/`（第三方开源许可证归档）。
 
-`DevToolsProvider`（`:boss` 进程，归属可选 `split_devtools`）对外提供 `/host/devtools`（流式拉取宿主 CLI；Windows 另存为 `devtools.exe`）、`/attach/<port>/<token>`（runsc 接入握手）与 `/help`（按设备语言返回本地化帮助）三条路由，鉴权与流协议见[启动握手与流协议](../devtools/protocol.md)：
+`DevToolsProvider`（`:supervisor` 进程，归属可选 `split_devtools`）对外提供 `/host/devtools`（流式拉取宿主 CLI；Windows 另存为 `devtools.exe`）、`/attach/<port>/<token>`（runsc 接入握手）与 `/help`（按设备语言返回本地化帮助）三条路由，鉴权与流协议见[启动握手与流协议](../devtools/protocol.md)：
 
 ```sh
 adb shell -T content read --uri content://com.github.asl.rosetta.devtools/help

@@ -22,14 +22,14 @@ import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.ProcessState
 
 @Database(
-    entities = [BossDatabase.BossState::class, BossDatabase.EmployeeRow::class],
-    version = 3,
+    entities = [SupervisorDatabase.SupervisorState::class, SupervisorDatabase.EmployeeRow::class],
+    version = 1,
     exportSchema = false,
 )
-@TypeConverters(BossDatabase.Values::class)
-abstract class BossDatabase : RoomDatabase() {
-    @Entity(tableName = "boss_state")
-    data class BossState(
+@TypeConverters(SupervisorDatabase.Values::class)
+abstract class SupervisorDatabase : RoomDatabase() {
+    @Entity(tableName = "supervisor_state")
+    data class SupervisorState(
         @PrimaryKey val singleton: Int = 0,
         @ColumnInfo(name = "boot_count") val bootCount: Int,
     )
@@ -153,17 +153,17 @@ abstract class BossDatabase : RoomDatabase() {
     }
 
     @Dao
-    interface BossStateDao {
-        @Query("SELECT * FROM boss_state WHERE singleton=0")
-        suspend fun get(): BossState?
+    interface SupervisorStateDao {
+        @Query("SELECT * FROM supervisor_state WHERE singleton=0")
+        suspend fun get(): SupervisorState?
 
         @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE)
-        suspend fun save(state: BossState)
+        suspend fun save(state: SupervisorState)
     }
 
     abstract fun employees(): EmployeeDao
 
-    abstract fun bossState(): BossStateDao
+    abstract fun supervisorState(): SupervisorStateDao
 
     fun employeeStore(factories: EmployeeFactoryRegistry): EmployeeStore =
         EmployeeStore(this, factories)
@@ -171,11 +171,11 @@ abstract class BossDatabase : RoomDatabase() {
     /** After a device reboot no Employee of the previous boot is alive. */
     suspend fun enterDeviceBoot(bootCount: Int): Boolean = transaction {
         require(bootCount >= 0)
-        val state = bossState()
+        val state = supervisorState()
         val previous = state.get()
         val changed = previous != null && previous.bootCount != bootCount
         if (changed) employees().clear()
-        if (previous == null || changed) state.save(BossState(bootCount = bootCount))
+        if (previous == null || changed) state.save(SupervisorState(bootCount = bootCount))
         changed
     }
 
@@ -185,10 +185,10 @@ abstract class BossDatabase : RoomDatabase() {
 
     companion object {
         // Deployment starts from empty data; a schema change drops the old tables.
-        fun open(context: Context): BossDatabase = Room.databaseBuilder(
+        fun open(context: Context): SupervisorDatabase = Room.databaseBuilder(
             context.applicationContext,
-            BossDatabase::class.java,
-            "boss.db",
+            SupervisorDatabase::class.java,
+            "supervisor.db",
         )
             .setDriver(AndroidSQLiteDriver())
             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)

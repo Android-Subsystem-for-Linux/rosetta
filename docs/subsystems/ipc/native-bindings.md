@@ -116,7 +116,7 @@ flowchart LR
 
 `sentry.Boot`（位于 `runtime/sentry/go/pkg/roles/sentry`，Kotlin 顶层 `suspend fun boot(...)`）一次传入 `ctx`、`containerID`、`dataDir`、OCI `specJSON`、编码 `Rootfs` bytes、`hostFontImagesJSON`、可选 `caCertsPEM` 与 `SentryHostProxy`。
 
-`SentryHostProxy` 包装本 Employee 的 `EmployeeHost` 与进程内 `USBHost`：`SpawnExecutor`、`EnsureSingleton`、`OpenAssetFD` 与 `OpenUSBDevice` 为 `suspend fun`，`ContainerExited` 与 `ReleaseUSBLease` 为同步；`SpawnedExecutor` 的 `ID`/`TakeBinder` 同步、`Detach`/`Abort` 为 `suspend`。Boss 重启认养后经 `SwapHost` 替换 host。OCI root/bind 由 Sentry 内 decorfs 直接装配，见 [decorfs](../decorfs/overview.md)。
+`SentryHostProxy` 包装本 Employee 的 `EmployeeHost` 与进程内 `USBHost`：`SpawnExecutor`、`EnsureSingleton`、`OpenAssetFD` 与 `OpenUSBDevice` 为 `suspend fun`，`ContainerExited` 与 `ReleaseUSBLease` 为同步；`SpawnedExecutor` 的 `ID`/`TakeBinder` 同步、`Detach`/`Abort` 为 `suspend`。Supervisor 重启认养后经 `SwapHost` 替换 host。OCI root/bind 由 Sentry 内 decorfs 直接装配，见 [decorfs](../decorfs/overview.md)。
 
 | 方法分组 | 典型方法与调用模式 | 参数与返回契约 |
 |---|---|---|

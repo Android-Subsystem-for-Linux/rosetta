@@ -216,8 +216,8 @@ class EmployeeManager(
 
     private suspend fun departed(id: EmployeeId, component: String) {
         if (closed) return
-        // Delete handoff before releasing UNIQUE(component) in boss.db to eliminate TOCTOU races
-        // with a concurrent spawn reusing the same slot.
+        // Delete handoff before releasing UNIQUE(component) in supervisor.db to eliminate TOCTOU
+        // races with a concurrent spawn reusing the same slot.
         EmployeeSlots.parseSlotIndex(component)?.let { slotIndex ->
             handoff.delete(slotIndex, expectedId = id)
         }

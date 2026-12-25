@@ -6,7 +6,7 @@ import com.github.asl.parcel.process.EmployeeConnection
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRef
 
-/** Process-level control channel exposed by [EmployeeService] to Boss. */
+/** Process-level control channel exposed by [EmployeeService] to Supervisor. */
 @BinderService
 interface EmployeeControl {
     suspend fun connect(): EmployeeConnection

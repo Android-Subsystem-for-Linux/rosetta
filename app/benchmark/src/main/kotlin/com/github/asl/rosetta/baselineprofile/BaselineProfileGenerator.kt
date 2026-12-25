@@ -12,7 +12,7 @@ import org.junit.runner.RunWith
 
 /**
  * Generates Baseline Profile (`baseline-prof.txt`) and Startup Profile (`startup-prof.txt`) rules
- * covering Rosetta's cold launch path across the main UI process, `:boss`, and container
+ * covering Rosetta's cold launch path across the main UI process, `:supervisor`, and container
  * employee bootstrap through first dashboard hand-off.
  *
  * Run on a connected arm64 device (API 33+) or userdebug emulator (API 29+) with:
@@ -40,7 +40,7 @@ class BaselineProfileGenerator {
             pressHome()
             startActivityAndWait()
             // Wait until DashboardLaunchScreen hands over to the rendered Arcane dashboard so
-            // StartupEngine DAG, Compose splash/skeleton, WebView, and :boss startup are
+            // StartupEngine DAG, Compose splash/skeleton, WebView, and :supervisor startup are
             // all exercised within the recorded profile.
             device.wait(Until.gone(By.res(LAUNCH_OVERLAY_TAG)), LAUNCH_TIMEOUT_MS)
             device.waitForIdle()

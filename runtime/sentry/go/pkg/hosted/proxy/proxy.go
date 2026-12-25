@@ -19,7 +19,7 @@ type SpawnedExecutor interface {
 	// Detach waits for the original EmployeeControl Binder to die. The caller revokes
 	// its kill pipe first; a transport error or timeout is never proof of death.
 	Detach(ctx context.Context) error
-	// Abort requests Boss stop for an executor whose kill pipe may not
+	// Abort requests Supervisor stop for an executor whose kill pipe may not
 	// be armed yet, then waits for the original EmployeeControl Binder to die.
 	Abort(ctx context.Context) error
 }
@@ -28,11 +28,11 @@ type SpawnedExecutor interface {
 //
 //gobind:export
 type ProcessHost interface {
-	// SpawnExecutor 请求 Boss 拉起 executor 并建立重要绑定。
+	// SpawnExecutor 请求 Supervisor 拉起 executor 并建立重要绑定。
 	SpawnExecutor(ctx context.Context, nativeThreads int64) (SpawnedExecutor, error)
-	// EnsureSingleton 请求 Boss 按需唤醒或自愈共享单例角色（如 codec、camera、bluetooth）。
+	// EnsureSingleton 请求 Supervisor 按需唤醒或自愈共享单例角色（如 codec、camera、bluetooth）。
 	EnsureSingleton(ctx context.Context, roleKey string) error
-	// ContainerExited 上报 guest init 的退出码,由 Kotlin 交给监听者与 Boss 的记录。
+	// ContainerExited 上报 guest init 的退出码,由 Kotlin 交给监听者与 Supervisor 的记录。
 	ContainerExited(code int64)
 }
 

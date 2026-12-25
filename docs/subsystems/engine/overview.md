@@ -33,8 +33,8 @@ flowchart TB
 
 | 项目 | 做法 |
 |---|---|
-| 模块位置 | `runtime/engine/`：Go 构建 `libasl.engine.so`（不依赖 gVisor 与 `libbinder_ndk`）；Kotlin 拆薄 `:api` 与 `EngineService`（`Persistent`），零兄弟域依赖，`:boss` 不加载 Go。详见[模块与依赖](../../architecture/modules.md)与 [engine 约定](../../../runtime/engine/AGENTS.md) |
-| 启动与关闭 | Boss 常驻维持名为 `engine` 的顶层 Employee；首次 `onHostAttached` 调 `engine.Start` 惰性加载 `libasl.engine.so`（见[原生绑定](../ipc/native-bindings.md#enginestart)），Boss 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
+| 模块位置 | `runtime/engine/`：Go 构建 `libasl.engine.so`（不依赖 gVisor 与 `libbinder_ndk`）；Kotlin 拆薄 `:api` 与 `EngineService`（`Persistent`），零兄弟域依赖，`:supervisor` 不加载 Go。详见[模块与依赖](../../architecture/modules.md)与 [engine 约定](../../../runtime/engine/AGENTS.md) |
+| 启动与关闭 | Supervisor 常驻维持名为 `engine` 的顶层 Employee；首次 `onHostAttached` 调 `engine.Start` 惰性加载 `libasl.engine.so`（见[原生绑定](../ipc/native-bindings.md#enginestart)），Supervisor 重启认养只换 host。Employee 停止时取消 dockerd context，子 Sentry 级联停止 |
 | 单次约束与日志 | dockerd/containerd 含进程级全局状态，同一进程不可二次启动；logrus 写 logcat（标签 `dockerd`），进程显示名设为 `dockerd` |
 | 平台与版本 | containerd 报告 `linux/arm64`、`linux/amd64` 与 `linux/386`（x86/x86_64 经 [xta64](../execution/x64-compat.md) 运行）；构建链接写入基于 moby tag 的 `dockerversion` |
 
@@ -61,7 +61,7 @@ dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 `0660`）�
 
 | 一端 | 做法 |
 |---|---|
-| 宿主机：`devtools docker` | 启动 `BossService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并维护 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接独立传递半关闭，失败时自动重试拉起 FGS |
+| 宿主机：`devtools docker` | 启动 `SupervisorService`，建 `adb forward tcp:0 localabstract:<包名>.docker`，在本机端点监听（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并维护 docker context（默认 `asl`）。所有连接复用单条 HTTP/2 连接独立传递半关闭，失败时自动重试拉起 FGS |
 | 设备端：`runtime/engine/go/tunnel.go` | 在 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 仅放行 App UID、root 与 shell UID（adbd）；每个 `CONNECT` 流连到 `docker.sock` 并独立传递半关闭 |
 
 Windows 命名管道经 Cosmopolitan NT 接口创建 `PIPE_TYPE_MESSAGE` 消息模式管道，以零长度消息表达写端半关闭，并通过 ACL `D:P(A;;GA;;;OW)` 限定仅创建者用户可访问（`--socket` 改名时同样生效）。
@@ -100,7 +100,7 @@ docker context use asl                 # 或者设为当前 context
 
 ## task 运行时
 
-ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 内存：engine 死亡时子 Sentry 由 Boss 级联停止，重启后的 dockerd 将缺失 task 记为已退出并按重启策略处理，见 [Employee 生命周期](../process/lifecycle.md#错误engine-重启与设备重启)。
+ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 内存：engine 死亡时子 Sentry 由 Supervisor 级联停止，重启后的 dockerd 将缺失 task 记为已退出并按重启策略处理，见 [Employee 生命周期](../process/lifecycle.md#错误engine-重启与设备重启)。
 
 | task API | 映射与关键语义 |
 |---|---|

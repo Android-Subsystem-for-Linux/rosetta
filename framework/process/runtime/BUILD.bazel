@@ -67,8 +67,8 @@ kt_jvm_library(
         runtime_deps = [":unit_tests_lib"],
     )
     for test_name, cls in [
-        ("boss_fgs_controller_test", "BossFgsControllerTest"),
-        ("boss_service_lifecycle_test", "BossServiceLifecycleTest"),
+        ("supervisor_fgs_controller_test", "SupervisorFgsControllerTest"),
+        ("supervisor_service_lifecycle_test", "SupervisorServiceLifecycleTest"),
         ("employee_slot_handoff_test", "EmployeeSlotHandoffTest"),
     ]
 ]

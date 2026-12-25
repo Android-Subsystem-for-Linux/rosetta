@@ -19,8 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Consumers invoke [ensureReady] when their feature is actually activated (supporting dynamic Split
  * APK installs without process restart, stale `AssetManager` refresh, and automatic re-extraction
- * when the owning APK changes); `:boss` runs [pruneOrphans] asynchronously to reclaim directories
- * left behind by uninstalled Split APKs.
+ * when the owning APK changes); `:supervisor` runs [pruneOrphans] asynchronously to reclaim
+ * directories left behind by uninstalled Split APKs.
  */
 object ZstdBundles {
     private const val TAG = "ZstdBundles"

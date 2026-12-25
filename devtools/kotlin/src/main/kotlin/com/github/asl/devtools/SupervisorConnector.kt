@@ -8,9 +8,9 @@ import android.os.IBinder
 import android.os.Looper
 import com.github.asl.binder.BinderRpc
 import com.github.asl.foundation.os.ProcessContext
-import com.github.asl.process.Boss
-import com.github.asl.process.BossBinder
-import com.github.asl.process.BossClient
+import com.github.asl.process.Supervisor
+import com.github.asl.process.SupervisorBinder
+import com.github.asl.process.SupervisorClient
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -24,8 +24,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Shared, self-healing binding from [DevToolsProvider] to `BossService`'s [Boss]. */
-class BossConnector(
+/** Shared, self-healing binding from [DevToolsProvider] to `SupervisorService`'s [Supervisor]. */
+class SupervisorConnector(
     private val scope: CoroutineScope,
     private val context: Context = ProcessContext.application,
     private val probeTimeout: Duration = PROBE_TIMEOUT,
@@ -36,7 +36,7 @@ class BossConnector(
     // Accessed only on Dispatchers.Main.immediate, including all ServiceConnection callbacks.
     private var binding: Binding? = null
 
-    suspend fun connect(requestStart: suspend () -> Unit): Boss {
+    suspend fun connect(requestStart: suspend () -> Unit): Supervisor {
         while (true) {
             val state = withContext(Dispatchers.Main.immediate) { acquireState() }
             if (state.endpoint != null) return state.endpoint
@@ -46,7 +46,7 @@ class BossConnector(
                 continue
             }
             try {
-                // Fast probe: if BossService is already running in :boss,
+                // Fast probe: if SupervisorService is already running in :supervisor,
                 // onServiceConnected arrives in milliseconds and skips an unnecessary adb start.
                 val warm = withTimeoutOrNull(probeTimeout) { waiting.await() }
                 if (warm != null) {
@@ -58,7 +58,9 @@ class BossConnector(
                 if (connected == null) {
                     withContext(Dispatchers.Main.immediate) {
                         if (binding === state.binding) {
-                            state.binding.close(RetryBinding("Boss 启动后未交付连接，重建绑定"))
+                            state.binding.close(
+                                RetryBinding("Supervisor 启动后未交付连接，重建绑定"),
+                            )
                         }
                     }
                     continue
@@ -104,7 +106,7 @@ class BossConnector(
         }
     }
 
-    private suspend fun accept(target: Binding, candidate: Boss): Boolean =
+    private suspend fun accept(target: Binding, candidate: Supervisor): Boolean =
         withContext(Dispatchers.Main.immediate) {
             if (closed.get()) throw CancellationException("Provider 已关闭")
             target.failure?.let { error ->
@@ -116,14 +118,14 @@ class BossConnector(
 
     private class State(
         val binding: Binding,
-        val endpoint: Boss?,
-        val waiting: CompletableDeferred<Boss>?,
+        val endpoint: Supervisor?,
+        val waiting: CompletableDeferred<Supervisor>?,
     )
 
     private inner class Binding : ServiceConnection {
-        var connected = CompletableDeferred<Boss>(scope.coroutineContext.job)
+        var connected = CompletableDeferred<Supervisor>(scope.coroutineContext.job)
             private set
-        private var value: Boss? = null
+        private var value: Supervisor? = null
         private var registered = false
         var failure: Exception? = null
             private set
@@ -132,22 +134,22 @@ class BossConnector(
             registered = true
             try {
                 if (!context.bindService(
-                        BossClient.serviceIntent(context),
+                        SupervisorClient.serviceIntent(context),
                         this,
                         0,
                     )
                 ) {
-                    close(RetryBinding("Boss 绑定请求被拒绝"))
+                    close(RetryBinding("Supervisor 绑定请求被拒绝"))
                 }
             } catch (error: SecurityException) {
                 close(error)
             }
         }
 
-        fun endpoint(): Boss? {
+        fun endpoint(): Supervisor? {
             val current = value ?: return null
             if (BinderRpc.binderOf(current).isBinderAlive) return current
-            close(RetryBinding("Boss Binder 已失效"))
+            close(RetryBinding("Supervisor Binder 已失效"))
             return null
         }
 
@@ -157,7 +159,7 @@ class BossConnector(
                 close(CancellationException("Provider 已关闭"))
                 return
             }
-            value = BossBinder.asClient(binder)
+            value = SupervisorBinder.asClient(binder)
             connected.complete(requireNotNull(value))
         }
 
@@ -168,11 +170,11 @@ class BossConnector(
         }
 
         override fun onBindingDied(name: ComponentName) {
-            if (binding === this) close(RetryBinding("Boss 绑定已失效"))
+            if (binding === this) close(RetryBinding("Supervisor 绑定已失效"))
         }
 
         override fun onNullBinding(name: ComponentName) {
-            if (binding === this) close(IllegalStateException("Boss 未提供管理接口"))
+            if (binding === this) close(IllegalStateException("Supervisor 未提供管理接口"))
         }
 
         fun close(error: Exception) {

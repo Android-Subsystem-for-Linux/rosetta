@@ -21,15 +21,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Shared process-wide client binding to `BossService`. Holds one
+ * Shared process-wide client binding to `SupervisorService`. Holds one
  * `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` connection while any [Lease] is
  * active.
  */
-object BossClient {
+object SupervisorClient {
     enum class Failure(val message: String) {
-        BIND_FAILED("Failed to bind BossService"),
-        BINDING_DIED("Boss binding died"),
-        NULL_BINDING("Boss returned null binding"),
+        BIND_FAILED("Failed to bind SupervisorService"),
+        BINDING_DIED("Supervisor binding died"),
+        NULL_BINDING("Supervisor returned null binding"),
     }
 
     sealed interface State {
@@ -39,16 +39,16 @@ object BossClient {
 
         data object Reconnecting : State
 
-        data class Connected(val boss: Boss) : State
+        data class Connected(val supervisor: Supervisor) : State
 
         data class Failed(val failure: Failure) : State
     }
 
-    /** Ref-counted binding lease; closing the last active lease unbinds `BossService`. */
+    /** Ref-counted binding lease; closing the last active lease unbinds `SupervisorService`. */
     class Lease internal constructor() : AutoCloseable {
         private val closed = AtomicBoolean(false)
 
-        val state: StateFlow<State> get() = BossClient.state
+        val state: StateFlow<State> get() = SupervisorClient.state
 
         fun retry(startForeground: Boolean = false) {
             if (closed.get()) return
@@ -59,9 +59,9 @@ object BossClient {
             synchronized(lock) { if (!closed.get() && refCount > 0) ensureBoundLocked() }
         }
 
-        suspend fun awaitBoss(): Boss =
+        suspend fun awaitSupervisor(): Supervisor =
             when (val s = state.first { it is State.Connected || it is State.Failed }) {
-                is State.Connected -> s.boss
+                is State.Connected -> s.supervisor
 
                 is State.Failed -> throw IllegalStateException(s.failure.message)
 
@@ -81,8 +81,8 @@ object BossClient {
         }
     }
 
-    private const val TAG = "BossClient"
-    private const val BOSS_SERVICE_CLASS = "com.github.asl.process.BossService"
+    private const val TAG = "SupervisorClient"
+    private const val SUPERVISOR_SERVICE_CLASS = "com.github.asl.process.SupervisorService"
     private const val BIND_FLAGS =
         Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT or Context.BIND_INCLUDE_CAPABILITIES
 
@@ -93,9 +93,9 @@ object BossClient {
 
     val state: StateFlow<State> = _state.asStateFlow()
 
-    /** Explicit [Intent] targeting `BossService` without requiring compile-time access to it. */
+    /** Explicit [Intent] targeting `SupervisorService` without requiring compile-time access to it. */
     fun serviceIntent(context: Context = ProcessContext.application): Intent =
-        Intent().setClassName(context, BOSS_SERVICE_CLASS)
+        Intent().setClassName(context, SUPERVISOR_SERVICE_CLASS)
 
     fun acquire(startForeground: Boolean = false): Lease {
         if (startForeground) {
@@ -111,25 +111,30 @@ object BossClient {
     }
 
     /**
-     * Runs [block] against `BossService` if it is already running (reusing any live [BossClient]
-     * binding, or performing a non-creating `flags = 0` probe and unbinding in `finally`), without
-     * ever starting a new `:boss` process. Returns `null` if Boss is unavailable within [timeout].
+     * Runs [block] against `SupervisorService` if it is already running (reusing any live
+     * [SupervisorClient] binding, or performing a non-creating `flags = 0` probe and unbinding in
+     * `finally`), without ever starting a new `:supervisor` process. Returns `null` if Supervisor
+     * is unavailable within [timeout].
      */
-    suspend fun <T> withBossIfRunning(
+    suspend fun <T> withSupervisorIfRunning(
         context: Context = ProcessContext.application,
         timeout: Duration = DEFAULT_PROBE_TIMEOUT,
-        block: suspend (Boss) -> T,
+        block: suspend (Supervisor) -> T,
     ): T? {
         val current = synchronized(lock) {
             val s = _state.value
-            if (s is State.Connected && BinderRpc.binderOf(s.boss).isBinderAlive) s.boss else null
+            if (s is State.Connected && BinderRpc.binderOf(s.supervisor).isBinderAlive) {
+                s.supervisor
+            } else {
+                null
+            }
         }
         if (current != null) return block(current)
 
-        val connected = CompletableDeferred<Boss?>()
+        val connected = CompletableDeferred<Supervisor?>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
-                connected.complete(BossBinder.asClient(service))
+                connected.complete(SupervisorBinder.asClient(service))
             }
 
             override fun onServiceDisconnected(name: ComponentName) = Unit
@@ -146,8 +151,8 @@ object BossClient {
         val intent = serviceIntent(appContext)
         try {
             if (!appContext.bindService(intent, connection, 0)) return null
-            val boss = withTimeoutOrNull(timeout) { connected.await() } ?: return null
-            return block(boss)
+            val supervisor = withTimeoutOrNull(timeout) { connected.await() } ?: return null
+            return block(supervisor)
         } finally {
             withContext(NonCancellable) {
                 runCatching { appContext.unbindService(connection) }.onFailure {}
@@ -157,7 +162,9 @@ object BossClient {
 
     private fun ensureBoundLocked() {
         val current = _state.value
-        if (current is State.Connected && BinderRpc.binderOf(current.boss).isBinderAlive) return
+        if (current is State.Connected && BinderRpc.binderOf(current.supervisor).isBinderAlive) {
+            return
+        }
         if (activeConnection != null &&
             (current is State.Connecting || current is State.Reconnecting)
         ) {
@@ -169,7 +176,7 @@ object BossClient {
         _state.value = State.Connecting
         val app = ProcessContext.application
         // While the UI is in front, AMS gives a BIND_IMPORTANT service the client's top-app
-        // scheduling group, and the Boss's own BIND_IMPORTANT passes it on to the employees.
+        // scheduling group, and Supervisor's own BIND_IMPORTANT passes it on to the employees.
         // In the foreground group the scheduler keeps their bursty threads on the little cores.
         if (!app.bindService(serviceIntent(app), connection, BIND_FLAGS)) {
             activeConnection = null
@@ -181,7 +188,7 @@ object BossClient {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             synchronized(lock) {
                 if (activeConnection === this) {
-                    _state.value = State.Connected(BossBinder.asClient(service))
+                    _state.value = State.Connected(SupervisorBinder.asClient(service))
                 }
             }
         }

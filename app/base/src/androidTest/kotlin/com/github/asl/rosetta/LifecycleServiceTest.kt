@@ -11,10 +11,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeFactoryRegistry
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.EmployeeSlotHandoff
+import com.github.asl.process.SupervisorDatabase
 import com.github.asl.sys.sentry.SentryChildBindings
 import java.io.File
 import java.util.concurrent.Executor
@@ -46,7 +46,7 @@ class LifecycleServiceTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "executor-death")
         val factories = EmployeeFactoryRegistry.discover()
         val context = RecordingBindingContext(app, directory)
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val manager = EmployeeManager(context, database.employeeStore(factories), this)
         val children = SentryChildBindings(context, this)
         val launch = TestFixtures.executorLaunch()
@@ -90,7 +90,7 @@ class LifecycleServiceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "lifecycle-employee")
         val context = PendingBindingContext(app, directory)
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val (service, root) = withContext(Dispatchers.Main) {
             val created = LifecycleService()
             created.onCreate()
@@ -143,7 +143,7 @@ class LifecycleServiceTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-stop")
         val factories = EmployeeFactoryRegistry.discover()
         val context = RecordingBindingContext(app, directory)
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val store = database.employeeStore(factories)
         val manager = EmployeeManager(context, store, this)
         val births = mutableSetOf<String>()

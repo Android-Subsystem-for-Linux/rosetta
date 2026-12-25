@@ -5,10 +5,10 @@ import kotlin.time.Duration
 
 /** Lifecycle launch and reclamation policy declared by an [EmployeeFactory]. */
 sealed interface EmployeeLaunchPolicy<out Arguments : Parcelable> {
-    /** Spawned explicitly per request; Boss does not auto-start or share instances. */
+    /** Spawned explicitly per request; Supervisor does not auto-start or share instances. */
     data object OnDemand : EmployeeLaunchPolicy<Nothing>
 
-    /** Boss maintains one top-level Employee named after the type and restarts it on death. */
+    /** Supervisor maintains one top-level Employee named after the type and restarts it on death. */
     data class Persistent<Arguments : Parcelable>(val arguments: Arguments) :
         EmployeeLaunchPolicy<Arguments>
 

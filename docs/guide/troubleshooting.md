@@ -8,7 +8,7 @@
 flowchart TD
     Start["命令或界面未得到预期结果"] --> Connect{"adb 能看到设备 / App 能打开？"}
     Connect -->|否| Device["检查序列号、USB 调试与授权"]
-    Connect -->|是| Service{"Boss / Engine 已就绪？"}
+    Connect -->|是| Service{"Supervisor / Engine 已就绪？"}
     Service -->|否| UI["打开已安装 App，查看启动错误卡或 logcat"]
     Service -->|是| Domain{"问题属于哪一域？"}
     Domain -->|"运行/文件/网络"| Input["检查 rootfs、权限、网络模式与兼容范围"]

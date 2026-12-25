@@ -68,7 +68,8 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
     private var surfaceGeneration: Long = -1L
     private var detachedWatermark: Long = -1L
 
-    // Keeps the container's graphics employee alive across Boss restarts while SentryService owns it.
+    // Keeps the container's graphics employee alive across Supervisor restarts while SentryService
+    // owns it.
     override val retainSelf: Boolean = true
 
     override fun createEndpointBinder(): IBinder = GraphicsControlBinder.asBinder(

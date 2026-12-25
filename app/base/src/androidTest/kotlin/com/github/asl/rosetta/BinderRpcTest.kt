@@ -16,9 +16,9 @@ import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.ProcessState
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.process.Boss
-import com.github.asl.process.BossBinder
 import com.github.asl.process.EmployeeControlBinder
+import com.github.asl.process.Supervisor
+import com.github.asl.process.SupervisorBinder
 import com.github.asl.sys.engine.EngineControl
 import com.github.asl.sys.engine.EngineControlBinder
 import com.github.asl.sys.executor.ExecutorService
@@ -69,8 +69,8 @@ class BinderRpcTest {
                 uid = 10000,
                 exitCode = null,
             )
-            val stub = BossBinder.asBinder(
-                object : Boss {
+            val stub = SupervisorBinder.asBinder(
+                object : Supervisor {
                     override suspend fun listEmployees(): List<EmployeeInfo> = listOf(employeeInfo)
 
                     override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
@@ -82,8 +82,8 @@ class BinderRpcTest {
                 },
                 serverScope,
             )
-            val client = BossBinder.asClient(stub)
-            assertEquals(BossBinder.DESCRIPTOR, stub.interfaceDescriptor)
+            val client = SupervisorBinder.asClient(stub)
+            assertEquals(SupervisorBinder.DESCRIPTOR, stub.interfaceDescriptor)
             assertEquals(listOf(employeeInfo), client.listEmployees())
             assertNull(client.find("missing"))
             client.stopEmployee(employeeInfo.id)
@@ -196,24 +196,24 @@ class BinderRpcTest {
     }
 
     @Test
-    fun crossProcessBossAndEmployeeRpcRoundTrip() = runBlocking(Dispatchers.IO) {
-        UpstreamGuest.withBoss(context) { guest ->
-            val boss = guest.boss
+    fun crossProcessSupervisorAndEmployeeRpcRoundTrip() = runBlocking(Dispatchers.IO) {
+        UpstreamGuest.withSupervisor(context) { guest ->
+            val supervisor = guest.supervisor
             val missing = "missing-async-${UUID.randomUUID()}"
-            assertNull(boss.find(missing))
+            assertNull(supervisor.find(missing))
 
             // Exercise multiplexed reply router across repeated cross-process suspend calls.
             repeat(50) {
-                boss.listEmployees()
+                supervisor.listEmployees()
             }
 
             val name = "async-exec-${UUID.randomUUID()}"
-            val spawned = boss.spawn(
+            val spawned = supervisor.spawn(
                 EmployeeRequest(ExecutorService.TYPE, ExecutorArguments(2), name),
             )
             try {
                 val duplicate = runCatching {
-                    boss.spawn(
+                    supervisor.spawn(
                         EmployeeRequest(
                             ExecutorService.TYPE,
                             ExecutorArguments(2),
@@ -226,21 +226,21 @@ class BinderRpcTest {
                     duplicate is IllegalStateException,
                 )
 
-                val found = boss.find(name)
+                val found = supervisor.find(name)
                 assertNotNull(found)
                 assertEquals(spawned.id, requireNotNull(found).info.id)
-                assertTrue(boss.listEmployees().any { it.id == spawned.id })
+                assertTrue(supervisor.listEmployees().any { it.id == spawned.id })
 
-                val engineEndpoint = boss.find("engine")?.endpoint
+                val engineEndpoint = supervisor.find("engine")?.endpoint
                 if (engineEndpoint != null) {
                     val engine = EngineControlBinder.asClient(engineEndpoint)
                     assertTrue(engine.socketPath().isNotEmpty())
                 }
             } finally {
-                withContext(NonCancellable) { boss.stopEmployee(spawned.id) }
+                withContext(NonCancellable) { supervisor.stopEmployee(spawned.id) }
             }
 
-            assertNull(boss.find(name))
+            assertNull(supervisor.find(name))
             val deadError = runCatching {
                 EmployeeControlBinder.asClient(spawned.employee.binder).connect()
             }.exceptionOrNull()

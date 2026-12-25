@@ -11,16 +11,16 @@
 
 ## 进程与角色分层
 
-所有业务能力由 `:boss` 进程中的 `BossService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 **10 类** SPI 注册角色之一：
+所有业务能力由 `:supervisor` 进程中的 `SupervisorService` 按统一进程树调度。每个 Employee 是普通应用 UID 的独立 Android Service 进程，固定承载 **10 类** SPI 注册角色之一：
 
 ```mermaid
 flowchart TB
-    CLI["宿主机 devtools runsc / display"] -->|"content read /attach + h2c gRPC"| Edge["DevToolsProvider<br/>:boss 进程"]
+    CLI["宿主机 devtools runsc / display"] -->|"content read /attach + h2c gRPC"| Edge["DevToolsProvider<br/>:supervisor 进程"]
     Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine · 常驻<br/>dockerd + containerd"]
-    UI["App 界面<br/>MainActivity · Compose"] --> Boss["BossService · :boss 唯一 FGS<br/>Employee 进程树 · 动态 FGS 租约"]
-    Edge -->|"Boss"| Boss
-    Boss -.->|"Persistent 常驻"| Eng
-    Boss -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference<br/>按需拉起 · 空闲可回收"]
+    UI["App 界面<br/>MainActivity · Compose"] --> Sup["SupervisorService · :supervisor 唯一 FGS<br/>Employee 进程树 · 动态 FGS 租约"]
+    Edge -->|"Supervisor"| Sup
+    Sup -.->|"Persistent 常驻"| Eng
+    Sup -.->|"SharedSingleton 按需单例"| Single["audio · bluetooth · codec · camera · inference<br/>按需拉起 · 空闲可回收"]
     Edge -->|"SentryControl · 顶层"| S["sentry · 按容器<br/>gVisor 内核 + 同进程 decorfs + 内置 USB"]
     Eng -->|"SentryControl · 子进程"| S
     S -->|"EmployeeHost.spawn"| E["executor · 按地址空间<br/>shim · A64 / x86 / x64 DBT"]
@@ -33,8 +33,8 @@ flowchart TB
 
 | 分类 | 角色 / 组件 | 分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
-| **控制面** | `BossService` | `base` | 唯一 FGS（`:boss`） | 通用 Employee 进程树、父死子停级联回收、压力治理与动态 FGS 租约；不感知容器业务 |
-| **调试入口** | `DevToolsProvider` | `split_devtools` | 驻留 `:boss` | 宿主 Fat APE 下载、`/help` 与 `/attach` 认证 gRPC 会话入口，经公开 `Boss` RPC 协作 |
+| **控制面** | `SupervisorService` | `base` | 唯一 FGS（`:supervisor`） | 通用 Employee 进程树、父死子停级联回收、压力治理与动态 FGS 租约；不感知容器业务 |
+| **调试入口** | `DevToolsProvider` | `split_devtools` | 驻留 `:supervisor` | 宿主 Fat APE 下载、`/help` 与 `/attach` 认证 gRPC 会话入口，经公开 `Supervisor` RPC 协作 |
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥，为容器 task 派生 `sentry`，见[容器引擎](../subsystems/engine/overview.md) |
 | **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层） | 单容器 gVisor 内核、同进程 `decorfs`、进程内 EROFS 交付、内置公开 `UsbManager` 原始设备直通（见[USB 直通](../subsystems/devices/usb.md)），并通过 `ContainerDriver` SPI 编排可选扩展 |
 | **核心执行** | `executor` | `base` | `OnDemand`（`sentry` 子进程） | 承载单个 guest 地址空间的 `platform/asl` 执行端 `shim`，空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)复用 |
@@ -50,7 +50,7 @@ flowchart TB
 
 - **11 模块按需分发**：除 `base` 外，提供 10 个可选 Split：`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`。含专有厂商运行库的 `split_inference_qnn` 与 `split_inference_neuropilot` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随动态分包下发而不并入单体 APK。
 - **缺装快速失败**：未安装对应 Split 时，请求其 `dev.asl.*` 能力或打开显示入口会抛出 `FeatureNotInstalledException`。未装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（已有宿主二进制仍可经 `devtools docker` 直连引擎），基础容器与仪表盘不受影响。
-- **进程命名与 SPI 扩展**：`engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），AMS 组件名与 Boss 身份保持不变。新业务服务直接继承 `EmployeeService` 并以 `@AutoService(EmployeeFactory::class)` 注册即可接入，见[服务、进程树与管理链](../subsystems/process/architecture.md)。
+- **进程命名与 SPI 扩展**：`engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），AMS 组件名与 Supervisor 身份保持不变。新业务服务直接继承 `EmployeeService` 并以 `@AutoService(EmployeeFactory::class)` 注册即可接入，见[服务、进程树与管理链](../subsystems/process/architecture.md)。
 
 ---
 
@@ -68,17 +68,17 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     participant C as 宿主机 devtools runsc
-    participant P as DevToolsProvider (:boss)
-    participant B as Boss
+    participant P as DevToolsProvider (:supervisor)
+    participant Sup as Supervisor
     participant S as sentry
     participant E as executor
     C->>P: content read /attach
-    P->>C: Attach（h2c gRPC，按需 StartBoss）
+    P->>C: Attach（h2c gRPC，按需 StartSupervisor）
     C->>P: Start 与 stdin 流
-    P->>B: spawn(sentry, 容器 ID)
+    P->>Sup: spawn(sentry, 容器 ID)
     P->>S: SentryControl.initialize / start
-    S->>B: EmployeeHost.spawn(executor)
-    B->>E: 创建并连接 Employee
+    S->>Sup: EmployeeHost.spawn(executor)
+    Sup->>E: 创建并连接 Employee
     S->>E: 共享现场与队列
     E->>E: 翻译并执行
     E->>S: syscall / 缺页 / 信号
@@ -111,7 +111,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | App 与框架 | App 承载界面与业务流程，`framework/` 与 `runtime/` 提供通用机制，依赖单向由 App 指向框架，见[模块职责](modules.md) |
 | 命名边界 | `ASL`（组织、内部框架/子系统/契约与 guest 表面）与 `Rosetta`（对外旗舰 App 产品名与内置控制台）严格划界，见[内部与对外命名边界](#内部与对外命名边界) |
 | 构建基础设施 | `bazel/` 工具链、规则、CI 与构建脚本统一使用项目无关的通用命名；产物与业务名由具体目标显式传入 |
-| Android 与进程 | Android 管理所有 Employee Service，Boss 负责生命周期、级联回收与动态 FGS 租约；生产 Kotlin 调度收口至 `QueuedWork` 与 `Dispatchers.IO` |
+| Android 与进程 | Android 管理所有 Employee Service，Supervisor 负责生命周期、级联回收与动态 FGS 租约；生产 Kotlin 调度收口至 `QueuedWork` 与 `Dispatchers.IO` |
 | gVisor 与执行端 | Sentry 经原生 `platform/asl` 与 `shim` 协作，线协议单源定义于 `contracts/abi/go/hosted`，见 [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | 文件与资源 | rootfs 由调用方提供并经 `decorfs` 承载；只读载荷打为无压缩 16 KiB EROFS 懒挂至 `/mnt/asl/`，按标签只读投影字体（`hostfonts`）与 CA 证书（`dev.asl.ca-certs`），见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | 安全与隐私 | 所有 Employee 共用应用 UID，仅执行线程安装轻量 seccomp；硬件扩展受运行期权限与 FGS 租约门禁保护，静态密钥由 AndroidKeyStore 加密，见[安全模型](security.md) |

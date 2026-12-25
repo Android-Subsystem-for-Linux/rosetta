@@ -6,7 +6,7 @@
 
 ```text
 <dataDir>/
-├── databases/boss.db                # Boss（Kotlin / Room）：Employee 进程树与启动快照
+├── databases/supervisor.db          # Supervisor（Kotlin / Room）：Employee 进程树与启动快照
 ├── code_cache/
 │   ├── shim/<group>/                # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与追加 Zstd 翻译缓存
 │   └── inference/                   # InferenceService：staging/<hex16>/ 外部权重暂存与 ep_context/ 编译缓存
@@ -29,7 +29,7 @@
 │   ├── c/<hex32>/                   # 匿名按容器绑定的 vTPM 状态（docker rm 时随 KeyStore 别名销毁）
 │   └── n/<hex32>/                   # 具名持久化 vTPM 状态（dev.asl.tpm.name，跨 docker rm 保留）
 ├── no_backup/
-│   ├── employee-slots/<slotIndex>   # EmployeeSlotHandoff：:boss 原子写入、:employeeN 实例化单次读取的出生交接 JSON（不入云备份）
+│   ├── employee-slots/<slotIndex>   # EmployeeSlotHandoff：:supervisor 原子写入、:employeeN 实例化单次读取的出生交接 JSON（不入云备份）
 │   └── zstd-bundles/<id>/<ver>/     # ZstdBundles：按需解压的固件载荷、.ready 标记与 .<id>.lock（不入云备份）
 └── files/                           # App 层（Context.filesDir），ASL 运行时不触碰
     ├── arcane-secrets.enc           # App（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文
@@ -40,11 +40,11 @@
 
 | 存储区 | 保存内容 | 唯一所有者 | 引擎与并发机制 |
 |---|---|---|---|
-| `databases/boss.db` | `employees`、`boss_state` | `:boss`（Kotlin / Room） | `AndroidSQLiteDriver`、WAL、`synchronous=NORMAL`、busy timeout 5 s |
+| `databases/supervisor.db` | `employees`、`supervisor_state` | `:supervisor`（Kotlin / Room） | `AndroidSQLiteDriver`、WAL、`synchronous=NORMAL`、busy timeout 5 s |
 | `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust `shim`） | `SHC3` 跨进程无锁 `MAP_SHARED` 哈希表 + 目录 `flock` 追加 Zstd 包，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
 | `code_cache/inference/` | `staging/<hex16>/` 与 `ep_context/<vendor>/<ver>/<soc>/` | `InferenceService`（Rust） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译图，按版本目录自动清理过期缓存 |
-| `no_backup/employee-slots/` | `<slotIndex>` 出生交接 JSON（`employeeId`、`type`、`argumentsJson`） | `framework/process/runtime`（`EmployeeSlotHandoff`） | 位于 `noBackupFilesDir` 不入云备份；`:boss` 持槽位期间原子 `rename` 写入，`:employeeN` 实例化单次读取，死亡先验 ID 删除，`recover()` 清扫孤儿 |
-| `no_backup/zstd-bundles/<id>/<ver>/` | 按需从 `.tar.zst` 解压的固件载荷、含 APK 指纹的 `.ready` 标记与父目录锁 | `framework/foundation`（`ZstdBundles`） | 位于 `noBackupFilesDir` 不入云备份；首次激活以进程内锁 + 文件锁原子解压并感知覆盖安装，`:boss` 后台回收已卸载分包孤儿 |
+| `no_backup/employee-slots/` | `<slotIndex>` 出生交接 JSON（`employeeId`、`type`、`argumentsJson`） | `framework/process/runtime`（`EmployeeSlotHandoff`） | 位于 `noBackupFilesDir` 不入云备份；`:supervisor` 持槽位期间原子 `rename` 写入，`:employeeN` 实例化单次读取，死亡先验 ID 删除，`recover()` 清扫孤儿 |
+| `no_backup/zstd-bundles/<id>/<ver>/` | 按需从 `.tar.zst` 解压的固件载荷、含 APK 指纹的 `.ready` 标记与父目录锁 | `framework/foundation`（`ZstdBundles`） | 位于 `noBackupFilesDir` 不入云备份；首次激活以进程内锁 + 文件锁原子解压并感知覆盖安装，`:supervisor` 后台回收已卸载分包孤儿 |
 | `cache/asset-fd/` | `<assetHash>/<sliceTag>/<assetHash>.asset` EROFS 副本 | `SentryService` / `ProxyAssetFds` | 仅在 AppFuse 不可用时按资产作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
 | `cache/erofs-entry-fd/` | `<archiveHash>/<sliceTag>/<sha256>.asset` 条目副本 | `framework/foundation`（`ErofsArchive`） | 仅在 AppFuse 不可用时按归档作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
 | `decorfs/` | `state` 页与 `buckets/000..255/` 属性表及 `l2s` 对象 | `framework/decorfs`（Sentry / Engine 共用） | `AFS2`/`AFM2` 共享 `mmap` + `attrEpoch` + 256 桶 `flock` + 两级 Scrub，见 [decorfs 内部实现](../subsystems/decorfs/internals.md) |
@@ -62,7 +62,7 @@
 
 ---
 
-## `boss.db`：事务与 Employee 出生记录
+## `supervisor.db`：事务与 Employee 出生记录
 
 ```mermaid
 flowchart TB
@@ -82,7 +82,7 @@ Employee 的启动记录与父进程、名字在同一挂起短事务中提交�
 | `component` | 512 槽位统一唯一约束；原实例 Binder 确认死亡后才释放槽位 |
 | `state`、`instance_token`、`pid`/`uid` | 生命周期状态与诊断身份，不能代替原 Binder 的死亡确认 |
 | `exit_code` | Employee 经 `EmployeeHost.exited` 报告的退出码；命名非常驻顶层 Employee 死亡后与 `DEAD` 记录一并保留 |
-| `boss_state.boot_count` | 限定同一次设备启动内的认养恢复，设备重启后在同一事务中清空 `employees` 表，见[设备重启](../subsystems/process/lifecycle.md#错误engine-重启与设备重启) |
+| `supervisor_state.boot_count` | 限定同一次设备启动内的认养恢复，设备重启后在同一事务中清空 `employees` 表，见[设备重启](../subsystems/process/lifecycle.md#错误engine-重启与设备重启) |
 
 FD、Binder、地址窗口和原生指针均不进入快照；Parcelable 仅用于 IPC。
 
@@ -98,4 +98,4 @@ FD、Binder、地址窗口和原生指针均不进入快照；Parcelable 仅用�
 | 删除容器（`docker rm`） | 经 Engine `destroy` 额外移除匿名 `tpm/c/<hex32>/`（含 KeyStore 别名）与 `run/inference/models/<hex16>/`；保留具名 `tpm/n/<hex32>/`、`decorfs/` 与 `code_cache/shim/` |
 | 删除文件名字 | 属性仍跟随真实 inode，已有 FD、映射或硬链接继续可用；新 inode 复用同 ID 时 decorfs 自动重置旧槽，见 [inode 生命周期与 Scrub 回收](../subsystems/decorfs/overview.md#inode-生命周期与-scrub-回收) |
 | executor 退出 | 已追加的完整翻译包保留供其他实例复用，写到一半的包只占空间、不被索引 |
-| 进程崩溃或掉电 | `boss.db` 按 SQLite WAL 恢复，`code_cache/shim/` 丢失尾部按未命中处理；decorfs 启动跑 `Quick Scrub` 并定期全量 `Host.Scrub`，见[Scrub 修复](../subsystems/decorfs/internals.md#最终一致性与-scrub-修复) |
+| 进程崩溃或掉电 | `supervisor.db` 按 SQLite WAL 恢复，`code_cache/shim/` 丢失尾部按未命中处理；decorfs 启动跑 `Quick Scrub` 并定期全量 `Host.Scrub`，见[Scrub 修复](../subsystems/decorfs/internals.md#最终一致性与-scrub-修复) |

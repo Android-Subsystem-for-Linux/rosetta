@@ -4,7 +4,7 @@
 
 ## 模块边界
 
-- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`，归属可选 `split_tpm` Split APK，同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证）只依赖 `//framework/{foundation/kotlin,process/api}`、`//contracts/parcel/process` 与 `//framework/container/kotlin:driver`（复用默认空令牌 `Binder`，零 `@BinderService` 依赖），同包持有 `TpmArguments`，以 `@AutoService(EmployeeFactory::class)` 注册命名子服务 `EmployeeType("tpm")`（`TpmService`），并以 `@AutoService(ContainerDriver::class)` 注册 `TpmDriver`（承载容器启动与 `onContainerRemoved` 销毁清理），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`。未安装 `split_tpm` 时请求 `dev.asl.tpm=true` 抛出 `FeatureNotInstalledException`，未开启 vTPM 的容器与 Boss 保持原行为。
+- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`，归属可选 `split_tpm` Split APK，同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证）只依赖 `//framework/{foundation/kotlin,process/api}`、`//contracts/parcel/process` 与 `//framework/container/kotlin:driver`（复用默认空令牌 `Binder`，零 `@BinderService` 依赖），同包持有 `TpmArguments`，以 `@AutoService(EmployeeFactory::class)` 注册命名子服务 `EmployeeType("tpm")`（`TpmService`），并以 `@AutoService(ContainerDriver::class)` 注册 `TpmDriver`（承载容器启动与 `onContainerRemoved` 销毁清理），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`。未安装 `split_tpm` 时请求 `dev.asl.tpm=true` 抛出 `FeatureNotInstalledException`，未开启 vTPM 的容器与 Supervisor 保持原行为。
 - `runtime/tpm/rust`（Rust，`libasl.tpm.so`）消费 `//framework/dbus`、`//contracts/dbus` 与 `//bindings/libtpms`（`libtpms.so` 动态链接 `libcrypto.so`，均纳入 Android API 29 与 16 KB 页对齐 ELF 审计），在 `<dataDir>/run/tpm/<hex16>/tpm` 暴露 P2P D-Bus 接口 `dev.asl.Tpm1`（`/dev/asl/Tpm`），使用同步 UniFFI 0.33（内部单线程 Tokio 承载 D-Bus 连接）向 Kotlin 暴露 `NativeTpmSession` 与 `TpmStateStore` 回调接口。
 
 ## 关键不变量

@@ -9,11 +9,11 @@ import com.github.asl.container.ExecSessionControl
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
-import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeFactoryRegistry
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.EmployeeSlots
 import com.github.asl.process.EmployeeTree
+import com.github.asl.process.SupervisorDatabase
 import com.github.asl.proto.hosted.ExecutorPhase
 import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import java.io.File
@@ -268,7 +268,7 @@ class ExecutorPressureTest {
         private val directory = TestFixtures.tempDir(app.cacheDir, "executor-pressure")
         private val factories = EmployeeFactoryRegistry.discover()
         private val context = TestFixtures.DatabaseContext(app, directory, isolateAppDirs = true)
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         private val store = database.employeeStore(factories)
         private val employees = EmployeeManager(context, store, scope)
         val tree = EmployeeTree(employees, database, scope, factories)

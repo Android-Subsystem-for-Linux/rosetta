@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import com.github.asl.foundation.os.RuntimePermission
-import com.github.asl.process.BossClient
+import com.github.asl.process.SupervisorClient
 import com.google.auto.service.AutoService
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -35,14 +35,20 @@ class BluetoothRuntimePermission : RuntimePermission {
 
     private suspend fun refreshRunningService(appContext: Context) {
         try {
-            val refreshed = BossClient.withBossIfRunning(appContext, BOSS_BIND_TIMEOUT) { boss ->
-                val endpoint = boss.find(BluetoothService.TYPE.value)?.endpoint
-                    ?: return@withBossIfRunning false
+            val refreshed = SupervisorClient.withSupervisorIfRunning(
+                appContext,
+                SUPERVISOR_BIND_TIMEOUT,
+            ) { supervisor ->
+                val endpoint = supervisor.find(BluetoothService.TYPE.value)?.endpoint
+                    ?: return@withSupervisorIfRunning false
                 BluetoothControlBinder.asClient(endpoint).refreshAdapter()
                 true
             }
             if (refreshed == null) {
-                Log.d(BluetoothService.TAG, "BossService unavailable; skipping Bluetooth refresh")
+                Log.d(
+                    BluetoothService.TAG,
+                    "SupervisorService unavailable; skipping Bluetooth refresh",
+                )
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -58,6 +64,6 @@ class BluetoothRuntimePermission : RuntimePermission {
     companion object {
         const val ID = "bluetooth"
         const val ORDER = 200
-        private val BOSS_BIND_TIMEOUT = 3.seconds
+        private val SUPERVISOR_BIND_TIMEOUT = 3.seconds
     }
 }

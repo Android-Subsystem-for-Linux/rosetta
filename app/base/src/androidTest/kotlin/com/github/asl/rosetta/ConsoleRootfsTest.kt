@@ -11,7 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Prepares the example rootfs and runs busybox applets directly via Boss/SentryControl. */
+/** Prepares the example rootfs and runs busybox applets directly via Supervisor/SentryControl. */
 class ConsoleRootfsTest {
     @Test
     fun exampleRootfsRunsAppletsThroughSentry() = runBlocking(Dispatchers.IO) {
@@ -20,7 +20,7 @@ class ConsoleRootfsTest {
         val root = RootfsManager.prepareExample(app, instrumentation.context.assets)
         val outputDir = TestFixtures.tempDir(app.cacheDir, "console-test")
         try {
-            UpstreamGuest.withBoss(app) { guest ->
+            UpstreamGuest.withSupervisor(app) { guest ->
                 val outputs = StringBuilder()
                 val commands = listOf(
                     listOf("/bin/busybox", "uname", "-m"),

@@ -12,7 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 
 /**
  * Multi-process Application root. Dispatches process-filtered startup DAGs via [StartupEngine]:
- * the main UI process prewarms WebView + Arcane, `:boss` pre-opens Room DB and asynchronously
+ * the main UI process prewarms WebView + Arcane, `:supervisor` pre-opens Room DB and asynchronously
  * prunes orphan `ZstdBundle` directories, while `:employee*` processes execute zero startup tasks.
  */
 @HiltAndroidApp

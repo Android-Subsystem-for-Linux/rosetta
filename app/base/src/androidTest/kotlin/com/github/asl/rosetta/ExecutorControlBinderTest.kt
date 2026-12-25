@@ -6,7 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.container.ExecSessionListener
 import com.github.asl.parcel.hosted.SentryState
 import com.github.asl.parcel.process.EmployeeInfo
-import com.github.asl.process.Boss
+import com.github.asl.process.Supervisor
 import com.github.asl.proto.hosted.ExecutorPhase
 import java.io.File
 import java.util.UUID
@@ -25,13 +25,13 @@ import org.junit.Test
 class ExecutorControlBinderTest {
     @Test
     fun setProcessNameSyncsExecutorCommAndResetsToSwapperWhenIdle() = runBlocking(Dispatchers.IO) {
-        withContainer { boss, container, _ ->
-            val initExecutor = awaitExecutors(boss, container, ExecutorPhase.ACTIVE).single()
+        withContainer { supervisor, container, _ ->
+            val initExecutor = awaitExecutors(supervisor, container, ExecutorPhase.ACTIVE).single()
             val initPid = requireNotNull(initExecutor.pid)
             awaitComm(initPid, "busybox")
 
             assertEquals(0, container.execAndWait("/bin/busybox", "true"))
-            val idle = awaitExecutors(boss, container, ExecutorPhase.IDLE).single()
+            val idle = awaitExecutors(supervisor, container, ExecutorPhase.IDLE).single()
             val idlePid = requireNotNull(idle.pid)
             awaitComm(idlePid, "swapper")
         }
@@ -62,8 +62,8 @@ class ExecutorControlBinderTest {
 
     @Test
     fun activeExecutorKillTriggersBinderDeathAndContainerRecovers() = runBlocking(Dispatchers.IO) {
-        withContainer { boss, container, _ ->
-            val beforeActive = awaitExecutors(boss, container, ExecutorPhase.ACTIVE)
+        withContainer { supervisor, container, _ ->
+            val beforeActive = awaitExecutors(supervisor, container, ExecutorPhase.ACTIVE)
                 .map { it.id }
                 .toSet()
             val (session, writeEnd) = container.holdCatExec()
@@ -79,7 +79,7 @@ class ExecutorControlBinderTest {
                 val victim = TestFixtures.awaitUntil {
                     TestFixtures.executorsByPhase(
                         container,
-                        boss.listEmployees(),
+                        supervisor.listEmployees(),
                         ExecutorPhase.ACTIVE,
                     ).firstOrNull { it.id !in beforeActive && it.pid != null }
                 }
@@ -89,7 +89,7 @@ class ExecutorControlBinderTest {
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
                 assertEquals(0, container.execAndWait("/bin/busybox", "true"))
                 assertTrue(
-                    boss.listEmployees().none { it.id == victim.id && it.pid == victim.pid },
+                    supervisor.listEmployees().none { it.id == victim.id && it.pid == victim.pid },
                 )
             } finally {
                 runCatching { writeEnd.close() }.onFailure {}
@@ -97,11 +97,11 @@ class ExecutorControlBinderTest {
         }
     }
 
-    private suspend fun withContainer(block: suspend (Boss, GuestContainer, File) -> Unit) {
+    private suspend fun withContainer(block: suspend (Supervisor, GuestContainer, File) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as Application
         val root = RootfsManager.prepareExample(app, instrumentation.context.assets)
-        UpstreamGuest.withBoss(app) { guest ->
+        UpstreamGuest.withSupervisor(app) { guest ->
             val id = "executor-binder-${UUID.randomUUID()}"
             val spec = TestFixtures.ociSpec(
                 root = root,
@@ -111,11 +111,11 @@ class ExecutorControlBinderTest {
                     OciSpec.Mount("/dev", "devtmpfs"),
                 ),
             )
-            val container = GuestContainer.create(guest.boss, id, spec)
+            val container = GuestContainer.create(guest.supervisor, id, spec)
             try {
                 container.startWithDevNull()
                 assertEquals(SentryState.STATE_RUNNING, container.state().state)
-                block(guest.boss, container, root)
+                block(guest.supervisor, container, root)
             } finally {
                 withContext(NonCancellable) {
                     runCatching { container.delete() }.onFailure {}
@@ -125,11 +125,11 @@ class ExecutorControlBinderTest {
     }
 
     private suspend fun awaitExecutors(
-        boss: Boss,
+        supervisor: Supervisor,
         container: GuestContainer,
         phase: ExecutorPhase,
     ): List<EmployeeInfo> = TestFixtures.awaitUntil {
-        TestFixtures.executorsByPhase(container, boss.listEmployees(), phase)
+        TestFixtures.executorsByPhase(container, supervisor.listEmployees(), phase)
             .takeIf { it.isNotEmpty() }
     }
 

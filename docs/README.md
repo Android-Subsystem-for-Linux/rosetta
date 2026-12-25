@@ -36,7 +36,7 @@ flowchart TB
 |---|---|
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI、`dev.asl.*` 能力标签速查、底层 `devtools runsc` 与 x86/x64/Wine 运行 |
 | [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频、蓝牙/USB/vTPM、加速推理/字体/CA 与程序文件排错 |
-| [术语表](guide/glossary.md) | Rosetta/ASL、Boss、Employee、EmployeeLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
+| [术语表](guide/glossary.md) | Rosetta/ASL、Supervisor、Employee、EmployeeLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
 | [看板娘与视觉设定](guide/mascot.md) | Rosetta 旗舰 App 看板娘官方三视图、异色瞳/金钥设计、主题色板、品牌素材归档与启动页资源边界 |
 
 ## 2. 全局架构（`architecture/`，5 篇）
@@ -48,7 +48,7 @@ flowchart TB
 | [总体架构](architecture/overview.md) | 10 类角色分层、进程树、ARM64/x86/x64/Wine 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
 | [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
 | [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、显示转场、并发冷启动 DAG、Arcane WebView 桥接与统一运行期权限 |
-| [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全角色端点、`tpm/` 加密存储、`boss.db` 契约与崩溃行为 |
+| [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全角色端点、`tpm/` 加密存储、`supervisor.db` 契约与崩溃行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp 拒绝表、推理/CA/硬件权限门禁、AndroidKeyStore 静态加密与网络边界 |
 
 ---
@@ -59,12 +59,12 @@ flowchart TB
 
 ### A. 进程与跨语言通信底座（5 篇）
 
-#### 3.1 多进程与 Boss / Employee 框架（`subsystems/process/`，2 篇）
+#### 3.1 多进程与 Supervisor / Employee 框架（`subsystems/process/`，2 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
 | [服务、进程树与管理链](subsystems/process/architecture.md) | `EmployeeService`/`EmployeeFactory` SPI、10 类服务与 `EmployeeLaunchPolicy`、虚拟槽位交接、Hilt 注入、动态 FGS 租约与调度组 |
-| [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、`retainSelf`、Boss 重启认养与租约重放、父死子停级联回收与自适应空闲 executor 复用池 |
+| [生命周期、级联停止与复用池](subsystems/process/lifecycle.md) | 启动、`retainSelf`、Supervisor 重启认养与租约重放、父死子停级联回收与自适应空闲 executor 复用池 |
 
 #### 3.2 跨进程与跨语言通信（`subsystems/ipc/`，3 篇）
 
@@ -151,7 +151,7 @@ flowchart TB
 
 | 文档 | 内容摘要 |
 |---|---|
-| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE 宿主 CLI、`devtools docker`/`runsc`/`display` 命令参考与 `:boss` 内 `DevToolsProvider` |
+| [devtools 总览](subsystems/devtools/overview.md) | 跨平台 Fat APE 宿主 CLI、`devtools docker`/`runsc`/`display` 命令参考与 `:supervisor` 内 `DevToolsProvider` |
 | [接入协议与流控](subsystems/devtools/protocol.md) | `/attach` 冷启动重绑、`DevToolsEdge.Attach` 双向 h2c gRPC 流、跨进程扩展点注册、stdio 与取消语义 |
 
 ---

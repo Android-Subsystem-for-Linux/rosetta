@@ -35,10 +35,10 @@ flowchart TB
 |---|---|---|
 | Sentry | gVisor 用户态内核；每个容器或共享网络栈的多容器沙箱运行独立 Sentry | [内核能力](../subsystems/kernel/capabilities.md) |
 | executor / Employee | executor 是执行 guest 指令的角色；Employee 是承载固定角色的 Android Service 进程 | [角色与进程树](../subsystems/process/architecture.md) |
-| Boss | 唯一前台服务 `BossService`，负责 Employee 进程树、级联回收与动态 FGS 租约，不感知容器业务 | [角色与进程树](../subsystems/process/architecture.md) |
+| Supervisor | 唯一前台服务 `SupervisorService`，负责 Employee 进程树、级联回收与动态 FGS 租约，不感知容器业务 | [角色与进程树](../subsystems/process/architecture.md) |
 | `EmployeeLaunchPolicy` | Employee 服务启动策略：`OnDemand`（`sentry`/`executor`/`graphics`/`tpm`）、`Persistent`（`engine`）与 `SharedSingleton`（`audio`/`bluetooth`/`codec`/`camera`/`inference`） | [服务与进程树](../subsystems/process/architecture.md) |
-| `ForegroundLease` | 服务经 `EmployeeService.acquireForegroundService` 向 Boss 动态租借的 `FOREGROUND_SERVICE_TYPE_*` 掩码，释放后保留 5 s 宽限期并在认养时重放 | [服务与进程树](../subsystems/process/architecture.md) |
-| `EmployeeHost` | Boss 交给 Employee 的身份句柄，用于派生子进程、唤醒共享单例、报告退出码与租借 FGS 类型 | [角色与进程树](../subsystems/process/architecture.md) |
+| `ForegroundLease` | 服务经 `EmployeeService.acquireForegroundService` 向 Supervisor 动态租借的 `FOREGROUND_SERVICE_TYPE_*` 掩码，释放后保留 5 s 宽限期并在认养时重放 | [服务与进程树](../subsystems/process/architecture.md) |
+| `EmployeeHost` | Supervisor 交给 Employee 的身份句柄，用于派生子进程、唤醒共享单例、报告退出码与租借 FGS 类型 | [角色与进程树](../subsystems/process/architecture.md) |
 | `ContainerDriver` | `framework/container` 的容器扩展装配 SPI，解耦 `SentryService`/`EngineService` 与各可选子系统 | [仓库布局](../architecture/modules.md) |
 | `ProcessContext` | 进程级宿主 `Application` 访问入口，并统一处理 Split APK 资产与资源热刷新，禁止静态缓存 `Context` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `ProxyAssetFds` | 只读偏移 0 可映射 FD 底座（AppFuse 优先 + 指纹缓存回退），由 `SentryService` 进程内直接交付 EROFS 镜像 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
@@ -55,7 +55,7 @@ flowchart TB
 | FD / PFD | 文件描述符是进程内整数句柄；`ParcelFileDescriptor` 用于跨 Binder 传递 FD，跨进程数字不通用 | [Binder RPC](../subsystems/ipc/binder.md) |
 | `platform/asl` / stub | Sentry 面向 Hosted executor 的原生 gVisor 执行平台；stub 是 executor 承载的高位逻辑协议区 | [asl 执行平台](../subsystems/kernel/asl-platform.md) |
 | Context / Frame | Context 是 `platform/asl` 通过 `ContextSlot` 交接的线程现场；Frame 是 `shim` 保存 guest 寄存器的结构 | [Hosted 执行](../subsystems/execution/hosted.md) |
-| 认养 | Boss 重启后核对身份并重连仍存活的原 Employee，不销毁重建角色 | [生命周期与复用](../subsystems/process/lifecycle.md) |
+| 认养 | Supervisor 重启后核对身份并重连仍存活的原 Employee，不销毁重建角色 | [生命周期与复用](../subsystems/process/lifecycle.md) |
 
 ## 显示、媒体、推理与硬件扩展
 
@@ -85,7 +85,7 @@ flowchart TB
 | 桶 / 租约序号 / `attrEpoch` / Scrub | decorfs 将 inode 散列至 256 个桶；`lease` 供无锁读冲突检测，`attrEpoch` 供 `Exclusive` 缓存 O(1) 校验，两级 Scrub 兜底修复 | [并发协调](../subsystems/decorfs/internals.md#并发协调) |
 | memfd / tmpfs | 内核管理的匿名内存文件与内存文件系统，不对应普通磁盘副本目录 | [内核能力](../subsystems/kernel/capabilities.md) |
 | COW | 写时复制：共享页面仅在需要独立写入时分配副本 | [内核能力](../subsystems/kernel/capabilities.md) |
-| WAL | SQLite 先写预写日志再合并主库的事务日志模式，`boss.db` 默认启用 | [存储布局](../architecture/storage-layout.md) |
+| WAL | SQLite 先写预写日志再合并主库的事务日志模式，`supervisor.db` 默认启用 | [存储布局](../architecture/storage-layout.md) |
 | PSS / RSS | 按共享比例分摊的物理内存 / 进程驻留内存；多进程的 RSS 不可直接相加 | [性能测量方法](../testing/performance.md) |
 
 ## 翻译与验证

@@ -12,10 +12,10 @@
 
 ```mermaid
 flowchart TB
-    UI["App UI / 测试"] --> Boss["Boss<br/>（:boss 进程）"]
-    CLI["宿主机 devtools runsc / display"] -->|"content read /attach<br/>+ adb reverse gRPC"| Prov["DevToolsProvider<br/>（:boss 进程）"]
-    Prov --> Boss
-    Boss --> Tree["EmployeeTree"]
+    UI["App UI / 测试"] --> Sup["Supervisor<br/>（:supervisor 进程）"]
+    CLI["宿主机 devtools runsc / display"] -->|"content read /attach<br/>+ adb reverse gRPC"| Prov["DevToolsProvider<br/>（:supervisor 进程）"]
+    Prov --> Sup
+    Sup --> Tree["EmployeeTree"]
     Tree -.->|"每 Employee 独立身份"| H["EmployeeHost<br/>子进程 · 单例唤醒 · 动态 FGS"]
     Tree --> E["EmployeeControl<br/>connect · attachHost · trim · stop"]
     E --> C["EmployeeConnection<br/>出生描述 + 角色专属 Binder"]
@@ -30,9 +30,9 @@ flowchart TB
 
 | 接口 | 调用方向 | 传输模式与核心方法 |
 |---|---|---|
-| `Boss` | App / Provider / 测试 → Boss | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
-| `EmployeeHost` | Employee → Boss | 全 `suspend`：`spawn(EmployeeRequest)`、`ensureSingleton(EmployeeType)`、`peekSingleton(EmployeeType)`、`stop(child)`、`exited(code)`、`acquireForegroundService(token, typeMask)`、`releaseForegroundService(token)` |
-| `EmployeeControl` | Boss → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
+| `Supervisor` | App / Provider / 测试 → Supervisor | 全 `suspend`：`spawn(EmployeeRequest)` → `SpawnedEmployee`、`find(name)` → `NamedEmployee?`、`listEmployees()` → `List<EmployeeInfo>`、`stopEmployee(EmployeeId)` |
+| `EmployeeHost` | Employee → Supervisor | 全 `suspend`：`spawn(EmployeeRequest)`、`ensureSingleton(EmployeeType)`、`peekSingleton(EmployeeType)`、`stop(child)`、`exited(code)`、`acquireForegroundService(token, typeMask)`、`releaseForegroundService(token)` |
+| `EmployeeControl` | Supervisor → `EmployeeService` | `suspend`：`connect()`、`attachHost(EmployeeHost)`、`children()` → `List<EmployeeRef>`、`trim()`；`@Oneway`：`stop(expectedId)` 匹配出生 ID 后自终止 |
 | `SentryControl` | 父进程 / DevTools → `SentryService` | `suspend`：容器与子容器生命周期、进程/统计/cgroup 控制、网络转发、文件归档与 `exec`；同步：瞬时状态/能力查询、信号、trace 会话与非阻塞 `SharedReadableChannel` 建链（详见[原生绑定](native-bindings.md#入口与角色方法契约)） |
 | `SentryListener` | `SentryService` → 订阅者 | `@Oneway onExit(code)`；订阅时已退出则立即通知 |
 | `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryService` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
@@ -41,7 +41,7 @@ flowchart TB
 | `GraphicsControl` / `GraphicsSessionListener` | App / 测试 ↔ `GraphicsService` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
 | `BluetoothControl` | 权限回调 → `BluetoothService` | `suspend`：`refreshAdapter()`（授予权限后即时刷新适配器状态） |
 | `InferenceControl` | Sentry / Engine / 测试 → `InferenceService` | 全 `suspend`：`bindContainer(containerId)`、`unbindContainer(containerId)` |
-| `DisplayExtension` | `DevToolsProvider`（`:boss`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `BinderDiscovery` 广播发现，见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |
+| `DisplayExtension` | `DevToolsProvider`（`:supervisor`）→ 主进程（`MainStage`） | `suspend`：`open(containerId, containerName)`、`close()`；经 `BinderDiscovery` 广播发现，见[去中心化跨进程服务发现](#去中心化跨进程服务发现frameworkbinderdiscovery)与[DevTools 端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery) |
 
 `EmployeeControl` 只承载进程层公共动作，不接受类型字符串或通用命令。`EmployeeConnection` 携带业务 `IBinder`：由 `EmployeeService.createEndpointBinder()` 提供（`AudioService`/`CameraService`/`CodecService`/`TpmService` 等纯 Unix 套接字服务继承默认空令牌 `Binder()`），有自定义控制面的服务由调用方经 KSP 生成的 `<Interface>Binder.asClient` 获取代理。OCI root/bind 由 Sentry 内 decorfs 直接挂载；`DevToolsProvider` 接入与冷启动握手见[协议与启动握手](../devtools/protocol.md)。
 
@@ -108,7 +108,7 @@ sequenceDiagram
 | 无阻塞因果栅栏 | 发布端拍快照后通过 `goAsync()` 切到 `Dispatchers.IO` 回调 `DiscoverySnapshotSink`，不阻塞 `QueuedWork.handler`；`timeout > 0` 路径非阻塞触发查询并直接等待 `revision` 唤醒，2 s 安全定时器兜底防冻结 peer 拖死 |
 | 一致性与防复活 | 发布端串行本地表与出站广播保证 FIFO；消费端按 `(pid, epoch)` 与单调序号维持严格升序桶，配在途 tombstone 防止乱序快照复活已撤销端点；入桶仅核对线协议 descriptor，调用协程再验 `binder.interfaceDescriptor`，远端条目挂 `DeathHandle` 自动剔除 |
 
-**Android 14+ Cached App Freezer 边界**：若发布端进程退后台已被冻结而消费端才首次冷启动发 `QUERY`，系统可能延迟投递上下文广播直至解冻并触发 2 s 栅栏超时。需要后台常驻响应的服务应作为 `Role` 经 `BossService` 托管。
+**Android 14+ Cached App Freezer 边界**：若发布端进程退后台已被冻结而消费端才首次冷启动发 `QUERY`，系统可能延迟投递上下文广播直至解冻并触发 2 s 栅栏超时。需要后台常驻响应的服务应作为 `EmployeeService` 经 `SupervisorService` 托管。
 
 ---
 
@@ -116,7 +116,7 @@ sequenceDiagram
 
 跨 Binder 的 Protobuf 载荷（唯一 schema 在 `contracts/proto/`）在 `SentryControl` 与 `IExecutor` 线协议上统一以原始 `ByteArray` 直传，不定义镜像 Parcelable：
 
-- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 在 `SentryControl` RPC 上透传原始 `ByteArray`。子容器 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions` 与 `FileOpResult` 在 Kotlin 层零次编解码；根容器出生参数 `SentryArguments.rootfs` 持有强类型 `Rootfs`，在 Parcel 中经 `RootfsParceler` 读写，在 `boss.db` JSON 中以 Base64 持久化。
+- **Go ↔ Go 零解包直通**：`EngineContainerHost` 与 `SentryEndpoint` 在 `SentryControl` RPC 上透传原始 `ByteArray`。子容器 `Rootfs`、`ExecRequest`、`NetworkInterface`、`Route`、`ProcessList`、`ContainerStats`、`PathStat`、`ExtractOptions` 与 `FileOpResult` 在 Kotlin 层零次编解码；根容器出生参数 `SentryArguments.rootfs` 持有强类型 `Rootfs`，在 Parcel 中经 `RootfsParceler` 读写，在 `supervisor.db` JSON 中以 Base64 持久化。
 - **查询与事件接口**：`SentryControl.cpuFeatures()` 与 `syscallCompatibility()` 在容器启动前即可查询；`createTrace`/`listTrace`/`traceMetadata`/`streamTrace`/`deleteTrace` 管理 seccheck 会话（关闭流不删除会话），详见 [DevTools CLI 概览](../devtools/overview.md#流式诊断指标trace-与-events)。
 
 ---
@@ -132,7 +132,7 @@ flowchart TB
     M -->|"UniFFI &mut [u8] 零拷贝直填 DirectByteBuffer"| R["SharedReadableChannel<br/>（AbstractInterruptibleChannel + Parcelable）"]
     C <--> R
     R --> UI["App UI 消费端"]
-    R --> D["DevToolsProvider（:boss）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
+    R --> D["DevToolsProvider（:supervisor）"] -->|"h2c gRPC stdout 帧"| CLI["宿主机 devtools runsc"]
 ```
 
 | 特性 | 契约 |

@@ -8,12 +8,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeControlBinder
 import com.github.asl.process.EmployeeFactory
 import com.github.asl.process.EmployeeFactoryRegistry
 import com.github.asl.process.EmployeeManager
 import com.github.asl.process.EmployeeSlotHandoff
+import com.github.asl.process.SupervisorDatabase
 import java.io.File
 import java.util.ServiceLoader
 import java.util.UUID
@@ -82,7 +82,7 @@ class EmployeeFactoryTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "generic-employee")
         val context = TestFixtures.DatabaseContext(app, directory)
         val factories = EmployeeFactoryRegistry.discover()
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val store = database.employeeStore(factories)
         val manager = EmployeeManager(context, store, this)
         val launch = TestFixtures.executorLaunch()
@@ -117,7 +117,7 @@ class EmployeeFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = TestFixtures.tempDir(app.cacheDir, "adopt-employee")
         val factories = EmployeeFactoryRegistry.discover()
-        val database = BossDatabase.open(TestFixtures.DatabaseContext(app, directory))
+        val database = SupervisorDatabase.open(TestFixtures.DatabaseContext(app, directory))
         val store = database.employeeStore(factories)
         val original = EmployeeManager(app, store, this)
         val replacement = EmployeeManager(app, store, this)
@@ -157,7 +157,7 @@ class EmployeeFactoryTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "lost-employee")
         val context = LosingBindingContext(app, directory)
         val factories = EmployeeFactoryRegistry.discover()
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val store = database.employeeStore(factories)
         val manager = EmployeeManager(
             context,

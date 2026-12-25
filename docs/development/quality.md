@@ -39,7 +39,7 @@ flowchart TB
 APK / Split / AAB 打包审计覆盖以下不变量：
 
 - **对齐、签名与资产存储**：16 KB `zipalign`、v3 签名、无压缩 16 KiB EROFS（`core.erofs`、`fonts.erofs`、`features/*.erofs`）与 `assets/inference/qnn/skel.tar.zst`（`ZIP_STORED`），以及 `assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`baseline.prof{,m}`。
-- **进程与清单契约**：512 个 `:employee` 组件槽位与聚合 `BossService` FGS 清单。
+- **进程与清单契约**：512 个 `:employee` 组件槽位与聚合 `SupervisorService` FGS 清单。
 - **分包隔离与 SPI**：各 Split 与 `base` 零重复 DEX 类、分包 SPI 迁至 `assets/asl-services/<name>/`（含 `HostFontImage`、`ZstdBundle`、`InferenceBackendProvider`），以及 `forbidden_monolithic_entries`（禁止专有厂商包 `split_inference_{qnn,neuropilot}` 进入单体 APK）。
 
 常用命令：

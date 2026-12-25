@@ -20,14 +20,14 @@ import kotlinx.coroutines.withContext
  * Compile-time startup DAG for the main UI process.
  *
  * Four independent root tasks (`preferences`, `arcane_config`, `dashboard_browser`,
- * `boss_engine`) fan out concurrently at `Application.onCreate()`: WebView provider warmup
+ * `supervisor_engine`) fan out concurrently at `Application.onCreate()`: WebView provider warmup
  * runs in parallel with backend bring-up (`loopback_default_ip`, `arcane_container` ->
  * `arcane_sign_in`), converging at `dashboard_load`.
  */
 object DashboardStartupTasks {
     const val TASK_PREFERENCES = "preferences"
     const val TASK_ARCANE_CONFIG = "arcane_config"
-    const val TASK_BOSS_ENGINE = "boss_engine"
+    const val TASK_SUPERVISOR_ENGINE = "supervisor_engine"
     const val TASK_DASHBOARD_BROWSER = "dashboard_browser"
     const val TASK_LOOPBACK_DEFAULT_IP = "loopback_default_ip"
     const val TASK_ARCANE_CONTAINER = "arcane_container"
@@ -57,9 +57,9 @@ object DashboardStartupTasks {
         host.createBrowser(context)
     }
 
-    @Task(name = TASK_BOSS_ENGINE, retryOnFailure = true)
+    @Task(name = TASK_SUPERVISOR_ENGINE, retryOnFailure = true)
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
-    suspend fun connectBossEngine(
+    suspend fun connectSupervisorEngine(
         arcaneBootstrap: ArcaneBootstrap,
         launchState: DashboardLaunchState,
     ): ArcaneBootstrap.EngineConnection = withContext(Dispatchers.IO) {
@@ -74,7 +74,7 @@ object DashboardStartupTasks {
     )
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
     suspend fun ensureLoopbackDefaultIp(
-        @Task(TASK_BOSS_ENGINE) connection: ArcaneBootstrap.EngineConnection,
+        @Task(TASK_SUPERVISOR_ENGINE) connection: ArcaneBootstrap.EngineConnection,
         arcaneBootstrap: ArcaneBootstrap,
     ) = withContext(Dispatchers.IO) {
         arcaneBootstrap.ensureLoopbackDefaultIp(connection.engine)
@@ -83,7 +83,7 @@ object DashboardStartupTasks {
     @Task(name = TASK_ARCANE_CONTAINER, retryOnFailure = true)
     @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
     suspend fun ensureArcaneContainer(
-        @Task(TASK_BOSS_ENGINE) connection: ArcaneBootstrap.EngineConnection,
+        @Task(TASK_SUPERVISOR_ENGINE) connection: ArcaneBootstrap.EngineConnection,
         @Task(TASK_ARCANE_CONFIG) config: ArcaneBootstrap.LaunchConfig,
         arcaneBootstrap: ArcaneBootstrap,
         launchState: DashboardLaunchState,

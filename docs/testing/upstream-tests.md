@@ -46,9 +46,9 @@ flowchart TB
 ```
 
 - **单次 instrumentation + 阶段切换**：外部宿主夹具（PTY/UDS/FIFO）与 `one_sandbox=False` 隔离目标在阶段 1 共用**唯一一次** Android instrumentation（夹具仅存于测试 APK，不进入产品角色或协议），回收全部资源后才进入阶段 2 的 CLI 队列，绝不在运行中的 CLI 目标之间反复拉起 instrumentation（AMS 起止会终止目标包进程）。两阶段之间打开已安装 App 主界面并保持前台（原因见[设备规则](overview.md#设备规则)）。
-- **App 域夹具与 Boss 启动契约**：UDS/connector/FIFO/PTY 必须由测试 APK 在真实 App UID 与 SELinux 域创建（`run-as` 不能替代 SELinux 域）；`stream/echo-group` 权限 `0660`，属组为 App 实际宿主组。测试绑定 Boss 前先按正常入口启动前台服务再普通绑定，使 started 生命周期跨测试类保持存活。
+- **App 域夹具与 Supervisor 启动契约**：UDS/connector/FIFO/PTY 必须由测试 APK 在真实 App UID 与 SELinux 域创建（`run-as` 不能替代 SELinux 域）；`stream/echo-group` 权限 `0660`，属组为 App 实际宿主组。测试绑定 Supervisor 前先按正常入口启动前台服务再普通绑定，使 started 生命周期跨测试类保持存活。
 - **网络与超时收尾**：测试容器设 `dev.gvisor.flag.network=none`，仅含 `lo` 与目标预置虚拟网卡（不含[网关 eth0](../subsystems/kernel/network.md)）。CLI 超时先发 `SIGTERM` 给有界清理机会，未退出再 `SIGKILL`，结果仍记超时；仅回收本次拥有的 `adbd` reverse 映射。
-- **枚举或运行期两条 runsc 连接同时中断排查**：Jobs2 的两条连接共用同一个 Boss，验收期间须保持 Rosetta 在前台、不从最近任务划掉、不改动设备“调试应用”设置（如 Redmi AMS 在更改调试应用或划掉任务时会以 `set debug app`/`SwipeUpClean` 强停 App 与 Boss）。建议启动前录制 `adb -s <序列号> logcat -v threadtime -b system -b events`，将两个 `discovery/stderr.log` 时间戳与 `am_kill`/`am_proc_died`/`am_proc_start` 中的 Boss PID 对齐；若主机中止运行器，两条连接可同时退出而设备端 Boss 保持原 PID。
+- **枚举或运行期两条 runsc 连接同时中断排查**：Jobs2 的两条连接共用同一个 Supervisor，验收期间须保持 Rosetta 在前台、不从最近任务划掉、不改动设备“调试应用”设置（如 Redmi AMS 在更改调试应用或划掉任务时会以 `set debug app`/`SwipeUpClean` 强停 App 与 Supervisor）。建议启动前录制 `adb -s <序列号> logcat -v threadtime -b system -b events`，将两个 `discovery/stderr.log` 时间戳与 `am_kill`/`am_proc_died`/`am_proc_start` 中的 Supervisor PID 对齐；若主机中止运行器，两条连接可同时退出而设备端 Supervisor 保持原 PID。
 
 ### 实现边界
 

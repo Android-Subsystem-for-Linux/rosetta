@@ -45,7 +45,7 @@ class EngineService : EmployeeService<EmptyArgument>() {
     private val lifecycleMutex = Mutex()
     private var stopped = false
 
-    // Keeps dockerd and its containers running while Boss restarts.
+    // Keeps dockerd and its containers running while Supervisor restarts.
     override val retainSelf: Boolean = true
 
     override fun createEndpointBinder(): IBinder = EngineControlBinder.asBinder(

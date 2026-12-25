@@ -103,7 +103,7 @@ class DashboardBridge(
             SplitHandlerRegistry.discover(
                 service = DashboardServiceContributor::class.java,
             ) { contributor ->
-                contributor.createServices(session.boss)
+                contributor.createServices(session.supervisor)
             },
         )
         .build()

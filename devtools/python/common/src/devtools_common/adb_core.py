@@ -10,7 +10,7 @@ from .subprocess_util import trim_space
 
 APP_PACKAGE = "com.github.asl.rosetta"
 DEVTOOLS_AUTHORITY = f"{APP_PACKAGE}.devtools"
-BOSS_COMPONENT = f"{APP_PACKAGE}/com.github.asl.process.BossService"
+SUPERVISOR_COMPONENT = f"{APP_PACKAGE}/com.github.asl.process.SupervisorService"
 MAIN_ACTIVITY_COMPONENT = f"{APP_PACKAGE}/{APP_PACKAGE}.MainActivity"
 DOCKER_TUNNEL_REMOTE = f"localabstract:{APP_PACKAGE}.docker"
 ADB_TIMEOUT_MS = 30_000

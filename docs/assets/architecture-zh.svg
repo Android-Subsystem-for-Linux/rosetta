@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="960" viewBox="0 0 1120 960" role="img" aria-labelledby="title desc">
   <title id="title">Rosetta (ASL) 系统架构</title>
-  <desc id="desc">Android App 与宿主机 CLI 经 BossService 编排普通应用 UID 下的三大核心角色：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs v2）以及池化的 Rust shim DBT 执行端（ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
+  <desc id="desc">Android App 与宿主机 CLI 经 SupervisorService 编排普通应用 UID 下的三大核心角色：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs v2）以及池化的 Rust shim DBT 执行端（ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2=".95" y2="1">
       <stop offset="0%" stop-color="#fdf5fa"/>
@@ -11,7 +11,7 @@
       <stop offset="52%" stop-color="#221029"/>
       <stop offset="100%" stop-color="#140919"/>
     </linearGradient>
-    <linearGradient id="boss" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="supervisor" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#d63c7b"/>
       <stop offset="100%" stop-color="#8b256e"/>
     </linearGradient>
@@ -78,7 +78,7 @@
   <!-- Outer Canvas -->
   <rect x="1" y="1" width="1118" height="958" rx="32" class="background edge" fill="url(#canvas)" stroke-width="2"/>
 
-  <!-- Row 1: Entry Points & BossService -->
+  <!-- Row 1: Entry Points & SupervisorService -->
   <rect x="34" y="34" width="318" height="96" rx="18" class="topcard"/>
   <g transform="translate(56 59)" class="icon">
     <rect x="0" y="0" width="28" height="46" rx="6"/>
@@ -95,7 +95,7 @@
   <text x="472" y="74" class="label-sm">宿主机 CLI（Fat APE）</text>
   <text x="472" y="102" class="sub-sm">docker --context asl · runsc</text>
 
-  <rect x="768" y="34" width="318" height="96" rx="18" fill="url(#boss)"/>
+  <rect x="768" y="34" width="318" height="96" rx="18" fill="url(#supervisor)"/>
   <g transform="translate(792 60)" stroke="#ffd166" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="20" cy="8" r="6"/>
     <circle cx="6" cy="36" r="5"/>
@@ -103,8 +103,8 @@
     <circle cx="34" cy="36" r="5"/>
     <path d="M20 14v17M20 22H6v9M20 22h14v9"/>
   </g>
-  <text x="850" y="75" class="label-sm white">BossService（:boss）</text>
-  <text x="850" y="102" style="font-size:14.8px;fill:#ffe1ef;">10 类角色 · 级联回收 · FGS 租约</text>
+  <text x="850" y="75" class="label-sm white">SupervisorService</text>
+  <text x="850" y="102" style="font-size:14.2px;fill:#ffe1ef;">:supervisor · 10 类角色 · FGS</text>
 
   <!-- Connectors Row 1 -> Row 2 -->
   <path class="wire" d="M193 130v48m-8-8 8 8 8-8"/>

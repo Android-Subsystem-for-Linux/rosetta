@@ -22,7 +22,7 @@ import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.NamedEmployee
-import com.github.asl.process.Boss
+import com.github.asl.process.Supervisor
 import com.github.asl.proto.hosted.ContainerStats
 import com.github.asl.proto.hosted.CpuFeatures
 import com.github.asl.proto.hosted.Features
@@ -50,7 +50,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to public Binder RPCs and registered extensions. */
-internal class DevToolsCommand(private val boss: Boss, private val session: DevToolsSession) {
+internal class DevToolsCommand(
+    private val supervisor: Supervisor,
+    private val session: DevToolsSession,
+) {
 
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     suspend fun execute(start: Start): Int = try {
@@ -145,7 +148,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
 
             Start.CommandCase.DELETE -> {
                 val id = named(start.delete.containerId).info.id
-                boss.stopEmployee(id)
+                supervisor.stopEmployee(id)
             }
 
             Start.CommandCase.PAUSE ->
@@ -219,7 +222,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
     }
 
     private suspend fun named(id: String): NamedEmployee = checkNotNull(
-        boss.find(id),
+        supervisor.find(id),
     ) { "容器不存在: $id" }
 
     /** The Sentry of a runsc container, a named top-level Employee. */
@@ -231,7 +234,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
 
     /**
      * The exit code of the container's init. When the Sentry dies first, the code is the one
-     * that it reported to Boss before dying, or the kill status.
+     * that it reported to Supervisor before dying, or the kill status.
      */
     private inner class ExitWatch(private val id: String, private val sentry: SentryControl) :
         AutoCloseable {
@@ -265,7 +268,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
             exit.onAwait { it }
             died.onAwait {
                 val recorded = try {
-                    boss.find(id)?.info?.exitCode
+                    supervisor.find(id)?.info?.exitCode
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -289,7 +292,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
             config.specJson,
             bundlePath = if (config.hasBundlePath()) config.bundlePath else null,
         )
-        val spawned = boss.spawn(EmployeeRequest(SENTRY, arguments, config.containerId))
+        val spawned = supervisor.spawn(EmployeeRequest(SENTRY, arguments, config.containerId))
         var initialized = false
         try {
             val sentry = SentryControlBinder.asClient(spawned.endpoint)
@@ -318,7 +321,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
     }
 
     private suspend fun stopBestEffort(id: EmployeeId) = withContext(NonCancellable) {
-        runCatching { boss.stopEmployee(id) }.onFailure {}
+        runCatching { supervisor.stopEmployee(id) }.onFailure {}
     }
 
     private suspend fun processes(request: Ps) {
@@ -334,7 +337,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
     }
 
     private suspend fun listContainers(request: ListContainers) {
-        val ids = boss.listEmployees()
+        val ids = supervisor.listEmployees()
             .filter { it.type == SENTRY && it.parent == null }
             .mapNotNull { it.name }
         val containers = coroutineScope {
@@ -379,7 +382,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
     }
 
     private suspend fun summaryOrNull(id: String): Summary? {
-        val employee = boss.find(id) ?: return null
+        val employee = supervisor.find(id) ?: return null
         val arguments = employee.launch.arguments as SentryArguments
         val endpoint = employee.endpoint ?: return Summary(
             id,
@@ -392,7 +395,7 @@ internal class DevToolsCommand(private val boss: Boss, private val session: DevT
             val state = SentryControlBinder.asClient(endpoint).state()
             Summary(id, state.state, state.exitCode, state.pid, arguments)
         } catch (_: DeadObjectException) {
-            val refreshed = boss.find(id) ?: return null
+            val refreshed = supervisor.find(id) ?: return null
             Summary(
                 id,
                 SentryState.STATE_STOPPED,

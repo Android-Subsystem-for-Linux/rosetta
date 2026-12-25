@@ -8,8 +8,8 @@ import com.github.asl.parcel.hosted.SentryArguments
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.SpawnedEmployee
-import com.github.asl.process.Boss
 import com.github.asl.process.EmployeeTree
+import com.github.asl.process.Supervisor
 import com.github.asl.sys.sentry.SentryService
 import kotlin.time.Duration
 import kotlinx.coroutines.NonCancellable
@@ -60,13 +60,16 @@ internal class GuestContainer private constructor(
     companion object {
         private val SENTRY_TYPE = SentryService.TYPE
 
-        suspend fun create(boss: Boss, id: String, specJson: String): GuestContainer = create(
-            id = id,
-            spawn = {
-                boss.spawn(EmployeeRequest(SENTRY_TYPE, SentryArguments(id, specJson), id))
-            },
-            stop = boss::stopEmployee,
-        )
+        suspend fun create(supervisor: Supervisor, id: String, specJson: String): GuestContainer =
+            create(
+                id = id,
+                spawn = {
+                    supervisor.spawn(
+                        EmployeeRequest(SENTRY_TYPE, SentryArguments(id, specJson), id),
+                    )
+                },
+                stop = supervisor::stopEmployee,
+            )
 
         suspend fun create(tree: EmployeeTree, id: String, specJson: String): GuestContainer =
             create(
@@ -80,15 +83,19 @@ internal class GuestContainer private constructor(
                 stop = tree::stop,
             )
 
-        suspend fun createUninitialized(boss: Boss, id: String, specJson: String): GuestContainer {
-            val spawned = boss.spawn(
+        suspend fun createUninitialized(
+            supervisor: Supervisor,
+            id: String,
+            specJson: String,
+        ): GuestContainer {
+            val spawned = supervisor.spawn(
                 EmployeeRequest(SENTRY_TYPE, SentryArguments(id, specJson), id),
             )
             return GuestContainer(
                 id = id,
                 employee = spawned.id,
                 sentry = SentryControlBinder.asClient(spawned.endpoint),
-                stopAction = { boss.stopEmployee(spawned.id) },
+                stopAction = { supervisor.stopEmployee(spawned.id) },
             )
         }
 
@@ -114,7 +121,7 @@ internal class GuestContainer private constructor(
         }
 
         /** The names of the runsc-style containers, live or dead. */
-        suspend fun names(boss: Boss): List<String> = boss.listEmployees()
+        suspend fun names(supervisor: Supervisor): List<String> = supervisor.listEmployees()
             .filter { it.type == SENTRY_TYPE && it.parent == null }
             .mapNotNull { it.name }
     }

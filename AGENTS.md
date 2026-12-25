@@ -19,7 +19,7 @@
 | [runtime/inference/AGENTS.md](runtime/inference/AGENTS.md) | 宿主加速推理扩展（`runtime/inference/{kotlin/{api,core,neuropilot,qnn},rust}/`，`libasl.inference.so`、`InferenceService`、KServe v2 gRPC、通用 `dev.asl.Shm1` 零拷贝、`split_inference`、`split_inference_qnn`、`split_inference_neuropilot` 与客体上下文指南 `guest/inference/`） |
 | [runtime/tpm/AGENTS.md](runtime/tpm/AGENTS.md) | 宿主虚拟 TPM 2.0 服务（`runtime/tpm/{kotlin,rust}/`）与 Sentry `/dev/tpm*` 桥接 |
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x86/x64 兼容层（`xta64` = X86/X64 to A64）与 Box64/Box32（`guest/xta64/`） |
-| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/python/common/`）、宿主 CLI（`devtools/python/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/kotlin/`，`:boss` 进程 `DevToolsProvider`）与宿主测试 |
+| [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层（`devtools/python/common/`）、宿主 CLI（`devtools/python/cli/`，Cosmopolitan Python + `uv` Fat APE）、Android 侧 CLI 接入（`devtools/kotlin/`，`:supervisor` 进程 `DevToolsProvider`）与宿主测试 |
 | [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 组织 fork 子模块：gVisor、Docker Engine 系列、Arcane 与图形栈 |
 
 ## 0. 按读者区分
@@ -41,7 +41,7 @@
 - 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`（ASL 运行期与仪表盘契约在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`，通用 WebView gRPC 帧协议在 `contracts/proto/grpcjsb/frame.proto`）；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,graphics}/`；跨组件 NDK Binder AIDL 契约只在 `contracts/aidl/executor/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`；`decorfs/` 的存储布局只归 Go 的 `framework/decorfs/`；`boss.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/executor/rust/`）。
+- 跨语言与跨进程共享的契约只定义一处：Protobuf schema 只在 `contracts/proto/`（ASL 运行期与仪表盘契约在 `contracts/proto/asl/`，通用 `gobind` IR 在 `contracts/proto/gobind/ir.proto`，通用 WebView gRPC 帧协议在 `contracts/proto/grpcjsb/frame.proto`）；Android 跨进程 Parcel 数据契约只在 `contracts/parcel/{process,hosted,graphics}/`；跨组件 NDK Binder AIDL 契约只在 `contracts/aidl/executor/`；跨组件 P2P D-Bus 控制面契约只在 `contracts/dbus/`（Rust `zbus` 单源定义，构建期自动内省并经 `//bazel/rules:dbus_go.bzl` + `dbus-codegen-go` 生成 Go 客户端）；跨组件二进制/线协议 ABI 只在 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`；`decorfs/` 的存储布局只归 Go 的 `framework/decorfs/`；`supervisor.db` 由 Room（`framework/process/runtime/`）定义和执行 SQL；DBT 持久缓存的文件格式只归 Rust 的 shim（`runtime/executor/rust/`）。
 
 ### 目录结构与模块分类规章
 
@@ -72,7 +72,7 @@
 ### 框架与应用的职责边界
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义。
-- 依赖方向只能由 App 指向框架。`framework/` 与 `runtime/` 运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App；全部 `runtime/<domain>/` 模块之间双向零依赖，共享的容器驱动与控制面契约统一收口在 `framework/container/`。业务输入由调用方通过通用契约显式提供；既定 Boss 组件和 runsc 接入契约不因这项检查扩大重构。
+- 依赖方向只能由 App 指向框架。`framework/` 与 `runtime/` 运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App；全部 `runtime/<domain>/` 模块之间双向零依赖，共享的容器驱动与控制面契约统一收口在 `framework/container/`。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
 - `framework/` 与 `runtime/{sentry,executor}/` 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。

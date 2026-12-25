@@ -10,9 +10,9 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.ProcessState
-import com.github.asl.process.BossDatabase
 import com.github.asl.process.EmployeeFactoryRegistry
 import com.github.asl.process.EmployeeStore
+import com.github.asl.process.SupervisorDatabase
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -34,7 +34,7 @@ class ProcessDatabaseTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-db")
         val factories = EmployeeFactoryRegistry.discover()
         val context = TestFixtures.DatabaseContext(app, directory)
-        var database = BossDatabase.open(context)
+        var database = SupervisorDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
         val executor = EmployeeId(UUID.randomUUID().toString())
         val births = listOf(
@@ -63,7 +63,7 @@ class ProcessDatabaseTest {
             val executorComponent = requireNotNull(requireNotNull(store.get(executor)).component)
             store.ready(executor, executorComponent)
             database.close()
-            database = BossDatabase.open(context)
+            database = SupervisorDatabase.open(context)
             store = database.employeeStore(factories)
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
@@ -90,7 +90,7 @@ class ProcessDatabaseTest {
         val directory = TestFixtures.tempDir(app.cacheDir, "employee-boot")
         val factories = EmployeeFactoryRegistry.discover()
         val context = TestFixtures.DatabaseContext(app, directory)
-        val database = BossDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val owner = EmployeeId(UUID.randomUUID().toString())
         try {
             assertEquals(false, database.enterDeviceBoot(10))
@@ -118,26 +118,26 @@ class ProcessDatabaseTest {
         check(File(root, "bin/busybox").canExecute()) {
             "Provide the rootfs fixture before running this test"
         }
-        UpstreamGuest.withBoss(app) { guest ->
-            val boss = guest.boss
-            boss.listEmployees()
-            val bossPid = app.getSystemService(ActivityManager::class.java)
+        UpstreamGuest.withSupervisor(app) { guest ->
+            val supervisor = guest.supervisor
+            supervisor.listEmployees()
+            val supervisorPid = app.getSystemService(ActivityManager::class.java)
                 .runningAppProcesses.single {
-                    it.processName == app.packageName + ":boss"
+                    it.processName == app.packageName + ":supervisor"
                 }.pid
-            assertNoGoRuntime(bossPid)
+            assertNoGoRuntime(supervisorPid)
             val id = "decorfs-rootfs-" + UUID.randomUUID()
             val spec = TestFixtures.ociSpec(root, listOf("/bin/busybox", "true"))
-            val container = GuestContainer.create(boss, id, spec)
+            val container = GuestContainer.create(supervisor, id, spec)
             try {
                 val exitCode = TestFixtures.awaitExit(container, timeout = 60.seconds) {
                     container.startWithDevNull()
                 }
                 assertEquals(0, exitCode)
-                val found = boss.find(id)
+                val found = supervisor.find(id)
                 assertNotNull(found)
                 assertNoGoRuntime(Process.myPid())
-                assertNoGoRuntime(bossPid)
+                assertNoGoRuntime(supervisorPid)
             } finally {
                 withContext(NonCancellable) { container.delete() }
             }

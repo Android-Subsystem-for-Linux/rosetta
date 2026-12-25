@@ -1,6 +1,6 @@
 /* sentry 进程的反向绑定实现：EmployeeHost、进程内 EROFS 资产池与 executor 生命周期包装，供 Go 经 gobind 反向调用。
  * IExecutor 通信由 Go 侧直走 libbinder_ndk；Kotlin 仅负责 spawn、重要绑定与原 EmployeeControl Binder 死亡确认。
- * host 死亡即 Boss 死亡，等待它重启后经 attachHost 换上新的 host。 */
+ * host 死亡即 Supervisor 死亡，等待它重启后经 attachHost 换上新的 host。 */
 package com.github.asl.sys.sentry
 
 import android.content.Context
@@ -37,11 +37,11 @@ internal class SentryHostBinderAdapter(
     private val executorType: EmployeeType,
     private val usbSessionProvider: () -> UsbHostSession?,
     private val onExit: (Int) -> Unit,
-    onBossLost: () -> Unit,
+    onSupervisorLost: () -> Unit,
 ) : SentryHostProxy,
     AutoCloseable {
     private val hostDeath: DeathHandle? = runCatching {
-        BinderRpc.binderOf(host).linkDeathHandle(onBossLost)
+        BinderRpc.binderOf(host).linkDeathHandle(onSupervisorLost)
     }.onFailure { Log.w(TAG, "host linkToDeath 装配失败: $it") }.getOrNull()
 
     override fun close() {

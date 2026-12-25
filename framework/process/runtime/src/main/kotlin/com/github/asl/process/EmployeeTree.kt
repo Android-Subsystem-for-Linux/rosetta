@@ -38,16 +38,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /**
- * The Employee process tree. Boss creates, adopts, and stops Employees without knowing any
+ * The Employee process tree. Supervisor creates, adopts, and stops Employees without knowing any
  * concrete domain: an Employee's children stop with it, a named top-level Employee that dies stays
  * as a DEAD record until it is stopped, and persistent Employee types are kept running.
  */
 class EmployeeTree(
     private val employees: EmployeeManager,
-    private val database: BossDatabase,
+    private val database: SupervisorDatabase,
     parentScope: CoroutineScope,
     private val factories: EmployeeFactoryRegistry,
-    private val fgs: BossFgsController = BossFgsController(parentScope, 0, { true }),
+    private val fgs: SupervisorFgsController = SupervisorFgsController(parentScope, 0, { true }),
 ) : AutoCloseable {
     private val store = employees.store
     private val scope = CoroutineScope(
@@ -70,7 +70,7 @@ class EmployeeTree(
         employees.onDeath = ::died
     }
 
-    /** Reconnects the Employees that survived a Boss restart and stops the others. */
+    /** Reconnects the Employees that survived a Supervisor restart and stops the others. */
     suspend fun recover() {
         for (row in store.purgeUnknownTypes()) {
             Log.w(
@@ -113,7 +113,7 @@ class EmployeeTree(
         employees.ready(launch.id)
         claimed += launch.id
         val children = employees.callEmployee(launch.id) { employee -> employee.children() }
-        // A child that died, for example while Boss was gone, is retired as an orphan
+        // A child that died, for example while Supervisor was gone, is retired as an orphan
         // without failing its parent.
         for (child in children) {
             runCatching {

@@ -293,7 +293,7 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
         self.serial = "DEV1"
         return "DEV1"
 
-    async def _fake_start_boss(self: AsyncAdbDevice, _cancel: CancelToken) -> None:
+    async def _fake_start_supervisor(self: AsyncAdbDevice, _cancel: CancelToken) -> None:
         return None
 
     async def _fake_forward(self: AsyncAdbDevice, _remote: str, _cancel: CancelToken) -> int:
@@ -306,7 +306,7 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
     bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb")
     with (
         mock.patch.object(AsyncAdbDevice, "resolve", _fake_resolve),
-        mock.patch.object(AsyncAdbDevice, "start_boss", _fake_start_boss),
+        mock.patch.object(AsyncAdbDevice, "start_supervisor", _fake_start_supervisor),
         mock.patch.object(AsyncAdbDevice, "forward", _fake_forward),
         mock.patch.object(AsyncAdbDevice, "remove_forward", _fake_remove_forward),
         mock.patch("asyncio.start_server", side_effect=OSError("bind failed")),

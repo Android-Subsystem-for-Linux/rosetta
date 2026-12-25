@@ -12,11 +12,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Serializes [BossService]'s dynamic foreground-service capability leases against the manifest-
- * declared [allowedMask] (Android `ServiceInfo.FOREGROUND_SERVICE_TYPE_*` bitmask), handling
- * concurrent starts, Binder death cleanup, and a short downgrade grace window.
+ * Serializes [SupervisorService]'s dynamic foreground-service capability leases against the
+ * manifest-declared [allowedMask] (Android `ServiceInfo.FOREGROUND_SERVICE_TYPE_*` bitmask),
+ * handling concurrent starts, Binder death cleanup, and a short downgrade grace window.
  */
-class BossFgsController(
+class SupervisorFgsController(
     private val scope: CoroutineScope,
     private val allowedMask: Int,
     private val applyForeground: (typeMask: Int) -> Boolean,

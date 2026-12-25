@@ -17,10 +17,10 @@ AMS 创建 `MainActivity` 前，`SplitComponentFactory.instantiateActivity` 经 
 - **已安装 `split_graphics`（含全量单包）**：`app/graphics/` 的 `DisplayActivityOverride` 直接返回 `DisplayDashboardActivity`（继承 `DisplayActivity`，经 `FeatureHiltBridge` 注入跨包依赖）。全程零反射、零二次 `startActivity` 跳转，并完整延续冷启 `SplashScreen`。
 - **未安装 `split_graphics`**：无提供者接管，自动回落到 `base.apk` 内的 `MainActivity`，仅挂载仪表盘 WebView 与透明 Compose 覆盖层，同样原生延续 `SplashScreen`。
 
-### 状态管理、Boss 连接与 DevTools 扩展
+### 状态管理、Supervisor 连接与 DevTools 扩展
 
 - **状态保存**：显示目标的容器 ID、名称与主题存在 `MainViewModel` 的 `SavedStateHandle`。它与 `MainStage`、`WindowSystemBars` 一并留在 `base`，经 `BaseSingletonBridge`/`BaseActivityBridge` 向 `app/graphics` 暴露。
-- **Boss 连接租约**：主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用进程级单例 `BossClient` 引用计数租约连接 `:boss`，保障 `top-app` 调度组与权限能力继承。`DisplayClient` 经 `DeathHandle` 感知 `graphics:<containerId>` 退出并即时清理会话。
+- **Supervisor 连接租约**：主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用进程级单例 `SupervisorClient` 引用计数租约连接 `:supervisor`，保障 `top-app` 调度组与权限能力继承。`DisplayClient` 经 `DeathHandle` 感知 `graphics:<containerId>` 退出并即时清理会话。
 - **DevTools 扩展**：`MainStage` 在 `attach` 时经 `ApkServiceLoader` 挂载 `MainStageContributor` SPI。装有 `split_devtools` 时，`DevToolsStageContributor` 通过 `BinderDiscovery` 发布 `DisplayExtension` 供宿主机远程驱动显示页。未装 `split_graphics` 时 `open` 直接抛出 `FeatureNotInstalledException`。
 
 ### 常驻视图栈
@@ -109,7 +109,7 @@ flowchart LR
 `RosettaApplication` 通过 `framework/startup` 的 `StartupEngine` 按进程路由启动任务：
 
 - **主界面进程**：执行 `DashboardStartupTasks`，并行预热 `DataStore`、WebView 与 Arcane 容器启动。
-- **`:boss` 进程**：执行 `BossStartupTasks`，打开 `boss.db` 并以非阻塞 `ISOLATE` 任务清理已卸载 Split 的 `ZstdBundle` 孤儿目录。
+- **`:supervisor` 进程**：执行 `SupervisorStartupTasks`，打开 `supervisor.db` 并以非阻塞 `ISOLATE` 任务清理已卸载 Split 的 `ZstdBundle` 孤儿目录。
 - **`:employee*` 与测试进程**：零启动任务，保持最小启动开销。
 
 ```mermaid
@@ -117,7 +117,7 @@ flowchart TB
     A["RosettaApplication<br/>StartupEngine 按进程路由"] --> B["MainActivity 启动页<br/>角色动画 → 静帧 → 状态胶囊与骨架"]
     A --> P["preferences · 隔离预热"]
     A --> CFG["arcane_config"]
-    A --> ENG["boss_engine"]
+    A --> ENG["supervisor_engine"]
     ENG --> LP["loopback_default_ip · 隔离"]
     ENG & CFG --> CONT["arcane_container"]
     A --> W["dashboard_browser<br/>预热 WebView + CookieManager"]

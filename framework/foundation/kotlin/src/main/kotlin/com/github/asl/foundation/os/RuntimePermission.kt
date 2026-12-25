@@ -4,8 +4,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 
 /**
- * Framework SPI allowing framework and runtime modules (Boss notifications, Bluetooth, microphone,
- * camera, etc.) to declare Android runtime permissions they require without coupling to App UI.
+ * Framework SPI allowing framework and runtime modules (Supervisor notifications, Bluetooth,
+ * microphone, camera, etc.) to declare Android runtime permissions they require without coupling to
+ * App UI.
  */
 interface RuntimePermission {
     /** Stable unique identifier used for deterministic ordering and App presentation lookup. */

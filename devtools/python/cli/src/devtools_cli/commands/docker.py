@@ -193,7 +193,7 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
 
     device = AsyncAdbDevice(serial)
     await device.resolve(cancel)
-    await device.start_boss(cancel)
+    await device.start_supervisor(cancel)
     forward_port = await device.forward(DOCKER_TUNNEL_REMOTE, cancel)
 
     pool = H2ConnectPool("127.0.0.1", forward_port)

@@ -2,7 +2,7 @@
 
 // Package sentry 在 Sentry PID 内装配容器唯一的 gVisor 内核。
 // 角色对象由 Kotlin 的 SentryControl 经 gobind 驱动;地址空间所需的
-// executor 经本 Employee 的 EmployeeHost 向 Boss 申请。
+// executor 经本 Employee 的 EmployeeHost 向 Supervisor 申请。
 package sentry
 
 import (
@@ -124,7 +124,7 @@ func detachStdio(stdio *[3]int) error {
 	return nil
 }
 
-// SwapHost reconnects the running Sentry to the Boss after adoption.
+// SwapHost reconnects the running Sentry to the Supervisor after adoption.
 func (s *Sentry) SwapHost(session proxy.SentryHostProxy) error {
 	if session == nil {
 		return fmt.Errorf("sentry: 认养会话为空")
@@ -220,7 +220,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 	if err := detachStdio(&stdio); err != nil {
 		return err
 	}
-	// platform 在锁内发布:Boss 可经 Binder 并发调用 TrimIdleExecutors。
+	// platform 在锁内发布:Supervisor 可经 Binder 并发调用 TrimIdleExecutors。
 	s.mu.Lock()
 	hosted := s.platform
 	s.mu.Unlock()

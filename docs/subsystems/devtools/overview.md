@@ -8,19 +8,19 @@
 
 Android 侧 `devtools/kotlin` 与 `assets/host/devtools` 随可选动态特性分包 `split_devtools`（及全量单包）分发，未安装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与宿主 Fat APE：
 
-- **`:boss` 进程托管**：`DevToolsProvider` 运行在 `:boss` 进程复用唯一 FGS 生命周期，免受 Android 14+ Cached App Freezer 冻结，对外暴露 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证会话入口（握手与协议见[启动握手与流协议](protocol.md)）。
-- **零侵入边界**：`devtools/kotlin` 不依赖 Hilt，不访问 `EmployeeTree` / Room 或 Boss 私有作用域，仅经公开 `Boss`、`SentryControl`、`ExecSessionControl` 与 `BinderDiscovery` 协作。
+- **`:supervisor` 进程托管**：`DevToolsProvider` 运行在 `:supervisor` 进程复用唯一 FGS 生命周期，免受 Android 14+ Cached App Freezer 冻结，对外暴露 `/host/devtools` 资产下载、`/help` 与 `/attach` 认证会话入口（握手与协议见[启动握手与流协议](protocol.md)）。
+- **零侵入边界**：`devtools/kotlin` 不依赖 Hilt，不访问 `EmployeeTree` / Room 或 Supervisor 私有作用域，仅经公开 `Supervisor`、`SentryControl`、`ExecSessionControl` 与 `BinderDiscovery` 协作。
 
 ```mermaid
 flowchart TB
     CLI["宿主机 devtools Fat APE（macOS / Linux / Windows）<br/>runsc / display（DevToolsEdge gRPC server） · docker（HTTP/2 CONNECT 隧道）"]
     subgraph Phone["Android 设备"]
-        P["DevToolsProvider<br/>（:boss · split_devtools）"]
-        S["BossService<br/>（:boss 唯一 FGS · 进程树）"]
+        P["DevToolsProvider<br/>（:supervisor · split_devtools）"]
+        S["SupervisorService<br/>（:supervisor 唯一 FGS · 进程树）"]
         W["Sentry（容器 ID 命名）<br/>与 Executor 子进程"]
         Eng["EngineService<br/>dockerd + containerd"]
         App["主进程宿主 + DevToolsStageContributor<br/>DisplayExtension (@BinderService)"]
-        P -->|"Boss"| S
+        P -->|"Supervisor"| S
         P -->|"SentryControl"| W
         P <-->|"BinderDiscovery（P2P 广播发现 + DisplayExtension RPC）"| App
         S --> W
@@ -60,8 +60,8 @@ flowchart TB
 
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话远程开关手机全屏显示页。
 
-- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 将应用拉到前台，再经 `DevToolsEdge` 将命令发送至 `:boss`（`split_graphics` 入口接管见[应用界面与启动管线](../../architecture/app-ui.md)）。
-- `:boss` 内的 `DevToolsCommand` 经 `BinderDiscovery` 调用主进程发布的 `DisplayExtension` 完成打开或关闭，端点发布、缺包异常与后台冻结边界见[跨进程端点发现](protocol.md#跨进程端点发现binderdiscovery)。
+- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 将应用拉到前台，再经 `DevToolsEdge` 将命令发送至 `:supervisor`（`split_graphics` 入口接管见[应用界面与启动管线](../../architecture/app-ui.md)）。
+- `:supervisor` 内的 `DevToolsCommand` 经 `BinderDiscovery` 调用主进程发布的 `DisplayExtension` 完成打开或关闭，端点发布、缺包异常与后台冻结边界见[跨进程端点发现](protocol.md#跨进程端点发现binderdiscovery)。
 
 ---
 
@@ -70,13 +70,13 @@ flowchart TB
 | 层 | 负责什么 |
 | --- | --- |
 | 宿主 CLI（`devtools runsc`） | 命令解析、读取本机 bundle、adb 设备选择与反向隧道、gRPC 服务端、冷启动拉起 FGS、本机 stdio 与退出码 |
-| `DevToolsProvider`（`devtools/kotlin/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Boss` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go / Rust / WebView |
-| Boss 管理层 | Employee 进程树：命名顶层 Employee、级联停止、死亡记录与退出码；不感知 CLI、`port` / `token`、gRPC 或容器语义 |
+| `DevToolsProvider`（`devtools/kotlin/`） | `/host/devtools`、`/help` 与 `/attach`；维护唯一共享 `Supervisor` 绑定（`flags=0`）、建立认证 gRPC 流并经公开 Binder RPC 执行命令与 stdio 转发；不加载 Go / Rust / WebView |
+| Supervisor 管理层 | Employee 进程树：命名顶层 Employee、级联停止、死亡记录与退出码；不感知 CLI、`port` / `token`、gRPC 或容器语义 |
 
 ```mermaid
 flowchart TB
     D["1. 选择并固定 adb 设备序列号"] --> C["2. content read /attach<br/>同步返回 AttachResult{accepted}"]
-    C --> G["3. 建立认证 h2c gRPC 流<br/>（冷启动按需 StartBoss）→ BossConnected"]
+    C --> G["3. 建立认证 h2c gRPC 流<br/>（冷启动按需 StartSupervisor）→ SupervisorConnected"]
     G --> Start["4. 提交唯一业务 Start<br/>双向转发 stdio 并以 Exit 退出"]
 ```
 
@@ -125,7 +125,7 @@ devtools runsc help run
 | `do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数…]` | 用 `spec` 默认配置前台执行，生成临时容器 ID，退出自动清理；rootfs 只读，`/tmp` 可写 |
 | `run [--detach] [--bundle <目录>] <ID>` | 读取宿主机 bundle `config.json` 创建并运行容器；`--detach` 启动成功即返回 0 并保留容器，失败则删除 |
 | `sandboxexec --rootfs <Android 目录> --options <宿主机文件> [--cwd <guest 目录>] -- <程序> [参数…]` | 从上游 `SandboxOptions` 启动分离容器，成功后输出一行容器 ID |
-| `create --bundle <目录> <ID>` / `start <ID>` / `delete <ID>` | `create` 创建容器但不执行 init，由 Boss 持为命名顶层 Employee；`start` 启动并立即返回 0；`delete` 清理记录 |
+| `create --bundle <目录> <ID>` / `start <ID>` / `delete <ID>` | `create` 创建容器但不执行 init，由 Supervisor 持为命名顶层 Employee；`start` 启动并立即返回 0；`delete` 清理记录 |
 | `exec [--cwd <guest 目录>] [--env <名称=值>]… <ID> [--] <命令>` | 在容器内启动新进程，覆盖 cwd / env，保留程序自身参数 |
 | `kill [--all] <ID> [信号]` / `pause <ID>` / `resume <ID>` | 向 init 或全部进程发送 Linux ABI 信号（默认 `TERM`），或暂停/恢复容器 |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`（信号退出为 `128 + 信号编号`），CLI 退出码 0 |
@@ -151,7 +151,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 #### `state`
 
-`create` / `run` / `restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Boss.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（仅存活时输出 Android Sentry PID）、`annotations`（非空时输出）与 ASL 扩展 `exitCode`（带 bundle 时始终输出）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id` / `status` / `exitCode`。
+`create` / `run` / `restore` 把宿主机 bundle 绝对路径写入 Sentry 出生参数 `bundlePath`。`state` 经 `Supervisor.find` 与 `SentryControl.state()` 组装 JSON：`ociVersion`、`id`、`status`（暂停时保留 `running` 并附 `paused: true`）、`bundle`、`pid`（仅存活时输出 Android Sentry PID）、`annotations`（非空时输出）与 ASL 扩展 `exitCode`（带 bundle 时始终输出）。`do` 与 `sandboxexec` 不带 bundle，只输出 `id` / `status` / `exitCode`。
 
 #### `spec` 与 `sandboxexec`
 
@@ -162,7 +162,7 @@ bundle 的 `config.json` 由宿主机读取；OCI 中 rootfs、bind 源与 guest
 
 - **分离模式**（`start`、`run --detach`、`restore --detach`）：stdin 立即 EOF，stdout / stderr 丢弃，由 Sentry 自建管道以保证 checkpoint / restore 前后宿主 FD 类型一致，不提供 TTY；init 退出后保留 `stopped` 状态与退出码直至 `delete`。
 - **`exec`**：从容器创建时的 OCI `process` 继承 env、cwd、UID / GID、附加组、capabilities 与 umask；`--cwd` / `--env` 仅影响本次 exec，不支持 `--user`。
-- **`wait` 与进程死亡**：`wait` 订阅退出通知不持有容器生命周期；Sentry 在报告退出码前意外死亡记 137。Boss 死亡会立即中断活跃 gRPC 流，但 `retainSelf=true` 的容器 Sentry 保持存活，Boss 重启认养后可继续查询或删除。
+- **`wait` 与进程死亡**：`wait` 订阅退出通知不持有容器生命周期；Sentry 在报告退出码前意外死亡记 137。Supervisor 死亡会立即中断活跃 gRPC 流，但 `retainSelf=true` 的容器 Sentry 保持存活，Supervisor 重启认养后可继续查询或删除。
 
 #### `port-forward`
 

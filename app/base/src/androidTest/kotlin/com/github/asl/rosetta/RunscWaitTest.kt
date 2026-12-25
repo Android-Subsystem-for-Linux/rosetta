@@ -3,7 +3,7 @@ package com.github.asl.rosetta
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.container.SentryControlBinder
 import com.github.asl.parcel.hosted.SentryState
-import com.github.asl.process.Boss
+import com.github.asl.process.Supervisor
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -26,41 +26,41 @@ class RunscWaitTest {
         assumeTrue("Requires the host TestAndroidWait driver", token != null && root != null)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "runsc-wait-$token").apply { check(mkdir()) }
-        UpstreamGuest.withBoss(context) { guest ->
+        UpstreamGuest.withSupervisor(context) { guest ->
             val containers = mutableListOf<GuestContainer>()
             try {
                 val runningID = "wait-α-$token"
                 val stoppedID = "wait-\"stopped\"-$token"
                 val sentryDeathID = "wait-sentry-death-$token"
                 val running = start(
-                    guest.boss,
+                    guest.supervisor,
                     runningID,
                     requireNotNull(root),
                     "sleep",
                     "120",
                 )
                     .also { containers += it }
-                val stopped = start(guest.boss, stoppedID, root, "sh", "-c", "exit 37")
+                val stopped = start(guest.supervisor, stoppedID, root, "sh", "-c", "exit 37")
                     .also { containers += it }
-                val sentryDeath = start(guest.boss, sentryDeathID, root, "sleep", "120")
+                val sentryDeath = start(guest.supervisor, sentryDeathID, root, "sleep", "120")
                     .also { containers += it }
                 val sentryPID = requireNotNull(
-                    guest.boss.listEmployees()
+                    guest.supervisor.listEmployees()
                         .single { it.id == sentryDeath.employee }.pid,
                 )
-                assertEquals(37, awaitStoppedExitCode(guest.boss, stoppedID))
+                assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
                 File(directory, "ready.json").writeText(
                     Json.encodeToString(Containers(runningID, stoppedID, sentryDeathID, sentryPID)),
                 )
                 TestFixtures.awaitCondition(timeout = 120.seconds, interval = 50.milliseconds) {
                     File(directory, "done").exists()
                 }
-                assertEquals(143, awaitStoppedExitCode(guest.boss, runningID))
-                assertEquals(37, awaitStoppedExitCode(guest.boss, stoppedID))
+                assertEquals(143, awaitStoppedExitCode(guest.supervisor, runningID))
+                assertEquals(37, awaitStoppedExitCode(guest.supervisor, stoppedID))
                 // Keep unused references alive for finally cleanup without triggering warnings.
                 check(running.employee != stopped.employee)
                 // The killed Sentry's record stays until it is deleted.
-                val deadEmployee = guest.boss.find(sentryDeathID)
+                val deadEmployee = guest.supervisor.find(sentryDeathID)
                 val dead = requireNotNull(deadEmployee)
                 assertEquals(null, dead.endpoint)
                 assertEquals(137, dead.info.exitCode)
@@ -74,13 +74,13 @@ class RunscWaitTest {
     }
 
     private suspend fun start(
-        boss: Boss,
+        supervisor: Supervisor,
         id: String,
         root: String,
         vararg arguments: String,
     ): GuestContainer {
         val spec = TestFixtures.ociSpec(File(root), listOf("/bin/busybox") + arguments)
-        val container = GuestContainer.create(boss, id, spec)
+        val container = GuestContainer.create(supervisor, id, spec)
         var started = false
         try {
             container.startWithDevNull()
@@ -91,9 +91,9 @@ class RunscWaitTest {
         }
     }
 
-    private suspend fun awaitStoppedExitCode(boss: Boss, id: String): Int =
+    private suspend fun awaitStoppedExitCode(supervisor: Supervisor, id: String): Int =
         TestFixtures.awaitUntil(interval = 50.milliseconds) {
-            val named = checkNotNull(boss.find(id)) { "Container missing: $id" }
+            val named = checkNotNull(supervisor.find(id)) { "Container missing: $id" }
             val endpoint = named.endpoint
             if (endpoint == null) {
                 named.info.exitCode
@@ -102,7 +102,7 @@ class RunscWaitTest {
                     SentryControlBinder.asClient(endpoint).state()
                         .takeIf { it.state == SentryState.STATE_STOPPED }?.exitCode
                 } catch (_: android.os.DeadObjectException) {
-                    // The boss publishes the exit code after Binder death.
+                    // The supervisor publishes the exit code after Binder death.
                     null
                 }
             }

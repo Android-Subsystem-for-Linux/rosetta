@@ -23,7 +23,7 @@ kt_android_module(
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     service_fgs_types = {
-        "com.github.asl.process.BossService": ["connectedDevice"],
+        "com.github.asl.process.SupervisorService": ["connectedDevice"],
     },
     deps = [
         ":sentry_gobind",

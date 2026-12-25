@@ -8,9 +8,10 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 
 /**
- * SPI descriptor contributed by each Employee service domain. Boss uses metadata and serializers
- * without instantiating Services or loading native libraries; `EmployeeServiceOverride` calls
- * [createBirth] and [createService] inside the target `:employeeN` process.
+ * SPI descriptor contributed by each Employee service domain. Supervisor uses metadata and
+ * serializers without instantiating Services or loading native libraries;
+ * `EmployeeServiceOverride` calls [createBirth] and [createService] inside the target
+ * `:employeeN` process.
  */
 abstract class EmployeeFactory<Arguments : Parcelable>(
     val type: EmployeeType,

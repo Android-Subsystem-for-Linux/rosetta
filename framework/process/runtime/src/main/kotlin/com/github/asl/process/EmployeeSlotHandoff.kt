@@ -16,10 +16,10 @@ import kotlinx.serialization.json.Json
 
 /**
  * Lock-free per-slot birth handoff store backed by atomic files under
- * `noBackupFilesDir/employee-slots/<slotIndex>`. `:boss` writes before `bindService` while
- * holding the `UNIQUE(component)` reservation in `boss.db`, `:employeeN` reads once inside
- * `SplitComponentFactory.instantiateService`, and `:boss` deletes with `expectedId` verification
- * before releasing the slot in `boss.db`.
+ * `noBackupFilesDir/employee-slots/<slotIndex>`. `:supervisor` writes before `bindService` while
+ * holding the `UNIQUE(component)` reservation in `supervisor.db`, `:employeeN` reads once inside
+ * `SplitComponentFactory.instantiateService`, and `:supervisor` deletes with `expectedId`
+ * verification before releasing the slot in `supervisor.db`.
  */
 class EmployeeSlotHandoff internal constructor(private val directory: File) {
     @Serializable
@@ -108,7 +108,10 @@ class EmployeeSlotHandoff internal constructor(private val directory: File) {
         fun forContext(context: Context): EmployeeSlotHandoff =
             EmployeeSlotHandoff(File(context.noBackupFilesDir, DIR_NAME))
 
-        /** Test-only isolated directory factory to avoid touching `:boss`'s live slot directory. */
+        /**
+         * Test-only isolated directory factory to avoid touching `:supervisor`'s live slot
+         * directory.
+         */
         fun inDirectory(directory: File): EmployeeSlotHandoff = EmployeeSlotHandoff(directory)
     }
 }

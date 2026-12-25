@@ -32,7 +32,8 @@ class TpmService : EmployeeService<TpmArguments>() {
 
     @Volatile private var nativeSession: NativeTpmSession? = null
 
-    // Keeps the container's TPM employee alive across Boss restarts while SentryService owns it.
+    // Keeps the container's TPM employee alive across Supervisor restarts while SentryService
+    // owns it.
     override val retainSelf: Boolean = true
 
     override suspend fun onStartEmployee() {

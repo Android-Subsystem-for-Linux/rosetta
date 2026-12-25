@@ -7,7 +7,7 @@ import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.SpawnedEmployee
 
-/** Per-Employee handle from Boss allowing an Employee to manage its own children. */
+/** Per-Employee handle from Supervisor allowing an Employee to manage its own children. */
 @BinderService
 interface EmployeeHost {
     suspend fun spawn(request: EmployeeRequest): SpawnedEmployee
@@ -24,7 +24,8 @@ interface EmployeeHost {
 
     /**
      * Leases Android [android.content.pm.ServiceInfo] `FOREGROUND_SERVICE_TYPE_*` flags on
-     * `BossService` tied to [token]'s Binder liveness. Returns false if Android rejects promotion.
+     * `SupervisorService` tied to [token]'s Binder liveness. Returns false if Android rejects
+     * promotion.
      */
     suspend fun acquireForegroundService(token: IBinder, typeMask: Int): Boolean
 

@@ -30,18 +30,18 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
- * CLI bootstrap, host binary download, and shared Boss binding entry in `:boss` (so active CLI
- * sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains strictly
- * decoupled over public Binder RPC (`Boss`). All read paths hand out pipes so APK assets and
- * attach results travel the same way.
+ * CLI bootstrap, host binary download, and shared Supervisor binding entry in `:supervisor` (so
+ * active CLI sessions share the sole FGS lifetime and avoid Cached App Freezer); code remains
+ * strictly decoupled over public Binder RPC (`Supervisor`). All read paths hand out pipes so APK
+ * assets and attach results travel the same way.
  */
 class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下载与帮助") {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
-    private lateinit var connector: BossConnector
+    private lateinit var connector: SupervisorConnector
 
     override fun onCreate(): Boolean {
-        connector = BossConnector(scope)
+        connector = SupervisorConnector(scope)
         return true
     }
 
@@ -85,7 +85,7 @@ class DevToolsProvider : BaseContentProvider("仅支持接入回执、宿主下�
     }
 
     // The Fat APE host binary is streamed through a fresh pipe per download (refreshing
-    // AssetManager on miss in case split_devtools was installed after :boss started).
+    // AssetManager on miss in case split_devtools was installed after :supervisor started).
     private fun hostBinary(uri: Uri): ParcelFileDescriptor {
         val segments = uri.pathSegments
         require(

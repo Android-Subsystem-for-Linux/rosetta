@@ -54,18 +54,18 @@ bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --roo
 bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --rootfs "$ANDROID_ROOTFS" --run '^TestAndroidLifecycle$/short_init_retains_exit'
 ```
 
-`DevToolsBindingTest` 为独立 instrumentation 测试，可直接通过 `//tests/device -- instrument --serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动拉起。执行 `tests/devtools/` 回归前须结束其他容器任务（部分用例会主动终止容器与 Boss）：
+`DevToolsBindingTest` 为独立 instrumentation 测试，可直接通过 `//tests/device -- instrument --serial "$DEVICE_SERIAL" com.github.asl.rosetta.DevToolsBindingTest` 运行；`RunscWaitTest` 由宿主驱动拉起。执行 `tests/devtools/` 回归前须结束其他容器任务（部分用例会主动终止容器与 Supervisor）：
 
 | 用例（`tests/devtools/`） | 覆盖范围 |
 |---|---|
 | `TestAndroidWait` | 退出码保留、JSON 转义、无 bundle 状态、并发等待、取消与 Sentry 死亡 |
-| `TestAndroidProvider` | Boss 死亡时 `DevToolsProvider` 会话立即中断，`run` 与 `wait` 均报错退出 |
+| `TestAndroidProvider` | Supervisor 死亡时 `DevToolsProvider` 会话立即中断，`run` 与 `wait` 均报错退出 |
 | `TestAndroidPS` | 父子 PID 对照 `$$`/`$!`、UID/PPID/PGID/无 TTY、暂停/恢复查询与删除后报错 |
 | `TestAndroidExecDefaults` | exec 继承非默认 OCI process、不注入 PATH，`--cwd` 与 `--env` 仅作用于当次调用 |
 | `TestAndroidMetricServer` | 宿主机 HTTP 服务合并运行/暂停容器同名 Prometheus 指标、前缀过滤与停止容器剔除 |
 | `TestAndroidSandboxExec` | 从 textproto 启动分离容器，核对 bind、tmpfs、选择性宿主环境及 `exec`/`wait` |
 | `TestAndroidTrace` | ARM64 `write` 事件会话、丢弃计数、宿主机解码与删除会话后正常 EOF |
-| `TestAndroidLifecycle` | create/start 分步、`run --detach`、stdin EOF 与大输出、Boss 死亡后分离容器续写、短 init 退出与 annotations 保留 |
+| `TestAndroidLifecycle` | create/start 分步、`run --detach`、stdin EOF 与大输出、Supervisor 死亡后分离容器续写、短 init 退出与 annotations 保留 |
 | `TestAndroidRestore` | 前台/分离容器保存与双模式恢复：tmpfs 保留、断点续跑、stdio/退出码与缺失镜像清理 |
 | `TestGuestPulsePlayback` | 需含 `pactl`/`pacat`/`paplay`/`aplay`、ALSA Pulse 插件与 `/tone.wav` 的 Debian glibc rootfs；以 UID 1000 显式传入只读 bind 与 `PULSE_SERVER`，核对 APK 模板与真实播放 |
 

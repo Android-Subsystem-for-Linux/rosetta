@@ -26,7 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 
-/** Shared Android instrumentation test fixtures for Boss databases, OCI specs, and Sentry IPC. */
+/**
+ * Shared Android instrumentation test fixtures for Supervisor databases, OCI specs, and Sentry IPC.
+ */
 internal object TestFixtures {
     val DEFAULT_TIMEOUT: Duration = 30.seconds
     val DEFAULT_POLL: Duration = 20.milliseconds

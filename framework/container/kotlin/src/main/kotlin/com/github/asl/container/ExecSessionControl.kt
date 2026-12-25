@@ -3,7 +3,7 @@ package com.github.asl.container
 import com.github.asl.binder.annotations.BinderService
 
 /**
- * exec 会话（sentry 宿主，经 boss 透传）：对象活在真相所在处。
+ * exec 会话（sentry 宿主，经 supervisor 透传）：对象活在真相所在处。
  * wait 不是阻塞 binder 调用；阻塞 wait 由桥用监听与本地挂起点组合。
  */
 @BinderService

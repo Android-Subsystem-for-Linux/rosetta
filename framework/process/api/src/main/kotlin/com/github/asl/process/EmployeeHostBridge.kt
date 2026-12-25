@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 /**
  * Employee-side managed proxy to [EmployeeHost]. Coordinates early `onStartEmployee()` callers
  * awaiting the first [onHostAttached], replays active [ForegroundLease] entries automatically after
- * a Boss restart, and releases every remaining lease during Employee shutdown.
+ * a Supervisor restart, and releases every remaining lease during Employee shutdown.
  */
 internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Binder() }) {
     private class ManagedLease(
@@ -131,7 +131,8 @@ internal class EmployeeHostBridge(private val tokenFactory: () -> IBinder = { Bi
             } catch (error: Throwable) {
                 Log.w(
                     TAG,
-                    "Replaying FGS lease 0x${lease.typeMask.toString(16)} after Boss restart failed",
+                    "Replaying FGS lease 0x${lease.typeMask.toString(16)} after Supervisor " +
+                        "restart failed",
                     error,
                 )
                 false

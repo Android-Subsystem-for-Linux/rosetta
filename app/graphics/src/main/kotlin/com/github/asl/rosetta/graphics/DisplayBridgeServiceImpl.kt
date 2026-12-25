@@ -6,7 +6,7 @@ import com.github.asl.dashboard.display.proto.GetDisplayStateRequest
 import com.github.asl.dashboard.display.proto.GetDisplayStateResponse
 import com.github.asl.dashboard.display.proto.ListDisplaysResponse
 import com.github.asl.parcel.graphics.DisplayState
-import com.github.asl.process.Boss
+import com.github.asl.process.Supervisor
 import com.github.asl.sys.graphics.GraphicsControlBinder
 import com.github.asl.sys.graphics.GraphicsService
 import com.github.asl.sys.graphics.GraphicsSockets
@@ -17,7 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 
 /** Implements `asl.dashboard.DisplayBridgeService` when `split_graphics` is installed. */
-class DisplayBridgeServiceImpl(private val boss: Boss) :
+class DisplayBridgeServiceImpl(private val supervisor: Supervisor) :
     DisplayBridgeServiceGrpcKt.DisplayBridgeServiceCoroutineImplBase(Dispatchers.IO) {
     override suspend fun getDisplayState(request: GetDisplayStateRequest): GetDisplayStateResponse {
         val containerId = request.containerId
@@ -33,7 +33,7 @@ class DisplayBridgeServiceImpl(private val boss: Boss) :
 
     override suspend fun listDisplays(request: Empty): ListDisplaysResponse {
         val employees = try {
-            boss.listEmployees()
+            supervisor.listEmployees()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Throwable) {
@@ -50,7 +50,7 @@ class DisplayBridgeServiceImpl(private val boss: Boss) :
     }
 
     private suspend fun queryDisplayByEmployeeName(name: String): DisplayState? = try {
-        val endpoint = boss.find(name)?.endpoint ?: return null
+        val endpoint = supervisor.find(name)?.endpoint ?: return null
         GraphicsControlBinder.asClient(endpoint).state()
     } catch (cancel: CancellationException) {
         throw cancel

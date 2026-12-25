@@ -82,7 +82,7 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
         }
     }
 
-    /** The live children other than retiring executors, for adoption by a new Boss. */
+    /** The live children other than retiring executors, for adoption by a new Supervisor. */
     suspend fun adoptable(retiring: Set<String>): List<EmployeeRef> = mutex.withLock {
         val liveExecutors = executors.values
             .filter { it.employee.binder.isBinderAlive && it.employee.id.value !in retiring }

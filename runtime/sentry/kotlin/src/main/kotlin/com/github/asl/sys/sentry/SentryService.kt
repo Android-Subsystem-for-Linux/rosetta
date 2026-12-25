@@ -174,13 +174,18 @@ class SentryService : EmployeeService<SentryArguments>() {
         var created: Sentry? = null
         val spawnedAuxiliaryIds = mutableListOf<EmployeeId>()
         val readySingletons = mutableListOf<ContainerDriver>()
-        val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
+        val supervisorHost = checkNotNull(host) { "Sentry has no Supervisor host" }
         return runCatching {
             check(!closing.get()) { "Sentry is stopping" }
             val annotations = parseSpecAnnotations(arguments.specJson).annotations.orEmpty()
             val caCertsEnabled = parseCaCertsEnabled(annotations)
             val usbEnabled = parseUsbEnabled(annotations)
-            ensureAuxiliaryEmployees(annotations, bossHost, spawnedAuxiliaryIds, readySingletons)
+            ensureAuxiliaryEmployees(
+                annotations,
+                supervisorHost,
+                spawnedAuxiliaryIds,
+                readySingletons,
+            )
             val lease = acquireNetworkBinding(annotations)
             lease?.awaitInitial()
             check(!closing.get()) { "Sentry stopped while awaiting bound network" }
@@ -202,7 +207,7 @@ class SentryService : EmployeeService<SentryArguments>() {
                 fontImages.encodeJson(),
                 caSession?.initialPem ?: ByteArray(0),
                 activeUsbSession?.initialDevices.orEmpty(),
-                installAdapter(bossHost),
+                installAdapter(supervisorHost),
             )
             created = runtime
             check(!closing.get()) { "Sentry stopped during initialization" }
@@ -258,7 +263,7 @@ class SentryService : EmployeeService<SentryArguments>() {
                     try {
                         driver.onContainerStopped(
                             arguments.containerId,
-                            bossHost::peekSingleton,
+                            supervisorHost::peekSingleton,
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -267,7 +272,7 @@ class SentryService : EmployeeService<SentryArguments>() {
                 }
                 for (id in spawnedAuxiliaryIds) {
                     try {
-                        bossHost.stop(id)
+                        supervisorHost.stop(id)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
@@ -279,14 +284,14 @@ class SentryService : EmployeeService<SentryArguments>() {
 
     private suspend fun ensureAuxiliaryEmployees(
         annotations: Map<String, String>,
-        bossHost: EmployeeHost,
+        supervisorHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>,
         readySingletons: MutableList<ContainerDriver>,
     ) {
         executeDriverPlans(
             containerId = arguments.containerId,
             plans = drivers.planAll(arguments.containerId, annotations, isSubcontainer = false),
-            bossHost = bossHost,
+            supervisorHost = supervisorHost,
             spawnedAuxiliaryIds = spawnedAuxiliaryIds,
             readySingletons = readySingletons,
         )
@@ -401,11 +406,11 @@ class SentryService : EmployeeService<SentryArguments>() {
             ensureCaCertsSessionForSubcontainer()
         }
         if (plans.isEmpty()) return
-        val bossHost = checkNotNull(host) { "Sentry has no Boss host" }
+        val supervisorHost = checkNotNull(host) { "Sentry has no Supervisor host" }
         executeDriverPlans(
             containerId = containerId,
             plans = plans,
-            bossHost = bossHost,
+            supervisorHost = supervisorHost,
             spawnedAuxiliaryIds = null,
             readySingletons = null,
         )
@@ -414,7 +419,7 @@ class SentryService : EmployeeService<SentryArguments>() {
     private suspend fun executeDriverPlans(
         containerId: String,
         plans: List<Pair<ContainerDriver, DriverPlan>>,
-        bossHost: EmployeeHost,
+        supervisorHost: EmployeeHost,
         spawnedAuxiliaryIds: MutableList<EmployeeId>?,
         readySingletons: MutableList<ContainerDriver>?,
     ) {
@@ -426,14 +431,14 @@ class SentryService : EmployeeService<SentryArguments>() {
                         if (plan.optional) continue
                         error("Employee type ${plan.type.value} unavailable")
                     }
-                    val spawned = bossHost.ensureSingleton(factory.type)
+                    val spawned = supervisorHost.ensureSingleton(factory.type)
                     driver.onSingletonReady(spawned.endpoint, containerId)
                     readySingletons?.add(driver)
                 }
 
                 is DriverPlan.PerContainer -> {
                     val factory = factories.get(plan.request.type)
-                    val spawned = bossHost.spawn(plan.request.copy(type = factory.type))
+                    val spawned = supervisorHost.spawn(plan.request.copy(type = factory.type))
                     spawnedAuxiliaryIds?.add(spawned.id)
                     children.retainAuxiliary(spawned.employee)
                 }
@@ -450,7 +455,7 @@ class SentryService : EmployeeService<SentryArguments>() {
             executorType = executorType,
             usbSessionProvider = { synchronized(usbSessionLock) { usbSession } },
             onExit = ::exitedWith,
-            onBossLost = { Log.w(TAG, "Waiting for Boss adoption") },
+            onSupervisorLost = { Log.w(TAG, "Waiting for Supervisor adoption") },
         )
         hostAdapter?.close()
         hostAdapter = next
@@ -467,7 +472,7 @@ class SentryService : EmployeeService<SentryArguments>() {
                 exited = code
                 val currentHost = host
                 scope.launch(start = CoroutineStart.LAZY) {
-                    // Boss keeps the code for runsc state after this process dies.
+                    // Supervisor keeps the code for runsc state after this process dies.
                     if (currentHost != null) {
                         try {
                             currentHost.exited(code)

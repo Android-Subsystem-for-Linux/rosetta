@@ -39,7 +39,7 @@ class UpstreamHostFixtureTest {
     private val outputRoot = File(context.filesDir, "upstream-fixtures")
 
     @Test fun externalFixtures() = runBlocking(Dispatchers.IO) {
-        UpstreamGuest.withBoss(context) { guest ->
+        UpstreamGuest.withSupervisor(context) { guest ->
             val supported =
                 listOf(
                     "host_pty_test",
@@ -69,10 +69,10 @@ class UpstreamHostFixtureTest {
     }
 
     @Test fun rejectedStdioCallsReleaseDescriptors() = runBlocking(Dispatchers.IO) {
-        UpstreamGuest.withBoss(context) { guest ->
+        UpstreamGuest.withSupervisor(context) { guest ->
             // A Sentry that was never initialized rejects stdio calls after receiving the FDs.
             val container = GuestContainer.createUninitialized(
-                guest.boss,
+                guest.supervisor,
                 "stdio-rejected-${UUID.randomUUID()}",
                 Json.encodeToString(baseSpec("connect_external_test")),
             )

@@ -93,7 +93,7 @@
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **P1** | **mDNS / DNS-SD 局域网发现桥** | `base`（`engine` / `sentry` 网络网关 + 宿主 `NsdManager`，无新 Role） | SDK `android.net.nsd.NsdManager`（API 34+ 完整 DNS-SD 与 TXT/子类型）+ `WifiManager.MulticastLock` | `org.freedesktop.Avahi` D-Bus 代理或网关侧 mDNS 反射器 | 弥补 `sandbox` NAT 模式无法跨网段收发 `224.0.0.251:5353` 组播的缺陷：`ssh host.local`、局域网 NAS/打印机发现及向外暴露容器服务 | `CHANGE_WIFI_MULTICAST_STATE`（普通权限）；API 37 新增 `ACCESS_LOCAL_NETWORK` 需适配 |
-| **P2** | **主机级 VPN / L3 TUN 桥** | `base`（`:boss` 进程，**未来 `VpnService` 实现在 `:boss`**）+ `engine` / `sentry` | SDK `android.net.VpnService`（创建系统级 TUN FD） | 可选虚拟 `/dev/net/tun` 透传，或将容器网段路由接入宿主 | 容器内跑 Tailscale / WireGuard / OpenVPN / 代理接管整机流量，或让 Android 全机免 `-p` 映射直访容器 IP | 需用户授予 VPN 权限，且 Android 同时只能激活一个 `VpnService` |
+| **P2** | **主机级 VPN / L3 TUN 桥** | `base`（`:supervisor` 进程，**未来 `VpnService` 实现在 `:supervisor`**）+ `engine` / `sentry` | SDK `android.net.VpnService`（创建系统级 TUN FD） | 可选虚拟 `/dev/net/tun` 透传，或将容器网段路由接入宿主 | 容器内跑 Tailscale / WireGuard / OpenVPN / 代理接管整机流量，或让 Android 全机免 `-p` 映射直访容器 IP | 需用户授予 VPN 权限，且 Android 同时只能激活一个 `VpnService` |
 
 ---
 

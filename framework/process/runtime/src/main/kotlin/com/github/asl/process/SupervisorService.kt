@@ -37,7 +37,7 @@ import kotlinx.coroutines.withTimeout
 
 /** The sole product FGS: it owns the Employee process tree and nothing else. */
 @AndroidEntryPoint
-class BossService : LifecycleService() {
+class SupervisorService : LifecycleService() {
     @Inject lateinit var startupEngine: StartupEngine
 
     @Inject lateinit var factories: EmployeeFactoryRegistry
@@ -46,7 +46,7 @@ class BossService : LifecycleService() {
 
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val fgsController by lazy {
-        BossFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
+        SupervisorFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
     }
     private val tree = CompletableDeferred<EmployeeTree>()
     private val cleanedUp = AtomicBoolean(false)
@@ -54,7 +54,7 @@ class BossService : LifecycleService() {
     private var startJob: Job? = null
     private var shutdownJob: Job? = null
 
-    @Volatile private var openedDatabase: BossDatabase? = null
+    @Volatile private var openedDatabase: SupervisorDatabase? = null
 
     // Startup owns partially created managers and must report failure to every waiter.
     override fun onCreate() {
@@ -63,10 +63,12 @@ class BossService : LifecycleService() {
         startJob = scope.launch {
             try {
                 priorShutdown?.join()
-                val opened = startupEngine.awaitTask<BossDatabase>(BossStartupTasks.TASK_DATABASE)
+                val opened = startupEngine.awaitTask<SupervisorDatabase>(
+                    SupervisorStartupTasks.TASK_DATABASE,
+                )
                 openedDatabase = opened
                 employees = EmployeeManager(
-                    this@BossService,
+                    this@SupervisorService,
                     opened.employeeStore(factories),
                     scope,
                     slotHandoff,
@@ -80,14 +82,14 @@ class BossService : LifecycleService() {
                 )
                 created.recover()
                 tree.complete(created)
-                Log.i(TAG, "Kotlin boss 就绪")
+                Log.i(TAG, "Kotlin supervisor 就绪")
                 created.startPersistent()
             } catch (cancel: CancellationException) {
                 tree.completeExceptionally(cancel)
                 throw cancel
             } catch (error: Throwable) {
                 tree.completeExceptionally(error)
-                Log.e(TAG, "boss 启动失败", error)
+                Log.e(TAG, "supervisor 启动失败", error)
                 try {
                     triggerShutdown(awaitStartup = false)
                 } finally {
@@ -102,7 +104,7 @@ class BossService : LifecycleService() {
         val declared = runCatching {
             packageManager.getServiceInfo(ComponentName(this, javaClass), 0).foregroundServiceType
         }.onFailure { error ->
-            Log.w(TAG, "Failed to introspect BossService foregroundServiceType", error)
+            Log.w(TAG, "Failed to introspect SupervisorService foregroundServiceType", error)
         }.getOrDefault(0)
         val baseMask = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -190,8 +192,8 @@ class BossService : LifecycleService() {
     }
 
     private val rootBinder: IBinder by lazy {
-        BossBinder.asBinder(
-            object : Boss {
+        SupervisorBinder.asBinder(
+            object : Supervisor {
                 override suspend fun spawn(request: EmployeeRequest): SpawnedEmployee =
                     tree.await().spawn(request, null)
 
@@ -244,7 +246,7 @@ class BossService : LifecycleService() {
         if (awaitStartup) {
             runCatching {
                 withTimeout(SHUTDOWN_TIMEOUT) { startJob?.cancelAndJoin() }
-            }.onFailure { error -> Log.e(TAG, "Waiting for boss startup failed", error) }
+            }.onFailure { error -> Log.e(TAG, "Waiting for supervisor startup failed", error) }
         }
         if (!cleanedUp.compareAndSet(false, true)) return
         runCatching {
@@ -267,21 +269,21 @@ class BossService : LifecycleService() {
                 } else {
                     if (::employees.isInitialized) employees.close()
                     val db = openedDatabase
-                        ?: startupEngine.getCompletedOrNull<BossDatabase>(
-                            BossStartupTasks.TASK_DATABASE,
+                        ?: startupEngine.getCompletedOrNull<SupervisorDatabase>(
+                            SupervisorStartupTasks.TASK_DATABASE,
                         )
                     db?.close()
                 }
             }
-        }.onFailure { error -> Log.e(TAG, "Boss shutdown failed", error) }
-        startupEngine.invalidate(BossStartupTasks.TASK_DATABASE)
+        }.onFailure { error -> Log.e(TAG, "Supervisor shutdown failed", error) }
+        startupEngine.invalidate(SupervisorStartupTasks.TASK_DATABASE)
     }
 
     companion object {
         private val shutdownLock = Any()
         private var pendingShutdown: Job? = null
         private val SHUTDOWN_TIMEOUT = 30.seconds
-        private const val TAG = "BossService"
+        private const val TAG = "SupervisorService"
         private const val ID = 0x7201
         private const val CHANNEL = "asl.session"
         private const val FGS_TYPE_SPECIAL_USE_BIT = 1 shl 30

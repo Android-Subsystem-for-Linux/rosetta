@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Employee 512 虚拟槽位服务由 Bazel process_slot_manifest 生成（exported=false）并经
-     SplitComponentFactory + EmployeeServiceOverride 实例化；boss 是唯一 FGS，
+     SplitComponentFactory + EmployeeServiceOverride 实例化；supervisor 是唯一 FGS，
      shell 的启动请求需要 exported=true，不接收 CLI 参数。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -14,8 +14,8 @@
             android:value="运行用户启动的 Linux 容器工作进程,承载 gVisor 内核、文件服务和 arm64 客体执行,直到容器结束" />
 
         <service
-            android:name=".BossService"
-            android:process=":boss"
+            android:name=".SupervisorService"
+            android:process=":supervisor"
             android:exported="true"
             android:permission="android.permission.DUMP"
             android:foregroundServiceType="specialUse" />

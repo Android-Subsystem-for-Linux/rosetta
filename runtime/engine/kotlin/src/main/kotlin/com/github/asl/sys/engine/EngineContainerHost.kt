@@ -473,7 +473,8 @@ internal class EngineContainerHost(
         }
     }
 
-    private fun requireHost(): EmployeeHost = checkNotNull(host.get()) { "Engine has no Boss host" }
+    private fun requireHost(): EmployeeHost =
+        checkNotNull(host.get()) { "Engine has no Supervisor host" }
 
     private fun notifyExited(containerID: String, code: Int) =
         notifyExited(listOf(containerID), code)

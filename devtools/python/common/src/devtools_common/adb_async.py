@@ -1,4 +1,4 @@
-"""Async ADB device resolution, forward tunnels, and Boss/MainActivity launch."""
+"""Async ADB device resolution, forward tunnels, and Supervisor/MainActivity launch."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from collections.abc import Sequence
 
 from .adb_core import (
     ADB_TIMEOUT_MS,
-    BOSS_COMPONENT,
     MAIN_ACTIVITY_COMPONENT,
+    SUPERVISOR_COMPONENT,
     AdbError,
     build_adb_args,
     parse_port_line,
@@ -45,10 +45,10 @@ class AsyncAdbDevice:
             raise AdbError(err)
         return result.stdout
 
-    async def start_boss(self, cancel: CancelToken | None = None) -> None:
+    async def start_supervisor(self, cancel: CancelToken | None = None) -> None:
         await self.resolve(cancel)
         await self.run(
-            ["shell", "-T", "am", "start-foreground-service", "-n", BOSS_COMPONENT],
+            ["shell", "-T", "am", "start-foreground-service", "-n", SUPERVISOR_COMPONENT],
             cancel,
         )
 

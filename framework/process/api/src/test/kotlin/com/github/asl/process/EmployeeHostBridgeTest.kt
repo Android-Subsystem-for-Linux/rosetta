@@ -75,7 +75,7 @@ class EmployeeHostBridgeTest {
     }
 
     @Test
-    fun earlyAcquireAwaitsInitialHostAndReplaysAcrossBossRestart() = runTest {
+    fun earlyAcquireAwaitsInitialHostAndReplaysAcrossSupervisorRestart() = runTest {
         val bridge = EmployeeHostBridge(tokenFactory = { StubBinder() })
         val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         val cam = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -99,7 +99,7 @@ class EmployeeHostBridgeTest {
         val camLease = bridge.acquireForegroundService(cam) { camRevoked = true }
         assertNotNull(camLease)
 
-        // Boss restarts: new host accepts mic but rejects camera.
+        // Supervisor restarts: new host accepts mic but rejects camera.
         val host2 = RecordingHost(grantMask = mic)
         bridge.onHostAttached(host2)
         assertEquals(listOf(mic), host2.acquired.map { it.second })

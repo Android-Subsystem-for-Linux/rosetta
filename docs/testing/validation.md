@@ -40,11 +40,11 @@ flowchart TB
 | 领域 | 必须覆盖 |
 |---|---|
 | Employee / KSP | 512 组件池与 ID/Launch/Manager/Service 完整链路；全角色普通应用 UID、merged manifest 无 `isolated` 字段；多角色争抢槽位原子互斥。 |
-| 角色框架 | 一进程一固定角色；重复绑定返回原引用；不同 launch 拒绝；Boss 不加载 Go/Rust；新增 Role + Factory 即可发现、启动、停止、恢复。 |
-| 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Boss 更替认养；失去 Sentry 时级联回收；停止期间保持重要绑定，无 AMS 替代进程。 |
+| 角色框架 | 一进程一固定角色；重复绑定返回原引用；不同 launch 拒绝；Supervisor 不加载 Go/Rust；新增 `EmployeeService` + Factory 即可发现、启动、停止、恢复。 |
+| 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Supervisor 更替认养；失去 Sentry 时级联回收；停止期间保持重要绑定，无 AMS 替代进程。 |
 | 空闲 stub | 仅在本 Sentry 复用，按自适应目标 `ceil(peak / 2)`（1–8，45 s / 90 s 回收）保留并复用原 Employee ID/Binder；超上限归还即退役；借还零 Room/Binder 写操作。 |
 | 协程 / Room | `lifecycleScope` 为根、`EmployeeManager` 共用父 Job；锁内无 Binder/I/O/等待；阻塞 RPC 走 `@BinderService` `suspend fun`，不占 Binder 线程。 |
-| 宿主 DevTools / Provider | API 29 / 36 shell 冷启动（`StartBoss` 拉起 FGS）、`:boss` 共享绑定与死绑重绑、业务 `Start` 前后断线、token 与专用 reverse 回收、并发 CLI、二进制 stdio 与断连取消。 |
+| 宿主 DevTools / Provider | API 29 / 36 shell 冷启动（`StartSupervisor` 拉起 FGS）、`:supervisor` 共享绑定与死绑重绑、业务 `Start` 前后断线、token 与专用 reverse 回收、并发 CLI、二进制 stdio 与断连取消。 |
 | 原生参数与异步边界 | 同源 Protobuf 引导；`framework/binder`（`TX_CANCEL`）/`gobind`（JNA + `context.Context` ↔ `suspend` + `SystemCleaner`）/Tokio UniFFI 取消穿透与 FD 零泄漏；部分交接失败全回收。 |
 
 ### 执行与用户态内核

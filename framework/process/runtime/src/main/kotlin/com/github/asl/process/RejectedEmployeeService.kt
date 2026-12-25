@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Fallback [Service] returned by [EmployeeServiceOverride] when a virtual slot cannot be born
  * (missing/corrupt handoff, uninstalled Split APK, or duplicate birth in a dying process).
  *
- * Returns `null` from [onBind] first so `ActivityThread` delivers `onNullBinding` to `:boss`
+ * Returns `null` from [onBind] first so `ActivityThread` delivers `onNullBinding` to `:supervisor`
  * immediately, then terminates the process on the next main-looper frame so AMS clears the
  * process record without lingering in cached state.
  */

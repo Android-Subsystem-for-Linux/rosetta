@@ -7,9 +7,9 @@ import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.NamedEmployee
 import com.github.asl.parcel.process.SpawnedEmployee
 
-/** Top-level Employee process tree entry point served by `BossService`. */
+/** Top-level Employee process tree entry point served by `SupervisorService`. */
 @BinderService
-interface Boss {
+interface Supervisor {
     suspend fun spawn(request: EmployeeRequest): SpawnedEmployee
 
     /** Returns the named Employee if present; [NamedEmployee.endpoint] is null when it is DEAD. */

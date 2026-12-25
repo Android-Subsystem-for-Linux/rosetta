@@ -68,6 +68,6 @@ class EmployeeSlotHandoffTest {
         val prefix = EmployeeSlots.componentName(0).removeSuffix("0")
         assertNull(EmployeeSlots.parseSlotIndex("${prefix}01"))
         assertNull(EmployeeSlots.parseSlotIndex("$prefix${EmployeeSlots.COUNT}"))
-        assertNull(EmployeeSlots.parseSlotIndex("com.github.asl.process.BossService"))
+        assertNull(EmployeeSlots.parseSlotIndex("com.github.asl.process.SupervisorService"))
     }
 }

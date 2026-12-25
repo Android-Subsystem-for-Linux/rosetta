@@ -8,7 +8,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.foundation.os.QueuedWork
-import com.github.asl.process.Boss
+import com.github.asl.process.Supervisor
 import com.google.protobuf.ByteString
 import com.google.protobuf.Empty
 import io.grpc.CallOptions
@@ -58,7 +58,7 @@ import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
 internal class DevToolsSession(
-    private val connector: BossConnector,
+    private val connector: SupervisorConnector,
     private val port: Int,
     private val token: String,
 ) {
@@ -68,12 +68,12 @@ internal class DevToolsSession(
     private val inputStopped = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private lateinit var owner: Job
-    private lateinit var endpoint: CompletableDeferred<Boss>
+    private lateinit var endpoint: CompletableDeferred<Supervisor>
     private lateinit var startReceived: CompletableDeferred<Unit>
     private val controlMutex = Mutex()
 
     @Volatile
-    private var pendingStart: CompletableDeferred<BossStartResult>? = null
+    private var pendingStart: CompletableDeferred<SupervisorStartResult>? = null
 
     @Volatile
     var commandStarted = false
@@ -101,17 +101,17 @@ internal class DevToolsSession(
             var command: Job? = null
             stub.attach(output.consumeAsFlow(), headers).collect { frame ->
                 when (frame.kindCase) {
-                    DownFrame.KindCase.BOSS_START_RESULT -> {
+                    DownFrame.KindCase.SUPERVISOR_START_RESULT -> {
                         check(!commandStarted) { "runsc 业务阶段收到启动结果" }
                         val pending = controlMutex.withLock { pendingStart }
-                        check(pending != null && pending.complete(frame.bossStartResult)) {
+                        check(pending != null && pending.complete(frame.supervisorStartResult)) {
                             "runsc 收到无对应请求或重复的启动结果"
                         }
                     }
 
                     DownFrame.KindCase.START -> {
-                        check(endpoint.isCompleted) { "runsc Start 早于 BossConnected" }
-                        val boss = endpoint.await()
+                        check(endpoint.isCompleted) { "runsc Start 早于 SupervisorConnected" }
+                        val supervisor = endpoint.await()
                         controlMutex.withLock {
                             check(!commandStarted && !exitQueued.get()) { "runsc Start 阶段非法" }
                             commandStarted = true
@@ -120,7 +120,7 @@ internal class DevToolsSession(
                         monitorTransport(channel)
                         command = this@coroutineScope.launch {
                             val code = DevToolsCommand(
-                                boss,
+                                supervisor,
                                 this@DevToolsSession,
                             ).execute(frame.start)
                             finish(code)
@@ -146,11 +146,11 @@ internal class DevToolsSession(
     private suspend fun connect(timeout: Duration) {
         try {
             withTimeout(timeout) {
-                val boss = connector.connect { requestBossStart() }
-                endpoint.complete(boss)
+                val supervisor = connector.connect { requestSupervisorStart() }
+                endpoint.complete(supervisor)
                 output.send(
                     UpFrame.newBuilder()
-                        .setBossConnected(Empty.getDefaultInstance())
+                        .setSupervisorConnected(Empty.getDefaultInstance())
                         .build(),
                 )
                 startReceived.await()
@@ -165,8 +165,8 @@ internal class DevToolsSession(
         }
     }
 
-    private suspend fun requestBossStart() {
-        val result = CompletableDeferred<BossStartResult>(owner)
+    private suspend fun requestSupervisorStart() {
+        val result = CompletableDeferred<SupervisorStartResult>(owner)
         controlMutex.withLock {
             check(pendingStart == null) { "runsc 已有未完成启动请求" }
             pendingStart = result
@@ -174,13 +174,13 @@ internal class DevToolsSession(
         try {
             output.send(
                 UpFrame.newBuilder()
-                    .setStartBoss(Empty.getDefaultInstance())
+                    .setStartSupervisor(Empty.getDefaultInstance())
                     .build(),
             )
             val reply = result.await()
             when (reply.resultCase) {
-                BossStartResult.ResultCase.OK -> Unit
-                BossStartResult.ResultCase.ERROR -> error(reply.error)
+                SupervisorStartResult.ResultCase.OK -> Unit
+                SupervisorStartResult.ResultCase.ERROR -> error(reply.error)
                 else -> error("runsc 启动结果缺少状态")
             }
         } finally {

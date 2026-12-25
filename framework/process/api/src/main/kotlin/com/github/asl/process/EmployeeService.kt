@@ -69,7 +69,7 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
     @Volatile
     private var selfHold: AutoCloseable? = null
 
-    /** Whether this Employee retains its own Service binding so it can outlive a Boss restart. */
+    /** Whether this Employee retains its own Service binding so it can outlive a Supervisor restart. */
     protected open val retainSelf: Boolean get() = false
 
     /**
@@ -79,7 +79,7 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
     protected open val isIdle: Boolean get() = false
 
     /**
-     * Exposes the business endpoint [IBinder] returned to callers of `Boss.spawn` /
+     * Exposes the business endpoint [IBinder] returned to callers of `Supervisor.spawn` /
      * `EmployeeHost.ensureSingleton`. Pure Unix-socket services inherit the default token [Binder].
      */
     protected open fun createEndpointBinder(): IBinder = Binder()
@@ -87,10 +87,10 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
     /** Invoked once during [EmployeeControl.connect] after [createEndpointBinder] and [retainSelf]. */
     protected open suspend fun onStartEmployee() {}
 
-    /** Boss's object for this Employee, delivered after creation and after each Boss restart. */
+    /** Supervisor's object for this Employee, delivered after creation and after each Supervisor restart. */
     protected open suspend fun onHostAttached(host: EmployeeHost) {}
 
-    /** The child Employees this Employee binds itself, for adoption by a restarted Boss. */
+    /** The child Employees this Employee binds itself, for adoption by a restarted Supervisor. */
     protected open suspend fun collectChildren(): List<EmployeeRef> = emptyList()
 
     /** Releases children or cached memory when Employee slots run low. */
@@ -101,9 +101,9 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
 
     /**
      * Leases Android [android.content.pm.ServiceInfo] `FOREGROUND_SERVICE_TYPE_*` flags from
-     * `BossService`. Safe to call early during [onStartEmployee] (awaits initial host attachment).
-     * Active leases are replayed automatically if Boss restarts; [onRevoked] runs if replay is
-     * denied by the system.
+     * `SupervisorService`. Safe to call early during [onStartEmployee] (awaits initial host
+     * attachment). Active leases are replayed automatically if Supervisor restarts; [onRevoked]
+     * runs if replay is denied by the system.
      */
     protected suspend fun acquireForegroundService(
         typeMask: Int,

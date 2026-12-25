@@ -158,7 +158,7 @@ flowchart TB
 | 核心运行时 | `runtime/{sentry,executor,engine}/{go,kotlin,rust}/` | 容器内核（含内置 USB 原始设备直通）`libasl.sentry.so`、Rust DBT 执行端 `libasl.executor.so`、可选容器引擎 `libasl.engine.so` 及对应 Kotlin Role。 |
 | 扩展运行时 | `runtime/{graphics,audio,codec,camera,bluetooth,inference,tpm}/` | 图形服务端与前台显示客户端、音频、硬编解码、摄像头、虚拟蓝牙、宿主加速推理（ORT + QNN/NeuroPilot SPI）与虚拟 TPM 2.0 角色及原生库。 |
 | 客体载荷 | `guest/{audio,codec,glibc,graphics,inference,init,xta64}/` | 组装 `core.erofs` 与 4 张 16 KiB `features/*.erofs`；`guest/xta64` 同步经 `windows_arm64_pe` / `windows_arm64ec_pe` 工具链构建 [Wine PE 仿真 DLL](../subsystems/execution/wine-compat.md)（`opt/xta64/wine/asl.xtajit{64,}.dll`）。 |
-| 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主传输底座、`cosmo-python` Fat APE CLI（`assets/host/devtools`）与 `:boss` `DevToolsProvider`（归属 `split_devtools`）。 |
+| 开发者工具 | `devtools/{kotlin,python/{common,cli}}/` | 宿主传输底座、`cosmo-python` Fat APE CLI（`assets/host/devtools`）与 `:supervisor` `DevToolsProvider`（归属 `split_devtools`）。 |
 | 构建与测试 | `bazel/`、`tools/`、`tests/` | Starlark 规则/工具链/审计门禁、离线代码生成与打包/IDE 桥接，以及独立设备总控（`tests/device`）与各集成/基准测试套件。 |
 
 ## 发布构建与 16 KB 对齐

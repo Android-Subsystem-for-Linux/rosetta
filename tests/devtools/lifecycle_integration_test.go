@@ -19,7 +19,7 @@ func TestAndroidLifecycle(t *testing.T) {
 	f := newAndroidFixture(t)
 	t.Run("create_start_wait_delete", f.splitLifecycle)
 	t.Run("detach_survives_cli_exit", f.detachedLifecycle)
-	t.Run("detach_survives_boss_death", f.detachedBossDeath)
+	t.Run("detach_survives_supervisor_death", f.detachedSupervisorDeath)
 	t.Run("short_init_retains_exit", f.detachedExit)
 	t.Run("launch_failure_ownership", f.lifecycleFailure)
 	if reverse := f.adb(t, "reverse", "--list"); strings.TrimSpace(reverse) != "" {
@@ -99,17 +99,17 @@ func (f *androidFixture) detachedLifecycle(t *testing.T) {
 	f.waitAbsent(t, id)
 }
 
-// Detached output is drained inside the Sentry, so a Boss replacement
+// Detached output is drained inside the Sentry, so a Supervisor replacement
 // leaves the guest's writes working; the loop exits 9 on the first failure.
 // The loop uses only shell builtins: executors still being born when the
-// Boss dies are outside this test.
-func (f *androidFixture) detachedBossDeath(t *testing.T) {
+// Supervisor dies are outside this test.
+func (f *androidFixture) detachedSupervisorDeath(t *testing.T) {
 	script := "i=0; while echo $i; do i=$((i+1)); echo $i > /tmp/count; done; exit 9"
 	b := f.newBundle(t, []string{"sh", "-c", script})
 	id := b.id
 	f.cleanupContainer(t, id)
 	startCLI(t, b.runDetached(t)).success(t)
-	f.crashBoss(t)
+	f.crashSupervisor(t)
 	count := func() int {
 		// The redirection truncates before writing; retry an empty read briefly.
 		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
@@ -129,11 +129,11 @@ func (f *androidFixture) detachedBossDeath(t *testing.T) {
 	first := count()
 	for deadline := time.Now().Add(30 * time.Second); count() < first+20; time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("guest output stalled after Boss death: %s", f.controlOutput(t, "state", id))
+			t.Fatalf("guest output stalled after Supervisor death: %s", f.controlOutput(t, "state", id))
 		}
 	}
 	if state := f.checkState(t, id, specs.StateRunning, 0); state.Bundle != b.dir {
-		t.Fatalf("Boss recovery lost the bundle: %+v", state)
+		t.Fatalf("Supervisor recovery lost the bundle: %+v", state)
 	}
 	f.controlOutput(t, "kill", id, "KILL")
 	f.startWait(t, id, false).result(t, id, 137)

@@ -16,11 +16,11 @@ import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.BinderServiceDescriptor
 import com.github.asl.binder.discovery.BinderDiscovery
 import com.github.asl.devtools.AttachResult
-import com.github.asl.devtools.BossConnector
 import com.github.asl.devtools.DevToolsProvider
 import com.github.asl.devtools.DisplayExtension
 import com.github.asl.devtools.DisplayExtensionBinder
-import com.github.asl.process.BossService
+import com.github.asl.devtools.SupervisorConnector
+import com.github.asl.process.SupervisorService
 import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,7 +46,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Drives [DevToolsProvider] inputs/downloads and [BossConnector] SDK callbacks directly. */
+/** Drives [DevToolsProvider] inputs/downloads and [SupervisorConnector] SDK callbacks directly. */
 class DevToolsBindingTest {
     @Test
     fun sharedBindingReconnectionAndRejectedAttempts() = runBlocking(Dispatchers.IO) {
@@ -55,11 +55,11 @@ class DevToolsBindingTest {
         val provider = withContext(Dispatchers.Main) {
             DevToolsProvider().also { it.attachInfo(app, ProviderInfo()) }
         }
-        val connectors = mutableListOf<Pair<CoroutineScope, BossConnector>>()
+        val connectors = mutableListOf<Pair<CoroutineScope, SupervisorConnector>>()
 
-        fun connector(context: BindingContext): BossConnector {
+        fun connector(context: BindingContext): SupervisorConnector {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            return BossConnector(
+            return SupervisorConnector(
                 scope = scope,
                 context = context,
                 probeTimeout = 80.milliseconds,
@@ -245,7 +245,7 @@ class DevToolsBindingTest {
     }
 
     private suspend fun verifyWarmAndColdSharedBinding(
-        newConnector: (BindingContext) -> BossConnector,
+        newConnector: (BindingContext) -> SupervisorConnector,
         app: Context,
     ) = coroutineScope {
         // Warm path: onServiceConnected arrives within probeTimeout -> skips requestStart.
@@ -257,7 +257,7 @@ class DevToolsBindingTest {
         }
         await { warmCtx.connections.size == 1 }
         withContext(Dispatchers.Main) { warmCtx.connect(0) }
-        assertSame(warmCtx.boss, BinderRpc.binderOf(warmCall.await()))
+        assertSame(warmCtx.supervisor, BinderRpc.binderOf(warmCall.await()))
         assertEquals(0, warmStarts.get())
 
         // Cold path: two concurrent callers share one ServiceConnection and trigger start.
@@ -269,8 +269,8 @@ class DevToolsBindingTest {
         await { starts.get() >= 1 }
         assertEquals(1, shared.connections.size)
         withContext(Dispatchers.Main) { shared.connect(0) }
-        assertSame(shared.boss, BinderRpc.binderOf(first.await()))
-        assertSame(shared.boss, BinderRpc.binderOf(second.await()))
+        assertSame(shared.supervisor, BinderRpc.binderOf(first.await()))
+        assertSame(shared.supervisor, BinderRpc.binderOf(second.await()))
         assertEquals(1, shared.connections.size)
 
         // onServiceDisconnected keeps the same ServiceConnection when redelivery arrives.
@@ -283,7 +283,7 @@ class DevToolsBindingTest {
             assertEquals(1, shared.connections.size)
             shared.connect(0)
         }
-        assertSame(shared.boss, BinderRpc.binderOf(reconnect.await()))
+        assertSame(shared.supervisor, BinderRpc.binderOf(reconnect.await()))
 
         // onBindingDied unbinds the dead registration and opens a replacement; stale callbacks on
         // the retired connection must be ignored.
@@ -295,7 +295,7 @@ class DevToolsBindingTest {
             shared.connections[0].onServiceConnected(shared.component, Binder())
             shared.connect(1)
         }
-        assertSame(shared.boss, BinderRpc.binderOf(dead.await()))
+        assertSame(shared.supervisor, BinderRpc.binderOf(dead.await()))
 
         // If onServiceDisconnected is never followed by redelivery, rebindTimeout unbinds the
         // stale connection and opens a fresh one.
@@ -308,11 +308,11 @@ class DevToolsBindingTest {
             assertEquals(2, shared.unbinds.get())
             shared.connect(2)
         }
-        assertSame(shared.boss, BinderRpc.binderOf(staleReconnect.await()))
+        assertSame(shared.supervisor, BinderRpc.binderOf(staleReconnect.await()))
     }
 
     private suspend fun verifyRejectedAndTerminalBindings(
-        newConnector: (BindingContext) -> BossConnector,
+        newConnector: (BindingContext) -> SupervisorConnector,
         app: Context,
     ) = coroutineScope {
         val rejected = BindingContext(app, rejectFirst = true)
@@ -324,7 +324,7 @@ class DevToolsBindingTest {
         assertEquals(1, rejected.unbinds.get())
         assertEquals(0, rejectedStarts.get())
         withContext(Dispatchers.Main) { rejected.connect(1) }
-        assertSame(rejected.boss, BinderRpc.binderOf(retry.await()))
+        assertSame(rejected.supervisor, BinderRpc.binderOf(retry.await()))
 
         val denied = BindingContext(app, deny = true)
         val deniedError = runCatching { newConnector(denied).connect {} }.exceptionOrNull()
@@ -359,10 +359,10 @@ class DevToolsBindingTest {
         private val rejectFirst: Boolean = false,
         private val deny: Boolean = false,
     ) : ContextWrapper(base) {
-        val component = ComponentName(base, BossService::class.java)
+        val component = ComponentName(base, SupervisorService::class.java)
         val connections = mutableListOf<ServiceConnection>()
         val unbinds = AtomicInteger()
-        val boss = Binder()
+        val supervisor = Binder()
 
         override fun getApplicationContext(): Context = this
 
@@ -385,6 +385,6 @@ class DevToolsBindingTest {
             unbinds.incrementAndGet()
         }
 
-        fun connect(index: Int) = connections[index].onServiceConnected(component, boss)
+        fun connect(index: Int) = connections[index].onServiceConnected(component, supervisor)
     }
 }

@@ -1,6 +1,6 @@
 //go:build android && arm64
 
-// Package host 把 gVisor 地址空间请求经 EmployeeHost 交给 Boss 创建 executor。
+// Package host 把 gVisor 地址空间请求经 EmployeeHost 交给 Supervisor 创建 executor。
 // 容量延迟学习:首个 attach 的实际容量成为本 sentry 的逻辑上限,
 // 后续实例的容量不得低于它(拒绝并拆除)。
 package host
@@ -93,7 +93,7 @@ func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 
 func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.ContainerExited(code) }
 
-// EnsureSingleton asks Boss to start or heal a shared singleton Role by key.
+// EnsureSingleton asks Supervisor to start or heal a shared singleton Role by key.
 func (h *Host) EnsureSingleton(ctx context.Context, roleKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -176,7 +176,7 @@ func (a *Attachment) Close() error {
 
 // abort terminates an executor whose kill pipe may not yet be armed (e.g., when
 // openTransport or transport.Attach fails before KillReceiver::bind), requesting
-// boss stop and waiting for original EmployeeControl Binder death.
+// supervisor stop and waiting for original EmployeeControl Binder death.
 func (a *Attachment) abort() error {
 	return a.closeWith(true)
 }

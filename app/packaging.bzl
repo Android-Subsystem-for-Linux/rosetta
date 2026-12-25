@@ -243,7 +243,7 @@ FEATURE_SPLITS = [
         "name": "devtools",
         "title_resource": "@string/feature_devtools_title",
         "feature_deps": ["//app/devtools:devtools"],
-        "manifest_components": '<provider android:name="com.github.asl.devtools.DevToolsProvider" android:authorities="${applicationId}.devtools" android:process=":boss" android:exported="true" android:permission="android.permission.DUMP" />',
+        "manifest_components": '<provider android:name="com.github.asl.devtools.DevToolsProvider" android:authorities="${applicationId}.devtools" android:process=":supervisor" android:exported="true" android:permission="android.permission.DUMP" />',
         "resource_files": ["//devtools/kotlin:res_files"],
         "resource_package": "com.github.asl.devtools",
         "resource_package_id": "0x80",

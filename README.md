@@ -162,9 +162,9 @@ Passes 255/259 upstream gVisor ARM64 syscall targets (14,231 tests) and 34/34 of
 
 - **Why DBT & AMS Services (no Phantom Process Killer, `minSdk 29` / `targetSdk 37`)** — Android 10+ blocks `execve()` on writable app data directories (SELinux W^X) and Android 12+ terminates unmanaged `fork()` sub-processes past 32 (`Phantom Process Killer`). Rosetta eliminates both constraints at the root: every worker runs inside a pool of 512 AMS-managed Android `Service` processes (`:employee0..511`), and `shim` JIT-translates guest `arm64`, Linux `x86`/`x86_64` (Box64/Box32), and Wine ARM64EC/WoW64 binaries directly in memory to A64 over a shared-memory `platform/asl` doorbell — with zero host `execve()`, zero Developer Options, and zero ADB required.
 - **User-space Linux kernel (`Sentry`)** — Each container runs its own gVisor `Sentry` process with in-process `decorfs` v2 POSIX storage, in-process zero-relay `usbdevfs` passthrough, and read-only uncompressed 16 KiB EROFS guest payloads under `/mnt/asl/`.
-- **Modular process tree & dynamic splits** — A single `:boss` supervisor (`BossService`) manages **10 SPI-pluggable Employee roles** across **11 Android App Bundle modules** (`base` + 10 optional splits), with parent-death cascade reaping, dynamic Foreground Service leases, and brokerless P2P D-Bus (`zbus` ↔ `godbus`, `SCM_RIGHTS` FD passing).
+- **Modular process tree & dynamic splits** — A single `:supervisor` process (`SupervisorService`) manages **10 SPI-pluggable Employee roles** across **11 Android App Bundle modules** (`base` + 10 optional splits), with parent-death cascade reaping, dynamic Foreground Service leases, and brokerless P2P D-Bus (`zbus` ↔ `godbus`, `SCM_RIGHTS` FD passing).
 
-[![Rosetta architecture: BossService orchestrating core execution (engine, sentry, executor) over platform/asl shared memory and on-demand hardware virtualization splits](docs/assets/architecture.svg)](docs/assets/architecture.svg)
+[![Rosetta architecture: SupervisorService orchestrating core execution (engine, sentry, executor) over platform/asl shared memory and on-demand hardware virtualization splits](docs/assets/architecture.svg)](docs/assets/architecture.svg)
 
 <details>
 <summary>10 SPI roles, 11-module dynamic split layout, and cross-language IPC</summary>

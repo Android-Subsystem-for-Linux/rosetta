@@ -59,7 +59,7 @@ API 36 模拟器与参考轮的 259 份枚举清单逐项相同，共 14,554 个
 
 Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。输入、环境和判定脚本取自[产品固定的上游提交](../subsystems/execution/x64-compat.md#构建资源版本与装载适配)。
 
-实际路径为 Mac runsc → Provider → Boss → Employee，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
+实际路径为 Mac runsc → Provider → Supervisor → Employee，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
 
 ## x64 gVisor 诊断
 
