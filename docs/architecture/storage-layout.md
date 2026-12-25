@@ -23,7 +23,7 @@
 │   ├── usb/usb.sock                 # UsbRole：按需共享单例 P2P D-Bus（dev.asl.Usb1）端点
 │   ├── codec/video                  # CodecRole：按需共享单例 P2P D-Bus（dev.asl.Codec1）端点
 │   ├── camera/camera                # CameraRole：按需共享单例 P2P D-Bus（dev.asl.Camera1）端点
-│   ├── display/<hex16>/             # DisplayRole：按容器派生的 gpu / kms / input 与 s/{agent,host.env}
+│   ├── graphics/<hex16>/            # GraphicsRole：按容器派生的 gpu / kms / input 与 s/{agent,host.env}
 │   ├── inference/                   # InferenceRole：按容器隔离的 <hex16>/{dbus.sock,s/grpc.sock} 与 models/<hex16>/
 │   └── tpm/<hex16>/tpm              # TpmRole：按容器派生的 P2P D-Bus（dev.asl.Tpm1）端点
 ├── tpm/                             # TpmRole（不入备份）：AndroidKeyStore AES-256-GCM 加密的 libtpms 持久状态
@@ -52,7 +52,7 @@
 | `run/usb/` | 全局 USB 直通 P2P D-Bus 端点 `usb.sock` | `UsbRole` | 按需 60 s 空闲退出单例，多容器复用同一 UDS 并经 `SCM_RIGHTS` 传递内核 `usbdevfs` FD，见[USB 直通](../subsystems/devices/usb.md) |
 | `run/codec/` | 全局视频编解码 P2P D-Bus 端点 `video` | `CodecRole` | 按需 60 s 空闲退出单例，`/dev/video32` 与 `/dev/video33` 共用，见[硬件编解码](../subsystems/media/codec.md) |
 | `run/camera/` | 全局摄像头 P2P D-Bus 端点 `camera` | `CameraRole` | 按需 60 s 空闲退出单例，`/dev/video0..N` 共用，见[摄像头](../subsystems/media/camera.md) |
-| `run/display/<hex16>/` | 单容器 `gpu`/`kms`/`input` 套接字与只读 `s/{agent,host.env}` | `EngineRole` 建目录、`DisplayRole` 监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出，容器停止时移除 |
+| `run/graphics/<hex16>/` | 单容器 `gpu`/`kms`/`input` 套接字与只读 `s/{agent,host.env}` | `EngineRole` 建目录、`GraphicsRole` 监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出，容器停止时移除 |
 | `run/inference/{<hex16>,models/<hex16>}/` | 单容器 `dbus.sock`、只读 `s/grpc.sock` 与可写模型仓 `models/<hex16>/` | `EngineRole` 建目录、`InferenceRole` 监听 | `docker stop` 移除 `<hex16>/` 保留 `models/<hex16>/`；`docker rm` 清理两者，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `run/tpm/<hex16>/` | 单容器 `tpm` P2P D-Bus 套接字 | `EngineRole` 建目录、`TpmRole` 监听 | `SHA-256(containerId)` 前 16 位，容器停止时移除（不触碰持久状态） |
 | `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` 状态密文 | `TpmRole`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名槽 `c/` 随 `docker rm` 销毁，具名槽 `n/` 持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
@@ -93,7 +93,7 @@ FD、Binder、地址窗口和原生指针均不进入快照；Parcelable 仅用�
 
 | 事件 | 处理 |
 |---|---|
-| 停止容器（`docker stop`） | 停止 Sentry、executor、`display:<id>` 与 `tpm:<id>`，清理管理记录及 `run/{display,tpm,inference}/<hex16>/`；保留 `run/inference/models/<hex16>/` 与 vTPM 持久状态 |
+| 停止容器（`docker stop`） | 停止 Sentry、executor、`graphics:<id>` 与 `tpm:<id>`，清理管理记录及 `run/{graphics,tpm,inference}/<hex16>/`；保留 `run/inference/models/<hex16>/` 与 vTPM 持久状态 |
 | 删除容器（`docker rm`） | 经 Engine `destroy` 额外移除匿名 `tpm/c/<hex32>/`（含 KeyStore 别名）与 `run/inference/models/<hex16>/`；保留具名 `tpm/n/<hex32>/`、`decorfs/` 与 `code_cache/shim/` |
 | 删除文件名字 | 属性仍跟随真实 inode，已有 FD、映射或硬链接继续可用；新 inode 复用同 ID 时 decorfs 自动重置旧槽，见 [inode 生命周期与 Scrub 回收](../subsystems/decorfs/overview.md#inode-生命周期与-scrub-回收) |
 | executor 退出 | 已追加的完整翻译包保留供其他实例复用，写到一半的包只占空间、不被索引 |

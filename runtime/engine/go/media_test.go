@@ -28,24 +28,24 @@ func TestSentrySpecCodecAnnotation(t *testing.T) {
 		t.Fatalf("%s = %q, want %q", codecSocketAnnotation, got, wantSock)
 	}
 
-	// dev.asl.display=true prepares codec socket without overwriting dev.asl.codec="true".
-	dispSpec := mustSentrySpec(t, specs.Spec{
+	// dev.asl.graphics=true prepares codec socket without overwriting dev.asl.codec="true".
+	gfxSpec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{displayAnnotation: "true"},
+		Annotations: map[string]string{graphicsAnnotation: "true"},
 	}, dataDir, container)
-	if got, ok := dispSpec.Annotations[codecAnnotation]; ok {
-		t.Fatalf("display auto-enable must not set %s, got %q", codecAnnotation, got)
+	if got, ok := gfxSpec.Annotations[codecAnnotation]; ok {
+		t.Fatalf("graphics auto-enable must not set %s, got %q", codecAnnotation, got)
 	}
-	if got := dispSpec.Annotations[codecSocketAnnotation]; got != wantSock {
-		t.Fatalf("display auto-enable %s = %q, want %q", codecSocketAnnotation, got, wantSock)
+	if got := gfxSpec.Annotations[codecSocketAnnotation]; got != wantSock {
+		t.Fatalf("graphics auto-enable %s = %q, want %q", codecSocketAnnotation, got, wantSock)
 	}
 
-	// Explicit dev.asl.codec=false opts out even when dev.asl.display=true.
+	// Explicit dev.asl.codec=false opts out even when dev.asl.graphics=true.
 	optOutSpec := mustSentrySpec(t, specs.Spec{
 		Version: "1.0.2",
 		Annotations: map[string]string{
-			displayAnnotation: "true",
-			codecAnnotation:   "false",
+			graphicsAnnotation: "true",
+			codecAnnotation:    "false",
 		},
 	}, dataDir, container)
 	if _, ok := optOutSpec.Annotations[codecSocketAnnotation]; ok {
@@ -61,10 +61,10 @@ func TestSentrySpecCodecAnnotation(t *testing.T) {
 		t.Fatalf("unexpected %s annotation when disabled", codecSocketAnnotation)
 	}
 
-	// Unknown annotation value must be rejected even with display=true.
+	// Unknown annotation value must be rejected even with graphics=true.
 	for _, anns := range []map[string]string{
 		{codecAnnotation: "yes"},
-		{displayAnnotation: "true", codecAnnotation: "auto"},
+		{graphicsAnnotation: "true", codecAnnotation: "auto"},
 	} {
 		raw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: anns})
 		if err != nil {
@@ -95,11 +95,11 @@ func TestSentrySpecCameraAnnotation(t *testing.T) {
 		t.Fatalf("%s = %q, want %q", cameraSocketAnnotation, got, wantSock)
 	}
 
-	// Disabled or omitted leaves dev.asl.camera.socket unset (and display=true
+	// Disabled or omitted leaves dev.asl.camera.socket unset (and graphics=true
 	// must NOT auto-enable camera).
 	for _, anns := range []map[string]string{
 		{cameraAnnotation: "false"},
-		{displayAnnotation: "true"},
+		{graphicsAnnotation: "true"},
 	} {
 		s := mustSentrySpec(t, specs.Spec{Version: "1.0.2", Annotations: anns}, dataDir, container)
 		if _, ok := s.Annotations[cameraSocketAnnotation]; ok {
@@ -132,8 +132,8 @@ func TestSentrySpecFontsAnnotation(t *testing.T) {
 		nil,
 		{fontsAnnotation: "true"},
 		{fontsAnnotation: "false"},
-		{displayAnnotation: "true"},
-		{displayAnnotation: "true", fontsAnnotation: "false"},
+		{graphicsAnnotation: "true"},
+		{graphicsAnnotation: "true", fontsAnnotation: "false"},
 	} {
 		out := mustSentrySpec(t, specs.Spec{Version: "1.0.2", Annotations: anns}, dataDir, container)
 		wantVal, wantOK := anns[fontsAnnotation]

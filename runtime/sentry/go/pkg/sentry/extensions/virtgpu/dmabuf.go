@@ -206,7 +206,7 @@ func (d *dmabufFD) ProducerKey() string {
 	if d.dev == nil {
 		return ""
 	}
-	return d.dev.displayPeerKey()
+	return d.dev.graphicsPeerKey()
 }
 
 func (d *dmabufFD) SnapshotImplicitWriteFenceFD() (int, error) {

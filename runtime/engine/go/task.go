@@ -41,7 +41,7 @@ type task struct {
 	removeCheckpoint bool
 	limits           limits
 	audioEnabled     bool
-	displayEnabled   bool
+	graphicsEnabled  bool
 
 	eventMu sync.Mutex // serializes published task events; always acquired before mu
 

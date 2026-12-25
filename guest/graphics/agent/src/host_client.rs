@@ -1,4 +1,4 @@
-//! P2P D-Bus reconnect loop (`dev.asl.DisplayAgent1`) between guest `asl-guest-agent`
+//! P2P D-Bus reconnect loop (`dev.asl.GraphicsAgent1`) between guest `asl-guest-agent`
 //! and host `AgentBridge`, preserving sticky guest state and occlusion across reconnects.
 
 use std::future::poll_fn;
@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use asl_dbus_contracts::agent::{
-    ClipboardPayload, DisplayAgentProxy, DisplayConfig, GuestMessage, HostEvent, ImeOcclusion,
+    ClipboardPayload, DisplayConfig, GraphicsAgentProxy, GuestMessage, HostEvent, ImeOcclusion,
     ImeState, ImeUpdate, SafeArea,
 };
 use futures_core::Stream;
@@ -35,7 +35,7 @@ impl StickyGuestState {
         }
     }
 
-    async fn replay(&mut self, proxy: &DisplayAgentProxy<'_>) -> zbus::Result<()> {
+    async fn replay(&mut self, proxy: &GraphicsAgentProxy<'_>) -> zbus::Result<()> {
         if let Some(ref st) = self.ime_state {
             dispatch_guest_msg(proxy, GuestMessage::ImeState(st.clone())).await?;
         }
@@ -119,7 +119,7 @@ async fn next_stream_item<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> 
 }
 
 async fn sync_initial_state(
-    proxy: &DisplayAgentProxy<'_>,
+    proxy: &GraphicsAgentProxy<'_>,
     in_tx: &mpsc::UnboundedSender<HostEvent>,
     sticky: &mut StickyGuestState,
 ) -> zbus::Result<()> {
@@ -152,7 +152,7 @@ async fn pump_connection(
     in_tx: &mpsc::UnboundedSender<HostEvent>,
     sticky: &mut StickyGuestState,
 ) -> bool {
-    let Ok(proxy) = DisplayAgentProxy::new(&conn).await else {
+    let Ok(proxy) = GraphicsAgentProxy::new(&conn).await else {
         return true;
     };
     let (Ok(mut ime_s), Ok(mut clip_s), Ok(mut cfg_s), Ok(mut occ_s), Ok(mut safe_s)) = (
@@ -238,7 +238,7 @@ async fn pump_connection(
     }
 }
 
-async fn dispatch_guest_msg(proxy: &DisplayAgentProxy<'_>, msg: GuestMessage) -> zbus::Result<()> {
+async fn dispatch_guest_msg(proxy: &GraphicsAgentProxy<'_>, msg: GuestMessage) -> zbus::Result<()> {
     match msg {
         GuestMessage::ImeState(st) => {
             proxy

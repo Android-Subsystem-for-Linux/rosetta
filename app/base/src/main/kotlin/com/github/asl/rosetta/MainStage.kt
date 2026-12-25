@@ -30,7 +30,7 @@ import javax.inject.Inject
 /**
  * Activity-scoped root coordinator owning the persistent WebView `FrameLayout`, transparent
  * Compose overlay, lifecycle cleanup, and optional delegation to [DisplayStageExtension] when
- * the `display` feature split is installed.
+ * the `graphics` feature split is installed.
  */
 @ActivityScoped
 class MainStage @Inject constructor(
@@ -103,8 +103,8 @@ class MainStage @Inject constructor(
             val id = containerId.trim()
             require(id.isNotEmpty()) { "display open 缺少 container_id" }
             val ext = displayExtension ?: throw FeatureNotInstalledException(
-                featureId = "display",
-                annotation = "dev.asl.display",
+                featureId = "graphics",
+                annotation = "dev.asl.graphics",
             )
             val vm = checkNotNull(model) { "MainStage 尚未初始化 ViewModel" }
             val surface = host.surfaceState.value
@@ -177,8 +177,8 @@ class MainStage @Inject constructor(
         oled: Boolean,
     ) {
         val ext = displayExtension ?: throw FeatureNotInstalledException(
-            featureId = "display",
-            annotation = "dev.asl.display",
+            featureId = "graphics",
+            annotation = "dev.asl.graphics",
         )
         val vm = model ?: return
         ext.open(vm, containerId, containerName, dark, oled)

@@ -3,11 +3,11 @@ package com.github.asl.container
 import android.os.IBinder
 
 /**
- * Host-side SPI contributed by optional container feature modules (display, audio, codec, camera,
- * bluetooth, tpm, inference) to plan auxiliary Employee launches and clean up per-container state.
+ * Host-side SPI contributed by optional container feature modules (graphics, audio, codec, camera,
+ * bluetooth, usb, tpm, inference) to plan auxiliary Employee launches and clean up per-container state.
  */
 interface ContainerDriver {
-    /** Stable feature identifier matching the Split APK module name (e.g. `"display"`, `"tpm"`). */
+    /** Stable feature identifier matching the Split APK module name (e.g. `"graphics"`, `"tpm"`). */
     val id: String
 
     /**

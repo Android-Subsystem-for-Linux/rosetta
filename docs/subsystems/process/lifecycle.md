@@ -4,7 +4,7 @@
 
 > 对应代码：`framework/process/` · `framework/container/kotlin/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/` · `runtime/sentry/go/pkg/sentry/platform/asl/`
 
-**Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee，并持久化其出生记录；除 `executor` 外，其余 10 类角色（`engine`、`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`、`sentry`、`display`、`tpm`）均声明 `retainSelf = true` 以跨越 Boss 重启。** 任何 Employee 仅在对应 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活实例并自动重放活跃 FGS 租约，不创建替代进程。
+**Boss 以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee，并持久化其出生记录；除 `executor` 外，其余 10 类角色（`engine`、`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm`）均声明 `retainSelf = true` 以跨越 Boss 重启。** 任何 Employee 仅在对应 `EmployeeControl` Binder 确认死亡后才释放组件槽位；Boss 重启时沿进程树认养存活实例并自动重放活跃 FGS 租约，不创建替代进程。
 
 ```mermaid
 flowchart TB
@@ -13,7 +13,7 @@ flowchart TB
     Boss --> RS["sentry（runsc 容器，命名）"]
     Perm --> S["sentry（docker 容器）"]
     S --> Pool["stub available 列表 / 空闲复用"]
-    S -.-> Sub["可选具名子进程：display · tpm"]
+    S -.-> Sub["可选具名子进程：graphics · tpm"]
     Pool --> E["executor"]
     RS --> E2["executor"]
     E --> Stop["关闭角色 / 实例自终止"]
@@ -33,10 +33,10 @@ flowchart TB
   - zygote 对既非 debuggable 也非 profileable 的进程默认关闭 dumpable，会导致 `/proc/self/auxv` 不可读，使 Go 与 gVisor 无法取得 vDSO 和 `AT_HWCAP`。
   - 缺失 `AT_HWCAP` 时，glibc 与 V8 会退化为 `LDXR`/`STXR` 独占循环并失去 AES/CRC 指令。安全影响见[安全模型](../../architecture/security.md)。
 - **重要绑定与交付顺序**：
-  - Boss 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定，API 29+ 经后台 `Executor` 回调以避免阻塞主线程。Sentry 同样对 `executor` 及可选 `display`/`tpm` 子进程持有 `BIND_IMPORTANT` 连接，用于共享资源回收前的死亡确认。
+  - Boss 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定，API 29+ 经后台 `Executor` 回调以避免阻塞主线程。Sentry 同样对 `executor` 及可选 `graphics`/`tpm` 子进程持有 `BIND_IMPORTANT` 连接，用于共享资源回收前的死亡确认。
   - 连接建立后，Boss 先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（框架内部在 Boss 重启认养时自动重放活跃 `ForegroundLease`），再提交 `READY` 状态并返回 endpoint。
   - 角色的首次业务初始化（如 `SentryControl.initialize`、engine 启动 `dockerd`）均在拿到 host 之后执行。
-- **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`、`sentry`、`display`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定。关停时先完成 `Role.close()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
+- **自身保活（`retainSelf`）**：`engine`、`audio`、`bluetooth`、`usb`、`codec`、`camera`、`inference`、`sentry`、`graphics`、`tpm` 由 `EmployeeService` 在 `bound()` 前建立自身保活绑定。关停时先完成 `Role.close()` 并释放全部残留 `ForegroundLease`，最后才解除自身保活，防止无其他客户端时 AMS 提前销毁 Service。
 
 ---
 
@@ -59,7 +59,7 @@ sequenceDiagram
 | 规则 | 契约 |
 |---|---|
 | 只接回存活实例 | 先以不含 `AUTO_CREATE` 的绑定观察已有实例，核对 Binder 与出生描述后，在同一 `ServiceConnection` 上补充 `AUTO_CREATE` 保活；观察阶段不创建替代进程 |
-| 沿树认养 | 只从 `READY` 顶层记录出发；子进程必须出现在父进程 `children()` 返回中且父进程与状态匹配。Sentry 返回存活且非退役中的 `executor` 及辅助子进程（`display`、`tpm`） |
+| 沿树认养 | 只从 `READY` 顶层记录出发；子进程必须出现在父进程 `children()` 返回中且父进程与状态匹配。Sentry 返回存活且非退役中的 `executor` 及辅助子进程（`graphics`、`tpm`） |
 | 新 host 与初始化分离 | 认养时再次调用 `attachHost` 替换旧 host（Sentry 切给 Go 的 executor 通道，engine 换给 task 运行时），不重复 `initialize` 或启动 `dockerd` |
 | 其余记录 | `STARTING` 残缺引导、父进程已死或未被列出的记录一律停止并退役；命名顶层 `DEAD` 记录保留 |
 | 无 Binder 时的退役条件 | 仅当公开 AMS 信息同时确认 Service 与对应进程均不存在时才退役；查询不确定或进程仍在时保留占用。连接失效先于死亡回调发布，避免回收链互等 |
@@ -83,7 +83,7 @@ flowchart TB
 ```
 
 1. **先停后代、保活至死亡**：`EmployeeControl.stop(expectedId)` 是异步请求。Binder 确认死亡前不得释放重要绑定，否则 Android 可能冻结仍在清理的 Employee。
-2. **Sentry 子绑定回收**：Sentry 关闭子绑定集合时先封闭新绑定，再请求全部 `executor` 与辅助子进程（`display`、`tpm`）自终止，等各自 Binder 死亡后才结束观察作用域；死亡回调负责移除与解绑。
+2. **Sentry 子绑定回收**：Sentry 关闭子绑定集合时先封闭新绑定，再请求全部 `executor` 与辅助子进程（`graphics`、`tpm`）自终止，等各自 Binder 死亡后才结束观察作用域；死亡回调负责移除与解绑。
 3. **先解绑再退役**：死亡回调先立即 `unbindService` 再执行记录退役与槽位释放，防止 `AUTO_CREATE` 拉起新进程。关闭与解绑均幂等；`stopSelf`、解绑、空闲或超时都不算死亡，未确认终结时保留组件占用。
 4. **身份隔离**：`EmployeeControl.stop` 校验 `expectedId` 仅终止出生 ID 匹配的实例；`EmployeeHost.stop` 仅允许停止调用者自己的子进程；绝不依据 executor 自报 PID 查杀其他进程。
 

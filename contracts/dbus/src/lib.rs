@@ -62,7 +62,7 @@ pub fn render_introspection_node(interfaces: &[&dyn Interface]) -> String {
 
 /// Resolves canonical interface names into their introspection `<node>` XML document.
 pub fn introspect_by_names(names: &[String]) -> std::result::Result<String, String> {
-    let ag = agent::DisplayAgentInterface::introspect_stub();
+    let ag = agent::GraphicsAgentInterface::introspect_stub();
     let bt = bluetooth::BluetoothInterface::introspect_stub();
     let cam = camera::CameraInterface::introspect_stub();
     let cod = codec::CodecInterface::introspect_stub();
@@ -111,7 +111,7 @@ mod tests {
         .collect();
         let xml = introspect_by_names(&names).expect("introspect all contracts");
         for iface in [
-            "dev.asl.DisplayAgent1",
+            "dev.asl.GraphicsAgent1",
             "dev.asl.Bluetooth1",
             "dev.asl.Camera1",
             "dev.asl.Codec1",

@@ -55,7 +55,7 @@ class ApkServiceLoaderTest {
         val gamma = GammaProvider::class.java.name
 
         val splitEntries = mapOf(
-            "display" to "# comment\n  $beta  # inline comment\n$alpha\n",
+            "graphics" to "# comment\n  $beta  # inline comment\n$alpha\n",
             "audio" to "\n$gamma\n$alpha\n",
         )
 
@@ -64,7 +64,7 @@ class ApkServiceLoaderTest {
             classLoader = SampleSpi::class.java.classLoader!!,
             metaInfStreams = { listOf(streamOf("# base entry\n$alpha\n")) },
             // Intentionally unsorted to verify deterministic module sorting.
-            splitModules = { listOf("display", "audio", "empty") },
+            splitModules = { listOf("graphics", "audio", "empty") },
             openSplitStream = { module, _ -> splitEntries[module]?.let(::streamOf) },
         )
 
@@ -80,9 +80,9 @@ class ApkServiceLoaderTest {
             service = SampleSpi::class.java,
             classLoader = SampleSpi::class.java.classLoader!!,
             metaInfStreams = { emptyList() },
-            splitModules = { listOf("display") },
+            splitModules = { listOf("graphics") },
             openSplitStream = { module, serviceName ->
-                if (module == "display" && serviceName == SampleSpi::class.java.name) {
+                if (module == "graphics" && serviceName == SampleSpi::class.java.name) {
                     streamOf(beta)
                 } else {
                     null

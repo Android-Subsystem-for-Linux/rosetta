@@ -22,12 +22,12 @@ const (
 	MountPath = "/mnt/asl"
 	// OptMountPath holds read-only static payloads (audio, codec, glibc, graphics, inference, init, xta64).
 	OptMountPath = MountPath + "/opt"
-	// RunMountPath holds runtime mountpoints created as needed (display, inference, pulse, ssl, xdg).
+	// RunMountPath holds runtime mountpoints created as needed (graphics, inference, pulse, ssl, xdg).
 	RunMountPath = MountPath + "/run"
 	// PulseRunMount is the read-only bind target for the host PulseAudio socket dir.
 	PulseRunMount = RunMountPath + "/pulse"
-	// DisplayRunMount is the read-only bind target for the host DisplayRole agent socket dir.
-	DisplayRunMount = RunMountPath + "/display"
+	// GraphicsRunMount is the read-only bind target for the host GraphicsRole agent socket dir.
+	GraphicsRunMount = RunMountPath + "/graphics"
 	// InferenceRunMount is the read-only bind target for the per-container KServe v2 gRPC socket dir.
 	InferenceRunMount = RunMountPath + "/inference"
 	// SSLRunMount holds the read-only tmpfs projection of Android system and user CA certificates.
@@ -51,7 +51,7 @@ const (
 )
 
 // FeatureImageName returns the APK asset name for an optional feature EROFS
-// image (e.g. "display" -> "features/display.erofs").
+// image (e.g. "graphics" -> "features/graphics.erofs").
 func FeatureImageName(name string) string {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 		panic(fmt.Sprintf("mountspec: invalid feature image name %q", name))

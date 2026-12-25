@@ -234,8 +234,8 @@ erofs_layer(
 )
 
 erofs_image(
-    name = "display_erofs",
-    out = "display.erofs",
+    name = "graphics_erofs",
+    out = "graphics.erofs",
     block_size = 16384,
     layers = {
         ":payload": "",

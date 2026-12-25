@@ -26,4 +26,4 @@
 ## 图形栈（`mobileglues`、`gfxstream`、`mesa`）
 
 - `mobileglues`、`gfxstream` 与 `mesa` 的补丁只保留 Android NDK 交叉编译、客体/宿主 virtio-gpu-asg 渲染通道、硬件压缩纹理直通与桌面合成器必需的最小改动，不在 fork 内混入 App 业务逻辑。
-- 各子模块基线、补丁清单与上游同步规则见 [docs/development/forks.md](../docs/development/forks.md) 与 [runtime/display/AGENTS.md](../runtime/display/AGENTS.md)。
+- 各子模块基线、补丁清单与上游同步规则见 [docs/development/forks.md](../docs/development/forks.md) 与 [runtime/graphics/AGENTS.md](../runtime/graphics/AGENTS.md)。

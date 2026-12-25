@@ -24,9 +24,9 @@ flowchart TB
     Edge -->|"SentryControl · 顶层"| S["sentry · 按容器<br/>gVisor 内核 + 同进程 decorfs"]
     Eng -->|"SentryControl · 子进程"| S
     S -->|"EmployeeHost.spawn"| E["executor · 按地址空间<br/>shim · A64 / x86 / x64 DBT"]
-    S -.->|"可选具名子进程"| Child["display:&lt;id&gt; · tpm:&lt;id&gt;<br/>虚拟显示与 vTPM 2.0"]
+    S -.->|"可选具名子进程"| Child["graphics:&lt;id&gt; · tpm:&lt;id&gt;<br/>虚拟图形与 vTPM 2.0"]
     S <-->|"platform/asl 共享协议区"| E
-    UI -.->|"DisplayControl · 前台客户端"| Child
+    UI -.->|"GraphicsControl · 前台客户端"| Child
 ```
 
 ### 控制面与 11 类角色分工
@@ -38,7 +38,7 @@ flowchart TB
 | **容器引擎** | `engine` | `base` | `Persistent`（顶层常驻） | 运行 `dockerd` + embedded `containerd` 与扁平 L2 网桥，为容器 task 派生 `sentry`，见[容器引擎](../subsystems/engine/overview.md) |
 | **核心执行** | `sentry` | `base` | `OnDemand`（`engine` 子进程或顶层） | 单容器 gVisor 内核、同进程 `decorfs`、进程内 EROFS 交付，并通过 `ContainerDriver` SPI 编排可选扩展 |
 | **核心执行** | `executor` | `base` | `OnDemand`（`sentry` 子进程） | 承载单个 guest 地址空间的 `platform/asl` 执行端 `shim`，空闲按[池化策略](../subsystems/process/lifecycle.md#空闲-executor-复用池)复用 |
-| **显示与媒体** | `display` | `split_display` | `OnDemand`（`sentry` 具名子进程） | 虚拟 DRM/KMS、`evdev`、多线程 Kumquat GPU、Tier 1/2 呈现与前台显示客户端，见[显示架构](../subsystems/display/architecture.md) |
+| **图形与媒体** | `graphics` | `split_graphics` | `OnDemand`（`sentry` 具名子进程） | 虚拟 DRM/KMS、`evdev`、多线程 Kumquat GPU、Tier 1/2 呈现与前台显示客户端，见[图形架构](../subsystems/graphics/architecture.md) |
 | **显示与媒体** | `audio` | `split_audio` | `SharedSingleton`（零活跃可回收） | 全局嵌入式 PulseAudio 17.0 + Oboe 回放与麦克风采集，见[音频系统](../subsystems/media/audio.md) |
 | **显示与媒体** | `codec` | `split_codec` | `SharedSingleton`（60 s 空闲退出） | 硬件视频编解码：Java `MediaCodec` 硬解（`/dev/video32`）与 Rust NDK `AMediaCodec` 硬编（`/dev/video33`），见[硬件编解码](../subsystems/media/codec.md) |
 | **显示与媒体** | `camera` | `split_camera` | `SharedSingleton`（60 s 空闲退出） | CameraX 1.7.0 虚拟摄像头 `/dev/video0..N`，支持 CPU `memfd` 与硬件 AHB 零拷贝扇出，见[摄像头](../subsystems/media/camera.md) |
@@ -49,7 +49,7 @@ flowchart TB
 
 ### 动态分包与缺装语义
 
-- **12 模块按需分发**：除 `base` 外，提供 11 个可选 Split：`display`、`audio`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`。含专有厂商运行库的 `split_inference_qnn` 与 `split_inference_neuropilot` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随动态分包下发而不并入单体 APK。
+- **12 模块按需分发**：除 `base` 外，提供 11 个可选 Split：`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`。含专有厂商运行库的 `split_inference_qnn` 与 `split_inference_neuropilot` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随动态分包下发而不并入单体 APK。
 - **缺装快速失败**：未安装对应 Split 时，请求其 `dev.asl.*` 能力或打开显示入口会抛出 `FeatureNotInstalledException`。未装 `split_devtools` 时 `base.apk` 不含 `DevToolsProvider` 与 `assets/host/devtools`（已有宿主二进制仍可经 `devtools docker` 直连引擎），基础容器与仪表盘不受影响。
 - **进程命名与 SPI 扩展**：`engine`、`sentry` 与 `executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（空闲回池切为 `swapper`），AMS 组件名与 Boss 身份保持不变。新角色实现 `Role` 与 `@AutoService(RoleFactory::class)` 即可接入，见[角色、进程树与管理链](../subsystems/process/architecture.md)。
 
@@ -139,7 +139,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | 地址窗口 336 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口上限受宿主连续 VA 空洞制约；`io_uring` 与 `nftables` 保持关闭 |
 | 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不提供跨容器或 App 数据隔离，见[安全模型](security.md) |
 | 网络 | DNS 经 `android_res_nsend` 透传全部 `IN` 类记录；`sandbox`/`bridge` 不转发远端 ICMP 错误且无组播/mDNS 与原始套接字，端口发布默认绑 `127.0.0.1`；`host` 模式不可 checkpoint 且无 `<1024` 特权端口，见[容器网络](../subsystems/kernel/network.md#限制) |
-| Checkpoint 范围 | 开启 `display`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或多容器沙箱均不支持 checkpoint；`tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
+| Checkpoint 范围 | 开启 `graphics`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或多容器沙箱均不支持 checkpoint；`tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
 | fork 成本 | 无空闲 executor 时需等待 Android 拉起新进程，复用仍有映射与页管理开销，见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 文件元数据操作 | rootfs/overlay 启用 `Exclusive` 缓存按 `attrEpoch` 做 `O(1)` 校验，常规增删零 `flock`；`Shared` bind 挂载仍需逐级重验，冷遍历与硬链接仍有桶锁开销，见[文件系统性能](../results/filesystem.md) |
 | x86 / x86_64 与 Wine | 能力边界取决于 Linux Box64/Box32 兼容层、Wine ARM64EC/WoW64 仿真器与 `shim` x86/x64 前端，见 [x86 / x86_64 兼容层](../subsystems/execution/x64-compat.md#已知上游边界与失败归属)、[Wine 仿真器](../subsystems/execution/wine-compat.md)与 [shim 能力边界](../subsystems/execution/overview.md#能力边界) |

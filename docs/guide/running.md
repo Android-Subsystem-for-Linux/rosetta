@@ -41,8 +41,8 @@ adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 git clone --recursive <仓库地址>
 cd rosetta
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
-# 或按需安装 Split APK（仅 base，或指定可选扩展：display,audio,codec,camera,bluetooth,usb,tpm,inference,inference_qnn,inference_neuropilot,devtools）
-# bazel run --config=local //tests/device -- install --splits --features=display,audio --serial "$DEVICE_SERIAL"
+# 或按需安装 Split APK（仅 base，或指定可选扩展：graphics,audio,codec,camera,bluetooth,usb,tpm,inference,inference_qnn,inference_neuropilot,devtools）
+# bazel run --config=local //tests/device -- install --splits --features=graphics,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.asl.rosetta
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
 bazel build //devtools/python/cli:devtools
@@ -93,8 +93,8 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 
 | 标签 | 允许值 | 容器内暴露能力与前置条件 | 专题文档 |
 |---|---|---|---|
-| `dev.asl.display` | `true` / `false` | 暴露虚拟 DRM/KMS、`/dev/input/event0..3` 与全屏显示入口，需装 `split_display`；默认联动硬编解码与字体共享，除非显式设 `false` | [显示架构](../subsystems/display/architecture.md) · [原生桌面](../subsystems/display/desktop.md) |
-| `dev.asl.display.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.display=true` 注入自定义宿主 Vulkan 驱动（如 Turnip）；无效时报错，不静默回落 | [渲染栈](../subsystems/display/rendering.md#硬件-vulkan-与-wsi) |
+| `dev.asl.graphics` | `true` / `false` | 暴露虚拟 DRM/KMS、`/dev/input/event0..3` 与全屏显示入口，需装 `split_graphics`；默认联动硬编解码与字体共享，除非显式设 `false` | [图形架构](../subsystems/graphics/architecture.md) · [原生桌面](../subsystems/graphics/desktop.md) |
+| `dev.asl.graphics.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 注入自定义宿主 Vulkan 驱动（如 Turnip）；无效时报错，不静默回落 | [渲染栈](../subsystems/graphics/rendering.md#硬件-vulkan-与-wsi) |
 | `dev.asl.audio` | `true` / `false` | 挂载 `/mnt/asl/run/pulse/native` 并注入 `PULSE_SERVER`；输出 `asl_output` 开箱可用，麦克风 `asl_input` 需 `RECORD_AUDIO` | [音频子系统](../subsystems/media/audio.md) |
 | `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32` 硬解与 `/dev/video33` 硬编；可无头单独启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/codec.md) |
 | `dev.asl.camera` | `true` / `false` | 暴露 `/dev/video0..N` V4L2 Capture 虚拟摄像头；零开镜列举，`STREAMON` 时校验 `CAMERA` 权限并点亮系统绿点 | [摄像头子系统](../subsystems/media/camera.md) |
@@ -103,12 +103,12 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | `dev.asl.tpm` | `true` / `false` | 暴露 `/dev/tpm0` 与 `/dev/tpmrm0` 软件 TPM 2.0，由 AndroidKeyStore 硬件 TEE 静态加密并支持热 checkpoint/restore | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `dev.asl.tpm.name` | `1–64` 字符名 | 配合 `dev.asl.tpm=true` 绑定具名持久化 vTPM 槽位，跨 `docker rm` 保留身份 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md#oci-注解与开关) |
 | `dev.asl.inference` | `true` / `false` | 挂载 `grpc.sock`、可写模型仓 `/mnt/inference/models` 与只读指南，需装 `split_inference`；支持 `/dev/shm` 零拷贝 | [宿主加速推理](../subsystems/inference/overview.md) |
-| `dev.asl.fonts` | `true` / `false` | 只读挂载系统与宿主字体至 `/mnt/asl/opt/fonts/` 并注入 `FONTCONFIG_FILE`；开启 `dev.asl.display=true` 时默认联动，允许子容器独立开关 | [系统与宿主字体只读共享](../subsystems/kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |
+| `dev.asl.fonts` | `true` / `false` | 只读挂载系统与宿主字体至 `/mnt/asl/opt/fonts/` 并注入 `FONTCONFIG_FILE`；开启 `dev.asl.graphics=true` 时默认联动，允许子容器独立开关 | [系统与宿主字体只读共享](../subsystems/kernel/assets-and-rootfs.md#系统与宿主字体只读共享) |
 | `dev.asl.ca-certs` | `true` / `false` | 只读投影宿主机 Android 系统与用户 CA 根证书束至 `/mnt/asl/run/ssl/ca-certificates.crt` 并注入 `SSL_CERT_FILE`；支持原子热更新、子容器独立开关与 checkpoint/restore | [系统与用户 CA 根证书只读同步](../subsystems/kernel/assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
 | `dev.asl.network.bind` | 传输类型或 `iface:<名>` | 将容器出站流量与 DNS 绑定到指定 Android 网络（`wifi`/`cellular`/`ethernet`/`vpn`/`bluetooth`/`usb`/`iface:<接口名>`），目标离线时 fail-closed | [多网络路由绑定](../subsystems/kernel/network.md#多网络路由绑定devaslnetworkbind) |
-| `dev.asl.allow-suid` | `true` / `false` | 允许容器内非 root 会话使用 setuid/setgid 位（如桌面容器内免密 `sudo`） | [原生桌面](../subsystems/display/desktop.md#桌面启动脚本) |
+| `dev.asl.allow-suid` | `true` / `false` | 允许容器内非 root 会话使用 setuid/setgid 位（如桌面容器内免密 `sudo`） | [原生桌面](../subsystems/graphics/desktop.md#桌面启动脚本) |
 
-> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `display`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference` 或覆盖 `dev.asl.network.bind`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
+> 共享网络栈的子容器（`--network container:<id>`）不支持单独开启 `graphics`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference` 或覆盖 `dev.asl.network.bind`。需要接近原生吞吐的容器网络可使用标准 `--network host`（经 `hostinet` 直通宿主内核网络栈），见[容器网络](../subsystems/kernel/network.md#宿主直通模式host)。
 
 ### 使用 Docker CLI
 
@@ -123,7 +123,7 @@ docker --context asl run --rm alpine uname -m
 
 # 3. 按需组合显示、音频、摄像头、蓝牙或虚拟 TPM
 docker --context asl run -d --name desktop \
-  --label dev.asl.display=true \
+  --label dev.asl.graphics=true \
   --label dev.asl.audio=true \
   --label dev.asl.camera=true \
   ubuntu:24.04 sleep infinity
@@ -142,7 +142,7 @@ print(\"live:\", client.is_server_live(), \"meta:\", client.get_server_metadata(
 '
 ```
 
-仓库内置的 `tests/desktop/{phosh,plasma-mobile}/Dockerfile` 已配置显示、音频与 `allow-suid` 标签及启动脚本。容器启动后，可在 App 容器列表点击「打开显示器」进入全屏桌面，或在宿主机用 `"$devtools" --device "$DEVICE_SERIAL" display open <容器 ID>` / `close` 远程控制，详见[原生桌面](../subsystems/display/desktop.md)与[容器引擎](../subsystems/engine/overview.md#docker-api)。
+仓库内置的 `tests/desktop/{phosh,plasma-mobile}/Dockerfile` 已配置显示、音频与 `allow-suid` 标签及启动脚本。容器启动后，可在 App 容器列表点击「打开显示器」进入全屏桌面，或在宿主机用 `"$devtools" --device "$DEVICE_SERIAL" display open <容器 ID>` / `close` 远程控制，详见[原生桌面](../subsystems/graphics/desktop.md)与[容器引擎](../subsystems/engine/overview.md#docker-api)。
 
 ## 3. 进阶：直接使用 `devtools runsc`
 

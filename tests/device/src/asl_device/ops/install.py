@@ -13,7 +13,7 @@ from .instrument import verify_junit_ok
 
 _BASELINE_REMOTE_DIR = "/sdcard/Android/media/com.github.asl.rosetta.baselineprofile"
 SPLIT_FEATURES: tuple[str, ...] = (
-    "display",
+    "graphics",
     "audio",
     "codec",
     "camera",

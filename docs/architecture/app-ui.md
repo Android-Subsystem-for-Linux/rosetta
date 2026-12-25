@@ -8,42 +8,42 @@
 
 ## 界面结构与三层视图栈
 
-`app/base/` 在 `AndroidManifest.xml` 中配置通用的 `SplitComponentFactory`，仅声明唯一入口 Activity `MainActivity`。该入口配置了 `MAIN/LAUNCHER`、`launchMode="singleTop"`、`Theme.Rosetta.Starting` 以及 `android.app.lib_name = asl.display.client`。
+`app/base/` 在 `AndroidManifest.xml` 中配置通用的 `SplitComponentFactory`，仅声明唯一入口 Activity `MainActivity`。该入口配置了 `MAIN/LAUNCHER`、`launchMode="singleTop"`、`Theme.Rosetta.Starting` 以及 `android.app.lib_name = asl.graphics.client`。
 
 ### 零跳转分包实例化
 
 AMS 创建 `MainActivity` 前，`SplitComponentFactory.instantiateActivity` 经 `SplitServiceCache` 按 `priority` 降序查询已安装的 `ActivityOverride` SPI：
 
-- **已安装 `split_display`（含全量单包）**：`app/display/` 的 `DisplayActivityOverride` 直接返回 `DisplayDashboardActivity`（继承 `DisplayActivity`，经 `FeatureHiltBridge` 注入跨包依赖）。全程零反射、零二次 `startActivity` 跳转，并完整延续冷启 `SplashScreen`。
-- **未安装 `split_display`**：无提供者接管，自动回落到 `base.apk` 内的 `MainActivity`，仅挂载仪表盘 WebView 与透明 Compose 覆盖层，同样原生延续 `SplashScreen`。
+- **已安装 `split_graphics`（含全量单包）**：`app/graphics/` 的 `DisplayActivityOverride` 直接返回 `DisplayDashboardActivity`（继承 `DisplayActivity`，经 `FeatureHiltBridge` 注入跨包依赖）。全程零反射、零二次 `startActivity` 跳转，并完整延续冷启 `SplashScreen`。
+- **未安装 `split_graphics`**：无提供者接管，自动回落到 `base.apk` 内的 `MainActivity`，仅挂载仪表盘 WebView 与透明 Compose 覆盖层，同样原生延续 `SplashScreen`。
 
 ### 状态管理、Boss 连接与 DevTools 扩展
 
-- **状态保存**：显示目标的容器 ID、名称与主题存在 `MainViewModel` 的 `SavedStateHandle`。它与 `MainStage`、`WindowSystemBars` 一并留在 `base`，经 `BaseSingletonBridge`/`BaseActivityBridge` 向 `app/display` 暴露。
-- **Boss 连接租约**：主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用进程级单例 `BossClient` 引用计数租约连接 `:boss`，保障 `top-app` 调度组与权限能力继承。`DisplayClient` 经 `DeathHandle` 感知 `display:<containerId>` 退出并即时清理会话。
-- **DevTools 扩展**：`MainStage` 在 `attach` 时经 `ApkServiceLoader` 挂载 `MainStageContributor` SPI。装有 `split_devtools` 时，`DevToolsStageContributor` 通过 `BinderDiscovery` 发布 `DisplayExtension` 供宿主机远程驱动显示页。未装 `split_display` 时 `open` 直接抛出 `FeatureNotInstalledException`。
+- **状态保存**：显示目标的容器 ID、名称与主题存在 `MainViewModel` 的 `SavedStateHandle`。它与 `MainStage`、`WindowSystemBars` 一并留在 `base`，经 `BaseSingletonBridge`/`BaseActivityBridge` 向 `app/graphics` 暴露。
+- **Boss 连接租约**：主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用进程级单例 `BossClient` 引用计数租约连接 `:boss`，保障 `top-app` 调度组与权限能力继承。`DisplayClient` 经 `DeathHandle` 感知 `graphics:<containerId>` 退出并即时清理会话。
+- **DevTools 扩展**：`MainStage` 在 `attach` 时经 `ApkServiceLoader` 挂载 `MainStageContributor` SPI。装有 `split_devtools` 时，`DevToolsStageContributor` 通过 `BinderDiscovery` 发布 `DisplayExtension` 供宿主机远程驱动显示页。未装 `split_graphics` 时 `open` 直接抛出 `FeatureNotInstalledException`。
 
 ### 常驻视图栈
 
-`@ActivityScoped MainStage` 统一维护三层常驻视图栈，装有 `split_display` 时经 `@Binds` 注入的 `DisplayStageExtension` 接入显示底层与悬浮 HUD：
+`@ActivityScoped MainStage` 统一维护三层常驻视图栈，装有 `split_graphics` 时经 `@Binds` 注入的 `DisplayStageExtension` 接入显示底层与悬浮 HUD：
 
 | 层次 | 视图载体 | 职责 |
 |---|---|---|
-| 底层（仅 `split_display`） | `DisplayActivity` 显示表面 | 承载零拷贝 `ASurfaceControl` 硬件显示表面，驱动 `DisplayController` 并由 `libasl.display.client.so` 的 `ALooper` 线程直发输入 |
+| 底层（仅 `split_graphics`） | `DisplayActivity` 显示表面 | 承载零拷贝 `ASurfaceControl` 硬件显示表面，驱动 `DisplayController` 并由 `libasl.graphics.client.so` 的 `ALooper` 线程直发输入 |
 | 中层 | `dashboardContainer` | 永久挂载进程级 `DashboardHost` WebView；切入显示页时仅置 `View.INVISIBLE` 而不卸载，切回仪表盘时不重载页面或丢失滚动位置 |
 | 顶层 | 透明 `ComposeView` | 托管 `DashboardScreen` 启动/恢复覆盖层，以及可选 `DisplayStageExtension` 的悬浮 HUD 与进出转场遮罩 |
 
 ```mermaid
 flowchart LR
     MF["AndroidManifest · base 唯一入口<br/>SplitComponentFactory · MainActivity"] -->|"instantiateActivity"| SPI{"ActivityOverride SPI"}
-    SPI -->|"split_display 已装"| DISP["DisplayDashboardActivity<br/>app/display · DisplayActivity"]
-    SPI -->|"未装 display · 回落 super"| BASE["MainActivity<br/>app/base · ComponentActivity"]
+    SPI -->|"split_graphics 已装"| DISP["DisplayDashboardActivity<br/>app/graphics · DisplayActivity"]
+    SPI -->|"未装 graphics · 回落 super"| BASE["MainActivity<br/>app/base · ComponentActivity"]
     DISP & BASE -->|"原生 @Inject + viewModels"| STG["MainStage + MainViewModel"]
     STG --> BARS["WindowSystemBars<br/>全面屏与系统栏"]
     STG --> D["DashboardScreen → DashboardHost<br/>常驻 WebView"]
     DISP -->|"注入 DisplayStageExtension"| EXT["DisplayStageExtensionImpl<br/>转场与显示偏好"]
     EXT --> S["DisplayScreen → DisplayController"]
-    S --> N["runtime/display/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient"]
+    S --> N["runtime/graphics/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient"]
 ```
 
 ### 模块分工
@@ -55,8 +55,8 @@ flowchart LR
 | `app.arcane` | `base` | 容器引导、AndroidKeyStore 凭据加密（`ArcaneCredentials`）及基于共享 `OkHttpClient` 派生的 `DockerSocketClient` |
 | `app/base` 与 `app/shell-bridge` | `base` | `DashboardScreen`、常驻 WebView 与 `GrpcJsbServer`（暴露 `DashboardService`/`DashboardHostService`，按 SPI 挂载扩展服务）及 TS 壳脚本 `shell_bridge.js` |
 | `app.preferences`、`app.ui` | `base` | `AppPreferences`、触控手势修饰符、动效规范、`WindowSystemBars` 与共享 `RosettaTheme` |
-| `app/display` | `split_display` | `DisplayActivityOverride`、`DisplayDashboardActivity`、`DisplayBridgeService` SPI、`DisplayPreferences`、转场状态机与悬浮 HUD |
-| `runtime/display/{kotlin,rust}/client` | `split_display` | 前台显示客户端：`DisplayActivity`、`DisplayClient`（含连接与剪贴板同步）及原生输入/IME 引擎 `libasl.display.client.so` |
+| `app/graphics` | `split_graphics` | `DisplayActivityOverride`、`DisplayDashboardActivity`、`DisplayBridgeService` SPI、`DisplayPreferences`、转场状态机与悬浮 HUD |
+| `runtime/graphics/{kotlin,rust}/client` | `split_graphics` | 前台显示客户端：`DisplayActivity`、`DisplayClient`（含连接与剪贴板同步）及原生输入/IME 引擎 `libasl.graphics.client.so` |
 
 ---
 
@@ -67,7 +67,7 @@ flowchart LR
 - **主题与圆角**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、圆角阶梯及底部浮动净距；`WindowSystemBars` 配置透明边缘到边缘显示并关闭导航栏对比度遮罩。
 - **共享字体**：`HarmonyOS Sans SC`（6 字重）与 `JetBrains Mono Variable` 统一打包于 `assets/fonts.erofs`。Compose 经 `ErofsArchive` 与标准 `Font(fileDescriptor = ...)` 懒加载，WebView 经 `/__rosetta_fonts/` 同源流式直读，容器经 `RosettaFontImage` SPI 共享，详见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 - **常驻 WebView**：进程级 `DashboardHost` 持有并预热 `DashboardBrowser`，锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`。`densityDpi` 变化时以 `saveState`/`restoreState` 原地重建，并自动登录本地 `http://127.0.0.1:3552`。
-- **同源 gRPC 服务**：经 `framework/grpcjsb` 向本机同源提供 `DashboardService` 与 `DashboardHostService`，装有 `split_display` 时经 SPI 挂载 `DisplayBridgeService`。Arcane 本地容器面板直接读写 `dev.asl.{display,audio,codec,camera}` 标签。
+- **同源 gRPC 服务**：经 `framework/grpcjsb` 向本机同源提供 `DashboardService` 与 `DashboardHostService`，装有 `split_graphics` 时经 SPI 挂载 `DisplayBridgeService`。Arcane 本地容器面板直接读写 `dev.asl.{graphics,audio,codec,camera}` 标签。
 
 ### 显示进出转场状态机
 
@@ -81,10 +81,10 @@ flowchart LR
 
 ### 全屏显示与前台客户端交互
 
-`DisplayScreen` 经 `DisplayController` 与 `runtime/display/{kotlin,rust}/client` 绑定目标容器的 `DisplayRole`：
+`DisplayScreen` 经 `DisplayController` 与 `runtime/graphics/{kotlin,rust}/client` 绑定目标容器的 `GraphicsRole`：
 
-- **全面屏适配**：显示表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；`DisplayEdgeTracker` 统一处理挖孔、系统手势区与旋转，详见[全面屏适配](../subsystems/display/desktop.md#全面屏挖孔系统手势与旋转)；系统导航栏安全区独立供原生 HUD 避让。
-- **触控、手势与输入法**：`libasl.display.client.so` 在 `ALooper` 线程处理多点直触、触控板、触控指针与 `1.0×–4.0×` 缩放平移。同时承载三指手势、`GameTextInput` 中文/Emoji 输入与双向剪贴板同步，经 `SOCK_SEQPACKET` 直发 `InputHub`。
+- **全面屏适配**：显示表面交给 `ASurfaceControl`（Tier 1）物理全屏直扫；`DisplayEdgeTracker` 统一处理挖孔、系统手势区与旋转，详见[全面屏适配](../subsystems/graphics/desktop.md#全面屏挖孔系统手势与旋转)；系统导航栏安全区独立供原生 HUD 避让。
+- **触控、手势与输入法**：`libasl.graphics.client.so` 在 `ALooper` 线程处理多点直触、触控板、触控指针与 `1.0×–4.0×` 缩放平移。同时承载三指手势、`GameTextInput` 中文/Emoji 输入与双向剪贴板同步，经 `SOCK_SEQPACKET` 直发 `InputHub`。
 - **软键盘避让与悬浮 HUD**：软键盘展开时合并 `WindowInsets.ime` 与辅助键栏高度，一方面经 `setImeOcclusion` 通知支持独占区的客体，另一方面由 Rust 引擎平滑抬升光标视口（即使在 `1.0×` 下也自动抬升）。HUD 分层包含可自动收折悬浮球、快捷条、底部控制抽屉、软键盘扩展键条与虚拟鼠标。
 
 ### 统一运行期权限与配置持久化
@@ -158,6 +158,6 @@ flowchart TB
 
 角色原图存放在 `app/artwork/`。Bazel（`//app/base:splash_portraits`）在构建期将静态肖像按 288 dp 画布采样为 ldpi～xxxhdpi 六种密度的 PNG 供 API 29–30 使用，API 31+ 则播放原生动画矢量图。
 
-[App Lint 配置](../../app/base/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对 Split 清单 `dist:title` 消费的 `feature_*_title` 配置 `UnusedResources` 豁免。显示 HUD 图标与文案归属 `app/display/src/main/res/`，随 `split_display` 以 `--package-id 0x81` 独立打包。
+[App Lint 配置](../../app/base/lint.xml)对动画矢量底图豁免 `VectorPath`/`VectorRaster`，并对 Split 清单 `dist:title` 消费的 `feature_*_title` 配置 `UnusedResources` 豁免。显示 HUD 图标与文案归属 `app/graphics/src/main/res/`，随 `split_graphics` 以 `--package-id 0x81` 独立打包。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [迁移与启动主题](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。

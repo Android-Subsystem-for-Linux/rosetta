@@ -253,7 +253,7 @@ func (c *drmFD) importPooledExternalDmaBuf(
 	if host == nil {
 		return linuxerr.ENODEV
 	}
-	lease, err := pbuf.EnsureLeasedToPeer(c.dev.displayPeerKey(), host.attachAhbProducer)
+	lease, err := pbuf.EnsureLeasedToPeer(c.dev.graphicsPeerKey(), host.attachAhbProducer)
 	if err != nil {
 		return err
 	}

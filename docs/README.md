@@ -10,7 +10,7 @@ Rosetta（Android Subsystem for Linux，ASL）在普通 Android 应用进程内�
 | 判断自己的 Linux / Wine 软件能否运行 | [已知限制](architecture/overview.md#已知限制) → [内核能力](subsystems/kernel/capabilities.md) → [x86 / x64 兼容层](subsystems/execution/x64-compat.md) → [Wine 仿真器](subsystems/execution/wine-compat.md) → [验收结果](results/acceptance.md) |
 | 快速看懂全局架构、11 类角色与目录分工 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [App 与启动架构](architecture/app-ui.md) → [数据目录布局](architecture/storage-layout.md) |
 | 了解图形、桌面、音频、网络与指令执行开销 | [图形与桌面性能](results/graphics-and-desktop.md) · [音频性能](results/audio.md) · [网络性能](results/network.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
-| 了解图形显示、硬编解码、摄像头、蓝牙、USB、vTPM 与推理设计 | [显示架构](subsystems/display/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [USB 直通](subsystems/devices/usb.md) · [虚拟 TPM](subsystems/devices/tpm.md) · [加速推理](subsystems/inference/overview.md) |
+| 了解图形显示、硬编解码、摄像头、蓝牙、USB、vTPM 与推理设计 | [图形架构](subsystems/graphics/architecture.md) · [硬件编解码](subsystems/media/codec.md) · [摄像头](subsystems/media/camera.md) · [音频](subsystems/media/audio.md) · [虚拟蓝牙](subsystems/devices/bluetooth.md) · [USB 直通](subsystems/devices/usb.md) · [虚拟 TPM](subsystems/devices/tpm.md) · [加速推理](subsystems/inference/overview.md) |
 | 拉代码、编译 APK 与改代码提交 | [构建指南](development/building.md) → [质量门禁](development/quality.md) → [测试与工具索引](testing/overview.md) |
 | 深入某个具体子系统的接口与实现 | 直接跳至下方第 3 层[核心子系统](#3-核心子系统subsystems34-篇)对应专题 |
 
@@ -19,7 +19,7 @@ flowchart TB
     L1["第 1 层 · guide（3 篇）<br/>上手运行 · 故障排查 · 术语速查"] --> L2["第 2 层 · architecture（5 篇）<br/>总体架构 · 模块 · UI · 存储 · 安全"]
     L2 --> L3A["第 3 层 A · 底座（5 篇）<br/>process（2） · ipc（3）"]
     L3A --> L3B["第 3 层 B · 核心执行（17 篇）<br/>kernel（6） · engine（1） · decorfs（2） · execution（8）"]
-    L3B --> L3C["第 3 层 C · 显示、媒体、外设与推理（10 篇）<br/>display（3） · media（3） · devices（3） · inference（1）"]
+    L3B --> L3C["第 3 层 C · 图形、媒体、外设与推理（10 篇）<br/>graphics（3） · media（3） · devices（3） · inference（1）"]
     L3B --> L3D["第 3 层 D · 宿主工具链（2 篇）<br/>devtools（2）"]
     L2 --> L4["第 4 层 · development（4 篇）<br/>Bazel 构建 · 质量门 · 三方依赖 · Fork 补丁"]
     L4 --> L5["第 5 层 · testing（6 篇）<br/>测试矩阵 · 验收契约 · 性能方法 · 专项测试"]
@@ -114,13 +114,13 @@ flowchart TB
 
 ### C. 图形显示、音视频、硬件外设与推理扩展（10 篇）
 
-#### 3.7 图形与显示（`subsystems/display/`，3 篇）
+#### 3.7 图形与显示（`subsystems/graphics/`，3 篇）
 
 | 文档 | 内容摘要 |
 |---|---|
-| [显示与图形总体架构](subsystems/display/architecture.md) | `DisplayRole`、虚拟 DRM/KMS、多线程 Kumquat GPU、Tier 1/2 呈现、前台显示客户端层与跨进程 AHB 互通 |
-| [原生桌面、输入法与剪贴板接入](subsystems/display/desktop.md) | 虚拟 DRM/KMS 热插拔、`evdev`/`udev`、软键盘光标避让、`asl-guest-agent` 与 Phosh / Plasma Mobile / GNOME 原生桌面 |
-| [客体渲染栈](subsystems/display/rendering.md) | `libasl.graphics.{egl,gbm,vulkan}.so`、Vulkan 1.1–1.4、MobileGlues / Mesa Zink、GLES 3.2、Box64 图形隔离与审计 |
+| [图形与显示总体架构](subsystems/graphics/architecture.md) | `GraphicsRole`、虚拟 DRM/KMS、多线程 Kumquat GPU、Tier 1/2 呈现、前台显示客户端层与跨进程 AHB 互通 |
+| [原生桌面、输入法与剪贴板接入](subsystems/graphics/desktop.md) | 虚拟 DRM/KMS 热插拔、`evdev`/`udev`、软键盘光标避让、`asl-guest-agent` 与 Phosh / Plasma Mobile / GNOME 原生桌面 |
+| [客体渲染栈](subsystems/graphics/rendering.md) | `libasl.graphics.{egl,gbm,vulkan}.so`、Vulkan 1.1–1.4、MobileGlues / Mesa Zink、GLES 3.2、Box64 图形隔离与审计 |
 
 #### 3.8 音视频与摄像头（`subsystems/media/`，3 篇）
 

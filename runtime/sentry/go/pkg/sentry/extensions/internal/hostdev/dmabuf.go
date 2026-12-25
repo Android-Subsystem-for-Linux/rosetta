@@ -69,7 +69,7 @@ type CPUBackingDmaBuf interface {
 // via AhbBroker or fall back to CPU memfd for dumb buffers.
 type GpuExportableDmaBuf interface {
 	CPUBackingDmaBuf
-	// ProducerKey uniquely identifies the DisplayRole producer instance.
+	// ProducerKey uniquely identifies the GraphicsRole producer instance.
 	ProducerKey() string
 	// SnapshotImplicitWriteFenceFD returns a newly owned host fence FD
 	// representing pending GPU writes on this buffer, or (-1, nil) if already
@@ -79,7 +79,7 @@ type GpuExportableDmaBuf interface {
 	// fence FD to the buffer, always consuming ownership of fd.
 	ImportReadReleaseFenceFD(fd int) error
 	// AttachAhbConsumer attaches the producer end of an AHB channel pair
-	// to DisplayRole and returns DisplayRole's peer_id.
+	// to GraphicsRole and returns GraphicsRole's peer_id.
 	AttachAhbConsumer(ctrlFD, sideFD int) (uint64, error)
 	// ExportToAhbPeer exports this ColorBuffer to peerID over the attached
 	// channel. acquireFenceFD is borrowed (>= 0 if present, -1 otherwise).

@@ -394,7 +394,7 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		assertReadOnlyEmptyResourceDir(t, ctx, vfsObj, runtime.RootCreds, guest, mountspec.RunMountPath)
 		for _, absent := range []string{
 			mountspec.PulseRunMount,
-			mountspec.DisplayRunMount,
+			mountspec.GraphicsRunMount,
 			mountspec.XDGRuntimeMount,
 			mountspec.OptMountPath + "/graphics",
 			mountspec.OptMountPath + "/codec",
@@ -430,7 +430,7 @@ func TestASLMountLayoutAndWaylandLock(t *testing.T) {
 		tmpFile.DecRef(ctx)
 	},
 		specs.Mount{
-			Destination: mountspec.DisplayRunMount,
+			Destination: mountspec.GraphicsRunMount,
 			Type:        "bind",
 			Source:      hostSockDir,
 			Options:     []string{"bind", "ro"},

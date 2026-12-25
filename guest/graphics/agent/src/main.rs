@@ -87,8 +87,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let socket_path =
-        env::var("ASL_DISPLAY_AGENT_SOCKET").unwrap_or_else(|_| proto::DEFAULT_AGENT_SOCKET.into());
+    let socket_path = env::var("ASL_GRAPHICS_AGENT_SOCKET")
+        .unwrap_or_else(|_| proto::DEFAULT_AGENT_SOCKET.into());
 
     #[cfg(target_os = "linux")]
     {

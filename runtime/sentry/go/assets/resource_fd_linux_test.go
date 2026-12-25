@@ -133,10 +133,10 @@ func TestNewMemoryNamedImages(t *testing.T) {
 		t.Fatalf("%s mapped contents = %q, want %q", audioName, mapping, extraPayload)
 	}
 
-	if fd, err := res.OpenImageFD(mountspec.FeatureImageName("display")); !errors.Is(err, fs.ErrNotExist) {
+	if fd, err := res.OpenImageFD(mountspec.FeatureImageName("graphics")); !errors.Is(err, fs.ErrNotExist) {
 		if fd >= 0 {
 			_ = unix.Close(fd)
 		}
-		t.Fatalf("OpenImageFD(display) err=%v, want fs.ErrNotExist", err)
+		t.Fatalf("OpenImageFD(graphics) err=%v, want fs.ErrNotExist", err)
 	}
 }

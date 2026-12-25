@@ -22,7 +22,7 @@ func configureCodec(spec *specs.Spec, dataDir string, isSubcontainer bool) error
 		return fmt.Errorf("invalid %s annotation %q", codecAnnotation, value)
 	}
 	enabled := value == "true"
-	if !hasExplicit && spec.Annotations[displayAnnotation] == "true" {
+	if !hasExplicit && spec.Annotations[graphicsAnnotation] == "true" {
 		// Leave dev.asl.codec unset so AUTO linkage skips cleanly when the codec split is absent.
 		enabled = true
 	}

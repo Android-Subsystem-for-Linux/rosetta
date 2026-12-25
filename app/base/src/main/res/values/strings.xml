@@ -33,7 +33,7 @@
     <string name="action_copy_details">Copy details</string>
     <string name="details_copied">Details copied</string>
     <string name="download_failed">Couldn’t save %1$s</string>
-    <string name="feature_display_title">Virtual Display</string>
+    <string name="feature_graphics_title">Graphics</string>
     <string name="feature_audio_title">Audio</string>
     <string name="feature_codec_title">Hardware Video Codec</string>
     <string name="feature_camera_title">Camera</string>

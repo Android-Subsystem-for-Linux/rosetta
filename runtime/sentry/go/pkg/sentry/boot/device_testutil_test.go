@@ -358,11 +358,11 @@ func buildTestEROFSBytes(t *testing.T, populate func(t *testing.T, w *goerofs.Wr
 func testFeatureImages(t *testing.T) map[string][]byte {
 	t.Helper()
 	return map[string][]byte{
-		mountspec.FeatureImageName("display"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
+		mountspec.FeatureImageName("graphics"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
 			if err := w.Mkdir("/lib", 0o555); err != nil {
 				t.Fatal(err)
 			}
-			writeEROFSFile(t, w, "/lib/display-marker", "display-ok", 0o444)
+			writeEROFSFile(t, w, "/lib/graphics-marker", "graphics-ok", 0o444)
 		}),
 		mountspec.FeatureImageName("codec"): buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
 			if err := w.Mkdir("/lib", 0o555); err != nil {

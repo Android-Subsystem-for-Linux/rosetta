@@ -94,7 +94,7 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 	for _, absent := range []string{
 		"run",
 		"run/pulse",
-		"run/display",
+		"run/graphics",
 		"run/xdg",
 		"opt/audio",
 		"opt/codec",

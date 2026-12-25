@@ -1,17 +1,17 @@
-//! Canonical `dev.asl.DisplayAgent1` P2P D-Bus contract between host `AgentBridge`
-//! (`runtime/display/rust/server`) and guest `asl-guest-agent` (`guest/graphics/agent`).
+//! Canonical `dev.asl.GraphicsAgent1` P2P D-Bus contract between host `AgentBridge`
+//! (`runtime/graphics/rust/server`) and guest `asl-guest-agent` (`guest/graphics/agent`).
 
 #![expect(
     clippy::too_many_arguments,
-    reason = "D-Bus dev.asl.DisplayAgent1.ReportImeState wire signature and generated DisplayAgentProxy"
+    reason = "D-Bus dev.asl.GraphicsAgent1.ReportImeState wire signature and generated GraphicsAgentProxy"
 )]
 
 use zbus::object_server::SignalEmitter;
 
 /// Default guest-visible path of the host `AgentBridge` Unix socket.
-pub const DEFAULT_AGENT_SOCKET: &str = "/mnt/asl/run/display/agent";
-pub const DISPLAY_AGENT_OBJECT_PATH: &str = "/dev/asl/DisplayAgent";
-pub const DISPLAY_AGENT_INTERFACE_NAME: &str = "dev.asl.DisplayAgent1";
+pub const DEFAULT_AGENT_SOCKET: &str = "/mnt/asl/run/graphics/agent";
+pub const GRAPHICS_AGENT_OBJECT_PATH: &str = "/dev/asl/GraphicsAgent";
+pub const GRAPHICS_AGENT_INTERFACE_NAME: &str = "dev.asl.GraphicsAgent1";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImeState {
@@ -91,7 +91,7 @@ pub enum HostEvent {
 }
 
 #[async_trait::async_trait]
-pub trait DisplayAgentService: Send + Sync + 'static {
+pub trait GraphicsAgentService: Send + Sync + 'static {
     async fn get_initial_state(&self) -> InitialState;
     async fn report_ime_state(
         &self,
@@ -111,22 +111,22 @@ pub trait DisplayAgentService: Send + Sync + 'static {
     async fn report_ime_insets(&self, reserved: bool);
 }
 
-/// Thin `zbus` interface adapter delegating to [`DisplayAgentService`].
-/// Also generates [`DisplayAgentProxy`] consumed directly by `asl-guest-agent`.
+/// Thin `zbus` interface adapter delegating to [`GraphicsAgentService`].
+/// Also generates [`GraphicsAgentProxy`] consumed directly by `asl-guest-agent`.
 pub mod wire {
     use super::*;
 
-    crate::define_service_interface!(DisplayAgentInterface => DisplayAgentService);
+    crate::define_service_interface!(GraphicsAgentInterface => GraphicsAgentService);
 
     #[zbus::interface(
-        name = "dev.asl.DisplayAgent1",
+        name = "dev.asl.GraphicsAgent1",
         proxy(
-            default_service = "dev.asl.DisplayAgent1",
-            default_path = "/dev/asl/DisplayAgent",
-            async_name = "DisplayAgentProxy",
+            default_service = "dev.asl.GraphicsAgent1",
+            default_path = "/dev/asl/GraphicsAgent",
+            async_name = "GraphicsAgentProxy",
         )
     )]
-    impl DisplayAgentInterface {
+    impl GraphicsAgentInterface {
         #[zbus(out_args(
             "has_display_config",
             "width",
@@ -250,4 +250,4 @@ pub mod wire {
     }
 }
 
-pub use wire::{DisplayAgentInterface, DisplayAgentProxy};
+pub use wire::{GraphicsAgentInterface, GraphicsAgentProxy};

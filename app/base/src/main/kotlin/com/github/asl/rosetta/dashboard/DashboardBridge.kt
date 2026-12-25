@@ -268,7 +268,7 @@ class DashboardBridge(
             } catch (missing: FeatureNotInstalledException) {
                 throw StatusException(
                     Status.FAILED_PRECONDITION
-                        .withDescription(missing.message ?: "Display feature is not installed")
+                        .withDescription(missing.message ?: "Graphics feature is not installed")
                         .withCause(missing),
                 )
             }

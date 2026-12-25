@@ -15,14 +15,14 @@
 | 边界方案 | 服务角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
 | `gobind`（JNA + KotlinPoet） | `EngineRole`（`libasl.engine.so`）、`SentryRole`（`libasl.sentry.so`）及任意 Go 角色 | 共享 `//framework/gobind/{go,kotlin}` 运行时；Go `context.Context` 双向映射 `suspend` 协程 | 标量直走寄存器，`record` 经 4 KB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
-| `UniFFI 0.33`（11 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`display/rust/client`、`tpm`、`inference`）与 6 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`display/rust/server`、`usb`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
+| `UniFFI 0.33`（11 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`graphics/rust/client`、`tpm`、`inference`）与 6 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`graphics/rust/server`、`usb`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorRole` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步事务承载 `attach`/`createThread`/`filesUpdated`，`oneway` 承载进程名与优先级同步，不经 JVM | `contracts/aidl/executor/` 单源生成 C++ 绑定；复合消息走 PB bytes，FD 借用与回传详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 
 ```mermaid
 flowchart TB
     Call["Kotlin / Go / Rust 跨语言边界"] --> Go["Kotlin ↔ Go<br/>gobind（JNA + KotlinPoet）<br/>libasl.engine.so · libasl.sentry.so"]
-    Call --> RustSync["Kotlin ↔ Rust（同步 UniFFI 0.33）<br/>foundation.jni · executor · display.client · tpm · inference"]
-    Call --> RustAsync["Kotlin ↔ Rust（Tokio 异步 UniFFI 0.33）<br/>audio · bluetooth · camera · codec · display"]
+    Call --> RustSync["Kotlin ↔ Rust（同步 UniFFI 0.33）<br/>foundation.jni · executor · graphics.client · tpm · inference"]
+    Call --> RustAsync["Kotlin ↔ Rust（Tokio 异步 UniFFI 0.33）<br/>audio · bluetooth · camera · codec · graphics"]
     Call --> NdkB["Go ↔ Rust 直连（AIDL NDK Binder）<br/>BpExecutor ↔ BnExecutor（IExecutor）"]
     Proto["contracts/proto/"] --> Go & RustSync & RustAsync
     Abi["contracts/aidl/executor · contracts/abi/{go,rust}/*/"] --> Go & RustSync & RustAsync & NdkB
@@ -156,7 +156,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 |---|---|---|
 | `framework/foundation/rust/jni`（`libasl.foundation.jni.so`） | `NativeSharedReader` / `NativeSharedWriter` / `openSharedByteStreamPair`；`NativeUnixSocket` / `NativeUnixServerSocket` | 零 Tokio；供 `framework/foundation/kotlin` 懒加载，`&[u8]`/`&mut [u8]` 零拷贝，详见[共享内存字节通道](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) |
 | `runtime/executor/rust`（`libasl.executor.so`，`ExecutorRole`） | `createExecutorBinder(maxThreads, trustedUid, cacheDir)` → `+1` `AIBinder*`；`IExecutor` `BnExecutor` | 零 Tokio；经 `LibBinderNdk` 转为 `IBinder` 交由 Sentry Go `BpExecutor` 独占接管，详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
-| `runtime/display/rust/client`（`libasl.display.client.so`，显示客户端） | `DisplayInputClient`（含 `shutdown()`）与结构化值类型（`ImeViewport`/`CursorSpan`/`SafeInsets`/`TouchMode` 等） | 零 Tokio；独立 `ALooper` 线程处理原生触控、按键与 `GameTextInput`，经 `SOCK_SEQPACKET` 直发至 `DisplayRole` `InputHub` |
+| `runtime/graphics/rust/client`（`libasl.graphics.client.so`，显示客户端） | `DisplayInputClient`（含 `shutdown()`）与结构化值类型（`ImeViewport`/`CursorSpan`/`SafeInsets`/`TouchMode` 等） | 零 Tokio；独立 `ALooper` 线程处理原生触控、按键与 `GameTextInput`，经 `SOCK_SEQPACKET` 直发至 `GraphicsRole` `InputHub` |
 | `runtime/tpm/rust`（`libasl.tpm.so`，`TpmRole`） | `NativeTpmSession`（`open`/`shutdown`）；同步回调 `TpmStateStore`（`load`/`store`/`delete`/`sealCheckpoint`/`unsealCheckpoint`） | 单容器独占进程，内置单线程 Tokio 承载 `dev.asl.Tpm1` P2P D-Bus；经同步回调委托 Kotlin `EncryptedTpmStateStore` 加解密，见[虚拟 TPM 2.0](../devices/tpm.md) |
 | `runtime/inference/rust`（`libasl.inference.so`，`InferenceRole`） | `openInferenceServer`、`NativeInferenceServer`（`bindContainer`/`unbindContainer`/`isIdle`/`trim`/`capabilities`/`shutdown`） | 同步 UniFFI，内置 2 线程 Tokio 运行时承载每容器 KServe v2 gRPC 与 `dev.asl.Inference1`/`Shm1` P2P D-Bus，见[加速推理](../inference/overview.md) |
 
@@ -166,7 +166,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 |---|---|---|
 | `runtime/audio/rust`（`libasl.audio.so`，`AudioRole`） | `AudioServer`（`open`/`isIdle`/`nextActivity`/`setFocus`/`setCaptureAuthorized`/`shutdown`）；回调 `AudioCallbacks` | `open`/`shutdown` 经 `spawn_blocking` 进入 PulseAudio 主循环；焦点与采集授权无锁原子更新并唤醒 `WakeEvent`，见[音频子系统](../media/audio.md) |
 | `runtime/bluetooth/rust`（`libasl.bluetooth.so`，`BluetoothRole`） | `NativeBluetoothSession`、`NativeStreamHandle` 与异步回调 `BluetoothHost` | P2P D-Bus（`dev.asl.Bluetooth1`）与流中继运行在 Tokio；全部 BlueZ 5.88 对象运行在唯一 `asl-bt-reactor` 线程，原生 FD 不越界至 Kotlin，见[虚拟蓝牙](../devices/bluetooth.md) |
-| `runtime/display/rust/server`（`libasl.display.so`，`DisplayRole`） | `NativeDisplaySession`（`open`/`gpuInfo`/`openInputChannel`/`attachWindow`/`detachWindow`/视口与剪贴板/`nextDisplayEvent`/`shutdown`） | 窗口附着/分离投递至 `asl-vsync` 线程等回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传，见[显示架构](../display/architecture.md) |
+| `runtime/graphics/rust/server`（`libasl.graphics.so`，`GraphicsRole`） | `NativeGraphicsSession`（`open`/`gpuInfo`/`openInputChannel`/`attachWindow`/`detachWindow`/视口与剪贴板/`nextGraphicsEvent`/`shutdown`） | 窗口附着/分离投递至 `asl-vsync` 线程等回执；`KmsServer` 与 `AgentBridge` 事件经 `mpsc` 以 `suspend` 回传，见[图形架构](../graphics/architecture.md) |
 | `runtime/codec/rust`（`libasl.codec.so`，`CodecRole`） | `NativeCodecSession`（`open`/`isIdle`/`nextCodecEvent`/`nextVideoCommand`/`videoFillInputBuffer`/`videoCompleteCommand`/`videoOn*`/`shutdown`） | 解码命令经 `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；编码由每实例独立 NDK `AMediaCodec` GL 线程执行，见[硬件视频编解码](../media/codec.md) |
 | `runtime/camera/rust`（`libasl.camera.so`，`CameraRole`） | `NativeCameraSession`（`open`/`onCpuFrame`/`updateStreamTransform`/`reportStreamError`/`activeStreamCount`/`shutdown`）；异步回调 `CameraHost` | P2P D-Bus（`dev.asl.Camera1`）运行在 Tokio，异步回调 Kotlin 启停流；CPU 通路零拷贝写入 `memfd`，HW 通路维护独立 GL 线程，见[摄像头子系统](../media/camera.md) |
 | `runtime/usb/rust`（`libasl.usb.so`，`UsbRole`） | `NativeUsbSession`、`NativeUsbFd`（`dup` 接管内核 FD）与异步回调 `UsbHost` | P2P D-Bus（`dev.asl.Usb1`）运行在 Tokio，维护稳定端口槽位、合成描述符与连接级租约，经 `SCM_RIGHTS` 直交内核 `usbdevfs` FD 至 Sentry，见[USB 直通](../devices/usb.md) |
@@ -186,7 +186,7 @@ JSON 仅用于文本与配置边界：OCI `config.json` / `specJson`、Room `Emp
 |---|---|---|
 | `dev.asl.Bluetooth1`（`/dev/asl/Bluetooth`） | Sentry `extensions/bluetooth` ↔ `BluetoothRole` | 控制器管理与流建链控制面；实际 MGMT/ATT/RFCOMM/L2CAP 数据通道经 `SCM_RIGHTS` 传递 `SOCK_SEQPACKET` FD |
 | `dev.asl.Usb1`（`/dev/asl/Usb`） | Sentry `extensions/usb` ↔ `UsbRole` | USB 设备列举、热插拔信号与租约控制面；`OpenDevice` 经 `SCM_RIGHTS` 直接交付 Android 内核 `usbdevfs` FD |
-| `dev.asl.DisplayAgent1`（`/dev/asl/DisplayAgent`） | 客体 `asl-guest-agent` ↔ `DisplayRole` `AgentBridge` | 输入法、光标与遮挡、双向剪贴板、输出管理、软键盘开关与防休眠 |
+| `dev.asl.GraphicsAgent1`（`/dev/asl/GraphicsAgent`） | 客体 `asl-guest-agent` ↔ `GraphicsRole` `AgentBridge` | 输入法、光标与遮挡、双向剪贴板、输出管理、软键盘开关与防休眠 |
 | `dev.asl.Tpm1`（`/dev/asl/Tpm`） | Sentry `extensions/vtpm` ↔ `TpmRole` | TPM 2.0 原始帧透传及字节数组（`ay`）热快照与恢复 |
 | `dev.asl.Camera1`（`/dev/asl/Camera`） | Sentry `extensions/v4l2` ↔ `CameraRole` | 虚拟摄像头列表、流启停、帧就绪与错误信号、跨进程 AHB 池注册 |
 | `dev.asl.Codec1`（`/dev/asl/Codec`） | Sentry `extensions/v4l2` ↔ `CodecRole` | `/dev/video32` 解码与 `/dev/video33` 编码控制、码流/帧队列与 AHB 池化交付 |

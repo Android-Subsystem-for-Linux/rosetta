@@ -1,6 +1,6 @@
 # 音频子系统（PulseAudio + Oboe）
 
-[文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [图形与显示架构](../graphics/architecture.md) · [运行期资产](../kernel/assets-and-rootfs.md) · [音频真机性能与开销](../../results/audio.md) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`runtime/audio/` · `guest/audio/` · `bindings/pulseaudio/` · `bindings/oboe/`
 

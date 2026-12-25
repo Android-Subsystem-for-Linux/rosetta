@@ -21,7 +21,7 @@ flowchart TB
     E --> C["EmployeeConnection<br/>出生描述 + 角色专属 Binder"]
     subgraph Endpoints["角色专属接口"]
         CoreEP["核心执行与引擎接口<br/>SentryControl · IExecutor(NDK) · EngineControl"]
-        MediaEP["显示与媒体接口<br/>DisplayControl · AudioControl · CodecControl · CameraControl"]
+        MediaEP["图形与媒体接口<br/>GraphicsControl · AudioControl · CodecControl · CameraControl"]
         DevEP["外设与推理接口<br/>BluetoothControl · UsbControl · TpmControl · InferenceControl"]
     end
     C --> CoreEP & MediaEP & DevEP
@@ -39,7 +39,7 @@ flowchart TB
 | `ExecSessionControl` / `ExecSessionListener` | 引擎 / DevTools ↔ `SentryRole` | 同步：`signal`、`signalForeground`、`addListener(ExecSessionListener)`；回调 `@Oneway onExit(code)` |
 | `EngineControl` | App / 测试 → `EngineRole` | 全 `suspend`：`socketPath()`、`readConfig()`、`updateConfig(json)`（`SIGHUP` 热重载 `daemon.json`）、`probeRegistry(target)`（分步探测镜像源连通性 JSON） |
 | `IExecutor`（NDK Binder） | Sentry Go → Executor Rust | 单源 `IExecutor.aidl` / `ExecutorAttachResult.aidl` 经 `aidl --lang=ndk --min_sdk_version=29` 生成 C++ 绑定：承载 `attach`、`createThread`、`filesUpdated` 以及 `oneway setProcessName` / `setProcessPriority`，详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
-| `DisplayControl` / `DisplaySessionListener` | App / 测试 ↔ `DisplayRole` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
+| `GraphicsControl` / `GraphicsSessionListener` | App / 测试 ↔ `GraphicsRole` | `suspend`：`attachSurface`、`detachSurface`、`setClipboard`；同步：`socketDirectory`、`state`、`openInputChannel`、`registerListener`/`unregisterListener`；`@Oneway`：缩放、显示指标、安全区、视口、`setImeOcclusion` 与回调事件 |
 | `AudioControl` / `CodecControl` / `CameraControl` | App / Sentry / 测试 → 媒体角色 | 全 `suspend`：`socketPath()`（分别返回 `run/audio/pulse/native`、`run/codec/video`、`run/camera/camera`） |
 | `BluetoothControl` | App / Sentry / 测试 → `BluetoothRole` | 全 `suspend`：`socketPath()`（`run/bluetooth/bt.sock`）、`refreshAdapter()`（授予权限后即时刷新适配器状态） |
 | `UsbControl` | App / Sentry / 测试 → `UsbRole` | 全 `suspend`：`socketPath()`（`run/usb/usb.sock`） |

@@ -75,7 +75,7 @@ exec /mnt/asl/opt/graphics/bin/asl-desktop-session \
     -E 'sh -c "gsettings set org.gnome.desktop.screensaver lock-enabled false; gsettings set org.gnome.desktop.session idle-delay 0; exec /usr/libexec/phosh --unlocked"'
 EOF
 
-LABEL dev.asl.display="true" \
+LABEL dev.asl.graphics="true" \
       dev.asl.audio="true" \
       dev.asl.allow-suid="true"
 

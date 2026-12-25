@@ -1,13 +1,13 @@
 # 图形、桌面渲染与硬件视频解码实测
 
-[文档目录](../README.md) · [显示与图形架构](../subsystems/display/architecture.md) · [原生桌面与输入法接入](../subsystems/display/desktop.md) · [渲染栈](../subsystems/display/rendering.md) · [硬件视频编解码](../subsystems/media/codec.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [图形与显示架构](../subsystems/graphics/architecture.md) · [原生桌面与输入法接入](../subsystems/graphics/desktop.md) · [渲染栈](../subsystems/graphics/rendering.md) · [硬件视频编解码](../subsystems/media/codec.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
 **本页汇总独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
 
 核心结论（Redmi 22101317C / Snapdragon 695 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 8 核 `top-app`，`rosetta-release.apk`）：
 
-- **三大未修改原生 Linux 桌面实机跑通**：Phosh、Plasma Mobile / KWin 6 与 GNOME Shell 48.7 均经 `/dev/dri/card0` 开启 Atomic Mode Setting 与硬件 EGL/GLES2（零 `LD_PRELOAD` / 零私有协议）。Phosh 与 Plasma Mobile 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`），横竖屏热插拔 ~220 ms，全面屏安全区经 `/mnt/asl/run/display/safe-insets.env` 透传，5× 进出转场零闪烁/零崩溃。
-- **桌面交互、原生输入与零空闲功耗**：120 Hz 拖拽 Phosh 桌面 **106.2 FPS**、Nautilus `/usr`（Vulkan）**97.3 FPS**；`d0afcace` 消除 ASG 自旋并打通真内核 `sync_file` Out-Fence 后，Nautilus `/usr/bin` 热滚动 **16.6 FPS**（p50 **33.8 ms**，提速 **3.0×**）、Plasma 抽屉 **45.6 FPS**（p50 **17.1 ms**）、静置 10 秒全进程 CPU **0 ms**；`GameActivity` 4.4.2 + `libasl.display.client.so` 连续输入 **300/300**，中文/退格/回车/Emoji 与双向剪贴板正常。
+- **三大未修改原生 Linux 桌面实机跑通**：Phosh、Plasma Mobile / KWin 6 与 GNOME Shell 48.7 均经 `/dev/dri/card0` 开启 Atomic Mode Setting 与硬件 EGL/GLES2（零 `LD_PRELOAD` / 零私有协议）。Phosh 与 Plasma Mobile 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`），横竖屏热插拔 ~220 ms，全面屏安全区经 `/mnt/asl/run/graphics/safe-insets.env` 透传，5× 进出转场零闪烁/零崩溃。
+- **桌面交互、原生输入与零空闲功耗**：120 Hz 拖拽 Phosh 桌面 **106.2 FPS**、Nautilus `/usr`（Vulkan）**97.3 FPS**；`d0afcace` 消除 ASG 自旋并打通真内核 `sync_file` Out-Fence 后，Nautilus `/usr/bin` 热滚动 **16.6 FPS**（p50 **33.8 ms**，提速 **3.0×**）、Plasma 抽屉 **45.6 FPS**（p50 **17.1 ms**）、静置 10 秒全进程 CPU **0 ms**；`GameActivity` 4.4.2 + `libasl.graphics.client.so` 连续输入 **300/300**，中文/退格/回车/Emoji 与双向剪贴板正常。
 - **实屏 2D/3D/Vulkan 与回归**：`phoc` 下 `1080×2400` 局部 `256×256` `wl_shm` **83.78 FPS**（全帧 **46.82 FPS**）；`glmark2-es2-wayland` 与 MobileGlues `glmark2-wayland` 均达 **102 分**，`vkcube` **50.6 FPS**，连续压测 `EGL mtrack` **+0 KiB**；`graphics` 9 项回归像素校验和与原生逐比特一致；显示 Employee 静置 PSS 为 Phosh **81.5 / 128.1 MiB**、Plasma Mobile **218.0 MiB**。
 - **开源 GPU 基准（`2f5f459f`）**：`vkmark` 全 13 场景 `800×600` 达原生 **99.0%**（4729 vs 4776）、`1080×1920` **94.0%**（1491 vs 1587）；`GFXBench 4.0` 4 项 GPU 受限场景 **97.7%～100.6%**（5 项几何均值 **85.5%**，`gl_driver2_off` **47.1%**）；`GFXBench 5.0` Aztec Ruins（ES 3.2 + Vulkan）4 项几何均值 **99.3%**（**98.8%～100.0%**）。
 - **硬件视频解码（`867d03a8`）**：Qualcomm Venus V4L2 M2M / VA-API 1080p60（H.264 / HEVC / VP9）全部 `PSNR=inf`，CPU 耗时降 **1.7–2.5×**，纯解码吞吐 **171 FPS**。

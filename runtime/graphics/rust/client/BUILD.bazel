@@ -1,0 +1,108 @@
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_shared_library", "rust_test")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:uniffi.bzl", "uniffi_kotlin_bindings")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "uniffi.toml",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+rust_shared_library(
+    name = "asl_graphics_client",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = [
+        "Cargo.toml",
+        ":exports.map",
+    ],
+    crate_features = ["android-client-runtime"],
+    crate_name = "asl_graphics_client",
+    edition = "2024",
+    rustc_flags = [
+        "-Clink-arg=-Wl,-soname,libasl.graphics.client.so",
+        "-Clink-arg=-Wl,-u,JNI_OnLoad",
+        "-Clink-arg=-Wl,-u,Java_com_google_androidgamesdk_GameActivity_initializeNativeCode",
+        "-Clink-arg=-Wl,-u,GameActivity_onCreate",
+        "-Clink-arg=-Wl,--version-script=$(execpath :exports.map)",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "//bindings/game-activity:asl_game_activity",
+        "//contracts/abi/rust/input:asl_abi_input",
+        "//framework/foundation/rust/core:asl_foundation",
+        "@crates//:android_logger",
+        "@crates//:libc",
+        "@crates//:log",
+        "@crates//:rustix",
+        "@crates//:uniffi",
+        "@crates//:zerocopy",
+    ],
+)
+
+android_elf_audit(
+    name = "libasl_graphics_client_so",
+    out = "libasl.graphics.client.so",
+    elf = ":asl_graphics_client",
+    extra_providers = [
+        "//bazel/toolchains/ndk:libc++_shared_so",
+    ],
+    required_exports = [
+        "JNI_OnLoad",
+        "Java_com_google_androidgamesdk_GameActivity_initializeNativeCode",
+        "GameActivity_onCreate",
+        "android_main",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+uniffi_kotlin_bindings(
+    name = "uniffi_kotlin",
+    config = ":uniffi.toml",
+    library = ":libasl_graphics_client_so",
+    target_compatible_with = _ANDROID_ARM64,
+    visibility = ["//runtime/graphics/kotlin/client:__pkg__"],
+)
+
+rust_library(
+    name = "asl_graphics_client_host",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_graphics_client",
+    edition = "2024",
+    deps = [
+        "//contracts/abi/rust/input:asl_abi_input",
+        "@crates//:libc",
+        "@crates//:log",
+        "@crates//:rustix",
+        "@crates//:zerocopy",
+    ],
+)
+
+rust_test(
+    name = "host_test",
+    crate = ":asl_graphics_client_host",
+)
+
+rust_clippy_test(
+    name = "graphics_client_clippy_host_test",
+    targets = [
+        ":asl_graphics_client_host",
+        ":host_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "graphics_client_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_graphics_client"],
+)

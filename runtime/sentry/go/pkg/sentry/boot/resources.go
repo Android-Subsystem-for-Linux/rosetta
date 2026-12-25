@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	displayAnnotation         = "dev.asl.display"
+	graphicsAnnotation        = "dev.asl.graphics"
 	virtgpuSocketAnnotation   = "dev.asl.virtgpu.socket"
 	audioAnnotation           = "dev.asl.audio"
 	inferenceAnnotation       = "dev.asl.inference"
@@ -38,7 +38,7 @@ type featureImageSpec struct {
 }
 
 var knownFeatureImages = [...]featureImageSpec{
-	{featureName: "display", mountSubdir: "graphics"},
+	{featureName: "graphics", mountSubdir: "graphics"},
 	{featureName: "codec", mountSubdir: "codec"},
 	{featureName: "audio", mountSubdir: "audio"},
 	{featureName: "inference", mountSubdir: "inference"},
@@ -91,8 +91,8 @@ func (r *Runtime) ensureErofsMountLocked(imageName string) (*vfs.Mount, error) {
 
 func (r *Runtime) enabledFeatureImages(spec *specs.Spec, isRoot bool) []featureImageSpec {
 	var enabled []featureImageSpec
-	if spec != nil && (spec.Annotations[displayAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "") {
-		enabled = append(enabled, featureImageSpec{featureName: "display", mountSubdir: "graphics"})
+	if spec != nil && (spec.Annotations[graphicsAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "") {
+		enabled = append(enabled, featureImageSpec{featureName: "graphics", mountSubdir: "graphics"})
 	}
 	if isRoot && r.devices.codecActive {
 		enabled = append(enabled, featureImageSpec{featureName: "codec", mountSubdir: "codec"})

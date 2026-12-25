@@ -4,8 +4,8 @@ import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 
 /**
- * Activity-scoped display coordinator implemented by `app/display` and supplied to
- * [MainStage.attach] by `DisplayDashboardActivity` when the `display` feature split is installed.
+ * Activity-scoped display coordinator implemented by `app/graphics` and supplied to
+ * [MainStage.attach] by `DisplayDashboardActivity` when the `graphics` feature split is installed.
  */
 interface DisplayStageExtension {
     val isTransitionBusy: Boolean

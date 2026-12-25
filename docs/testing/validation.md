@@ -66,7 +66,7 @@ flowchart TB
 
 | 领域 | 必须覆盖 |
 |---|---|
-| 显示与桌面 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直扫与 Tier 2 `NativeEglPresenter` 降级对照、三大原生桌面与显示客户端层（`runtime/display/{kotlin,rust}/client`）、2D/3D/Vulkan 渲染、空闲零 VSYNC 与 60 s 空闲退出自愈，见[显示架构](../subsystems/display/architecture.md)与[图形实测](../results/graphics-and-desktop.md)。 |
+| 显示与桌面 | Tier 1 `ASurfaceControl` HWC `DEVICE` 直扫与 Tier 2 `NativeEglPresenter` 降级对照、三大原生桌面与显示客户端层（`runtime/graphics/{kotlin,rust}/client`）、2D/3D/Vulkan 渲染、空闲零 VSYNC 与 60 s 空闲退出自愈，见[图形架构](../subsystems/graphics/architecture.md)与[图形实测](../results/graphics-and-desktop.md)。 |
 | 硬件视频编解码 | `CodecRole` `/dev/video32` 解码与 `/dev/video33` 编码及 VA-API 零拷贝通路，见[硬件视频编解码](../subsystems/media/codec.md)。 |
 | 摄像头 | `CameraRole` 静态零开镜列举、`/dev/video0..N` 确定性 CPU/HW 选路与 `camera` FGS 租约（停流 0 ms 熄灯），见[摄像头](../subsystems/media/camera.md)。 |
 | 音频 | 按需单例 `AudioRole` 空闲零唤醒、`asl_output` AAudio MMAP Exclusive/Fast Track 与多流混音、`asl_input` 麦克风权限实时门禁与 `microphone` FGS 租约（停录 0 ms 熄灯、不干涉 `monitor`），见[音频](../subsystems/media/audio.md)与[音频实测](../results/audio.md)。 |

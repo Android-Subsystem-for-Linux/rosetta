@@ -53,7 +53,7 @@ flowchart LR
 | 容器模型仓库 | `<dataDir>/run/inference/models/<hex16>` → `/mnt/inference/models`（`bind,rw`） | 目录 `0777`；`docker stop && docker start` 保留模型仓，`docker rm` 永久清理 |
 | 宿主私有暂存区 | `<codeCacheDir>/inference/staging/<hex16>/` | 仅在含外部权重文件时复制使用，加载完毕即删；`InferenceSession.open` 启动时清扫残留 |
 
-`<hex16>` 取 `SHA-256(containerId)` 前 8 字节的 16 位小写十六进制，与 `display` / `tpm` 一致，防止超出 Android `108 B` `sun_path` 上限。`SentryRole.executeDriverPlans` 在 `Sentry.boot()` 之前同步调用 `InferenceDriver.onSingletonReady` 完成套接字绑定，消除启动竞态。若 `InferenceRole` 被系统 LMK 回收，新实例启动时自动扫描 `<dataDir>/run/inference/<hex16>/s` 重新绑定存活容器，Sentry 侧 `inferenceSession` 重连循环也会自动拉起单例并重新 `Attach()`。
+`<hex16>` 取 `SHA-256(containerId)` 前 8 字节的 16 位小写十六进制，与 `graphics` / `tpm` 一致，防止超出 Android `108 B` `sun_path` 上限。`SentryRole.executeDriverPlans` 在 `Sentry.boot()` 之前同步调用 `InferenceDriver.onSingletonReady` 完成套接字绑定，消除启动竞态。若 `InferenceRole` 被系统 LMK 回收，新实例启动时自动扫描 `<dataDir>/run/inference/<hex16>/s` 重新绑定存活容器，Sentry 侧 `inferenceSession` 重连循环也会自动拉起单例并重新 `Attach()`。
 
 ## KServe v2 gRPC 协议面
 

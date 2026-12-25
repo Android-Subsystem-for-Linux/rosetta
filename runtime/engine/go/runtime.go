@@ -103,7 +103,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		removeCheckpoint: opts.Checkpoint != "" && !opts.RestoreFromPath,
 		limits:           specLimits(spec),
 		audioEnabled:     spec.Annotations[audioAnnotation] == "true",
-		displayEnabled:   spec.Annotations[displayAnnotation] == "true",
+		graphicsEnabled:  spec.Annotations[graphicsAnnotation] == "true",
 		status:           runtime.CreatedStatus,
 		creating:         true,
 		exited:           make(chan struct{}),
@@ -143,25 +143,25 @@ const (
 	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
 	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
 	// package builds without importing linux-only boot code.
-	multiContainerAnnotation      = "dev.asl.sandbox.multi-container"
-	audioAnnotation               = "dev.asl.audio"
-	guestPulseServerEnv           = "PULSE_SERVER=unix:" + mountspec.PulseRunMount + "/native"
-	displayAnnotation             = "dev.asl.display"
-	displayVulkanDriverAnnotation = "dev.asl.display.vulkan-driver"
-	fontsAnnotation               = "dev.asl.fonts"
-	caCertsAnnotation             = "dev.asl.ca-certs"
-	virtgpuSocketAnnotation       = "dev.asl.virtgpu.socket"
-	tpmAnnotation                 = "dev.asl.tpm"
-	tpmNameAnnotation             = "dev.asl.tpm.name"
-	tpmSocketAnnotation           = "dev.asl.tpm.socket"
-	bluetoothAnnotation           = "dev.asl.bluetooth"
-	bluetoothSocketAnnotation     = "dev.asl.bluetooth.socket"
-	usbAnnotation                 = "dev.asl.usb"
-	usbSocketAnnotation           = "dev.asl.usb.socket"
-	inferenceAnnotation           = "dev.asl.inference"
-	inferenceSocketAnnotation     = "dev.asl.inference.socket"
-	guestXdgRuntimeDirEnv         = "XDG_RUNTIME_DIR=" + mountspec.XDGRuntimeMount
-	guestGraphicsLibraryDir       = mountspec.OptMountPath + "/graphics/lib"
+	multiContainerAnnotation       = "dev.asl.sandbox.multi-container"
+	audioAnnotation                = "dev.asl.audio"
+	guestPulseServerEnv            = "PULSE_SERVER=unix:" + mountspec.PulseRunMount + "/native"
+	graphicsAnnotation             = "dev.asl.graphics"
+	graphicsVulkanDriverAnnotation = "dev.asl.graphics.vulkan-driver"
+	fontsAnnotation                = "dev.asl.fonts"
+	caCertsAnnotation              = "dev.asl.ca-certs"
+	virtgpuSocketAnnotation        = "dev.asl.virtgpu.socket"
+	tpmAnnotation                  = "dev.asl.tpm"
+	tpmNameAnnotation              = "dev.asl.tpm.name"
+	tpmSocketAnnotation            = "dev.asl.tpm.socket"
+	bluetoothAnnotation            = "dev.asl.bluetooth"
+	bluetoothSocketAnnotation      = "dev.asl.bluetooth.socket"
+	usbAnnotation                  = "dev.asl.usb"
+	usbSocketAnnotation            = "dev.asl.usb.socket"
+	inferenceAnnotation            = "dev.asl.inference"
+	inferenceSocketAnnotation      = "dev.asl.inference.socket"
+	guestXdgRuntimeDirEnv          = "XDG_RUNTIME_DIR=" + mountspec.XDGRuntimeMount
+	guestGraphicsLibraryDir        = mountspec.OptMountPath + "/graphics/lib"
 )
 
 // sentrySpec decodes the OCI spec of a task, extracts joined namespace targets,
@@ -174,7 +174,7 @@ const (
 //     to. Sockets that the container binds stay inside its Sentry;
 //   - dev.asl.audio=true: bind-mounts the global AudioRole socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
-//   - dev.asl.display=true: bind-mounts the per-container DisplayRole agent
+//   - dev.asl.graphics=true: bind-mounts the per-container GraphicsRole agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
 //     KMS/Kumquat and /dev/input/event0..3 bridges, auto-enables dev.asl.codec
 //     unless explicitly set to "false", and injects default display environment
@@ -243,7 +243,7 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 	if err := validateBoolAnnotation(&spec, caCertsAnnotation); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := configureDisplay(&spec, dataDir, container, shared.netPID != 0); err != nil {
+	if err := configureGraphics(&spec, dataDir, container, shared.netPID != 0); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureCodec(&spec, dataDir, shared.netPID != 0); err != nil {
@@ -349,47 +349,47 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 }
 
 // containerSocketDir derives the deterministic short host directory matching
-// sys.display.DisplaySockets.socketDirectory and sys.tpm.TpmPaths.socketDirectory
+// sys.graphics.GraphicsSockets.socketDirectory and sys.tpm.TpmPaths.socketDirectory
 // so socket paths stay well below Linux's 108-byte sun_path limit.
 func containerSocketDir(dataDir, kind, container string) string {
 	sum := sha256.Sum256([]byte(container))
 	return filepath.Join(dataDir, "run", kind, hex.EncodeToString(sum[:8]))
 }
 
-func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
-	driverPath, hasDriver := spec.Annotations[displayVulkanDriverAnnotation]
-	value, ok := spec.Annotations[displayAnnotation]
+func configureGraphics(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
+	driverPath, hasDriver := spec.Annotations[graphicsVulkanDriverAnnotation]
+	value, ok := spec.Annotations[graphicsAnnotation]
 	if !ok || value == "false" {
 		if hasDriver {
-			return fmt.Errorf("%s requires %s=true", displayVulkanDriverAnnotation, displayAnnotation)
+			return fmt.Errorf("%s requires %s=true", graphicsVulkanDriverAnnotation, graphicsAnnotation)
 		}
 		return nil
 	}
 	if value != "true" {
-		return fmt.Errorf("invalid %s annotation %q", displayAnnotation, value)
+		return fmt.Errorf("invalid %s annotation %q", graphicsAnnotation, value)
 	}
 	if hasDriver {
 		if err := validateVulkanDriverPath(driverPath); err != nil {
-			return fmt.Errorf("invalid %s annotation %q: %w", displayVulkanDriverAnnotation, driverPath, err)
+			return fmt.Errorf("invalid %s annotation %q: %w", graphicsVulkanDriverAnnotation, driverPath, err)
 		}
 	}
 	if isSubcontainer {
-		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", displayAnnotation, errdefs.ErrNotImplemented)
+		return fmt.Errorf("%s is not supported on shared-network subcontainers: %w", graphicsAnnotation, errdefs.ErrNotImplemented)
 	}
 	if dataDir == "" || container == "" {
-		return fmt.Errorf("%s requested without host data directory or container ID", displayAnnotation)
+		return fmt.Errorf("%s requested without host data directory or container ID", graphicsAnnotation)
 	}
-	parentDir := filepath.Join(dataDir, "run", "display")
+	parentDir := filepath.Join(dataDir, "run", "graphics")
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
-		return fmt.Errorf("creating display parent directory %s: %w", parentDir, err)
+		return fmt.Errorf("creating graphics parent directory %s: %w", parentDir, err)
 	}
-	dir := containerSocketDir(dataDir, "display", container)
+	dir := containerSocketDir(dataDir, "graphics", container)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating display directory %s: %w", dir, err)
+		return fmt.Errorf("creating graphics directory %s: %w", dir, err)
 	}
 	sockDir := filepath.Join(dir, "s")
 	if err := os.MkdirAll(sockDir, 0o755); err != nil {
-		return fmt.Errorf("creating display socket directory %s: %w", sockDir, err)
+		return fmt.Errorf("creating graphics socket directory %s: %w", sockDir, err)
 	}
 	if err := os.Chmod(sockDir, 0o755); err != nil {
 		return fmt.Errorf("setting permissions on %s: %w", sockDir, err)
@@ -397,9 +397,9 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	if _, ok := spec.Annotations[virtgpuSocketAnnotation]; !ok {
 		spec.Annotations[virtgpuSocketAnnotation] = filepath.Join(dir, "gpu")
 	}
-	if !hasMountDestination(spec.Mounts, mountspec.DisplayRunMount) {
+	if !hasMountDestination(spec.Mounts, mountspec.GraphicsRunMount) {
 		spec.Mounts = append(spec.Mounts, specs.Mount{
-			Destination: mountspec.DisplayRunMount,
+			Destination: mountspec.GraphicsRunMount,
 			Type:        "bind",
 			Source:      sockDir,
 			Options:     []string{"bind", "ro"},
@@ -407,7 +407,7 @@ func configureDisplay(spec *specs.Spec, dataDir, container string, isSubcontaine
 	}
 	ensureXDGRuntimeMount(spec)
 	if spec.Process != nil {
-		applyDisplayEnv(spec.Process)
+		applyGraphicsEnv(spec.Process)
 	}
 	return nil
 }
@@ -580,7 +580,7 @@ func validateTpmName(name string) error {
 	return nil
 }
 
-func applyDisplayEnv(proc *specs.Process) {
+func applyGraphicsEnv(proc *specs.Process) {
 	if !hasEnvKey(proc.Env, "XDG_RUNTIME_DIR") {
 		proc.Env = append(proc.Env, guestXdgRuntimeDirEnv)
 	}
@@ -706,7 +706,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	t.closePTY()
 	t.cleanupCheckpoint()
 	if rt.dataDir != "" {
-		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "display", t.container))
+		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "graphics", t.container))
 		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "inference", t.container))
 		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "tpm", t.container))
 	}

@@ -24,7 +24,7 @@ def test_parse_install_features() -> None:
     assert "inference_qnn" in SPLIT_FEATURES
     assert "inference_neuropilot" in SPLIT_FEATURES
     assert "usb" in SPLIT_FEATURES
-    assert parse_install_features("display, audio , display") == ["display", "audio"]
+    assert parse_install_features("graphics, audio , graphics") == ["graphics", "audio"]
     assert resolve_install_targets(
         release=False,
         with_test=False,
@@ -41,9 +41,9 @@ def test_parse_install_features() -> None:
         None,
     )
     with pytest.raises(ValueError, match="unknown feature split"):
-        parse_install_features("display,unknown")
+        parse_install_features("graphics,unknown")
     with pytest.raises(ValueError, match="empty feature name"):
-        parse_install_features("display,,audio")
+        parse_install_features("graphics,,audio")
 
 
 def test_resolve_install_targets() -> None:
@@ -63,24 +63,24 @@ def test_resolve_install_targets() -> None:
         release=True,
         with_test=True,
         splits=True,
-        features="display,audio",
+        features="graphics,audio",
     ) == (
         [
             "//app:rosetta_release_base",
-            "//app:rosetta_release_split_display",
+            "//app:rosetta_release_split_graphics",
             "//app:rosetta_release_split_audio",
         ],
         "//app:rosetta_android_test",
     )
     with pytest.raises(ValueError, match="--features requires --splits"):
-        resolve_install_targets(release=False, with_test=False, splits=False, features="display")
+        resolve_install_targets(release=False, with_test=False, splits=False, features="graphics")
 
 
 def test_run_install_splits_uses_install_multiple(tmp_path: Path) -> None:
     ctx = DeviceContext(root=str(tmp_path), name="install", report=str(tmp_path))
     fake_outputs = {
         "//app:rosetta_debug_base": ["/out/base.apk"],
-        "//app:rosetta_debug_split_display": ["/out/split_display.apk"],
+        "//app:rosetta_debug_split_graphics": ["/out/split_graphics.apk"],
         "//app:rosetta_debug_split_audio": ["/out/split_audio.apk"],
         "//app:rosetta_android_test": ["/out/test.apk"],
     }
@@ -93,18 +93,18 @@ def test_run_install_splits_uses_install_multiple(tmp_path: Path) -> None:
         ) as build_mock,
         mock.patch.object(DeviceContext, "new_adb", return_value=fake_adb),
     ):
-        run_install(ctx, release=False, with_test=True, splits=True, features="display,audio")
+        run_install(ctx, release=False, with_test=True, splits=True, features="graphics,audio")
 
     build_mock.assert_called_once_with(
         ctx,
         "",
         "//app:rosetta_debug_base",
-        "//app:rosetta_debug_split_display",
+        "//app:rosetta_debug_split_graphics",
         "//app:rosetta_debug_split_audio",
         "//app:rosetta_android_test",
     )
     fake_adb.install_multiple.assert_called_once_with(
-        ["/out/base.apk", "/out/split_display.apk", "/out/split_audio.apk"],
+        ["/out/base.apk", "/out/split_graphics.apk", "/out/split_audio.apk"],
         allow_test=True,
     )
     fake_adb.install_apk.assert_called_once_with("/out/test.apk", allow_test=True)

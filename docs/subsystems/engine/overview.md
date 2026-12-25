@@ -109,11 +109,11 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | `ResizePty` / `CloseIO` | `ResizePty` 调 `TIOCSWINSZ` 并发 `SIGWINCH`；`CloseIO` 仅对终端（`-t`）任务关闭 PTY stdin 转发端，非终端任务为 no-op |
 | `Checkpoint` / `Update` | `Checkpoint` 调 `SentryControl.checkpoint`（有子容器时拒绝；非 `--leave-running` 等 init 退出再返回）；`Update` 经 `writeCgroupControl` 更新 memory/cpu/cpuset/pids 并刷新 `Stats` 上限 |
 | `Kill` / `Pause` / `Resume` | `Kill` 按容器 ID 发 `SentryControl.signal`（已退出返回 `ErrNotFound`）；`Pause`/`Resume` 作用于整个 Sentry 沙箱（同上游 `runsc`） |
-| `Delete` | 子容器调 `destroySubcontainer`，最后成员删除时停 Sentry 并清理 `run/{display,inference,tpm}/<hex16>/`；`docker rm` 另经 `onContainerRemoved` 触发各驱动清理持久化状态 |
+| `Delete` | 子容器调 `destroySubcontainer`，最后成员删除时停 Sentry 并清理 `run/{graphics,inference,tpm}/<hex16>/`；`docker rm` 另经 `onContainerRemoved` 触发各驱动清理持久化状态 |
 | `Exec` | 打开 FIFO（`-t` 分配 PTY），调 `SentryControl.exec` 在目标容器命名空间启动；`ResizePty` 与 `ISIG` 走 `ExecSessionControl.signalForeground`。容器 init 退出时存活 exec 按 `SIGKILL`（137）结束 |
 | `Pids` / `Stats` / 事件 | `Pids` 经 `SentryControl.processes` 返回 `ps -ef` 列（`docker top` 仅支持缺省 `-ef`）；`Stats` 转 cgroup v2 Metrics（CPU/任务数按容器，内存/网卡按 Sentry）；按 shim 语义发布全部 `Task*` 事件 |
 
-- **共享网络子容器约束**：`Create` 拒绝在共享网络子容器上启用 `display`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference` 或 `network.bind`。
+- **共享网络子容器约束**：`Create` 拒绝在共享网络子容器上启用 `graphics`、`codec`、`camera`、`bluetooth`、`usb`、`tpm`、`inference` 或 `network.bind`。
 - **退出与永久销毁**：主容器与子容器各自的 `SentryListener.onExit` 独立记录退出码并唤醒 `Wait`；只要仍有未销毁子容器，主容器先退出也不会停止 Sentry。`docker rm` 触发的 `ContainerDriverRegistry.onContainerRemoved` 由各驱动执行持久清理，例如 `InferenceDriver` 清理 `run/inference/models/<hex16>/` 与 staging 目录，`TpmDriver` 清理匿名 `tpm/c/<hex32>/` 与 KeyStore 别名。
 
 ### 能力标签装配
@@ -123,7 +123,7 @@ ASL 容器 ID 为 `<containerd namespace>:<task ID>`，task 只存在于 engine 
 | 标签 | 引擎装配动作 | 专题文档 |
 |---|---|---|
 | `dev.asl.audio=true` | 创建 `<dataDir>/run/audio/pulse` 并只读 bind 至 `/mnt/asl/run/pulse`，挂可写 `/mnt/asl/run/xdg`，注入 `PULSE_SERVER` 与 `XDG_RUNTIME_DIR` | [音频系统](../media/audio.md) |
-| `dev.asl.display=true`（可选 `dev.asl.display.vulkan-driver`） | 创建 `<dataDir>/run/display/<hex16>/s` 只读 bind 至 `/mnt/asl/run/display`，挂 `/mnt/asl/run/xdg`，写 `dev.asl.virtgpu.socket` 与图形 `LD_LIBRARY_PATH`；未设 `dev.asl.codec=false` 时预置 `dev.asl.codec.socket` 供 `CodecDriver` 按 `AUTO` 静默联动硬编解码 | [显示架构](../display/architecture.md) |
+| `dev.asl.graphics=true`（可选 `dev.asl.graphics.vulkan-driver`） | 创建 `<dataDir>/run/graphics/<hex16>/s` 只读 bind 至 `/mnt/asl/run/graphics`，挂 `/mnt/asl/run/xdg`，写 `dev.asl.virtgpu.socket` 与图形 `LD_LIBRARY_PATH`；未设 `dev.asl.codec=false` 时预置 `dev.asl.codec.socket` 供 `CodecDriver` 按 `AUTO` 静默联动硬编解码 | [图形架构](../graphics/architecture.md) |
 | `dev.asl.codec=true` | 准备 `<dataDir>/run/codec` 并写入 `dev.asl.codec.socket`（`<dataDir>/run/codec/video`），供 Sentry 暴露 `/dev/video32` 与 `/dev/video33` | [硬件视频编解码](../media/codec.md) |
 | `dev.asl.camera=true` | 准备 `<dataDir>/run/camera` 并写入 `dev.asl.camera.socket`（`<dataDir>/run/camera/camera`），供 Sentry 暴露 `/dev/video0..N` | [摄像头子系统](../media/camera.md) |
 | `dev.asl.bluetooth=true` | 准备 `<dataDir>/run/bluetooth` 并写入 `dev.asl.bluetooth.socket`（`<dataDir>/run/bluetooth/bt.sock`），供 Sentry 启用 `AF_BLUETOOTH` 与 `hci0` | [虚拟蓝牙](../devices/bluetooth.md) |

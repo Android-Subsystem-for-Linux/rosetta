@@ -114,8 +114,8 @@ class ContainerDriverRegistry private constructor(
         private const val TAG = "ContainerDriverRegistry"
 
         val DEFAULT_FEATURE_ANNOTATIONS: List<FeatureAnnotation> = listOf(
-            FeatureAnnotation("dev.asl.display", "display", booleanFlag = true),
-            FeatureAnnotation("dev.asl.display.vulkan-driver", "display", booleanFlag = false),
+            FeatureAnnotation("dev.asl.graphics", "graphics", booleanFlag = true),
+            FeatureAnnotation("dev.asl.graphics.vulkan-driver", "graphics", booleanFlag = false),
             FeatureAnnotation("dev.asl.audio", "audio", booleanFlag = true),
             FeatureAnnotation("dev.asl.codec", "codec", booleanFlag = true),
             FeatureAnnotation("dev.asl.camera", "camera", booleanFlag = true),

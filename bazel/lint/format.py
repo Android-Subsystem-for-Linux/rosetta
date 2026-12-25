@@ -276,7 +276,7 @@ def main() -> int:
             "guest/xta64/linux/interop",
             "guest/xta64/wine/interop",
             "guest/xta64/wine/tests",
-            "runtime/display/rust/server/bridge",
+            "runtime/graphics/rust/server/bridge",
             "runtime/executor",
             "runtime/sentry",
             "tests/bench",

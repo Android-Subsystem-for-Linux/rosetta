@@ -35,7 +35,7 @@ class ContainerDriverRegistryTest {
             "dev.asl.network.mode" to "host",
             "dev.asl.allow-suid" to "true",
             "dev.asl.codec.socket" to "/data/run/codec/video",
-            "dev.asl.display" to "false",
+            "dev.asl.graphics" to "false",
             "dev.asl.audio" to "false",
             "dev.asl.codec" to "false",
             "dev.asl.camera" to "false",
@@ -57,14 +57,14 @@ class ContainerDriverRegistryTest {
         val registry = ContainerDriverRegistry(
             listOf(
                 StubDriver(
-                    id = "display",
+                    id = "graphics",
                     planner = { cid, ann, _ ->
-                        if (ann["dev.asl.display"] == "true") {
+                        if (ann["dev.asl.graphics"] == "true") {
                             DriverPlan.PerContainer(
                                 EmployeeRequest(
-                                    RoleKey("display"),
+                                    RoleKey("graphics"),
                                     EmptyArgument,
-                                    name = "display:$cid",
+                                    name = "graphics:$cid",
                                 ),
                             )
                         } else {
@@ -75,15 +75,15 @@ class ContainerDriverRegistryTest {
             ),
         )
 
-        // Display enabled without codec installed succeeds (codec is not explicitly requested).
-        val displayOnly = registry.planAll("cid-2", mapOf("dev.asl.display" to "true"))
-        assertEquals(1, displayOnly.size)
+        // Graphics enabled without codec installed succeeds (codec is not explicitly requested).
+        val graphicsOnly = registry.planAll("cid-2", mapOf("dev.asl.graphics" to "true"))
+        assertEquals(1, graphicsOnly.size)
 
         // Explicit codec=true when codec is absent throws FeatureNotInstalledException.
         val missingCodec = assertThrows(FeatureNotInstalledException::class.java) {
             registry.planAll(
                 "cid-2",
-                mapOf("dev.asl.display" to "true", "dev.asl.codec" to "true"),
+                mapOf("dev.asl.graphics" to "true", "dev.asl.codec" to "true"),
             )
         }
         assertEquals("codec", missingCodec.featureId)

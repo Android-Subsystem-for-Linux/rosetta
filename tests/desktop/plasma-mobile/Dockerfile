@@ -68,7 +68,7 @@ HOME=/home/user XDG_CONFIG_HOME=/home/user/.config XDG_DATA_HOME=/home/user/.loc
 exec /mnt/asl/opt/graphics/bin/asl-desktop-session startplasma-wayland --xwayland
 EOF
 
-LABEL dev.asl.display="true" \
+LABEL dev.asl.graphics="true" \
       dev.asl.audio="true" \
       dev.asl.allow-suid="true"
 

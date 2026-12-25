@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Sentry 虚拟 DRM/KMS 驱动（`/dev/dri/card0`）与宿主 `DisplayRole` `KmsServer`
+//! Sentry 虚拟 DRM/KMS 驱动（`/dev/dri/card0`）与宿主 `GraphicsRole` `KmsServer`
 //! （`<socketDir>/kms`，`AF_UNIX` + `SOCK_SEQPACKET`）之间的唯一线协议契约。
 //! Go 侧常量与偏移由 `//tools/abi-codegen kms-go` 在编译期生成。
 

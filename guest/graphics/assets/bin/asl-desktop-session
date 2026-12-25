@@ -8,7 +8,7 @@ set -eu
 AGENT_BIN="/mnt/asl/opt/graphics/bin/asl-guest-agent"
 GRAPHICS_SHARE="/mnt/asl/opt/graphics/share"
 GRAPHICS_PRIVATE_LIB="/mnt/asl/opt/graphics/lib/private"
-AGENT_SOCK="/mnt/asl/run/display/agent"
+AGENT_SOCK="/mnt/asl/run/graphics/agent"
 
 if [ ! -c /dev/dri/card0 ]; then
     echo "asl-desktop-session: missing virtual DRM/KMS device at /dev/dri/card0" >&2
@@ -78,7 +78,7 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/asl/run/pulse/native ]; then
     export PULSE_SERVER="unix:/mnt/asl/run/pulse/native"
 fi
 
-HOST_ENV="/mnt/asl/run/display/host.env"
+HOST_ENV="/mnt/asl/run/graphics/host.env"
 ASL_HOST_TZ=""
 if [ -r "${HOST_ENV}" ]; then
     # shellcheck disable=SC1090

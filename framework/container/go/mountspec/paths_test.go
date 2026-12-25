@@ -7,7 +7,7 @@ func TestImageNames(t *testing.T) {
 		t.Fatalf("CoreImageName = %q, want core.erofs", CoreImageName)
 	}
 	for name, want := range map[string]string{
-		"display":   "features/display.erofs",
+		"graphics":  "features/graphics.erofs",
 		"codec":     "features/codec.erofs",
 		"audio":     "features/audio.erofs",
 		"inference": "features/inference.erofs",

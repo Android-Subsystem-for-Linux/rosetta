@@ -7,7 +7,7 @@ import com.github.asl.binder.BinderCallbackRegistry
 import com.github.asl.container.ExecSessionControl
 import com.github.asl.container.ExecSessionControlBinder
 import com.github.asl.container.ExecSessionListener
-import com.github.asl.parcel.display.DisplayState
+import com.github.asl.parcel.graphics.DisplayState
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
@@ -19,11 +19,11 @@ import com.github.asl.parcel.process.SpawnedEmployee
 import com.github.asl.process.Boss
 import com.github.asl.process.BossBinder
 import com.github.asl.process.EmployeeControlBinder
-import com.github.asl.sys.display.DisplaySessionListener
-import com.github.asl.sys.display.DisplaySessionListenerBinder
 import com.github.asl.sys.engine.EngineControl
 import com.github.asl.sys.engine.EngineControlBinder
 import com.github.asl.sys.executor.ExecutorRole
+import com.github.asl.sys.graphics.GraphicsSessionListener
+import com.github.asl.sys.graphics.GraphicsSessionListenerBinder
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -114,10 +114,10 @@ class BinderRpcTest {
             })
             assertEquals(42, withTimeout(3.seconds) { exitCode.await() })
 
-            val registry = BinderCallbackRegistry<DisplaySessionListener>()
+            val registry = BinderCallbackRegistry<GraphicsSessionListener>()
             val states = AtomicInteger(0)
-            val boundListener = DisplaySessionListenerBinder.bind(
-                object : DisplaySessionListener {
+            val boundListener = GraphicsSessionListenerBinder.bind(
+                object : GraphicsSessionListener {
                     override fun onStateChanged(state: DisplayState) {
                         states.incrementAndGet()
                     }

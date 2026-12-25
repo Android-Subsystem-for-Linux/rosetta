@@ -343,7 +343,7 @@ func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCo
 	if spec != nil {
 		anns = spec.Annotations
 	}
-	if hasGPU || anns["dev.asl.display"] == "true" || anns["dev.asl.virtgpu.socket"] != "" {
+	if hasGPU || anns["dev.asl.graphics"] == "true" || anns["dev.asl.virtgpu.socket"] != "" {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 %s", op)
 	}
 	if hasCodec || anns["dev.asl.codec"] == "true" || anns["dev.asl.codec.socket"] != "" {

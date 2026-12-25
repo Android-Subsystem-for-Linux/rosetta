@@ -49,14 +49,14 @@ func (t *task) prepareExecProcess(raw []byte) ([]byte, *specs.Box, error) {
 	if err := json.Unmarshal(raw, &proc); err != nil {
 		return nil, nil, err
 	}
-	if !t.audioEnabled && !t.displayEnabled {
+	if !t.audioEnabled && !t.graphicsEnabled {
 		return raw, proc.ConsoleSize, nil
 	}
 	if t.audioEnabled {
 		applyAudioEnv(&proc)
 	}
-	if t.displayEnabled {
-		applyDisplayEnv(&proc)
+	if t.graphicsEnabled {
+		applyGraphicsEnv(&proc)
 	}
 	encoded, err := json.Marshal(&proc)
 	if err != nil {
@@ -73,7 +73,7 @@ func (t *task) Exec(ctx context.Context, id string, opts runtime.ExecOpts) (runt
 		processSpec = opts.Spec.GetValue()
 		consoleSize *specs.Box
 	)
-	if opts.IO.Terminal || t.audioEnabled || t.displayEnabled {
+	if opts.IO.Terminal || t.audioEnabled || t.graphicsEnabled {
 		processSpec, consoleSize, err = t.prepareExecProcess(processSpec)
 		if err != nil {
 			return nil, fmt.Errorf("task %s: exec %s: decoding process: %w", t.id, id, err)

@@ -33,7 +33,7 @@
     <string name="action_copy_details">复制详情</string>
     <string name="details_copied">已复制详情</string>
     <string name="download_failed">未能保存 %1$s</string>
-    <string name="feature_display_title">虚拟显示</string>
+    <string name="feature_graphics_title">图形显示</string>
     <string name="feature_audio_title">音频</string>
     <string name="feature_codec_title">硬件视频编解码</string>
     <string name="feature_camera_title">摄像头</string>

@@ -97,7 +97,7 @@ func validFontAssetName(name string) bool {
 
 // fontsEnabled reports whether shared host/system fonts should be mounted and
 // configured for spec. Explicit dev.asl.fonts=("true"|"false") takes
-// precedence; when unset, display containers auto-enable fonts.
+// precedence; when unset, graphics containers auto-enable fonts.
 func fontsEnabled(spec *specs.Spec) (bool, error) {
 	if spec == nil {
 		return false, nil
@@ -112,7 +112,7 @@ func fontsEnabled(spec *specs.Spec) (bool, error) {
 			return false, fmt.Errorf("boot: %s must be \"true\" or \"false\", got %q", fontsAnnotation, raw)
 		}
 	}
-	return spec.Annotations[displayAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "", nil
+	return spec.Annotations[graphicsAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "", nil
 }
 
 type hostDevIno struct {

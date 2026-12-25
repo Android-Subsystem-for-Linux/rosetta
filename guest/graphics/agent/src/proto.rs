@@ -1,5 +1,5 @@
-//! P2P D-Bus transport (`dev.asl.DisplayAgent1` via `asl_dbus_contracts::agent::DisplayAgentProxy`)
-//! to host `AgentBridge` (`/mnt/asl/run/display/agent`) and UTF-16 <-> UTF-8/UTF-32
+//! P2P D-Bus transport (`dev.asl.GraphicsAgent1` via `asl_dbus_contracts::agent::GraphicsAgentProxy`)
+//! to host `AgentBridge` (`/mnt/asl/run/graphics/agent`) and UTF-16 <-> UTF-8/UTF-32
 //! surrounding-text deletion converters shared by Wayland, KWin, IBus, and XIM bridges.
 
 #[cfg(target_os = "linux")]

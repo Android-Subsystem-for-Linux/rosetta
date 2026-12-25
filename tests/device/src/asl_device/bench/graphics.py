@@ -127,7 +127,7 @@ class GraphicsRunner:
         stdout, stderr, code = self.docker.run_container(
             self.image,
             cmd,
-            labels={"dev.asl.display": "true"},
+            labels={"dev.asl.graphics": "true"},
             timeout=180.0,
         )
         err_msg = f"container {tag} exited with status {code}" if code != 0 else ""
@@ -278,7 +278,7 @@ class GraphicsRunner:
         gfx_bin = "/bin/gfxbench"
         if not cid:
             cid = self.docker.create_container(
-                self.image, ["/bin/sh", "-c", "sleep 600"], labels={"dev.asl.display": "true"}
+                self.image, ["/bin/sh", "-c", "sleep 600"], labels={"dev.asl.graphics": "true"}
             )
             owned_cid = True
             self.docker.start_container(cid)

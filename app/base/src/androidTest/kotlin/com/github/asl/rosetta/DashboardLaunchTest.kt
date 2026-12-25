@@ -36,7 +36,7 @@ class DashboardLaunchTest {
         val activity = start(InstrumentationRegistry.getInstrumentation())
         try {
             assertEquals(
-                "com.github.asl.rosetta.display.DisplayDashboardActivity",
+                "com.github.asl.rosetta.graphics.DisplayDashboardActivity",
                 activity.javaClass.name,
             )
             awaitUi { (activity as MainStageHost).stage.isDashboardReady && page(activity) != null }

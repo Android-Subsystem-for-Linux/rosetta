@@ -273,7 +273,7 @@ func (*stubGpuExportDmaBuf) Stat(context.Context, vfs.StatOptions) (linux.Statx,
 	return linux.Statx{}, nil
 }
 func (*stubGpuExportDmaBuf) SetStat(context.Context, vfs.SetStatOptions) error { return nil }
-func (g *stubGpuExportDmaBuf) ProducerKey() string                             { return "display:/tmp/kms" }
+func (g *stubGpuExportDmaBuf) ProducerKey() string                             { return "graphics:/tmp/kms" }
 func (g *stubGpuExportDmaBuf) CPUMemfdBacking() (int, uint64, func(), bool) {
 	if g.cpuFD >= 0 {
 		return g.cpuFD, g.cpuSize, nil, true

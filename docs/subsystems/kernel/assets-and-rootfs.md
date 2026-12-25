@@ -7,7 +7,7 @@
 **容器内可见的文件系统由调用方提供的 rootfs、APK/Split 打包的只读运行期 EROFS 镜像，以及按需挂载的系统字体与 CA 根证书组成。运行时不为普通程序内置安装逻辑，所有静态只读镜像均在构建期打包为无压缩 16 KiB 块 EROFS（`ZIP_STORED` 直存 APK/Split），运行期由 `SentryRole` 进程内交付偏移 0 共享 FD 并懒挂入 `/mnt/asl/`。**
 
 - **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；Sentry 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-- **只读运行期 EROFS 镜像（`/mnt/asl/opt/*`）**：包括核心镜像 `assets/core.erofs`、四张按能力懒挂的特征镜像 `assets/features/{display,codec,audio,inference}.erofs`，以及宿客同源消费的字体镜像 `assets/fonts.erofs`。
+- **只读运行期 EROFS 镜像（`/mnt/asl/opt/*`）**：包括核心镜像 `assets/core.erofs`、四张按能力懒挂的特征镜像 `assets/features/{graphics,codec,audio,inference}.erofs`，以及宿客同源消费的字体镜像 `assets/fonts.erofs`。
 - **只读系统字体投影（`/mnt/asl/opt/fonts/system`）**：按 `dev.asl.fonts` 或显示能力经 `fsimpl/hostfonts` 挂载 Android 系统与动态更新字体。
 - **只读 CA 根证书投影（`/mnt/asl/run/ssl/ca-certificates.crt`）**：按 `dev.asl.ca-certs=true` 经只读 `tmpfs` 同步 Android 系统与用户信任库。
 
@@ -58,7 +58,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//guest:core_erofs<br/>assets/core.erofs（16 KiB EROFS · ZIP_STORED）"]
-    Disp["guest/graphics:payload"] --> DispImg["//guest/graphics:display_erofs<br/>assets/features/display.erofs"]
+    Gfx["guest/graphics:payload"] --> GfxImg["//guest/graphics:graphics_erofs<br/>assets/features/graphics.erofs"]
     Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs<br/>assets/features/codec.erofs"]
     Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs<br/>assets/features/audio.erofs"]
     Inf["guest/inference:payload"] --> InfImg["//guest/inference:inference_erofs<br/>assets/features/inference.erofs"]
@@ -68,13 +68,13 @@ flowchart TB
     CoreImg --> Embed["standalone（tests/hosted/hosted-tests）<br/>自行 go:embed core.erofs -> assets.NewMemory"]
     Embed --> R
     R --> EROFS["Sentry 未修改上游 fsimpl/erofs<br/>进程级 erofsMounts 缓存（按镜像独立 UniqueID）"]
-    SysFonts["Android NDK ASystemFontIterator<br/>fsimpl/hostfonts（零常驻 FD · 零拷贝 mmap）"] -->|"按 dev.asl.fonts / display 懒挂"| OptFonts["/mnt/asl/opt/fonts/{system,host/bundled,fonts.conf}"]
+    SysFonts["Android NDK ASystemFontIterator<br/>fsimpl/hostfonts（零常驻 FD · 零拷贝 mmap）"] -->|"按 dev.asl.fonts / graphics 懒挂"| OptFonts["/mnt/asl/opt/fonts/{system,host/bundled,fonts.conf}"]
     EROFS -->|"核心三层只读子挂载"| Skel["容器 /mnt/asl/（内部 0555 tmpfs 骨架）<br/>opt/{glibc,init,xta64}"]
     EROFS -->|"按当前容器/子容器能力懒挂"| OptFeat["/mnt/asl/opt/{graphics,codec,audio,inference}"]
     EROFS -->|"HostFontImage SPI 懒挂"| OptFonts
     EROFS -->|"opt/init/tini 只读 bind"| B["容器 /sbin/docker-init"]
     CAStore["Android KeyStore('AndroidCAStore')<br/>AndroidCaCertStore + ACTION_TRUST_STORE_CHANGED"] -->|"按 dev.asl.ca-certs=true 挂只读 tmpfs · 原子热更新"| RunSSL["容器 /mnt/asl/run/ssl/ca-certificates.crt (0444)"]
-    Host["宿主 Audio / Display / Inference<br/>socket + 可写 tmpfs"] -->|"spec.Mounts 装配后 SetMountReadOnly 封口"| Run["容器 /mnt/asl/run/{pulse,display,inference,xdg}"]
+    Host["宿主 Audio / Graphics / Inference<br/>socket + 可写 tmpfs"] -->|"spec.Mounts 装配后 SetMountReadOnly 封口"| Run["容器 /mnt/asl/run/{pulse,graphics,inference,xdg}"]
 ```
 
 ### 客体载荷与共享字体镜像清单
@@ -84,7 +84,7 @@ flowchart TB
 | 资产路径与构建目标 | 容器挂载点 | 开启条件与内容职责 |
 |---|---|---|
 | `assets/core.erofs`（`//guest:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：静态 ARM64 `tini`（`--init` 只读 bind 到 `/sbin/docker-init`）、私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`，以及 `xta64` 载荷（`boot`、Box64/Box32 配置与 Wine PE DLL `opt/xta64/wine/{asl.xtajit64.dll,asl.xtajit.dll}`） |
-| `assets/features/display.erofs`（`//guest/graphics:display_erofs`） | `/mnt/asl/opt/graphics` | `dev.asl.display=true` 或 `dev.asl.virtgpu.socket != ""` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../display/rendering.md) |
+| `assets/features/graphics.erofs`（`//guest/graphics:graphics_erofs`） | `/mnt/asl/opt/graphics` | `dev.asl.graphics=true` 或 `dev.asl.virtgpu.socket != ""` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../graphics/rendering.md) |
 | `assets/features/codec.erofs`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `isRoot && r.devices.codecActive`（仅根容器）时懒挂：客体 VA-API 硬编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及符号链接 `lib/dri/asl_drv_video.so`，见[硬件视频编解码](../media/codec.md) |
 | `assets/features/audio.erofs`（`//guest/audio:audio_erofs`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
 | `assets/features/inference.erofs`（`//guest/inference:inference_erofs`） | `/mnt/asl/opt/inference` | `dev.asl.inference=true` 或 `dev.asl.inference.socket != ""` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入指南 `README.md`，见[宿主加速推理子系统](../inference/overview.md) |
@@ -135,7 +135,7 @@ sequenceDiagram
 - **standalone / 测试模式**：调用方通过 `assets.NewMemory(images)` 将字节切片写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`）。`tests/hosted/hosted-tests` 经 `go:embed` 注入 `core.erofs`，`tests/guest-erofs` 校验真实 `core.erofs` 布局与 QEMU 挂载，`boot_test` 使用内存合成的微型 16 KiB EROFS。
 - **子系统覆盖挂载**：引擎在骨架封口前挂载各子系统的运行期目录：
   - 音频（`dev.asl.audio=true`）：挂载 `/mnt/asl/run/pulse`，见[音频子系统](../media/audio.md)。
-  - 显示（`dev.asl.display=true`）：挂载 `/mnt/asl/run/display` 与可写 `tmpfs` `/mnt/asl/run/xdg`，见[显示架构](../display/architecture.md)。
+  - 图形（`dev.asl.graphics=true`）：挂载 `/mnt/asl/run/graphics` 与可写 `tmpfs` `/mnt/asl/run/xdg`，见[图形架构](../graphics/architecture.md)。
   - 推理（`dev.asl.inference=true`）：挂载只读 `/mnt/asl/run/inference` 与可写模型仓 `/mnt/inference/models`，见[宿主加速推理](../inference/overview.md)。
 - **Checkpoint 兼容**：各 EROFS 镜像按 `imageName` 作为 `UniqueID` 参与状态保存并写入 `asl.resource-images` 供恢复精准重开（启用共享字体的容器不支持 checkpoint），详见 [checkpoint 与 restore](checkpoint.md)。
 
@@ -143,7 +143,7 @@ sequenceDiagram
 
 ## 系统与宿主字体只读共享
 
-当容器声明 `dev.asl.fonts=true`（或开启 `dev.asl.display=true` / `dev.asl.virtgpu.socket` 且未显式设 `dev.asl.fonts=false`，共享网络子容器可独立开关）时，Sentry 在 `/mnt/asl/opt/fonts` 下只读挂载系统与宿主字体，并注入 `FONTCONFIG_FILE=/mnt/asl/opt/fonts/fonts.conf`（不覆盖调用方已设值）：
+当容器声明 `dev.asl.fonts=true`（或开启 `dev.asl.graphics=true` / `dev.asl.virtgpu.socket` 且未显式设 `dev.asl.fonts=false`，共享网络子容器可独立开关）时，Sentry 在 `/mnt/asl/opt/fonts` 下只读挂载系统与宿主字体，并注入 `FONTCONFIG_FILE=/mnt/asl/opt/fonts/fonts.conf`（不覆盖调用方已设值）：
 
 - **Android 系统与动态更新字体（`/mnt/asl/opt/fonts/system`）**：
   - 枚举：Android 侧经 NDK `<android/system_fonts.h>`（`ASystemFontIterator`，API 29+，链接 `-landroid`）枚举可读字体，覆盖 `/system/fonts` 与 Android 12+ `/data/fonts/files`，无需扫描不可遍历的 `0771` 目录。按 `(dev, ino)` 去重，优先让 `/data/fonts/files/` 保留无后缀规范基名，同名不同文件附带确定性短 SHA-256 后缀。

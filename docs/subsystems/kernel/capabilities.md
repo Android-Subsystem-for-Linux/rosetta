@@ -107,8 +107,8 @@ Sentry 在挂载 `/dev` 设备文件系统前，按需注册 `runtime/sentry/go/
 |---|---|---|
 | `/dev/xta64` | 始终注册（`extensions/xta64/`）；A64 → x86/x64 执行映像设备，同时服务 Linux ELF（`xta64/boot`）与原生 ARM64 Wine PE DLL（`native_code_bitmap` + `doorbell`） | [`/dev/xta64` 执行接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 兼容层](../execution/wine-compat.md) |
 | `/dev/ntsync` | 始终注册；Linux NT 同步原语设备，供 Wine/Proton 等程序使用 | [NT 同步设备](#nt-同步设备) |
-| `/dev/dri/card0` 与 `/dev/dri/renderD128` | 按 `dev.asl.virtgpu.socket` 启用；VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`），配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/*` 与 `/sys/dev/char/*`，支持 KMS master、page-flip、EDID 与 uevent 热插拔 | [显示架构](../display/architecture.md) |
-| `/dev/input/event0..3` | 随 `dev.asl.virtgpu.socket` 启用；4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对/绝对鼠标），连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` | [原生桌面与输入法接入](../display/desktop.md) |
+| `/dev/dri/card0` 与 `/dev/dri/renderD128` | 按 `dev.asl.virtgpu.socket` 启用；VirtIO-GPU DRM 主/渲染节点（`226:0` / `226:128`），配 `/sys/devices/platform/virtio_gpu`、`/sys/class/drm/*` 与 `/sys/dev/char/*`，支持 KMS master、page-flip、EDID 与 uevent 热插拔 | [图形架构](../graphics/architecture.md) |
+| `/dev/input/event0..3` | 随 `dev.asl.virtgpu.socket` 启用；4 节点 Linux `evdev` 虚拟输入设备（`13:64..67`：触摸屏、键盘、相对/绝对鼠标），连接 `<dir>/input` `SOCK_SEQPACKET` 并暴露 `/sys/class/input/*` | [原生桌面与输入法接入](../graphics/desktop.md) |
 | `/dev/video0..N` | 按 `dev.asl.camera.socket` 启用，连接 `CameraRole`；V4L2 Capture 虚拟摄像头（`81:0..N`：后摄 `video0`、前摄 `video1`、外接递增），暴露 `/sys/class/video4linux/video*` | [摄像头子系统](../media/camera.md) |
 | `/dev/video32` 与 `/dev/video33` | 按 `dev.asl.codec.socket` 及宿主硬件能力启用，连接 `CodecRole`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`），暴露 `/sys/class/video4linux/video{32,33}` | [硬件视频编解码](../media/codec.md) |
 | `/dev/tpm0` 与 `/dev/tpmrm0` | 按 `dev.asl.tpm.socket` 启用，连接 `TpmRole`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`<dyn>:65536`），暴露 `/sys/class/{tpm,tpmrm}/*` | [虚拟 TPM 2.0](../devices/tpm.md) |

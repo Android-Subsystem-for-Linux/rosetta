@@ -14,16 +14,16 @@ flowchart TB
     AppBase --> Startup["framework/startup<br/>并发启动 DAG"]
     AppDevTools["app/devtools · split_devtools<br/>DevToolsStageContributor"] --> AppBase
     AppDevTools --> DevTools["devtools/{kotlin,python}<br/>DevToolsProvider · Fat APE CLI"]
-    AppDisplay["app/display · split_display<br/>DisplayDashboardActivity · HUD"] --> AppBase
-    AppDisplay --> DispClient["runtime/display/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient"]
-    AppDisplay --> Display["runtime/display/{kotlin,rust}/server<br/>DisplayRole · KMS · Kumquat"]
+    AppGraphics["app/graphics · split_graphics<br/>DisplayDashboardActivity · HUD"] --> AppBase
+    AppGraphics --> GfxClient["runtime/graphics/{kotlin,rust}/client<br/>DisplayActivity · DisplayClient"]
+    AppGraphics --> Graphics["runtime/graphics/{kotlin,rust}/server<br/>GraphicsRole · KMS · Kumquat"]
     App -. "base 聚合" .-> Sentry & Executor & Engine
-    App -. "可选 Split 聚合" .-> AppDisplay & AppDevTools
+    App -. "可选 Split 聚合" .-> AppGraphics & AppDevTools
     App -. "媒体 Split" .-> MediaExt["runtime/{audio,codec,camera}<br/>AudioRole · CodecRole · CameraRole"]
     App -. "外设 Split" .-> DevExt["runtime/{bluetooth,tpm,usb}<br/>BluetoothRole · TpmRole · UsbRole"]
     App -. "推理 Split" .-> InfExt["runtime/inference<br/>InferenceRole · split_inference{,_qnn,_neuropilot}"]
     Engine["runtime/engine/{go,kotlin}<br/>EngineRole · dockerd · containerd"] --> Container
-    DevTools & MediaExt & DevExt & Display & InfExt --> Container
+    DevTools & MediaExt & DevExt & Graphics & InfExt --> Container
     subgraph Sentry["runtime/sentry/{go,kotlin}"]
         SK["sentry/kotlin · SentryRole"] -->|"gobind"| SG["sentry/go · gVisor + decorfs"]
     end
@@ -34,19 +34,19 @@ flowchart TB
     SG -. "IExecutor NDK Binder" .-> ES
     Engine & SG --> FwGo["framework/{decorfs,netstack,foundation/go}"]
     SK & Engine --> FwGobind["framework/gobind/{go,kotlin}"]
-    SK & EK & Engine & MediaExt & DevExt & Display & InfExt --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Role SPI"]
+    SK & EK & Engine & MediaExt & DevExt & Graphics & InfExt --> Proc["framework/process/runtime<br/>Boss · EmployeeService · Role SPI"]
     Proc & FwGobind & Container --> FwJni["framework/foundation/{kotlin,rust/jni}"]
     Proc & Container & EngineApi --> Binder["framework/binder<br/>@BinderService · BinderDiscovery"]
     Proc --> Startup
-    MediaExt & Display --> FwMedia["framework/{media,ndk,dbus}"]
+    MediaExt & Graphics --> FwMedia["framework/{media,ndk,dbus}"]
     DevExt & InfExt --> FwDbus["framework/dbus"]
-    MediaExt & Display & DevExt & InfExt & ES --> Bindings["bindings/*<br/>第三方原生库独立共享库与安全绑定"]
-    FwMedia & FwJni & Display & GCodec & GGraphics --> FwRs["framework/foundation/rust/core<br/>asl_foundation"]
+    MediaExt & Graphics & DevExt & InfExt & ES --> Bindings["bindings/*<br/>第三方原生库独立共享库与安全绑定"]
+    FwMedia & FwJni & Graphics & GCodec & GGraphics --> FwRs["framework/foundation/rust/core<br/>asl_foundation"]
     ES --- X["guest/xta64 · linux Box64/Box32 · wine ARM64EC/WoW64"]
     MediaExt --- GCodec["guest/codec/vaapi"]
-    Display --- GGraphics["guest/graphics"]
+    Graphics --- GGraphics["guest/graphics"]
     InfExt --- GInf["guest/inference"]
-    Contracts["contracts/{proto,aidl,parcel,dbus,abi}<br/>全仓单一契约源"] --> Container & Sentry & Executor & Engine & FwGo & FwMedia & MediaExt & DevExt & Display & InfExt & DevTools & Bindings
+    Contracts["contracts/{proto,aidl,parcel,dbus,abi}<br/>全仓单一契约源"] --> Container & Sentry & Executor & Engine & FwGo & FwMedia & MediaExt & DevExt & Graphics & InfExt & DevTools & Bindings
     KSP["framework/process/{annotations,ksp}<br/>512 Service 槽与清单生成"] --> Proc
 ```
 
@@ -64,7 +64,7 @@ flowchart TB
 |---|---|---|---|
 | 产品与入口 | `app/` | Rosetta Android App、Macrobenchmark、内置 `app/arcane/` OCI 镜像、共享字体镜像与 `app/artwork/` 设计源 | `runtime/`、`guest/`、`devtools/`、`framework/`、`bindings/`、`contracts/` |
 | 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:boss` 调试提供器（`devtools/kotlin/`） | `framework/`、`contracts/`（零 `runtime/` 依赖） |
-| 运行时与客体 | `runtime/` | 11 个平级宿主运行时域：`sentry/`、`executor/`、`engine/`、`display/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`inference/`、`tpm/`、`usb/` | `framework/`、`bindings/`、`contracts/`（11 个子域间双向零依赖） |
+| 运行时与客体 | `runtime/` | 11 个平级宿主运行时域：`sentry/`、`executor/`、`engine/`、`graphics/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`inference/`、`tpm/`、`usb/` | `framework/`、`bindings/`、`contracts/`（11 个子域间双向零依赖） |
 | 运行时与客体 | `guest/` | 打入 EROFS 挂至 `/mnt/asl/opt/*` 的 7 项 Linux ARM64 客体载荷：`audio/`、`codec/`、`glibc/`、`graphics/`、`inference/`、`init/`、`xta64/` | `framework/foundation/rust/core`、`contracts/` |
 | 基础与契约 | `framework/` | 自研跨领域通用与容器框架：`foundation/`、`container/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` | `bindings/`、`contracts/` |
 | 基础与契约 | `bindings/` | 外部第三方 C/C++ 原生库与 Prefab 独立共享库封装、ELF/许可证审计与安全绑定 | 仅外部 `@*` 与 `contracts/` |
@@ -102,7 +102,7 @@ flowchart TB
 | `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：唯一入口 `MainActivity`、`MainStage`、Arcane 仪表盘 WebView 与同源 gRPC 宿主、启动任务与统一权限弹窗，见[App 与启动架构](app-ui.md) |
 | `app/shell-bridge/` | TypeScript | 仪表盘 WebView 壳脚本 `@rosetta/shell-bridge`，消费 `@asl/grpcjsb` 与 TS Proto，产出 `assets/dashboard/shell_bridge.js`（兼容 Chromium 74+） |
 | `app/devtools/` | Kotlin | 归属 `split_devtools` 的轻量桥接模块，经 `MainStageContributor` SPI 与 `BinderDiscovery` 发布 `DisplayExtension` 端点 |
-| `app/display/` | Kotlin | 归属 `split_display` 的显示前端子包（资源 ID `0x81`）：`DisplayActivityOverride`、`DisplayDashboardActivity`、显示转场与悬浮 HUD，见[App 与启动架构](app-ui.md) |
+| `app/graphics/` | Kotlin | 归属 `split_graphics` 的显示前端子包（资源 ID `0x81`）：`DisplayActivityOverride`、`DisplayDashboardActivity`、显示转场与悬浮 HUD，见[App 与启动架构](app-ui.md) |
 | `app/arcane/` | Bazel OCI | 消费只读 fork `@arcane`，构建并封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/fonts/` | Bazel EROFS | 将 HarmonyOS Sans SC、JetBrains Mono Variable 与 fontconfig 配置打为无压缩 `assets/fonts.erofs`，宿客同源复用 |
 | `app/artwork/` | SVG / PNG | App 启动图标、主题图标与自适应前景矢量源文件，构建期生成 Android 资源 |
@@ -137,7 +137,7 @@ flowchart TB
 | `runtime/sentry/` | Go、Kotlin | 容器内核域：gVisor 内核、薄 `decorfs`/`hostfonts` VFS、多 EROFS 懒挂载、`dev.asl.ca-certs` 同步（`libasl.sentry.so`）与 `SentryRole`，见 [runtime/sentry/AGENTS.md](../../runtime/sentry/AGENTS.md) |
 | `runtime/executor/` | Kotlin、Rust | DBT 执行端域：Rust crate `shim`（A64 / x86 / x64 DBT、持久缓存与 `IExecutor` 服务端，`libasl.executor.so`）与 `ExecutorRole`，见[执行引擎概览](../subsystems/execution/overview.md) |
 | `runtime/engine/` | Go、Kotlin | 容器引擎域：进程内 `dockerd`/containerd/BuildKit 与扁平网桥（`libasl.engine.so`），Kotlin 拆出纯接口 `:api`（`EngineControl`）供 `app/base` 并行编译，见[容器引擎](../subsystems/engine/overview.md) |
-| `runtime/display/` | Kotlin、Rust + C++ | 显示域：`server/` 承载 `DisplayRole`、虚拟 DRM/KMS、`evdev`、Kumquat GPU 与 Tier 1/2 呈现；`client/` 承载前台 `DisplayActivity`、`DisplayClient` 与输入引擎，见[显示架构](../subsystems/display/architecture.md) |
+| `runtime/graphics/` | Kotlin、Rust + C++ | 图形域：`server/` 承载 `GraphicsRole`、虚拟 DRM/KMS、`evdev`、Kumquat GPU 与 Tier 1/2 呈现；`client/` 承载前台 `DisplayActivity`、`DisplayClient` 与输入引擎，见[图形架构](../subsystems/graphics/architecture.md) |
 | `runtime/audio/` | Kotlin、Rust、Assets | 音频域：组合 PulseAudio 与 Oboe 产 `libasl.audio.so`，注册按需单例 `AudioRole` 与 `microphone` FGS，见[音频系统](../subsystems/media/audio.md) |
 | `runtime/codec/` | Kotlin、Rust | 硬件视频编解码域：`libasl.codec.so` + Java `VideoDecoderHost` + Rust NDK `AMediaCodec` 编码器，注册按需单例 `CodecRole`，见[硬件编解码](../subsystems/media/codec.md) |
 | `runtime/camera/` | Kotlin、Rust | 摄像头域：`libasl.camera.so` + CameraX 1.7.0，提供 `/dev/video0..N` CPU/AHB 零拷贝多路扇出，注册按需单例 `CameraRole` 与 `camera` FGS，见[摄像头](../subsystems/media/camera.md) |
@@ -167,7 +167,7 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 |---|---|---|
 | **通用框架与契约层** | `framework/{foundation/kotlin,container/kotlin,binder,hilt,process,startup}`、`contracts/parcel/*` | 提供 Android 基础原语、容器业务 SPI、协程 Binder RPC、跨 Split Hilt 桥接、Boss/Employee 引擎与并发启动 DAG |
 | **角色扩展点** | `Role` / `RoleFactory` / `RoleLaunchPolicy` | 标注 `@AutoService` 并由 `ApkServiceLoader` 发现，经进程级懒初始化单例 `RoleFactoryRegistry.shared` 路由 |
-| **子系统角色层** | `runtime/*/kotlin`（11 域）与 `runtime/display/kotlin/client` | 承载 11 类角色实现与各自 `@BinderService` 接口；11 个运行时域彼此零依赖，统一消费 `framework/container/kotlin` |
+| **子系统角色层** | `runtime/*/kotlin`（11 域）与 `runtime/graphics/kotlin/client` | 承载 11 类角色实现与各自 `@BinderService` 接口；11 个运行时域彼此零依赖，统一消费 `framework/container/kotlin` |
 | **持久化记录层** | `framework/process/runtime`（`EmployeeStore` / `BossDatabase`） | 仅由 Boss 维护公共出生快照与 Employee 父子关系；框架不强制 Role 依赖 `BossDatabase` |
 
 ---

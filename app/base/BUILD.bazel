@@ -251,14 +251,14 @@ hilt_transform(
     deps = [":app_hilt_components"] + _APP_BASE_CODE_DEPS,
 )
 
-# Public base API/resources surface consumed by //app/display and feature split diffing.
+# Public base API/resources surface consumed by //app/graphics and feature split diffing.
 android_library(
     name = "app_base_lib",
     custom_package = "com.github.asl.rosetta.base_lib",
     visibility = [
         "//app:__pkg__",
         "//app/devtools:__pkg__",
-        "//app/display:__pkg__",
+        "//app/graphics:__pkg__",
     ],
     exports = [
         ":app_impl_ksp_resources",
@@ -288,10 +288,10 @@ android_library(
 # --- Instrumentation test library, static analysis & JVM unit tests ---
 
 _ANDROID_TEST_EXTRA_DEPS = [
-    "//contracts/parcel/display",
+    "//contracts/parcel/graphics",
     "//devtools/kotlin",
     "//framework/binder/discovery",
-    "//runtime/display/kotlin/server",
+    "//runtime/graphics/kotlin/server",
     "@android_maven//:androidx_test_ext_junit",
     "@android_maven//:androidx_test_runner",
     "@android_maven//:junit_junit",

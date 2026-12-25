@@ -15,7 +15,7 @@ import (
 type Resources interface {
 	// OpenImageFD transfers a readable, mappable FD starting at offset zero
 	// containing the named EROFS image (e.g. mountspec.CoreImageName or
-	// mountspec.FeatureImageName("display")). The caller owns it.
+	// mountspec.FeatureImageName("graphics")). The caller owns it.
 	OpenImageFD(name string) (int, error)
 }
 

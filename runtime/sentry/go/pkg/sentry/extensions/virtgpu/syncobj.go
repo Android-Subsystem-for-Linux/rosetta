@@ -32,7 +32,7 @@ type syncobjFenceHook struct {
 }
 
 // drmSyncobj backs a Linux DRM timeline/binary syncobj shared across handles,
-// exported syncobj FDs, and the host DisplayRole SyncobjRegistry.
+// exported syncobj FDs, and the host GraphicsRole SyncobjRegistry.
 type drmSyncobj struct {
 	userRefs   atomic.Int32
 	refs       atomic.Int32

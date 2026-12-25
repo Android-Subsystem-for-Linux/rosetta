@@ -24,7 +24,7 @@ flowchart TD
 | 多台设备时连错目标 | 用 `adb devices -l` 确认序列号，在二级命令前传 `--device <序列号>`；它优先于 `ANDROID_SERIAL` |
 | CLI 提示未知选项或多余参数 | 用 `devtools --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在二级命令前，`--bundle` 等放在容器 ID 前 |
 | CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位；部分 ROM 对后台启动有额外限制 |
-| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`display`/`audio`/`codec`/`camera`/`bluetooth`/`usb`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
+| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`graphics`/`audio`/`codec`/`camera`/`bluetooth`/`usb`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
 | 安装 APK 后容器消失 | 包管理器会重启应用；部署前先结束容器，不要在测试或运行期间安装 |
 | 命令中途断线 | 首次业务 Start 发送后不会自动重放；先用 `list`/`state` 核对状态再决定下一步，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
@@ -41,17 +41,17 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器列表没有「打开显示器」入口 | 创建容器须带 `--label dev.asl.display=true`；未启用时不会派生 `display:<containerId>`，也不暴露 DRM/输入节点与 `/mnt/asl/run/display` |
+| 容器列表没有「打开显示器」入口 | 创建容器须带 `--label dev.asl.graphics=true`；未启用时不会派生 `graphics:<containerId>`，也不暴露 DRM/输入节点与 `/mnt/asl/run/graphics` |
 | 进入显示页黑屏或窗口未出现 | 宿主不提供 Wayland 合成器；确认容器内已启动 DRM/KMS 合成器或桌面会话（如 `asl-desktop-session` + `phoc`/`kwin_wayland`/`gnome-shell`） |
 | 特定设备 HWC Overlay 显示异常 | 执行 `adb shell setprop debug.asl.presenter egl` 强制切换 Tier 2 单 Pass GLES 合成对照，恢复默认用空值清空属性 |
 | `ASL_GL_BACKEND=zink` 报错拒绝启动 | Zink 要求宿主硬件 Vulkan ≥ 1.1 且满足必需特性；不满足或仅有软件 Vulkan（SwiftShader/Lavapipe）时直接报错，不静默回落 |
-| 自定义 Vulkan 驱动未生效或报错 | `dev.asl.display.vulkan-driver` 路径无效或驱动未被实际加载时直接拒绝启动，不静默回退，见[客体渲染栈](../subsystems/display/rendering.md) |
+| 自定义 Vulkan 驱动未生效或报错 | `dev.asl.graphics.vulkan-driver` 路径无效或驱动未被实际加载时直接拒绝启动，不静默回退，见[客体渲染栈](../subsystems/graphics/rendering.md) |
 
 ## 硬件视频编解码与摄像头
 
 | 现象 | 检查与处理 |
 |---|---|
-| 容器内没有 `/dev/video32` 或 `/dev/video33` | 确认带有 `dev.asl.codec=true`（或 `dev.asl.display=true` 且未禁用 `codec`）；`CodecRole` 拒绝软件编解码器，宿主无真实硬件编解码器时静默不暴露 |
+| 容器内没有 `/dev/video32` 或 `/dev/video33` | 确认带有 `dev.asl.codec=true`（或 `dev.asl.graphics=true` 且未禁用 `codec`）；`CodecRole` 拒绝软件编解码器，宿主无真实硬件编解码器时静默不暴露 |
 | 无头模式 `dev.asl.codec=true` 下 VA-API 不可用 | 无头模式没有 DRM 节点，不注入 `LIBVA_*` 环境变量；请直接使用 V4L2 M2M 接口（如 `h264_v4l2m2m`），见[硬件视频编解码](../subsystems/media/codec.md) |
 | 找不到 `/dev/video0..N` 或开流返回 `-EACCES` | 创建容器须带 `dev.asl.camera=true`；列举设备零开镜无需权限，但 `STREAMON` 需已授予 `CAMERA` 权限且在 Android 11+ 满足 `camera` FGS 前台条件 |
 | `HW_AHB` 摄像头流活跃期调用 `mmap()` 返回 `EINVAL` | `VIDIOC_EXPBUF` + `NV12` 且 `STREAMON` 前未调用 `mmap()` 走 `HW_AHB` 零拷贝通路，活跃期禁止 `mmap()`；需 CPU 读像素请用 `MMAP` 或非 `NV12` 格式 |
@@ -70,7 +70,7 @@ flowchart TD
 |---|---|
 | `socket(AF_BLUETOOTH)` 报 `EAFNOSUPPORT` 或 `SetPowered` 失败 | 确认容器带有 `dev.asl.bluetooth=true`（子容器不支持），且系统蓝牙已开并授予蓝牙权限；原始 HCI 与 A2DP/HFP 返回 `EOPNOTSUPP`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | 容器内看不到 `/dev/bus/usb` 或读写打开报 `EACCES` | 确认带有 `dev.asl.usb=true`（子容器不支持）并已安装 `split_usb`；首次读写打开时需在 Android 屏幕确认逐设备权限弹窗，部分被内核驱动占用的接口调用 `USBDEVFS_DISCONNECT` 可能因 OEM SELinux 返回 `EACCES`/`EBUSY`，见[USB 直通](../subsystems/devices/usb.md) |
-| 容器无法 `checkpoint` | 启用 `display`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或含子容器时均拒绝；仅 `tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
+| 容器无法 `checkpoint` | 启用 `graphics`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或含子容器时均拒绝；仅 `tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |
 
 ## 加速推理、字体与 CA 证书
 

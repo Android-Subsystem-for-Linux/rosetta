@@ -289,7 +289,7 @@ class GPUBenchRunner:
             stdout, stderr, code = self.docker.run_container(
                 GPUBENCH_IMAGE_REF,
                 argv,
-                labels={"dev.asl.display": "true"},
+                labels={"dev.asl.graphics": "true"},
                 env=env,
                 timeout=timeout_sec,
             )

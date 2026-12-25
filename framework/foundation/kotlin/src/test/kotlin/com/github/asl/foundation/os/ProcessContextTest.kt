@@ -46,7 +46,7 @@ class ProcessContextTest {
     @Test
     fun validateAssetNameAcceptsRelativePathsAndRejectsTraversal() {
         ProcessContext.validateAssetName("core.erofs")
-        ProcessContext.validateAssetName("features/display.erofs")
+        ProcessContext.validateAssetName("features/graphics.erofs")
         for (invalid in listOf("", "/", "../core.erofs", "a//b", "./core.erofs", "a/b\u0000c")) {
             assertThrows("Expected rejection for $invalid", IllegalArgumentException::class.java) {
                 ProcessContext.validateAssetName(invalid)

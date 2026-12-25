@@ -103,7 +103,7 @@ stateDiagram-v2
 `DisplayExtension` 的发布与发现基于 `framework/binder/discovery`，底层无中心广播、快照栅栏与一致性机制详见[去中心化跨进程服务发现](../ipc/binder.md#去中心化跨进程服务发现frameworkbinderdiscovery)：
 
 - **主进程端点发布**：装有 `split_devtools` 时，主进程 `MainStage` 经 `MainStageContributor` SPI 加载 `app/devtools` 的 `DevToolsStageContributor`，调用 `BinderDiscovery.instance.publish(activity.lifecycleScope, DisplayExtensionBinder, impl)` 发布 `DisplayExtension`，随 `lifecycleScope` 销毁自动注销，不触发 `:boss` 绑定或启动。
-- **远程调用与前台边界**：`DevToolsCommand` 经 `BinderDiscovery.instance.invoke(DisplayExtensionBinder)` 发起协程 RPC（异常、未注册、缺 `split_display` 或超时均经 `EdgeError` + 非零退出码回传宿主机）。`display open` 先由宿主机执行 `am start -W MainActivity` 确保主进程处于前台；`display close` 不拉起页面——若主进程退后台已被系统冻结，缓存未命中或重试将在 2 s 查询栅栏超时后返回失败。
+- **远程调用与前台边界**：`DevToolsCommand` 经 `BinderDiscovery.instance.invoke(DisplayExtensionBinder)` 发起协程 RPC（异常、未注册、缺 `split_graphics` 或超时均经 `EdgeError` + 非零退出码回传宿主机）。`display open` 先由宿主机执行 `am start -W MainActivity` 确保主进程处于前台；`display close` 不拉起页面——若主进程退后台已被系统冻结，缓存未命中或重试将在 2 s 查询栅栏超时后返回失败。
 
 ---
 

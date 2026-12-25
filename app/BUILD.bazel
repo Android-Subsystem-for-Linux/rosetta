@@ -90,15 +90,15 @@ _FEATURE_RUNTIME_DEPS = [
     "//runtime/bluetooth/kotlin",
     "//runtime/camera/kotlin",
     "//runtime/codec/kotlin",
-    "//runtime/display/kotlin/client",
-    "//runtime/display/kotlin/server",
+    "//runtime/graphics/kotlin/client",
+    "//runtime/graphics/kotlin/server",
     "//runtime/tpm/kotlin",
     "//runtime/usb/kotlin",
 ]
 
 _FEATURE_PACK_DEPS = [
     "//app/devtools:devtools",
-    "//app/display:display",
+    "//app/graphics:graphics",
     "//runtime/audio/kotlin",
     "//runtime/bluetooth/kotlin",
     "//runtime/camera/kotlin",
@@ -400,11 +400,11 @@ genrule(
 )
 
 genrule(
-    name = "display_android_test_jar_file",
+    name = "graphics_android_test_jar_file",
     testonly = True,
-    srcs = ["//runtime/display/kotlin/server:android_test_lib"],
-    outs = ["display_android_test_classes.jar"],
-    cmd = "for f in $(execpaths //runtime/display/kotlin/server:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
+    srcs = ["//runtime/graphics/kotlin/server:android_test_lib"],
+    outs = ["graphics_android_test_classes.jar"],
+    cmd = "for f in $(execpaths //runtime/graphics/kotlin/server:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
 )
 
 java_import(
@@ -413,7 +413,7 @@ java_import(
     jars = [
         ":app_android_test_jar_file",
         ":binder_discovery_android_test_jar_file",
-        ":display_android_test_jar_file",
+        ":graphics_android_test_jar_file",
         ":foundation_android_test_jar_file",
     ],
     deps = [

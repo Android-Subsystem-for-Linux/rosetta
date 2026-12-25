@@ -78,12 +78,12 @@ func TestFontsEnabledAnnotationRules(t *testing.T) {
 		want    bool
 		wantErr bool
 	}{
-		{name: "unset-no-display", anns: nil, want: false},
+		{name: "unset-no-graphics", anns: nil, want: false},
 		{name: "explicit-true", anns: map[string]string{"dev.asl.fonts": "true"}, want: true},
 		{name: "explicit-false", anns: map[string]string{"dev.asl.fonts": "false"}, want: false},
-		{name: "display-auto-enables", anns: map[string]string{"dev.asl.display": "true"}, want: true},
+		{name: "graphics-auto-enables", anns: map[string]string{"dev.asl.graphics": "true"}, want: true},
 		{name: "virtgpu-socket-auto-enables", anns: map[string]string{"dev.asl.virtgpu.socket": "/tmp/gpu"}, want: true},
-		{name: "display-opt-out", anns: map[string]string{"dev.asl.display": "true", "dev.asl.fonts": "false"}, want: false},
+		{name: "graphics-opt-out", anns: map[string]string{"dev.asl.graphics": "true", "dev.asl.fonts": "false"}, want: false},
 		{name: "invalid-value", anns: map[string]string{"dev.asl.fonts": "yes"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

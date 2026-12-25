@@ -2,7 +2,7 @@ package com.github.asl.container
 
 /**
  * SPI for contributing a read-only bundled host font EROFS image to containers that opt into
- * `dev.asl.fonts` (or enable display). Each discovered provider is mounted read-only at
+ * `dev.asl.fonts` (or enable graphics). Each discovered provider is mounted read-only at
  * `/mnt/asl/opt/fonts/host/<id>` inside the guest.
  */
 interface HostFontImage {

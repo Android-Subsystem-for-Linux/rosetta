@@ -124,34 +124,34 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	}
 }
 
-func TestSentrySpecDisplayAnnotation(t *testing.T) {
+func TestSentrySpecGraphicsAnnotation(t *testing.T) {
 	dataDir := t.TempDir()
 	container := "moby:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	spec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{displayAnnotation: "true"},
+		Annotations: map[string]string{graphicsAnnotation: "true"},
 		Process: &specs.Process{
 			User: specs.User{UID: 1000, GID: 1000},
 			Env:  []string{"PATH=/usr/bin", "LD_LIBRARY_PATH=/opt/custom/lib"},
 		},
 	}, dataDir, container)
-	if !hasMountDestination(spec.Mounts, mountspec.DisplayRunMount) {
-		t.Fatalf("expected %s mount in %+v", mountspec.DisplayRunMount, spec.Mounts)
+	if !hasMountDestination(spec.Mounts, mountspec.GraphicsRunMount) {
+		t.Fatalf("expected %s mount in %+v", mountspec.GraphicsRunMount, spec.Mounts)
 	}
-	wantDisplayDir := containerSocketDir(dataDir, "display", container)
-	if !strings.HasPrefix(wantDisplayDir, filepath.Join(dataDir, "run", "display")+string(filepath.Separator)) {
-		t.Fatalf("containerSocketDir(display) = %q, want under <dataDir>/run/display", wantDisplayDir)
+	wantGraphicsDir := containerSocketDir(dataDir, "graphics", container)
+	if !strings.HasPrefix(wantGraphicsDir, filepath.Join(dataDir, "run", "graphics")+string(filepath.Separator)) {
+		t.Fatalf("containerSocketDir(graphics) = %q, want under <dataDir>/run/graphics", wantGraphicsDir)
 	}
-	wantDisplaySrc := filepath.Join(wantDisplayDir, "s")
+	wantGraphicsSrc := filepath.Join(wantGraphicsDir, "s")
 	if !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool {
-		return m.Destination == mountspec.DisplayRunMount && m.Source == wantDisplaySrc
+		return m.Destination == mountspec.GraphicsRunMount && m.Source == wantGraphicsSrc
 	}) {
-		t.Fatalf("expected %s source %q in %+v", mountspec.DisplayRunMount, wantDisplaySrc, spec.Mounts)
+		t.Fatalf("expected %s source %q in %+v", mountspec.GraphicsRunMount, wantGraphicsSrc, spec.Mounts)
 	}
 	if !hasMountDestination(spec.Mounts, mountspec.XDGRuntimeMount) {
 		t.Fatalf("expected %s tmpfs mount in %+v", mountspec.XDGRuntimeMount, spec.Mounts)
 	}
-	if got, want := spec.Annotations[virtgpuSocketAnnotation], filepath.Join(wantDisplayDir, "gpu"); got != want {
+	if got, want := spec.Annotations[virtgpuSocketAnnotation], filepath.Join(wantGraphicsDir, "gpu"); got != want {
 		t.Fatalf("%s = %q, want %q", virtgpuSocketAnnotation, got, want)
 	}
 	wantEnv := []string{
@@ -160,44 +160,44 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 		guestXdgRuntimeDirEnv,
 	}
 	if !slices.Equal(spec.Process.Env, wantEnv) {
-		t.Fatalf("display env = %v, want %v", spec.Process.Env, wantEnv)
+		t.Fatalf("graphics env = %v, want %v", spec.Process.Env, wantEnv)
 	}
 
-	// Subcontainers sharing a sandbox network cannot enable an independent display.
-	assertSubcontainerRejected(t, displayAnnotation, dataDir)
+	// Subcontainers sharing a sandbox network cannot enable independent graphics.
+	assertSubcontainerRejected(t, graphicsAnnotation, dataDir)
 
-	// Unknown display values are rejected.
+	// Unknown graphics values are rejected.
 	badRaw, err := json.Marshal(specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{displayAnnotation: "1"},
+		Annotations: map[string]string{graphicsAnnotation: "1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := sentrySpec(badRaw, dataDir, "moby:bad"); err == nil {
-		t.Fatalf("expected error for invalid %s annotation", displayAnnotation)
+		t.Fatalf("expected error for invalid %s annotation", graphicsAnnotation)
 	}
 
-	// Valid custom Vulkan driver annotation is accepted when display is enabled.
+	// Valid custom Vulkan driver annotation is accepted when graphics is enabled.
 	driverSpec := mustSentrySpec(t, specs.Spec{
 		Version: "1.0.2",
 		Annotations: map[string]string{
-			displayAnnotation:             "true",
-			displayVulkanDriverAnnotation: "/data/user/0/app/files/drivers/vulkan.ad07xx.so",
+			graphicsAnnotation:             "true",
+			graphicsVulkanDriverAnnotation: "/data/user/0/app/files/drivers/vulkan.ad07xx.so",
 		},
 	}, dataDir, "moby:vk-driver")
-	if got := driverSpec.Annotations[displayVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/vulkan.ad07xx.so" {
+	if got := driverSpec.Annotations[graphicsVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/vulkan.ad07xx.so" {
 		t.Fatalf("driver annotation = %q", got)
 	}
 
-	// Custom Vulkan driver requires display=true and a valid absolute file path.
+	// Custom Vulkan driver requires graphics=true and a valid absolute file path.
 	for _, annotations := range []map[string]string{
-		{displayVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
-		{displayAnnotation: "false", displayVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
-		{displayAnnotation: "true", displayVulkanDriverAnnotation: ""},
-		{displayAnnotation: "true", displayVulkanDriverAnnotation: "relative/vulkan.so"},
-		{displayAnnotation: "true", displayVulkanDriverAnnotation: "/data/drivers/"},
-		{displayAnnotation: "true", displayVulkanDriverAnnotation: "/data/../vulkan.so"},
+		{graphicsVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
+		{graphicsAnnotation: "false", graphicsVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
+		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: ""},
+		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: "relative/vulkan.so"},
+		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: "/data/drivers/"},
+		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: "/data/../vulkan.so"},
 	} {
 		invalidRaw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: annotations})
 		if err != nil {
@@ -208,8 +208,8 @@ func TestSentrySpecDisplayAnnotation(t *testing.T) {
 		}
 	}
 
-	// docker exec inherits audio/display defaults while preserving explicit overrides.
-	execTask := &task{audioEnabled: true, displayEnabled: true}
+	// docker exec inherits audio/graphics defaults while preserving explicit overrides.
+	execTask := &task{audioEnabled: true, graphicsEnabled: true}
 	rawProc, err := json.Marshal(specs.Process{
 		Args: []string{"/bin/sh"},
 		Env:  []string{"WAYLAND_DISPLAY=/custom/wl", "LD_LIBRARY_PATH=/opt/exec/lib"},

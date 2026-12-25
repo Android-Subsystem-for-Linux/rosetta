@@ -84,13 +84,13 @@ func NewDevice(ctx context.Context, netns *inet.Namespace, monoClock ktime.Clock
 	return d
 }
 
-func (d *Device) displayPeerKey() string {
-	return "display:" + d.kmsSocket
+func (d *Device) graphicsPeerKey() string {
+	return "graphics:" + d.kmsSocket
 }
 
 func (d *Device) invalidateBroker() {
 	if d != nil && d.broker != nil && d.kmsSocket != "" {
-		d.broker.InvalidateKey(d.displayPeerKey())
+		d.broker.InvalidateKey(d.graphicsPeerKey())
 	}
 }
 
@@ -112,7 +112,7 @@ func (d *Device) Close() {
 }
 
 // HostCaps summarizes hardware graphics capabilities reported by the host
-// DisplayRole Kumquat server.
+// GraphicsRole Kumquat server.
 type HostCaps struct {
 	HasVulkan bool
 	HasZink   bool

@@ -96,7 +96,7 @@ func (c *countingResources) count(name string) int {
 }
 
 func TestMultiErofsLazyFeatureMounts(t *testing.T) {
-	displayImg := mountspec.FeatureImageName("display")
+	graphicsImg := mountspec.FeatureImageName("graphics")
 	codecImg := mountspec.FeatureImageName("codec")
 	audioImg := mountspec.FeatureImageName("audio")
 	inferenceImg := mountspec.FeatureImageName("inference")
@@ -116,7 +116,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if err := r.Stage("core-only", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(mountspec.CoreImageName) != 1 || res.count(displayImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
+		if res.count(mountspec.CoreImageName) != 1 || res.count(graphicsImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
@@ -136,13 +136,13 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		}
 	})
 
-	t.Run("display-with-inactive-codec", func(t *testing.T) {
+	t.Run("graphics-with-inactive-codec", func(t *testing.T) {
 		emptyCodecSock := filepath.Join(dbusmock.ShortTempDir(t), "empty-codec")
 		startMockVideoServer(t, emptyCodecSock, false, false)
 
 		res := newCountingResources(testCoreWithFeaturesResources(t, testFeatureImages(t)))
-		spec := multiContainerSpec(t.TempDir(), "display-no-codec")
-		spec.Annotations["dev.asl.display"] = "true"
+		spec := multiContainerSpec(t.TempDir(), "graphics-no-codec")
+		spec.Annotations["dev.asl.graphics"] = "true"
 		spec.Annotations["dev.asl.codec.socket"] = emptyCodecSock
 		sources, err := SourcesForSpec(spec, nil)
 		if err != nil {
@@ -156,25 +156,25 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if r.devices.codecActive {
 			t.Fatal("expected codecActive=false for empty codec probe")
 		}
-		if err := r.Stage("display-no-codec", bootProbeStdio(t)); err != nil {
+		if err := r.Stage("graphics-no-codec", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(displayImg) != 1 || res.count(codecImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
+		if res.count(graphicsImg) != 1 || res.count(codecImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
 		vfsObj := r.Kernel.VFS()
 		root := r.rootMount.Root(ctx)
 		defer root.DecRef(ctx)
-		got, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/mnt/asl/opt/graphics/lib/display-marker")
-		if err != nil || got != "display-ok" {
-			t.Fatalf("read display marker = %q err=%v", got, err)
+		got, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/mnt/asl/opt/graphics/lib/graphics-marker")
+		if err != nil || got != "graphics-ok" {
+			t.Fatalf("read graphics marker = %q err=%v", got, err)
 		}
 		if _, err := vfsObj.StatAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/codec"), &vfs.StatOptions{}); !linuxerr.Equals(linuxerr.ENOENT, err) {
 			t.Fatalf("/mnt/asl/opt/codec err=%v, want ENOENT when codecActive=false", err)
 		}
-		if _, err := vfsObj.OpenAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/graphics/lib/display-marker"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
-			t.Fatalf("write display marker err=%v, want EROFS", err)
+		if _, err := vfsObj.OpenAt(ctx, r.RootCreds, decorFSProbePath(root, "/mnt/asl/opt/graphics/lib/graphics-marker"), &vfs.OpenOptions{Flags: linux.O_WRONLY}); !linuxerr.Equals(linuxerr.EROFS, err) {
+			t.Fatalf("write graphics marker err=%v, want EROFS", err)
 		}
 	})
 
@@ -200,7 +200,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if err := r.Stage("codec-only", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(codecImg) != 1 || res.count(displayImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
+		if res.count(codecImg) != 1 || res.count(graphicsImg) != 0 || res.count(audioImg) != 0 || res.count(inferenceImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
@@ -232,7 +232,7 @@ func TestMultiErofsLazyFeatureMounts(t *testing.T) {
 		if err := r.Stage("inference-only", bootProbeStdio(t)); err != nil {
 			t.Fatal(err)
 		}
-		if res.count(inferenceImg) != 1 || res.count(displayImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 {
+		if res.count(inferenceImg) != 1 || res.count(graphicsImg) != 0 || res.count(codecImg) != 0 || res.count(audioImg) != 0 {
 			t.Fatalf("unexpected open counts: %v", res.opens)
 		}
 		ctx := r.Kernel.SupervisorContext()
@@ -356,7 +356,7 @@ func saveCheckpointToFile(t *testing.T, r *Runtime) string {
 
 func TestMultiErofsCheckpointAndRestore(t *testing.T) {
 	audioImg := mountspec.FeatureImageName("audio")
-	displayImg := mountspec.FeatureImageName("display")
+	graphicsImg := mountspec.FeatureImageName("graphics")
 	featureImages := testFeatureImages(t)
 
 	for _, tc := range []struct {
@@ -430,8 +430,8 @@ func TestMultiErofsCheckpointAndRestore(t *testing.T) {
 			}
 			defer restored.Close()
 
-			if restoreRes.count(mountspec.CoreImageName) != 1 || restoreRes.count(audioImg) != tc.wantAudioOpens || restoreRes.count(displayImg) != 0 {
-				t.Fatalf("restore open counts = %v, want core=1 audio=%d display=0", restoreRes.opens, tc.wantAudioOpens)
+			if restoreRes.count(mountspec.CoreImageName) != 1 || restoreRes.count(audioImg) != tc.wantAudioOpens || restoreRes.count(graphicsImg) != 0 {
+				t.Fatalf("restore open counts = %v, want core=1 audio=%d graphics=0", restoreRes.opens, tc.wantAudioOpens)
 			}
 			if restored.resources == nil {
 				t.Fatal("restored Runtime lost resources")

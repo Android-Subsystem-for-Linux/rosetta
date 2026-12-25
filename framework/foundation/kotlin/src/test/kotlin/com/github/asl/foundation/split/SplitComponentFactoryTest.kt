@@ -107,7 +107,7 @@ class SplitComponentFactoryTest {
 
         val splitActivity = StubActivity()
         overrides = listOf(MatchingOverride(100, TARGET, splitActivity))
-        liveFp = "base.apk\u0000split_display.apk"
+        liveFp = "base.apk\u0000split_graphics.apk"
 
         assertSame(splitActivity, factory.dispatchOverride(TARGET, null))
         assertEquals(2, loads)

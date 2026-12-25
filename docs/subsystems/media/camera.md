@@ -1,6 +1,6 @@
 # 摄像头子系统（CameraX / V4L2 Capture）
 
-[文档目录](../../README.md) · [显示与图形架构](../display/architecture.md) · [硬件视频编解码](codec.md) · [进程树与动态 FGS](../process/architecture.md#前台服务通知与插件化动态-fgs-租约) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [图形与显示架构](../graphics/architecture.md) · [硬件视频编解码](codec.md) · [进程树与动态 FGS](../process/architecture.md#前台服务通知与插件化动态-fgs-租约) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`runtime/camera/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
@@ -26,7 +26,7 @@ flowchart TB
     end
     CamDev <--> Srv
     CX -.->|"ForegroundLease (CAMERA)"| Boss["BossService (:boss)"]
-    HW -.->|"持久 AHB 池"| Consumers["DisplayRole / CodecRole"]
+    HW -.->|"持久 AHB 池"| Consumers["GraphicsRole / CodecRole"]
 ```
 
 ## 权限、隐私指示灯与零空闲占用
@@ -44,10 +44,10 @@ Camera2 `LIMITED` 设备无法安全同时绑定 `Preview` 与 `ImageAnalysis`�
 
 | 客体缓冲使用模式 | 选定宿主模式 | 行为与约束 |
 | --- | --- | --- |
-| `hasExportedBuf && !hasCpuMmap` 且像素格式为 `NV12` | **`HW_AHB`**（`Preview` + `MediaImageReader`） | 传感器零旋转且尺寸匹配时直通 AHB；否则经专用 GL 线程 `EglBlitter` 一步旋正写入 4 槽正向 AHB 池，并经 `AhbPoolSender` 零拷贝交付 `DisplayRole` / `CodecRole`。流活跃期调用 `mmap()` 返回 `EINVAL` |
+| `hasExportedBuf && !hasCpuMmap` 且像素格式为 `NV12` | **`HW_AHB`**（`Preview` + `MediaImageReader`） | 传感器零旋转且尺寸匹配时直通 AHB；否则经专用 GL 线程 `EglBlitter` 一步旋正写入 4 槽正向 AHB 池，并经 `AhbPoolSender` 零拷贝交付 `GraphicsRole` / `CodecRole`。流活跃期调用 `mmap()` 返回 `EINVAL` |
 | 其他情况（纯 `MMAP`、`YU12` / `YUYV` 或 `MMAP` + `EXPBUF` 混用） | **`CPU_MEMFD`**（`ImageAnalysis` + `libyuv.so`） | `DirectByteBuffer` 每次 `rewind()` 后同步调用 UniFFI，由 `asl_libyuv` 单步完成旋转、居中裁切缩放与前摄水平镜像，写入预注册密封 `memfd`；若随后调用 `EXPBUF`，导出对应槽位 `memfd` 的 CPU `dma-buf` |
 
-- **提前 `EXPBUF` 与换帧同步**：`VIDIOC_EXPBUF` 支持在 `STREAMON` 前调用，返回的 `dma-buf` 绑定到可变 V4L2 槽位。每次 `DQBUF` 原地更新 `(pool_id, buf_id, generation, acquire_fence)`，由 `DisplayRole` 的 `SurfaceControlPresenter` 按缓冲句柄与代次 `(cb_handle, generation)` 触发换帧并回传释放围栏。
+- **提前 `EXPBUF` 与换帧同步**：`VIDIOC_EXPBUF` 支持在 `STREAMON` 前调用，返回的 `dma-buf` 绑定到可变 V4L2 槽位。每次 `DQBUF` 原地更新 `(pool_id, buf_id, generation, acquire_fence)`，由 `GraphicsRole` 的 `SurfaceControlPresenter` 按缓冲句柄与代次 `(cb_handle, generation)` 触发换帧并回传释放围栏。
 - **16 KB 原生库保留**：`runtime/camera/kotlin` 明确设置 `enable_hilt = False`，完整保留 CameraX 1.7.0 AAR 内 16 KB 对齐的 `libimage_processing_util_jni.so` 与 `libsurface_util_jni.so`，由 `apk_audit_test` 与 `aab_audit_test` 门禁守护。
 
 ## 容器内使用示例

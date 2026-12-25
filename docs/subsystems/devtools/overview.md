@@ -60,7 +60,7 @@ flowchart TB
 
 `devtools [--device <序列号>] display open <container_id> [--name <显示名称>]` 与 `devtools [--device <序列号>] display close` 经统一 `DevToolsEdge` gRPC 会话远程开关手机全屏显示页。
 
-- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 将应用拉到前台，再经 `DevToolsEdge` 将命令发送至 `:boss`（`split_display` 入口接管见[应用界面与启动管线](../../architecture/app-ui.md)）。
+- `display open` 先由宿主机执行 `adb shell -T am start -W -n com.github.asl.rosetta/com.github.asl.rosetta.MainActivity` 将应用拉到前台，再经 `DevToolsEdge` 将命令发送至 `:boss`（`split_graphics` 入口接管见[应用界面与启动管线](../../architecture/app-ui.md)）。
 - `:boss` 内的 `DevToolsCommand` 经 `BinderDiscovery` 调用主进程发布的 `DisplayExtension` 完成打开或关闭，端点发布、缺包异常与后台冻结边界见[跨进程端点发现](protocol.md#跨进程端点发现binderdiscovery)。
 
 ---

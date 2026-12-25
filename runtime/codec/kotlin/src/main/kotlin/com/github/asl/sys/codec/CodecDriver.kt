@@ -21,7 +21,7 @@ class CodecDriver : ContainerDriver {
 
         false -> null
 
-        null -> if (!isSubcontainer && annotations[DISPLAY_ANNOTATION] == "true") {
+        null -> if (!isSubcontainer && annotations[GRAPHICS_ANNOTATION] == "true") {
             DriverPlan.SharedSingleton(ROLE_KEY, optional = true)
         } else {
             null
@@ -30,7 +30,7 @@ class CodecDriver : ContainerDriver {
 
     private companion object {
         const val ANNOTATION = "dev.asl.codec"
-        const val DISPLAY_ANNOTATION = "dev.asl.display"
+        const val GRAPHICS_ANNOTATION = "dev.asl.graphics"
         val ROLE_KEY = RoleKey("codec")
     }
 }

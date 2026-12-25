@@ -278,53 +278,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asl-display"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "ash",
- "asl-abi-input",
- "asl-abi-kms",
- "asl-adrenotools",
- "asl-dbus",
- "asl-dbus-contracts",
- "asl-foundation",
- "asl-libyuv",
- "asl-media",
- "asl-ndk-compat",
- "async-trait",
- "bindgen",
- "futures-core",
- "libc",
- "log",
- "magma-gpu",
- "ndk",
- "ndk-sys",
- "rust-build-support",
- "rustix",
- "thiserror 2.0.21",
- "tokio",
- "uniffi",
- "zbus",
- "zerocopy",
-]
-
-[[package]]
-name = "asl-display-client"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "asl-abi-input",
- "asl-foundation",
- "asl-game-activity",
- "libc",
- "log",
- "rustix",
- "uniffi",
- "zerocopy",
-]
-
-[[package]]
 name = "asl-drm-uapi"
 version = "0.1.0"
 dependencies = [
@@ -388,6 +341,53 @@ dependencies = [
  "asl-drm-uapi",
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "asl-graphics"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "ash",
+ "asl-abi-input",
+ "asl-abi-kms",
+ "asl-adrenotools",
+ "asl-dbus",
+ "asl-dbus-contracts",
+ "asl-foundation",
+ "asl-libyuv",
+ "asl-media",
+ "asl-ndk-compat",
+ "async-trait",
+ "bindgen",
+ "futures-core",
+ "libc",
+ "log",
+ "magma-gpu",
+ "ndk",
+ "ndk-sys",
+ "rust-build-support",
+ "rustix",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "zbus",
+ "zerocopy",
+]
+
+[[package]]
+name = "asl-graphics-client"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "asl-abi-input",
+ "asl-foundation",
+ "asl-game-activity",
+ "libc",
+ "log",
+ "rustix",
+ "uniffi",
+ "zerocopy",
 ]
 
 [[package]]

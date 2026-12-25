@@ -48,7 +48,7 @@ class RoleFactoryTest {
                 RoleKey("bluetooth"),
                 RoleKey("camera"),
                 RoleKey("codec"),
-                RoleKey("display"),
+                RoleKey("graphics"),
                 RoleKey("tpm"),
             ),
             factories.map { it.key }.toSet(),
@@ -66,7 +66,7 @@ class RoleFactoryTest {
             "libasl.bluetooth.so",
             "libasl.camera.so",
             "libasl.codec.so",
-            "libasl.display.so",
+            "libasl.graphics.so",
             "libasl.tpm.so",
         )) {
             assertEquals(before.contains(name), after.contains(name))

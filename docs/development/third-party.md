@@ -36,7 +36,7 @@
 | `@zstd` | `1.6.0` | 编译为独立 `libzstd.so`（`licenses/core/zstd-LICENSE.txt`），经 `//bindings/zstd` 提供字典单块压缩/解压（`SHC3` 缓存）与流式 `.tar.zst` 解包，另含宿主 `zstd_dictbuilder` 与 `zstd_cli`。 |
 | `@libyuv` | `1994`（`21e4fed9`） | Android ARM64 开启 NEON/SVE2 编为独立 `libyuv.so`（`licenses/core/libyuv-LICENSE.txt`），供显示、编解码与摄像头完成像素格式与旋转缩放转换。 |
 | `@liblinkernsbypass` | `aa397589` | 独立 `liblinkernsbypass.so`（仅导出 9 个公开符号），供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载。 |
-| `@libadrenotools` | `8fae8ce2` | 编为 `libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`；经 `//bindings/adrenotools` 惰性 `dlopen`，仅在声明 `dev.asl.display.vulkan-driver` 时加载。 |
+| `@libadrenotools` | `8fae8ce2` | 编为 `libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`；经 `//bindings/adrenotools` 惰性 `dlopen`，仅在声明 `dev.asl.graphics.vulkan-driver` 时加载。 |
 | `@openssl` | `4.1.1.bcr.2` | BCR 官方模块（预生成 ARMv8 汇编，零 Perl 依赖），打包为独立 `libcrypto.so`（`licenses/tpm/openssl-LICENSE.txt`）专供 `libtpms.so`。 |
 | `@libtpms` | `v0.10.3` | 仅编译 TPM 2.0 与 OpenSSL 后端为独立 `libtpms.so`（`licenses/tpm/libtpms-LICENSE.txt`），经 `//bindings/libtpms` 生成 Rust 封装。 |
 | `@libdrm` | `2.4.134` | 经 `gfxstream.MODULE.bazel` 编译唯一客体共享库 `libdrm.so.2`，供 Mesa/Zink、gfxstream 客体库与 `libva-drm.so.2` 链接。 |
@@ -113,8 +113,8 @@
 | `platforms` | containerd/platforms | 镜像平台匹配 | [platforms 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `sys` | moby/sys | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `arcane` | getarcaneapp/arcane | 内置容器管理界面（原生 Bzlmod 构建） | [arcane 补丁](forks.md#3rdpartyarcane) |
-| `mobileglues` | MobileGL-Dev/MobileGlues | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/display/rendering.md) |
-| `gfxstream` | google/gfxstream | 客体 GLES 客户端与 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/display/rendering.md) |
-| `mesa` | mesa/mesa | Linux ARM64 硬件 Vulkan ICD、无 LLVM Zink GL 4.6 与 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/display/rendering.md) |
+| `mobileglues` | MobileGL-Dev/MobileGlues | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/graphics/rendering.md) |
+| `gfxstream` | google/gfxstream | 客体 GLES 客户端与 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/graphics/rendering.md) |
+| `mesa` | mesa/mesa | Linux ARM64 硬件 Vulkan ICD、无 LLVM Zink GL 4.6 与 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/graphics/rendering.md) |
 
 `3rdparty/mobileglues` 经原生 Bzlmod 模块 `@mobileglues` 接入，自带上游固定版本的 `glslang`/`SPIRV-Cross`/`xxhash`/`flat_hash_map` 子模块；分支已删除仅用于 `-DPROFILING=ON` 的 `perfetto` 子模块，避免递归拉取时触发无效克隆。
