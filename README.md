@@ -3,7 +3,8 @@
 <p align="center">
   <a href="https://github.com/Android-Subsystem-for-Linux/rosetta/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Android-Subsystem-for-Linux/rosetta/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20%C2%A77-2563EB?style=flat-square" alt="AGPL-3.0 with Section 7 Exception"></a>
-  <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029)%20%C2%B7%20arm64-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android 10+ arm64">
+  <img src="https://img.shields.io/badge/Android-minSdk%2029%20%C2%B7%20targetSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 29 targetSdk 37">
+  <img src="https://img.shields.io/badge/Zero%20Root-No%20ADB%20%C2%B7%20No%20Phantom%20Kills-0F172A?style=flat-square" alt="Zero Root, No ADB, Immune to Phantom Process Killer">
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-59%20guides-C93474?style=flat-square" alt="59 Engineering Docs"></a>
 </p>
 
@@ -11,11 +12,11 @@
   <strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-**Run unmodified `arm64`, `x86`, and `x86_64` Linux containers, full hardware-accelerated Wayland desktops, and native ARM64 Wine payloads inside a standard Android app — zero root, zero KVM.** Manage containers directly on your phone through the built-in Arcane dashboard, or drive them from macOS, Linux, and Windows with stock `docker` and `docker compose`.
+**Run unmodified `arm64`, `x86`, and `x86_64` Linux containers, full hardware-accelerated Wayland desktops, and native ARM64 Wine payloads inside a standard modern Android app (`minSdk 29`, `targetSdk 37`) — zero root, zero KVM, zero ADB, zero Developer Options, and immune to Android's Phantom Process Killer.**
 
-Rosetta (Android Subsystem for Linux, ASL) pairs a user-space Linux kernel (gVisor `Sentry`), an embedded Docker Engine (`dockerd` + `containerd` + BuildKit), and a custom single-layer Rust dynamic binary translator (`shim`) with 10 modular Android Employee roles. On a Snapdragon 695 phone, it delivers **99.3% of native GPU performance** in GFXBench 5.0 Aztec Ruins, **96.2% of native ARM64** in SciMark2, **1.34× stock Box64** in x86\_64 CoreMark, and **106.2 FPS** across unmodified Phosh, Plasma Mobile, and GNOME 48 desktops.
+Unlike Termux, Winlator, DroidDesk, and `proot`-based environments, Rosetta never spawns unmanaged `fork()`/`execve()` child processes or freezes `targetSdk` at 28 to work around Android 10's W^X restrictions. Every container and execution worker runs as a first-class Android AMS-managed `Service` (`:employee0..511`), while our single-layer Rust dynamic binary translator (`shim`) executes guest ELF code in memory alongside a user-space Linux kernel (gVisor `Sentry`) and an embedded Docker Engine (`dockerd` + `containerd` + BuildKit). On a Snapdragon 695 phone, it delivers **99.3% of native GPU performance** in GFXBench 5.0 Aztec Ruins, **96.2% of native ARM64** in SciMark2, **1.34× stock Box64** in x86\_64 CoreMark, and **106.2 FPS** across unmodified Phosh, Plasma Mobile, and GNOME 48 desktops.
 
-[Quick start](#quick-start) · [Features](#features) · [Benchmarks](#benchmarks) · [How it works](#how-it-works) · [Capabilities](#capabilities) · [Limitations](#limitations) · [Building from source](#building-from-source) · [Mascot](docs/guide/mascot.md) · [Full docs](docs/README.md)
+[Quick start](#quick-start) · [Why not proot / Termux?](#how-rosetta-differs-from-termux-winlator--proot) · [Features](#features) · [Benchmarks](#benchmarks) · [How it works](#how-it-works) · [Capabilities](#capabilities) · [Limitations](#limitations) · [Mascot](docs/guide/mascot.md) · [Full docs](docs/README.md)
 
 ## Quick start
 
@@ -28,9 +29,9 @@ git clone --recursive https://github.com/Android-Subsystem-for-Linux/rosetta.git
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 ```
 
-Open **Rosetta** on your phone. It starts the on-device Docker Engine, imports and launches the built-in **Arcane** management UI (`rosetta-ui`), and signs you in automatically. Pull images, start containers, toggle `graphics` / `audio` / `codec` / `camera`, or open a full-screen virtual display directly on-device.
+Open **Rosetta** on your phone — **no Developer Options, no "Disable child process restrictions", no Shizuku, and no ADB are needed for on-device use.** It starts the embedded Docker Engine, launches the built-in **Arcane** management UI (`rosetta-ui`), and signs you in automatically. Pull images, start containers, toggle `graphics` / `audio` / `codec` / `camera`, or open a full-screen virtual display directly on-device.
 
-To drive the phone from macOS, Linux, or Windows with standard `docker` and `docker compose`, start the `devtools docker` tunnel — either via Bazel or by pulling the cross-platform **Cosmopolitan Fat APE** binary straight out of the installed APK (no host build required):
+*Optional*: to drive your phone remotely from macOS, Linux, or Windows with standard `docker` and `docker compose`, start the `devtools docker` tunnel — either via Bazel or by pulling the cross-platform **Cosmopolitan Fat APE** binary straight out of the installed APK (no host build required):
 
 ```sh
 # Pull the single x86_64 + aarch64 Fat APE binary directly from your phone
@@ -61,6 +62,16 @@ print(c.is_server_live(), c.get_server_metadata(as_json=True))
 ```
 
 See the [running guide](docs/guide/running.md) and [troubleshooting](docs/guide/troubleshooting.md) for Split APK installs, dexopt tuning, and `devtools runsc`.
+
+## How Rosetta differs from Termux, Winlator & `proot`
+
+| | **Rosetta (ASL)** | **Termux / Winlator / DroidDesk / `proot`** |
+| :--- | :--- | :--- |
+| **Android 12+ Phantom Process Killer** | **Immune by design** — every worker is an AMS-managed Android `Service` (`:employee0..511`), never an unmanaged `fork()` child | Hit by the 32-process cap (`signal 9`); requires Developer Options *"Disable child process restrictions"* or ADB `device_config` |
+| **Developer Options / ADB / Shizuku** | **Not required** on-device (ADB is purely optional for remote PC `docker` CLI) | Required on Android 12+ to keep compilers, desktops, or multi-process apps alive |
+| **Android 10+ W^X (`execve` ban) & SDK** | **Modern `targetSdk 37` · `minSdk 29`** — Rust DBT (`shim`) translates and executes guest ELFs in memory, never calling host `execve()` on writable app data | Must pin `targetSdk ≤ 28` (ineligible for Google Play) or rely on shell/root workarounds |
+| **Linux kernel & containers** | Full user-space Linux kernel (gVisor `Sentry`) + real `dockerd` / `containerd` / BuildKit, namespaces, cgroups, `/dev/ntsync`, checkpoint/restore | Syscall interception (`proot`/`ptrace`) or bionic wrappers — no real Docker Engine or kernel namespaces |
+| **Display & hardware I/O** | Exclusive virtual DRM/KMS (`/dev/dri/card0`) + Tier 1 HWC direct scanout + public-SDK USB, Bluetooth, vTPM 2.0, Camera, Codec & NPU | X11/VNC/Wayland socket bridges; limited KMS and peripheral virtualization |
 
 ## Features
 
@@ -149,8 +160,8 @@ Passes 255/259 upstream gVisor ARM64 syscall targets (14,231 tests) and 34/34 of
 
 ## How it works
 
+- **Why DBT & AMS Services (no Phantom Process Killer, `minSdk 29` / `targetSdk 37`)** — Android 10+ blocks `execve()` on writable app data directories (SELinux W^X) and Android 12+ terminates unmanaged `fork()` sub-processes past 32 (`Phantom Process Killer`). Rosetta eliminates both constraints at the root: every worker runs inside a pool of 512 AMS-managed Android `Service` processes (`:employee0..511`), and `shim` JIT-translates guest `arm64`, Linux `x86`/`x86_64` (Box64/Box32), and Wine ARM64EC/WoW64 binaries directly in memory to A64 over a shared-memory `platform/asl` doorbell — with zero host `execve()`, zero Developer Options, and zero ADB required.
 - **User-space Linux kernel (`Sentry`)** — Each container runs its own gVisor `Sentry` process with in-process `decorfs` v2 POSIX storage, in-process zero-relay `usbdevfs` passthrough, and read-only uncompressed 16 KiB EROFS guest payloads under `/mnt/asl/`.
-- **Single-layer Rust DBT (`shim`)** — Pooled Android Service processes execute guest address spaces over a shared-memory `platform/asl` doorbell and `IExecutor` NDK Binder. `arm64`, Linux `x86`/`x86_64` (Box64/Box32), and Wine ARM64EC/WoW64 all compile directly to A64 inside one engine.
 - **Modular process tree & dynamic splits** — A single `:boss` supervisor (`BossService`) manages **10 SPI-pluggable Employee roles** across **11 Android App Bundle modules** (`base` + 10 optional splits), with parent-death cascade reaping, dynamic Foreground Service leases, and brokerless P2P D-Bus (`zbus` ↔ `godbus`, `SCM_RIGHTS` FD passing).
 
 [![Rosetta architecture: BossService orchestrating core execution (engine, sentry, executor) over platform/asl shared memory and on-demand hardware virtualization splits](docs/assets/architecture.svg)](docs/assets/architecture.svg)

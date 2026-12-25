@@ -3,7 +3,8 @@
 <p align="center">
   <a href="https://github.com/Android-Subsystem-for-Linux/rosetta/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Android-Subsystem-for-Linux/rosetta/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20%C2%A77-2563EB?style=flat-square" alt="AGPL-3.0 附带 §7 例外"></a>
-  <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029)%20%C2%B7%20arm64-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android 10+ arm64">
+  <img src="https://img.shields.io/badge/Android-minSdk%2029%20%C2%B7%20targetSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 29 targetSdk 37">
+  <img src="https://img.shields.io/badge/零%20Root-免%20ADB%20%C2%B7%20不受幻影进程限制-0F172A?style=flat-square" alt="零 Root 免 ADB 不受幻影进程杀手限制">
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-59%20篇工程文档-C93474?style=flat-square" alt="59 篇工程文档"></a>
 </p>
 
@@ -11,11 +12,11 @@
   <a href="README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong>
 </p>
 
-**在普通非特权 Android 应用进程内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、完整硬件加速 Wayland 桌面与原生 ARM64 Wine 载荷 —— 零 Root、零 KVM。** 你可以直接在手机上通过内置 Arcane 面板管理容器，或在 macOS、Linux、Windows 上使用原版 `docker` 与 `docker compose` 远程操控。
+**在普通现代 Android 应用（`minSdk 29`、`targetSdk 37`）内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、完整硬件加速 Wayland 桌面与原生 ARM64 Wine 载荷 —— 零 Root、零 KVM、免 ADB、免开发者模式「解除子进程限制」，彻底不受 Android 幻影进程杀手（Phantom Process Killer）限制。**
 
-Rosetta（Android Subsystem for Linux，ASL）在普通应用内完整集成用户态 Linux 内核（gVisor `Sentry`）、嵌入式 Docker Engine（`dockerd` + `containerd` + BuildKit）、自研单层多架构 Rust 动态二进制翻译器（`shim`）以及 10 类模块化 Android Employee 角色。在 Snapdragon 695 真机上，它实测达到 GFXBench 5.0 Aztec Ruins **原生 GPU 性能的 99.3%**、SciMark2 **原生 ARM64 的 96.2%**、x86\_64 CoreMark **原版 Box64 的 1.34×**，并以 **106.2 FPS** 流畅驱动未修改的 Phosh、Plasma Mobile 与 GNOME 48 桌面。
+与 Termux、Winlator、DroidDesk 及 `proot` 方案的本质区别在于：Rosetta 从不直接 `fork()`/`execve()` 无托管原生子进程，也无需为了绕过 Android 10+ W^X 限制而把 `targetSdk` 锁死在 28。所有容器内核与执行端均作为 Android AMS 正式托管的 `Service` 进程运行（`:employee0..511`），由自研单层 Rust 动态二进制翻译器（`shim`）在内存内直接翻译执行客体 ELF，并结合用户态 Linux 内核（gVisor `Sentry`）与嵌入式 Docker Engine（`dockerd` + `containerd` + BuildKit）。在 Snapdragon 695 真机上，实测达到 GFXBench 5.0 Aztec Ruins **原生 GPU 性能的 99.3%**、SciMark2 **原生 ARM64 的 96.2%**、x86\_64 CoreMark **原版 Box64 的 1.34×**，并以 **106.2 FPS** 流畅驱动未修改的 Phosh、Plasma Mobile 与 GNOME 48 桌面。
 
-[快速上手](#快速上手) · [核心能力](#核心能力) · [真机基准](#真机基准) · [工作原理](#工作原理) · [能力标签](#能力标签) · [已知边界](#已知边界) · [从源码构建](#从源码构建) · [看板娘](docs/guide/mascot.md) · [完整文档](docs/README.md)
+[快速上手](#快速上手) · [与 Termux/Winlator 的本质区别](#与-termux--winlator--proot-的本质区别) · [核心能力](#核心能力) · [真机基准](#真机基准) · [工作原理](#工作原理) · [能力标签](#能力标签) · [已知边界](#已知边界) · [看板娘](docs/guide/mascot.md) · [完整文档](docs/README.md)
 
 ## 快速上手
 
@@ -28,9 +29,9 @@ git clone --recursive https://github.com/Android-Subsystem-for-Linux/rosetta.git
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 ```
 
-打开手机上的 **Rosetta**：App 会自动启动内置 Docker 引擎，按需导入并运行内置的 **Arcane** 管理界面容器（`rosetta-ui`）并自动登录。你可以直接在手机上拉取镜像、创建容器、一键切换 `graphics` / `audio` / `codec` / `camera` 开关，并打开全屏虚拟显示器。
+打开手机上的 **Rosetta** 即可直接使用——**无需开启开发者模式、无需打开「停用子进程限制」、无需 Shizuku、无需 ADB。** App 会自动启动内置 Docker 引擎，导入并运行内置 **Arcane** 管理界面容器（`rosetta-ui`）并自动登录。你可以直接在手机上拉取镜像、创建容器、一键切换 `graphics` / `audio` / `codec` / `camera` 开关，并打开全屏虚拟显示器。
 
-如需在 macOS、Linux 或 Windows 上使用标准 `docker` 与 `docker compose` 操控手机，启动 `devtools docker` 隧道即可 —— 支持直接从已安装的 APK 中免编译提取单一跨平台 **Cosmopolitan Fat APE** 可执行文件：
+*可选*：如需在 macOS、Linux 或 Windows 上用标准 `docker` 与 `docker compose` 远程操控手机，启动 `devtools docker` 隧道即可——支持直接从已安装的 APK 中免编译提取单一跨平台 **Cosmopolitan Fat APE** 可执行文件：
 
 ```sh
 # 免编译直接从手机提取跨平台 x86_64 + aarch64 单一 Fat APE 可执行文件
@@ -61,6 +62,16 @@ print(c.is_server_live(), c.get_server_metadata(as_json=True))
 ```
 
 Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[运行指南](docs/guide/running.md)与[常见问题](docs/guide/troubleshooting.md)。
+
+## 与 Termux / Winlator / `proot` 的本质区别
+
+| 维度 | **Rosetta（ASL）** | **Termux / Winlator / DroidDesk / `proot`** |
+| :--- | :--- | :--- |
+| **Android 12+ 幻影进程杀手** | **天生免疫** —— 全部工作进程均为 AMS 正式托管的 Android `Service`（`:employee0..511`），不产生无托管 `fork()` 子进程 | 触发全局 32 个子进程上限直接被杀（`signal 9`）；必须开启开发者选项「解除子进程限制」或跑 ADB `device_config` |
+| **开发者选项 / ADB / Shizuku** | **手机端完全不需要**（ADB 仅在电脑远程连 `docker` CLI 时可选） | Android 12+ 必须折腾 ADB / 无线调试 / 开发者选项，否则编译、浏览器或桌面随时闪退 |
+| **Android 10+ W^X（`execve` 禁令）与 SDK** | **现代 `targetSdk 37` · `minSdk 29`** —— Rust DBT（`shim`）在内存内翻译执行客体 ELF，绝不对可写数据目录调用宿主 `execve()` | 必须把 `targetSdk` 锁死在 `≤ 28`（无法上架 Google Play）或依赖 shell/root 绕过 |
+| **内核与容器能力** | 完整用户态 Linux 内核（gVisor `Sentry`）+ 原生 `dockerd` / `containerd` / BuildKit、命名空间、cgroup、`/dev/ntsync`、热快照 | `proot`/`ptrace` 系统调用拦截或 bionic 包装层 —— 无法运行标准 Docker Engine 与内核命名空间 |
+| **图形显示与外设虚拟化** | 独占虚拟 DRM/KMS（`/dev/dri/card0`）+ Tier 1 HWC 直扫 + 全公开 SDK 的 USB、蓝牙、vTPM 2.0、摄像头、硬编解码与 NPU | X11/VNC/Wayland 套接字转发；缺乏原生 KMS 与全栈硬件虚拟化 |
 
 ## 核心能力
 
@@ -149,8 +160,8 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 
 ## 工作原理
 
+- **为什么采用 DBT + AMS Service 进程池（免幻影进程查杀、`minSdk 29` / `targetSdk 37`）** — Android 10+ 禁止从应用可写数据目录执行宿主 `execve()`（SELinux W^X），Android 12+ 又通过幻影进程杀手（Phantom Process Killer）强制查杀超过 32 个的无托管 `fork()` 子进程。Rosetta 从架构底层根除这两道限制：全部工作端均运行于 512 槽位 AMS 托管 `Service` 进程池（`:employee0..511`），由 Rust 动态翻译引擎 `shim` 经 `platform/asl` 共享内存门铃在内存内直译执行 `arm64`、Linux `x86`/`x86_64`（Box64/Box32）与 Wine ARM64EC/WoW64——零宿主 `execve()`、零开发者选项、免 ADB 即可稳定运行。
 - **用户态 Linux 内核（`Sentry`）** — 每个容器运行独立的 gVisor `Sentry` 进程，同进程承载 `decorfs` v2 POSIX 存储、进程内零中转 `usbdevfs` 直通，并将无压缩 16 KiB EROFS 客体载荷只读懒挂至 `/mnt/asl/`。
-- **单层 Rust 动态翻译（`shim`）** — 池化的 Android Service 进程通过共享内存 `platform/asl` 门铃与 `IExecutor` NDK Binder 执行客体地址空间。`arm64`、Linux `x86`/`x86_64`（Box64/Box32）与 Wine ARM64EC/WoW64 统一在单一引擎内直译为 A64。
 - **模块化进程树与动态分包** — 单一 `:boss` 监管进程（`BossService`）在 **11 个 App Bundle 模块**（`base` + 10 个可选分包）上调度 **10 类 SPI 角色**，具备父死子停级联回收、动态 FGS 租约与无 Broker 的 P2P D-Bus（`zbus` ↔ `godbus`，支持 `SCM_RIGHTS` FD 传递）。
 
 [![Rosetta 系统架构：BossService 编排核心执行进程树（engine、sentry、executor）经 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
