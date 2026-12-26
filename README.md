@@ -211,7 +211,7 @@ All host virtualization extensions are **disabled by default** and enabled decla
 
 - **4 KiB host page size only** — Android devices running 16 KiB page kernels are not yet supported (all packaged `.so` libraries already satisfy 16 KB ELF segment alignment).
 - **Same-UID security model** — Rosetta prioritizes near-native performance on unrooted Android. All Employee processes share the app's unprivileged UID; only `a64-exec-*` threads install a lightweight seccomp denylist. Only run images you trust within the same boundary as your app data. See [security model](docs/architecture/security.md).
-- **Kernel & address space** — Guest virtual address window is capped at **336 GiB** (`MAP_FIXED` at 48 TiB is unsupported); `io_uring` and `nftables` are disabled; host-rejected TTY ioctls return errors directly.
+- **Kernel & address space** — Guest virtual address window is capped at **312 GiB** (`MAP_FIXED` at 48 TiB is unsupported); `io_uring` and `nftables` are disabled; host-rejected TTY ioctls return errors directly.
 - **Checkpoint scope** — Unsupported when `graphics`, `codec`, `camera`, `bluetooth`, `usb`, `inference`, `fonts`, `--network host`, or multi-container pods are enabled (`tpm` supports live snapshots bound to the device KeyStore).
 - **x86 / x86\_64 & Wine** — Coverage depends on Box64/Box32 library wrapping, Wine ARM64EC/WoW64 interfaces, and the `shim` x86/x64 frontend.
 

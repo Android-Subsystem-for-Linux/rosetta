@@ -8,7 +8,7 @@ fn zero_minimum_reserves_default_capacity_and_executes_at_its_final_page() {
         return;
     }
     let mut fixture = Fixture::new(0);
-    assert_eq!(fixture.ready.capacity, 336 << 30);
+    assert_eq!(fixture.ready.capacity, 312 << 30);
     let last = fixture.ready.capacity - PAGE;
     fixture.map(last, PAGE, RW, 3, CODE_FILE, false);
     let tid = fixture.start();
@@ -43,7 +43,7 @@ fn zero_minimum_reserves_default_capacity_and_executes_at_its_final_page() {
     fixture.stopped_counts();
     fixture.finish(Some(tid));
     eprintln!(
-        "Hosted: minimum_capacity=0; real 336GiB reservation and native store into its final mapped page; close/join/release"
+        "Hosted: minimum_capacity=0; real 312GiB reservation and native store into its final mapped page; close/join/release"
     );
     Fixture::complete();
 }

@@ -49,7 +49,7 @@ flowchart TB
 |---|---|
 | Attach 输入与输出 | 接收 `memoryFile` 与 `kill` pipe 两个 FD（[执行端信号](../ipc/executor-channel.md#执行端信号-pipe)）；非法或配置失败时释放已接管副本。成功时打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 一次性移交 Sentry 并立即关闭本地副本。单进程仅允许一次成功 Attach |
 | Bootstrap | 引导结构来自 `contracts/proto/`；静态协议区布局与状态机常量单源定义于 `contracts/abi/go/hosted`，经 `tools/hosted-abi` 在编译期生成给 Rust。冷构造校验 `protocol_file_offset`、`maximum_threads` 与基准 `base_nice = min(thread_priority, 19)` |
-| 地址空间 | 首次承诺为零时申请 336 GiB 连续 VA，已有承诺则精确申请，上限受[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步) 512 GiB 约束；两端设保护页，要求 4 KiB 宿主页，失败直接报错 |
+| 地址空间 | 首次承诺为零时申请 312 GiB 连续 VA，已有承诺则精确申请，上限受[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步) 512 GiB 约束；两端设保护页，要求 4 KiB 宿主页，失败直接报错 |
 | 协议区与映射服务 | `Attach` 在 `StubStart..StubEnd` 一次性固定整段 `ProtocolRegion`（Page 0 只读 `MappingRequest`，其余 RW 为 `MappingReply`/`DispatchQueue`/`ContextSlot[4096]`），启动 `a64-syscall` 线程后回报真实 PID/TID 与容量 |
 | 执行线程创建 | `createThread(threadId, interruptFd)` 创建 pthread（`threadId < maximum_threads`），依次完成信号屏蔽、独立信号栈、中断 pipe `F_SETOWN_EX`、Wake 登记、`threads` 锁下继承 `current_nice` 与安装 [seccomp](../../architecture/security.md)，返回 TID 并进入消费循环 |
 | 优先级正向降权 | `set_process_priority(nice)` 仅接受 `[base_nice, 19]` 正向降权，持 `threads` 锁更新 `current_nice` 并对存活 `a64-exec-*` 调用 `setpriority(PRIO_PROCESS, tid, nice)`；忽略 `ESRCH`，`EPERM`/`EACCES` 记告警而不终止进程 |

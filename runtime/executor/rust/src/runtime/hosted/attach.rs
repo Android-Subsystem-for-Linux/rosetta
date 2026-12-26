@@ -8,7 +8,7 @@ use crate::{
 use std::{os::fd::OwnedFd, path::PathBuf, thread};
 
 static ATTACHED: Mutex<bool> = Mutex::new(false);
-const DEFAULT_CAPACITY: u64 = 336 << 30;
+const DEFAULT_CAPACITY: u64 = 312 << 30;
 const MAXIMUM_CAPACITY: u64 = 1 << JumpLayout::GUEST_BITS;
 const _: () = assert!(DEFAULT_CAPACITY <= MAXIMUM_CAPACITY);
 

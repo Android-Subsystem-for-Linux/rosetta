@@ -13,7 +13,6 @@ import (
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	hostedhost "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/hosted/host"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -62,7 +61,10 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	}
 
 	// Must configure VA width before any arch.Context64 is constructed.
-	arch.ConfigureAddressSpace(linux.TaskSize)
+	// The hosted guest window is capped at 39 bits (512 GiB, matching shim's
+	// JumpLayout::GUEST_BITS), so do not scale layout randomization to a 48-bit
+	// or 52-bit host TASK_SIZE.
+	arch.ConfigureAddressSpace(1 << 39)
 
 	fpSize, _ := cpuid.HostFeatureSet().ExtendedStateSize()
 	fpLen := int(fpSize)

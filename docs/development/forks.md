@@ -15,7 +15,7 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 扩展、进程名/优先级通知、UDS/tmpfs/eventfd 零拷贝、动态 sysfs（含 `DynamicDirProvider`）/uevent、`RawSockAddr` 与内核 release 覆写接缝 |
+| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 扩展、进程名/优先级通知、UDS/tmpfs/eventfd 零拷贝、动态 sysfs（含 `DynamicDirProvider`）/uevent、`RawSockAddr`、内核 release 覆写与受限 ARM64 地址窗口 ASLR 钳位 |
 | `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 6 | App UID/GID、Linux 平台、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack/DNS、进程与单调统计、标签转发 |
 | `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 2 | 无宿主 mount 分层快照/导出（含 `SnapshotFS` 缓存与非 root `Chown`）、Android 平台探测与资源采样适配 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
@@ -43,11 +43,11 @@ flowchart TB
 | `kernel: expose optional address space process naming and priority notifications` | 可选 `ProcessNameObserver` 与 `ProcessPriorityObserver` 在创建、继承调度类、exec、改名/改 nice 与退出时上报进程名与 `(groupID, scheduler, niceness)`。 | 进程名、调度属性与线程组状态在树内；宿主命名与降权合批在树外 `platform/asl` 实现。 |
 | `unix: export host file descriptors and promote sealed tmpfs files on demand` | 经 `HostRightsExporter` 与 `RightsPreparer` 在锁外按需将 tmpfs 提升为宿主 memfd（仅真 `memfd_create` 同步 seal），保留 `EWOULDBLOCK` 重试的 `Control.Rights`；`MmapCachedFile` 优先 `MAP_SHARED`，写封存 `EPERM` 时回退 `MAP_PRIVATE` 并禁止 `mprotect`。 | 通过 `SCM_RIGHTS` 导出 Wayland 共享内存、`/dev/shm`、dma-buf 与同步文件；未导出 tmpfs 保持原路径。 |
 | `eventfd: poll imported host eventfds before blocking reads and writes` | 对外部导入的宿主 eventfd（`!sentryOwnedHostfd`）在读写前以 `fdnotifier.NonBlockingPoll` 探测就绪，未就绪返回 `ErrWouldBlock`。 | 避免持 `efd.mu` 阻塞宿主线程，且不篡改共享对端（如 PulseAudio `srbchannel`）的 `O_NONBLOCK`。 |
-| `sysfs/netlink: support dynamic sysfs files and NETLINK_KOBJECT_UEVENT multicast` | 为 `fsimpl/sys` `CustomDir` 增加 `Dynamic` 只读回调；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅并导出 `BroadcastMulticast`。 | 支撑树外 `virtgpu`/`vinput` 暴露 `/sys/class/drm/card0-DSI-1/*` 并向 `libudev` 投递热插拔 uevent。 |
+| `sysfs/netlink: support dynamic sysfs files, subtrees, and NETLINK_KOBJECT_UEVENT multicast` | 为 `fsimpl/sys` 新增 `CustomDir`/`CustomSysfs` 只读 `Dynamic` 回调与 `DynamicDirProvider`（`EntryValid`/`Lookup`/`List`、`CustomDir.DynamicProvider`、`CustomSysfs.DevCharProvider`，按条目代际失效动态目录/文件/符号链接子树）；在 `socket/netlink` 放行 `NETLINK_KOBJECT_UEVENT` 组 1/2 组播订阅并导出 `BroadcastMulticast`。 | 支撑树外 `virtgpu`/`vinput`/USB 实时暴露 `/sys/class/drm/card0-DSI-1/*`、`/sys/devices/platform/asl-usb` 与 `/sys/dev/char/189:*` 并向 `libudev` 投递热插拔 uevent。 |
 | `hostinet: support pluggable interface queries, address rewriting, outbound socket binding, and restricted /proc/net` | 为 `hostinet.Stack` 新增 `InterfaceProvider`、`AddrRewriter` 与 `SocketBinder`（配 `Socket.boundNet` 原子缓存），以及 `/proc/net/if_inet6` 受阻时的 `AF_INET6` 探测回退。 | Android App UID 受 SELinux 限制无法使用 `NETLINK_ROUTE` 与 `/proc/net/*`，且多网络路由须对宿主 socket 调用 `android_setsocknetwork`。 |
 | `abi/linux: add RawSockAddr for out-of-tree socket families` | 在 `pkg/abi/linux/socket.go` 新增 `RawSockAddr` / `NewRawSockAddr` 通用包装；蓝牙 UAPI 常量全部保留在树外 `extensions/bluetooth/`。 | `linux.SockAddr` 含未导出标记方法，树外协议族需该接缝序列化自定义 `sockaddr`。 |
-| `fsimpl/sys: add DynamicDirProvider for dynamic sysfs subtrees and /sys/dev/char` | 在 `pkg/sentry/fsimpl/sys` 新增 `DynamicDirProvider`（`EntryValid`/`Lookup`/`List`）、`CustomDir.DynamicProvider` 与 `CustomSysfs.DevCharProvider`，支持按条目代际失效的实时动态目录/文件/符号链接子树。 | 供树外热插拔设备（如 USB `/sys/devices/platform/asl-usb`、`/sys/bus/usb/devices`、`/sys/dev/char/189:*`）实时暴露与回收节点，不失效存活兄弟 dentry。 |
 | `kernel/version: allow early-boot override of Linux release string` | 在 `pkg/sentry/kernel/version` 新增 `SetRelease`（校验非空、长度 `<= linux.UTSLen` 且不含控制符），允许启动早期覆写内核 `release` 字符串。 | `uname(2)` 与 procfs（`/proc/version`、`/proc/cmdline`、`/proc/sys/kernel/osrelease`）统一读取未导出包变量 `release`，树外 `boot` 需该接缝注入 `4.19.0-gvisor-standard-ASL`。 |
+| `arch/arm64: clamp mmap and PIE randomization on constrained address windows` | 在 `pkg/sentry/arch/arch_arm64.go` 消除受限地址窗口与 `RLIMIT_STACK=infinity` 下 `NewMmapLayout` 的无符号下溢与边界 panic，将受限窗口的 `maxRand` 连续钳位、并将 `PIELoadAddress` 回退随机范围钳位至上游 `minMmapRand64`（1 GiB）及可用区上界内，同时保护 `mmapRand(0)`；常规栈限下满窗 VA39/VA48/VA52 行为不变。 | `NewMmapLayout` 与 `PIELoadAddress` 依赖 `package arch` 私有全局参数且无树外 `Platform` 钩子。 |
 
 ### 升级 gVisor
 

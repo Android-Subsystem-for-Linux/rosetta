@@ -135,7 +135,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 |---|---|
 | 仅支持 4 KiB 宿主页设备 | 16 KiB 页内核设备暂不可运行（产物 `.so` 均已满足 16 KB ELF 段对齐） |
 | 不做 TTY 降级 | 宿主拒绝的终端 ioctl 原样返回错误 |
-| 地址窗口 336 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口上限受宿主连续 VA 空洞制约；`io_uring` 与 `nftables` 保持关闭 |
+| 地址窗口 312 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口上限受宿主连续 VA 空洞制约；`io_uring` 与 `nftables` 保持关闭 |
 | 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不提供跨容器或 App 数据隔离，见[安全模型](security.md) |
 | 网络 | DNS 经 `android_res_nsend` 透传全部 `IN` 类记录；`sandbox`/`bridge` 不转发远端 ICMP 错误且无组播/mDNS 与原始套接字，端口发布默认绑 `127.0.0.1`；`host` 模式不可 checkpoint 且无 `<1024` 特权端口，见[容器网络](../subsystems/kernel/network.md#限制) |
 | Checkpoint 范围 | 开启 `graphics`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或多容器沙箱均不支持 checkpoint；`tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |

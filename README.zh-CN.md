@@ -211,7 +211,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 
 - **仅支持 4 KiB 宿主机页大小** — 暂不支持 16 KiB 页内核的 Android 设备（打包产物内全部 `.so` 已满足 16 KB ELF 段对齐）。
 - **同 UID 安全模型** — Rosetta 以非 Root 设备上的极致性能为先。所有 Employee 进程共用同一应用 UID；仅 `a64-exec-*` 线程安装轻量 seccomp 拒绝表。请仅运行可信镜像，并将容器代码与应用数据视为同一信任边界，见[安全模型](docs/architecture/security.md)。
-- **内核与地址窗口** — 客体虚拟地址窗口上限为 **336 GiB**（不支持 48 TiB 处的 `MAP_FIXED`）；`io_uring` 与 `nftables` 保持关闭；宿主拒绝的终端 ioctl 原样返回错误。
+- **内核与地址窗口** — 客体虚拟地址窗口上限为 **312 GiB**（不支持 48 TiB 处的 `MAP_FIXED`）；`io_uring` 与 `nftables` 保持关闭；宿主拒绝的终端 ioctl 原样返回错误。
 - **Checkpoint 范围** — 开启 `graphics`、`codec`、`camera`、`bluetooth`、`usb`、`inference`、`fonts`、`--network host` 或多容器沙箱时不支持 checkpoint（`tpm` 支持热快照且绑定本机 KeyStore）。
 - **x86 / x86\_64 与 Wine** — 兼容范围取决于 Box64/Box32 库包装、Wine ARM64EC/WoW64 接口与 `shim` 前端能力。
 

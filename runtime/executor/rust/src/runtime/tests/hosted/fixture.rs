@@ -76,7 +76,7 @@ impl Fixture {
         assert!(ready.syscall_tid > 0 && ready.syscall_tid != ready.pid);
         assert_eq!(
             ready.capacity,
-            if minimum == 0 { 336 << 30 } else { minimum }
+            if minimum == 0 { 312 << 30 } else { minimum }
         );
         let fixture = Self {
             executor,
