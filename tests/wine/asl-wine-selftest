@@ -1,0 +1,170 @@
+#!/bin/sh
+set -eu
+
+TEST_DIR="/opt/asl-wine/tests"
+export WINEPREFIX="${WINEPREFIX:-/home/user/.wine}"
+export HODLL64="asl.xtajit64.dll"
+export HODLL="asl.xtajit.dll"
+export WINENTSYNC="${WINENTSYNC:-1}"
+
+SKIP_GRAPHICS="${ASL_WINE_SKIP_GRAPHICS:-0}"
+XVFB_PID=""
+cleanup() {
+    if [ -n "${XVFB_PID}" ]; then
+        kill "${XVFB_PID}" >/dev/null 2>&1 || true
+        wait "${XVFB_PID}" >/dev/null 2>&1 || true
+    fi
+    wineserver -k >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+
+if [ "${SKIP_GRAPHICS}" != "1" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    rm -rf /tmp/.X99-lock /tmp/.X11-unix/X99
+    Xvfb :99 -screen 0 1280x720x24 >/tmp/xvfb.log 2>&1 &
+    XVFB_PID="$!"
+    export DISPLAY=":99"
+    sleep 0.5
+fi
+
+cfg_json="$(ASL_WINE_PRINT_CONFIG=1 /usr/local/bin/asl-wine-prefix-init)"
+wineserver -p60 >/dev/null 2>&1 || true
+vk_ver="$(printf '%s' "${cfg_json}" | jq -r '.vulkan_version')"
+dxvk_profile="$(printf '%s' "${cfg_json}" | jq -r '.dxvk_profile')"
+vkd3d_enabled="$(printf '%s' "${cfg_json}" | jq -r '.vkd3d_enabled')"
+
+if [ "${dxvk_profile}" = "off" ]; then
+    export ASL_PROBE_EXPECT_DXVK="off"
+else
+    export ASL_PROBE_EXPECT_DXVK="${dxvk_profile}"
+fi
+if [ "${vkd3d_enabled}" = "true" ]; then
+    export ASL_PROBE_EXPECT_VKD3D="1"
+else
+    export ASL_PROBE_EXPECT_VKD3D="0"
+fi
+export ASL_PROBE_SKIP_GRAPHICS="${SKIP_GRAPHICS}"
+
+ntsync_device="false"
+if [ -c /dev/ntsync ]; then
+    ntsync_device="true"
+fi
+
+# Verify emulator DLL selection via WINEDEBUG=+module while running smoke tests.
+smoke_x64_mod="/tmp/smoke_x64.mod.log"
+smoke_x86_mod="/tmp/smoke_x86.mod.log"
+smoke_x64_out="/tmp/smoke_x64.out"
+smoke_x86_out="/tmp/smoke_x86.out"
+probe_x64_out="/tmp/probe_x64.out"
+probe_x86_out="/tmp/probe_x86.out"
+mono_x64_out="/tmp/mono_x64.out"
+mono_x86_out="/tmp/mono_x86.out"
+
+failed_list="[]"
+add_fail() {
+    failed_list="$(printf '%s' "${failed_list}" | jq -c --arg item "$1" '. + [$item]')"
+}
+
+smoke_x64_ok="false"
+if WINEDEBUG=+module wine "${TEST_DIR}/smoke_x64.exe" >"${smoke_x64_out}" 2>"${smoke_x64_mod}"; then
+    if grep -q "PASS: wine smoke" "${smoke_x64_out}"; then
+        smoke_x64_ok="true"
+    fi
+fi
+[ "${smoke_x64_ok}" = "true" ] || add_fail "smoke_x64"
+
+emu_x64_ok="false"
+if grep -qi "asl\.xtajit64\.dll" "${smoke_x64_mod}" \
+    && ! grep -qiE "libarm64ecfex\.dll|libwow64fex\.dll|wowbox64\.dll" "${smoke_x64_mod}"; then
+    emu_x64_ok="true"
+fi
+[ "${emu_x64_ok}" = "true" ] || add_fail "emulator_x64"
+
+smoke_x86_ok="false"
+if WINEDEBUG=+module wine "${TEST_DIR}/smoke_x86.exe" >"${smoke_x86_out}" 2>"${smoke_x86_mod}"; then
+    if grep -q "PASS: wine smoke" "${smoke_x86_out}"; then
+        smoke_x86_ok="true"
+    fi
+fi
+[ "${smoke_x86_ok}" = "true" ] || add_fail "smoke_x86"
+
+emu_x86_ok="false"
+if grep -qi "asl\.xtajit\.dll" "${smoke_x86_mod}" \
+    && ! grep -qiE "libarm64ecfex\.dll|libwow64fex\.dll|wowbox64\.dll" "${smoke_x86_mod}"; then
+    emu_x86_ok="true"
+fi
+[ "${emu_x86_ok}" = "true" ] || add_fail "emulator_x86"
+
+wineserver_ntsync_fd="false"
+ws_pid="$(pgrep -x wineserver | head -n 1 || true)"
+if [ -n "${ws_pid}" ] && [ -d "/proc/${ws_pid}/fd" ]; then
+    if ls -l "/proc/${ws_pid}/fd" 2>/dev/null | grep -q "/dev/ntsync"; then
+        wineserver_ntsync_fd="true"
+    fi
+fi
+
+WINEDEBUG=-all wine "${TEST_DIR}/wine_stack_probe_x64.exe" >"${probe_x64_out}" 2>/tmp/probe_x64.err || add_fail "wine_stack_probe_x64"
+WINEDEBUG=-all wine "${TEST_DIR}/wine_stack_probe_x86.exe" >"${probe_x86_out}" 2>/tmp/probe_x86.err || add_fail "wine_stack_probe_x86"
+
+WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x64.exe" >"${mono_x64_out}" 2>/tmp/mono_x64.err || add_fail "mono_x64"
+WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x86.exe" >"${mono_x86_out}" 2>/tmp/mono_x86.err || add_fail "mono_x86"
+
+extract_json_array() {
+    awk '/^\{.*\}$/' "$1" 2>/dev/null | jq -sc '.' 2>/dev/null || echo '[]'
+}
+extract_last_json() {
+    awk '/^\{.*\}$/' "$1" 2>/dev/null | tail -n 1 | jq -c '.' 2>/dev/null || echo 'null'
+}
+
+probes_x64="$(extract_json_array "${probe_x64_out}")"
+probes_x86="$(extract_json_array "${probe_x86_out}")"
+mono_x64="$(extract_last_json "${mono_x64_out}")"
+mono_x86="$(extract_last_json "${mono_x86_out}")"
+wine_version="$(wine --version 2>/dev/null | head -n 1 || echo "")"
+
+# Emit diagnostic logs to stderr so stdout ends cleanly with one summary JSON line.
+cat "${smoke_x64_out}" "${smoke_x86_out}" "${probe_x64_out}" "${probe_x86_out}" "${mono_x64_out}" "${mono_x86_out}" >&2 || true
+for errfile in /tmp/probe_x64.err /tmp/probe_x86.err /tmp/mono_x64.err /tmp/mono_x86.err; do
+    if [ -s "${errfile}" ]; then
+        echo "--- ${errfile} ---" >&2
+        tail -n 40 "${errfile}" >&2 || true
+    fi
+done
+
+jq -nc \
+    --arg wine_version "${wine_version}" \
+    --arg vulkan_version "${vk_ver}" \
+    --arg dxvk_profile "${dxvk_profile}" \
+    --argjson vkd3d_enabled "${vkd3d_enabled}" \
+    --argjson ntsync_device "${ntsync_device}" \
+    --argjson wineserver_ntsync_fd "${wineserver_ntsync_fd}" \
+    --argjson emulator_x64_verified "${emu_x64_ok}" \
+    --argjson emulator_x86_verified "${emu_x86_ok}" \
+    --argjson smoke_x64 "${smoke_x64_ok}" \
+    --argjson smoke_x86 "${smoke_x86_ok}" \
+    --argjson mono_x64 "${mono_x64}" \
+    --argjson mono_x86 "${mono_x86}" \
+    --argjson probes_x64 "${probes_x64}" \
+    --argjson probes_x86 "${probes_x86}" \
+    --argjson failed_checks "${failed_list}" \
+    '{
+        wine_version:$wine_version,
+        vulkan_version:$vulkan_version,
+        dxvk_profile:$dxvk_profile,
+        vkd3d_enabled:$vkd3d_enabled,
+        ntsync_device:$ntsync_device,
+        wineserver_ntsync_fd:$wineserver_ntsync_fd,
+        emulator_x64_verified:$emulator_x64_verified,
+        emulator_x86_verified:$emulator_x86_verified,
+        smoke_x64:$smoke_x64,
+        smoke_x86:$smoke_x86,
+        mono_x64:$mono_x64,
+        mono_x86:$mono_x86,
+        probes_x64:$probes_x64,
+        probes_x86:$probes_x86,
+        failed_checks:$failed_checks
+    }'
+
+fail_count="$(printf '%s' "${failed_list}" | jq 'length')"
+if [ "${fail_count}" -ne 0 ]; then
+    exit 1
+fi

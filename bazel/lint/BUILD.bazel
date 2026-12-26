@@ -175,6 +175,7 @@ _CPP_FORMAT_TARGETS = [
     "//tests/bench/gpu:cpp_srcs",
     "//tests/graphics:cpp_srcs",
     "//tests/ntsync:cpp_srcs",
+    "//tests/wine:cpp_srcs",
 ]
 
 clang_format_test(

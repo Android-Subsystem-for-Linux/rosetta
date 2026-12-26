@@ -1,0 +1,41 @@
+load("//bazel/rules:pe.bzl", "pe_c_exe", "pe_import_lib")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = ["wine_stack_probe.c"],
+)
+
+pe_import_lib(
+    name = "kernel32_probe_x64_lib",
+    out = "kernel32_probe_x64.lib",
+    def_file = "kernel32_probe_x64.def",
+    machine = "i386:x86-64",
+)
+
+pe_c_exe(
+    name = "wine_stack_probe_x64",
+    src = "wine_stack_probe.c",
+    out = "wine_stack_probe_x64.exe",
+    import_libs = [":kernel32_probe_x64_lib"],
+    machine = "X64",
+    target_triple = "x86_64-pc-windows-msvc",
+)
+
+pe_import_lib(
+    name = "kernel32_probe_x86_lib",
+    out = "kernel32_probe_x86.lib",
+    def_file = "kernel32_probe_x86.def",
+    kill_at = True,
+    machine = "i386",
+)
+
+pe_c_exe(
+    name = "wine_stack_probe_x86",
+    src = "wine_stack_probe.c",
+    out = "wine_stack_probe_x86.exe",
+    import_libs = [":kernel32_probe_x86_lib"],
+    machine = "X86",
+    target_triple = "i386-pc-windows-msvc",
+)

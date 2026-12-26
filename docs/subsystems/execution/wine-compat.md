@@ -96,12 +96,19 @@ flowchart TB
 
 ### 容器部署与 Wine 注册表接入
 
-两个通过审计的 DLL 随 `//guest/xta64:payload` 打包进 APK `assets/core.erofs` 的 `/mnt/asl/opt/xta64/wine/`（原生 ARM64 Wine、DXVK 与 VKD3D-Proton 归属上层容器镜像）。在原生 ARM64 Wine 10/11 前缀中启用：
+两个通过审计的 DLL 随 `//guest/xta64:payload` 打包进 APK `assets/core.erofs` 的 `/mnt/asl/opt/xta64/wine/`（原生 ARM64 Wine、DXVK 与 VKD3D-Proton 归属上层容器镜像，不进 `framework/`、`runtime/` 或 `core.erofs`）。在原生 ARM64 Wine 10/11 前缀中启用：
 
 1. 将 `/mnt/asl/opt/xta64/wine/asl.xtajit64.dll` 与 `asl.xtajit.dll` 软链至 `$WINEPREFIX/drive_c/windows/system32/`。
 2. 在 Wine 注册表中设置仿真器键：
    - `HKLM\Software\Microsoft\Wow64\amd64 = "asl.xtajit64.dll"`
    - `HKLM\Software\Microsoft\Wow64\x86 = "asl.xtajit.dll"`
+
+参考容器镜像与前缀初始化脚本位于 `tests/wine/`（详见 [tests/wine/README.md](../../../tests/wine/README.md)）：
+
+- **Wine 本体与仿真器对接**：基于 Debian Trixie ARM64 仅安装 `hangover-wine_11.16~trixie_arm64.deb`（剔除 FEX/Box64），通过 `HODLL64=asl.xtajit64.dll`、`HODLL=asl.xtajit.dll`、`WINENTSYNC=1` 与上述注册表键接入 Rosetta `shim` 与 `/dev/ntsync`。
+- **.NET 与 MSHTML 运行时**：预置 Wine Mono `11.3.0`（`/usr/share/wine/mono/wine-mono-11.3.0/`）与 Wine Gecko `2.47.4`（`x86_64` 与 `x86`，`/usr/share/wine/gecko/`）。
+- **Direct3D → Vulkan 分档**：`asl-wine-prefix-init` 按 `vulkaninfo --summary` 自动选择——Vulkan **1.3+** 启用 DXVK `2.7.1`（含并入上游的 D8VK `d3d8.dll`；DXVK 3.x 需要 Vulkan 1.4）与 VKD3D-Proton `3.2`（D3D12）；Vulkan **1.1–1.2** 自动降档至 DXVK `1.10.3` 并关闭 VKD3D-Proton；无 Vulkan 或显式跳过图形时关闭 DXVK/VKD3D。
+- **老游戏可选叠加**：D7VK 与 `cnc-ddraw` 均替换 `ddraw.dll` 且互斥，不全局预装，改为经 `ASL_WINE_OVERLAY_DIR` 按游戏前缀叠加。
 
 ### 测试与验证入口
 
@@ -110,5 +117,6 @@ flowchart TB
 | `//guest/xta64/wine:xta64_wine_test` | 宿主单元测试：RFLAGS/NZCV、x87/FXSAVE、`ContextAmd64`/AVX `XSTATE`、`Wow64Context` 与 CPU 特性表换算 |
 | `//guest/xta64/wine:wine_probe` · `bazel run --config=local //tests/device -- wine-probe` | 真机轻量 Linux A64 探针：验证 `svc #0` 挂载 `/dev/xta64`、`x18` TEB 保留、`EXECUTION_ENTER_PACKED` + `native_code_bitmap` 零拷贝 `NativeTarget`、`doorbell` 协作打断、`DC CVAU + IC IVAU` SMC 失效以及 WoW64 `FS:[0x18]`/`INT 0x2E`/`SegmentLoad` |
 | `//guest/xta64/wine:smoke_x64` · `//guest/xta64/wine:smoke_x86` | 无 CRT 交叉编译的 Win32 64/32 位冒烟 PE（`tests/smoke_win.c`）：在原生 ARM64 Wine 容器内端到端验证 5 参 Win32 调用、VEH/SEH 故障恢复、`VirtualProtect` + `FlushInstructionCache` SMC 与 `SuspendThread`/`GetThreadContext` |
+| `//tests/wine:wine_stack_probe_{x64,x86}` · `bazel run --config=local //tests/device -- wine` | 参考 Wine 11 容器端到端自检：校验 `asl.xtajit64.dll` / `asl.xtajit.dll` 加载、`/dev/ntsync` FD、`smoke_{x64,x86}.exe`、`mono_smoke_{x64,x86}.exe`、`gecko_mshtml`、`winevulkan`、DXVK（D3D9/D3D11 离屏像素回读）与 VKD3D-Proton（D3D12） |
 
 Linux Box64/Box32 官方验收流程与设备命令见 [Box64 官方测试](../../testing/x64-validation.md)。

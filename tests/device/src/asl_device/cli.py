@@ -29,6 +29,7 @@ from .runtime.hosted import run_hosted
 from .runtime.inference import run_inference
 from .runtime.interop import run_execution, run_floating, run_queue, run_syscall, run_wine_probe
 from .runtime.shim import run_shim
+from .runtime.wine import WINE_IMAGE_DEFAULT, run_wine
 from .upstream.compare import run_upstream_compare
 from .upstream.ntsync import run_ntsync
 from .upstream.runner import run_upstream_with_bins
@@ -240,6 +241,44 @@ def _register_runtime_commands() -> None:
         "wine-probe",
         "Run the /dev/xta64 Wine ARM64EC/WoW64 fast-path probe through a static A64 guest.",
         run_wine_probe,
+    )
+    _register(
+        "wine",
+        "Run the native ARM64 Wine 11 container E2E suite (smoke, Mono, Gecko, Vulkan/DXVK/VKD3D).",
+        run_wine,
+        [
+            _opt(
+                "--image",
+                default=WINE_IMAGE_DEFAULT,
+                help=f"Wine reference container image on device (default {WINE_IMAGE_DEFAULT}).",
+            ),
+            _opt(
+                "--dxvk",
+                type=click.Choice(("auto", "2", "1", "off")),
+                default="auto",
+                help="DXVK profile: auto (by Vulkan version), 2 (2.7.1), 1 (1.10.3), or off.",
+            ),
+            _opt(
+                "--vkd3d",
+                type=click.Choice(("auto", "on", "off")),
+                default="auto",
+                help="VKD3D-Proton 3.2 toggle: auto (Vulkan >= 1.3), on, or off.",
+            ),
+            _opt(
+                "--skip-graphics",
+                is_flag=True,
+                default=False,
+                help="Skip Vulkan/DXVK/VKD3D checks and omit dev.asl.graphics.",
+            ),
+            _opt(
+                "--timeout",
+                "timeout_sec",
+                type=_DURATION,
+                default="5m",
+                help="Container execution deadline (e.g. 5m, 600s).",
+            ),
+        ],
+        require_serial=True,
     )
     _register(
         "inference",

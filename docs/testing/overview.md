@@ -35,7 +35,7 @@ flowchart TB
 | Go 设备单测 | `//tests/device -- go --serial <序列号> [--run REGEX] [--root]`：在设备运行依赖 Android/Linux 的 Go 包测试；`boot`/`decorfs` 创建宿主特殊节点用例需 userdebug 设备加 `--root`。 |
 | 执行级探针 | DBT 热路径改动须提供逐条校验翻译结果并实际执行的探针，不只看反汇编。 |
 | ARM64 baseline | `//tests/device -- upstream --serial <序列号>`，固定 release 全部原版 gVisor syscall 目标，见[上游测试接入](upstream-tests.md)。 |
-| x86 / x64 与 Wine | `//tests/device -- box64 --arch all --serial <序列号>` 与 `wine-probe`，见 [x64 与 Wine 验证](x64-validation.md)。 |
+| x86 / x64 与 Wine | `//tests/device -- box64 --arch all --serial <序列号>`、`wine-probe` 与 `wine`（参考 Wine 11 容器 E2E），见 [x64 与 Wine 验证](x64-validation.md)。 |
 | NT 同步设备 | `//tests/device -- ntsync --serial <序列号>`，运行官方 Linux `ntsync` selftests 与契约测试，见 [NT 同步设备测试](ntsync-validation.md)。 |
 | 宿主加速推理 | `//tests/device -- inference --serial <序列号>`，运行原版 `tritonclient[grpc]` 原始载荷、`/dev/shm` 零拷贝、双容器隔离与生命周期压测。 |
 | 图形堆栈与 GPU 基准 | `graphics`（原生与容器 9 项回归门禁）、`graphics-compare` 及 `gpubench --suite gfxbench4\|gfxbench5\|vkmark\|all`。 |
@@ -91,6 +91,7 @@ bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --roo
 | `tests/graphics` | 图形堆栈 9 项回归门禁与微探针（48 上下文、跨组 EGLImage/GBM、压缩纹理、MobileGlues、持久映射、KMS Tier 1 直扫与 `EGL mtrack` 泄漏） |
 | `tests/desktop` | Phosh、Plasma Mobile 等原生 Linux 桌面容器参考镜像与验收夹具 |
 | `tests/inference` | 宿主加速推理 KServe v2 / Triton 客体测试 rootfs、QEMU 导入冒烟与设备端端到端套件 |
+| [tests/wine](../../tests/wine/README.md) | 原生 ARM64 Wine 11 参考容器镜像（Hangover 11.16 + Mono + Gecko + DXVK + VKD3D-Proton）与 `wine_stack_probe_{x64,x86}` 端到端自检 |
 | `tests/ntsync` | Linux 官方 `ntsync` selftests 与补充契约/性能探针，见 [tests/ntsync](../../tests/ntsync/README.md) |
 | `tests/interop`、`tests/guest-erofs` | Go Sentry 扩展 ↔ Rust 蓝牙/摄像头/TPM 宿主互操作测试；`core.erofs` 布局与 QEMU ARM64 挂载测试 |
 | `tests/hilt`、`tests/split-smoke`、`tests/gobind` | Split Hilt 2.61 端到端单测、最小 Split APK/AAB 冒烟审计与 JVM ↔ Go JNA 集成测试 |

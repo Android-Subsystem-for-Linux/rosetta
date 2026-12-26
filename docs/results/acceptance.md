@@ -31,6 +31,7 @@
 | decorfs Go 包 | API 26、36 通过 | 跨实例换表与 fsync、已换代映射释放、创建与恢复并发、更换所有者清除文件能力，以及原有桶、名字和 FD 用例 |
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | 持久翻译缓存 | 7/7 | 设备上的 shim 库测试 `runtime::cache::`（YAL-AL10，Android 10）：跨实例可见、半个索引项截断、两代轮换、坏包、不可用目录、目录清空后重建、重定位 |
+| Wine `/dev/xta64` 探针（`wine-probe`） | 通过（YAL-AL10，`c5edb743`） | `ERLDU19614006718`（Kirin 980 / Mali-G76 Vulkan 1.1.0，API 29）：`packed=10000 rounds (314 ns/roundtrip), doorbell, smc, wow64 ok` |
 | 质量与构建 | 通过（已迁至统一 Bazel 质量门） | 历史该轮以旧 Gradle 门禁验证；现行唯一质量门见[质量检查](../development/quality.md) |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。API 36 普通 shell 创建宿主 UDS/FIFO 时返回 EACCES。API 26、29 的 userdebug 镜像以 root 通过宿主 UDS/FIFO 与挂载测试，API 36 的完整基线另经测试 APK 运行真实 App 域夹具。
@@ -101,7 +102,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 |---|---|
 | 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
-| 尚未采录的较新测试集 | Box32 32 位 24 项官方测试集、Wine PE（`//tests/device -- wine-probe`）与宿主加速推理 `InferenceService`（`//tests/device -- inference`）的正式设备验收记录尚未补录到本页 |
+| 尚未采录的较新测试集 | Box32 32 位 24 项官方测试集与宿主加速推理 `InferenceService`（`//tests/device -- inference`）的正式设备验收记录尚未补录到本页；`wine-probe` 已在 `YAL-AL10` 通过，但完整 Wine 11 容器 E2E（`//tests/device -- wine`：Mono/Gecko/DXVK/VKD3D-Proton）与 Vulkan 1.3+ GPU 验证尚未在真机完成（`YAL-AL10` 仅支持硬件 Vulkan 1.1.0，且本轮测试机受 API 29 `StorageManagerService` AppFuse 死锁与 BuildKit 容器 DNS 超时阻塞） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |

@@ -291,6 +291,7 @@ def main() -> int:
             "tests/bench",
             "tests/graphics",
             "tests/ntsync",
+            "tests/wine",
         ],
         (".c", ".cc", ".cpp", ".h", ".hpp"),
         skip_rel_dirs=skip_rel_dirs,

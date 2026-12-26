@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [验收契约](validation.md) · [x86_64 兼容层](../subsystems/execution/x64-compat.md) · [Wine 兼容层](../subsystems/execution/wine-compat.md) · [验收结果](../results/acceptance.md#box64-官方测试) · [术语表](../guide/glossary.md)
 
-**Linux x86/x64 统一用 Box64 / Box32 官方测试集验收，Windows ARM64EC / WoW64 仿真 DLL 用构建期 `pe_audit` 与设备端 `wine-probe` 验证；gVisor x64 仅保留主动诊断能力。**
+**Linux x86/x64 统一用 Box64 / Box32 官方测试集验收，Windows ARM64EC / WoW64 仿真 DLL 用构建期 `pe_audit`、设备端 `wine-probe` 与参考 Wine 11 容器自检（`tests/wine/`）验证；gVisor x64 仅保留主动诊断能力。**
 
 ```mermaid
 flowchart TB
@@ -10,7 +10,7 @@ flowchart TB
     X["Linux x86 / x64 验收"] --> T["对应成品版本的<br/>Box64（34 项）+ Box32（24 项）官方测试集"]
     T --> P["现有 binfmt / assets API / Sentry / 执行端"]
     P --> R["原退出码 + 逐字节参考输出匹配"]
-    W["Wine PE 验证"] --> PE["pe_audit + wine-probe + 容器冒烟 PE"]
+    W["Wine PE 验证"] --> PE["pe_audit + wine-probe + Wine 11 容器 E2E（tests/wine）"]
     D["主动诊断"] -.-> V["gVisor x64 runner<br/>不纳入默认队列与验收门槛"]
 ```
 
@@ -47,7 +47,7 @@ bazel run --config=local //tests/device -- box64 --arch all --serial <设备序�
 
 ## Wine ARM64EC / WoW64 仿真器验证
 
-Wine 侧 PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystems/execution/wine-compat.md)，验证分为三层：
+Wine 侧 PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystems/execution/wine-compat.md)，验证分为四层：
 
 1. **构建期 `pe_audit` 门禁**：`bazel build //guest/xta64/wine:asl.xtajit64.dll //guest/xta64/wine:asl.xtajit.dll`（随 `//app:rosetta_*` 与质量门自动执行），经 NDK `llvm-readobj` 审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2 `LoadConfig` 与 `RedirectionMetadata`、20 项 `.def` 导出、仅导入 `ntdll.dll`）与 `asl.xtajit.dll`（ARM64、22 项 `.def` 导出、仅导入 `ntdll.dll`/`wow64.dll`）。
 2. **设备端 `/dev/xta64` 快速路径探针**：在真机运行 `//guest/xta64/wine:wine_probe`，经静态 A64 guest 直连 `xta64_wine` 与 `/dev/xta64` 验证 ARM64EC/WoW64 上下文转换与执行入口：
@@ -55,6 +55,13 @@ Wine 侧 PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystem
    bazel run --config=local //tests/device -- wine-probe --serial <设备序列号>
    ```
 3. **容器端原生 Wine 冒烟 PE**：`bazel build //guest/xta64/wine:smoke_x64 //guest/xta64/wine:smoke_x86` 交叉编译最小 x64/x86 Windows PE（`smoke_x64.exe`、`smoke_x86.exe`），用于在搭载原生 ARM64 Wine 10/11 的容器内验证端到端加载与执行。
+4. **参考 Wine 11 容器端到端自检（`tests/wine/`）**：先经 `devtools docker` 构建参考镜像 `rosetta-wine:latest`（Hangover 11.16 + Wine Mono 11.3.0 + Wine Gecko 2.47.4 + DXVK 2.7.1/1.10.3 + VKD3D-Proton 3.2，不含 FEX/Box64），再经 `//tests/device -- wine` 注入 `smoke_{x64,x86}.exe` 与 `wine_stack_probe_{x64,x86}.exe` 执行 `asl-wine-selftest`，逐项校验 `WINEDEBUG=+module` 确认加载 `asl.xtajit64.dll`/`asl.xtajit.dll`、`/dev/ntsync` 与 `wineserver` FD、`mono_smoke_{x64,x86}.exe`（JIT/SEH/GC/同步）、`gecko_mshtml`（`mshtml.dll`/`xul.dll`）、`winevulkan`、DXVK（`d3d9` 与 `d3d11` 离屏清屏读回）及 VKD3D-Proton（Vulkan ≥ 1.3 时测试 `d3d12`，否则自动跳过）：
+   ```sh
+   bazel run --config=rbe_run //devtools/python/cli:devtools -- --device <设备序列号> docker
+   docker --context asl build -t rosetta-wine:latest tests/wine
+   bazel run --config=local //tests/device -- wine --serial <设备序列号>
+   ```
+   结果写入 `tests/build/reports/wine-<时间>/{summary.json,stdout.log,stderr.log}`；详见 [tests/wine/README.md](../../tests/wine/README.md)。
 
 底层 `/dev/xta64` 与 Hosted 隔离探针（不替代 APK 验收）可经 `//tests/device -- execution`、`floating` 与 `box64-suite` 运行，详见 [tests/hosted](../../tests/hosted/README.md)。
 

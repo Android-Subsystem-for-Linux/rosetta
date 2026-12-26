@@ -1,0 +1,188 @@
+"""End-to-end native ARM64 Wine 11 container test runner."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from devtools_common.adb_core import resolve_adb_bin
+
+from ..core.bazel import bazel_build_outputs, first_target_output
+from ..core.context import DeviceContext
+from ..core.docker import DockerClient
+from ..core.rootfs import TarArchiveBuilder, build_tar_bytes
+from ..core.stats import write_json
+from ..core.workspace import DeviceWorkspace
+
+WINE_IMAGE_DEFAULT = "rosetta-wine:latest"
+_TARGET_SMOKE_X64 = "//guest/xta64/wine:smoke_x64"
+_TARGET_SMOKE_X86 = "//guest/xta64/wine:smoke_x86"
+_TARGET_PROBE_X64 = "//tests/wine:wine_stack_probe_x64"
+_TARGET_PROBE_X86 = "//tests/wine:wine_stack_probe_x86"
+_GUEST_TEST_DIR = "/opt/asl-wine/tests"
+_REQUIRED_SUMMARY_KEYS = (
+    "wine_version",
+    "vulkan_version",
+    "dxvk_profile",
+    "vkd3d_enabled",
+    "ntsync_device",
+    "wineserver_ntsync_fd",
+    "emulator_x64_verified",
+    "emulator_x86_verified",
+    "smoke_x64",
+    "smoke_x86",
+    "mono_x64",
+    "mono_x86",
+    "probes_x64",
+    "probes_x86",
+    "failed_checks",
+)
+
+
+def parse_wine_selftest_json(stdout: str) -> dict[str, Any]:
+    """Extract and validate the final summary JSON line emitted by asl-wine-selftest."""
+    for line in reversed(stdout.splitlines()):
+        stripped = line.strip()
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            continue
+        parsed = json.loads(stripped)
+        if not isinstance(parsed, dict):
+            continue
+        missing = [key for key in _REQUIRED_SUMMARY_KEYS if key not in parsed]
+        if missing:
+            raise ValueError(f"wine selftest JSON missing required keys: {', '.join(missing)}")
+        if not isinstance(parsed["failed_checks"], list):
+            raise ValueError("wine selftest JSON field 'failed_checks' must be a list")
+        return parsed
+    raise ValueError(f"wine selftest produced no summary JSON line; stdout=\n{stdout}")
+
+
+def _format_summary_table(summary: dict[str, Any]) -> str:
+    lines = [
+        f"Wine: {summary['wine_version']} | Vulkan: {summary['vulkan_version']} | "
+        f"DXVK: {summary['dxvk_profile']} | VKD3D: {summary['vkd3d_enabled']}",
+        f"/dev/ntsync: {summary['ntsync_device']} (wineserver fd: {summary['wineserver_ntsync_fd']})",
+        f"Emulators: x64={summary['emulator_x64_verified']} x86={summary['emulator_x86_verified']}",
+        f"Smoke: x64={summary['smoke_x64']} x86={summary['smoke_x86']}",
+    ]
+    for arch in ("x64", "x86"):
+        mono = summary.get(f"mono_{arch}")
+        if isinstance(mono, dict):
+            lines.append(
+                f"Mono ({arch}): {mono.get('status')} clr={mono.get('clr')} "
+                f"seh={mono.get('seh_ok')} gc={mono.get('gc_ok')} sync={mono.get('sync_ok')}"
+            )
+        else:
+            lines.append(f"Mono ({arch}): missing")
+        probes = summary.get(f"probes_{arch}")
+        if isinstance(probes, list):
+            for item in probes:
+                if not isinstance(item, dict):
+                    continue
+                extra = ""
+                if item.get("reason"):
+                    extra = f" reason={item['reason']}"
+                elif item.get("device_name"):
+                    extra = f" device={item['device_name']} api={item.get('api_version')}"
+                elif item.get("driver"):
+                    extra = f" driver={item['driver']} create_hr={item.get('create_hr')}"
+                elif "rgba" in item:
+                    extra = f" rgba={item['rgba']} device_hr={item.get('device_hr')}"
+                elif "ready_state" in item:
+                    extra = f" ready_state={item['ready_state']} xul={item.get('xul_loaded')}"
+                lines.append(f"Probe ({arch}) {item.get('check')}: {item.get('status')}{extra}")
+    if summary["failed_checks"]:
+        lines.append(f"Failed checks: {', '.join(str(x) for x in summary['failed_checks'])}")
+    return "\n".join(lines)
+
+
+def _build_guest_exes(ctx: DeviceContext) -> dict[str, str]:
+    targets = (_TARGET_SMOKE_X64, _TARGET_SMOKE_X86, _TARGET_PROBE_X64, _TARGET_PROBE_X86)
+    outputs, _ = bazel_build_outputs(ctx, "", *targets)
+    return {
+        "smoke_x64.exe": first_target_output(outputs, _TARGET_SMOKE_X64),
+        "smoke_x86.exe": first_target_output(outputs, _TARGET_SMOKE_X86),
+        "wine_stack_probe_x64.exe": first_target_output(outputs, _TARGET_PROBE_X64),
+        "wine_stack_probe_x86.exe": first_target_output(outputs, _TARGET_PROBE_X86),
+    }
+
+
+def _check_image_exists(docker: DockerClient, image: str) -> None:
+    if not docker.image_exists(image):
+        raise RuntimeError(
+            f"container image {image!r} is not present on the device.\n"
+            "Build it first via:\n"
+            "  bazel run --config=rbe_run //devtools/python/cli:devtools -- --device <SERIAL> docker\n"
+            f"  docker --context asl build -t {image} tests/wine"
+        )
+
+
+def run_wine(
+    ctx: DeviceContext,
+    *,
+    image: str,
+    dxvk: str,
+    vkd3d: str,
+    skip_graphics: bool,
+    timeout_sec: float,
+) -> None:
+    """Build Win32 smoke/probe PEs via Bazel and run asl-wine-selftest inside the Wine image."""
+    exes = _build_guest_exes(ctx)
+    labels: dict[str, str] = {"dev.asl.audio": "true"}
+    if not skip_graphics:
+        labels["dev.asl.graphics"] = "true"
+    env = [
+        f"ASL_WINE_DXVK={dxvk}",
+        f"ASL_WINE_VKD3D={vkd3d}",
+    ]
+    if skip_graphics:
+        env.append("ASL_WINE_SKIP_GRAPHICS=1")
+
+    with (
+        DeviceWorkspace.open(ctx) as ws,
+        DockerClient.connect(ctx.serial, adb_bin=resolve_adb_bin(ctx.root)) as docker,
+    ):
+        ws.adb.ensure_screen_awake()
+        ws.start_main_activity()
+        _check_image_exists(docker, image)
+
+        cid = docker.create_container(
+            image,
+            ["/usr/local/bin/asl-wine-selftest"],
+            labels=labels,
+            env=env,
+        )
+        try:
+
+            def _add_exes(builder: TarArchiveBuilder) -> None:
+                for name, path in sorted(exes.items()):
+                    builder.add_file(name, path, mode=0o755)
+
+            tar_bytes = build_tar_bytes(0, 0, _add_exes)
+            docker.put_archive(cid, _GUEST_TEST_DIR, tar_bytes)
+            docker.start_container(cid)
+            exit_code = docker.wait_container(cid, timeout=timeout_sec)
+            stdout, stderr = docker.container_logs(cid, timeout=60.0)
+        finally:
+            docker.remove_container(cid)
+
+    Path(ctx.report, "stdout.log").write_text(stdout, encoding="utf-8")
+    Path(ctx.report, "stderr.log").write_text(stderr, encoding="utf-8")
+    if stderr.strip():
+        print(stderr.strip(), file=sys.stderr)
+
+    summary = parse_wine_selftest_json(stdout)
+    summary["container_exit_code"] = exit_code
+    summary["image"] = image
+    write_json(os.path.join(ctx.report, "summary.json"), summary)
+    print(_format_summary_table(summary))
+
+    failed = summary["failed_checks"]
+    if exit_code != 0 or failed:
+        raise RuntimeError(
+            f"wine selftest failed (exit={exit_code}, failed_checks={failed}); "
+            f"see {ctx.report}/stdout.log and {ctx.report}/stderr.log"
+        )

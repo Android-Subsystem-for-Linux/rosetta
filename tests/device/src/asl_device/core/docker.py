@@ -166,6 +166,14 @@ class DockerClient:
                 raise RuntimeError(f"{op} status={resp.status_code} body={msg}")
             return demux_docker_stream(resp.iter_bytes(), on_stderr_line)
 
+    def image_exists(self, ref: str) -> bool:
+        resp = self._client.get(f"/images/{urllib.parse.quote(ref, safe='')}/json", timeout=15.0)
+        if resp.status_code == 404:
+            return False
+        if resp.status_code != 200:
+            raise RuntimeError(f"inspect image {ref} status={resp.status_code} body={resp.text}")
+        return True
+
     def image_label(self, ref: str, key: str) -> str | None:
         resp = self._client.get(f"/images/{urllib.parse.quote(ref, safe='')}/json", timeout=15.0)
         if resp.status_code == 404:
@@ -303,6 +311,17 @@ class DockerClient:
         with contextlib.suppress(Exception):
             self._client.delete(f"/containers/{cid}?force=1", timeout=15.0)
 
+    def wait_container(self, cid: str, *, timeout: float = 180.0) -> int:
+        waited: dict[str, Any] = self._request_json(
+            "wait container", "POST", f"/containers/{cid}/wait", timeout=timeout
+        )
+        return int(waited.get("StatusCode", -1))
+
+    def container_logs(self, cid: str, *, timeout: float = 30.0) -> tuple[str, str]:
+        return self._stream_demux(
+            "container logs", "GET", f"/containers/{cid}/logs?stdout=1&stderr=1", timeout=timeout
+        )
+
     def run_container(
         self,
         image: str,
@@ -314,13 +333,9 @@ class DockerClient:
         cid = self.create_container(image, cmd, labels, env)
         try:
             self.start_container(cid)
-            waited: dict[str, Any] = self._request_json(
-                "wait container", "POST", f"/containers/{cid}/wait", timeout=timeout
-            )
-            stdout, stderr = self._stream_demux(
-                "container logs", "GET", f"/containers/{cid}/logs?stdout=1&stderr=1", timeout=30.0
-            )
-            return stdout, stderr, int(waited.get("StatusCode", -1))
+            code = self.wait_container(cid, timeout=timeout)
+            stdout, stderr = self.container_logs(cid, timeout=30.0)
+            return stdout, stderr, code
         finally:
             self.remove_container(cid)
 

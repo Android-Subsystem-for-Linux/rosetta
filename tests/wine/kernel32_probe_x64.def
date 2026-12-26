@@ -1,0 +1,23 @@
+LIBRARY kernel32.dll
+EXPORTS
+CloseHandle
+CreateEventA
+CreateMutexA
+CreateSemaphoreA
+CreateThread
+ExitProcess
+FreeLibrary
+GetCommandLineA
+GetEnvironmentVariableA
+GetLastError
+GetModuleHandleA
+GetProcAddress
+GetStdHandle
+LoadLibraryA
+ReleaseMutex
+ReleaseSemaphore
+ResetEvent
+SetEvent
+WaitForMultipleObjects
+WaitForSingleObject
+WriteFile

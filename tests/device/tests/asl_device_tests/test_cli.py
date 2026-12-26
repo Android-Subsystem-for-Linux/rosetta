@@ -8,6 +8,7 @@ from click.testing import CliRunner
 from asl_device.cli import cli
 from asl_device.cli_types import CsvChoice
 from asl_device.core.stats import parallel_map
+from asl_device.runtime.wine import parse_wine_selftest_json
 
 _EXPECTED_COMMANDS = {
     "audio-oboe",
@@ -33,6 +34,7 @@ _EXPECTED_COMMANDS = {
     "syscall",
     "upstream",
     "upstream-compare",
+    "wine",
     "wine-probe",
     "x64-inputs",
 }
@@ -78,6 +80,9 @@ def test_cli_validation_fails_fast() -> None:
         ["install", "--features", "graphics"],
         ["install", "--splits", "--features", "bogus"],
         ["install", "--splits", "--features", "graphics,,audio"],
+        ["wine"],
+        ["wine", "--serial", "DEV1", "--dxvk", "3"],
+        ["wine", "--serial", "DEV1", "--vkd3d", "maybe"],
     )
     for argv in bad_invocations:
         res = runner.invoke(cli, argv, env={"ANDROID_SERIAL": ""})
@@ -101,3 +106,22 @@ def test_csv_choice_and_parallel_map() -> None:
     assert mapped == [None, 10, None, 30, None]
     empty: list[int] = []
     assert parallel_map(empty, 2, lambda n: n) == []
+
+
+def test_parse_wine_selftest_json() -> None:
+    sample = (
+        "noise line\n"
+        '{"wine_version":"wine-11.16","vulkan_version":"1.1","dxvk_profile":"1",'
+        '"vkd3d_enabled":false,"ntsync_device":true,"wineserver_ntsync_fd":true,'
+        '"emulator_x64_verified":true,"emulator_x86_verified":true,'
+        '"smoke_x64":true,"smoke_x86":true,"mono_x64":{"status":"pass"},'
+        '"mono_x86":{"status":"pass"},"probes_x64":[],"probes_x86":[],'
+        '"failed_checks":[]}\n'
+    )
+    parsed = parse_wine_selftest_json(sample)
+    assert parsed["wine_version"] == "wine-11.16"
+    assert parsed["failed_checks"] == []
+    with pytest.raises(ValueError, match="missing required keys"):
+        parse_wine_selftest_json('{"wine_version":"wine-11.16"}\n')
+    with pytest.raises(ValueError, match="no summary JSON line"):
+        parse_wine_selftest_json("no json here\n")
