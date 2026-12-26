@@ -19,9 +19,9 @@
 - **本地构建（默认）**：无需配置，克隆后即可直接运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`。使用 `//bazel/platforms:local` 与本机 SDK/NDK，不下载 Linux RBE 工具链或远端镜像。
 - **BuildBuddy RBE（`--config=rbe`）**：支持 macOS、Linux 与 Windows 任意宿主，以 `--jobs=80` 在 `rbe_linux_x86_64`（`gcr.io/flame-public/rbe-ubuntu24-04@sha256:...`）远端执行全部语言编译、检查与 APK/AAB 打包。
   - RBE 宿主 C/C++ 使用 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 GCC 13 工具链；宿主 Python 统一由 `rules_python` 封闭 CPython 3.14 提供。
-  - 本机无需安装 Android SDK/NDK：`@ndk_tools` 与 `@android_sdk_tools` 均为惰性，RBE 仅拉取瘦身后的 Linux x86_64 工具包，不同宿主 OS 与 CI 共享同一份远端缓存。
+  - 本机无需安装 Android SDK/NDK：`@ndk_tools` 与 `@android_sdk_tools` 均为惰性，RBE 仅拉取瘦身后的 Linux x86_64 工具包，不同宿主 OS 与 CI 共享同一份远端缓存；同时启用 BuildBuddy Remote Downloader（`--experimental_remote_downloader` + 本地回退），外部依赖由 RBE 服务端直拉进 CAS 以免本机重复上传。
 - **RBE 编译 + 本地运行（`--config=rbe_run`）**：远端交叉编译当前宿主可运行工具（如 `//tests/device`、`//devtools/python/cli:devtools`），仅下载顶层产物到本机执行。
-- **强制本地执行（`--config=local`）**：关闭远端执行、远端缓存与 BES 上报。当 `.bazelrc.user` 默认启用 `--config=rbe` 时，用于本机专用命令（`//bazel/lint:format`、`//tests/device`）或离线构建。
+- **强制本地执行（`--config=local`）**：关闭远端执行、远端缓存、远端下载器与 BES 上报。当 `.bazelrc.user` 默认启用 `--config=rbe` 时，用于本机专用命令（`//bazel/lint:format`、`//tests/device`）或离线构建。
 
 本机 BuildBuddy 凭证写在仓库根的 `.bazelrc.user`（已在 [.gitignore](../../.gitignore) 中忽略）：
 

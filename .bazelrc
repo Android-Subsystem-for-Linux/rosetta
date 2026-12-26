@@ -69,6 +69,8 @@ build:rbe --remote_cache=grpcs://remote.buildbuddy.io
 build:rbe --remote_cache_compression
 build:rbe --remote_timeout=3600
 build:rbe --remote_executor=grpcs://remote.buildbuddy.io
+build:rbe --experimental_remote_downloader=grpcs://remote.buildbuddy.io
+build:rbe --experimental_remote_downloader_local_fallback
 build:rbe --jobs=80
 build:rbe --experimental_platform_in_output_dir
 build:rbe --host_platform=//bazel/platforms:rbe_linux_x86_64
@@ -86,6 +88,7 @@ build:rbe_run --remote_download_toplevel
 # Force local host execution (useful for local-only tools like `//bazel/lint:format` or offline builds).
 build:local --remote_executor=
 build:local --remote_cache=
+build:local --experimental_remote_downloader=
 build:local --bes_backend=
 build:local --host_platform=@platforms//host
 build:local --extra_execution_platforms=@platforms//host
