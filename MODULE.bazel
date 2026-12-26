@@ -40,7 +40,6 @@ bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "aspect_rules_esbuild", version = "0.27.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
 bazel_dep(name = "bazel_lib", version = "3.7.0")
-bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_android", version = "0.8.3")
 single_version_override(
@@ -136,7 +135,7 @@ npm.npm_translate_lock(
     data = [
         "//:package.json",
         "//:pnpm-workspace.yaml",
-        "//app/shell-bridge:package.json",
+        "//app/webui/ts:package.json",
         "//framework/grpcjsb/ts:package.json",
         "//tools/ts-proto:package.json",
         "//tools/webview-compat:package.json",
@@ -245,12 +244,6 @@ use_repo(
     "gfxstream",
     "gvisor_sandbox_options",
     "mesa",
-)
-
-bazel_dep(name = "arcane", version = "3.4.0")
-local_path_override(
-    module_name = "arcane",
-    path = "3rdparty/arcane",
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")

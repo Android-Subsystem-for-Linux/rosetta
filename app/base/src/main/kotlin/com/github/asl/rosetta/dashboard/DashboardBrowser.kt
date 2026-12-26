@@ -38,15 +38,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.github.asl.grpcjsb.GrpcJsbServer
 import com.github.asl.grpcjsb.webview.AndroidWebViewGrpcJsbBridge
-import com.github.asl.grpcjsb.webview.FetchedHtmlDocument
-import com.github.asl.grpcjsb.webview.WebViewDocumentFetcher
+import com.github.asl.grpcjsb.webview.WebViewOriginPolicy
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.arcane.ArcaneBootstrap
-import com.github.asl.rosetta.ui.theme.AppFonts
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
@@ -54,21 +51,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 
 /**
  * Process-scoped WebView host: prewarms and owns the active [WebView] across `MainActivity`
  * lifecycles while observing [surfaceState] from [DashboardHost] as the single source of truth.
  *
- * Adapts the JS bridge across three WebView capability tiers down to stock Android 10 (API 29,
- * Chromium 74): `WEB_MESSAGE_LISTENER` + `DOCUMENT_START_SCRIPT` (106+), `WEB_MESSAGE_LISTENER`
- * + HTML `<head>` injection (82–105), and `@JavascriptInterface` + HTML `<head>` injection (74–81).
+ * Delegates static SPA/font interception to [DashboardAssetInterceptor] and adapts the gRPC JS
+ * bridge across three WebView tiers down to stock Android 10 (API 29, Chromium 74).
  */
 class DashboardBrowser(
     context: Context,
     scope: CoroutineScope,
-    httpClient: OkHttpClient,
     private val surfaceState: StateFlow<DashboardHost.BrowserSurfaceState>,
     private val containerProvider: () -> FrameLayout?,
     private val onBackStack: (canGoBack: Boolean) -> Unit,
@@ -156,36 +149,7 @@ class DashboardBrowser(
     val cookieManager: CookieManager = CookieManager.getInstance()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val documentHttpClient = httpClient.newBuilder()
-        .followRedirects(false)
-        .connectTimeout(INTERCEPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .readTimeout(INTERCEPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .build()
-    private val documentFetcher = WebViewDocumentFetcher { url, headers ->
-        val reqBuilder = try {
-            Request.Builder().url(url).get()
-        } catch (error: IllegalArgumentException) {
-            Log.w(TAG, "Failed opening $url for script injection", error)
-            return@WebViewDocumentFetcher null
-        }
-        for ((name, value) in headers) {
-            reqBuilder.header(name, value)
-        }
-        try {
-            documentHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-                FetchedHtmlDocument(
-                    statusCode = response.code,
-                    reasonPhrase = response.message,
-                    contentType = response.header("Content-Type").orEmpty(),
-                    headers = response.headers.toMultimap(),
-                    body = response.body.string(),
-                )
-            }
-        } catch (error: IOException) {
-            Log.w(TAG, "Failed reading $url for script injection", error)
-            null
-        }
-    }
+    private val assetInterceptor = DashboardAssetInterceptor()
     private val pauseApplier = PauseApplier()
 
     private var host: ActivityHost? = null
@@ -193,6 +157,9 @@ class DashboardBrowser(
     private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
     private var grpcBridge: AndroidWebViewGrpcJsbBridge? = null
+    private var grpcBridgeOrigin: String? = null
+    private var activeOrigin: String? = null
+    private var activeOriginPolicy: WebViewOriginPolicy? = null
     private var state: Bundle? = null
     private var stateDirty = false
     private var lastUrl: String? = null
@@ -428,19 +395,21 @@ class DashboardBrowser(
     }
 
     /**
-     * Loads [url] with [page]. Reuses the prewarmed blank view on initial startup; pass
-     * [freshSession] = true on retry to discard prior history/state.
+     * Loads [url] belonging to [origin] with [page]. Reuses the prewarmed blank view on initial
+     * startup; pass [freshSession] = true on retry to discard prior history/state.
      */
-    fun load(url: String, page: DashboardBridge, freshSession: Boolean = false) {
+    fun load(origin: String, url: String, page: DashboardBridge, freshSession: Boolean = false) {
         loadGeneration++
         restorePending = false
         cancelPendingStateSave()
         state = null
         lastUrl = url
+        activeOrigin = origin
+        activeOriginPolicy = WebViewOriginPolicy.of(origin)
         onBackStack(false)
         val current = if (freshSession) replaceView() else (view ?: replaceView())
         bridge = page
-        grpcBridge?.setServer(page.server)
+        ensureBridgeForOrigin(current, origin, page.server)
         stage = Stage.Loading
         current.loadUrl(url)
     }
@@ -455,7 +424,9 @@ class DashboardBrowser(
         lastConfig = ConfigFingerprint.from(wrapper.resources.configuration)
         val next = WebView(wrapper)
         configureView(next)
-        installBridge(next)
+        activeOrigin?.let { origin ->
+            ensureBridgeForOrigin(next, origin, bridge?.server)
+        }
         next.addOnLayoutChangeListener(layoutListener)
         viewContext = wrapper
         view = next
@@ -505,20 +476,31 @@ class DashboardBrowser(
         }
     }
 
-    private fun installBridge(target: WebView) {
+    private fun ensureBridgeForOrigin(target: WebView, origin: String, server: GrpcJsbServer?) {
+        if (grpcBridge != null && grpcBridgeOrigin == origin) {
+            grpcBridge?.setServer(server)
+            return
+        }
+        grpcBridge?.close()
+        grpcBridge = null
+        grpcBridgeOrigin = null
+        val policy = activeOriginPolicy ?: WebViewOriginPolicy.of(origin).also {
+            activeOriginPolicy = it
+        }
         grpcBridge = AndroidWebViewGrpcJsbBridge.builder(target)
-            .allowedOrigins(ArcaneBootstrap.ARCANE_ORIGIN)
-            .server(bridge?.server)
-            .addDocumentStartAsset(SHELL_SCRIPT_ASSET)
+            .allowedOrigins(policy)
+            .server(server)
             .cookieManager(cookieManager)
-            .documentFetcher(documentFetcher)
+            .documentFetcher(assetInterceptor.documentFetcher)
             .attach()
+        grpcBridgeOrigin = origin
     }
 
     private fun discardView() {
         cancelPendingStateSave()
         grpcBridge?.close()
         grpcBridge = null
+        grpcBridgeOrigin = null
         val old = view ?: return
         view = null
         viewContext?.baseContext = appContext
@@ -586,33 +568,9 @@ class DashboardBrowser(
         view: WebView,
         request: WebResourceRequest,
     ): WebResourceResponse? {
-        if (request.method == "GET" && ArcaneBootstrap.isSameOrigin(request.url)) {
-            interceptBundledFont(request.url.encodedPath)?.let { return it }
-        }
-        return grpcBridge?.interceptRequest(request)
-    }
-
-    private fun interceptBundledFont(encodedPath: String?): WebResourceResponse? {
-        if (encodedPath == null || !encodedPath.startsWith(FONT_URL_PREFIX)) return null
-        val fileName = encodedPath.removePrefix(FONT_URL_PREFIX)
-        val erofsPath = BUNDLED_FONT_FILES[fileName] ?: return null
-        return try {
-            val stream = AppFonts.openWebFontStream(erofsPath)
-            WebResourceResponse(
-                "font/ttf",
-                null,
-                200,
-                "OK",
-                mapOf(
-                    "Cache-Control" to "public, max-age=31536000, immutable",
-                    "Access-Control-Allow-Origin" to ArcaneBootstrap.ARCANE_ORIGIN,
-                ),
-                stream,
-            )
-        } catch (error: IOException) {
-            Log.w(TAG, "Failed opening bundled font asset $fileName", error)
-            null
-        }
+        val origin = activeOrigin ?: return null
+        val policy = activeOriginPolicy ?: return null
+        return assetInterceptor.intercept(request, origin, policy, grpcBridge)
     }
 
     /**
@@ -651,7 +609,7 @@ class DashboardBrowser(
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url
-        if (ArcaneBootstrap.isSameOrigin(uri)) return false
+        if (activeOriginPolicy?.matches(uri) == true) return false
         if (uri.scheme != "http" && uri.scheme != "https") return true
         try {
             host?.activity?.startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -779,22 +737,7 @@ class DashboardBrowser(
 
     private companion object {
         const val TAG = "DashboardBrowser"
-        const val SHELL_SCRIPT_ASSET = "dashboard/shell_bridge.js"
-        const val INTERCEPT_TIMEOUT_MS = 10_000L
-        const val FONT_URL_PREFIX = "/__rosetta_fonts/"
         const val UNRESPONSIVE_TERMINATE_MS = 10_000L
         const val SAVE_STATE_DEBOUNCE_MS = 500L
-
-        val BUNDLED_FONT_FILES = mapOf(
-            "HarmonyOS_Sans_SC_Regular.ttf" to "harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
-            "HarmonyOS_Sans_SC_Medium.ttf" to "harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
-            "HarmonyOS_Sans_SC_Bold.ttf" to "harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
-            "HarmonyOS_Sans_Regular_Italic.ttf" to
-                "harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
-            "HarmonyOS_Sans_Medium_Italic.ttf" to
-                "harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
-            "HarmonyOS_Sans_Bold_Italic.ttf" to "harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
-            "JetBrainsMono-Variable.ttf" to "jetbrains-mono/JetBrainsMono-Variable.ttf",
-        )
     }
 }

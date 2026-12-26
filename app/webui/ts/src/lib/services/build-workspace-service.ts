@@ -1,0 +1,36 @@
+import type { Workspace, WorkspaceFileContent, WorkspaceUpdateManifest } from '#lib/types/workspace.js';
+import { createWorkspaceFormData } from '#lib/utils/workspace-files.js';
+
+import BaseAPIService from './api-service';
+import { uploadService } from './upload-service';
+
+class BuildWorkspaceService extends BaseAPIService {
+	async getWorkspace(environmentId: string): Promise<Workspace> {
+		return this.handleResponse(this.api.get(`/agents/${environmentId}/builds/workspace`, { cache: 'no-store' }));
+	}
+
+	async getWorkspaceFile(relativePath: string, environmentId: string): Promise<WorkspaceFileContent> {
+		return this.handleResponse(
+			this.api.get(`/agents/${environmentId}/builds/workspace/file`, {
+				cache: 'no-store',
+				params: { relativePath }
+			})
+		);
+	}
+
+	async updateWorkspace(manifest: WorkspaceUpdateManifest, files: File[], environmentId: string): Promise<Workspace> {
+		const form = createWorkspaceFormData(manifest, files);
+		return this.handleResponse(this.api.patch(`/agents/${environmentId}/builds/workspace`, form));
+	}
+
+	async uploadFile(parentPath: string, file: File, environmentId: string): Promise<Workspace> {
+		const uploadId = await uploadService.uploadFile(environmentId, 'build-workspace', file);
+		return this.handleResponse(this.api.post(`/agents/${environmentId}/builds/workspace/upload`, { uploadId, parentPath }));
+	}
+
+	async downloadWorkspaceFile(relativePath: string, environmentId: string): Promise<void> {
+		await this.downloadFile(`/agents/${environmentId}/builds/workspace/file/download`, { relativePath });
+	}
+}
+
+export const buildWorkspaceService = new BuildWorkspaceService();

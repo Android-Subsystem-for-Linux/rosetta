@@ -1,0 +1,126 @@
+load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@npm//app/webui/ts:vite-plus/package_json.bzl", "bin")
+load("//bazel/rules:ts.bzl", "stage_ts_proto_files")
+load("//tools/webview-compat:rules.bzl", "webview_compat_dist")
+load(":frontend.bzl", "frontend_dist")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["package.json"])
+
+npm_link_all_packages(name = "node_modules")
+
+bin.vp_binary(
+    name = "vp",
+    patch_node_fs = False,
+    preserve_symlinks_main = False,
+)
+
+stage_ts_proto_files(
+    name = "gen",
+    files_by_dest = {
+        "asl/dashboard/dashboard.client.ts": "//contracts/proto:dashboard_ts/asl/dashboard/dashboard.client.ts",
+        "asl/dashboard/dashboard.ts": "//contracts/proto:dashboard_ts/asl/dashboard/dashboard.ts",
+        "asl/dashboard/display.client.ts": "//contracts/proto:dashboard_display_ts/asl/dashboard/display.client.ts",
+        "asl/dashboard/display.ts": "//contracts/proto:dashboard_display_ts/asl/dashboard/display.ts",
+        "google/protobuf/empty.ts": "//contracts/proto:dashboard_ts/google/protobuf/empty.ts",
+    },
+    prefix = "src/lib/grpcjsb/gen",
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "frontend.bzl",
+            "tsconfig.shell-test.json",
+            "node_modules/**",
+            ".svelte-kit/**",
+            "build/**",
+            "messages/*.json",
+            "src/lib/paraglide/**",
+            "src/lib/rosetta/shell.test.ts",
+            "project.inlang/cache/**",
+        ],
+    ) + [
+        "messages/en.json",
+        "messages/zh-CN.json",
+        "messages/zh-TW.json",
+        ":gen",
+    ],
+)
+
+frontend_dist(
+    name = "raw_dist",
+    srcs = [
+        ":srcs",
+        "//:package.json",
+        "//:pnpm-lock.yaml",
+        "//:pnpm-workspace.yaml",
+    ],
+    deps = [
+        ":node_modules",
+        "//:node_modules",
+    ],
+)
+
+webview_compat_dist(
+    name = "dist",
+    src = ":raw_dist",
+    theme_style_id = "webui-app-theme",
+)
+
+ts_project(
+    name = "shell_typecheck",
+    testonly = True,
+    srcs = [
+        "src/lib/rosetta/shell.test.ts",
+        "src/lib/rosetta/shell.ts",
+        ":gen",
+    ],
+    no_emit = True,
+    tsconfig = "tsconfig.shell-test.json",
+    validate = False,
+    deps = [
+        ":node_modules/@asl/grpcjsb",
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+        ":node_modules/@types/node",
+    ],
+)
+
+esbuild(
+    name = "shell_test_bundle",
+    testonly = True,
+    srcs = [
+        "src/lib/rosetta/shell.test.ts",
+        "src/lib/rosetta/shell.ts",
+        ":gen",
+    ],
+    entry_point = "src/lib/rosetta/shell.test.ts",
+    format = "esm",
+    output = "shell_test.mjs",
+    platform = "node",
+    sourcemap = False,
+    target = "node22",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":node_modules/@asl/grpcjsb",
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+    ],
+)
+
+js_test(
+    name = "shell_test",
+    data = [
+        ":shell_typecheck",
+    ],
+    entry_point = ":shell_test.mjs",
+    node_options = ["--test"],
+)

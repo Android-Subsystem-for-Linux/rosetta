@@ -1,0 +1,14 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "status",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/status",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/docker",
+        "@app_getarcane_kit_docker//:docker",
+        "@app_getarcane_kit_docker//streams/bus",
+        "@com_github_moby_moby_api//types/events",
+    ],
+)

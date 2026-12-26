@@ -1,0 +1,24 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sync",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/sync",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit_acfs//:acfs",
+    ],
+)
+
+go_test(
+    name = "sync_test",
+    srcs = ["service_test.go"],
+    embed = [":sync"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

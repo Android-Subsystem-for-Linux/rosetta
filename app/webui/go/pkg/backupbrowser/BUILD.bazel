@@ -1,0 +1,24 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "backupbrowser",
+    srcs = ["browser.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/backupbrowser",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+    ],
+)
+
+go_test(
+    name = "backupbrowser_test",
+    srcs = ["browser_test.go"],
+    embed = [":backupbrowser"],
+    deps = [
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

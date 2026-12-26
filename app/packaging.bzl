@@ -1,6 +1,7 @@
 """Base and dynamic feature split native library, asset, and audit manifests for //app."""
 
 BASE_NATIVE_LIBS = {
+    "//app/webui/go:libasl_webui_so": "arm64-v8a/libasl.webui.so",
     "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
     "//bindings/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
     "//bindings/mimalloc:libmimalloc_so": "arm64-v8a/libmimalloc.so",
@@ -12,15 +13,18 @@ BASE_NATIVE_LIBS = {
 }
 
 BASE_STORED_ASSET_FILES = {
-    "//app/arcane:ui_image_json": "ui-image.json",
-    "//app/arcane:ui_image_tar": "ui-image.tar",
     "//app/fonts:fonts_erofs": "fonts.erofs",
     "//guest:core_erofs": "core.erofs",
+}
+
+BASE_COMPRESSED_ASSET_DIRS = {
+    "//app/webui/ts:dist": "webui",
 }
 
 BASE_COMPRESSED_ASSET_FILES = {
     "//:LICENSE": "licenses/app/Rosetta-AGPL-3.0.txt",
     "//:LICENSE-EXCEPTION": "licenses/app/Rosetta-AGPL-3.0-Exception.txt",
+    "//app/webui:LICENSE.upstream": "licenses/app/webui-upstream-BSD-3-Clause.txt",
     "@harmonyos_sans//:license": "licenses/app/harmonyos-sans-LICENSE.txt",
     "@jetbrains_mono//:license": "licenses/app/jetbrains-mono-LICENSE.txt",
     "@libyuv//:LICENSE": "licenses/core/libyuv-LICENSE.txt",
@@ -264,6 +268,7 @@ def _build_split_aggregates():
     all_native_libs = dict(BASE_NATIVE_LIBS)
     all_stored_asset_files = dict(BASE_STORED_ASSET_FILES)
     all_compressed_asset_files = dict(BASE_COMPRESSED_ASSET_FILES)
+    all_compressed_asset_dirs = dict(BASE_COMPRESSED_ASSET_DIRS)
     all_stored_asset_dirs = {}
     forbidden_base_entries = [
         "lib/arm64-v8a/libimage_processing_util_jni.so",
@@ -276,6 +281,7 @@ def _build_split_aggregates():
             all_native_libs.update(split["native_libs"])
             all_stored_asset_files.update(split["stored_asset_files"])
             all_compressed_asset_files.update(split["compressed_asset_files"])
+            all_compressed_asset_dirs.update(split.get("compressed_asset_dirs", {}))
             all_stored_asset_dirs.update(split["stored_asset_dirs"])
         else:
             for path in split["native_libs"].values():
@@ -294,6 +300,7 @@ def _build_split_aggregates():
         all_native_libs = all_native_libs,
         all_stored_asset_files = all_stored_asset_files,
         all_compressed_asset_files = all_compressed_asset_files,
+        all_compressed_asset_dirs = all_compressed_asset_dirs,
         all_stored_asset_dirs = all_stored_asset_dirs,
         forbidden_base_entries = forbidden_base_entries,
         forbidden_monolithic_entries = forbidden_monolithic_entries,

@@ -1,0 +1,322 @@
+package user
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	kit "kit.getarcane.app"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
+	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	UserHandler struct {
+		userService              *UserService
+		invalidateUserTokenCache func(string)
+		settingsService          *settingsInternal.SettingsService
+	}
+
+	ListUsersInput struct {
+		Search string `query:"search" doc:"Search query"`
+		Sort   string `query:"sort" doc:"Column to sort by"`
+		Order  string `query:"order" default:"asc" doc:"Sort direction"`
+		Start  int    `query:"start" default:"0" doc:"Start index"`
+		Limit  int    `query:"limit" default:"20" doc:"Items per page"`
+	}
+
+	CreateUserInput struct {
+		types.Create[types.User]
+	}
+
+	GetUserInput struct {
+		UserID string `path:"userId" doc:"User ID"`
+	}
+
+	UpdateUserInput struct {
+		UserID string `path:"userId" doc:"User ID"`
+		types.Update[types.User]
+	}
+
+	DeleteUserInput struct {
+		UserID string `path:"userId" doc:"User ID"`
+	}
+
+	GetUserAvatarInput struct {
+		UserID string `path:"userId" doc:"User ID"`
+	}
+
+	GetUserAvatarOutput struct {
+		ContentType         string `header:"Content-Type"`
+		CacheControl        string `header:"Cache-Control"`
+		XContentTypeOptions string `header:"X-Content-Type-Options"`
+		Body                []byte
+	}
+)
+
+func (h *UserHandler) ListUsers(ctx context.Context, input *ListUsersInput) (*handlerutil.Page[types.User], error) {
+	params := handlerutil.PaginationParams(input.Start, input.Limit, input.Sort, input.Order, input.Search)
+
+	users, paginationResp, err := h.userService.ListUsersPaginated(ctx, params)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to list users: " + err.Error())
+	}
+
+	return &handlerutil.Page[types.User]{
+		Body: types.Paginated[types.User]{
+			Success:    true,
+			Data:       users,
+			Pagination: handlerutil.PaginationResponse(paginationResp),
+		},
+	}, nil
+}
+
+func (h *UserHandler) CreateUser(ctx context.Context, input *CreateUserInput) (*handlerutil.Out[types.User], error) {
+	username, err := normalizeUsername(input.Body.Username)
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+
+	if validatePasswordPolicyErr := h.settingsService.GetSettingsConfig().PasswordPolicy().Validate(input.Body.Password); validatePasswordPolicyErr != nil {
+		return nil, handlerutil.PasswordPolicyProblem(common.Classify(common.ErrValidation,
+			&types.FieldError{
+				Field: "password",
+				Err:   validatePasswordPolicyErr,
+			}))
+	}
+
+	hashedPassword, err := h.userService.HashPassword(ctx, input.Body.Password)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to hash password")
+	}
+
+	createdUser, err := h.userService.CreateUser(ctx, &User{
+		Username:     username,
+		PasswordHash: hashedPassword,
+		DisplayName:  input.Body.DisplayName,
+		Email:        input.Body.Email,
+		Locale:       input.Body.Locale,
+		TimeFormat:   cmp.Or(input.Body.TimeFormat, types.TimeFormatAuto),
+		CreatedAt:    time.Now(),
+	})
+	if err != nil {
+		if errors.Is(err, ErrUsernameTaken) {
+			return nil, huma.Error409Conflict(ErrUsernameTaken.Error())
+		}
+		if errors.Is(err, ErrEmailTaken) {
+			return nil, huma.Error409Conflict(ErrEmailTaken.Error())
+		}
+		if errors.Is(err, common.ErrValidation) {
+			return nil, handlerutil.APIError(err)
+		}
+		return nil, huma.Error500InternalServerError("Failed to create user")
+	}
+
+	out, err := h.userService.ToUserResponseDto(ctx, *createdUser)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to map user")
+	}
+
+	return &handlerutil.Out[types.User]{
+		Body: types.ApiResponse[types.User]{
+			Success: true,
+			Data:    out,
+		},
+	}, nil
+}
+
+func (h *UserHandler) GetUser(ctx context.Context, input *GetUserInput) (*handlerutil.Out[types.User], error) {
+	userModel, err := h.userService.GetUserByID(ctx, input.UserID)
+	if err != nil {
+		return nil, huma.Error404NotFound("User not found")
+	}
+
+	out, err := h.userService.ToUserResponseDto(ctx, *userModel)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to map user")
+	}
+
+	return &handlerutil.Out[types.User]{
+		Body: types.ApiResponse[types.User]{
+			Success: true,
+			Data:    out,
+		},
+	}, nil
+}
+
+func (h *UserHandler) UpdateUser(ctx context.Context, input *UpdateUserInput) (*handlerutil.Out[types.User], error) {
+	submitted, err := input.SubmittedFields()
+	if err != nil {
+		return nil, huma.Error400BadRequest("invalid request body")
+	}
+
+	current, err := h.userService.GetUserByID(ctx, input.UserID)
+	if err != nil {
+		return nil, huma.Error404NotFound("User not found")
+	}
+
+	username, err := normalizeUsername(kit.Ternary(submitted["username"], input.Body.Username, current.Username))
+	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+
+	callerPerms, err := h.checkUpdateUserPrivileges(ctx, input, current.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	if input.Body.Password != "" {
+		if current.IsServiceAccount {
+			return nil, handlerutil.APIError(ErrServiceAccountPassword)
+		}
+		if validatePasswordPolicyErr := h.settingsService.GetSettingsConfig().PasswordPolicy().Validate(input.Body.Password); validatePasswordPolicyErr != nil {
+			fieldErr := common.Classify(common.ErrValidation, &types.FieldError{Field: "password", Err: validatePasswordPolicyErr})
+			return nil, handlerutil.PasswordPolicyProblem(fieldErr)
+		}
+	}
+
+	updatedUser, err := h.userService.UpdateUser(ctx, &User{
+		BaseModel:   current.BaseModel,
+		Username:    username,
+		DisplayName: kit.Ternary(submitted["displayName"], input.Body.DisplayName, current.DisplayName),
+		Email:       kit.Ternary(submitted["email"], input.Body.Email, current.Email),
+		Locale:      kit.Ternary(submitted["locale"], input.Body.Locale, current.Locale),
+		TimeFormat:  kit.Ternary(submitted["timeFormat"], input.Body.TimeFormat, current.TimeFormat),
+		FontSize:    current.FontSize,
+		Preferences: current.Preferences,
+	}, callerPerms)
+	if err != nil {
+		if errors.Is(err, ErrInsufficientPrivilege) {
+			return nil, huma.Error403Forbidden(ErrInsufficientPrivilege.Error())
+		}
+		if errors.Is(err, ErrCannotRemoveLastAdmin) {
+			return nil, huma.Error409Conflict(ErrCannotRemoveLastAdmin.Error())
+		}
+		if errors.Is(err, ErrUsernameTaken) {
+			return nil, huma.Error409Conflict(ErrUsernameTaken.Error())
+		}
+		if errors.Is(err, ErrEmailTaken) {
+			return nil, huma.Error409Conflict(ErrEmailTaken.Error())
+		}
+		if errors.Is(err, ErrEmailChangeBlocked) {
+			return nil, huma.Error403Forbidden(ErrEmailChangeBlocked.Error())
+		}
+		if errors.Is(err, ErrLdapManaged) {
+			return nil, handlerutil.APIError(err)
+		}
+		if errors.Is(err, common.ErrUserNotFound) {
+			return nil, huma.Error404NotFound("User not found")
+		}
+		if errors.Is(err, common.ErrValidation) {
+			return nil, handlerutil.APIError(err)
+		}
+		return nil, huma.Error500InternalServerError("Failed to update user")
+	}
+
+	if input.Body.Password != "" {
+		if _, setPasswordErr := h.userService.SetPasswordAndRevokeSessionsExcept(ctx, updatedUser, input.Body.Password, "", callerPerms); setPasswordErr != nil {
+			if errors.Is(setPasswordErr, ErrLdapManaged) || errors.Is(setPasswordErr, ErrServiceAccountPassword) {
+				return nil, handlerutil.APIError(setPasswordErr)
+			}
+			return nil, huma.Error500InternalServerError("Failed to update password")
+		}
+	}
+
+	h.invalidateUserTokenCache(updatedUser.ID)
+
+	out, err := h.userService.ToUserResponseDto(ctx, *updatedUser)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to map user")
+	}
+
+	return &handlerutil.Out[types.User]{
+		Body: types.ApiResponse[types.User]{
+			Success: true,
+			Data:    out,
+		},
+	}, nil
+}
+
+func (h *UserHandler) DeleteUser(ctx context.Context, input *DeleteUserInput) (*handlerutil.Out[types.MessageResponse], error) {
+	callerPerms, _ := middleware.PermissionsFromContext(ctx)
+	caller, _ := handlerutil.CurrentUserFromContext(ctx)
+	if callerPerms != nil && !callerPerms.IsGlobalAdmin() && caller != nil && caller.ID != input.UserID {
+		targetPerms, err := h.userService.roleService.ResolvePermissions(ctx, input.UserID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to resolve target permissions")
+		}
+		if targetPerms != nil && targetPerms.IsGlobalAdmin() {
+			return nil, huma.Error403Forbidden(ErrInsufficientPrivilege.Error())
+		}
+	}
+
+	if err := h.userService.DeleteUser(ctx, input.UserID, callerPerms); err != nil {
+		if errors.Is(err, ErrInsufficientPrivilege) {
+			return nil, huma.Error403Forbidden(ErrInsufficientPrivilege.Error())
+		}
+		if errors.Is(err, ErrCannotRemoveLastAdmin) {
+			return nil, huma.Error409Conflict(ErrCannotRemoveLastAdmin.Error())
+		}
+		if errors.Is(err, ErrLdapUserNotDisabled) {
+			return nil, handlerutil.APIError(err)
+		}
+		if errors.Is(err, common.ErrUserNotFound) {
+			return nil, huma.Error404NotFound("User not found")
+		}
+		return nil, huma.Error500InternalServerError("Failed to delete user")
+	}
+
+	h.invalidateUserTokenCache(input.UserID)
+
+	return handlerutil.MessageOutput("User deleted successfully", ""), nil
+}
+
+func (h *UserHandler) GetUserAvatar(ctx context.Context, input *GetUserAvatarInput) (*GetUserAvatarOutput, error) {
+	data, mimeType, err := h.userService.GetAvatar(ctx, input.UserID)
+	if err != nil {
+		if errors.Is(err, common.ErrUserNotFound) {
+			return nil, huma.Error404NotFound("User not found")
+		}
+		return nil, huma.Error500InternalServerError("failed to retrieve avatar")
+	}
+
+	if len(data) == 0 {
+		return nil, huma.Error404NotFound("user has no custom avatar")
+	}
+
+	return &GetUserAvatarOutput{
+		ContentType:         mimeType,
+		CacheControl:        "public, max-age=3600, stale-while-revalidate=86400",
+		XContentTypeOptions: "nosniff",
+		Body:                data,
+	}, nil
+}
+
+func (h *UserHandler) checkUpdateUserPrivileges(ctx context.Context, input *UpdateUserInput, targetID string) (*authz.PermissionSet, error) {
+	callerPerms, _ := middleware.PermissionsFromContext(ctx)
+	caller, _ := handlerutil.CurrentUserFromContext(ctx)
+	if input.Body.Password != "" && caller != nil && caller.ID == targetID {
+		return nil, huma.Error403Forbidden("use /auth/password to change your own password")
+	}
+	if callerPerms != nil && !callerPerms.IsGlobalAdmin() {
+		if input.Body.Password != "" && caller != nil && caller.ID != targetID {
+			return nil, huma.Error403Forbidden(ErrInsufficientPrivilege.Error())
+		}
+		targetPerms, err := h.userService.roleService.ResolvePermissions(ctx, targetID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to resolve target permissions")
+		}
+		if targetPerms != nil && targetPerms.IsGlobalAdmin() {
+			return nil, huma.Error403Forbidden(ErrInsufficientPrivilege.Error())
+		}
+	}
+	return callerPerms, nil
+}

@@ -156,6 +156,6 @@ flowchart TB
 | --- | --- | --- |
 | **服务端**（`runtime/graphics/{kotlin,rust}/server`） | `graphics:<containerId>` Employee | 注册 `GraphicsService`、`GraphicsDriver` SPI 与 `GraphicsControl`；承载 `KmsServer`、`InputHub`、`AgentBridge`、Kumquat GPU、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.graphics.so`、`libgfxstream_backend.so`） |
 | **前台客户端层**（`runtime/graphics/{kotlin,rust}/client`） | 调用方前台进程（`:main`） | 消费 `libasl.graphics.client.so`（Jetpack `GameActivity` 4.4.2 + Rust `ALooper` 引擎），对外暴露 `DisplayActivity` 与 `DisplayClient`（含直出 UniFFI `DisplayInputClient`），一站式闭环 `SupervisorClient` 发现、Surface 代次附着、输入通道、视口缩放、1.0× 软键盘光标抬升、震动与屏幕常亮 |
-| **旗舰 App 界面**（`app/graphics` 与 `3rdparty/arcane`） | `:main` / `rosetta-ui` | `app/graphics` 经 `DisplayActivityOverride` 接管入口承载全屏显示、转场遮罩与悬浮 HUD，详见[应用界面与启动管线](../../architecture/app-ui.md)；`3rdparty/arcane` 仅在本地环境展示能力开关与实时 `kmsActive` 状态 |
+| **旗舰 App 界面**（`app/graphics` 与 `app/webui`） | `:main` / `:webui` | `app/graphics` 经 `DisplayActivityOverride` 接管入口承载全屏显示、转场遮罩与悬浮 HUD，详见[应用界面与启动管线](../../architecture/app-ui.md)；`app/webui` 仅在本地环境展示能力开关与实时 `kmsActive` 状态 |
 
 关联的硬件编解码与摄像头运行在独立 `split_codec` / `split_camera` 单例 Employee（`CodecService` / `CameraService`，空闲 60 s 自动退出），经 `framework/media` 的 `AhbPoolSender` / `AhbPoolReceiver` 与 `GraphicsService` 零拷贝交换 AHB，详见[硬件视频编解码](../media/codec.md)与[摄像头子系统](../media/camera.md)。

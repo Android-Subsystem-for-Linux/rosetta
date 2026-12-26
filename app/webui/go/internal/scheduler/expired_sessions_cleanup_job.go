@@ -1,0 +1,55 @@
+package scheduler
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/schedule"
+	sessionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/session"
+	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	ExpiredSessionsCleanupJob struct {
+		sessionService  *sessionInternal.SessionService
+		settingsService *settingsInternal.SettingsService
+	}
+)
+
+const (
+	ExpiredSessionsCleanupJobName = "expired-sessions-cleanup"
+)
+
+func NewExpiredSessionsCleanupJob(sessionService *sessionInternal.SessionService, settingsService *settingsInternal.SettingsService) *ExpiredSessionsCleanupJob {
+	return &ExpiredSessionsCleanupJob{
+		sessionService:  sessionService,
+		settingsService: settingsService,
+	}
+}
+
+func (j *ExpiredSessionsCleanupJob) Name() string {
+	return ExpiredSessionsCleanupJobName
+}
+
+func (j *ExpiredSessionsCleanupJob) Schedule(ctx context.Context) string {
+	return schedule.Or(ctx, j.settingsService.GetStringSetting(ctx, "expiredSessionsCleanupInterval"), "0 0 * * *", ExpiredSessionsCleanupJobName)
+}
+
+func (j *ExpiredSessionsCleanupJob) Run(ctx context.Context) (types.SchedulerOutcome, error) {
+	slog.InfoContext(ctx, "Running expired sessions cleanup job", "jobName", ExpiredSessionsCleanupJobName)
+
+	revokedRetention := 7 * 24 * time.Hour
+	deleted, err := j.sessionService.DeleteExpiredSessions(ctx, revokedRetention)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to delete expired user sessions", "jobName", ExpiredSessionsCleanupJobName, "revokedRetention", revokedRetention.String(), "error", err)
+		return types.SchedulerOutcome{}, err
+	}
+
+	slog.InfoContext(ctx, "Expired sessions cleanup job completed successfully",
+		"jobName", ExpiredSessionsCleanupJobName,
+		"revokedRetention", revokedRetention.String(),
+		"deleted", deleted)
+	return types.SchedulerOutcome{Status: types.RunStatusSucceeded}, nil
+}

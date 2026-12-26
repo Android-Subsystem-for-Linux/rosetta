@@ -1,0 +1,27 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "update",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/update",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/kv",
+        "//app/webui/go/internal/registry",
+        "//app/webui/go/pkg/imageref",
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/pkg/timeouts",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit_acfs//:acfs",
+        "@app_getarcane_kit_updater//:updater",
+        "@app_getarcane_kit_updater//pkg/utils/tagpolicy",
+        "@app_getarcane_kit_updater//refs",
+        "@com_github_compose_spec_compose_go_v2//template",
+        "@com_github_compose_spec_compose_go_v2//types",
+        "@com_github_moby_moby_client//:client",
+        "@in_yaml_go_yaml_v4//:yaml",
+    ],
+)

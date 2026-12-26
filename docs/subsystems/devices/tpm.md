@@ -95,7 +95,7 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 
 | 模块 | 职责 |
 | --- | --- |
-| `framework/foundation/kotlin`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 Arcane 凭据与 vTPM 复用 |
+| `framework/foundation/kotlin`（`KeyStoreEnvelope`） | AndroidKeyStore AES-256-GCM 共享信封编解码，由 WebUI 凭据与 vTPM 复用 |
 | `bindings/libtpms` | 独立 16 KB 对齐 `libcrypto.so`（OpenSSL `4.1.1.bcr.2`）与 `libtpms.so`（`v0.10.3`）及 `bindgen` 封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座（经 `//bazel/rules:dbus_go.bzl` 自动生成 Go 客户端） |
 | `framework/container/kotlin:driver` | 宿主容器驱动 SPI（`ContainerDriver`、`DriverPlan`、`ContainerDriverRegistry`） |

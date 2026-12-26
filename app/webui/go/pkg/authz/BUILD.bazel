@@ -1,0 +1,43 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "authz",
+    srcs = [
+        "access_policy.go",
+        "catalog.go",
+        "conditions.go",
+        "export.go",
+        "permission_matcher.go",
+        "permission_matcher_huma.go",
+        "permission_set.go",
+        "permissions.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
+
+go_test(
+    name = "authz_test",
+    srcs = [
+        "access_policy_test.go",
+        "build_workspace_test.go",
+        "export_test.go",
+        "permission_matcher_test.go",
+        "permission_set_test.go",
+        "volume_workspace_test.go",
+    ],
+    embed = [":authz"],
+    deps = [
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/types",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//humatest",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

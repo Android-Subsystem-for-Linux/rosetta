@@ -1,0 +1,14 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "snippets",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment/children/snippets",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/event",
+        "//app/webui/go/pkg/agent",
+        "//app/webui/go/types",
+    ],
+)

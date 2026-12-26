@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "handlers",
+    srcs = [
+        "diagnostics.go",
+        "stream.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/api/handlers",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/internal/activity",
+        "//app/webui/go/internal/diagnostics",
+        "//app/webui/go/internal/environment",
+        "//app/webui/go/internal/event",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/internal/system",
+        "//app/webui/go/internal/version",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/types",
+        "@app_getarcane_kit_docker//streams/agg",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//sse",
+        "@com_github_labstack_echo_v5//:echo",
+    ],
+)

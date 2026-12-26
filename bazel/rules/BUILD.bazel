@@ -79,8 +79,6 @@ exports_files([
     "ksp2.bzl",
     "kt_android.bzl",
     "mockable_jar.bzl",
-    "oci_image.bzl",
-    "oci_image.py",
     "pack_cosmo_ape.py",
     "pack_tar.py",
     "pack_zip.py",

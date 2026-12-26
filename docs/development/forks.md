@@ -20,7 +20,6 @@ flowchart TB
 | `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 2 | 无宿主 mount 分层快照/导出（含 `SnapshotFS` 缓存与非 root `Chown`）、Android 平台探测与资源采样适配 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
-| `3rdparty/arcane` | `v3.4.0`（`576a007`） | 3 | 后端品牌/启动优化、前端 Rosetta 仪表盘（`grpcjsb` + 3 语离线 i18n）、原生 `rules_js` Bazel 构建与 overlay |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 | 隐藏 EGL/GLX 桩、GLSL/SPIRV-Cross 兼容、32 MiB GLSL 缓存、FBO/RBO 补全、热路径/`no_error`/`buffer_storage` 与原生 Bzlmod 构建 |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 11 | Android Vulkan/驱动注入、EGL 共享组隔离、AHB/Mesa `glcpp`、2 MiB ASG 合批与 `eventfd`、真 `sync_file` Out-Fence、GLES 3.2 与热路径优化 |
 | `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 3 | 测试开关、Linux virtgpu Vulkan/WSI/DRM syncobj 与真 `sync_file` Out-Fence、ASG Dekker 同步与 `eventfd` 唤醒 |
@@ -57,7 +56,7 @@ flowchart TB
 
 ---
 
-## Docker Engine 系列与 Arcane 补丁
+## Docker Engine 系列补丁
 
 Android App 无 root、不能 `chown`/`mount` 或拉起 shim 进程，且 Android seccomp 遇到 `mount(2)`/`umount2(2)` 会直接终止进程。Go 的 `android` 目标会同时匹配 `_linux.go`，因此补丁给被替换的 Linux 文件加上 `!android` 约束，Android 实现放在 `_android.go` 中，保持 Linux 上游行为不变。
 
@@ -80,14 +79,6 @@ Android App 无 root、不能 `chown`/`mount` 或拉起 shim 进程，且 Androi
 | `buildkit` | 平台探测、网络与资源采样 | `android: adapt archutil, network providers, and resource sampling for Android`：返回注册平台、禁用 Linux `proxyprovider` 并改用空资源采样，避开 `chroot`、`umount2` 与 SELinux。 |
 | `platforms`（1） | 默认 OS | `Use linux as the default OS on android`（同步对齐 Android 平台单测预期）。 |
 | `sys`（1） | 禁用宿主挂载 | `mount: do not call mount(2) or umount2(2) on android`：`Unmount`/`RecursiveUnmount` 返回 nil，`Mount` 返回 `EPERM`。 |
-
-### `3rdparty/arcane`
-
-| 提交 | 内容与原因 |
-|---|---|
-| `backend: brand as Rosetta, speed up startup, and fix container/image services` | Rosetta 品牌与默认管理员；用 loopback UDP 探测套接字清理过期 SQLite Francis 租约（消除强杀后 150 s 阻塞）；精简冷启动 I/O 与 Argon2id 占位哈希；补全 `ContainerTop -ef` 回退、保护 `rosetta-ui` 免自杀与多标签远程镜像识别。 |
-| `frontend: integrate the Rosetta dashboard with grpcjsb bridge, offline i18n, toggles, permissions, and mobile layouts` | Light/Dark/OLED 主题与移动端/短高横屏布局；`/settings/rosetta` 本地配置、镜像源探活与权限入口；显示/音频/编解码/摄像头开关与独占 KMS 状态卡；接入 `GrpcJsbTransport` 类型化 `bridge.ts`；锁定离线 `@inlang/plugin-*`（`en`/`zh-CN`/`zh-TW`）；老 WebView 后处理外置至 `tools/webview-compat/`。 |
-| `build: add native Bazel targets with rules_js frontend build and overlay` | 定义服务端、前端（`aspect_rules_js` + v9.0 `pnpm-lock.yaml`）与 CLI 的 [Bazel 构建](#arcane-构建)，白名单隔离 3 份翻译 JSON，暴露 `dist_source` 与只读 `frontend_overlay` `label_flag`。 |
 
 ---
 
@@ -128,18 +119,7 @@ Android App 无 root、不能 `chown`/`mount` 或拉起 shim 进程，且 Androi
 | `gfxstream/vulkan,wsi,loader: enable Linux virtgpu Vulkan, DRM syncobj, dmabuf sync, and real sync_file out-fences` | 补齐 `CAPSET_GFXSTREAM_VULKAN` 硬校验、Wayland/X11 WSI 原生 `dmabuf` 与 `drm-syncobj`、`DMA_BUF_IOCTL_SYNC`、外部 `SYNC_FD` 重置门控与真内核 `sync_file` Out-Fence 导出。 |
 | `gfxstream/asg: harden AddressSpaceStream Dekker sync, bounded userspace spin, Type-1 batching, and eventfd wakeup` | Dekker `SEQ_CST` 握手、500 µs 有界自旋、小包写合批与 1 MiB 大包分块、`SEQ_CST` CAS 去重 ping 及 `VIRTGPU_WAIT_ASG_EVENT` 持久 `eventfd` 等待。 |
 
-### Arcane 构建
-
-[Arcane 的 Bzlmod 模块](../../3rdparty/arcane/MODULE.bazel) 经 `local_path_override` 接入。构建 `//app/arcane:ui_image` 时，主仓 transition 将 `@arcane//backend/frontend:dist_source` 切向 `//app/arcane:ui_dist`（由 `tools/webview-compat` 对 `raw_dist` 做 Chromium 74+ 离线后处理）再嵌入 `@arcane//backend/cmd:arcane`。
-
-| 所有者 | 构建职责 |
-|---|---|
-| Arcane 前端 | 按 `package.json` 选择 pnpm 与离线锁文件构建纯净 SvelteKit `raw_dist`（白名单隔离 `en`/`zh-CN`/`zh-TW`），经 `dist_source` 接收后处理目录供 Go `embedsrcs` 嵌入。 |
-| `tools/webview-compat` | 离线处理 SvelteKit `dist`（Tailwind v4 CSS 降级、Chromium 74 ESM 校验、polyfill/主题色 IIFE 与能力探测加载器），零侵入 Arcane 源码。 |
-| Arcane 后端 | Gazelle 按 `go.work` 解析三个 Go 模块，复用统一 Go 工具链与 Protobuf；各包由 `rules_go` 独立编译并在链接时写入版本号。 |
-| 主仓 | [app/arcane](../../app/arcane/BUILD.bazel) 选择 Linux ARM64 优化配置、接入 `webview_compat_dist` 并组装 OCI 镜像、根证书、环境变量与入口；Debug 与 Release 共用同一镜像。 |
-
-### 升级 Docker Engine 系列与 Arcane
+### 升级 Docker Engine 系列
 
 1. 在 `moby` 以新 `docker-v*` tag 重放补丁，再按新 `moby/go.mod` 要求的版本依次重放 `buildkit`、`platforms` 与 `sys` 补丁。
 2. 在各 Go 子模块分别验证 `GOOS=linux` 与 `GOOS=android GOARCH=arm64 CGO_ENABLED=1` 双平台编译。

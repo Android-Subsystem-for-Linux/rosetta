@@ -1,0 +1,636 @@
+package volumes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+	"uuid"
+
+	cerrdefs "github.com/containerd/errdefs"
+
+	mobyContainer "github.com/moby/moby/api/types/container"
+	mobyClient "github.com/moby/moby/client"
+
+	kit "kit.getarcane.app"
+	"kit.getarcane.app/concurrency"
+	"kit.getarcane.app/docker"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/timeouts"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	dockerProjectVolumeRenameMigration struct {
+		dockerClient   *mobyClient.Client
+		usageCache     *docker.VolumeUsageCache
+		oldComposeName string
+		newComposeName string
+		toolsImage     string
+		entries        []types.VolumeRenameEntry
+		createdNew     []types.VolumeRenameEntry
+		removedOld     []types.VolumeRenameEntry
+	}
+
+	projectVolumeCopyRuntime struct {
+		Image string
+	}
+
+	MigrationConfig struct {
+		DockerClient *mobyClient.Client
+		UsageCache   *docker.VolumeUsageCache
+		OldProject   string
+		NewProject   string
+		ToolsImage   string
+		Entries      []types.VolumeRenameEntry
+	}
+
+	PlanRenameConfig struct {
+		DockerClient *mobyClient.Client
+		UsageCache   *docker.VolumeUsageCache
+		OldName      string
+		NewName      string
+		ToolsImage   string
+	}
+)
+
+const (
+	projectVolumeCopyMountPath    = "/volume"
+	projectVolumeRenameOwnerLabel = "dev.asl.webui.rename-owner"
+)
+
+var errProjectRenameRollbackSourceMissing = errors.New("source volume is missing and target volume may contain the only remaining data copy")
+
+func NewMigration(cfg MigrationConfig) types.VolumeMigration {
+	if len(cfg.Entries) == 0 {
+		return nil
+	}
+	owner := uuid.New().String()
+	entries := make([]types.VolumeRenameEntry, 0, len(cfg.Entries))
+	for _, entry := range cfg.Entries {
+		labels := make(map[string]string, len(entry.CreateOptions.Labels)+1)
+		maps.Copy(labels, entry.CreateOptions.Labels)
+		labels[projectVolumeRenameOwnerLabel] = owner
+		entries = append(entries, types.VolumeRenameEntry{ //exhaustruct:enforce
+			OldVolume: entry.OldVolume,
+			CreateOptions: mobyClient.VolumeCreateOptions{ //exhaustruct:enforce
+				Name:              entry.CreateOptions.Name,
+				Driver:            entry.CreateOptions.Driver,
+				DriverOpts:        cloneStringMap(entry.CreateOptions.DriverOpts),
+				Labels:            labels,
+				ClusterVolumeSpec: entry.CreateOptions.ClusterVolumeSpec,
+			},
+			Key:     entry.Key,
+			OldName: entry.OldName,
+			NewName: entry.NewName,
+			Owner:   owner,
+		})
+	}
+	return &dockerProjectVolumeRenameMigration{
+		dockerClient:   cfg.DockerClient,
+		usageCache:     cfg.UsageCache,
+		entries:        entries,
+		oldComposeName: cfg.OldProject,
+		newComposeName: cfg.NewProject,
+		toolsImage:     cfg.ToolsImage,
+	}
+}
+
+func PlanRename(ctx context.Context, cfg PlanRenameConfig) (types.VolumeMigration, error) {
+	oldName := strings.TrimSpace(cfg.OldName)
+	newName := strings.TrimSpace(cfg.NewName)
+	if oldName == "" || newName == "" {
+		return nil, errors.New("source and target volume names are required")
+	}
+	if oldName == newName {
+		return nil, errors.New("source and target volume names must differ")
+	}
+
+	oldVolume, err := cfg.DockerClient.VolumeInspect(ctx, oldName, mobyClient.VolumeInspectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("inspect source volume %s: %w", oldName, err)
+	}
+	if ensureRenameSourceDetachedErr := EnsureRenameSourceDetached(ctx, cfg.DockerClient, oldName); ensureRenameSourceDetachedErr != nil {
+		return nil, ensureRenameSourceDetachedErr
+	}
+	if ensureRenameTargetAbsentErr := EnsureRenameTargetAbsent(ctx, cfg.DockerClient, newName); ensureRenameTargetAbsentErr != nil {
+		return nil, ensureRenameTargetAbsentErr
+	}
+
+	entry := types.VolumeRenameEntry{
+		OldName:   oldName,
+		NewName:   newName,
+		OldVolume: oldVolume.Volume,
+		CreateOptions: mobyClient.VolumeCreateOptions{
+			Name:       newName,
+			Driver:     oldVolume.Volume.Driver,
+			DriverOpts: cloneStringMap(oldVolume.Volume.Options),
+			Labels:     cloneStringMap(oldVolume.Volume.Labels),
+		},
+	}
+
+	return NewMigration(MigrationConfig{
+		DockerClient: cfg.DockerClient,
+		UsageCache:   cfg.UsageCache,
+		Entries:      []types.VolumeRenameEntry{entry},
+		ToolsImage:   cfg.ToolsImage,
+	}), nil
+}
+
+func (m *dockerProjectVolumeRenameMigration) Apply(ctx context.Context) error {
+	if len(m.entries) == 0 {
+		return nil
+	}
+
+	dockerClient := m.dockerClient
+
+	copyRuntime, err := getProjectVolumeCopyRuntime(ctx, dockerClient, m.toolsImage)
+	if err != nil {
+		return err
+	}
+
+	rollback := func() error {
+		rollbackCtx, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), timeouts.DefaultDockerAPI)
+		defer cancelRollback()
+		return m.rollbackCreatedTargetsPreserving(rollbackCtx, dockerClient, nil)
+	}
+	for _, entry := range m.entries {
+		if _, volumeCreateErr := dockerClient.VolumeCreate(ctx, entry.CreateOptions); volumeCreateErr != nil {
+			return errors.Join(
+				fmt.Errorf("create target volume %s: %w", entry.NewName, volumeCreateErr),
+				rollback(),
+			)
+		}
+		m.createdNew = append(m.createdNew, entry)
+
+		if copyProjectVolumeDataErr := copyProjectVolumeData(ctx, dockerClient, copyRuntime, entry.OldName, entry.NewName); copyProjectVolumeDataErr != nil {
+			return errors.Join(
+				fmt.Errorf("copy volume data from %s to %s: %w", entry.OldName, entry.NewName, copyProjectVolumeDataErr),
+				rollback(),
+			)
+		}
+	}
+
+	if m.usageCache != nil {
+		m.usageCache.Invalidate(dockerClient)
+	}
+	slog.InfoContext(ctx, "copied project compose volumes for rename", "oldProject", m.oldComposeName, "newProject", m.newComposeName, "count", len(m.entries))
+	return nil
+}
+
+func (m *dockerProjectVolumeRenameMigration) Commit(ctx context.Context) error {
+	if len(m.entries) == 0 {
+		return nil
+	}
+
+	dockerClient := m.dockerClient
+
+	if err := EnsureTargetsReadyForCleanup(ctx, dockerClient, m.JournalVolumes()); err != nil {
+		return err
+	}
+
+	for _, entry := range m.entries {
+		if err := removeProjectVolumeWithRetry(ctx, dockerClient, entry.OldName, mobyClient.VolumeRemoveOptions{Force: false}); err != nil {
+			return NewSourceCleanupError(entry.OldName, err)
+		}
+		m.removedOld = append(m.removedOld, entry)
+	}
+
+	if m.usageCache != nil {
+		m.usageCache.Invalidate(dockerClient)
+	}
+	slog.InfoContext(ctx, "renamed project compose volumes", "oldProject", m.oldComposeName, "newProject", m.newComposeName, "count", len(m.entries))
+	return nil
+}
+
+func (m *dockerProjectVolumeRenameMigration) JournalVolumes() []types.VolumeJournalVolume {
+	if len(m.entries) == 0 {
+		return nil
+	}
+
+	volumes := make([]types.VolumeJournalVolume, 0, len(m.entries))
+	for _, entry := range m.entries {
+		volumes = append(volumes, types.VolumeJournalVolume{
+			Key:     entry.Key,
+			OldName: entry.OldName,
+			NewName: entry.NewName,
+			Driver:  entry.OldVolume.Driver,
+			Options: cloneStringMap(entry.OldVolume.Options),
+			Labels:  cloneStringMap(entry.OldVolume.Labels),
+			Owner:   entry.Owner,
+		})
+	}
+	return volumes
+}
+
+func (m *dockerProjectVolumeRenameMigration) Rollback(ctx context.Context) error {
+	dockerClient := m.dockerClient
+
+	preservedTargets := map[string]struct{}{}
+	var rollbackErr error
+	for _, entry := range m.removedOld {
+		if _, preserved := preservedTargets[entry.NewName]; preserved {
+			continue
+		}
+		preservedTargets[entry.NewName] = struct{}{}
+		rollbackErr = errors.Join(rollbackErr, NewTargetPreservedDuringRollbackError(types.VolumeJournalVolume{
+			OldName: entry.OldName,
+			NewName: entry.NewName,
+		}, errors.New("source volume was already removed")))
+	}
+
+	for _, entry := range m.createdNew {
+		if _, preserved := preservedTargets[entry.NewName]; preserved {
+			continue
+		}
+		sourceExists, err := VolumeExists(ctx, dockerClient, entry.OldName)
+		if err != nil {
+			preservedTargets[entry.NewName] = struct{}{}
+			rollbackErr = errors.Join(rollbackErr, NewTargetPreservedDuringRollbackError(types.VolumeJournalVolume{
+				OldName: entry.OldName,
+				NewName: entry.NewName,
+			}, fmt.Errorf("inspect source rollback volume %s: %w", entry.OldName, err)))
+			continue
+		}
+		if sourceExists {
+			continue
+		}
+
+		targetExists, err := VolumeExists(ctx, dockerClient, entry.NewName)
+		if err != nil {
+			preservedTargets[entry.NewName] = struct{}{}
+			rollbackErr = errors.Join(rollbackErr, NewTargetPreservedDuringRollbackError(types.VolumeJournalVolume{
+				OldName: entry.OldName,
+				NewName: entry.NewName,
+			}, fmt.Errorf("inspect target rollback volume %s: %w", entry.NewName, err)))
+			continue
+		}
+		if targetExists {
+			preservedTargets[entry.NewName] = struct{}{}
+			rollbackErr = errors.Join(rollbackErr, NewTargetPreservedDuringRollbackError(types.VolumeJournalVolume{
+				OldName: entry.OldName,
+				NewName: entry.NewName,
+			}, errProjectRenameRollbackSourceMissing))
+		} else {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("source volume %s and target volume %s are missing during rollback", entry.OldName, entry.NewName))
+		}
+	}
+
+	rollbackErr = errors.Join(rollbackErr, m.rollbackCreatedTargetsPreserving(ctx, dockerClient, preservedTargets))
+	if rollbackErr == nil && m.usageCache != nil {
+		m.usageCache.Invalidate(dockerClient)
+	}
+	return rollbackErr
+}
+
+func (m *dockerProjectVolumeRenameMigration) rollbackCreatedTargetsPreserving(ctx context.Context, dockerClient *mobyClient.Client, preservedTargets map[string]struct{}) error {
+	var rollbackErr error
+	remainingCreated := make([]types.VolumeRenameEntry, 0, len(preservedTargets))
+	for _, entry := range slices.Backward(m.createdNew) {
+		if _, preserve := preservedTargets[entry.NewName]; preserve {
+			remainingCreated = append(remainingCreated, entry)
+			continue
+		}
+		if err := removeProjectVolumeHelperContainers(ctx, dockerClient, entry.NewName); err != nil {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove helper containers for target volume %s: %w", entry.NewName, err))
+			remainingCreated = append(remainingCreated, entry)
+			continue
+		}
+		if err := removeProjectVolumeWithRetry(ctx, dockerClient, entry.NewName, mobyClient.VolumeRemoveOptions{Force: true}); err != nil {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove target volume %s: %w", entry.NewName, err))
+			remainingCreated = append(remainingCreated, entry)
+		}
+	}
+	slices.Reverse(remainingCreated)
+	m.createdNew = remainingCreated
+	return rollbackErr
+}
+
+func EnsureRenameTargetAbsent(ctx context.Context, dockerClient *mobyClient.Client, newName string) error {
+	_, err := dockerClient.VolumeInspect(ctx, newName, mobyClient.VolumeInspectOptions{})
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("inspect target volume %s: %w", newName, err)
+	}
+	return common.Classify(common.ErrConflict, &types.ProjectVolumeRenameConflictError{VolumeName: newName})
+}
+
+func EnsureRenameSourceDetached(ctx context.Context, dockerClient *mobyClient.Client, oldName string) error {
+	containerIDs, err := docker.GetContainersUsingVolume(ctx, dockerClient, oldName)
+	if err != nil {
+		return fmt.Errorf("inspect containers using source volume %s: %w", oldName, err)
+	}
+	if len(containerIDs) > 0 {
+		return common.Classify(common.ErrConflict, &types.ProjectVolumeRenameInUseError{VolumeName: oldName, ContainerIDs: containerIDs})
+	}
+	return nil
+}
+
+func removeProjectVolumeHelperContainers(ctx context.Context, dockerClient *mobyClient.Client, volumeName string) error {
+	containers, err := dockerClient.ContainerList(ctx, mobyClient.ContainerListOptions{All: true})
+	if err != nil {
+		return fmt.Errorf("list containers for helper cleanup: %w", err)
+	}
+
+	var removeErr error
+	for _, c := range containers.Items {
+		if !IsHelperContainer(c) || !slices.ContainsFunc(c.Mounts, func(m mobyContainer.MountPoint) bool {
+			return m.Name == volumeName || m.Source == volumeName
+		}) {
+			continue
+		}
+		if _, containerRemoveErr := dockerClient.ContainerRemove(ctx, c.ID, RemoveOptions()); containerRemoveErr != nil && !cerrdefs.IsNotFound(containerRemoveErr) {
+			removeErr = errors.Join(removeErr, fmt.Errorf("remove helper container %s: %w", c.ID, containerRemoveErr))
+		}
+	}
+	return removeErr
+}
+
+func removeProjectVolumeWithRetry(ctx context.Context, dockerClient *mobyClient.Client, volumeName string, options mobyClient.VolumeRemoveOptions) error {
+	var err error
+	for attempt := range 3 {
+		_, err = dockerClient.VolumeRemove(ctx, volumeName, options)
+		if err == nil || cerrdefs.IsNotFound(err) {
+			return nil
+		}
+		if attempt == 2 {
+			break
+		}
+		if sleepErr := (concurrency.Backoff{Base: 200 * time.Millisecond}).Sleep(ctx, attempt); sleepErr != nil {
+			return errors.Join(sleepErr, err)
+		}
+	}
+	return err
+}
+
+func copyProjectVolumeData(ctx context.Context, dockerClient *mobyClient.Client, copyRuntime projectVolumeCopyRuntime, sourceVolume, targetVolume string) error {
+	sourceID, cleanupSource, err := createProjectVolumeCopyHolderContainer(ctx, dockerClient, copyRuntime, sourceVolume, true)
+	if err != nil {
+		return err
+	}
+	defer cleanupSource()
+
+	targetID, cleanupTarget, err := createProjectVolumeCopyHolderContainer(ctx, dockerClient, copyRuntime, targetVolume, false)
+	if err != nil {
+		return err
+	}
+	defer cleanupTarget()
+
+	copyResult, err := dockerClient.CopyFromContainer(ctx, sourceID, mobyClient.CopyFromContainerOptions{
+		SourcePath: projectVolumeCopyMountPath + "/.",
+	})
+	if err != nil {
+		return fmt.Errorf("read source volume archive: %w", err)
+	}
+	defer func() { _ = copyResult.Content.Close() }()
+
+	_, err = dockerClient.CopyToContainer(ctx, targetID, mobyClient.CopyToContainerOptions{
+		DestinationPath: projectVolumeCopyMountPath,
+		Content:         copyResult.Content,
+	})
+	if err != nil {
+		if isProjectVolumeCopyNoSpaceError(err) {
+			return common.Classify(common.ErrInsufficientStorage, &types.ProjectVolumeRenameInsufficientSpaceError{
+				SourceVolume: sourceVolume,
+				TargetVolume: targetVolume,
+				Detail:       err.Error(),
+			})
+		}
+		return fmt.Errorf("write target volume archive: %w", err)
+	}
+
+	return nil
+}
+
+func createProjectVolumeCopyHolderContainer(ctx context.Context,
+	dockerClient *mobyClient.Client,
+	copyRuntime projectVolumeCopyRuntime,
+	volumeName string,
+	readOnly bool) (string,
+	func(),
+	error,
+) {
+	bind := volumeName + ":" + projectVolumeCopyMountPath
+	if readOnly {
+		bind += ":ro"
+	}
+
+	resp, err := dockerClient.ContainerCreate(ctx, mobyClient.ContainerCreateOptions{
+		Config: &mobyContainer.Config{
+			Image:           copyRuntime.Image,
+			Cmd:             []string{"sleep", "infinity"},
+			NetworkDisabled: true,
+			Labels:          Labels(),
+		},
+		HostConfig: HostConfig(HelperHost{
+			Image: copyRuntime.Image,
+			Binds: []string{bind},
+			Keep:  true,
+		}),
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("create volume copy holder: %w", err)
+	}
+
+	cleanup := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, containerRemoveErr := dockerClient.ContainerRemove(cleanupCtx, resp.ID, RemoveOptions()); containerRemoveErr != nil && !cerrdefs.IsNotFound(containerRemoveErr) {
+			slog.WarnContext(cleanupCtx, "failed to remove volume copy holder", "containerId", resp.ID, "error", containerRemoveErr)
+		}
+	}
+
+	return resp.ID, cleanup, nil
+}
+
+func getProjectVolumeCopyRuntime(ctx context.Context, dockerClient *mobyClient.Client, toolsImage string) (projectVolumeCopyRuntime, error) {
+	image, err := ResolveHelperImage(ctx, dockerClient, toolsImage)
+	if err != nil {
+		return projectVolumeCopyRuntime{}, err
+	}
+
+	return projectVolumeCopyRuntime{
+		Image: image,
+	}, nil
+}
+
+func isProjectVolumeCopyNoSpaceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no space left on device")
+}
+
+func EnsureTargetsReadyForCleanup(ctx context.Context, dockerClient *mobyClient.Client, volumes []types.VolumeJournalVolume) error {
+	if len(volumes) == 0 {
+		return nil
+	}
+
+	var missingWithSource *types.TargetMissingWithSourceError
+	var externallyRemoved []types.VolumeJournalVolume
+	for _, vol := range volumes {
+		target, err := dockerClient.VolumeInspect(ctx, vol.NewName, mobyClient.VolumeInspectOptions{})
+		if err != nil && !cerrdefs.IsNotFound(err) {
+			return fmt.Errorf("inspect target volume %s: %w", vol.NewName, err)
+		}
+		if err == nil && (vol.Owner == "" || target.Volume.Labels[projectVolumeRenameOwnerLabel] == vol.Owner) {
+			continue
+		}
+
+		sourceExists, err := VolumeExists(ctx, dockerClient, vol.OldName)
+		if err != nil {
+			return err
+		}
+		if sourceExists {
+			if missingWithSource == nil {
+				missingWithSource = &types.TargetMissingWithSourceError{
+					SourceVolume: vol.OldName,
+					TargetVolume: vol.NewName,
+				}
+			}
+			continue
+		}
+		externallyRemoved = append(externallyRemoved, vol)
+	}
+	if missingWithSource != nil {
+		return missingWithSource
+	}
+	if len(externallyRemoved) > 0 {
+		return &types.VolumesExternallyRemovedError{Volumes: externallyRemoved}
+	}
+	return nil
+}
+
+func RemoveSourceVolumes(ctx context.Context, dockerClient *mobyClient.Client, volumes []types.VolumeJournalVolume) error {
+	for _, vol := range volumes {
+		if err := removeProjectVolumeWithRetry(ctx, dockerClient, vol.OldName, mobyClient.VolumeRemoveOptions{Force: false}); err != nil {
+			return NewSourceCleanupError(vol.OldName, err)
+		}
+	}
+	return nil
+}
+
+func RollbackVolumes(ctx context.Context, dockerClient *mobyClient.Client, volumes []types.VolumeJournalVolume) error {
+	var rollbackErr error
+	for _, vol := range slices.Backward(volumes) {
+		if err := reconcileRollbackTargetVolume(ctx, dockerClient, vol, true); err != nil {
+			rollbackErr = errors.Join(rollbackErr, err)
+		}
+	}
+	return rollbackErr
+}
+
+func CleanupRollbackTargetVolumes(ctx context.Context, dockerClient *mobyClient.Client, volumes []types.VolumeJournalVolume) error {
+	var cleanupErr error
+	for _, vol := range slices.Backward(volumes) {
+		if err := reconcileRollbackTargetVolume(ctx, dockerClient, vol, false); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
+	}
+	return cleanupErr
+}
+
+func reconcileRollbackTargetVolume(ctx context.Context, dockerClient *mobyClient.Client, vol types.VolumeJournalVolume, preserveInspectErrors bool) error {
+	phase := kit.Ternary(preserveInspectErrors, "rollback", "cleanup")
+	wrapInspectErr := func(role, name string, err error) error {
+		wrapped := fmt.Errorf("inspect %s %s volume %s: %w", role, phase, name, err)
+		if preserveInspectErrors {
+			return NewTargetPreservedDuringRollbackError(vol, wrapped)
+		}
+		return wrapped
+	}
+
+	oldExists, err := VolumeExists(ctx, dockerClient, vol.OldName)
+	if err != nil {
+		return wrapInspectErr("source", vol.OldName, err)
+	}
+	target, err := dockerClient.VolumeInspect(ctx, vol.NewName, mobyClient.VolumeInspectOptions{})
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		return wrapInspectErr("target", vol.NewName, err)
+	}
+	newExists := err == nil
+	if newExists && vol.Owner != "" && target.Volume.Labels[projectVolumeRenameOwnerLabel] != vol.Owner {
+		slog.WarnContext(ctx, "preserving project rename target volume owned by another operation", "sourceVolume", vol.OldName, "targetVolume", vol.NewName)
+		return nil
+	}
+
+	switch {
+	case oldExists && newExists:
+		if removeHelpersErr := removeProjectVolumeHelperContainers(ctx, dockerClient, vol.NewName); removeHelpersErr != nil {
+			return removeHelpersErr
+		}
+		if removeVolErr := removeProjectVolumeWithRetry(ctx, dockerClient, vol.NewName, mobyClient.VolumeRemoveOptions{Force: true}); removeVolErr != nil {
+			return fmt.Errorf("remove rollback target volume %s: %w", vol.NewName, removeVolErr)
+		}
+	case !oldExists && newExists:
+		return NewTargetPreservedDuringRollbackError(vol, errProjectRenameRollbackSourceMissing)
+	case !oldExists:
+		slog.WarnContext(ctx, "project rename source and target volumes are missing", "phase", phase, "sourceVolume", vol.OldName, "targetVolume", vol.NewName)
+	}
+	return nil
+}
+
+func VolumeExists(ctx context.Context, dockerClient *mobyClient.Client, name string) (bool, error) {
+	_, err := dockerClient.VolumeInspect(ctx, name, mobyClient.VolumeInspectOptions{})
+	if err == nil {
+		return true, nil
+	}
+	if cerrdefs.IsNotFound(err) {
+		return false, nil
+	}
+	return false, fmt.Errorf("inspect volume %s: %w", name, err)
+}
+
+func NewSourceCleanupError(sourceVolume string, err error) error {
+	return &types.SourceCleanupError{
+		SourceVolume: sourceVolume,
+		Err:          err,
+	}
+}
+
+func NewTargetPreservedDuringRollbackError(vol types.VolumeJournalVolume, err error) error {
+	return &types.TargetPreservedDuringRollbackError{
+		SourceVolume: vol.OldName,
+		TargetVolume: vol.NewName,
+		Err:          err,
+	}
+}
+
+func OnlyPreservedTargetErrors(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !OnlyPreservedTargetErrors(child) {
+				return false
+			}
+		}
+		return true
+	}
+
+	var preserved *types.TargetPreservedDuringRollbackError
+	return errors.As(err, &preserved)
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	return maps.Clone(values)
+}

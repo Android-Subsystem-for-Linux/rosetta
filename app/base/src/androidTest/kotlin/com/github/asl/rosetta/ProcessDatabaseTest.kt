@@ -156,5 +156,9 @@ class ProcessDatabaseTest {
             "Sentry Go runtime loaded into management/UI PID $pid",
             maps.contains("libasl.sentry.so"),
         )
+        assertFalse(
+            "WebUI Go runtime loaded into management/UI PID $pid",
+            maps.contains("libasl.webui.so"),
+        )
     }
 }

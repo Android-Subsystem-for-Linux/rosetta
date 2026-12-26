@@ -35,7 +35,7 @@ flowchart TB
 | 文档 | 内容摘要 |
 |---|---|
 | [运行指南](guide/running.md) | 设备要求、安装 APK、手机 App / 主机 Docker CLI、`dev.asl.*` 能力标签速查、底层 `devtools runsc` 与 x86/x64/Wine 运行 |
-| [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/Arcane、显示渲染、编解码与摄像头、音频、蓝牙/USB/vTPM、加速推理/字体/CA 与程序文件排错 |
+| [常见问题](guide/troubleshooting.md) | 连接启动、Docker Engine/WebUI、显示渲染、编解码与摄像头、音频、蓝牙/USB/vTPM、加速推理/字体/CA 与程序文件排错 |
 | [术语表](guide/glossary.md) | Rosetta/ASL、Supervisor、Employee、EmployeeLaunchPolicy、ForegroundLease、Sentry、decorfs、netring、shim、xta64、Tier 1/2 等核心术语 |
 | [看板娘与视觉设定](guide/mascot.md) | Rosetta 旗舰 App 看板娘官方三视图、异色瞳/金钥设计、主题色板、品牌素材归档与启动页资源边界 |
 
@@ -47,7 +47,7 @@ flowchart TB
 |---|---|
 | [总体架构](architecture/overview.md) | 10 类角色分层、进程树、ARM64/x86/x64/Wine 执行链路、跨语言边界、ASL/Rosetta 命名约定与已知限制 |
 | [仓库布局与模块职责](architecture/modules.md) | 12 顶层分类无环 DAG、三级目录规范、分包边界、Kotlin/Go 分层与 KSP2 512 槽生成归属 |
-| [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、显示转场、并发冷启动 DAG、Arcane WebView 桥接与统一运行期权限 |
+| [App 与启动架构](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包路由、`MainActivity` / `DisplayDashboardActivity`、显示转场、并发冷启动 DAG、宿主原生 `:webui` 与 WebView 桥接及统一运行期权限 |
 | [应用数据目录与存储布局](architecture/storage-layout.md) | `<dataDir>` 下各目录唯一所有权、`run/` 全角色端点、`tpm/` 加密存储、`supervisor.db` 契约与崩溃行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp 拒绝表、推理/CA/硬件权限门禁、AndroidKeyStore 静态加密与网络边界 |
 
@@ -165,7 +165,7 @@ flowchart TB
 | [构建指南](development/building.md) | 全仓库单一 Bazel 构建、BuildBuddy RBE、Android Studio 桥接、单体/分包原生库 16 KB 对齐与发布包 |
 | [质量门禁与审计](development/quality.md) | 全语言 Lint/单测、Qodana K2 语义分析、Android Lint 线程与策略门禁、手写 C FFI 门禁、ELF API 29/16 KB 与 APK/AAB 审计 |
 | [第三方依赖管理](development/third-party.md) | `MODULE.bazel` 固定版本叠加层、预编译工具链与 Python 职责解耦、只读子模块与单一来源门禁 |
-| [上游子模块分支与补丁维护](development/forks.md) | 9 个只读子模块（gVisor、moby/buildkit/platforms/sys、Arcane、MobileGlues、gfxstream、Mesa）的基线与补丁清单 |
+| [上游子模块分支与补丁维护](development/forks.md) | 8 个只读子模块（gVisor、moby/buildkit/platforms/sys、MobileGlues、gfxstream、Mesa）的基线与补丁清单 |
 
 ## 5. 测试与验证（`testing/`，6 篇）
 

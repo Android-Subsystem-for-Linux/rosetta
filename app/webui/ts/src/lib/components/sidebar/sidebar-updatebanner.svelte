@@ -1,0 +1,72 @@
+<script lang="ts">
+	import UpdateAllDialog from '#lib/components/dialogs/update-all-dialog.svelte';
+	import { useSidebar } from '#lib/components/ui/sidebar/index.js';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
+	import { useUpgradeCheck } from '#lib/hooks/use-upgrade-check.svelte.js';
+	import { CircleArrowUpIcon } from '#lib/icons/index.js';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { VersionInfo } from '#lib/types/version.js';
+
+	import UpdateAvailableBanner from './update-available-banner.svelte';
+
+	let {
+		isCollapsed,
+		versionInformation,
+		debug = false
+	}: {
+		isCollapsed: boolean;
+		versionInformation?: VersionInfo;
+		debug?: boolean;
+	} = $props();
+
+	const sidebar = useSidebar();
+	const upgradeCheck = useUpgradeCheck({
+		queryScope: 'sidebar',
+		getVersionInformation: () => versionInformation,
+		getDebug: () => debug
+	});
+
+	const tooltipText = $derived(
+		m.sidebar_update_available_tooltip({
+			version: versionInformation?.newestVersion ?? upgradeCheck.versionChip ?? m.common_unknown()
+		})
+	);
+</script>
+
+<UpdateAllDialog
+	bind:open={upgradeCheck.showConfirmDialog}
+	{versionInformation}
+	canConfirm={upgradeCheck.shouldShowUpgrade}
+	debugDemo={debug}
+/>
+
+{#if upgradeCheck.shouldShowBanner}
+	<div class="pb-1">
+		{#if !isCollapsed}
+			<UpdateAvailableBanner
+				label={m.sidebar_update_available()}
+				versionChip={upgradeCheck.versionChip}
+				updateCount={upgradeCheck.updateCount}
+				disabled={upgradeCheck.checkingUpgrade}
+				onclick={upgradeCheck.openDialog}
+			/>
+		{:else}
+			<Tooltip.Root>
+				<Tooltip.Trigger onclick={upgradeCheck.openDialog} disabled={upgradeCheck.checkingUpgrade}>
+					{#snippet child({ props })}
+						<button
+							class="relative mx-auto flex size-8 items-center justify-center rounded-md bg-primary/15 text-primary transition-colors hover:bg-primary/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-60"
+							{...props}
+						>
+							<CircleArrowUpIcon class="size-4 shrink-0" aria-hidden="true" />
+							<span class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-primary ring-2 ring-sidebar"></span>
+						</button>
+					{/snippet}
+				</Tooltip.Trigger>
+				<Tooltip.Content side="right" align="center" hidden={sidebar.state !== 'collapsed'}>
+					{tooltipText}
+				</Tooltip.Content>
+			</Tooltip.Root>
+		{/if}
+	</div>
+{/if}

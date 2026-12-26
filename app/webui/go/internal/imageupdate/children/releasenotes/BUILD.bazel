@@ -1,0 +1,51 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "releasenotes",
+    srcs = [
+        "handler.go",
+        "module.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/imageupdate/children/releasenotes",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/internal/registry",
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/timeouts",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//cache",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_distribution_reference//:reference",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_opencontainers_go_digest//:go-digest",
+    ],
+)
+
+go_test(
+    name = "releasenotes_test",
+    srcs = ["service_test.go"],
+    embed = [":releasenotes"],
+    deps = [
+        "//app/webui/go/internal/config",
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/registry",
+        "//app/webui/go/internal/settings",
+        "@app_getarcane_kit//sys/crypto",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_libtnb_sqlite//:sqlite",
+        "@com_github_moby_moby_client//:client",
+        "@io_gorm_gorm//:gorm",
+    ],
+)

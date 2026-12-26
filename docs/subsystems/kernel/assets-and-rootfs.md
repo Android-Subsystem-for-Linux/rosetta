@@ -176,7 +176,7 @@ sequenceDiagram
 - **`assets/host/devtools`**：单一双架构（`x86_64` + `aarch64`）Fat APE 可执行文件，由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 打包并以 ZIP `STORED` 存入可选 `split_devtools` 与全量单包（基础 `base.apk` 不含 `host/` 资产）。
 - **`assets/fonts.erofs`**：无压缩 16 KiB EROFS 镜像（`//app/fonts:fonts_erofs`，ZIP `STORED`），封装 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`。宿主由 `AppFonts` 经 `ErofsArchive` 驱动 Compose `Font(fileDescriptor = ...)` 与 WebView `/__rosetta_fonts/`，客体经 `RosettaFontImage` SPI 共享挂载，宿客零重复打包。
 - **分包固实固件归档（`ZstdBundle` SPI）**：按需硬件加速分包（如 `split_inference_qnn` 的 `assets/inference/qnn/skel.tar.zst`）以固实 `.tar.zst`（ZIP `STORED`）存放 NPU/DSP 固件，首次激活时由 `ZstdBundles` 原子解压至 `<noBackupFilesDir>/zstd-bundles/<id>/<ver>/`，卸载后由 `:supervisor` 自动回收孤儿目录。
-- **其余 App 资产**：`assets/ui-image.{tar,json}`（ZIP `STORED`，内置 `rosetta/ui` OCI 控制台镜像）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接）、`assets/dashboard/shell_bridge.js`（仪表盘壳脚本）与 `assets/licenses/`（第三方开源许可证归档）。
+- **其余 App 资产**：`assets/webui/*`（`ZIP_DEFLATED` 压缩资产目录，来自 `//app/webui/ts:dist`，含合入的 `shell.ts`；由 WebView 本地拦截与 Go `staticfs.go` 懒读 `base.apk` 同源服务）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接）与 `assets/licenses/`（含 `app/webui-upstream-BSD-3-Clause.txt` 等第三方开源许可证归档）。
 
 `DevToolsProvider`（`:supervisor` 进程，归属可选 `split_devtools`）对外提供 `/host/devtools`（流式拉取宿主 CLI；Windows 另存为 `devtools.exe`）、`/attach/<port>/<token>`（runsc 接入握手）与 `/help`（按设备语言返回本地化帮助）三条路由，鉴权与流协议见[启动握手与流协议](../devtools/protocol.md)：
 

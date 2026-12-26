@@ -1,0 +1,107 @@
+<script lang="ts">
+	import { createSubscriber } from 'svelte/reactivity';
+
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Spinner } from '#lib/components/ui/spinner/index.js';
+	import { HealthIcon, TagIcon } from '#lib/icons/index.js';
+	import { m } from '#lib/paraglide/messages.js';
+	import type { Environment, EnvironmentStatus } from '#lib/types/environment.js';
+	import type { VersionInfo } from '#lib/types/version.js';
+	import { formatRelativeTime } from '#lib/utils/formatting.js';
+
+	let {
+		environment,
+		currentStatus,
+		isLoadingVersion,
+		remoteVersion,
+		versionInformation
+	}: {
+		environment: Environment;
+		currentStatus: EnvironmentStatus;
+		isLoadingVersion: boolean;
+		remoteVersion: VersionInfo | null;
+		versionInformation: VersionInfo | null | undefined;
+	} = $props();
+
+	let statusBadge = $derived.by((): { text: string; variant: 'green' | 'amber' | 'red' } => {
+		switch (currentStatus) {
+			case 'online':
+				return { text: m.common_online(), variant: 'green' };
+			case 'pending':
+				return { text: m.common_pending(), variant: 'amber' };
+			case 'error':
+				return { text: m.common_error(), variant: 'red' };
+			default:
+				return { text: m.common_offline(), variant: 'red' };
+		}
+	});
+
+	let localDisplayVersion = $derived(
+		versionInformation?.displayVersion ||
+			versionInformation?.currentTag ||
+			versionInformation?.currentVersion ||
+			m.common_unknown()
+	);
+
+	let remoteDisplayVersion = $derived(
+		remoteVersion?.displayVersion || remoteVersion?.currentTag || remoteVersion?.currentVersion || ''
+	);
+
+	// The relative heartbeat ("2 minutes ago") must keep ticking even when
+	// lastHeartbeat stops changing (e.g. a silent agent); otherwise it would
+	// freeze at the value from the last fetch. Invalidate its consumer on a timer.
+	const subscribeToHeartbeatClock = createSubscriber((update) => {
+		const interval = setInterval(update, 30_000);
+		return () => clearInterval(interval);
+	});
+
+	let heartbeatRelative = $derived.by(() => {
+		if (!environment.lastHeartbeat) return m.common_never();
+		subscribeToHeartbeatClock();
+		return formatRelativeTime(environment.lastHeartbeat, { base: Temporal.Now.instant() }) || m.common_unknown();
+	});
+</script>
+
+<div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+	<Badge variant={statusBadge.variant} minWidth="20">
+		{statusBadge.text}
+	</Badge>
+	<div class="flex items-center gap-1.5 text-xs text-muted-foreground">
+		<TagIcon class="size-3.5 shrink-0" />
+		{#if environment.id === '0'}
+			<span class="font-mono">{localDisplayVersion}</span>
+			{#if versionInformation?.updateAvailable}
+				<Badge variant="amber" size="sm">
+					{m.sidebar_update_available()}: {versionInformation.newestVersion}
+				</Badge>
+			{/if}
+		{:else if isLoadingVersion}
+			<Spinner class="size-3.5" />
+			<span>{m.common_action_checking()}</span>
+		{:else if remoteVersion}
+			<span class="font-mono">{remoteDisplayVersion}</span>
+			{#if remoteVersion.updateAvailable}
+				<Badge variant="amber" size="sm">
+					{m.sidebar_update_available()}: {remoteVersion.newestVersion}
+				</Badge>
+				{#if remoteVersion.releaseUrl}
+					<a href={remoteVersion.releaseUrl} target="_blank" rel="external noopener noreferrer" class="text-info hover:underline">
+						{m.version_info_view_release()}
+					</a>
+				{/if}
+			{/if}
+		{:else if currentStatus === 'online'}
+			<span>{m.environments_version_unavailable()}</span>
+		{:else if currentStatus === 'error'}
+			<span>{m.common_error()}</span>
+		{:else}
+			<span>{m.common_offline()}</span>
+		{/if}
+	</div>
+	{#if environment.id !== '0' && environment.lastHeartbeat}
+		<div class="flex items-center gap-1.5 text-xs text-muted-foreground" title={m.environments_agent_last_heartbeat_label()}>
+			<HealthIcon class="size-3.5 shrink-0" />
+			<span>{heartbeatRelative}</span>
+		</div>
+	{/if}
+</div>

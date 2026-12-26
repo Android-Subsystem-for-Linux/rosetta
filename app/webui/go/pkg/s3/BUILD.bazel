@@ -1,0 +1,25 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "s3",
+    srcs = ["s3.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/s3",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
+        "@com_github_aws_aws_sdk_go_v2_service_s3//:s3",
+        "@com_github_aws_smithy_go//:smithy-go",
+    ],
+)
+
+go_test(
+    name = "s3_test",
+    srcs = ["s3_test.go"],
+    embed = [":s3"],
+    deps = ["@com_github_go_openapi_testify_v2//require"],
+)

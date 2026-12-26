@@ -59,7 +59,9 @@
 | `@protobuf-ts/{plugin,runtime,runtime-rpc}` | `2.11.1` | 经根 `pnpm-lock.yaml` 与 `aspect_rules_js` 锁定，配合 `@protobuf//:protoc` 与 `//tools/ts-proto` 生成 WebView gRPC TypeScript 桩。 |
 | `@harmonyos_sans` / `@jetbrains_mono` | 官方发布包 / `v2.304` | 裁剪后的 HarmonyOS Sans SC（6 字重）与 JetBrains Mono 可变字体，由 `//app/fonts:fonts_erofs` 打包为 `assets/fonts.erofs` 供宿主与容器共用。 |
 | `@tini` | `v0.19.0` | 官方静态 ARM64 二进制（按 `.sha256sum` 校验），打入 `core.erofs` 的 `opt/init/tini`，`--init` 时只读 bind 至 `/sbin/docker-init`。 |
-| `@mozilla_cacerts` | `2026-12-03` | 内置 Arcane 容器镜像使用的根证书包。 |
+| `kit.getarcane.app/*`、`getarcane.dev/copacetic` | 见根 `go.mod` | 供 `app/webui/go` 使用的普通外部第三方 Go 工具依赖（已移除 `kit.getarcane.app/sys/cgroup`），不作为 fork 维护。 |
+
+`app/webui/` 衍生自上游 BSD 3-Clause 项目 [getarcaneapp/arcane](https://github.com/getarcaneapp/arcane)，其版权与许可声明保留在 [app/webui/LICENSE.upstream](../../app/webui/LICENSE.upstream)（`Copyright (c) 2025, Kyle Mendell`），随 APK 打包至 `assets/licenses/app/webui-upstream-BSD-3-Clause.txt`。
 
 客体桌面代理 `asl-guest-agent`（`guest/graphics/agent/`）以纯 Rust 消费 `wayland-client`、`wayland-protocols{,-wlr,-misc}`、`zbus`、`x11rb`、`xim` 与 `tokio`，无额外 C 依赖或上游 fork。
 
@@ -112,7 +114,6 @@
 | `buildkit` | moby/buildkit | `docker build` | [buildkit 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `platforms` | containerd/platforms | 镜像平台匹配 | [platforms 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
 | `sys` | moby/sys | mount 库（只替换 `moby/sys/mount`） | [sys 补丁](forks.md#3rdpartybuildkitplatforms-与-sys) |
-| `arcane` | getarcaneapp/arcane | 内置容器管理界面（原生 Bzlmod 构建） | [arcane 补丁](forks.md#3rdpartyarcane) |
 | `mobileglues` | MobileGL-Dev/MobileGlues | 客体桌面 GL 默认后端与 `glslangValidator` | [mobileglues 补丁](forks.md#3rdpartymobileglues) · [渲染栈](../subsystems/graphics/rendering.md) |
 | `gfxstream` | google/gfxstream | 客体 GLES 客户端与 16 KB 宿主 GLES/Vulkan 渲染库 | [gfxstream 补丁](forks.md#3rdpartygfxstream) · [渲染栈](../subsystems/graphics/rendering.md) |
 | `mesa` | mesa/mesa | Linux ARM64 硬件 Vulkan ICD、无 LLVM Zink GL 4.6 与 `mesa_glcpp_standalone` | [mesa 补丁](forks.md#3rdpartymesa) · [渲染栈](../subsystems/graphics/rendering.md) |

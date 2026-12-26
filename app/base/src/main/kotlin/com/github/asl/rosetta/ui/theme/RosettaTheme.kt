@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Shared Material 3 theme, typography, concentric radius scale, and Rose-Plum color tokens
- * matching Arcane WebUI 1:1 on the dashboard and remote display.
+ * matching the dashboard WebUI 1:1 on the dashboard and remote display.
  */
 object RosettaTheme {
     @Immutable
@@ -85,7 +85,7 @@ object RosettaTheme {
         val warning: Color,
     )
 
-    /** Concentric corner radii matching Arcane's `--radius-{xs..4xl}` in CSS px (1px = 1dp). */
+    /** Concentric corner radii matching WebUI's `--radius-{xs..4xl}` in CSS px (1px = 1dp). */
     object Shapes {
         val xs = RoundedCornerShape(6.dp)
         val sm = RoundedCornerShape(8.dp)

@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "timeouts",
+    srcs = ["timeouts.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/timeouts",
+    visibility = ["//visibility:public"],
+    deps = ["@app_getarcane_kit//:kit.getarcane.app"],
+)
+
+go_test(
+    name = "timeouts_test",
+    srcs = ["timeouts_test.go"],
+    embed = [":timeouts"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

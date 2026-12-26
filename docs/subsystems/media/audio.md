@@ -100,7 +100,7 @@ flowchart TB
 
 `guest/audio/assets/` 经 `//guest/audio:audio_erofs` 打包为 16 KiB EROFS 镜像 `assets/features/audio.erofs`，容器声明 `dev.asl.audio=true` 时由 Sentry 懒挂至 `/mnt/asl/opt/audio/`（资产挂载机制见[运行期资产](../kernel/assets-and-rootfs.md)）：
 
-- **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 Arcane 本地容器面板开启音频开关），引擎自动将 `<dataDir>/run/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
+- **Docker Engine 容器**：声明 `--label dev.asl.audio=true`（或在 WebUI 本地容器面板开启音频开关），引擎自动将 `<dataDir>/run/audio/pulse/` 只读 bind 挂载到 `/mnt/asl/run/pulse`、挂载可写 `tmpfs` `/mnt/asl/run/xdg`，并为初始进程与 `docker exec` 注入 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native` 与 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`。
 - **手动 OCI / runsc 容器**：声明 `dev.asl.audio=true` 注解以触发 `SentryService` 拉起 `AudioService`，增加 `/mnt/asl/run/pulse` 只读 bind（源目录取自 `AudioService.socketDirectory(context)`）并设置 `PULSE_SERVER=unix:/mnt/asl/run/pulse/native`。
 
 | 客体音频框架 | 配置方式 | 验证命令 |

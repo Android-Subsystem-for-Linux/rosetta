@@ -1,0 +1,22 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "update",
+    srcs = ["update.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/update",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//sys/crypto",
+    ],
+)
+
+go_test(
+    name = "update_test",
+    srcs = ["update_test.go"],
+    embed = [":update"],
+    deps = [
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_go_openapi_testify_v2//assert",
+    ],
+)

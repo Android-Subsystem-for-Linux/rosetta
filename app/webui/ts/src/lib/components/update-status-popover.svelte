@@ -1,0 +1,63 @@
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+
+	import * as WebuiTooltip from '#lib/components/webui-tooltip/index.js';
+	import { IsMobile } from '#lib/hooks/is-mobile.svelte.js';
+	import { cn } from '#lib/utils.js';
+
+	type TooltipSide = 'top' | 'right' | 'bottom' | 'left';
+
+	interface Props {
+		label: string;
+		open?: boolean;
+		interactive?: boolean;
+		directTrigger?: boolean;
+		side?: TooltipSide;
+		contentWidth?: 'sm' | 'md' | 'lg' | 'xl';
+		trigger: Snippet<[{ props: Record<string, unknown> }]>;
+		content: Snippet;
+	}
+
+	let {
+		label,
+		open = $bindable(false),
+		interactive = false,
+		directTrigger = false,
+		side = 'right',
+		contentWidth = 'lg',
+		trigger,
+		content
+	}: Props = $props();
+
+	// Side placement can't fit beside the trigger on narrow screens; below/above lets it shift into view,
+	// and the max height keeps tall panels scrollable instead of clipped.
+	const isNarrow = new IsMobile({ honorLayoutMode: false });
+</script>
+
+<WebuiTooltip.Root bind:open {interactive}>
+	{#if directTrigger}
+		<WebuiTooltip.Trigger>
+			{#snippet child({ props })}
+				{@render trigger({ props: { ...props, 'aria-label': label } })}
+			{/snippet}
+		</WebuiTooltip.Trigger>
+	{:else}
+		<WebuiTooltip.Trigger aria-label={label} class="touch-hit relative">
+			{@render trigger({ props: {} })}
+		</WebuiTooltip.Trigger>
+	{/if}
+	<WebuiTooltip.Content
+		side={isNarrow.current ? 'bottom' : side}
+		variant="panel"
+		class={cn(
+			'max-h-(--bits-floating-available-height) overflow-y-auto',
+			contentWidth === 'sm' && 'max-w-55',
+			contentWidth === 'md' && 'max-w-60',
+			contentWidth === 'lg' && 'max-w-70',
+			contentWidth === 'xl' && 'max-w-80'
+		)}
+		data-open={open ? 'true' : 'false'}
+	>
+		{@render content()}
+	</WebuiTooltip.Content>
+</WebuiTooltip.Root>

@@ -1,0 +1,50 @@
+<script lang="ts" module>
+	import type { VariantProps } from 'tailwind-variants';
+
+	import { tv, cn, type WithElementRef } from '#lib/utils.js';
+
+	export const codeBlockVariants = tv({
+		base: 'rounded-lg text-sm data-[size=sm]:text-xs focus-within:ring-3 focus-within:ring-ring/50 group/code-block relative flex w-full min-w-0 flex-col overflow-hidden',
+		variants: {
+			variant: {
+				default:
+					'border border-input text-foreground dark:bg-input/30 focus-within:border-ring',
+				destructive: 'border border-destructive/30 text-destructive dark:border-destructive/40',
+				ghost: 'rounded-none text-foreground'
+			}
+		},
+		defaultVariants: {
+			variant: 'default'
+		}
+	});
+
+	export type CodeBlockVariant = VariantProps<typeof codeBlockVariants>['variant'];
+	export type CodeBlockSize = 'default' | 'sm';
+</script>
+
+<script lang="ts">
+	import type { HTMLAttributes } from 'svelte/elements';
+
+	let {
+		ref = $bindable(null),
+		class: className,
+		variant = 'default',
+		size = 'default',
+		children,
+		...restProps
+	}: WithElementRef<HTMLAttributes<HTMLDivElement>> & {
+		variant?: CodeBlockVariant;
+		size?: CodeBlockSize;
+	} = $props();
+</script>
+
+<div
+	bind:this={ref}
+	data-slot="code-block"
+	data-variant={variant}
+	data-size={size}
+	class={cn(codeBlockVariants({ variant }), className)}
+	{...restProps}
+>
+	{@render children?.()}
+</div>

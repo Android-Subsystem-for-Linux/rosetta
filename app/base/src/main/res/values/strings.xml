@@ -20,11 +20,7 @@
     <string name="permission_camera_message">Let containers with camera enabled read video from the device cameras.</string>
     <string name="containers">Containers</string>
     <string name="status_starting_engine">Connecting to the local engine</string>
-    <string name="status_loading_image">Importing the built-in dashboard</string>
-    <string name="status_image_hint">The image stays on this device for future launches.</string>
-    <string name="status_image_progress">%1$s, %2$s</string>
     <string name="status_starting_dashboard">Starting the dashboard</string>
-    <string name="status_signing_in">Signing in to the dashboard</string>
     <string name="status_opening_page">Opening the containers page</string>
     <string name="status_restoring_page">Restoring the page</string>
     <string name="status_startup_failed">Couldn’t open the containers page</string>

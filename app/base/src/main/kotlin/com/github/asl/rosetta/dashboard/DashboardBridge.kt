@@ -1,7 +1,6 @@
 package com.github.asl.rosetta.dashboard
 
 import android.graphics.RectF
-import android.util.Log
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -23,7 +22,7 @@ import com.github.asl.dashboard.proto.ViewportUpdate
 import com.github.asl.foundation.split.FeatureNotInstalledException
 import com.github.asl.grpcjsb.GrpcJsbServer
 import com.github.asl.grpcjsb.SplitHandlerRegistry
-import com.github.asl.rosetta.arcane.ArcaneBootstrap
+import com.github.asl.rosetta.webui.WebUiControl
 import com.github.asl.sys.engine.EngineControl
 import com.google.protobuf.Empty
 import io.grpc.Status
@@ -40,17 +39,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Serves one dashboard session over `framework/grpcjsb`: exposes `DashboardService` (Arcane UI)
- * and `DashboardHostService` (injected shell bridge), plus dynamically discovered Split APK
+ * Serves one dashboard session over `framework/grpcjsb`: exposes `DashboardService` (WebUI)
+ * and `DashboardHostService` (embedded shell bridge), plus dynamically discovered Split APK
  * gRPC services via [SplitHandlerRegistry].
  */
 class DashboardBridge(
-    session: ArcaneBootstrap.Session,
+    session: DashboardHost.Session,
     private val viewportSize: () -> IntSize,
     private val postVisualState: (() -> Unit) -> Unit,
     private val viewport: () -> ViewportUpdate,
@@ -91,7 +89,7 @@ class DashboardBridge(
     }
 
     private val engine: EngineControl = session.engine
-    private val docker = session.docker
+    private val webUi: WebUiControl = session.webUi
     private val frame = CompletableDeferred<Frame>()
     private val commandWatchers = CopyOnWriteArraySet<Channel<HostCommand>>()
     private var firstPagePhase: FirstPagePhase = FirstPagePhase.AwaitingReport
@@ -331,49 +329,38 @@ class DashboardBridge(
     }
 
     @Serializable
-    private data class DockerInfo(
-        @SerialName("OperatingSystem") val operatingSystem: String = "Android",
-        @SerialName("Architecture") val architecture: String = "aarch64",
-        @SerialName("ContainersRunning") val containersRunning: Int = 0,
-        @SerialName("ContainersPaused") val containersPaused: Int = 0,
-        @SerialName("ContainersStopped") val containersStopped: Int = 0,
-        @SerialName("Images") val images: Int = 0,
-    )
-
-    @Serializable
-    private data class DockerVersion(
-        @SerialName("Version") val version: String = "",
-        @SerialName("ApiVersion") val apiVersion: String = "",
+    private data class EngineStatusPayload(
+        val running: Boolean = false,
+        val socketPath: String = "",
+        val dockerVersion: String = "",
+        val apiVersion: String = "",
+        val os: String = "Android",
+        val arch: String = "aarch64",
+        val containersRunning: Int = 0,
+        val containersPaused: Int = 0,
+        val containersStopped: Int = 0,
+        val images: Int = 0,
     )
 
     private suspend fun buildStatus(): EngineStatus {
-        val socketPath = engine.socketPath()
-        val info = decodeOrNull<DockerInfo>("/info")
-        val version = decodeOrNull<DockerVersion>("/version")
+        val raw = webUi.getEngineStatus()
+        val payload = JSON.decodeFromString<EngineStatusPayload>(raw)
+        val socketPath = payload.socketPath.ifBlank { engine.socketPath() }
         return EngineStatus.newBuilder()
-            .setRunning(info != null)
+            .setRunning(payload.running)
             .setSocketPath(socketPath)
-            .setDockerVersion(version?.version.orEmpty())
-            .setApiVersion(version?.apiVersion.orEmpty())
-            .setOs(info?.operatingSystem ?: "Android")
-            .setArch(info?.architecture ?: "aarch64")
-            .setContainersRunning(info?.containersRunning ?: 0)
-            .setContainersPaused(info?.containersPaused ?: 0)
-            .setContainersStopped(info?.containersStopped ?: 0)
-            .setImages(info?.images ?: 0)
+            .setDockerVersion(payload.dockerVersion)
+            .setApiVersion(payload.apiVersion)
+            .setOs(payload.os)
+            .setArch(payload.arch)
+            .setContainersRunning(payload.containersRunning)
+            .setContainersPaused(payload.containersPaused)
+            .setContainersStopped(payload.containersStopped)
+            .setImages(payload.images)
             .build()
     }
 
-    /** An unreachable daemon is a status, not an error: the page shows the engine as stopped. */
-    private inline fun <reified T> decodeOrNull(path: String): T? = try {
-        docker.get(path).takeIf { it.code == 200 }?.let { JSON.decodeFromString<T>(it.body) }
-    } catch (error: IOException) {
-        if (Log.isLoggable(TAG, Log.INFO)) Log.i(TAG, "Docker $path unavailable", error)
-        null
-    }
-
     private companion object {
-        const val TAG = "DashboardBridge"
         val JSON = Json { ignoreUnknownKeys = true }
         val FIRST_FRAME_TIMEOUT = 45.seconds
     }

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="960" viewBox="0 0 1120 960" role="img" aria-labelledby="title desc">
   <title id="title">Rosetta (ASL) 系统架构</title>
-  <desc id="desc">Android App 与宿主机 CLI 经 SupervisorService 编排普通应用 UID 下的三大核心角色：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs v2）以及池化的 Rust shim DBT 执行端（ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
+  <desc id="desc">Android App（:main 与独立非 Employee 的 :webui 服务 libasl.webui.so）与宿主机 CLI 经 SupervisorService 编排普通应用 UID 下的三大核心角色：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs v2）以及池化的 Rust shim DBT 执行端（ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2=".95" y2="1">
       <stop offset="0%" stop-color="#fdf5fa"/>
@@ -84,8 +84,9 @@
     <rect x="0" y="0" width="28" height="46" rx="6"/>
     <path d="M10 38h8"/>
   </g>
-  <text x="102" y="74" class="label-sm">Android App</text>
-  <text x="102" y="102" class="sub-sm">Compose · 内置 Arcane 界面</text>
+  <text x="102" y="67" class="label-sm">Android App</text>
+  <text x="102" y="91" class="sub-sm">Compose · WebView (:main)</text>
+  <text x="102" y="113" style="font-size:12.8px;fill:var(--sub);">独立 :webui · libasl.webui.so</text>
 
   <rect x="386" y="34" width="338" height="96" rx="18" class="topcard"/>
   <g transform="translate(410 61)" class="icon">

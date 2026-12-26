@@ -29,6 +29,7 @@ object ApkZipSupport {
         storedAssets: Map<String, Path>,
         compressedAssets: Map<String, Path>,
         storedAssetDirs: List<Pair<String, Path>>,
+        compressedAssetDirs: List<Pair<String, Path>>,
         entries: TreeMap<String, EntryData>,
     ) {
         for ((rel, path) in storedAssets) {
@@ -39,7 +40,16 @@ object ApkZipSupport {
             val zipPath = if (rel.startsWith("assets/")) rel else "assets/$rel"
             entries[zipPath] = EntryData(Files.readAllBytes(path), stored = false)
         }
-        for ((rawPrefix, dir) in storedAssetDirs) {
+        ingestAssetDirs(storedAssetDirs, stored = true, entries)
+        ingestAssetDirs(compressedAssetDirs, stored = false, entries)
+    }
+
+    private fun ingestAssetDirs(
+        assetDirs: List<Pair<String, Path>>,
+        stored: Boolean,
+        entries: TreeMap<String, EntryData>,
+    ) {
+        for ((rawPrefix, dir) in assetDirs) {
             val prefix = rawPrefix.trim('/')
             val files = Files.walk(dir).use { stream ->
                 stream.filter(Files::isRegularFile)
@@ -50,7 +60,7 @@ object ApkZipSupport {
                 val rel = dir.relativize(file).toString().replace('\\', '/')
                 val full = if (prefix.isEmpty()) rel else "$prefix/$rel"
                 val zipPath = if (full.startsWith("assets/")) full else "assets/$full"
-                entries[zipPath] = EntryData(Files.readAllBytes(file), stored = true)
+                entries[zipPath] = EntryData(Files.readAllBytes(file), stored = stored)
             }
         }
     }

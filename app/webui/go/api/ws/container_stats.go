@@ -1,0 +1,130 @@
+package ws
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/labstack/echo/v5"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/ws"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+const (
+	streamEndDrainGrace = 2 * time.Second
+)
+
+func (h *WebSocketHandler) ContainerStats(c *echo.Context) error {
+	containerID, ok, err := requireWSParam(c, "containerId", "Container ID")
+	if !ok {
+		return err
+	}
+	if accessErr := h.containerService.CheckContainerAccess(c.Request().Context(), c.Param("id"), authz.PermContainersRead, containerID); accessErr != nil {
+		return c.JSON(http.StatusForbidden, map[string]any{"success": false, "error": "permission denied: " + authz.PermContainersRead})
+	}
+
+	conn, onRemove, ok := h.acceptWS(c, types.WSKindContainerStats, containerID)
+	if !ok {
+		return nil
+	}
+
+	for attempt := range 2 {
+		actual, loaded := h.containerStatsHubs.LoadOrStore(containerID, ws.NewHub(64))
+		hub, _ := actual.(*ws.Hub)
+		if !loaded {
+			h.runContainerStatsHub(containerID, hub)
+		}
+		if ws.ServeClientWithOnRemove(h.ctx, hub, conn, onRemove) {
+			return nil
+		}
+		h.containerStatsHubs.CompareAndDelete(containerID, hub)
+		slog.DebugContext(c.Request().Context(), "container stats hub stopped before client registration; retrying",
+			"containerId", containerID, "attempt", attempt+1)
+	}
+
+	slog.WarnContext(c.Request().Context(), "failed to register container stats client", "containerId", containerID)
+	_ = conn.CloseNow()
+	onRemove()
+	return nil
+}
+
+func (h *WebSocketHandler) runContainerStatsHub(containerID string, hub *ws.Hub) {
+	ctx, cancel := context.WithCancel(h.ctx)
+	var cleanupTimer *time.Timer
+	var cleanupTimerMu sync.Mutex
+
+	hub.SetOnEmpty(func() {
+		cleanupTimerMu.Lock()
+		if cleanupTimer != nil {
+			cleanupTimer.Stop()
+		}
+		var timer *time.Timer
+		timer = time.AfterFunc(5*time.Second, func() {
+			cleanupTimerMu.Lock()
+			defer cleanupTimerMu.Unlock()
+			if cleanupTimer != timer || hub.Len() > 0 {
+				return
+			}
+			h.containerStatsHubs.CompareAndDelete(containerID, hub)
+			slog.DebugContext(ctx, "container stats hub idle, cleaning up upstream stream", "containerId", containerID)
+			cleanupTimer = nil
+			cancel()
+		})
+		cleanupTimer = timer
+		cleanupTimerMu.Unlock()
+	})
+	hub.SetOnActive(func() {
+		cleanupTimerMu.Lock()
+		if cleanupTimer != nil {
+			cleanupTimer.Stop()
+			cleanupTimer = nil
+		}
+		cleanupTimerMu.Unlock()
+	})
+
+	go hub.Run(ctx)
+
+	statsChan := make(chan any, 64)
+	go func(ctx context.Context) {
+		defer close(statsChan)
+
+		err := h.containerService.StreamStats(ctx, containerID, statsChan)
+		h.containerStatsHubs.CompareAndDelete(containerID, hub)
+		if err == nil || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			cancel()
+			return
+		}
+
+		slog.WarnContext(ctx, "container stats stream failed", "containerId", containerID, "error", err)
+		if b, marshalErr := json.Marshal(map[string]any{
+			"error":     "Failed to stream container stats: " + err.Error(),
+			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		}); marshalErr == nil {
+			hub.Broadcast(b)
+		}
+
+		time.AfterFunc(streamEndDrainGrace, cancel)
+	}(ctx)
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case stats, ok := <-statsChan:
+				if !ok {
+					return
+				}
+				if b, err := json.Marshal(stats); err == nil {
+					hub.Broadcast(b)
+				}
+			}
+		}
+	}()
+}

@@ -1,0 +1,637 @@
+package projects
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/compose-spec/compose-go/v2/loader"
+	composeTypes "github.com/compose-spec/compose-go/v2/types"
+
+	kit "kit.getarcane.app"
+	"kit.getarcane.app/acfs"
+	updaterlabels "kit.getarcane.app/updater/labels"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/containerlabel"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/iconcatalog"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/imageref"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	IconSet = iconcatalog.IconSet
+
+	ComposeMetadata struct {
+		ServiceIconSets          map[string]IconSet
+		ProjectIcon              IconSet
+		ProjectURLS              []types.ProjectURL
+		ProjectTags              []types.ProjectTagOption
+		ComposeFiles             []string
+		EnvFiles                 []string
+		ProjectTagsAuthoritative bool
+	}
+)
+
+const (
+	IconLabel           = "dev.asl.webui.icon"
+	IconLightLabel      = "dev.asl.webui.icon-light"
+	IconDarkLabel       = "dev.asl.webui.icon-dark"
+	extensionBlockKey            = "x-asl"
+	iconKey             = "icon"
+	iconsKey            = "icons"
+	iconLightKey        = "icon-light"
+	iconDarkKey         = "icon-dark"
+	urlsKey             = "urls"
+	tagsKey             = "tags"
+	ProjectTagMaxLength       = 64
+	ProjectTagsPerSourceLimit = 50
+)
+
+var projectTagColors = map[types.ProjectTagColor]struct{}{
+	types.ProjectTagColorGray:   {},
+	types.ProjectTagColorPurple: {},
+	types.ProjectTagColorBlue:   {},
+	types.ProjectTagColorGreen:  {},
+	types.ProjectTagColorYellow: {},
+	types.ProjectTagColorOrange: {},
+	types.ProjectTagColorRed:    {},
+	types.ProjectTagColorPink:   {},
+}
+
+// When projectsDirectory is set, project env loading is used so .env.global is available.
+func ParseComposeMetadata(ctx context.Context, composeFilePath, projectsDirectory string, autoInjectEnv bool) (ComposeMetadata, error) {
+	if composeFilePath == "" {
+		return emptyComposeMetadata(), nil
+	}
+
+	workdir := filepath.Dir(composeFilePath)
+	var envMap map[string]string
+	if strings.TrimSpace(projectsDirectory) == "" {
+		envMap = loadComposeEnvironment(ctx, workdir)
+	} else {
+		envLoader := NewEnvLoader(projectsDirectory, workdir, autoInjectEnv)
+		loaded, _, err := envLoader.LoadEnvironment(ctx)
+		if err != nil {
+			return emptyComposeMetadata(), fmt.Errorf("load project environment: %w", err)
+		}
+		envMap = loaded
+	}
+
+	visited := map[string]struct{}{}
+	meta, err := parseComposeMetadataFromFile(ctx, composeFilePath, envMap, visited)
+	if err != nil {
+		return meta, err
+	}
+	meta.ComposeFiles = kit.Unique(kit.TrimNonEmpty(append(meta.ComposeFiles, slices.Collect(maps.Keys(visited))...)))
+	slices.Sort(meta.ComposeFiles)
+	meta.EnvFiles = kit.Unique(kit.TrimNonEmpty(append(meta.EnvFiles, resolveComposeEnvFiles(workdir, envMap)...)))
+	return meta, nil
+}
+
+func resolveComposeEnvFiles(workdir string, env EnvMap) []string {
+	entries := ComposeEnvFileEntriesFromEnv(env)
+	resolved := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if path, err := paths.ResolvePathWithinDir(workdir, entry); err == nil {
+			resolved = append(resolved, path)
+		}
+	}
+	return resolved
+}
+
+func parseComposeMetadataFromFile(ctx context.Context, composeFilePath string, envMap map[string]string, visited map[string]struct{}) (ComposeMetadata, error) {
+	meta := emptyComposeMetadata()
+	if composeFilePath == "" {
+		return meta, nil
+	}
+
+	absPath, err := filepath.Abs(composeFilePath)
+	if err != nil {
+		absPath = composeFilePath
+	}
+
+	if _, seen := visited[absPath]; seen {
+		return meta, nil
+	}
+	visited[absPath] = struct{}{}
+
+	workdir := filepath.Dir(absPath)
+	mergedEnv, siblingEnv := mergeEnvFromDotEnv(ctx, envMap, workdir)
+
+	project, err := loadComposeProjectForMetadataFromFile(ctx, absPath, mergedEnv)
+	if err != nil {
+		return meta, fmt.Errorf("load compose metadata: %w", err)
+	}
+
+	meta = extractComposeMetadata(ctx, project)
+	if project != nil {
+		meta.ComposeFiles = slices.Clone(project.ComposeFiles)
+	}
+	// The nested load's EnvLoader reads the sibling .env and the COMPOSE_ENV_FILES
+	// it declares, even where the inherited environment overrides those values.
+	meta.EnvFiles = append([]string{filepath.Join(workdir, EffectiveEnvFileName)}, resolveComposeEnvFiles(workdir, siblingEnv)...)
+
+	// Resolve include paths with the environment the loader interpolated, including COMPOSE_ENV_FILES.
+	includes, err := ParseIncludes(ctx, absPath, project.Environment, false)
+	if err != nil {
+		return meta, err
+	}
+
+	for _, include := range includes {
+		includedMeta, parseComposeMetadataFromFileErr := parseComposeMetadataFromFile(ctx, include.Path, mergedEnv, visited)
+		if parseComposeMetadataFromFileErr != nil {
+			return meta, fmt.Errorf("load included Compose metadata %s: %w", include.Path, parseComposeMetadataFromFileErr)
+		}
+		mergeComposeMetadata(ctx, &meta, includedMeta)
+	}
+
+	return meta, nil
+}
+
+func extractComposeMetadata(ctx context.Context, project *composeTypes.Project) ComposeMetadata {
+	meta := emptyComposeMetadata()
+	if project == nil {
+		return meta
+	}
+
+	if extBlock, ok := project.Extensions[extensionBlockKey]; ok {
+		meta.ProjectIcon, meta.ProjectURLS, meta.ProjectTags, meta.ProjectTagsAuthoritative = parseExtensionBlock(ctx, extBlock)
+	}
+
+	for name, svc := range project.Services {
+		iconSet := FindIconSet(svc.Labels)
+		if iconSet.IsEmpty() && svc.Deploy != nil {
+			iconSet = FindIconSet(svc.Deploy.Labels)
+		}
+		if iconSet.IsEmpty() {
+			if extBlock, ok := svc.Extensions[extensionBlockKey]; ok {
+				iconSet, _, _, _ = parseExtensionBlock(ctx, extBlock)
+			}
+		}
+		if !iconSet.IsEmpty() {
+			meta.ServiceIconSets[name] = iconSet
+		}
+	}
+
+	return meta
+}
+
+func parseExtensionBlock(ctx context.Context, block any) (IconSet, []types.ProjectURL, []types.ProjectTagOption, bool) {
+	extBlock, ok := kit.AsStringMap(block)
+	if !ok {
+		return IconSet{}, nil, nil, false
+	}
+	icon := IconSet{
+		Icon: cmp.Or(
+			cmp.Or(kit.Collect(extBlock[iconKey], kit.ToString)...),
+			cmp.Or(kit.Collect(extBlock[iconsKey], kit.ToString)...),
+		),
+		Light: cmp.Or(kit.Collect(extBlock[iconLightKey], kit.ToString)...),
+		Dark:  cmp.Or(kit.Collect(extBlock[iconDarkKey], kit.ToString)...),
+	}
+	urls := uniqueProjectURLs(kit.Collect(extBlock[urlsKey], toProjectURL))
+	tags, tagsAuthoritative := parseComposeTags(ctx, extBlock[tagsKey])
+	return icon, urls, tags, tagsAuthoritative
+}
+
+func toProjectURL(value any) types.ProjectURL {
+	definition, ok := kit.AsStringMap(value)
+	if !ok {
+		return types.ProjectURL{URL: kit.ToString(value)}
+	}
+	return types.ProjectURL{
+		URL:   kit.ToString(definition["url"]),
+		Label: kit.ToString(definition["label"]),
+	}
+}
+
+func uniqueProjectURLs(urls []types.ProjectURL) []types.ProjectURL {
+	seen := make(map[string]struct{}, len(urls))
+	unique := make([]types.ProjectURL, 0, len(urls))
+	for _, link := range urls {
+		if _, exists := seen[link.URL]; exists || link.URL == "" {
+			continue
+		}
+		seen[link.URL] = struct{}{}
+		unique = append(unique, link)
+	}
+	return unique
+}
+
+func parseComposeTags(ctx context.Context, value any) ([]types.ProjectTagOption, bool) {
+	values, ok := value.([]any)
+	if !ok {
+		if value != nil {
+			slog.WarnContext(ctx, "skipping invalid x-asl tags; expected a list of name/color objects")
+			return nil, false
+		}
+		return nil, true
+	}
+
+	tags := make([]types.ProjectTagOption, 0, min(len(values), ProjectTagsPerSourceLimit))
+	seen := make(map[string]struct{}, len(values))
+	authoritative := true
+	for index, value := range values {
+		definition, localOk := kit.AsStringMap(value)
+		if !localOk {
+			slog.WarnContext(ctx, "skipping invalid x-asl tag; expected a name/color object", "index", index)
+			authoritative = false
+			continue
+		}
+		nameValue := kit.ToString(definition["name"])
+		colorValue := kit.ToString(definition["color"])
+		if nameValue == "" || colorValue == "" {
+			slog.WarnContext(ctx, "skipping invalid x-asl tag; name and color are required", "index", index)
+			authoritative = false
+			continue
+		}
+		name, err := NormalizeProjectTag(nameValue)
+		if err != nil {
+			slog.WarnContext(ctx, "skipping invalid x-asl tag", "index", index, "error", err)
+			authoritative = false
+			continue
+		}
+		color, err := NormalizeProjectTagColor(types.ProjectTagColor(colorValue))
+		if err != nil {
+			slog.WarnContext(ctx, "skipping invalid x-asl tag color", "index", index, "tag", name, "error", err)
+			authoritative = false
+			continue
+		}
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		if len(tags) >= ProjectTagsPerSourceLimit {
+			slog.WarnContext(ctx, "skipping x-asl tags over per-project limit", "limit", ProjectTagsPerSourceLimit)
+			authoritative = false
+			break
+		}
+		seen[name] = struct{}{}
+		tags = append(tags, types.ProjectTagOption{Name: name, Color: color})
+	}
+	return tags, authoritative
+}
+
+func mergeComposeTags(ctx context.Context, target, source []types.ProjectTagOption) []types.ProjectTagOption {
+	merged := make([]types.ProjectTagOption, 0, min(len(target)+len(source), ProjectTagsPerSourceLimit))
+	seen := make(map[string]struct{}, len(target)+len(source))
+	for _, tag := range append(target, source...) {
+		if _, exists := seen[tag.Name]; exists {
+			continue
+		}
+		if len(merged) >= ProjectTagsPerSourceLimit {
+			slog.WarnContext(ctx, "skipping included x-asl tags over per-project limit", "limit", ProjectTagsPerSourceLimit)
+			break
+		}
+		seen[tag.Name] = struct{}{}
+		merged = append(merged, tag)
+	}
+	return merged
+}
+
+func mergeComposeMetadata(ctx context.Context, target *ComposeMetadata, source ComposeMetadata) {
+	if target == nil {
+		return
+	}
+
+	target.ProjectIcon = mergeIconSetFields(target.ProjectIcon, source.ProjectIcon)
+
+	target.ProjectURLS = uniqueProjectURLs(append(target.ProjectURLS, source.ProjectURLS...))
+	target.ProjectTags = mergeComposeTags(ctx, target.ProjectTags, source.ProjectTags)
+	target.ProjectTagsAuthoritative = target.ProjectTagsAuthoritative && source.ProjectTagsAuthoritative
+	target.ComposeFiles = append(target.ComposeFiles, source.ComposeFiles...)
+	target.EnvFiles = append(target.EnvFiles, source.EnvFiles...)
+
+	if target.ServiceIconSets == nil {
+		target.ServiceIconSets = map[string]IconSet{}
+	}
+	for name, iconSet := range source.ServiceIconSets {
+		target.ServiceIconSets[name] = mergeIconSetFields(target.ServiceIconSets[name], iconSet)
+	}
+}
+
+func mergeIconSetFields(target, source IconSet) IconSet {
+	if strings.TrimSpace(target.Icon) == "" {
+		target.Icon = source.Icon
+	}
+	if strings.TrimSpace(target.Light) == "" {
+		target.Light = source.Light
+	}
+	if strings.TrimSpace(target.Dark) == "" {
+		target.Dark = source.Dark
+	}
+	return target
+}
+
+func emptyComposeMetadata() ComposeMetadata {
+	return ComposeMetadata{
+		ProjectTagsAuthoritative: true,
+		ServiceIconSets:          map[string]IconSet{},
+	}
+}
+
+func loadComposeProjectForMetadataFromFile(ctx context.Context, composeFilePath string, envMap map[string]string) (*composeTypes.Project, error) {
+	return LoadComposeProject(ctx, LoadOptions{
+		ComposeFile: composeFilePath,
+		EnvOverride: envMap,
+		ConfigureLoader: func(opts *loader.Options) {
+			opts.SkipValidation = true
+			opts.SkipConsistencyCheck = true
+			opts.SkipResolveEnvironment = false
+		},
+	})
+}
+
+func loadComposeEnvironment(ctx context.Context, workdir string) map[string]string {
+	envMap := allowedProcessEnv()
+	if workdir == "" {
+		return envMap
+	}
+
+	if absWorkdir, err := filepath.Abs(workdir); err == nil {
+		envMap["PWD"] = absWorkdir
+	} else {
+		envMap["PWD"] = workdir
+	}
+
+	envPath := filepath.Join(workdir, ".env")
+	info, err := acfs.Host{}.Stat(ctx, envPath, acfs.StatOptions{FollowFinal: true})
+	if err != nil || info.IsDirectory {
+		return envMap
+	}
+
+	fileEnv, err := ParseProjectEnvFile(ctx, envPath, envMap)
+	if err != nil {
+		return envMap
+	}
+
+	for k, v := range fileEnv {
+		if _, exists := envMap[k]; !exists {
+			envMap[k] = v
+		}
+	}
+
+	return envMap
+}
+
+func mergeEnvFromDotEnv(ctx context.Context, envMap map[string]string, workdir string) (map[string]string, EnvMap) {
+	merged := make(map[string]string, len(envMap)+1)
+	maps.Copy(merged, envMap)
+	if workdir == "" {
+		return merged, nil
+	}
+
+	if absWorkdir, err := filepath.Abs(workdir); err == nil {
+		merged["PWD"] = absWorkdir
+	} else if _, ok := merged["PWD"]; !ok {
+		merged["PWD"] = workdir
+	}
+
+	envPath := filepath.Join(workdir, ".env")
+	info, err := acfs.Host{}.Stat(ctx, envPath, acfs.StatOptions{FollowFinal: true})
+	if err != nil || info.IsDirectory {
+		return merged, nil
+	}
+
+	fileEnv, err := ParseProjectEnvFile(ctx, envPath, merged)
+	if err != nil {
+		return merged, nil
+	}
+
+	for k, v := range fileEnv {
+		if _, exists := merged[k]; !exists {
+			merged[k] = v
+		}
+	}
+
+	return merged, fileEnv
+}
+
+func FindIconSet(labels any) IconSet {
+	iconSet := IconSet{}
+	if labelMap, ok := kit.AsStringMap(labels); ok {
+		for key, value := range labelMap {
+			assignIconValue(&iconSet, key, kit.ToString(value))
+		}
+		return iconSet
+	}
+
+	for _, s := range kit.Collect(labels, kit.ToString) {
+		if key, value, ok := strings.Cut(s, "="); ok {
+			assignIconValue(&iconSet, strings.TrimSpace(key), strings.TrimSpace(value))
+		}
+	}
+
+	return iconSet
+}
+
+func assignIconValue(iconSet *IconSet, key, value string) {
+	if iconSet == nil {
+		return
+	}
+
+	switch normalizeIconLabel(key) {
+	case "icon":
+		iconSet.Icon = value
+	case "icon-light":
+		iconSet.Light = value
+	case "icon-dark":
+		iconSet.Dark = value
+	}
+}
+
+func normalizeIconLabel(key string) string {
+	normalized := strings.ToLower(strings.TrimSpace(key))
+	switch normalized {
+	case IconLabel, "asl.icon":
+		return "icon"
+	case IconLightLabel, "asl.icon-light":
+		return "icon-light"
+	case IconDarkLabel, "asl.icon-dark":
+		return "icon-dark"
+	default:
+		return ""
+	}
+}
+
+func NormalizeProjectTag(name string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if normalized == "" {
+		return "", errors.New("tag name cannot be empty")
+	}
+	if len([]rune(normalized)) > ProjectTagMaxLength {
+		return "", fmt.Errorf("tag name cannot exceed %d characters", ProjectTagMaxLength)
+	}
+	if strings.ContainsRune(normalized, ',') {
+		return "", errors.New("tag name cannot contain commas")
+	}
+	for _, char := range normalized {
+		if unicode.IsControl(char) {
+			return "", errors.New("tag name cannot contain control characters")
+		}
+	}
+	return normalized, nil
+}
+
+func NormalizeProjectTags(names []string) ([]string, error) {
+	result := make([]string, 0, min(len(names), ProjectTagsPerSourceLimit))
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		normalized, err := NormalizeProjectTag(name)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := seen[normalized]; exists {
+			continue
+		}
+		if len(result) >= ProjectTagsPerSourceLimit {
+			return nil, fmt.Errorf("a project cannot have more than %d tags per source", ProjectTagsPerSourceLimit)
+		}
+		seen[normalized] = struct{}{}
+		result = append(result, normalized)
+	}
+	return result, nil
+}
+
+func NormalizeProjectTagColor(color types.ProjectTagColor) (types.ProjectTagColor, error) {
+	normalized := types.ProjectTagColor(strings.ToLower(strings.TrimSpace(string(color))))
+	if normalized == "" {
+		return types.ProjectTagColorGray, nil
+	}
+	if _, valid := projectTagColors[normalized]; !valid {
+		return "", fmt.Errorf("unsupported tag color %q", color)
+	}
+	return normalized, nil
+}
+
+func applyServiceLabelMetadata(project *composeTypes.Project) error {
+	blockLabels := func(block any) (map[string]string, error) {
+		labels, err := updaterMetadataLabels(block)
+		if err != nil {
+			return nil, fmt.Errorf("x-asl.updater: %w", err)
+		}
+		ext, _ := kit.AsStringMap(block)
+		for _, metadata := range []struct {
+			key   string
+			label string
+		}{
+			{key: "hidden", label: containerlabel.HiddenResourceLabel},
+			{key: "update-check", label: imageref.UpdateCheckLabel},
+		} {
+			value, present := ext[metadata.key]
+			if !present {
+				continue
+			}
+			enabled, boolErr := metadataBool(value)
+			if boolErr != nil {
+				return nil, fmt.Errorf("x-asl.%s: %w", metadata.key, boolErr)
+			}
+			labels[metadata.label] = strconv.FormatBool(enabled)
+		}
+		return labels, nil
+	}
+
+	defaults, err := blockLabels(project.Extensions[extensionBlockKey])
+	if err != nil {
+		return err
+	}
+	for name, service := range project.Services {
+		overrides, overridesErr := blockLabels(service.Extensions[extensionBlockKey])
+		if overridesErr != nil {
+			return fmt.Errorf("service %s %w", name, overridesErr)
+		}
+		if len(defaults)+len(overrides) == 0 {
+			continue
+		}
+		labels := composeTypes.Labels{}
+		maps.Copy(labels, defaults)
+		maps.Copy(labels, overrides)
+		maps.Copy(labels, service.Labels)
+		service.Labels = labels
+		project.Services[name] = service
+	}
+	return nil
+}
+
+func updaterMetadataLabels(block any) (map[string]string, error) {
+	ext, ok := kit.AsStringMap(block)
+	if !ok {
+		return map[string]string{}, nil
+	}
+	raw, present := ext["updater"]
+	if !present {
+		return map[string]string{}, nil
+	}
+	config, ok := kit.AsStringMap(raw)
+	if !ok {
+		return nil, errors.New("expected an updater mapping")
+	}
+	result := make(map[string]string, len(config))
+	for key, value := range config {
+		if key == "enabled" {
+			enabled, err := metadataBool(value)
+			if err != nil {
+				return nil, err
+			}
+			result[updaterlabels.LabelUpdater] = strconv.FormatBool(enabled)
+			continue
+		}
+		if key == "delay" {
+			hours, err := metadataHours(value)
+			if err != nil {
+				return nil, err
+			}
+			result[imageref.UpdateDelayLabel] = strconv.Itoa(hours)
+			continue
+		}
+		var label string
+		switch key {
+		case "strategy":
+			label = updaterlabels.LabelUpdateStrategy
+		case "constraint":
+			label = updaterlabels.LabelUpdateConstraint
+		case "tag-pattern":
+			label = updaterlabels.LabelUpdateTagPattern
+		default:
+			return nil, fmt.Errorf("unknown updater option %q", key)
+		}
+		text, localOk := value.(string)
+		if !localOk {
+			return nil, fmt.Errorf("updater %s must be a string", key)
+		}
+		text = strings.TrimSpace(text)
+		if key == "strategy" && text != "auto" && text != "tag" && text != "digest" {
+			return nil, fmt.Errorf("unknown updater strategy %q", text)
+		}
+		result[label] = text
+	}
+	return result, nil
+}
+
+func metadataHours(value any) (int, error) {
+	hours, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(value)))
+	if err != nil || hours < 0 || hours > imageref.MaxUpdateDelayHours {
+		return 0, fmt.Errorf("updater delay must be a whole number of hours between 0 and %d", imageref.MaxUpdateDelayHours)
+	}
+	return hours, nil
+}
+
+func metadataBool(value any) (bool, error) {
+	if enabled, ok := value.(bool); ok {
+		return enabled, nil
+	}
+	if text, ok := value.(string); ok {
+		if enabled, parsed := kit.ParseBool(text); parsed {
+			return enabled, nil
+		}
+	}
+	return false, errors.New("expected a boolean")
+}

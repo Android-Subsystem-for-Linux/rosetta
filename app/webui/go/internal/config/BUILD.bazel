@@ -1,0 +1,31 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "config",
+    srcs = [
+        "config.go",
+        "version.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/pkg/agent",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/paths",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//fs",
+    ],
+)
+
+go_test(
+    name = "config_test",
+    srcs = ["config_test.go"],
+    embed = [":config"],
+    deps = [
+        "//app/webui/go/pkg/httpx",
+        "@app_getarcane_kit//fs",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_robfig_cron_v3//:cron",
+    ],
+)

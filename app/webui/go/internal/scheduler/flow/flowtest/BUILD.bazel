@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "flowtest",
+    srcs = ["flowtest.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/flow/flowtest",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/kv",
+        "//app/webui/go/internal/scheduler/flow",
+        "//app/webui/go/internal/scheduler/runs",
+        "//app/webui/go/pkg/francis",
+        "//app/webui/go/pkg/francis/testing",
+        "@com_github_italypaleale_francis//builtin/workflow",
+        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_gorm//:gorm",
+    ],
+)

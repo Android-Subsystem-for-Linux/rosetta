@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [decorfs](../subsystems/decorfs/overview.md) · [安全模型](security.md) · [术语表](../guide/glossary.md)
 
-**Rosetta 在 Android `<dataDir>`（`/data/user/0/com.github.asl.rosetta`）下按单一所有权划分子目录：每个存储区仅由一个组件定义格式并读写，无跨库事务或跨版本迁移。** 升级采用卸载重装、从空数据开始。Android 自动备份与换机迁移规则排除了绑定本机实例与硬件密钥的 `databases/`、`decorfs/`、`engine/`、`run/`、`tpm/` 与 `files/arcane-secrets.enc`，使 `files/` 仅承载 App 配置与用户项目。
+**Rosetta 在 Android `<dataDir>`（`/data/user/0/com.github.asl.rosetta`）下按单一所有权划分子目录：每个存储区仅由一个组件定义格式并读写，无跨库事务或跨版本迁移。** 升级采用卸载重装、从空数据开始。Android 自动备份与换机迁移规则排除了绑定本机实例与硬件密钥的 `databases/`、`decorfs/`、`engine/`、`run/`、`tpm/`、`files/webui/` 与 `files/webui-secrets.enc`，使 `files/` 仅承载 App 配置与用户项目。
 
 ```text
 <dataDir>/
@@ -16,8 +16,7 @@
 ├── decorfs/                         # Sentry / Engine（framework/decorfs）：state 页与 buckets/000..255/
 ├── engine/                          # EngineService（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
 │   └── run/ca-certificates.crt      # EngineService 启动期 CA 束快照（0600，供 dockerd 拉取镜像验签）
-├── run/                             # ASL 跨服务运行时 IPC 与临时只读注入端点（不入备份）
-│   ├── arcane-secrets/              # App 启动期临时只读目录（0700），健康检查就绪后立即清除
+├── run/                             # ASL 跨服务运行时 IPC 端点（不入备份）
 │   ├── audio/pulse/native           # AudioService：按需共享单例 PulseAudio Unix socket（保留父目录 inode）
 │   ├── bluetooth/bt.sock            # BluetoothService：按需共享单例 P2P D-Bus（dev.asl.Bluetooth1）端点
 │   ├── codec/video                  # CodecService：按需共享单例 P2P D-Bus（dev.asl.Codec1）端点
@@ -32,8 +31,9 @@
 │   ├── employee-slots/<slotIndex>   # EmployeeSlotHandoff：:supervisor 原子写入、:employeeN 实例化单次读取的出生交接 JSON（不入云备份）
 │   └── zstd-bundles/<id>/<ver>/     # ZstdBundles：按需解压的固件载荷、.ready 标记与 .<id>.lock（不入云备份）
 └── files/                           # App 层（Context.filesDir），ASL 运行时不触碰
-    ├── arcane-secrets.enc           # App（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文
-    ├── projects/                    # App：bind 挂载进 rosetta-ui 的 Compose 项目目录
+    ├── webui-secrets.enc            # :webui（0600，不入备份）：AndroidKeyStore AES-256-GCM 密文
+    ├── webui/                       # :webui（不入备份）：webui.db、webui.francis.db、tmp/、home/、docker/、run/ca-certificates.crt 与 .pending-restore/
+    ├── projects/                    # App：宿主原生 WebUI 直接以 TypeBind 挂载进 Compose 容器的项目目录
     ├── datastore/                   # App（Jetpack DataStore）：rosetta_prefs.preferences_pb
     └── <调用方 rootfs / checkpoints>  # 测试夹具或 runsc 用户提供的外部目录
 ```
@@ -57,7 +57,7 @@
 | `run/inference/{<hex16>,models/<hex16>}/` | 单容器 `dbus.sock`、只读 `s/grpc.sock` 与可写模型仓 `models/<hex16>/` | `EngineService` 建目录、`InferenceService` 监听 | `docker stop` 移除 `<hex16>/` 保留 `models/<hex16>/`；`docker rm` 清理两者，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `run/tpm/<hex16>/` | 单容器 `tpm` P2P D-Bus 套接字 | `EngineService` 建目录、`TpmService` 监听 | `SHA-256(containerId)` 前 16 位，容器停止时移除（不触碰持久状态） |
 | `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` 状态密文 | `TpmService`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名槽 `c/` 随 `docker rm` 销毁，具名槽 `n/` 持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
-| `files/arcane-secrets.enc` & `run/arcane-secrets/` & `files/projects/` | 加密的 `rosetta-ui` 凭据（`0600`）、启动期临时 `_FILE` 目录与 Compose 项目 | App 主进程 | `KeyStoreEnvelope` 静态加密；`/run/secrets:ro` 挂载在 `/api/health` 就绪后立即销毁临时文件 |
+| `files/webui-secrets.enc`、`files/webui/` & `files/projects/` | 加密的 WebUI 凭据（`0600`）、本地 SQLite/运行时目录与 Compose 项目 | `:webui`（凭据与数据库） / App 主进程（项目目录） | `KeyStoreEnvelope` 静态加密、零明文临时文件、排除云备份；支持 `.pending-restore/` 启动前原生两阶段恢复 |
 | `files/datastore/` | `rosetta_prefs.preferences_pb`（界面与显示偏好） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
 
 ---

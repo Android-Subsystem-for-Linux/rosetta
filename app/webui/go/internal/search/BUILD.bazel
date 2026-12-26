@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "search",
+    srcs = [
+        "handler.go",
+        "module.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/search",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/internal/search/children/resources",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//normalization",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humaecho",
+    ],
+)

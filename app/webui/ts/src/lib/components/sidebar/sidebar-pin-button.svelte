@@ -1,0 +1,41 @@
+<script lang="ts">
+	import { WebuiButton } from '#lib/components/webui-button/index.js';
+	import { useSidebar } from '#lib/components/ui/sidebar/context.svelte.js';
+	import { PinOnIcon, PinOffIcon } from '#lib/icons/index.js';
+	import { m } from '#lib/paraglide/messages.js';
+	import { cn } from '#lib/utils.js';
+
+	let { ref = $bindable(null), class: className }: { ref?: HTMLElement | null; class?: string } = $props();
+
+	const sidebar = useSidebar();
+	const isPinned = $derived(sidebar.isPinned);
+</script>
+
+<WebuiButton
+	bind:ref
+	data-sidebar="pin-button"
+	data-slot="sidebar-pin-button"
+	action="base"
+	tone="ghost"
+	size="icon"
+	class={cn('size-7 text-muted-foreground hover:text-foreground', className)}
+	type="button"
+	disabled={sidebar.isTablet}
+	title={isPinned ? m.common_unpin_sidebar() : m.common_pin_sidebar()}
+	onclick={(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		if (!sidebar.isTablet) {
+			// Always toggle the pinning preference
+			sidebar.toggle();
+		}
+	}}
+>
+	{#if isPinned}
+		<PinOnIcon />
+		<span class="sr-only">{m.common_unpin_sidebar()}</span>
+	{:else}
+		<PinOffIcon />
+		<span class="sr-only">{m.common_pin_sidebar()}</span>
+	{/if}
+</WebuiButton>

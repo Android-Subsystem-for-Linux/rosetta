@@ -38,6 +38,7 @@ object ApkPackerMain {
         val storedAssets: Map<String, Path>,
         val compressedAssets: Map<String, Path>,
         val storedAssetDirs: List<Pair<String, Path>>,
+        val compressedAssetDirs: List<Pair<String, Path>>,
         val nativeLibs: Map<String, Path>,
     )
 
@@ -55,6 +56,7 @@ object ApkPackerMain {
             cfg.storedAssets,
             cfg.compressedAssets,
             cfg.storedAssetDirs,
+            cfg.compressedAssetDirs,
             entries,
         )
         ingestNativeLibs(cfg.nativeLibs, entries)
@@ -94,6 +96,7 @@ object ApkPackerMain {
             storedAssets = parser.keyPaths("--stored-asset"),
             compressedAssets = parser.keyPaths("--compressed-asset"),
             storedAssetDirs = parser.keyPathPairs("--stored-asset-dir"),
+            compressedAssetDirs = parser.keyPathPairs("--compressed-asset-dir"),
             nativeLibs = parser.keyPaths("--native-lib"),
         )
         parser.requireAllConsumed()

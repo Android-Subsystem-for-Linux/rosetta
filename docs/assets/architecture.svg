@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="960" viewBox="0 0 1120 960" role="img" aria-labelledby="title desc">
   <title id="title">Rosetta (ASL) Architecture</title>
-  <desc id="desc">Android App and Host CLI connect through SupervisorService to three core processes running under one unprivileged Android app UID: persistent engine (dockerd and containerd), per-container sentry (gVisor user-space kernel and decorfs v2), and pooled Rust shim DBT executor (ARM64, x86/x64, Wine). On-demand dynamic feature splits provide graphics, vTPM 2.0, audio, hardware video codec, camera, Bluetooth, zero-relay USB passthrough, and KServe v2 NPU inference.</desc>
+  <desc id="desc">Android App (:main with standalone non-Employee :webui service running libasl.webui.so) and Host CLI connect to SupervisorService and three core processes running under one unprivileged Android app UID: persistent engine (dockerd and containerd), per-container sentry (gVisor user-space kernel and decorfs v2), and pooled Rust shim DBT executor (ARM64, x86/x64, Wine). On-demand dynamic feature splits provide graphics, vTPM 2.0, audio, hardware video codec, camera, Bluetooth, zero-relay USB passthrough, and KServe v2 NPU inference.</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2=".95" y2="1">
       <stop offset="0%" stop-color="#fdf5fa"/>
@@ -85,8 +85,9 @@
     <rect x="0" y="0" width="28" height="46" rx="6"/>
     <path d="M10 38h8"/>
   </g>
-  <text x="102" y="74" class="label-sm">Android App</text>
-  <text x="102" y="102" class="sub-sm">Compose · Arcane WebUI</text>
+  <text x="102" y="67" class="label-sm">Android App</text>
+  <text x="102" y="91" class="sub-sm">Compose · WebView (:main)</text>
+  <text x="102" y="113" style="font-size:12.5px;fill:var(--sub);">Standalone :webui · libasl.webui.so</text>
 
   <rect x="386" y="34" width="338" height="96" rx="18" class="topcard"/>
   <g transform="translate(410 61)" class="icon">

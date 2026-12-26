@@ -1,0 +1,14 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "containerlabel",
+    srcs = ["containerlabel.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/containerlabel",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/network",
+        "@com_github_moby_moby_client//:client",
+    ],
+)

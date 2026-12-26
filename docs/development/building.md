@@ -8,7 +8,7 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 全仓统一构建引擎。Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go、Rust、Kotlin、Node.js、`aspect_rules_{js,esbuild,ts}`、`rules_oci`、宿主封闭 CPython 3.14、`cosmo-python` 与 `protoc` 等全部工具链。 |
+| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | 全仓统一构建引擎。Bzlmod（含 Bazel 9 `facts` 锁文件）自动拉取并锁定 Go、Rust、Kotlin、Node.js、`aspect_rules_{js,esbuild,ts}`、宿主封闭 CPython 3.14、`cosmo-python` 与 `protoc` 等全部工具链。 |
 | JDK | `./gradlew` 需 JDK 17+ | Gradle daemon 固定使用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），本机缺失时自动下载；Bazel 编译使用自带远端或本地 JDK。 |
 | Android SDK / NDK | 见 [android_versions.bzl](../../bazel/toolchains/android_versions.bzl) | 统一声明 SDK/NDK/Build-Tools 与 Kotlin/KSP/Hilt/AGP/gRPC/JNA（`5.19.1`）/ktlint/Qodana 版本。Bazel 通过 `@ndk_tools` 与 `@android_sdk_tools` 直接复用 NDK 内置 LLVM/Clang/LLD、`libclang` 与 `clang-format`。 |
 
@@ -133,7 +133,7 @@ flowchart TB
     end
     subgraph Payloads["3. 客体载荷、UI 镜像与宿主 CLI"]
         GuestPkg["guest/{audio,codec,glibc,graphics,inference,init,xta64}<br/>core.erofs + features/{audio,codec,graphics,inference}.erofs<br/>含 Wine PE DLL（windows_arm64{,ec}_pe）"]
-        ExtraPkg["app/arcane（ui-image.tar） · app/fonts（fonts.erofs）<br/>devtools/python/cli（Cosmo Python Fat APE）"]
+        ExtraPkg["app/webui/{go,ts}（libasl.webui.so · assets/webui/） · app/fonts（fonts.erofs）<br/>devtools/python/cli（Cosmo Python Fat APE）"]
         Abi --> GuestPkg
         Proto --> ExtraPkg
     end
@@ -153,7 +153,7 @@ flowchart TB
 | 领域 | 目录 | 构建职责摘要 |
 |---|---|---|
 | 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（含独立 `gobind` IR 与 TS/Python/Rust/Go/JVM 绑定）、NDK Binder AIDL、3 套 Parcel、7 模块 / 8 接口 P2P D-Bus（`GraphicsAgent1`、`Bluetooth1`、`Camera1`、`Codec1`、`Inference1`、`Shm1`、`ShmSink1`、`Tpm1`）与 5 套二进制/线协议 ABI。 |
-| 应用与基准 | `app/{base,devtools,graphics,arcane,artwork,benchmark,fonts,profiles,shell-bridge}/` | Rosetta 产品壳、可选 UI Split（`devtools`/`graphics`）、[Arcane OCI 镜像](forks.md#arcane-构建)、`fonts.erofs`、WebView 桥接、Baseline/Startup Profile 与单包/`base` + 10 Split APK/11 模块 AAB 打包审计。 |
+| 应用与基准 | `app/{base,devtools,graphics,webui,artwork,benchmark,fonts,profiles}/` | Rosetta 产品壳、可选 UI Split（`devtools`/`graphics`）、[宿主原生 WebUI](../../app/webui/AGENTS.md)、`fonts.erofs`、Baseline/Startup Profile 与单包/`base` + 10 Split APK/11 模块 AAB 打包审计。 |
 | 框架与绑定 | `framework/*`（含 `framework/container/`）、`bindings/*` | 跨语言基础底座、容器契约、协程 Binder/Hilt/Startup/512 槽多进程、GoBind/GrpcJSB、decorfs/netstack、D-Bus/Media/NDK，以及 12 个外部原生库绑定（含 `onnxruntime`/`qnn`/`neuropilot`）。 |
 | 核心运行时 | `runtime/{sentry,executor,engine}/{go,kotlin,rust}/` | 容器内核（含内置 USB 原始设备直通）`libasl.sentry.so`、Rust DBT 执行端 `libasl.executor.so`、可选容器引擎 `libasl.engine.so` 及对应 Kotlin Role。 |
 | 扩展运行时 | `runtime/{graphics,audio,codec,camera,bluetooth,inference,tpm}/` | 图形服务端与前台显示客户端、音频、硬编解码、摄像头、虚拟蓝牙、宿主加速推理（ORT + QNN/NeuroPilot SPI）与虚拟 TPM 2.0 角色及原生库。 |
@@ -166,18 +166,18 @@ flowchart TB
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
 | DEX 与优化 | `rules_android` 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8（RBE 8 线程）+ `profgen` 生成 `baseline.prof{,m}`；分包 Release 经 R8 `--feature` 联合编译 `base` 与 10 个 Split 并共享 `R.jar` |
-| `libasl.engine.so`、`libasl.sentry.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
+| `libasl.engine.so`、`libasl.sentry.so`、`libasl.webui.so` | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
 | 10 个自研宿主 Rust `.so`（`libasl.{foundation.jni,executor,audio,bluetooth,camera,codec,graphics,graphics.client,inference,tpm}.so`） | `fastbuild` + Rust `-Copt-level=2` | `opt`（默认 `-Copt-level=3`，保留 UniFFI 符号表供 `uniffi-bindgen` 解析） |
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 37 个 / 含可选高通与联发科厂商分包共 50 个）
+### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 38 个 / 含可选高通与联发科厂商分包共 51 个）
 
 全部 `.so` 按 Android arm64 API 29 构建，16 KB 页对齐、API 29 符号、PE DLL 与 APK/Split/AAB 打包不变量均由质量门自动审计，规则明细见[质量检查 — 二进制、APK/AAB 与依赖审计](quality.md#二进制apkaab-与依赖审计)：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
-| **`base`**（核心、引擎与共用基础库） | 8 + 3 | 仓库/NDK：`libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`；AAR JNI：`libjnidispatch.so`、`libandroidx.graphics.path.so`、`libdatastore_shared_counter.so` |
+| **`base`**（核心、引擎、WebUI 与共用基础库） | 9 + 3 | 仓库/NDK：`libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.webui.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`；AAR JNI：`libjnidispatch.so`、`libandroidx.graphics.path.so`、`libdatastore_shared_counter.so` |
 | **`split_graphics`**（图形服务端与显示客户端） | 7 | `libasl.graphics.so`、`libasl.graphics.client.so`、`libgfxstream_backend.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`（另含独立分包 `res/`，包 ID `0x81`） |
 | **`split_audio`**（音频） | 8 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so` |
 | **`split_codec`**（硬件视频编解码） | 1 | `libasl.codec.so` |
@@ -198,7 +198,7 @@ flowchart TB
 - **Go**：Protobuf 绑定、`abi_generated.go`（`//tools/abi-codegen`）、`*_state_autogen.go` 与双 Action `gobind` 产物（确定性 `ir.pb`、2 文件纯 C ABI Go 胶水与 KotlinPoet 纯 Kotlin `.srcjar`）。
 - **Kotlin / Java**：Protobuf、AIDL、KSP2（Room、AutoService、Startup、512 Employee Service + Manifest）、Hilt 2.61 组件、UniFFI Kotlin 绑定与启动页位图。
 - **Rust**：`prost` 绑定、`hosted_arm64.rs`（`//tools/hosted-abi`）与 Box64/Wine `bindgen`/`cbindgen` 绑定。
-- **TypeScript**：`ts_proto_library`（经 `//tools/ts-proto:protoc_gen_ts` 与 `@protobuf//:protoc`）、`@aspect_rules_esbuild` 产出的 `assets/grpcjsb/{bootstrap,shell_bridge}.js` 与 `//app/arcane:grpcjsb_overlay`（不向 `3rdparty/arcane/` 写文件）。
+- **TypeScript**：`ts_proto_library`（经 `//tools/ts-proto:protoc_gen_ts` 与 `@protobuf//:protoc`）、`@aspect_rules_esbuild` 产出的 `assets/grpcjsb/bootstrap.js` 与 `//app/webui/ts:dist`（含合入的 `shell.ts`，经 `compressed_asset_dirs` 压缩打入 `assets/webui/`）。
 - **Python**：`devtools/python/cli` 的 Protobuf/grpclib 桩（`*_pb2.py{,i}`、`*_grpc.py`）、版本模块、预编译 `.pyc` 与重打包 Fat APE。
 - **干净构建验证**：连续两次运行 `bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk` 后，第二次不重做未变更动作，工作树与全部子模块保持干净。
 

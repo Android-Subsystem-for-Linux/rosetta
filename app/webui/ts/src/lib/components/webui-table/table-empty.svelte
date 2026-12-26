@@ -1,0 +1,23 @@
+<script lang="ts">
+	import { WebuiButton } from '#lib/components/webui-button/index.js';
+	import * as Empty from '#lib/components/ui/empty/index.js';
+	import { FolderXIcon, ResetIcon } from '#lib/icons/index.js';
+	import { m } from '#lib/paraglide/messages.js';
+
+	let { onClear }: { onClear?: () => void } = $props();
+</script>
+
+<Empty.Root class="h-full" role="status" aria-live="polite">
+	<Empty.Header>
+		<Empty.Media variant="icon">
+			<FolderXIcon class="size-6" />
+		</Empty.Media>
+		<Empty.Title><span class="font-semibold">{m.common_no_results_found()}</span></Empty.Title>
+		<Empty.Description>{m.common_no_results_hint()}</Empty.Description>
+	</Empty.Header>
+	{#if onClear}
+		<Empty.Content>
+			<WebuiButton action="base" tone="outline" icon={ResetIcon} customLabel={m.common_clear_filters()} onclick={onClear} />
+		</Empty.Content>
+	{/if}
+</Empty.Root>

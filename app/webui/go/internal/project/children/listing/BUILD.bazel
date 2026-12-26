@@ -1,0 +1,38 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listing",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/listing",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/image",
+        "//app/webui/go/pkg/iconcatalog",
+        "//app/webui/go/pkg/imageref",
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/pkg/paths",
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit_docker//:docker",
+        "@app_getarcane_kit_updater//labels",
+        "@com_github_docker_compose_v5//pkg/api",
+        "@com_github_moby_moby_api//types/container",
+        "@io_gorm_gorm//:gorm",
+    ],
+)
+
+go_test(
+    name = "listing_test",
+    srcs = ["service_test.go"],
+    embed = [":listing"],
+    deps = [
+        "//app/webui/go/pkg/iconcatalog",
+        "//app/webui/go/types",
+        "@app_getarcane_kit_updater//labels",
+        "@com_github_docker_compose_v5//pkg/api",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_moby_moby_api//types/container",
+    ],
+)

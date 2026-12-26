@@ -1,0 +1,34 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "resources",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/search/children/resources",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//concurrency",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "resources_test",
+    srcs = ["service_test.go"],
+    embed = [":resources"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/types",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humaecho",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_labstack_echo_v5//:echo",
+    ],
+)

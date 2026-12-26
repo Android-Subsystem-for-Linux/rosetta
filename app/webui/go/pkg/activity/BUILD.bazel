@@ -1,0 +1,33 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "activity",
+    srcs = [
+        "context.go",
+        "handler.go",
+        "requests.go",
+        "writer.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/scheduler/jobcontext",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+    ],
+)
+
+go_test(
+    name = "activity_test",
+    srcs = [
+        "context_test.go",
+        "handler_test.go",
+        "writer_test.go",
+    ],
+    embed = [":activity"],
+    deps = [
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

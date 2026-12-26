@@ -1,8 +1,54 @@
 packages:
-  - app/shell-bridge
+  - app/webui/ts
   - framework/grpcjsb/ts
   - tools/ts-proto
   - tools/webview-compat
+
+autoDedupe: true
+
+# Keep ESLint's TypeScript 6 out of SvelteKit's compiler lookup.
+hoistPattern:
+  - '*'
+  - '!typescript'
+
+packageExtensions:
+  svelte-codemirror-editor@2.1.0:
+    dependencies:
+      '@codemirror/autocomplete': ^6.20.3
+      '@codemirror/commands': ^6.11.2
+      '@codemirror/language': ^6.13.1
+      '@codemirror/lint': ^6.9.8
+      '@codemirror/search': ^6.7.0
+      '@codemirror/state': ^6.7.6
+      '@codemirror/view': ^6.44.3
+  vaul-svelte@1.0.0-next.7:
+    dependencies:
+      bits-ui: ^2.24.1
+
+overrides:
+  devalue: '>=5.8.1'
+  valibot: ^1.2.0
+  validator: ^13.15.22
+  undici: ^6.23.0
+  ajv: '>=8.18.0'
+  eslint>ajv: ^6.14.0
+  minimatch: '>=10.2.1'
+  kysely: '>=0.28.14'
+  effect: ^3.22.2
+  picomatch: '>=4.0.4'
+  brace-expansion: '>=5.0.9'
+  esbuild: '>=0.28.2'
+  postcss: '>=8.5.35'
+  uuid: '>=11.1.1'
+  fast-uri: '>=3.1.5'
+  ws: '>=8.20.1'
+  '@sveltejs/kit': ^3.5.0
+  '@sveltejs/kit>typescript': '-'
+  '@sveltejs/adapter-static': ^4.0.1
+  dompurify: '>=3.4.11'
+  ts-deepmerge: '>=8.0.0'
+  joi: '>=17.13.4'
+  vite@*: 'catalog:'
 
 catalog:
   "@protobuf-ts/plugin": 2.11.1
@@ -11,8 +57,32 @@ catalog:
   "@types/node": ^26.6.12
   esbuild: ">=0.28.2"
   typescript: 5.9.3
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
+  vite-plus: 1.11.0
+
+minimumReleaseAgeExclude:
+  - '@tsrs/darwin-arm64@7.1.0-rc.5'
+  - '@tsrs/darwin-x64@7.1.0-rc.5'
+  - '@tsrs/linux-arm64-gnu@7.1.0-rc.5'
+  - '@tsrs/linux-arm64-musl@7.1.0-rc.5'
+  - '@tsrs/linux-x64-gnu@7.1.0-rc.5'
+  - '@tsrs/linux-x64-musl@7.1.0-rc.5'
+  - '@tsrs/win32-arm64@7.1.0-rc.5'
+  - '@tsrs/win32-x64@7.1.0-rc.5'
+  - '@voidzero-dev/vite-plus-core@8.4.4000'
+  - '@voidzero-dev/vite-plus-darwin-arm64@1.11.0'
+  - '@voidzero-dev/vite-plus-darwin-x64@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-arm64-gnu@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-arm64-musl@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-x64-gnu@1.11.0'
+  - '@voidzero-dev/vite-plus-linux-x64-musl@1.11.0'
+  - '@voidzero-dev/vite-plus-win32-arm64-msvc@1.11.0'
+  - '@voidzero-dev/vite-plus-win32-x64-msvc@1.11.0'
+  - tsrs@7.1.0-rc.5
+  - vite-plus@1.11.0
 
 ignoreScripts: true
 allowBuilds:
+  '@tailwindcss/oxide': false
   core-js: false
   esbuild: false

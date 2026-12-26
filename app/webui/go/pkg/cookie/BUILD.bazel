@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cookie",
+    srcs = ["cookie_util.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie",
+    visibility = ["//visibility:public"],
+    deps = ["@app_getarcane_kit//:kit.getarcane.app"],
+)
+
+go_test(
+    name = "cookie_test",
+    srcs = ["cookie_util_test.go"],
+    embed = [":cookie"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

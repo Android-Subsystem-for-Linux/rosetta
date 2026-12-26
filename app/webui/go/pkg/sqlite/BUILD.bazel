@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sqlite",
+    srcs = [
+        "db.go",
+        "dsn.go",
+        "sqlite.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/sqlite",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@io_gorm_gorm//:gorm",
+        "@org_golang_x_text//unicode/norm",
+        "@org_modernc_sqlite//:sqlite",
+    ],
+)
+
+go_test(
+    name = "sqlite_test",
+    srcs = ["db_test.go"],
+    embed = [":sqlite"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_gorm//:gorm",
+    ],
+)

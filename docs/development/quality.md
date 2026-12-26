@@ -22,7 +22,7 @@ flowchart TB
 | **Starlark** | `buildifier_test`（跨平台惰性工具链检查全仓 `BUILD.bazel`/`MODULE.bazel`/`.bzl`，排除 `3rdparty/`）。 | — |
 | **Python** | `ruff_check_test` / `ruff_format_test` 覆盖 `devtools/python/*`、`tests/{device,inference}` 与构建脚本；`mypy --strict` 覆盖以上包及 `py_scripts_typecheck_test`（含 `tests/inference` 打包脚本）。 | `//devtools/python/common:common_test`、`//devtools/python/cli:devtools_host_test`（Fat APE）与 `//tests/device:device_test`。 |
 | **Kotlin 与 Android** | `-Wextra -Werror`、KSP2/Hilt/Room 检查、`ktlint_test`、Qodana K2（`kotlin_inspect_test`）、未使用符号分析（`kotlin_unused_symbols_test`）与 Android Lint（`-Wall -Werror`）。 | 全仓 JVM 单测：`app/{base,graphics}`、`framework/{container/kotlin,foundation,gobind,grpcjsb,hilt,process,startup}`、`runtime/*/kotlin`（含 `sentry`/`executor`/`inference`）、`tools/*`、`tests/gobind/kotlin`（15 项 JNA 集成）与 `tests/hilt`。 |
-| **TypeScript** | `@aspect_rules_ts` 严格检查（`strict` + `verbatimModuleSyntax` + `noUncheckedIndexedAccess`）与 `@aspect_rules_esbuild` `chrome74` 打包校验。 | `//framework/grpcjsb/ts:grpcjsb_ts_test`（4 种 gRPC 调用、`AbortSignal`、二进制/Base64 传输）与 `//app/shell-bridge:shell_bridge_ts_test`。 |
+| **TypeScript** | `@aspect_rules_ts` 严格检查（`strict` + `verbatimModuleSyntax` + `noUncheckedIndexedAccess`）与 `@aspect_rules_esbuild` `chrome74` 打包校验。 | `//framework/grpcjsb/ts:grpcjsb_ts_test`（4 种 gRPC 调用、`AbortSignal`、二进制/Base64 传输）与 `//app/webui/ts`（含迁移后的 `shell.test.ts`）。 |
 
 ## 二进制、APK/AAB 与依赖审计
 
@@ -38,7 +38,7 @@ flowchart TB
 
 APK / Split / AAB 打包审计覆盖以下不变量：
 
-- **对齐、签名与资产存储**：16 KB `zipalign`、v3 签名、无压缩 16 KiB EROFS（`core.erofs`、`fonts.erofs`、`features/*.erofs`）与 `assets/inference/qnn/skel.tar.zst`（`ZIP_STORED`），以及 `assets/grpcjsb/bootstrap.js`、`assets/dashboard/shell_bridge.js`、`baseline.prof{,m}`。
+- **对齐、签名与资产存储**：16 KB `zipalign`、v3 签名、无压缩 16 KiB EROFS（`core.erofs`、`fonts.erofs`、`features/*.erofs`）与 `assets/inference/qnn/skel.tar.zst`（`ZIP_STORED`），`assets/webui/index.html`（`ZIP_DEFLATED` 压缩资产目录 `compressed_asset_dirs`），以及 `assets/grpcjsb/bootstrap.js`、`assets/licenses/app/webui-upstream-BSD-3-Clause.txt`、`baseline.prof{,m}`。
 - **进程与清单契约**：512 个 `:employee` 组件槽位与聚合 `SupervisorService` FGS 清单。
 - **分包隔离与 SPI**：各 Split 与 `base` 零重复 DEX 类、分包 SPI 迁至 `assets/asl-services/<name>/`（含 `HostFontImage`、`ZstdBundle`、`InferenceBackendProvider`），以及 `forbidden_monolithic_entries`（禁止专有厂商包 `split_inference_{qnn,neuropilot}` 进入单体 APK）。
 

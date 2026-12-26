@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "paths",
+    srcs = ["paths.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@app_getarcane_kit//fs",
+        "@app_getarcane_kit_acfs//:acfs",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "paths_test",
+    srcs = ["paths_test.go"],
+    embed = [":paths"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

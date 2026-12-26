@@ -1,0 +1,27 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "alerts",
+    srcs = [
+        "helpers.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/metrics/children/alerts",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/event",
+        "//app/webui/go/internal/notification",
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/pkg/notifications",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+    ],
+)
+
+go_test(
+    name = "alerts_test",
+    srcs = ["helpers_test.go"],
+    embed = [":alerts"],
+    deps = ["@com_github_go_openapi_testify_v2//require"],
+)

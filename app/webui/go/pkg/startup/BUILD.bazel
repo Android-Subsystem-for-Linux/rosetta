@@ -1,0 +1,21 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "startup",
+    srcs = [
+        "dockerhost.go",
+        "startup.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/startup",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "startup_test",
+    srcs = [
+        "dockerhost_test.go",
+        "startup_test.go",
+    ],
+    embed = [":startup"],
+    deps = ["@com_github_go_openapi_testify_v2//assert"],
+)

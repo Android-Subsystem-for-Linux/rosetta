@@ -1,0 +1,118 @@
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
+
+	import { WebuiButton } from '#lib/components/webui-button/index.js';
+	import { TabBar, type TabItem } from '#lib/components/tab-bar/index.js';
+	import * as Tabs from '#lib/components/ui/tabs/index.js';
+	import { ArrowLeftIcon } from '#lib/icons/index.js';
+	import { cn } from '#lib/utils.js';
+
+	interface Props {
+		backUrl?: string;
+		backLabel?: string;
+		tabItems: TabItem[];
+		selectedTab: string;
+		onTabChange: (value: string) => void;
+		headerInfo: Snippet;
+		headerActions?: Snippet;
+		subHeader?: Snippet;
+		tabContent: Snippet<[string]>;
+		class?: string;
+		showFloatingHeader?: boolean;
+	}
+
+	let {
+		backUrl,
+		backLabel,
+		tabItems,
+		selectedTab,
+		onTabChange,
+		headerInfo,
+		headerActions,
+		subHeader,
+		tabContent,
+		class: className = '',
+		showFloatingHeader
+	}: Props = $props();
+
+	const shortViewport = new MediaQuery('max-height: 540px');
+	let scrollTop = $state(0);
+	const floatingHeaderVisible = $derived(showFloatingHeader ?? (!shortViewport.current && scrollTop > 100));
+</script>
+
+{#snippet fullHeader()}
+	<div
+		class={cn('shrink-0 border-b transition-opacity duration-300', floatingHeaderVisible && 'pointer-events-none opacity-0')}
+		inert={floatingHeaderVisible || undefined}
+		aria-hidden={floatingHeaderVisible || undefined}
+	>
+		<div class="max-w-full px-4 pt-3">
+			<div class="flex items-start gap-3">
+				<div class="flex max-w-7-10 min-w-0 items-start gap-2">
+					{#if backUrl}
+						<WebuiButton action="base" tone="ghost" href={backUrl}>
+							<ArrowLeftIcon class="size-4" />
+							{backLabel ?? ''}
+						</WebuiButton>
+					{/if}
+					<div class="min-w-0">
+						{@render headerInfo()}
+					</div>
+				</div>
+				{#if headerActions}
+					<div class="flex min-w-9 flex-1 basis-0 items-center justify-end gap-2">
+						{@render headerActions()}
+					</div>
+				{/if}
+			</div>
+
+			{#if subHeader}
+				{@render subHeader()}
+			{/if}
+
+			<div class="mt-4 -mb-px">
+				<TabBar items={tabItems} onValueChange={onTabChange} />
+			</div>
+		</div>
+	</div>
+{/snippet}
+
+<div class={cn('relative flex h-full min-h-0 flex-col', className)}>
+	<Tabs.Root value={selectedTab} class="flex min-h-0 w-full flex-1 flex-col">
+		{#if showFloatingHeader === false}
+			{@render fullHeader()}
+		{/if}
+
+		{#if floatingHeaderVisible}
+			<!-- A full-width, click-through strip centres the bubble. Positioning the bubble itself at
+			     left-1/2 would cap its shrink-to-fit width at half the viewport. -->
+			<div class="pointer-events-none absolute inset-x-4 top-2 z-(--webui-z-page-floating) flex justify-center">
+				<div
+					class="bubble-shadow-lg pointer-events-auto max-w-full rounded-lg border border-border/50 bg-popover/90 px-4 py-3 backdrop-blur-md supports-backdrop-filter:bg-popover/80"
+				>
+					<div class="flex items-center gap-4">
+						<div class="min-w-0">
+							{@render headerInfo()}
+						</div>
+						{#if headerActions}
+							<div class="h-4 w-px shrink-0 bg-border"></div>
+							<div class="flex min-w-9 flex-1 basis-0 items-center justify-end gap-2">
+								{@render headerActions()}
+							</div>
+						{/if}
+					</div>
+				</div>
+			</div>
+		{/if}
+
+		<div class="flex min-h-0 flex-1 flex-col overflow-y-auto" onscroll={(event) => (scrollTop = event.currentTarget.scrollTop)}>
+			{#if showFloatingHeader !== false}
+				{@render fullHeader()}
+			{/if}
+			<div class="flex min-h-0 flex-1 flex-col px-1 py-4 pb-(--mobile-floating-nav-offset,1.5rem) sm:px-4 desktop-layout:pb-4">
+				{@render tabContent(selectedTab)}
+			</div>
+		</div>
+	</Tabs.Root>
+</div>

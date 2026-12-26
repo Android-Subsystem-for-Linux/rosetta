@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="%lang%" class="no-blur">
+	<head>
+		<meta charset="utf-8" />
+		<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+		<meta http-equiv="Pragma" content="no-cache" />
+		<meta http-equiv="Expires" content="0" />
+		<link rel="icon" href="/api/app/images/favicon" />
+		<link rel="apple-touch-icon" sizes="152x152" href="/api/app/images/pwa/icon-152x152.png" />
+		<link rel="apple-touch-icon" href="/api/app/images/pwa/icon-192x192.png" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+		<link rel="manifest" href="%sveltekit.assets%/app.webmanifest" />
+		<meta name="theme-color" content="#fbecef" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#241b2b" media="(prefers-color-scheme: dark)" />
+		<script>
+			try {
+				// Wrap matchMedia before ModeWatcher mounts so host viewport.systemDark drives Chromium 74-105 without flash.
+				if (typeof window.matchMedia === 'function' && !window.__rosettaSetSystemDark) {
+					var nativeMatchMedia = window.matchMedia.bind(window);
+					var currentDark = !!nativeMatchMedia('(prefers-color-scheme: dark)').matches;
+					var schemeQueries = [];
+					var parseScheme = function (query) {
+						var match = /^\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)\s*$/i.exec(String(query || ''));
+						return match && match[1] ? match[1].toLowerCase() : null;
+					};
+					window.matchMedia = function (query) {
+						var target = parseScheme(query);
+						if (!target) return nativeMatchMedia(query);
+						var listeners = [];
+						var mql = {
+							media: String(query),
+							get matches() {
+								return target === 'dark' ? currentDark : !currentDark;
+							},
+							onchange: null,
+							addEventListener: function (type, fn) {
+								if (type === 'change' && typeof fn === 'function' && listeners.indexOf(fn) === -1) listeners.push(fn);
+							},
+							removeEventListener: function (type, fn) {
+								if (type !== 'change' || typeof fn !== 'function') return;
+								var idx = listeners.indexOf(fn);
+								if (idx !== -1) listeners.splice(idx, 1);
+							},
+							addListener: function (fn) {
+								if (fn) mql.addEventListener('change', fn);
+							},
+							removeListener: function (fn) {
+								if (fn) mql.removeEventListener('change', fn);
+							},
+							dispatchEvent: function () {
+								return false;
+							}
+						};
+						schemeQueries.push({ mql: mql, listeners: listeners });
+						return mql;
+					};
+					window.__rosettaSetSystemDark = function (nextDark) {
+						var darkVal = !!nextDark;
+						if (darkVal === currentDark) return;
+						currentDark = darkVal;
+						for (var i = 0; i < schemeQueries.length; i++) {
+							var entry = schemeQueries[i];
+							var evt = { type: 'change', media: entry.mql.media, matches: entry.mql.matches, target: entry.mql, currentTarget: entry.mql };
+							if (typeof entry.mql.onchange === 'function') entry.mql.onchange.call(entry.mql, evt);
+							for (var j = 0; j < entry.listeners.length; j++) entry.listeners[j].call(entry.mql, evt);
+						}
+					};
+				}
+			} catch (e) {}
+		</script>
+		<script>
+			try {
+				const root = document.documentElement;
+				const locale = document.cookie.match(/(?:^|;\s*)locale=([^;]*)/);
+				root.lang = (locale && decodeURIComponent(locale[1])) || 'en';
+				const mode = localStorage.getItem('mode-watcher-mode') || 'system';
+				const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+				root.classList.toggle('dark', dark);
+				root.style.colorScheme = dark ? 'dark' : 'light';
+				const a = JSON.parse(localStorage.getItem('webui-appearance') || '{}');
+				if (a.attr) root.setAttribute('data-app-theme', a.attr);
+				if (a.v && a.v.themeCss)
+					document.head.appendChild(
+						Object.assign(document.createElement('style'), { id: 'webui-app-theme', textContent: a.v.themeCss })
+					);
+				if (a.v && a.v.noBlur === false) root.classList.remove('no-blur');
+				if (a.cls) root.classList.add(...a.cls.split(' '));
+				if (a.css) root.style.cssText += ';' + a.css;
+			} catch (e) {}
+		</script>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">%sveltekit.body%</div>
+	</body>
+</html>

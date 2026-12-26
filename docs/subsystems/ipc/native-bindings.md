@@ -14,13 +14,13 @@
 
 | 边界方案 | 服务角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
-| `gobind`（JNA + KotlinPoet） | `EngineService`（`libasl.engine.so`）、`SentryService`（`libasl.sentry.so`）及任意 Go 角色 | 共享 `//framework/gobind/{go,kotlin}` 运行时；Go `context.Context` 双向映射 `suspend` 协程 | 标量直走寄存器，`record` 经 4 KB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
+| `gobind`（JNA + KotlinPoet） | `EngineService`（`libasl.engine.so`）、`SentryService`（`libasl.sentry.so`）、`WebUiService`（`libasl.webui.so`）及任意 Go 角色 | 共享 `//framework/gobind/{go,kotlin}` 运行时；Go `context.Context` 双向映射 `suspend` 协程 | 标量直走寄存器，`record` 经 4 KB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
 | `UniFFI 0.33`（10 个 Rust 库） | 5 个同步导出（`foundation/rust/jni`、`executor`、`graphics/rust/client`、`tpm`、`inference`）与 5 个 Tokio 异步导出（`audio`、`bluetooth`、`camera`、`codec`、`graphics/rust/server`） | 同步直调（`tpm`/`inference` 内置 Tokio）或 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]`/`&mut [u8]` 零拷贝；`ExecutorService` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry Go → Executor Rust（`IExecutor`） | 同步事务承载 `attach`/`createThread`/`filesUpdated`，`oneway` 承载进程名与优先级同步，不经 JVM | `contracts/aidl/executor/` 单源生成 C++ 绑定；复合消息走 PB bytes，FD 借用与回传详见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 
 ```mermaid
 flowchart TB
-    Call["Kotlin / Go / Rust 跨语言边界"] --> Go["Kotlin ↔ Go<br/>gobind（JNA + KotlinPoet）<br/>libasl.engine.so · libasl.sentry.so"]
+    Call["Kotlin / Go / Rust 跨语言边界"] --> Go["Kotlin ↔ Go<br/>gobind（JNA + KotlinPoet）<br/>libasl.{engine,sentry,webui}.so"]
     Call --> RustSync["Kotlin ↔ Rust（同步 UniFFI 0.33）<br/>foundation.jni · executor · graphics.client · tpm · inference"]
     Call --> RustAsync["Kotlin ↔ Rust（Tokio 异步 UniFFI 0.33）<br/>audio · bluetooth · camera · codec · graphics"]
     Call --> NdkB["Go ↔ Rust 直连（AIDL NDK Binder）<br/>BpExecutor ↔ BnExecutor（IExecutor）"]
@@ -50,8 +50,8 @@ flowchart LR
     end
     IR --> Codegen
     GoRt["//framework/gobind/go（手写 Go）<br/>abi.h · sync.Pool 帧 · 原生字节序编解码"] --> So
-    GoC --> So["go_binary(c-shared) + android_elf_audit<br/>libasl.engine.so · libasl.sentry.so"]
-    KtSrc --> KtLib["kt_android_library（strict_kotlinc_options）<br/>:engine_gobind · :sentry_gobind"]
+    GoC --> So["go_binary(c-shared) + android_elf_audit<br/>libasl.{engine,sentry,webui}.so"]
+    KtSrc --> KtLib["kt_android_library（strict_kotlinc_options）<br/>:engine_gobind · :sentry_gobind · :webui_gobind"]
     Rt["//framework/gobind/kotlin（手写 Kotlin）<br/>GoRuntime · GoCallFrame · GoBuffer · SystemCleaner.cleaner"] --> KtLib
 ```
 

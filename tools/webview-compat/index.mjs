@@ -9,7 +9,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 
 import * as esbuild from 'esbuild';
 
@@ -28,34 +27,13 @@ async function walk(dir) {
 	return nested.flat();
 }
 
-function deterministicGzip(buffer) {
-	const gz = gzipSync(buffer, { level: 9 });
-	// Normalize RFC 1952 MTIME (bytes 4..7) and OS header byte (byte 9) across Linux/macOS hosts.
-	gz[4] = 0;
-	gz[5] = 0;
-	gz[6] = 0;
-	gz[7] = 0;
-	gz[9] = 0xff;
-	return gz;
-}
-
 function contentHash(content) {
 	return createHash('sha256').update(content).digest('base64url').slice(0, 8);
 }
 
-/** Writes `file` with the .gz/.br siblings adapter-static produces. */
+/** Writes `file` without precompressed siblings; APK packing handles DEFLATE compression. */
 async function emit(file, content) {
-	const buffer = Buffer.from(content);
-	await Promise.all([
-		fs.writeFile(file, buffer),
-		fs.writeFile(`${file}.gz`, deterministicGzip(buffer)),
-		fs.writeFile(
-			`${file}.br`,
-			brotliCompressSync(buffer, {
-				params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT }
-			})
-		)
-	]);
+	await fs.writeFile(file, Buffer.from(content));
 }
 
 async function inParallel(items, fn) {

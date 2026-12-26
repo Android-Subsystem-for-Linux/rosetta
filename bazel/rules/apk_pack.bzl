@@ -14,6 +14,7 @@ ApkPackInfo = provider(
         "stored_asset_paths": "List of APK-relative assets/<rel> paths from stored_asset_files.",
         "compressed_asset_paths": "List of APK-relative assets/<rel> paths from compressed_asset_files.",
         "stored_asset_dir_specs": "List of (apk_prefix, File) pairs for stored_asset_dirs.",
+        "compressed_asset_dir_specs": "List of (apk_prefix, File) pairs for compressed_asset_dirs.",
         "has_baseline_profile": "Bool indicating whether baseline_profile was provided.",
         "split_name": "Dynamic feature split name (empty string for base APK).",
         "base_apk": "Base APK File for feature splits (None for base APK).",
@@ -50,6 +51,7 @@ def _append_asset_and_lib_args(ctx, args, extra_inputs):
     expected_stored_assets = []
     expected_compressed_assets = []
     expected_stored_asset_dirs = []
+    expected_compressed_asset_dirs = []
     for target, rel_path in ctx.attr.stored_asset_files.items():
         f = expect_single_file(target, "stored_asset_files")
         args.add("--stored-asset", "%s=%s" % (rel_path, f.path))
@@ -74,6 +76,18 @@ def _append_asset_and_lib_args(ctx, args, extra_inputs):
                 expected_stored_assets.append("assets/" + rel.lstrip("/"))
             extra_inputs.append(f)
 
+    for target, rel_prefix in ctx.attr.compressed_asset_dirs.items():
+        files = target.files.to_list()
+        for f in files:
+            if f.is_directory:
+                args.add("--compressed-asset-dir", "%s=%s" % (rel_prefix, f.path))
+                expected_compressed_asset_dirs.append((rel_prefix, f))
+            else:
+                rel = "%s/%s" % (rel_prefix.rstrip("/"), f.basename) if rel_prefix else f.basename
+                args.add("--compressed-asset", "%s=%s" % (rel, f.path))
+                expected_compressed_assets.append("assets/" + rel.lstrip("/"))
+            extra_inputs.append(f)
+
     expected_native_libs = []
     for target, rel_lib in ctx.attr.native_libs.items():
         f = expect_single_file(target, "native_libs")
@@ -85,6 +99,7 @@ def _append_asset_and_lib_args(ctx, args, extra_inputs):
         stored_assets = expected_stored_assets,
         compressed_assets = expected_compressed_assets,
         stored_asset_dirs = expected_stored_asset_dirs,
+        compressed_asset_dirs = expected_compressed_asset_dirs,
         native_libs = expected_native_libs,
     )
 
@@ -133,6 +148,7 @@ def _pack_apk_impl(ctx):
             stored_asset_paths = packed.stored_assets,
             compressed_asset_paths = packed.compressed_assets,
             stored_asset_dir_specs = packed.stored_asset_dirs,
+            compressed_asset_dir_specs = packed.compressed_asset_dirs,
             has_baseline_profile = bool(ctx.file.baseline_profile),
             split_name = "",
             base_apk = None,
@@ -151,6 +167,7 @@ _pack_apk_raw = rule(
         "stored_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "compressed_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "stored_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
+        "compressed_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
         "native_libs": attr.label_keyed_string_dict(allow_files = True),
         "baseline_profile": attr.label(allow_single_file = [".txt"]),
         "keystore": attr.label(
@@ -282,6 +299,7 @@ def _pack_feature_split_impl(ctx):
             stored_asset_paths = packed.stored_assets,
             compressed_asset_paths = packed.compressed_assets,
             stored_asset_dir_specs = packed.stored_asset_dirs,
+            compressed_asset_dir_specs = packed.compressed_asset_dirs,
             has_baseline_profile = False,
             split_name = ctx.attr.split_name,
             base_apk = ctx.file.base_apk,
@@ -296,6 +314,7 @@ _pack_feature_split_raw = rule(
         "base_apk": attr.label(allow_single_file = [".apk"], mandatory = True),
         "base_deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "build_mode": attr.string(default = "debug", values = ["debug", "release"]),
+        "compressed_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
         "compressed_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "dex_zip": attr.label(allow_single_file = [".zip"]),
         "excluded_native_libs": attr.string_list(),

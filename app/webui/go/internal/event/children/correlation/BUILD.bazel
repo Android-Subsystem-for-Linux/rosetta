@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "correlation",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/event/children/correlation",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = ["@app_getarcane_kit//:kit.getarcane.app"],
+)
+
+go_test(
+    name = "correlation_test",
+    srcs = ["service_test.go"],
+    embed = [":correlation"],
+    deps = [
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

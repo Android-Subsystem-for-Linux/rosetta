@@ -1,0 +1,46 @@
+import { containerListQuery } from '#lib/query/containers.js';
+import { projectListQuery } from '#lib/query/projects.js';
+import { environmentStore } from '#lib/stores/environment.store.svelte.js';
+import type { ContainerListRequestOptions } from '#lib/types/ui/container.js';
+import type { SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';
+import { throwPageLoadError } from '#lib/utils/api.js';
+import { ensureStandaloneContainerUpdatesFilter, ensureUpdatesFilter } from '#lib/utils/docker.js';
+import { readableEnvironments } from '#lib/utils/environments.js';
+import { resolveInitialTableRequest } from '#lib/utils/tables.js';
+import { tryCatch } from '#lib/utils/try-catch.js';
+
+import type { PageLoad } from './$types';
+
+export const load: PageLoad = async ({ parent }) => {
+	const [{ queryClient }] = await Promise.all([parent(), environmentStore.ready]);
+	const scope = environmentStore.shownKey;
+
+	const containerRequestOptions = ensureStandaloneContainerUpdatesFilter(
+		resolveInitialTableRequest('webui-updates-container-table', {
+			pagination: { page: 1, limit: 20 },
+			sort: { column: 'created', direction: 'desc' }
+		} satisfies SearchPaginationSortRequest)
+	) as ContainerListRequestOptions;
+
+	const projectRequestOptions = ensureUpdatesFilter(
+		resolveInitialTableRequest('webui-updates-project-table', {
+			pagination: { page: 1, limit: 20 },
+			sort: { column: 'name', direction: 'asc' }
+		} satisfies SearchPaginationSortRequest)
+	);
+
+	const updateData = await tryCatch(
+		Promise.all([
+			queryClient.query(containerListQuery(scope, readableEnvironments('containers:list'), containerRequestOptions)),
+			queryClient.query(projectListQuery(scope, readableEnvironments('projects:list'), projectRequestOptions))
+		])
+	);
+	if (updateData.error !== null) {
+		throwPageLoadError(updateData.error, 'Failed to load updates');
+	}
+
+	return {
+		containerRequestOptions,
+		projectRequestOptions
+	};
+};

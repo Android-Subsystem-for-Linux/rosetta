@@ -1,0 +1,24 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "rustic",
+    srcs = [
+        "image.go",
+        "run.go",
+        "trust.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/rustic",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/pkg/timeouts",
+        "//app/webui/go/pkg/volumes",
+        "@app_getarcane_kit//fs",
+        "@app_getarcane_kit_acfs//:acfs",
+        "@app_getarcane_kit_docker//:docker",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/mount",
+        "@com_github_moby_moby_api//types/network",
+        "@com_github_moby_moby_client//:client",
+    ],
+)

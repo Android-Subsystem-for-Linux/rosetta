@@ -1,0 +1,34 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "francis",
+    srcs = [
+        "logging.go",
+        "provider.go",
+        "runtime.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/pkg/sqlite",
+        "@com_github_italypaleale_francis//actor",
+        "@com_github_italypaleale_francis//builtin/workflow",
+        "@com_github_italypaleale_francis//components",
+        "@com_github_italypaleale_francis//components/sqlite",
+        "@com_github_italypaleale_francis//host/local",
+        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_gorm//:gorm",
+        "@io_gorm_gorm//logger",
+    ],
+)
+
+go_test(
+    name = "francis_test",
+    srcs = ["runtime_test.go"],
+    embed = [":francis"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_italypaleale_francis//actor",
+        "@com_github_italypaleale_francis//components",
+    ],
+)

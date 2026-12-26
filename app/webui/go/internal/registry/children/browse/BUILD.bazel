@@ -1,0 +1,52 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "browse",
+    srcs = [
+        "handler.go",
+        "module.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/registry/children/browse",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/pkg/registry",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//cache",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_google_go_containerregistry//pkg/authn",
+        "@com_github_google_go_containerregistry//pkg/name",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_google_go_containerregistry//pkg/v1/remote",
+        "@com_github_google_go_containerregistry//pkg/v1/remote/transport",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "browse_test",
+    srcs = ["service_test.go"],
+    embed = [":browse"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_google_go_containerregistry//pkg/authn",
+        "@com_github_google_go_containerregistry//pkg/name",
+        "@com_github_google_go_containerregistry//pkg/registry",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_google_go_containerregistry//pkg/v1/empty",
+        "@com_github_google_go_containerregistry//pkg/v1/mutate",
+        "@com_github_google_go_containerregistry//pkg/v1/random",
+        "@com_github_google_go_containerregistry//pkg/v1/remote",
+    ],
+)

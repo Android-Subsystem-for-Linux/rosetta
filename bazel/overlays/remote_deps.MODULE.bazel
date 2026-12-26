@@ -204,12 +204,6 @@ remote_deps.files(
         "tools/testing/selftests/lib.mk": _LINUX_NTSYNC_BASE + "/tools/testing/selftests/lib.mk",
     },
 )
-remote_deps.file(
-    name = "mozilla_cacerts",
-    downloaded_file_path = "ca-certificates.crt",
-    sha256_url = "https://curl.se/ca/cacert-2026-12-03.pem.sha256",
-    url = "https://curl.se/ca/cacert-2026-12-03.pem",
-)
 
 _GRPC_JAVA_VER = "1.86.0"
 
@@ -415,7 +409,6 @@ use_repo(
     "libyuv",
     "linux_ntsync_selftests",
     "mimalloc",
-    "mozilla_cacerts",
     "oboe",
     "onnxruntime_android_aar",
     "onnxruntime_android_qnn_aar",

@@ -1,0 +1,41 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lifecycle",
+    srcs = [
+        "helpers_nonunix.go",
+        "helpers_unix.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/lifecycle",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/image",
+        "//app/webui/go/pkg/containerlabel",
+        "//app/webui/go/pkg/paths",
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//capture",
+        "@app_getarcane_kit_acfs//:acfs",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_api//pkg/stdcopy",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/mount",
+        "@com_github_moby_moby_client//:client",
+    ],
+)
+
+go_test(
+    name = "lifecycle_test",
+    srcs = [
+        "helpers_unix_test.go",
+        "service_test.go",
+    ],
+    embed = [":lifecycle"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

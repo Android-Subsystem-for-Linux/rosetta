@@ -1,0 +1,379 @@
+package types
+
+import (
+	"errors"
+	"strings"
+	"time"
+)
+
+type (
+	BackupFileEntry struct {
+		Path        string `json:"path"`
+		Name        string `json:"name"`
+		IsDirectory bool   `json:"isDirectory"`
+	}
+
+	BackupRestoreSelection struct {
+		Search    string   `json:"search,omitempty"`
+		Paths     []string `json:"paths,omitempty"`
+		SelectAll bool     `json:"selectAll,omitempty"`
+	}
+
+	DiscoverBackupsRequest struct {
+		Destination     VolumeBackupDestination `json:"destination,omitempty" enum:"local,s3" doc:"Repository to scan; s3 when omitted"`
+		S3DestinationID string                  `json:"s3DestinationId,omitempty" doc:"S3 destination to scan for this instance's existing backups"`
+	}
+
+	BackupRepositoryObservation struct {
+		Reason            string
+		Available         bool
+		SnapshotAvailable bool
+	}
+
+	BackupRequester struct {
+		UserID        string `json:"userId"`
+		APIKeyID      string `json:"apiKeyId,omitempty"`
+		EnvironmentID string `json:"environmentId"`
+		Permission    string `json:"permission"`
+		ResourceType  string `json:"resourceType,omitempty"`
+		ResourceID    string `json:"resourceId,omitempty"`
+	}
+
+	S3DestinationUsage struct {
+		InUse bool `json:"inUse"`
+	}
+
+	S3Destination struct {
+		CreatedAt        time.Time  `json:"createdAt" readOnly:"true"`
+		UpdatedAt        *time.Time `json:"updatedAt,omitempty" readOnly:"true"`
+		ID               string     `json:"id" readOnly:"true"`
+		Name             string     `json:"name" required:"false" minLength:"1" unorm:"nfc" trim:"true" doc:"Display name of the destination; must not be empty"`
+		Endpoint         string     `json:"endpoint,omitempty" doc:"S3-compatible host and optional port, empty for AWS S3; an http:// or https:// prefix is replaced per useSsl"`
+		Bucket           string     `json:"bucket" required:"false" doc:"Bucket that stores the backups; must not be empty"`
+		Region           string     `json:"region" required:"false" doc:"Bucket region; required when endpoint is empty, otherwise empty signs requests for us-east-1"`
+		AccessKeyID      string     `json:"accessKeyId" required:"false" doc:"Access key ID; must not be empty"`
+		SecretAccessKey  string     `json:"secretAccessKey,omitempty" writeOnly:"true" doc:"Stored encrypted; required on create, empty on update keeps it if no connection field changes"`
+		Prefix           string     `json:"prefix,omitempty" doc:"Key prefix for Arcane's backups in the bucket; leading and trailing slashes are dropped"`
+		UseSSL           bool       `json:"useSsl" required:"false" doc:"https or http for a custom endpoint; AWS S3 (no endpoint) always uses https"`
+		ForcePathStyle   bool       `json:"forcePathStyle" required:"false" doc:"Put the bucket in the path, as most self-hosted stores need; false uses virtual-hosted style"`
+		SecretConfigured bool       `json:"secretConfigured" readOnly:"true"`
+	}
+
+	S3DestinationSyncRequest struct {
+		Destinations []S3Destination `json:"destinations"`
+	}
+
+	SystemBackupDestination string
+
+	SystemBackupRun struct {
+		CreatedAt         time.Time               `json:"createdAt"`
+		RemoteAvailable   *bool                   `json:"remoteAvailable,omitempty"`
+		ActivityID        string                  `json:"activityId,omitempty"`
+		ID                string                  `json:"id"`
+		Status            string                  `json:"status"`
+		Trigger           string                  `json:"trigger"`
+		Destination       SystemBackupDestination `json:"destination"`
+		LocalSnapshotID   string                  `json:"localSnapshotId,omitempty"`
+		RemoteSnapshotID  string                  `json:"remoteSnapshotId,omitempty"`
+		S3DestinationID   string                  `json:"s3DestinationId,omitempty"`
+		S3DestinationName string                  `json:"s3DestinationName,omitempty"`
+		PolicyID          string                  `json:"policyId,omitempty"`
+		Error             string                  `json:"error,omitempty"`
+		Size              int64                   `json:"size"`
+	}
+
+	SystemBackupPolicy struct {
+		LastRun           *SystemBackupRun          `json:"lastRun,omitempty"`
+		ID                string                    `json:"id"`
+		Schedule          string                    `json:"schedule"`
+		S3DestinationID   string                    `json:"s3DestinationId,omitempty"`
+		S3DestinationName string                    `json:"s3DestinationName,omitempty"`
+		SelectionMode     SystemVolumeSelectionMode `json:"selectionMode"`
+		EnvironmentIDs    []string                  `json:"environmentIds"`
+		RetentionCount    int                       `json:"retentionCount"`
+		Enabled           bool                      `json:"enabled"`
+		LocalEnabled      bool                      `json:"localEnabled"`
+		S3Enabled         bool                      `json:"s3Enabled"`
+	}
+
+	UpdateBackupPolicy struct {
+		ID              string `json:"id,omitempty"`
+		Schedule        string `json:"schedule"`
+		S3DestinationID string `json:"s3DestinationId,omitempty"`
+		RetentionCount  int    `json:"retentionCount"`
+		Enabled         bool   `json:"enabled"`
+		StopContainers  bool   `json:"stopContainers,omitempty"`
+		LocalEnabled    bool   `json:"localEnabled"`
+		S3Enabled       bool   `json:"s3Enabled"`
+	}
+
+	UpdateSystemBackupPolicy struct {
+		SelectionMode  SystemVolumeSelectionMode `json:"selectionMode,omitempty"`
+		EnvironmentIDs []string                  `json:"environmentIds,omitempty"`
+		UpdateBackupPolicy
+	}
+
+	SystemBackupPolicyCollection struct {
+		Policies          []SystemBackupPolicy `json:"policies"`
+		RecoveryKeyStored bool                 `json:"recoveryKeyStored"`
+		// Lets users who cannot list environments still see that system backups need the manager's Docker.
+		LocalDockerEnabled bool `json:"localDockerEnabled"`
+	}
+
+	UpdateSystemBackupPolicies struct {
+		Policies []UpdateSystemBackupPolicy `json:"policies"`
+	}
+
+	SystemBackupOption struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Available bool   `json:"available"`
+	}
+
+	SystemBackupRecoveryKeyStatus struct {
+		Configured bool `json:"configured"`
+	}
+
+	SystemBackupRecoveryKey struct {
+		RecoveryKey string `json:"recoveryKey"`
+	}
+
+	RecoveryKeyCheckStatus string
+
+	SystemBackupRecoveryKeyCheck struct {
+		Repositories []BackupRepositoryKeyCheck `json:"repositories"`
+	}
+
+	BackupRepositoryKeyCheck struct {
+		Kind              BackupRepositoryKind    `json:"kind" enum:"system,volumes"`
+		Destination       SystemBackupDestination `json:"destination" enum:"local,s3"`
+		S3DestinationID   string                  `json:"s3DestinationId,omitempty"`
+		S3DestinationName string                  `json:"s3DestinationName,omitempty"`
+		InstanceID        string                  `json:"instanceId,omitempty"`
+		Status            RecoveryKeyCheckStatus  `json:"status" enum:"valid,invalid,missing,error"`
+		Error             string                  `json:"error,omitempty"`
+		Snapshots         int                     `json:"snapshots"`
+	}
+
+	CreateSystemBackupRequest struct {
+		ID              string                    `json:"id,omitempty"`
+		Destination     SystemBackupDestination   `json:"destination,omitempty"`
+		S3DestinationID string                    `json:"s3DestinationId,omitempty"`
+		RecoveryKey     string                    `json:"recoveryKey,omitempty"`
+		PolicyID        string                    `json:"policyId,omitempty"`
+		SelectionMode   SystemVolumeSelectionMode `json:"selectionMode,omitempty"`
+		EnvironmentIDs  []string                  `json:"environmentIds,omitempty"`
+	}
+
+	RestoreSystemBackupFilesRequest struct {
+		RecoveryKey string `json:"recoveryKey"`
+		BackupRestoreSelection
+	}
+
+	UploadSystemBackupRequest struct {
+		S3DestinationID string `json:"s3DestinationId"`
+		RecoveryKey     string `json:"recoveryKey"`
+	}
+
+	DeleteSystemBackupRequest struct {
+		RecoveryKey string `json:"recoveryKey,omitempty"`
+	}
+
+	DiscoverSystemBackupsRequest struct {
+		Destination     SystemBackupDestination `json:"destination,omitempty" enum:"local,s3" doc:"Repository to scan; s3 when omitted"`
+		S3DestinationID string                  `json:"s3DestinationId"`
+		RecoveryKey     string                  `json:"recoveryKey"`
+	}
+
+	BackupManagementType string
+
+	BackupRepositoryKind string
+
+	SystemVolumeSelectionMode string
+
+	SystemVolumeBackupPolicy struct {
+		LastRun           *SystemBackupRun          `json:"lastRun,omitempty"`
+		ID                string                    `json:"id"`
+		Schedule          string                    `json:"schedule"`
+		S3DestinationID   string                    `json:"s3DestinationId,omitempty"`
+		S3DestinationName string                    `json:"s3DestinationName,omitempty"`
+		SelectionMode     SystemVolumeSelectionMode `json:"selectionMode"`
+		VolumeNames       []string                  `json:"volumeNames"`
+		RetentionCount    int                       `json:"retentionCount"`
+		Enabled           bool                      `json:"enabled"`
+		StopContainers    bool                      `json:"stopContainers"`
+		LocalEnabled      bool                      `json:"localEnabled"`
+		S3Enabled         bool                      `json:"s3Enabled"`
+		IgnoreAnonymous   bool                      `json:"ignoreAnonymous"`
+	}
+
+	UpdateSystemVolumeBackupPolicy struct {
+		SelectionMode SystemVolumeSelectionMode `json:"selectionMode"`
+		VolumeNames   []string                  `json:"volumeNames"`
+		UpdateBackupPolicy
+
+		IgnoreAnonymous bool `json:"ignoreAnonymous"`
+	}
+
+	SystemVolumeBackupPolicyCollection struct {
+		Policies []SystemVolumeBackupPolicy `json:"policies"`
+	}
+
+	UpdateSystemVolumeBackupPolicies struct {
+		Policies []UpdateSystemVolumeBackupPolicy `json:"policies"`
+	}
+
+	SystemVolumeBackupCustomRun struct {
+		Destination     SystemBackupDestination   `json:"destination"`
+		S3DestinationID string                    `json:"s3DestinationId,omitempty"`
+		SelectionMode   SystemVolumeSelectionMode `json:"selectionMode"`
+		VolumeNames     []string                  `json:"volumeNames"`
+		StopContainers  bool                      `json:"stopContainers"`
+		IgnoreAnonymous bool                      `json:"ignoreAnonymous"`
+	}
+
+	RunSystemVolumeBackupsRequest struct {
+		Custom   *SystemVolumeBackupCustomRun `json:"custom,omitempty"`
+		PolicyID string                       `json:"policyId,omitempty"`
+	}
+
+	SystemVolumeBackupOption struct {
+		Name      string `json:"name"`
+		Anonymous bool   `json:"anonymous"`
+		Available bool   `json:"available"`
+	}
+
+	SystemVolumeBackupFailure struct {
+		VolumeName string `json:"volumeName"`
+		Error      string `json:"error"`
+	}
+
+	SystemVolumeBackupRunResult struct {
+		Failures  []SystemVolumeBackupFailure `json:"failures"`
+		Matched   int                         `json:"matched"`
+		Succeeded int                         `json:"succeeded"`
+		Failed    int                         `json:"failed"`
+		Skipped   int                         `json:"skipped"`
+	}
+
+	SystemVolumeBackupHistoryEntry struct {
+		EnvironmentTag
+		CreatedAt         time.Time               `json:"createdAt" sortable:"true"`
+		RemoteAvailable   *bool                   `json:"remoteAvailable,omitempty" gorm:"-"`
+		ID                string                  `json:"id" sortable:"true"`
+		Status            string                  `json:"status" sortable:"true"`
+		Trigger           string                  `json:"trigger" sortable:"true"`
+		Destination       SystemBackupDestination `json:"destination" sortable:"true"`
+		Format            string                  `json:"format,omitempty"`
+		LocalSnapshotID   string                  `json:"localSnapshotId,omitempty"`
+		RemoteSnapshotID  string                  `json:"remoteSnapshotId,omitempty"`
+		RemoteInstanceID  string                  `json:"remoteInstanceId,omitempty"`
+		S3DestinationID   string                  `json:"s3DestinationId,omitempty"`
+		S3DestinationName string                  `json:"s3DestinationName,omitempty"`
+		PolicyID          string                  `json:"policyId,omitempty"`
+		Error             string                  `json:"error,omitempty"`
+		Type              BackupManagementType    `json:"type" sortable:"true"`
+		ResourceType      string                  `json:"resourceType"`
+		ResourceName      string                  `json:"resourceName" sortable:"true"`
+		ResourceID        string                  `json:"resourceId,omitempty" doc:"ID of the backed up project"`
+		ResourceMissing   bool                    `json:"resourceMissing,omitempty" doc:"True when the backed up project no longer exists"`
+		Size              int64                   `json:"size" sortable:"true"`
+	}
+
+	BackupRepositoryStats struct {
+		UpdatedAt         time.Time               `json:"updatedAt"`
+		ID                string                  `json:"id"`
+		Kind              BackupRepositoryKind    `json:"kind" enum:"system,volumes"`
+		Destination       SystemBackupDestination `json:"destination" enum:"local,s3"`
+		S3DestinationID   string                  `json:"s3DestinationId,omitempty"`
+		S3DestinationName string                  `json:"s3DestinationName,omitempty"`
+		SnapshotCount     int64                   `json:"snapshotCount"`
+		StoredBytes       int64                   `json:"storedBytes" doc:"Bytes the repository occupies in storage"`
+		RawBytes          int64                   `json:"rawBytes" doc:"Uncompressed size of the unique data the repository holds"`
+		LogicalBytes      int64                   `json:"logicalBytes" doc:"Combined size of every snapshot before deduplication"`
+	}
+
+	BackupStorageStats struct {
+		LastBackup   *SystemVolumeBackupHistoryEntry `json:"lastBackup,omitempty"`
+		Repositories []BackupRepositoryStats         `json:"repositories"`
+	}
+
+	BackupRunAccepted struct {
+		ActivityID string `json:"activityId"`
+		Status     string `json:"status"`
+	}
+
+	BackupSeriesRetention struct {
+		SeriesIDs     []string
+		Keep          int
+		IncludeRemote bool
+	}
+
+	// UnmanagedBackupSweep's Within, when set, limits a recheck to the batch it already locked.
+	UnmanagedBackupSweep struct {
+		Now       time.Time
+		Within    []string
+		Retention time.Duration
+	}
+)
+
+const (
+	SystemBackupDestinationLocal   SystemBackupDestination = "local"
+	SystemBackupDestinationS3      SystemBackupDestination = "s3"
+	SystemBackupDestinationLocalS3 SystemBackupDestination = "local_s3"
+
+	RecoveryKeyCheckValid   RecoveryKeyCheckStatus = "valid"
+	RecoveryKeyCheckInvalid RecoveryKeyCheckStatus = "invalid"
+	RecoveryKeyCheckMissing RecoveryKeyCheckStatus = "missing"
+	RecoveryKeyCheckError   RecoveryKeyCheckStatus = "error"
+
+	SystemBackupStatusRunning    = "running"
+	SystemBackupStatusSucceeded  = "succeeded"
+	SystemBackupStatusFailed     = "failed"
+	SystemBackupTriggerManual    = "manual"
+	SystemBackupTriggerScheduled = "scheduled"
+	SystemBackupTriggerSafety    = "safety"
+	SystemBackupTriggerManager   = "manager"
+
+	BackupManagementTypeSystem     BackupManagementType      = "system"
+	BackupManagementTypeVolume     BackupManagementType      = "volume"
+	BackupManagementTypeProject    BackupManagementType      = "project"
+	BackupRepositoryKindSystem     BackupRepositoryKind      = "system"
+	BackupRepositoryKindVolumes    BackupRepositoryKind      = "volumes"
+	SystemVolumePolicyPrefix                                 = "system-volume:"
+	GlobalProjectPolicyPrefix                                = "global-project:"
+	SystemVolumeManualSeriesOwner                            = "manual"
+	SystemVolumeSelectionAll       SystemVolumeSelectionMode = "all"
+	SystemVolumeSelectionAllowlist SystemVolumeSelectionMode = "allowlist"
+	SystemVolumeSelectionBlocklist SystemVolumeSelectionMode = "blocklist"
+
+	VolumeBackupStatusRunning     = "running"
+	VolumeBackupStatusSucceeded   = "succeeded"
+	VolumeBackupStatusFailed      = "failed"
+	VolumeBackupTriggerManual     = "manual"
+	VolumeBackupTriggerScheduled  = "scheduled"
+	VolumeBackupTriggerSafety     = "safety"
+	VolumeBackupTriggerDiscovered = "discovered"
+)
+
+func (r DiscoverBackupsRequest) Validate() error {
+	if r.Destination != VolumeBackupDestinationLocal && strings.TrimSpace(r.S3DestinationID) == "" {
+		return &FieldError{Field: "s3DestinationId", Err: errors.New("select an S3 destination to discover")}
+	}
+	return nil
+}
+
+func (m SystemVolumeSelectionMode) Valid() bool {
+	return m == SystemVolumeSelectionAll || m == SystemVolumeSelectionAllowlist || m == SystemVolumeSelectionBlocklist
+}
+
+func (m SystemVolumeSelectionMode) Selects(listed bool) bool {
+	return m == SystemVolumeSelectionAll || (m == SystemVolumeSelectionAllowlist && listed) || (m == SystemVolumeSelectionBlocklist && !listed)
+}
+
+func BackupManagementTypeForPolicy(policyID string) BackupManagementType {
+	if strings.HasPrefix(policyID, GlobalProjectPolicyPrefix) {
+		return BackupManagementTypeProject
+	}
+	return BackupManagementTypeVolume
+}

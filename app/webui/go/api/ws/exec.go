@@ -1,0 +1,153 @@
+package ws
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/labstack/echo/v5"
+
+	containerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/container"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/ws"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type terminalWriter struct {
+	ctx  context.Context
+	conn *websocket.Conn
+}
+
+func (w terminalWriter) Write(data []byte) (int, error) {
+	if err := w.conn.Write(w.ctx, websocket.MessageBinary, data); err != nil {
+		return 0, fmt.Errorf("websocket write: %w", err)
+	}
+	return len(data), nil
+}
+
+func (h *WebSocketHandler) ContainerTerminal(c *echo.Context) error {
+	containerID, ok, err := requireWSParam(c, "containerId", "Container ID")
+	if !ok {
+		return err
+	}
+	if accessErr := h.containerService.CheckContainerAccess(c.Request().Context(), c.Param("id"), authz.PermContainersExec, containerID); accessErr != nil {
+		return c.JSON(http.StatusForbidden, map[string]any{"success": false, "error": "permission denied: " + authz.PermContainersExec})
+	}
+
+	conn, unregister, ok := h.acceptWS(c, types.WSKindContainerExec, containerID)
+	if !ok {
+		return nil
+	}
+	defer unregister()
+	defer func() { _ = conn.CloseNow() }()
+	// Allow large terminal pastes; coder/websocket's default limit is 32KB.
+	conn.SetReadLimit(1 << 20)
+	ctx, cancel := context.WithCancelCause(c.Request().Context())
+	defer cancel(nil)
+	started := time.Now()
+	go ws.KeepAlive(ctx, func() { cancel(errors.New("websocket ping failed")) }, conn)
+	session, err := h.openTerminal(ctx, c, containerID)
+	if err != nil {
+		wctx, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		_ = conn.Write(wctx, websocket.MessageText, []byte(err.Error()+"\r\n"))
+		closeTerminal(ctx, conn, containerID, "", started, err)
+		return nil
+	}
+	cleanup := func() {
+		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if closeErr := session.Close(cleanupCtx); closeErr != nil { //nolint:contextcheck
+			slog.WarnContext(ctx, "Failed to clean up terminal session", "execId", session.ExecID, "error", closeErr)
+		}
+	}
+	defer cleanup()
+	stopCleanup := context.AfterFunc(ctx, cleanup)
+	defer stopCleanup()
+	go h.pipeTerminalInput(ctx, cancel, conn, session)
+	cause := session.CopyOutput(terminalWriter{ctx: ctx, conn: conn})
+	if ctxCause := context.Cause(ctx); ctxCause != nil {
+		cause = ctxCause
+	}
+	closeTerminal(ctx, conn, containerID, session.ExecID, started, cause)
+	return nil
+}
+
+func (h *WebSocketHandler) openTerminal(ctx context.Context, c *echo.Context, containerID string) (*containerInternal.TerminalSession, error) {
+	if strings.HasSuffix(c.Path(), "/attach") {
+		return h.containerService.AttachContainer(ctx, containerID)
+	}
+	cols, _ := strconv.ParseUint(c.QueryParam("cols"), 10, 16)
+	rows, _ := strconv.ParseUint(c.QueryParam("rows"), 10, 16)
+	execID, err := h.containerService.CreateExec(ctx, containerID, containerInternal.ExecOptions{
+		Shell: c.QueryParam("shell"),
+		User:  c.QueryParam("user"),
+		Cols:  uint(cols),
+		Rows:  uint(rows),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return h.containerService.AttachExec(ctx, containerID, execID)
+}
+
+func closeTerminal(ctx context.Context, conn *websocket.Conn, containerID, execID string, started time.Time, cause error) {
+	status, reason, level := websocket.StatusNormalClosure, "shell exited", slog.LevelInfo
+	if execID == "" {
+		reason = "detached"
+	}
+	switch {
+	case cause == nil:
+	case ws.IsExpectedClose(cause):
+		reason, level = "", slog.LevelDebug
+	case errors.Is(cause, context.Canceled):
+		status, reason = websocket.StatusGoingAway, "server shutting down"
+	default:
+		status, reason, level = websocket.StatusInternalError, cause.Error(), slog.LevelWarn
+	}
+	if len(reason) > 123 {
+		reason = reason[:123]
+	}
+	closeErr := conn.Close(status, reason)
+	slog.Log(ctx, level, "Container terminal session ended",
+		"containerId", containerID,
+		"execId", execID,
+		"status", int(status),
+		"reason", reason,
+		"cause", cause,
+		"duration", time.Since(started),
+		"closeError", closeErr,
+	)
+}
+
+func (h *WebSocketHandler) pipeTerminalInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, session *containerInternal.TerminalSession) {
+	for {
+		msgType, data, err := conn.Read(ctx)
+		if err != nil {
+			cancel(fmt.Errorf("websocket read: %w", err))
+			return
+		}
+		var control struct {
+			Type string `json:"type"`
+			Cols uint   `json:"cols"`
+			Rows uint   `json:"rows"`
+		}
+		if msgType == websocket.MessageText && json.Unmarshal(data, &control) == nil && control.Type == "resize" {
+			if resizeErr := h.containerService.ResizeTerminal(ctx, session, control.Cols, control.Rows); resizeErr != nil {
+				slog.DebugContext(ctx, "Failed to resize terminal", "execId", session.ExecID, "error", resizeErr)
+			}
+			continue
+		}
+		if _, writeErr := session.Stdin.Write(data); writeErr != nil {
+			cancel(fmt.Errorf("terminal input write: %w", writeErr))
+			return
+		}
+	}
+}

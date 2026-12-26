@@ -1,0 +1,27 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "templates",
+    srcs = [
+        "helpers.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/notification/children/templates",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/pkg/notifications",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+    ],
+)
+
+go_test(
+    name = "templates_test",
+    srcs = ["service_test.go"],
+    embed = [":templates"],
+    deps = [
+        "//app/webui/go/pkg/notifications",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

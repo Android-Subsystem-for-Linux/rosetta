@@ -6,8 +6,10 @@
 
 ```mermaid
 flowchart TB
-    App["app/ 打包与审计中心<br/>10 Split · AAB · 单包 · app/arcane · app/artwork"] --> AppBase["app/base · base.apk<br/>MainActivity · Dashboard"]
-    AppBase --> ShellBridge["app/shell-bridge · TS<br/>shell_bridge.js"]
+    App["app/ 打包与审计中心<br/>10 Split · AAB · 单包 · app/artwork"] --> AppBase["app/base · base.apk<br/>MainActivity · Dashboard"]
+    AppBase --> WebUiKt["app/webui/kotlin<br/>:webui · WebUiControl"]
+    WebUiKt -->|"gobind"| WebUiGo["app/webui/go<br/>libasl.webui.so"]
+    App -. "compressed_asset_dirs" .-> WebUiTs["app/webui/ts<br/>assets/webui/ · shell.ts"]
     AppBase --> AppFonts["app/fonts · EROFS<br/>assets/fonts.erofs"]
     AppBase --> Container["framework/container/{go,kotlin}<br/>mountspec · ContainerDriver · SentryControl"]
     AppBase --> EngineApi["runtime/engine/kotlin:api<br/>EngineControl 纯接口"]
@@ -64,7 +66,7 @@ flowchart TB
 
 | 分组 | 顶层目录 | 职责定位 | 允许依赖的顶层目录 |
 |---|---|---|---|
-| 产品与入口 | `app/` | Rosetta Android App、Macrobenchmark、内置 `app/arcane/` OCI 镜像、共享字体镜像与 `app/artwork/` 设计源 | `runtime/`、`guest/`、`devtools/`、`framework/`、`bindings/`、`contracts/` |
+| 产品与入口 | `app/` | Rosetta Android App、Macrobenchmark、宿主原生 `app/webui/` 管理界面、共享字体镜像与 `app/artwork/` 设计源 | `runtime/`、`guest/`、`devtools/`、`framework/`、`bindings/`、`contracts/` |
 | 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:supervisor` 调试提供器（`devtools/kotlin/`） | `framework/`、`contracts/`（零 `runtime/` 依赖） |
 | 运行时与客体 | `runtime/` | 10 个平级宿主运行时域：`sentry/`、`executor/`、`engine/`、`graphics/`、`audio/`、`bluetooth/`、`camera/`、`codec/`、`inference/`、`tpm/` | `framework/`、`bindings/`、`contracts/`（10 个子域间双向零依赖） |
 | 运行时与客体 | `guest/` | 打入 EROFS 挂至 `/mnt/asl/opt/*` 的 7 项 Linux ARM64 客体载荷：`audio/`、`codec/`、`glibc/`、`graphics/`、`inference/`、`init/`、`xta64/` | `framework/foundation/rust/core`、`contracts/` |
@@ -74,7 +76,7 @@ flowchart TB
 | 工程基础设施 | `bazel/` | 项目无关命名的构建规则、工具链、第三方 overlay、补丁与静态门禁 | — |
 | 工程基础设施 | `tools/` | 离线构建期代码生成、打包器与 Android Studio 桥接，零产品依赖 | 仅 `contracts/` |
 | 工程基础设施 | `tests/` | 独立测试、基准、上游测试接线与真机编排总控（`device/`），不进入产品 | 按需消费被测层 |
-| 外部与文档 | `3rdparty/` | 9 个只读组织 fork 子模块（工作分支 `rosetta`），构建期零写入 | — |
+| 外部与文档 | `3rdparty/` | 8 个只读组织 fork 子模块（工作分支 `rosetta`），构建期零写入 | — |
 | 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`：横幅、展板、矢量架构图与角色设定图）与临时 `todo/`，禁止放置 `BUILD.bazel` 或作为构建输入 | — |
 
 ### 2. 模块内语言目录规则（Level 1 → Level 2）
@@ -101,11 +103,10 @@ flowchart TB
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
 | `app/` | Bazel | 顶层分发打包与审计中心：权限/厂商库/FGS 清单聚合、Profile 打包、11 模块 AAB、10 Split APK、单包 APK 与全矩阵审计，见[构建指南](../development/building.md) |
-| `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：唯一入口 `MainActivity`、`MainStage`、Arcane 仪表盘 WebView 与同源 gRPC 宿主、启动任务与统一权限弹窗，见[App 与启动架构](app-ui.md) |
-| `app/shell-bridge/` | TypeScript | 仪表盘 WebView 壳脚本 `@rosetta/shell-bridge`，消费 `@asl/grpcjsb` 与 TS Proto，产出 `assets/dashboard/shell_bridge.js`（兼容 Chromium 74+） |
+| `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：唯一入口 `MainActivity`、`MainStage`、WebUI 仪表盘 WebView 与同源 gRPC 宿主、启动任务与统一权限弹窗，见[App 与启动架构](app-ui.md) |
+| `app/webui/` | Go、Kotlin、TypeScript | 宿主原生管理界面（含 `LICENSE.upstream` BSD-3-Clause）：`kotlin/` 声明非导出独立 `:webui` `LifecycleService`（非 `EmployeeService`，零依赖 `framework/process/` 与 `runtime/*`）；`go/` 经 `gobind` 编译 `libasl.webui.so`（SQLite、APK zip/`go-erofs` 静态与字体回退、Android 宿主指标）；`ts/` 为 SvelteKit 前端（并入原壳脚本 `shell.ts` 与单测），经 `compressed_asset_dirs` 打入 `assets/webui/`，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
 | `app/devtools/` | Kotlin | 归属 `split_devtools` 的轻量桥接模块，经 `MainStageContributor` SPI 与 `BinderDiscovery` 发布 `DisplayExtension` 端点 |
 | `app/graphics/` | Kotlin | 归属 `split_graphics` 的显示前端子包（资源 ID `0x81`）：`DisplayActivityOverride`、`DisplayDashboardActivity`、显示转场与悬浮 HUD，见[App 与启动架构](app-ui.md) |
-| `app/arcane/` | Bazel OCI | 消费只读 fork `@arcane`，构建并封装内置 `rosetta/ui` `linux/arm64` OCI 镜像（`ui-image.{tar,json}`），仅对 `//app:__pkg__` 可见 |
 | `app/fonts/` | Bazel EROFS | 将 HarmonyOS Sans SC、JetBrains Mono Variable 与 fontconfig 配置打为无压缩 `assets/fonts.erofs`，宿客同源复用 |
 | `app/artwork/` | PNG | 构建期消费的 App 启动页肖像源文件（`mascot-splash-still.png`），生成 API 29–30 多密度 Android 资源（非构建品牌/角色图归档于 `docs/assets/mascot/`） |
 | `app/benchmark/` | Kotlin | Macrobenchmark 冷启动基准，生成 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
@@ -150,11 +151,11 @@ flowchart TB
 | `bazel/` | Starlark、Python | 项目无关命名的通用构建规则、工具链、第三方 overlay、补丁与静态门禁，见[构建指南](../development/building.md) |
 | `tools/` | Go、Kotlin、Rust、Python、JS | 19 个离线构建期工具，含 `gobind`、`erofs-packer`、`ffi-lint`、`hilt-bridge`、`ksp2-bridge`、`gradle-bridge`、`uniffi-bindgen`、`xta64-bindings` 等 |
 | `tests/` | Python、Kotlin、Go、Rust | 14 个独立测试与真机编排套件，含 `device`、`desktop`、`inference`、`hosted`、`gobind`、`graphics`、`ntsync`、`split-smoke`、`upstream` 等，见[测试索引](../testing/overview.md) |
-| `3rdparty/` | — | 9 个只读组织 fork 子模块（工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
+| `3rdparty/` | — | 8 个只读组织 fork 子模块（工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 
 运行时加载与线程治理遵守三条约束：
 
-- **Go 单运行时约束**：受 Go `c-shared` 单进程单运行时限制，每个 Employee 进程终生只承载单一角色。`libasl.engine.so` 与 `libasl.sentry.so` 经 `gobind` 独立编出，共用全 APK 唯一的 `//framework/gobind/kotlin` 运行时。
+- **Go 单运行时约束**：受 Go `c-shared` 单进程单运行时限制，每个独立进程终生只承载单一 Go 运行时。`libasl.engine.so`、`libasl.sentry.so` 与 `libasl.webui.so` 经 `gobind` 独立编出，共用全 APK 唯一的 `//framework/gobind/kotlin` 运行时。
 - **原生库懒加载**：各 Go 与 Rust 原生库在对应角色首次初始化时惰性加载，编译期模块依赖不触发底层运行时初始化。
 - **Kotlin 线程池约束**：生产 Kotlin 代码的后台串行与并发调度统一收口至 `QueuedWork` 与 `Dispatchers.IO`，Android Lint `ForbiddenImport` 门禁禁止私建 `HandlerThread` 或 `Executors` 线程池。
 
@@ -186,6 +187,7 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 | `framework/gobind/go` | `package gobindrt`：Go ↔ Kotlin 纯 C ABI 绑定运行时、帧池与原生字节序编解码 |
 | `framework/netstack/{netring,gateway}` | 共享内存虚拟网卡环、NAT 网关、UDP 批处理、全类型 DNS、多网络绑定与端口发布，见[容器网络](../subsystems/kernel/network.md) |
 | `framework/container/go/mountspec` | `/mnt/asl` 挂载路径与镜像名纯常量，供 `engine` 与 `sentry` 共用 |
+| `app/webui/go` | 宿主原生 WebUI 后端（`libasl.webui.so`）：Echo v5/Huma API、SQLite 单一 schema、APK zip 与 `go-erofs` 静态/字体回退、Android 宿主指标与两阶段恢复，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
 | `runtime/engine/go` | 容器引擎（`libasl.engine.so`）：进程内 `dockerd`/containerd、能力装配、解层与扁平网桥，见[容器引擎](../subsystems/engine/overview.md) |
 | `runtime/sentry/go/pkg/roles/sentry` | Sentry 角色与 `Boot` 导出入口（`libasl.sentry.so`），见[原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `runtime/sentry/go/pkg/sentry/boot` | 容器启动装配、挂载表、CA 证书同步、图形/编解码环境变量、网络与 checkpoint/restore，见[内核能力](../subsystems/kernel/capabilities.md) |

@@ -158,12 +158,8 @@ internal class DashboardLaunchScreen(
     /** Starts, or after a failure restarts, preparing with [firstStage] in the capsule. */
     fun begin(firstStage: Int) {
         stageRes = firstStage
-        val note = context.getString(R.string.status_image_hint)
-            .takeIf { firstStage == R.string.status_loading_image }
         capsuleState = DashboardStatusCapsule.State(
             statusLabel = context.getString(firstStage),
-            hint = note,
-            fraction = null,
             busy = true,
             failure = null,
         )
@@ -193,17 +189,7 @@ internal class DashboardLaunchScreen(
 
     fun stage(label: Int) {
         stageRes = label
-        val note = context.getString(R.string.status_image_hint)
-            .takeIf { label == R.string.status_loading_image }
-        capsuleState = capsuleState.copy(
-            statusLabel = context.getString(label),
-            hint = note,
-            fraction = null,
-        )
-    }
-
-    fun progress(fraction: Float) {
-        capsuleState = capsuleState.copy(fraction = fraction)
+        capsuleState = capsuleState.copy(statusLabel = context.getString(label))
     }
 
     fun failed(error: Throwable) {
@@ -216,8 +202,6 @@ internal class DashboardLaunchScreen(
             dim(FAILED_DIM)
             capsuleState = DashboardStatusCapsule.State(
                 statusLabel = context.getString(R.string.status_startup_failed),
-                hint = null,
-                fraction = null,
                 busy = false,
                 failure = DashboardStatusCapsule.Failure(
                     stageText = context.getString(

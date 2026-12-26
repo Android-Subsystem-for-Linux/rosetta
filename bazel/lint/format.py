@@ -259,7 +259,7 @@ def main() -> int:
     )
     go_files = collect_files(
         ws,
-        ["bazel/toolchains/smoke", "contracts", "framework", "runtime", "tests", "tools"],
+        ["app", "bazel/toolchains/smoke", "contracts", "framework", "runtime", "tests", "tools"],
         (".go",),
         exclude_suffixes=("_state_autogen.go", "abi_generated.go", "dbus_generated.go", ".pb.go"),
     )

@@ -63,6 +63,9 @@ def _collect_aab_module_expectations(
     for spec in args.module_expected_stored_asset_dir:
         mod, dir_spec = _split_module_spec(spec)
         mod_stored.setdefault(mod, []).extend(collect_expected_dir_assets([dir_spec]))
+    for spec in args.module_expected_compressed_asset_dir:
+        mod, dir_spec = _split_module_spec(spec)
+        mod_compressed.setdefault(mod, []).extend(collect_expected_dir_assets([dir_spec]))
 
     return expected_modules, mod_sos, mod_stored, mod_compressed
 
@@ -312,6 +315,7 @@ def main() -> int:
     p.add_argument("--module-expected-stored-asset", action="append", default=[])
     p.add_argument("--module-expected-compressed-asset", action="append", default=[])
     p.add_argument("--module-expected-stored-asset-dir", action="append", default=[])
+    p.add_argument("--module-expected-compressed-asset-dir", action="append", default=[])
     p.add_argument("--verify-build-apks", action="store_true")
     p.add_argument("--aapt2", default="")
     p.add_argument("--zipalign", default="")
@@ -321,7 +325,10 @@ def main() -> int:
     expected_stored = list(args.expected_stored_asset) + collect_expected_dir_assets(
         args.expected_stored_asset_dir
     )
-    summary = audit_aab(args, expected_stored, list(args.expected_compressed_asset))
+    expected_compressed = list(args.expected_compressed_asset) + collect_expected_dir_assets(
+        args.expected_compressed_asset_dir
+    )
+    summary = audit_aab(args, expected_stored, expected_compressed)
     if args.out_report:
         with open(args.out_report, "w", encoding="utf-8") as rf:
             rf.write(summary)

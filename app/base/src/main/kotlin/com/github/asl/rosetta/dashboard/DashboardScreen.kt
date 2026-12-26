@@ -174,9 +174,6 @@ class DashboardScreen @Inject constructor(
         }
         launchScreen?.let { screen ->
             LaunchedEffect(screen) { model.launchState.stageLabel.collect(screen::stage) }
-            LaunchedEffect(screen) {
-                model.launchState.importProgress.collect { share -> share?.let(screen::progress) }
-            }
         }
     }
 
@@ -216,7 +213,6 @@ class DashboardScreen @Inject constructor(
         bootstrapJob?.cancel()
         if (retry) host.retry()
         opening.begin(model.launchState.stageLabel.value)
-        model.launchState.importProgress.value?.let(opening::progress)
         bootstrapJob = activity.lifecycleScope.launch {
             try {
                 val frame = host.awaitFirstFrame(activity.lifecycle)

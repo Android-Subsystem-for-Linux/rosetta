@@ -1,0 +1,33 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "registry",
+    srcs = [
+        "auth.go",
+        "constants.go",
+        "hosts.go",
+        "ratelimit.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/registry",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//registry",
+        "@com_github_distribution_reference//:reference",
+        "@com_github_google_go_containerregistry//pkg/name",
+        "@com_github_moby_moby_api//pkg/authconfig",
+        "@com_github_moby_moby_api//types/registry",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+go_test(
+    name = "registry_test",
+    srcs = ["auth_test.go"],
+    embed = [":registry"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_moby_moby_api//pkg/authconfig",
+    ],
+)

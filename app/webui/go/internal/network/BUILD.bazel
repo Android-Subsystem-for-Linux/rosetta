@@ -1,0 +1,48 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "network",
+    srcs = [
+        "handler.go",
+        "module.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/network",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/activity",
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/event",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/pkg/activity",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//concurrency",
+        "@app_getarcane_kit//mapping",
+        "@app_getarcane_kit_docker//:docker",
+        "@app_getarcane_kit_docker//compat",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/network",
+        "@com_github_moby_moby_client//:client",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "network_test",
+    srcs = ["service_test.go"],
+    embed = [":network"],
+    deps = [
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/pagination",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

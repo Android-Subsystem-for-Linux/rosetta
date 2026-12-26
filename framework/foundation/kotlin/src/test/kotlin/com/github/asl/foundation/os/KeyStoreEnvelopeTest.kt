@@ -29,8 +29,8 @@ class KeyStoreEnvelopeTest {
     @Test
     fun roundTripSealsAndUnsealsWithRandomIv() {
         val envelope = KeyStoreEnvelope(InMemoryKeyProvider())
-        val plaintext = "arcane-secret-payload".toByteArray(Charsets.UTF_8)
-        val aad = "asl.rosetta.arcane.secrets.v1".toByteArray(Charsets.UTF_8)
+        val plaintext = "webui-secret-payload".toByteArray(Charsets.UTF_8)
+        val aad = "asl.rosetta.webui.secrets.v1".toByteArray(Charsets.UTF_8)
 
         val first = envelope.seal("alias-1", plaintext, aad)
         val second = envelope.seal("alias-1", plaintext, aad)

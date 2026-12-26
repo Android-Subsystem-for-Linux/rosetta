@@ -1,0 +1,22 @@
+import { redirect } from '@sveltejs/kit';
+
+import { containerEditConfigQuery } from '#lib/query/containers.js';
+import { environmentHref, resolveDetailEnvironmentId } from '#lib/utils/environments.js';
+
+import type { PageLoad } from './$types';
+
+export const load: PageLoad = async ({ params, parent, url }) => {
+	const { queryClient } = await parent();
+	const envId = await resolveDetailEnvironmentId(url);
+	const containerId = params.containerId;
+
+	const editConfig = await queryClient.query(containerEditConfigQuery(envId, containerId));
+
+	// Compose-managed containers are edited via their project; the running
+	// Rosetta server or agent container cannot be edited at all.
+	if (editConfig.isCompose || editConfig.editDisabled) {
+		redirect(302, environmentHref(`/containers/${containerId}`, envId));
+	}
+
+	return { editConfig, envId, containerId };
+};

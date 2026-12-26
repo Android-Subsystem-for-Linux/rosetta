@@ -3,16 +3,13 @@ package com.github.asl.rosetta
 import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
-import android.graphics.Rect
 import android.os.Build
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.core.net.toUri
 import androidx.core.view.allViews
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.dashboard.proto.OpenDisplayRequest
@@ -92,13 +89,20 @@ class DashboardLaunchTest {
         val activity = start(instrumentation)
         try {
             awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
-            val first = withContext(Dispatchers.Main) { page(activity) }
-            killRenderer(first)
-            awaitUi { page(activity).let { it != null && it !== first } }
-            awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
-            // The restored page keeps its route, so the container card is still there to tap.
-            tap(automation, "rosetta-ui")
+            val first = withContext(Dispatchers.Main) { checkNotNull(page(activity)) }
+            navigateToRoute(first, "/images")
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
+            killRenderer(first)
+            var restored: WebView? = null
+            awaitUi {
+                restored = page(activity)?.takeIf { it !== first }
+                restored != null
+            }
+            awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
+            awaitUi {
+                checkNotNull(restored).url?.toUri()?.path == "/images" &&
+                    activity.onBackPressedDispatcher.hasEnabledCallbacks()
+            }
             check(findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null)
         } finally {
             withContext(NonCancellable) { finish(activity) }
@@ -132,12 +136,14 @@ class DashboardLaunchTest {
             )
             check(retry.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             awaitAccessibility { findByTag(automation, DashboardLaunchScreen.TAG_OVERLAY) == null }
-            withContext(Dispatchers.Main) {
-                assertNotSame(restoring, page(activity))
-                check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
+            val recovered = withContext(Dispatchers.Main) {
+                checkNotNull(page(activity)).also {
+                    assertNotSame(restoring, it)
+                    check(!activity.onBackPressedDispatcher.hasEnabledCallbacks())
+                }
             }
-            tap(automation, "rosetta-ui")
-            // The container page is a history entry above the list, so back now stays in the page.
+            navigateToRoute(recovered, "/images")
+            // The navigated route sits above the initial list, so back stays in the page.
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
         } finally {
             withContext(NonCancellable) { finish(activity) }
@@ -164,34 +170,18 @@ class DashboardLaunchTest {
     private suspend fun killRenderer(page: WebView?) =
         withContext(Dispatchers.Main) { checkNotNull(page).loadUrl("chrome://kill") }
 
-    /** Touches the middle of the first page node labelled [label], as a finger would. */
-    private suspend fun tap(automation: UiAutomation, label: String) {
-        val bounds = Rect()
-        withTimeout(60.seconds) {
-            while (true) {
-                val node = rootNode(automation)?.let { find(it, label) }
-                if (node != null) {
-                    node.getBoundsInScreen(bounds)
-                    break
-                }
-                delay(200.milliseconds)
-            }
+    /** Navigates [page] to [path] on its current origin without hardcoding the backend port. */
+    private suspend fun navigateToRoute(page: WebView, path: String) =
+        withContext(Dispatchers.Main) {
+            val current = checkNotNull(page.url).toUri()
+            val target = current.buildUpon()
+                .path(path)
+                .clearQuery()
+                .fragment(null)
+                .build()
+                .toString()
+            page.loadUrl(target)
         }
-        val down = SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(
-                down,
-                SystemClock.uptimeMillis(),
-                action,
-                bounds.exactCenterX(),
-                bounds.exactCenterY(),
-                0,
-            )
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            InstrumentationRegistry.getInstrumentation().sendPointerSync(event)
-            event.recycle()
-        }
-    }
 
     /**
      * Queries the live accessibility tree off the main thread. Android's in-process
@@ -212,16 +202,6 @@ class DashboardLaunchTest {
         if (node.viewIdResourceName == tag) return node
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { searchByTag(it, tag) }?.let { return it }
-        }
-        return null
-    }
-
-    private fun find(node: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
-        if (node.text?.toString() == label || node.contentDescription?.toString() == label) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { find(it, label) }?.let { return it }
         }
         return null
     }

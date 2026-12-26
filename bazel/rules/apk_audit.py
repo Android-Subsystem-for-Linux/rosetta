@@ -455,6 +455,7 @@ def add_common_audit_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--expected-stored-asset", action="append", default=[])
     parser.add_argument("--expected-compressed-asset", action="append", default=[])
     parser.add_argument("--expected-stored-asset-dir", action="append", default=[])
+    parser.add_argument("--expected-compressed-asset-dir", action="append", default=[])
     parser.add_argument("--forbidden-asset-prefix", action="append", default=[])
     parser.add_argument("--required-nonempty-entry", action="append", default=[])
     parser.add_argument("--require-baseline-profile", action="store_true")
@@ -479,7 +480,10 @@ def main() -> int:
     expected_stored = list(args.expected_stored_asset) + collect_expected_dir_assets(
         args.expected_stored_asset_dir
     )
-    summary = audit_apk(args, expected_stored, list(args.expected_compressed_asset))
+    expected_compressed = list(args.expected_compressed_asset) + collect_expected_dir_assets(
+        args.expected_compressed_asset_dir
+    )
+    summary = audit_apk(args, expected_stored, expected_compressed)
     if args.out_report:
         with open(args.out_report, "w", encoding="utf-8") as rf:
             rf.write(summary)

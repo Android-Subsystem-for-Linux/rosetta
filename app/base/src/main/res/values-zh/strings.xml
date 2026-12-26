@@ -20,11 +20,7 @@
     <string name="permission_camera_message">为启用摄像头的容器提供设备前后摄像头画面采集能力，按需开启，停止后立即释放。</string>
     <string name="containers">容器</string>
     <string name="status_starting_engine">正在连接本机引擎</string>
-    <string name="status_loading_image">正在导入内置管理界面</string>
-    <string name="status_image_hint">镜像保存在本机，后续启动可复用。</string>
-    <string name="status_image_progress">%1$s，%2$s</string>
     <string name="status_starting_dashboard">正在启动管理界面</string>
-    <string name="status_signing_in">正在登录管理界面</string>
     <string name="status_opening_page">正在打开容器页</string>
     <string name="status_restoring_page">正在恢复页面</string>
     <string name="status_startup_failed">容器页未能打开</string>

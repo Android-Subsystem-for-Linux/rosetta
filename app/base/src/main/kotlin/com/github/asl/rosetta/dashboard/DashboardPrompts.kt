@@ -16,7 +16,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.github.asl.rosetta.R
-import com.github.asl.rosetta.arcane.ArcaneBootstrap
 import dagger.hilt.android.scopes.ActivityScoped
 import java.io.IOException
 import java.io.OutputStream
@@ -33,6 +32,7 @@ import okhttp3.Request
 @ActivityScoped
 class DashboardPrompts @Inject constructor(
     private val activity: ComponentActivity,
+    private val host: DashboardHost,
     baseHttpClient: OkHttpClient,
 ) : WebChromeClient(),
     DownloadListener {
@@ -104,7 +104,7 @@ class DashboardPrompts @Inject constructor(
             Log.w(TAG, "Ignoring non-HTTP download URL (scheme=${parsed.scheme})")
             return
         }
-        val sameOrigin = ArcaneBootstrap.isSameOrigin(parsed)
+        val sameOrigin = host.isSameOrigin(parsed)
         save(fileName(contentDisposition, url)) { output ->
             val request = Request.Builder()
                 .url(url)

@@ -1,0 +1,100 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:gobind.bzl", "gobind_android_library")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//app:__subpackages__"])
+
+gobind_android_library(
+    name = "webui_gobind",
+    custom_package = "com.github.asl.rosetta.webui.gobind",
+    ir = "//app/webui/go:libasl_webui_ir",
+    runtime_dep = "//framework/gobind/kotlin",
+)
+
+_API_SRCS = [
+    "src/main/kotlin/com/github/asl/rosetta/webui/WebUiControl.kt",
+]
+
+kt_android_module(
+    name = "api",
+    srcs = _API_SRCS,
+    custom_package = "com.github.asl.rosetta.webui.api",
+    ksp_plugins = ["//framework/binder/ksp"],
+    manifest = None,
+    exports = [
+        "//framework/binder/runtime",
+    ],
+    deps = [
+        "//framework/binder/runtime",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+kt_android_module(
+    name = "webui",
+    srcs = glob(
+        ["src/main/kotlin/**/*.kt"],
+        exclude = _API_SRCS,
+    ),
+    custom_package = "com.github.asl.rosetta.webui",
+    enable_serialization = True,
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = "src/main/AndroidManifest.xml",
+    exports = [
+        ":api",
+    ],
+    deps = [
+        ":api",
+        ":webui_gobind",
+        "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_service",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":webui"],
+    deps = [
+        ":webui_gobind",
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/foundation/kotlin",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "webui_credentials_test",
+    test_class = "com.github.asl.rosetta.webui.WebUiCredentialsTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "webui_host_bridge_test",
+    test_class = "com.github.asl.rosetta.webui.WebUiHostBridgeTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
+)
+
+alias(
+    name = "kotlin",
+    actual = ":webui",
+)

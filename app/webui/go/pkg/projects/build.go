@@ -1,0 +1,206 @@
+package projects
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"maps"
+	"strconv"
+	"strings"
+
+	composeTypes "github.com/compose-spec/compose-go/v2/types"
+
+	kit "kit.getarcane.app"
+	"kit.getarcane.app/builds/pkg/contextsource"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/imageref"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+// The service config must have a non-nil Build field.
+func ResolveBuildContext(workingDir string, svc composeTypes.ServiceConfig, serviceName string) (string, error) {
+	contextDir := strings.TrimSpace(svc.Build.Context)
+	if contextDir == "" {
+		contextDir = workingDir
+	} else if _, isGitContext, err := contextsource.ParseGitBuildContextSource(contextDir); err != nil {
+		return "", fmt.Errorf("invalid build context for service %s: %w", serviceName, err)
+	} else if !isGitContext {
+		contextDir = paths.ResolveRelative(workingDir, contextDir)
+	}
+
+	if contextDir == "" {
+		return "", fmt.Errorf("build context not set for service %s", serviceName)
+	}
+
+	return contextDir, nil
+}
+
+func BuildArgsFromCompose(args map[string]*string) map[string]string {
+	buildArgs := map[string]string{}
+	for key, value := range args {
+		if value == nil {
+			continue
+		}
+		buildArgs[key] = *value
+	}
+	return buildArgs
+}
+
+func LabelsFromCompose(labels composeTypes.Labels) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+
+	out := make(map[string]string, len(labels))
+	maps.Copy(out, labels)
+
+	return out
+}
+
+func UlimitsFromCompose(ulimits map[string]*composeTypes.UlimitsConfig) map[string]string {
+	if len(ulimits) == 0 {
+		return nil
+	}
+
+	out := make(map[string]string, len(ulimits))
+	for name, cfg := range ulimits {
+		if cfg == nil {
+			continue
+		}
+
+		switch {
+		case cfg.Single > 0:
+			out[name] = strconv.Itoa(cfg.Single)
+		case cfg.Soft > 0 || cfg.Hard > 0:
+			out[name] = fmt.Sprintf("%d:%d", cfg.Soft, cfg.Hard)
+		}
+	}
+
+	return kit.Ternary(len(out) == 0, nil, out)
+}
+
+func BuildPlatformsFromCompose(svc composeTypes.ServiceConfig) []string {
+	platforms := kit.TrimNonEmpty(svc.Build.Platforms)
+	if len(platforms) == 0 {
+		if servicePlatform := strings.TrimSpace(svc.Platform); servicePlatform != "" {
+			platforms = append(platforms, servicePlatform)
+		}
+	}
+
+	return platforms
+}
+
+func BuildLocalImageTag(projectID, projectName, serviceName string) string {
+	shortID := strings.TrimSpace(projectID)
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	projectPart := cmp.Or(SanitizeImageComponent(projectName), "project")
+	servicePart := cmp.Or(SanitizeImageComponent(serviceName), "service")
+
+	return fmt.Sprintf("%s/%s-%s/%s:latest", imageref.LocalBuildRegistry, projectPart, shortID, servicePart)
+}
+
+func SanitizeImageComponent(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r
+		case r >= '0' && r <= '9':
+			return r
+		case r == '-' || r == '_' || r == '.':
+			return r
+		default:
+			return '-'
+		}
+	}, value)
+}
+
+func resolveEffectiveBuildProvider(override, defaultProvider string) string {
+	provider := strings.ToLower(strings.TrimSpace(override))
+	if provider != "" {
+		return provider
+	}
+
+	provider = cmp.Or(strings.ToLower(strings.TrimSpace(defaultProvider)), "local")
+
+	return provider
+}
+
+func PrepareServiceBuildRequest(
+	projectID string,
+	project *composeTypes.Project,
+	serviceName string,
+	svc composeTypes.ServiceConfig,
+	options types.ProjectBuildOptions,
+	defaultProvider string,
+) (types.BuildRequest, composeTypes.ServiceConfig, bool, error) {
+	if project == nil || svc.Build == nil {
+		return types.BuildRequest{}, svc, false, errors.New("compose project and service build configuration are required")
+	}
+	imageName, updatedSvc, updated := EnsureServiceImage(projectID, project.Name, serviceName, svc)
+	effectiveProvider := resolveEffectiveBuildProvider(options.Provider, defaultProvider)
+
+	if updated && effectiveProvider == "depot" {
+		return types.BuildRequest{}, updatedSvc, updated, fmt.Errorf("service %s must define an image when using depot build provider", serviceName)
+	}
+	if updated && kit.FromPtr(options.Push) {
+		return types.BuildRequest{}, updatedSvc, updated, fmt.Errorf("service %s must define an image when push is enabled", serviceName)
+	}
+
+	// Build providers read the context from Arcane's filesystem, so keep
+	// container paths here; only Docker bind sources use host paths.
+	contextDir, err := ResolveBuildContext(project.WorkingDir, updatedSvc, serviceName)
+	if err != nil {
+		return types.BuildRequest{}, updatedSvc, updated, err
+	}
+
+	dockerfileInline := updatedSvc.Build.DockerfileInline
+	if strings.TrimSpace(updatedSvc.Build.Dockerfile) != "" && strings.TrimSpace(dockerfileInline) != "" {
+		return types.BuildRequest{}, updatedSvc, updated, fmt.Errorf("service %s cannot define both dockerfile and dockerfile_inline", serviceName)
+	}
+
+	dockerfilePath := ""
+	if strings.TrimSpace(dockerfileInline) == "" {
+		dockerfilePath = cmp.Or(strings.TrimSpace(updatedSvc.Build.Dockerfile), "Dockerfile")
+	}
+
+	buildReq := types.BuildRequest{
+		ContextDir:       contextDir,
+		Dockerfile:       dockerfilePath,
+		DockerfileInline: dockerfileInline,
+		Tags:             kit.Unique(kit.TrimNonEmpty(append([]string{imageName}, updatedSvc.Build.Tags...))),
+		Target:           strings.TrimSpace(updatedSvc.Build.Target),
+		BuildArgs:        BuildArgsFromCompose(updatedSvc.Build.Args),
+		Labels:           LabelsFromCompose(updatedSvc.Build.Labels),
+		CacheFrom:        append([]string(nil), updatedSvc.Build.CacheFrom...),
+		CacheTo:          append([]string(nil), updatedSvc.Build.CacheTo...),
+		NoCache:          updatedSvc.Build.NoCache,
+		Pull:             updatedSvc.Build.Pull,
+		Network:          strings.TrimSpace(updatedSvc.Build.Network),
+		Isolation:        strings.TrimSpace(updatedSvc.Build.Isolation),
+		ShmSize:          int64(updatedSvc.Build.ShmSize),
+		Ulimits:          UlimitsFromCompose(updatedSvc.Build.Ulimits),
+		Entitlements: append(
+			[]string(nil),
+			updatedSvc.Build.Entitlements...,
+		),
+		Privileged: updatedSvc.Build.Privileged,
+		ExtraHosts: updatedSvc.Build.ExtraHosts.AsList(":"),
+		Platforms:  BuildPlatformsFromCompose(updatedSvc),
+		Provider:   effectiveProvider,
+	}
+	if options.Push != nil {
+		buildReq.Push = *options.Push
+	}
+	if options.Load != nil {
+		buildReq.Load = *options.Load
+	}
+
+	return buildReq, updatedSvc, updated, nil
+}

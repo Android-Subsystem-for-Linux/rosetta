@@ -1,0 +1,119 @@
+package database
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/libtnb/sqlite"
+	"gorm.io/gorm"
+)
+
+type sqliteReadRouter struct {
+	*stmtCachePool
+	reader *stmtCachePool
+}
+
+const (
+	sqliteWriteConns      = 2
+	sqliteConnMaxIdleTime = 5 * time.Minute
+)
+
+func (r *sqliteReadRouter) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return r.route(query).QueryContext(ctx, query, args...)
+}
+
+func (r *sqliteReadRouter) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return r.route(query).QueryRowContext(ctx, query, args...)
+}
+
+func (r *sqliteReadRouter) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	if opts != nil && opts.ReadOnly {
+		return r.reader.BeginTx(ctx, opts)
+	}
+	return r.stmtCachePool.BeginTx(ctx, opts)
+}
+
+func (r *sqliteReadRouter) route(query string) *stmtCachePool {
+	trimmed := strings.TrimLeft(query, " \t\r\n(")
+	if len(trimmed) >= len("select") && strings.EqualFold(trimmed[:len("select")], "select") {
+		return r.reader
+	}
+	return r.stmtCachePool
+}
+
+func sqliteReadDSN(connString string) string {
+	connStringURL, err := url.Parse(connString)
+	if err != nil {
+		return ""
+	}
+	qs := connStringURL.Query()
+	walEnabled := slices.ContainsFunc(qs["_pragma"], func(pragma string) bool {
+		return strings.EqualFold(strings.TrimSpace(pragma), "journal_mode(WAL)")
+	})
+	if !walEnabled ||
+		slices.Contains([]string{"ro", "memory"}, qs.Get("mode")) ||
+		qs.Get("cache") == "shared" ||
+		strings.HasPrefix(cmp.Or(connStringURL.Opaque, connStringURL.Path), ":memory:") {
+		return ""
+	}
+	qs.Set("_txlock", "deferred")
+	pragmas := make([]string, 0, len(qs["_pragma"])+1)
+	for _, pragma := range qs["_pragma"] {
+		lower := strings.ToLower(strings.TrimSpace(pragma))
+		if strings.HasPrefix(lower, "journal_mode") || strings.HasPrefix(lower, "synchronous") {
+			continue
+		}
+		pragmas = append(pragmas, pragma)
+	}
+	qs["_pragma"] = append(pragmas, "query_only(1)")
+	return (&url.URL{
+		Scheme:   connStringURL.Scheme,
+		Opaque:   connStringURL.Opaque,
+		User:     connStringURL.User,
+		Host:     connStringURL.Host,
+		Path:     connStringURL.Path,
+		RawPath:  connStringURL.RawPath,
+		RawQuery: qs.Encode(),
+		Fragment: connStringURL.Fragment,
+	}).String()
+}
+
+func attachSQLiteReadPool(ctx context.Context, gormDB *gorm.DB, writer *sql.DB, readDSN string) (*sql.DB, error) {
+	readerGorm, err := gorm.Open(sqlite.Open(readDSN), &gorm.Config{
+		Logger: customGormLogger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to open SQLite read pool: %w", err)
+	}
+	reader, err := readerGorm.DB()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get SQLite read pool: %w", err)
+	}
+	readConns := min(max(runtime.NumCPU(), 2), 4)
+	reader.SetMaxIdleConns(readConns)
+	reader.SetMaxOpenConns(readConns)
+	reader.SetConnMaxLifetime(0)
+	reader.SetConnMaxIdleTime(sqliteConnMaxIdleTime)
+	writerPool, err := newStmtCachePool(ctx, writer)
+	if err != nil {
+		return nil, err
+	}
+	readerPool, err := newStmtCachePool(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+	router := &sqliteReadRouter{
+		stmtCachePool: writerPool,
+		reader:        readerPool,
+	}
+	gormDB.ConnPool = router
+	gormDB.Statement.ConnPool = router
+	return reader, nil
+}

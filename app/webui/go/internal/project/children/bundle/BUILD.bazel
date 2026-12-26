@@ -1,0 +1,26 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "bundle",
+    srcs = ["service.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/bundle",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/backup",
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/config",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/upload",
+        "//app/webui/go/pkg/activity",
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/pkg/volumes",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit_docker//:docker",
+        "@app_getarcane_kit_updater//labels",
+        "@com_github_compose_spec_compose_go_v2//types",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/mount",
+        "@com_github_moby_moby_client//:client",
+    ],
+)

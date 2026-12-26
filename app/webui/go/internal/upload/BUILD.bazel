@@ -1,0 +1,37 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "upload",
+    srcs = [
+        "handler.go",
+        "module.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/upload",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/paths",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//concurrency",
+        "@app_getarcane_kit_acfs//:acfs",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humaecho",
+        "@com_github_docker_go_units//:go-units",
+    ],
+)
+
+go_test(
+    name = "upload_test",
+    srcs = ["service_test.go"],
+    embed = [":upload"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/types",
+    ],
+)

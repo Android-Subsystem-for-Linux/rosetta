@@ -1,6 +1,6 @@
 # 容器引擎
 
-[文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列与-arcane-补丁) · [Employee 进程树](../process/architecture.md#进程树) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [上游子模块分支](../../development/forks.md#docker-engine-系列补丁) · [Employee 进程树](../process/architecture.md#进程树) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`runtime/engine/` · `framework/netstack/` · `framework/decorfs/` · `framework/container/go/mountspec/`
 
@@ -55,7 +55,7 @@ flowchart TB
 
 ## Docker API
 
-dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 `0660`），并注册 `SetAnnotationLabelFilter` 将 `dev.asl.*` 容器标签自动转发为 OCI annotations（显式 `HostConfig.Annotations` 优先）。`Create` 默认设置 `dev.gvisor.flag.host-uds=open`（spec 已指定时以 spec 为准），使 bind 挂入的 `docker.sock` 可按宿主 UDS 连接（支撑 Arcane 等管理面板），而容器自己 bind 的 socket 仍留在其 Sentry 内。
+dockerd 只监听 `unix://<dataDir>/engine/run/docker.sock`（权限 `0660`），并注册 `SetAnnotationLabelFilter` 将 `dev.asl.*` 容器标签自动转发为 OCI annotations（显式 `HostConfig.Annotations` 优先）。`Create` 默认设置 `dev.gvisor.flag.host-uds=open`（spec 已指定时以 spec 为准），使 bind 挂入的 `docker.sock` 可按宿主 UDS 连接（支撑容器内管理面板等外部工具），而容器自己 bind 的 socket 仍留在其 Sentry 内。
 
 因 `adb forward` 不传递 TCP 半关闭（宿主机关闭写端时 adbd 会断开整条连接导致 `docker attach` 输出丢失），宿主机经 HTTP/2 `CONNECT` 流（[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113#section-8.5)）隧道访问 `docker.sock`：
 

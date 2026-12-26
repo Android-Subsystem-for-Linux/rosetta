@@ -29,7 +29,7 @@ git clone --recursive https://github.com/Android-Subsystem-for-Linux/rosetta.git
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 ```
 
-打开手机上的 **Rosetta** 即可直接使用——**无需开启开发者模式、无需打开「停用子进程限制」、无需 Shizuku、无需 ADB。** App 会自动启动内置 Docker 引擎，导入并运行内置 **Arcane** 管理界面容器（`rosetta-ui`）并自动登录。你可以直接在手机上拉取镜像、创建容器、一键切换 `graphics` / `audio` / `codec` / `camera` 开关，并打开全屏虚拟显示器。
+打开手机上的 **Rosetta** 即可直接使用——**无需开启开发者模式、无需打开「停用子进程限制」、无需 Shizuku、无需 ADB。** App 会并行启动内置 Docker 引擎与宿主原生 **WebUI**（独立 `:webui` 进程，无需导入容器镜像）并自动免密登录。你可以直接在手机上拉取镜像、创建容器、一键切换 `graphics` / `audio` / `codec` / `camera` 开关，并打开全屏虚拟显示器。
 
 *可选*：如需在 macOS、Linux 或 Windows 上用标准 `docker` 与 `docker compose` 远程操控手机，启动 `devtools docker` 隧道即可——支持直接从已安装的 APK 中免编译提取单一跨平台 **Cosmopolitan Fat APE** 可执行文件：
 
@@ -69,7 +69,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **前置要求与 SDK** | **零 Root、零 KVM、手机端免 ADB/开发者选项**；现代 `minSdk 29` · `targetSdk 37`（4 KiB 宿主页内核） | 免 Root、免 VM（Android 10+，`arm64-v8a`）；Android 12+ 建议经 ADB/设置解除幻影进程限制 | **必须 Root**（KernelSU / Magisk / APatch）+ **开启命名空间/cgroup 的定制内核** | 免 Root；Android 12+ 需开发者选项/ADB 解除 32 进程限制；为绕过 Android 10+ W^X（`execve` 禁令）通常将 `targetSdk` 锁死在 `≤ 28` | 免 Root；仅限支持 **pKVM** 的设备（Pixel 及部分 Android 15+ 机型） |
 | **执行引擎与进程模型** | 用户态 Linux 内核（gVisor `Sentry`）+ 内存内单层 Rust DBT（`shim`），运行于 AMS 托管 `Service` 进程池（`:employee0..511`，零宿主 `execve`，**天生免疫幻影进程杀手**） | 进程内 `janux`（`seccomp-bpf` + `SIGSYS` + 用户态 `exec`）；热路径 syscall 直通宿主内核（较 `proot` 快 6–30×） | 原生宿主内核容器（PID/Mount/Net/IPC/UTS/User 命名空间 + cgroup v1/v2）；独立于 App 生命周期运行 | 原生 Bionic（`Termux`）或基于 `ptrace` 的 `proot` 拦截；直接 `fork()`/`execve()` 无托管子进程 | 硬件级 **pKVM** 虚拟机内运行完整独立 Linux 客体内核 |
-| **容器引擎、Init 与生态** | 内嵌 **`dockerd` + `containerd` + BuildKit** + `runsc` OCI、命名空间、cgroup、`/dev/ntsync`、热快照与 Arcane WebUI | 共享 `/nix` 多实例生态 + Nix Store 与预设；无内核容器、不支持 `systemd`、Docker 或 `/dev/fuse` | 完整发行版（Ubuntu/Debian/Arch/Alpine/NixOS/OpenWrt），原生 **`systemd`/OpenRC（PID 1）** 与嵌套 Docker/Podman | `pkg`/`apt`、`proot` 发行版 rootfs 或 Wine 容器；无法运行真实 Docker Engine 与内核命名空间 | 完整 Debian 虚拟机，原生支持真内核、`systemd`、Docker 与 FUSE |
+| **容器引擎、Init 与生态** | 内嵌 **`dockerd` + `containerd` + BuildKit** + `runsc` OCI、命名空间、cgroup、`/dev/ntsync`、热快照与宿主原生 WebUI | 共享 `/nix` 多实例生态 + Nix Store 与预设；无内核容器、不支持 `systemd`、Docker 或 `/dev/fuse` | 完整发行版（Ubuntu/Debian/Arch/Alpine/NixOS/OpenWrt），原生 **`systemd`/OpenRC（PID 1）** 与嵌套 Docker/Podman | `pkg`/`apt`、`proot` 发行版 rootfs 或 Wine 容器；无法运行真实 Docker Engine 与内核命名空间 | 完整 Debian 虚拟机，原生支持真内核、`systemd`、Docker 与 FUSE |
 | **跨架构与 Windows 兼容** | 内置**单层 `shim`（A64/x86/x64）** 经 `/dev/xta64` 统一驱动 Linux Box64/Box32 与原生 ARM64 Wine 10/11（ARM64EC/WoW64）；`containerd` 原生多架构 | ARM64 原生；通过 Nix 预设可选叠加 Box64 + Wine + DXVK | 同二进制编译适配宿主架构（无内置 ISA 翻译）；ARM 跑 x86 需容器内自装 Box64/QEMU | ARM64 原生；Winlator 集成 Box64/FEX + Wine 运行 Windows 应用与游戏 | ARM64 客体内核；x86 需在客体内借助 `binfmt`/Box64/QEMU |
 | **图形显示与 GPU 加速** | **独占虚拟 DRM/KMS（`/dev/dri/card0`）** + Tier 1 HWC 直扫运行未修改 Phosh/Plasma/GNOME；原厂 GLES 3.2 & Vulkan 1.1–1.4 + MobileGlues GL 4.0 / Zink GL 4.6 + 可选 Turnip | **宿主内置 Wayland 与 Rootless X11**（单应用原生安卓窗口、分屏、拖放、压感笔、外接 4K、VR 串流）；Turnip（Adreno）与实验性 Mali PanVK + Zink（其余回退 CPU） | 核心无头；桌面依赖外部 [Zygone](https://github.com/ravindu644/zygone)（Root 模块）、Anland 或 `Termux:X11`，配合原生 `/dev` GPU / VirGL / Turnip | 外接 [`Termux:X11`](https://github.com/termux/termux-x11) / VNC / 内置 X11 服务；依工具使用 VirGL / Turnip / Vortek | 早期图形显示 / `virgl` 虚拟化 |
 | **网络与外设虚拟化** | 扁平 L2 网桥、NAT、端口发布、多网络路由绑定 + **全公开 SDK** 的 USB（`usbdevfs`）、蓝牙（BlueZ）、vTPM 2.0、V4L2/VA-API 硬编解码、CameraX、Oboe 音频与 KServe v2 NPU | 共享宿主网络；PulseAudio↔AAudio（含麦）、震动手柄、数位笔压感、KeyBridge 与原生文件选择器 | 真内核网络命名空间（NAT / OpenWrt 网关 / Macvlan）+ 一键直通宿主真实 `/dev`（USB、块设备、GPU） | 共享宿主网络；经 `Termux:API` / PulseAudio / 配套工具接入，缺乏内核级外设虚拟化 | 虚拟机虚拟化网络与存储；宿主外设直通能力有限 |
@@ -80,10 +80,10 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 <table>
 <tr>
 <td width="50%" valign="top">
-<a href="docs/assets/showcase/docker-remote.webp"><img src="docs/assets/showcase/docker-remote.webp" alt="宿主机 Docker CLI 与 Compose 远程操控手机容器及内置 Arcane 面板"></a>
+<a href="docs/assets/showcase/docker-remote.webp"><img src="docs/assets/showcase/docker-remote.webp" alt="宿主机 Docker CLI 与 Compose 远程操控手机容器及内置 WebUI 面板"></a>
 <h3>Docker Engine 与宿主机 CLI</h3>
-手机端内嵌 <code>dockerd</code>、<code>containerd</code>、BuildKit 与扁平 L2 虚拟网桥并自带 Arcane 管理界面；电脑端经单一跨平台 Fat APE 即可用原版 <code>docker --context asl</code> 与 Compose 操控手机。
-<p><a href="docs/subsystems/engine/overview.md">容器引擎</a> · <a href="docs/architecture/app-ui.md">App 与 Arcane 界面</a> · <a href="docs/subsystems/devtools/overview.md">DevTools CLI</a></p>
+手机端内嵌 <code>dockerd</code>、<code>containerd</code>、BuildKit 与扁平 L2 虚拟网桥并自带宿主原生 WebUI（<code>:webui</code>）；电脑端经单一跨平台 Fat APE 即可用原版 <code>docker --context asl</code> 与 Compose 操控手机。
+<p><a href="docs/subsystems/engine/overview.md">容器引擎</a> · <a href="docs/architecture/app-ui.md">App 与 WebUI</a> · <a href="docs/subsystems/devtools/overview.md">DevTools CLI</a></p>
 </td>
 <td width="50%" valign="top">
 <a href="docs/assets/showcase/multi-isa.webp"><img src="docs/assets/showcase/multi-isa.webp" alt="单层 Rust DBT shim 实测 ARM64 SciMark2 96.2%、CoreMark 92.2% 原生速度，x86_64 CoreMark 快过原版 Box64 1.34 倍"></a>
@@ -236,4 +236,4 @@ bazel run --config=local //bazel/lint:format
 
 本仓库以 **[GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)** 发布，并附带面向未修改专有厂商硬件加速运行库的 **[AGPL-3.0 §7 链接例外](LICENSE-EXCEPTION)**（涵盖高通 QNN / Hexagon HTP、联发科 NeuroPilot 与厂商 GPU/Vulkan/NPU 用户态驱动）。第三方组件保留各自许可证。
 
-致谢所有杰出的上游开源项目：[gVisor](https://gvisor.dev/)、[Moby / Docker](https://github.com/moby/moby)、[containerd](https://containerd.io/)、[BuildKit](https://github.com/moby/buildkit)、[Arcane](https://github.com/getarcaneapp/arcane)、[Box64](https://github.com/ptitSeb/box64)、[gfxstream](https://android.googlesource.com/platform/hardware/google/gfxstream)、[MobileGlues](https://github.com/MobileGL-Dev/MobileGlues)、[Mesa](https://www.mesa3d.org/)、[PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/)、[Oboe](https://github.com/google/oboe)、[BlueZ](https://www.bluez.org/)、[libtpms](https://github.com/stefanberger/libtpms)、[ONNX Runtime](https://onnxruntime.ai/) 与 [Cosmopolitan](https://github.com/jart/cosmopolitan)。
+致谢所有杰出的上游开源项目：[gVisor](https://gvisor.dev/)、[Moby / Docker](https://github.com/moby/moby)、[containerd](https://containerd.io/)、[BuildKit](https://github.com/moby/buildkit)、[Arcane](https://github.com/getarcaneapp/arcane)（`app/webui` 上游 BSD-3-Clause）、[Box64](https://github.com/ptitSeb/box64)、[gfxstream](https://android.googlesource.com/platform/hardware/google/gfxstream)、[MobileGlues](https://github.com/MobileGL-Dev/MobileGlues)、[Mesa](https://www.mesa3d.org/)、[PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/)、[Oboe](https://github.com/google/oboe)、[BlueZ](https://www.bluez.org/)、[libtpms](https://github.com/stefanberger/libtpms)、[ONNX Runtime](https://onnxruntime.ai/) 与 [Cosmopolitan](https://github.com/jart/cosmopolitan)。

@@ -15,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed AndroidKeyStore AES-256-GCM envelope encryption shared across subsystems
- * (Arcane local credentials, software TPM persistent blobs, and TPM checkpoint snapshots).
+ * (WebUI local credentials, software TPM persistent blobs, and TPM checkpoint snapshots).
  *
  * Wire format: `[4B magic "ASLK"][1B version=1][1B ivLen][iv bytes][ciphertext || 16B GCM tag]`.
  */

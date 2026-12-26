@@ -63,7 +63,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -77,7 +76,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -89,7 +87,6 @@ import androidx.core.graphics.Insets
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.ui.UiMotion
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import java.text.NumberFormat
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -105,9 +102,6 @@ object DashboardStatusCapsule {
     private const val AVATAR_SIZE_DP = 54f
     private const val TEXT_FADE_MS = 60
     private const val RESIZE_MS = 240
-    private const val HINT_IN_DELAY_MS = 60
-    private const val HINT_IN_MS = 180
-    private const val HINT_OUT_MS = 96
     private const val SWEEP_MS = 1_400
     private val StandardEasing = UiMotion.STANDARD
     private val AccelerateDecelerate = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
@@ -120,8 +114,6 @@ object DashboardStatusCapsule {
     @Immutable
     data class State(
         val statusLabel: String = "",
-        val hint: String? = null,
-        val fraction: Float? = null,
         val busy: Boolean = true,
         val failure: Failure? = null,
     )
@@ -219,7 +211,7 @@ object DashboardStatusCapsule {
         val animatorsOn = ValueAnimator.areAnimatorsEnabled()
         val canAnimate = ready && animatorsOn
 
-        val runSweep = ready && state.busy && state.fraction == null && animatorsOn
+        val runSweep = ready && state.busy && animatorsOn
         val sweepState: ComposeState<Float>? = if (runSweep) {
             val transition = rememberInfiniteTransition(label = "capsule_sweep")
             transition.animateFloat(
@@ -236,51 +228,22 @@ object DashboardStatusCapsule {
         }
 
         val wantFailure = state.failure != null
-        val wantHint = state.hint != null && !wantFailure
-        var renderedHint by remember { mutableStateOf(state.hint.takeIf { !wantFailure }) }
         var renderedFailure by remember { mutableStateOf(state.failure) }
-        var measuredHintH by remember { mutableIntStateOf(0) }
         var measuredFailureH by remember { mutableIntStateOf(0) }
         if (wantFailure && renderedFailure != state.failure) {
             renderedFailure = state.failure
-            renderedHint = null
-            measuredHintH = 0
-        } else if (wantHint && renderedHint != state.hint) {
-            renderedHint = state.hint
         }
 
-        val pendingMeasure =
-            (wantFailure && measuredFailureH == 0) || (wantHint && measuredHintH == 0)
-        val targetHeightPx = when {
-            wantFailure && measuredFailureH > 0 -> rowHeightPx + measuredFailureH
-            wantHint && measuredHintH > 0 -> rowHeightPx + measuredHintH
-            else -> rowHeightPx
+        val pendingMeasure = wantFailure && measuredFailureH == 0
+        val targetHeightPx = if (wantFailure && measuredFailureH > 0) {
+            rowHeightPx + measuredFailureH
+        } else {
+            rowHeightPx
         }
         val animatedHeight = remember { Animatable(rowHeightPx) }
         var heightInitialized by remember { mutableStateOf(false) }
-        val hintAlpha = remember { Animatable(if (wantHint) 1f else 0f) }
 
-        LaunchedEffect(wantHint, canAnimate) {
-            if (!canAnimate) {
-                hintAlpha.snapTo(if (wantHint) 1f else 0f)
-            } else if (wantHint) {
-                hintAlpha.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = HINT_IN_MS,
-                        delayMillis = HINT_IN_DELAY_MS,
-                        easing = StandardEasing,
-                    ),
-                )
-            } else {
-                hintAlpha.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = HINT_OUT_MS),
-                )
-            }
-        }
-
-        LaunchedEffect(targetHeightPx, pendingMeasure, wantHint, wantFailure, canAnimate) {
+        LaunchedEffect(targetHeightPx, pendingMeasure, wantFailure, canAnimate) {
             if (pendingMeasure) return@LaunchedEffect
             if (!heightInitialized || !canAnimate) {
                 animatedHeight.snapTo(targetHeightPx)
@@ -290,10 +253,6 @@ object DashboardStatusCapsule {
                     targetValue = targetHeightPx,
                     animationSpec = tween(durationMillis = RESIZE_MS, easing = StandardEasing),
                 )
-            }
-            if (!wantHint) {
-                renderedHint = null
-                measuredHintH = 0
             }
             if (!wantFailure) {
                 renderedFailure = null
@@ -377,15 +336,6 @@ object DashboardStatusCapsule {
                             avatarAlpha = avatarAlpha,
                             onAvatarLayout = onAvatarLayout,
                         )
-                        val hintText = renderedHint
-                        if (hintText != null) {
-                            CapsuleHint(
-                                text = hintText,
-                                contentAlpha = contentAlpha,
-                                hintAlpha = { hintAlpha.value },
-                                onHeightMeasured = { measuredHintH = it },
-                            )
-                        }
                         val failure = renderedFailure
                         if (failure != null) {
                             CapsuleFailureBody(
@@ -397,7 +347,7 @@ object DashboardStatusCapsule {
                             )
                         }
                     }
-                    if (state.busy) {
+                    if (state.busy && sweepState != null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
@@ -408,25 +358,13 @@ object DashboardStatusCapsule {
                                     val pColor = tokens.primary.copy(
                                         alpha = contentAlpha().coerceIn(0f, 1f),
                                     )
-                                    val share = state.fraction
-                                    if (share != null) {
-                                        drawRect(
-                                            color = pColor,
-                                            topLeft = Offset.Zero,
-                                            size = Size(
-                                                size.width * share.coerceIn(0f, 1f),
-                                                size.height,
-                                            ),
-                                        )
-                                    } else if (sweepState != null) {
-                                        val seg = size.width * 0.32f
-                                        val x = -seg + (size.width + seg) * sweepState.value
-                                        drawRect(
-                                            color = pColor,
-                                            topLeft = Offset(x, 0f),
-                                            size = Size(seg, size.height),
-                                        )
-                                    }
+                                    val seg = size.width * 0.32f
+                                    val x = -seg + (size.width + seg) * sweepState.value
+                                    drawRect(
+                                        color = pColor,
+                                        topLeft = Offset(x, 0f),
+                                        size = Size(seg, size.height),
+                                    )
                                 },
                         )
                     }
@@ -476,17 +414,6 @@ object DashboardStatusCapsule {
         onAvatarLayout: (center: Offset, sizePx: Int) -> Unit,
     ) {
         val tokens = RosettaTheme.tokens
-        val percentFormat = remember { NumberFormat.getPercentInstance() }
-        val percentText = state.fraction?.let { percentFormat.format(it) }
-        val announcedTenth = state.fraction?.let { (it * 10f).toInt() }
-        val statusAnnouncement = if (announcedTenth != null) {
-            val spokenPercent = remember(announcedTenth) {
-                percentFormat.format(announcedTenth / 10.0)
-            }
-            stringResource(R.string.status_image_progress, state.statusLabel, spokenPercent)
-        } else {
-            state.statusLabel
-        }
 
         Row(
             modifier = Modifier
@@ -522,7 +449,7 @@ object DashboardStatusCapsule {
                     .semantics {
                         if (liveAnnouncement) {
                             liveRegion = LiveRegionMode.Polite
-                            contentDescription = statusAnnouncement
+                            contentDescription = state.statusLabel
                         }
                     },
             ) {
@@ -548,50 +475,7 @@ object DashboardStatusCapsule {
                     )
                 }
             }
-            if (percentText != null) {
-                Text(
-                    text = percentText,
-                    color = tokens.inkMuted,
-                    style = TextStyle(
-                        fontFamily = RosettaTheme.MonoFontFamily,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    modifier = Modifier
-                        .padding(start = 8.dp)
-                        .graphicsLayer { alpha = contentAlpha() },
-                )
-            }
         }
-    }
-
-    @Composable
-    private fun CapsuleHint(
-        text: String,
-        contentAlpha: () -> Float,
-        hintAlpha: () -> Float,
-        onHeightMeasured: (Int) -> Unit,
-    ) {
-        val tokens = RosettaTheme.tokens
-        Text(
-            text = text,
-            color = tokens.inkMuted,
-            fontSize = 13.sp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val overlap = 8.dp.roundToPx()
-                    val placeable = measurable.measure(constraints)
-                    val height = (placeable.height - overlap).coerceAtLeast(0)
-                    layout(placeable.width, height) {
-                        placeable.placeRelative(0, -overlap)
-                    }
-                }
-                .onSizeChanged { onHeightMeasured(it.height) }
-                .padding(start = 59.dp, end = 18.dp, bottom = 14.dp)
-                .graphicsLayer { alpha = contentAlpha() * hintAlpha() },
-        )
     }
 
     @Composable

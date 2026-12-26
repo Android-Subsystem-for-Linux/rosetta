@@ -10,7 +10,7 @@ import java.io.InputStream
 /**
  * Process-local font registry reading the single shared `assets/fonts.erofs` image for both
  * Jetpack Compose (offset-0 AppFuse [android.os.ParcelFileDescriptor] via [ErofsArchive]) and
- * Arcane WebView (`/__rosetta_fonts/` sequential streams).
+ * the dashboard WebView (`/__rosetta_fonts/` sequential streams).
  */
 object AppFonts {
     private const val ARCHIVE_ASSET = "fonts.erofs"

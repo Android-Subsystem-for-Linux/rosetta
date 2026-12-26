@@ -28,11 +28,11 @@ flowchart TD
 | 安装 APK 后容器消失 | 包管理器会重启应用；部署前先结束容器，不要在测试或运行期间安装 |
 | 命令中途断线 | 首次业务 Start 发送后不会自动重放；先用 `list`/`state` 核对状态再决定下一步，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 
-## Docker Engine 与 Arcane 管理界面
+## Docker Engine 与 WebUI 管理界面
 
 | 现象 | 检查与处理 |
 |---|---|
-| 启动页超时（45 秒）或弹出错误卡 | 展开错误卡复制原始异常，排查 `engine` 启动、`rosetta/ui` 导入或 `127.0.0.1:3552` 监听；持续失败时抓 `adb logcat` 并查 `/data` 剩余空间 |
+| 启动页超时（45 秒）或弹出错误卡 | 展开错误卡复制原始异常，排查 `engine` 启动、`:webui` 服务启动或 `127.0.0.1:3552` 监听（端口冲突时自动回落随机端口）；持续失败时抓 `adb logcat` 并查 `/data` 剩余空间 |
 | 镜像拉取失败或超时 | 点击引擎状态栏「Rosetta」检查 `daemon.json` 镜像源并探测连通性；Android 对本 App 的联网、VPN 与防火墙规则同样作用于引擎 |
 | `docker --context asl` 连不上 | 确认宿主机 `devtools docker` 仍在运行且 USB 未断开；`adb forward` 隧道异常时重启 `devtools docker` |
 | 切回 App 后 WebView 短暂模糊或重载 | Android 后台回收了 WebView 渲染进程，App 会自动铺模糊截图并恢复状态；恢复失败时点击重试即可，不影响后台容器 |

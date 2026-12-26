@@ -1,0 +1,126 @@
+package variable
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	VariableHandler struct {
+		variableService *VariableService
+		proxyRemoteJSON handlerutil.RemoteJSONProxy
+	}
+
+	ListGlobalVariablesInput struct{}
+
+	CreateGlobalVariableInput struct {
+		types.Create[types.GlobalVariable]
+	}
+
+	UpdateGlobalVariableInput struct {
+		ID string `path:"id" doc:"Variable ID"`
+		types.Update[types.GlobalVariable]
+	}
+
+	DeleteGlobalVariableInput struct {
+		ID string `path:"id" doc:"Variable ID"`
+	}
+
+	SyncGlobalVariablesInput struct{}
+
+	GetGlobalVariableSyncStatusInput struct{}
+
+	UpdateGlobalVariablesInput struct {
+		EnvironmentID string `path:"id" doc:"Environment ID"`
+		Body          types.EnvSummary
+	}
+)
+
+func (h *VariableHandler) ListVariables(ctx context.Context, _ *ListGlobalVariablesInput) (*handlerutil.Out[[]types.GlobalVariable], error) {
+	variables, err := h.variableService.ListVariables(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	return handlerutil.OK(variables), nil
+}
+
+func (h *VariableHandler) CreateVariable(ctx context.Context, input *CreateGlobalVariableInput) (*handlerutil.Out[types.GlobalVariableMutationResponse], error) {
+	variable, err := h.variableService.CreateVariable(ctx, input.Body)
+	if err != nil {
+		return nil, handlerutil.APIError(err)
+	}
+	return handlerutil.OK(types.GlobalVariableMutationResponse{
+		Variable:    variable,
+		SyncResults: h.variableService.SyncAllBackground(ctx),
+	}), nil
+}
+
+func (h *VariableHandler) UpdateVariable(ctx context.Context, input *UpdateGlobalVariableInput) (*handlerutil.Out[types.GlobalVariableMutationResponse], error) {
+	submitted, err := input.SubmittedFields()
+	if err != nil {
+		return nil, huma.Error400BadRequest("invalid request body", err)
+	}
+
+	variable, err := h.variableService.UpdateVariable(ctx, input.ID, input.Body, submitted)
+	if err != nil {
+		return nil, handlerutil.APIError(err)
+	}
+	return handlerutil.OK(types.GlobalVariableMutationResponse{
+		Variable:    variable,
+		SyncResults: h.variableService.SyncAllBackground(ctx),
+	}), nil
+}
+
+func (h *VariableHandler) DeleteVariable(ctx context.Context, input *DeleteGlobalVariableInput) (*handlerutil.Out[types.GlobalVariableMutationResponse], error) {
+	if err := h.variableService.DeleteVariable(ctx, input.ID); err != nil {
+		return nil, handlerutil.APIError(err)
+	}
+	return handlerutil.OK(types.GlobalVariableMutationResponse{
+		SyncResults: h.variableService.SyncAllBackground(ctx),
+	}), nil
+}
+
+func (h *VariableHandler) SyncVariables(ctx context.Context, _ *SyncGlobalVariablesInput) (*handlerutil.Out[[]types.EnvironmentSyncStatus], error) {
+	return handlerutil.OK(h.variableService.SyncAll(ctx)), nil
+}
+
+func (h *VariableHandler) GetSyncStatus(_ context.Context, _ *GetGlobalVariableSyncStatusInput) (*handlerutil.Out[[]types.EnvironmentSyncStatus], error) {
+	return handlerutil.OK(h.variableService.SyncStatuses()), nil
+}
+
+func (h *VariableHandler) GetMaterializedVariables(ctx context.Context, input *types.EnvironmentInput) (*handlerutil.Out[[]types.EnvVariable], error) {
+	if input.EnvironmentID != "0" {
+		response, err := h.proxyRemoteJSON.JSON[types.ApiResponse[[]types.EnvVariable]](ctx, input.EnvironmentID, http.MethodGet, "/api/agents/0/templates/variables", nil)
+		if err != nil {
+			return nil, err
+		}
+		return &handlerutil.Out[[]types.EnvVariable]{Body: *response}, nil
+	}
+
+	vars, err := h.variableService.ReadLocalEnvFile(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to retrieve global variables: " + err.Error())
+	}
+	return handlerutil.OK(vars), nil
+}
+
+func (h *VariableHandler) UpdateMaterializedVariables(ctx context.Context, input *UpdateGlobalVariablesInput) (*handlerutil.Out[types.MessageResponse], error) {
+	if input.EnvironmentID != "0" {
+		response, err := h.proxyRemoteJSON.JSON[types.ApiResponse[types.MessageResponse]](ctx, input.EnvironmentID, http.MethodPut, "/api/agents/0/templates/variables", input.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &handlerutil.Out[types.MessageResponse]{Body: *response}, nil
+	}
+
+	if err := h.variableService.WriteLocalEnvFile(ctx, input.Body); err != nil {
+		return nil, handlerutil.APIError(err)
+	}
+
+	return handlerutil.MessageOutput("Global variables updated successfully", ""), nil
+}

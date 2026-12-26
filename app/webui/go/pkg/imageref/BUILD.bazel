@@ -1,0 +1,48 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "imageref",
+    srcs = [
+        "configured.go",
+        "json.go",
+        "local.go",
+        "pull.go",
+        "repodigest.go",
+        "update_lookup.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/imageref",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/pkg/containerlabel",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//registry",
+        "@app_getarcane_kit_docker//compat",
+        "@app_getarcane_kit_updater//:updater",
+        "@app_getarcane_kit_updater//digest",
+        "@app_getarcane_kit_updater//pkg/utils/tagpolicy",
+        "@app_getarcane_kit_updater//refs",
+        "@com_github_distribution_reference//:reference",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/image",
+        "@com_github_moby_moby_client//:client",
+    ],
+)
+
+go_test(
+    name = "imageref_test",
+    srcs = [
+        "local_test.go",
+        "pull_test.go",
+        "repodigest_test.go",
+        "update_lookup_test.go",
+    ],
+    embed = [":imageref"],
+    deps = [
+        "@app_getarcane_kit_updater//labels",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_moby_moby_api//types/image",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_opencontainers_image_spec//specs-go/v1:specs-go",
+    ],
+)

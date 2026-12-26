@@ -1,0 +1,50 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "volumes",
+    srcs = [
+        "files.go",
+        "helper.go",
+        "mounts.go",
+        "volume_rename.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/volumes",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/pkg/containerlabel",
+        "//app/webui/go/pkg/registry",
+        "//app/webui/go/pkg/timeouts",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//concurrency",
+        "@app_getarcane_kit_docker//:docker",
+        "@app_getarcane_kit_docker//compat",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/mount",
+        "@com_github_moby_moby_client//:client",
+    ],
+)
+
+go_test(
+    name = "volumes_test",
+    srcs = [
+        "helper_test.go",
+        "volume_rename_followup_test.go",
+        "volume_rename_runtime_test.go",
+        "volume_rename_safety_test.go",
+        "volume_rename_test.go",
+    ],
+    embed = [":volumes"],
+    deps = [
+        "//app/webui/go/pkg/containerlabel",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/mount",
+        "@com_github_moby_moby_api//types/volume",
+        "@com_github_moby_moby_client//:client",
+    ],
+)

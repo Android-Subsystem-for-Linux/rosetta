@@ -1,0 +1,64 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:gobind.bzl", "gobind_native_library")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "webui",
+    srcs = [
+        "hoststats.go",
+        "paths.go",
+        "server.go",
+        "staticfs.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go",
+    target_compatible_with = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/internal/auth",
+        "//app/webui/go/internal/bootstrap",
+        "//app/webui/go/internal/config",
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/di",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/internal/system/children/host",
+        "//app/webui/go/internal/user",
+        "//app/webui/go/pkg/activity",
+        "//app/webui/go/pkg/francis",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/paths",
+        "//app/webui/go/pkg/startup",
+        "//app/webui/go/pkg/timeouts",
+        "//app/webui/go/pkg/volumes",
+        "//app/webui/go/types",
+        "//framework/foundation/go/logcat",
+        "//framework/foundation/go/proctitle",
+        "@app_getarcane_kit//sys/crypto",
+        "@com_github_erofs_go_erofs//:go-erofs",
+        "@com_github_labstack_echo_v5//:echo",
+        "@com_github_moby_moby_client//:client",
+        "@org_uber_go_fx//:fx",
+        "@org_uber_go_fx//fxevent",
+    ],
+)
+
+gobind_native_library(
+    name = "libasl_webui",
+    init_deps = ["//framework/foundation/go/logcat/stdioinit"],
+    kotlin_package = "com.github.asl.rosetta.webui.gobind",
+    lib_name = "asl.webui",
+    runtime_go_dep = "//framework/gobind/go",
+    runtime_package = "com.github.asl.gobind",
+    deps = [":webui"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":webui"],
+)

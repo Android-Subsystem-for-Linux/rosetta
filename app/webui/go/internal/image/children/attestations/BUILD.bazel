@@ -1,0 +1,48 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "attestations",
+    srcs = [
+        "handler.go",
+        "module.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/image/children/attestations",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/handlerutil",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/registry",
+        "//app/webui/go/pkg/timeouts",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_containerd_platforms//:platforms",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_google_go_containerregistry//pkg/authn",
+        "@com_github_google_go_containerregistry//pkg/name",
+        "@com_github_google_go_containerregistry//pkg/v1:pkg",
+        "@com_github_google_go_containerregistry//pkg/v1/remote",
+        "@com_github_google_go_containerregistry//pkg/v1/remote/transport",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_moby_buildkit//util/attestation",
+        "@com_github_moby_moby_api//types/image",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_opencontainers_image_spec//specs-go/v1:specs-go",
+    ],
+)
+
+go_test(
+    name = "attestations_test",
+    srcs = ["service_test.go"],
+    embed = [":attestations"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_google_go_containerregistry//pkg/v1/static",
+        "@com_github_klauspost_compress//zstd",
+    ],
+)

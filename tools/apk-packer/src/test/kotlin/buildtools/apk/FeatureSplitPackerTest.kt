@@ -1,9 +1,11 @@
 package buildtools.apk
 
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.TreeMap
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -172,6 +174,39 @@ class FeatureSplitPackerTest {
             )
         }.exceptionOrNull()
         assertTrue(clash is IllegalStateException)
+    }
+
+    @Test
+    fun ingestAssetsHandlesStoredAndCompressedDirsAndWritesZipMethods() {
+        val storedDir = tempFolder.newFolder("stored").toPath()
+        Files.write(storedDir.resolve("blob.bin"), byteArrayOf(1, 2, 3, 4))
+        val compressedDir = tempFolder.newFolder("compressed").toPath()
+        val sub = Files.createDirectories(compressedDir.resolve("sub"))
+        Files.writeString(sub.resolve("index.html"), "<html>".repeat(32), StandardCharsets.UTF_8)
+        Files.write(sub.resolve("empty.txt"), ByteArray(0))
+
+        val entries = TreeMap<String, ApkZipSupport.EntryData>()
+        ApkZipSupport.ingestAssets(
+            storedAssets = emptyMap(),
+            compressedAssets = emptyMap(),
+            storedAssetDirs = listOf("raw" to storedDir),
+            compressedAssetDirs = listOf("webui" to compressedDir),
+            entries = entries,
+        )
+
+        assertTrue(entries.getValue("assets/raw/blob.bin").stored)
+        assertFalse(entries.getValue("assets/webui/sub/index.html").stored)
+        assertFalse(entries.getValue("assets/webui/sub/empty.txt").stored)
+
+        val outZip = tempFolder.root.toPath().resolve("assets.zip")
+        ApkZipSupport.writeDeterministicZip(entries, outZip)
+        ZipFile(outZip.toFile()).use { zf ->
+            assertEquals(ZipEntry.STORED, zf.getEntry("assets/raw/blob.bin").method)
+            val htmlEntry = zf.getEntry("assets/webui/sub/index.html")
+            assertEquals(ZipEntry.DEFLATED, htmlEntry.method)
+            assertTrue(htmlEntry.compressedSize < htmlEntry.size)
+            assertEquals(ZipEntry.DEFLATED, zf.getEntry("assets/webui/sub/empty.txt").method)
+        }
     }
 
     private fun writeJar(name: String, files: Map<String, ByteArray>): Path {

@@ -1,0 +1,56 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sync",
+    srcs = [
+        "helpers.go",
+        "revision.go",
+        "service.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/gitops/children/sync",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/event",
+        "//app/webui/go/internal/gitrepo",
+        "//app/webui/go/internal/project",
+        "//app/webui/go/internal/scheduler/jobcontext",
+        "//app/webui/go/pkg/gitutil",
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//fs",
+        "@app_getarcane_kit_acfs//:acfs",
+        "@com_github_go_git_go_git_v6//:go-git",
+        "@com_github_go_git_go_git_v6//plumbing",
+        "@com_github_go_git_go_git_v6//plumbing/object",
+        "@com_github_go_git_go_git_v6//plumbing/transport",
+        "@io_gorm_gorm//:gorm",
+    ],
+)
+
+go_test(
+    name = "sync_test",
+    srcs = ["service_test.go"],
+    embed = [":sync"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/config",
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/docker",
+        "//app/webui/go/internal/event",
+        "//app/webui/go/internal/gitrepo",
+        "//app/webui/go/internal/imageupdate",
+        "//app/webui/go/internal/project",
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/pkg/gitutil",
+        "//app/webui/go/pkg/projects",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_libtnb_sqlite//:sqlite",
+        "@com_github_moby_moby_client//:client",
+        "@io_gorm_gorm//:gorm",
+    ],
+)

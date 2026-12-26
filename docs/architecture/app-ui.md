@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [模块职责](modules.md) · [构建指南](../development/building.md) · [运行指南](../guide/running.md)
 
-**`app/` 是建立在通用框架之上的原生 Android 客户端，基于 Jetpack Compose、Hilt 与 DataStore 构建。** 它集成内嵌 Arcane 管理界面（`rosetta/ui` OCI 镜像）、全屏虚拟显示界面（`DisplayScreen`），并通过 `StartupEngine` 并发冷启动 DAG 与 Baseline/Startup Profile 预热缩短首屏时间。
+**`app/` 是建立在通用框架之上的原生 Android 客户端，基于 Jetpack Compose、Hilt 与 DataStore 构建。** 它集成宿主原生 WebUI（`app/webui/`，运行于独立 `:webui` `LifecycleService` 进程）、全屏虚拟显示界面（`DisplayScreen`），并通过 `StartupEngine` 并发冷启动 DAG 与 Baseline/Startup Profile 预热缩短首屏时间。
 
 ---
 
@@ -20,7 +20,7 @@ AMS 创建 `MainActivity` 前，`SplitComponentFactory.instantiateActivity` 经 
 ### 状态管理、Supervisor 连接与 DevTools 扩展
 
 - **状态保存**：显示目标的容器 ID、名称与主题存在 `MainViewModel` 的 `SavedStateHandle`。它与 `MainStage`、`WindowSystemBars` 一并留在 `base`，经 `BaseSingletonBridge`/`BaseActivityBridge` 向 `app/graphics` 暴露。
-- **Supervisor 连接租约**：主进程内 `ArcaneBootstrap` 与 `DisplayClient` 共用进程级单例 `SupervisorClient` 引用计数租约连接 `:supervisor`，保障 `top-app` 调度组与权限能力继承。`DisplayClient` 经 `DeathHandle` 感知 `graphics:<containerId>` 退出并即时清理会话。
+- **Supervisor 与 WebUI 连接租约**：主进程内 `DisplayClient` 经进程级单例 `SupervisorClient` 引用计数租约连接 `:supervisor`；`WebUiClient` 独立于 `:supervisor` 直接以 `BIND_AUTO_CREATE | BIND_IMPORTANT` 绑定应用层 `:webui` 进程，保障 `top-app` 调度组继承且零侵入 `framework/process/`。`DisplayClient` 经 `DeathHandle` 感知 `graphics:<containerId>` 退出并即时清理会话。
 - **DevTools 扩展**：`MainStage` 在 `attach` 时经 `ApkServiceLoader` 挂载 `MainStageContributor` SPI。装有 `split_devtools` 时，`DevToolsStageContributor` 通过 `BinderDiscovery` 发布 `DisplayExtension` 供宿主机远程驱动显示页。未装 `split_graphics` 时 `open` 直接抛出 `FeatureNotInstalledException`。
 
 ### 常驻视图栈
@@ -52,8 +52,8 @@ flowchart LR
 |---|---|---|
 | `app`、`app.di` | `base` | `MainActivity` 壳、`MainStage`、`MainStageContributor`/`DisplayStageExtension` SPI、`MainViewModel` 与跨 Split Hilt 入口点 |
 | `app/devtools` | `split_devtools` | `DevToolsStageContributor`，经 `BinderDiscovery` 将 `MainStage` 发布为 `DisplayExtension` 跨进程端点 |
-| `app.arcane` | `base` | 容器引导、AndroidKeyStore 凭据加密（`ArcaneCredentials`）及基于共享 `OkHttpClient` 派生的 `DockerSocketClient` |
-| `app/base` 与 `app/shell-bridge` | `base` | `DashboardScreen`、常驻 WebView 与 `GrpcJsbServer`（暴露 `DashboardService`/`DashboardHostService`，按 SPI 挂载扩展服务）及 TS 壳脚本 `shell_bridge.js` |
+| `app/webui/{go,kotlin,ts}` | `base` | 宿主原生管理界面：独立 `:webui` `LifecycleService`（`WebUiService`、`WebUiControl`、`WebUiClient`、`WebUiCredentials`、`WebUiHostBridge`）、`gobind` `libasl.webui.so` 与 SvelteKit 前端（合入 `src/lib/rosetta/{bridge,shell}.ts`，打包至 `assets/webui/`） |
+| `app/base` | `base` | `DashboardScreen`、常驻 WebView 与 `GrpcJsbServer`（暴露 `DashboardService`/`DashboardHostService`，按 SPI 挂载扩展服务） |
 | `app.preferences`、`app.ui` | `base` | `AppPreferences`、触控手势修饰符、动效规范、`WindowSystemBars` 与共享 `RosettaTheme` |
 | `app/graphics` | `split_graphics` | `DisplayActivityOverride`、`DisplayDashboardActivity`、`DisplayBridgeService` SPI、`DisplayPreferences`、转场状态机与悬浮 HUD |
 | `runtime/graphics/{kotlin,rust}/client` | `split_graphics` | 前台显示客户端：`DisplayActivity`、`DisplayClient`（含连接与剪贴板同步）及原生输入/IME 引擎 `libasl.graphics.client.so` |
@@ -64,10 +64,10 @@ flowchart LR
 
 ### 仪表盘与统一视觉
 
-- **主题与圆角**：`RosettaTheme`（Compose）与 `3rdparty/arcane` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、圆角阶梯及底部浮动净距；`WindowSystemBars` 配置透明边缘到边缘显示并关闭导航栏对比度遮罩。
-- **共享字体**：`HarmonyOS Sans SC`（6 字重）与 `JetBrains Mono Variable` 统一打包于 `assets/fonts.erofs`。Compose 经 `ErofsArchive` 与标准 `Font(fileDescriptor = ...)` 懒加载，WebView 经 `/__rosetta_fonts/` 同源流式直读，容器经 `RosettaFontImage` SPI 共享，详见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
-- **常驻 WebView**：进程级 `DashboardHost` 持有并预热 `DashboardBrowser`，锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`。`densityDpi` 变化时以 `saveState`/`restoreState` 原地重建，并自动登录本地 `http://127.0.0.1:3552`。
-- **同源 gRPC 服务**：经 `framework/grpcjsb` 向本机同源提供 `DashboardService` 与 `DashboardHostService`，装有 `split_graphics` 时经 SPI 挂载 `DisplayBridgeService`。Arcane 本地容器面板直接读写 `dev.asl.{graphics,audio,codec,camera}` 标签。
+- **主题与圆角**：`RosettaTheme`（Compose）与 `app/webui/ts` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、圆角阶梯及底部浮动净距；`WindowSystemBars` 配置透明边缘到边缘显示并关闭导航栏对比度遮罩。
+- **共享字体**：`HarmonyOS Sans SC`（6 字重）与 `JetBrains Mono Variable` 统一打包于 `assets/fonts.erofs`。Compose 经 `ErofsArchive` 与标准 `Font(fileDescriptor = ...)` 懒加载，WebView 经 `/__rosetta_fonts/` 同源流式直读，外部浏览器经 Go `staticfs.go` 懒读 `base.apk` 中的 `assets/fonts.erofs` 提供同源字体，容器经 `RosettaFontImage` SPI 共享，详见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
+- **常驻 WebView**：进程级 `DashboardHost` 持有并预热空白 `DashboardBrowser`（锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`）；拿到 `:webui` 动态监听端口后（默认 `http://127.0.0.1:3552`，冲突回落随机端口）绑定动态 `origin`、写入 `mintLocalSession()` 会话 Cookie 并直开首页。`densityDpi` 变化时以 `saveState`/`restoreState` 原地重建。
+- **同源 gRPC 服务**：经 `framework/grpcjsb` 向本机同源提供 `DashboardService` 与 `DashboardHostService`，装有 `split_graphics` 时经 SPI 挂载 `DisplayBridgeService`。WebUI 本地容器面板直接读写 `dev.asl.{graphics,audio,codec,camera}` 标签。
 
 ### 显示进出转场状态机
 
@@ -108,29 +108,28 @@ flowchart LR
 
 `RosettaApplication` 通过 `framework/startup` 的 `StartupEngine` 按进程路由启动任务：
 
-- **主界面进程**：执行 `DashboardStartupTasks`，并行预热 `DataStore`、WebView 与 Arcane 容器启动。
+- **主界面进程**：执行 `DashboardStartupTasks`，从 `t=0` 三路并行预热 `DataStore`、空白 WebView、`WebUiClient` 绑定 `:webui` 与 `:supervisor` / `engine` 连接。
 - **`:supervisor` 进程**：执行 `SupervisorStartupTasks`，打开 `supervisor.db` 并以非阻塞 `ISOLATE` 任务清理已卸载 Split 的 `ZstdBundle` 孤儿目录。
-- **`:employee*` 与测试进程**：零启动任务，保持最小启动开销。
+- **`:webui`、`:employee*` 与测试进程**：零启动任务，保持最小启动开销（`WebUiService.onCreate()` 仅设置 `PR_SET_DUMPABLE`）。
 
 ```mermaid
 flowchart TB
     A["RosettaApplication<br/>StartupEngine 按进程路由"] --> B["MainActivity 启动页<br/>角色动画 → 静帧 → 状态胶囊与骨架"]
     A --> P["preferences · 隔离预热"]
-    A --> CFG["arcane_config"]
-    A --> ENG["supervisor_engine"]
+    A --> W["dashboard_browser<br/>t=0 预热空白 WebView + CookieManager"]
+    A --> WC["webui_connect<br/>t=0 直接 bindService :webui"]
+    A --> ENG["supervisor_engine<br/>t=0 并行连 :supervisor → engine socketPath"]
     ENG --> LP["loopback_default_ip · 隔离"]
-    ENG & CFG --> CONT["arcane_container"]
-    A --> W["dashboard_browser<br/>预热 WebView + CookieManager"]
-    CONT & W --> SIGN["arcane_sign_in"]
-    SIGN & W --> D["dashboard_load<br/>打开 /containers"]
+    WC & ENG --> WR["webui_ready<br/>ensureStarted + mintLocalSession"]
+    WR & W --> D["dashboard_load<br/>绑定动态 origin 打开 /containers"]
     D --> E["Svelte 挂载当前环境列表或空状态"]
     E --> F["网页桥通知并等待<br/>postVisualStateCallback"]
     F --> G["启动界面原位淡出<br/>reportFullyDrawn"]
     B --> G
 ```
 
-- **登录预热与 Profile 优化**：容器就绪后，通过共享的直连 `OkHttpClient`（`provideDirectHttpClient()`）请求 Arcane 认证接口，将 `Set-Cookie` 写入 `CookieManager` 并立即 `flush()`。WebView 由此携带有效会话直开首页，首屏交接完成调用 `reportFullyDrawn()`，Release 包同时内置 Baseline 与 Startup Profile。
-- **三级 WebView gRPC 桥接兼容**：`AndroidWebViewGrpcJsbBridge` 仅向同源主帧 `http://127.0.0.1:3552` 注入 `bootstrap.js` 与 `shell_bridge.js`，按系统 WebView 版本自动适配：
+- **免密本地会话与 Profile 优化**：`:webui` 与 `engine` 均就绪后，`webui_ready` 经同 UID Binder 调用 `WebUiControl.ensureStarted(socketPath)` 与 `mintLocalSession()`（内存直签、零密码校验、零 Argon2id），将 `Set-Cookie` 写入 `CookieManager` 并立即 `flush()`；外部浏览器访问 `http://127.0.0.1:<port>` 或 `http://localhost:<port>`（`adb forward`）继续维持本地会话鉴权。首屏交接完成调用 `reportFullyDrawn()`，Release 包同时内置 Baseline 与 Startup Profile。
+- **本地资产拦截与三级 WebView gRPC 桥接兼容**：`DashboardBrowser` 在 `shouldInterceptRequest` 中直接服务 `/__rosetta_fonts/*` 与 APK 压缩资产 `assets/webui/*`（仅 `/api/*` 与 WebSocket 放行到 `127.0.0.1:<port>`），并向 `AndroidWebViewGrpcJsbBridge` 注入本地资产 `documentFetcher` 兼容 WebView 74–105；原壳脚本逻辑已并入 `app/webui/ts/src/lib/rosetta/shell.ts`（在外部浏览器由 `isGrpcJsbAvailable()` 门控安全空转）。按系统 WebView 版本自动适配：
 
 | WebView Chromium 版本 | 传输通道 | 载荷编码 | 脚本注入方式 |
 |---|---|---|---|
@@ -142,7 +141,7 @@ flowchart TB
 
 - **启动主题**：仅设于 `MainActivity`（浅粉底色 `#FAD2E8`，288 × 288 dp 画布、192 dp 安全圆）；API 31+ 播放单次 1000 ms 原生 `AnimatedVectorDrawable`，API 29–30 显示静态 PNG 肖像。
 - **0–900 ms 就绪**：不展示骨架，启动界面 260 ms 穿透淡出（角色放大 6%）。
-- **超过 900 ms**：480 ms 收拢动画将角色缩入底部状态胶囊（导入内置镜像时显示真实字节进度），下方浮现与网页 1:1 对应的 Compose `DashboardSkeleton`。
+- **超过 900 ms**：480 ms 收拢动画将角色缩入底部状态胶囊，下方浮现与网页 1:1 对应的 Compose `DashboardSkeleton`。
 - **就绪与错误卡**：网页桥上报首屏并经 `postVisualStateCallback` 确认绘制后淡出；服务失败或前台连续 45 秒未就绪（后台暂停计时）时，状态胶囊展开错误卡提供原始错误与重试按钮。
 
 ### WebView 渲染进程恢复

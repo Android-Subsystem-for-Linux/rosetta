@@ -1,0 +1,59 @@
+<script lang="ts">
+	import { resolve } from '$app/paths';
+
+	import { ArrowRightIcon } from '#lib/icons/index.js';
+	import { m } from '#lib/paraglide/messages.js';
+
+	import { EngineStats, type EngineUsage } from './engine-stats.svelte.js';
+
+	let { onNavigate }: { onNavigate?: () => void } = $props();
+
+	const engine = new EngineStats();
+	$effect(() => engine.connect());
+</script>
+
+{#snippet metric(label: string, value: EngineUsage)}
+	<div class="min-w-0" title={value.detail}>
+		<div class="flex items-baseline justify-between gap-1 text-xs">
+			<span class="font-medium text-muted-foreground">{label}</span>
+			<span class="font-mono font-semibold tabular-nums">{value.text}</span>
+		</div>
+		<div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+			<div class="meter h-full rounded-full bg-primary" style:--fill={(value.percent ?? 0) / 100}></div>
+		</div>
+	</div>
+{/snippet}
+
+<a
+	href={resolve('/(app)/settings/rosetta')}
+	onclick={onNavigate}
+	data-testid="rosetta-engine-card"
+	class="block rounded-2xl border border-border/80 bg-card p-4 shadow-(--surface-highlight) transition-all duration-150 ease-out active:scale-[0.985] active:bg-muted/60"
+>
+	<div class="flex items-center gap-2.5">
+		<span
+			class="size-2.5 shrink-0 rounded-full ring-2 ring-background"
+			class:bg-success={engine.online}
+			class:bg-warning={!engine.online}
+			aria-hidden="true"
+		></span>
+		<span class="text-sm font-semibold tracking-tight">{m.layout_title()}</span>
+		<span class="truncate text-xs text-muted-foreground">
+			{engine.online ? m.rosetta_engine_running() : m.rosetta_engine_connecting()}
+		</span>
+		<ArrowRightIcon class="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+	</div>
+	<div class="mt-3.5 grid grid-cols-3 gap-3.5">
+		{@render metric('CPU', engine.cpu)}
+		{@render metric(m.rosetta_metric_memory(), engine.memory)}
+		{@render metric(m.rosetta_metric_disk(), engine.disk)}
+	</div>
+</a>
+
+<style>
+	.meter {
+		transform: scaleX(var(--fill));
+		transform-origin: left;
+		transition: transform 400ms ease-out;
+	}
+</style>

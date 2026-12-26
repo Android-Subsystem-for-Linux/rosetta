@@ -1,0 +1,591 @@
+package network
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"golang.org/x/sync/errgroup"
+
+	mobyContainer "github.com/moby/moby/api/types/container"
+	mobyNetwork "github.com/moby/moby/api/types/network"
+	mobyClient "github.com/moby/moby/client"
+
+	kit "kit.getarcane.app"
+	"kit.getarcane.app/concurrency"
+	"kit.getarcane.app/docker"
+	"kit.getarcane.app/docker/compat"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
+	dockerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/docker"
+	eventInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/event"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	NetworkService struct {
+		db            *database.DB
+		dockerService *dockerInternal.DockerClientService
+		eventService  *eventInternal.EventService
+	}
+)
+
+func NewNetworkService(db *database.DB, dockerService *dockerInternal.DockerClientService, eventService *eventInternal.EventService) *NetworkService {
+	return &NetworkService{
+		db:            db,
+		dockerService: dockerService,
+		eventService:  eventService,
+	}
+}
+
+func (s *NetworkService) GetNetworkByID(ctx context.Context, id string) (*mobyNetwork.Inspect, error) {
+	networkInspect, err := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkInspectResult, error) {
+		return compat.NetworkInspectWithCompatibility(ctx, dockerClient, id, mobyClient.NetworkInspectOptions{})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("network not found: %w", err)
+	}
+
+	return new(networkInspect.Network), nil
+}
+
+func (s *NetworkService) GetNetworkTopology(ctx context.Context) (*types.NetworkTopology, error) {
+	containers, err := s.dockerService.ListContainers(ctx, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list containers: %w", err)
+	}
+
+	networkList, err := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkListResult, error) {
+		return compat.NetworkListWithCompatibility(ctx, dockerClient, mobyClient.NetworkListOptions{})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list Docker networks: %w", err)
+	}
+
+	nodes := make([]types.NetworkTopologyNode, 0, len(networkList.Items))
+	networkIDs := make(map[string]struct{}, len(networkList.Items))
+	for _, rawNetwork := range networkList.Items {
+		networkIDs[rawNetwork.ID] = struct{}{}
+		nodes = append(nodes, types.NetworkTopologyNode{
+			ID:   rawNetwork.ID,
+			Name: rawNetwork.Name,
+			Type: types.NetworkTopologyNodeTypeNetwork,
+			Metadata: types.NetworkTopologyNodeMetadata{
+				Driver:    rawNetwork.Driver,
+				Scope:     rawNetwork.Scope,
+				IsDefault: docker.IsDefaultNetwork(rawNetwork.Name),
+			},
+		})
+	}
+
+	edges := make([]types.NetworkTopologyEdge, 0)
+	for _, ctr := range containers {
+		// Only running or paused containers hold live network endpoints.
+		if ctr.NetworkSettings == nil || (ctr.State != mobyContainer.StateRunning && ctr.State != mobyContainer.StatePaused) {
+			continue
+		}
+		attached := false
+		for _, endpoint := range ctr.NetworkSettings.Networks {
+			if endpoint == nil {
+				continue
+			}
+			if _, known := networkIDs[endpoint.NetworkID]; !known {
+				continue
+			}
+			attached = true
+			edges = append(edges, types.NetworkTopologyEdge{
+				ID:          fmt.Sprintf("%s:%s", endpoint.NetworkID, ctr.ID),
+				Source:      endpoint.NetworkID,
+				Target:      ctr.ID,
+				IPv4Address: kit.Ternary(endpoint.IPAddress.IsValid(), netip.PrefixFrom(endpoint.IPAddress, endpoint.IPPrefixLen).String(), ""),
+				IPv6Address: kit.Ternary(endpoint.GlobalIPv6Address.IsValid(), netip.PrefixFrom(endpoint.GlobalIPv6Address, endpoint.GlobalIPv6PrefixLen).String(), ""),
+			})
+		}
+		if attached {
+			nodes = append(nodes, types.NetworkTopologyNode{
+				ID:   ctr.ID,
+				Name: kit.Ternary(len(ctr.Names) > 0, docker.ContainerNameFromNames(ctr.Names), ctr.ID),
+				Type: types.NetworkTopologyNodeTypeContainer,
+				Metadata: types.NetworkTopologyNodeMetadata{
+					Status: string(ctr.State),
+					Image:  ctr.Image,
+				},
+			})
+		}
+	}
+
+	slices.SortFunc(nodes, func(a, b types.NetworkTopologyNode) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)))
+	})
+	slices.SortFunc(edges, func(a, b types.NetworkTopologyEdge) int {
+		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Target, b.Target))
+	})
+
+	return &types.NetworkTopology{
+		Nodes: nodes,
+		Edges: edges,
+	}, nil
+}
+
+func (s *NetworkService) CreateNetwork(ctx context.Context, name string, options mobyClient.NetworkCreateOptions, user types.Actor) (*mobyNetwork.CreateResponse, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, common.Classify(common.ErrBadRequest, errors.New("network name is required"))
+	}
+	defer s.eventService.BeginDockerResourceSuppressionWindow("network", "", name)()
+	response, err := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkCreateResult, error) {
+		return dockerClient.NetworkCreate(ctx, name, options)
+	})
+	if err != nil {
+		s.eventService.LogErrorEvent(ctx, eventInternal.ResourceEvent{
+			Type:          eventInternal.EventTypeNetworkError,
+			ResourceType:  "network",
+			ResourceName:  name,
+			UserID:        user.ID,
+			Username:      user.Username,
+			EnvironmentID: "0",
+			Metadata:      database.JSON{"action": "create", "driver": options.Driver},
+		}, err)
+		return nil, fmt.Errorf("failed to create network: %w", err)
+	}
+
+	if logErr := s.eventService.LogResourceEvent(ctx, eventInternal.ResourceEvent{
+		Type:          eventInternal.EventTypeNetworkCreate,
+		ResourceType:  "network",
+		ResourceID:    response.ID,
+		ResourceName:  name,
+		UserID:        user.ID,
+		Username:      user.Username,
+		EnvironmentID: "0",
+		Metadata: database.JSON{
+			"action": "create",
+			"driver": options.Driver,
+			"name":   name,
+		},
+	}); logErr != nil {
+		slog.WarnContext(ctx, "could not log network creation action", "error", logErr)
+	}
+
+	return &mobyNetwork.CreateResponse{
+		ID:      response.ID,
+		Warning: strings.Join(response.Warning, "; "),
+	}, nil
+}
+
+func (s *NetworkService) RemoveNetwork(ctx context.Context, id string, user types.Actor) error {
+	networkInfo, err := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkInspectResult, error) {
+		return compat.NetworkInspectWithCompatibility(ctx, dockerClient, id, mobyClient.NetworkInspectOptions{})
+	})
+	networkName := kit.Ternary(err == nil, networkInfo.Network.Name, id)
+
+	defer s.eventService.BeginDockerResourceSuppressionWindow("network", id, networkName)()
+	if _, networkRemoveErr := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkRemoveResult, error) {
+		return dockerClient.NetworkRemove(ctx, id, mobyClient.NetworkRemoveOptions{})
+	}); networkRemoveErr != nil {
+		s.eventService.LogErrorEvent(ctx, eventInternal.ResourceEvent{
+			Type:          eventInternal.EventTypeNetworkError,
+			ResourceType:  "network",
+			ResourceID:    id,
+			ResourceName:  networkName,
+			UserID:        user.ID,
+			Username:      user.Username,
+			EnvironmentID: "0",
+			Metadata:      database.JSON{"action": "delete"},
+		}, networkRemoveErr)
+		return fmt.Errorf("failed to remove network: %w", networkRemoveErr)
+	}
+
+	if logErr := s.eventService.LogResourceEvent(ctx, eventInternal.ResourceEvent{
+		Type:          eventInternal.EventTypeNetworkDelete,
+		ResourceType:  "network",
+		ResourceID:    id,
+		ResourceName:  networkName,
+		UserID:        user.ID,
+		Username:      user.Username,
+		EnvironmentID: "0",
+		Metadata: database.JSON{
+			"action":    "delete",
+			"networkId": id,
+		},
+	}); logErr != nil {
+		slog.WarnContext(ctx, "could not log network delete action", "error", logErr)
+	}
+
+	return nil
+}
+
+func (s *NetworkService) ConnectContainer(ctx context.Context, networkID string, req types.NetworkContainerRequest, user types.Actor) error {
+	ipv4, ipv4Err := netip.ParseAddr(strings.TrimSpace(req.IPv4Address))
+	if ipv4Err != nil && strings.TrimSpace(req.IPv4Address) != "" {
+		return common.Classify(common.ErrValidation, fmt.Errorf("invalid IPv4 address %s: %w", strings.TrimSpace(req.IPv4Address), ipv4Err))
+	}
+	ipv6, ipv6Err := netip.ParseAddr(strings.TrimSpace(req.IPv6Address))
+	if ipv6Err != nil && strings.TrimSpace(req.IPv6Address) != "" {
+		return common.Classify(common.ErrValidation, fmt.Errorf("invalid IPv6 address %s: %w", strings.TrimSpace(req.IPv6Address), ipv6Err))
+	}
+
+	if _, networkConnectErr := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkConnectResult, error) {
+		return dockerClient.NetworkConnect(ctx, networkID, mobyClient.NetworkConnectOptions{
+			Container: req.ContainerID,
+			EndpointConfig: &mobyNetwork.EndpointSettings{
+				Aliases: req.Aliases,
+				IPAMConfig: func() *mobyNetwork.EndpointIPAMConfig {
+					if !ipv4.IsValid() && !ipv6.IsValid() {
+						return nil
+					}
+					return &mobyNetwork.EndpointIPAMConfig{
+						IPv4Address: ipv4,
+						IPv6Address: ipv6,
+					}
+				}(),
+			},
+		})
+	}); networkConnectErr != nil {
+		s.eventService.LogErrorEvent(ctx, eventInternal.ResourceEvent{
+			Type:          eventInternal.EventTypeNetworkError,
+			ResourceType:  "network",
+			ResourceID:    networkID,
+			UserID:        user.ID,
+			Username:      user.Username,
+			EnvironmentID: "0",
+			Metadata: database.JSON{
+				"action":      "connect",
+				"containerId": req.ContainerID,
+			},
+		}, networkConnectErr)
+		return fmt.Errorf("failed to connect container to network: %w", networkConnectErr)
+	}
+
+	if logErr := s.eventService.LogResourceEvent(ctx, eventInternal.ResourceEvent{
+		Type:          eventInternal.EventTypeNetworkConnect,
+		ResourceType:  "network",
+		ResourceID:    networkID,
+		ResourceName:  networkID,
+		UserID:        user.ID,
+		Username:      user.Username,
+		EnvironmentID: "0",
+		Metadata: database.JSON{
+			"action":      "connect",
+			"networkId":   networkID,
+			"containerId": req.ContainerID,
+		},
+	}); logErr != nil {
+		slog.WarnContext(ctx, "could not log network connect action", "error", logErr)
+	}
+
+	return nil
+}
+
+func (s *NetworkService) DisconnectContainer(ctx context.Context, networkID string, req types.NetworkContainerRequest, user types.Actor) error {
+	if _, networkDisconnectErr := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkDisconnectResult, error) {
+		return dockerClient.NetworkDisconnect(ctx, networkID, mobyClient.NetworkDisconnectOptions{
+			Container: req.ContainerID,
+			Force:     req.Force,
+		})
+	}); networkDisconnectErr != nil {
+		s.eventService.LogErrorEvent(ctx, eventInternal.ResourceEvent{
+			Type:          eventInternal.EventTypeNetworkError,
+			ResourceType:  "network",
+			ResourceID:    networkID,
+			UserID:        user.ID,
+			Username:      user.Username,
+			EnvironmentID: "0",
+			Metadata: database.JSON{
+				"action":      "disconnect",
+				"containerId": req.ContainerID,
+			},
+		}, networkDisconnectErr)
+		return fmt.Errorf("failed to disconnect container from network: %w", networkDisconnectErr)
+	}
+
+	if logErr := s.eventService.LogResourceEvent(ctx, eventInternal.ResourceEvent{
+		Type:          eventInternal.EventTypeNetworkDisconnect,
+		ResourceType:  "network",
+		ResourceID:    networkID,
+		ResourceName:  networkID,
+		UserID:        user.ID,
+		Username:      user.Username,
+		EnvironmentID: "0",
+		Metadata: database.JSON{
+			"action":      "disconnect",
+			"networkId":   networkID,
+			"containerId": req.ContainerID,
+			"force":       req.Force,
+		},
+	}); logErr != nil {
+		slog.WarnContext(ctx, "could not log network disconnect action", "error", logErr)
+	}
+
+	return nil
+}
+
+func (s *NetworkService) PruneNetworks(ctx context.Context) (*mobyNetwork.PruneReport, error) {
+	report, err := s.dockerService.Call(ctx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkPruneResult, error) {
+		return dockerClient.NetworkPrune(ctx, mobyClient.NetworkPruneOptions{Filters: make(mobyClient.Filters)})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to prune networks: %w", err)
+	}
+
+	if logErr := s.eventService.LogResourceEvent(ctx, eventInternal.ResourceEvent{
+		Type:          eventInternal.EventTypeNetworkDelete,
+		ResourceType:  "network",
+		ResourceName:  "bulk_prune",
+		UserID:        types.SystemUser.ID,
+		Username:      types.SystemUser.Username,
+		EnvironmentID: "0",
+		Metadata: database.JSON{
+			"action":          "prune",
+			"networksDeleted": len(report.Report.NetworksDeleted),
+		},
+	}); logErr != nil {
+		slog.WarnContext(ctx, "could not log network prune action", "error", logErr)
+	}
+
+	return &report.Report, nil
+}
+
+func (s *NetworkService) ListNetworksPaginated(ctx context.Context, params pagination.QueryParams) ([]types.NetworkSummary, pagination.Response, types.NetworkUsageCounts, error) {
+	g, groupCtx := errgroup.WithContext(ctx)
+	var containers []mobyContainer.Summary
+	var networkList mobyClient.NetworkListResult
+	g.Go(func() (workerErr error) {
+		defer concurrency.RecoverToError(&workerErr, "network container list worker")
+		var err error
+		containers, err = s.dockerService.ListContainers(groupCtx, false)
+		if err != nil {
+			return fmt.Errorf("failed to list containers: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() (workerErr error) {
+		defer concurrency.RecoverToError(&workerErr, "network list worker")
+		var err error
+		networkList, err = s.dockerService.Call(groupCtx, dockerInternal.TimeoutNetwork, func(ctx context.Context, dockerClient *mobyClient.Client) (mobyClient.NetworkListResult, error) {
+			return compat.NetworkListWithCompatibility(ctx, dockerClient, mobyClient.NetworkListOptions{})
+		})
+		if err != nil {
+			return fmt.Errorf("failed to list Docker networks: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, pagination.Response{}, types.NetworkUsageCounts{}, err
+	}
+
+	if allowedCompose, unrestricted, permErr := middleware.AllowedComposeProjects(ctx, s.db, types.LocalDockerEnvironmentID, authz.PermNetworksList); permErr != nil {
+		return nil, pagination.Response{}, types.NetworkUsageCounts{}, permErr
+	} else if !unrestricted {
+		ps, _ := middleware.PermissionsFromContext(ctx)
+		networkList.Items = slices.DeleteFunc(networkList.Items, func(n mobyNetwork.Summary) bool {
+			return !middleware.ComposeResourcePermitted(ps, middleware.ComposeResourceAccessInput{
+				EnvID:          types.LocalDockerEnvironmentID,
+				Permission:     authz.PermNetworksList,
+				ResourceType:   authz.ResourceTypeNetwork,
+				ResourceID:     n.ID,
+				ResourceName:   n.Name,
+				Labels:         n.Labels,
+				AllowedCompose: allowedCompose,
+			})
+		})
+	}
+
+	inUseByID, inUseByName := docker.BuildNetworkUsageMaps(containers)
+	items := make([]types.NetworkSummary, 0, len(networkList.Items))
+	inUse := 0
+	for _, n := range networkList.Items {
+		netDto := types.NewNetworkSummary(n)
+		netDto.InUse = inUseByID[netDto.ID] || inUseByName[netDto.Name] // keep: enriches the mapped DTO
+		netDto.IsDefault = docker.IsDefaultNetwork(netDto.Name)         // keep: enriches the mapped DTO
+		items = append(items, netDto)
+		if netDto.InUse || netDto.IsDefault {
+			inUse++
+		}
+	}
+	result := s.buildNetworkPaginationConfig().SearchOrderAndPaginate(items, params)
+
+	return result.Items, pagination.BuildResponse(result.TotalCount, result.TotalAvailable, params), types.NetworkUsageCounts{
+		Inuse:  inUse,
+		Unused: len(items) - inUse,
+		Total:  len(items),
+	}, nil
+}
+
+func (s *NetworkService) AggregateNetworks(ctx context.Context, params pagination.QueryParams) (types.PaginatedWithCounts[types.NetworkSummary, types.NetworkUsageCounts], error) {
+	var counts types.NetworkUsageCounts
+	page, err := handlerutil.AggregatePaginated(ctx, s.buildNetworkPaginationConfig(), params, handlerutil.WithCounts(&counts, func(acc, next types.NetworkUsageCounts) types.NetworkUsageCounts {
+		return types.NetworkUsageCounts{
+			Inuse:  acc.Inuse + next.Inuse,
+			Unused: acc.Unused + next.Unused,
+			Total:  acc.Total + next.Total,
+		}
+	}))
+	if err != nil {
+		return types.PaginatedWithCounts[types.NetworkSummary, types.NetworkUsageCounts]{}, err
+	}
+	return types.PaginatedWithCounts[types.NetworkSummary, types.NetworkUsageCounts]{
+		Success:            page.Success,
+		Data:               page.Data,
+		Counts:             counts,
+		Pagination:         page.Pagination,
+		FailedEnvironments: page.FailedEnvironments,
+	}, nil
+}
+
+func (s *NetworkService) AggregateNetworkTopology(ctx context.Context) (types.ApiResponse[types.NetworkTopology], error) {
+	collection, err := httpx.CollectEnvironments[types.ApiResponse[types.NetworkTopology]](ctx, nil)
+	if err != nil {
+		return types.ApiResponse[types.NetworkTopology]{}, err
+	}
+	nodes := make([]types.NetworkTopologyNode, 0)
+	edges := make([]types.NetworkTopologyEdge, 0)
+	for _, result := range collection.Results {
+		prefix := result.Environment.ID + "/"
+		for _, node := range result.Value.Data.Nodes {
+			nodes = append(nodes, types.NetworkTopologyNode{
+				EnvironmentID:   result.Environment.ID,
+				EnvironmentName: result.Environment.Name,
+				ID:              prefix + node.ID,
+				Name:            node.Name,
+				Type:            node.Type,
+				Metadata:        node.Metadata,
+			})
+		}
+		for _, edge := range result.Value.Data.Edges {
+			edges = append(edges, types.NetworkTopologyEdge{
+				ID:          prefix + edge.ID,
+				Source:      prefix + edge.Source,
+				Target:      prefix + edge.Target,
+				IPv4Address: edge.IPv4Address,
+				IPv6Address: edge.IPv6Address,
+			})
+		}
+	}
+	return types.ApiResponse[types.NetworkTopology]{
+		Success: true,
+		Data: types.NetworkTopology{
+			Nodes: nodes,
+			Edges: edges,
+		},
+		FailedEnvironments: collection.Failures,
+	}, nil
+}
+
+func (s *NetworkService) AggregateNetworkCounts(ctx context.Context) (types.ApiResponse[types.NetworkUsageCounts], error) {
+	return httpx.CollectEnvironmentData(ctx, nil, func(environments []types.EnvironmentData[types.NetworkUsageCounts]) types.NetworkUsageCounts {
+		var counts types.NetworkUsageCounts
+		for _, environment := range environments {
+			counts = types.NetworkUsageCounts{
+				Inuse:  counts.Inuse + environment.Data.Inuse,
+				Unused: counts.Unused + environment.Data.Unused,
+				Total:  counts.Total + environment.Data.Total,
+			}
+		}
+		return counts
+	})
+}
+
+func (s *NetworkService) buildNetworkPaginationConfig() pagination.Config[types.NetworkSummary] {
+	return pagination.Config[types.NetworkSummary]{
+		SearchAccessors: []pagination.SearchAccessor[types.NetworkSummary]{
+			func(n types.NetworkSummary) (string, error) { return n.Name, nil },
+			func(n types.NetworkSummary) (string, error) { return n.Driver, nil },
+			func(n types.NetworkSummary) (string, error) { return n.Scope, nil },
+			func(n types.NetworkSummary) (string, error) { return n.ID, nil },
+			func(n types.NetworkSummary) (string, error) {
+				subnets, gateways := ipamValues(n)
+				return strings.Join(append(subnets, gateways...), " "), nil
+			},
+		},
+		SortBindings: []pagination.SortBinding[types.NetworkSummary]{
+			{
+				Key: "name",
+				// Docker allows duplicate network names, so tie-break on ID to keep
+				// pagination deterministic.
+				Fn: func(a, b types.NetworkSummary) int {
+					return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+				},
+			},
+			{
+				Key: "driver",
+				Fn:  func(a, b types.NetworkSummary) int { return strings.Compare(a.Driver, b.Driver) },
+			},
+			{
+				Key: "scope",
+				Fn:  func(a, b types.NetworkSummary) int { return strings.Compare(a.Scope, b.Scope) },
+			},
+			{
+				Key: "created",
+				Fn:  func(a, b types.NetworkSummary) int { return a.Created.Compare(b.Created) },
+			},
+			{
+				Key: "inUse",
+				Fn: func(a, b types.NetworkSummary) int {
+					if (a.InUse || a.IsDefault) == (b.InUse || b.IsDefault) {
+						return strings.Compare(a.Name, b.Name)
+					}
+					return kit.Ternary(a.InUse || a.IsDefault, -1, 1)
+				},
+			},
+			// Subnet and gateway compare sorted copies so IPAM entry order does
+			// not affect row order; the displayed entries are untouched.
+			{
+				Key: "subnet",
+				Fn: func(a, b types.NetworkSummary) int {
+					subnetsA, _ := ipamValues(a)
+					subnetsB, _ := ipamValues(b)
+					return slices.CompareFunc(
+						slices.SortedFunc(slices.Values(subnetsA), kit.CompareSubnets),
+						slices.SortedFunc(slices.Values(subnetsB), kit.CompareSubnets),
+						kit.CompareSubnets,
+					)
+				},
+			},
+			{
+				Key: "gateway",
+				Fn: func(a, b types.NetworkSummary) int {
+					_, gatewaysA := ipamValues(a)
+					_, gatewaysB := ipamValues(b)
+					return slices.CompareFunc(
+						slices.SortedFunc(slices.Values(gatewaysA), kit.CompareAddresses),
+						slices.SortedFunc(slices.Values(gatewaysB), kit.CompareAddresses),
+						kit.CompareAddresses,
+					)
+				},
+			},
+		},
+		FilterAccessors: []pagination.FilterAccessor[types.NetworkSummary]{
+			{
+				Key: "inUse",
+				Fn: func(n types.NetworkSummary, filterValue string) bool {
+					return kit.Ternary(filterValue == "true", n.InUse || n.IsDefault, filterValue != "false" || (!n.InUse && !n.IsDefault))
+				},
+			},
+			pagination.LabelFilter(func(n types.NetworkSummary) map[string]string {
+				return n.Labels
+			}),
+		},
+	}
+}
+
+func ipamValues(n types.NetworkSummary) (subnets, gateways []string) {
+	for _, cfg := range n.IPAM.Config {
+		if cfg.Subnet != "" {
+			subnets = append(subnets, cfg.Subnet)
+		}
+		if cfg.Gateway != "" {
+			gateways = append(gateways, cfg.Gateway)
+		}
+	}
+	return subnets, gateways
+}

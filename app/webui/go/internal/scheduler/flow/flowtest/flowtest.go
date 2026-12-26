@@ -1,0 +1,87 @@
+package flowtest
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/italypaleale/francis/builtin/workflow"
+	"github.com/libtnb/sqlite"
+	"gorm.io/gorm"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
+	kvInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/kv"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/flow"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/runs"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis"
+	francistest "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis/testing"
+)
+
+type (
+	Harness struct {
+		Runtime     *francis.Runtime
+		Coordinator *runs.Coordinator
+		Engine      *flow.Engine
+	}
+)
+
+func New(t testing.TB, activities flow.Activities, databaseURLs ...string) *Harness {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if migrateErr := db.AutoMigrate(&kvInternal.KVEntry{}); migrateErr != nil {
+		t.Fatal(migrateErr)
+	}
+	runtime := francistest.New(t, databaseURLs...)
+	coordinator := runs.New(kvInternal.NewKVService(&database.DB{DB: db}), runtime.Service(), time.UTC)
+	if registerErr := coordinator.Register(runtime); registerErr != nil {
+		t.Fatal(registerErr)
+	}
+	engine, err := flow.New(t.Context(), runtime, coordinator, activities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Harness{Runtime: runtime, Coordinator: coordinator, Engine: engine}
+}
+
+func (h *Harness) Start(t testing.TB) {
+	t.Helper()
+	francistest.Start(t, h.Runtime)
+	if err := h.Engine.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.Engine.Ready()
+	t.Cleanup(func() { _ = h.Engine.Stop(context.WithoutCancel(t.Context())) })
+}
+
+func AssertDefinitions(t testing.TB, h *Harness) {
+	t.Helper()
+	for _, wf := range h.Engine.Workflows() {
+		definition := wf.Francis()
+		service := definition.Service(h.Runtime.Service())
+		// A fresh host has no instances, so resetting installs this binary's fingerprint.
+		if err := service.ForgetVersion(t.Context(), definition.Version()); err != nil {
+			t.Fatal(err)
+		}
+		infos, err := service.Definitions(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(infos, func(info workflow.DefinitionInfo) bool { return info.Version == definition.Version() })
+		if index < 0 {
+			t.Fatalf("workflow %q version %d is not registered", definition.Name(), definition.Version())
+		}
+		if got := infos[index].Fingerprint; got != wf.Fingerprint() {
+			t.Errorf("workflow %q no longer matches its Fingerprint: bump Version if this change is not yet released, then set Fingerprint to %q", definition.Name(), got)
+		}
+	}
+}

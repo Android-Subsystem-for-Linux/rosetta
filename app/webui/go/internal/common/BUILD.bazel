@@ -1,0 +1,29 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "common",
+    srcs = [
+        "api_error.go",
+        "errors.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/types",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_client//:client",
+    ],
+)
+
+go_test(
+    name = "common_test",
+    srcs = [
+        "api_error_test.go",
+        "errors_test.go",
+    ],
+    embed = [":common"],
+    deps = [
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

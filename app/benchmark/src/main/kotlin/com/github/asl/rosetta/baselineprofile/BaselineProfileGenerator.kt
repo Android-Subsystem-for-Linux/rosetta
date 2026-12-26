@@ -39,7 +39,7 @@ class BaselineProfileGenerator {
         ) {
             pressHome()
             startActivityAndWait()
-            // Wait until DashboardLaunchScreen hands over to the rendered Arcane dashboard so
+            // Wait until DashboardLaunchScreen hands over to the rendered dashboard so
             // StartupEngine DAG, Compose splash/skeleton, WebView, and :supervisor startup are
             // all exercised within the recorded profile.
             device.wait(Until.gone(By.res(LAUNCH_OVERLAY_TAG)), LAUNCH_TIMEOUT_MS)

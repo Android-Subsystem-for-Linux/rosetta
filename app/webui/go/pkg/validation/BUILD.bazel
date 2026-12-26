@@ -1,0 +1,32 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "validation",
+    srcs = [
+        "email.go",
+        "password.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/types",
+        "@org_golang_x_net//idna",
+    ],
+)
+
+go_test(
+    name = "validation_test",
+    srcs = [
+        "credential_target_test.go",
+        "email_test.go",
+        "password_test.go",
+    ],
+    embed = [":validation"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//assert",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

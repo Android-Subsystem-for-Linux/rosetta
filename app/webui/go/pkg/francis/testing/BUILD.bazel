@@ -1,0 +1,13 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "testing",
+    srcs = ["host.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis/testing",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/pkg/francis",
+        "@com_github_italypaleale_francis//components/standalone",
+        "@com_github_italypaleale_francis//host/local",
+    ],
+)

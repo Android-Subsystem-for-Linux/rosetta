@@ -17,11 +17,11 @@
 - 执行平台 `platform/asl` 在主仓 `runtime/sentry/go/pkg/sentry/platform/asl` 树外维护，不在 gVisor 分支里修改，规则见 [runtime/sentry/AGENTS.md](../runtime/sentry/AGENTS.md#platformasl-执行平台)。
 - 升级流程见 [docs/development/forks.md](../docs/development/forks.md#升级-gvisor)。
 
-## Docker Engine 系列与 Arcane
+## Docker Engine 系列
 
 - moby、buildkit、platforms、sys 的补丁只放 Android 应用做不到的地方：没有 root、不能 chown、不能 mount、不能起 shim 进程。Linux 上的行为保持上游原样。
 - Android 专属代码只进 `_android.go` 文件或 `android` 构建标签；被替换的 Linux 实现加 `!android`，调用点不感知平台。
-- 补丁系列与升级步骤见 [docs/development/forks.md](../docs/development/forks.md#docker-engine-系列与-arcane-补丁)。
+- 补丁系列与升级步骤见 [docs/development/forks.md](../docs/development/forks.md#docker-engine-系列补丁)。
 
 ## 图形栈（`mobileglues`、`gfxstream`、`mesa`）
 

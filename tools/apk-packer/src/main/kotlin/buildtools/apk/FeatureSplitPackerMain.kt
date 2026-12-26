@@ -65,6 +65,7 @@ object FeatureSplitPackerMain {
         val storedAssets: Map<String, Path>,
         val compressedAssets: Map<String, Path>,
         val storedAssetDirs: List<Pair<String, Path>>,
+        val compressedAssetDirs: List<Pair<String, Path>>,
         val outApk: Path,
     )
 
@@ -89,6 +90,7 @@ object FeatureSplitPackerMain {
             cfg.storedAssets,
             cfg.compressedAssets,
             cfg.storedAssetDirs,
+            cfg.compressedAssetDirs,
             entries,
         )
 
@@ -254,6 +256,7 @@ object FeatureSplitPackerMain {
             storedAssets = parser.keyPaths("--stored-asset"),
             compressedAssets = parser.keyPaths("--compressed-asset"),
             storedAssetDirs = parser.keyPathPairs("--stored-asset-dir"),
+            compressedAssetDirs = parser.keyPathPairs("--compressed-asset-dir"),
             outApk = parser.requirePath("--out-apk"),
         )
         parser.requireAllConsumed()

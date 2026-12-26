@@ -1,0 +1,154 @@
+package imageupdate
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	kit "kit.getarcane.app"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	ImageUpdateHandler struct {
+		imageUpdateService       *ImageUpdateService
+		getUpdateInfoByImageRefs func(context.Context, []string) (map[string]*types.ImageUpdateInfo, error)
+		appCtx                   context.Context
+	}
+
+	CheckImageUpdateInput struct {
+		EnvironmentID string `path:"id" doc:"Environment ID"`
+		ImageRef      string `query:"imageRef" doc:"Image reference"`
+	}
+
+	CheckImageUpdateByIDInput struct {
+		EnvironmentID string `path:"id" doc:"Environment ID"`
+		ImageID       string `path:"imageId" doc:"Image ID"`
+	}
+
+	CheckImagesActionInput struct {
+		Body          *types.BatchImageUpdateRequest `required:"false"`
+		EnvironmentID string                         `path:"id" doc:"Environment ID"`
+		Action        string                         `query:"action" required:"true" enum:"all,batch" doc:"Check every local image or only the listed image references"`
+	}
+
+	GetUpdateInfoByRefsInput struct {
+		EnvironmentID string `path:"id" doc:"Environment ID"`
+		ImageRefs     string `query:"imageRefs" doc:"Comma-separated image references"`
+	}
+)
+
+func (h *ImageUpdateHandler) CheckImageUpdate(ctx context.Context, input *CheckImageUpdateInput) (*handlerutil.Out[types.ImageUpdateResponse], error) {
+	if input.ImageRef == "" {
+		return nil, huma.Error400BadRequest("imageRef query parameter is required")
+	}
+
+	runtimeCtx := activity.ActivityRuntimeContext(ctx, h.appCtx)
+	result, err := h.imageUpdateService.CheckImageUpdate(runtimeCtx, input.ImageRef)
+	if err != nil {
+		if errors.Is(err, common.ErrValidation) {
+			return nil, huma.Error400BadRequest("Failed to check image update: " + err.Error())
+		}
+		return nil, huma.Error500InternalServerError("Failed to check image update: " + err.Error())
+	}
+
+	return &handlerutil.Out[types.ImageUpdateResponse]{
+		Body: types.ApiResponse[types.ImageUpdateResponse]{
+			Success: true,
+			Data:    *result,
+		},
+	}, nil
+}
+
+func (h *ImageUpdateHandler) CheckImageUpdateByID(ctx context.Context, input *CheckImageUpdateByIDInput) (*handlerutil.Out[types.ImageUpdateResponse], error) {
+	if input.ImageID == "" {
+		return nil, huma.Error400BadRequest("imageId parameter is required")
+	}
+
+	runtimeCtx := activity.ActivityRuntimeContext(ctx, h.appCtx)
+	result, err := h.imageUpdateService.CheckImageUpdateByID(runtimeCtx, input.ImageID)
+	if err != nil {
+		return nil, huma.NewError(common.ToAPIError(err).HTTPStatus(), "Failed to check image update: "+err.Error())
+	}
+
+	return &handlerutil.Out[types.ImageUpdateResponse]{
+		Body: types.ApiResponse[types.ImageUpdateResponse]{
+			Success: true,
+			Data:    *result,
+		},
+	}, nil
+}
+
+func (h *ImageUpdateHandler) CheckImages(ctx context.Context, input *CheckImagesActionInput) (*handlerutil.Out[types.ImageUpdateBatchResponse], error) {
+	if input.Action == "batch" && len(kit.FromPtr(input.Body).ImageRefs) == 0 {
+		return nil, huma.Error400BadRequest("imageRefs is required for action=batch")
+	}
+	if _, ok := httpx.EnvironmentScopeFromContext(ctx); ok {
+		body, err := h.imageUpdateService.AggregateCheckImages(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to check image updates: " + err.Error())
+		}
+		return &handlerutil.Out[types.ImageUpdateBatchResponse]{Body: body}, nil
+	}
+
+	runtimeCtx := activity.ActivityRuntimeContext(ctx, h.appCtx)
+	results, err := h.imageUpdateService.CheckImages(runtimeCtx, types.ImageUpdateCheckRequest{
+		All:       input.Action == "all",
+		ImageRefs: kit.FromPtr(input.Body).ImageRefs,
+	}, kit.FromPtr(input.Body).Credentials)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to check image updates: " + err.Error())
+	}
+
+	return &handlerutil.Out[types.ImageUpdateBatchResponse]{
+		Body: types.ApiResponse[types.ImageUpdateBatchResponse]{
+			Success: true,
+			Data:    results,
+		},
+	}, nil
+}
+
+func (h *ImageUpdateHandler) GetUpdateInfoByRefs(ctx context.Context, input *GetUpdateInfoByRefsInput) (*handlerutil.Out[map[string]*types.ImageUpdateInfo], error) {
+	imageRefs := kit.Unique(kit.TrimNonEmpty(strings.Split(input.ImageRefs, ",")))
+	if len(imageRefs) == 0 {
+		return &handlerutil.Out[map[string]*types.ImageUpdateInfo]{
+			Body: types.ApiResponse[map[string]*types.ImageUpdateInfo]{
+				Success: true,
+				Data:    map[string]*types.ImageUpdateInfo{},
+			},
+		}, nil
+	}
+
+	result, err := h.getUpdateInfoByImageRefs(ctx, imageRefs)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to check image updates: " + err.Error())
+	}
+
+	return &handlerutil.Out[map[string]*types.ImageUpdateInfo]{
+		Body: types.ApiResponse[map[string]*types.ImageUpdateInfo]{
+			Success: true,
+			Data:    result,
+		},
+	}, nil
+}
+
+func (h *ImageUpdateHandler) GetUpdateSummary(ctx context.Context, input *types.EnvironmentInput) (*handlerutil.Out[types.ImageUpdateSummary], error) {
+	summary, err := h.imageUpdateService.GetUpdateSummary(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("Failed to get update summary: " + err.Error())
+	}
+
+	return &handlerutil.Out[types.ImageUpdateSummary]{
+		Body: types.ApiResponse[types.ImageUpdateSummary]{
+			Success: true,
+			Data:    *summary,
+		},
+	}, nil
+}

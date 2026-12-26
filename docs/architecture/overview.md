@@ -96,7 +96,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 |---|---|---|
 | 宿主机 CLI ↔ Android | `devtools runsc`/`display` 经 `/attach` 建立单条 h2c gRPC 流；`devtools docker` 经 `adb forward` HTTP/2 CONNECT 直连 `engine` | [DevTools 总览](../subsystems/devtools/overview.md) · [容器引擎](../subsystems/engine/overview.md#docker-api) |
 | 进程之间（Kotlin Binder RPC） | `@BinderService` + KSP2 生成强类型代理，`BinderReplyRouter` 多路复用 `suspend` 回包与双向取消；同 UID 动态发现走 `BinderDiscovery`，大块数据走共享内存字节通道 | [Binder RPC](../subsystems/ipc/binder.md) |
-| Kotlin ↔ Go | 双 Action `gobind`（Protobuf IR + JNA + KotlinPoet）与唯一共享运行时，支持双向 `suspend` 协程与值类型；`libasl.engine.so` 与 `libasl.sentry.so` 独立加载 | [Kotlin ↔ Go](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
+| Kotlin ↔ Go | 双 Action `gobind`（Protobuf IR + JNA + KotlinPoet）与唯一共享运行时，支持双向 `suspend` 协程与值类型；`libasl.engine.so`、`libasl.sentry.so` 与 `libasl.webui.so` 独立加载 | [Kotlin ↔ Go](../subsystems/ipc/native-bindings.md#kotlin--gogobind--jna) |
 | Kotlin ↔ Rust | `UniFFI 0.33` 覆盖全部 10 个宿主 Rust 库：3 个零 Tokio 同步、2 个内置 Tokio 同步、5 个 Tokio 异步导出，均无手写 JNI | [Kotlin ↔ Rust](../subsystems/ipc/native-bindings.md#kotlin--rustuniffi-033-与-aidl-ndk-binder) |
 | sentry ↔ executor | 控制面（引导、建线程、映射 FD、进程名/优先级）直走单向 `IExecutor` NDK Binder；数据面走 `platform/asl` 共享协议区；中断与终止走内核信号 pipe | [Executor 通道](../subsystems/ipc/executor-channel.md) |
 
@@ -122,10 +122,10 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | 维度 | 内部统一 `asl` / `ASL` | 对外旗舰 App 保留 `Rosetta` / `rosetta` |
 |---|---|---|
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
-| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.<domain>[.<part>].so`（共 12 个自研宿主库）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
+| 宿主原生库与 Rust crate | 点分 `.so`：`libasl.<domain>[.<part>].so`（共 13 个自研宿主库）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
 | Guest 表面与系统符号 | 路径与变量 `/mnt/asl/`、`ASL_*`；客体库 `libasl.graphics.{egl,gbm,vulkan}.so`、`libasl.codec.vaapi.so`（`asl_drv_video.so` 符号链接）；守护进程与线程前缀 `asl-*`/`AslLayer-*` | —（不向客体暴露 `rosetta`） |
-| 契约、标签与 CLI | Protobuf `contracts/proto/{asl,grpcjsb}/`、OCI 标签 `dev.asl.*`、头 `x-asl-token`、CLI 套接字与 context `asl` | 内置控制台容器 `rosetta-ui` / `rosetta/ui`、`--rosetta-*` |
-| 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标、Compose 与 Arcane WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
+| 契约、标签与 CLI | Protobuf `contracts/proto/{asl,grpcjsb}/`、OCI 标签 `dev.asl.*`、头 `x-asl-token`、CLI 套接字与 context `asl` | 宿主 WebUI 进程名 `rosetta-webui`、字体路由 `/__rosetta_fonts/`、主题样式 ID `webui-app-theme` |
+| 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标、Compose 与 WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
 
 ---
 

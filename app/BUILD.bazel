@@ -8,6 +8,7 @@ load("//bazel/rules:fgs_manifest.bzl", "merged_fgs_manifest")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 load(
     ":packaging.bzl",
+    "BASE_COMPRESSED_ASSET_DIRS",
     "BASE_COMPRESSED_ASSET_FILES",
     "BASE_NATIVE_LIBS",
     "BASE_STORED_ASSET_FILES",
@@ -191,6 +192,7 @@ _APK_VARIANTS = [
         "deps": _APP_BASE_PACK_DEPS,
         "native_libs": BASE_NATIVE_LIBS,
         "stored_asset_files": BASE_STORED_ASSET_FILES,
+        "compressed_asset_dirs": BASE_COMPRESSED_ASSET_DIRS,
         "compressed_asset_files": BASE_COMPRESSED_ASSET_FILES,
         "stored_asset_dirs": {},
         "r8_feature_deps": _RELEASE_R8_FEATURE_DEPS,
@@ -204,6 +206,7 @@ _APK_VARIANTS = [
         "deps": _APP_FAT_PACK_DEPS,
         "native_libs": SPLIT_AGGREGATES.all_native_libs,
         "stored_asset_files": SPLIT_AGGREGATES.all_stored_asset_files,
+        "compressed_asset_dirs": SPLIT_AGGREGATES.all_compressed_asset_dirs,
         "compressed_asset_files": SPLIT_AGGREGATES.all_compressed_asset_files,
         "stored_asset_dirs": SPLIT_AGGREGATES.all_stored_asset_dirs,
         "r8_feature_deps": {},
@@ -221,6 +224,7 @@ _APK_VARIANTS = [
             ),
             base_apk = v["binary"] + ".apk",
             build_mode = "debug",
+            compressed_asset_dirs = v["compressed_asset_dirs"],
             compressed_asset_files = v["compressed_asset_files"],
             native_libs = v["native_libs"],
             stored_asset_dirs = v["stored_asset_dirs"],
@@ -252,6 +256,7 @@ _APK_VARIANTS = [
             base_apk = v["binary"] + ".apk",
             baseline_profile = ":rosetta_release%s_rewritten_prof" % v["suffix"],
             build_mode = "release",
+            compressed_asset_dirs = v["compressed_asset_dirs"],
             compressed_asset_files = v["compressed_asset_files"],
             dex_zip = ":rosetta_release%s_dex" % v["suffix"],
             native_libs = v["native_libs"],
@@ -444,9 +449,9 @@ _BASE_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.foundation.os.RuntimePermission",
     "META-INF/services/com.github.asl.foundation.split.ServiceOverride",
     "META-INF/services/com.github.asl.process.EmployeeFactory",
-    "assets/dashboard/shell_bridge.js",
     "assets/fonts.erofs",
     "assets/grpcjsb/bootstrap.js",
+    "assets/webui/index.html",
 ]
 
 _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [

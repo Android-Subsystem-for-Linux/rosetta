@@ -1,0 +1,53 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ws",
+    srcs = [
+        "container_stats.go",
+        "containers.go",
+        "diagnostics.go",
+        "exec.go",
+        "handler.go",
+        "log_streams.go",
+        "proxy_permissions.go",
+        "system_stats.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/api/ws",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//app/webui/go/internal/auth",
+        "//app/webui/go/internal/config",
+        "//app/webui/go/internal/container",
+        "//app/webui/go/internal/diagnostics",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/internal/project",
+        "//app/webui/go/internal/settings",
+        "//app/webui/go/internal/system",
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/jsonx",
+        "//app/webui/go/pkg/ws",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//concurrency",
+        "@app_getarcane_kit_docker//streams/agg",
+        "@app_getarcane_kit_docker//streams/logs",
+        "@com_github_coder_websocket//:websocket",
+        "@com_github_labstack_echo_v5//:echo",
+        "@com_github_shirou_gopsutil_v4//cpu",
+    ],
+)
+
+go_test(
+    name = "ws_test",
+    srcs = [
+        "proxy_permissions_test.go",
+        "system_stats_test.go",
+    ],
+    embed = [":ws"],
+    deps = [
+        "//app/webui/go/pkg/authz",
+        "//app/webui/go/types",
+        "@com_github_go_openapi_testify_v2//require",
+    ],
+)

@@ -81,7 +81,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 
 ### 在手机 App 中使用
 
-打开 Rosetta 后，App 自动连接内置 `engine` Employee，按需从 APK 导入 `rosetta/ui` 镜像并启动 `rosetta-ui` 容器、自动登录管理界面：
+打开 Rosetta 后，App 并行连接内置 `engine` Employee 与独立 `:webui` 服务（`libasl.webui.so`），经同 UID Binder 免密签发本地会话并直开管理界面：
 
 - 在「镜像」中拉取镜像，在「容器」中创建并管理容器，查看状态、日志与交互终端；
 - 本地容器面板可直接切换显示、音频、硬件编解码与摄像头四个开关，底层写入对应的 `dev.asl.*` 标签；启用显示后点击「打开显示器」进入全屏虚拟显示页，退出后返回同一仪表盘；

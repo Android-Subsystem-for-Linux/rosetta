@@ -149,8 +149,9 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 "app/base",
                 "app/base/src",
                 "app/base/ts",
-                "app/shell-bridge",
-                "app/shell-bridge/src",
+                "app/webui",
+                "app/webui/ts",
+                "app/webui/ts/src",
             ],
             errors,
         )

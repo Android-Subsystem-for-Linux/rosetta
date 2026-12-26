@@ -16,7 +16,7 @@ flowchart TB
 
 | 术语 | 含义 | 继续阅读 |
 |---|---|---|
-| Rosetta / ASL | `ASL` 为组织及内部子系统、框架、契约与 guest 表面的统一名称；`Rosetta` 仅作旗舰 App 产品名、分发产物与内置 `rosetta-ui` | [设计原则](../architecture/overview.md#设计原则) |
+| Rosetta / ASL | `ASL` 为组织及内部子系统、框架、契约与 guest 表面的统一名称；`Rosetta` 仅作旗舰 App 产品名、分发产物与宿主 WebUI 进程名（`rosetta-webui`） | [设计原则](../architecture/overview.md#设计原则) |
 | guest / host | guest 是容器内运行的 Linux 程序及其视图；host 是承载它的 Android 系统 | [运行指南](running.md) |
 | rootfs | 容器根目录内容（如 `/bin`、`lib`、`etc`），由设备目录或容器镜像层提供 | [运行期资产与 rootfs](../subsystems/kernel/assets-and-rootfs.md) |
 | OCI bundle | 宿主机上的容器启动配置目录，核心文件 `config.json` 描述命令、根目录与挂载 | [写 OCI bundle](running.md#写-oci-bundle) |
@@ -68,7 +68,7 @@ flowchart TB
 | `Zink` / `MobileGlues` | 客体桌面 OpenGL 双后端：默认 MobileGlues（GL 4.0 over GLES 3.2）；显式设 `ASL_GL_BACKEND=zink` 时走 Mesa Zink（GL 4.6 over Vulkan） | [客体渲染栈](../subsystems/graphics/rendering.md) |
 | `V4L2` / `VA-API` | 客体视频与摄像头标准接口：`/dev/video0..N` 摄像头、`/dev/video32` 硬解、`/dev/video33` 硬编及 `libasl.codec.vaapi.so` 驱动 | [硬件视频编解码](../subsystems/media/codec.md) · [摄像头](../subsystems/media/camera.md) |
 | `AAudio Fast Track` / `asl_input` | Oboe 低延迟音频通路：回放 `asl_output` 优先 MMAP Exclusive/Fast Track，采集 `asl_input` 走低延迟 `VoiceRecognition` | [音频系统](../subsystems/media/audio.md) |
-| `vTPM` / `KeyStoreEnvelope` | `TpmService` 提供的软件 TPM 2.0，其状态、热快照与 Arcane 凭据共用 AndroidKeyStore AES-256-GCM 共享信封 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `vTPM` / `KeyStoreEnvelope` | `TpmService` 提供的软件 TPM 2.0，其状态、热快照与 WebUI 凭据（`files/webui-secrets.enc`）共用 AndroidKeyStore AES-256-GCM 共享信封 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `InferenceService` / `KServe v2` | 按需共享单例宿主加速推理服务，通过标准 KServe v2（Triton）gRPC 与 `dev.asl.Shm1` 零拷贝 `/dev/shm` 对接容器 | [宿主加速推理](../subsystems/inference/overview.md) |
 | `hostfonts` / `AndroidCaCertStore` | 零常驻 FD 系统字体只读 VFS（`/mnt/asl/opt/fonts/system`）/ 零权限读取系统与用户 CA 束的信任库适配器（`dev.asl.ca-certs`） | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 

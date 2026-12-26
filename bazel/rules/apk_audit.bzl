@@ -17,6 +17,9 @@ def _append_pack_audit_args(args, target, required_nonempty_entries, forbidden_a
         for prefix, dir_file in info.stored_asset_dir_specs:
             args.extend(["--expected-stored-asset-dir", "%s=%s" % (prefix, dir_file.path)])
             extra_inputs.append(dir_file)
+        for prefix, dir_file in info.compressed_asset_dir_specs:
+            args.extend(["--expected-compressed-asset-dir", "%s=%s" % (prefix, dir_file.path)])
+            extra_inputs.append(dir_file)
         if info.has_baseline_profile:
             args.append("--require-baseline-profile")
     for entry in required_nonempty_entries:
@@ -47,6 +50,9 @@ def _append_aab_audit_args(args, target, required_nonempty_entries, forbidden_as
             args.extend(["--module-expected-compressed-asset", "%s:%s" % (mod_name, asset)])
         for prefix, dir_file in mod_info.stored_asset_dir_specs:
             args.extend(["--module-expected-stored-asset-dir", "%s:%s=%s" % (mod_name, prefix, dir_file.path)])
+            extra_inputs.append(dir_file)
+        for prefix, dir_file in mod_info.compressed_asset_dir_specs:
+            args.extend(["--module-expected-compressed-asset-dir", "%s:%s=%s" % (mod_name, prefix, dir_file.path)])
             extra_inputs.append(dir_file)
         if mod_info.has_baseline_profile:
             args.append("--require-baseline-profile")

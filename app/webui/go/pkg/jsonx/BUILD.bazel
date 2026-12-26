@@ -1,0 +1,22 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jsonx",
+    srcs = ["jsonx.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/jsonx",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_labstack_echo_v5//:echo",
+    ],
+)
+
+go_test(
+    name = "jsonx_test",
+    srcs = ["jsonx_test.go"],
+    embed = [":jsonx"],
+    deps = [
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_labstack_echo_v5//:echo",
+    ],
+)

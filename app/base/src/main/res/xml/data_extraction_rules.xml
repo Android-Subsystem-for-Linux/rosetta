@@ -2,7 +2,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="database" path="." />
-        <exclude domain="file" path="arcane-secrets.enc" />
+        <exclude domain="file" path="webui" />
+        <exclude domain="file" path="webui-secrets.enc" />
         <exclude domain="root" path="decorfs" />
         <exclude domain="root" path="engine" />
         <exclude domain="root" path="run" />
@@ -10,7 +11,8 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="." />
-        <exclude domain="file" path="arcane-secrets.enc" />
+        <exclude domain="file" path="webui" />
+        <exclude domain="file" path="webui-secrets.enc" />
         <exclude domain="root" path="decorfs" />
         <exclude domain="root" path="engine" />
         <exclude domain="root" path="run" />

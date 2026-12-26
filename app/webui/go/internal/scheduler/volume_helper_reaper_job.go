@@ -1,0 +1,60 @@
+package scheduler
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
+	volumeInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+)
+
+type (
+	PruningVolumeHelperJob struct {
+		volumeService   *volumeInternal.VolumeService
+		settingsService *settingsInternal.SettingsService
+	}
+)
+
+const (
+	PruningVolumeHelperJobName     = "pruning-volume-helper"
+	volumeHelperIdleTimeoutSetting = "volumeHelperIdleTimeout"
+	volumeHelperPruningSchedule    = "*/5 * * * *"
+)
+
+func NewPruningVolumeHelperJob(volumeService *volumeInternal.VolumeService, settingsService *settingsInternal.SettingsService) *PruningVolumeHelperJob {
+	return &PruningVolumeHelperJob{
+		volumeService:   volumeService,
+		settingsService: settingsService,
+	}
+}
+
+func (j *PruningVolumeHelperJob) Name() string {
+	return PruningVolumeHelperJobName
+}
+
+func (j *PruningVolumeHelperJob) Schedule(ctx context.Context) string {
+	return volumeHelperPruningSchedule
+}
+
+func (j *PruningVolumeHelperJob) Run(ctx context.Context) (types.SchedulerOutcome, error) {
+	minutes := j.settingsService.GetIntSetting(ctx, volumeHelperIdleTimeoutSetting)
+	if minutes <= 0 {
+		// 0 (or negative) disables idle pruning.
+		return types.SchedulerOutcome{Status: types.RunStatusSkipped}, nil
+	}
+
+	removed, err := j.volumeService.ReapIdleHelpers(ctx, time.Duration(minutes)*time.Minute)
+	if err != nil {
+		slog.ErrorContext(ctx, "volume helper pruning failed", "jobName", PruningVolumeHelperJobName, "error", err)
+		return types.SchedulerOutcome{}, err
+	}
+	if removed > 0 {
+		slog.InfoContext(ctx, "volume helper pruning completed",
+			"jobName", PruningVolumeHelperJobName,
+			"removed", removed,
+			"idleTimeoutMinutes", minutes)
+	}
+	return types.SchedulerOutcome{Status: types.RunStatusSucceeded}, nil
+}

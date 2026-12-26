@@ -51,7 +51,6 @@ class AndroidWebViewGrpcJsbBridge private constructor(
         private var originPolicy: WebViewOriginPolicy? = null
         private var server: GrpcJsbServer? = null
         private var attributes: Attributes = Attributes.EMPTY
-        private val extraScripts = ArrayList<String>()
         private var documentFetcher: WebViewDocumentFetcher = WebViewDocumentFetcher.DEFAULT
         private var cookieManager: CookieManager? = null
 
@@ -59,20 +58,11 @@ class AndroidWebViewGrpcJsbBridge private constructor(
             originPolicy = policy
         }
 
-        fun allowedOrigins(vararg rules: String): Builder = allowedOrigins(
-            WebViewOriginPolicy.of(*rules),
-        )
-
         fun server(server: GrpcJsbServer?, attributes: Attributes = Attributes.EMPTY): Builder =
             apply {
                 this.server = server
                 this.attributes = attributes
             }
-
-        /** Loads and caches an APK asset script executed immediately after `grpcjsb` bootstrap. */
-        fun addDocumentStartAsset(assetPath: String): Builder = apply {
-            extraScripts += loadCachedAsset(assetPath)
-        }
 
         /** Overrides the HTTP fetcher used for `<head>` injection on WebView 74–105. */
         fun documentFetcher(fetcher: WebViewDocumentFetcher): Builder = apply {
@@ -105,10 +95,7 @@ class AndroidWebViewGrpcJsbBridge private constructor(
             } else {
                 rawBootstrap
             }
-            val scripts = buildList(extraScripts.size + 1) {
-                add(bootstrap)
-                addAll(extraScripts)
-            }
+            val scripts = listOf(bootstrap)
             val injector = if (supportsDocStart) {
                 null
             } else {

@@ -106,6 +106,7 @@ aar_import(
 _APP_BASE_CODE_DEPS = [
     ":haze_android",
     ":haze_blur_android",
+    "//app/webui/kotlin",
     "//contracts/parcel/hosted",
     "//contracts/parcel/process",
     "//contracts/proto:dashboard_jvm",
@@ -153,20 +154,6 @@ filegroup(
     name = "static_res",
     srcs = _STATIC_RES + [":splash_portraits"],
     visibility = ["//app:__pkg__"],
-)
-
-genrule(
-    name = "shell_bridge_asset_file",
-    srcs = ["//app/shell-bridge:shell_bridge_js"],
-    outs = ["generated_assets/dashboard/shell_bridge.js"],
-    cmd = "cp $< $@",
-)
-
-android_library(
-    name = "app_assets",
-    assets = [":shell_bridge_asset_file"],
-    assets_dir = "generated_assets",
-    custom_package = "com.github.asl.rosetta.assets",
 )
 
 android_library(
@@ -278,7 +265,6 @@ android_library(
     custom_package = "com.github.asl.rosetta.base_pack",
     visibility = ["//app:__pkg__"],
     exports = [
-        ":app_assets",
         ":app_impl_ksp_resources",
         ":app_transformed",
     ] + _APP_BASE_CODE_DEPS + _APP_BASE_RUNTIME_PACK_DEPS,
@@ -338,6 +324,12 @@ kt_jvm_library(
         "//framework/foundation/kotlin",
         "@android_maven//:junit_junit",
     ],
+)
+
+java_test(
+    name = "dashboard_asset_interceptor_test",
+    test_class = "com.github.asl.rosetta.dashboard.DashboardAssetInterceptorTest",
+    runtime_deps = [":app_unit_tests_lib"],
 )
 
 java_test(

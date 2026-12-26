@@ -16,18 +16,6 @@ if exist "3rdparty\moby\.git" (
     echo STABLE_MOBY_BUILD_TIME !moby_time!
 )
 
-if exist "3rdparty\arcane\.git" (
-    set "arcane_rev=unknown"
-    for /f "usebackq delims=" %%i in (`git -C 3rdparty/arcane rev-parse HEAD 2^>nul`) do set "arcane_rev=%%i"
-    set "arcane_created=1970-01-01T00:00:00Z"
-    for /f "usebackq delims=" %%i in (`git -C 3rdparty/arcane log -1 "--format=%%cI" 2^>nul`) do set "arcane_created=%%i"
-    set "arcane_version="
-    for /f "usebackq delims=" %%i in (`powershell -NoProfile -NonInteractive -Command "(Get-Content -Raw -LiteralPath '3rdparty/arcane/frontend/package.json' | ConvertFrom-Json).version" 2^>nul`) do set "arcane_version=%%i"
-    echo STABLE_ARCANE_VERSION !arcane_version!
-    echo STABLE_ARCANE_REVISION !arcane_rev!
-    echo STABLE_ARCANE_CREATED !arcane_created!
-)
-
 rem Volatile workspace revision (only consumed when --stamp is active so local edits do not bust caches).
 set "devtools_rev="
 for /f "usebackq delims=" %%i in (`git describe --always --dirty 2^>nul`) do set "devtools_rev=%%i"

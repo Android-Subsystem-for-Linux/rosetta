@@ -1,0 +1,48 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "runs",
+    srcs = [
+        "activity.go",
+        "actors.go",
+        "admission.go",
+        "coordinator.go",
+        "coordinator_store.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/runs",
+    visibility = ["//app/webui/go:__subpackages__"],
+    deps = [
+        "//app/webui/go/internal/common",
+        "//app/webui/go/internal/kv",
+        "//app/webui/go/internal/scheduler/jobcontext",
+        "//app/webui/go/pkg/activity",
+        "//app/webui/go/pkg/francis",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@app_getarcane_kit//concurrency",
+        "@com_github_italypaleale_francis//actor",
+        "@com_github_italypaleale_francis//host/local",
+    ],
+)
+
+go_test(
+    name = "runs_test",
+    srcs = [
+        "activity_test.go",
+        "actors_test.go",
+        "coordinator_store_test.go",
+        "coordinator_test.go",
+    ],
+    embed = [":runs"],
+    deps = [
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/kv",
+        "//app/webui/go/pkg/francis/testing",
+        "//app/webui/go/types",
+        "@app_getarcane_kit//:kit.getarcane.app",
+        "@com_github_go_openapi_testify_v2//require",
+        "@com_github_italypaleale_francis//actor",
+        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_gorm//:gorm",
+    ],
+)

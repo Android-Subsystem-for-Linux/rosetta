@@ -7,7 +7,15 @@ package(default_visibility = ["//visibility:public"])
 # gazelle:build_file_name BUILD.bazel
 # gazelle:proto disable_global
 # gazelle:exclude 3rdparty
-# gazelle:exclude app
+# gazelle:exclude app/artwork
+# gazelle:exclude app/base
+# gazelle:exclude app/benchmark
+# gazelle:exclude app/devtools
+# gazelle:exclude app/fonts
+# gazelle:exclude app/graphics
+# gazelle:exclude app/profiles
+# gazelle:exclude app/webui/kotlin
+# gazelle:exclude app/webui/ts
 # gazelle:exclude bazel
 # gazelle:exclude devtools
 # gazelle:exclude guest

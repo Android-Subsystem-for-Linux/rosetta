@@ -2,7 +2,8 @@
 <full-backup-content>
     <!-- Process identities, inode-bound decorfs state, container storage, runtime sockets, local credentials, and KeyStore-bound TPM state belong to this installation. -->
     <exclude domain="database" path="." />
-    <exclude domain="file" path="arcane-secrets.enc" />
+    <exclude domain="file" path="webui" />
+    <exclude domain="file" path="webui-secrets.enc" />
     <exclude domain="root" path="decorfs" />
     <exclude domain="root" path="engine" />
     <exclude domain="root" path="run" />
