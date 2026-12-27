@@ -2,7 +2,7 @@
 //!
 //! Each producer-to-consumer connection uses two Unix domain sockets:
 //! - `side_fd` (`SOCK_STREAM`): one-time AHB handle registration framed as
-//!   `[40-byte AhbSideHeader (magic = 0x41484250)]` immediately adjacent to
+//!   `[48-byte AhbSideHeader (magic = 0x41484250, including reg_seq)]` immediately adjacent to
 //!   `AHardwareBuffer_sendHandleToUnixSocket` / `AHardwareBuffer_recvHandleFromUnixSocket`.
 //!   Any timeout, bad magic, partial read, or IO error immediately tears down that peer to
 //!   guarantee zero stream desynchronization.

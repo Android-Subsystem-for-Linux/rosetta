@@ -10,6 +10,7 @@ import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ConcurrentHashMap
 
@@ -81,9 +82,9 @@ object ZstdBundles {
         val hasBundles = rootDir.listFiles()
             ?.any { it.isDirectory && !it.name.startsWith(".") } == true
         if (!hasBundles) return
-        val installedIds = ApkServiceLoader.load(ZstdBundle::class.java)
-            .mapTo(HashSet()) { it.id }
-        pruneOrphans(rootDir, keepIds = installedIds)
+        pruneOrphans(rootDir) {
+            ApkServiceLoader.load(ZstdBundle::class.java).mapTo(HashSet()) { it.id }
+        }
     }
 
     internal fun ensureReady(
@@ -137,10 +138,39 @@ object ZstdBundles {
     }
 
     internal fun pruneOrphans(rootDir: File, keepIds: Set<String>) {
+        pruneOrphans(rootDir) { keepIds }
+    }
+
+    internal fun pruneOrphans(rootDir: File, installedIdsProvider: () -> Set<String>) {
+        val initialIds = installedIdsProvider()
         rootDir.listFiles()?.forEach { child ->
-            if (child.isDirectory && !child.name.startsWith(".") && child.name !in keepIds) {
-                child.deleteRecursively()
-                File(rootDir, ".${child.name}.lock").delete()
+            if (!child.isDirectory || child.name.startsWith(".")) return@forEach
+            val id = child.name
+            if (id in initialIds) return@forEach
+            val inProcessLock = bundleLocks.computeIfAbsent(id) { Any() }
+            synchronized(inProcessLock) {
+                val lockFile = File(rootDir, ".$id.lock")
+                try {
+                    FileChannel.open(
+                        lockFile.toPath(),
+                        StandardOpenOption.CREATE,
+                        StandardOpenOption.WRITE,
+                    ).use { channel ->
+                        val fileLock = try {
+                            channel.tryLock()
+                        } catch (_: OverlappingFileLockException) {
+                            null
+                        } ?: return@synchronized
+                        fileLock.use {
+                            // Re-check SPI inside both locks so a concurrent Split install wins.
+                            if (id !in installedIdsProvider()) {
+                                child.deleteRecursively()
+                            }
+                        }
+                    }
+                } catch (err: IOException) {
+                    Log.w(TAG, "Failed to prune orphan ZstdBundle $id", err)
+                }
             }
         }
     }

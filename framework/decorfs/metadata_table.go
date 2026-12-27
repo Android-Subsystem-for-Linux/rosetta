@@ -23,7 +23,7 @@ const (
 	metaMagic    = 0x324d4641 // "AFM2"
 	metaVersion  = 2
 	metaMinSlots = 64
-	metaMaxSlots = 1 << 24
+	metaMaxSlots = 1 << 22
 	metaMaxFile  = 1 << 31
 
 	metaOffMagic    = 0

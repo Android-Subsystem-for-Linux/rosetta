@@ -33,7 +33,6 @@ kt_android_module(
         "//framework/process/api:employee_slots_manifest",
         "//framework/startup/hilt",
         "@android_maven//:androidx_annotation_annotation",
-        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:androidx_lifecycle_lifecycle_service",
         "@android_maven//:androidx_room_room_runtime",
         "@android_maven//:androidx_sqlite_sqlite_bundled",

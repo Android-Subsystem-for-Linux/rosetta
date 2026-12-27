@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +21,7 @@ use ndk_sys::{
 };
 use rustix::io::fcntl_dupfd_cloexec;
 
-use crate::sync_fence::merge_fences_or_wait;
+use crate::sync_fence::{merge_fences_or_wait, poll_fence};
 use asl_foundation::sync::lock_unpoison;
 
 const FENCE_FALLBACK_TIMEOUT_MS: i32 = 2_000;
@@ -302,10 +303,29 @@ impl OwnedAImage {
     }
 
     /// Duplicates this image's hardware `acquire_fence` with `FD_CLOEXEC`.
+    pub fn try_dup_acquire_fence(&self) -> io::Result<Option<OwnedFd>> {
+        match self.acquire_fence.as_ref() {
+            Some(fd) => fcntl_dupfd_cloexec(fd, 0)
+                .map(Some)
+                .map_err(io::Error::from),
+            None => Ok(None),
+        }
+    }
+
+    /// Duplicates this image's hardware `acquire_fence` with `FD_CLOEXEC`.
+    /// On duplication failure (e.g. `EMFILE`), logs a warning and waits on the original fence
+    /// before returning `None` so callers never observe an unsynchronized buffer.
     pub fn dup_acquire_fence(&self) -> Option<OwnedFd> {
-        self.acquire_fence
-            .as_ref()
-            .and_then(|fd| fcntl_dupfd_cloexec(fd, 0).ok())
+        match self.try_dup_acquire_fence() {
+            Ok(fd) => fd,
+            Err(err) => {
+                log::warn!("dup_acquire_fence failed ({err}); waiting on original fence");
+                if let Some(fd) = self.acquire_fence.as_ref() {
+                    let _ = poll_fence(fd.as_fd(), FENCE_FALLBACK_TIMEOUT_MS);
+                }
+                None
+            }
+        }
     }
 
     /// Returns the image presentation/capture timestamp in nanoseconds (`AImage_getTimestamp`).

@@ -265,12 +265,13 @@ object FeatureHiltBridge {
         val app = requireNotNull(activity.application) {
             "ViewModel owner Activity ${activity.javaClass.name} has null Application"
         }
+        val retainedComponent = extractBaseActivityRetainedComponent(activity, baseActivityC)
         return FeatureHiltViewModelContext(
             application = app,
             baseSingletonComponent = extractComponent(app, "Application"),
             retainedLifecycle = extractRetainedLifecycle(baseActivityC),
-            baseActivityRetainedComponentProvider = {
-                extractBaseActivityRetainedComponent(activity, baseActivityC)
+            baseActivityRetainedComponentProvider = retainedComponent?.let { component ->
+                { component }
             },
         )
     }

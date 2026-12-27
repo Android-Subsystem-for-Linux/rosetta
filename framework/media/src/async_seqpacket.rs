@@ -158,15 +158,8 @@ pub fn accept_nonblocking(listener: &OwnedFd) -> io::Result<OwnedFd> {
     {
         use rustix::net::accept;
         let conn = accept(listener).map_err(io::Error::from)?;
-        rustix::io::ioctl_fioclex(&conn).map_err(io::Error::from)?;
+        crate::seqpacket::configure_macos_socket(&conn)?;
         set_nonblocking(conn.as_fd())?;
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "netbsd"
-        ))]
-        let _ = rustix::net::sockopt::set_socket_nosigpipe(&conn, true);
         Ok(conn)
     }
 }

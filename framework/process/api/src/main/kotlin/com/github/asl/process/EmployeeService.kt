@@ -213,8 +213,10 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
                 }
 
                 override suspend fun attachHost(host: EmployeeHost) {
+                    // Publish the host before awaitStarted() so acquireForegroundService() inside
+                    // onStartEmployee() never deadlocks waiting for connect() to return.
+                    if (!ending.get()) hostBridge.onHostAttached(host)
                     awaitStarted()
-                    hostBridge.onHostAttached(host)
                     onHostAttached(host)
                 }
 

@@ -369,7 +369,7 @@ pub(crate) fn sendmsg_eintr(
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn configure_macos_socket(fd: &OwnedFd) -> io::Result<()> {
+pub(crate) fn configure_macos_socket(fd: &OwnedFd) -> io::Result<()> {
     rustix::io::ioctl_fioclex(fd).map_err(io::Error::from)?;
     #[cfg(any(
         target_os = "macos",

@@ -52,10 +52,16 @@ fn api31_on_commit() -> ext::AslSetOnCommitFn {
     })
 }
 
+type SetFrameRateWithStrategyFn =
+    unsafe extern "C" fn(*mut sys::ASurfaceTransaction, *mut sys::ASurfaceControl, f32, i8, i8);
+
+type SetFrameRateFn =
+    unsafe extern "C" fn(*mut sys::ASurfaceTransaction, *mut sys::ASurfaceControl, f32, i8);
+
 #[derive(Clone, Copy)]
 enum FrameRateApi {
-    Api31(ext::AslSetFrameRateWithStrategyFn),
-    Api30(ext::AslSetFrameRateFn),
+    Api31(SetFrameRateWithStrategyFn),
+    Api30(SetFrameRateFn),
 }
 
 fn frame_rate_api() -> Option<FrameRateApi> {
@@ -66,12 +72,16 @@ fn frame_rate_api() -> Option<FrameRateApi> {
         unsafe {
             let api31: ext::AslSetFrameRateWithStrategyFn =
                 load_bindgen_fn(lib, c"ASurfaceTransaction_setFrameRateWithChangeStrategy");
-            if api31.is_some() {
-                return Some(FrameRateApi::Api31(api31));
+            if let Some(f) = api31 {
+                let checked: SetFrameRateWithStrategyFn = f;
+                return Some(FrameRateApi::Api31(checked));
             }
             let api30: ext::AslSetFrameRateFn =
                 load_bindgen_fn(lib, c"ASurfaceTransaction_setFrameRate");
-            api30.is_some().then_some(FrameRateApi::Api30(api30))
+            api30.map(|f| {
+                let checked: SetFrameRateFn = f;
+                FrameRateApi::Api30(checked)
+            })
         }
     })
 }
@@ -127,7 +137,7 @@ pub unsafe fn set_frame_rate(
     frame_rate_hz: f32,
 ) {
     match frame_rate_api() {
-        Some(FrameRateApi::Api31(Some(f))) => {
+        Some(FrameRateApi::Api31(f)) => {
             // SAFETY: Caller guarantees `tx` and `sc` are live.
             unsafe {
                 f(
@@ -139,7 +149,7 @@ pub unsafe fn set_frame_rate(
                 );
             }
         }
-        Some(FrameRateApi::Api30(Some(f))) => {
+        Some(FrameRateApi::Api30(f)) => {
             // SAFETY: Caller guarantees `tx` and `sc` are live.
             unsafe {
                 f(
@@ -150,6 +160,6 @@ pub unsafe fn set_frame_rate(
                 );
             }
         }
-        _ => {}
+        None => {}
     }
 }

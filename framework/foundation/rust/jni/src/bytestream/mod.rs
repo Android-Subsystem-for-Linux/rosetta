@@ -1,8 +1,6 @@
 //! Shared-memory ring byte stream backed by a `memfd` ring and an `AF_UNIX` `SOCK_SEQPACKET`
 //! control socket carrying `asl.hosted.StreamControl` frames.
 
-#![allow(unsafe_code)]
-
 mod reader;
 mod writer;
 
@@ -14,7 +12,7 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use asl_foundation::sync::lock_unpoison;
+use asl_foundation::sync::{lock_unpoison, try_lock_unpoison};
 use prost::Message;
 use rustix::fs::{MemfdFlags, fstat, ftruncate, memfd_create};
 use rustix::io::Errno;
@@ -37,8 +35,6 @@ pub mod proto {
 pub(crate) use proto::StreamControl;
 pub(crate) use proto::stream_control::Kind as ControlKind;
 
-pub const DEFAULT_SLOT_BYTES: u32 = 16 * 1024;
-pub const DEFAULT_CAPACITY: u32 = 8 * DEFAULT_SLOT_BYTES;
 pub(crate) const MAX_CONTROL_FRAME_BYTES: usize = 4096;
 
 #[derive(Debug, Error, uniffi::Error)]
@@ -108,6 +104,10 @@ pub fn open_shared_byte_stream_pair(
 /// writer closes or fails before ever mapping the ring. Non-blocking so a stalled reader can never
 /// deadlock close/finish paths that hold no external wakeup handle.
 #[uniffi::export]
+#[allow(
+    unsafe_code,
+    reason = "Borrow raw control FD across UniFFI boundary for synchronous non-blocking send"
+)]
 pub fn send_shared_stream_finished(
     control_fd: i32,
     error: Option<String>,
@@ -196,11 +196,7 @@ impl<S: Copy> StreamCore<S> {
         if self.closed.load(Ordering::Acquire) {
             return Err(StreamError::Closed);
         }
-        let mut guard = match self.inner.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::WouldBlock) => return Err(StreamError::Busy),
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-        };
+        let mut guard = try_lock_unpoison(&self.inner).ok_or(StreamError::Busy)?;
         if self.closed.load(Ordering::Acquire) {
             guard.take();
             return Err(StreamError::Closed);
@@ -226,7 +222,7 @@ impl<S: Copy> StreamCore<S> {
 
     pub(crate) fn shutdown(&self, before_close: impl FnOnce(&mut ActiveStream<S>)) {
         if !self.closed.load(Ordering::Acquire)
-            && let Ok(mut guard) = self.inner.try_lock()
+            && let Some(mut guard) = try_lock_unpoison(&self.inner)
         {
             if !self.closed.load(Ordering::Acquire)
                 && let Some(active) = guard.as_mut()
@@ -240,7 +236,7 @@ impl<S: Copy> StreamCore<S> {
         }
         self.closed.store(true, Ordering::Release);
         self.wake.notify();
-        if let Ok(mut guard) = self.inner.try_lock() {
+        if let Some(mut guard) = try_lock_unpoison(&self.inner) {
             guard.take();
         }
     }
@@ -271,6 +267,10 @@ pub(crate) fn validate_slot_offset(
     Ok(slot_count)
 }
 
+#[allow(
+    unsafe_code,
+    reason = "Adopt ownership of a detached raw FD transferred from ParcelFileDescriptor.detachFd"
+)]
 pub(crate) fn adopt_raw_fd(raw_fd: i32, label: &str) -> Result<OwnedFd, StreamError> {
     if raw_fd < 0 {
         return Err(StreamError::InvalidState {
@@ -300,9 +300,17 @@ pub(crate) struct MmapGuard {
 
 // SAFETY: `MmapGuard` owns a process-wide kernel VMA and is exclusively accessed under the
 // stream's internal `Mutex`, so moving it across threads is sound.
+#[allow(
+    unsafe_code,
+    reason = "MmapGuard owns a private kernel mapping synchronized by StreamCore's Mutex"
+)]
 unsafe impl Send for MmapGuard {}
 
 impl MmapGuard {
+    #[allow(
+        unsafe_code,
+        reason = "Map validated memfd descriptor via rustix::mm::mmap with null address"
+    )]
     pub(crate) fn map(fd: &OwnedFd, capacity: u32, writable: bool) -> Result<Self, StreamError> {
         let len = capacity as usize;
         let stat = fstat(fd).map_err(|e| StreamError::Io {
@@ -333,6 +341,10 @@ impl MmapGuard {
         Ok(Self { ptr, len })
     }
 
+    #[allow(
+        unsafe_code,
+        reason = "Copy out of disjoint ring slot owned by consumer under protocol synchronization"
+    )]
     pub(crate) fn copy_out(&self, offset: usize, dst: &mut [u8]) {
         debug_assert!(offset.saturating_add(dst.len()) <= self.len);
         // SAFETY: Ring protocol grants this consumer exclusive read access to `[offset, offset+len)`
@@ -347,6 +359,10 @@ impl MmapGuard {
         }
     }
 
+    #[allow(
+        unsafe_code,
+        reason = "Copy into disjoint ring slot owned by producer under protocol synchronization"
+    )]
     pub(crate) fn copy_in(&self, offset: usize, src: &[u8]) {
         debug_assert!(offset.saturating_add(src.len()) <= self.len);
         // SAFETY: Ring protocol grants this producer exclusive write access to `[offset, offset+len)`
@@ -359,6 +375,10 @@ impl MmapGuard {
 }
 
 impl Drop for MmapGuard {
+    #[allow(
+        unsafe_code,
+        reason = "Unmap mapping created by MmapGuard::map exactly once on Drop"
+    )]
     fn drop(&mut self) {
         // SAFETY: `self.ptr` and `self.len` came directly from `mmap` in `MmapGuard::map` and are
         // unmapped exactly once here when no references to the mapping exist.

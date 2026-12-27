@@ -95,16 +95,25 @@ class KeyStoreEnvelope(private val keyProvider: KeyProvider = AndroidKeyStorePro
         keyProvider.deleteKey(alias)
     }
 
-    /** Encrypts [plaintext] and atomically writes the envelope to [file] with mode `0600`. */
-    fun sealToFile(file: File, alias: String, plaintext: ByteArray, aad: ByteArray) {
+    /**
+     * Encrypts [plaintext] and atomically writes the envelope to [file] with mode `0600`.
+     * When [privateParent] is true, sets the parent directory mode to `0700`.
+     */
+    fun sealToFile(
+        file: File,
+        alias: String,
+        plaintext: ByteArray,
+        aad: ByteArray,
+        privateParent: Boolean = false,
+    ) {
         val parent = file.parentFile
-        if (parent != null && !parent.isDirectory) {
+        if (!privateParent && parent != null && !parent.isDirectory) {
             check(parent.mkdirs() || parent.isDirectory) {
                 "Cannot create parent directory ${parent.path}"
             }
         }
         val envelope = seal(alias, plaintext, aad)
-        writeAtomic0600(file, envelope)
+        writeAtomic0600(file, envelope, privateParent)
     }
 
     /** Reads and decrypts [file], returning `null` if the file does not exist. */

@@ -52,6 +52,10 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
     private val selfPeer = PeerId(selfPid, selfEpoch)
     private val endpoints = HashMap<String, ArrayList<Entry>>()
     private val peerStates = HashMap<PeerId, PeerState>()
+    private val recentReconciledSeq = object : LinkedHashMap<PeerId, Long>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PeerId, Long>): Boolean =
+            size > MAX_RECENT_RECONCILED_PEERS
+    }
     private val activeQueryIds = HashSet<Long>()
     private val _revision = MutableStateFlow(0L)
     private var nextQueryId = 0L
@@ -127,8 +131,14 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
         synchronized(lock) {
             if (!activeQueryIds.remove(queryId)) return
             if (activeQueryIds.isEmpty()) {
-                for (state in peerStates.values) {
+                val iter = peerStates.entries.iterator()
+                while (iter.hasNext()) {
+                    val (peer, state) = iter.next()
                     state.tombstones.clear()
+                    if (!hasAnyEntriesLocked(peer)) {
+                        rememberReconciledLocked(peer, state.reconciledSeq)
+                        iter.remove()
+                    }
                 }
             }
         }
@@ -145,10 +155,12 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
         if (name.isBlank() || descriptor.isBlank()) return
         synchronized(lock) {
             if (closed) return
-            val state = peerStates.getOrPut(peer) { PeerState() }
+            val state = peerStateLocked(peer)
             if (instanceSeq <= state.reconciledSeq || instanceSeq in state.tombstones) return
             if (addRemoteEntryLocked(peer, instanceSeq, name, descriptor, binder)) {
                 _revision.value += 1
+            } else {
+                prunePeerLocked(peer)
             }
         }
     }
@@ -158,13 +170,16 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
         if (unpublishSeq <= 0L || instanceSeq <= 0L || name.isBlank()) return
         synchronized(lock) {
             if (closed) return
-            val state = peerStates.getOrPut(peer) { PeerState() }
-            if (activeQueryIds.isNotEmpty() && unpublishSeq > state.reconciledSeq) {
-                state.tombstones[instanceSeq] = unpublishSeq
+            if (activeQueryIds.isNotEmpty()) {
+                val state = peerStateLocked(peer)
+                if (unpublishSeq > state.reconciledSeq) {
+                    state.tombstones[instanceSeq] = unpublishSeq
+                }
             }
             if (removeEntryLocked(name, EntryKey(peer, instanceSeq))) {
                 _revision.value += 1
             }
+            prunePeerLocked(peer)
         }
     }
 
@@ -177,7 +192,7 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
         if (peer.epoch == selfEpoch || peer.epoch == 0L || snapshotSeq <= 0L) return
         synchronized(lock) {
             if (closed || queryId !in activeQueryIds) return
-            val state = peerStates.getOrPut(peer) { PeerState() }
+            val state = peerStateLocked(peer)
             if (snapshotSeq <= state.reconciledSeq) return
             var changed = reconcileStaleEntriesLocked(peer, snapshotSeq, entries)
             for (item in entries.sortedBy(PublishedEntry::instanceSeq)) {
@@ -209,6 +224,7 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
         val removed = bucket.removeAt(index)
         removed.death?.close()
         if (bucket.isEmpty()) endpoints.remove(name)
+        prunePeerLocked(removed.key.peer)
         _revision.value += 1
         true
     }
@@ -230,6 +246,7 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
             }
             endpoints.clear()
             peerStates.clear()
+            recentReconciledSeq.clear()
             activeQueryIds.clear()
             _revision.value += 1
         }
@@ -333,10 +350,29 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
         synchronized(lock) {
             if (closed) return
             if (!removeEntryLocked(name, key)) return
-            if (activeQueryIds.isEmpty() && !hasAnyEntriesLocked(key.peer)) {
-                peerStates.remove(key.peer)
-            }
+            prunePeerLocked(key.peer)
             _revision.value += 1
+        }
+    }
+
+    internal fun trackedPeerStateCount(): Int = synchronized(lock) { peerStates.size }
+
+    private fun peerStateLocked(peer: PeerId): PeerState = peerStates.getOrPut(peer) {
+        PeerState(reconciledSeq = recentReconciledSeq.remove(peer) ?: 0L)
+    }
+
+    private fun prunePeerLocked(peer: PeerId) {
+        if (activeQueryIds.isNotEmpty() || hasAnyEntriesLocked(peer)) return
+        val state = peerStates[peer] ?: return
+        if (state.tombstones.isEmpty()) {
+            rememberReconciledLocked(peer, state.reconciledSeq)
+            peerStates.remove(peer)
+        }
+    }
+
+    private fun rememberReconciledLocked(peer: PeerId, reconciledSeq: Long) {
+        if (reconciledSeq > 0L) {
+            recentReconciledSeq[peer] = reconciledSeq
         }
     }
 
@@ -345,5 +381,6 @@ internal class DiscoveryStore(private val selfPid: Int, private val selfEpoch: L
 
     private companion object {
         const val TAG = "DiscoveryStore"
+        const val MAX_RECENT_RECONCILED_PEERS = 64
     }
 }

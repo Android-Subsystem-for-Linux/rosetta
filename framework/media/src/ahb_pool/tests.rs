@@ -688,6 +688,112 @@ fn stale_unregister_never_evicts_re_registered_buffer_and_preserves_in_flight_le
 }
 
 #[test]
+fn duplicate_release_is_ignored_and_retired_entries_share_lru_cap() {
+    use super::wire::{AhbCtrlMsg, MAX_CTRL_MSG_LEN};
+    use crate::seqpacket::send_seqpacket_timeout;
+    use std::os::fd::AsFd;
+
+    let transport = Arc::new(MockTransport::default());
+    let (frm_tx, frm_rx) = mpsc::channel::<ReceivedAhbFrame<MockAhb>>();
+    let receiver = AhbPoolReceiver::with_config(
+        Arc::clone(&transport),
+        Duration::from_millis(500),
+        2,
+        move |f| {
+            let _ = frm_tx.send(f);
+        },
+        |_, _, _| {},
+    );
+    let (ctrl_s, ctrl_r) = create_seqpacket_pair().expect("ctrl");
+    let (side_s, side_r) = create_stream_pair().expect("side");
+    let ch_id = receiver.add_peer(ctrl_r, side_r).expect("add peer");
+
+    // Register buf 1 (reg_seq=1) and take lease gen=1.
+    let hdr = |buf_id: u64, reg_seq: u64| AhbSideHeader {
+        magic: AHB_SIDE_MAGIC,
+        pool_id: 1,
+        buf_id,
+        reg_seq,
+        width: 64,
+        height: 64,
+        format: 1,
+        usage: 0,
+    };
+    write_exact_raw(side_s.as_raw_fd(), &hdr(1, 1).encode()).expect("hdr 1.1");
+    transport
+        .send_handle(side_s.as_raw_fd(), &MockAhb::new(11, 64, 64))
+        .expect("h11");
+    let mut wire = [0u8; MAX_CTRL_MSG_LEN];
+    let n1 = AhbCtrlMsg::Frame {
+        pool_id: 1,
+        buf_id: 1,
+        reg_seq: 1,
+        generation: 1,
+        crop: [0, 0, 64, 64],
+        dataspace: 0,
+        has_acquire_fence: false,
+    }
+    .encode(&mut wire);
+    send_seqpacket_timeout(ctrl_s.as_fd(), &wire[..n1], &[], Duration::from_secs(2))
+        .expect("frame 1");
+    let _ = frm_rx.recv_timeout(Duration::from_secs(2)).expect("recv 1");
+    assert_eq!(receiver.in_flight_leases(ch_id, 1, 1), 1);
+
+    // Re-register buf 1 (reg_seq=2) and lease gen=2; duplicate release of gen=1 must not drop gen=2.
+    write_exact_raw(side_s.as_raw_fd(), &hdr(1, 2).encode()).expect("hdr 1.2");
+    transport
+        .send_handle(side_s.as_raw_fd(), &MockAhb::new(12, 64, 64))
+        .expect("h12");
+    assert!(wait_until(Duration::from_secs(2), || {
+        receiver
+            .get_imported(ch_id, 1, 1)
+            .is_some_and(|(h, _)| h.tag == 12)
+    }));
+    let n2 = AhbCtrlMsg::Frame {
+        pool_id: 1,
+        buf_id: 1,
+        reg_seq: 2,
+        generation: 2,
+        crop: [0, 0, 64, 64],
+        dataspace: 0,
+        has_acquire_fence: false,
+    }
+    .encode(&mut wire);
+    send_seqpacket_timeout(ctrl_s.as_fd(), &wire[..n2], &[], Duration::from_secs(2))
+        .expect("frame 2");
+    let _ = frm_rx.recv_timeout(Duration::from_secs(2)).expect("recv 2");
+    assert_eq!(receiver.in_flight_leases(ch_id, 1, 1), 2);
+
+    receiver
+        .release_lease(ch_id, 1, 1, 1, None)
+        .expect("release gen 1");
+    receiver
+        .release_lease(ch_id, 1, 1, 1, None)
+        .expect("dup release gen 1");
+    assert_eq!(receiver.in_flight_leases(ch_id, 1, 1), 1);
+
+    receiver
+        .release_lease(ch_id, 1, 1, 2, None)
+        .expect("release gen 2");
+    assert_eq!(receiver.in_flight_leases(ch_id, 1, 1), 0);
+
+    // Repeated re-registrations without Unregister stay bounded by max_imported_per_peer (=2).
+    for reg_seq in 3..=10u64 {
+        write_exact_raw(side_s.as_raw_fd(), &hdr(1, reg_seq).encode()).expect("hdr churn");
+        transport
+            .send_handle(side_s.as_raw_fd(), &MockAhb::new(reg_seq, 64, 64))
+            .expect("h churn");
+        assert!(wait_until(Duration::from_secs(2), || {
+            receiver
+                .get_imported(ch_id, 1, 1)
+                .is_some_and(|(h, _)| h.tag == reg_seq)
+        }));
+        assert!(receiver.total_cached_count(ch_id) <= 2);
+    }
+    assert!(receiver.has_peer(ch_id));
+}
+
+#[test]
 fn sender_reaps_finished_peer_threads_on_churn() {
     let transport = Arc::new(MockTransport::default());
     let sender = AhbPoolSender::new(Arc::clone(&transport), |_, _, _, _| {});

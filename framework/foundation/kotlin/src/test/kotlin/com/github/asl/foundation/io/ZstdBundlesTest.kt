@@ -2,7 +2,9 @@ package com.github.asl.foundation.io
 
 import java.io.File
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -80,11 +82,36 @@ class ZstdBundlesTest {
             assertEquals(3, extracts.get())
             assertTrue(libFile.length() > 0L)
 
-            // Orphan pruning removes uninstalled Split directories and lock files.
+            // Orphan pruning removes uninstalled Split directories without deleting lock files.
             ZstdBundles.pruneOrphans(root, keepIds = setOf("qnn"))
             assertTrue(dir.isDirectory)
             assertFalse(orphanBundle.exists())
-            assertFalse(orphanLock.exists())
+            assertTrue(orphanLock.exists())
+
+            // Re-appearing bundle ID inside lock prevents deletion.
+            val racingBundle = File(File(root, "racing-split"), "1.0").apply { mkdirs() }
+            File(racingBundle, "lib.so").writeText("active")
+            var checks = 0
+            ZstdBundles.pruneOrphans(root) {
+                checks++
+                if (checks == 1) setOf("qnn") else setOf("qnn", "racing-split")
+            }
+            assertTrue(racingBundle.isDirectory)
+
+            // Active file lock held by another process/channel causes pruneOrphans to skip.
+            val lockedBundle = File(File(root, "locked-split"), "1.0").apply { mkdirs() }
+            File(lockedBundle, "lib.so").writeText("busy")
+            val lockedFile = File(root, ".locked-split.lock")
+            FileChannel.open(
+                lockedFile.toPath(),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+            ).use { ch ->
+                ch.lock().use {
+                    ZstdBundles.pruneOrphans(root, keepIds = setOf("qnn"))
+                }
+            }
+            assertTrue(lockedBundle.isDirectory)
         } finally {
             root.deleteRecursively()
         }

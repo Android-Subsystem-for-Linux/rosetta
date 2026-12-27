@@ -177,18 +177,21 @@ internal object ApkErofsLocator {
 
     @Throws(IOException::class)
     fun extractStoredPayload(
-        apkFile: File,
+        apkChannel: FileChannel,
         entry: ZipEntryInfo,
         payload: ErofsPayloadRange,
         destTemp: File,
     ): Long {
         val absOffset = checkedAdd(entry.dataOffset, payload.offset, "stored payload offset")
-        return copyFileSlice(apkFile, absOffset, payload.size, destTemp, "stored:$apkFile")
+        return copyFileSlice(apkChannel, absOffset, payload.size, destTemp, "stored")
     }
 
     @Throws(IOException::class)
-    fun extractFilePayload(soFile: File, payload: ErofsPayloadRange, destTemp: File): Long =
-        copyFileSlice(soFile, payload.offset, payload.size, destTemp, soFile.path)
+    fun extractFilePayload(
+        soChannel: FileChannel,
+        payload: ErofsPayloadRange,
+        destTemp: File,
+    ): Long = copyFileSlice(soChannel, payload.offset, payload.size, destTemp, "file")
 
     @Throws(IOException::class)
     fun extractDeflatedPayload(
@@ -678,25 +681,23 @@ internal object ApkErofsLocator {
     }
 
     private fun copyFileSlice(
-        srcFile: File,
+        src: FileChannel,
         startOffset: Long,
         length: Long,
         destTemp: File,
         label: String,
     ): Long {
-        FileChannel.open(srcFile.toPath(), StandardOpenOption.READ).use { src ->
-            FileOutputStream(destTemp).use { output ->
-                val dst = output.channel
-                var copied = 0L
-                while (copied < length) {
-                    val n = src.transferTo(startOffset + copied, length - copied, dst)
-                    if (n <= 0L) {
-                        throw IOException("Short transfer for $label at $copied/$length")
-                    }
-                    copied += n
+        FileOutputStream(destTemp).use { output ->
+            val dst = output.channel
+            var copied = 0L
+            while (copied < length) {
+                val n = src.transferTo(startOffset + copied, length - copied, dst)
+                if (n <= 0L) {
+                    throw IOException("Short transfer for $label at $copied/$length")
                 }
-                return copied
+                copied += n
             }
+            return copied
         }
     }
 

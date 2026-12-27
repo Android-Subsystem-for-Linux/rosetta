@@ -224,5 +224,17 @@ class FeatureHiltBridgeTest {
         assertSame(app, ctx.application)
         assertSame(app.singletonC, ctx.baseSingletonComponent)
         assertSame(retainedLifecycle, ctx.retainedLifecycle)
+
+        // ViewModel context must not retain a reference to the transient Activity instance.
+        val providerField = FeatureHiltViewModelContext::class.java
+            .getDeclaredField("baseActivityRetainedComponentProvider")
+            .apply { isAccessible = true }
+        val provider = providerField.get(ctx)
+        assertTrue(
+            provider == null || provider.javaClass.declaredFields.none { field ->
+                field.isAccessible = true
+                field.get(provider) === activity
+            },
+        )
     }
 }

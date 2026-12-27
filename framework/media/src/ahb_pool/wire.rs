@@ -1,11 +1,20 @@
 //! Wire framing and timeout-bounded Unix socket helpers for the persistent AHB pool protocol.
 
-use std::ffi::c_int;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use rustix::pipe::pipe;
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::net::{RecvFlags, SendFlags, Shutdown, recv, send, shutdown, sockopt};
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+)))]
+use rustix::pipe::{PipeFlags, pipe_with};
 
 use crate::sync_fence::poll_fd_deadline;
 
@@ -243,42 +252,43 @@ fn read_i32_le(s: &[u8]) -> i32 {
 }
 
 pub(crate) fn make_wakeup_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let (r, w) = pipe().map_err(io::Error::from)?;
-    let _ = rustix::io::ioctl_fioclex(&r);
-    let _ = rustix::io::ioctl_fioclex(&w);
-    Ok((r, w))
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )))]
+    {
+        pipe_with(PipeFlags::CLOEXEC).map_err(io::Error::from)
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        let (r, w) = rustix::pipe::pipe().map_err(io::Error::from)?;
+        rustix::io::ioctl_fioclex(&r).map_err(io::Error::from)?;
+        rustix::io::ioctl_fioclex(&w).map_err(io::Error::from)?;
+        Ok((r, w))
+    }
 }
 
 pub(crate) fn shutdown_fd(fd: BorrowedFd<'_>) {
-    // SAFETY: `fd` is an open socket descriptor; `SHUT_RDWR` wakes blocked readers/writers.
-    unsafe {
-        let _ = libc::shutdown(fd.as_raw_fd(), libc::SHUT_RDWR);
-    }
+    let _ = shutdown(fd, Shutdown::Both);
 }
 
 pub(crate) fn set_socket_timeout(
-    raw_fd: RawFd,
-    opt_name: c_int,
-    timeout: Duration,
+    fd: BorrowedFd<'_>,
+    timeout_kind: sockopt::Timeout,
+    timeout: Option<Duration>,
 ) -> io::Result<()> {
-    let tv = libc::timeval {
-        tv_sec: timeout.as_secs() as libc::time_t,
-        tv_usec: timeout.subsec_micros() as libc::suseconds_t,
-    };
-    // SAFETY: `tv` is a valid initialized `libc::timeval` matching `SO_RCVTIMEO` / `SO_SNDTIMEO`.
-    let rc = unsafe {
-        libc::setsockopt(
-            raw_fd,
-            libc::SOL_SOCKET,
-            opt_name,
-            (&raw const tv).cast(),
-            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    sockopt::set_socket_timeout(fd, timeout_kind, timeout).map_err(io::Error::from)
 }
 
 /// Sleeps until either `fd` becomes readable (`Ok(true)`) or `wake_fd` is signaled/closed (`Ok(false)`).
@@ -288,31 +298,20 @@ pub(crate) fn poll_readable_or_wakeup(
 ) -> io::Result<bool> {
     loop {
         let mut pfds = [
-            libc::pollfd {
-                fd: fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: wake_fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            PollFd::new(&fd, PollFlags::IN),
+            PollFd::new(&wake_fd, PollFlags::IN),
         ];
-        // SAFETY: `pfds` is a valid 2-element stack array.
-        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
-        if rc < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
+        match poll(&mut pfds, None) {
+            Ok(_) => {
+                if !pfds[1].revents().is_empty() {
+                    return Ok(false);
+                }
+                if !pfds[0].revents().is_empty() {
+                    return Ok(true);
+                }
             }
-            return Err(err);
-        }
-        if pfds[1].revents != 0 {
-            return Ok(false);
-        }
-        if pfds[0].revents != 0 {
-            return Ok(true);
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
         }
     }
 }
@@ -323,37 +322,23 @@ pub(crate) fn write_all_timeout(
     timeout: Duration,
 ) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
-    let raw = fd.as_raw_fd();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = SendFlags::NOSIGNAL;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let flags = SendFlags::empty();
     let mut off = 0usize;
     while off < buf.len() {
         poll_fd_deadline(fd, libc::POLLOUT, deadline, "side-channel write timed out")?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        // SAFETY: `raw` is a valid socket and `&buf[off..]` is readable.
-        let rc = unsafe {
-            libc::send(
-                raw,
-                buf[off..].as_ptr().cast(),
-                buf.len() - off,
-                libc::MSG_NOSIGNAL,
-            )
-        };
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        // SAFETY: `raw` is a valid socket and `&buf[off..]` is readable.
-        let rc = unsafe { libc::send(raw, buf[off..].as_ptr().cast(), buf.len() - off, 0) };
-        match rc.cmp(&0) {
-            std::cmp::Ordering::Greater => off += rc as usize,
-            std::cmp::Ordering::Equal => {
+        match send(fd, &buf[off..], flags) {
+            Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
                     "side-channel socket closed during write",
                 ));
             }
-            std::cmp::Ordering::Less => {
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
-                }
-            }
+            Ok(n) => off += n,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
         }
     }
     Ok(())
@@ -366,44 +351,30 @@ pub(crate) fn read_side_header_with_timeout(
     fd: BorrowedFd<'_>,
     timeout: Duration,
 ) -> io::Result<Option<[u8; SIDE_HEADER_LEN]>> {
-    let raw = fd.as_raw_fd();
     let mut buf = [0u8; SIDE_HEADER_LEN];
     let first = loop {
-        // SAFETY: `raw` is a valid open socket and `buf` is writable.
-        let rc = unsafe { libc::recv(raw, buf.as_mut_ptr().cast(), buf.len(), 0) };
-        if rc > 0 {
-            break rc as usize;
+        match recv(fd, &mut buf, RecvFlags::empty()) {
+            Ok((0, _)) => return Ok(None),
+            Ok((n, _)) => break n,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
         }
-        if rc == 0 {
-            return Ok(None);
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        return Err(err);
     };
 
     let deadline = Instant::now() + timeout;
     let mut off = first;
     while off < buf.len() {
         poll_fd_deadline(fd, libc::POLLIN, deadline, "side-channel header timed out")?;
-        // SAFETY: `raw` is a valid open socket and `&mut buf[off..]` is writable.
-        let rc = unsafe { libc::recv(raw, buf[off..].as_mut_ptr().cast(), buf.len() - off, 0) };
-        match rc.cmp(&0) {
-            std::cmp::Ordering::Greater => off += rc as usize,
-            std::cmp::Ordering::Equal => {
+        match recv(fd, &mut buf[off..], RecvFlags::empty()) {
+            Ok((0, _)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     format!("truncated side-channel header ({off}/{SIDE_HEADER_LEN} bytes)"),
                 ));
             }
-            std::cmp::Ordering::Less => {
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
-                }
-            }
+            Ok((n, _)) => off += n,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
         }
     }
     Ok(Some(buf))

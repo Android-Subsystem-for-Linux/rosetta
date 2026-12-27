@@ -19,6 +19,7 @@ class StartupTaskProcessor(codeGenerator: CodeGenerator, private val logger: KSP
     private val emitter = HiltTaskModuleEmitter(codeGenerator, logger)
     private val seenTaskNames = LinkedHashMap<String, String>()
     private val processedFunctions = HashSet<String>()
+    private val reportedTriggerOnly = HashSet<String>()
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val deferred = ArrayList<KSAnnotated>()
@@ -30,7 +31,7 @@ class StartupTaskProcessor(codeGenerator: CodeGenerator, private val logger: KSP
                     it.annotationType.resolve().declaration.qualifiedName?.asString() ==
                         TaskModelExtractor.TASK_ANNOTATION
                 }
-                if (!hasTask) {
+                if (!hasTask && reportedTriggerOnly.add(buildFunctionIdentity(fn))) {
                     logger.error(
                         "@Trigger can only be applied to functions also annotated with @Task",
                         symbol = fn,
@@ -71,7 +72,10 @@ class StartupTaskProcessor(codeGenerator: CodeGenerator, private val logger: KSP
     private fun buildFunctionIdentity(function: KSFunctionDeclaration): String {
         val pkg = function.packageName.asString()
         val qName = function.qualifiedName?.asString() ?: "$pkg.${function.simpleName.asString()}"
+        val params = function.parameters.joinToString(",") {
+            it.type.resolve().declaration.qualifiedName?.asString() ?: it.type.toString()
+        }
         val file = function.containingFile?.fileName ?: "unknown"
-        return "$qName($file)"
+        return "$qName($params)@$file"
     }
 }

@@ -9,12 +9,14 @@ import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeLaunch
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.ProcessState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
@@ -77,6 +79,7 @@ class EmployeeManager(
         launch: EmployeeLaunch,
         recovering: Boolean = false,
         expected: EmployeeRef? = null,
+        initialHost: EmployeeHost? = null,
     ): EmployeeConnection {
         check(!closed)
         val record = requireNotNull(store.get(launch.id))
@@ -98,7 +101,7 @@ class EmployeeManager(
             scope,
         )
         val candidate = Connection(launch, name, binding, scope) {
-            connectOriginal(binding, record, expected)
+            connectOriginal(binding, record, expected, initialHost)
         }
         var retained = false
         val selected = try {
@@ -117,13 +120,30 @@ class EmployeeManager(
         binding: ServiceBinding,
         record: EmployeeStore.Record,
         expected: EmployeeRef?,
+        initialHost: EmployeeHost?,
     ): EmployeeConnection {
         val remote = binding.connect()
         expected?.let {
             check(it.launch == record.launch && it.component == record.component)
             check(it.binder == BinderRpc.binderOf(remote)) { "Replacement cannot be adopted" }
         }
-        val value = binding.call { remote.connect() }
+        val value = if (initialHost != null) {
+            // Deliver initialHost concurrently with connect() so early acquireForegroundService()
+            // calls inside onStartEmployee() complete instead of deadlocking for 30s.
+            coroutineScope {
+                val attach = async { binding.call { remote.attachHost(initialHost) } }
+                try {
+                    val connected = binding.call { remote.connect() }
+                    attach.await()
+                    connected
+                } catch (error: Throwable) {
+                    attach.cancel()
+                    throw error
+                }
+            }
+        } else {
+            binding.call { remote.connect() }
+        }
         val description = value.description
         check(
             description.launch == record.launch && description.pid > 0 &&
@@ -168,11 +188,18 @@ class EmployeeManager(
         return connection.binding.call { action(remote) }
     }
 
-    /** The business endpoint of a connected Employee, or null. */
+    /** The business endpoint of a connected, alive Employee, or null. */
     suspend fun endpoint(id: EmployeeId): IBinder? {
         val connection = mutex.withLock { connections[id] } ?: return null
         if (!connection.ready.isCompleted || connection.ready.isCancelled) return null
-        return connection.ready.await().endpoint
+        val binder = try {
+            connection.ready.await().endpoint
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            return null
+        }
+        return binder.takeIf { it.isBinderAlive }
     }
 
     suspend fun stop(id: EmployeeId) {

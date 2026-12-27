@@ -23,7 +23,7 @@ mod android {
         non_upper_case_globals,
         dead_code,
         clippy::all,
-        reason = "bindgen output from NDK <sys/system_properties.h> and <android/api-level.h>"
+        reason = "bindgen output from NDK <sys/system_properties.h>"
     )]
     mod sys {
         include!(concat!(env!("OUT_DIR"), "/system_sys.rs"));
@@ -76,7 +76,7 @@ mod android {
         static API_LEVEL: OnceLock<i32> = OnceLock::new();
         *API_LEVEL.get_or_init(|| {
             // SAFETY: Thread-safe Bionic API 29+ function taking no arguments.
-            unsafe { sys::android_get_device_api_level() }.max(0)
+            unsafe { ndk_sys::android_get_device_api_level() }.max(0)
         })
     }
 

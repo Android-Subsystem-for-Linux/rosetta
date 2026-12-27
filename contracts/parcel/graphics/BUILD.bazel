@@ -7,12 +7,5 @@ kt_android_module(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.parcel.graphics",
     enable_parcelize = True,
-    enable_serialization = True,
     manifest = None,
-    exports = [
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-    ],
-    deps = [
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-    ],
 )

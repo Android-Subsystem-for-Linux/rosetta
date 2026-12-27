@@ -46,5 +46,8 @@ rust_clippy_test(
 rust_clippy_test(
     name = "media_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":asl_media"],
+    targets = [
+        ":asl_media",
+        ":media_unit_test",
+    ],
 )

@@ -1,12 +1,17 @@
 package com.github.asl.foundation.os
 
+import com.github.asl.foundation.io.ensurePrivateParent
+import java.io.File
+import java.nio.file.Files
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KeyStoreEnvelopeTest {
@@ -69,6 +74,20 @@ class KeyStoreEnvelopeTest {
         envelope.deleteKey("asl.tpm.c.deadbeef")
         assertThrows(GeneralSecurityException::class.java) {
             envelope.unseal("asl.tpm.c.deadbeef", sealed, aad)
+        }
+    }
+
+    @Test
+    fun ensurePrivateParentCreatesMissingDirectoryAndAppliesChmod() {
+        val root = Files.createTempDirectory("keystore-private-parent-").toFile()
+        try {
+            val target = File(File(root, "nested/secrets"), "state.bin")
+            val chmodTargets = ArrayList<File>()
+            ensurePrivateParent(target) { dir -> chmodTargets.add(dir) }
+            assertTrue(target.parentFile!!.isDirectory)
+            assertEquals(listOf(target.parentFile!!), chmodTargets)
+        } finally {
+            root.deleteRecursively()
         }
     }
 }

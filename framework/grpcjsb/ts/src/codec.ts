@@ -31,11 +31,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	let binary = "";
 	for (let i = 0; i < bytes.length; i += B64_CHUNK) {
 		const chunk = bytes.subarray(i, Math.min(i + B64_CHUNK, bytes.length));
-		let part = "";
-		for (let j = 0; j < chunk.length; j++) {
-			part += String.fromCharCode(chunk[j] ?? 0);
-		}
-		binary += part;
+		binary += String.fromCharCode(...chunk);
 	}
 	return btoa(binary);
 }

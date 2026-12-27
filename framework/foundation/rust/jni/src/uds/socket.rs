@@ -15,7 +15,7 @@ use rustix::net::{
     SendAncillaryMessage, SendFlags, Shutdown, bind, connect, recvmsg, sendmsg, shutdown, sockopt,
 };
 
-use crate::wake::WaitOutcome;
+use crate::wake::{WaitOutcome, WakeEvent};
 
 use super::{
     FdSlot, MAX_ANCILLARY_FDS, NativePeerCredentials, NativeUnixAddress, UnixSocketError,
@@ -26,6 +26,7 @@ use super::{
 #[derive(uniffi::Object)]
 pub struct NativeUnixSocket {
     slot: FdSlot,
+    read_wake: WakeEvent,
     input_shutdown: AtomicBool,
     output_shutdown: AtomicBool,
     read_mu: Mutex<()>,
@@ -115,7 +116,7 @@ impl NativeUnixSocket {
         self.slot.with_fd(|fd| {
             shutdown(fd, Shutdown::Read).map_err(|e| UnixSocketError::from_errno("shutdown(RD)", e))
         })?;
-        self.slot.notify();
+        self.read_wake.notify();
         Ok(())
     }
 
@@ -235,8 +236,11 @@ impl NativeUnixSocket {
 
 impl NativeUnixSocket {
     pub(crate) fn from_owned_fd(fd: OwnedFd) -> Result<Arc<Self>, UnixSocketError> {
+        let read_wake =
+            WakeEvent::new().map_err(|e| UnixSocketError::from_errno("eventfd(read)", e))?;
         Ok(Arc::new(Self {
             slot: FdSlot::new(fd)?,
+            read_wake,
             input_shutdown: AtomicBool::new(false),
             output_shutdown: AtomicBool::new(false),
             read_mu: Mutex::new(()),
@@ -338,7 +342,13 @@ impl NativeUnixSocket {
                 }
                 Err(Errno::INTR) => {}
                 Err(Errno::AGAIN) => {
-                    match self.slot.wait(fd, PollFlags::IN, deadline, "poll(read)")? {
+                    match self.slot.wait_read(
+                        fd,
+                        PollFlags::IN,
+                        deadline,
+                        &self.read_wake,
+                        "poll(read)",
+                    )? {
                         WaitOutcome::Woken if self.slot.is_closed() => {
                             return Err(UnixSocketError::Closed);
                         }

@@ -10,16 +10,16 @@ use std::time::{Duration, Instant};
 use crate::ahb::OwnedAhb;
 
 use super::{
-    EGL_ALPHA_SIZE, EGL_BLUE_SIZE, EGL_CONTEXT_CLIENT_VERSION, EGL_DEFAULT_DISPLAY, EGL_FALSE,
-    EGL_GREEN_SIZE, EGL_HEIGHT, EGL_IMAGE_PRESERVED_KHR, EGL_NATIVE_BUFFER_ANDROID, EGL_NO_CONTEXT,
-    EGL_NO_DISPLAY, EGL_NO_IMAGE_KHR, EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NO_SURFACE,
-    EGL_NO_SYNC_KHR, EGL_NONE, EGL_OPENGL_ES3_BIT, EGL_PBUFFER_BIT, EGL_RECORDABLE_ANDROID,
-    EGL_RED_SIZE, EGL_RENDERABLE_TYPE, EGL_SURFACE_TYPE, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
-    EGL_SYNC_NATIVE_FENCE_ANDROID, EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_TRUE, EGL_WIDTH,
-    EGL_WINDOW_BIT, EglApi, EglBoolean, EglConfig, EglContext, EglDisplay, EglImageKhr, EglInt,
-    EglSurface, EglSyncKhr, EglTimeKhr, egl_err, eglChooseConfig, eglCreateContext,
-    eglCreatePbufferSurface, eglCreateWindowSurface, eglDestroyContext, eglDestroySurface,
-    eglGetDisplay, eglInitialize, eglMakeCurrent, eglSwapBuffers, glFlush, has_egl_extension,
+    EGL_ALPHA_SIZE, EGL_BLUE_SIZE, EGL_CONTEXT_CLIENT_VERSION, EGL_FALSE, EGL_GREEN_SIZE,
+    EGL_HEIGHT, EGL_IMAGE_PRESERVED_KHR, EGL_NATIVE_BUFFER_ANDROID, EGL_NO_CONTEXT,
+    EGL_NO_IMAGE_KHR, EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NO_SURFACE, EGL_NO_SYNC_KHR, EGL_NONE,
+    EGL_OPENGL_ES3_BIT, EGL_PBUFFER_BIT, EGL_RECORDABLE_ANDROID, EGL_RED_SIZE, EGL_RENDERABLE_TYPE,
+    EGL_SURFACE_TYPE, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, EGL_SYNC_NATIVE_FENCE_ANDROID,
+    EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_TRUE, EGL_WIDTH, EGL_WINDOW_BIT, EglApi, EglBoolean,
+    EglConfig, EglContext, EglDisplay, EglImageKhr, EglInt, EglSurface, EglSyncKhr, EglTimeKhr,
+    choose_config, egl_err, eglCreateContext, eglCreatePbufferSurface, eglCreateWindowSurface,
+    eglDestroyContext, eglDestroySurface, eglMakeCurrent, eglSwapBuffers, glFlush,
+    has_egl_extension, init_default_display,
 };
 
 #[derive(Clone, Copy)]
@@ -305,23 +305,39 @@ impl EglRecordableContext {
 
         // SAFETY: `sync` is valid on `self.display`; enqueue server-side wait then destroy handle.
         let waited = unsafe { (f.wait_sync)(self.display, sync, 0) };
-        if waited == EGL_FALSE as EglInt
-            && let Some(client_wait) = self.api.egl_client_wait_sync_khr
-        {
-            let timeout_ns = FENCE_FALLBACK_TIMEOUT.as_nanos().min(u64::MAX as u128) as EglTimeKhr;
-            // SAFETY: Server wait failed; fall back to bounded client wait before destroying `sync`.
-            let _ = unsafe {
-                client_wait(
-                    self.display,
-                    sync,
-                    EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
-                    timeout_ns,
-                )
-            };
-        }
+        let result = if waited == EGL_FALSE as EglInt {
+            if let Some(client_wait) = self.api.egl_client_wait_sync_khr {
+                let timeout_ns =
+                    FENCE_FALLBACK_TIMEOUT.as_nanos().min(u64::MAX as u128) as EglTimeKhr;
+                // SAFETY: Server wait failed; fall back to bounded client wait before destroying `sync`.
+                let status = unsafe {
+                    client_wait(
+                        self.display,
+                        sync,
+                        EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
+                        timeout_ns,
+                    )
+                };
+                if status == super::EGL_CONDITION_SATISFIED_KHR {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "eglClientWaitSyncKHR failed (status=0x{status:x}, eglError=0x{:x})",
+                        egl_err()
+                    ))
+                }
+            } else {
+                Err(format!(
+                    "eglWaitSyncKHR failed (eglError=0x{:x}) and eglClientWaitSyncKHR is unavailable",
+                    egl_err()
+                ))
+            }
+        } else {
+            Ok(())
+        };
         // SAFETY: Releasing client sync handle; GPU stream retains its wait dependency.
         unsafe { (f.destroy_sync)(self.display, sync) };
-        Ok(())
+        result
     }
 
     /// Imports an [`OwnedAhb`] into an `EGLImageKHR` on this context's display.
@@ -378,30 +394,6 @@ impl Drop for EglRecordableContext {
             eglDestroyContext(self.display, self.context);
         }
     }
-}
-
-fn init_default_display() -> Result<EglDisplay, String> {
-    // SAFETY: Querying Android's default EGL display; never terminated during process lifetime.
-    let display = unsafe { eglGetDisplay(EGL_DEFAULT_DISPLAY) };
-    if display == EGL_NO_DISPLAY {
-        return Err("eglGetDisplay(EGL_DEFAULT_DISPLAY) returned EGL_NO_DISPLAY".into());
-    }
-    let mut major: EglInt = 0;
-    let mut minor: EglInt = 0;
-    // SAFETY: `display` is valid and `major`/`minor` are stack outputs.
-    if unsafe { eglInitialize(display, &mut major, &mut minor) } == EGL_FALSE {
-        return Err(format!("eglInitialize failed (eglError=0x{:x})", egl_err()));
-    }
-    Ok(display)
-}
-
-fn choose_config(display: EglDisplay, attribs: &[EglInt]) -> Option<EglConfig> {
-    let mut config: EglConfig = std::ptr::null_mut();
-    let mut num_configs: c_int = 0;
-    // SAFETY: `attribs` is `EGL_NONE`-terminated and `config` has capacity 1.
-    let chose =
-        unsafe { eglChooseConfig(display, attribs.as_ptr(), &mut config, 1, &mut num_configs) };
-    (chose != EGL_FALSE && num_configs >= 1 && !config.is_null()).then_some(config)
 }
 
 fn choose_recordable_config(display: EglDisplay) -> Result<EglConfig, String> {

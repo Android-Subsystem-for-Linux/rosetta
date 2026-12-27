@@ -69,16 +69,21 @@ class StartupEngine(
             listeners = listeners,
         )
         val rootContext = RootContext(trigger = key, runId = runId, session = session)
-        withContext(rootContext) {
-            executeBatch(key = key, runId = runId, session = session)
+        val stats: StartupStats
+        try {
+            withContext(rootContext) {
+                executeBatch(key = key, runId = runId, session = session)
+            }
+        } finally {
+            val totalNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
+            stats = StartupStats(
+                trigger = key,
+                processName = currentProcess,
+                totalDuration = totalNanos.nanoseconds,
+                tasks = session.snapshotRecords(),
+            ).also(session::notifyTriggerComplete)
         }
-        val totalNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
-        return StartupStats(
-            trigger = key,
-            processName = currentProcess,
-            totalDuration = totalNanos.nanoseconds,
-            tasks = session.snapshotRecords(),
-        ).also(session::notifyTriggerComplete)
+        return stats
     }
 
     /** Launches [trigger] asynchronously in [scope] and returns a [Deferred] of [StartupStats]. */

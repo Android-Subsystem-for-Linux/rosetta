@@ -21,14 +21,12 @@ kt_android_module(
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     proguard_specs = ["consumer-rules.pro"],
     exports = [
-        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
     deps = [
         ":foundation_uniffi",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
-        "@android_maven//:androidx_lifecycle_lifecycle_runtime_ktx",
         "@android_maven//:net_java_dev_jna_jna",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",

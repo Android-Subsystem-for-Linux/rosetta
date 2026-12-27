@@ -75,8 +75,14 @@ fun openPipe(scope: CoroutineScope, source: InputStream): ParcelFileDescriptor {
     return read
 }
 
-/** Atomically writes [bytes] to [file] with mode `0600`. */
-fun writeAtomic0600(file: File, bytes: ByteArray) {
+/**
+ * Atomically writes [bytes] to [file] with mode `0600`.
+ * When [privateParent] is true, creates the parent directory if missing and sets its mode to `0700`.
+ */
+fun writeAtomic0600(file: File, bytes: ByteArray, privateParent: Boolean = false) {
+    if (privateParent) {
+        ensurePrivateParent(file) { dir -> Os.chmod(dir.path, OsConstants.S_IRWXU) }
+    }
     val atomicFile = AtomicFile(file)
     val stream = atomicFile.startWrite()
     try {
@@ -87,6 +93,16 @@ fun writeAtomic0600(file: File, bytes: ByteArray) {
         atomicFile.failWrite(stream)
         throw error
     }
+}
+
+internal fun ensurePrivateParent(file: File, chmod0700: (File) -> Unit) {
+    val parent = file.parentFile ?: return
+    if (!parent.isDirectory) {
+        check(parent.mkdirs() || parent.isDirectory) {
+            "Cannot create parent directory ${parent.path}"
+        }
+    }
+    chmod0700(parent)
 }
 
 // Android can hide this streaming API at runtime.

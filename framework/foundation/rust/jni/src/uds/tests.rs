@@ -178,3 +178,75 @@ fn filesystem_socket_roundtrip_and_read_timeout() {
     server.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shutdown_input_does_not_abort_blocked_write_or_future_write() {
+    let addr = unique_abstract("half_close_write");
+    let server =
+        NativeUnixServerSocket::bind_and_listen(addr.clone(), 4, None, false).expect("bind");
+    let s = Arc::clone(&server);
+    let accept_t = thread::spawn(move || s.accept(2000, true, None).expect("accept"));
+
+    let client = NativeUnixSocket::new().expect("client");
+    client.set_send_buffer_size(4096).expect("sndbuf");
+    client.connect(addr, 2000).expect("connect");
+    let peer = accept_t.join().expect("join accept");
+    peer.set_receive_buffer_size(4096).expect("rcvbuf");
+
+    // Shutdown read half before issuing a write large enough to hit EAGAIN and enter poll(OUT).
+    client.shutdown_input().expect("shutdown_input");
+
+    let payload = vec![0x3Cu8; 512 * 1024];
+    let expected = payload.clone();
+    let writer_client = Arc::clone(&client);
+    let writer = thread::spawn(move || writer_client.write_from(&payload, 3000));
+
+    thread::sleep(Duration::from_millis(30));
+    let mut received = Vec::with_capacity(expected.len());
+    let mut buf = [0u8; 16 * 1024];
+    while received.len() < expected.len() {
+        let n = peer.read_into(&mut buf, 3000).expect("peer read");
+        assert!(n > 0);
+        received.extend_from_slice(&buf[..n as usize]);
+    }
+    assert_eq!(
+        writer.join().expect("writer join").expect("write succeeds"),
+        expected.len() as u32
+    );
+    assert_eq!(received, expected);
+
+    // Input shutdown still reports EOF immediately on reads.
+    assert_eq!(client.read_into(&mut buf, 500).expect("read eof"), -1);
+
+    peer.close_socket();
+    client.close_socket();
+    server.shutdown();
+}
+
+#[test]
+fn fd_slot_close_reaps_fd_after_rwlock_poison() {
+    let addr = unique_abstract("poison_reap");
+    let server =
+        NativeUnixServerSocket::bind_and_listen(addr.clone(), 4, None, false).expect("bind");
+    let s = Arc::clone(&server);
+    let accept_t = thread::spawn(move || s.accept(2000, true, None).expect("accept"));
+    let client = NativeUnixSocket::new().expect("client");
+    client.connect(addr, 2000).expect("connect");
+    let peer = accept_t.join().expect("join accept");
+
+    let slot =
+        Arc::new(super::FdSlot::new(super::socket_unix_stream().expect("sock")).expect("slot"));
+    let slot_bg = Arc::clone(&slot);
+    let _ = thread::spawn(move || {
+        let _guard = slot_bg.fd.write().unwrap();
+        panic!("intentional poison");
+    })
+    .join();
+    assert!(slot.fd.is_poisoned());
+    assert!(slot.close());
+    assert!(slot.fd.read().unwrap_or_else(|e| e.into_inner()).is_none());
+
+    peer.close_socket();
+    client.close_socket();
+    server.shutdown();
+}

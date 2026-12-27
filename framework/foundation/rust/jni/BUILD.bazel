@@ -113,7 +113,7 @@ copy_file(
 uniffi_kotlin_bindings(
     name = "uniffi_kotlin",
     config = ":uniffi.toml",
-    library = ":libasl_foundation_jni_so",
+    library = ":asl_foundation_jni",
     target_compatible_with = _ANDROID_ARM64,
     visibility = ["//framework/foundation/kotlin:__pkg__"],
 )

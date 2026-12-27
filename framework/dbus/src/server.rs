@@ -191,10 +191,15 @@ pub(crate) fn is_transient_accept_error(err: &io::Error) -> bool {
             | io::ErrorKind::WouldBlock
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::ConnectionReset
-    ) || matches!(
-        err.raw_os_error(),
-        Some(libc::ENOMEM | libc::ENFILE | libc::EMFILE | libc::ENOBUFS)
-    )
+    ) || err.raw_os_error().is_some_and(|code| {
+        matches!(
+            asl_dbus_contracts::Errno::new(code),
+            asl_dbus_contracts::Errno::ENOMEM
+                | asl_dbus_contracts::Errno::ENFILE
+                | asl_dbus_contracts::Errno::EMFILE
+                | asl_dbus_contracts::Errno::ENOBUFS
+        )
+    })
 }
 
 async fn accept_loop<H: ClientHandler>(

@@ -3,8 +3,12 @@
 package decorfs
 
 import (
+	"encoding/binary"
+	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,5 +212,35 @@ func TestScrubRepairsOrphansLinksSlotsCapabilitiesAndCompacts(t *testing.T) {
 	}
 	if f.fs.NeedsScrub(24 * time.Hour) {
 		t.Fatal("NeedsScrub should be false immediately after clean Scrub")
+	}
+}
+
+func TestDecodeAttributesRejectsOversizedCountAndLongName(t *testing.T) {
+	var bad [4]byte
+	binary.LittleEndian.PutUint32(bad[:], math.MaxUint32)
+	if _, err := decodeAttributes(bad[:]); !errors.Is(err, unix.EIO) {
+		t.Fatalf("decodeAttributes(MaxUint32) err=%v, want EIO", err)
+	}
+
+	data, root := t.TempDir(), t.TempDir()
+	path := filepath.Join(root, "xattr-check")
+	if err := os.WriteFile(path, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := OpenHost(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fs.Close() })
+	file, err := fs.Resolve(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(file.Close)
+	if err := fs.store.set(file.id, "", "v", 0); !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("store.set empty name err=%v, want EINVAL", err)
+	}
+	if err := file.SetXattr("user."+strings.Repeat("a", math.MaxUint16), "v", 0); !errors.Is(err, unix.EINVAL) {
+		t.Fatalf("SetXattr >65535 name err=%v, want EINVAL", err)
 	}
 }

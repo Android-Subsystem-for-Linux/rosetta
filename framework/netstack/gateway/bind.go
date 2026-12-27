@@ -124,7 +124,9 @@ func (h *HostSocketBinder) applyOutbound(fd int, boundNet *atomicbitops.Uint64) 
 	}
 	if !b.Pinned {
 		if boundNet.Load() != 0 {
-			_ = bind(0, fd) // 解除先前绑定，失败不阻断默认出网。
+			if err := bind(0, fd); err != nil {
+				return err
+			}
 			boundNet.Store(0)
 		}
 		return nil
@@ -137,7 +139,6 @@ func (h *HostSocketBinder) applyOutbound(fd int, boundNet *atomicbitops.Uint64) 
 		return nil
 	}
 	if err := bind(b.Handle, fd); err != nil {
-		boundNet.Store(0)
 		return err
 	}
 	boundNet.Store(b.Handle)

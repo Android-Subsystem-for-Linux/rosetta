@@ -26,14 +26,13 @@ object ApkServiceLoader {
         classLoader: ClassLoader? = service.classLoader,
     ): List<Service> {
         val app = ProcessContext.application
-        val assetContext = ProcessContext.freshPackageContext()
         val effectiveLoader = classLoader ?: ClassLoader.getSystemClassLoader()
         val isAppLoader = classLoader != null &&
             classLoader === app.classLoader &&
             service.classLoader === classLoader
         val metaPath = "$META_INF_SERVICES_PREFIX${service.name}"
-        val hasSplits = isAppLoader &&
-            !ProcessContext.liveApplicationInfo(app)?.splitSourceDirs.isNullOrEmpty()
+        val assetContext = if (isAppLoader) ProcessContext.freshPackageContext() else null
+        val hasSplits = !assetContext?.applicationInfo?.splitSourceDirs.isNullOrEmpty()
 
         return loadFromSources(
             service = service,
@@ -47,14 +46,10 @@ object ApkServiceLoader {
                 )
             },
             splitModules = {
-                if (!isAppLoader) {
-                    emptyList()
-                } else {
-                    assetContext.assets?.list(SPLIT_SERVICES_DIR)?.sorted().orEmpty()
-                }
+                assetContext?.assets?.list(SPLIT_SERVICES_DIR)?.toList().orEmpty()
             },
             openSplitStream = { module, serviceName ->
-                if (!isAppLoader) {
+                if (assetContext == null) {
                     null
                 } else {
                     try {
@@ -118,12 +113,12 @@ object ApkServiceLoader {
     }
 
     private fun openMetaInfStreams(
-        assetContext: Context,
+        assetContext: Context?,
         metaPath: String,
         classLoader: ClassLoader,
         useOpenNonAsset: Boolean,
     ): List<InputStream> {
-        if (useOpenNonAsset) {
+        if (useOpenNonAsset && assetContext != null) {
             try {
                 return listOf(openNonAsset(assetContext, metaPath))
             } catch (_: FileNotFoundException) {

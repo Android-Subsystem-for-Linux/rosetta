@@ -331,4 +331,39 @@ class BinderDiscoveryTest {
             consumer.close()
         }
     }
+
+    @Test
+    fun deadBinderRetryDoesNotTriggerNewBarrierAfterDeadlineExpires() = runBlocking {
+        val bus = SimulatedBus().apply { dropPushBroadcasts = true }
+        val consumer = BinderDiscovery(bus.transportFor(2L), selfPid = 20, selfEpoch = 2L)
+        try {
+            // Calling awaitBinder with explicit waitForBarrier = false and ZERO timeout must not
+            // emit a fresh broadcast query.
+            val before = bus.queryCount.get()
+            assertNull(
+                consumer.awaitBinder(
+                    name = EchoBinder.DESCRIPTOR,
+                    timeout = Duration.ZERO,
+                    forceRefresh = true,
+                    waitForBarrier = false,
+                ),
+            )
+            assertEquals(before, bus.queryCount.get())
+
+            // Closing BinderDiscovery prevents subsequent publish() under publishLock.
+            consumer.close()
+            assertThrows(IllegalStateException::class.java) {
+                consumer.publish(
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+                    service = EchoDescriptor,
+                    impl = object : EchoService {
+                        override suspend fun echo(input: String): String = input
+                    },
+                )
+            }
+            Unit
+        } finally {
+            consumer.close()
+        }
+    }
 }

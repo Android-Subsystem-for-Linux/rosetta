@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -272,6 +273,9 @@ func (s *store) set(id fileID, name, value string, flags uint32) error {
 	if flags&^uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) != 0 || flags == uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) {
 		return unix.EINVAL
 	}
+	if len(name) == 0 || len(name) > math.MaxUint16 {
+		return unix.EINVAL
+	}
 	if len(value) > xattrSizeMax {
 		return unix.E2BIG
 	}
@@ -396,6 +400,9 @@ func decodeAttributes(blob []byte) ([]attribute, error) {
 		return nil, unix.EIO
 	}
 	count := binary.LittleEndian.Uint32(blob)
+	if uint64(count)*6 > uint64(len(blob)-4) {
+		return nil, unix.EIO
+	}
 	offset := 4
 	attrs := make([]attribute, 0, count)
 	for range count {

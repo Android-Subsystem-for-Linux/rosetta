@@ -188,7 +188,13 @@ class StartupEngineTest {
 
     @Test
     fun failFastPolicyAbortsBatchAndPropagatesException() = runBlocking {
+        val completed = CopyOnWriteArrayList<StartupStats>()
         val engine = TestEngineFixture.create("com.example.app") {
+            addListener(object : StartupListener {
+                override fun onTriggerComplete(stats: StartupStats) {
+                    completed.add(stats)
+                }
+            })
             task("critical", failurePolicy = FailurePolicy.FAIL_FAST) {
                 execute { throw IllegalArgumentException("fatal init error") }
             }
@@ -200,6 +206,8 @@ class StartupEngineTest {
         } catch (e: IllegalArgumentException) {
             assertEquals("fatal init error", e.message)
         }
+        assertEquals(1, completed.size)
+        assertFalse(completed.single().isAllSucceeded)
     }
 
     @Test

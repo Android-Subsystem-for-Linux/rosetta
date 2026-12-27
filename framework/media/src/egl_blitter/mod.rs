@@ -343,10 +343,11 @@ mod android_blitter {
 
             if self.ctx.has_native_fence() {
                 let dst_acquire_fence = self.ctx.create_native_fence_fd()?;
-                let src_release_fence = fcntl_dupfd_cloexec(&dst_acquire_fence, 0).ok();
+                let src_release_fence = fcntl_dupfd_cloexec(&dst_acquire_fence, 0)
+                    .map_err(|err| format!("dup src_release_fence failed: {err}"))?;
                 Ok(AhbBlitFences {
                     dst_acquire_fence: Some(dst_acquire_fence),
-                    src_release_fence,
+                    src_release_fence: Some(src_release_fence),
                 })
             } else {
                 // SAFETY: Context is current; wait for GPU completion when fences are absent.

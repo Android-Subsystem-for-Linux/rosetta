@@ -124,20 +124,33 @@ pub struct EglPbufferContext {
     pbuffer: EglSurface,
 }
 
+pub(super) fn init_default_display() -> Result<EglDisplay, String> {
+    // SAFETY: Querying Android's default EGL display; never terminated during process lifetime.
+    let display = unsafe { eglGetDisplay(EGL_DEFAULT_DISPLAY) };
+    if display == EGL_NO_DISPLAY {
+        return Err("eglGetDisplay(EGL_DEFAULT_DISPLAY) returned EGL_NO_DISPLAY".into());
+    }
+    let mut major: EglInt = 0;
+    let mut minor: EglInt = 0;
+    // SAFETY: `display` is valid and `major`/`minor` are stack outputs.
+    if unsafe { eglInitialize(display, &mut major, &mut minor) } == EGL_FALSE {
+        return Err(format!("eglInitialize failed (eglError=0x{:x})", egl_err()));
+    }
+    Ok(display)
+}
+
+pub(super) fn choose_config(display: EglDisplay, attribs: &[EglInt]) -> Option<EglConfig> {
+    let mut config: EglConfig = std::ptr::null_mut();
+    let mut num_configs: c_int = 0;
+    // SAFETY: `attribs` is `EGL_NONE`-terminated and `config` has capacity 1.
+    let chose =
+        unsafe { eglChooseConfig(display, attribs.as_ptr(), &mut config, 1, &mut num_configs) };
+    (chose != EGL_FALSE && num_configs >= 1 && !config.is_null()).then_some(config)
+}
+
 impl EglPbufferContext {
     pub fn new(surface_type: EglInt) -> Result<Self, String> {
-        // SAFETY: Querying Android's default EGL display; never terminated during process lifetime.
-        let display = unsafe { eglGetDisplay(EGL_DEFAULT_DISPLAY) };
-        if display == EGL_NO_DISPLAY {
-            return Err("eglGetDisplay(EGL_DEFAULT_DISPLAY) returned EGL_NO_DISPLAY".into());
-        }
-        let mut major: EglInt = 0;
-        let mut minor: EglInt = 0;
-        // SAFETY: `display` is valid and `major`/`minor` are stack outputs.
-        if unsafe { eglInitialize(display, &mut major, &mut minor) } == EGL_FALSE {
-            return Err(format!("eglInitialize failed (eglError=0x{:x})", egl_err()));
-        }
-
+        let display = init_default_display()?;
         let config_attribs: [EglInt; 13] = [
             EGL_SURFACE_TYPE,
             surface_type,
@@ -153,24 +166,12 @@ impl EglPbufferContext {
             8,
             EGL_NONE,
         ];
-        let mut config: EglConfig = std::ptr::null_mut();
-        let mut num_configs: c_int = 0;
-        // SAFETY: `config_attribs` is `EGL_NONE`-terminated and `config` has capacity 1.
-        let chose = unsafe {
-            eglChooseConfig(
-                display,
-                config_attribs.as_ptr(),
-                &mut config,
-                1,
-                &mut num_configs,
-            )
-        };
-        if chose == EGL_FALSE || num_configs < 1 || config.is_null() {
-            return Err(format!(
+        let config = choose_config(display, &config_attribs).ok_or_else(|| {
+            format!(
                 "host GPU does not expose an RGBA8 OpenGL ES 3.x EGLConfig (eglError=0x{:x})",
                 egl_err()
-            ));
-        }
+            )
+        })?;
 
         let pbuffer_attribs: [EglInt; 5] = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
         // SAFETY: `display` and `config` are valid; `pbuffer_attribs` is `EGL_NONE`-terminated.

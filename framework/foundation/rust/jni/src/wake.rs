@@ -39,6 +39,19 @@ impl WakeEvent {
         deadline: Option<Instant>,
         closed: &AtomicBool,
     ) -> Result<WaitOutcome, Errno> {
+        self.wait_fd_with_extra(target, events, deadline, closed, None)
+    }
+
+    /// Same as [`Self::wait_fd`], additionally waking if `extra_wake` is signaled (e.g. a
+    /// read-half shutdown event that must not disturb concurrent writers).
+    pub fn wait_fd_with_extra(
+        &self,
+        target: BorrowedFd<'_>,
+        events: PollFlags,
+        deadline: Option<Instant>,
+        closed: &AtomicBool,
+        extra_wake: Option<&WakeEvent>,
+    ) -> Result<WaitOutcome, Errno> {
         loop {
             if closed.load(Ordering::Acquire) {
                 return Ok(WaitOutcome::Woken);
@@ -52,22 +65,40 @@ impl WakeEvent {
                 }
                 None => None,
             };
-            let mut pfds = [
-                PollFd::new(&target, events),
-                PollFd::new(&self.fd, PollFlags::IN),
-            ];
-            match poll(&mut pfds, timeout.as_ref()) {
-                Ok(0) => {
+            let poll_res = match extra_wake {
+                Some(extra) => {
+                    let mut pfds = [
+                        PollFd::new(&target, events),
+                        PollFd::new(&self.fd, PollFlags::IN),
+                        PollFd::new(&extra.fd, PollFlags::IN),
+                    ];
+                    poll(&mut pfds, timeout.as_ref()).map(|n| {
+                        (
+                            n,
+                            pfds[0].revents(),
+                            !pfds[1].revents().is_empty() || !pfds[2].revents().is_empty(),
+                        )
+                    })
+                }
+                None => {
+                    let mut pfds = [
+                        PollFd::new(&target, events),
+                        PollFd::new(&self.fd, PollFlags::IN),
+                    ];
+                    poll(&mut pfds, timeout.as_ref())
+                        .map(|n| (n, pfds[0].revents(), !pfds[1].revents().is_empty()))
+                }
+            };
+            match poll_res {
+                Ok((0, _, _)) => {
                     if deadline.is_some_and(|limit| Instant::now() >= limit) {
                         return Ok(WaitOutcome::TimedOut);
                     }
                 }
-                Ok(_) => {
-                    let wake_revents = pfds[1].revents();
-                    if !wake_revents.is_empty() || closed.load(Ordering::Acquire) {
+                Ok((_, revents, woke)) => {
+                    if woke || closed.load(Ordering::Acquire) {
                         return Ok(WaitOutcome::Woken);
                     }
-                    let revents = pfds[0].revents();
                     if !revents.is_empty() {
                         return Ok(WaitOutcome::Ready(revents));
                     }

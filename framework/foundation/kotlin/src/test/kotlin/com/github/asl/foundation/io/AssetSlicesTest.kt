@@ -188,14 +188,12 @@ class AssetSlicesTest {
             val entryName = ApkErofsLocator.apkEntryName("fonts.erofs")
             val soName = ApkErofsLocator.soFileName("fonts.erofs")
 
-            // Seed stale staging under both new and legacy cache directories.
-            val legacyDir = File(cacheDir, "erofs-entry-fd/old").apply { mkdirs() }
-            File(legacyDir, "old.asset").writeText("legacy")
+            // Seed stale staging under the active cache directory.
             val newScopeDir = File(File(cacheDir, "asset-fd"), AssetSlices.sha256Hex("fonts.erofs"))
                 .apply { mkdirs() }
             File(newScopeDir, "stale").writeText("stale")
 
-            // (1) nativeLibraryDir direct fast path reclaims both staging dirs.
+            // (1) nativeLibraryDir direct fast path reclaims stale staging dir.
             val nativeLibDir = File(dir, "lib/arm64-v8a").apply { mkdirs() }
             val extractedSo = File(nativeLibDir, soName).apply { writeBytes(soBytes) }
             val probeOffsets = ArrayList<Long>()
@@ -217,7 +215,6 @@ class AssetSlicesTest {
                 assertEquals(extractedSo.path, (slice.fd as TrackingPfd).backingFile?.path)
             }
             assertEquals(listOf(16_384L), probeOffsets)
-            assertFalse(legacyDir.exists())
             assertFalse(newScopeDir.exists())
 
             // (2) Aligned ZIP_STORED APK probes mmap AT sliceOffset (not 0) and returns direct slice.

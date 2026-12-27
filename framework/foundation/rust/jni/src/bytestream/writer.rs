@@ -27,7 +27,7 @@ pub struct SharedWriterParcel {
 
 #[derive(uniffi::Object)]
 pub struct NativeSharedWriter {
-    core: StreamCore<SharedWriterState>,
+    pub(super) core: StreamCore<SharedWriterState>,
     slot_count: u32,
 }
 

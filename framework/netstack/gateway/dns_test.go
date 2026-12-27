@@ -381,3 +381,63 @@ func TestHostSocketBinderCachingHotSwitchAndShortV6LocalDNS(t *testing.T) {
 		t.Fatalf("24-byte v4-in-v6 restore = (%d bytes, %v)", len(back), ok)
 	}
 }
+
+func TestHostSocketBinderPreservesBoundNetOnBindAndUnbindFailure(t *testing.T) {
+	binder := NewHostSocketBinder()
+	failErr := errors.New("fwmarkd unavailable")
+	var calls []uint64
+	shouldFail := false
+	binder.bindFD = func(handle uint64, _ int) error {
+		calls = append(calls, handle)
+		if shouldFail {
+			return failErr
+		}
+		return nil
+	}
+
+	var boundNet atomicbitops.Uint64
+	extV4 := makeSockaddrV4([4]byte{1, 1, 1, 1}, 443)
+
+	// Bind network 101.
+	binder.SetBinding(NetworkBinding{Pinned: true, Handle: 101})
+	if err := binder.BindOutbound(unix.AF_INET, 9, extV4, false, &boundNet); err != nil {
+		t.Fatalf("initial bind 101: %v", err)
+	}
+
+	// Failed hot switch to 202 must preserve cached boundNet (101).
+	shouldFail = true
+	binder.SetBinding(NetworkBinding{Pinned: true, Handle: 202})
+	if err := binder.BindOutbound(unix.AF_INET, 9, extV4, false, &boundNet); !errors.Is(err, failErr) {
+		t.Fatalf("hot switch failure = %v, want %v", err, failErr)
+	}
+	if got := boundNet.Load(); got != 101 {
+		t.Fatalf("boundNet after failed switch = %d, want 101", got)
+	}
+
+	// Switching to unpinned must attempt unbind(0); on failure, boundNet remains 101.
+	binder.SetBinding(NetworkBinding{Pinned: false})
+	if err := binder.BindOutbound(unix.AF_INET, 9, extV4, false, &boundNet); !errors.Is(err, failErr) {
+		t.Fatalf("unbind failure = %v, want %v", err, failErr)
+	}
+	if got := boundNet.Load(); got != 101 {
+		t.Fatalf("boundNet after failed unbind = %d, want 101", got)
+	}
+
+	// Once fwmarkd recovers, unbind succeeds and clears boundNet.
+	shouldFail = false
+	if err := binder.BindOutbound(unix.AF_INET, 9, extV4, false, &boundNet); err != nil {
+		t.Fatalf("unbind retry: %v", err)
+	}
+	if got := boundNet.Load(); got != 0 {
+		t.Fatalf("boundNet after successful unbind = %d, want 0", got)
+	}
+	wantCalls := []uint64{101, 202, 0, 0}
+	if len(calls) != len(wantCalls) {
+		t.Fatalf("calls = %v, want %v", calls, wantCalls)
+	}
+	for i := range wantCalls {
+		if calls[i] != wantCalls[i] {
+			t.Fatalf("calls = %v, want %v", calls, wantCalls)
+		}
+	}
+}

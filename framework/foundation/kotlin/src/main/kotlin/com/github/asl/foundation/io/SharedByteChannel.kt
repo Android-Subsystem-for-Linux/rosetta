@@ -38,58 +38,54 @@ sealed class SharedByteChannel(
     private var closed = false
     private var stagingBuffer: ByteBuffer? = null
 
-    @Volatile
-    private var handoffClosing = false
-
     override fun describeContents(): Int = Parcelable.CONTENTS_FILE_DESCRIPTOR
 
     override fun writeToParcel(dest: Parcel, flags: Int) {
         val takeOwnership = (flags and Parcelable.PARCELABLE_WRITE_RETURN_VALUE) != 0
         var shouldCloseHandoff = false
-        synchronized(lifecycleLock) {
-            if (closed) throw IllegalStateException("Cannot parcel closed $channelLabel")
-            val handle = attachedHandle
-            if (handle == null) {
-                val mem = pendingMemory
-                    ?: throw IllegalStateException("Cannot parcel closed $channelLabel")
-                val ctrl = pendingControl
-                    ?: throw IllegalStateException("Cannot parcel closed $channelLabel")
-                writePendingStateLocked(dest)
-                mem.writeToParcel(dest, flags)
-                ctrl.writeToParcel(dest, flags)
-                if (takeOwnership) {
-                    pendingMemory = null
-                    pendingControl = null
-                    closed = true
-                    shouldCloseHandoff = true
+        try {
+            synchronized(lifecycleLock) {
+                if (closed) throw IllegalStateException("Cannot parcel closed $channelLabel")
+                val handle = attachedHandle
+                if (handle == null) {
+                    val mem = pendingMemory
+                        ?: throw IllegalStateException("Cannot parcel closed $channelLabel")
+                    val ctrl = pendingControl
+                        ?: throw IllegalStateException("Cannot parcel closed $channelLabel")
+                    writePendingStateLocked(dest)
+                    mem.writeToParcel(dest, flags)
+                    ctrl.writeToParcel(dest, flags)
+                    if (takeOwnership) {
+                        pendingMemory = null
+                        pendingControl = null
+                        closed = true
+                        shouldCloseHandoff = true
+                    } else {
+                        onHandedOffLocked()
+                    }
                 } else {
-                    onHandedOffLocked()
-                }
-            } else {
-                val exported = exportForParcelOrThrow(handle, takeOwnership)
-                writeAdoptedFds(dest, flags, takeOwnership, exported)
-                if (takeOwnership) {
-                    attachedHandle = null
-                    closed = true
-                    handle.close()
-                    shouldCloseHandoff = true
-                } else {
-                    onHandedOffLocked()
+                    val exported = exportForParcelOrThrow(handle, takeOwnership)
+                    try {
+                        writeAdoptedFds(dest, flags, takeOwnership, exported)
+                        if (!takeOwnership) onHandedOffLocked()
+                    } finally {
+                        if (takeOwnership) {
+                            attachedHandle = null
+                            closed = true
+                            shouldCloseHandoff = true
+                            handle.close()
+                        }
+                    }
                 }
             }
-        }
-        if (shouldCloseHandoff) {
-            handoffClosing = true
-            try {
+        } finally {
+            if (shouldCloseHandoff) {
                 close()
-            } finally {
-                handoffClosing = false
             }
         }
     }
 
     override fun implCloseChannel() {
-        if (handoffClosing) return
         var mem: ParcelFileDescriptor? = null
         var ctrl: ParcelFileDescriptor? = null
         var handle: AutoCloseable? = null
@@ -166,6 +162,14 @@ sealed class SharedByteChannel(
         } catch (e: StreamException) {
             closed = true
             throw SharedByteChannels.toIoException(e)
+        } catch (t: Throwable) {
+            closed = true
+            if (t is LinkageError) {
+                // Rust entry was never reached, so detached FDs remain unowned.
+                runQuietly { ParcelFileDescriptor.adoptFd(memFd).close() }
+                runQuietly { ParcelFileDescriptor.adoptFd(ctrlFd).close() }
+            }
+            throw t
         }
         attachedHandle = native
         onActiveIoLocked()

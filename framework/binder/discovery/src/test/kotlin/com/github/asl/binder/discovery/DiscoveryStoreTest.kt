@@ -207,4 +207,31 @@ class DiscoveryStoreTest {
         store.onRemotePublished(reusedPid, 1L, "display", "com.example.Display", freshBinder)
         assertSame(freshBinder, store.latestAlive("display"))
     }
+
+    @Test
+    fun prunesPeerStatesOnUnpublishEvictAndEndQuery() {
+        val store = DiscoveryStore(selfPid = 100, selfEpoch = 1L)
+        val peerA = DiscoveryStore.PeerId(pid = 201, epoch = 11L)
+        val peerB = DiscoveryStore.PeerId(pid = 202, epoch = 12L)
+        val peerC = DiscoveryStore.PeerId(pid = 203, epoch = 13L)
+        val binderA = FakeBinder("com.example.Display")
+        val binderB = FakeBinder("com.example.Display")
+        val binderC = FakeBinder("com.example.Display")
+
+        store.onRemotePublished(peerA, 1L, "display", "com.example.Display", binderA)
+        store.onRemoteUnpublished(peerA, unpublishSeq = 2L, instanceSeq = 1L, name = "display")
+        assertEquals(0, store.trackedPeerStateCount())
+
+        store.onRemotePublished(peerB, 1L, "display", "com.example.Display", binderB)
+        assertTrue(store.evictRemote("display", binderB))
+        assertEquals(0, store.trackedPeerStateCount())
+
+        val queryId = store.beginQuery()
+        store.onRemotePublished(peerC, 1L, "display", "com.example.Display", binderC)
+        store.onRemoteUnpublished(peerC, unpublishSeq = 2L, instanceSeq = 1L, name = "display")
+        // Retained during active query to protect against stale snapshot resurrection.
+        assertEquals(1, store.trackedPeerStateCount())
+        store.endQuery(queryId)
+        assertEquals(0, store.trackedPeerStateCount())
+    }
 }

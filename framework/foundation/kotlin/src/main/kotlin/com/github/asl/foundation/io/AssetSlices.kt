@@ -34,7 +34,6 @@ import java.util.concurrent.atomic.AtomicReference
 object AssetSlices {
     private const val TAG = "AssetSlices"
     private const val DEFAULT_CACHE_SUBDIR = "asset-fd"
-    private const val LEGACY_ENTRY_CACHE_SUBDIR = "erofs-entry-fd"
     private const val FINGERPRINT_HEX_LEN = 32
 
     private val MMAP_FALLBACK_ERRNOS: Set<Int> = setOf(
@@ -352,9 +351,7 @@ object AssetSlices {
                         return resolveNativeLibFile(
                             soFile = soFile,
                             imageName = imageName,
-                            cacheDir = cacheDir,
                             cacheSubdir = cacheSubdir,
-                            cacheScope = cacheScope,
                             cacheRoot = cacheRoot,
                             pageSize = pageSize,
                             requireSharedMapping = requireSharedMapping,
@@ -369,9 +366,7 @@ object AssetSlices {
                             apkFile = File(apkPath),
                             imageName = imageName,
                             entryName = entryName,
-                            cacheDir = cacheDir,
                             cacheSubdir = cacheSubdir,
-                            cacheScope = cacheScope,
                             cacheRoot = cacheRoot,
                             pageSize = pageSize,
                             requireSharedMapping = requireSharedMapping,
@@ -439,9 +434,7 @@ object AssetSlices {
         private fun resolveNativeLibFile(
             soFile: File,
             imageName: String,
-            cacheDir: File,
             cacheSubdir: String,
-            cacheScope: String,
             cacheRoot: File,
             pageSize: Long,
             requireSharedMapping: Boolean,
@@ -450,47 +443,50 @@ object AssetSlices {
             val pfd = openPfd(soFile)
             var handedOff = false
             try {
-                val payload = FileChannel.open(soFile.toPath(), StandardOpenOption.READ).use { ch ->
-                    ApkErofsLocator.parseErofsElfNote(ch, 0L, ch.size())
-                }
-                if (payload.offset % pageSize == 0L) {
-                    val mmapError =
-                        tryMmapProbe(
-                            pfd.fileDescriptor,
-                            payload.offset,
-                            pageSize,
-                            requireSharedMapping,
-                        )
-                    if (mmapError == null) {
-                        reclaimAllStaging(cacheDir, cacheSubdir, cacheScope)
-                        val location = AssetSliceLocation(soFile.path, payload.offset, payload.size)
-                        if (keepDescriptor) {
-                            handedOff = true
-                            return ResolvedSlice(
-                                AssetSlice(pfd, payload.offset, payload.size),
-                                location,
+                FileChannel.open(soFile.toPath(), StandardOpenOption.READ).use { ch ->
+                    val payload = ApkErofsLocator.parseErofsElfNote(ch, 0L, ch.size())
+                    if (payload.offset % pageSize == 0L) {
+                        val mmapError =
+                            tryMmapProbe(
+                                pfd.fileDescriptor,
+                                payload.offset,
+                                pageSize,
+                                requireSharedMapping,
                             )
+                        if (mmapError == null) {
+                            reclaimStaging(cacheRoot)
+                            val location =
+                                AssetSliceLocation(soFile.path, payload.offset, payload.size)
+                            if (keepDescriptor) {
+                                handedOff = true
+                                return ResolvedSlice(
+                                    AssetSlice(pfd, payload.offset, payload.size),
+                                    location,
+                                )
+                            }
+                            return ResolvedSlice(null, location)
                         }
-                        return ResolvedSlice(null, location)
+                        logFallback(
+                            cacheSubdir,
+                            imageName,
+                            "nativeLibraryDir mmap errno=${mmapError.errno}",
+                        )
+                    } else {
+                        logFallback(
+                            cacheSubdir,
+                            imageName,
+                            "nativeLibraryDir offset=${payload.offset} not aligned to $pageSize",
+                        )
                     }
-                    logFallback(
-                        cacheSubdir,
-                        imageName,
-                        "nativeLibraryDir mmap errno=${mmapError.errno}",
-                    )
-                } else {
-                    logFallback(
-                        cacheSubdir,
-                        imageName,
-                        "nativeLibraryDir offset=${payload.offset} not aligned to $pageSize",
-                    )
+                    val fileFp = statFingerprintProvider(soFile, pfd.fileDescriptor)
+                    val fingerprint =
+                        sha256Hex("$fileFp:0:${soFile.length()}:${soFile.length()}:0")
+                    val target =
+                        stageFile(cacheRoot, fingerprint, imageName, payload.size) { temp ->
+                            ApkErofsLocator.extractFilePayload(ch, payload, temp)
+                        }
+                    return openStagedSlice(target, payload.size, keepDescriptor)
                 }
-                val fileFp = statFingerprintProvider(soFile, pfd.fileDescriptor)
-                val fingerprint = sha256Hex("$fileFp:0:${soFile.length()}:${soFile.length()}:0")
-                val target = stageFile(cacheRoot, fingerprint, imageName, payload.size) { temp ->
-                    ApkErofsLocator.extractFilePayload(soFile, payload, temp)
-                }
-                return openStagedSlice(target, payload.size, keepDescriptor)
             } finally {
                 if (!handedOff) runQuietly { pfd.close() }
             }
@@ -500,76 +496,77 @@ object AssetSlices {
             apkFile: File,
             imageName: String,
             entryName: String,
-            cacheDir: File,
             cacheSubdir: String,
-            cacheScope: String,
             cacheRoot: File,
             pageSize: Long,
             requireSharedMapping: Boolean,
             keepDescriptor: Boolean,
         ): ResolvedSlice {
-            val entry = FileChannel.open(apkFile.toPath(), StandardOpenOption.READ).use { channel ->
-                ApkErofsLocator.findZipEntry(channel, channel.size(), entryName)
+            FileChannel.open(apkFile.toPath(), StandardOpenOption.READ).use { channel ->
+                val entry = ApkErofsLocator.findZipEntry(channel, channel.size(), entryName)
                     ?: throw FileNotFoundException("Entry $entryName missing from ${apkFile.path}")
-            }
-            val pfd = openPfd(apkFile)
-            var handedOff = false
-            try {
-                val payload: ApkErofsLocator.ErofsPayloadRange
-                val fallbackReason: String
-                if (entry.method == ApkErofsLocator.ZIP_STORED) {
-                    payload =
-                        FileChannel.open(apkFile.toPath(), StandardOpenOption.READ).use { ch ->
-                            ApkErofsLocator.parseErofsElfNote(
-                                ch,
-                                entry.dataOffset,
-                                entry.uncompSize,
-                            )
-                        }
-                    val sliceOffset = entry.dataOffset + payload.offset
-                    if (sliceOffset % pageSize == 0L) {
-                        val mmapError = tryMmapProbe(
-                            pfd.fileDescriptor,
-                            sliceOffset,
-                            pageSize,
-                            requireSharedMapping,
+                val pfd = openPfd(apkFile)
+                var handedOff = false
+                try {
+                    val payload: ApkErofsLocator.ErofsPayloadRange
+                    val fallbackReason: String
+                    if (entry.method == ApkErofsLocator.ZIP_STORED) {
+                        payload = ApkErofsLocator.parseErofsElfNote(
+                            channel,
+                            entry.dataOffset,
+                            entry.uncompSize,
                         )
-                        if (mmapError == null) {
-                            reclaimAllStaging(cacheDir, cacheSubdir, cacheScope)
-                            val location =
-                                AssetSliceLocation(apkFile.path, sliceOffset, payload.size)
-                            if (keepDescriptor) {
-                                handedOff = true
-                                return ResolvedSlice(
-                                    AssetSlice(pfd, sliceOffset, payload.size),
-                                    location,
+                        val sliceOffset = entry.dataOffset + payload.offset
+                        if (sliceOffset % pageSize == 0L) {
+                            val mmapError = tryMmapProbe(
+                                pfd.fileDescriptor,
+                                sliceOffset,
+                                pageSize,
+                                requireSharedMapping,
+                            )
+                            if (mmapError == null) {
+                                reclaimStaging(cacheRoot)
+                                val location =
+                                    AssetSliceLocation(apkFile.path, sliceOffset, payload.size)
+                                if (keepDescriptor) {
+                                    handedOff = true
+                                    return ResolvedSlice(
+                                        AssetSlice(pfd, sliceOffset, payload.size),
+                                        location,
+                                    )
+                                }
+                                return ResolvedSlice(null, location)
+                            }
+                            fallbackReason = "mmap errno=${mmapError.errno}"
+                        } else {
+                            fallbackReason = "offset=$sliceOffset not aligned to $pageSize"
+                        }
+                    } else {
+                        payload = ApkErofsLocator.readDeflatedErofsHeader(apkFile, entryName)
+                        fallbackReason = "zip method=${entry.method}"
+                    }
+                    val fileFp = statFingerprintProvider(apkFile, pfd.fileDescriptor)
+                    val fingerprint = sha256Hex(
+                        "$fileFp:${entry.lfhOffset}:${entry.compSize}:${entry.uncompSize}:${entry.crc32}",
+                    )
+                    val target =
+                        stageFile(cacheRoot, fingerprint, imageName, payload.size) { temp ->
+                            if (entry.method == ApkErofsLocator.ZIP_STORED) {
+                                ApkErofsLocator.extractStoredPayload(channel, entry, payload, temp)
+                            } else {
+                                ApkErofsLocator.extractDeflatedPayload(
+                                    apkFile,
+                                    entryName,
+                                    payload,
+                                    temp,
                                 )
                             }
-                            return ResolvedSlice(null, location)
                         }
-                        fallbackReason = "mmap errno=${mmapError.errno}"
-                    } else {
-                        fallbackReason = "offset=$sliceOffset not aligned to $pageSize"
-                    }
-                } else {
-                    payload = ApkErofsLocator.readDeflatedErofsHeader(apkFile, entryName)
-                    fallbackReason = "zip method=${entry.method}"
+                    logFallback(cacheSubdir, imageName, fallbackReason)
+                    return openStagedSlice(target, payload.size, keepDescriptor)
+                } finally {
+                    if (!handedOff) runQuietly { pfd.close() }
                 }
-                val fileFp = statFingerprintProvider(apkFile, pfd.fileDescriptor)
-                val fingerprint = sha256Hex(
-                    "$fileFp:${entry.lfhOffset}:${entry.compSize}:${entry.uncompSize}:${entry.crc32}",
-                )
-                val target = stageFile(cacheRoot, fingerprint, imageName, payload.size) { temp ->
-                    if (entry.method == ApkErofsLocator.ZIP_STORED) {
-                        ApkErofsLocator.extractStoredPayload(apkFile, entry, payload, temp)
-                    } else {
-                        ApkErofsLocator.extractDeflatedPayload(apkFile, entryName, payload, temp)
-                    }
-                }
-                logFallback(cacheSubdir, imageName, fallbackReason)
-                return openStagedSlice(target, payload.size, keepDescriptor)
-            } finally {
-                if (!handedOff) runQuietly { pfd.close() }
             }
         }
 
@@ -593,11 +590,6 @@ object AssetSlices {
             null
         } catch (error: ErrnoException) {
             if (error.errno in MMAP_FALLBACK_ERRNOS) error else throw error
-        }
-
-        private fun reclaimAllStaging(cacheDir: File, cacheSubdir: String, cacheScope: String) {
-            reclaimStaging(File(File(cacheDir, cacheSubdir), cacheScope))
-            reclaimStaging(File(cacheDir, LEGACY_ENTRY_CACHE_SUBDIR))
         }
 
         private fun logFallback(cacheSubdir: String, imageName: String, reason: String) {

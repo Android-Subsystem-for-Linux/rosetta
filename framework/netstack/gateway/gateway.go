@@ -38,18 +38,23 @@ type family struct {
 }
 
 var (
+	// DNSv4 is the gateway's virtual IPv4 DNS endpoint (slirp4netns convention).
+	DNSv4 = netip.AddrFrom4([4]byte{10, 0, 2, 3})
+	// DNSv6 is the gateway's virtual IPv6 DNS endpoint (slirp4netns convention).
+	DNSv6 = netip.MustParseAddr("fd00::3")
+
 	ipv4Family = family{
 		protocol: ipv4.ProtocolNumber,
 		guest:    netip.MustParsePrefix("10.0.2.100/24"),
 		router:   netip.AddrFrom4([4]byte{10, 0, 2, 2}),
-		dns:      netip.AddrFrom4([4]byte{10, 0, 2, 3}),
+		dns:      DNSv4,
 		anywhere: header.IPv4EmptySubnet,
 	}
 	ipv6Family = family{
 		protocol: ipv6.ProtocolNumber,
 		guest:    netip.MustParsePrefix("fd00::100/64"),
 		router:   netip.MustParseAddr("fd00::2"),
-		dns:      netip.MustParseAddr("fd00::3"),
+		dns:      DNSv6,
 		anywhere: header.IPv6EmptySubnet,
 	}
 	families = [...]*family{&ipv4Family, &ipv6Family}

@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rustix::io::fcntl_dupfd_cloexec;
+use rustix::net::sockopt::Timeout;
 
 use crate::seqpacket::{recv_seqpacket_with_fds, send_seqpacket_timeout};
 use crate::sync_fence::merge_fences_or_wait;
@@ -460,7 +461,7 @@ fn send_lease_cmd<T: AhbTransport>(
             format: desc.format,
             usage: desc.usage,
         };
-        set_socket_timeout(side_fd.as_raw_fd(), libc::SO_SNDTIMEO, shared.side_timeout)?;
+        set_socket_timeout(side_fd, Timeout::Send, Some(shared.side_timeout))?;
         write_all_timeout(side_fd, &hdr.encode(), shared.side_timeout)?;
         shared
             .transport

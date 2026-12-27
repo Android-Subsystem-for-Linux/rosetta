@@ -308,4 +308,27 @@ class StartupTaskProcessorTest {
         assertTrue(result.messages.contains("non-blank 'name'"))
         assertTrue(result.messages.contains("invalid timeoutMs=-5"))
     }
+
+    @Test
+    fun rejectsBlankProcessPatternAndOverloadedDuplicateTaskNames() {
+        val source = SourceFile.kotlin(
+            "BadProcessAndOverload.kt",
+            """
+            package com.example.demo
+            import com.github.asl.startup.Task
+            import com.github.asl.startup.Trigger
+            @Task("blank_proc")
+            @Trigger("boot", processes = ["   "])
+            fun blankProc() {}
+            @Task("overload_a")
+            fun overloaded(x: Int) {}
+            @Task("overload_a")
+            fun overloaded(x: String) {}
+            """.trimIndent(),
+        )
+        val (result, _) = compile(source)
+        assertEquals(KotlinCompilation.ExitCode.COMPILATION_ERROR, result.exitCode)
+        assertTrue(result.messages.contains("non-blank process patterns"))
+        assertTrue(result.messages.contains("Duplicate @Task name 'overload_a'"))
+    }
 }

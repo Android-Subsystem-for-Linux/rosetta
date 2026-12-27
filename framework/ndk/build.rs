@@ -158,18 +158,14 @@ fn generate_ahb_ext() {
 }
 
 fn generate_system_properties() {
-    // 7. NDK API 29 Bionic <sys/system_properties.h> and <android/api-level.h> bindings.
+    // 7. NDK API 29 Bionic <sys/system_properties.h> bindings.
     let sys_builder = rust_build_support::android_ndk_bindgen("NDK_COMPAT_ANDROID_API")
-        .header_contents(
-            "system_wrapper.h",
-            "#include <android/api-level.h>\n\
-             #include <sys/system_properties.h>\n",
-        )
-        .allowlist_function("__system_property_(find|read_callback)|android_get_device_api_level")
+        .header_contents("system_wrapper.h", "#include <sys/system_properties.h>\n")
+        .allowlist_function("__system_property_(find|read_callback)")
         .allowlist_type("prop_info");
     rust_build_support::write_bindings(
         sys_builder,
         "system_sys.rs",
-        "Android Bionic system properties and API level",
+        "Android Bionic system properties",
     );
 }

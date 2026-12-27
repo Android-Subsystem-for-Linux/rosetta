@@ -111,7 +111,7 @@ func (g *Gateway) handleDNSUDP(nic tcpip.NICID, id stack.TransportEndpointID, pk
 	data := pkt.Data()
 	payload, ok := data.PullUp(data.Size())
 	if !ok {
-		return
+		payload = data.AsRange().ToSlice()
 	}
 	select {
 	case g.dnsSlots <- struct{}{}:

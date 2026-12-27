@@ -1,8 +1,6 @@
 //! Native Linux/Android `AF_UNIX` stream socket and listener backing `UnixSocket` and
 //! `UnixServerSocket`.
 
-#![allow(unsafe_code)]
-
 mod listener;
 mod socket;
 
@@ -16,7 +14,7 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use asl_foundation::sync::read_unpoison;
+use asl_foundation::sync::{read_unpoison, try_write_unpoison};
 use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with, sockopt};
@@ -94,10 +92,6 @@ impl FdSlot {
         self.closed.load(Ordering::Acquire)
     }
 
-    pub(crate) fn notify(&self) {
-        self.wake.notify();
-    }
-
     pub(crate) fn close(&self) -> bool {
         if self.closed.swap(true, Ordering::AcqRel) {
             return false;
@@ -136,6 +130,19 @@ impl FdSlot {
             .map_err(|e| UnixSocketError::from_errno(op, e))
     }
 
+    pub(crate) fn wait_read(
+        &self,
+        fd: BorrowedFd<'_>,
+        flags: PollFlags,
+        deadline: Option<Instant>,
+        read_wake: &WakeEvent,
+        op: &str,
+    ) -> Result<WaitOutcome, UnixSocketError> {
+        self.wake
+            .wait_fd_with_extra(fd, flags, deadline, &self.closed, Some(read_wake))
+            .map_err(|e| UnixSocketError::from_errno(op, e))
+    }
+
     pub(crate) fn dup_fd(&self) -> Result<i32, UnixSocketError> {
         self.with_fd(|fd| {
             let dup = rustix::io::fcntl_dupfd_cloexec(fd, 0)
@@ -169,7 +176,7 @@ impl FdSlot {
 
     fn reap_if_closed(&self) {
         if self.is_closed()
-            && let Ok(mut guard) = self.fd.try_write()
+            && let Some(mut guard) = try_write_unpoison(&self.fd)
         {
             guard.take();
         }
@@ -249,6 +256,10 @@ pub(crate) fn deadline_from_ms(timeout_ms: u32) -> Option<Instant> {
     (timeout_ms != 0).then(|| Instant::now() + Duration::from_millis(u64::from(timeout_ms)))
 }
 
+#[allow(
+    unsafe_code,
+    reason = "Invoke read-only integer ioctl (FIONREAD/TIOCOUTQ) on a verified open socket fd"
+)]
 pub(crate) fn ioctl_int_query(
     fd: BorrowedFd<'_>,
     request: libc::c_ulong,
@@ -269,6 +280,10 @@ pub(crate) fn ioctl_int_query(
     Ok(value.max(0) as u32)
 }
 
+#[allow(
+    unsafe_code,
+    reason = "Borrow raw integer FD across UniFFI boundary solely for immediate fcntl_dupfd_cloexec"
+)]
 pub(crate) fn dup_raw_fd_cloexec(raw_fd: i32) -> Result<OwnedFd, UnixSocketError> {
     if raw_fd < 0 {
         return Err(UnixSocketError::InvalidArgument {
@@ -283,6 +298,10 @@ pub(crate) fn dup_raw_fd_cloexec(raw_fd: i32) -> Result<OwnedFd, UnixSocketError
 }
 
 #[cfg(test)]
+#[allow(
+    unsafe_code,
+    reason = "Re-wrap OwnedFd::into_raw_fd returned by UniFFI methods in unit tests"
+)]
 pub(crate) fn adopt_test_fd(raw_fd: i32) -> OwnedFd {
     // SAFETY: Used in unit tests to wrap freshly returned `OwnedFd::into_raw_fd` values.
     unsafe { OwnedFd::from_raw_fd(raw_fd) }

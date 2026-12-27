@@ -123,24 +123,32 @@ class BinderDiscovery internal constructor(
         require(callTimeout > Duration.ZERO) { "端点调用超时必须大于 0: $callTimeout" }
         var client = await(service, name, waitTimeout)
             ?: error("进程端点 $name 未注册（宿主进程未就绪或页面未打开）")
+        val callStarted = TimeSource.Monotonic.markNow()
         repeat(MAX_CALL_ATTEMPTS) { attempt ->
+            val remainingCall = callTimeout - callStarted.elapsedNow()
+            if (remainingCall <= Duration.ZERO) {
+                error("进程端点 $name 调用超时（$callTimeout）")
+            }
             try {
-                return withTimeout(callTimeout) { block(client) }
+                return withTimeout(remainingCall) { block(client) }
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 error("进程端点 $name 调用超时（$callTimeout）")
             } catch (error: DeadObjectException) {
                 if (attempt + 1 < MAX_CALL_ATTEMPTS) {
                     store.evictRemote(name, BinderRpc.binderOf(client))
-                    val replacement = awaitClient(
-                        service = service,
-                        name = name,
-                        timeout = Duration.ZERO,
-                        forceRefresh = true,
-                    )
-                    if (replacement != null) {
-                        client = replacement
-                        return@repeat
+                    val remainingRetry = callTimeout - callStarted.elapsedNow()
+                    if (remainingRetry > Duration.ZERO) {
+                        val replacement = awaitClient(
+                            service = service,
+                            name = name,
+                            timeout = remainingRetry,
+                            forceRefresh = true,
+                        )
+                        if (replacement != null) {
+                            client = replacement
+                            return@repeat
+                        }
                     }
                 }
                 throw IllegalStateException("进程端点 $name 所在进程已退出", error)
@@ -153,6 +161,7 @@ class BinderDiscovery internal constructor(
         name: String,
         timeout: Duration = Duration.ZERO,
         forceRefresh: Boolean = false,
+        waitForBarrier: Boolean = timeout == Duration.ZERO,
     ): IBinder? {
         require(name.isNotBlank()) { "端点名称不能为空" }
         require(!timeout.isNegative()) { "端点等待超时不能为负数: $timeout" }
@@ -162,6 +171,9 @@ class BinderDiscovery internal constructor(
         ensureSubscriberRegistered()
         if (!forceRefresh) {
             store.latestAlive(name)?.let { return it }
+        }
+        if (timeout == Duration.ZERO && !waitForBarrier) {
+            return store.latestAlive(name)
         }
         val barrier = triggerQuery(forceNew = forceRefresh)
         if (timeout == Duration.ZERO) {
@@ -173,7 +185,9 @@ class BinderDiscovery internal constructor(
     }
 
     internal fun close() {
-        closed = true
+        synchronized(publishLock) {
+            closed = true
+        }
         val publisher: AutoCloseable?
         val subscriber: AutoCloseable?
         synchronized(registrationLock) {
@@ -201,10 +215,13 @@ class BinderDiscovery internal constructor(
     ): T? {
         require(name.isNotBlank()) { "端点名称不能为空" }
         require(!timeout.isNegative()) { "端点等待超时不能为负数: $timeout" }
-        val started = TimeSource.Monotonic.markNow()
+        val hasDeadline = timeout > Duration.ZERO
+        val started = if (hasDeadline) TimeSource.Monotonic.markNow() else null
         repeat(MAX_CALL_ATTEMPTS) { attempt ->
-            val remaining = if (timeout > Duration.ZERO) {
-                (timeout - started.elapsedNow()).coerceAtLeast(Duration.ZERO)
+            val remaining = if (started != null) {
+                val left = timeout - started.elapsedNow()
+                if (left <= Duration.ZERO) return null
+                left
             } else {
                 Duration.ZERO
             }
@@ -212,6 +229,7 @@ class BinderDiscovery internal constructor(
                 name = name,
                 timeout = remaining,
                 forceRefresh = forceRefresh || attempt > 0,
+                waitForBarrier = !hasDeadline,
             ) ?: return null
             val descriptor = try {
                 binder.interfaceDescriptor

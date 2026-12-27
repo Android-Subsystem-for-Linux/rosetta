@@ -232,10 +232,7 @@ class EmployeeTree(
         reserveWithPressure { employees.reserve(launch, parent, request.name) }
         var spawned: SpawnedEmployee? = null
         try {
-            val connection = employees.connect(launch)
-            employees.callEmployee(launch.id) { employee ->
-                employee.attachHost(hostEndpoint(launch.id))
-            }
+            val connection = employees.connect(launch, initialHost = hostEndpoint(launch.id))
             employees.ready(launch.id)
             spawned = SpawnedEmployee(employees.reference(launch.id), connection.endpoint)
             return spawned

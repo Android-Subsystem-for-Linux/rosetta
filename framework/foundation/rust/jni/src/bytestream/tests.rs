@@ -222,6 +222,10 @@ fn shutdown_and_send_finished_do_not_deadlock_when_reader_stalls() {
     use std::os::fd::BorrowedFd;
     use std::sync::mpsc;
 
+    #[allow(
+        unsafe_code,
+        reason = "Borrow live test socket FD to saturate SEQPACKET send buffer"
+    )]
     fn fill_seqpacket_send_buffer(raw_fd: i32) {
         // SAFETY: `raw_fd` is a live socket owned by the active pair during this test.
         let fd = unsafe { BorrowedFd::borrow_raw(raw_fd) };
@@ -282,4 +286,33 @@ fn shutdown_and_send_finished_do_not_deadlock_when_reader_stalls() {
     assert!(matches!(res, Err(StreamError::Io { .. })));
     handle2.join().expect("join send_finished");
     drop(wctrl2);
+}
+
+#[test]
+fn shutdown_reaps_active_stream_after_mutex_poison() {
+    let (reader, writer) = open_pair(4096, 1024);
+    let core_bg = Arc::clone(&writer);
+    let _ = thread::spawn(move || {
+        let _guard = core_bg.core.inner.lock().unwrap();
+        panic!("intentional poison");
+    })
+    .join();
+    assert!(writer.core.inner.is_poisoned());
+    writer.shutdown(true);
+    assert!(
+        writer
+            .core
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    );
+    let mut buf = [0u8; 16];
+    assert_eq!(
+        reader
+            .read_into(&mut buf)
+            .expect("eof after poison shutdown"),
+        -1
+    );
+    reader.shutdown();
 }

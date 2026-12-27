@@ -2,19 +2,16 @@ package com.github.asl.binder
 
 import android.os.IBinder
 import android.os.RemoteException
+import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Thread-safe registry of remote `@BinderService` callbacks keyed by their underlying [IBinder].
- * Automatically removes dead callbacks via [IBinder.linkToDeath].
+ * Automatically removes dead callbacks via [DeathHandle].
  */
 class BinderCallbackRegistry<T : Any> {
-    private class Entry<T : Any>(
-        val binder: IBinder,
-        val callback: T,
-        onDied: (Entry<T>) -> Unit,
-    ) {
-        val death = IBinder.DeathRecipient { onDied(this) }
+    private class Entry<T : Any>(val binder: IBinder, val callback: T) {
+        lateinit var death: DeathHandle
     }
 
     private val entries = ConcurrentHashMap<IBinder, Entry<T>>()
@@ -23,13 +20,11 @@ class BinderCallbackRegistry<T : Any> {
         val binder = BinderRpc.binderOf(callback)
         var registered = false
         entries.compute(binder) { _, previous ->
-            if (previous != null) {
-                BinderDeathTracker.unlinkQuietly(binder, previous.death)
-            }
+            previous?.death?.close()
             val map = entries
-            val entry = Entry(binder, callback) { dead -> map.remove(dead.binder, dead) }
+            val entry = Entry(binder, callback)
             try {
-                binder.linkToDeath(entry.death, 0)
+                entry.death = binder.linkDeathHandle { map.remove(entry.binder, entry) }
                 registered = true
                 entry
             } catch (_: RemoteException) {
@@ -43,7 +38,7 @@ class BinderCallbackRegistry<T : Any> {
         val binder = BinderRpc.binderOrNull(callback) ?: return false
         var removed = false
         entries.computeIfPresent(binder) { _, entry ->
-            BinderDeathTracker.unlinkQuietly(binder, entry.death)
+            entry.death.close()
             removed = true
             null
         }
@@ -58,7 +53,7 @@ class BinderCallbackRegistry<T : Any> {
                 if (!entry.binder.isBinderAlive) {
                     entries.computeIfPresent(entry.binder) { _, current ->
                         if (current === entry) {
-                            BinderDeathTracker.unlinkQuietly(entry.binder, entry.death)
+                            entry.death.close()
                             null
                         } else {
                             current
@@ -72,7 +67,7 @@ class BinderCallbackRegistry<T : Any> {
     fun clear() {
         for (binder in entries.keys) {
             entries.computeIfPresent(binder) { _, entry ->
-                BinderDeathTracker.unlinkQuietly(binder, entry.death)
+                entry.death.close()
                 null
             }
         }

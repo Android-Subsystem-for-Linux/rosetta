@@ -197,6 +197,10 @@ func waitForHangup(socket HostConn) error {
 	err = raw.Read(func(fd uintptr) bool {
 		var n int
 		n, pollErr = unix.Poll([]unix.PollFd{{Fd: int32(fd)}}, 0)
+		if errors.Is(pollErr, unix.EINTR) {
+			pollErr = nil
+			return false
+		}
 		return n != 0 || pollErr != nil
 	})
 	return errors.Join(err, pollErr)

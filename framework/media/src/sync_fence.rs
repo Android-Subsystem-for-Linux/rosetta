@@ -3,7 +3,7 @@
 
 use std::ffi::c_int;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -128,6 +128,8 @@ pub fn sync_merge(name: &str, fd_a: BorrowedFd<'_>, fd_b: BorrowedFd<'_>) -> io:
     }
 }
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
 /// Polls `fd` for `events`, retrying across `EINTR`.
 ///
 /// When `deadline` is `Some`, waits up to `deadline`; when `None`, passes `no_deadline_timeout_ms`
@@ -139,39 +141,42 @@ pub(crate) fn poll_fd_revents(
     deadline: Option<Instant>,
     no_deadline_timeout_ms: c_int,
 ) -> io::Result<Option<libc::c_short>> {
-    let raw = fd.as_raw_fd();
+    let poll_flags = PollFlags::from_bits_retain(events as _);
     loop {
-        let wait_ms: c_int = match deadline {
+        let timeout: Option<Timespec> = match deadline {
             Some(dl) => match dl.checked_duration_since(Instant::now()) {
-                Some(rem) => rem.as_millis().clamp(1, i32::MAX as u128) as c_int,
+                Some(rem) => Some(Timespec {
+                    tv_sec: rem.as_secs().min(i64::MAX as u64) as i64,
+                    tv_nsec: rem.subsec_nanos() as i64,
+                }),
                 None => return Ok(None),
             },
-            None => no_deadline_timeout_ms,
-        };
-        let mut pfd = libc::pollfd {
-            fd: raw,
-            events,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is valid stack storage for 1 descriptor.
-        let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-        if rc == 0 {
-            if deadline.is_none() {
-                return Ok(None);
+            None if no_deadline_timeout_ms >= 0 => {
+                let d = Duration::from_millis(no_deadline_timeout_ms as u64);
+                Some(Timespec {
+                    tv_sec: d.as_secs().min(i64::MAX as u64) as i64,
+                    tv_nsec: d.subsec_nanos() as i64,
+                })
             }
-            continue;
-        }
-        if rc < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
+            None => None,
+        };
+        let mut pfds = [PollFd::new(&fd, poll_flags)];
+        match poll(&mut pfds, timeout.as_ref()) {
+            Ok(0) => {
+                if deadline.is_none() {
+                    return Ok(None);
+                }
             }
-            return Err(err);
+            Ok(_) => {
+                let revents = pfds[0].revents();
+                if revents.contains(PollFlags::NVAL) {
+                    return Err(io::Error::from_raw_os_error(libc::EBADF));
+                }
+                return Ok(Some(revents.bits() as libc::c_short));
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
         }
-        if (pfd.revents & libc::POLLNVAL) != 0 {
-            return Err(io::Error::from_raw_os_error(libc::EBADF));
-        }
-        return Ok(Some(pfd.revents));
     }
 }
 

@@ -41,8 +41,15 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
 
         val failurePolicyName = extractEnumEntryName(taskAnnotation.findArg("failurePolicy"))
             ?: FailurePolicy.FAIL_FAST.name
-        val failurePolicy = runCatching { FailurePolicy.valueOf(failurePolicyName) }
-            .getOrDefault(FailurePolicy.FAIL_FAST)
+        val failurePolicy = try {
+            FailurePolicy.valueOf(failurePolicyName)
+        } catch (_: IllegalArgumentException) {
+            logger.error(
+                "@Task '$taskName' has invalid failurePolicy='$failurePolicyName'",
+                symbol = function,
+            )
+            return null
+        }
 
         val timeoutMs = (taskAnnotation.findArg("timeoutMs") as? Number)?.toLong() ?: 0L
         if (timeoutMs < 0L) {
@@ -68,9 +75,9 @@ internal class TaskModelExtractor(private val logger: KSPLogger) {
             listOf(Processes.MAIN)
         } else {
             val raw = extractStringList(triggerAnnotation.findArg("processes")).distinct()
-            if (raw.isEmpty()) {
+            if (raw.isEmpty() || raw.any { it.isNotEmpty() && it.isBlank() }) {
                 logger.error(
-                    "@Trigger on task '$taskName' must specify at least one process pattern",
+                    "@Trigger on task '$taskName' must specify non-blank process patterns",
                     symbol = function,
                 )
                 return null

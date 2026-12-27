@@ -529,7 +529,7 @@ func (g *Gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffe
 	data := pkt.Data()
 	payload, ok := data.PullUp(data.Size())
 	if !ok {
-		return true
+		payload = data.AsRange().ToSlice()
 	}
 	g.udp.send(flowKey{nic: pkt.NICID, guest: id.Remote.Addr(), id: id.Remote.Port()}, id.Local, payload, pkt)
 	return true

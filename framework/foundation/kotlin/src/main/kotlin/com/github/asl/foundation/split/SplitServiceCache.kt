@@ -33,11 +33,13 @@ class SplitServiceCache<T : Any> private constructor(
         val liveFp = liveProvider()
         if (current.inMemory == memFp && current.live == liveFp) return current.value
         return synchronized(lock) {
+            val curMem = memProvider()
+            val curLive = liveProvider()
             val latest = snapshot
-            if (latest.inMemory == memFp && latest.live == liveFp) {
+            if (latest.inMemory == curMem && latest.live == curLive) {
                 latest.value
             } else {
-                Snapshot(memFp, liveFp, reload()).also { snapshot = it }.value
+                Snapshot(curMem, curLive, reload()).also { snapshot = it }.value
             }
         }
     }
