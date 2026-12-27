@@ -70,8 +70,7 @@ impl KmsDisplayConfig {
     }
 
     pub(super) fn frame_period(&self) -> Duration {
-        let hz = (self.refresh_mhz.max(1_000) as u64) / 1_000;
-        Duration::from_micros(1_000_000 / hz.max(1))
+        Duration::from_nanos(1_000_000_000_000u64 / u64::from(self.refresh_mhz.max(1_000)))
     }
 }
 
@@ -90,7 +89,6 @@ pub trait KmsEvents: Send + Sync + 'static {
         width: f32,
         height: f32,
         content_purpose: i32,
-        content_hint: i32,
     );
     fn on_idle_inhibit(&self, inhibited: bool);
     fn on_manual_ime_toggle(&self, show: bool);

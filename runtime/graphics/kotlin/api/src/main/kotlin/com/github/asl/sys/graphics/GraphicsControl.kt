@@ -33,7 +33,7 @@ interface GraphicsControl {
     @Oneway
     fun updateDisplayMetrics(refreshMhz: Int, physWidthMm: Int, physHeightMm: Int)
 
-    /** Surface-pixel safe area (cutout plus mandatory gesture bands) forwarded to guest agents. */
+    /** Surface-pixel physical cutout safe area (zeroed in AVOID mode) forwarded to guest agents. */
     @Oneway
     fun updateSafeArea(topPx: Int, bottomPx: Int, leftPx: Int, rightPx: Int)
 

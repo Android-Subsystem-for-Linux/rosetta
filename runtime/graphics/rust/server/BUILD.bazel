@@ -161,9 +161,27 @@ cargo_build_script(
     ],
 )
 
+_LIB_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = [
+        "src/*_tests.rs",
+        "src/kms/*_tests.rs",
+        "src/kms/tests.rs",
+        "src/test_ahb_transport.rs",
+    ],
+)
+
+_TEST_SRCS = [
+    "src/kms/tests.rs",
+    "src/test_ahb_transport.rs",
+] + glob([
+    "src/*_tests.rs",
+    "src/kms/*_tests.rs",
+])
+
 rust_shared_library(
     name = "asl_graphics",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = _LIB_SRCS,
     compile_data = [
         "Cargo.toml",
     ],
@@ -210,7 +228,7 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_graphics_host",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = _LIB_SRCS + _TEST_SRCS,
     crate_name = "asl_graphics",
     edition = "2024",
     proc_macro_deps = _KMS_PROC_MACRO_DEPS,

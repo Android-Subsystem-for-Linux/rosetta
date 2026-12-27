@@ -14,6 +14,8 @@ use ndk::hardware_buffer_format::HardwareBufferFormat;
 use rustix::fs::{SeekFrom, seek};
 use rustix::io::fcntl_dupfd_cloexec;
 
+use crate::presenter::ahb_2d::HAL_PIXEL_FORMAT_BGRA_8888;
+
 #[allow(
     non_camel_case_types,
     non_snake_case,
@@ -59,10 +61,6 @@ const STREAM_HANDLE_TYPE_MEM_DMABUF: u32 = sys::STREAM_HANDLE_TYPE_MEM_DMABUF;
 const STREAM_HANDLE_TYPE_MEM_SHM: u32 = sys::STREAM_HANDLE_TYPE_MEM_SHM;
 pub const STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD: u32 = sys::STREAM_HANDLE_TYPE_SIGNAL_SYNC_FD;
 const STREAM_HANDLE_TYPE_PLATFORM_AHB: u32 = sys::STREAM_HANDLE_TYPE_PLATFORM_AHB;
-
-const HAL_PIXEL_FORMAT_BGRA_8888: i32 = 5;
-const HAL_PIXEL_FORMAT_YCBCR_420_888: i32 = 0x23;
-const HAL_PIXEL_FORMAT_YCBCR_P010: i32 = 0x36;
 
 pub type StreamBox = sys::stream_renderer_box;
 pub type ResourceCreateArgs = sys::stream_renderer_resource_create_args;
@@ -377,9 +375,9 @@ fn min_expected_ahb_bytes(desc: &HardwareBufferDesc, expected_size: u64) -> u64 
         .saturating_mul(layers);
     let ahb_min = if desc.format == HardwareBufferFormat::BLOB {
         u64::from(desc.width).saturating_mul(layers)
-    } else if desc.format == HardwareBufferFormat::from(HAL_PIXEL_FORMAT_YCBCR_420_888) {
+    } else if desc.format == HardwareBufferFormat::Y8Cb8Cr8_420 {
         pixels.saturating_mul(3) / 2
-    } else if desc.format == HardwareBufferFormat::from(HAL_PIXEL_FORMAT_YCBCR_P010) {
+    } else if desc.format == HardwareBufferFormat::YCbCr_P010 {
         pixels.saturating_mul(3)
     } else {
         let bpp: u64 = if desc.format == HardwareBufferFormat::from(HAL_PIXEL_FORMAT_BGRA_8888) {

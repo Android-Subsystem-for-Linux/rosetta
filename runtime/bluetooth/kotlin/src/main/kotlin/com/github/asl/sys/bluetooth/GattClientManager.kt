@@ -198,7 +198,6 @@ internal class GattClientManager(
         }
 
         fun closeQuietly() {
-            runCatching { disconnect().enqueue() }.onFailure {}
             runCatching { close() }.onFailure {}
         }
 

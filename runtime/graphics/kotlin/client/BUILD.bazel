@@ -31,7 +31,7 @@ kt_android_module(
         "//contracts/parcel/graphics",
         "//framework/binder/runtime",
         "//framework/process/api",
-        "//runtime/graphics/kotlin/server",
+        "//runtime/graphics/kotlin/api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_appcompat_appcompat",
         "@android_maven//:androidx_core_core",

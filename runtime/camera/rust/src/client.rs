@@ -144,7 +144,10 @@ impl<T: AhbTransport> ClientStream<T> {
             ..
         } = &mut *inner;
         let Some(mmap) = cpu_slots.get_mut(&slot_index) else {
-            ready_queue.push_front(slot_index);
+            warn!(
+                "camera {} dropping unregistered CPU slot {slot_index}",
+                meta.camera_index
+            );
             return;
         };
         let cfg = CameraConvertConfig {

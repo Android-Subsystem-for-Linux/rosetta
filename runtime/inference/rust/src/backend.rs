@@ -60,13 +60,6 @@ impl ExternalEpSpec {
     }
 }
 
-/// Summary of runtime capabilities reported via `NativeInferenceServer::capabilities()`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BackendCapabilities {
-    pub ort_library_path: String,
-    pub backends: Vec<String>,
-}
-
 /// Per-model backend selection parsed from `RepositoryModelLoadRequest.parameters`.
 #[derive(Clone, Debug, Default)]
 pub struct LoadOptions {
@@ -92,7 +85,6 @@ pub trait LoadedModel: Send + Sync + 'static {
 
 /// Backend engine factory creating executable [`LoadedModel`] instances from staged repo files.
 pub trait InferenceEngine: Send + Sync + 'static {
-    fn capabilities(&self) -> BackendCapabilities;
     fn load_model(
         &self,
         staged: StagedModel,
@@ -374,25 +366,6 @@ pub(crate) fn commit_payload(
 }
 
 impl InferenceEngine for OrtEngine {
-    fn capabilities(&self) -> BackendCapabilities {
-        let states = REGISTERED_EP_STATES.get_or_init(|| Mutex::new(HashMap::new()));
-        let guard = states.lock_unpoison();
-        let mut backends: Vec<String> = self
-            .external_eps
-            .iter()
-            .filter(|ep| guard.get(&ep.id).copied().unwrap_or(true))
-            .map(ExternalEpSpec::backend_label)
-            .collect();
-        drop(guard);
-        #[cfg(target_os = "android")]
-        backends.push("BACKEND_NNAPI".to_owned());
-        backends.push("BACKEND_CPU".to_owned());
-        BackendCapabilities {
-            ort_library_path: self.ort_library_path.to_string_lossy().into_owned(),
-            backends,
-        }
-    }
-
     fn load_model(
         &self,
         staged: StagedModel,

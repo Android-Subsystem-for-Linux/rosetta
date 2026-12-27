@@ -48,10 +48,7 @@ internal class DisplayEdgeTracker(
         val edges = inputs.edges ?: return
         val margins = activity.displaySurfaceMargins
         val surface = inputs.surface ?: return
-        val root = activity.displayRoot
-        if (surface.width + margins.left + margins.right != root.width ||
-            surface.height + margins.top + margins.bottom != root.height
-        ) {
+        if (!isSurfaceSizeSettled(surface, margins, activity.displayRoot)) {
             return
         }
         val density = activity.resources.displayMetrics.density
@@ -119,6 +116,15 @@ internal class DisplayEdgeTracker(
         // punch-hole (e.g. 127 px systemGestures vs 94 px cutout) still guards its remaining strip.
         const val MIN_GESTURE_GUARD_DP = 28f
         const val MAX_GESTURE_GUARD_DP = 32f
+
+        internal fun isSurfaceSizeSettled(
+            surface: DisplayActivity.DisplaySurface,
+            margins: Insets,
+            root: android.view.View,
+        ): Boolean = root.width > 0 && root.height > 0 && (
+            surface.width + margins.left + margins.right == root.width &&
+                surface.height + margins.top + margins.bottom == root.height
+            )
 
         fun guardBandPx(
             windowInsetPx: Int,

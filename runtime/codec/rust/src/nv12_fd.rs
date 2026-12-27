@@ -263,6 +263,7 @@ mod tests {
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
+            use std::sync::atomic::{AtomicU64, Ordering};
             static SEQ: AtomicU64 = AtomicU64::new(0);
             let id = SEQ.fetch_add(1, Ordering::Relaxed);
             let path =

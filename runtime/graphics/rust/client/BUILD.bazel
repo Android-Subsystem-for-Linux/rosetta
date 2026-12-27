@@ -19,9 +19,19 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
+_LIB_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = [
+        "src/tests.rs",
+        "src/tests/**",
+    ],
+)
+
+_TEST_SRCS = ["src/tests.rs"] + glob(["src/tests/**/*.rs"])
+
 rust_shared_library(
     name = "asl_graphics_client",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = _LIB_SRCS,
     compile_data = [
         "Cargo.toml",
         ":exports.map",
@@ -76,7 +86,7 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_graphics_client_host",
-    srcs = glob(["src/**/*.rs"]),
+    srcs = _LIB_SRCS + _TEST_SRCS,
     crate_name = "asl_graphics_client",
     edition = "2024",
     deps = [

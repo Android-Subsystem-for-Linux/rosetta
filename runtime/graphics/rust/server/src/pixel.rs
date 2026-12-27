@@ -137,7 +137,7 @@ pub struct VulkanZinkFeatures {
     pub scalar_block_layout: bool,
 }
 
-/// Validates whether a hardware Vulkan physical device meets Mesa 26.3 Zink's
+/// Validates whether a hardware Vulkan physical device meets Mesa 27.0 Zink's
 /// runtime requirements for desktop OpenGL acceleration over Vulkan.
 pub fn validate_zink_capable(
     api_version: u32,

@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use asl_dbus::{AuthMode, Errno, P2pDbusServer, errno_to_dbus, errno_with_msg, io_err_to_dbus};
@@ -515,10 +515,22 @@ impl<T: AhbTransport> CameraServer<T> {
         }
         let leftover: Vec<(StreamKey, ActiveStreamEntry<T>)> =
             lock_unpoison(&self.shared.streams).drain().collect();
-        for (key, entry) in leftover {
-            let _ =
-                tokio::time::timeout(SHUTDOWN_TIMEOUT, self.shared.host.stop_stream(key.0, key.1))
-                    .await;
+        for (key, mut entry) in leftover {
+            if tokio::time::timeout(SHUTDOWN_TIMEOUT, self.shared.host.stop_stream(key.0, key.1))
+                .await
+                .is_err()
+            {
+                warn!(
+                    "CameraServer stop_stream({}, {}) timed out during shutdown; quarantining HW handle to prevent ANativeWindow UAF",
+                    key.0, key.1
+                );
+                if let Some(hw_handle) = entry.hw_handle.take() {
+                    static QUARANTINED_HW: OnceLock<Mutex<Vec<Box<dyn HwStreamHandle>>>> =
+                        OnceLock::new();
+                    lock_unpoison(QUARANTINED_HW.get_or_init(|| Mutex::new(Vec::new())))
+                        .push(hw_handle);
+                }
+            }
             drop(entry);
         }
         self.shared.update_active_count(0);

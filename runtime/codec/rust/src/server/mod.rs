@@ -446,7 +446,7 @@ mod android_server {
                 .map(|(_, v)| v)
                 .collect();
             for inst in active_decoders {
-                let _ = tokio::time::timeout(
+                let destroy_res = tokio::time::timeout(
                     SHUTDOWN_TIMEOUT,
                     self.shared
                         .bridge
@@ -458,7 +458,20 @@ mod android_server {
                 .await;
                 inst.release_all_captures();
                 inst.unregister_pool_buffers(&self.shared.ahb_broker);
-                drop(inst);
+                if destroy_res.is_err() {
+                    warn!(
+                        "CodecServer decoder {} Destroy timed out during shutdown; quarantining instance to prevent ANativeWindow UAF",
+                        inst.id
+                    );
+                    static QUARANTINED_DECODERS: OnceLock<Mutex<Vec<Arc<DecoderInstance>>>> =
+                        OnceLock::new();
+                    QUARANTINED_DECODERS
+                        .get_or_init(|| Mutex::new(Vec::new()))
+                        .lock_unpoison()
+                        .push(inst);
+                } else {
+                    drop(inst);
+                }
             }
 
             let active_encoders: Vec<Arc<EncoderInstance>> = self

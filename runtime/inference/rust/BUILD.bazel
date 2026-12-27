@@ -65,11 +65,16 @@ _COMMON_PROC_MACRO_DEPS = [
     "@crates//:async-trait",
 ]
 
-_SRCS = glob(["src/**/*.rs"])
+_LIB_SRCS = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/tests/**"],
+)
+
+_TEST_SRCS = glob(["src/tests/**/*.rs"])
 
 rust_shared_library(
     name = "asl_inference",
-    srcs = _SRCS,
+    srcs = _LIB_SRCS,
     compile_data = ["Cargo.toml"],
     crate_name = "asl_inference",
     edition = "2024",
@@ -105,7 +110,7 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_inference_host",
-    srcs = _SRCS,
+    srcs = _LIB_SRCS + _TEST_SRCS,
     crate_name = "asl_inference",
     edition = "2024",
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,

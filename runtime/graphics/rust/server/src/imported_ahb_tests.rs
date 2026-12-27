@@ -9,10 +9,15 @@ use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender};
 use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 use rustix::pipe::pipe;
 
-use crate::pixel::{DRM_FORMAT_NV12, DRM_FORMAT_P010};
+use crate::pixel::{
+    DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
+    DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_XBGR8888,
+};
 use crate::test_ahb_transport::{MockHandle, MockTransport};
 
-use super::{EXTERNAL_AHB_ID_BASE, ImportedAhbStore, is_external_ahb_handle};
+use super::{
+    EXTERNAL_AHB_ID_BASE, ImportedAhbStore, ahb_format_to_drm_fourcc, is_external_ahb_handle,
+};
 
 fn make_pair() -> ((OwnedFd, OwnedFd), (OwnedFd, OwnedFd)) {
     let (ctrl_a, ctrl_b) = create_seqpacket_pair().expect("ctrl pair");
@@ -199,4 +204,19 @@ fn mutable_slot_update_bumps_generation_and_defers_old_release_until_pin_drops()
             .expect("gen 2 released"),
         (1, 1, 2, false)
     );
+}
+
+#[test]
+fn ahb_format_to_drm_fourcc_maps_known_formats_and_rejects_unknown() {
+    assert_eq!(ahb_format_to_drm_fourcc(1), Ok(DRM_FORMAT_ABGR8888));
+    assert_eq!(ahb_format_to_drm_fourcc(2), Ok(DRM_FORMAT_XBGR8888));
+    assert_eq!(ahb_format_to_drm_fourcc(5), Ok(DRM_FORMAT_ARGB8888));
+    assert_eq!(ahb_format_to_drm_fourcc(0x16), Ok(DRM_FORMAT_ABGR16161616F));
+    assert_eq!(ahb_format_to_drm_fourcc(0x23), Ok(DRM_FORMAT_NV12));
+    assert_eq!(ahb_format_to_drm_fourcc(0x2b), Ok(DRM_FORMAT_ABGR2101010));
+    assert_eq!(ahb_format_to_drm_fourcc(0x36), Ok(DRM_FORMAT_P010));
+
+    for unsupported in [0, 3, 4, 0x3231_5659] {
+        assert_eq!(ahb_format_to_drm_fourcc(unsupported), Err(unsupported));
+    }
 }

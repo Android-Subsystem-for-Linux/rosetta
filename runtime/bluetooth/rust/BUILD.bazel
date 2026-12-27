@@ -44,14 +44,23 @@ _COMMON_PROC_MACRO_DEPS = [
     "@crates//:async-trait",
 ]
 
-_SRCS = glob(
+_LIB_SRCS = glob(
     ["src/**/*.rs"],
-    exclude = ["src/bin/**"],
+    exclude = [
+        "src/bin/**",
+        "src/tests.rs",
+        "src/tests_e2e.rs",
+    ],
 )
+
+_TEST_SRCS = [
+    "src/tests.rs",
+    "src/tests_e2e.rs",
+]
 
 rust_shared_library(
     name = "asl_bluetooth",
-    srcs = _SRCS,
+    srcs = _LIB_SRCS,
     compile_data = ["Cargo.toml"],
     crate_name = "asl_bluetooth",
     edition = "2024",
@@ -88,7 +97,7 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_bluetooth_host",
-    srcs = _SRCS,
+    srcs = _LIB_SRCS + _TEST_SRCS,
     crate_name = "asl_bluetooth",
     edition = "2024",
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,

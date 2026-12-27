@@ -257,7 +257,9 @@ internal class AndroidGattServerBackend(
             val server = permittedServer() ?: return
             runCatching {
                 server.sendResponse(device, requestId, status, offset, value)
-            }.onFailure {}
+            }.onFailure { error ->
+                Log.w(BluetoothService.TAG, "GATT sendResponse($requestId) failed", error)
+            }
         }
 
         // Legacy setValue + notifyCharacteristicChanged is required on API 29-32.
@@ -284,7 +286,13 @@ internal class AndroidGattServerBackend(
                         ch.value = value
                         server.notifyCharacteristicChanged(device, ch, indication)
                     }
-                }.onFailure {}
+                }.onFailure { error ->
+                    Log.w(
+                        BluetoothService.TAG,
+                        "GATT notifyCharacteristicChanged(handle=$valueHandle) failed",
+                        error,
+                    )
+                }
             }
         }
 

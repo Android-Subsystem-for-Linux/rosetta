@@ -11,8 +11,12 @@ const SNAPSHOT_MAGIC: &[u8; 4] = b"TSNP";
 const SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_HEADER_BYTES: usize = 20;
 
-/// Maximum accepted snapshot plaintext/ciphertext size (4 MiB) to bound memory use.
+/// Maximum accepted sealed snapshot size (4 MiB) to bound memory use.
 pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+/// `KeyStoreEnvelope` framing overhead: 4B magic + 1B version + 1B ivLen + 12B IV + 16B GCM tag.
+const ENVELOPE_OVERHEAD_BYTES: usize = 34;
+/// Maximum plaintext snapshot payload accepted before sealing so the sealed blob fits in 4 MiB.
+pub const MAX_SNAPSHOT_PLAINTEXT_BYTES: usize = MAX_SNAPSHOT_BYTES - ENVELOPE_OVERHEAD_BYTES;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotCodecError {
@@ -28,6 +32,8 @@ pub enum SnapshotCodecError {
     MissingRequiredState,
     #[error("snapshot section length exceeds u32::MAX")]
     SectionTooLarge,
+    #[error("snapshot size {actual} bytes exceeds maximum {max} bytes")]
+    TooLarge { actual: usize, max: usize },
 }
 
 /// Serializes `PERMANENT + VOLATILE + SAVE_STATE` into the plaintext snapshot envelope
@@ -44,9 +50,16 @@ pub fn encode_snapshot(snapshot: &TpmSnapshot) -> Result<Vec<u8>, SnapshotCodecE
         .map_err(|_| SnapshotCodecError::SectionTooLarge)?;
 
     let total = SNAPSHOT_HEADER_BYTES
-        + snapshot.permanent.len()
-        + snapshot.volatile.len()
-        + snapshot.save_state.len();
+        .checked_add(snapshot.permanent.len())
+        .and_then(|n| n.checked_add(snapshot.volatile.len()))
+        .and_then(|n| n.checked_add(snapshot.save_state.len()))
+        .ok_or(SnapshotCodecError::SectionTooLarge)?;
+    if total > MAX_SNAPSHOT_PLAINTEXT_BYTES {
+        return Err(SnapshotCodecError::TooLarge {
+            actual: total,
+            max: MAX_SNAPSHOT_PLAINTEXT_BYTES,
+        });
+    }
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(SNAPSHOT_MAGIC);
     out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
@@ -78,9 +91,10 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<TpmSnapshot, SnapshotCodecError> 
         return Err(SnapshotCodecError::MissingRequiredState);
     }
     let expected = SNAPSHOT_HEADER_BYTES
-        .saturating_add(perm_len)
-        .saturating_add(vol_len)
-        .saturating_add(save_len);
+        .checked_add(perm_len)
+        .and_then(|n| n.checked_add(vol_len))
+        .and_then(|n| n.checked_add(save_len))
+        .ok_or(SnapshotCodecError::SectionTooLarge)?;
     if bytes.len() != expected {
         return Err(SnapshotCodecError::LengthMismatch {
             expected,
@@ -130,4 +144,37 @@ pub fn response_code(resp: &[u8]) -> Option<u32> {
         return None;
     }
     Some(u32::from_be_bytes(resp[6..10].try_into().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_snapshot_rejects_oversized_plaintext_before_allocation() {
+        let snap = TpmSnapshot {
+            permanent: vec![1u8; MAX_SNAPSHOT_PLAINTEXT_BYTES],
+            volatile: vec![2u8; 1],
+            save_state: Vec::new(),
+        };
+        assert!(matches!(
+            encode_snapshot(&snap),
+            Err(SnapshotCodecError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn decode_snapshot_rejects_length_overflow() {
+        let mut buf = Vec::with_capacity(SNAPSHOT_HEADER_BYTES);
+        buf.extend_from_slice(SNAPSHOT_MAGIC);
+        buf.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        // Check on 32-bit or 64-bit: either SectionTooLarge (overflow) or LengthMismatch.
+        assert!(matches!(
+            decode_snapshot(&buf),
+            Err(SnapshotCodecError::SectionTooLarge | SnapshotCodecError::LengthMismatch { .. })
+        ));
+    }
 }

@@ -2,49 +2,61 @@
 
 use std::{
     ffi::c_void,
-    sync::{Condvar, Mutex, PoisonError, mpsc},
+    sync::{
+        Condvar, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
 };
 
 use crate::{BluezError, sys};
 
-/// Serializes process-wide reactor lifetimes while keeping `BluezReactor: Send`.
-static REACTOR_STATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+struct ReactorLifecycle {
+    running: bool,
+    active_gen: Option<u64>,
+}
+
+/// Serializes process-wide reactor lifetimes while keeping `BluezReactor: Send`
+/// and fencing stale `ReactorPoster` handles across reactor restarts.
+static REACTOR_STATE: (Mutex<ReactorLifecycle>, Condvar) = (
+    Mutex::new(ReactorLifecycle {
+        running: false,
+        active_gen: None,
+    }),
+    Condvar::new(),
+);
+static NEXT_REACTOR_GEN: AtomicU64 = AtomicU64::new(1);
 
 /// Handle to the running `asl-bt-reactor` thread. Dropping stops and joins the thread.
 pub struct BluezReactor {
+    generation: u64,
     join: Option<JoinHandle<()>>,
 }
 
-/// Cloneable sender for posting closures onto the reactor thread from any Tokio/worker thread.
-#[derive(Clone, Default)]
+/// Cloneable sender for posting closures onto one specific reactor generation.
+#[derive(Clone)]
 pub struct ReactorPoster {
-    _private: (),
-}
-
-fn set_reactor_active(want: bool) {
-    let (lock, cvar) = &REACTOR_STATE;
-    let mut active = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    if want {
-        while *active {
-            active = cvar.wait(active).unwrap_or_else(PoisonError::into_inner);
-        }
-        *active = true;
-    } else {
-        *active = false;
-        cvar.notify_one();
-    }
+    generation: u64,
 }
 
 impl BluezReactor {
     /// Initializes and spawns the single `asl-bt-reactor` thread.
     pub fn start() -> Result<(Self, ReactorPoster), BluezError> {
-        set_reactor_active(true);
-        // SAFETY: `REACTOR_STATE` guarantees no concurrent reactor is initialized or running.
-        let rc = unsafe { sys::bluez_reactor_init() };
-        if rc != 0 {
-            set_reactor_active(false);
-            return Err(BluezError::ReactorInit { errno: -rc });
+        let generation = NEXT_REACTOR_GEN.fetch_add(1, Ordering::Relaxed);
+        let (lock, cvar) = &REACTOR_STATE;
+        {
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while state.running {
+                state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+            // SAFETY: `state.running == false` guarantees no concurrent reactor is initialized.
+            let rc = unsafe { sys::bluez_reactor_init() };
+            if rc != 0 {
+                return Err(BluezError::ReactorInit { errno: -rc });
+            }
+            state.running = true;
+            state.active_gen = Some(generation);
         }
 
         let join = thread::Builder::new()
@@ -54,25 +66,45 @@ impl BluezReactor {
                 unsafe { sys::bluez_reactor_run() };
             })
             .map_err(|err| {
-                // SAFETY: Reactor initialized but thread failed to start; stop and drain cleanup.
-                unsafe {
-                    sys::bluez_reactor_stop();
-                    sys::bluez_reactor_run();
+                {
+                    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.active_gen = None;
+                    // SAFETY: Reactor initialized but thread failed to start; stop and drain cleanup.
+                    unsafe {
+                        sys::bluez_reactor_stop();
+                        sys::bluez_reactor_run();
+                    }
+                    state.running = false;
+                    cvar.notify_one();
                 }
-                set_reactor_active(false);
                 BluezError::ReactorSpawn(err.to_string())
             })?;
 
-        Ok((Self { join: Some(join) }, ReactorPoster { _private: () }))
+        Ok((
+            Self {
+                generation,
+                join: Some(join),
+            },
+            ReactorPoster { generation },
+        ))
     }
 
     /// Stops the reactor loop and joins the reactor thread.
     pub fn stop(&mut self) {
         if let Some(handle) = self.join.take() {
-            // SAFETY: Thread-safe wake-and-stop signal for the active reactor.
-            unsafe { sys::bluez_reactor_stop() };
+            let (lock, cvar) = &REACTOR_STATE;
+            {
+                let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                if state.active_gen == Some(self.generation) {
+                    state.active_gen = None;
+                }
+                // SAFETY: Thread-safe wake-and-stop signal for the active reactor.
+                unsafe { sys::bluez_reactor_stop() };
+            }
             let _ = handle.join();
-            set_reactor_active(false);
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.running = false;
+            cvar.notify_one();
         }
     }
 }
@@ -84,10 +116,18 @@ impl Drop for BluezReactor {
 }
 
 impl ReactorPoster {
-    /// Posts `task` to execute on the `asl-bt-reactor` thread in FIFO order.
+    /// Posts `task` to execute on the owning `asl-bt-reactor` generation in FIFO order.
     pub fn post<F: FnOnce() + Send + 'static>(&self, task: F) -> Result<(), BluezError> {
+        let state = REACTOR_STATE
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.active_gen != Some(self.generation) {
+            return Err(BluezError::ReactorStopped);
+        }
         let raw = Box::into_raw(Box::new(Box::new(task) as Box<dyn FnOnce() + Send>)).cast();
         // SAFETY: `raw` is reclaimed by `run_posted_box` or immediately below if rejected.
+        // Holding `REACTOR_STATE.0` prevents this generation from stopping/restarting mid-post.
         if !unsafe { sys::bluez_reactor_post(Some(run_posted_box), raw) } {
             // SAFETY: Reactor rejected the task, so `raw` was never scheduled.
             unsafe { drop(Box::from_raw(raw.cast::<Box<dyn FnOnce() + Send>>())) };

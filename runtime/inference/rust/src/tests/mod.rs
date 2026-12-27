@@ -30,8 +30,7 @@ use tower::service_fn;
 
 use crate::{
     backend::{
-        BackendCapabilities, EngineError, InferInput, InferOutput, InferenceEngine, InputData,
-        LoadOptions, LoadedModel,
+        EngineError, InferInput, InferOutput, InferenceEngine, InputData, LoadOptions, LoadedModel,
     },
     proto::{
         TensorDType, TensorMeta, infer_model_config,
@@ -152,13 +151,6 @@ pub(super) struct MockEngine {
 }
 
 impl InferenceEngine for MockEngine {
-    fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities {
-            ort_library_path: "/mock/libonnxruntime.so".to_owned(),
-            backends: vec!["BACKEND_MOCK".to_owned()],
-        }
-    }
-
     fn load_model(
         &self,
         staged: StagedModel,

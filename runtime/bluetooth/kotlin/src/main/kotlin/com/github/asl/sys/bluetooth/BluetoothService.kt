@@ -401,8 +401,7 @@ class BluetoothService : ManagedSessionService() {
         val TYPE = EmployeeType("bluetooth")
         private val IDLE_TIMEOUT = 60.seconds
 
-        @JvmStatic
-        fun socketDirectory(context: Context): File = File(context.dataDir, "run/bluetooth")
+        private fun socketDirectory(context: Context): File = File(context.dataDir, "run/bluetooth")
 
         @JvmStatic
         fun socketFile(context: Context): File = File(socketDirectory(context), "bt.sock")

@@ -29,11 +29,7 @@ open class DisplayActivity : GameActivity() {
     data class DisplaySurface(val surface: Surface, val width: Int, val height: Int)
 
     /** Window insets that constrain the display surface, in window pixels. */
-    data class WindowEdges(
-        val cutout: Insets,
-        val systemGestures: Insets,
-        val mandatoryGestures: Insets,
-    )
+    data class WindowEdges(val cutout: Insets, val systemGestures: Insets)
 
     private val _displaySurface = MutableStateFlow<DisplaySurface?>(null)
     private val _windowEdges = MutableStateFlow<WindowEdges?>(null)
@@ -121,7 +117,6 @@ open class DisplayActivity : GameActivity() {
         _windowEdges.value = WindowEdges(
             cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout()),
             systemGestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures()),
-            mandatoryGestures = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()),
         )
         applySurfaceMargins()
         return result

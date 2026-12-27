@@ -3,7 +3,6 @@ package com.github.asl.sys.graphics
 import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.RemoteException
 import android.util.Log
 import android.view.Display
 import android.view.Surface
@@ -216,10 +215,6 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
 
             override fun registerListener(listener: GraphicsSessionListener) {
                 listeners.register(listener)
-                try {
-                    listener.onStateChanged(stateRef.get())
-                } catch (_: RemoteException) {
-                }
             }
 
             override fun unregisterListener(listener: GraphicsSessionListener) {

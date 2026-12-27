@@ -3,4 +3,9 @@
         JNI_OnLoad;
         Java_com_google_androidgamesdk_GameActivity_initializeNativeCode;
         GameActivity_onCreate;
+        android_main;
+        uniffi_*;
+        ffi_asl_graphics_client_*;
+    local:
+        *;
 };

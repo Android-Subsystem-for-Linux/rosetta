@@ -326,8 +326,13 @@ impl OwnedMediaCodec {
         }
     }
 
-    pub fn set_parameters(&self, bitrate: Option<i32>, request_sync: bool) -> Result<(), String> {
-        if bitrate.is_none() && !request_sync {
+    pub fn set_parameters(
+        &self,
+        bitrate: Option<i32>,
+        request_sync: bool,
+        operating_rate: Option<i32>,
+    ) -> Result<(), String> {
+        if bitrate.is_none() && !request_sync && operating_rate.is_none() {
             return Ok(());
         }
         let mut fmt = OwnedMediaFormat::new()?;
@@ -337,6 +342,9 @@ impl OwnedMediaCodec {
         if request_sync {
             // Android MediaCodec PARAMETER_KEY_REQUEST_SYNC_FRAME ("request-sync") takes value 0.
             fmt.set_i32(c"request-sync", 0);
+        }
+        if let Some(op_rate) = operating_rate {
+            fmt.set_i32(c"operating-rate", op_rate);
         }
         // SAFETY: `self.codec` and `fmt` are live.
         let rc = unsafe { AMediaCodec_setParameters(self.codec.as_ptr(), fmt.as_ptr()) };

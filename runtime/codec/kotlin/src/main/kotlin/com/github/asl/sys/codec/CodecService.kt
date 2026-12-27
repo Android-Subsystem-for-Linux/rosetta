@@ -53,14 +53,16 @@ class CodecService : ManagedSessionService() {
         val sock = socketFile(applicationContext)
         val decoderHost = VideoDecoderHost()
         val (decoderCaps, encoderCaps) = withContext(Dispatchers.IO) {
-            decoderHost.discoverHardwareCodecs() to decoderHost.discoverHardwareEncoders()
+            decoderHost.discoverHardwareCaps()
         }
         val session = NativeCodecSession.open(
             sock.absolutePath,
             decoderCaps,
             encoderCaps,
         )
-        val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sessionScope = CoroutineScope(
+            scope.coroutineContext + SupervisorJob(scope.coroutineContext.job),
+        )
         sessionScope.launch { decoderHost.run(session) }
         sessionScope.launch { collectCodecEvents(session) }
         return RunningCodec(session, sessionScope)

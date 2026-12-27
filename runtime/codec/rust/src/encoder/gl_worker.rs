@@ -334,7 +334,7 @@ impl GlWorkerCtx {
     fn handle_input(&mut self, job: EncInputJob) {
         if (job.flags & ENC_INPUT_FLAG_FORCE_KEYFRAME) != 0
             && let Some(ref codec) = self.codec
-            && let Err(err) = codec.set_parameters(None, true)
+            && let Err(err) = codec.set_parameters(None, true, None)
         {
             warn!("encoder {}: request-sync failed: {err}", self.encoder_id);
         }

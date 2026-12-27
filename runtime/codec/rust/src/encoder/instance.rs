@@ -19,7 +19,7 @@ use crate::ahb_inbox::AhbFrameInbox;
 use crate::encoder::cpu_blit::{CpuFrameLayout, RegisteredOutputSlot};
 use crate::encoder::format::{
     align_clamp_dims, clamp_bitrate, color_matrix_for_encoder, compute_fps, gop_frames_to_seconds,
-    map_bitrate_mode,
+    map_bitrate_mode, resolve_set_params,
 };
 use crate::encoder::gl_worker::{
     EncInputJob, EncInputSource, EncoderGlWorker, GlWorkerCmd, GlWorkerConfig, SendWindow,
@@ -30,8 +30,8 @@ use crate::encoder::output::{
 };
 use crate::protocol::{
     ENC_INPUT_FLAG_HAS_FENCE, ENC_INPUT_KIND_AHB_POOL, ENC_INPUT_KIND_LOCAL_FRAME,
-    ENC_INPUT_KIND_MEMFD, ENC_PARAM_BITRATE, ENC_PARAM_FORCE_KEYFRAME, EncCreateParams,
-    EncQueueInputParams, EncSetParams, NativeVideoCodec, NativeVideoEncoderCap,
+    ENC_INPUT_KIND_MEMFD, EncCreateParams, EncQueueInputParams, EncSetParams, NativeVideoCodec,
+    NativeVideoEncoderCap,
 };
 use crate::quota::InstancePermit;
 use crate::server::CodecSignal;
@@ -304,15 +304,17 @@ impl EncoderInstance {
         let Some(codec) = self.codec.lock_unpoison().clone() else {
             return -libc::EINVAL;
         };
-        let bitrate = if (req.mask & ENC_PARAM_BITRATE) != 0 && req.bitrate > 0 {
-            Some(clamp_bitrate(req.bitrate, &self.cap))
-        } else {
-            None
+        let p = match resolve_set_params(req, &self.cap) {
+            Ok(p) => p,
+            Err(errno) => return errno,
         };
-        let request_sync = (req.mask & ENC_PARAM_FORCE_KEYFRAME) != 0 && req.force_keyframe != 0;
-        if let Err(err) = codec.set_parameters(bitrate, request_sync) {
+        if let Err(err) = codec.set_parameters(p.bitrate, p.request_sync, p.operating_rate) {
             warn!("encoder {} set_params failed: {err}", self.id);
-            return -libc::EIO;
+            return if p.operating_rate.is_some() && p.bitrate.is_none() && !p.request_sync {
+                -libc::ENOTSUP
+            } else {
+                -libc::EIO
+            };
         }
         0
     }
@@ -330,6 +332,17 @@ impl EncoderInstance {
                 -libc::EIO
             }
             Err(_) => -libc::EPIPE,
+        }
+    }
+
+    async fn drain_and_resume_output(&self) {
+        let (resume_tx, resume_rx) = oneshot::channel();
+        if self
+            .output_cmd_tx
+            .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
+            .is_ok()
+        {
+            let _ = resume_rx.await;
         }
     }
 
@@ -356,14 +369,7 @@ impl EncoderInstance {
                 Ok(()) => {
                     // Drain stale pre-flush callbacks and unpause output task BEFORE restarting
                     // `AMediaCodec` so fresh post-flush CSD/keyframe callbacks are preserved.
-                    let (resume_tx, resume_rx) = oneshot::channel();
-                    if self
-                        .output_cmd_tx
-                        .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
-                        .is_ok()
-                    {
-                        let _ = resume_rx.await;
-                    }
+                    self.drain_and_resume_output().await;
                     match codec.start_after_flush() {
                         Ok(()) => 0,
                         Err(err) => {
@@ -374,26 +380,12 @@ impl EncoderInstance {
                 }
                 Err(err) => {
                     warn!("encoder {} flush failed: {err}", self.id);
-                    let (resume_tx, resume_rx) = oneshot::channel();
-                    if self
-                        .output_cmd_tx
-                        .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
-                        .is_ok()
-                    {
-                        let _ = resume_rx.await;
-                    }
+                    self.drain_and_resume_output().await;
                     -libc::EIO
                 }
             }
         } else {
-            let (resume_tx, resume_rx) = oneshot::channel();
-            if self
-                .output_cmd_tx
-                .send(OutputTaskCmd::DrainAndResumeForStart(resume_tx))
-                .is_ok()
-            {
-                let _ = resume_rx.await;
-            }
+            self.drain_and_resume_output().await;
             -libc::EINVAL
         };
         let _ = self.gl_worker.send(GlWorkerCmd::ResumeAfterFlush);

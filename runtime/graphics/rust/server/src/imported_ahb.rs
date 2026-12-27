@@ -12,7 +12,7 @@ mod tests;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use asl_abi_kms::KmsImportExternalAhbReq;
@@ -157,7 +157,7 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
             StagedLookup::AlreadyActive => return Ok(req.existing_handle),
             StagedLookup::Staged(frame) => frame,
         };
-        let lease = self.build_lease(req, frame, extra_acquire_fence);
+        let lease = self.build_lease(req, frame, extra_acquire_fence)?;
         if req.existing_handle == 0 {
             let mut guard = self.inner.state.lock_unpoison();
             let id = alloc_external_id(&mut guard);
@@ -346,8 +346,7 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
             let _ = self
                 .inner
                 .cv
-                .wait_timeout(guard, rem.min(FRAME_WAIT_POLL_STEP))
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout_unpoison(guard, rem.min(FRAME_WAIT_POLL_STEP));
         }
     }
 
@@ -356,7 +355,7 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
         req: KmsImportExternalAhbReq,
         frame: ReceivedAhbFrame<T::Handle>,
         extra_acquire_fence: Option<OwnedFd>,
-    ) -> Arc<LeaseInner<T>> {
+    ) -> Result<Arc<LeaseInner<T>>, i32> {
         let width = if req.width > 0 {
             req.width
         } else {
@@ -370,14 +369,17 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
         let fourcc = if req.fourcc != 0 {
             req.fourcc
         } else {
-            ahb_format_to_drm_fourcc(frame.buffer_meta.format)
+            ahb_format_to_drm_fourcc(frame.buffer_meta.format).map_err(|fmt| {
+                log::warn!("import_external_ahb: unsupported AHB format 0x{fmt:x}");
+                libc::EINVAL
+            })?
         };
         let crop = if frame.crop[2] > frame.crop[0] && frame.crop[3] > frame.crop[1] {
             frame.crop
         } else {
             [0, 0, width as i32, height as i32]
         };
-        Arc::new(LeaseInner {
+        Ok(Arc::new(LeaseInner {
             receiver: Arc::downgrade(&self.receiver),
             peer_channel_id: frame.peer_channel_id,
             pool_id: frame.pool_id,
@@ -392,7 +394,7 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
             dataspace: frame.dataspace,
             acquire_fence: merge_optional_fences(frame.acquire_fence, extra_acquire_fence),
             release_fence: Mutex::new(None),
-        })
+        }))
     }
 
     fn update_existing_entry(

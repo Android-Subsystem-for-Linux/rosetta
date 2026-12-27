@@ -62,12 +62,6 @@ mod android_ffi {
         pub ep_context_cache_dir: String,
     }
 
-    #[derive(Clone, Debug, uniffi::Record)]
-    pub struct InferenceCapabilities {
-        pub ort_library_path: String,
-        pub backends: Vec<String>,
-    }
-
     #[derive(uniffi::Object)]
     pub struct NativeInferenceServer {
         inner: InferenceServer,
@@ -131,14 +125,6 @@ mod android_ffi {
 
         pub fn trim(&self) {
             self.inner.trim();
-        }
-
-        pub fn capabilities(&self) -> InferenceCapabilities {
-            let caps = self.inner.capabilities();
-            InferenceCapabilities {
-                ort_library_path: caps.ort_library_path,
-                backends: caps.backends,
-            }
         }
 
         pub fn shutdown(&self) {

@@ -1,7 +1,7 @@
 //! Refcounted per-generation AHB lease lifetime and fence merging for `ImportedAhbStore`.
 
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use asl_media::ahb_pool::{AhbPoolReceiver, AhbTransport};
 use asl_media::sync_fence::merge_fences_or_wait;
@@ -19,21 +19,24 @@ const AHB_FMT_RGBA_8888: u32 = 1;
 const AHB_FMT_RGBX_8888: u32 = 2;
 const AHB_FMT_BGRA_8888: u32 = 5;
 const AHB_FMT_RGBA_FP16: u32 = 0x16;
+const AHB_FMT_YCBCR_420_888: u32 = 0x23;
 const AHB_FMT_RGBA_1010102: u32 = 0x2b;
 const AHB_FMT_YCBCR_P010: u32 = 0x36;
 
 pub(super) type LeaseKey = (u64, u64, u64, u64);
 
-/// Converts an Android `AHardwareBuffer_Format` code into a DRM FourCC code.
-pub(crate) fn ahb_format_to_drm_fourcc(format: u32) -> u32 {
+/// Converts an Android `AHardwareBuffer_Format` code into a DRM FourCC code,
+/// returning `Err(format)` for unsupported or unknown formats.
+pub(crate) fn ahb_format_to_drm_fourcc(format: u32) -> Result<u32, u32> {
     match format {
-        AHB_FMT_RGBA_8888 => DRM_FORMAT_ABGR8888,
-        AHB_FMT_RGBX_8888 => DRM_FORMAT_XBGR8888,
-        AHB_FMT_BGRA_8888 => DRM_FORMAT_ARGB8888,
-        AHB_FMT_RGBA_FP16 => DRM_FORMAT_ABGR16161616F,
-        AHB_FMT_RGBA_1010102 => DRM_FORMAT_ABGR2101010,
-        AHB_FMT_YCBCR_P010 => DRM_FORMAT_P010,
-        _ => DRM_FORMAT_NV12,
+        AHB_FMT_RGBA_8888 => Ok(DRM_FORMAT_ABGR8888),
+        AHB_FMT_RGBX_8888 => Ok(DRM_FORMAT_XBGR8888),
+        AHB_FMT_BGRA_8888 => Ok(DRM_FORMAT_ARGB8888),
+        AHB_FMT_RGBA_FP16 => Ok(DRM_FORMAT_ABGR16161616F),
+        AHB_FMT_YCBCR_420_888 => Ok(DRM_FORMAT_NV12),
+        AHB_FMT_RGBA_1010102 => Ok(DRM_FORMAT_ABGR2101010),
+        AHB_FMT_YCBCR_P010 => Ok(DRM_FORMAT_P010),
+        other => Err(other),
     }
 }
 
@@ -89,11 +92,7 @@ impl<T: AhbTransport> LeaseInner<T> {
 
 impl<T: AhbTransport> Drop for LeaseInner<T> {
     fn drop(&mut self) {
-        let fence = self
-            .release_fence
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let fence = self.release_fence.lock_unpoison().take();
         if let Some(receiver) = self.receiver.upgrade() {
             let _ = receiver.release_lease(
                 self.peer_channel_id,

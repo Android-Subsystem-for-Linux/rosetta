@@ -418,7 +418,7 @@ impl ClientHandler for CodecClientHandler {
         peer_pid: Option<u32>,
     ) -> (Self::Iface, Self::Guard) {
         let conn_permit = self.shared.quota.acquire_connection();
-        let fallback_id = self.shared.conn_seq.fetch_add(1, Ordering::Relaxed);
+        let fallback_id = (1u64 << 63) | self.shared.conn_seq.fetch_add(1, Ordering::Relaxed);
         let owner_id = peer_pid.map_or(fallback_id, u64::from);
         let (signal_tx, signal_rx) = mpsc::unbounded_channel();
         let instances = Arc::new(AsyncMutex::new(ClientInstances {

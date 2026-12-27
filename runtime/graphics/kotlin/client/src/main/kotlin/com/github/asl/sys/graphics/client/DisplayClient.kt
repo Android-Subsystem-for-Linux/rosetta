@@ -268,13 +268,12 @@ class DisplayClient(
                 } else {
                     // Skip intermediate surface sizes emitted while cutout margins are still
                     // taking effect so the guest never receives a throwaway modeset.
-                    val margins = activity.displaySurfaceMargins
-                    val root = activity.displayRoot
-                    val sizePending = root.width > 0 && root.height > 0 && (
-                        slot.width + margins.left + margins.right != root.width ||
-                            slot.height + margins.top + margins.bottom != root.height
+                    if (!DisplayEdgeTracker.isSurfaceSizeSettled(
+                            surface = slot,
+                            margins = activity.displaySurfaceMargins,
+                            root = activity.displayRoot,
                         )
-                    if (sizePending) {
+                    ) {
                         return@collect
                     }
                     val density = activity.resources.displayMetrics.density

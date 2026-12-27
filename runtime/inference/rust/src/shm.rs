@@ -44,8 +44,6 @@ pub enum ShmError {
     InvalidArgument(String),
     #[error("shared memory region {0:?} not found")]
     NotFound(String),
-    #[error("shared memory region {0:?} already registered")]
-    AlreadyExists(String),
     #[error("shared memory precondition failed: {0}")]
     FailedPrecondition(String),
     #[error("shared memory internal error: {0}")]
@@ -176,6 +174,7 @@ impl ShmRegion {
     }
 
     /// Copies `[rel_offset, rel_offset + len)` out of the shared mapping into a private buffer.
+    #[cfg(test)]
     pub fn read_copy(&self, rel_offset: u64, len: usize) -> Result<Vec<u8>, ShmError> {
         let ptr = self.ptr_at(rel_offset, len)?;
         let mut out = vec![0u8; len];

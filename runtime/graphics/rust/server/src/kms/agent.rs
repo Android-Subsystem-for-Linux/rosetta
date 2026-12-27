@@ -128,7 +128,7 @@ impl GraphicsAgentService for AgentClient {
         cursor_w: f64,
         cursor_h: f64,
         content_purpose: u32,
-        content_hint: u32,
+        _content_hint: u32,
         has_cursor_rect: bool,
     ) {
         let forward = {
@@ -165,16 +165,8 @@ impl GraphicsAgentService for AgentClient {
             } else {
                 (false, 0.0, 0.0, 0.0, 0.0)
             };
-            self.events.on_ime_state(
-                active,
-                has_rect,
-                nx,
-                ny,
-                nw,
-                nh,
-                content_purpose as i32,
-                content_hint as i32,
-            );
+            self.events
+                .on_ime_state(active, has_rect, nx, ny, nw, nh, content_purpose as i32);
         }
     }
 
@@ -274,7 +266,7 @@ impl ClientHandler for AgentHandler {
         };
         if clear_ime {
             self.events
-                .on_ime_state(false, false, 0.0, 0.0, 0.0, 0.0, 0, 0);
+                .on_ime_state(false, false, 0.0, 0.0, 0.0, 0.0, 0);
         }
         if clear_inhibit {
             self.events.on_idle_inhibit(false);

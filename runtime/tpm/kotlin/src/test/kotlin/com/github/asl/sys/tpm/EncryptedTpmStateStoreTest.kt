@@ -38,10 +38,13 @@ class EncryptedTpmStateStoreTest {
     ): EncryptedTpmStateStore = EncryptedTpmStateStore(
         target = TpmPaths.persistentTarget(root, args),
         envelope = envelope,
-        readFile = { file -> if (file.isFile) file.readBytes() else null },
-        writeFile = { file, bytes ->
+        readUnsealed = { file, alias, aad ->
+            if (file.isFile) envelope.unseal(alias, file.readBytes(), aad) else null
+        },
+        writeSealed = { file, alias, data, aad ->
+            val sealed = envelope.seal(alias, data, aad)
             file.parentFile?.mkdirs()
-            file.writeBytes(bytes)
+            file.writeBytes(sealed)
         },
     )
 

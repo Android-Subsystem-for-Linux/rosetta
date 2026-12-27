@@ -134,7 +134,10 @@ impl<T: AhbTransport> ColorBufferAhbExporter<T> {
         let meta = self.transport.describe(&handle);
         let width = meta.width.max(1);
         let height = meta.height.max(1);
-        let fourcc = ahb_format_to_drm_fourcc(meta.format);
+        let fourcc = ahb_format_to_drm_fourcc(meta.format).map_err(|fmt| {
+            log::warn!("export_color_buffer({cb_handle}): unsupported AHB format 0x{fmt:x}");
+            libc::EINVAL
+        })?;
         let buf_id = u64::from(cb_handle);
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let key = (self.pool_id, buf_id, generation);

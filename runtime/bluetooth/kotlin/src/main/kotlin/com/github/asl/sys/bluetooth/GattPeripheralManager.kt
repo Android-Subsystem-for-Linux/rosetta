@@ -120,15 +120,13 @@ internal class GattPeripheralManager(
     fun handleReply(sessionId: String, requestId: Int, attStatus: Int, value: ByteArray) {
         val server = ownedServer(sessionId) ?: return
         val pending = pendingReplies.remove(requestId) ?: return
-        runCatching {
-            server.sendResponse(
-                pending.remoteAddress,
-                pending.requestId,
-                attStatus,
-                pending.offset,
-                value,
-            )
-        }.onFailure {}
+        server.sendResponse(
+            pending.remoteAddress,
+            pending.requestId,
+            attStatus,
+            pending.offset,
+            value,
+        )
     }
 
     fun handleNotify(
@@ -140,14 +138,12 @@ internal class GattPeripheralManager(
     ) {
         val server = ownedServer(sessionId) ?: return
         val target = remoteAddress.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-        runCatching {
-            server.notifyCharacteristic(
-                remoteAddress = target,
-                valueHandle = valueHandle,
-                indication = indication,
-                value = value,
-            )
-        }.onFailure {}
+        server.notifyCharacteristic(
+            remoteAddress = target,
+            valueHandle = valueHandle,
+            indication = indication,
+            value = value,
+        )
     }
 
     fun releaseSession(sessionId: String) = synchronized(serverLock) {
@@ -286,7 +282,7 @@ internal class GattPeripheralManager(
 
     private fun sendImmediateError(address: String, requestId: Int, status: Int) {
         val server = synchronized(serverLock) { activeServer } ?: return
-        runCatching { server.sendResponse(address, requestId, status, 0, null) }.onFailure {}
+        server.sendResponse(address, requestId, status, 0, null)
     }
 
     private companion object {

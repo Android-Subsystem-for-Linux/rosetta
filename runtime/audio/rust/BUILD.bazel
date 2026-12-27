@@ -113,6 +113,14 @@ rust_test(
 )
 
 rust_clippy_test(
+    name = "audio_clippy_host_test",
+    targets = [
+        ":asl_audio_host",
+        ":audio_host_test",
+    ],
+)
+
+rust_clippy_test(
     name = "audio_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
     targets = [

@@ -142,7 +142,6 @@ pub(crate) fn map_shm_error(err: ShmError) -> Status {
     match err {
         ShmError::InvalidArgument(_) => Status::invalid_argument(err.to_string()),
         ShmError::NotFound(_) => Status::not_found(err.to_string()),
-        ShmError::AlreadyExists(_) => Status::already_exists(err.to_string()),
         ShmError::FailedPrecondition(_) => Status::failed_precondition(err.to_string()),
         ShmError::Internal(_) => Status::internal(err.to_string()),
     }

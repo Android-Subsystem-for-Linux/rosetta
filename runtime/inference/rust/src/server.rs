@@ -23,7 +23,7 @@ use tokio::{
 use tokio_stream::wrappers::UnixListenerStream;
 
 use crate::{
-    backend::{BackendCapabilities, InferenceEngine},
+    backend::InferenceEngine,
     grpc_service::{ContainerContext, ContainerGrpcService},
     proto::inference::grpc_inference_service_server::GrpcInferenceServiceServer,
     shm::{ContainerDbusBridge, ShmPeer},
@@ -37,7 +37,7 @@ struct ContainerBinding {
     grpc_socket_path: PathBuf,
     grpc_stop_tx: watch::Sender<bool>,
     grpc_task: JoinHandle<()>,
-    dbus_bridge: Option<Arc<ContainerDbusBridge>>,
+    dbus_bridge: Arc<ContainerDbusBridge>,
 }
 
 impl ContainerBinding {
@@ -45,9 +45,7 @@ impl ContainerBinding {
         let _ = self.grpc_stop_tx.send(true);
         let _ = self.grpc_task.await;
         let _ = fs::remove_file(&self.grpc_socket_path);
-        if let Some(bridge) = self.dbus_bridge {
-            bridge.shutdown().await;
-        }
+        self.dbus_bridge.shutdown().await;
         self.ctx.clear_state();
     }
 }
@@ -98,10 +96,6 @@ impl InferenceServer {
         })
     }
 
-    pub fn capabilities(&self) -> BackendCapabilities {
-        self.engine.capabilities()
-    }
-
     /// True only when no containers remain bound (guards `EmployeeService` `trim()` termination).
     pub fn is_idle(&self) -> bool {
         self.containers.lock_unpoison().is_empty()
@@ -132,7 +126,7 @@ impl InferenceServer {
             models_dir,
             staging_dir,
             shm_peer,
-            Some(bridge),
+            bridge,
         )
     }
 
@@ -143,14 +137,12 @@ impl InferenceServer {
         models_dir: PathBuf,
         staging_dir: PathBuf,
         shm_peer: Arc<dyn ShmPeer>,
-        dbus_bridge: Option<Arc<ContainerDbusBridge>>,
+        dbus_bridge: Arc<ContainerDbusBridge>,
     ) -> io::Result<()> {
         let listener = match bind_world_writable_uds(&grpc_socket_path) {
             Ok(listener) => listener,
             Err(err) => {
-                if let Some(bridge) = dbus_bridge {
-                    self.rt.block_on(bridge.shutdown());
-                }
+                self.rt.block_on(dbus_bridge.shutdown());
                 return Err(err);
             }
         };

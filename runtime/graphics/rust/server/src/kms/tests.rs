@@ -99,7 +99,6 @@ impl KmsEvents for RecordedEvents {
         width: f32,
         height: f32,
         content_purpose: i32,
-        _content_hint: i32,
     ) {
         self.ime_active.store(active, Ordering::Release);
         self.ime_has_cursor

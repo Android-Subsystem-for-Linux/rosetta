@@ -28,11 +28,13 @@ struct IoCb {
   io_cb_fn cb = nullptr;
   io_destroy_fn destroy = nullptr;
   void* data = nullptr;
+  uint64_t gen = 0;
 
   void clear() {
     auto d = std::exchange(destroy, nullptr);
     auto* ud = std::exchange(data, nullptr);
     cb = nullptr;
+    ++gen;
     if (d)
       d(ud);
   }
@@ -61,10 +63,12 @@ constexpr uint64_t kWakeToken = 1;
 
 int g_ep = -1, g_wake = -1;
 uint64_t g_next_tok = 2;
+uint64_t g_next_cb_gen = 1;
 unsigned int g_next_tid = 1;
 
 std::unordered_map<uint64_t, std::shared_ptr<io>> g_ios;
 std::unordered_map<uint64_t, std::unique_ptr<TimeoutEntry>> g_timers;
+std::unordered_map<unsigned int, uint64_t> g_timer_ids;
 
 std::mutex g_post_mu;
 bool g_running = false, g_stop = false;
@@ -113,7 +117,8 @@ void io_unregister(io* e) {
 void io_fire(io* e, IoCb& slot, uint32_t flag) {
   if (!e->registered || !slot.cb)
     return;
-  if (!slot.cb(e, slot.data) && e->registered) {
+  const uint64_t gen = slot.gen;
+  if (!slot.cb(e, slot.data) && e->registered && slot.gen == gen) {
     slot.clear();
     io_mod(e, e->events & ~flag);
   }
@@ -123,7 +128,11 @@ void dispatch_io(std::shared_ptr<io> e, uint32_t evs) {
   if (evs & EPOLLIN)
     io_fire(e.get(), e->read, EPOLLIN);
   if ((evs & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) && e->registered) {
-    e->read.cb = e->write.cb = nullptr;
+    e->read.clear();
+    if (e->registered)
+      e->write.clear();
+    if (!e->registered)
+      return;
     if (!e->disconnect.cb) {
       io_unregister(e.get());
       return;
@@ -139,6 +148,7 @@ void timeout_destroy(uint64_t tok) {
   if (node.empty())
     return;
   auto& e = node.mapped();
+  g_timer_ids.erase(e->id);
   if (g_ep >= 0 && e->fd >= 0)
     ::epoll_ctl(g_ep, EPOLL_CTL_DEL, e->fd, nullptr);
   if (e->fd >= 0)
@@ -167,7 +177,7 @@ bool io_set_slot(io* e, IoCb* slot, uint32_t flag, io_cb_fn cb, void* ud, io_des
   if (!e || !e->registered)
     return false;
   slot->clear();
-  *slot = IoCb{cb, d, ud};
+  *slot = IoCb{cb, d, ud, ++g_next_cb_gen};
   uint32_t next = cb ? (e->events | flag) : (e->events & ~flag);
   return (next == e->events) || io_mod(e, next);
 }
@@ -192,6 +202,7 @@ unsigned int add_timer_ms(uint64_t ms, timeout_fn cb, void* ud, timeout_destroy_
   if (!id)
     id = g_next_tid++;
   g_timers.emplace(tok, std::make_unique<TimeoutEntry>(TimeoutEntry{id, tfd, cb, d, ud}));
+  g_timer_ids[id] = tok;
   return id;
 }
 
@@ -348,11 +359,8 @@ unsigned int timeout_add_seconds(unsigned int s, timeout_fn cb, void* ud, timeou
   return add_timer_ms(static_cast<uint64_t>(s) * 1000ULL, cb, ud, d);
 }
 void timeout_remove(unsigned int id) {
-  for (auto& [tok, entry] : g_timers) {
-    if (entry->id == id) {
-      timeout_destroy(tok);
-      return;
-    }
+  if (auto it = g_timer_ids.find(id); it != g_timer_ids.end()) {
+    timeout_destroy(it->second);
   }
 }
 

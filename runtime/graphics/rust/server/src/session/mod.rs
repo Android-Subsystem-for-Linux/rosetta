@@ -117,7 +117,6 @@ pub enum NativeGraphicsEvent {
         width: f32,
         height: f32,
         content_purpose: i32,
-        content_hint: i32,
     },
     IdleInhibit {
         inhibited: bool,
@@ -323,7 +322,7 @@ impl NativeGraphicsSession {
         Ok(fd.into_raw_fd())
     }
 
-    /// Forwards the surface-pixel safe area (display cutout plus mandatory system-gesture bands)
+    /// Forwards the surface-pixel physical cutout safe area (zeroed in AVOID mode)
     /// to guest agents, which keep desktop shells and maximized windows out of it while the DRM
     /// scanout keeps the full surface resolution.
     pub fn update_safe_area(&self, top_px: i32, bottom_px: i32, left_px: i32, right_px: i32) {

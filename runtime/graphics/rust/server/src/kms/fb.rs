@@ -197,7 +197,11 @@ impl ServerState {
         fb_id: u32,
         new_damage: Option<PixelRect>,
     ) -> Result<(Arc<OwnedBackendBuffer>, u32, u32, u32), u32> {
-        let pinned_handles = self.pinned_handles();
+        let Some(fb) = self.fbs.get(&fb_id) else {
+            return Err(libc::ENOENT as u32);
+        };
+        let pinned_handles =
+            matches!(fb.backing, FbBacking::Dumb { .. }).then(|| self.pinned_handles());
 
         let Some(fb) = self.fbs.get_mut(&fb_id) else {
             return Err(libc::ENOENT as u32);
@@ -215,7 +219,8 @@ impl ServerState {
                 if let Some(dmg) = new_damage {
                     mark_dumb_ring_dirty(ring, dmg);
                 }
-                let slot_idx = pick_free_dumb_slot(ring, *next_slot, &pinned_handles);
+                let pinned = pinned_handles.as_deref().unwrap_or(&[]);
+                let slot_idx = pick_free_dumb_slot(ring, *next_slot, pinned);
                 *next_slot = (slot_idx + 1) % DUMB_RING_SLOTS;
                 if ring[slot_idx].is_none() {
                     let Some(cb) =

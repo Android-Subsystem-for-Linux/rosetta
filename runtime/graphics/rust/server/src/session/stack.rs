@@ -59,7 +59,6 @@ impl KmsEvents for KmsEventChannel {
         width: f32,
         height: f32,
         content_purpose: i32,
-        content_hint: i32,
     ) {
         let _ = self.0.send(NativeGraphicsEvent::ImeState {
             active,
@@ -69,7 +68,6 @@ impl KmsEvents for KmsEventChannel {
             width,
             height,
             content_purpose,
-            content_hint,
         });
     }
 

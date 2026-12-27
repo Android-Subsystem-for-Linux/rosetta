@@ -52,10 +52,11 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
     internal fun deleteContainerState(dataDir: File, containerId: String) {
         if (containerId.isEmpty()) return
         val target = TpmPaths.containerPersistentTarget(dataDir, containerId)
+        val socketDir = TpmPaths.socketDirectory(dataDir, containerId)
+        if (!target.stateDir.exists() && !socketDir.exists()) return
         if (target.stateDir.exists()) {
             target.stateDir.deleteRecursively()
         }
-        val socketDir = TpmPaths.socketDirectory(dataDir, containerId)
         if (socketDir.exists()) {
             socketDir.deleteRecursively()
         }

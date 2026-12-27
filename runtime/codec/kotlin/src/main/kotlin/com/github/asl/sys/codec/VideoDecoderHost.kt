@@ -44,10 +44,16 @@ internal class VideoDecoderHost {
     // Accessed exclusively on the process's QueuedWork Looper thread.
     private val decoders = HashMap<ULong, DecoderEntry>()
 
-    fun discoverHardwareCodecs(): List<NativeVideoCodecCap> {
+    fun discoverHardwareCaps(): Pair<List<NativeVideoCodecCap>, List<NativeVideoEncoderCap>> {
+        val codecInfos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        return discoverHardwareCodecs(codecInfos) to discoverHardwareEncoders(codecInfos)
+    }
+
+    private fun discoverHardwareCodecs(
+        codecInfos: Array<MediaCodecInfo>,
+    ): List<NativeVideoCodecCap> {
         codecsById.clear()
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        for (info in list.codecInfos) {
+        for (info in codecInfos) {
             if (info.isEncoder || !isHardwareCodec(info)) continue
             for (type in info.supportedTypes) {
                 val codec = mimeToDecoderCodec(type) ?: continue
@@ -79,10 +85,11 @@ internal class VideoDecoderHost {
         return discovered.map { it.cap }
     }
 
-    fun discoverHardwareEncoders(): List<NativeVideoEncoderCap> {
+    private fun discoverHardwareEncoders(
+        codecInfos: Array<MediaCodecInfo>,
+    ): List<NativeVideoEncoderCap> {
         val byCodec = LinkedHashMap<NativeVideoCodec, NativeVideoEncoderCap>()
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        for (info in list.codecInfos) {
+        for (info in codecInfos) {
             if (!info.isEncoder || !isHardwareCodec(info)) continue
             for (type in info.supportedTypes) {
                 val codec = mimeToEncoderCodec(type) ?: continue
@@ -260,8 +267,10 @@ internal class VideoDecoderHost {
 
     private fun destroyDecoder(decoderId: ULong) {
         decoders.remove(decoderId)?.let { entry ->
-            runCatching { entry.codec.stop() }.onFailure {}
-            runCatching { entry.codec.release() }.onFailure {}
+            runCatching { entry.codec.stop() }
+                .onFailure { Log.w(TAG, "MediaCodec stop($decoderId) failed: ${it.message}") }
+            runCatching { entry.codec.release() }
+                .onFailure { Log.w(TAG, "MediaCodec release($decoderId) failed: ${it.message}") }
             entry.surface.release()
         }
     }
@@ -289,7 +298,8 @@ internal class VideoDecoderHost {
             codec.start()
         } catch (t: Throwable) {
             decoders.remove(decoderId)
-            runCatching { codec?.release() }.onFailure {}
+            runCatching { codec?.release() }
+                .onFailure { Log.w(TAG, "MediaCodec release($decoderId) failed: ${it.message}") }
             surface.release()
             throw t
         }
@@ -348,10 +358,12 @@ internal class VideoDecoderHost {
                     "retrying plain format: ${e.diagnosticInfo}",
             )
         } catch (t: Throwable) {
-            runCatching { codec.release() }.onFailure {}
+            runCatching { codec.release() }
+                .onFailure { Log.w(TAG, "MediaCodec release failed: ${it.message}") }
             throw t
         }
-        runCatching { codec.release() }.onFailure {}
+        runCatching { codec.release() }
+            .onFailure { Log.w(TAG, "MediaCodec release before fallback failed: ${it.message}") }
         val fallbackCodec = MediaCodec.createByCodecName(binding.codecName)
         try {
             fallbackCodec.setCallback(callback, QueuedWork.handler)
@@ -359,7 +371,8 @@ internal class VideoDecoderHost {
             fallbackCodec.configure(plainFormat, surface, null, 0)
             return fallbackCodec
         } catch (t: Throwable) {
-            runCatching { fallbackCodec.release() }.onFailure {}
+            runCatching { fallbackCodec.release() }
+                .onFailure { Log.w(TAG, "Fallback MediaCodec release failed: ${it.message}") }
             throw t
         }
     }

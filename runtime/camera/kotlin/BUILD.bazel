@@ -71,6 +71,7 @@ kt_jvm_library(
     for test_name, cls in [
         ("camera_discovery_test", "CameraDiscoveryTest"),
         ("camera_rotation_test", "CameraRotationTest"),
+        ("camera_session_host_test", "CameraSessionHostTest"),
     ]
 ]
 

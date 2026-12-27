@@ -154,6 +154,20 @@ impl InputEngine {
         self.viewport.set_zoom_centered(target, ui);
     }
 
+    fn fallback_cursor_range(&mut self) -> Option<(f32, f32)> {
+        if self.ime_fallback_anchor_y.is_none() {
+            self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
+        }
+        self.ime_fallback_anchor_y.map(|anchor_y| {
+            let half_line =
+                (14.0 * self.viewport.px_per_dp() / self.viewport.height.max(1) as f32).min(0.08);
+            (
+                (anchor_y - half_line).max(0.0),
+                (anchor_y + half_line).min(1.0),
+            )
+        })
+    }
+
     fn active_ime_lift_target(&mut self) -> Option<(i32, i32, (f32, f32))> {
         let last = self.last_ime_viewport?;
         if last.occluded_bottom_px <= 0 || last.insets_reserved {
@@ -162,18 +176,7 @@ impl InputEngine {
         let cursor_range = if let Some(cursor) = last.cursor {
             Some((cursor.top, cursor.bottom))
         } else {
-            if self.ime_fallback_anchor_y.is_none() {
-                self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
-            }
-            self.ime_fallback_anchor_y.map(|anchor_y| {
-                let half_line = (14.0 * self.viewport.px_per_dp()
-                    / self.viewport.height.max(1) as f32)
-                    .min(0.08);
-                (
-                    (anchor_y - half_line).max(0.0),
-                    (anchor_y + half_line).min(1.0),
-                )
-            })
+            self.fallback_cursor_range()
         }?;
         Some((last.occluded_bottom_px, self.cutout.top, cursor_range))
     }
@@ -226,18 +229,7 @@ impl InputEngine {
             self.ime_fallback_anchor_y = None;
             Some((cursor.top, cursor.bottom))
         } else {
-            if self.ime_fallback_anchor_y.is_none() {
-                self.ime_fallback_anchor_y = self.fresh_touch_anchor_y();
-            }
-            self.ime_fallback_anchor_y.map(|anchor_y| {
-                let half_line = (14.0 * self.viewport.px_per_dp()
-                    / self.viewport.height.max(1) as f32)
-                    .min(0.08);
-                (
-                    (anchor_y - half_line).max(0.0),
-                    (anchor_y + half_line).min(1.0),
-                )
-            })
+            self.fallback_cursor_range()
         };
         self.viewport
             .update_ime_pan(input.occluded_bottom_px, self.cutout.top, cursor_range, ui);

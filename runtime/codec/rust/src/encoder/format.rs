@@ -4,8 +4,9 @@
 use asl_media::egl_blitter::{ColorMatrix, CpuRgbaFormat};
 
 use crate::protocol::{
-    ColorMeta, ENC_BITRATE_MODE_CBR, NativeVideoCodec, NativeVideoEncoderCap, PIXFMT_ABGR32,
-    PIXFMT_ARGB32, PIXFMT_XBGR32, PIXFMT_XRGB32,
+    ColorMeta, ENC_BITRATE_MODE_CBR, ENC_PARAM_BITRATE, ENC_PARAM_FORCE_KEYFRAME, ENC_PARAM_FPS,
+    EncSetParams, NativeVideoCodec, NativeVideoEncoderCap, PIXFMT_ABGR32, PIXFMT_ARGB32,
+    PIXFMT_XBGR32, PIXFMT_XRGB32,
 };
 
 /// Android `MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface`.
@@ -40,6 +41,42 @@ pub fn compute_fps(fps_num: u32, fps_den: u32, max_fps: u32) -> u32 {
     let den = u64::from(fps_den);
     let fps = (u64::from(fps_num) + den / 2) / den;
     fps.clamp(1, u64::from(cap_fps)) as u32
+}
+
+/// Validated runtime parameter updates decoded from [`EncSetParams`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedSetParams {
+    pub bitrate: Option<i32>,
+    pub request_sync: bool,
+    pub operating_rate: Option<i32>,
+}
+
+/// Validates and maps runtime encoder parameter updates (`ENC_PARAM_*`), returning `-EINVAL` on
+/// invalid frame-rate fractions rather than silently dropping `ENC_PARAM_FPS`.
+pub fn resolve_set_params(
+    req: &EncSetParams,
+    cap: &NativeVideoEncoderCap,
+) -> Result<ResolvedSetParams, i32> {
+    let bitrate = if (req.mask & ENC_PARAM_BITRATE) != 0 && req.bitrate > 0 {
+        Some(clamp_bitrate(req.bitrate, cap))
+    } else {
+        None
+    };
+    let request_sync = (req.mask & ENC_PARAM_FORCE_KEYFRAME) != 0 && req.force_keyframe != 0;
+    let operating_rate = if (req.mask & ENC_PARAM_FPS) != 0 {
+        if req.fps_num == 0 || req.fps_den == 0 {
+            return Err(-libc::EINVAL);
+        }
+        let fps = compute_fps(req.fps_num, req.fps_den, cap.max_fps);
+        Some(tuned_operating_rate(fps, cap.max_fps))
+    } else {
+        None
+    };
+    Ok(ResolvedSetParams {
+        bitrate,
+        request_sync,
+        operating_rate,
+    })
 }
 
 /// Computes the encoder operating-rate hint clamped to `30..=min(max_fps, 120)`.
@@ -158,28 +195,28 @@ pub fn compute_monotonic_pts_ns(pts_us: i64, last_pts_ns: &mut Option<i64>) -> i
 
 /// Copies an encoded access unit into `dst`, prepending `cached_csd` (SPS/PPS/VPS) on keyframes
 /// when `prepend_sps_pps` is enabled and `payload` does not already begin with `cached_csd`.
-/// Returns the total byte count written (clamped safely to `dst.len()`).
+/// Returns `Ok(written)` or `Err(required_bytes)` when `dst` is too small.
 pub fn compose_encoder_output(
     cached_csd: &[u8],
     payload: &[u8],
     is_keyframe: bool,
     prepend_sps_pps: bool,
     dst: &mut [u8],
-) -> usize {
+) -> Result<usize, usize> {
     let need_prepend = is_keyframe
         && prepend_sps_pps
         && !cached_csd.is_empty()
         && !payload.starts_with(cached_csd);
-    let mut written = 0usize;
-    if need_prepend {
-        let csd_len = cached_csd.len().min(dst.len());
-        dst[..csd_len].copy_from_slice(&cached_csd[..csd_len]);
-        written += csd_len;
+    let csd_len = if need_prepend { cached_csd.len() } else { 0 };
+    let required = csd_len.checked_add(payload.len()).ok_or(usize::MAX)?;
+    if required > dst.len() {
+        return Err(required);
     }
-    let rem = dst.len().saturating_sub(written);
-    let body_len = payload.len().min(rem);
-    dst[written..written + body_len].copy_from_slice(&payload[..body_len]);
-    written + body_len
+    if need_prepend {
+        dst[..csd_len].copy_from_slice(cached_csd);
+    }
+    dst[csd_len..required].copy_from_slice(payload);
+    Ok(required)
 }
 
 /// Maps wire 32bpp pixel format constants to `EglBlitter`'s [`CpuRgbaFormat`].
@@ -272,7 +309,7 @@ mod tests {
         let mut dst = [0u8; 64];
 
         // Keyframe without CSD -> prepend.
-        let n = compose_encoder_output(&csd, &idr, true, true, &mut dst);
+        let n = compose_encoder_output(&csd, &idr, true, true, &mut dst).expect("fits");
         assert_eq!(n, csd.len() + idr.len());
         assert_eq!(&dst[..csd.len()], &csd);
         assert_eq!(&dst[csd.len()..n], &idr);
@@ -280,25 +317,26 @@ mod tests {
         // Keyframe already starting with CSD -> do not duplicate.
         let mut already = Vec::from(csd);
         already.extend_from_slice(&idr);
-        let n2 = compose_encoder_output(&csd, &already, true, true, &mut dst);
+        let n2 = compose_encoder_output(&csd, &already, true, true, &mut dst).expect("fits");
         assert_eq!(n2, already.len());
         assert_eq!(&dst[..n2], &already[..]);
 
         // P-frame -> never prepend.
-        let n3 = compose_encoder_output(&csd, &pframe, false, true, &mut dst);
+        let n3 = compose_encoder_output(&csd, &pframe, false, true, &mut dst).expect("fits");
         assert_eq!(n3, pframe.len());
         assert_eq!(&dst[..n3], &pframe);
 
         // Keyframe with prepend disabled -> do not prepend.
-        let n4 = compose_encoder_output(&csd, &idr, true, false, &mut dst);
+        let n4 = compose_encoder_output(&csd, &idr, true, false, &mut dst).expect("fits");
         assert_eq!(n4, idr.len());
         assert_eq!(&dst[..n4], &idr);
 
-        // Destination truncation never panics.
+        // Undersized destination reports exact required byte count instead of truncating.
         let mut tiny = [0u8; 10];
-        let n5 = compose_encoder_output(&csd, &idr, true, true, &mut tiny);
-        assert_eq!(n5, 10);
-        assert_eq!(&tiny[..], &csd[..10]);
+        assert_eq!(
+            compose_encoder_output(&csd, &idr, true, true, &mut tiny),
+            Err(csd.len() + idr.len())
+        );
     }
 
     #[test]
@@ -324,5 +362,59 @@ mod tests {
             Some((0x01, 0x1000))
         );
         assert_eq!(map_profile_level(NativeVideoCodec::Av1, 0, 0), None);
+    }
+
+    #[test]
+    fn resolve_set_params_handles_fps_and_rejects_zero_fraction() {
+        let cap = sample_cap();
+        let req = EncSetParams {
+            mask: ENC_PARAM_BITRATE | ENC_PARAM_FORCE_KEYFRAME | ENC_PARAM_FPS,
+            bitrate: 5_000_000,
+            force_keyframe: 1,
+            fps_num: 60_000,
+            fps_den: 1_000,
+        };
+        assert_eq!(
+            resolve_set_params(&req, &cap),
+            Ok(ResolvedSetParams {
+                bitrate: Some(5_000_000),
+                request_sync: true,
+                operating_rate: Some(60),
+            })
+        );
+
+        let bad_num = EncSetParams {
+            mask: ENC_PARAM_FPS,
+            bitrate: 0,
+            force_keyframe: 0,
+            fps_num: 0,
+            fps_den: 1,
+        };
+        assert_eq!(resolve_set_params(&bad_num, &cap), Err(-libc::EINVAL));
+
+        let bad_den = EncSetParams {
+            mask: ENC_PARAM_FPS,
+            bitrate: 0,
+            force_keyframe: 0,
+            fps_num: 30,
+            fps_den: 0,
+        };
+        assert_eq!(resolve_set_params(&bad_den, &cap), Err(-libc::EINVAL));
+
+        let fps_only = EncSetParams {
+            mask: ENC_PARAM_FPS,
+            bitrate: 0,
+            force_keyframe: 0,
+            fps_num: 24,
+            fps_den: 1,
+        };
+        assert_eq!(
+            resolve_set_params(&fps_only, &cap),
+            Ok(ResolvedSetParams {
+                bitrate: None,
+                request_sync: false,
+                operating_rate: Some(30),
+            })
+        );
     }
 }

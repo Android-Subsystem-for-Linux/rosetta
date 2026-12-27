@@ -517,3 +517,17 @@ fn att_unregister_closes_fd_and_concurrent_post_stop_races_cleanly() {
         spammer.join().expect("join spammer");
     }
 }
+
+#[test]
+fn stale_poster_from_stopped_reactor_cannot_post_to_restarted_reactor() {
+    let (mut reactor1, stale_poster) = BluezReactor::start().expect("start reactor 1");
+    reactor1.stop();
+
+    let (mut reactor2, live_poster) = BluezReactor::start().expect("start reactor 2");
+    assert!(matches!(
+        stale_poster.post(|| panic!("stale poster must not run on reactor 2")),
+        Err(crate::BluezError::ReactorStopped)
+    ));
+    assert_eq!(live_poster.call_sync(|| 7).expect("live poster"), 7);
+    reactor2.stop();
+}

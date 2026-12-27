@@ -80,7 +80,14 @@ internal class CameraSessionHost private constructor(
         val camera: CameraDeviceDiscovery.DiscoveredCamera,
         val mode: UInt,
         val useCase: UseCase,
+        val requestedFps: UInt,
         val active: AtomicBoolean = AtomicBoolean(true),
+    )
+
+    internal data class StreamStopPlan(
+        val unbindAll: Boolean,
+        val unbindCameraId: String?,
+        val rebindCameraId: String?,
     )
 
     private class ActiveFgsLease(val token: Any, val lease: ForegroundLease)
@@ -94,6 +101,7 @@ internal class CameraSessionHost private constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val analyzerExecutor: Executor = Dispatchers.IO.limitedParallelism(1).asExecutor()
     private val activeBindings = ConcurrentHashMap<BindingKey, ActiveBinding>()
+    private val activeSessionConfigs = HashMap<String, SessionConfig>()
     private val lastDeviceOrientation = AtomicInteger(0)
     private val currentSurfaceRotation = AtomicInteger(0)
 
@@ -161,6 +169,7 @@ internal class CameraSessionHost private constructor(
         }
 
         try {
+            preemptOtherCameraBindingsLocked(camera)
             val useCase = bindCameraUseCase(camera, mode, width, height, fps, surfaceWindow)
             activeBindings[key] = useCase
             if (activeBindings.size == 1) {
@@ -240,33 +249,91 @@ internal class CameraSessionHost private constructor(
 
                 else -> throw IllegalArgumentException("Unsupported stream mode $mode")
             }
-            val siblingUseCases = activeBindings.values
+            val siblingBindings = activeBindings.values
                 .filter { it.camera.cameraId == camera.cameraId }
-                .map { it.useCase }
-            val allUseCases = siblingUseCases + useCase
-            val baseConfig = SessionConfig(useCases = allUseCases)
-            val supportedRanges = provider
-                .getCameraInfo(selector)
-                .getSupportedFrameRateRanges(baseConfig)
-                .map { range -> range.lower to range.upper }
-            val targetFpsRange = CameraDeviceDiscovery.selectTargetFpsRange(
-                requestedFps = fps,
-                availableRanges = supportedRanges.ifEmpty { camera.fpsRanges },
+            val allUseCases = siblingBindings.map { it.useCase } + useCase
+            val targetFps = maxOf(fps, siblingBindings.maxOfOrNull { it.requestedFps } ?: 0u)
+            val sessionConfig = buildCameraSessionConfig(
+                provider = provider,
+                selector = selector,
+                camera = camera,
+                useCases = allUseCases,
+                requestedFps = targetFps,
             )
-            val sessionConfig = if (targetFpsRange != null) {
-                SessionConfig.Builder(allUseCases)
-                    .setFrameRateRange(Range(targetFpsRange.first, targetFpsRange.second))
-                    .build()
-            } else {
-                baseConfig
-            }
             provider.bindToLifecycle(lifecycleOwner, selector, sessionConfig)
+            activeSessionConfigs[camera.cameraId] = sessionConfig
             ActiveBinding(
                 camera = camera,
                 mode = mode,
                 useCase = useCase,
+                requestedFps = fps,
                 active = activeFlag,
             )
+        }
+    }
+
+    private suspend fun preemptOtherCameraBindingsLocked(
+        targetCamera: CameraDeviceDiscovery.DiscoveredCamera,
+    ) {
+        val displacedIds = findDisplacedCameraIds(
+            activeCameraIds = activeBindings.values.map { it.camera.cameraId },
+            targetCameraId = targetCamera.cameraId,
+        )
+        if (displacedIds.isEmpty()) return
+        val displaced = activeBindings.entries
+            .filter { it.value.camera.cameraId in displacedIds }
+            .map { entry -> entry.key to entry.value }
+        for ((key, _) in displaced) {
+            activeBindings.remove(key)
+        }
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            val provider = cameraProvider
+            for ((_, binding) in displaced) {
+                binding.active.set(false)
+            }
+            // CameraX 1.7.0 silently calls `otherCamera.unbindAll()` on the same LifecycleOwner
+            // when binding a different non-legacy SessionConfig camera; unbind explicitly and
+            // notify Rust so no zombie ActiveBinding or GL stream remains.
+            for (cameraId in displacedIds) {
+                activeSessionConfigs.remove(cameraId)?.let { provider?.unbind(it) }
+            }
+        }
+        val session = sessionRef.get()
+        for ((_, binding) in displaced) {
+            session?.reportStreamError(
+                binding.camera.info.cameraIndex,
+                binding.mode,
+                CameraException.Busy(
+                    "camera ${binding.camera.info.cameraIndex} preempted by " +
+                        "camera ${targetCamera.info.cameraIndex}",
+                ),
+            )
+        }
+    }
+
+    private fun buildCameraSessionConfig(
+        provider: ProcessCameraProvider,
+        selector: androidx.camera.core.CameraSelector,
+        camera: CameraDeviceDiscovery.DiscoveredCamera,
+        useCases: List<UseCase>,
+        requestedFps: UInt,
+    ): SessionConfig {
+        // CameraInfo.getSupportedFrameRateRanges(SessionConfig) defaults to emptySet() in
+        // CameraX 1.7.0's CameraInfoAdapter; query the 0-arg overload backed by camera metadata.
+        val supportedRanges = provider
+            .getCameraInfo(selector)
+            .getSupportedFrameRateRanges()
+            .map { range -> range.lower to range.upper }
+        val targetFpsRange = CameraDeviceDiscovery.selectTargetFpsRange(
+            requestedFps = requestedFps,
+            availableRanges = supportedRanges.ifEmpty { camera.fpsRanges },
+        )
+        return if (targetFpsRange != null) {
+            SessionConfig.Builder(useCases)
+                .setFrameRateRange(Range(targetFpsRange.first, targetFpsRange.second))
+                .build()
+        } else {
+            SessionConfig(useCases = useCases)
         }
     }
 
@@ -376,15 +443,46 @@ internal class CameraSessionHost private constructor(
 
     private suspend fun handleStopStreamLocked(cameraIndex: UInt, mode: UInt) {
         val removed = activeBindings.remove(BindingKey(cameraIndex, mode)) ?: return
+        val remaining = activeBindings.values.toList()
+        val plan = planStopStream(
+            removedCameraId = removed.camera.cameraId,
+            remainingCameraIds = remaining.map { it.camera.cameraId },
+        )
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             removed.active.set(false)
             val provider = cameraProvider
-            if (activeBindings.isEmpty()) {
-                provider?.unbindAll()
-                stopOrientationTracking()
-                releaseFgsLease()
-            } else {
-                provider?.unbind(removed.useCase)
+            when {
+                plan.unbindAll -> {
+                    provider?.unbindAll()
+                    activeSessionConfigs.clear()
+                    stopOrientationTracking()
+                    releaseFgsLease()
+                }
+
+                plan.unbindCameraId != null -> {
+                    // LifecycleCamera.unbind(SessionConfig) compares exact SessionConfig identity.
+                    activeSessionConfigs.remove(plan.unbindCameraId)?.let { prevConfig ->
+                        provider?.unbind(prevConfig)
+                    }
+                }
+
+                plan.rebindCameraId != null && provider != null -> {
+                    // LifecycleCamera.unbind(UseCase...) wraps a LegacySessionConfig and is a
+                    // silent no-op for non-legacy SessionConfigs; rebind with remaining UseCases.
+                    val cameraBindings = remaining.filter {
+                        it.camera.cameraId == plan.rebindCameraId
+                    }
+                    val selector = Camera2Interop.getCameraSelectorFromCameraId(plan.rebindCameraId)
+                    val rebuilt = buildCameraSessionConfig(
+                        provider = provider,
+                        selector = selector,
+                        camera = removed.camera,
+                        useCases = cameraBindings.map { it.useCase },
+                        requestedFps = cameraBindings.maxOf { it.requestedFps },
+                    )
+                    provider.bindToLifecycle(lifecycleOwner, selector, rebuilt)
+                    activeSessionConfigs[plan.rebindCameraId] = rebuilt
+                }
             }
         }
         notifyIdleStateChanged()
@@ -413,6 +511,7 @@ internal class CameraSessionHost private constructor(
                 binding.active.set(false)
             }
             cameraProvider?.unbindAll()
+            activeSessionConfigs.clear()
             stopOrientationTracking()
         }
         releaseFgsLease()
@@ -552,6 +651,34 @@ internal class CameraSessionHost private constructor(
         private const val MODE_HW_AHB: UInt = 1u
 
         private val cameraXConfigured = AtomicBoolean(false)
+
+        internal fun findDisplacedCameraIds(
+            activeCameraIds: Collection<String>,
+            targetCameraId: String,
+        ): Set<String> = activeCameraIds.filterTo(LinkedHashSet()) { it != targetCameraId }
+
+        internal fun planStopStream(
+            removedCameraId: String,
+            remainingCameraIds: Collection<String>,
+        ): StreamStopPlan = when {
+            remainingCameraIds.isEmpty() -> StreamStopPlan(
+                unbindAll = true,
+                unbindCameraId = null,
+                rebindCameraId = null,
+            )
+
+            removedCameraId !in remainingCameraIds -> StreamStopPlan(
+                unbindAll = false,
+                unbindCameraId = removedCameraId,
+                rebindCameraId = null,
+            )
+
+            else -> StreamStopPlan(
+                unbindAll = false,
+                unbindCameraId = null,
+                rebindCameraId = removedCameraId,
+            )
+        }
 
         suspend fun open(
             appContext: Context,

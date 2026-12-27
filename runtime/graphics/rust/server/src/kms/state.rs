@@ -447,6 +447,39 @@ impl ServerState {
             .await;
     }
 
+    fn apply_attached(
+        &mut self,
+        attached: bool,
+        force_mode_wait: bool,
+        pace_timer: &mut std::pin::Pin<&mut Sleep>,
+    ) -> bool {
+        self.attached = attached;
+        self.redraw_pending_since_attach = false;
+        self.set_surface_presented(false);
+        if attached {
+            if self.paced_completion.is_some() {
+                pace_timer.as_mut().reset(Instant::now());
+            }
+            self.attach_min_seq = self.next_frame_seq;
+            let waiting_for_modeset = force_mode_wait
+                || (!self.last_active_planes.is_empty()
+                    && !self.planes_match_config(&self.last_active_planes));
+            if waiting_for_modeset {
+                self.mode_match_deadline = Some(Instant::now() + MODE_MATCH_TIMEOUT);
+                false
+            } else {
+                self.mode_match_deadline = None;
+                true
+            }
+        } else {
+            self.mode_match_deadline = None;
+            if self.vblank_wait_target_seq.is_some() {
+                self.arm_paced_completion(None, true, pace_timer);
+            }
+            false
+        }
+    }
+
     pub(super) async fn handle_control(
         &mut self,
         msg: ControlMsg,
@@ -463,29 +496,7 @@ impl ServerState {
                     || (self.config.scale - config.scale).abs() > f32::EPSILON
                     || self.attached != attached;
                 self.config = config;
-                self.attached = attached;
-                self.redraw_pending_since_attach = false;
-                self.set_surface_presented(false);
-                if attached {
-                    if self.paced_completion.is_some() {
-                        pace_timer.as_mut().reset(Instant::now());
-                    }
-                    self.attach_min_seq = self.next_frame_seq;
-                    let waiting_for_modeset = size_changed
-                        || (!self.last_active_planes.is_empty()
-                            && !self.planes_match_config(&self.last_active_planes));
-                    if waiting_for_modeset {
-                        self.mode_match_deadline = Some(Instant::now() + MODE_MATCH_TIMEOUT);
-                    } else {
-                        self.mode_match_deadline = None;
-                        trigger_redraw = true;
-                    }
-                } else {
-                    self.mode_match_deadline = None;
-                    if self.vblank_wait_target_seq.is_some() {
-                        self.arm_paced_completion(None, true, pace_timer);
-                    }
-                }
+                trigger_redraw = self.apply_attached(attached, size_changed, pace_timer);
                 diff
             }
             ControlMsg::UpdateScale(scale) => {
@@ -515,28 +526,7 @@ impl ServerState {
             }
             ControlMsg::SetAttached(attached) => {
                 let diff = self.attached != attached;
-                self.attached = attached;
-                self.redraw_pending_since_attach = false;
-                self.set_surface_presented(false);
-                if attached {
-                    if self.paced_completion.is_some() {
-                        pace_timer.as_mut().reset(Instant::now());
-                    }
-                    self.attach_min_seq = self.next_frame_seq;
-                    if !self.last_active_planes.is_empty()
-                        && !self.planes_match_config(&self.last_active_planes)
-                    {
-                        self.mode_match_deadline = Some(Instant::now() + MODE_MATCH_TIMEOUT);
-                    } else {
-                        self.mode_match_deadline = None;
-                        trigger_redraw = true;
-                    }
-                } else {
-                    self.mode_match_deadline = None;
-                    if self.vblank_wait_target_seq.is_some() {
-                        self.arm_paced_completion(None, true, pace_timer);
-                    }
-                }
+                trigger_redraw = self.apply_attached(attached, false, pace_timer);
                 diff
             }
             ControlMsg::SetOutputManagerActive(active) => {

@@ -19,9 +19,9 @@ pub(crate) const WATER_DECAY_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) const ABSOLUTE_MIN_LATENCY_US: u64 = 500;
 #[cfg(any(test, feature = "pulse-server"))]
 pub(crate) const ABSOLUTE_MAX_LATENCY_US: u64 = 10_000_000;
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 pub(crate) const DEFAULT_MIN_WATER: usize = 384; // 8 ms at 48 kHz
-#[cfg(feature = "pulse-server")]
+#[cfg(all(target_os = "android", feature = "pulse-server"))]
 pub(crate) const DEFAULT_MAX_WATER: usize = MAX_BATCH_FRAMES;
 #[cfg(any(test, feature = "pulse-server"))]
 pub(crate) const DUCK_GAIN: f32 = 0.2;
@@ -173,7 +173,7 @@ impl WatermarkState {
         }
     }
 
-    #[cfg(feature = "pulse-server")]
+    #[cfg(all(target_os = "android", feature = "pulse-server"))]
     pub(crate) fn geometry(&self) -> BurstGeometry {
         self.geometry
     }

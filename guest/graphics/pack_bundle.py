@@ -167,8 +167,6 @@ _SYMLINKS = {
     "lib/libgbm.so.1": "private/libasl.graphics.gbm.so",
     "lib/private/libEGL.so": "libasl.graphics.egl.so",
     "lib/private/libEGL.so.1": "libasl.graphics.egl.so",
-    "lib/private/libEGL.so.19": "libasl.graphics.egl.so",
-    "lib/private/libGLESv3_CM.so": "libGLESv2_emulation.so",
     "lib/zink/libEGL.so": "private/libEGL_zink.so",
     "lib/zink/libEGL.so.1": "private/libEGL_zink.so",
     "lib/zink/libGL.so": "private/libGL_zink.so",

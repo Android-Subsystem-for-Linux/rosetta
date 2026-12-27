@@ -395,22 +395,18 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
         match interface.as_str() {
             "wl_seat" if state.seat.is_none() => {
                 state.seat = Some(reg.bind::<wl_seat::WlSeat, _, _>(name, version.min(7), qh, ()));
-                state.bind_seat_protocols(qh);
             }
             "zwp_input_method_manager_v2" if state.im_mgr.is_none() => {
                 state.im_mgr = Some(reg.bind::<ZwpInputMethodManagerV2, _, _>(name, 1, qh, ()));
-                state.bind_seat_protocols(qh);
             }
             "zwp_virtual_keyboard_manager_v1" if state.vkb_mgr.is_none() => {
                 state.vkb_mgr =
                     Some(reg.bind::<ZwpVirtualKeyboardManagerV1, _, _>(name, 1, qh, ()));
-                state.bind_seat_protocols(qh);
             }
             "ext_data_control_manager_v1" if !state.clipboard.has_ext_mgr() => {
                 state
                     .clipboard
                     .set_ext_mgr(reg.bind::<ExtDataControlManagerV1, _, _>(name, 1, qh, ()));
-                state.bind_seat_protocols(qh);
             }
             "zwlr_data_control_manager_v1" if !state.clipboard.has_wlr_mgr() => {
                 state
@@ -421,7 +417,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
                         qh,
                         (),
                     ));
-                state.bind_seat_protocols(qh);
             }
             "wl_compositor" if !state.cursor_probe.has_compositor() => {
                 let comp =

@@ -140,7 +140,7 @@ impl OutputLoopState {
                 let is_kf = (flags & AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != 0;
                 let is_eos = (flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
 
-                if is_csd && size > 0 {
+                if is_csd && size > 0 && self.prepend_sps_pps {
                     if let Ok(csd_bytes) =
                         self.codec
                             .with_output_buffer(index, offset, size, <[u8]>::to_vec)
@@ -149,7 +149,7 @@ impl OutputLoopState {
                     }
                     // When prepending SPS/PPS to every IDR, absorb standalone CODEC_CONFIG buffers
                     // immediately without consuming a guest capture slot.
-                    if self.prepend_sps_pps && !is_kf && !is_eos {
+                    if !is_kf && !is_eos {
                         self.codec.release_output_buffer(index);
                         return;
                     }
@@ -211,11 +211,10 @@ impl OutputLoopState {
                 self.eos_sent = true;
             }
 
-            let written = {
+            let copy_res = {
                 let mut map = cap.slot.mmap.lock_unpoison();
                 let dst = map.as_mut_slice();
-                match self
-                    .codec
+                self.codec
                     .with_output_buffer(out.index, out.offset, out.size, |src| {
                         compose_encoder_output(
                             &self.cached_csd,
@@ -224,25 +223,38 @@ impl OutputLoopState {
                             self.prepend_sps_pps,
                             dst,
                         )
-                    }) {
-                    Ok(n) => n,
-                    Err(err) => {
-                        warn!(
-                            "encoder {} read output buffer failed: {err}",
-                            self.encoder_id
-                        );
-                        0
-                    }
-                }
+                    })
             };
             self.codec.release_output_buffer(out.index);
 
-            let _ = self.signal_tx.send(CodecSignal::EncOutputReady {
-                cap_index: cap.cap_index,
-                bytes_used: written as u32,
-                flags: wire_flags,
-                pts_us: out.pts_us,
-            });
+            match copy_res {
+                Ok(Ok(written)) => {
+                    let _ = self.signal_tx.send(CodecSignal::EncOutputReady {
+                        cap_index: cap.cap_index,
+                        bytes_used: written as u32,
+                        flags: wire_flags,
+                        pts_us: out.pts_us,
+                    });
+                }
+                Ok(Err(needed)) => {
+                    warn!(
+                        "encoder {} output buffer overflow (needed={needed} bytes)",
+                        self.encoder_id
+                    );
+                    let _ = self.signal_tx.send(CodecSignal::Error {
+                        error_name: ErrnoError::from(Errno::ENOSPC).error_name().to_owned(),
+                    });
+                }
+                Err(err) => {
+                    warn!(
+                        "encoder {} read output buffer failed: {err}",
+                        self.encoder_id
+                    );
+                    let _ = self.signal_tx.send(CodecSignal::Error {
+                        error_name: ErrnoError::from(Errno::EIO).error_name().to_owned(),
+                    });
+                }
+            }
         }
         self.maybe_emit_eos();
     }
