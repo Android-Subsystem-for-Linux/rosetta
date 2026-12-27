@@ -11,14 +11,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mcs -target:exe -platform:x64 -out:/out/mono_smoke_x64.exe /src/mono_smoke.cs \
     && mcs -target:exe -platform:x86 -out:/out/mono_smoke_x86.exe /src/mono_smoke.cs
 
-FROM debian:trixie
+FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-ARG HANGOVER_TAR_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_debian13_trixie_arm64.tar"
-ARG HANGOVER_TAR_SHA256="b5493f5903ab3c05f78bf4c03b06ac0005eb26f732437748c1592fefa45e861a"
+ARG HANGOVER_TAR_URL="https://github.com/AndreRH/hangover/releases/download/hangover-11.16/hangover_11.16_ubuntu2604_resolute_arm64.tar"
+ARG HANGOVER_TAR_SHA256="bdf7d91d67367a3dc6e856be3c6ab16e8d3b9049e7cd197844df20a7e4b45c52"
 
 ARG MONO_URL="https://github.com/wine-mono/wine-mono/releases/download/wine-mono-11.3.0/wine-mono-11.3.0-arm64.tar.xz"
 ARG MONO_SHA256="227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf"
@@ -56,7 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -f
 
-# Install only hangover-wine (native ARM64 Wine 11.16 with ARM64EC/WoW64; Trixie build lacks linux/ntsync.h);
+# Install only hangover-wine (native ARM64 Wine 11.16 with ARM64EC/WoW64 and /dev/ntsync support);
 # strip its FEX/Box64 emulator dependencies so Rosetta supplies asl.xtajit64.dll and asl.xtajit.dll.
 RUN set -eu; \
     apt-get update; \
@@ -106,7 +106,9 @@ RUN set -eu; \
     zstd -dc /tmp/vkd3d.tar.zst | tar -xf - -C /opt/asl-wine/addons; \
     rm -f /tmp/vkd3d.tar.zst
 
-RUN groupadd -g 1000 user \
+RUN (userdel -r ubuntu 2>/dev/null || true) \
+    && (groupdel ubuntu 2>/dev/null || true) \
+    && groupadd -g 1000 user \
     && useradd -m -u 1000 -g 1000 -G video,render,input,audio -s /bin/bash user \
     && printf 'user ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/user \
     && chmod 0440 /etc/sudoers.d/user

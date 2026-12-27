@@ -6,7 +6,7 @@
 
 | 组件 | 固定版本 | 职责与硬件门槛 |
 | --- | --- | --- |
-| 原生 ARM64 Wine（Hangover） | `11.16`（Debian Trixie ARM64） | 仅安装 `hangover-wine_*.deb`，不安装 FEX/Box64；通过 `HODLL64=asl.xtajit64.dll`、`HODLL=asl.xtajit.dll` 与注册表接入 Rosetta `shim` 单层翻译 |
+| 原生 ARM64 Wine（Hangover） | `11.16`（Ubuntu 26.04 Resolute ARM64） | 仅安装 `hangover-wine_*.deb`（原生编译启用 `/dev/ntsync`），不安装 FEX/Box64；通过 `HODLL64=asl.xtajit64.dll`、`HODLL=asl.xtajit.dll` 与注册表接入 Rosetta `shim` 单层翻译 |
 | Wine Mono | `11.3.0`（arm64 归档，内含 `arm64`/`x86_64`/`x86`） | 解压至 `/usr/share/wine/mono/wine-mono-11.3.0/`，提供 .NET Framework 4.x 与 CLR JIT/GC/SEH |
 | Wine Gecko | `2.47.4`（`x86_64` + `x86`） | 解压至 `/usr/share/wine/gecko/`，提供 `mshtml.dll` / `xul.dll` 内嵌网页控件 |
 | DXVK（主档） | `2.7.1`（含并入上游的 `d3d8.dll` / D8VK） | Vulkan **1.3+**；DXVK 3.x 需要 Vulkan 1.4，因此默认固定在覆盖面更广的 2.7.1 |
@@ -27,6 +27,12 @@ docker --context asl build -t rosetta-wine:latest tests/wine
 
 ```sh
 bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号>
+```
+
+在原厂驱动低于 Vulkan 1.3 的 Adreno 设备上，可通过 `--vulkan-driver <宿主路径>` 注入自定义宿主 Vulkan 驱动（如 Mesa Turnip，透传为 `dev.asl.graphics.vulkan-driver`）：
+
+```sh
+bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号> --vulkan-driver /data/user/0/com.github.asl.rosetta/files/drivers/vulkan.ad07xx.so
 ```
 
 ## 环境变量覆盖

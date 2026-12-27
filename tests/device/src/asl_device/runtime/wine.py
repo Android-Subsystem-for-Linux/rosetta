@@ -127,13 +127,20 @@ def run_wine(
     dxvk: str,
     vkd3d: str,
     skip_graphics: bool,
+    vulkan_driver: str = "",
     timeout_sec: float,
 ) -> None:
     """Build Win32 smoke/probe PEs via Bazel and run asl-wine-selftest inside the Wine image."""
+    if vulkan_driver and skip_graphics:
+        raise ValueError("--vulkan-driver cannot be combined with --skip-graphics")
+    if vulkan_driver and not vulkan_driver.startswith("/"):
+        raise ValueError("--vulkan-driver must be an absolute host path on the device")
     exes = _build_guest_exes(ctx)
     labels: dict[str, str] = {"dev.asl.audio": "true"}
     if not skip_graphics:
         labels["dev.asl.graphics"] = "true"
+        if vulkan_driver:
+            labels["dev.asl.graphics.vulkan-driver"] = vulkan_driver
     env = [
         f"ASL_WINE_DXVK={dxvk}",
         f"ASL_WINE_VKD3D={vkd3d}",

@@ -271,6 +271,14 @@ def _register_runtime_commands() -> None:
                 help="Skip Vulkan/DXVK/VKD3D checks and omit dev.asl.graphics.",
             ),
             _opt(
+                "--vulkan-driver",
+                default="",
+                help=(
+                    "Optional host absolute path to custom Vulkan driver .so "
+                    "(e.g. Mesa Turnip) passed via dev.asl.graphics.vulkan-driver."
+                ),
+            ),
+            _opt(
                 "--timeout",
                 "timeout_sec",
                 type=_DURATION,

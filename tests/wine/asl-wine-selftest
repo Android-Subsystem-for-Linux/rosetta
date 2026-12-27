@@ -101,6 +101,9 @@ if [ -n "${ws_pid}" ] && [ -d "/proc/${ws_pid}/fd" ]; then
         wineserver_ntsync_fd="true"
     fi
 fi
+if [ "${ntsync_device}" = "true" ] && [ "${wineserver_ntsync_fd}" != "true" ]; then
+    add_fail "wineserver_ntsync"
+fi
 
 WINEDEBUG=-all wine "${TEST_DIR}/wine_stack_probe_x64.exe" >"${probe_x64_out}" 2>/tmp/probe_x64.err || add_fail "wine_stack_probe_x64"
 WINEDEBUG=-all wine "${TEST_DIR}/wine_stack_probe_x86.exe" >"${probe_x86_out}" 2>/tmp/probe_x86.err || add_fail "wine_stack_probe_x86"
