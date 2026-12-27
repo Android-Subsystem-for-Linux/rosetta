@@ -158,6 +158,18 @@ mod tests {
             imported.registers.vectors[16..32],
             state.registers.vectors[16..32]
         );
+
+        // CONTEXT_AMD64_CONTROL 单独置位时不得覆写 RBP（RBP 属 CONTEXT_AMD64_INTEGER）。
+        let mut ctrl = ContextAmd64::default();
+        ctrl.context_flags = CONTEXT_AMD64_CONTROL;
+        ctrl.gpr[4] = 0x7000_ffe0;
+        ctrl.gpr[5] = 0xdead_beef;
+        ctrl.rip = 0x1400_5678;
+        let saved_rbp = restored.registers.gpr[5];
+        context_amd64_to_state(&ctrl, &mut restored);
+        assert_eq!(restored.registers.gpr[4], 0x7000_ffe0);
+        assert_eq!(restored.registers.gpr[5], saved_rbp);
+        assert_eq!(restored.registers.pc, 0x1400_5678);
     }
 
     #[test]
@@ -206,6 +218,16 @@ mod tests {
             back.floating_point.values[1][..10],
             [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
         );
+
+        // 未置 CONTEXT_I386_EXTENDED_REGISTERS 时 wow64_fpu_to_state 不得覆写 XMM/MXCSR。
+        let mut fp_only = Wow64Context::default();
+        fp_only.context_flags = CONTEXT_I386_FLOATING_POINT;
+        fp_only.extended_registers.fill(0xaa);
+        let prev_xmm3 = back.registers.vectors[3];
+        let prev_mxcsr = back.floating_point.mxcsr;
+        wow64_fpu_to_state(&fp_only, &mut back);
+        assert_eq!(back.registers.vectors[3], prev_xmm3);
+        assert_eq!(back.floating_point.mxcsr, prev_mxcsr);
     }
 
     #[test]

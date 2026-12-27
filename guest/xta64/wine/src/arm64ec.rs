@@ -296,8 +296,15 @@ pub extern "system" fn ThreadInit() -> i32 {
             Ok(page) => page,
             Err(status) => return status,
         };
-        (*base.cast::<Arm64EcThreadState>())
-            .init(xta64::current_teb() as u64, (*chpe).suspend_doorbell as u64);
+        let state = base.cast::<Arm64EcThreadState>();
+        let doorbell_ptr = if (*chpe).suspend_doorbell.is_null() {
+            let ptr = ptr::addr_of_mut!((*state).doorbell);
+            (*chpe).suspend_doorbell = ptr;
+            ptr
+        } else {
+            (*chpe).suspend_doorbell
+        };
+        (*state).init(xta64::current_teb() as u64, doorbell_ptr as u64);
         (*chpe).emulator_data[0] = base;
     }
     STATUS_SUCCESS
@@ -313,6 +320,12 @@ pub extern "system" fn ThreadTerm(handle: *mut c_void, _exit_code: i32) {
         let chpe = current_chpe();
         if !chpe.is_null() {
             let base = (*chpe).emulator_data[0];
+            if !base.is_null()
+                && (*chpe).suspend_doorbell
+                    == ptr::addr_of_mut!((*base.cast::<Arm64EcThreadState>()).doorbell)
+            {
+                (*chpe).suspend_doorbell = ptr::null_mut();
+            }
             (*chpe).emulator_data[0] = ptr::null_mut();
             xta64::free_page(base);
         }
@@ -333,7 +346,13 @@ pub extern "system" fn BeginSimulation() {
         let state = (*chpe).emulator_data[0].cast::<Arm64EcThreadState>();
         (*state).segments.gs = xta64::current_teb() as u64;
         (*state).view.doorbell = (*chpe).suspend_doorbell as u64;
+        // Wine 11.16 ARM64EC `ntdll!context_arm_to_x64` 仅填充 MxCsr 并将 FltSave 清零，
+        // 若直接导入 FCW=0 会解除全部 x87 异常屏蔽（含 PM/PE）。
+        let prev_status = (*state).floating_point.status;
         context_amd64_to_state(&*(*chpe).context_amd64, &mut *state);
+        if (*(*chpe).context_amd64).flt_save.control_word == 0 {
+            (*state).floating_point.status = prev_status;
+        }
         import_amd64_xstate((*chpe).context_amd64.cast_const(), &mut *state);
         (*chpe).in_simulation.store(1, Ordering::Release);
         reenter_packed(state, (*chpe).emulator_stack_base);

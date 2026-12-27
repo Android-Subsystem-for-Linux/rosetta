@@ -4,7 +4,8 @@ use crate::abi::{
     Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64, CONTEXT_AMD64_CONTROL,
     CONTEXT_AMD64_FLOATING_POINT, CONTEXT_AMD64_FULL, CONTEXT_AMD64_INTEGER,
     CONTEXT_AMD64_SEGMENTS, CONTEXT_AMD64_XSTATE, CONTEXT_ARM64_FULL, CONTEXT_I386,
-    CONTEXT_I386_FLOATING_POINT, ContextAmd64, ContextEx, STATUS_ACCESS_VIOLATION,
+    CONTEXT_I386_CONTROL, CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT,
+    CONTEXT_I386_INTEGER, CONTEXT_I386_SEGMENTS, ContextAmd64, ContextEx, STATUS_ACCESS_VIOLATION,
     STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT, STATUS_FLOAT_DENORMAL_OPERAND,
     STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT, STATUS_FLOAT_INVALID_OPERATION,
     STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK, STATUS_FLOAT_UNDERFLOW,
@@ -150,7 +151,6 @@ pub fn context_amd64_to_state(ctx: &ContextAmd64, state: &mut Arm64EcThreadState
     }
     if load_all || (flags & CONTEXT_AMD64_CONTROL & !CONTEXT_AMD64) != 0 {
         state.registers.gpr[4] = ctx.gpr[4];
-        state.registers.gpr[5] = ctx.gpr[5];
         state.registers.pc = ctx.rip;
         state.registers.flags = u64::from(ctx.eflags | 2);
         state.segments.selectors[EXECUTION_SEG_CS as usize] = ctx.seg_cs;
@@ -286,6 +286,11 @@ pub fn arm64_exit_fault_to_state(native_ctx: &Arm64NtContext, state: &mut Arm64E
 }
 
 pub fn state_to_wow64_context(state: &Wow64ThreadState, ctx: &mut Wow64Context) {
+    ctx.context_flags |= CONTEXT_I386_CONTROL
+        | CONTEXT_I386_INTEGER
+        | CONTEXT_I386_SEGMENTS
+        | CONTEXT_I386_FLOATING_POINT
+        | CONTEXT_I386_EXTENDED_REGISTERS;
     let g = &state.registers.gpr;
     ctx.eax = g[0] as u32;
     ctx.ecx = g[1] as u32;
@@ -353,24 +358,29 @@ pub fn wow64_context_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) 
 }
 
 pub fn wow64_fpu_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) {
-    let mut fx = XmmSaveArea32::default();
-    // SAFETY: `extended_registers` 为 512 字节字节数组，`XmmSaveArea32` 为同尺寸 POD。
-    unsafe {
-        ptr::copy_nonoverlapping(
-            ctx.extended_registers.as_ptr(),
-            ptr::addr_of_mut!(fx).cast::<u8>(),
-            size_of::<XmmSaveArea32>(),
-        );
-    }
-    xmm_save_to_fp(&fx, 8, &mut state.registers, &mut state.floating_point);
     let flags = ctx.context_flags;
+    let load_ext = flags == 0 || (flags & CONTEXT_I386_EXTENDED_REGISTERS & !CONTEXT_I386) != 0;
+    let mut fop = (state.floating_point.status >> 48) as u16;
+    if load_ext {
+        let mut fx = XmmSaveArea32::default();
+        // SAFETY: `extended_registers` 为 512 字节字节数组，`XmmSaveArea32` 为同尺寸 POD。
+        unsafe {
+            ptr::copy_nonoverlapping(
+                ctx.extended_registers.as_ptr(),
+                ptr::addr_of_mut!(fx).cast::<u8>(),
+                size_of::<XmmSaveArea32>(),
+            );
+        }
+        xmm_save_to_fp(&fx, 8, &mut state.registers, &mut state.floating_point);
+        fop = fx.error_opcode;
+    }
     if flags == 0 || (flags & CONTEXT_I386_FLOATING_POINT & !CONTEXT_I386) != 0 {
         let fsw = ctx.float_save.status_word as u16;
         let top = ((fsw >> 11) & 7) as usize;
         state.floating_point.status = u64::from(ctx.float_save.control_word as u16)
             | (u64::from(fsw) << 16)
             | (u64::from(ctx.float_save.tag_word as u16) << 32)
-            | (u64::from(fx.error_opcode) << 48);
+            | (u64::from(fop) << 48);
         state.floating_point.ip = u64::from(ctx.float_save.error_offset);
         state.floating_point.dp = u64::from(ctx.float_save.data_offset);
         state.floating_point.selectors = u32::from(ctx.float_save.error_selector as u16)

@@ -43,6 +43,7 @@ pub const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
 pub const PAGE_EXECUTE_READ_MASK: u32 =
     PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 pub const PAGE_GUARD: u32 = 0x100;
+pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const THREAD_WOW64_CONTEXT: u32 = 29;
 pub const SYSTEM_BASIC_INFORMATION_CLASS: u32 = 0;
 
@@ -411,6 +412,19 @@ pub struct SystemCpuInformation {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+pub struct ThreadBasicInformation {
+    pub exit_status: i32,
+    pub _pad: u32,
+    pub teb_base_address: u64,
+    pub unique_process: u64,
+    pub unique_thread: u64,
+    pub affinity_mask: u64,
+    pub priority: i32,
+    pub base_priority: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct SystemBasicInformation {
     pub reserved: u32,
     pub timer_resolution: u32,
@@ -438,6 +452,9 @@ pub struct Arm64EcThreadState {
     pub floating_point: ExecutionFloatingPoint,
     /// EntryThunk 协作挂起恢复元数据：`[target_x9, branch_x17, lr_x30, x4_delta]`。
     pub suspend_native: [u64; 4],
+    /// Wine 11.16 `ntdll.so` 不分配 `ChpeV2CpuAreaInfo.SuspendDoorbell`，由 `ThreadInit` 指向此处。
+    pub doorbell: u32,
+    pub _doorbell_pad: [u32; 3],
 }
 
 impl Arm64EcThreadState {
@@ -546,6 +563,8 @@ const _: () = {
     assert!(offset_of!(Wow64Context, extended_registers) == 0x0cc);
     assert!(size_of::<Wow64CpuReserved>() == 4);
     assert!(size_of::<SystemCpuInformation>() == 12);
+    assert!(offset_of!(ThreadBasicInformation, teb_base_address) == 0x08);
+    assert!(size_of::<ThreadBasicInformation>() == 0x30);
     assert!(offset_of!(SystemBasicInformation, minimum_user_mode_address) == 0x20);
     assert!(offset_of!(SystemBasicInformation, maximum_user_mode_address) == 0x28);
     assert!(size_of::<SystemBasicInformation>() == 0x40);
@@ -555,5 +574,6 @@ const _: () = {
     assert!(offset_of!(Arm64EcThreadState, segments) == 0x2c0);
     assert!(offset_of!(Arm64EcThreadState, floating_point) == 0x2e0);
     assert!(offset_of!(Arm64EcThreadState, suspend_native) == 0x380);
-    assert!(size_of::<Arm64EcThreadState>() == 0x3a0);
+    assert!(offset_of!(Arm64EcThreadState, doorbell) == 0x3a0);
+    assert!(size_of::<Arm64EcThreadState>() == 0x3b0);
 };

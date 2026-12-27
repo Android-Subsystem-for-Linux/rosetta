@@ -13,17 +13,18 @@ use core::{
 };
 use xta64_wine::{
     abi::{
-        Arm64NtContext, ExceptionPointers, ExceptionRecord, MEM_COMMIT, STATUS_ACCESS_VIOLATION,
-        STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
-        STATUS_NO_MEMORY, STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation,
-        TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET, THREAD_WOW64_CONTEXT,
-        WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED, WOW64_TLS_EMU,
-        WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
+        Arm64NtContext, CONTEXT_I386_CONTROL, CONTEXT_I386_EXTENDED_REGISTERS,
+        CONTEXT_I386_FLOATING_POINT, CONTEXT_I386_INTEGER, CONTEXT_I386_SEGMENTS, CURRENT_PROCESS,
+        ExceptionPointers, ExceptionRecord, MEM_COMMIT, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT,
+        STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_NO_MEMORY,
+        STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_TLS_SLOTS_OFFSET,
+        TEB_WOW_TEB_OFFSET, THREAD_BASIC_INFORMATION_CLASS, THREAD_WOW64_CONTEXT,
+        ThreadBasicInformation, WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED,
+        WOW64_TLS_EMU, WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
     },
     convert::{
         interrupt_vector_to_ntstatus, is_processor_feature_present, linux_fpe_to_ntstatus,
         state_to_wow64_context, update_processor_information, wow64_context_to_state,
-        wow64_fpu_to_state,
     },
     ffi, xta64,
 };
@@ -137,14 +138,10 @@ unsafe fn handle_bop_or_unix_call(
             return;
         }
 
+        // 嵌套回调/APC 会复用 WOW64_TLS_EMU，全量从本帧 `*ctx` 重载以还原 ecx/edx/eflags/段寄存器。
+        wow64_context_to_state(&*ctx, state);
+        sync_fs_base(state, (*ctx).seg_fs);
         state.registers.gpr[0] = u64::from(status as u32);
-        wow64_fpu_to_state(&*ctx, state);
-        state.registers.gpr[3] = u64::from((*ctx).ebx);
-        state.registers.gpr[6] = u64::from((*ctx).esi);
-        state.registers.gpr[7] = u64::from((*ctx).edi);
-        state.registers.gpr[5] = u64::from((*ctx).ebp);
-        state.registers.gpr[4] = u64::from((*ctx).esp);
-        state.registers.pc = u64::from((*ctx).eip);
     }
 }
 
@@ -161,6 +158,7 @@ unsafe fn raise_wow64_exception(
         let ctx = cpu_context(cpu);
         state.registers.pc = u64::from(pc);
         state_to_wow64_context(state, &mut *ctx);
+        (*cpu).flags = 0;
         let mut rec = ExceptionRecord::default();
         rec.exception_code = code;
         rec.exception_address = pc as usize as *mut c_void;
@@ -372,6 +370,99 @@ pub extern "system" fn __wine_get_unix_opcode() -> *const c_void {
     (BOP_PAGE.load(Ordering::Acquire) + UNIX_OFFSET) as *const c_void
 }
 
+unsafe fn read_current_mem<T>(addr: u64, out: &mut T) -> bool {
+    let mut read = 0u64;
+    // SAFETY: 同进程 `NtReadVirtualMemory` 避免目标线程并发退出时直接解引用悬空 TEB/TLS 页。
+    let st = unsafe {
+        ffi::NtReadVirtualMemory(
+            CURRENT_PROCESS as *mut c_void,
+            addr as usize as *const c_void,
+            ptr::from_mut(out).cast(),
+            size_of::<T>() as u64,
+            &mut read,
+        )
+    };
+    st >= 0 && read as usize == size_of::<T>()
+}
+
+/// 以 `NtReadVirtualMemory` 读取同进程目标线程的实时 `WOW64_TLS_EMU` 状态（仅当
+/// `in_simulation != 0` 且无外部 `RESET_STATE` 覆写时返回 `Some`）。
+unsafe fn read_live_wow64_state(thread: *mut c_void) -> Option<Wow64ThreadState> {
+    let mut tbi = ThreadBasicInformation::default();
+    // SAFETY: `tbi` 为 48 B 栈槽，用于查询同进程目标线程的 TEB 地址。
+    let st = unsafe {
+        ffi::NtQueryInformationThread(
+            thread,
+            THREAD_BASIC_INFORMATION_CLASS,
+            ptr::addr_of_mut!(tbi).cast(),
+            size_of::<ThreadBasicInformation>() as u32,
+            ptr::null_mut(),
+        )
+    };
+    if st < 0 || tbi.teb_base_address == 0 || tbi.teb_base_address == xta64::current_teb() as u64 {
+        return None;
+    }
+    let tls_base = tbi.teb_base_address + TEB_TLS_SLOTS_OFFSET as u64;
+    let mut cpu_addr = 0u64;
+    let mut emu_addr = 0u64;
+    let mut cpu_flags = 0u16;
+    // SAFETY: 全部跨线程内存读取经 `NtReadVirtualMemory` 完成，线程退出时安全返回失败。
+    unsafe {
+        if !read_current_mem(tls_base + (WOW64_TLS_CPURESERVED * 8) as u64, &mut cpu_addr)
+            || cpu_addr == 0
+            || !read_current_mem(cpu_addr, &mut cpu_flags)
+            || (cpu_flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0
+            || !read_current_mem(tls_base + (WOW64_TLS_EMU * 8) as u64, &mut emu_addr)
+            || emu_addr == 0
+        {
+            return None;
+        }
+        let mut state = Wow64ThreadState::default();
+        if !read_current_mem(emu_addr, &mut state)
+            || state.in_simulation.load(Ordering::Acquire) == 0
+        {
+            return None;
+        }
+        Some(state)
+    }
+}
+
+unsafe fn sync_suspended_wow64_context(thread: *mut c_void) {
+    let mut live = Wow64Context {
+        context_flags: CONTEXT_I386_CONTROL
+            | CONTEXT_I386_INTEGER
+            | CONTEXT_I386_SEGMENTS
+            | CONTEXT_I386_FLOATING_POINT
+            | CONTEXT_I386_EXTENDED_REGISTERS,
+        ..Wow64Context::default()
+    };
+    // `wow64!wow64_NtGetContextThread` 对远端线程直调 `NtQueryInformationThread(29)` 而不经
+    // `BTCpuGetContext`；先查询以等待目标线程进入 `usr1_handler`，再把实时状态回写 wineserver。
+    // SAFETY: `live` 为栈上 POD；若句柄缺少 GET/SET 权限则跳过同步而不破坏挂起结果。
+    unsafe {
+        let st = ffi::NtQueryInformationThread(
+            thread,
+            THREAD_WOW64_CONTEXT,
+            ptr::addr_of_mut!(live).cast(),
+            size_of::<Wow64Context>() as u32,
+            ptr::null_mut(),
+        );
+        if st < 0 {
+            return;
+        }
+        let Some(state) = read_live_wow64_state(thread) else {
+            return;
+        };
+        state_to_wow64_context(&state, &mut live);
+        let _ = ffi::NtSetInformationThread(
+            thread,
+            THREAD_WOW64_CONTEXT,
+            ptr::addr_of!(live).cast(),
+            size_of::<Wow64Context>() as u32,
+        );
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuGetContext(
     thread: *mut c_void,
@@ -413,6 +504,25 @@ pub extern "system" fn BTCpuSetContext(
             ctx,
             size_of::<Wow64Context>() as u32,
         )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn BTCpuSuspendLocalThread(thread: *mut c_void, count: *mut u32) -> i32 {
+    let mut prev = 0u32;
+    // SAFETY: Wine 11 `wow64!Wow64SuspendLocalThread` 尾跳至此，委托 64 位 `ntdll!NtSuspendThread`；
+    // 仅在首次运行->挂起转换（`prev == 0`）且线程停在 `shim` 中断返回点时同步实时 `WOW64_TLS_EMU`。
+    unsafe {
+        let status = ffi::NtSuspendThread(thread, &mut prev);
+        if status >= 0 {
+            if !count.is_null() {
+                count.write(prev);
+            }
+            if prev == 0 && !xta64::is_current_thread(thread) {
+                sync_suspended_wow64_context(thread);
+            }
+        }
+        status
     }
 }
 

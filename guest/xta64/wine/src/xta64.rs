@@ -188,7 +188,9 @@ pub const fn is_readable_exec_protect(protect: u32) -> bool {
 
 #[inline]
 pub fn is_current_process(handle: *mut c_void) -> bool {
-    handle.is_null() || handle as isize == crate::abi::CURRENT_PROCESS
+    // `NtTerminateProcess(NULL, status)` 仅终止其余线程并保留当前线程继续运行退出回调，
+    // 不能视为当前进程已销毁而提前卸载 `/dev/xta64` 映像。
+    handle as isize == crate::abi::CURRENT_PROCESS
 }
 
 #[inline]

@@ -109,6 +109,9 @@ DispatchJump:
 .balign 16
 .globl arm64ec_reenter_packed
 arm64ec_reenter_packed:
+    ldr  x16, [x18, #0x1788]        // chpe = TEB->ChpeV2CpuAreaInfo
+    mov  w17, #1
+    stlrb w17, [x16, #0x00]         // chpe->InSimulation = 1 (Release)
     mov  sp, x1
     mov  x22, x0
     add  x16, x22, #0x30            // &state.registers

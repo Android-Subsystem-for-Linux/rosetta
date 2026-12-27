@@ -8,7 +8,9 @@ NtProtectVirtualMemory
 NtQueryInformationThread
 NtQuerySystemInformation
 NtRaiseException
+NtReadVirtualMemory
 NtSetInformationThread
+NtSuspendThread
 RtlCaptureContext
 RtlRaiseException
 __wine_unix_call_dispatcher DATA
