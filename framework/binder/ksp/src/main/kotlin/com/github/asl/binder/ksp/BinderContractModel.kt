@@ -94,7 +94,7 @@ internal object BinderContractModel {
         val binderClassName: ClassName,
         val isInternal: Boolean,
         val methods: List<MethodSpec>,
-        val containingFile: KSFile?,
+        val dependencies: Set<KSFile>,
     ) {
         val hasSuspendMethods: Boolean = methods.any { it.kind == MethodKind.SUSPEND }
     }

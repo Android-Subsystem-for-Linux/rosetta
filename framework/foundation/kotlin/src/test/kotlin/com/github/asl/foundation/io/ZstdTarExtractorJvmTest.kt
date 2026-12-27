@@ -1,9 +1,6 @@
 package com.github.asl.foundation.io
 
-import android.os.ParcelFileDescriptor
-import com.sun.jna.LastErrorException
-import com.sun.jna.Library
-import com.sun.jna.Native
+import com.github.asl.foundation.testing.RawFdPfd
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -19,31 +16,6 @@ import org.junit.Test
  * `libasl.foundation.jni.so` + `libzstd.so` -> [ZstdTarExtractor].
  */
 class ZstdTarExtractorJvmTest {
-    private interface Posix : Library {
-        @Throws(LastErrorException::class)
-        fun open(path: String, flags: Int, mode: Int): Int
-
-        @Throws(LastErrorException::class)
-        fun close(fd: Int): Int
-    }
-
-    private val posix: Posix = Native.load("c", Posix::class.java)
-
-    private inner class RawFdPfd(private var rawFd: Int) : ParcelFileDescriptor(null) {
-        override fun getFd(): Int {
-            check(rawFd >= 0) { "RawFdPfd already closed" }
-            return rawFd
-        }
-
-        override fun close() {
-            val fd = rawFd
-            if (fd >= 0) {
-                rawFd = -1
-                runCatching { posix.close(fd) }.onFailure {}
-            }
-        }
-    }
-
     @Test
     fun extractsAllOrFilteredMembersFromSlicedLongWindowArchive() {
         val archiveBytes =
@@ -62,7 +34,7 @@ class ZstdTarExtractorJvmTest {
             Files.write(containerPath, container)
 
             val allDir = tempDir.resolve("all").toFile()
-            RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
+            RawFdPfd.openReadOnly(containerPath).use { src ->
                 val names = ZstdTarExtractor.extract(
                     source = src,
                     startOffset = prefixLen.toLong(),
@@ -76,7 +48,7 @@ class ZstdTarExtractorJvmTest {
 
             // Filtered extraction discards alpha.bin in-stream and writes only beta.bin.
             val filteredDir = tempDir.resolve("filtered").toFile()
-            RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
+            RawFdPfd.openReadOnly(containerPath).use { src ->
                 val names = ZstdTarExtractor.extract(
                     source = src,
                     startOffset = prefixLen.toLong(),
@@ -94,7 +66,7 @@ class ZstdTarExtractorJvmTest {
             // Truncated slice fails cleanly without leaving temporary files behind.
             val badDir = tempDir.resolve("truncated").toFile()
             assertThrows(IOException::class.java) {
-                RawFdPfd(posix.open(containerPath.toString(), O_RDONLY, 0)).use { src ->
+                RawFdPfd.openReadOnly(containerPath).use { src ->
                     ZstdTarExtractor.extract(
                         source = src,
                         startOffset = prefixLen.toLong(),
@@ -107,9 +79,5 @@ class ZstdTarExtractorJvmTest {
         } finally {
             tempDir.toFile().deleteRecursively()
         }
-    }
-
-    private companion object {
-        const val O_RDONLY = 0
     }
 }

@@ -73,6 +73,12 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
     protected open val retainSelf: Boolean get() = false
 
     /**
+     * Whether [onCreate] calls `prctl(PR_SET_DUMPABLE, 1)` so runtimes that read `/proc/self/auxv`
+     * (such as Go `c-shared` libraries or gVisor) work on non-debuggable, non-profileable builds.
+     */
+    protected open val enableDumpable: Boolean get() = false
+
+    /**
      * Whether this Employee currently has no active client sessions and is eligible for automatic
      * idle reclamation or pressure `trim()` under [EmployeeLaunchPolicy.SharedSingleton].
      */
@@ -125,10 +131,12 @@ abstract class EmployeeService<Arguments : Parcelable> : LifecycleService() {
     }
 
     override fun onCreate() {
-        // Zygote leaves apps that are neither debuggable nor profileable non-dumpable, and
-        // then /proc/self/auxv is unreadable. Go loaded as a library finds its vDSO and CPU
-        // features only there, and gVisor reads the HWCAP it passes to guests from it.
-        Os.prctl(OsConstants.PR_SET_DUMPABLE, 1, 0, 0, 0)
+        if (enableDumpable) {
+            // Zygote leaves apps that are neither debuggable nor profileable non-dumpable, and
+            // then /proc/self/auxv is unreadable. Runtimes such as Go c-shared libraries and gVisor
+            // rely on it for vDSO and HWCAP discovery.
+            Os.prctl(OsConstants.PR_SET_DUMPABLE, 1, 0, 0, 0)
+        }
         super.onCreate()
         val entryPoint = EntryPoints.get(applicationContext, EmployeeServiceEntryPoint::class.java)
         birth = entryPoint.employeeBirth()

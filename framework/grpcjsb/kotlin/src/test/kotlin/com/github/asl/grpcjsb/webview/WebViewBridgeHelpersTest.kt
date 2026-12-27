@@ -73,4 +73,24 @@ class WebViewBridgeHelpersTest {
         )
         assertEquals(mapOf("X-Custom" to "v1, v2", "Cache-Control" to "no-store"), respHeaders)
     }
+
+    @Test
+    fun htmlScriptInjectorSkipsCommentedHeadAndParsesCharset() {
+        val html = "<!-- <head> --><!doctype html><html><head><title>Hi</title></head></html>"
+        val injected = WebViewHtmlScriptInjector.injectScriptsIntoHead(html, listOf("window.x=1;"))
+        assertEquals(
+            "<!-- <head> --><!doctype html><html><head><script>window.x=1;</script>" +
+                "<title>Hi</title></head></html>",
+            injected,
+        )
+        assertEquals(
+            Charsets.ISO_8859_1,
+            WebViewHtmlScriptInjector.parseCharset("text/html; charset=\"ISO-8859-1\""),
+        )
+        assertEquals(
+            Charsets.UTF_8,
+            WebViewHtmlScriptInjector.parseCharset("text/html; charset=no-such-charset"),
+        )
+        assertEquals(Charsets.UTF_8, WebViewHtmlScriptInjector.parseCharset("text/html"))
+    }
 }

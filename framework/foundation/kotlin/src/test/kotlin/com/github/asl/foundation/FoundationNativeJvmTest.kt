@@ -1,17 +1,14 @@
 package com.github.asl.foundation
 
-import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.bindings.openSharedByteStreamPair
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.foundation.io.SharedWritableChannel
+import com.github.asl.foundation.testing.RawFdPfd
 import com.github.asl.foundation.uds.UnixAddress
 import com.github.asl.foundation.uds.UnixServerSocket
 import com.github.asl.foundation.uds.UnixServerSocketFactory
 import com.github.asl.foundation.uds.UnixSocket
 import com.github.asl.foundation.uds.UnixSocketFactory
-import com.sun.jna.LastErrorException
-import com.sun.jna.Library
-import com.sun.jna.Native
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketException
@@ -53,35 +50,6 @@ import org.junit.Test
  * `libasl.foundation.jni.so`.
  */
 class FoundationNativeJvmTest {
-
-    private interface Posix : Library {
-        @Throws(LastErrorException::class)
-        fun close(fd: Int): Int
-    }
-
-    private val posix: Posix = Native.load("c", Posix::class.java)
-
-    private inner class RawFdPfd(private var rawFd: Int) : ParcelFileDescriptor(null) {
-        override fun getFd(): Int {
-            check(rawFd >= 0) { "RawFdPfd already closed or detached" }
-            return rawFd
-        }
-
-        override fun detachFd(): Int {
-            check(rawFd >= 0) { "RawFdPfd already closed or detached" }
-            val out = rawFd
-            rawFd = -1
-            return out
-        }
-
-        override fun close() {
-            val fd = rawFd
-            if (fd >= 0) {
-                rawFd = -1
-                runCatching { posix.close(fd) }.onFailure {}
-            }
-        }
-    }
 
     private fun openHostPair(
         capacity: Int = 4096,

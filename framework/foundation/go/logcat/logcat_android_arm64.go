@@ -40,8 +40,21 @@ func New(tag string) *Logger {
 
 // Write appends one entry with the given priority.
 func (l *Logger) Write(priority int32, message string) {
+	if l == nil || l.tag == nil {
+		return
+	}
 	c := C.CString(message)
 	C.logcat_write(C.int(priority), l.tag, c)
 	// liblog copies the message synchronously; this call owns the C buffer.
 	C.free(unsafe.Pointer(c))
+}
+
+// Close releases the native tag buffer held by l. Callers must not invoke Write
+// concurrently with or after Close.
+func (l *Logger) Close() {
+	if l == nil || l.tag == nil {
+		return
+	}
+	C.free(unsafe.Pointer(l.tag))
+	l.tag = nil
 }

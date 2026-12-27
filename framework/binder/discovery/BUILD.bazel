@@ -2,6 +2,7 @@ load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -55,13 +56,33 @@ kt_jvm_library(
     ]
 ]
 
+ksp2_generate(
+    name = "android_test_ksp",
+    testonly = True,
+    srcs = ["src/androidTest/kotlin/com/github/asl/binder/discovery/PingService.kt"],
+    module_name = "binder_discovery_android_test",
+    plugins = ["//framework/binder/ksp"],
+    deps = [
+        "//framework/binder/annotations",
+        "//framework/binder/runtime",
+    ],
+)
+
+filegroup(
+    name = "android_test_ksp_kt",
+    testonly = True,
+    srcs = [":android_test_ksp"],
+    output_group = "kt_srcjar",
+)
+
 kt_jvm_library(
     name = "android_test_lib",
     testonly = True,
-    srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
+    srcs = glob(["src/androidTest/kotlin/**/*.kt"]) + [":android_test_ksp_kt"],
     associates = [":discovery"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/binder/annotations",
         "//framework/binder/runtime",
         "@android_maven//:androidx_test_ext_junit",
         "@android_maven//:androidx_test_runner",

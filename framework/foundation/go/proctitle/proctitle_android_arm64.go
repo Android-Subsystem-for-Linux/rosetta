@@ -29,6 +29,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -43,14 +44,24 @@ const (
 )
 
 // Set writes name into the leader's comm and into the argv area. A name longer
-// than the kernel comm limit is truncated; a name that does not fit the argv
-// area is reported instead of being truncated twice.
+// than the kernel comm limit is truncated on a UTF-8 rune boundary; argv bounds
+// are verified before mutating comm so failures do not leave the two diverged.
 func Set(name string) error {
 	name = truncate(name)
+	start, capacity, err := argvArea()
+	if err != nil {
+		return err
+	}
+	if uint64(len(name)) >= capacity {
+		return fmt.Errorf(
+			"proctitle: %q needs %d bytes, argv area at %d holds %d",
+			name, len(name)+1, start, capacity,
+		)
+	}
 	if err := writeComm(name); err != nil {
 		return err
 	}
-	return writeArgv(name)
+	return writeArgv(start, capacity, name)
 }
 
 func truncate(name string) string {
@@ -58,7 +69,11 @@ func truncate(name string) string {
 		name = name[:end]
 	}
 	if len(name) > commLimit {
-		name = name[:commLimit]
+		cut := commLimit
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut]
 	}
 	return name
 }
@@ -73,11 +88,7 @@ func writeComm(name string) error {
 	return nil
 }
 
-func writeArgv(name string) error {
-	start, capacity, err := argvArea()
-	if err != nil {
-		return err
-	}
+func writeArgv(start, capacity uint64, name string) error {
 	source := C.CString(name)
 	defer C.free(unsafe.Pointer(source))
 	if C.write_argv(C.uintptr_t(start), C.size_t(capacity), source, C.size_t(len(name))) != 0 {

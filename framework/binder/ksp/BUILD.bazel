@@ -1,5 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_import")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
@@ -43,6 +43,19 @@ kt_jvm_library(
     deps = _DEPS + [":ksp_resources"],
 )
 
+kt_jvm_test(
+    name = "binder_service_processor_test",
+    srcs = ["src/test/kotlin/com/github/asl/binder/ksp/BinderServiceProcessorTest.kt"],
+    test_class = "com.github.asl.binder.ksp.BinderServiceProcessorTest",
+    deps = [
+        ":ksp",
+        "//framework/binder/annotations",
+        "@android_maven//:dev_zacsweers_kctfork_ksp",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
 ktlint_test(
     name = "ktlint_test",
     srcs = glob(["src/**/*.kt"]),
@@ -51,4 +64,9 @@ ktlint_test(
 kotlin_analysis_target(
     name = "ksp_kotlin_analysis",
     targets = [":ksp"],
+)
+
+kotlin_analysis_target(
+    name = "binder_service_processor_test_kotlin_analysis",
+    targets = [":binder_service_processor_test"],
 )

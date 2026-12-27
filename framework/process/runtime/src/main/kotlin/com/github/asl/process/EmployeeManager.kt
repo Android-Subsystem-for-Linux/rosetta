@@ -85,11 +85,12 @@ class EmployeeManager(
         val record = requireNotNull(store.get(launch.id))
         check(record.launch == launch && record.state != ProcessState.DEAD)
         val name = requireNotNull(record.component)
-        if (!recovering) {
-            val slotIndex = requireNotNull(EmployeeSlots.parseSlotIndex(name)) {
+        val slotIndex = if (!recovering) {
+            requireNotNull(EmployeeSlots.parseSlotIndex(name)) {
                 "Invalid employee slot component: $name"
             }
-            handoff.write(slotIndex, record.id, record.launch.type, record.argumentsJson)
+        } else {
+            null
         }
         val binding = ServiceBinding(
             context,
@@ -112,7 +113,13 @@ class EmployeeManager(
         } finally {
             if (!retained) withContext(NonCancellable) { candidate.close() }
         }
-        if (retained) selected.ready.start()
+        if (retained) {
+            // Write handoff only after winning the connection map entry and before bindService.
+            if (slotIndex != null) {
+                handoff.write(slotIndex, record.id, record.launch.type, record.argumentsJson)
+            }
+            selected.ready.start()
+        }
         return selected.ready.await()
     }
 

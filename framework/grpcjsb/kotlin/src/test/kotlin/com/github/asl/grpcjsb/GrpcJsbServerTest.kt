@@ -578,4 +578,121 @@ class GrpcJsbServerTest {
         server.shutdownNow()
         assertTrue(server.awaitTermination(5, TimeUnit.SECONDS))
     }
+
+    @Test
+    fun duplicateStreamMalformedFrameBackpressureAndShutdownNowWork() {
+        val hangEntered = CountDownLatch(1)
+        val hangCancelled = CountDownLatch(1)
+        val server = GrpcJsbServer.builder()
+            .addService(
+                TestEchoService(
+                    onHangEntered = { hangEntered.countDown() },
+                    onCancelObserved = { hangCancelled.countDown() },
+                ),
+            )
+            .build()
+        server.start()
+        val collector = FrameCollector()
+        val conn = server.openConnection(collector.transport)
+
+        // Malformed protobuf frame is ignored without crashing the connection.
+        conn.onClientFrame(byteArrayOf(0x0A, 0xFF.toByte()))
+
+        // Start a hung stream, then reuse the same streamId -> ALREADY_EXISTS.
+        conn.onClientFrame(
+            ClientFrame.newBuilder()
+                .setStreamId(50)
+                .setStart(StartCall.newBuilder().setMethod("grpcjsb.test.EchoService/Unary"))
+                .build()
+                .toByteArray(),
+        )
+        conn.onClientFrame(
+            ClientFrame.newBuilder()
+                .setStreamId(50)
+                .setMessage(EchoRequest.newBuilder().setText("hang").build().toByteString())
+                .build()
+                .toByteArray(),
+        )
+        conn.onClientFrame(
+            ClientFrame.newBuilder().setStreamId(50).setHalfClose(true).build().toByteArray(),
+        )
+        assertTrue(hangEntered.await(5, TimeUnit.SECONDS))
+
+        // Duplicate streamId receives ALREADY_EXISTS (and overwrites nothing on active stream 50).
+        val dupCollector = FrameCollector()
+        val dupConn = server.openConnection(dupCollector.transport)
+        dupConn.onClientFrame(
+            ClientFrame.newBuilder()
+                .setStreamId(51)
+                .setStart(StartCall.newBuilder().setMethod("grpcjsb.test.EchoService/ClientStream"))
+                .build()
+                .toByteArray(),
+        )
+        dupConn.onClientFrame(
+            ClientFrame.newBuilder()
+                .setStreamId(51)
+                .setStart(StartCall.newBuilder().setMethod("grpcjsb.test.EchoService/ClientStream"))
+                .build()
+                .toByteArray(),
+        )
+        assertEquals(
+            Status.Code.ALREADY_EXISTS.value(),
+            dupCollector.awaitClose(51).last().close.statusCode,
+        )
+
+        // Explicit request(n) backpressure on GrpcJsbServerCall delivers messages only on demand.
+        val delivered = CopyOnWriteArrayList<String>()
+        val directScheduler = Executors.newSingleThreadScheduledExecutor()
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val clientStreamDescriptor = TestEchoService().bindService().methods
+                .first { it.methodDescriptor.bareMethodName == "ClientStream" }
+                .methodDescriptor as io.grpc.MethodDescriptor<EchoRequest, EchoResponse>
+            val directCall = GrpcJsbServerCall(
+                streamId = 99,
+                descriptor = clientStreamDescriptor,
+                transport = dupCollector.transport,
+                callAttributes = Attributes.EMPTY,
+                callAuthority = null,
+                delegateExecutor = Runnable::run,
+                deadlineScheduler = directScheduler,
+                timeoutMs = 0L,
+                onTerminal = {},
+            )
+            directCall.start(
+                object : ServerCallHandler<EchoRequest, EchoResponse> {
+                    override fun startCall(
+                        call: ServerCall<EchoRequest, EchoResponse>,
+                        headers: Metadata,
+                    ): ServerCall.Listener<EchoRequest> =
+                        object : ServerCall.Listener<EchoRequest>() {
+                            override fun onMessage(message: EchoRequest) {
+                                delivered += message.text
+                            }
+                        }
+                },
+                Metadata(),
+            )
+            directCall.onClientMessage(
+                EchoRequest.newBuilder().setText("one").build().toByteArray(),
+            )
+            directCall.onClientMessage(
+                EchoRequest.newBuilder().setText("two").build().toByteArray(),
+            )
+            assertTrue(delivered.isEmpty())
+            directCall.request(1)
+            assertEquals(listOf("one"), delivered)
+            directCall.request(1)
+            assertEquals(listOf("one", "two"), delivered)
+            directCall.close(Status.OK, Metadata())
+        } finally {
+            directScheduler.shutdownNow()
+        }
+
+        dupConn.close()
+        // shutdownNow cancels active suspended stream 50 and terminates cleanly.
+        server.shutdownNow()
+        assertTrue(hangCancelled.await(5, TimeUnit.SECONDS))
+        assertTrue(server.awaitTermination(5, TimeUnit.SECONDS))
+    }
 }

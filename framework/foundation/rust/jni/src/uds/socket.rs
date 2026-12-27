@@ -11,16 +11,16 @@ use asl_foundation::sync::lock_unpoison;
 use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{
-    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, Shutdown, bind, connect, recvmsg, sendmsg, shutdown, sockopt,
 };
 
 use crate::wake::{WaitOutcome, WakeEvent};
 
 use super::{
-    FdSlot, MAX_ANCILLARY_FDS, NativePeerCredentials, NativeUnixAddress, UnixSocketError,
-    deadline_from_ms, dup_raw_fd_cloexec, encode_unix_addr, ensure_positive_buf, ioctl_int_query,
-    socket_unix_stream,
+    FdSlot, MAX_ANCILLARY_FDS, MAX_PENDING_RECV_FDS, NativePeerCredentials, NativeUnixAddress,
+    UnixSocketError, deadline_from_ms, dup_raw_fd_cloexec, encode_unix_addr, ensure_positive_buf,
+    ioctl_int_query, socket_unix_stream,
 };
 
 #[derive(uniffi::Object)]
@@ -327,6 +327,12 @@ impl NativeUnixSocket {
                 RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC,
             ) {
                 Ok(msg) => {
+                    if msg.flags.contains(ReturnFlags::CTRUNC) {
+                        return Err(UnixSocketError::Os {
+                            errno: Errno::MSGSIZE.raw_os_error(),
+                            detail: "recvmsg ancillary data truncated (MSG_CTRUNC)".into(),
+                        });
+                    }
                     let received: Vec<OwnedFd> = anc
                         .drain()
                         .filter_map(|cmsg| match cmsg {
@@ -336,7 +342,19 @@ impl NativeUnixSocket {
                         .flatten()
                         .collect();
                     if !received.is_empty() {
-                        lock_unpoison(&self.recv_fds).extend(received);
+                        let mut pending = lock_unpoison(&self.recv_fds);
+                        if pending.len() + received.len() > MAX_PENDING_RECV_FDS {
+                            return Err(UnixSocketError::Os {
+                                errno: Errno::NOBUFS.raw_os_error(),
+                                detail: format!(
+                                    "pending recv FDs exceed {MAX_PENDING_RECV_FDS} \
+                                     (have {}, got {})",
+                                    pending.len(),
+                                    received.len()
+                                ),
+                            });
+                        }
+                        pending.extend(received);
                     }
                     return Ok(if msg.bytes == 0 { -1 } else { msg.bytes as i32 });
                 }

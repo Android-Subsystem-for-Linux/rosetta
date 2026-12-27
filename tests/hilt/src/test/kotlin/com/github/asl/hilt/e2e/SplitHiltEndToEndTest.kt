@@ -506,10 +506,12 @@ class SplitHiltEndToEndTest {
         // 2. Standard Split @HiltViewModel with SavedStateHandle + @ViewModelScoped +
         // @ActivityRetainedScoped (both base & split) works from BOTH SplitActivity AND
         // BaseHostActivity AND SplitFragment!
-        val stdVmFromBase = baseActivity.defaultViewModelProviderFactory.create(
-            SplitStandardViewModel::class.java,
+        val stdStore = ViewModelStore()
+        val stdVmFromBase = ViewModelProvider(
+            stdStore,
+            baseActivity.defaultViewModelProviderFactory,
             savedStateOwner.extras("split_std_vm"),
-        )
+        )[SplitStandardViewModel::class.java]
         assertSame(splitActivity.baseRepo, stdVmFromBase.baseRepo)
         assertSame(splitActivity.baseRetained, stdVmFromBase.baseRetained)
         assertSame(splitActivity.splitSingleton, stdVmFromBase.splitSingleton)
@@ -518,25 +520,27 @@ class SplitHiltEndToEndTest {
         stdVmFromBase.savedStateHandle["counter"] = 7
         assertEquals(7, stdVmFromBase.savedStateHandle.get<Int>("counter"))
 
-        // 3. ViewModelLifecycle.OnClearedListener fires when ViewModel is cleared!
+        // 3. ViewModelLifecycle.OnClearedListener fires when ViewModelStore is cleared!
         assertEquals(0, stdVmFromBase.vmScoped.clearedCount)
-        clearViewModel(stdVmFromBase)
+        stdStore.clear()
         assertEquals(1, stdVmFromBase.vmScoped.clearedCount)
 
         // 4. @AssistedInject Split @HiltViewModel from SplitFragment's wrapped factory.
-        val assistedVm = splitFragment.defaultViewModelProviderFactory.create(
-            SplitAssistedViewModel::class.java,
+        val assistedStore = ViewModelStore()
+        val assistedVm = ViewModelProvider(
+            assistedStore,
+            splitFragment.defaultViewModelProviderFactory,
             savedStateOwner.extras("split_assisted_vm") { factory ->
                 (factory as SplitAssistedViewModel.Factory).create("item-42")
             },
-        )
+        )[SplitAssistedViewModel::class.java]
         assertEquals("item-42", assistedVm.itemId)
         assertSame(splitActivity.baseRepo, assistedVm.baseRepo)
         assertSame(splitActivity.splitRetained, assistedVm.splitRetained)
         assistedVm.savedStateHandle["assisted"] = 2
         assertEquals(2, assistedVm.savedStateHandle.get<Int>("assisted"))
         assertEquals(0, assistedVm.vmScoped.clearedCount)
-        clearViewModel(assistedVm)
+        assistedStore.clear()
         assertEquals(1, assistedVm.vmScoped.clearedCount)
     }
 
@@ -567,12 +571,6 @@ class SplitHiltEndToEndTest {
             val fmField = Fragment::class.java.getDeclaredField("mFragmentManager")
             fmField.isAccessible = true
             fmField.set(fragment, hostFmField.get(host))
-        }
-
-        fun clearViewModel(viewModel: ViewModel) {
-            val clearMethod = ViewModel::class.java.getDeclaredMethod("clear\$lifecycle_viewmodel")
-            clearMethod.isAccessible = true
-            clearMethod.invoke(viewModel)
         }
 
         fun restoreActivitySavedState(activity: FragmentActivity) {

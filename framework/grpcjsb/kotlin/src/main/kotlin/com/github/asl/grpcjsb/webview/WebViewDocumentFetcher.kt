@@ -42,7 +42,8 @@ fun interface WebViewDocumentFetcher {
                     }
                 }
                 val body = if (code == HttpURLConnection.HTTP_OK) {
-                    connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val charset = WebViewHtmlScriptInjector.parseCharset(contentType)
+                    connection.inputStream.bufferedReader(charset).use { it.readText() }
                 } else {
                     ""
                 }

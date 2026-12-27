@@ -27,6 +27,7 @@ pub use socket::NativeUnixSocket;
 
 pub(crate) const MAX_ADDR_BYTES: usize = 107;
 pub(crate) const MAX_ANCILLARY_FDS: usize = 16;
+pub(crate) const MAX_PENDING_RECV_FDS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum NativeUnixNamespace {

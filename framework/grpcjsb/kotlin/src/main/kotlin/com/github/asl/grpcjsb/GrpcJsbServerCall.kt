@@ -40,6 +40,7 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
     private val sendLock = Any()
 
     private val pendingMessages = ArrayDeque<ByteArray>()
+    private var pendingBytes = 0L
     private var listener: Listener<ReqT>? = null
     private var requested = 0L
     private var halfCloseReceived = false
@@ -126,6 +127,7 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
             if (closed) return
             closed = true
             pendingMessages.clear()
+            pendingBytes = 0L
             wasCancelled = cancelled
             activeListener = listener
         }
@@ -192,10 +194,26 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
     }
 
     fun onClientMessage(payload: ByteArray) {
+        var overflow = false
         val shouldDrain = synchronized(stateLock) {
             if (closed || cancelled || halfCloseReceived) return
-            pendingMessages.addLast(payload)
-            listener != null && requested > 0
+            if (pendingBytes + payload.size > MAX_PENDING_MESSAGE_BYTES) {
+                overflow = true
+                false
+            } else {
+                pendingMessages.addLast(payload)
+                pendingBytes += payload.size
+                listener != null && requested > 0
+            }
+        }
+        if (overflow) {
+            close(
+                Status.RESOURCE_EXHAUSTED.withDescription(
+                    "Pending message buffer exceeded $MAX_PENDING_MESSAGE_BYTES bytes",
+                ),
+                Metadata(),
+            )
+            return
         }
         if (shouldDrain) {
             serialExecutor.execute(::drainOnSerialThread)
@@ -223,6 +241,7 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
             if (closed || cancelled) return
             cancelled = true
             pendingMessages.clear()
+            pendingBytes = 0L
             activeListener = listener
         }
         onTerminal()
@@ -239,6 +258,7 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
             closed = true
             cancelled = true
             pendingMessages.clear()
+            pendingBytes = 0L
             activeListener = listener
         }
         onTerminal()
@@ -292,6 +312,7 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
                 if (requested > 0 && pendingMessages.isNotEmpty()) {
                     requested--
                     nextMessage = pendingMessages.removeFirst()
+                    pendingBytes -= nextMessage.size
                     deliverHalfClose = false
                 } else if (halfCloseReceived && !halfCloseDelivered && pendingMessages.isEmpty()) {
                     halfCloseDelivered = true
@@ -384,5 +405,9 @@ internal class GrpcJsbServerCall<ReqT, RespT>(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val MAX_PENDING_MESSAGE_BYTES = 16L * 1024L * 1024L
     }
 }

@@ -358,13 +358,9 @@ func (m *mapping) accept(from netip.AddrPort, now time.Duration) bool {
 // write 不阻塞地发送：经 RawConn.Control 直接调 MSG_DONTWAIT Sendto，避免
 // Go netpoller 写等待登记；socket 发送队列满时返回 EAGAIN，由调用者丢包。
 func (m *mapping) write(message []byte, to netip.AddrPort) error {
-	var address unix.Sockaddr = &unix.SockaddrInet6{Port: int(to.Port()), Addr: to.Addr().As16()}
-	if to.Addr().Is4() {
-		address = &unix.SockaddrInet4{Port: int(to.Port()), Addr: to.Addr().As4()}
-	}
 	var sendErr error
 	if err := m.conn.Control(func(fd uintptr) {
-		sendErr = unix.Sendto(int(fd), message, unix.MSG_DONTWAIT, address)
+		sendErr = sendtoRaw(int(fd), message, to)
 	}); err != nil {
 		return err
 	}

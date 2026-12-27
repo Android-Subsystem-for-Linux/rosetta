@@ -40,16 +40,27 @@ class EmployeeSlotHandoffTest {
             handoff.delete(7, expectedId = id2)
             assertNull(handoff.read(7))
 
-            // Prune keeps only occupied slot indices and sweeps orphans + stale .tmp files.
+            // Prune keeps only occupied canonical slot indices and sweeps orphans, leading zeros,
+            // and stale .tmp files.
             handoff.write(3, id1, EmployeeType("engine"), "{}")
             handoff.write(9, id2, EmployeeType("camera"), "{}")
+            val leadingZero = File(dir, "03").apply { writeText("{}") }
             val staleTmp = File(dir, ".9.123.tmp").apply { writeText("partial") }
+            assertTrue(leadingZero.isFile)
             assertTrue(staleTmp.isFile)
 
             handoff.prune(setOf(3))
             assertNotNull(handoff.read(3))
             assertNull(handoff.read(9))
+            assertFalse(leadingZero.exists())
             assertFalse(staleTmp.exists())
+
+            // Deleting a corrupt handoff removes it after logging rather than throwing.
+            val corruptFile = File(dir, "5").apply { writeText("{not-json") }
+            assertNull(handoff.read(5))
+            assertTrue(corruptFile.isFile)
+            handoff.delete(5, expectedId = id1)
+            assertFalse(corruptFile.exists())
 
             handoff.clearAll()
             assertNull(handoff.read(3))

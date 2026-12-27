@@ -60,30 +60,37 @@ export function createFrameChannel(
 		): GrpcJsbClientStream {
 			const streamId = nextStreamId();
 			let closed = false;
+			let halfClosed = false;
 			activeStreams.set(streamId, callbacks);
 
-			sendFrame({
-				streamId,
-				kind: {
-					oneofKind: "start",
-					start: {
-						method,
-						headers: encodeMetadata(headers),
-						timeoutMs: timeoutMs !== null && timeoutMs > 0 ? timeoutMs : 0,
+			try {
+				sendFrame({
+					streamId,
+					kind: {
+						oneofKind: "start",
+						start: {
+							method,
+							headers: encodeMetadata(headers),
+							timeoutMs: timeoutMs !== null && timeoutMs > 0 ? timeoutMs : 0,
+						},
 					},
-				},
-			});
+				});
+			} catch (err) {
+				activeStreams.delete(streamId);
+				throw err;
+			}
 
 			return {
 				send(payload: Uint8Array): void {
-					if (closed) return;
+					if (closed || halfClosed) return;
 					sendFrame({
 						streamId,
 						kind: { oneofKind: "message", message: payload },
 					});
 				},
 				halfClose(): void {
-					if (closed) return;
+					if (closed || halfClosed) return;
+					halfClosed = true;
 					sendFrame({
 						streamId,
 						kind: { oneofKind: "halfClose", halfClose: true },
@@ -103,7 +110,13 @@ export function createFrameChannel(
 	};
 
 	const receiveBytes = (bytes: Uint8Array): void => {
-		const frame = ServerFrame.fromBinary(bytes);
+		let frame: ServerFrame;
+		try {
+			frame = ServerFrame.fromBinary(bytes);
+		} catch (err) {
+			console.error("grpcjsb: failed to decode ServerFrame", err);
+			return;
+		}
 		const callbacks = activeStreams.get(frame.streamId);
 		if (!callbacks) return;
 		switch (frame.kind.oneofKind) {
@@ -159,19 +172,28 @@ export function installWebViewChannel(
 		}
 	});
 
+	const deliverBase64 = (encoded: string): void => {
+		let bytes: Uint8Array;
+		try {
+			bytes = base64ToBytes(encoded);
+		} catch (err) {
+			console.error("grpcjsb: failed to decode base64 ServerFrame", err);
+			return;
+		}
+		receiveBytes(bytes);
+	};
+
 	if (webMsg) {
 		webMsg.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
 			const data = event.data;
 			if (data instanceof ArrayBuffer) {
 				receiveBytes(new Uint8Array(data));
 			} else if (typeof data === "string") {
-				receiveBytes(base64ToBytes(data));
+				deliverBase64(data);
 			}
 		};
 	} else {
-		target.__aslGrpcJsbDeliver = (encoded: string) => {
-			receiveBytes(base64ToBytes(encoded));
-		};
+		target.__aslGrpcJsbDeliver = deliverBase64;
 	}
 
 	target.__aslGrpcJsbChannel = channel;

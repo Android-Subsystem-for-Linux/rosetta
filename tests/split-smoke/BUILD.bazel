@@ -113,62 +113,52 @@ android_binary(
     deps = [":base_lib"],
 )
 
-pack_apk(
-    name = "smoke_base",
-    base_apk = ":smoke_base_bin.apk",
-    build_mode = "debug",
-    native_libs = {
-        ":base_erofs_so": "arm64-v8a/libasl.erofs.core.so",
-        "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
-    },
-    stored_asset_files = {
-        ":base_payload_file": "smoke/base-marker.txt",
-    },
-    deps = [":base_lib"],
-)
+[
+    pack_apk(
+        name = base_name,
+        base_apk = ":smoke_base_bin.apk",
+        build_mode = mode,
+        native_libs = {
+            ":base_erofs_so": "arm64-v8a/libasl.erofs.core.so",
+            "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
+        },
+        stored_asset_files = {
+            ":base_payload_file": "smoke/base-marker.txt",
+        },
+        deps = [":base_lib"],
+    )
+    for base_name, mode in [
+        ("smoke_base", "debug"),
+        ("smoke_base_release", "release"),
+    ]
+]
 
-pack_feature_split(
-    name = "smoke_split",
-    base_apk = ":smoke_base",
-    base_deps = [":base_lib"],
-    compressed_asset_files = {
-        ":smoke_notice_file": "licenses/smoke-notice.txt",
-    },
-    feature_deps = [":smoke_feature_lib"],
-    manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
-    native_libs = {
-        ":smoke_erofs_so": "arm64-v8a/libasl.erofs.features.smoke.so",
-        "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libsmoke_dummy.so",
-    },
-    spi_asset_prefix = "asl-services",
-    split_name = "smoke",
-    stored_asset_files = {
-        ":smoke_payload_file": "smoke/feature-marker.txt",
-    },
-    title_resource = "@string/feature_smoke_title",
-)
-
-pack_feature_split(
-    name = "smoke_split_release",
-    base_apk = ":smoke_base",
-    base_deps = [":base_lib"],
-    compressed_asset_files = {
-        ":smoke_notice_file": "licenses/smoke-notice.txt",
-    },
-    feature_deps = [":smoke_feature_lib"],
-    manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
-    native_libs = {
-        ":smoke_erofs_so": "arm64-v8a/libasl.erofs.features.smoke.so",
-        "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libsmoke_dummy.so",
-    },
-    release = True,
-    spi_asset_prefix = "asl-services",
-    split_name = "smoke",
-    stored_asset_files = {
-        ":smoke_payload_file": "smoke/feature-marker.txt",
-    },
-    title_resource = "@string/feature_smoke_title",
-)
+[
+    pack_feature_split(
+        name = split_name,
+        base_apk = base_target,
+        base_deps = [":base_lib"],
+        compressed_asset_files = {
+            ":smoke_notice_file": "licenses/smoke-notice.txt",
+        },
+        feature_deps = [":smoke_feature_lib"],
+        manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
+        native_libs = {
+            ":smoke_erofs_so": "arm64-v8a/libasl.erofs.features.smoke.so",
+        },
+        release = is_release,
+        spi_asset_prefix = "asl-services",
+        split_name = "smoke",
+        stored_asset_files = {
+            ":smoke_payload_file": "smoke/feature-marker.txt",
+        },
+        title_resource = "@string/feature_smoke_title",
+    )
+    for split_name, base_target, is_release in [
+        ("smoke_split", ":smoke_base", False),
+        ("smoke_split_release", ":smoke_base_release", True),
+    ]
+]
 
 pack_aab(
     name = "smoke_base_only_aab",
@@ -186,6 +176,7 @@ aab_audit_test(
     aab = ":smoke_base_only_aab",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "base/assets/smoke/base-marker.txt",
         "base/lib/arm64-v8a/libasl.erofs.core.so",
         "base/lib/arm64-v8a/libc++_shared.so",
     ],
@@ -196,6 +187,7 @@ apk_audit_test(
     apk = ":smoke_base",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "assets/smoke/base-marker.txt",
         "lib/arm64-v8a/libasl.erofs.core.so",
     ],
 )
@@ -205,6 +197,8 @@ apk_audit_test(
     apk = ":smoke_split",
     required_nonempty_entries = [
         "assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+        "assets/licenses/smoke-notice.txt",
+        "assets/smoke/feature-marker.txt",
         "lib/arm64-v8a/libasl.erofs.features.smoke.so",
     ],
 )
@@ -214,6 +208,8 @@ apk_audit_test(
     apk = ":smoke_split_release",
     required_nonempty_entries = [
         "assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+        "assets/licenses/smoke-notice.txt",
+        "assets/smoke/feature-marker.txt",
         "lib/arm64-v8a/libasl.erofs.features.smoke.so",
     ],
 )
@@ -223,8 +219,11 @@ aab_audit_test(
     aab = ":smoke_aab",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "base/assets/smoke/base-marker.txt",
         "base/lib/arm64-v8a/libasl.erofs.core.so",
         "smoke/assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+        "smoke/assets/licenses/smoke-notice.txt",
+        "smoke/assets/smoke/feature-marker.txt",
         "smoke/lib/arm64-v8a/libasl.erofs.features.smoke.so",
     ],
 )

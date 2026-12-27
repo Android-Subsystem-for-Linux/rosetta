@@ -6,7 +6,6 @@ import android.util.Log
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeType
 import java.io.File
-import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -24,6 +23,14 @@ import kotlinx.serialization.json.Json
 class EmployeeSlotHandoff internal constructor(private val directory: File) {
     @Serializable
     internal data class Entry(val employeeId: String, val type: String, val argumentsJson: String)
+
+    private sealed interface ReadResult {
+        data object Missing : ReadResult
+
+        data object Corrupt : ReadResult
+
+        data class Valid(val entry: Entry) : ReadResult
+    }
 
     internal fun write(slotIndex: Int, id: EmployeeId, type: EmployeeType, argumentsJson: String) {
         check(directory.mkdirs() || directory.isDirectory) {
@@ -44,23 +51,37 @@ class EmployeeSlotHandoff internal constructor(private val directory: File) {
         }
     }
 
-    internal fun read(slotIndex: Int): Entry? {
+    internal fun read(slotIndex: Int): Entry? = (readState(slotIndex) as? ReadResult.Valid)?.entry
+
+    private fun readState(slotIndex: Int): ReadResult {
         val file = File(directory, slotIndex.toString())
-        if (!file.isFile) return null
+        if (!file.isFile) return ReadResult.Missing
         return try {
-            Json.decodeFromString(Entry.serializer(), file.readText())
+            ReadResult.Valid(Json.decodeFromString(Entry.serializer(), file.readText()))
         } catch (error: Exception) {
             Log.w(TAG, "Failed to read employee slot handoff $slotIndex", error)
-            null
+            ReadResult.Corrupt
         }
     }
 
     internal fun delete(slotIndex: Int, expectedId: EmployeeId) {
         val file = File(directory, slotIndex.toString())
-        if (!file.isFile) return
-        val existing = read(slotIndex)
-        if (existing != null && existing.employeeId != expectedId.value) return
-        file.delete()
+        when (val state = readState(slotIndex)) {
+            ReadResult.Missing -> return
+
+            ReadResult.Corrupt -> {
+                Log.w(
+                    TAG,
+                    "Removing corrupt slot handoff $slotIndex while releasing ${expectedId.value}",
+                )
+                file.delete()
+            }
+
+            is ReadResult.Valid -> {
+                if (state.entry.employeeId != expectedId.value) return
+                file.delete()
+            }
+        }
     }
 
     internal fun prune(occupiedSlotIndices: Set<Int>) {
@@ -68,7 +89,7 @@ class EmployeeSlotHandoff internal constructor(private val directory: File) {
         for (file in files) {
             if (!file.isFile) continue
             val name = file.name
-            val slotIndex = name.toIntOrNull()
+            val slotIndex = if (CANONICAL_SLOT_NAME.matches(name)) name.toIntOrNull() else null
             if (name.endsWith(".tmp") || slotIndex == null || slotIndex !in occupiedSlotIndices) {
                 file.delete()
             }
@@ -96,14 +117,13 @@ class EmployeeSlotHandoff internal constructor(private val directory: File) {
                 target.toPath(),
                 StandardCopyOption.REPLACE_EXISTING,
             )
-        } catch (error: IOException) {
-            throw error
         }
     }
 
     companion object {
         private const val TAG = "EmployeeSlotHandoff"
         private const val DIR_NAME = "employee-slots"
+        private val CANONICAL_SLOT_NAME = Regex("0|[1-9][0-9]*")
 
         fun forContext(context: Context): EmployeeSlotHandoff =
             EmployeeSlotHandoff(File(context.noBackupFilesDir, DIR_NAME))

@@ -64,6 +64,7 @@ go_library(
         "publish.go",
         "redirect.go",
         "relay.go",
+        "sockaddr.go",
         "tcp.go",
     ],
     cgo = True,

@@ -39,7 +39,7 @@ class ErofsArchive private constructor(
     data class DirEntry(val name: String, val type: EntryType, val size: Long, val mode: Int)
 
     /** Exception surfacing POSIX [errno] from native EROFS I/O. */
-    class IoException(val errno: Int, message: String, cause: Throwable? = null) :
+    class ErofsIoException(val errno: Int, message: String, cause: Throwable? = null) :
         IOException(message, cause)
 
     private val fdLock = Any()
@@ -51,7 +51,7 @@ class ErofsArchive private constructor(
         true
     } catch (_: FileNotFoundException) {
         false
-    } catch (error: IoException) {
+    } catch (error: ErofsIoException) {
         if (error.errno == ENOTDIR) false else throw error
     }
 
@@ -131,13 +131,13 @@ class ErofsArchive private constructor(
     }
 
     private fun ensureOpen(op: String) {
-        if (closed.get()) throw IoException(EBADF, "$op: archive is closed")
+        if (closed.get()) throw ErofsIoException(EBADF, "$op: archive is closed")
     }
 
     private inline fun <T> callActive(op: String, block: () -> T): T = try {
         callNative(op, block)
     } catch (error: IllegalStateException) {
-        if (closed.get()) throw IoException(EBADF, "$op: archive is closed", error)
+        if (closed.get()) throw ErofsIoException(EBADF, "$op: archive is closed", error)
         throw error
     }
 
@@ -184,7 +184,7 @@ class ErofsArchive private constructor(
             require(off >= 0 && len >= 0 && off <= b.size - len) {
                 "Invalid offset=$off len=$len for buffer size=${b.size}"
             }
-            if (closed.get()) throw IoException(EBADF, "read($entryPath): stream closed")
+            if (closed.get()) throw ErofsIoException(EBADF, "read($entryPath): stream closed")
             if (len == 0) return 0
             if (position >= totalSize) return -1
             val chunk = minOf(len, STREAM_BUFFER_BYTES)
@@ -205,7 +205,7 @@ class ErofsArchive private constructor(
         }
 
         override fun skip(n: Long): Long {
-            if (closed.get()) throw IoException(EBADF, "skip($entryPath): stream closed")
+            if (closed.get()) throw ErofsIoException(EBADF, "skip($entryPath): stream closed")
             if (n <= 0L || position >= totalSize) return 0L
             val delta = minOf(n, totalSize - position)
             position += delta
@@ -250,7 +250,7 @@ class ErofsArchive private constructor(
                 )
             }
         } catch (error: ErrnoException) {
-            throw IoException(
+            throw ErofsIoException(
                 error.errno,
                 "openAsset($imageName) failed (errno=${error.errno})",
                 error,
@@ -303,13 +303,13 @@ class ErofsArchive private constructor(
         } catch (error: ErofsException.NotFound) {
             throw FileNotFoundException("$op: ${error.path}").apply { initCause(error) }
         } catch (error: ErofsException.NotAFile) {
-            throw IoException(EISDIR, "$op: ${error.path} is not a regular file", error)
+            throw ErofsIoException(EISDIR, "$op: ${error.path} is not a regular file", error)
         } catch (error: ErofsException.NotADirectory) {
-            throw IoException(ENOTDIR, "$op: ${error.path} is not a directory", error)
+            throw ErofsIoException(ENOTDIR, "$op: ${error.path} is not a directory", error)
         } catch (error: ErofsException.Corrupt) {
-            throw IoException(EIO, "$op: ${error.detail}", error)
+            throw ErofsIoException(EIO, "$op: ${error.detail}", error)
         } catch (error: ErofsException.Io) {
-            throw IoException(error.errno, "$op: ${error.detail}", error)
+            throw ErofsIoException(error.errno, "$op: ${error.detail}", error)
         }
     }
 }

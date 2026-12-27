@@ -94,8 +94,18 @@ class EmployeeTree(
         }
         for (record in store.all()) {
             if (record.id !in claimed && store.get(record.id) != null) {
-                if (record.state != ProcessState.DEAD) mutex.withLock { reaping += record.id }
-                employees.retireOrphan(record)
+                val marked = record.state != ProcessState.DEAD
+                if (marked) mutex.withLock { reaping += record.id }
+                try {
+                    employees.retireOrphan(record)
+                } catch (error: Throwable) {
+                    if (marked &&
+                        store.get(record.id)?.let { it.state != ProcessState.DEAD } == true
+                    ) {
+                        withContext(NonCancellable) { mutex.withLock { reaping -= record.id } }
+                    }
+                    throw error
+                }
             }
         }
         employees.pruneSlotHandoffs()
@@ -327,8 +337,15 @@ class EmployeeTree(
             }
         }
         if (alive) {
-            employees.stop(id)
-            employees.awaitDeath(id)
+            try {
+                employees.stop(id)
+                employees.awaitDeath(id)
+            } catch (error: Throwable) {
+                if (store.get(id)?.let { it.state != ProcessState.DEAD } == true) {
+                    withContext(NonCancellable) { mutex.withLock { reaping -= id } }
+                }
+                throw error
+            }
         } else {
             store.retire(id)
         }
@@ -379,16 +396,18 @@ class EmployeeTree(
         try {
             action()
             return
-        } catch (_: EmployeeStore.ComponentsExhausted) {}
-        val ready = store.readyIds()
-        coroutineScope {
-            ready.map { id ->
-                async {
-                    runCatching {
-                        employees.callEmployee(id) { employee -> employee.trim() }
-                    }.onFailure { currentCoroutineContext().ensureActive() }
-                }
-            }.awaitAll()
+        } catch (exhausted: EmployeeStore.ComponentsExhausted) {
+            val ready = store.readyIds()
+            if (ready.isEmpty()) throw exhausted
+            coroutineScope {
+                ready.map { id ->
+                    async {
+                        runCatching {
+                            employees.callEmployee(id) { employee -> employee.trim() }
+                        }.onFailure { currentCoroutineContext().ensureActive() }
+                    }
+                }.awaitAll()
+            }
         }
         withTimeout(COMPONENT_RELEASE_TIMEOUT) {
             var seen = slotGeneration.value
@@ -439,6 +458,7 @@ class EmployeeTree(
 
     override fun close() {
         closed = true
+        fgs.close()
         scope.cancel()
         database.close()
     }

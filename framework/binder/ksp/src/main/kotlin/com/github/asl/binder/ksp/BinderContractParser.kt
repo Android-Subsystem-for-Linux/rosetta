@@ -18,10 +18,12 @@ import com.github.asl.binder.ksp.BinderContractModel.ServiceSpec
 import com.github.asl.binder.ksp.BinderContractModel.StringType
 import com.github.asl.binder.ksp.BinderContractModel.UnitType
 import com.google.devtools.ksp.getDeclaredFunctions
+import com.google.devtools.ksp.getDeclaredProperties
 import com.google.devtools.ksp.processing.KSPLogger
 import com.google.devtools.ksp.symbol.ClassKind
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import com.google.devtools.ksp.symbol.KSNode
 import com.google.devtools.ksp.symbol.KSType
@@ -36,15 +38,38 @@ internal class BinderContractParser(private val logger: KSPLogger) {
             return null
         }
         val pkg = decl.packageName.asString()
-        val simpleName = decl.simpleName.asString()
-        val descriptor = decl.qualifiedName?.asString() ?: "$pkg.$simpleName"
         val className = decl.toClassName()
-        val binderClassName = ClassName(pkg, "${simpleName}Binder")
+        val simpleName = className.simpleNames.joinToString(".")
+        val descriptor = decl.qualifiedName?.asString() ?: "$pkg.$simpleName"
+        val binderClassName = binderClassNameOf(decl)
         val isInternal = Modifier.INTERNAL in decl.modifiers
+        val dependencies = linkedSetOf<KSFile>()
+        decl.containingFile?.let(dependencies::add)
+
+        var valid = true
+        for (prop in decl.getDeclaredProperties()) {
+            logger.error(
+                "Properties are not supported in @BinderService interfaces: " +
+                    "'${prop.simpleName.asString()}'",
+                prop,
+            )
+            valid = false
+        }
+        for (fn in decl.getAllFunctions()) {
+            val methodName = fn.simpleName.asString()
+            if (methodName in IGNORED_METHODS) continue
+            val owner = fn.parentDeclaration
+            if (owner != decl && owner?.qualifiedName?.asString() != "kotlin.Any") {
+                logger.error(
+                    "Inherited method '$methodName' is not supported in @BinderService interfaces",
+                    decl,
+                )
+                valid = false
+            }
+        }
 
         val methods = mutableListOf<MethodSpec>()
         val seenNames = mutableSetOf<String>()
-        var valid = true
         for (fn in decl.getDeclaredFunctions()) {
             val methodName = fn.simpleName.asString()
             if (methodName in IGNORED_METHODS) continue
@@ -56,7 +81,7 @@ internal class BinderContractParser(private val logger: KSPLogger) {
                 valid = false
                 continue
             }
-            val parsed = parseMethod(fn, methods.size)
+            val parsed = parseMethod(fn, methods.size, dependencies)
             if (parsed == null) {
                 valid = false
                 continue
@@ -76,11 +101,23 @@ internal class BinderContractParser(private val logger: KSPLogger) {
             binderClassName = binderClassName,
             isInternal = isInternal,
             methods = methods,
-            containingFile = decl.containingFile,
+            dependencies = dependencies,
         )
     }
 
-    private fun parseMethod(fn: KSFunctionDeclaration, txOffset: Int): MethodSpec? {
+    private fun parseMethod(
+        fn: KSFunctionDeclaration,
+        txOffset: Int,
+        dependencies: MutableSet<KSFile>,
+    ): MethodSpec? {
+        if (fn.typeParameters.isNotEmpty()) {
+            logger.error("Type parameters are not supported on @BinderService methods", fn)
+            return null
+        }
+        if (fn.extensionReceiver != null) {
+            logger.error("Extension receivers are not supported on @BinderService methods", fn)
+            return null
+        }
         val isSuspend = Modifier.SUSPEND in fn.modifiers
         val isOneway = fn.hasAnnotation(Oneway::class.java.name)
         if (isSuspend && isOneway) {
@@ -92,14 +129,15 @@ internal class BinderContractParser(private val logger: KSPLogger) {
             logger.error("Unresolved return type on @BinderService method", fn)
             return null
         }
-        val returnCodec = resolveCodecType(rawReturn, allowUnit = true, site = fn) ?: return null
+        val returnCodec = resolveCodecType(rawReturn, allowUnit = true, site = fn, dependencies)
+            ?: return null
         if (isOneway && returnCodec !is UnitType) {
             logger.error("@Oneway methods must return Unit", fn)
             return null
         }
         if (isSuspend && rawReturn.declaration is KSClassDeclaration) {
             val returnDecl = rawReturn.declaration as KSClassDeclaration
-            if (holdsFileDescriptor(returnDecl) && !isSubtypeOf(returnDecl, CLOSEABLE_FQCN)) {
+            if (holdsFileDescriptor(rawReturn) && !isSubtypeOf(returnDecl, CLOSEABLE_FQCN)) {
                 val fq = returnDecl.qualifiedName?.asString()
                 logger.error(
                     "suspend @BinderService return type '$fq' holds ParcelFileDescriptor " +
@@ -112,6 +150,10 @@ internal class BinderContractParser(private val logger: KSPLogger) {
 
         val params = mutableListOf<ParamSpec>()
         for (param in fn.parameters) {
+            if (param.isVararg) {
+                logger.error("vararg parameters are not supported in @BinderService methods", param)
+                return null
+            }
             val name = param.name?.asString()
             if (name == null) {
                 logger.error("Unnamed parameter in @BinderService method", param)
@@ -122,7 +164,8 @@ internal class BinderContractParser(private val logger: KSPLogger) {
                 logger.error("Unresolved parameter type for '$name'", param)
                 return null
             }
-            val codec = resolveCodecType(resolved, allowUnit = false, site = param) ?: return null
+            val codec = resolveCodecType(resolved, allowUnit = false, site = param, dependencies)
+                ?: return null
             params.add(ParamSpec(name, codec))
         }
 
@@ -140,7 +183,12 @@ internal class BinderContractParser(private val logger: KSPLogger) {
         )
     }
 
-    private fun resolveCodecType(type: KSType, allowUnit: Boolean, site: KSNode): CodecType? {
+    private fun resolveCodecType(
+        type: KSType,
+        allowUnit: Boolean,
+        site: KSNode,
+        dependencies: MutableSet<KSFile>,
+    ): CodecType? {
         val decl = type.declaration as? KSClassDeclaration
         if (decl == null) {
             logger.error("Unsupported non-class type '$type' in @BinderService", site)
@@ -173,8 +221,12 @@ internal class BinderContractParser(private val logger: KSPLogger) {
                     logger.error("List requires an explicit element type argument", site)
                     return null
                 }
-                val elemCodec = resolveCodecType(elemType, allowUnit = false, site = site)
-                    ?: return null
+                val elemCodec = resolveCodecType(
+                    elemType,
+                    allowUnit = false,
+                    site = site,
+                    dependencies = dependencies,
+                ) ?: return null
                 ListType(elemCodec, nullable)
             }
 
@@ -184,12 +236,16 @@ internal class BinderContractParser(private val logger: KSPLogger) {
                     logger.error("Array requires an explicit element type argument", site)
                     return null
                 }
-                val elemCodec = resolveCodecType(elemType, allowUnit = false, site = site)
-                    ?: return null
+                val elemCodec = resolveCodecType(
+                    elemType,
+                    allowUnit = false,
+                    site = site,
+                    dependencies = dependencies,
+                ) ?: return null
                 ArrayType(elemCodec, nullable)
             }
 
-            else -> resolveClassCodec(decl, nullable, site)
+            else -> resolveClassCodec(decl, nullable, site, dependencies)
         }
     }
 
@@ -197,21 +253,22 @@ internal class BinderContractParser(private val logger: KSPLogger) {
         decl: KSClassDeclaration,
         nullable: Boolean,
         site: KSNode,
+        dependencies: MutableSet<KSFile>,
     ): CodecType? {
         if (decl.classKind == ClassKind.INTERFACE &&
             decl.hasAnnotation(BinderService::class.java.name)
         ) {
-            val pkg = decl.packageName.asString()
-            val simpleName = decl.simpleName.asString()
+            decl.containingFile?.let(dependencies::add)
             val hasSuspend = decl.getDeclaredFunctions().any { Modifier.SUSPEND in it.modifiers }
             return BinderServiceType(
                 className = decl.toClassName(),
-                binderClassName = ClassName(pkg, "${simpleName}Binder"),
+                binderClassName = binderClassNameOf(decl),
                 hasSuspend = hasSuspend,
                 nullable = nullable,
             )
         }
         if (isParcelable(decl)) {
+            decl.containingFile?.let(dependencies::add)
             val polymorphic = decl.classKind == ClassKind.INTERFACE ||
                 Modifier.ABSTRACT in decl.modifiers ||
                 Modifier.OPEN in decl.modifiers ||
@@ -228,6 +285,11 @@ internal class BinderContractParser(private val logger: KSPLogger) {
             site,
         )
         return null
+    }
+
+    private fun binderClassNameOf(decl: KSClassDeclaration): ClassName {
+        val simpleName = "${decl.toClassName().simpleNames.joinToString("")}Binder"
+        return ClassName(decl.packageName.asString(), simpleName)
     }
 
     private fun isParcelable(decl: KSClassDeclaration): Boolean = isSubtypeOf(decl, PARCELABLE_FQCN)
@@ -248,15 +310,23 @@ internal class BinderContractParser(private val logger: KSPLogger) {
     }
 
     private fun holdsFileDescriptor(
-        decl: KSClassDeclaration,
+        type: KSType,
         visited: MutableSet<String> = mutableSetOf(),
     ): Boolean {
+        val decl = type.declaration as? KSClassDeclaration ?: return false
         val fq = decl.qualifiedName?.asString() ?: return false
         if (fq == PFD_FQCN) return true
+        if (type.arguments.any { arg ->
+                val argType = arg.type?.resolve() ?: return@any false
+                holdsFileDescriptor(argType, visited)
+            }
+        ) {
+            return true
+        }
+        if (fq == "kotlin.collections.List" || fq == "kotlin.Array") return false
         if (!visited.add(fq)) return false
         return decl.getAllProperties().any { prop ->
-            val propDecl = prop.type.resolve().declaration as? KSClassDeclaration
-            propDecl != null && holdsFileDescriptor(propDecl, visited)
+            holdsFileDescriptor(prop.type.resolve(), visited)
         }
     }
 

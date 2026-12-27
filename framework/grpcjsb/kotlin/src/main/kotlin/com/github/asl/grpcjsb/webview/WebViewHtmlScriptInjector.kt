@@ -34,11 +34,12 @@ internal class WebViewHtmlScriptInjector(
             return null
         }
         syncSetCookies(urlString, document.headers)
+        val charset = parseCharset(document.contentType)
         val injected = injectScriptsIntoHead(document.body, scriptsProvider())
-            .toByteArray(Charsets.UTF_8)
+            .toByteArray(charset)
         return WebResourceResponse(
             "text/html",
-            "UTF-8",
+            charset.name(),
             document.statusCode,
             document.reasonPhrase.ifEmpty { "OK" },
             filterResponseHeaders(document.headers),
@@ -62,7 +63,18 @@ internal class WebViewHtmlScriptInjector(
 
     internal companion object {
         private const val HTTP_OK = 200
-        private val HEAD_OPEN_TAG = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+        private val CHARSET_PARAM =
+            Regex("(?:^|;)\\s*charset\\s*=\\s*\"?([^;\"]+)\"?", RegexOption.IGNORE_CASE)
+
+        fun parseCharset(contentType: String): java.nio.charset.Charset {
+            val name = CHARSET_PARAM.find(contentType)?.groupValues?.get(1)?.trim()
+            if (name.isNullOrEmpty()) return Charsets.UTF_8
+            return try {
+                java.nio.charset.Charset.forName(name)
+            } catch (_: IllegalArgumentException) {
+                Charsets.UTF_8
+            }
+        }
 
         fun sanitizeRequestHeaders(
             rawHeaders: Map<String, String>,
@@ -109,8 +121,7 @@ internal class WebViewHtmlScriptInjector(
 
         fun injectScriptsIntoHead(html: String, scripts: List<String>): String {
             if (scripts.isEmpty()) return html
-            val match = HEAD_OPEN_TAG.find(html) ?: return html
-            val insertAt = match.range.last + 1
+            val insertAt = findHeadInsertOffset(html) ?: return html
             val combined = scripts.joinToString("\n")
             return buildString(html.length + combined.length + 17) {
                 append(html, 0, insertAt)
@@ -119,6 +130,37 @@ internal class WebViewHtmlScriptInjector(
                 append("</script>")
                 append(html, insertAt, html.length)
             }
+        }
+
+        private fun findHeadInsertOffset(html: String): Int? {
+            var i = 0
+            while (i < html.length) {
+                val lt = html.indexOf('<', i)
+                if (lt < 0) return null
+                if (html.startsWith("<!--", lt)) {
+                    val end = html.indexOf("-->", lt + 4)
+                    if (end < 0) return null
+                    i = end + 3
+                    continue
+                }
+                val endOffset = matchHeadOpenTagEnd(html, lt)
+                if (endOffset != null) return endOffset
+                i = lt + 1
+            }
+            return null
+        }
+
+        private fun matchHeadOpenTagEnd(html: String, lt: Int): Int? {
+            val tagEnd = lt + 5
+            if (tagEnd >= html.length ||
+                !html.regionMatches(lt, "<head", 0, 5, ignoreCase = true)
+            ) {
+                return null
+            }
+            val boundary = html[tagEnd]
+            if (boundary != '>' && !boundary.isWhitespace()) return null
+            val gt = html.indexOf('>', tagEnd)
+            return if (gt >= 0) gt + 1 else null
         }
     }
 }

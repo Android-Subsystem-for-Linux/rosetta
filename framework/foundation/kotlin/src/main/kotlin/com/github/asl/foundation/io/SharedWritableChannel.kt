@@ -3,6 +3,7 @@ package com.github.asl.foundation.io
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
+import android.util.Log
 import com.github.asl.foundation.bindings.NativeSharedWriter
 import com.github.asl.foundation.bindings.SharedWriterState
 import com.github.asl.foundation.bindings.StreamException
@@ -118,7 +119,13 @@ class SharedWritableChannel internal constructor(
 
     override fun onClosePending(control: ParcelFileDescriptor) {
         if (!pendingState.finished && !handedOff) {
-            runCatching { sendSharedStreamFinished(control.fd, null) }.onFailure {}
+            try {
+                sendSharedStreamFinished(control.fd, null)
+            } catch (_: StreamException.BrokenPipe) {
+                // Peer already closed the control socket.
+            } catch (error: StreamException) {
+                Log.w("SharedWritableChannel", "Failed sending stream finish on close", error)
+            }
         }
     }
 

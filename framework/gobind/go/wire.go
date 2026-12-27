@@ -59,9 +59,16 @@ func (w *Writer) Ptr() unsafe.Pointer {
 	return unsafe.Pointer(unsafe.SliceData(w.buf))
 }
 
+func checkedLen32(n int) int32 {
+	if n > math.MaxInt32 {
+		panic(fmt.Sprintf("gobind: payload length %d exceeds int32 max", n))
+	}
+	return int32(n)
+}
+
 // Len returns the number of encoded bytes.
 func (w *Writer) Len() int32 {
-	return int32(len(w.buf))
+	return checkedLen32(len(w.buf))
 }
 
 // WriteBool appends a 1-byte boolean.
@@ -105,13 +112,13 @@ func (w *Writer) WriteFloat64(v float64) {
 
 // WriteString appends a length-prefixed UTF-8 string without allocating a temporary []byte.
 func (w *Writer) WriteString(v string) {
-	w.WriteInt32(int32(len(v)))
+	w.WriteInt32(checkedLen32(len(v)))
 	w.buf = append(w.buf, v...)
 }
 
 // WriteBytes appends a length-prefixed byte slice.
 func (w *Writer) WriteBytes(v []byte) {
-	w.WriteInt32(int32(len(v)))
+	w.WriteInt32(checkedLen32(len(v)))
 	w.buf = append(w.buf, v...)
 }
 

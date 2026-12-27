@@ -3,87 +3,96 @@
 use std::ffi::{CString, c_int, c_uint};
 
 use asl_ndk_compat::egl::{
-    GL_COMPILE_STATUS, GL_FLOAT, GL_FRAGMENT_SHADER, GL_LINK_STATUS, GL_TRIANGLE_STRIP,
-    GL_VERTEX_SHADER, glAttachShader, glCompileShader, glCreateProgram, glCreateShader,
-    glDeleteProgram, glDeleteShader, glDisableVertexAttribArray, glDrawArrays,
-    glEnableVertexAttribArray, glGetAttribLocation, glGetProgramInfoLog, glGetProgramiv,
-    glGetShaderInfoLog, glGetShaderiv, glGetUniformLocation, glLinkProgram, glShaderSource,
-    glVertexAttribPointer,
+    GL_COMPILE_STATUS, GL_FRAGMENT_SHADER, GL_LINK_STATUS, GL_TRIANGLES, GL_VERTEX_SHADER,
+    glAttachShader, glBindVertexArray, glCompileShader, glCreateProgram, glCreateShader,
+    glDeleteProgram, glDeleteShader, glDeleteVertexArrays, glDrawArrays, glGenVertexArrays,
+    glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv, glGetUniformLocation,
+    glLinkProgram, glShaderSource, glUniform1i,
 };
 
+// Fullscreen triangle generated from gl_VertexID so rendering needs no VBO or client arrays.
+// When uFboYFlip != 0, NDC (-1, -1) maps to source (0, 0) so FBO row 0 matches top-down order.
 const VERTEX_SHADER_SRC: &str = "\
-attribute vec2 aPos;
-attribute vec2 aTex;
+#version 300 es
 uniform mat4 uTexMatrix;
-varying vec2 vTex;
+uniform int uFboYFlip;
+out vec2 vTex;
 void main() {
-    gl_Position = vec4(aPos, 0.0, 1.0);
-    vTex = (uTexMatrix * vec4(aTex, 0.0, 1.0)).xy;
+    float x = (gl_VertexID == 1) ? 3.0 : -1.0;
+    float y = (gl_VertexID == 2) ? 3.0 : -1.0;
+    vec2 quad = vec2((x + 1.0) * 0.5, (y + 1.0) * 0.5);
+    float qy = (uFboYFlip != 0) ? quad.y : (1.0 - quad.y);
+    gl_Position = vec4(x, y, 0.0, 1.0);
+    vTex = (uTexMatrix * vec4(quad.x, qy, 0.0, 1.0)).xy;
 }
 ";
 
 const EXT_OES_FRAGMENT_SRC: &str = "\
-#extension GL_OES_EGL_image_external : require
+#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
 precision mediump float;
-varying vec2 vTex;
+in vec2 vTex;
 uniform samplerExternalOES uTex;
+out vec4 fragColor;
 void main() {
-    gl_FragColor = texture2D(uTex, vTex);
+    fragColor = texture(uTex, vTex);
 }
 ";
 
 const NV12_FRAGMENT_SRC: &str = "\
+#version 300 es
 precision mediump float;
-varying vec2 vTex;
+in vec2 vTex;
 uniform sampler2D uTexY;
 uniform sampler2D uTexUv;
 uniform vec4 uYuvOffset;
 uniform mat4 uYuvMatrix;
+out vec4 fragColor;
 void main() {
-    float y = texture2D(uTexY, vTex).r;
-    vec2 uv = texture2D(uTexUv, vTex).rg;
+    float y = texture(uTexY, vTex).r;
+    vec2 uv = texture(uTexUv, vTex).rg;
     vec3 yuv = vec3(y, uv.x, uv.y) - uYuvOffset.xyz;
     vec3 rgb = (uYuvMatrix * vec4(yuv, 1.0)).rgb;
-    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }
 ";
 
 const RGBA_FRAGMENT_SRC: &str = "\
+#version 300 es
 precision mediump float;
-varying vec2 vTex;
+in vec2 vTex;
 uniform sampler2D uTex;
 uniform int uSwizzleMode;
+out vec4 fragColor;
 void main() {
-    vec4 c = texture2D(uTex, vTex);
+    vec4 c = texture(uTex, vTex);
     if (uSwizzleMode == 1) {
-        gl_FragColor = vec4(c.r, c.g, c.b, 1.0);
+        fragColor = vec4(c.r, c.g, c.b, 1.0);
     } else if (uSwizzleMode == 2) {
-        gl_FragColor = vec4(c.b, c.g, c.r, c.a);
+        fragColor = vec4(c.b, c.g, c.r, c.a);
     } else if (uSwizzleMode == 3) {
-        gl_FragColor = vec4(c.b, c.g, c.r, 1.0);
+        fragColor = vec4(c.b, c.g, c.r, 1.0);
     } else if (uSwizzleMode == 4) {
-        gl_FragColor = vec4(c.g, c.b, c.a, c.r);
+        fragColor = vec4(c.g, c.b, c.a, c.r);
     } else if (uSwizzleMode == 5) {
-        gl_FragColor = vec4(c.g, c.b, c.a, 1.0);
+        fragColor = vec4(c.g, c.b, c.a, 1.0);
     } else {
-        gl_FragColor = c;
+        fragColor = c;
     }
 }
 ";
 
 pub(super) struct ExtOesProgram {
     pub program: c_uint,
-    pub a_pos: c_uint,
-    pub a_tex: c_uint,
     pub u_tex_matrix: c_int,
+    pub u_fbo_y_flip: c_int,
     pub u_tex: c_int,
 }
 
 pub(super) struct Nv12Program {
     pub program: c_uint,
-    pub a_pos: c_uint,
-    pub a_tex: c_uint,
     pub u_tex_matrix: c_int,
+    pub u_fbo_y_flip: c_int,
     pub u_tex_y: c_int,
     pub u_tex_uv: c_int,
     pub u_yuv_offset: c_int,
@@ -92,14 +101,14 @@ pub(super) struct Nv12Program {
 
 pub(super) struct RgbaProgram {
     pub program: c_uint,
-    pub a_pos: c_uint,
-    pub a_tex: c_uint,
     pub u_tex_matrix: c_int,
+    pub u_fbo_y_flip: c_int,
     pub u_tex: c_int,
     pub u_swizzle_mode: c_int,
 }
 
 pub(super) struct BlitShaders {
+    pub empty_vao: c_uint,
     pub ext_oes: ExtOesProgram,
     pub nv12: Nv12Program,
     pub rgba: RgbaProgram,
@@ -107,27 +116,45 @@ pub(super) struct BlitShaders {
 
 impl BlitShaders {
     pub(super) fn compile() -> Result<Self, String> {
-        let ext_oes = compile_ext_oes()?;
+        let mut empty_vao: c_uint = 0;
+        // SAFETY: EGL context is current on this thread.
+        unsafe { glGenVertexArrays(1, &mut empty_vao) };
+        if empty_vao == 0 {
+            return Err("glGenVertexArrays failed for BlitShaders".to_owned());
+        }
+        let ext_oes = match compile_ext_oes() {
+            Ok(p) => p,
+            Err(err) => {
+                // SAFETY: Context is current; cleaning up VAO on failure.
+                unsafe { glDeleteVertexArrays(1, &empty_vao) };
+                return Err(err);
+            }
+        };
         let nv12 = match compile_nv12() {
             Ok(p) => p,
             Err(err) => {
-                // SAFETY: Context is current; cleaning up partially compiled program.
-                unsafe { glDeleteProgram(ext_oes.program) };
+                // SAFETY: Context is current; cleaning up partially compiled program and VAO.
+                unsafe {
+                    glDeleteProgram(ext_oes.program);
+                    glDeleteVertexArrays(1, &empty_vao);
+                }
                 return Err(err);
             }
         };
         let rgba = match compile_rgba() {
             Ok(p) => p,
             Err(err) => {
-                // SAFETY: Context is current; cleaning up partially compiled programs.
+                // SAFETY: Context is current; cleaning up partially compiled programs and VAO.
                 unsafe {
                     glDeleteProgram(ext_oes.program);
                     glDeleteProgram(nv12.program);
+                    glDeleteVertexArrays(1, &empty_vao);
                 }
                 return Err(err);
             }
         };
         Ok(Self {
+            empty_vao,
             ext_oes,
             nv12,
             rgba,
@@ -135,73 +162,51 @@ impl BlitShaders {
     }
 
     pub(super) fn destroy(&self) {
-        // SAFETY: Caller ensures EGL context is current before deleting shader programs.
+        // SAFETY: Caller ensures EGL context is current before deleting shader programs and VAO.
         unsafe {
             glDeleteProgram(self.ext_oes.program);
             glDeleteProgram(self.nv12.program);
             glDeleteProgram(self.rgba.program);
+            glDeleteVertexArrays(1, &self.empty_vao);
         }
     }
 }
 
-/// Draws a full-viewport quad using client-side interleaved `[x, y, qx, qy]` vertices.
-/// When `fbo_y_flip` is `true`, destination top-left `(0, 0)` maps to NDC `(-1, -1)` so row 0 of
-/// an FBO-backed AHB matches top-down memory order.
+/// Draws a full-viewport triangle generated from `gl_VertexID` on an empty VAO.
 ///
 /// # Safety
 /// An ES 3.x EGL context must be current on this thread with a linked shader program bound whose
-/// position and texture attribute locations match `a_pos` and `a_tex`.
-pub(super) unsafe fn draw_fullscreen_quad(a_pos: c_uint, a_tex: c_uint, fbo_y_flip: bool) {
-    let verts: [f32; 16] = if fbo_y_flip {
-        [
-            -1.0, -1.0, 0.0, 0.0, // top-left -> FBO row 0
-            1.0, -1.0, 1.0, 0.0, // top-right
-            -1.0, 1.0, 0.0, 1.0, // bottom-left
-            1.0, 1.0, 1.0, 1.0, // bottom-right
-        ]
-    } else {
-        [
-            -1.0, 1.0, 0.0, 0.0, // top-left -> EGLSurface top
-            1.0, 1.0, 1.0, 0.0, // top-right
-            -1.0, -1.0, 0.0, 1.0, // bottom-left
-            1.0, -1.0, 1.0, 1.0, // bottom-right
-        ]
-    };
-    let stride = (4 * std::mem::size_of::<f32>()) as c_int;
-    // SAFETY: Caller guarantees active shader program and current context; `verts` outlives draw.
+/// `uFboYFlip` uniform location matches `u_fbo_y_flip`, and `vao` must be a live VAO on it.
+pub(super) unsafe fn draw_fullscreen_triangle(vao: c_uint, u_fbo_y_flip: c_int, fbo_y_flip: bool) {
+    // SAFETY: Caller guarantees active GLES3 program, current context, and live VAO.
     unsafe {
-        glEnableVertexAttribArray(a_pos);
-        glEnableVertexAttribArray(a_tex);
-        glVertexAttribPointer(a_pos, 2, GL_FLOAT, 0, stride, verts.as_ptr().cast());
-        glVertexAttribPointer(a_tex, 2, GL_FLOAT, 0, stride, verts.as_ptr().add(2).cast());
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        glDisableVertexAttribArray(a_pos);
-        glDisableVertexAttribArray(a_tex);
+        glUniform1i(u_fbo_y_flip, i32::from(fbo_y_flip));
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
     }
 }
 
 fn compile_ext_oes() -> Result<ExtOesProgram, String> {
-    let (program, a_pos, a_tex, u_tex_matrix) = link_program(EXT_OES_FRAGMENT_SRC, "ext_oes")?;
+    let (program, u_tex_matrix, u_fbo_y_flip) = link_program(EXT_OES_FRAGMENT_SRC, "ext_oes")?;
     // SAFETY: `program` is linked on the current context.
     let u_tex = unsafe { glGetUniformLocation(program, c"uTex".as_ptr()) };
     Ok(ExtOesProgram {
         program,
-        a_pos,
-        a_tex,
         u_tex_matrix,
+        u_fbo_y_flip,
         u_tex,
     })
 }
 
 fn compile_nv12() -> Result<Nv12Program, String> {
-    let (program, a_pos, a_tex, u_tex_matrix) = link_program(NV12_FRAGMENT_SRC, "nv12")?;
+    let (program, u_tex_matrix, u_fbo_y_flip) = link_program(NV12_FRAGMENT_SRC, "nv12")?;
     // SAFETY: `program` is linked on the current context.
     unsafe {
         Ok(Nv12Program {
             program,
-            a_pos,
-            a_tex,
             u_tex_matrix,
+            u_fbo_y_flip,
             u_tex_y: glGetUniformLocation(program, c"uTexY".as_ptr()),
             u_tex_uv: glGetUniformLocation(program, c"uTexUv".as_ptr()),
             u_yuv_offset: glGetUniformLocation(program, c"uYuvOffset".as_ptr()),
@@ -211,14 +216,13 @@ fn compile_nv12() -> Result<Nv12Program, String> {
 }
 
 fn compile_rgba() -> Result<RgbaProgram, String> {
-    let (program, a_pos, a_tex, u_tex_matrix) = link_program(RGBA_FRAGMENT_SRC, "rgba")?;
+    let (program, u_tex_matrix, u_fbo_y_flip) = link_program(RGBA_FRAGMENT_SRC, "rgba")?;
     // SAFETY: `program` is linked on the current context.
     unsafe {
         Ok(RgbaProgram {
             program,
-            a_pos,
-            a_tex,
             u_tex_matrix,
+            u_fbo_y_flip,
             u_tex: glGetUniformLocation(program, c"uTex".as_ptr()),
             u_swizzle_mode: glGetUniformLocation(program, c"uSwizzleMode".as_ptr()),
         })
@@ -261,7 +265,7 @@ fn compile_shader(kind: c_uint, src: &str, label: &str) -> Result<c_uint, String
     Ok(shader)
 }
 
-fn link_program(frag_src: &str, label: &str) -> Result<(c_uint, c_uint, c_uint, c_int), String> {
+fn link_program(frag_src: &str, label: &str) -> Result<(c_uint, c_int, c_int), String> {
     let vs = compile_shader(GL_VERTEX_SHADER, VERTEX_SHADER_SRC, label)?;
     let fs = match compile_shader(GL_FRAGMENT_SHADER, frag_src, label) {
         Ok(s) => s,
@@ -309,15 +313,14 @@ fn link_program(frag_src: &str, label: &str) -> Result<(c_uint, c_uint, c_uint, 
         let msg = String::from_utf8_lossy(&log[..used]).into_owned();
         return Err(format!("{label} program link failed: {msg}"));
     }
-    // SAFETY: Querying attribute and uniform locations on linked program.
+    // SAFETY: Querying uniform locations on linked program.
     unsafe {
-        let a_pos = glGetAttribLocation(program, c"aPos".as_ptr());
-        let a_tex = glGetAttribLocation(program, c"aTex".as_ptr());
         let u_tex_matrix = glGetUniformLocation(program, c"uTexMatrix".as_ptr());
-        if a_pos < 0 || a_tex < 0 {
+        let u_fbo_y_flip = glGetUniformLocation(program, c"uFboYFlip".as_ptr());
+        if u_fbo_y_flip < 0 {
             glDeleteProgram(program);
-            return Err(format!("{label} program missing aPos/aTex attributes"));
+            return Err(format!("{label} program missing uFboYFlip uniform"));
         }
-        Ok((program, a_pos as c_uint, a_tex as c_uint, u_tex_matrix))
+        Ok((program, u_tex_matrix, u_fbo_y_flip))
     }
 }

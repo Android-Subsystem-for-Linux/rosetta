@@ -267,6 +267,7 @@ func (m *tableMapping) storeSlot(index uint64, slot metaSlot) {
 	}
 	gen := authoritative + 2
 	storeSlotGen(target, gen-1)
+	memoryFenceWrites()
 	encodeSlotBody(target, slot)
 	storeSlotGen(target, gen)
 }

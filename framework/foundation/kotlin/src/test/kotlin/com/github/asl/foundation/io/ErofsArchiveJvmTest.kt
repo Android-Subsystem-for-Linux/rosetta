@@ -1,10 +1,7 @@
 package com.github.asl.foundation.io
 
-import android.os.ParcelFileDescriptor
 import com.github.asl.foundation.bindings.NativeErofsArchive
-import com.sun.jna.LastErrorException
-import com.sun.jna.Library
-import com.sun.jna.Native
+import com.github.asl.foundation.testing.RawFdPfd
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -22,40 +19,12 @@ import org.junit.Test
  * -> [ErofsArchive].
  */
 class ErofsArchiveJvmTest {
-    private interface Posix : Library {
-        @Throws(LastErrorException::class)
-        fun open(path: String, flags: Int, mode: Int): Int
-
-        @Throws(LastErrorException::class)
-        fun close(fd: Int): Int
-    }
-
-    private val posix: Posix = Native.load("c", Posix::class.java)
-
-    private inner class RawFdPfd(private var rawFd: Int) : ParcelFileDescriptor(null) {
-        override fun getFd(): Int {
-            check(rawFd >= 0) { "RawFdPfd already closed" }
-            return rawFd
-        }
-
-        override fun close() {
-            val fd = rawFd
-            if (fd >= 0) {
-                rawFd = -1
-                runCatching { posix.close(fd) }.onFailure {}
-            }
-        }
-    }
-
     private fun readBufferBytes(buf: ByteBuffer): ByteArray {
         val dup = buf.duplicate()
         val out = ByteArray(dup.remaining())
         dup.get(out)
         return out
     }
-
-    private fun openPosixPfd(path: Path): RawFdPfd =
-        RawFdPfd(posix.open(path.toString(), O_RDONLY, 0))
 
     @Test
     fun readsSlicedErofsDirectoryEntriesStreamsAndSymlinks() {
@@ -75,7 +44,7 @@ class ErofsArchiveJvmTest {
             System.arraycopy(erofsBytes, 0, container, prefixLen, erofsBytes.size)
             Files.write(containerPath, container)
 
-            val archive = openPosixPfd(containerPath).use { src ->
+            val archive = RawFdPfd.openReadOnly(containerPath).use { src ->
                 ErofsArchive.open(
                     source = src,
                     startOffset = prefixLen.toLong(),
@@ -148,29 +117,29 @@ class ErofsArchiveJvmTest {
                 assertThrows(FileNotFoundException::class.java) {
                     erofs.openEntryStream("links/dangling")
                 }
-                val notAFile = assertThrows(ErofsArchive.IoException::class.java) {
+                val notAFile = assertThrows(ErofsArchive.ErofsIoException::class.java) {
                     erofs.openEntryStream("nested")
                 }
                 assertEquals(EISDIR, notAFile.errno)
-                val notADir = assertThrows(ErofsArchive.IoException::class.java) {
+                val notADir = assertThrows(ErofsArchive.ErofsIoException::class.java) {
                     erofs.listDir("small.txt")
                 }
                 assertEquals(ENOTDIR, notADir.errno)
-                val loopErr = assertThrows(ErofsArchive.IoException::class.java) {
+                val loopErr = assertThrows(ErofsArchive.ErofsIoException::class.java) {
                     erofs.openEntryStream("links/loop_a")
                 }
                 assertEquals(EIO, loopErr.errno)
             }
 
             // Closed archive rejects further operations with EBADF.
-            val closedErr = assertThrows(ErofsArchive.IoException::class.java) {
+            val closedErr = assertThrows(ErofsArchive.ErofsIoException::class.java) {
                 archive.stat("small.txt")
             }
             assertEquals(EBADF, closedErr.errno)
 
             // Verify UniFFI NativeErofsFile.flatExtent() matches exact host-file offsets for
             // FLAT_PLAIN and single-block FLAT_INLINE, and returns null for 0-byte files.
-            openPosixPfd(containerPath).use { src ->
+            RawFdPfd.openReadOnly(containerPath).use { src ->
                 NativeErofsArchive.openFdSlice(
                     src.fd,
                     prefixLen.toLong().toULong(),
@@ -209,7 +178,6 @@ class ErofsArchiveJvmTest {
     }
 
     private companion object {
-        const val O_RDONLY = 0
         const val EIO = 5
         const val EBADF = 9
         const val ENOTDIR = 20

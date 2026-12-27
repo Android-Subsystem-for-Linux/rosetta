@@ -206,9 +206,12 @@ mod android {
             }
             self.target_duration_ns = target_duration_ns;
             // SAFETY: `self.session` is owned and live until `Drop`.
-            let _ = unsafe {
+            let rc = unsafe {
                 (self.api.update_target_work_duration)(self.session.as_ptr(), target_duration_ns)
             };
+            if rc != 0 {
+                debug!("APerformanceHint_updateTargetWorkDuration returned rc={rc}");
+            }
         }
 
         /// Replaces the in-process thread list tracked by this ADPF session.
@@ -312,8 +315,11 @@ mod android {
             }
             self.last_report_ns = now_ns;
             // SAFETY: `self.session` is owned and live until `Drop`.
-            let _ =
+            let rc =
                 unsafe { (self.api.report_actual_work_duration)(self.session.as_ptr(), work_ns) };
+            if rc != 0 {
+                debug!("APerformanceHint_reportActualWorkDuration returned rc={rc}");
+            }
         }
     }
 

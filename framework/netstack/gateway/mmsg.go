@@ -4,11 +4,9 @@ package gateway
 
 import (
 	"bytes"
-	"encoding/binary"
 	"net"
 	"net/netip"
 	"runtime"
-	"strconv"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -22,9 +20,8 @@ const (
 	// 内核会自动钳制到 rmem_max / wmem_max，设值失败时忽略，不影响建链。
 	UDPSocketBufferBytes = 4 << 20
 
-	mmsgBatchSize       = 32
-	sockaddrStorageSize = 128 // Linux struct sockaddr_storage = 128 字节
-	udpSmallBufCap      = 2048
+	mmsgBatchSize  = 32
+	udpSmallBufCap = 2048
 )
 
 var mmsgOOBSize = max(64, unix.CmsgSpace(unix.SizeofInet6Pktinfo))
@@ -314,50 +311,4 @@ func isSocketWideSendErr(errno unix.Errno) bool {
 	default:
 		return false
 	}
-}
-
-func decodeSockaddr(raw []byte) (netip.AddrPort, bool) {
-	if len(raw) < 2 {
-		return netip.AddrPort{}, false
-	}
-	switch binary.NativeEndian.Uint16(raw[0:2]) {
-	case unix.AF_INET:
-		if len(raw) < 8 {
-			return netip.AddrPort{}, false
-		}
-		port := binary.BigEndian.Uint16(raw[2:4])
-		addr := netip.AddrFrom4([4]byte(raw[4:8]))
-		return netip.AddrPortFrom(addr, port), true
-	case unix.AF_INET6:
-		if len(raw) < 28 {
-			return netip.AddrPort{}, false
-		}
-		port := binary.BigEndian.Uint16(raw[2:4])
-		addr := netip.AddrFrom16([16]byte(raw[8:24])).Unmap()
-		if addr.Is6() && addr.IsLinkLocalUnicast() {
-			if scopeID := binary.NativeEndian.Uint32(raw[24:28]); scopeID != 0 {
-				addr = addr.WithZone(strconv.FormatUint(uint64(scopeID), 10))
-			}
-		}
-		return netip.AddrPortFrom(addr, port), true
-	default:
-		return netip.AddrPort{}, false
-	}
-}
-
-func encodeSockaddr(dst *[sockaddrStorageSize]byte, to netip.AddrPort) uint32 {
-	if to.Addr().Is4() {
-		clear(dst[:16])
-		binary.NativeEndian.PutUint16(dst[0:2], unix.AF_INET)
-		binary.BigEndian.PutUint16(dst[2:4], to.Port())
-		addr := to.Addr().As4()
-		copy(dst[4:8], addr[:])
-		return 16
-	}
-	clear(dst[:28])
-	binary.NativeEndian.PutUint16(dst[0:2], unix.AF_INET6)
-	binary.BigEndian.PutUint16(dst[2:4], to.Port())
-	addr := to.Addr().As16()
-	copy(dst[8:24], addr[:])
-	return 28
 }

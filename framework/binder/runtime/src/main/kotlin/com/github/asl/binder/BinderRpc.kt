@@ -24,6 +24,9 @@ object BinderRpc {
     private const val ERR_UNSUPPORTED = 4
     private const val ERR_NULL_POINTER = 5
     private const val ERR_BAD_PARCELABLE = 6
+    private const val ERR_NO_SUCH_ELEMENT = 7
+    private const val ERR_INDEX_OUT_OF_BOUNDS = 8
+    private const val ERR_UNKNOWN = 99
 
     private val creators = ConcurrentHashMap<Class<*>, Parcelable.Creator<*>>()
 
@@ -43,10 +46,19 @@ object BinderRpc {
             is UnsupportedOperationException -> ERR_UNSUPPORTED
             is NullPointerException -> ERR_NULL_POINTER
             is BadParcelableException -> ERR_BAD_PARCELABLE
-            else -> ERR_ILLEGAL_STATE
+            is NoSuchElementException -> ERR_NO_SUCH_ELEMENT
+            is IndexOutOfBoundsException -> ERR_INDEX_OUT_OF_BOUNDS
+            else -> ERR_UNKNOWN
         }
         parcel.writeInt(kind)
-        parcel.writeString(error.message)
+        val detail = if (kind == ERR_UNKNOWN) {
+            val base = "[Remote: ${error.javaClass.name}] ${error.message.orEmpty()}"
+            error.cause?.let { "$base (cause: ${it.javaClass.name}: ${it.message.orEmpty()})" }
+                ?: base
+        } else {
+            error.message
+        }
+        parcel.writeString(detail)
     }
 
     fun readError(parcel: Parcel): Throwable {
@@ -59,6 +71,8 @@ object BinderRpc {
             ERR_UNSUPPORTED -> UnsupportedOperationException(message)
             ERR_NULL_POINTER -> NullPointerException(message)
             ERR_BAD_PARCELABLE -> BadParcelableException(message)
+            ERR_NO_SUCH_ELEMENT -> NoSuchElementException(message)
+            ERR_INDEX_OUT_OF_BOUNDS -> IndexOutOfBoundsException(message)
             else -> IllegalStateException(message)
         }
     }

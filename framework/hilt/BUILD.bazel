@@ -17,7 +17,6 @@ kt_android_module(
     exports = [
         "@android_maven//:androidx_fragment_fragment",
         "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
-        "@android_maven//:androidx_lifecycle_lifecycle_viewmodel_savedstate",
         "@android_maven//:com_google_dagger_hilt_android",
     ],
     deps = [
@@ -25,7 +24,6 @@ kt_android_module(
         "@android_maven//:androidx_fragment_fragment",
         "@android_maven//:androidx_lifecycle_lifecycle_common",
         "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
-        "@android_maven//:androidx_lifecycle_lifecycle_viewmodel_savedstate",
         "@android_maven//:com_google_dagger_hilt_android",
     ],
 )

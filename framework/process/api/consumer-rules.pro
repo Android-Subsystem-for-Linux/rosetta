@@ -6,3 +6,7 @@
 -keep,allowoptimization class * extends com.github.asl.process.EmployeeFactory {
     public <init>();
 }
+-keepnames interface com.github.asl.process.SupervisorNotificationConfig
+-keep,allowoptimization class * implements com.github.asl.process.SupervisorNotificationConfig {
+    public <init>();
+}

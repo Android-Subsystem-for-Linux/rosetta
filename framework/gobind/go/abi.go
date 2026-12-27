@@ -171,7 +171,7 @@ func SendGoDone(callID int64, status int32, scalar int64, data []byte) {
 		C.int32_t(status),
 		C.int64_t(scalar),
 		ptr,
-		C.int32_t(len(data)),
+		C.int32_t(checkedLen32(len(data))),
 	)
 }
 
@@ -191,7 +191,7 @@ func SendGoDoneString(callID int64, status int32, s string) {
 		C.int32_t(status),
 		0,
 		ptr,
-		C.int32_t(len(s)),
+		C.int32_t(checkedLen32(len(s))),
 	)
 }
 

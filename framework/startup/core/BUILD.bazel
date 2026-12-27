@@ -15,12 +15,10 @@ kt_android_module(
     proguard_specs = ["consumer-rules.pro"],
     exports = [
         "//framework/startup/annotations",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
     deps = [
         "//framework/startup/annotations",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
 )

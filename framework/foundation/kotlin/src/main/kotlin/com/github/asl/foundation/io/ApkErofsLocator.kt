@@ -1,6 +1,5 @@
 package com.github.asl.foundation.io
 
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
@@ -230,7 +229,8 @@ internal object ApkErofsLocator {
         entrySize: Long,
         entryName: String,
     ): ByteArray {
-        val out = ByteArrayOutputStream(COPY_BUFFER_BYTES)
+        var buffer = ByteArray(COPY_BUFFER_BYTES)
+        var filled = 0
 
         fun ensureBuffered(needed: Long) {
             if (needed > MAX_DEFLATED_HEADER_BYTES.toLong()) {
@@ -241,27 +241,29 @@ internal object ApkErofsLocator {
             if (needed > entrySize) {
                 throw IOException("Truncated ELF/EROFS header in $entryName ($needed > $entrySize)")
             }
-            val missing = (needed - out.size().toLong()).toInt()
-            if (missing <= 0) return
-            val buf = ByteArray(missing)
-            var done = 0
-            while (done < missing) {
-                val n = input.read(buf, done, missing - done)
+            val target = needed.toInt()
+            if (target <= filled) return
+            if (target > buffer.size) {
+                val nextSize = maxOf(target, buffer.size * 2)
+                    .coerceAtMost(MAX_DEFLATED_HEADER_BYTES)
+                buffer = buffer.copyOf(nextSize)
+            }
+            while (filled < target) {
+                val n = input.read(buffer, filled, target - filled)
                 if (n <= 0) {
                     throw IOException("Unexpected EOF reading header of $entryName")
                 }
-                done += n
+                filled += n
             }
-            out.write(buf, 0, done)
         }
 
         ensureBuffered(ELF_HDR_SIZE.toLong())
-        val (ePhoff, ePhentsize, ePhnum) = validateElf64Header(out.toByteArray())
+        val (ePhoff, ePhentsize, ePhnum) = validateElf64Header(buffer)
         val phTableSize = checkedMul(ePhnum.toLong(), ePhentsize.toLong(), "phdr table size")
         ensureBuffered(checkedAdd(ePhoff, phTableSize, "phdr table end"))
-        val phBytes = out.toByteArray()
-        val phBuf = wrapLE(phBytes)
-        var maxHeaderEnd = phBytes.size.toLong()
+        val phEnd = filled
+        val phBuf = wrapLE(buffer)
+        var maxHeaderEnd = phEnd.toLong()
         for (i in 0 until ePhnum) {
             val base = (ePhoff + i.toLong() * ePhentsize.toLong()).toInt()
             if (phBuf.getU32LE(base) != PT_NOTE) continue
@@ -272,12 +274,11 @@ internal object ApkErofsLocator {
             val payloadRange = tryFindNotePayload(
                 reader = object : RandomAccessReader {
                     override fun read(offset: Long, length: Int): ByteArray {
-                        val all = out.toByteArray()
                         val end = checkedAdd(offset, length.toLong(), "deflated note read")
-                        if (end > all.size.toLong()) {
+                        if (end > filled.toLong()) {
                             throw IOException("Truncated PT_NOTE in $entryName")
                         }
-                        return all.copyOfRange(offset.toInt(), end.toInt())
+                        return buffer.copyOfRange(offset.toInt(), end.toInt())
                     }
                 },
                 entrySize = entrySize,
@@ -294,7 +295,7 @@ internal object ApkErofsLocator {
                 )
                 maxHeaderEnd = maxOf(maxHeaderEnd, sbEnd)
                 ensureBuffered(maxHeaderEnd)
-                return out.toByteArray()
+                return buffer.copyOf(filled)
             }
         }
         throw IOException("Missing ASL_EROFS PT_NOTE in $entryName")

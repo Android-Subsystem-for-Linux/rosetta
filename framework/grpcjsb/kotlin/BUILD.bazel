@@ -42,7 +42,6 @@ kt_android_module(
     deps = [
         "//contracts/proto:grpcjsb_jvm",
         "//framework/foundation/kotlin",
-        "@android_maven//:androidx_core_core_ktx",
         "@android_maven//:androidx_webkit_webkit",
         "@android_maven//:com_google_protobuf_protobuf_java",
         "@android_maven//:io_grpc_grpc_api",

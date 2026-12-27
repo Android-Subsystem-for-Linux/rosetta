@@ -1,5 +1,6 @@
 package com.github.asl.grpcjsb.webview
 
+import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -10,7 +11,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
-import androidx.core.net.toUri
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
@@ -290,11 +290,12 @@ class AndroidWebViewGrpcJsbBridge private constructor(
 
     private inner class LegacyInterface {
         @JavascriptInterface
+        @SuppressLint("UseKtx") // Avoid adding core-ktx for a single Uri.parse call.
         fun postMessage(base64Frame: String) {
             mainHandler.post {
                 if (detached) return@post
                 val currentUrl = webView.url ?: return@post
-                val origin = currentUrl.toUri()
+                val origin = Uri.parse(currentUrl)
                 if (!originPolicy.matches(origin)) {
                     Log.w(TAG, "Rejected legacy grpcjsb frame from $currentUrl")
                     return@post

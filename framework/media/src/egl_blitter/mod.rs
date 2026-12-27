@@ -33,7 +33,7 @@ mod android_blitter {
     use rustix::io::fcntl_dupfd_cloexec;
 
     use super::cache::{AhbCacheKey, BlitterCache};
-    use super::shaders::{BlitShaders, draw_fullscreen_quad};
+    use super::shaders::{BlitShaders, draw_fullscreen_triangle};
     use super::transform::{BlitTransform, ColorMatrix, CpuRgbaFormat, build_uv_matrix};
 
     /// Borrowed CPU NV12 planes (`Y` + interleaved `UV`) for Path B upload.
@@ -151,9 +151,9 @@ mod android_blitter {
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
                 glUniform1i(self.shaders.ext_oes.u_tex, 0);
-                draw_fullscreen_quad(
-                    self.shaders.ext_oes.a_pos,
-                    self.shaders.ext_oes.a_tex,
+                draw_fullscreen_triangle(
+                    self.shaders.empty_vao,
+                    self.shaders.ext_oes.u_fbo_y_flip,
                     false,
                 );
                 glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
@@ -230,7 +230,11 @@ mod android_blitter {
                 glActiveTexture(GL_TEXTURE1);
                 glBindTexture(GL_TEXTURE_2D, self.cache.nv12_uv_tex);
                 glUniform1i(self.shaders.nv12.u_tex_uv, 1);
-                draw_fullscreen_quad(self.shaders.nv12.a_pos, self.shaders.nv12.a_tex, false);
+                draw_fullscreen_triangle(
+                    self.shaders.empty_vao,
+                    self.shaders.nv12.u_fbo_y_flip,
+                    false,
+                );
                 glBindTexture(GL_TEXTURE_2D, 0);
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, 0);
@@ -281,7 +285,11 @@ mod android_blitter {
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, self.cache.rgba_tex);
                 glUniform1i(self.shaders.rgba.u_tex, 0);
-                draw_fullscreen_quad(self.shaders.rgba.a_pos, self.shaders.rgba.a_tex, false);
+                draw_fullscreen_triangle(
+                    self.shaders.empty_vao,
+                    self.shaders.rgba.u_fbo_y_flip,
+                    false,
+                );
                 glBindTexture(GL_TEXTURE_2D, 0);
                 glUseProgram(0);
             }
@@ -335,7 +343,11 @@ mod android_blitter {
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_EXTERNAL_OES, src_tex);
                 glUniform1i(self.shaders.ext_oes.u_tex, 0);
-                draw_fullscreen_quad(self.shaders.ext_oes.a_pos, self.shaders.ext_oes.a_tex, true);
+                draw_fullscreen_triangle(
+                    self.shaders.empty_vao,
+                    self.shaders.ext_oes.u_fbo_y_flip,
+                    true,
+                );
                 glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
                 glUseProgram(0);
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);

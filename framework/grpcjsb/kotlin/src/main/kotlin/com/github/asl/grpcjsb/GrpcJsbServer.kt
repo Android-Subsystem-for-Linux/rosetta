@@ -1,5 +1,6 @@
 package com.github.asl.grpcjsb
 
+import android.util.Log
 import com.github.asl.foundation.os.DefaultScheduledExecutor
 import com.github.asl.grpcjsb.proto.ClientFrame
 import com.github.asl.grpcjsb.proto.CloseCall
@@ -81,7 +82,8 @@ class GrpcJsbServer private constructor(
         fun onClientFrame(frameBytes: ByteArray) {
             val frame = try {
                 ClientFrame.parseFrom(frameBytes)
-            } catch (_: InvalidProtocolBufferException) {
+            } catch (error: InvalidProtocolBufferException) {
+                Log.w("GrpcJsbServer", "Ignoring malformed ClientFrame", error)
                 return
             }
             val streamId = frame.streamId

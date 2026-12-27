@@ -7,6 +7,7 @@ import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.symbol.ClassKind
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.validate
 
 /**
  * Generates `<Name>Binder.kt` (multiplexed non-blocking `Proxy` + `Stub`) for every Kotlin
@@ -19,6 +20,7 @@ class BinderServiceProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor 
     private val processed = mutableSetOf<String>()
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
+        val deferred = mutableListOf<KSAnnotated>()
         val symbols = resolver.getSymbolsWithAnnotation(BinderService::class.java.name).toList()
         for (symbol in symbols) {
             if (symbol !is KSClassDeclaration || symbol.classKind != ClassKind.INTERFACE) {
@@ -26,10 +28,15 @@ class BinderServiceProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor 
                 continue
             }
             val fqName = symbol.qualifiedName?.asString() ?: continue
-            if (!processed.add(fqName)) continue
+            if (fqName in processed) continue
+            if (!symbol.validate(apiFeatures = apiFeatures)) {
+                deferred.add(symbol)
+                continue
+            }
             val spec = parser.parse(symbol) ?: continue
+            processed.add(fqName)
             BinderCodeGen.emit(spec, codeGenerator)
         }
-        return emptyList()
+        return deferred
     }
 }

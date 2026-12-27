@@ -22,27 +22,10 @@ import org.junit.Test
 
 /**
  * Exercises the real Android AMS broadcast transport (`sendBroadcast` / `sendOrderedBroadcast` /
- * `goAsync` / [DiscoverySnapshotSinkBinder]) end to end using isolated peer instances.
+ * `goAsync` / [DiscoverySnapshotSinkBinder]) and KSP-generated `PingServiceBinder` end to end
+ * using isolated peer instances.
  */
 class BinderDiscoveryAndroidTest {
-    private interface PingService {
-        fun ping(value: String): String
-    }
-
-    private object PingDescriptor : BinderServiceDescriptor<PingService> {
-        override val descriptor: String = "com.github.asl.binder.discovery.test.PingService"
-
-        override fun asClient(binder: IBinder): PingService {
-            val local = binder as PingStub
-            return local.impl
-        }
-
-        override fun asBinder(impl: PingService, scope: CoroutineScope): Binder =
-            PingStub(descriptor, impl)
-    }
-
-    private class PingStub(descriptor: String, val impl: PingService) : Binder(descriptor)
-
     @Test
     fun realAndroidBroadcastTransportCoversColdQueryPushAndRecreationOrder() =
         runBlocking(Dispatchers.IO) {
@@ -53,13 +36,17 @@ class BinderDiscoveryAndroidTest {
             val secondCalls = AtomicInteger(0)
             try {
                 assertNull(
-                    subscriber.await(PingDescriptor, name = endpointName, timeout = Duration.ZERO),
+                    subscriber.await(
+                        PingServiceBinder,
+                        name = endpointName,
+                        timeout = Duration.ZERO,
+                    ),
                 )
 
                 // Publish before subscriber warms up, then discover via real ACTION_QUERY snapshot.
                 val firstHandle = publisher.publish(
                     scope = scope,
-                    service = PingDescriptor,
+                    service = PingServiceBinder,
                     impl = object : PingService {
                         override fun ping(value: String): String = "first:$value"
                     },
@@ -68,7 +55,7 @@ class BinderDiscoveryAndroidTest {
                 assertEquals(
                     "first:cold",
                     subscriber.invoke(
-                        PingDescriptor,
+                        PingServiceBinder,
                         name = endpointName,
                         waitTimeout = 5.seconds,
                     ) { it.ping("cold") },
@@ -81,7 +68,7 @@ class BinderDiscoveryAndroidTest {
                     override fun asClient(binder: IBinder): PingService = error("unused")
 
                     override fun asBinder(impl: PingService, scope: CoroutineScope): Binder =
-                        PingStub(descriptor, impl)
+                        Binder(descriptor)
                 }
                 assertThrows(IllegalArgumentException::class.java) {
                     publisher.publish(
@@ -97,7 +84,7 @@ class BinderDiscoveryAndroidTest {
                 // Activity recreation overlap: replacement publishes before original closes.
                 val secondHandle = publisher.publish(
                     scope = scope,
-                    service = PingDescriptor,
+                    service = PingServiceBinder,
                     impl = object : PingService {
                         override fun ping(value: String): String {
                             secondCalls.incrementAndGet()
@@ -109,7 +96,7 @@ class BinderDiscoveryAndroidTest {
                 withTimeout(10.seconds) {
                     while (secondCalls.get() == 0) {
                         subscriber.invoke(
-                            PingDescriptor,
+                            PingServiceBinder,
                             name = endpointName,
                             waitTimeout = 5.seconds,
                         ) { it.ping("overlap") }
@@ -120,7 +107,7 @@ class BinderDiscoveryAndroidTest {
                 firstHandle.close()
 
                 val reply = subscriber.invoke(
-                    PingDescriptor,
+                    PingServiceBinder,
                     name = endpointName,
                     waitTimeout = 5.seconds,
                 ) { it.ping("recreated") }
@@ -130,7 +117,7 @@ class BinderDiscoveryAndroidTest {
                 secondHandle.close()
                 withTimeout(10.seconds) {
                     while (subscriber.await(
-                            PingDescriptor,
+                            PingServiceBinder,
                             name = endpointName,
                             timeout = Duration.ZERO,
                         ) != null
@@ -143,7 +130,7 @@ class BinderDiscoveryAndroidTest {
                 try {
                     assertNull(
                         freshPeer.await(
-                            PingDescriptor,
+                            PingServiceBinder,
                             name = endpointName,
                             timeout = Duration.ZERO,
                         ),

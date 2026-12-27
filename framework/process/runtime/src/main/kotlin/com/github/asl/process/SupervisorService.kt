@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeInfo
 import com.github.asl.parcel.process.EmployeeRequest
@@ -45,6 +46,15 @@ class SupervisorService : LifecycleService() {
     @Inject lateinit var slotHandoff: EmployeeSlotHandoff
 
     private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
+    private val notificationConfig: SupervisorNotificationConfig by lazy {
+        val providers = ApkServiceLoader.load(SupervisorNotificationConfig::class.java)
+        check(providers.size <= 1) {
+            "Expected at most one SupervisorNotificationConfig provider, found " +
+                providers.map { it.javaClass.name }
+        }
+        providers.firstOrNull() ?: defaultNotificationConfig()
+    }
+    private val channelReady = AtomicBoolean(false)
     private val fgsController by lazy {
         SupervisorFgsController(scope, introspectLeasableFgsMask(), ::applyForegroundTypeMask)
     }
@@ -114,20 +124,34 @@ class SupervisorService : LifecycleService() {
         return declared and baseMask.inv()
     }
 
+    private fun defaultNotificationConfig(): SupervisorNotificationConfig =
+        object : SupervisorNotificationConfig {
+            override val channelName: String = getString(R.string.notification_channel_name)
+            override val channelDescription: String =
+                getString(R.string.notification_channel_description)
+            override val notificationTitle: String = getString(R.string.notification_title)
+            override val notificationText: String = getString(R.string.notification_text)
+            override val smallIconRes: Int = R.drawable.ic_notification_key
+            override val accentColorArgb: Int? = null
+        }
+
     private fun buildNotification(): Notification {
-        val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.notification_channel_description)
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            },
-        )
+        val config = notificationConfig
+        if (channelReady.compareAndSet(false, true)) {
+            val notifications = getSystemService(NotificationManager::class.java)
+            notifications.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL,
+                    config.channelName,
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = config.channelDescription
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+            )
+        }
         val openApp = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }?.let { intent ->
@@ -138,21 +162,18 @@ class SupervisorService : LifecycleService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
-        return Notification.Builder(this, CHANNEL)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
-            .setStyle(
-                Notification.BigTextStyle()
-                    .bigText(getString(R.string.notification_expanded_text)),
-            )
-            .setSmallIcon(R.drawable.ic_notification_key)
-            .setColor(getColor(R.color.notification_color))
+        val builder = Notification.Builder(this, CHANNEL)
+            .setContentTitle(config.notificationTitle)
+            .setContentText(config.notificationText)
+            .setStyle(Notification.BigTextStyle().bigText(config.notificationText))
+            .setSmallIcon(config.smallIconRes)
             .setContentIntent(openApp)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .build()
+        config.accentColorArgb?.let(builder::setColor)
+        return builder.build()
     }
 
     private fun applyForegroundTypeMask(leasedMask: Int): Boolean {
