@@ -8,7 +8,7 @@ use core::cell::Cell;
 
 const TAGS_ALL_EMPTY: u16 = 0xffff;
 const MMX_UPPER_BYTES: u16 = 0xffff;
-const NAN: u64 = 0x7ff0_0000_0000_0000;
+const INFINITY: u64 = 0x7ff0_0000_0000_0000;
 
 /// Box64 的 `emu.fpu_tags` 按逻辑栈顺序 `ST(0)..ST(7)` 存放（推栈左移、弹栈右移），
 /// 而 `ExecutionFloatingPoint.status[47:32]` 按物理寄存器 `R[0]..R[7]` 存放。
@@ -305,7 +305,7 @@ fn extended_to_double(value: &[u8; 16]) -> u64 {
         if fraction != 0 && payload == 0 {
             payload = 1;
         }
-        return sign | NAN | payload;
+        return sign | INFINITY | payload;
     }
     if significand == 0 {
         return sign;
@@ -316,7 +316,7 @@ fn extended_to_double(value: &[u8; 16]) -> u64 {
     let significand = significand << leading;
     let biased = normalized - leading - 16383 + 1023;
     if biased >= 0x7ff {
-        return sign | NAN;
+        return sign | INFINITY;
     }
     if biased > 0 {
         return sign | (((biased as u64 - 1) << 52) + round_shifted(significand, 11));

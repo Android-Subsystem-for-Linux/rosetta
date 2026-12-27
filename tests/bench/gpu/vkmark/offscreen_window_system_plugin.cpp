@@ -55,7 +55,7 @@ class OffscreenWindowSystem : public WindowSystem, public VulkanWSI {
   }
 
   Extensions required_extensions() override {
-    return {{}, {VK_KHR_SWAPCHAIN_EXTENSION_NAME}};
+    return {{}, {}};
   }
 
   bool is_physical_device_supported(vk::PhysicalDevice const& pd) override {

@@ -17,9 +17,9 @@ use xta64_wine::{
         TEB_CHPE_V2_OFFSET, TEB_PEB_OFFSET,
     },
     convert::{
-        arm64_exit_fault_to_state, context_amd64_to_state, export_amd64_xstate,
-        import_amd64_xstate, interrupt_vector_to_ntstatus, is_processor_feature_present,
-        linux_fpe_to_ntstatus, state_to_arm64_context, state_to_context_amd64,
+        arm64_exit_fault_to_state, export_amd64_xstate, import_amd64_xstate,
+        interrupt_vector_to_ntstatus, is_processor_feature_present, linux_fpe_to_ntstatus,
+        load_arm64ec_entry_context, state_to_arm64_context, state_to_context_amd64,
         update_processor_information,
     },
     ffi, pe, xta64,
@@ -36,7 +36,10 @@ static ARM64EC_X64_RET_STUB: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
 static ARM64EC_VA_LIMIT: AtomicU64 = AtomicU64::new(MAX_USER_VA_CAP);
 
-core::arch::global_asm!(include_str!("../asm/load_config_arm64ec.S"));
+core::arch::global_asm!(
+    include_str!("../asm/chkstk_macro.S"),
+    include_str!("../asm/load_config_arm64ec.S"),
+);
 core::arch::global_asm!(
     include_str!("../asm/arm64ec_entry.S"),
     enter_packed = sym ARM64EC_ENTER_PACKED,
@@ -356,15 +359,9 @@ pub extern "system" fn BeginSimulation() {
         let state = (*chpe).emulator_data[0].cast::<Arm64EcThreadState>();
         (*state).segments.gs = xta64::current_teb() as u64;
         (*state).view.doorbell = (*chpe).suspend_doorbell as u64;
-        // Wine 11.16 ARM64EC `ntdll!context_arm_to_x64` 仅填充 MxCsr 并将 FltSave 清零，
-        // 若直接导入 FCW=0 会解除全部 x87 异常屏蔽（含 PM/PE）。
-        let prev_status = (*state).floating_point.status;
-        context_amd64_to_state(&*(*chpe).context_amd64, &mut *state);
-        if (*(*chpe).context_amd64).flt_save.control_word == 0 {
-            (*state).floating_point.status = prev_status;
-        }
+        load_arm64ec_entry_context(&*(*chpe).context_amd64, &mut *state);
         import_amd64_xstate((*chpe).context_amd64.cast_const(), &mut *state);
-        (*chpe).in_simulation.store(1, Ordering::Release);
+        // `arm64ec_reenter_packed` 负责以 Release 语义置位 `chpe->InSimulation = 1`。
         reenter_packed(state, (*chpe).emulator_stack_base);
     }
 }

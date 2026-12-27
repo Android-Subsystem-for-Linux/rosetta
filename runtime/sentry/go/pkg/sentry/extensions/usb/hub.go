@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -388,17 +389,35 @@ func (h *Hub) applyUpsertEffects(out upsertOutcome, emitUevent bool) {
 		return
 	}
 	rec := out.rec
+	// Register all VFS char devices before touching MountNamespaces, udev, or
+	// uevents so registration failures roll back cleanly without ghost nodes.
+	if out.isNewBus {
+		if err := h.registerVFSNode(rec.busNum, 1, 0o444, out.newBusImpl); err != nil {
+			log.Warningf("usb: register bus node bus=%d dev=1 deviceID=%d failed: %v", rec.busNum, rec.deviceID, err)
+			h.rollbackNewDevice(rec.deviceID)
+			return
+		}
+	}
+	if out.isNewDev {
+		if err := h.registerVFSNode(rec.busNum, rec.devNum, 0o666, rec.vfsImpl); err != nil {
+			log.Warningf("usb: register dev node bus=%d dev=%d deviceID=%d failed: %v", rec.busNum, rec.devNum, rec.deviceID, err)
+			if out.isNewBus {
+				h.unregisterVFSNode(rec.busNum, 1, out.newBusImpl)
+			}
+			h.rollbackNewDevice(rec.deviceID)
+			return
+		}
+	}
+
 	mnsList := h.snapshotMNS()
 	defer h.releaseMNS(mnsList)
 
 	if out.isNewBus {
-		_ = h.registerVFSNode(rec.busNum, 1, 0o444, out.newBusImpl)
 		for _, mns := range mnsList {
 			h.createDevNodeInMNS(mns, rec.busNum, 1, 0o444)
 		}
 	}
 	if out.isNewDev {
-		_ = h.registerVFSNode(rec.busNum, rec.devNum, 0o666, rec.vfsImpl)
 		for _, mns := range mnsList {
 			h.createDevNodeInMNS(mns, rec.busNum, rec.devNum, 0o666)
 		}
@@ -415,18 +434,16 @@ func (h *Hub) applyUpsertEffects(out upsertOutcome, emitUevent bool) {
 	}
 }
 
-func (h *Hub) applyDeviceRemove(deviceID uint32, emitUevent bool) {
-	h.applyMu.Lock()
-	defer h.applyMu.Unlock()
-	if h.closed.Load() {
-		return
-	}
-
+func (h *Hub) rollbackNewDevice(deviceID uint32) {
 	h.mu.Lock()
+	h.removeDeviceLocked(deviceID)
+	h.mu.Unlock()
+}
+
+func (h *Hub) removeDeviceLocked(deviceID uint32) (*usbDeviceRecord, *usbBusState, bool) {
 	removed, ok := h.devices[deviceID]
 	if !ok {
-		h.mu.Unlock()
-		return
+		return nil, nil, false
 	}
 	delete(h.devices, deviceID)
 	delete(h.usedBusDev, busDevKey{bus: removed.busNum, dev: removed.devNum})
@@ -448,7 +465,22 @@ func (h *Hub) applyDeviceRemove(deviceID uint32, emitUevent bool) {
 		removedBus = h.buses[removed.busNum]
 		delete(h.buses, removed.busNum)
 	}
+	return removed, removedBus, true
+}
+
+func (h *Hub) applyDeviceRemove(deviceID uint32, emitUevent bool) {
+	h.applyMu.Lock()
+	defer h.applyMu.Unlock()
+	if h.closed.Load() {
+		return
+	}
+
+	h.mu.Lock()
+	removed, removedBus, ok := h.removeDeviceLocked(deviceID)
 	h.mu.Unlock()
+	if !ok {
+		return
+	}
 
 	h.unregisterVFSNode(removed.busNum, removed.devNum, removed.vfsImpl)
 	if removedBus != nil {

@@ -18,25 +18,12 @@ __icall_helper_arm64ec:
 .balign 16
 .globl "#__chkstk_arm64ec"
 "#__chkstk_arm64ec":
-    lsl  x16, x15, #4
-    sub  x16, sp, x16
-    and  x16, x16, #-4096
-    mov  x17, sp
-    and  x17, x17, #-4096
-1:
-    cmp  x17, x16
-    b.ls 2f
-    sub  x17, x17, #0x1000
-    ldr  wzr, [x17]
-    b    1b
-2:
-    ret
+    emit_chkstk_body
 
 .balign 16
 .globl "#__CxxFrameHandler3"
 "#__CxxFrameHandler3":
-    mov w0, #1
-    ret
+    emit_cxx_frame_handler3_body
 
 .section .00cfg, "dr"
 .balign 8

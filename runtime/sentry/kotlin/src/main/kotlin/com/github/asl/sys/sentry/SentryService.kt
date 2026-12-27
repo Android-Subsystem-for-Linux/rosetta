@@ -33,7 +33,9 @@ import com.github.asl.sys.sentry.gobind.sentry.StreamDescriptors
 import com.github.asl.sys.sentry.gobind.sentry.boot
 import com.github.asl.sys.sentry.usb.UsbHostSession
 import com.google.auto.service.AutoService
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -78,10 +80,10 @@ class SentryService : EmployeeService<SentryArguments>() {
     private val exitLock = Any()
     private var exited: Int? = null
     private var exitReportJob: Job? = null
+    private val subcontainerDrivers = ConcurrentHashMap<String, PreparedSubcontainer>()
+    private val hostAdapter = AtomicReference<SentryHostBinderAdapter?>(null)
 
     @Volatile private var host: EmployeeHost? = null
-
-    @Volatile private var hostAdapter: SentryHostBinderAdapter? = null
 
     @Volatile private var native: Sentry? = null
 
@@ -117,8 +119,7 @@ class SentryService : EmployeeService<SentryArguments>() {
             }
             releaseCaCertsSession()
             releaseNetworkBinding()
-            hostAdapter?.close()
-            hostAdapter = null
+            hostAdapter.getAndSet(null)?.close()
             assetPool.close()
             listeners.clear()
         }
@@ -259,27 +260,45 @@ class SentryService : EmployeeService<SentryArguments>() {
                     throw e
                 } catch (_: Throwable) {
                 }
-                for (driver in readySingletons.asReversed()) {
-                    try {
-                        driver.onContainerStopped(
-                            arguments.containerId,
-                            supervisorHost::peekSingleton,
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                    }
-                }
-                for (id in spawnedAuxiliaryIds) {
-                    try {
-                        supervisorHost.stop(id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                    }
-                }
+                rollbackDrivers(
+                    containerId = arguments.containerId,
+                    supervisorHost = supervisorHost,
+                    spawnedAuxiliaryIds = spawnedAuxiliaryIds,
+                    readySingletons = readySingletons,
+                )
             }
         }.getOrThrow()
+    }
+
+    private suspend fun rollbackDrivers(
+        containerId: String,
+        supervisorHost: EmployeeHost,
+        spawnedAuxiliaryIds: List<EmployeeId>,
+        readySingletons: List<ContainerDriver>,
+    ) {
+        withContext(NonCancellable) {
+            for (driver in readySingletons.asReversed()) {
+                try {
+                    driver.onContainerStopped(
+                        containerId,
+                        supervisorHost::peekSingleton,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Rollback onContainerStopped failed for $containerId", error)
+                }
+            }
+            for (id in spawnedAuxiliaryIds.asReversed()) {
+                try {
+                    supervisorHost.stop(id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Rollback stop failed for auxiliary $id", error)
+                }
+            }
+        }
     }
 
     private suspend fun ensureAuxiliaryEmployees(
@@ -392,7 +411,19 @@ class SentryService : EmployeeService<SentryArguments>() {
         session?.close()
     }
 
-    internal suspend fun prepareSubcontainer(containerId: String, specJson: String) {
+    internal class PreparedSubcontainer(
+        val supervisorHost: EmployeeHost?,
+        val spawnedAuxiliaryIds: MutableList<EmployeeId> = mutableListOf(),
+        val readySingletons: MutableList<ContainerDriver> = mutableListOf(),
+    ) {
+        val isEmpty: Boolean
+            get() = spawnedAuxiliaryIds.isEmpty() && readySingletons.isEmpty()
+    }
+
+    internal suspend fun prepareSubcontainer(
+        containerId: String,
+        specJson: String,
+    ): PreparedSubcontainer {
         val annotations = parseSpecAnnotations(specJson).annotations.orEmpty()
         val caCertsEnabled = parseCaCertsEnabled(annotations)
         require(!parseUsbEnabled(annotations)) {
@@ -405,15 +436,43 @@ class SentryService : EmployeeService<SentryArguments>() {
         if (caCertsEnabled) {
             ensureCaCertsSessionForSubcontainer()
         }
-        if (plans.isEmpty()) return
+        if (plans.isEmpty()) return PreparedSubcontainer(null)
         val supervisorHost = checkNotNull(host) { "Sentry has no Supervisor host" }
-        executeDriverPlans(
+        val prepared = PreparedSubcontainer(supervisorHost)
+        try {
+            executeDriverPlans(
+                containerId = containerId,
+                plans = plans,
+                supervisorHost = supervisorHost,
+                spawnedAuxiliaryIds = prepared.spawnedAuxiliaryIds,
+                readySingletons = prepared.readySingletons,
+            )
+        } catch (error: Throwable) {
+            rollbackSubcontainer(containerId, prepared)
+            throw error
+        }
+        return prepared
+    }
+
+    internal fun commitSubcontainer(containerId: String, prepared: PreparedSubcontainer) {
+        if (!prepared.isEmpty) {
+            subcontainerDrivers[containerId] = prepared
+        }
+    }
+
+    internal suspend fun rollbackSubcontainer(containerId: String, prepared: PreparedSubcontainer) {
+        val supervisorHost = prepared.supervisorHost ?: return
+        rollbackDrivers(
             containerId = containerId,
-            plans = plans,
             supervisorHost = supervisorHost,
-            spawnedAuxiliaryIds = null,
-            readySingletons = null,
+            spawnedAuxiliaryIds = prepared.spawnedAuxiliaryIds,
+            readySingletons = prepared.readySingletons,
         )
+    }
+
+    internal suspend fun releaseSubcontainer(containerId: String) {
+        val prepared = subcontainerDrivers.remove(containerId) ?: return
+        rollbackSubcontainer(containerId, prepared)
     }
 
     private suspend fun executeDriverPlans(
@@ -457,8 +516,7 @@ class SentryService : EmployeeService<SentryArguments>() {
             onExit = ::exitedWith,
             onSupervisorLost = { Log.w(TAG, "Waiting for Supervisor adoption") },
         )
-        hostAdapter?.close()
-        hostAdapter = next
+        hostAdapter.getAndSet(next)?.close()
         return next
     }
 

@@ -69,6 +69,18 @@ func CopyOutStruct(ctx context.Context, io usermem.IO, addr hostarch.Addr, src [
 	return nil
 }
 
+// AlignUp rounds v up to a multiple of align (supports any positive align).
+func AlignUp(v, align uint64) uint64 {
+	if align <= 1 {
+		return v
+	}
+	rem := v % align
+	if rem == 0 {
+		return v
+	}
+	return v + (align - rem)
+}
+
 // PageRoundUp rounds size up to hostarch.PageSize, returning false on zero or overflow.
 func PageRoundUp(size uint64) (uint64, bool) {
 	pageSize := uint64(hostarch.PageSize)

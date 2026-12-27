@@ -51,18 +51,39 @@ func (d *kernelDeviceSet) hasSysfsOrUdev() bool {
 	return d.virtgpuEnabled() || len(d.v4l2Nodes) > 0 || d.tpm != nil || d.bt != nil || d.usb != nil
 }
 
-func usbEnabled(spec *specs.Spec) (bool, error) {
+const (
+	usbAnnotation             = "dev.asl.usb"
+	codecAnnotation           = "dev.asl.codec"
+	codecSocketAnnotation     = "dev.asl.codec.socket"
+	cameraAnnotation          = "dev.asl.camera"
+	cameraSocketAnnotation    = "dev.asl.camera.socket"
+	bluetoothAnnotation       = "dev.asl.bluetooth"
+	bluetoothSocketAnnotation = "dev.asl.bluetooth.socket"
+)
+
+// parseBoolAnnotation parses an optional strict "true"/"false" OCI annotation.
+// It returns (value, present, error).
+func parseBoolAnnotation(spec *specs.Spec, key string) (bool, bool, error) {
 	if spec == nil || spec.Annotations == nil {
-		return false, nil
+		return false, false, nil
 	}
-	raw, ok := spec.Annotations["dev.asl.usb"]
-	if !ok || raw == "false" {
-		return false, nil
+	raw, ok := spec.Annotations[key]
+	if !ok {
+		return false, false, nil
 	}
-	if raw == "true" {
-		return true, nil
+	switch raw {
+	case "true":
+		return true, true, nil
+	case "false":
+		return false, true, nil
+	default:
+		return false, true, fmt.Errorf("boot: %s must be \"true\" or \"false\", got %q", key, raw)
 	}
-	return false, fmt.Errorf("boot: dev.asl.usb must be \"true\" or \"false\", got %q", raw)
+}
+
+func usbEnabled(spec *specs.Spec) (bool, error) {
+	enabled, _, err := parseBoolAnnotation(spec, usbAnnotation)
+	return enabled, err
 }
 
 // USBHub returns the container's virtual USB Hub when dev.asl.usb=true, or nil.
@@ -359,22 +380,22 @@ func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCo
 	if spec != nil {
 		anns = spec.Annotations
 	}
-	if hasGPU || anns["dev.asl.graphics"] == "true" || anns["dev.asl.virtgpu.socket"] != "" {
+	if hasGPU || anns[graphicsAnnotation] == "true" || anns[virtgpuSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 %s", op)
 	}
-	if hasCodec || anns["dev.asl.codec"] == "true" || anns["dev.asl.codec.socket"] != "" {
+	if hasCodec || anns[codecAnnotation] == "true" || anns[codecSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启硬编解码器的容器不支持 %s", op)
 	}
-	if hasCamera || anns["dev.asl.camera"] == "true" || anns["dev.asl.camera.socket"] != "" {
+	if hasCamera || anns[cameraAnnotation] == "true" || anns[cameraSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启摄像头的容器不支持 %s", op)
 	}
-	if hasBT || anns["dev.asl.bluetooth"] == "true" || anns["dev.asl.bluetooth.socket"] != "" {
+	if hasBT || anns[bluetoothAnnotation] == "true" || anns[bluetoothSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启蓝牙的容器不支持 %s", op)
 	}
-	if hasInference || anns["dev.asl.inference"] == "true" || anns["dev.asl.inference.socket"] != "" {
+	if hasInference || anns[inferenceAnnotation] == "true" || anns[inferenceSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启 NPU 推理的容器不支持 %s", op)
 	}
-	if hasUSB || anns["dev.asl.usb"] == "true" {
+	if hasUSB || anns[usbAnnotation] == "true" {
 		return fmt.Errorf("boot: 开启 USB 直通的容器不支持 %s", op)
 	}
 	return nil

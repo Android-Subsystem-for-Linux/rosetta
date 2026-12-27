@@ -29,21 +29,8 @@ const (
 // caCertsEnabled reports whether the container requests the read-only host CA
 // bundle at /mnt/asl/run/ssl/ca-certificates.crt. Defaults to false.
 func caCertsEnabled(spec *specs.Spec) (bool, error) {
-	if spec == nil {
-		return false, nil
-	}
-	raw, ok := spec.Annotations[caCertsAnnotation]
-	if !ok {
-		return false, nil
-	}
-	switch raw {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	default:
-		return false, fmt.Errorf("boot: %s must be \"true\" or \"false\", got %q", caCertsAnnotation, raw)
-	}
+	enabled, _, err := parseBoolAnnotation(spec, caCertsAnnotation)
+	return enabled, err
 }
 
 // ValidateCACertsPEM verifies that raw contains a valid X.509 CERTIFICATE PEM block.

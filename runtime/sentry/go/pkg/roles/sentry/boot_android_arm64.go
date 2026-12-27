@@ -21,7 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/cpuid"
 )
 
-// Boot 是 SentryControl.initialize 的首启语义入口(Kotlin SentryRole 调用):
+// Boot 是 SentryControl.initialize 的首启语义入口(Kotlin SentryService 调用):
 // 按 specJSON 与 encoded Rootfs 准备平台与文件源,返回可被 gobind 方法驱动的角色对象。
 //
 //gobind:export

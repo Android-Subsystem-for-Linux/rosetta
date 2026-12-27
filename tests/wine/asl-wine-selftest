@@ -32,11 +32,7 @@ vk_ver="$(printf '%s' "${cfg_json}" | jq -r '.vulkan_version')"
 dxvk_profile="$(printf '%s' "${cfg_json}" | jq -r '.dxvk_profile')"
 vkd3d_enabled="$(printf '%s' "${cfg_json}" | jq -r '.vkd3d_enabled')"
 
-if [ "${dxvk_profile}" = "off" ]; then
-    export ASL_PROBE_EXPECT_DXVK="off"
-else
-    export ASL_PROBE_EXPECT_DXVK="${dxvk_profile}"
-fi
+export ASL_PROBE_EXPECT_DXVK="${dxvk_profile}"
 if [ "${vkd3d_enabled}" = "true" ]; then
     export ASL_PROBE_EXPECT_VKD3D="1"
 else
@@ -112,16 +108,40 @@ WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x64.exe" >"${mono_x64_out}" 2>/tmp/m
 WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x86.exe" >"${mono_x86_out}" 2>/tmp/mono_x86.err || add_fail "mono_x86"
 
 extract_json_array() {
-    tr -d '\r' <"$1" | awk '/^\{.*\}$/' | jq -sc '.'
+    src="$1"
+    label="$2"
+    if ! out="$(tr -d '\r' <"${src}" | awk '/^\{.*\}$/' | jq -sc '.')"; then
+        echo "ERROR: invalid JSON lines in ${src} (${label})" >&2
+        return 1
+    fi
+    printf '%s' "${out}"
 }
 extract_last_json() {
-    tr -d '\r' <"$1" | awk '/^\{.*\}$/' | tail -n 1 | jq -sc 'if length > 0 then .[-1] else null end'
+    src="$1"
+    label="$2"
+    if ! out="$(tr -d '\r' <"${src}" | awk '/^\{.*\}$/' | tail -n 1 | jq -sc 'if length > 0 then .[-1] else null end')"; then
+        echo "ERROR: invalid JSON line in ${src} (${label})" >&2
+        return 1
+    fi
+    printf '%s' "${out}"
 }
 
-probes_x64="$(extract_json_array "${probe_x64_out}")"
-probes_x86="$(extract_json_array "${probe_x86_out}")"
-mono_x64="$(extract_last_json "${mono_x64_out}")"
-mono_x86="$(extract_last_json "${mono_x86_out}")"
+if ! probes_x64="$(extract_json_array "${probe_x64_out}" "wine_stack_probe_x64")"; then
+    probes_x64="[]"
+    add_fail "wine_stack_probe_x64_json_invalid"
+fi
+if ! probes_x86="$(extract_json_array "${probe_x86_out}" "wine_stack_probe_x86")"; then
+    probes_x86="[]"
+    add_fail "wine_stack_probe_x86_json_invalid"
+fi
+if ! mono_x64="$(extract_last_json "${mono_x64_out}" "mono_x64")"; then
+    mono_x64="null"
+    add_fail "mono_x64_json_invalid"
+fi
+if ! mono_x86="$(extract_last_json "${mono_x86_out}" "mono_x86")"; then
+    mono_x86="null"
+    add_fail "mono_x86_json_invalid"
+fi
 wine_version="$(wine --version 2>/dev/null | head -n 1 || echo "")"
 
 # Emit diagnostic logs to stderr so stdout ends cleanly with one summary JSON line.

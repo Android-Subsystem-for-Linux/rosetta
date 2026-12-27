@@ -9,6 +9,7 @@ NtQueryInformationThread
 NtQuerySystemInformation
 NtRaiseException
 NtReadVirtualMemory
+NtResumeThread
 NtSetInformationThread
 NtSuspendThread
 RtlCaptureContext

@@ -5,6 +5,7 @@ pub mod convert;
 pub mod pe;
 pub mod xta64;
 
+#[cfg(target_os = "windows")]
 pub mod ffi {
     #![allow(
         dead_code,
@@ -378,5 +379,111 @@ mod tests {
         assert_eq!(cpu.flags & 0x0004, 0x0004);
         assert_eq!(state.registers.pc, 0x7bc2_b3e0);
         assert_eq!(state.registers.gpr[4], 0x0348_fff0);
+    }
+
+    #[test]
+    fn arm64ec_entry_context_preserves_full_x87_when_fcw_zero() {
+        let mut state = Arm64EcThreadState::default();
+        state.init(0x7000_1000, 0x7000_2000);
+        let prev_status = 0x027f
+            | ((3u64 << 11) << 16)
+            | (u64::from(abridged_to_full_ftw(0x01)) << 32)
+            | (0x0123u64 << 48);
+        state.floating_point.status = prev_status;
+        state.floating_point.selectors = 0x002b_0033;
+        state.floating_point.ip = 0x1400_9999;
+        state.floating_point.dp = 0x0019_8888;
+        state.floating_point.mxcsr = 0x1f80;
+        state.floating_point.values[3][..10].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+        let mut ctx = ContextAmd64::default();
+        ctx.context_flags = CONTEXT_AMD64_FULL | CONTEXT_AMD64_SEGMENTS;
+        ctx.mx_csr = 0x9fc0;
+        ctx.flt_save.control_word = 0;
+        ctx.flt_save.status_word = 0;
+        ctx.flt_save.tag_word = 0;
+        ctx.flt_save.xmm_registers[0] = [0x42; 16];
+
+        load_arm64ec_entry_context(&ctx, &mut state);
+        assert_eq!(state.floating_point.status, prev_status);
+        assert_eq!(state.floating_point.selectors, 0x002b_0033);
+        assert_eq!(state.floating_point.ip, 0x1400_9999);
+        assert_eq!(state.floating_point.dp, 0x0019_8888);
+        assert_eq!(
+            state.floating_point.values[3][..10],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        );
+        assert_eq!(state.floating_point.mxcsr, 0x9fc0);
+        assert_eq!(state.registers.vectors[0], [0x42; 16]);
+
+        // 非零 FCW 时按正常语义完整载入新 x87 状态。
+        let mut live = ContextAmd64::default();
+        live.context_flags = CONTEXT_AMD64_FLOATING_POINT;
+        live.mx_csr = 0x1f80;
+        live.flt_save.control_word = 0x037f;
+        live.flt_save.status_word = 0;
+        live.flt_save.tag_word = 0;
+        load_arm64ec_entry_context(&live, &mut state);
+        assert_eq!(state.floating_point.status as u16, 0x037f);
+        assert_eq!(state.floating_point.values[3], [0; 16]);
+        assert_eq!(state.floating_point.ip, 0);
+        assert_eq!(state.floating_point.mxcsr, 0x1f80);
+    }
+
+    #[test]
+    fn wow64_paired_suspend_sync_guards_concurrent_resume() {
+        // 并发 NtResumeThread 抢先恢复（guard_prev == 0）：跳过 sync 但仍配对 resume。
+        let mut synced = false;
+        let mut resumed = 0;
+        let st = with_paired_suspend(
+            || Ok(0),
+            || {
+                synced = true;
+                STATUS_SUCCESS
+            },
+            || {
+                resumed += 1;
+                STATUS_SUCCESS
+            },
+        );
+        assert_eq!(st, STATUS_SUCCESS);
+        assert!(!synced);
+        assert_eq!(resumed, 1);
+
+        // 保持挂起（guard_prev >= 1）：执行 sync 后配对 resume，并透传权限拒绝状态。
+        synced = false;
+        resumed = 0;
+        let st = with_paired_suspend(
+            || Ok(1),
+            || {
+                synced = true;
+                STATUS_ACCESS_DENIED
+            },
+            || {
+                resumed += 1;
+                STATUS_SUCCESS
+            },
+        );
+        assert_eq!(st, STATUS_ACCESS_DENIED);
+        assert!(synced);
+        assert_eq!(resumed, 1);
+
+        // 配对挂起本身失败：不执行 sync，也不得误调 resume。
+        synced = false;
+        resumed = 0;
+        let st = with_paired_suspend(
+            || Err(STATUS_UNSUCCESSFUL),
+            || {
+                synced = true;
+                STATUS_SUCCESS
+            },
+            || {
+                resumed += 1;
+                STATUS_SUCCESS
+            },
+        );
+        assert_eq!(st, STATUS_UNSUCCESSFUL);
+        assert!(!synced);
+        assert_eq!(resumed, 0);
     }
 }

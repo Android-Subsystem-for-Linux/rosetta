@@ -6,6 +6,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 )
@@ -62,10 +63,6 @@ func newURBPool(maxInFlight int64) *urbPool {
 	return &urbPool{maxInFlight: maxInFlight}
 }
 
-func alignUp(n, align int) int {
-	return (n + align - 1) &^ (align - 1)
-}
-
 func bucketIndex(size int) (int, int) {
 	switch {
 	case size <= urbPoolBucketSmall:
@@ -75,7 +72,7 @@ func bucketIndex(size int) (int, int) {
 	case size <= urbPoolBucketLarge:
 		return 2, urbPoolBucketLarge
 	default:
-		return -1, alignUp(size, urbPageSize)
+		return -1, int(hostdev.AlignUp(uint64(size), urbPageSize))
 	}
 }
 
@@ -84,7 +81,7 @@ func (p *urbPool) alloc(isoCount, payloadLen int) (*urbBlock, error) {
 		return nil, linuxerr.EINVAL
 	}
 	hdrSize := sizeURB + isoCount*sizeIsoPacketDesc
-	payloadOff := alignUp(hdrSize, 16)
+	payloadOff := int(hostdev.AlignUp(uint64(hdrSize), 16))
 	need := payloadOff + payloadLen
 	bIdx, allocSize := bucketIndex(need)
 

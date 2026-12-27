@@ -11,17 +11,6 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-func alignUp(v, align uint32) uint32 {
-	if align <= 1 {
-		return v
-	}
-	rem := v % align
-	if rem == 0 {
-		return v
-	}
-	return v + (align - rem)
-}
-
 func alignDown(v, align uint32) uint32 {
 	if align <= 1 {
 		return v
@@ -36,8 +25,8 @@ func clampDims(w, h, maxW, maxH uint32) (uint32, uint32) {
 func clampAlignDims(w, h, minW, maxW, alignW, minH, maxH, alignH uint32) (uint32, uint32) {
 	alignW = max(alignW, 2)
 	alignH = max(alignH, 2)
-	minW = alignUp(max(minW, 16), alignW)
-	minH = alignUp(max(minH, 16), alignH)
+	minW = uint32(hostdev.AlignUp(uint64(max(minW, 16)), uint64(alignW)))
+	minH = uint32(hostdev.AlignUp(uint64(max(minH, 16)), uint64(alignH)))
 	if maxW < minW {
 		maxW = 3840
 	}
@@ -54,8 +43,8 @@ func clampAlignDims(w, h, minW, maxW, alignW, minH, maxH, alignH uint32) (uint32
 	if h == 0 {
 		h = min(max(1080, minH), maxH)
 	}
-	w = alignUp(min(max(w, minW), maxW), alignW)
-	h = alignUp(min(max(h, minH), maxH), alignH)
+	w = uint32(hostdev.AlignUp(uint64(min(max(w, minW), maxW)), uint64(alignW)))
+	h = uint32(hostdev.AlignUp(uint64(min(max(h, minH), maxH)), uint64(alignH)))
 	return min(w, maxW), min(h, maxH)
 }
 

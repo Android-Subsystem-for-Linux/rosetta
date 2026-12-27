@@ -48,14 +48,32 @@ _SHIM_ASM = glob(["src/**/*.S"])
 
 _SHIM_DICT = ["src/runtime/cache/dict.zstd"]
 
-_SHIM_FINGERPRINT_SRCS = glob(
+_SHIM_FINGERPRINT_SRCS = [
+    "src/execution.rs",
+    "src/helpers.rs",
+    "src/ir.rs",
+    "src/recovery.rs",
+    "src/runtime/asm.rs",
+    "src/runtime/cache.rs",
+    "src/runtime/cache/dict.zstd",
+    "src/runtime/context.rs",
+    "src/source.rs",
+    "src/state.rs",
+    "src/target.rs",
+] + glob(
     [
-        "src/**/*.rs",
-        "src/**/*.S",
-        "src/**/*.zstd",
+        "src/backend/**/*.rs",
+        "src/frontend/**/*.rs",
+        "src/helpers/**/*.rs",
+        "src/ir/**/*.rs",
+        "src/recovery/**/*.rs",
+        "src/runtime/asm/**/*.rs",
+        "src/runtime/asm/**/*.S",
+        "src/runtime/cache/**/*.rs",
+        "src/runtime/context/**/*.rs",
+        "src/state/**/*.rs",
     ],
     exclude = [
-        "src/bin/**",
         "src/**/tests/**",
         "src/**/tests.rs",
     ],
@@ -94,31 +112,35 @@ rust_binary(
     deps = ["@crates//:xxhash-rust"],
 )
 
+rust_test(
+    name = "shim_fingerprint_gen_test",
+    size = "small",
+    crate = ":shim_fingerprint_gen",
+)
+
 _SHIM_FINGERPRINT_INPUTS = [
     "Cargo.toml",
     "build_tools/fingerprint_gen.rs",
-    "build_tools/proto_gen.rs",
     "fingerprint.bzl",
-    "//:Cargo.lock",
     "//contracts/abi/rust/shim:Cargo.toml",
     "//contracts/abi/rust/shim:sources",
 ] + _SHIM_FINGERPRINT_SRCS
 
 _SHIM_FINGERPRINT_NAMED_FILES = {
-    "asl.hosted.rs": ":asl_hosted_proto_rs",
     "hosted_arm64.rs": ":hosted_arm64_rs",
-    "proto/asl/hosted/executor.proto": "//contracts/proto:asl/hosted/executor.proto",
 }
 
 shim_fingerprint_env(
     name = "shim_fingerprint_env",
     srcs = _SHIM_FINGERPRINT_INPUTS,
+    cargo_lock = "//:Cargo.lock",
     named_files = _SHIM_FINGERPRINT_NAMED_FILES,
 )
 
 shim_fingerprint_env(
     name = "shim_emission_fingerprint_env",
     srcs = _SHIM_FINGERPRINT_INPUTS,
+    cargo_lock = "//:Cargo.lock",
     crate_features = ["emission"],
     named_files = _SHIM_FINGERPRINT_NAMED_FILES,
 )

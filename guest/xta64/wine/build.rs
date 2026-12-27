@@ -33,6 +33,7 @@ fn main() {
         .allowlist_function("NtQuerySystemInformation")
         .allowlist_function("NtRaiseException")
         .allowlist_function("NtReadVirtualMemory")
+        .allowlist_function("NtResumeThread")
         .allowlist_function("NtSetInformationThread")
         .allowlist_function("NtSuspendThread")
         .allowlist_function("RtlCaptureContext")

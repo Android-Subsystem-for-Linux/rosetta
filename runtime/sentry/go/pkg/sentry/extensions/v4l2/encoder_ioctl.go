@@ -139,8 +139,8 @@ func (e *encoderFD) ioctlEnumFrameSizes(ctx context.Context, io usermem.IO, addr
 	}
 	alignW := max(c.widthAlign, 2)
 	alignH := max(c.heightAlign, 2)
-	minW := alignUp(max(c.minWidth, 16), alignW)
-	minH := alignUp(max(c.minHeight, 16), alignH)
+	minW := uint32(hostdev.AlignUp(uint64(max(c.minWidth, 16)), uint64(alignW)))
+	minH := uint32(hostdev.AlignUp(uint64(max(c.minHeight, 16)), uint64(alignH)))
 	maxW := max(alignDown(min(c.maxWidth, maxVideoWidth), alignW), minW)
 	maxH := max(alignDown(min(c.maxHeight, maxVideoHeight), alignH), minH)
 	return writeStepwiseFrmSize(ctx, io, addr, buf[:], minW, maxW, alignW, minH, maxH, alignH)

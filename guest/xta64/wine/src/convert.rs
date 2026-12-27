@@ -4,14 +4,13 @@ use crate::abi::{
     Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64, CONTEXT_AMD64_CONTROL,
     CONTEXT_AMD64_FLOATING_POINT, CONTEXT_AMD64_FULL, CONTEXT_AMD64_INTEGER,
     CONTEXT_AMD64_SEGMENTS, CONTEXT_AMD64_XSTATE, CONTEXT_ARM64_FULL, CONTEXT_I386,
-    CONTEXT_I386_CONTROL, CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT,
-    CONTEXT_I386_INTEGER, CONTEXT_I386_SEGMENTS, ContextAmd64, ContextEx, STATUS_ACCESS_VIOLATION,
-    STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT, STATUS_FLOAT_DENORMAL_OPERAND,
-    STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT, STATUS_FLOAT_INVALID_OPERATION,
-    STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK, STATUS_FLOAT_UNDERFLOW,
-    STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_STACK_BUFFER_OVERRUN, SystemCpuInformation,
-    WOW64_CPURESERVED_FLAG_RESET_STATE, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
-    XSTATE_MASK_AVX, XStateArea, XmmSaveArea32,
+    CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT, CONTEXT_I386_FULL_EXT,
+    ContextAmd64, ContextEx, STATUS_ACCESS_VIOLATION, STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT,
+    STATUS_FLOAT_DENORMAL_OPERAND, STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT,
+    STATUS_FLOAT_INVALID_OPERATION, STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK,
+    STATUS_FLOAT_UNDERFLOW, STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_STACK_BUFFER_OVERRUN,
+    STATUS_SUCCESS, SystemCpuInformation, WOW64_CPURESERVED_FLAG_RESET_STATE, Wow64Context,
+    Wow64CpuReserved, Wow64ThreadState, XSTATE_MASK_AVX, XStateArea, XmmSaveArea32,
 };
 use asl_abi_shim::{
     EXECUTION_SEG_CS, EXECUTION_SEG_DS, EXECUTION_SEG_ES, EXECUTION_SEG_FS, EXECUTION_SEG_GS,
@@ -174,6 +173,45 @@ pub fn context_amd64_to_state(ctx: &ContextAmd64, state: &mut Arm64EcThreadState
     }
 }
 
+/// 载入 ARM64EC `ContextAmd64` 至 `state`；当 Wine 11.16 `ntdll!context_arm_to_x64`
+/// 仅填充 `MxCsr` 并将 `FltSave` 清零（`control_word == 0`）时，保留完整既有 x87 状态
+/// （`status`/`selectors`/`ip`/`dp`/`values[0..8]`），避免 `FTW`/`TOP` 与零值栈撕裂，
+/// 同时仍导入 `ctx.mx_csr` 与 `xmm0..15`。
+pub fn load_arm64ec_entry_context(ctx: &ContextAmd64, state: &mut Arm64EcThreadState) {
+    let flags = ctx.context_flags;
+    let loads_fp = flags == 0 || (flags & CONTEXT_AMD64_FLOATING_POINT & !CONTEXT_AMD64) != 0;
+    let preserve_x87 = loads_fp && ctx.flt_save.control_word == 0;
+    let prev_fp = preserve_x87.then(|| state.floating_point.clone());
+    context_amd64_to_state(ctx, state);
+    if let Some(prev) = prev_fp {
+        let new_mxcsr = state.floating_point.mxcsr;
+        state.floating_point = prev;
+        state.floating_point.mxcsr = new_mxcsr;
+    }
+}
+
+/// 在额外配对挂起保护下执行远端 WoW64 上下文同步，消除与并发 `NtResumeThread` 的竞态。
+///
+/// 若 `suspend()` 返回 `Ok(0)`，说明目标线程已在两次挂起之间被并发恢复，此时跳过读/写并
+/// 立即执行配对 `resume()`；否则在 `guard_prev >= 1` 期间完成 `sync()` 后再配对 `resume()`。
+pub fn with_paired_suspend(
+    mut suspend: impl FnMut() -> Result<u32, i32>,
+    sync: impl FnOnce() -> i32,
+    resume: impl FnOnce() -> i32,
+) -> i32 {
+    let guard_prev = match suspend() {
+        Ok(prev) => prev,
+        Err(status) => return status,
+    };
+    let result = if guard_prev != 0 {
+        sync()
+    } else {
+        STATUS_SUCCESS
+    };
+    let resume_st = resume();
+    if result < 0 { result } else { resume_st }
+}
+
 /// 定位 `ContextAmd64` 后附的合法 AVX `XStateArea`（校验正偏移、长度与 compaction 掩码）。
 ///
 /// # Safety
@@ -287,11 +325,7 @@ pub fn arm64_exit_fault_to_state(native_ctx: &Arm64NtContext, state: &mut Arm64E
 }
 
 pub fn state_to_wow64_context(state: &Wow64ThreadState, ctx: &mut Wow64Context) {
-    ctx.context_flags |= CONTEXT_I386_CONTROL
-        | CONTEXT_I386_INTEGER
-        | CONTEXT_I386_SEGMENTS
-        | CONTEXT_I386_FLOATING_POINT
-        | CONTEXT_I386_EXTENDED_REGISTERS;
+    ctx.context_flags |= CONTEXT_I386_FULL_EXT;
     let g = &state.registers.gpr;
     ctx.eax = g[0] as u32;
     ctx.ecx = g[1] as u32;

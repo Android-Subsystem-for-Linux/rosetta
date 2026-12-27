@@ -82,6 +82,12 @@ pub(crate) fn unwind_to_jmpbuf(jmpbuf: *const c_void) {
     }
 }
 
+#[inline]
+unsafe fn any_ymm_nonzero(emu: *const x64emu_s) -> bool {
+    // SAFETY: 调用方保证 `emu` 指向当前线程有效的 `x64emu_t`。
+    unsafe { (*emu).ymm.iter().any(|reg| (reg.q[0] | reg.q[1]) != 0) }
+}
+
 /// Box64 的执行入口。
 ///
 /// # Safety
@@ -98,7 +104,7 @@ pub unsafe fn run(emu: *mut x64emu_s, _step: c_int) -> c_int {
         let enter = execution::entry();
         let mut current_emu = emu;
         let outer = CURRENT_RUN.get();
-        if YMM_CLEAN.get() && (*emu).ymm.iter().any(|reg| (reg.q[0] | reg.q[1]) != 0) {
+        if YMM_CLEAN.get() && any_ymm_nonzero(emu) {
             mark_ymm_dirty();
         }
         floating::mark_fpu_ld_dirty();
@@ -286,7 +292,7 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
                     bridges::note_bridge(emu);
                 }
                 ffi::box64::EmuInt3(emu.cast(), ptr::addr_of_mut!(address).cast());
-                if YMM_CLEAN.get() && ((*emu).ymm[0].q[0] | (*emu).ymm[0].q[1]) != 0 {
+                if YMM_CLEAN.get() && any_ymm_nonzero(emu) {
                     mark_ymm_dirty();
                 }
             }

@@ -24,7 +24,7 @@ type OpenResult struct {
 	RawDescriptors []byte
 }
 
-// Host abstracts the in-process Android UsbManager bridge owned by SentryRole.
+// Host abstracts the in-process Android UsbManager bridge owned by SentryService.
 type Host interface {
 	OpenDevice(ctx stdctx.Context, deviceID uint32, requestPermission bool) (OpenResult, error)
 	ReleaseLease()

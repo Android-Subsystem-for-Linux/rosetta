@@ -11,7 +11,6 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "Cargo.toml",
     "gen_simple_wrappers.py",
-    "src/execution.rs",
 ])
 
 filegroup(
@@ -184,18 +183,24 @@ cargo_build_script(
     ],
 )
 
+_XTA64_SRCS = glob(["src/**/*.rs"])
+
+_XTA64_FEATURES = ["loader"]
+
+_XTA64_DEPS = [
+    ":xta64_build_script",
+    "//contracts/abi/rust/shim:asl_abi_shim",
+    "@crates//:libc",
+]
+
 rust_static_library(
     name = "xta64_rust",
-    srcs = glob(["src/**/*.rs"]),
-    crate_features = ["loader"],
+    srcs = _XTA64_SRCS,
+    crate_features = _XTA64_FEATURES,
     crate_name = "xta64",
     edition = "2024",
     tags = ["manual"],
-    deps = [
-        ":xta64_build_script",
-        "//contracts/abi/rust/shim:asl_abi_shim",
-        "@crates//:libc",
-    ],
+    deps = _XTA64_DEPS,
 )
 
 # Step 5: Link Box64 mainobj + xta64_rust into non-PIE loader and audit guest ELF invariants
@@ -260,16 +265,12 @@ guest_elf_audit(
 # Standalone x87/MMX conversion probe run in a hosted guest rootfs (`bazel run //tests/device -- floating`).
 rust_library(
     name = "xta64_lib",
-    srcs = glob(["src/**/*.rs"]),
-    crate_features = ["loader"],
+    srcs = _XTA64_SRCS,
+    crate_features = _XTA64_FEATURES,
     crate_name = "xta64",
     edition = "2024",
     tags = ["manual"],
-    deps = [
-        ":xta64_build_script",
-        "//contracts/abi/rust/shim:asl_abi_shim",
-        "@crates//:libc",
-    ],
+    deps = _XTA64_DEPS,
 )
 
 rust_binary(

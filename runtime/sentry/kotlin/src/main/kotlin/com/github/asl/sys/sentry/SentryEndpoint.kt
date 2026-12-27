@@ -1,6 +1,7 @@
 package com.github.asl.sys.sentry
 
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.github.asl.container.ExecSessionControl
 import com.github.asl.container.ExecSessionListener
 import com.github.asl.container.SentryControl
@@ -29,14 +30,20 @@ internal class SentryEndpoint(private val service: SentryService) : SentryContro
         pidTargetId: String,
         ipcTargetId: String,
     ) {
-        service.prepareSubcontainer(containerId, specJson)
-        service.requireNative().createSubcontainer(
-            containerId,
-            specJson,
-            rootfs,
-            pidTargetId,
-            ipcTargetId,
-        )
+        val prepared = service.prepareSubcontainer(containerId, specJson)
+        try {
+            service.requireNative().createSubcontainer(
+                containerId,
+                specJson,
+                rootfs,
+                pidTargetId,
+                ipcTargetId,
+            )
+            service.commitSubcontainer(containerId, prepared)
+        } catch (error: Throwable) {
+            service.rollbackSubcontainer(containerId, prepared)
+            throw error
+        }
     }
 
     override suspend fun startSubcontainer(
@@ -52,21 +59,17 @@ internal class SentryEndpoint(private val service: SentryService) : SentryContro
             fdOf(stdio, 2),
         )
         if (listener != null) {
-            service.serviceScope.launch {
-                val code = try {
-                    runtime.waitSubcontainer(containerId)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Throwable) {
-                    -1L
-                }
-                runCatching { listener.onExit(code.toInt()) }.onFailure {}
-            }
+            launchExitForwarder(
+                tag = "waitSubcontainer($containerId)",
+                wait = { runtime.waitSubcontainer(containerId) },
+                onExit = { code -> listener.onExit(code) },
+            )
         }
     }
 
     override suspend fun destroySubcontainer(containerId: String) {
         service.requireNative().destroySubcontainer(containerId)
+        service.releaseSubcontainer(containerId)
     }
 
     override suspend fun pause() {
@@ -264,16 +267,11 @@ internal class SentryEndpoint(private val service: SentryService) : SentryContro
             }
 
             override fun addListener(listener: ExecSessionListener) {
-                service.serviceScope.launch {
-                    val code = try {
-                        session.waitExit()
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (_: Throwable) {
-                        -1L
-                    }
-                    runCatching { listener.onExit(code.toInt()) }.onFailure {}
-                }
+                launchExitForwarder(
+                    tag = "waitExit($containerId)",
+                    wait = { session.waitExit() },
+                    onExit = { code -> listener.onExit(code) },
+                )
             }
         }
     }
@@ -291,7 +289,26 @@ internal class SentryEndpoint(private val service: SentryService) : SentryContro
         closeStdio(stdio)
     }
 
+    private fun launchExitForwarder(tag: String, wait: suspend () -> Long, onExit: (Int) -> Unit) {
+        service.serviceScope.launch {
+            val code = try {
+                wait()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                Log.w(TAG, "$tag failed", error)
+                -1L
+            }
+            runCatching { onExit(code.toInt()) }
+                .onFailure { error -> Log.w(TAG, "$tag listener notification failed", error) }
+        }
+    }
+
     private fun closeStdio(files: Array<ParcelFileDescriptor?>) {
         files.forEach { runCatching { it?.close() }.onFailure {} }
+    }
+
+    private companion object {
+        const val TAG = "SentryEndpoint"
     }
 }

@@ -34,6 +34,7 @@ _LINT_TARGETS = [
     "//runtime/sentry/go/pkg/sentry/extensions/binfmt",
     "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
     "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
+    "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/dbusmock",
     "//runtime/sentry/go/pkg/sentry/extensions/ntsync",
     "//runtime/sentry/go/pkg/sentry/extensions/usb",
     "//runtime/sentry/go/pkg/sentry/extensions/v4l2",

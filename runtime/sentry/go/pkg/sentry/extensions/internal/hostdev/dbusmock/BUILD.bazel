@@ -12,7 +12,7 @@ go_library(
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    visibility = ["//runtime/sentry/go/pkg/sentry:__subpackages__"],
+    visibility = ["//runtime/sentry/go:__subpackages__"],
     deps = [
         "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
         "@com_github_godbus_dbus_v5//:dbus",

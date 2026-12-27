@@ -2,7 +2,7 @@
 
 // Package usb implements Linux usbdevfs character devices (/dev/bus/usb/BBB/DDD),
 // dynamic sysfs/udev hotplug trees, and netlink uevent broadcast bridging
-// in-process Android UsbManager (via SentryRole gobind callbacks) and real
+// in-process Android UsbManager (via SentryService gobind callbacks) and real
 // kernel usbdevfs file descriptors.
 package usb
 

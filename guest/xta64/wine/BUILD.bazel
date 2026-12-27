@@ -74,9 +74,11 @@ rust_library(
         "//conditions:default": [],
     }),
     deps = [
-        ":wine_build_script",
         "//contracts/abi/rust/shim:asl_abi_shim",
-    ],
+    ] + select({
+        "@platforms//os:windows": [":wine_build_script"],
+        "//conditions:default": [],
+    }),
 )
 
 rust_test(
@@ -99,6 +101,7 @@ rust_static_library(
     srcs = ["src/arm64ec.rs"],
     compile_data = [
         "asm/arm64ec_entry.S",
+        "asm/chkstk_macro.S",
         "asm/load_config_arm64ec.S",
     ],
     crate_name = "asl_xtajit64",
@@ -163,7 +166,10 @@ pe_import_lib(
 rust_static_library(
     name = "asl_xtajit_rust",
     srcs = ["src/wow64.rs"],
-    compile_data = ["asm/chkstk_arm64.S"],
+    compile_data = [
+        "asm/chkstk_arm64.S",
+        "asm/chkstk_macro.S",
+    ],
     crate_name = "asl_xtajit",
     crate_root = "src/wow64.rs",
     edition = "2024",

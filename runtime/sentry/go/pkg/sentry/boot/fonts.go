@@ -99,20 +99,11 @@ func validFontAssetName(name string) bool {
 // configured for spec. Explicit dev.asl.fonts=("true"|"false") takes
 // precedence; when unset, graphics containers auto-enable fonts.
 func fontsEnabled(spec *specs.Spec) (bool, error) {
-	if spec == nil {
-		return false, nil
+	enabled, ok, err := parseBoolAnnotation(spec, fontsAnnotation)
+	if err != nil || ok {
+		return enabled, err
 	}
-	if raw, ok := spec.Annotations[fontsAnnotation]; ok {
-		switch raw {
-		case "true":
-			return true, nil
-		case "false":
-			return false, nil
-		default:
-			return false, fmt.Errorf("boot: %s must be \"true\" or \"false\", got %q", fontsAnnotation, raw)
-		}
-	}
-	return spec.Annotations[graphicsAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "", nil
+	return spec != nil && (spec.Annotations[graphicsAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != ""), nil
 }
 
 type hostDevIno struct {

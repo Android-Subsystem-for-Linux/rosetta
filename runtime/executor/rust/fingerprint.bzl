@@ -23,25 +23,28 @@ def _shim_fingerprint_env_impl(ctx):
         lines.append("F\t{}\t{}".format(logical, files[0].path))
 
     lines.append("M\tTARGET={}".format(rust_tc.target_triple.str))
+    lines.append("M\tRUSTC_VERSION={}".format(rust_tc.version))
+    lines.append("M\tRUSTC_CHANNEL={}".format(rust_tc.channel))
+    lines.append("M\tRUSTC_ISO_DATE={}".format(rust_tc.iso_date))
     lines.append("M\tCOMPILATION_MODE={}".format(ctx.var.get("COMPILATION_MODE", "")))
     lines.append("M\tDEFAULT_EDITION={}".format(rust_tc.default_edition))
     lines.append("M\tFEATURES={}".format(",".join(sorted(ctx.attr.crate_features))))
     lines.append("M\tRUSTC_FLAGS={}".format(",".join(ctx.attr.rustc_flags)))
     lines.append("M\tEXTRA_RUSTC_FLAGS={}".format(",".join(extra_flags)))
 
-    ctx.actions.write(output = manifest, content = "\n".join(sorted(lines)) + "\n")
+    # Line sorting happens once inside fingerprint_gen.rs so standalone calls stay deterministic.
+    ctx.actions.write(output = manifest, content = "\n".join(lines) + "\n")
 
     inputs = depset(
-        direct = [manifest, rust_tc.rustc] + ctx.files.srcs + [
+        direct = [manifest, ctx.file.cargo_lock] + ctx.files.srcs + [
             target[DefaultInfo].files.to_list()[0]
             for target in ctx.attr.named_files.values()
         ],
-        transitive = [rust_tc.rustc_lib],
     )
 
     ctx.actions.run(
         executable = ctx.executable._tool,
-        arguments = [manifest.path, rust_tc.rustc.path, out.path],
+        arguments = [manifest.path, ctx.file.cargo_lock.path, ctx.attr.root_package, out.path],
         inputs = inputs,
         outputs = [out],
         mnemonic = "ShimFingerprint",
@@ -53,6 +56,8 @@ shim_fingerprint_env = rule(
     implementation = _shim_fingerprint_env_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True),
+        "cargo_lock": attr.label(allow_single_file = True, mandatory = True),
+        "root_package": attr.string(default = "shim"),
         "named_files": attr.string_keyed_label_dict(allow_files = True),
         "crate_features": attr.string_list(default = []),
         "rustc_flags": attr.string_list(default = []),

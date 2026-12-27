@@ -32,6 +32,7 @@ extern NTSTATUS NtRaiseException(const void* exception_record, const void* conte
                                  BOOLEAN first_chance);
 extern NTSTATUS NtReadVirtualMemory(HANDLE process, const void* base_address, void* buffer,
                                     SIZE_T buffer_size, SIZE_T* number_of_bytes_read);
+extern NTSTATUS NtResumeThread(HANDLE thread, ULONG* previous_suspend_count);
 extern NTSTATUS NtSetInformationThread(HANDLE thread, ULONG info_class, const void* info,
                                        ULONG info_len);
 extern NTSTATUS NtSuspendThread(HANDLE thread, ULONG* previous_suspend_count);
