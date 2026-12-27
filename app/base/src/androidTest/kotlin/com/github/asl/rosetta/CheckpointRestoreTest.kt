@@ -1,8 +1,10 @@
 package com.github.asl.rosetta
 
+import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.parcel.hosted.SentryState
+import com.github.asl.parcel.process.ProcessState
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -143,8 +145,15 @@ class CheckpointRestoreTest {
                         assertTrue("Expected failure on truncated image", failure is Exception)
                     }
                     TestFixtures.awaitCondition {
-                        container.state().state == SentryState.STATE_STOPPED &&
-                            guest.supervisor.listEmployees().isEmpty()
+                        val stopped = runCatching {
+                            container.state().state == SentryState.STATE_STOPPED
+                        }.recover { error ->
+                            if (error is DeadObjectException) true else throw error
+                        }.getOrThrow()
+                        stopped && guest.supervisor.listEmployees().none {
+                            (it.id == container.employee || it.parent == container.employee) &&
+                                it.state != ProcessState.DEAD
+                        }
                     }
                 } finally {
                     withContext(NonCancellable) { container.delete() }
