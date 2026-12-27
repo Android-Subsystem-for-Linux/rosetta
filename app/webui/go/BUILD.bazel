@@ -49,6 +49,7 @@ go_library(
 
 gobind_native_library(
     name = "libasl_webui",
+    extra_providers = ["//bindings/sqlite:libsqliteJni_so"],
     init_deps = ["//framework/foundation/go/logcat/stdioinit"],
     kotlin_package = "com.github.asl.rosetta.webui.gobind",
     lib_name = "asl.webui",

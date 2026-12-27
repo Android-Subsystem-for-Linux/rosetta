@@ -61,7 +61,7 @@ go_test(
         "@app_getarcane_kit//sys/crypto",
         "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_go_openapi_testify_v2//require",
-        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

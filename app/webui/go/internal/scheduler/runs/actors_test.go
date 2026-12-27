@@ -14,7 +14,7 @@ import (
 
 	"github.com/go-openapi/testify/v2/require"
 	"github.com/italypaleale/francis/actor"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	kit "kit.getarcane.app"

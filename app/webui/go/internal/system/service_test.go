@@ -5,11 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyContainer "github.com/moby/moby/api/types/container"
@@ -129,8 +130,11 @@ func TestResolveSystemUpgraderRuntimeOptions_UnixDockerHostResolutionError(t *te
 }
 
 func TestListBackupHistoryClassifiesAndFiltersOrigins(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:system-volume-history?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&SystemBackupRun{}, &volumeInternal.VolumeBackup{}, &s3Internal.S3Destination{}, &settingsInternal.SettingVariable{}))
 	now := time.Now().UTC()
 	require.NoError(t, gormDB.Create(&SystemBackupRun{
@@ -215,7 +219,7 @@ func TestListBackupHistoryClassifiesAndFiltersOrigins(t *testing.T) {
 }
 
 func TestSystemBackupStoreExpiresRunsOfDeletedPolicies(t *testing.T) {
-	db, err := database.Initialize(t.Context(), "file:system-backup-unmanaged?mode=memory&cache=shared")
+	db, err := database.Initialize(t.Context(), "file:"+filepath.Join(t.TempDir(), "system-backup-unmanaged.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.Create(&backupInternal.Policy{
@@ -274,8 +278,11 @@ func (s *systemBackupPolicyScheduler) Submit(_ context.Context, request types.Sc
 }
 
 func TestSystemBackupPoliciesRegisterIndependentJobs(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:system-backup-schedules?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(
 		&backupInternal.Policy{},
 		&SystemBackupRun{},
@@ -403,8 +410,11 @@ func TestSystemBackupPoliciesRegisterIndependentJobs(t *testing.T) {
 }
 
 func TestSystemBackupPolicyRequiresConfiguredRecoveryKeyWhenEnabled(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:system-backup-key-required?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&backupInternal.Policy{}, &backupInternal.SystemBackupRecoveryConfig{}, &s3Internal.S3Destination{}))
 	db := &database.DB{DB: gormDB}
 	service := NewSystemService(SystemServiceParams{

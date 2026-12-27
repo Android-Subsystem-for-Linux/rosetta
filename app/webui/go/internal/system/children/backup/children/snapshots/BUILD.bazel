@@ -39,6 +39,7 @@ go_test(
         "//app/webui/go/pkg/rustic",
         "//app/webui/go/types",
         "@com_github_go_openapi_testify_v2//require",
+        "@com_github_mattn_go_sqlite3//:go-sqlite3",
         "@com_github_moby_moby_api//types/container",
         "@com_github_moby_moby_api//types/mount",
     ],

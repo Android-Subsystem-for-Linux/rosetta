@@ -67,9 +67,9 @@ go_test(
         "@app_getarcane_kit//:kit.getarcane.app",
         "@app_getarcane_kit//concurrency",
         "@com_github_go_openapi_testify_v2//require",
-        "@com_github_libtnb_sqlite//:sqlite",
         "@com_github_moby_moby_api//types/container",
         "@com_github_moby_moby_api//types/mount",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

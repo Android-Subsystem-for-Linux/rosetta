@@ -23,7 +23,7 @@ import (
 	"github.com/go-git/go-git/v6/storage/memory"
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyClient "github.com/moby/moby/client"

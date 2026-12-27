@@ -18,7 +18,7 @@ import (
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
 	"github.com/labstack/echo/v5"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	kit "kit.getarcane.app"
@@ -46,8 +46,7 @@ func setupWebhookServiceTestDB(t *testing.T) *database.DB {
 	t.Helper()
 	initWebhookTokenCryptoForTests()
 
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&Webhook{}, &eventInternal.Event{}, &activityInternal.Activity{}, &activityInternal.ActivityMessage{}))
 

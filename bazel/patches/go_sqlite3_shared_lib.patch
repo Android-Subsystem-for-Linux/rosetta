@@ -1,0 +1,43 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+new file mode 100644
+--- /dev/null
++++ b/BUILD.bazel
+@@ -0,0 +1,38 @@
++load("@io_bazel_rules_go//go:def.bzl", "go_library")
++
++go_library(
++    name = "go-sqlite3",
++    srcs = [
++        "backup.go",
++        "callback.go",
++        "convert.go",
++        "doc.go",
++        "error.go",
++        "register.go",
++        "sqlite3.go",
++        "sqlite3_context.go",
++        "sqlite3_func_crypt.go",
++        "sqlite3_load_extension.go",
++        "sqlite3_opt_preupdate.go",
++        "sqlite3_opt_preupdate_omit.go",
++        "sqlite3_opt_serialize.go",
++        "sqlite3_opt_userauth_omit.go",
++        "sqlite3_other.go",
++        "sqlite3_sql.go",
++        "sqlite3_type.go",
++    ],
++    cdeps = ["@@//bindings/sqlite:sqlite_cgo"],
++    cgo = True,
++    copts = [
++        "-DUSE_LIBSQLITE3",
++        "-Wno-deprecated-declarations",
++    ],
++    importpath = "github.com/mattn/go-sqlite3",
++    visibility = ["//visibility:public"],
++)
++
++alias(
++    name = "go_default_library",
++    actual = ":go-sqlite3",
++    visibility = ["//visibility:public"],
++)

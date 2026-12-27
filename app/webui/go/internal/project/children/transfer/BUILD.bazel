@@ -55,7 +55,7 @@ go_test(
         "@app_getarcane_kit_docker//:docker",
         "@com_github_compose_spec_compose_go_v2//types",
         "@com_github_go_openapi_testify_v2//require",
-        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

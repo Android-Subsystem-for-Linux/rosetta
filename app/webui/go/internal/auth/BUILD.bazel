@@ -73,8 +73,8 @@ go_test(
         "@com_github_labstack_echo_v5//:echo",
         "@com_github_lestrrat_go_jwx_v4//jwa",
         "@com_github_lestrrat_go_jwx_v4//jwt",
-        "@com_github_libtnb_sqlite//:sqlite",
         "@com_github_moby_moby_client//:client",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

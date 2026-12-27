@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/italypaleale/francis/builtin/workflow"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"

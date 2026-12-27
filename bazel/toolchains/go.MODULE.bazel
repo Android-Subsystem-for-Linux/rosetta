@@ -52,6 +52,10 @@ go_deps.gazelle_override(
     build_file_generation = "clean",
     path = "github.com/lestrrat-go/jwx/v4",
 )
+go_deps.gazelle_override(
+    build_file_generation = "off",
+    path = "github.com/mattn/go-sqlite3",
+)
 go_deps.module_override(
     patch_strip = 1,
     patches = ["//bazel/patches:dbus_codegen_go_signal_store.patch"],
@@ -61,6 +65,16 @@ go_deps.module_override(
     patch_strip = 1,
     patches = ["//bazel/patches:godbus_unix_fd_array.patch"],
     path = "github.com/godbus/dbus/v5",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/patches:francis_sqlite3.patch"],
+    path = "github.com/italypaleale/francis",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/patches:go_sqlite3_shared_lib.patch"],
+    path = "github.com/mattn/go-sqlite3",
 )
 go_deps.module_override(
     patch_strip = 1,
@@ -121,8 +135,8 @@ use_repo(
     "com_github_labstack_echo_v5",
     "com_github_lestrrat_go_httprc_v3",
     "com_github_lestrrat_go_jwx_v4",
-    "com_github_libtnb_sqlite",
     "com_github_lmittmann_tint",
+    "com_github_mattn_go_sqlite3",
     "com_github_moby_buildkit",
     "com_github_moby_go_archive",
     "com_github_moby_moby_api",
@@ -151,6 +165,7 @@ use_repo(
     "dev_getarcane_copacetic",
     "dev_gvisor_gvisor",
     "in_yaml_go_yaml_v4",
+    "io_gorm_driver_sqlite",
     "io_gorm_gorm",
     "org_golang_google_grpc",
     "org_golang_google_protobuf",
@@ -162,7 +177,6 @@ use_repo(
     "org_golang_x_term",
     "org_golang_x_text",
     "org_golang_x_time",
-    "org_modernc_sqlite",
     "org_uber_go_fx",
 )
 

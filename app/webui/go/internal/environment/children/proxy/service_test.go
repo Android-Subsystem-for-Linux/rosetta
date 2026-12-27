@@ -1,12 +1,10 @@
 package proxy
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"kit.getarcane.app/concurrency"
@@ -28,9 +26,11 @@ func (testEnvironmentRow) TableName() string { return "environments" }
 func setupProxyTestService(t *testing.T, rows []testEnvironmentRow) *Service {
 	t.Helper()
 
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
-	gormDB, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&testEnvironmentRow{}))
 	require.NoError(t, gormDB.Create(&rows).Error)
 

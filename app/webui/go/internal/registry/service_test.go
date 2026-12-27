@@ -25,9 +25,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/libtnb/sqlite"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyAuthConfig "github.com/moby/moby/api/pkg/authconfig"

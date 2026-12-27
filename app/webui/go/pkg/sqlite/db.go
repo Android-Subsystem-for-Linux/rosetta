@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"strings"
 
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"gorm.io/gorm"
 )
 
 func IsRetryableWriteError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, sqlite3.ErrBusy) || errors.Is(err, sqlite3.ErrLocked) {
+		return true
 	}
 
 	errMsg := strings.ToLower(strings.TrimSpace(err.Error()))

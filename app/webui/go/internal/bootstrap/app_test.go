@@ -145,7 +145,7 @@ func startTestApp(t *testing.T, localDocker bool, dockerHost string) testAppHand
 	cfg.BuildsDir = filepath.Join(dataDir, "builds")
 	cfg.GitWorkDir = filepath.Join(dataDir, "git")
 	cfg.DockerConfig = filepath.Join(dataDir, "docker")
-	cfg.DatabaseURL = "file:" + filepath.Join(dataDir, "webui.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_txlock=immediate"
+	cfg.DatabaseURL = "file:" + filepath.Join(dataDir, "webui.db") + "?_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate"
 	cfg.DefaultAdminUsername = adminUsername
 	cfg.DefaultAdminPassword = adminPassword
 	cfg.EncryptionKey = testEncryptionKey

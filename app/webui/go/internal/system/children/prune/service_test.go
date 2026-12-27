@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyClient "github.com/moby/moby/client"
@@ -72,8 +72,11 @@ func TestPruneVolumesSkipsBackupVolume(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dockerClient.Close() })
 
-	gormDB, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&eventInternal.Event{}))
 	db := &database.DB{DB: gormDB}
 
@@ -149,8 +152,11 @@ func TestGetDiskUsageSumsReclaimableResources(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dockerClient.Close() })
 
-	gormDB, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&eventInternal.Event{}))
 	db := &database.DB{DB: gormDB}
 
@@ -346,8 +352,11 @@ func newVolumeFallbackService(t *testing.T) (*Service, func() []string) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dockerClient.Close() })
 
-	gormDB, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&eventInternal.Event{}, &activityInternal.Activity{}, &activityInternal.ActivityMessage{}))
 	db := &database.DB{DB: gormDB}
 

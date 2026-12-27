@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyClient "github.com/moby/moby/client"
@@ -37,7 +37,7 @@ func serveSecrets(w http.ResponseWriter, r *http.Request) {
 
 func TestProvider_PresetFetchesKeysForScopedEnvironment(t *testing.T) {
 	ctx := t.Context()
-	db, err := gorm.Open(sqlite.Open("file:provider-test?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&Provider{}, &environmentInternal.Environment{}))
 	sqlDB, err := db.DB()

@@ -7,7 +7,6 @@ import (
 	stdtesting "testing"
 	"time"
 
-	"github.com/italypaleale/francis/components/standalone"
 	"github.com/italypaleale/francis/host/local"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis"
@@ -24,25 +23,24 @@ func New(t stdtesting.TB, databaseURLs ...string) *francis.Runtime {
 	if closeErr := listener.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
-	databaseURL := "file:actor-test-unused.db"
 	options := []local.HostOption{
 		local.WithShutdownGracePeriod(time.Second),
 		local.WithAlarmsPollInterval(110 * time.Millisecond),
 		local.WithAlarmsFetchAheadInterval(time.Second),
 		local.WithAlarmsLeaseDuration(2 * time.Second),
 	}
-	if len(databaseURLs) > 0 {
-		databaseURL = databaseURLs[0]
-	} else {
-		options = append(options, local.WithStandaloneMemoryProvider(standalone.StandaloneMemoryOptions{}))
-	}
-	runtime, err := francis.New(francis.Config{
-		DatabaseURL:   databaseURL,
+	cfg := francis.Config{
 		EncryptionKey: "webui-test-actor-key-32-characters",
 		InstanceID:    "test",
 		Port:          port,
 		HostOptions:   options,
-	})
+	}
+	if len(databaseURLs) > 0 {
+		cfg.DatabaseURL = databaseURLs[0]
+	} else {
+		cfg.UseMemoryProvider = true
+	}
+	runtime, err := francis.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

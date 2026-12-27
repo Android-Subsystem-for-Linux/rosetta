@@ -52,8 +52,7 @@ func initHostPaths(dataDir, projectsDir, dockerSocketPath string) (HostPaths, er
 	return hp, nil
 }
 
-// applyHostEnvironment MUST run before any modernc.org/libc or modernc.org/sqlite
-// package initialization touches TMPDIR/SQLITE_TMPDIR (libc.SetEnviron freezes env once).
+// applyHostEnvironment anchors TMPDIR/SQLITE_TMPDIR and tool directories before SQLite initializes.
 func applyHostEnvironment(hp HostPaths, dockerSocketPath string) error {
 	envs := []struct{ k, v string }{
 		{"TMPDIR", hp.TmpDir},

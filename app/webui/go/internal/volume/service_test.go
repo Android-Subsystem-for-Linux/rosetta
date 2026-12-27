@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +19,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyVolume "github.com/moby/moby/api/types/volume"
@@ -138,7 +139,7 @@ func TestRenameVolumeRejectsInvalidAndProtectedNames(t *testing.T) {
 
 func newVolumeBackupTestDB(t *testing.T, name string) *gorm.DB {
 	t.Helper()
-	db, err := database.Initialize(t.Context(), "file:"+name+"?mode=memory&cache=shared")
+	db, err := database.Initialize(t.Context(), "file:"+filepath.Join(t.TempDir(), name+".db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db.DB
@@ -166,8 +167,11 @@ func TestRenameVolumeMetadataPreservesPoliciesAndHistory(t *testing.T) {
 }
 
 func TestListBackupsPaginatedByManagementType(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-management?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&VolumeBackup{}))
 	for _, entry := range []*VolumeBackup{
 		{VolumeName: "app", Status: VolumeBackupStatusSucceeded, Destination: types.VolumeBackupDestinationLocal, PolicyID: types.SystemVolumePolicyPrefix + "abc"},
@@ -308,8 +312,11 @@ func TestDownloadVolumeWorkspaceFileHoldsReadLockUntilClosed(t *testing.T) {
 
 func newVolumeWorkspaceTestSettings(t *testing.T, name string) *settingsInternal.SettingsService {
 	t.Helper()
-	gormDB, err := gorm.Open(sqlite.Open("file:"+name+"?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&settingsInternal.SettingVariable{}))
 	settingsService, err := settingsInternal.NewSettingsService(settingsInternal.SettingsServiceParams{
 		Ctx:    t.Context(),
@@ -461,8 +468,11 @@ func TestUpdateVolumeWorkspaceRejectsChangedFileBeforeStaging(t *testing.T) {
 }
 
 func TestVolumeBackup_ListResolvesDestinationName(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-destination-name?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&VolumeBackup{}, &s3Internal.S3Destination{}))
 	db := &database.DB{DB: gormDB}
 	destination := &s3Internal.S3Destination{

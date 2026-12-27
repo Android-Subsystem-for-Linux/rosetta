@@ -49,8 +49,8 @@ require (
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/lestrrat-go/httprc/v3 v3.0.6
 	github.com/lestrrat-go/jwx/v4 v4.7.2
-	github.com/libtnb/sqlite v1.3.0
 	github.com/lmittmann/tint v1.2.1
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/moby/buildkit v0.35.2
 	github.com/moby/go-archive v0.3.3
 	github.com/moby/moby/api v1.57.1
@@ -87,6 +87,7 @@ require (
 	golang.org/x/time v0.16.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
+	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.2
 	gvisor.dev/gvisor v0.0.0-20240916094835-a174eb65023f
 	kit.getarcane.app v0.9.0
@@ -96,7 +97,6 @@ require (
 	kit.getarcane.app/docker/convert v0.5.0
 	kit.getarcane.app/tripwire v0.2.5
 	kit.getarcane.app/updater v0.15.1
-	modernc.org/sqlite v1.64.0
 )
 
 require (

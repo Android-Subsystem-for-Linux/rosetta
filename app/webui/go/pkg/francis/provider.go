@@ -3,10 +3,12 @@ package francis
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"uuid"
@@ -15,6 +17,7 @@ import (
 	"github.com/italypaleale/francis/components"
 	"github.com/italypaleale/francis/components/sqlite"
 	"github.com/italypaleale/francis/host/local"
+	_ "github.com/mattn/go-sqlite3"
 
 	sqliteutil "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/sqlite"
 )
@@ -41,36 +44,81 @@ func StoreURL(databaseURL string) (string, error) {
 	if databasePath == "" || strings.HasPrefix(databasePath, ":memory:") || parsed.Query().Get("mode") == "memory" {
 		return "", errors.New("actor storage requires a file-backed SQLite database")
 	}
-	query := sqliteutil.NormalizeQuery(parsed.Query())
+	query, err := sqliteutil.NormalizeQuery(parsed.Query())
+	if err != nil {
+		return "", fmt.Errorf("normalize actor database URL: %w", err)
+	}
 	query.Del("mode")
-	if !sqliteutil.HasPragma(query, "busy_timeout") {
-		query.Add("_pragma", "busy_timeout(10000)")
+	query.Set("_foreign_keys", "1")
+	if !sqliteutil.HasParam(query, "_txlock") {
+		query.Set("_txlock", "immediate")
 	}
-	if !sqliteutil.HasPragma(query, "synchronous") {
-		query.Add("_pragma", "synchronous(NORMAL)")
+	if !sqliteutil.HasParam(query, "_busy_timeout") {
+		query.Set("_busy_timeout", "10000")
 	}
-	if !sqliteutil.HasPragma(query, "journal_mode") {
-		query.Add("_pragma", "journal_mode(WAL)")
+	if !sqliteutil.HasParam(query, "_synchronous") {
+		query.Set("_synchronous", "NORMAL")
+	}
+	if !sqliteutil.HasParam(query, "_journal_mode") {
+		query.Set("_journal_mode", "WAL")
 	}
 	return "file:" + (&url.URL{Path: StorePath(databasePath)}).EscapedPath() + "?" + query.Encode(), nil
 }
 
-func providerOption(storeURL string) local.HostOption {
-	return local.WithSQLiteProvider(sqlite.SQLiteProviderOptions{ConnectionString: storeURL, TablePrefix: TablePrefix})
+type closingActorProvider struct {
+	components.ActorProvider
+	db *sql.DB
+}
+
+func (p *closingActorProvider) Close() error {
+	return errors.Join(p.ActorProvider.Close(), p.db.Close())
+}
+
+func openStoreDB(storeURL string) (*sql.DB, error) {
+	parsed, err := url.Parse(storeURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse actor store URL: %w", err)
+	}
+	storePath := parsed.Path
+	if parsed.Opaque != "" {
+		if storePath, err = url.PathUnescape(parsed.Opaque); err != nil {
+			return nil, fmt.Errorf("parse actor store URL: %w", err)
+		}
+	}
+	dir := filepath.Dir(storePath)
+	if storePath != "" && dir != "" && dir != "." {
+		if err = os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create actor database directory: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite3", storeURL)
+	if err != nil {
+		return nil, fmt.Errorf("open actor SQLite database: %w", err)
+	}
+	return db, nil
+}
+
+func providerOption(db *sql.DB) local.HostOption {
+	return local.WithSQLiteProvider(sqlite.SQLiteProviderOptions{DB: db, TablePrefix: TablePrefix})
 }
 
 func openProvider(ctx context.Context, storeURL string) (components.ActorProvider, error) {
-	cfg := components.NewProviderConfig()
-	cfg.HostHealthCheckDeadline = hostHealthCheckDeadline
-	cfg.MaxHosts = 1
-	provider, err := sqlite.NewSQLiteProvider(slog.Default(), sqlite.SQLiteProviderOptions{ConnectionString: storeURL, TablePrefix: TablePrefix}, cfg)
+	db, err := openStoreDB(storeURL)
 	if err != nil {
 		return nil, err
 	}
-	if err = provider.Init(ctx); err != nil {
-		return nil, errors.Join(fmt.Errorf("initialize actor provider: %w", err), provider.Close())
+	cfg := components.NewProviderConfig()
+	cfg.HostHealthCheckDeadline = hostHealthCheckDeadline
+	cfg.MaxHosts = 1
+	provider, err := sqlite.NewSQLiteProvider(slog.Default(), sqlite.SQLiteProviderOptions{DB: db, TablePrefix: TablePrefix}, cfg)
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
 	}
-	return provider, nil
+	wrapped := &closingActorProvider{ActorProvider: provider, db: db}
+	if err = wrapped.Init(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("initialize actor provider: %w", err), wrapped.Close())
+	}
+	return wrapped, nil
 }
 
 func prepareStore(ctx context.Context, storeURL, address string, workflows []*workflow.Workflow) (err error) {

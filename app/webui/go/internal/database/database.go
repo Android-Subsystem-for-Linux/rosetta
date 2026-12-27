@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/libtnb/sqlite"
+	sqlite3 "github.com/mattn/go-sqlite3"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -43,9 +44,6 @@ func SetGormLogger(l logger.Interface) {
 func Initialize(ctx context.Context, databaseURL string) (database *DB, err error) {
 	if !strings.HasPrefix(databaseURL, "file:") {
 		return nil, fmt.Errorf("unsupported database URL (only SQLite file: is supported): %s", databaseURL)
-	}
-	if err = sqliteutil.RegisterFunctions(); err != nil {
-		return nil, fmt.Errorf("failed to register SQLite functions: %w", err)
 	}
 	connString, err := ParseSQLiteConnectionString(databaseURL)
 	if err != nil {
@@ -117,7 +115,9 @@ func Initialize(ctx context.Context, databaseURL string) (database *DB, err erro
 		return nil, fmt.Errorf("failed to get sql.DB: %w", err)
 	}
 	conns := 10
-	if readDSN != "" {
+	if isInMemorySQLite(connString) {
+		conns = 1
+	} else if readDSN != "" {
 		conns = sqliteWriteConns
 	}
 	sqlDB.SetMaxIdleConns(conns)
@@ -176,23 +176,23 @@ func ParseSQLiteConnectionString(connString string) (string, error) {
 		return "", fmt.Errorf("failed to parse SQLite connection string: %w", err)
 	}
 
-	qs := sqliteutil.NormalizeQuery(connStringUrl.Query())
-	qs.Add("_pragma", "foreign_keys(1)")
-	if !sqliteutil.HasPragma(qs, "busy_timeout") {
-		qs.Add("_pragma", "busy_timeout(10000)")
+	qs, err := sqliteutil.NormalizeQuery(connStringUrl.Query())
+	if err != nil {
+		return "", fmt.Errorf("failed to parse SQLite connection string: %w", err)
+	}
+	qs.Set("_foreign_keys", "1")
+	if !sqliteutil.HasParam(qs, "_busy_timeout") {
+		qs.Set("_busy_timeout", "10000")
 	}
 	if !slices.Contains([]string{"ro", "memory"}, qs.Get("mode")) && !strings.HasPrefix(cmp.Or(connStringUrl.Opaque, connStringUrl.Path), ":memory:") {
-		if !sqliteutil.HasPragma(qs, "journal_mode") {
-			qs.Add("_pragma", "journal_mode(WAL)")
+		if !sqliteutil.HasParam(qs, "_journal_mode") {
+			qs.Set("_journal_mode", "WAL")
 		}
-		if !sqliteutil.HasPragma(qs, "synchronous") {
-			qs.Add("_pragma", "synchronous(NORMAL)")
+		if !sqliteutil.HasParam(qs, "_synchronous") {
+			qs.Set("_synchronous", "NORMAL")
 		}
-		if !sqliteutil.HasPragma(qs, "cache_size") {
-			qs.Add("_pragma", "cache_size(-2000)")
-		}
-		if !sqliteutil.HasPragma(qs, "temp_store") {
-			qs.Add("_pragma", "temp_store(MEMORY)")
+		if !sqliteutil.HasParam(qs, "_cache_size") {
+			qs.Set("_cache_size", "-2000")
 		}
 		if qs.Get("_txlock") == "" {
 			qs.Set("_txlock", "immediate")
@@ -226,20 +226,24 @@ func (db *DB) FindEnvironmentIDByApiKey(ctx context.Context, apiKey string) (str
 	return envID, nil
 }
 
-func IsDuplicateKeyError(db *gorm.DB, err error) bool {
-	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		return true
+func isInMemorySQLite(connString string) bool {
+	u, err := url.Parse(connString)
+	if err != nil {
+		return false
 	}
-	translator, ok := db.Dialector.(gorm.ErrorTranslator)
-	return ok && errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey)
+	return u.Query().Get("mode") == "memory" || strings.HasPrefix(cmp.Or(u.Opaque, u.Path), ":memory:")
 }
 
-func IsForeignKeyError(db *gorm.DB, err error) bool {
-	if errors.Is(err, gorm.ErrForeignKeyViolated) {
-		return true
-	}
-	translator, ok := db.Dialector.(gorm.ErrorTranslator)
-	return ok && errors.Is(translator.Translate(err), gorm.ErrForeignKeyViolated)
+func IsDuplicateKeyError(_ *gorm.DB, err error) bool {
+	return errors.Is(err, gorm.ErrDuplicatedKey) ||
+		errors.Is(err, sqlite3.ErrConstraintUnique) ||
+		errors.Is(err, sqlite3.ErrConstraintPrimaryKey) ||
+		errors.Is(err, sqlite3.ErrConstraintRowID)
+}
+
+func IsForeignKeyError(_ *gorm.DB, err error) bool {
+	return errors.Is(err, gorm.ErrForeignKeyViolated) ||
+		errors.Is(err, sqlite3.ErrConstraintForeignKey)
 }
 
 func (db *DB) Close() error {

@@ -31,7 +31,7 @@ type (
 	Config struct {
 		AgentEnabled bool   // Always false on Android host (manager-only mode; no env tag).
 		AppUrl       string `env:"WEBUI_APP_URL" default:""`
-		DatabaseURL  string `env:"WEBUI_DATABASE_URL" default:"file:webui.db?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_txlock=immediate" options:"file"`
+		DatabaseURL  string `env:"WEBUI_DATABASE_URL" default:"file:webui.db?_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate" options:"file"`
 		DataDir      string `env:"WEBUI_DATA_DIR" default:""`
 		ProjectsDir  string `env:"WEBUI_PROJECTS_DIR" default:""`
 		TemplatesDir string `env:"WEBUI_TEMPLATES_DIR" default:""`

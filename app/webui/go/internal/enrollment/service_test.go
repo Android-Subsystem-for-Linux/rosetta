@@ -66,7 +66,7 @@ func (enrollmentTestScheduler) HasJob(string) bool {
 func newEnrollmentTestHarness(t *testing.T) enrollmentTestHarness {
 	t.Helper()
 	ctx := t.Context()
-	db, err := database.Initialize(ctx, "file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared")
+	db, err := database.Initialize(ctx, "file:"+filepath.Join(t.TempDir(), "test.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 

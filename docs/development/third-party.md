@@ -54,11 +54,13 @@
 | `androidx.lifecycle:lifecycle-service` | `2.11.1` | 为 `SupervisorService` 与 `EmployeeService` 提供标准 `LifecycleOwner` 与 `lifecycleScope`。 |
 | `androidx.camera:camera-{core,camera2,lifecycle}` | `1.7.0` | 为 `CameraService` 提供 `ImageAnalysis`（CPU）与 `Preview`（HW AHB）采集通路，保留其 2 个 16 KB 对齐 JNI 库。 |
 | `androidx.games:games-activity` | `4.4.2` | 为前台显示客户端 `DisplayActivity` 与 `bindings/game-activity` 提供原生输入、软键盘、触控与生命周期桥接。 |
+| `androidx.sqlite:sqlite-bundled` | `2.7.1` | 经 `//bindings/sqlite` 提取全 APK 唯一 `libsqliteJni.so`（SQLite 3.50.1，`licenses/core/androidx-sqlite-bundled-LICENSE.txt`），由 Room 2.8.5（`BundledSQLiteDriver()`）与 `app/webui/go`（`libasl.webui.so`）共用；`android_elf_audit` 校验 `JNI_OnLoad` 与全部 81 个 `sqlite3_*` 导出符号。 |
 | `net.java.dev.jna:jna{,-platform}` | `5.19.1` | 跨 `@android_maven` 与 `@build_tools_maven` 统一锁定，支撑 `framework/gobind/kotlin`、UniFFI 0.33、`framework/foundation/kotlin` `.os` NDK 调用与宿主集成测试。 |
 | `com.squareup:kotlinpoet{,-ksp}` | `2.5.0` | 供 `//tools/gobind/kotlin` 生成纯 Kotlin JNA 绑定，以及 KSP2 处理器生成源码。 |
 | `@protobuf-ts/{plugin,runtime,runtime-rpc}` | `2.11.1` | 经根 `pnpm-lock.yaml` 与 `aspect_rules_js` 锁定，配合 `@protobuf//:protoc` 与 `//tools/ts-proto` 生成 WebView gRPC TypeScript 桩。 |
 | `@harmonyos_sans` / `@jetbrains_mono` | 官方发布包 / `v2.304` | 裁剪后的 HarmonyOS Sans SC（6 字重）与 JetBrains Mono 可变字体，由 `//app/fonts:fonts_erofs` 打包为 `assets/fonts.erofs` 供宿主与容器共用。 |
 | `@tini` | `v0.19.0` | 官方静态 ARM64 二进制（按 `.sha256sum` 校验），打入 `core.erofs` 的 `opt/init/tini`，`--init` 时只读 bind 至 `/sbin/docker-init`。 |
+| `github.com/mattn/go-sqlite3` / `gorm.io/driver/sqlite` | `v1.14.55` / `v1.6.0` | 供 `app/webui/go` 与 `francis` 访问 SQLite；`bazel/patches/go_sqlite3_shared_lib.patch` 注入确定性 `BUILD.bazel`（`-DUSE_LIBSQLITE3`，排除内置 amalgamation），经 `//bindings/sqlite:sqlite_cgo` 在 Android 动态链接 `libsqliteJni.so`、在非 Android 宿主 `go_test` 静态链接 `@bench_sqlite//:sqlite3_host`；`bazel/patches/francis_sqlite3.patch` 同步更新 `francis` 源码与生成的 `BUILD.bazel`，改为接收调用方注入的 `*sql.DB`（标准 `"sqlite3"` 驱动）并以 `errors.Is(err, sqlite3.ErrConstraint)` 判断约束错误。 |
 | `kit.getarcane.app/*`、`getarcane.dev/copacetic` | 见根 `go.mod` | 供 `app/webui/go` 使用的普通外部第三方 Go 工具依赖（已移除 `kit.getarcane.app/sys/cgroup`），不作为 fork 维护。 |
 
 `app/webui/` 衍生自上游 BSD 3-Clause 项目 [getarcaneapp/arcane](https://github.com/getarcaneapp/arcane)，其版权与许可声明保留在 [app/webui/LICENSE.upstream](../../app/webui/LICENSE.upstream)（`Copyright (c) 2025, Kyle Mendell`），随 APK 打包至 `assets/licenses/app/webui-upstream-BSD-3-Clause.txt`。
@@ -84,7 +86,7 @@
 | `@qemu_user_linux_x86_64` | `qemu-user 11.1.1+ds-1` | 预编译 static-pie `qemu-aarch64`，供 `qemu_test.bzl` 在 Linux x86_64 / RBE 上运行 ARM64 单测。 |
 | `@gvisor_upstream_tests` | `release-20261214.0`（`f1cf95c5`） | 未修改上游 gVisor 源码树（搭配 `absl`/`googletest`/`benchmark` 与 `@upstream_rootfs_{arm64,x86_64}`），经 `//tests/upstream` 交叉编译 266 项 syscall 测试与冻结策略。 |
 | `@linux_ntsync_selftests` | `0fcb05b7` | 8 份固定提交的 Linux 内核 `ntsync` 源码与 selftests，供 `//tests/ntsync:all_bins` 交叉编译静态 ARM64 musl ELF。 |
-| `@bench_{coremark,scimark2,7zip_*,sqlite*}` | CoreMark `96a71e47` / SciMark2 `1c` / 7-Zip `26.06` / SQLite `3.55.0` | 公开 CPU 基准源码与预编译包，供 `//tests/bench/cpu` 四路对照（A64 原生 / shim A64 / 原版 Box64 / shim x64）。 |
+| `@bench_{coremark,scimark2,7zip_*,sqlite*}` | CoreMark `96a71e47` / SciMark2 `1c` / 7-Zip `26.06` / SQLite `3.55.0` | 公开 CPU 基准源码与预编译包，供 `//tests/bench/cpu` 四路对照（A64 原生 / shim A64 / 原版 Box64 / shim x64）；`bazel/overlays/bench_sqlite.BUILD.bazel` 另复用 `@bench_sqlite` 提供 `:sqlite3_headers`（Android cgo 头文件，不打包 `sqlite3.c`）与 `:sqlite3_host`（非 Android 宿主 `go_test` 静态库）。 |
 | `@bench_net_bins` | `iperf3 3.20` / `netperf 2.7.0` | 预编译 ARM64 网络基准二进制（复用 `@guest_glibc`），供 `//tests/device -- netbench` 使用。 |
 | `@kishonti_gfxbench` | `89aa956f`（4.0 / 5.0） | 稀疏拉取开源 GFXBench 4.0（5 项 1080p 离屏 GLES 3.0/3.1，ETC2）与 5.0 Aztec Ruins（4 项 1080p/1440p ES 3.2 + Headless Vulkan，ASTC），供 `gpubench` 使用。 |
 | `@vkmark` / `@glm` / `@assimp` | `83a128d6` / `1.0.3` / `6.0.6` | 开源 Vulkan 图形基准及数学/模型库依赖（复用 `@gfxstream` Vulkan 头文件），搭配离屏 WSI 插件供 `gpubench` 使用。 |

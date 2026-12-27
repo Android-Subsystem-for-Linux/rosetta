@@ -1649,14 +1649,14 @@
           "version": "v4.7.2"
         },
         {
-          "importpath": "github.com/libtnb/sqlite",
-          "sha256": "ee4f7485658bcee13f3203219d5d68ad45c8826d67bf882f5c7a7bf11ed22e17",
-          "version": "v1.3.0"
-        },
-        {
           "importpath": "github.com/lmittmann/tint",
           "sha256": "2cd86126612516c8c6384ae671b813ebbf14d74a95624703b573b958490994ce",
           "version": "v1.2.1"
+        },
+        {
+          "importpath": "github.com/mattn/go-sqlite3",
+          "sha256": "4c08597e14c92d9ed25f1bd14a2242198f0e3011964e798018abceb2ccbe82bf",
+          "version": "v1.14.55"
         },
         {
           "importpath": "github.com/moby/go-archive",
@@ -1819,6 +1819,11 @@
           "version": "v1.36.12"
         },
         {
+          "importpath": "gorm.io/driver/sqlite",
+          "sha256": "16074bf1ea55ff7fa50acc1af7650b9f47fbba64affb175249ad372d2a7cb5b4",
+          "version": "v1.6.0"
+        },
+        {
           "importpath": "gorm.io/gorm",
           "sha256": "7c77c394881a9f981a15f6a072a0850e002c0fa07dfef3ff9cfc7dfd8b535f72",
           "version": "v1.31.2"
@@ -1857,11 +1862,6 @@
           "importpath": "kit.getarcane.app/updater",
           "sha256": "237a98bf0305798769d3c998a08d66b7a6444ae95bc9d3c4a170948d65b7b2da",
           "version": "v0.15.1"
-        },
-        {
-          "importpath": "modernc.org/sqlite",
-          "sha256": "5cf7829e7f99853166f87a3d69aa2a2e57828dd8ae98352f00fcbab9bed70ad7",
-          "version": "v1.64.0"
         },
         {
           "importpath": "cloud.google.com/go",
@@ -4305,8 +4305,8 @@
         },
         {
           "importpath": "github.com/google/pprof",
-          "sha256": "fd2f90bd81ea77110fb737e57bf73a6bb0d1a6d53bcdd90fdea9d26272c46ac3",
-          "version": "v0.0.0-20261016150608-1facf8f91b50"
+          "sha256": "ed01403c6c20b64135574d74f751d5c16f1bb0bd66d20d75edff138ceb7ccaf5",
+          "version": "v0.0.0-20260402051712-545e8a4df936"
         },
         {
           "importpath": "github.com/google/rpmpack",
@@ -4767,11 +4767,6 @@
           "importpath": "github.com/mattn/go-shellwords",
           "sha256": "29bfff16ff57b7dada64e6a74806d931549acce61cb70c458a389d099c2d0ec2",
           "version": "v1.0.17"
-        },
-        {
-          "importpath": "github.com/mattn/go-sqlite3",
-          "sha256": "bc9235ee6e4e60243f1e7dcacf0caa4d480afcdf06ed78e481fd127e9e3119df",
-          "version": "v1.14.24"
         },
         {
           "importpath": "github.com/matttproud/golang_protobuf_extensions",
@@ -5784,11 +5779,6 @@
           "version": "v3.0.1"
         },
         {
-          "importpath": "gorm.io/driver/sqlite",
-          "sha256": "16074bf1ea55ff7fa50acc1af7650b9f47fbba64affb175249ad372d2a7cb5b4",
-          "version": "v1.6.0"
-        },
-        {
           "importpath": "gotest.tools",
           "sha256": "5ba93c951ed2fb5b0051e24042240d773823410110548ad5eff4b95bd5934ef3",
           "version": "v2.2.0+incompatible"
@@ -5887,11 +5877,6 @@
           "importpath": "mellium.im/xmpp",
           "sha256": "bc707f47ed551b61c3b1ad34adec6fde5ddd80f5832e90bdf8be95c24c28bcae",
           "version": "v0.23.0"
-        },
-        {
-          "importpath": "modernc.org/fileutil",
-          "sha256": "6ef732867ea97f4cd80792f8b97675b2e3f4ec72fe05b179b9d90e7f734e027a",
-          "version": "v1.4.0"
         },
         {
           "importpath": "modernc.org/libc",

@@ -115,7 +115,7 @@ func Start(
 	bootstrap.SetupSlogLoggerWithSink(cfg, webuiLog)
 	database.SetGormLogger(bootstrap.BuildGormLogger(cfg))
 
-	// Step 2: Anchor all paths and env vars BEFORE modernc.org/libc or sqlite initializes.
+	// Step 2: Anchor all paths and env vars BEFORE SQLite initializes.
 	hp, err := initHostPaths(dataDir, projectsDir, dockerSocketPath)
 	if err != nil {
 		return nil, err
@@ -155,7 +155,7 @@ func Start(
 	}
 
 	appURL := "http://127.0.0.1:" + strconv.Itoa(actualPort)
-	databaseURL := "file:" + hp.DatabasePath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_txlock=immediate"
+	databaseURL := "file:" + hp.DatabasePath + "?_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate"
 
 	cfg.AppUrl = appURL
 	cfg.Port = strconv.Itoa(actualPort)

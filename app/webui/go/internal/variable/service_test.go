@@ -3,17 +3,15 @@ package variable
 import (
 	"context"
 	"encoding/json/v2"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"kit.getarcane.app/fs"
@@ -61,8 +59,7 @@ func newSettingsServiceForVariableTest(t testing.TB, ctx context.Context, db *da
 func setupVariableServiceTest(t *testing.T, environments environmentInternal.RemoteProxy) (*VariableService, *database.DB, string) {
 	t.Helper()
 
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&GlobalVariable{},

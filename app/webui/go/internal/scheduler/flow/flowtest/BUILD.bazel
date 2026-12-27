@@ -13,7 +13,7 @@ go_library(
         "//app/webui/go/pkg/francis",
         "//app/webui/go/pkg/francis/testing",
         "@com_github_italypaleale_francis//builtin/workflow",
-        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

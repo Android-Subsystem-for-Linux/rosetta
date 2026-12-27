@@ -15,7 +15,7 @@ import (
 
 	composeTypes "github.com/compose-spec/compose-go/v2/types"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	kit "kit.getarcane.app"
@@ -399,8 +399,11 @@ func (f *fakeEnvironment) DeleteVolume(_ context.Context, name string, _ types.A
 }
 
 func TestProjectTransfer(t *testing.T) {
-	db, openErr := gorm.Open(sqlite.Open("file:project-transfer?mode=memory&cache=shared"), &gorm.Config{})
+	db, openErr := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, openErr)
+	sqlDB, dbErr := db.DB()
+	require.NoError(t, dbErr)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&activityInternal.Activity{}, &activityInternal.ActivityMessage{}))
 	activities := activityInternal.NewActivityService(&database.DB{DB: db}, nil)
 	harness := flowtest.New(t, activities)

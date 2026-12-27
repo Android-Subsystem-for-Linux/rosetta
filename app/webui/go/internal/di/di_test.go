@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyEvents "github.com/moby/moby/api/types/events"

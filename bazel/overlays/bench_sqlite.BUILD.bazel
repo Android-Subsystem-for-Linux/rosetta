@@ -18,3 +18,49 @@ cc_library(
     includes = ["."],
     tags = ["manual"],
 )
+
+cc_library(
+    name = "sqlite3_headers",
+    hdrs = [
+        "sqlite3.h",
+        "sqlite3ext.h",
+    ],
+    includes = ["."],
+)
+
+cc_library(
+    name = "sqlite3_host",
+    srcs = ["sqlite3.c"],
+    hdrs = [
+        "sqlite3.h",
+        "sqlite3ext.h",
+    ],
+    copts = [
+        "-O2",
+        "-w",
+        "-DSQLITE_THREADSAFE=1",
+        "-DSQLITE_TEMP_STORE=3",
+        "-DSQLITE_ENABLE_FTS3",
+        "-DSQLITE_ENABLE_FTS3_PARENTHESIS",
+        "-DSQLITE_ENABLE_FTS4",
+        "-DSQLITE_ENABLE_FTS5",
+        "-DSQLITE_ENABLE_RTREE",
+        "-DSQLITE_ENABLE_COLUMN_METADATA",
+        "-DSQLITE_ENABLE_MATH_FUNCTIONS",
+        "-DSQLITE_ENABLE_NORMALIZE",
+        "-DSQLITE_ENABLE_STAT4",
+        "-DSQLITE_DEFAULT_RECURSIVE_TRIGGERS=1",
+        "-DSQLITE_OMIT_SHARED_CACHE",
+        "-DSQLITE_OMIT_PROGRESS_CALLBACK",
+        "-DSQLITE_OMIT_DEPRECATED",
+    ],
+    includes = ["."],
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-ldl",
+            "-lm",
+            "-lpthread",
+        ],
+        "//conditions:default": [],
+    }),
+)

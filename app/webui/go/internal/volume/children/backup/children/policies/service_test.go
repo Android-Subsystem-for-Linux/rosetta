@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"kit.getarcane.app/sys/crypto"
@@ -53,8 +53,11 @@ func (s *volumeBackupPolicyScheduler) HasJob(name string) bool {
 }
 
 func TestVolumeBackupPolicy_UpdateRegistersIndependentJobsAndSettings(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-schedule?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&backupInternal.Policy{}))
 	db := &database.DB{DB: gormDB}
 	jobScheduler := &volumeBackupPolicyScheduler{jobs: make(map[string]types.SchedulerJob)}
@@ -90,8 +93,11 @@ func TestVolumeBackupPolicy_UpdateRegistersIndependentJobsAndSettings(t *testing
 }
 
 func TestVolumeBackupPolicy_GetReturnsLastRunForEachPolicy(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-last-runs?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&backupInternal.Policy{}))
 	first := &backupInternal.Policy{SubjectKind: backupInternal.PolicyVolume, SubjectID: "app-data", Schedule: "0 2 * * *", LocalEnabled: true}
 	second := &backupInternal.Policy{SubjectKind: backupInternal.PolicyVolume, SubjectID: "app-data", Schedule: "0 14 * * *", LocalEnabled: true}
@@ -117,8 +123,11 @@ func TestVolumeBackupPolicy_GetReturnsLastRunForEachPolicy(t *testing.T) {
 }
 
 func TestVolumeBackupPolicy_UpdateUsesSelectedS3Destination(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-s3-secret?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&backupInternal.Policy{}, &s3Internal.S3Destination{}))
 	db := &database.DB{DB: gormDB}
 	crypto.InitEncryption(crypto.Config{

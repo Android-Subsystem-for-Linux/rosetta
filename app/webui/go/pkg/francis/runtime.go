@@ -20,8 +20,9 @@ import (
 	"github.com/italypaleale/francis/actor"
 	"github.com/italypaleale/francis/builtin/workflow"
 	"github.com/italypaleale/francis/components"
+	"github.com/italypaleale/francis/components/standalone"
 	"github.com/italypaleale/francis/host/local"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -29,20 +30,23 @@ import (
 type (
 	// Services must wait for Ready before using Service, including during startup retries.
 	Runtime struct {
-		runError      error
-		service       *actor.Service
-		ready         chan struct{}
-		done          chan struct{}
-		cancel        context.CancelFunc
-		store         *gorm.DB
-		actorNames    sync.Map
-		address       string
-		storeURL      string
-		options       []local.HostOption
-		registrations []registration
-		workflows     []*workflow.Workflow
-		mu            sync.Mutex
-		started       bool
+		runError          error
+		service           *actor.Service
+		ready             chan struct{}
+		done              chan struct{}
+		cancel            context.CancelFunc
+		store             *gorm.DB
+		providerDB        *sql.DB
+		actorNames        sync.Map
+		address           string
+		storeURL          string
+		options           []local.HostOption
+		extraOptions      []local.HostOption
+		registrations     []registration
+		workflows         []*workflow.Workflow
+		mu                sync.Mutex
+		started           bool
+		useMemoryProvider bool
 	}
 
 	registration struct {
@@ -52,11 +56,12 @@ type (
 	}
 
 	Config struct {
-		DatabaseURL   string
-		EncryptionKey string
-		InstanceID    string
-		Port          string
-		HostOptions   []local.HostOption
+		DatabaseURL       string
+		EncryptionKey     string
+		InstanceID        string
+		Port              string
+		HostOptions       []local.HostOption
+		UseMemoryProvider bool
 	}
 )
 
@@ -73,9 +78,12 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil || portNumber < 1 || portNumber > 65535 {
 		return nil, errors.New("WEBUI_ACTOR_PORT must be between 1 and 65535")
 	}
-	storeURL, err := StoreURL(cfg.DatabaseURL)
-	if err != nil {
-		return nil, err
+	var storeURL string
+	if !cfg.UseMemoryProvider {
+		storeURL, err = StoreURL(cfg.DatabaseURL)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if _, set := os.LookupEnv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING"); !set {
 		_ = os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
@@ -83,8 +91,10 @@ func New(cfg Config) (*Runtime, error) {
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(portNumber))
 	runtime := &Runtime{
 		service: &actor.Service{}, ready: make(chan struct{}), done: make(chan struct{}), address: address, storeURL: storeURL,
+		useMemoryProvider: cfg.UseMemoryProvider,
+		extraOptions:      slices.Clone(cfg.HostOptions),
 		options: []local.HostOption{
-			local.WithAddress(address), providerOption(storeURL),
+			local.WithAddress(address),
 			local.WithMaxHosts(1), local.WithHostHealthCheckDeadline(hostHealthCheckDeadline),
 			local.WithShutdownGracePeriod(ShutdownGracePeriod), local.WithAlarmsPollInterval(10 * time.Second),
 			local.WithAlarmsFetchAheadInterval(30 * time.Second), local.WithAlarmsLeaseDuration(180 * time.Second),
@@ -99,7 +109,6 @@ func New(cfg Config) (*Runtime, error) {
 			return nil, configureIdentityErr
 		}
 	}
-	runtime.options = append(runtime.options, cfg.HostOptions...)
 	return runtime, nil
 }
 
@@ -131,6 +140,9 @@ func (r *Runtime) Store() (*gorm.DB, error) {
 	defer r.mu.Unlock()
 	if r.store != nil {
 		return r.store, nil
+	}
+	if r.useMemoryProvider {
+		return nil, errors.New("actor storage requires a file-backed SQLite database")
 	}
 	store, err := gorm.Open(sqlite.Open(r.storeURL), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
@@ -197,14 +209,27 @@ func (r *Runtime) Start(ctx, appCtx context.Context, onFailure func(error)) erro
 			_ = listener.Close()
 		}
 	}()
-	if cleanupErr := prepareStore(ctx, r.storeURL, r.address, r.workflows); cleanupErr != nil {
-		slog.WarnContext(ctx, "Failed to prepare actor store before startup", "error", cleanupErr)
+	if !r.useMemoryProvider {
+		if cleanupErr := prepareStore(ctx, r.storeURL, r.address, r.workflows); cleanupErr != nil {
+			slog.WarnContext(ctx, "Failed to prepare actor store before startup", "error", cleanupErr)
+		}
 	}
 	listenerClosed = true
 	if err = listener.Close(); err != nil {
 		cancel()
 		r.finish(err)
 		return err
+	}
+	if !r.useMemoryProvider {
+		providerDB, openErr := openStoreDB(r.storeURL)
+		if openErr != nil {
+			cancel()
+			r.finish(openErr)
+			return openErr
+		}
+		r.mu.Lock()
+		r.providerDB = providerDB
+		r.mu.Unlock()
 	}
 	startupCtx, startupCancel := context.WithTimeout(ctx, hostStartupTimeout)
 	defer startupCancel()
@@ -263,7 +288,17 @@ func (r *Runtime) Start(ctx, appCtx context.Context, onFailure func(error)) erro
 }
 
 func (r *Runtime) runHost(ctx context.Context) (*local.Host, chan error, error) {
-	host, err := local.NewHost(r.options...)
+	r.mu.Lock()
+	opts := make([]local.HostOption, 0, len(r.options)+1+len(r.extraOptions))
+	opts = append(opts, r.options...)
+	if r.useMemoryProvider {
+		opts = append(opts, local.WithStandaloneMemoryProvider(standalone.StandaloneMemoryOptions{}))
+	} else {
+		opts = append(opts, providerOption(r.providerDB))
+	}
+	opts = append(opts, r.extraOptions...)
+	r.mu.Unlock()
+	host, err := local.NewHost(opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -338,6 +373,10 @@ func (r *Runtime) Stop(ctx context.Context) error {
 func (r *Runtime) finish(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.providerDB != nil {
+		err = errors.Join(err, r.providerDB.Close())
+		r.providerDB = nil
+	}
 	r.runError = err
 	close(r.done)
 }

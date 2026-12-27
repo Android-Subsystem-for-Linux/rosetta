@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyClient "github.com/moby/moby/client"
@@ -20,8 +20,11 @@ import (
 func newReadyTestService(t *testing.T, shutdown <-chan struct{}) (*Service, *database.DB) {
 	t.Helper()
 
-	gormDB, err := gorm.Open(sqlite.Open("file:health-ready?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	db := &database.DB{DB: gormDB}
 	t.Cleanup(func() { _ = db.Close() })
 

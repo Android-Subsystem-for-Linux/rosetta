@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -23,9 +24,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/libtnb/sqlite"
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go/v1"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyAuthConfig "github.com/moby/moby/api/pkg/authconfig"
@@ -285,7 +286,7 @@ func TestImageUpdateService_DockerReferenceCompatibility(t *testing.T) {
 // TestStringToPtr tests the helper function for creating string pointers
 func setupImageUpdateTestDB(t *testing.T) *database.DB {
 	t.Helper()
-	dsn := fmt.Sprintf("file:image-update-test-%d?mode=memory&cache=shared", time.Now().UnixNano())
+	dsn := "file:" + filepath.Join(t.TempDir(), "image-update-test.db")
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(

@@ -45,7 +45,7 @@ go_test(
         "//app/webui/go/types",
         "@app_getarcane_kit//:kit.getarcane.app",
         "@com_github_go_openapi_testify_v2//require",
-        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

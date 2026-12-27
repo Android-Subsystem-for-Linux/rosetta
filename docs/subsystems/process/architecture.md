@@ -28,7 +28,7 @@ flowchart TB
 | `SupervisorService` | `framework/process/runtime`；唯一 FGS，公开 `Supervisor` 接口与启动恢复后的就绪门，`@Inject` 注入 `StartupEngine`、`EmployeeFactoryRegistry` 与 `EmployeeSlotHandoff`；`:supervisor` 不加载 Go 或 Rust 执行端 |
 | `EmployeeTree` | 维护进程树语义（`spawn`/`find`/`list`/`stop`）、父死级联回收、命名死亡记录、常驻退避重启与槽位压力回收；为每个 Employee 签发专属 `EmployeeHost` |
 | `EmployeeManager` | 维护共同生命周期与 512 虚拟槽位池；`bindService` 前经 `EmployeeSlotHandoff` 原子写入出生交接文件，死亡后先删交接文件再释放槽位 |
-| `SupervisorDatabase` / `EmployeeStore` | Room + `AndroidSQLiteDriver` 挂起事务，持久化出生记录、父子关系、唯一名、退出码与槽位游标；`:supervisor` 经 `SupervisorStartupTasks` 预初始化数据库（`openDatabase`，设备重启清空表与交接目录）并隔离清理孤儿 Zstd 解压目录（`pruneOrphanZstdBundles`，`ISOLATE`） |
+| `SupervisorDatabase` / `EmployeeStore` | Room 2.8.5 + `BundledSQLiteDriver()` 挂起事务（`androidx.sqlite:sqlite-bundled:2.7.1`，与 `libasl.webui.so` 共用全 APK 唯一 `libsqliteJni.so`，SQLite 3.50.1），持久化出生记录、父子关系、唯一名、退出码与槽位游标；`:supervisor` 经 `SupervisorStartupTasks` 预初始化数据库（`openDatabase`，设备重启清空表与交接目录）并隔离清理孤儿 Zstd 解压目录（`pruneOrphanZstdBundles`，`ISOLATE`） |
 | `EmployeeServiceOverride` | `@AutoService(ServiceOverride::class)`；在 `SplitComponentFactory.instantiateService` 拦截 `EmployeeSlot0..511`，一次性原子认领 `EmployeeBirthStore` 并调用零参 `EmployeeFactory.createService()`；缺包/损坏/重复出生返回 `RejectedEmployeeService` 自杀 |
 | `EmployeeService` / `ManagedSessionService` | `framework/process/api` 公共抽象基类（零参构造，直接被 10 类业务服务继承）；在 `onCreate()` 经 Hilt `EmployeeServiceEntryPoint` 注入进程级 `EmployeeBirth` 与 `EmployeeFactoryRegistry`，默认 `createEndpointBinder()` 返回空令牌 `Binder()`，处理 `retainSelf` 保活、空闲回收、自终止与幂等死亡观察 |
 | `ProcessHiltModule` | `@InstallIn(SingletonComponent::class)` 统一提供 `@Singleton` 的 `EmployeeFactoryRegistry`、`EmployeeSlotHandoff`、`EmployeeBirthStore` 与 `EmployeeBirth` |
@@ -212,7 +212,7 @@ flowchart LR
     end
 ```
 
-- **异步与同步分流**：阻塞、I/O、持锁或跨进程级联接口通过 [`framework/binder`](../ipc/binder.md#协程异步-binder-rpcframeworkbinder) 声明为 `@BinderService` 的 `suspend fun`，微秒级释放 Binder 线程。瞬时内存查询、监听订阅与非阻塞流建链使用同步函数；`IExecutor` 控制面由 Sentry Go 与 Executor Rust 经 NDK Binder 直连，不经 Kotlin。Room 使用 `AndroidSQLiteDriver` 挂起写事务。
+- **异步与同步分流**：阻塞、I/O、持锁或跨进程级联接口通过 [`framework/binder`](../ipc/binder.md#协程异步-binder-rpcframeworkbinder) 声明为 `@BinderService` 的 `suspend fun`，微秒级释放 Binder 线程。瞬时内存查询、监听订阅与非阻塞流建链使用同步函数；`IExecutor` 控制面由 Sentry Go 与 Executor Rust 经 NDK Binder 直连，不经 Kotlin。Room 使用 `BundledSQLiteDriver()` 挂起写事务。
 
 ---
 

@@ -16,7 +16,7 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.github.asl.parcel.process.EmployeeId
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.parcel.process.ProcessState
@@ -190,7 +190,7 @@ abstract class SupervisorDatabase : RoomDatabase() {
             SupervisorDatabase::class.java,
             "supervisor.db",
         )
-            .setDriver(AndroidSQLiteDriver())
+            .setDriver(BundledSQLiteDriver())
             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .addCallback(object : Callback() {

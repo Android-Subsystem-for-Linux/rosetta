@@ -9413,9 +9413,11 @@ HSPLandroidx/sqlite/db/framework/FrameworkSQLiteProgram;->close()V
 Landroidx/sqlite/db/framework/FrameworkSQLiteStatement;
 HSPLandroidx/sqlite/db/framework/FrameworkSQLiteStatement;-><init>(Landroid/database/sqlite/SQLiteStatement;)V
 HSPLandroidx/sqlite/db/framework/FrameworkSQLiteStatement;->execute()V
-Landroidx/sqlite/driver/AndroidSQLiteDriver;
-HSPLandroidx/sqlite/driver/AndroidSQLiteDriver;->hasConnectionPool()Z
-HSPLandroidx/sqlite/driver/AndroidSQLiteDriver;->open(Ljava/lang/String;)Landroidx/sqlite/SQLiteConnection;
+Landroidx/sqlite/driver/bundled/BundledSQLiteDriver;
+HSPLandroidx/sqlite/driver/bundled/BundledSQLiteDriver;-><init>()V
+HSPLandroidx/sqlite/driver/bundled/BundledSQLiteDriver;->hasConnectionPool()Z
+HSPLandroidx/sqlite/driver/bundled/BundledSQLiteDriver;->open(Ljava/lang/String;)Landroidx/sqlite/SQLiteConnection;
+HSPLandroidx/sqlite/driver/bundled/BundledSQLiteDriver;->open(Ljava/lang/String;I)Landroidx/sqlite/SQLiteConnection;
 Landroidx/sqlite/driver/SupportSQLiteConnection;
 HSPLandroidx/sqlite/driver/SupportSQLiteConnection;-><init>(Landroidx/sqlite/db/SupportSQLiteDatabase;)V
 HSPLandroidx/sqlite/driver/SupportSQLiteConnection;->inTransaction()Z

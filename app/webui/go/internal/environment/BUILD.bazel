@@ -88,7 +88,7 @@ go_test(
         "@com_github_go_openapi_testify_v2//assert",
         "@com_github_go_openapi_testify_v2//require",
         "@com_github_labstack_echo_v5//:echo",
-        "@com_github_libtnb_sqlite//:sqlite",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

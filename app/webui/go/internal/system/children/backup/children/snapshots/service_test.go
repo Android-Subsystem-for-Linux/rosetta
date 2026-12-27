@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
+	_ "github.com/mattn/go-sqlite3"
 
 	mobyContainer "github.com/moby/moby/api/types/container"
 	mobyMount "github.com/moby/moby/api/types/mount"
@@ -26,7 +27,7 @@ func TestSnapshotSourceFilesSkipLiveAndProjectFiles(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte("data"), 0o600))
 	}
 	require.NoError(t, os.Symlink("settings.txt", filepath.Join(root, "link")))
-	db, err := sql.Open("sqlite", filepath.Join(root, "webui.db"))
+	db, err := sql.Open("sqlite3", filepath.Join(root, "webui.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.ExecContext(t.Context(), "PRAGMA journal_mode=WAL; CREATE TABLE evidence (id TEXT); INSERT INTO evidence VALUES ('committed')")
@@ -78,7 +79,7 @@ func TestSnapshotSourceFilesSkipLiveAndProjectFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, original.Sys().(*syscall.Stat_t).Uid, info.Sys().(*syscall.Stat_t).Uid)
 	require.Equal(t, original.Sys().(*syscall.Stat_t).Gid, info.Sys().(*syscall.Stat_t).Gid)
-	staged, err := sql.Open("sqlite", filepath.Join(stage, "webui.db"))
+	staged, err := sql.Open("sqlite3", filepath.Join(stage, "webui.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = staged.Close() })
 	var id string

@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	kit "kit.getarcane.app"
@@ -31,7 +32,7 @@ type (
 
 func newVolumeBackupTestDB(t *testing.T, name string) *gorm.DB {
 	t.Helper()
-	db, err := database.Initialize(t.Context(), "file:"+name+"?mode=memory&cache=shared")
+	db, err := database.Initialize(t.Context(), "file:"+filepath.Join(t.TempDir(), name+".db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db.DB
@@ -82,8 +83,11 @@ func TestVolumeBackupPolicy_RetentionCountsFailedRunsSeparately(t *testing.T) {
 }
 
 func TestVolumeBackupPolicy_ScheduledRunCreatesActivity(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-scheduled-activity?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&backupInternal.Policy{}, &activityInternal.Activity{}, &activityInternal.ActivityMessage{}))
 	db := &database.DB{DB: gormDB}
 	policy := &backupInternal.Policy{
@@ -134,8 +138,11 @@ func TestVolumeBackupPolicy_ScheduledRunCreatesActivity(t *testing.T) {
 }
 
 func TestVolumeBackup_ValidationErrors(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-validation?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&backupInternal.Policy{}))
 	service := NewService(Dependencies{DB: &database.DB{DB: gormDB}, Policies: backupInternal.NewPolicies(&database.DB{DB: gormDB})})
 	ctx := t.Context()

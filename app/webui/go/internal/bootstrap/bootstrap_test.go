@@ -13,8 +13,8 @@ import (
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
 	"github.com/labstack/echo/v5"
-	"github.com/libtnb/sqlite"
 	"go.uber.org/fx/fxtest"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/api"

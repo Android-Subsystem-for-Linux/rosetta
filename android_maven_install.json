@@ -255,9 +255,13 @@
 
     ["androidx.sqlite:sqlite-android:2.7.1@aar","1f4c8887570a1cca255fd263ddb29a34c77eee64ada1cf8062de6aa23bf649b6",-1521146940],
 
+    ["androidx.sqlite:sqlite-bundled-android:2.7.1@aar","b5e01f31b0cc42b01a9f12836bfb6ee745b389e5be53a0813acfe12b445788a1",-1791704602],
+
+    ["androidx.sqlite:sqlite-bundled:2.7.1@aar",null,1552426466,{"requests":[{}]}],
+
     ["androidx.sqlite:sqlite-framework-android:2.7.1@aar","18ccafddeae782ee2dbf763190bc7b9ce8f46e95f2b9b88de16924019a4c1a5f",-1964658610],
 
-    ["androidx.sqlite:sqlite-framework:2.7.1@aar",null,393778018,{"requests":[{}]}],
+    ["androidx.sqlite:sqlite-framework:2.7.1@aar",null,2044208110],
 
     ["androidx.sqlite:sqlite:2.7.1@aar",null,-655987442],
 
@@ -523,6 +527,7 @@
     "androidx.savedstate:savedstate-compose:aar:1.3.0": "androidx.savedstate:savedstate-compose:aar:1.5.0",
     "androidx.savedstate:savedstate-ktx:aar:1.2.1": "androidx.savedstate:savedstate-ktx:aar:1.5.0",
     "androidx.savedstate:savedstate:aar:1.2.1": "androidx.savedstate:savedstate:aar:1.5.0",
+    "androidx.sqlite:sqlite-framework:aar:2.6.2": "androidx.sqlite:sqlite-framework:aar:2.7.1",
     "androidx.sqlite:sqlite:aar:2.6.2": "androidx.sqlite:sqlite:aar:2.7.1",
     "androidx.startup:startup-runtime:aar:1.0.0": "androidx.startup:startup-runtime:aar:1.2.0",
     "androidx.test:core:aar:1.5.0": "androidx.test:core:aar:1.7.0",
@@ -1361,6 +1366,13 @@
       "androidx.annotation:annotation",
       "org.jetbrains.kotlin:kotlin-stdlib"
     ],
+    "androidx.sqlite:sqlite-bundled-android:aar": [
+      "androidx.sqlite:sqlite:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib"
+    ],
+    "androidx.sqlite:sqlite-bundled:aar": [
+      "androidx.sqlite:sqlite-bundled-android:aar"
+    ],
     "androidx.sqlite:sqlite-framework-android:aar": [
       "androidx.annotation:annotation",
       "androidx.sqlite:sqlite:aar",
@@ -1939,6 +1951,7 @@
       "androidx.savedstate:savedstate-compose-android:aar",
       "androidx.savedstate:savedstate-ktx:aar",
       "androidx.sqlite:sqlite-android:aar",
+      "androidx.sqlite:sqlite-bundled-android:aar",
       "androidx.sqlite:sqlite-framework-android:aar",
       "androidx.startup:startup-runtime:aar",
       "androidx.test.ext:junit:aar",
@@ -2129,6 +2142,7 @@
     "androidx.room:room-runtime:aar",
     "androidx.savedstate:savedstate-compose:aar",
     "androidx.savedstate:savedstate:aar",
+    "androidx.sqlite:sqlite-bundled:aar",
     "androidx.sqlite:sqlite-framework:aar",
     "androidx.sqlite:sqlite:aar",
     "androidx.test.uiautomator:uiautomator-shell:aar",

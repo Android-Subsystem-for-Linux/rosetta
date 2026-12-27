@@ -1,0 +1,149 @@
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+# Dynamic exports required by Room (JNI_OnLoad) and mattn/go-sqlite3@v1.14.55 default cgo files.
+_SQLITE_REQUIRED_EXPORTS = [
+    "JNI_OnLoad",
+    "sqlite3_aggregate_context",
+    "sqlite3_backup_finish",
+    "sqlite3_backup_init",
+    "sqlite3_backup_pagecount",
+    "sqlite3_backup_remaining",
+    "sqlite3_backup_step",
+    "sqlite3_bind_blob64",
+    "sqlite3_bind_double",
+    "sqlite3_bind_int",
+    "sqlite3_bind_int64",
+    "sqlite3_bind_null",
+    "sqlite3_bind_parameter_count",
+    "sqlite3_bind_parameter_index",
+    "sqlite3_bind_text64",
+    "sqlite3_changes",
+    "sqlite3_clear_bindings",
+    "sqlite3_close_v2",
+    "sqlite3_column_blob",
+    "sqlite3_column_bytes",
+    "sqlite3_column_count",
+    "sqlite3_column_decltype",
+    "sqlite3_column_double",
+    "sqlite3_column_int64",
+    "sqlite3_column_name",
+    "sqlite3_column_text",
+    "sqlite3_column_type",
+    "sqlite3_commit_hook",
+    "sqlite3_create_collation",
+    "sqlite3_create_function",
+    "sqlite3_db_config",
+    "sqlite3_db_filename",
+    "sqlite3_db_handle",
+    "sqlite3_deserialize",
+    "sqlite3_enable_load_extension",
+    "sqlite3_errcode",
+    "sqlite3_errmsg",
+    "sqlite3_error_offset",
+    "sqlite3_errstr",
+    "sqlite3_exec",
+    "sqlite3_extended_errcode",
+    "sqlite3_file_control",
+    "sqlite3_finalize",
+    "sqlite3_free",
+    "sqlite3_get_autocommit",
+    "sqlite3_interrupt",
+    "sqlite3_last_insert_rowid",
+    "sqlite3_libversion",
+    "sqlite3_libversion_number",
+    "sqlite3_limit",
+    "sqlite3_load_extension",
+    "sqlite3_log",
+    "sqlite3_malloc64",
+    "sqlite3_open_v2",
+    "sqlite3_prepare_v2",
+    "sqlite3_reset",
+    "sqlite3_result_blob",
+    "sqlite3_result_double",
+    "sqlite3_result_error",
+    "sqlite3_result_error_toobig",
+    "sqlite3_result_int",
+    "sqlite3_result_int64",
+    "sqlite3_result_null",
+    "sqlite3_result_text",
+    "sqlite3_result_zeroblob",
+    "sqlite3_rollback_hook",
+    "sqlite3_serialize",
+    "sqlite3_set_authorizer",
+    "sqlite3_sourceid",
+    "sqlite3_step",
+    "sqlite3_stmt_readonly",
+    "sqlite3_stmt_status",
+    "sqlite3_system_errno",
+    "sqlite3_threadsafe",
+    "sqlite3_update_hook",
+    "sqlite3_user_data",
+    "sqlite3_value_blob",
+    "sqlite3_value_bytes",
+    "sqlite3_value_double",
+    "sqlite3_value_int64",
+    "sqlite3_value_text",
+    "sqlite3_value_type",
+]
+
+aar_jni_libs(
+    name = "sqlite_bundled_jni",
+    aar = "@android_maven//:androidx_sqlite_sqlite_bundled_android_aar_2_7_1_extension",
+    abi = "arm64-v8a",
+    extra_files = {
+        "META-INF/androidx/sqlite/sqlite-bundled/LICENSE.txt": "LICENSE.txt",
+    },
+    libs = ["libsqliteJni.so"],
+)
+
+filegroup(
+    name = "sqlite_bundled_so",
+    srcs = [":sqlite_bundled_jni"],
+    output_group = "libsqliteJni.so",
+)
+
+filegroup(
+    name = "sqlite_bundled_license",
+    srcs = [":sqlite_bundled_jni"],
+    output_group = "LICENSE.txt",
+)
+
+android_elf_audit(
+    name = "libsqliteJni_so",
+    out = "libsqliteJni.so",
+    elf = ":sqlite_bundled_so",
+    required_exports = _SQLITE_REQUIRED_EXPORTS,
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "libsqliteJni_import",
+    shared_library = ":libsqliteJni_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_library(
+    name = "sqlite_android",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        ":libsqliteJni_import",
+        "@bench_sqlite//:sqlite3_headers",
+    ],
+)
+
+alias(
+    name = "sqlite_cgo",
+    actual = select({
+        "@platforms//os:android": ":sqlite_android",
+        "//conditions:default": "@bench_sqlite//:sqlite3_host",
+    }),
+)

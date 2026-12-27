@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +13,7 @@ import (
 
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyContainer "github.com/moby/moby/api/types/container"
@@ -93,8 +94,11 @@ func TestQualifySnapshotListing(t *testing.T) {
 }
 
 func TestRecoveryKeyStoreRoundTrip(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:recovery-key-store?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&SystemBackupRecoveryConfig{}))
 	crypto.InitEncryption(crypto.Config{EncryptionKey: "recovery-key-store-test-key-32bytes", Environment: "test"})
 	store := NewRecoveryKeyStore(&database.DB{DB: gormDB})
@@ -175,7 +179,7 @@ func TestSnapshotCommand(t *testing.T) {
 }
 
 func TestExpiredUnmanagedRunIDs(t *testing.T) {
-	db, err := database.Initialize(t.Context(), "file:backup-unmanaged-expiry?mode=memory&cache=shared")
+	db, err := database.Initialize(t.Context(), "file:"+filepath.Join(t.TempDir(), "backup-unmanaged-expiry.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	now := time.Now()
@@ -217,7 +221,7 @@ func TestExpiredUnmanagedRunIDs(t *testing.T) {
 }
 
 func TestCheckScheduledRemoteCountsEveryTableOfTheRepository(t *testing.T) {
-	db, err := database.Initialize(t.Context(), "file:backup-scheduled-remote?mode=memory&cache=shared")
+	db, err := database.Initialize(t.Context(), "file:"+filepath.Join(t.TempDir(), "backup-scheduled-remote.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -554,8 +558,11 @@ func newTestDockerService(t *testing.T, dockerClient *mobyClient.Client) *docker
 }
 
 func TestVolumeRepositoryPasswordPrefersRecoveryKey(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open("file:volume-backup-password?mode=memory&cache=shared"), &gorm.Config{})
+	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := gormDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, gormDB.AutoMigrate(&SystemBackupRecoveryConfig{}))
 	crypto.InitEncryption(crypto.Config{EncryptionKey: "volume-backup-password-test-key-32bytes", Environment: "test"})
 	recoveryKeys := NewRecoveryKeyStore(&database.DB{DB: gormDB})

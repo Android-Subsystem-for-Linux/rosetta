@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/libtnb/sqlite"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -54,25 +54,16 @@ func sqliteReadDSN(connString string) string {
 		return ""
 	}
 	qs := connStringURL.Query()
-	walEnabled := slices.ContainsFunc(qs["_pragma"], func(pragma string) bool {
-		return strings.EqualFold(strings.TrimSpace(pragma), "journal_mode(WAL)")
-	})
+	walEnabled := strings.EqualFold(strings.TrimSpace(qs.Get("_journal_mode")), "WAL")
 	if !walEnabled ||
 		slices.Contains([]string{"ro", "memory"}, qs.Get("mode")) ||
-		qs.Get("cache") == "shared" ||
 		strings.HasPrefix(cmp.Or(connStringURL.Opaque, connStringURL.Path), ":memory:") {
 		return ""
 	}
 	qs.Set("_txlock", "deferred")
-	pragmas := make([]string, 0, len(qs["_pragma"])+1)
-	for _, pragma := range qs["_pragma"] {
-		lower := strings.ToLower(strings.TrimSpace(pragma))
-		if strings.HasPrefix(lower, "journal_mode") || strings.HasPrefix(lower, "synchronous") {
-			continue
-		}
-		pragmas = append(pragmas, pragma)
-	}
-	qs["_pragma"] = append(pragmas, "query_only(1)")
+	qs.Del("_journal_mode")
+	qs.Del("_synchronous")
+	qs.Set("_query_only", "1")
 	return (&url.URL{
 		Scheme:   connStringURL.Scheme,
 		Opaque:   connStringURL.Opaque,

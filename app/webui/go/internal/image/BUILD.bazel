@@ -78,12 +78,12 @@ go_test(
         "@app_getarcane_kit//sys/crypto",
         "@com_github_go_openapi_testify_v2//assert",
         "@com_github_go_openapi_testify_v2//require",
-        "@com_github_libtnb_sqlite//:sqlite",
         "@com_github_moby_moby_api//pkg/authconfig",
         "@com_github_moby_moby_api//types/container",
         "@com_github_moby_moby_api//types/image",
         "@com_github_moby_moby_api//types/registry",
         "@com_github_moby_moby_client//:client",
+        "@io_gorm_driver_sqlite//:sqlite",
         "@io_gorm_gorm//:gorm",
     ],
 )

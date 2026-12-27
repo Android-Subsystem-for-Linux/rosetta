@@ -3,13 +3,14 @@ package database
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestInitializeAppliesConsolidatedSchemaAndSeeds(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "webui.db")
-	dsn := "file:" + dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_txlock=immediate"
+	dsn := "file:" + dbPath + "?_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate"
 
 	db, err := Initialize(ctx, dsn)
 	if err != nil {
@@ -66,5 +67,16 @@ func TestInitializeAppliesConsolidatedSchemaAndSeeds(t *testing.T) {
 	}
 	if got != "99" {
 		t.Fatalf("expected persisted value 99, got %q", got)
+	}
+}
+
+func TestInitializeRejectsLegacyPragmaDSN(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	dsn := "file:" + dbPath + "?_pragma=journal_mode(WAL)&_txlock=immediate"
+	if _, err := ParseSQLiteConnectionString(dsn); err == nil || !strings.Contains(err.Error(), "_pragma") {
+		t.Fatalf("expected _pragma error from ParseSQLiteConnectionString, got %v", err)
+	}
+	if _, err := Initialize(context.Background(), dsn); err == nil || !strings.Contains(err.Error(), "_pragma") {
+		t.Fatalf("expected _pragma error from Initialize, got %v", err)
 	}
 }

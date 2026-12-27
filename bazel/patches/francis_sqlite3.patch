@@ -1,0 +1,225 @@
+diff --git a/components/sqlite/sqlite.go b/components/sqlite/sqlite.go
+--- a/components/sqlite/sqlite.go
++++ b/components/sqlite/sqlite.go
+@@ -16,13 +16,10 @@
+ 	"github.com/italypaleale/go-kit/utils"
+ 	sqladapter "github.com/italypaleale/go-sql-utils/adapter/sql"
+ 	"github.com/italypaleale/go-sql-utils/cleanup"
+-	sqlinstrument "github.com/italypaleale/go-sql-utils/instrument"
+-	sqliteinstrument "github.com/italypaleale/go-sql-utils/instrument/sqlite"
+ 	"github.com/italypaleale/go-sql-utils/migrations"
+ 	sqlitemigrations "github.com/italypaleale/go-sql-utils/migrations/sqlite"
+-	gosqlsqlite "github.com/italypaleale/go-sql-utils/sqlite"
++	"github.com/mattn/go-sqlite3"
+ 	"k8s.io/utils/clock"
+-	"modernc.org/sqlite"
+ 
+ 	"github.com/italypaleale/francis/components"
+ )
+@@ -49,7 +46,6 @@
+ type SQLiteProvider struct {
+ 	cfg             components.ProviderConfig
+ 	db              *sql.DB
+-	ownsDB          bool
+ 	closed          atomic.Bool
+ 	running         atomic.Bool
+ 	log             *slog.Logger
+@@ -115,33 +111,9 @@
+ 		return nil, fmt.Errorf("the configured host health check deadline ('%v') must be bigger than the query timeout ('%v')", s.cfg.HostHealthCheckDeadline, s.timeout)
+ 	}
+ 
+-	// Open a database connection unless we have one passed in already
++	// Callers must supply a database pool opened against the shared SQLite library
+ 	if s.db == nil {
+-		// Prepare the connector so the instrumented driver keeps the SQLite connection setup and pool constraints
+-		if sqliteOpts.ConnectionString == "" {
+-			sqliteOpts.ConnectionString = DefaultConnectionString
+-		}
+-		connector, err := gosqlsqlite.NewConnector(gosqlsqlite.ConnectOpts{
+-			ConnString: sqliteOpts.ConnectionString,
+-			Logger:     s.log,
+-		})
+-		if err != nil {
+-			return nil, fmt.Errorf("connection string for SQLite is not valid: %w", err)
+-		}
+-
+-		// Open the database through the instrumented driver, so every statement is traced and optionally logged
+-		s.db, err = sqliteinstrument.Open(connector, &sqlinstrument.Options{
+-			Log:               s.log,
+-			QueryLog:          sqliteOpts.QueryLog.Enabled,
+-			IncludeParameters: sqliteOpts.QueryLog.IncludeParameters,
+-			SlowThreshold:     sqliteOpts.QueryLog.SlowThreshold,
+-		})
+-		if err != nil {
+-			return nil, fmt.Errorf("failed to open SQLite database: %w", err)
+-		}
+-
+-		// The provider owns this connection, so Close is responsible for closing it
+-		s.ownsDB = true
++		return nil, errors.New("DB is required")
+ 	}
+ 
+ 	return s, nil
+@@ -233,16 +205,6 @@
+ func (s *SQLiteProvider) Close() error {
+ 	if !s.closed.CompareAndSwap(false, true) {
+ 		return nil
+-	}
+-
+-	if !s.ownsDB || s.db == nil {
+-		return nil
+-	}
+-
+-	// The database connection is closed only if the provider established it
+-	err := s.db.Close()
+-	if err != nil {
+-		return fmt.Errorf("failed to close SQLite database: %w", err)
+ 	}
+ 
+ 	return nil
+@@ -415,20 +377,7 @@
+ 
+ // Checks if an error returned by the database is a unique constraint violation error, such as a duplicate unique index or primary key.
+ func isConstraintError(err error) bool {
+-	// These bits are set on all constraint-related errors
+-	// https://www.sqlite.org/rescode.html#constraint
+-	const sqliteConstraintCode = 19
+-
+-	if err == nil {
+-		return false
+-	}
+-
+-	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+-	if !ok {
+-		return false
+-	}
+-
+-	return sqliteErr.Code()&sqliteConstraintCode != 0
++	return errors.Is(err, sqlite3.ErrConstraint)
+ }
+ 
+ // Returns the placeholder string for an IN clause, and also appends all arguments to appendArgs, starting at position startAppend
+diff --git a/components/sqlite/BUILD.bazel b/components/sqlite/BUILD.bazel
+--- a/components/sqlite/BUILD.bazel
++++ b/components/sqlite/BUILD.bazel
+@@ -41,14 +41,11 @@
+         "@com_github_italypaleale_go_kit//utils",
+         "@com_github_italypaleale_go_sql_utils//adapter/sql",
+         "@com_github_italypaleale_go_sql_utils//cleanup",
+-        "@com_github_italypaleale_go_sql_utils//instrument",
+-        "@com_github_italypaleale_go_sql_utils//instrument/sqlite",
+         "@com_github_italypaleale_go_sql_utils//migrations",
+         "@com_github_italypaleale_go_sql_utils//migrations/sqlite",
+-        "@com_github_italypaleale_go_sql_utils//sqlite",
+         "@com_github_italypaleale_go_sql_utils//transactions/sql",
++        "@com_github_mattn_go_sqlite3//:go-sqlite3",
+         "@io_k8s_utils//clock",
+-        "@org_modernc_sqlite//:sqlite",
+     ],
+ )
+ 
+diff --git a/components/standalone/standalone-sqlite.go b/components/standalone/standalone-sqlite.go
+--- a/components/standalone/standalone-sqlite.go
++++ b/components/standalone/standalone-sqlite.go
+@@ -15,11 +15,8 @@
+ 	"time"
+ 	"uuid"
+ 
+-	sqlinstrument "github.com/italypaleale/go-sql-utils/instrument"
+-	sqliteinstrument "github.com/italypaleale/go-sql-utils/instrument/sqlite"
+ 	"github.com/italypaleale/go-sql-utils/migrations"
+ 	sqlitemigrations "github.com/italypaleale/go-sql-utils/migrations/sqlite"
+-	gosqlsqlite "github.com/italypaleale/go-sql-utils/sqlite"
+ 	"k8s.io/utils/clock"
+ 
+ 	"github.com/italypaleale/francis/components"
+@@ -39,7 +36,6 @@
+ 
+ 	instanceID  string
+ 	db          *sql.DB
+-	ownsDB      bool
+ 	closed      atomic.Bool
+ 	timeout     time.Duration
+ 	log         *slog.Logger
+@@ -87,8 +83,8 @@
+ 
+ // NewStandaloneSQLiteBacked creates a new in-memory ActorProvider backed by SQLite
+ func NewStandaloneSQLiteBacked(log *slog.Logger, opts StandaloneSQLiteOptions, providerConfig components.ProviderConfig) (*StandaloneSQLiteBacked, error) {
+-	if opts.DB == nil && opts.ConnectionString == "" {
+-		return nil, errors.New("DB or ConnectionString is required")
++	if opts.DB == nil {
++		return nil, errors.New("DB is required")
+ 	}
+ 
+ 	timeout := opts.Timeout
+@@ -102,28 +98,6 @@
+ 		timeout:     timeout,
+ 		log:         log,
+ 		tablePrefix: resolveTablePrefix(opts.TablePrefix),
+-	}
+-
+-	// Open an instrumented connection when the caller supplied a connection string
+-	if s.db == nil {
+-		connector, err := gosqlsqlite.NewConnector(gosqlsqlite.ConnectOpts{
+-			ConnString: opts.ConnectionString,
+-			Logger:     log,
+-		})
+-		if err != nil {
+-			return nil, fmt.Errorf("connection string for SQLite is not valid: %w", err)
+-		}
+-
+-		s.db, err = sqliteinstrument.Open(connector, &sqlinstrument.Options{
+-			Log:               log,
+-			QueryLog:          opts.QueryLog.Enabled,
+-			IncludeParameters: opts.QueryLog.IncludeParameters,
+-			SlowThreshold:     opts.QueryLog.SlowThreshold,
+-		})
+-		if err != nil {
+-			return nil, fmt.Errorf("failed to open SQLite database: %w", err)
+-		}
+-		s.ownsDB = true
+ 	}
+ 
+ 	// Create the core provider with this as the persistence hook, reading the data of actor state and workflow events back from SQLite
+@@ -135,9 +109,6 @@
+ 		PayloadStore:    &sqlitePayloadStore{s: s},
+ 	}, providerConfig)
+ 	if err != nil {
+-		if s.ownsDB {
+-			_ = s.db.Close()
+-		}
+ 		return nil, err
+ 	}
+ 	s.Provider = p
+@@ -150,16 +121,6 @@
+ 	if !s.closed.CompareAndSwap(false, true) {
+ 		return nil
+ 	}
+-	if !s.ownsDB || s.db == nil {
+-		return nil
+-	}
+-
+-	// Close only an internally-created connection because injected connections remain caller-owned
+-	err := s.db.Close()
+-	if err != nil {
+-		return fmt.Errorf("failed to close SQLite database: %w", err)
+-	}
+-
+ 	return nil
+ }
+ 
+diff --git a/components/standalone/BUILD.bazel b/components/standalone/BUILD.bazel
+--- a/components/standalone/BUILD.bazel
++++ b/components/standalone/BUILD.bazel
+@@ -37,11 +37,9 @@
+         "//internal/utils",
+         "@com_github_italypaleale_go_sql_utils//instrument",
+         "@com_github_italypaleale_go_sql_utils//instrument/postgres",
+-        "@com_github_italypaleale_go_sql_utils//instrument/sqlite",
+         "@com_github_italypaleale_go_sql_utils//migrations",
+         "@com_github_italypaleale_go_sql_utils//migrations/postgres",
+         "@com_github_italypaleale_go_sql_utils//migrations/sqlite",
+-        "@com_github_italypaleale_go_sql_utils//sqlite",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgxpool",
+         "@io_k8s_utils//clock",

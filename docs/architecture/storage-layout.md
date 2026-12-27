@@ -40,7 +40,7 @@
 
 | 存储区 | 保存内容 | 唯一所有者 | 引擎与并发机制 |
 |---|---|---|---|
-| `databases/supervisor.db` | `employees`、`supervisor_state` | `:supervisor`（Kotlin / Room） | `AndroidSQLiteDriver`、WAL、`synchronous=NORMAL`、busy timeout 5 s |
+| `databases/supervisor.db` | `employees`、`supervisor_state` | `:supervisor`（Kotlin / Room 2.8.5） | `BundledSQLiteDriver()`（共享 `libsqliteJni.so`，SQLite 3.50.1）、WAL、`synchronous=NORMAL`、busy timeout 5 s |
 | `code_cache/shim/` | `meta`、`lock` 与两代 `<代>.table`/`.data` | executor 缓存线程（Rust `shim`） | `SHC3` 跨进程无锁 `MAP_SHARED` 哈希表 + 目录 `flock` 追加 Zstd 包，见[持久缓存的文件](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
 | `code_cache/inference/` | `staging/<hex16>/` 与 `ep_context/<vendor>/<ver>/<soc>/` | `InferenceService`（Rust） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译图，按版本目录自动清理过期缓存 |
 | `no_backup/employee-slots/` | `<slotIndex>` 出生交接 JSON（`employeeId`、`type`、`argumentsJson`） | `framework/process/runtime`（`EmployeeSlotHandoff`） | 位于 `noBackupFilesDir` 不入云备份；`:supervisor` 持槽位期间原子 `rename` 写入，`:employeeN` 实例化单次读取，死亡先验 ID 删除，`recover()` 清扫孤儿 |
@@ -57,7 +57,7 @@
 | `run/inference/{<hex16>,models/<hex16>}/` | 单容器 `dbus.sock`、只读 `s/grpc.sock` 与可写模型仓 `models/<hex16>/` | `EngineService` 建目录、`InferenceService` 监听 | `docker stop` 移除 `<hex16>/` 保留 `models/<hex16>/`；`docker rm` 清理两者，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `run/tpm/<hex16>/` | 单容器 `tpm` P2P D-Bus 套接字 | `EngineService` 建目录、`TpmService` 监听 | `SHA-256(containerId)` 前 16 位，容器停止时移除（不触碰持久状态） |
 | `tpm/{c,n}/<hex32>/` | AndroidKeyStore AES-256-GCM 加密的 `libtpms` 状态密文 | `TpmService`（`EncryptedTpmStateStore`） | 同目录原子写回；匿名槽 `c/` 随 `docker rm` 销毁，具名槽 `n/` 持久保留，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
-| `files/webui-secrets.enc`、`files/webui/` & `files/projects/` | 加密的 WebUI 凭据（`0600`）、本地 SQLite/运行时目录与 Compose 项目 | `:webui`（凭据与数据库） / App 主进程（项目目录） | `KeyStoreEnvelope` 静态加密、零明文临时文件、排除云备份；支持 `.pending-restore/` 启动前原生两阶段恢复 |
+| `files/webui-secrets.enc`、`files/webui/` & `files/projects/` | 加密的 WebUI 凭据（`0600`）、本地 SQLite（`webui.db` / `webui.francis.db`）/运行时目录与 Compose 项目 | `:webui`（凭据与数据库） / App 主进程（项目目录） | `mattn/go-sqlite3` 动态链接共享 `libsqliteJni.so`（SQLite 3.50.1，WAL）；`KeyStoreEnvelope` 静态加密、零明文临时文件、排除云备份；支持 `.pending-restore/` 启动前原生两阶段恢复 |
 | `files/datastore/` | `rosetta_prefs.preferences_pb`（界面与显示偏好） | App 主进程（Jetpack DataStore） | Preferences DataStore 原子写回 |
 
 ---

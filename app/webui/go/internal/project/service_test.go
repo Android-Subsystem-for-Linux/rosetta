@@ -29,8 +29,8 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/libtnb/sqlite"
 	"github.com/opencontainers/go-digest"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	mobyAuthConfig "github.com/moby/moby/api/pkg/authconfig"
