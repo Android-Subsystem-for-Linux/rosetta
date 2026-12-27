@@ -387,16 +387,7 @@ typedef struct {
   BYTE rest[1024];
 } VK_PHYSICAL_DEVICE_PROPS;
 
-static int check_winevulkan(DWORD* out_major, DWORD* out_minor) {
-  *out_major = 0;
-  *out_minor = 0;
-  if (env_eq("ASL_PROBE_SKIP_GRAPHICS", "1")) {
-    emit_prefix("winevulkan");
-    write_json_str("skip");
-    write_str(",\"reason\":\"skip_graphics\"}\n");
-    return 0;
-  }
-
+static int check_winevulkan_inner(DWORD* out_major, DWORD* out_minor) {
   typedef int(WINAPI * pfn_vkCreateInstance)(const VK_INSTANCE_CREATE_INFO*, const void*, HANDLE*);
   typedef void(WINAPI * pfn_vkDestroyInstance)(HANDLE, const void*);
   typedef LPVOID(WINAPI * pfn_vkGetInstanceProcAddr)(HANDLE, const char*);
@@ -517,6 +508,23 @@ static int check_winevulkan(DWORD* out_major, DWORD* out_minor) {
     destroy_inst(inst, 0);
   FreeLibrary(mod);
   return 0;
+}
+
+static int check_winevulkan(DWORD* out_major, DWORD* out_minor) {
+  *out_major = 0;
+  *out_minor = 0;
+  if (env_eq("ASL_PROBE_SKIP_GRAPHICS", "1")) {
+    emit_prefix("winevulkan");
+    write_json_str("skip");
+    write_str(",\"reason\":\"skip_graphics\"}\n");
+    return 0;
+  }
+  // winevulkan.so links against win32u.so; load user32.dll first so win32u.so is mapped on x64.
+  HMODULE u32 = LoadLibraryA("user32.dll");
+  int rc = check_winevulkan_inner(out_major, out_minor);
+  if (u32)
+    FreeLibrary(u32);
+  return rc;
 }
 
 typedef HWND(WINAPI* pfn_CreateWindowExA)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND,

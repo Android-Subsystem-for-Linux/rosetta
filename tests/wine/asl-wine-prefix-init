@@ -45,6 +45,9 @@ ln -sf "${EMU_SRC_DIR}/asl.xtajit.dll" "${WINEPREFIX}/drive_c/windows/system32/a
 
 wine reg add 'HKLM\Software\Microsoft\Wow64\amd64' /ve /d 'asl.xtajit64.dll' /f >/dev/null
 wine reg add 'HKLM\Software\Microsoft\Wow64\x86' /ve /d 'asl.xtajit.dll' /f >/dev/null
+# wineboot ran with mshtml disabled, so register the built-in about: pluggable protocol handler
+# that Wine's mshtml requires when initializing about:blank.
+wine reg add 'HKLM\Software\Classes\PROTOCOLS\Handler\about' /v CLSID /d '{3050F406-98B5-11CF-BB82-00AA00BDCE0B}' /f >/dev/null
 wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d 'wayland,x11' /f >/dev/null
 
 detect_vk_version() {
