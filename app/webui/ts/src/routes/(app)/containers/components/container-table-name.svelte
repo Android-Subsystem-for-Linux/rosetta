@@ -5,14 +5,10 @@
 
 	let {
 		dockerName,
-		watchHostname,
 		...nameProps
 	}: Omit<ComponentProps<typeof ResourceName>, 'tooltip'> & {
 		dockerName: string;
-		watchHostname: () => (() => void) | undefined;
 	} = $props();
-
-	$effect(() => watchHostname());
 </script>
 
 <ResourceName {...nameProps}>

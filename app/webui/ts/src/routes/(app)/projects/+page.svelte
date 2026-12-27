@@ -354,7 +354,7 @@
 							</div>
 							<dl class="space-y-2">
 								<div>
-									<dt class="text-muted-foreground">{m.common_path()}</dt>
+									<dt class="text-muted-foreground">{m.path()}</dt>
 									<dd class="font-mono break-all">{inspectedProject.path}</dd>
 								</div>
 								{#if inspectedProject.composeFileName}

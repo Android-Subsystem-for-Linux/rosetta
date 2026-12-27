@@ -1,4 +1,4 @@
-import type { ColumnFiltersState, ColumnVisibilityState, RowData } from '@tanstack/table-core';
+import type { ColumnFiltersState, ColumnVisibilityState, RowData } from '@tanstack/svelte-table';
 import { createContext, type Snippet } from 'svelte';
 import type { Component } from 'svelte';
 

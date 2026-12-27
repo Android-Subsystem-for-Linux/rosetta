@@ -62,6 +62,11 @@ go_deps.module_override(
     patches = ["//bazel/patches:godbus_unix_fd_array.patch"],
     path = "github.com/godbus/dbus/v5",
 )
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/patches:acfs_android_seccomp_openat2.patch"],
+    path = "kit.getarcane.app/acfs",
+)
 use_repo(
     go_deps,
     "app_getarcane_kit",

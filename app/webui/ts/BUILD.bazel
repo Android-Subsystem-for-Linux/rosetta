@@ -2,10 +2,13 @@ load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
 load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@npm//app/webui/ts:@inlang/paraglide-js/package_json.bzl", paraglide_bin = "bin")
+load("@npm//app/webui/ts:@sveltejs/kit/package_json.bzl", svelte_kit_bin = "bin")
+load("@npm//app/webui/ts:svelte-check/package_json.bzl", svelte_check_pkg_bin = "bin")
 load("@npm//app/webui/ts:vite-plus/package_json.bzl", "bin")
 load("//bazel/rules:ts.bzl", "stage_ts_proto_files")
 load("//tools/webview-compat:rules.bzl", "webview_compat_dist")
-load(":frontend.bzl", "frontend_dist")
+load(":frontend.bzl", "frontend_dist", "svelte_check", "svelte_check_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -15,6 +18,24 @@ npm_link_all_packages(name = "node_modules")
 
 bin.vp_binary(
     name = "vp",
+    patch_node_fs = False,
+    preserve_symlinks_main = False,
+)
+
+paraglide_bin.paraglide_js_binary(
+    name = "paraglide_js",
+    patch_node_fs = False,
+    preserve_symlinks_main = False,
+)
+
+svelte_kit_bin.svelte_kit_binary(
+    name = "svelte_kit",
+    patch_node_fs = False,
+    preserve_symlinks_main = False,
+)
+
+svelte_check_pkg_bin.svelte_check_binary(
+    name = "svelte_check_bin",
     patch_node_fs = False,
     preserve_symlinks_main = False,
 )
@@ -67,6 +88,25 @@ frontend_dist(
         ":node_modules",
         "//:node_modules",
     ],
+)
+
+svelte_check(
+    name = "svelte_check",
+    srcs = [
+        ":srcs",
+        "//:package.json",
+        "//:pnpm-lock.yaml",
+        "//:pnpm-workspace.yaml",
+    ],
+    deps = [
+        ":node_modules",
+        "//:node_modules",
+    ],
+)
+
+svelte_check_test(
+    name = "svelte_check_test",
+    stamp = ":svelte_check",
 )
 
 webview_compat_dist(

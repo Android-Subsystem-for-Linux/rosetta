@@ -99,7 +99,7 @@ var (
 	scheduledPatchUser = types.Actor{Username: "System"}
 	// errPatchInterrupted fails a patch cut off mid-run; its record keeps the message so it never reruns.
 	errPatchInterrupted = errors.New("image patch was interrupted before its result was recorded; start a new patch")
-	registryTransport = remote.DefaultTransport
+	registryTransport   = remote.DefaultTransport
 )
 
 func NewService(p ServiceParams) *Service {

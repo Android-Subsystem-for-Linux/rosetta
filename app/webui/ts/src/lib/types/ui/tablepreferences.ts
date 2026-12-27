@@ -1,4 +1,4 @@
-import type { ColumnFiltersState } from '@tanstack/table-core';
+import type { ColumnFiltersState } from '@tanstack/svelte-table';
 
 import type { FilterMap } from './pagination';
 

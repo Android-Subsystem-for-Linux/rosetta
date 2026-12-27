@@ -68,22 +68,16 @@
 		}
 	}
 
-	const targetTypeOptions = [
-		{ value: 'project', label: m.project() },
-		{ value: 'swarm_stack', label: m.swarm_stack() }
-	] satisfies { value: GitOpsSyncTargetType; label: string }[];
+	const targetTypeOptions = [{ value: 'project', label: m.project() }] satisfies {
+		value: GitOpsSyncTargetType;
+		label: string;
+	}[];
 
-	const allRedeployPolicyOptions = [
+	const redeployPolicyOptions = [
 		{ value: 'running', label: m.when_running() },
 		{ value: 'always', label: m.common_always() },
 		{ value: 'never', label: m.never_files_only() }
 	] satisfies { value: GitOpsRedeployPolicy; label: string }[];
-
-	const redeployPolicyOptions = $derived(
-		selectedTargetType === 'swarm_stack'
-			? allRedeployPolicyOptions.filter((option) => option.value !== 'never')
-			: allRedeployPolicyOptions
-	);
 
 	const redeployPolicyDescription = $derived.by(() => {
 		switch (inputs.redeployPolicy.value) {
@@ -343,10 +337,6 @@
 			</div>
 		</Collapsible.Content>
 	</Collapsible.Root>
-{:else if lifecycleEnabled && canManageLifecycle}
-	<p class="text-xs text-muted-foreground">
-		<span class="font-medium">{m.git_sync_pre_deploy_title()}</span> · {m.git_sync_pre_deploy_swarm_unsupported()}
-	</p>
 {:else if lifecycleEnabled}
 	<p class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
 		<span><span class="font-medium">{m.git_sync_pre_deploy_title()}</span> · {m.git_sync_pre_deploy_managed_hint()}</span>

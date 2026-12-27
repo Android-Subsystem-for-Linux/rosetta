@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -9,15 +8,13 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
 type (
 	Module struct {
-		service                *AuthService
-		user                   *userInternal.UserService
-		settings               *settingsInternal.SettingsService
-		beginMFAAuthentication func(context.Context, string, types.SessionMeta, string) (*types.MFAChallenge, error)
+		service  *AuthService
+		user     *userInternal.UserService
+		settings *settingsInternal.SettingsService
 	}
 )
 
@@ -27,17 +24,8 @@ func New(
 	service *AuthService,
 	userService *userInternal.UserService,
 	settingsService *settingsInternal.SettingsService,
-	beginMFAAuthentication func(
-		context.Context,
-		string,
-		types.SessionMeta,
-		string,
-	) (
-		*types.MFAChallenge,
-		error,
-	),
 ) *Module {
-	return &Module{service: service, user: userService, settings: settingsService, beginMFAAuthentication: beginMFAAuthentication}
+	return &Module{service: service, user: userService, settings: settingsService}
 }
 
 func (m *Module) Service() *AuthService {
@@ -52,10 +40,10 @@ func (m *Module) RegisterRoutes(api huma.API) {
 		register(api, m.Service())
 	}
 	if m == nil {
-		RegisterAuth(api, nil, nil, nil, nil)
+		RegisterAuth(api, nil, nil, nil)
 		return
 	}
-	RegisterAuth(api, m.user, m.service, m.settings, m.beginMFAAuthentication)
+	RegisterAuth(api, m.user, m.service, m.settings)
 }
 
 func RegisterAuth(
@@ -63,21 +51,11 @@ func RegisterAuth(
 	userService *userInternal.UserService,
 	authService *AuthService,
 	settingsService *settingsInternal.SettingsService,
-	beginMFAAuthentication func(
-		context.Context,
-		string,
-		types.SessionMeta,
-		string,
-	) (
-		*types.MFAChallenge,
-		error,
-	),
 ) {
 	h := &AuthHandler{
-		userService:            userService,
-		authService:            authService,
-		beginMFAAuthentication: beginMFAAuthentication,
-		settingsService:        settingsService,
+		userService:     userService,
+		authService:     authService,
+		settingsService: settingsService,
 	}
 
 	huma.Register(api, huma.Operation{

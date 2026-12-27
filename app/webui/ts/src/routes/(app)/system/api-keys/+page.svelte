@@ -113,7 +113,7 @@
 <SettingsPageLayout title={m.api_key_page_title()} pageType="management" {actionButtons}>
 	{#snippet description()}
 		{m.api_key_page_description_intro()}
-		<a href="/api/docs" class="text-primary-text hover:underline" target="_blank" rel="noopener">{m.api_reference()}</a>
+		<a href="/api/openapi.json" class="text-primary-text hover:underline" target="_blank" rel="noopener">{m.api_reference()}</a>
 		{m.api_key_page_description_suffix()}
 	{/snippet}
 

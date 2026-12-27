@@ -494,24 +494,6 @@ func (s *TemplateService) GetComposeTemplate(ctx context.Context) string {
 	return content
 }
 
-func (s *TemplateService) GetSwarmStackTemplate(ctx context.Context) string {
-	content, err := s.readDefaultTemplate(ctx, ".swarm-stack.template")
-	if err != nil {
-		slog.WarnContext(ctx, "failed to read swarm stack template", "error", err)
-		return projects.DefaultSwarmStackTemplate()
-	}
-	return content
-}
-
-func (s *TemplateService) GetSwarmStackEnvTemplate(ctx context.Context) string {
-	content, err := s.readDefaultTemplate(ctx, ".swarm-stack.env.template")
-	if err != nil {
-		slog.WarnContext(ctx, "failed to read swarm stack env template", "error", err)
-		return projects.DefaultSwarmStackEnvTemplate()
-	}
-	return content
-}
-
 func (s *TemplateService) SaveComposeTemplate(ctx context.Context, content string) error {
 	baseDir, err := paths.GetTemplatesDirectory(ctx, strings.TrimSpace(s.settingsService.GetStringSetting(ctx, "templatesDirectory")))
 	if err != nil {

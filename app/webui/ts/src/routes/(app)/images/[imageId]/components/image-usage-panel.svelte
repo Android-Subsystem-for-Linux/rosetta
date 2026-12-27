@@ -124,7 +124,7 @@
 		{:else if containersQuery.isError}
 			<p class="text-sm text-destructive">{extractApiErrorMessage(containersQuery.error)}</p>
 		{:else if usageGroups.length === 0}
-			<p class="text-sm text-muted-foreground">{m.common_no_data()}</p>
+			<p class="text-sm text-muted-foreground">{m.no_projects_use_this_image()}</p>
 		{:else}
 			<div class="space-y-4">
 				{#each usageGroups as [key, group] (key)}

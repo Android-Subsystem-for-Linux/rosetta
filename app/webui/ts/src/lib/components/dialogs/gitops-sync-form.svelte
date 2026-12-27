@@ -74,7 +74,7 @@
 
 	export type GitOpsSyncFormSchema = ReturnType<typeof gitOpsSyncFormSchema>;
 	export type GitOpsSyncFormState = ReturnType<typeof createForm<GitOpsSyncFormSchema>>;
-	export type GitOpsSyncTargetType = 'project' | 'swarm_stack';
+	export type GitOpsSyncTargetType = 'project';
 	export type GitOpsSyncBrowseTarget = 'compose' | 'override' | 'preDeployScript';
 </script>
 
@@ -155,12 +155,12 @@
 	const composeFileFilter = (file: FileTreeNode) =>
 		file.type === 'file' && (file.name.endsWith('.yml') || file.name.endsWith('.yaml'));
 
-	function normalizeTargetType(value?: string | null): GitOpsSyncTargetType {
-		return value === 'swarm_stack' ? 'swarm_stack' : 'project';
+	function normalizeTargetType(_value?: string | null): GitOpsSyncTargetType {
+		return 'project';
 	}
 
-	function composePathFor(type: GitOpsSyncTargetType): string {
-		return type === 'swarm_stack' ? 'compose.yml' : 'docker-compose.yml';
+	function composePathFor(_type: GitOpsSyncTargetType): string {
+		return 'docker-compose.yml';
 	}
 
 	let selectedTargetType = $state<GitOpsSyncTargetType>(untrack(() => normalizeTargetType(syncToEdit?.targetType ?? targetType)));
@@ -464,12 +464,6 @@
 	function handleTargetTypeChange(value: GitOpsSyncTargetType) {
 		const previousDefault = composePathFor(selectedTargetType);
 		selectedTargetType = value;
-		if (value === 'swarm_stack') {
-			inputs.projectId.value = '';
-			if (inputs.redeployPolicy.value === 'never') {
-				inputs.redeployPolicy.value = 'running';
-			}
-		}
 		if (inputs.composePath.value === previousDefault) {
 			inputs.composePath.value = composePathFor(value);
 		}

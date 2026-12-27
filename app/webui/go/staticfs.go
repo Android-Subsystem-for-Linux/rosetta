@@ -42,6 +42,17 @@ var staticMimeByExt = map[string]string{
 	".txt":         "text/plain; charset=utf-8",
 }
 
+// bundledFontFiles maps public /__rosetta_fonts/<name> paths to EROFS entries inside assets/fonts.erofs.
+var bundledFontFiles = map[string]string{
+	"HarmonyOS_Sans_SC_Regular.ttf":     "harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
+	"HarmonyOS_Sans_SC_Medium.ttf":      "harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
+	"HarmonyOS_Sans_SC_Bold.ttf":        "harmonyos-sans/HarmonyOS_Sans_SC_Bold.ttf",
+	"HarmonyOS_Sans_Regular_Italic.ttf": "harmonyos-sans/HarmonyOS_Sans_Regular_Italic.ttf",
+	"HarmonyOS_Sans_Medium_Italic.ttf":  "harmonyos-sans/HarmonyOS_Sans_Medium_Italic.ttf",
+	"HarmonyOS_Sans_Bold_Italic.ttf":    "harmonyos-sans/HarmonyOS_Sans_Bold_Italic.ttf",
+	"JetBrainsMono-Variable.ttf":        "jetbrains-mono/JetBrainsMono-Variable.ttf",
+}
+
 // apkStaticFS lazily opens base.apk once to serve assets/webui/* and
 // /__rosetta_fonts/* from the ZIP_STORED assets/fonts.erofs entry.
 type apkStaticFS struct {
@@ -125,7 +136,11 @@ func (a *apkStaticFS) serveFont(c *echo.Context) error {
 	if clean == "" || clean == "." {
 		return c.NoContent(http.StatusNotFound)
 	}
-	data, err := fs.ReadFile(a.fontsFS, clean)
+	erofsPath, ok := bundledFontFiles[clean]
+	if !ok {
+		return c.NoContent(http.StatusNotFound)
+	}
+	data, err := fs.ReadFile(a.fontsFS, erofsPath)
 	if err != nil {
 		return c.NoContent(http.StatusNotFound)
 	}

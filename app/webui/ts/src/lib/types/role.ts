@@ -37,18 +37,6 @@ export type SetUserRoleAssignments = {
 	assignments: UserRoleAssignmentInput[];
 };
 
-export type OidcMappingSource = 'manual' | 'env';
-
-export type OidcRoleMapping = {
-	id: string;
-	claimValue: string;
-	roleId: string;
-	environmentId?: string | null;
-	source: OidcMappingSource;
-	createdAt: string;
-	updatedAt?: string;
-};
-
 export type PermissionsManifest = {
 	resources: PermissionResource[];
 	presets?: PermissionPreset[];

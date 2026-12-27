@@ -17,7 +17,6 @@ import {
 	VolumesIcon,
 	HashIcon,
 	JobsIcon,
-	LayersIcon,
 	EventsIcon,
 	SettingsIcon,
 	GitBranchIcon,

@@ -14,7 +14,6 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { queryKeys } from '#lib/query/query-keys.js';
 	import { userService } from '#lib/services/user-service.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import type { Paginated } from '#lib/types/base.js';
 	import type { Role } from '#lib/types/role.js';
 	import { BUILT_IN_ROLE_ADMIN, BUILT_IN_ROLE_EDITOR, BUILT_IN_ROLE_DEPLOYER, BUILT_IN_ROLE_VIEWER } from '#lib/types/role.js';
@@ -136,7 +135,6 @@
 		}
 		// Group by roleId so a user assigned the same role on multiple envs gets
 		// one badge with a tooltip listing the env count.
-		// A Set per role, since manual and OIDC can both grant the same environment.
 		return Array.from(
 			Map.groupBy(assignments, (a) => a.roleId),
 			([roleId, roleAssignments]) => {

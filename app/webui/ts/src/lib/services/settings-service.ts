@@ -127,9 +127,6 @@ class SettingsService extends BaseAPIService {
 			settings: [...Object.values(environment.meta).filter((meta) => meta.scope === 'environment'), ...appWideMeta.values()],
 			runtime: {
 				...environment.runtime,
-				frontendTracingEnabled: managerRuntime.frontendTracingEnabled,
-				frontendMetricsEnabled: managerRuntime.frontendMetricsEnabled,
-				frontendLogsEnabled: managerRuntime.frontendLogsEnabled,
 				agentMTLSManagerCAAvailable: managerRuntime.agentMTLSManagerCAAvailable
 			},
 			readOnly: [environment, main, manager, authentication].some((source) => source?.readOnly)

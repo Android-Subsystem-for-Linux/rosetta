@@ -563,7 +563,7 @@
 					create() {
 						const dom = document.createElement('div');
 						dom.className = 'webui-hover';
-						dom.innerHTML = `<strong>${variableRef.name}</strong><div>${m.common_source()}: ${variableRef.source}</div>`;
+						dom.innerHTML = `<strong>${variableRef.name}</strong><div>${m.source()}: ${variableRef.source}</div>`;
 						return { dom };
 					}
 				};

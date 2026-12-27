@@ -160,7 +160,7 @@ func TestProjectsRelativePathFromManifest(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			manifest := types.RecoveryManifest{Environment: map[string]string{
-				"WEBUI_DATABASE_URL":        test.databaseURL,
+				"WEBUI_DATABASE_URL":       test.databaseURL,
 				"WEBUI_PROJECTS_DIRECTORY": test.projectsDirectory,
 			}}
 			relative, err := projectsRelativePathFromManifest(manifest)

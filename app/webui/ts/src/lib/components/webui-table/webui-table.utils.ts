@@ -1,5 +1,4 @@
-import type { RowData } from '@tanstack/table-core';
-import type { ColumnFiltersState } from '@tanstack/table-core';
+import type { ColumnFiltersState, RowData } from '@tanstack/svelte-table';
 
 import type { EnvironmentRef } from '#lib/stores/environment.store.svelte.js';
 import type { FilterMap, FilterValue, SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';

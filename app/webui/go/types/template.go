@@ -60,10 +60,8 @@ type (
 	}
 
 	DefaultTemplatesResponse struct {
-		ComposeTemplate       string `json:"composeTemplate"`
-		SwarmStackTemplate    string `json:"swarmStackTemplate"`
-		SwarmStackEnvTemplate string `json:"swarmStackEnvTemplate"`
-		EnvTemplate           string `json:"envTemplate"`
+		ComposeTemplate string `json:"composeTemplate"`
+		EnvTemplate     string `json:"envTemplate"`
 	}
 
 	SaveDefaultTemplatesRequest struct {

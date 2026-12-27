@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { createQuery, useQueryClient } from '@tanstack/svelte-query';
-	import type { ColumnVisibilityState } from '@tanstack/table-core';
+	import type { ColumnVisibilityState } from '@tanstack/svelte-table';
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 

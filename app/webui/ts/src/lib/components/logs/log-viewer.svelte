@@ -31,8 +31,7 @@
 		containerId?: string | null;
 		environmentId: string;
 		projectId?: string | null;
-		serviceId?: string | null;
-		type?: 'container' | 'project' | 'service';
+		type?: 'container' | 'project';
 		maxLines?: number;
 		autoScroll?: boolean;
 		showTimestamps?: boolean;
@@ -51,7 +50,6 @@
 		containerId = null,
 		environmentId,
 		projectId = null,
-		serviceId = null,
 		type = 'container',
 		maxLines = 1000,
 		autoScroll = $bindable(true),
@@ -191,23 +189,19 @@
 
 	function streamKey() {
 		if (type === 'project') return projectId ? `${environmentId}:project:${projectId}` : null;
-		if (type === 'service') return serviceId ? `${environmentId}:svc:${serviceId}` : null;
 		return containerId ? `${environmentId}:ctr:${containerId}` : null;
 	}
 
 	const humanType = $derived.by(() => {
 		if (type === 'project') return m.project();
-		if (type === 'service') return m.swarm_service();
 		return m.container();
 	});
 	const targetId = $derived.by(() => {
 		if (type === 'project') return projectId;
-		if (type === 'service') return serviceId;
 		return containerId;
 	});
 	const logWsBasePath = $derived.by(() => {
 		if (type === 'project') return `/api/agents/${environmentId}/ws/projects/${projectId}/logs`;
-		if (type === 'service') return `/api/agents/${environmentId}/ws/swarm/services/${serviceId}/logs`;
 		return `/api/agents/${environmentId}/ws/containers/${containerId}/logs`;
 	});
 	const fillParent = $derived(height === '100%');
@@ -539,7 +533,7 @@
 				</div>
 			{:else}
 				<div class="p-4 text-center text-muted-foreground">
-					{#if !(containerId || projectId || serviceId)}
+					{#if !(containerId || projectId)}
 						{m.log_viewer_no_selection({ type: humanType })}
 					{:else if !isStreaming}
 						{m.log_viewer_no_logs_available()}

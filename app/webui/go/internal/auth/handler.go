@@ -38,10 +38,9 @@ import (
 
 type (
 	AuthHandler struct {
-		userService            *userInternal.UserService
-		authService            *AuthService
-		beginMFAAuthentication func(context.Context, string, types.SessionMeta, string) (*types.MFAChallenge, error)
-		settingsService        *settingsInternal.SettingsService
+		userService     *userInternal.UserService
+		authService     *AuthService
+		settingsService *settingsInternal.SettingsService
 	}
 
 	LoginInput struct {

@@ -1,0 +1,43 @@
+diff --git a/dir_linux.go b/dir_linux.go
+--- a/dir_linux.go
++++ b/dir_linux.go
+@@ -11,6 +11,7 @@ import (
+ 	"os"
+ 	"path"
+ 	"path/filepath"
++	"runtime"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -52,6 +53,9 @@ const (
+ var (
+ 	// openat2Available reports whether openat2 (Linux 5.6+) is usable.
+ 	openat2Available = sync.OnceValue(func() bool {
++		if runtime.GOOS == "android" && seccompActive() {
++			return false
++		}
+ 		fd, err := unix.Openat2(unix.AT_FDCWD, ".", &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: noFollowResolve})
+ 		if err != nil {
+ 			return false
+@@ -67,6 +71,21 @@ var (
+ 	renameat2 = unix.Renameat2
+ )
+ 
++// seccompActive reports whether a seccomp filter may be installed on this process;
++// Android app seccomp kills openat2(2) with SIGSYS rather than returning ENOSYS.
++func seccompActive() bool {
++	data, err := os.ReadFile("/proc/self/status")
++	if err != nil {
++		return true
++	}
++	for line := range strings.Lines(string(data)) {
++		if value, ok := strings.CutPrefix(line, "Seccomp:"); ok {
++			return strings.TrimSpace(value) != "0"
++		}
++	}
++	return true
++}
++
+ func openMutationRoot(rootPath string) (*mutationRoot, error) {
+ 	fd, err := ignoringEINTR(func() (int, error) {
+ 		return unix.Open(rootPath, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)

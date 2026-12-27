@@ -38,7 +38,7 @@ export async function loadGlobalVariablesOrEmpty(queryClient: QueryClient): Prom
 	return result.error ? [] : result.data;
 }
 
-const EMPTY_DEFAULT_TEMPLATES = { composeTemplate: '', swarmStackTemplate: '', swarmStackEnvTemplate: '', envTemplate: '' };
+const EMPTY_DEFAULT_TEMPLATES = { composeTemplate: '', envTemplate: '' };
 
 /**
  * Loads compose-authoring resources that live behind global permissions. Each

@@ -10,7 +10,6 @@
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as ResponsiveDialog from '#lib/components/ui/responsive-dialog/index.js';
 	import { m } from '#lib/paraglide/messages.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import type { Environment } from '#lib/types/environment.js';
 	import type { Role, UserRoleAssignmentInput } from '#lib/types/role.js';
 	import type { UserUpdate } from '#lib/types/ui/user.js';
@@ -49,7 +48,6 @@
 	let isEditMode = $derived(!!userToEdit);
 	let canEditUsername = $derived(!isEditMode || allowUsernameEdit);
 
-	const isExternallyManaged = $derived(false);
 	const sheetDescription = $derived.by(() => {
 		if (isEditMode) return m.users_edit_description({ username: userToEdit?.username ?? m.common_unknown() });
 		return m.users_create_description();
@@ -59,12 +57,9 @@
 		return m.users_password_enter();
 	});
 	const passwordDescription = $derived.by(() => {
-		if (isOidcUser) return m.users_password_description_oidc();
-		if (isDirectoryUser) return undefined;
 		if (isEditMode) return m.users_password_description_edit();
 		return m.users_password_description_create();
 	});
-	let oidcAssignments = $derived(userToEdit?.roleAssignments?.filter((a) => a.source !== 'manual') ?? []);
 	let userGroups = $derived(userToEdit?.groups ?? []);
 	const userFieldMaxLength = 255;
 	const passwordMinLength = 8;
@@ -100,10 +95,7 @@
 					resourceId: z.string().optional()
 				})
 			)
-			.refine(
-				(assignments) => isExternallyManaged || userGroups.length > 0 || assignments.length >= 1,
-				m.users_role_assignments_required()
-			)
+			.refine((assignments) => userGroups.length > 0 || assignments.length >= 1, m.users_role_assignments_required())
 	});
 
 	const form = createForm<typeof formSchema>(
@@ -127,15 +119,6 @@
 		const password = form.inputs.password.value;
 		const data = form.validate();
 		if (!data) return;
-
-		if (isExternallyManaged) {
-			await submitUser({
-				user: { roleAssignments: data.roleAssignments },
-				isEditMode,
-				userId: userToEdit?.id
-			});
-			return;
-		}
 
 		if (!userToEdit) {
 			await submitUser({
@@ -197,7 +180,7 @@
 			label={m.common_username()}
 			type="text"
 			description={m.users_username_description()}
-			disabled={!canEditUsername || isExternallyManaged}
+			disabled={!canEditUsername}
 			bind:input={form.inputs.username}
 		/>
 		<FormInput
@@ -205,7 +188,6 @@
 			type="password"
 			placeholder={passwordPlaceholder}
 			description={passwordDescription}
-			disabled={isExternallyManaged}
 			bind:input={form.inputs.password}
 		/>
 		<FormInput
@@ -213,7 +195,6 @@
 			type="text"
 			placeholder={m.users_display_name_placeholder()}
 			description={m.users_display_name_description()}
-			disabled={isExternallyManaged}
 			bind:input={form.inputs.displayName}
 		/>
 		<FormInput
@@ -222,7 +203,6 @@
 			placeholder={m.user_example_com_placeholder()}
 			description={m.users_email_description()}
 			autocomplete="email"
-			disabled={isExternallyManaged}
 			bind:input={form.inputs.email}
 		/>
 		<IfPermitted adminOnly>
@@ -239,25 +219,6 @@
 								<a href={resolve('/(app)/system/groups/[id]', { id: group.id })}>
 									<Badge variant="outline">{group.name}</Badge>
 								</a>
-							{/each}
-						</div>
-					</div>
-				{/if}
-				{#if oidcAssignments.length > 0}
-					<div class="mb-3">
-						<p class="text-xs text-muted-foreground">
-							{m.oidc_synced_role_assignments()}
-							<a href={resolve('/(app)/system/authentication')} class="ml-1 text-primary-text underline">
-								{m.users_role_assignments_oidc_link()}
-							</a>
-						</p>
-						<div class="mt-2 flex flex-wrap gap-2">
-							{#each oidcAssignments as assignment (`${assignment.source}-${assignment.roleId}-${assignment.environmentId ?? 'global'}`)}
-								<Badge variant="outline">
-									{roles.find((r) => r.id === assignment.roleId)?.name ?? assignment.roleId}
-									·
-									{environments.find((e) => e.id === assignment.environmentId)?.name ?? m.global_org_wide()}
-								</Badge>
 							{/each}
 						</div>
 					</div>

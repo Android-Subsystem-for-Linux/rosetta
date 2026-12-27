@@ -112,7 +112,7 @@
 			const safeUsername = userToEdit?.username || m.common_unknown();
 			const { roleAssignments, ...profile } = user;
 
-			// OIDC users submit role assignments only — skip the empty profile PUT.
+			// Skip the empty profile PATCH when only role assignments changed.
 			if (Object.keys(profile).length === 0 && isAdmin && roleAssignments) {
 				const assignmentsResult = await tryCatch(roleService.setUserAssignments(userId, { assignments: roleAssignments }));
 				await handleApiResultWithCallbacks({

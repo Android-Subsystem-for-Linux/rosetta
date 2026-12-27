@@ -1,6 +1,7 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "acfs_android_seccomp_openat2.patch",
     "dbus_codegen_go_signal_store.patch",
     "godbus_unix_fd_array.patch",
     "http_rfc3986_pct_encoded_host.patch",

@@ -57,7 +57,6 @@
 	const currentUser = $derived(userStore.current);
 
 	const settings = settingsStore;
-	const isProfileManaged = $derived(false);
 	const gravatarEnabled = $derived(Boolean(settings.current?.enableGravatar));
 	const avatarMaxUploadSizeMb = $derived(
 		Number(settings.current?.avatarMaxUploadSizeMb) > 0 ? Number(settings.current?.avatarMaxUploadSizeMb) : 2
@@ -255,7 +254,7 @@
 									<div class="flex min-w-0 flex-col items-start gap-1">
 										<div class="text-sm font-medium">@{currentUser.username}</div>
 										<div class="text-xs text-muted-foreground">
-											{isOidcUser ? m.account_single_sign_on() : m.account_local_account()}
+											{m.account_local_account()}
 										</div>
 										{#if currentUser.avatarUrl}
 											<div class="mt-1 flex items-center gap-2">
@@ -293,7 +292,6 @@
 								bind:value={() => profileDisplayName, (value) => updateProfileField('displayName', value)}
 								label={m.common_display_name()}
 								placeholder={m.account_display_name_placeholder()}
-								disabled={isProfileManaged}
 							/>
 							<TextInputWithLabel
 								id="account-email"
@@ -301,29 +299,24 @@
 								bind:value={() => profileEmail, (value) => updateProfileField('email', value)}
 								label={m.common_email()}
 								placeholder={m.account_email_placeholder()}
-								disabled={isProfileManaged}
 							/>
 						</div>
-						{#if !isProfileManaged}
-							<div class="flex justify-end gap-2">
-								<WebuiButton
-									action="cancel"
-									tone="outline"
-									customLabel={m.common_reset()}
-									onclick={() => (profileDraft = null)}
-									disabled={!profileDirty || profileSaving}
-								/>
-								<WebuiButton
-									action="save"
-									customLabel={m.account_save_profile()}
-									onclick={saveProfile}
-									loading={profileSaving}
-									disabled={!profileDirty || profileSaving}
-								/>
-							</div>
-						{:else}
-							<p class="text-xs text-muted-foreground">{m.account_profile_managed_by_idp()}</p>
-						{/if}
+						<div class="flex justify-end gap-2">
+							<WebuiButton
+								action="cancel"
+								tone="outline"
+								customLabel={m.common_reset()}
+								onclick={() => (profileDraft = null)}
+								disabled={!profileDirty || profileSaving}
+							/>
+							<WebuiButton
+								action="save"
+								customLabel={m.account_save_profile()}
+								onclick={saveProfile}
+								loading={profileSaving}
+								disabled={!profileDirty || profileSaving}
+							/>
+						</div>
 
 						<div class="space-y-2 border-t border-border/50 pt-5">
 							<h3 class="text-sm font-semibold text-foreground">

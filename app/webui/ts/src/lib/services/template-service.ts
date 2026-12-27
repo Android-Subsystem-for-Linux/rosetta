@@ -33,18 +33,14 @@ class TemplateService extends BaseAPIService {
 
 	async getDefaultTemplates(): Promise<{
 		composeTemplate: string;
-		swarmStackTemplate: string;
-		swarmStackEnvTemplate: string;
 		envTemplate: string;
 	}> {
 		const response = await this.api.get<{
-			data?: Partial<{ composeTemplate: string; swarmStackTemplate: string; swarmStackEnvTemplate: string; envTemplate: string }>;
+			data?: Partial<{ composeTemplate: string; envTemplate: string }>;
 		}>('/templates/default');
 		const data = response.data?.data;
 		return {
 			composeTemplate: data?.composeTemplate ?? '',
-			swarmStackTemplate: data?.swarmStackTemplate ?? '',
-			swarmStackEnvTemplate: data?.swarmStackEnvTemplate ?? '',
 			envTemplate: data?.envTemplate ?? ''
 		};
 	}

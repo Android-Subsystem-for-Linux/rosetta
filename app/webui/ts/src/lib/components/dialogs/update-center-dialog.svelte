@@ -27,7 +27,6 @@
 		environmentName,
 		environmentId,
 		canInstall = true,
-		debug = false,
 		upgrading = $bindable(undefined)
 	}: {
 		open?: boolean;
@@ -36,7 +35,6 @@
 		environmentName?: string;
 		environmentId?: string;
 		canInstall?: boolean;
-		debug?: boolean;
 		upgrading?: boolean;
 	} = $props();
 

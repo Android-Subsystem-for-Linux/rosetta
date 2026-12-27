@@ -169,7 +169,7 @@ func TestContainerSummaryIconsAppliedAfterGrouping(t *testing.T) {
 	dockerContainers := []mobyContainer.Summary{
 		{ID: "app", Names: []string{"/app"}, Labels: map[string]string{
 			"com.docker.compose.project": "media",
-			projects.IconLabel:     "immich",
+			projects.IconLabel:           "immich",
 		}},
 		{ID: "db", Names: []string{"/db"}, Labels: map[string]string{
 			"com.docker.compose.project":      "media",

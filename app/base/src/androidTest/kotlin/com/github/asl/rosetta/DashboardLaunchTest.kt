@@ -92,6 +92,8 @@ class DashboardLaunchTest {
             val first = withContext(Dispatchers.Main) { checkNotNull(page(activity)) }
             navigateToRoute(first, "/images")
             awaitUi { activity.onBackPressedDispatcher.hasEnabledCallbacks() }
+            // Wait past DashboardBrowser's 500ms saveState debounce so history is captured.
+            delay(750.milliseconds)
             killRenderer(first)
             var restored: WebView? = null
             awaitUi {

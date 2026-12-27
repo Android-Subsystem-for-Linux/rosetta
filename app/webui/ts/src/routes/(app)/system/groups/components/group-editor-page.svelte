@@ -1,12 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { useQueryClient } from '@tanstack/svelte-query';
 	import { untrack } from 'svelte';
-	import { toast } from 'svelte-sonner';
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
-	import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 	import RoleAssignmentsEditor from '#lib/components/forms/role-assignments-editor.svelte';
 	import SettingsRow from '#lib/components/settings/settings-row.svelte';
 	import SettingsSection from '#lib/components/settings/settings-section.svelte';

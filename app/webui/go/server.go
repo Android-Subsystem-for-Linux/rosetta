@@ -225,6 +225,7 @@ func Start(
 	settingsEnv := settingsInternal.Env{
 		"dockerHost":        cfg.DockerHost,
 		"projectsDirectory": hp.ProjectsDir,
+		"buildsDirectory":   hp.BuildsDir,
 	}
 
 	app := fx.New(
@@ -234,9 +235,9 @@ func Start(
 			db,
 			cancelApp,
 			fx.Annotated{Name: "encryptionKey", Target: resolvedKey},
-			fx.Annotated{Name: "httpListener", Target: httpListener},
 		),
 		fx.Provide(
+			fx.Annotated{Name: "httpListener", Target: func() net.Listener { return httpListener }},
 			func() context.Context { return appCtx },
 			func(settingsService *settingsInternal.SettingsService) *http.Client {
 				return httpx.NewHTTPClient(httpx.ClientConfig{
@@ -251,7 +252,7 @@ func Start(
 		bootstrap.ServerOptions(),
 		bootstrap.ManagerOptions(),
 		fx.Invoke(
-			func(e *echo.Echo) {
+			func(e *echo.Echo, _ *http.Server) {
 				staticFS.register(e)
 			},
 			func(a *authInternal.AuthService, u *userInternal.UserService, d *dockerInternal.DockerClientService) {

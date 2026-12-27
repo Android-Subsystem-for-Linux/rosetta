@@ -273,18 +273,14 @@ func (h *TemplateHandler) DownloadTemplate(ctx context.Context, input *TemplateA
 
 func (h *TemplateHandler) GetDefaultTemplates(ctx context.Context, _ *GetDefaultTemplatesInput) (*handlerutil.Out[types.DefaultTemplatesResponse], error) {
 	composeTemplate := h.templateService.GetComposeTemplate(ctx)
-	swarmStackTemplate := h.templateService.GetSwarmStackTemplate(ctx)
-	swarmStackEnvTemplate := h.templateService.GetSwarmStackEnvTemplate(ctx)
 	envTemplate := h.templateService.GetEnvTemplate(ctx)
 
 	return &handlerutil.Out[types.DefaultTemplatesResponse]{
 		Body: types.ApiResponse[types.DefaultTemplatesResponse]{
 			Success: true,
 			Data: types.DefaultTemplatesResponse{
-				ComposeTemplate:       composeTemplate,
-				SwarmStackTemplate:    swarmStackTemplate,
-				SwarmStackEnvTemplate: swarmStackEnvTemplate,
-				EnvTemplate:           envTemplate,
+				ComposeTemplate: composeTemplate,
+				EnvTemplate:     envTemplate,
 			},
 		},
 	}, nil

@@ -10,7 +10,6 @@ export type Settings = {
 	projectsDirectories: ProjectsDirectoryEntry[];
 	templatesDirectory: string;
 	followProjectSymlinks: boolean;
-	swarmStackSourcesDirectory: string;
 	diskUsagePath: string;
 	dashboardDiskWarningPercent: number;
 	dashboardDiskCriticalPercent: number;
@@ -60,7 +59,6 @@ export type Settings = {
 	pruneBuildCacheUntil?: string;
 	vulnerabilityScanEnabled?: boolean;
 	featureVulnerabilityManagementEnabled?: boolean;
-	featureSwarmEnabled?: boolean;
 	vulnerabilityScanInterval?: number;
 	autoHealEnabled?: boolean;
 	autoHealMode?: 'exclude' | 'include';
@@ -83,7 +81,6 @@ export type Settings = {
 	customLogoFullHash?: string;
 	customFaviconHash?: string;
 	customPwaIconHash?: string;
-	apnsEnabled?: boolean;
 	notificationsIncludeReleaseLinks?: boolean;
 	avatarMaxUploadSizeMb: number;
 	allEnvironmentsLimit: number;
@@ -135,35 +132,6 @@ export type Settings = {
 	lifecycleEnabled: boolean;
 	lifecycleDefaultRunnerImage: string;
 	lifecycleMaxTimeoutSec: number;
-	oidcEnabled: boolean;
-	oidcClientId: string;
-	oidcClientSecret?: string;
-	oidcIssuerUrl: string;
-	oidcScopes: string;
-	oidcGroupsClaim: string;
-	oidcSkipTlsVerify: boolean;
-	oidcAutoRedirectToProvider: boolean;
-	oidcMergeAccounts: boolean;
-	oidcProviderName: string;
-	oidcProviderLogoUrl: string;
-	ldapEnabled: boolean;
-	ldapUrl: string;
-	ldapBindDn: string;
-	ldapBindPassword?: string;
-	ldapBase: string;
-	ldapUserSearchFilter: string;
-	ldapUserGroupSearchFilter: string;
-	ldapSkipCertVerify: boolean;
-	ldapStartTls: boolean;
-	ldapAttributeUserUniqueIdentifier: string;
-	ldapAttributeUserUsername: string;
-	ldapAttributeUserEmail: string;
-	ldapAttributeUserDisplayName: string;
-	ldapAttributeUserProfilePicture: string;
-	ldapAttributeGroupMember: string;
-	ldapAttributeGroupName: string;
-	ldapSoftDeleteUsers: boolean;
-	ldapSyncInterval: string;
 
 	dockerApiTimeout: number;
 	dockerImagePullTimeout: number;
@@ -179,7 +147,6 @@ export type Settings = {
 	imageOperationTimeout: number;
 	volumeOperationTimeout: number;
 	networkOperationTimeout: number;
-	swarmOperationTimeout: number;
 	projectOperationTimeout: number;
 	projectTransferTimeout: number;
 	gitSyncTimeout: number;
@@ -215,9 +182,6 @@ export interface SettingState {
 }
 
 export interface SettingsRuntime {
-	frontendTracingEnabled?: boolean;
-	frontendMetricsEnabled?: boolean;
-	frontendLogsEnabled?: boolean;
 	backupVolumeName?: string;
 	agentMTLSManagerCAAvailable?: boolean;
 	depotConfigured?: boolean;

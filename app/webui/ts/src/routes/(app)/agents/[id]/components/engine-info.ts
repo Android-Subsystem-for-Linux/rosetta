@@ -1,6 +1,6 @@
 import { m } from '#lib/paraglide/messages.js';
 import type { DockerInfo } from '#lib/types/dockerinfo.js';
-import { bytes, firstLine, formatDateTimeShort } from '#lib/utils/formatting.js';
+import { bytes, formatDateTimeShort } from '#lib/utils/formatting.js';
 
 type Value = string | number | null | undefined;
 
@@ -30,10 +30,6 @@ function present(label: string, value: Value, mono = true): EngineRow[] {
 	return value === undefined || value === null || value === '' ? [] : [info(label, value, mono)];
 }
 
-function tags(label: string, items: string[] | undefined): EngineRow[] {
-	return items && items.length > 0 ? [{ kind: 'tags', label, items }] : [];
-}
-
 function formatTime(value: string | undefined): string {
 	if (!value) return '-';
 	return formatDateTimeShort(value) || value;
@@ -41,10 +37,6 @@ function formatTime(value: string | undefined): string {
 
 function shortCommit(commit: { ID?: string } | undefined | null): string {
 	return commit?.ID?.slice(0, 12) || '-';
-}
-
-function formatIdMap(entries: PodmanInfoIDMap[] | undefined): string {
-	return (entries ?? []).map((entry) => `${entry.container_id}:${entry.host_id}:${entry.size}`).join(', ');
 }
 
 function storageDetails(entries: string[][]): EngineSection[] {

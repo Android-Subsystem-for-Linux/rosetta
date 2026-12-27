@@ -42,16 +42,16 @@ type (
 )
 
 const (
-	IconLabel           = "dev.asl.webui.icon"
-	IconLightLabel      = "dev.asl.webui.icon-light"
-	IconDarkLabel       = "dev.asl.webui.icon-dark"
-	extensionBlockKey            = "x-asl"
-	iconKey             = "icon"
-	iconsKey            = "icons"
-	iconLightKey        = "icon-light"
-	iconDarkKey         = "icon-dark"
-	urlsKey             = "urls"
-	tagsKey             = "tags"
+	IconLabel                 = "dev.asl.webui.icon"
+	IconLightLabel            = "dev.asl.webui.icon-light"
+	IconDarkLabel             = "dev.asl.webui.icon-dark"
+	extensionBlockKey         = "x-asl"
+	iconKey                   = "icon"
+	iconsKey                  = "icons"
+	iconLightKey              = "icon-light"
+	iconDarkKey               = "icon-dark"
+	urlsKey                   = "urls"
+	tagsKey                   = "tags"
 	ProjectTagMaxLength       = 64
 	ProjectTagsPerSourceLimit = 50
 )

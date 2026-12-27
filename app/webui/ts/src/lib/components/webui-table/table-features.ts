@@ -2,13 +2,19 @@ import {
 	columnFilteringFeature,
 	columnVisibilityFeature,
 	globalFilteringFeature,
+	metaHelper,
 	rowSelectionFeature,
 	rowSortingFeature,
 	tableFeatures,
-	type SvelteTable
+	type Cell,
+	type Column,
+	type ColumnDef,
+	type FilterFn,
+	type Row,
+	type RowData,
+	type SvelteTable,
+	type Table
 } from '@tanstack/svelte-table';
-import { metaHelper } from '@tanstack/table-core';
-import type { Cell, Column, ColumnDef, FilterFn, Row, RowData, Table } from '@tanstack/table-core';
 
 // Type-only cycle with webui-table.types.svelte.ts (which imports only types from here) — erased at emit.
 import type { IconType } from '#lib/icons/index.js';

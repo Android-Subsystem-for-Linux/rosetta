@@ -992,6 +992,11 @@ func (s *SettingsService) ValidateBuildsDirectory(root string) error {
 	if err != nil {
 		return fmt.Errorf("failed to resolve builds directory %q: %w", root, err)
 	}
+	if defaultBuilds := strings.TrimSpace(paths.DefaultBuildsDir()); defaultBuilds != "" {
+		if resolvedDefault, defErr := resolveSymlinks(defaultBuilds); defErr == nil && resolvedRoot == resolvedDefault {
+			return nil
+		}
+	}
 	for _, dataDirectory := range reserved {
 		resolvedData, dataErr := resolveSymlinks(dataDirectory)
 		if dataErr != nil {

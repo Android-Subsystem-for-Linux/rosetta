@@ -165,7 +165,7 @@ export type UserPreferences = {
 	splitPaneSizes?: Record<string, number>;
 };
 
-export type RoleAssignmentSource = 'manual' | 'oidc' | 'ldap';
+export type RoleAssignmentSource = 'manual';
 
 export type RoleAssignmentSummary = {
 	roleId: string;
@@ -205,8 +205,6 @@ export type User = {
 	createdAt?: string;
 	lastLogin?: string;
 	updatedAt?: string;
-	oidcSubjectId?: string;
-	ldapId?: string;
 	disabled: boolean;
 	locale?: Locale | null;
 	timeFormat: TimeFormat;

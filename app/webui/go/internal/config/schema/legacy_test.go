@@ -29,8 +29,8 @@ func TestManifestEnvironmentTranslatesLegacyManifests(t *testing.T) {
 	legacy := types.RecoveryManifest{
 		FormatVersion: 2,
 		Environment: map[string]string{
-			"DATABASE_URL":              "file:/app/data/webui.db",
-			"ENCRYPTION_KEY":            "legacy-key",
+			"DATABASE_URL":             "file:/app/data/webui.db",
+			"ENCRYPTION_KEY":           "legacy-key",
 			"PROJECTS_DIRECTORY":       "/legacy/projects",
 			"WEBUI_PROJECTS_DIRECTORY": "/current/projects",
 			"PUID":                     "1000",

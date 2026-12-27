@@ -16,7 +16,7 @@ type (
 
 const (
 	HeaderAgentToken                            = "X-Asl-Agent-Token" // #nosec G101: header name, not a credential
-	HeaderApiKey                                = "X-Api-Key"            // #nosec G101: header name, not a credential
+	HeaderApiKey                                = "X-Api-Key"         // #nosec G101: header name, not a credential
 	HeaderActivityBatchID                       = "X-Asl-Batch-Id"
 	HeaderUpdateInitiatorID                     = "X-Asl-Update-Initiator-Id"
 	HeaderUpdateInitiatorName                   = "X-Asl-Update-Initiator-Name"

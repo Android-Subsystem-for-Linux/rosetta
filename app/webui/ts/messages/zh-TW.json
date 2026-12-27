@@ -4969,7 +4969,7 @@
 	"no_project_updates": "沒有任何專案容器被更新。",
 	"project_updates_unavailable": "由於無法列出容器，因此無法提供專案更新資訊。",
 	"affected_projects_and_swarm_stacks": "受影響的專案與 Swarm Stacks",
-	"no_projects_or_swarm_stacks_use_this_image": "沒有任何專案或 Swarm 堆疊使用此映像檔。",
+	"no_projects_use_this_image": "沒有任何專案使用此映像檔。",
 	"not_registered_in_webui": "未在 Rosetta 中註冊",
 	"project_updates_partial": "專案更新不完整，原因是無法在一個或多個環境中列出容器。",
 	"unsaved_changes_leave_description": "您有未儲存的變更。若您離開此頁面，您的編輯內容將會被捨棄。",
