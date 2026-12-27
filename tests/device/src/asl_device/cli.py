@@ -254,9 +254,9 @@ def _register_runtime_commands() -> None:
             ),
             _opt(
                 "--dxvk",
-                type=click.Choice(("auto", "2", "1", "off")),
+                type=click.Choice(("auto", "3", "2", "1", "off")),
                 default="auto",
-                help="DXVK profile: auto (by Vulkan version), 2 (2.7.1), 1 (1.10.3), or off.",
+                help="DXVK profile: auto (by Vulkan version/features), 3 (3.2.1), 2 (2.7.1), 1 (1.10.3), or off.",
             ),
             _opt(
                 "--vkd3d",

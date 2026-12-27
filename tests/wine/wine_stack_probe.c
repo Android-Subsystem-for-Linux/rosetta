@@ -237,6 +237,9 @@ static int env_dxvk_expect(void) {
     return 0;
   }
   buf[n] = '\0';
+  if (str_eq(buf, "3")) {
+    return 3;
+  }
   if (str_eq(buf, "2")) {
     return 2;
   }

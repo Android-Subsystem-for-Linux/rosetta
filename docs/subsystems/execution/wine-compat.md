@@ -107,7 +107,7 @@ flowchart TB
 
 - **Wine 本体与仿真器对接**：基于 Ubuntu 26.04 ARM64 仅安装 `hangover-wine_11.16~resolute_arm64.deb`（原生编译启用 `/dev/ntsync`，剔除 FEX/Box64），通过 `HODLL64=asl.xtajit64.dll`、`HODLL=asl.xtajit.dll`、`WINENTSYNC=1` 与上述注册表键接入 Rosetta `shim` 与 `/dev/ntsync`。
 - **.NET 与 MSHTML 运行时**：预置 Wine Mono `11.3.0`（`/usr/share/wine/mono/wine-mono-11.3.0/`）与 Wine Gecko `2.47.4`（`x86_64` 与 `x86`，`/usr/share/wine/gecko/`）。
-- **Direct3D → Vulkan 分档**：`asl-wine-prefix-init` 按 `vulkaninfo --summary` 自动选择——Vulkan **1.3+** 启用 DXVK `2.7.1`（含并入上游的 D8VK `d3d8.dll`；DXVK 3.x 需要 Vulkan 1.4）与 VKD3D-Proton `3.2`（D3D12）；Vulkan **1.1–1.2** 自动降档至 DXVK `1.10.3` 并关闭 VKD3D-Proton；无 Vulkan 或显式跳过图形时关闭 DXVK/VKD3D。
+- **Direct3D → Vulkan 分档**：`asl-wine-prefix-init` 按 `vulkaninfo` 自动三档选择——Vulkan **1.3+** 且满足 `VK_KHR_maintenance5`/`6`、`VK_KHR_load_store_op_none`、`VK_EXT_robustness2`、`VK_EXT_depth_clip_enable`、`storageBuffer{8,16}BitAccess`、`scalarBlockLayout`、`inlineUniformBlock`、`subgroupSizeControl`、`computeFullSubgroups`、`fragmentStoresAndAtomics`、`shaderInt16`/`8` 与 `maxPushConstantsSize >= 256` 时启用 DXVK `3.2.1`（`3`）；Vulkan **1.3+** 但缺少上述 3.x 必选特征（如 Adreno 619 + Turnip 缺少 `storageBuffer{8,16}BitAccess`）时自动降档至 DXVK `2.7.1`（`2`，亦保留 `--dxvk 2` 显式验证），两者均含并入上游的 D8VK `d3d8.dll` 并启用 VKD3D-Proton `3.2`（D3D12）；Vulkan **1.1–1.2** 自动降档至 DXVK `1.10.3`（`1`）并关闭 VKD3D-Proton；无 Vulkan 或显式跳过图形时关闭 DXVK/VKD3D。
 - **老游戏可选叠加**：D7VK 与 `cnc-ddraw` 均替换 `ddraw.dll` 且互斥，不全局预装，改为经 `ASL_WINE_OVERLAY_DIR` 按游戏前缀叠加。
 
 ### 测试与验证入口

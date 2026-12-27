@@ -55,7 +55,7 @@ Wine 侧 PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystem
    bazel run --config=local //tests/device -- wine-probe --serial <设备序列号>
    ```
 3. **容器端原生 Wine 冒烟 PE**：`bazel build //guest/xta64/wine:smoke_x64 //guest/xta64/wine:smoke_x86` 交叉编译最小 x64/x86 Windows PE（`smoke_x64.exe`、`smoke_x86.exe`），用于在搭载原生 ARM64 Wine 10/11 的容器内验证端到端加载与执行。
-4. **参考 Wine 11 容器端到端自检（`tests/wine/`）**：先经 `devtools docker` 构建参考镜像 `rosetta-wine:latest`（Hangover 11.16 + Wine Mono 11.3.0 + Wine Gecko 2.47.4 + DXVK 2.7.1/1.10.3 + VKD3D-Proton 3.2，不含 FEX/Box64），再经 `//tests/device -- wine` 注入 `smoke_{x64,x86}.exe` 与 `wine_stack_probe_{x64,x86}.exe` 执行 `asl-wine-selftest`，逐项校验 `WINEDEBUG=+module` 确认加载 `asl.xtajit64.dll`/`asl.xtajit.dll`、`/dev/ntsync` 与 `wineserver` FD、`mono_smoke_{x64,x86}.exe`（JIT/SEH/GC/同步）、`gecko_mshtml`（`mshtml.dll`/`xul.dll`）、`winevulkan`、DXVK（`d3d9` 与 `d3d11` 离屏清屏读回）及 VKD3D-Proton（Vulkan ≥ 1.3 时测试 `d3d12`，否则自动跳过）：
+4. **参考 Wine 11 容器端到端自检（`tests/wine/`）**：先经 `devtools docker` 构建参考镜像 `rosetta-wine:latest`（Hangover 11.16 + Wine Mono 11.3.0 + Wine Gecko 2.47.4 + DXVK 3.2.1/2.7.1/1.10.3 + VKD3D-Proton 3.2，不含 FEX/Box64），再经 `//tests/device -- wine` 注入 `smoke_{x64,x86}.exe` 与 `wine_stack_probe_{x64,x86}.exe` 执行 `asl-wine-selftest`，逐项校验 `WINEDEBUG=+module` 确认加载 `asl.xtajit64.dll`/`asl.xtajit.dll`、`/dev/ntsync` 与 `wineserver` FD、`mono_smoke_{x64,x86}.exe`（JIT/SEH/GC/同步）、`gecko_mshtml`（`mshtml.dll`/`xul.dll`）、`winevulkan`、DXVK（`d3d9` 与 `d3d11` 离屏清屏读回）及 VKD3D-Proton（Vulkan ≥ 1.3 时测试 `d3d12`，否则自动跳过）：
    ```sh
    bazel run --config=rbe_run //devtools/python/cli:devtools -- --device <设备序列号> docker
    docker --context asl build -t rosetta-wine:latest tests/wine

@@ -106,6 +106,16 @@ RUN set -eu; \
     zstd -dc /tmp/vkd3d.tar.zst | tar -xf - -C /opt/asl-wine/addons; \
     rm -f /tmp/vkd3d.tar.zst
 
+# Pre-stage DXVK 3.2.1 (Vulkan 1.3+ w/ full 3.x required feature set) in a separate layer
+# so earlier base/Hangover/Mono/Gecko/DXVK2/1/VKD3D layers stay cached.
+ARG DXVK3_URL="https://github.com/doitsujin/dxvk/releases/download/v3.2.1/dxvk-3.2.1.tar.gz"
+ARG DXVK3_SHA256="18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c"
+RUN set -eu; \
+    curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 30 --retry 3 -o /tmp/dxvk3.tar.gz "${DXVK3_URL}"; \
+    printf '%s  /tmp/dxvk3.tar.gz\n' "${DXVK3_SHA256}" | sha256sum -c -; \
+    tar -xzf /tmp/dxvk3.tar.gz -C /opt/asl-wine/addons; \
+    rm -f /tmp/dxvk3.tar.gz
+
 RUN (userdel -r ubuntu 2>/dev/null || true) \
     && (groupdel ubuntu 2>/dev/null || true) \
     && groupadd -g 1000 user \
