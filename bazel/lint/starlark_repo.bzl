@@ -8,7 +8,7 @@ def _is_starlark_file(name, exact_names, suffixes):
             return True
     return False
 
-def _load_bazelignore(content, skip_dirs, skip_rel_dirs):
+def _load_bazelignore(content, skip_rel_dirs):
     for raw in content.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -16,10 +16,7 @@ def _load_bazelignore(content, skip_dirs, skip_rel_dirs):
         entry = line.rstrip("/")
         if not entry or entry.startswith("."):
             continue
-        if "/" in entry:
-            skip_rel_dirs[entry] = True
-        else:
-            skip_dirs[entry] = True
+        skip_rel_dirs[entry] = True
 
 def _is_ident_char(ch):
     return ("a" <= ch and ch <= "z") or ("A" <= ch and ch <= "Z") or ("0" <= ch and ch <= "9") or ch == "_"
@@ -195,7 +192,7 @@ def _starlark_repo_impl(rctx):
     cfg = json.decode(rctx.read(rctx.attr._walk_config))
     skip_dirs = {d: True for d in cfg["skip_dirs"]}
     skip_rel_dirs = {d: True for d in cfg.get("skip_rel_dirs", [])}
-    _load_bazelignore(rctx.read(rctx.attr._bazelignore), skip_dirs, skip_rel_dirs)
+    _load_bazelignore(rctx.read(rctx.attr._bazelignore), skip_rel_dirs)
     shallow_dirs = {d: True for d in cfg.get("shallow_dirs", [])}
     skip_files = {f: True for f in cfg.get("skip_files", [])}
     skip_file_suffixes = tuple(cfg.get("skip_file_suffixes", []))

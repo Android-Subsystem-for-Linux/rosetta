@@ -13,6 +13,7 @@ local.properties
 .kotlin/
 .cxx/
 build/
+!app/webui/go/internal/build/
 target/
 /bazel-*
 

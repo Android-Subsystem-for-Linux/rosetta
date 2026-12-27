@@ -1,6 +1,7 @@
 {
   "skip_dirs": [
-    "__pycache__"
+    "__pycache__",
+    "node_modules"
   ],
   "skip_rel_dirs": [],
   "shallow_dirs": [

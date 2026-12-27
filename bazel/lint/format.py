@@ -25,10 +25,7 @@ def _load_walk_config(root: str) -> tuple[dict[str, list[str]], set[str], set[st
                 entry = raw.strip().rstrip("/")
                 if not entry or entry.startswith(("#", ".")):
                     continue
-                if "/" in entry:
-                    skip_rel_dirs.add(entry)
-                else:
-                    skip_dirs.add(entry)
+                skip_rel_dirs.add(entry)
     return data, skip_dirs, skip_rel_dirs
 
 
@@ -137,16 +134,25 @@ def collect_files(
     dirs: list[str],
     exts: tuple[str, ...],
     exclude_suffixes: tuple[str, ...] = (),
+    skip_rel_dirs: set[str] | None = None,
 ) -> list[str]:
     result: list[str] = []
+    rel_skips = skip_rel_dirs or set()
     for sub in dirs:
         base = os.path.join(root, sub)
         if not os.path.isdir(base):
             continue
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(
-                d for d in dirnames if d not in ("target", "build", "node_modules", ".git")
-            )
+            rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+            kept: list[str] = []
+            for d in sorted(dirnames):
+                if d in ("target", "node_modules", ".git"):
+                    continue
+                child_rel = f"{rel_dir}/{d}" if rel_dir != "." else d
+                if child_rel in rel_skips:
+                    continue
+                kept.append(d)
+            dirnames[:] = kept
             for name in sorted(filenames):
                 if not name.endswith(exts):
                     continue
@@ -242,6 +248,7 @@ def main() -> int:
         )
         return 2
 
+    _cfg, _skip_dirs, skip_rel_dirs = _load_walk_config(ws)
     rust_2024 = collect_files(
         ws,
         [
@@ -256,12 +263,14 @@ def main() -> int:
             "tools",
         ],
         (".rs",),
+        skip_rel_dirs=skip_rel_dirs,
     )
     go_files = collect_files(
         ws,
         ["app", "bazel/toolchains/smoke", "contracts", "framework", "runtime", "tests", "tools"],
         (".go",),
         exclude_suffixes=("_state_autogen.go", "abi_generated.go", "dbus_generated.go", ".pb.go"),
+        skip_rel_dirs=skip_rel_dirs,
     )
     cpp_files = collect_files(
         ws,
@@ -284,11 +293,13 @@ def main() -> int:
             "tests/ntsync",
         ],
         (".c", ".cc", ".cpp", ".h", ".hpp"),
+        skip_rel_dirs=skip_rel_dirs,
     )
     kt_files = collect_files(
         ws,
         ["app", "contracts", "devtools", "framework", "runtime", "tests", "tools"],
         (".kt",),
+        skip_rel_dirs=skip_rel_dirs,
     )
     py_files = collect_python_files(ws)
 
