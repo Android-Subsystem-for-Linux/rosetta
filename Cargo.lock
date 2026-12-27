@@ -272,7 +272,6 @@ name = "asl-dbus-contracts"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "serde",
  "syscalls",
  "zbus",
 ]
@@ -339,6 +338,7 @@ name = "asl-gbm"
 version = "0.1.0"
 dependencies = [
  "asl-drm-uapi",
+ "asl-foundation",
  "libc",
  "rustix",
 ]
@@ -511,6 +511,7 @@ dependencies = [
  "android_logger",
  "asl-dbus",
  "asl-dbus-contracts",
+ "asl-foundation",
  "asl-libtpms",
  "async-trait",
  "log",
@@ -525,7 +526,6 @@ dependencies = [
 name = "asl-vaapi"
 version = "0.1.0"
 dependencies = [
- "asl-drm-uapi",
  "asl-foundation",
  "bindgen",
  "libc",
@@ -1181,6 +1181,8 @@ dependencies = [
  "libloading 0.9.1",
  "rust-build-support",
  "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2209,7 +2211,6 @@ dependencies = [
  "ndk-sys",
  "postcard",
  "prost",
- "prost-build",
  "rustix",
  "serde",
  "thiserror 2.0.21",

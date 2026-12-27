@@ -152,7 +152,12 @@ def _verify_bundletool_build_apks(
                     )
             with zipfile.ZipFile(apk_path, "r") as apk_zf:
                 apk_infos = {i.filename: i for i in apk_zf.infolist()}
-                check_no_raw_erofs_assets(apk_infos, "assets/", context=apk_name)
+                check_no_raw_erofs_assets(
+                    apk_infos,
+                    "assets/",
+                    erofs_lib_prefix=args.erofs_lib_prefix,
+                    context=apk_name,
+                )
                 for info in apk_infos.values():
                     name = info.filename
                     if name.startswith("lib/") and name.endswith(".so"):
@@ -165,7 +170,14 @@ def _verify_bundletool_build_apks(
                                 f"{apk_name}:{name}: ZIP data offset 0x{offset:x} is not 16 KB aligned"
                             )
                         check_elf_16k(
-                            apk_zf, name, info.file_size, display_name=f"{apk_name}:{name}"
+                            apk_zf,
+                            name,
+                            info.file_size,
+                            erofs_lib_prefix=args.erofs_lib_prefix,
+                            erofs_note_name=args.erofs_note_name,
+                            erofs_note_type=args.erofs_note_type,
+                            erofs_note_version=args.erofs_note_version,
+                            display_name=f"{apk_name}:{name}",
                         )
                     elif name.startswith("assets/") and name.endswith(".zst"):
                         if info.compress_type != zipfile.ZIP_STORED:
@@ -255,7 +267,15 @@ def audit_aab(
                 if aab_so not in infos:
                     sys.exit(f"AAB missing build-declared native library: {aab_so}")
             for so in mod_all_sos:
-                check_elf_16k(zf, so, infos[so].file_size)
+                check_elf_16k(
+                    zf,
+                    so,
+                    infos[so].file_size,
+                    erofs_lib_prefix=args.erofs_lib_prefix,
+                    erofs_note_name=args.erofs_note_name,
+                    erofs_note_type=args.erofs_note_type,
+                    erofs_note_version=args.erofs_note_version,
+                )
             total_sos += len(mod_all_sos)
 
             mod_declared_assets = mod_stored.get(mod, []) + mod_compressed.get(mod, [])
@@ -265,7 +285,12 @@ def audit_aab(
                     sys.exit(f"AAB missing build-declared asset: {aab_asset}")
             total_assets += len(mod_declared_assets)
 
-            check_no_raw_erofs_assets(infos, f"{mod}/assets/", context="AAB")
+            check_no_raw_erofs_assets(
+                infos,
+                f"{mod}/assets/",
+                erofs_lib_prefix=args.erofs_lib_prefix,
+                context="AAB",
+            )
             for zst in sorted(
                 k for k in infos if k.startswith(f"{mod}/assets/") and k.endswith(".zst")
             ):

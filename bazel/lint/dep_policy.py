@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import pathlib
+import re
 import tomllib
 from collections import deque
 
@@ -23,11 +24,10 @@ BANNED_MODULES = (
 )
 
 PYTHON_EXTENSION = "@rules_python//python/extensions:python.bzl"
+ESBUILD_EXTENSION = "@aspect_rules_esbuild//esbuild:extensions.bzl"
+UV_LOCK_EXTENSION = "//bazel/rules:uv_lock.bzl"
 
-# Only cosmo-python distribution closures (devtools Fat APE + pure-Python pytest group) require
-# py3-none-any wheels; host CPython dev/build tools such as mypy may use native platform wheels.
-COSMO_PURE_PYTHON_MEMBERS = frozenset({"asl-devtools-common", "devtools-cli"})
-COSMO_PURE_PYTHON_DEV_GROUPS = frozenset({"test"})
+_PNPM_ESBUILD_ENTRY_RE = re.compile(r"^\s*'?esbuild@([^':\s()]+)'?:")
 
 # Duplicate native toolchain packages prohibited in uv.lock (use @protobuf//:protoc instead).
 BANNED_DUPLICATE_PYTHON_PACKAGES = frozenset(
@@ -76,21 +76,66 @@ def _extract_dep_names(entries: object) -> list[str]:
     ]
 
 
-def _check_cosmo_pure_python_closure(
+def _str_list_arg(call: ast.Call, kw: str) -> frozenset[str]:
+    for keyword in call.keywords:
+        if keyword.arg == kw and isinstance(keyword.value, (ast.List, ast.Tuple)):
+            return frozenset(
+                elt.value
+                for elt in keyword.value.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            )
+    return frozenset()
+
+
+def extract_uv_lock_policy(
+    module_files: list[tuple[pathlib.Path, str, ast.Module]],
+) -> tuple[frozenset[str], frozenset[str]]:
+    members: set[str] = set()
+    dev_groups: set[str] = set()
+    for _path, _source, tree in module_files:
+        uv_ext_vars = {
+            target.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "use_extension"
+            and str_arg(node.value, 0, "extension_bzl_file") == UV_LOCK_EXTENSION
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "from_file"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in uv_ext_vars
+            ):
+                members.update(_norm_py_name(m) for m in _str_list_arg(node, "pure_python_members"))
+                dev_groups.update(
+                    _norm_py_name(g) for g in _str_list_arg(node, "pure_python_dev_groups")
+                )
+    return frozenset(members), frozenset(dev_groups)
+
+
+def _check_pure_python_closure(
     lock_path: pathlib.Path,
     by_name: dict[str, list[dict[str, object]]],
     local_pkgs: list[dict[str, object]],
+    pure_python_members: frozenset[str],
+    pure_python_dev_groups: frozenset[str],
     errors: list[str],
 ) -> None:
     queue: deque[str] = deque()
     for local_pkg in local_pkgs:
         local_name = _norm_py_name(str(local_pkg.get("name", "")))
-        if local_name in COSMO_PURE_PYTHON_MEMBERS:
+        if local_name in pure_python_members:
             queue.extend(_extract_dep_names(local_pkg.get("dependencies")))
         dev_deps = local_pkg.get("dev-dependencies")
         if isinstance(dev_deps, dict):
             for group_name, group_entries in dev_deps.items():
-                if _norm_py_name(str(group_name)) in COSMO_PURE_PYTHON_DEV_GROUPS:
+                if _norm_py_name(str(group_name)) in pure_python_dev_groups:
                     queue.extend(_extract_dep_names(group_entries))
 
     seen: set[str] = set()
@@ -117,14 +162,19 @@ def _check_cosmo_pure_python_closure(
                     ver = pkg.get("version")
                     label = f"{cur}=={ver}" if ver else cur
                     errors.append(
-                        f"{lock_path}: cosmo-python closure package '{label}' has no pure-Python py3-none-any.whl"
+                        f"{lock_path}: pure-python closure package '{label}' has no py3-none-any.whl"
                     )
             for nxt in _extract_dep_names(pkg.get("dependencies")):
                 if nxt not in seen:
                     queue.append(nxt)
 
 
-def check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
+def check_uv_lock(
+    lock_path: pathlib.Path,
+    errors: list[str],
+    pure_python_members: frozenset[str] = frozenset(),
+    pure_python_dev_groups: frozenset[str] = frozenset(),
+) -> None:
     data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = data.get("package", [])
     by_name: dict[str, list[dict[str, object]]] = {}
@@ -151,7 +201,15 @@ def check_uv_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         errors.append(f"{lock_path}: missing virtual/editable workspace packages")
         return
 
-    _check_cosmo_pure_python_closure(lock_path, by_name, local_pkgs, errors)
+    if pure_python_members or pure_python_dev_groups:
+        _check_pure_python_closure(
+            lock_path,
+            by_name,
+            local_pkgs,
+            pure_python_members,
+            pure_python_dev_groups,
+            errors,
+        )
 
 
 def check_cargo_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
@@ -290,3 +348,121 @@ def check_module_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         has_ext = any(key.startswith((f"@@{mod}+//", f"@{mod}//")) for key in ext_keys)
         if has_source or has_ext:
             errors.append(f"MODULE.bazel.lock materializes banned duplicate module: {mod}")
+
+
+def _parse_maven_artifacts(lock_path: pathlib.Path) -> dict[str, list[tuple[str, str]]]:
+    data = json.loads(lock_path.read_text(encoding="utf-8"))
+    artifacts: dict[str, list[tuple[str, str]]] = {}
+    for entry in data.get("artifacts", []):
+        coord = str(entry[0] if isinstance(entry, list) else entry)
+        if "@" in coord:
+            coord_no_pkg, packaging = coord.rsplit("@", 1)
+        else:
+            coord_no_pkg, packaging = coord, "jar"
+        parts = coord_no_pkg.split(":")
+        if len(parts) < 3:
+            continue
+        ga = f"{parts[0]}:{parts[1]}"
+        version = parts[-1]
+        artifacts.setdefault(ga, []).append((version, packaging))
+    return artifacts
+
+
+def _base_maven_version(version: str) -> tuple[str, str]:
+    for suffix in ("-android", "-jre"):
+        if version.endswith(suffix):
+            return version[: -len(suffix)], suffix
+    return version, ""
+
+
+def _maven_variants_compatible(
+    left: list[tuple[str, str]],
+    right: list[tuple[str, str]],
+) -> bool:
+    left_versions = sorted({v for v, _ in left})
+    right_versions = sorted({v for v, _ in right})
+    if left_versions == right_versions:
+        # Exact same version (allowing explicit @aar vs jar packaging variant).
+        return True
+    if len(left_versions) == 1 and len(right_versions) == 1:
+        l_base, l_flavor = _base_maven_version(left_versions[0])
+        r_base, r_flavor = _base_maven_version(right_versions[0])
+        if l_base == r_base and {l_flavor, r_flavor} == {"-android", "-jre"}:
+            return True
+    return False
+
+
+def check_maven_overlap(
+    android_lock_path: pathlib.Path,
+    build_tools_lock_path: pathlib.Path,
+    errors: list[str],
+) -> None:
+    android_map = _parse_maven_artifacts(android_lock_path)
+    build_tools_map = _parse_maven_artifacts(build_tools_lock_path)
+    for ga in sorted(set(android_map) & set(build_tools_map)):
+        left = android_map[ga]
+        right = build_tools_map[ga]
+        if not _maven_variants_compatible(left, right):
+            errors.append(
+                f"Maven version drift for {ga}: "
+                f"{android_lock_path.name}={sorted({v for v, _ in left})} vs "
+                f"{build_tools_lock_path.name}={sorted({v for v, _ in right})}"
+            )
+
+
+def _extract_esbuild_toolchain_versions(
+    module_files: list[tuple[pathlib.Path, str, ast.Module]],
+) -> set[str]:
+    versions: set[str] = set()
+    for _path, _source, tree in module_files:
+        esbuild_vars = {
+            target.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "use_extension"
+            and str_arg(node.value, 0, "extension_bzl_file") == ESBUILD_EXTENSION
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "toolchain"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in esbuild_vars
+            ):
+                ver = str_arg(node, -1, "esbuild_version")
+                if ver:
+                    versions.add(ver)
+    return versions
+
+
+def check_pnpm_esbuild_sync(
+    module_files: list[tuple[pathlib.Path, str, ast.Module]],
+    pnpm_lock_path: pathlib.Path,
+    errors: list[str],
+) -> None:
+    expected = _extract_esbuild_toolchain_versions(module_files)
+    if not expected:
+        return
+    if len(expected) > 1:
+        errors.append(
+            f"multiple esbuild_version values declared across MODULE files: {sorted(expected)}"
+        )
+        return
+    expected_ver = next(iter(expected))
+    found = sorted(
+        {
+            match.group(1)
+            for match in _PNPM_ESBUILD_ENTRY_RE.finditer(pnpm_lock_path.read_text(encoding="utf-8"))
+        }
+    )
+    drifted = [ver for ver in found if ver != expected_ver]
+    if drifted:
+        errors.append(
+            f"{pnpm_lock_path}: esbuild version(s) {drifted} drift from "
+            f"MODULE.bazel esbuild_version={expected_ver!r}"
+        )

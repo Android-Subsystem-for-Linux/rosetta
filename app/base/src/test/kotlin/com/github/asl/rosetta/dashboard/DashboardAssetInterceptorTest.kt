@@ -66,6 +66,14 @@ class DashboardAssetInterceptorTest {
         assertEquals("font/woff2", woff2.mediaType)
         assertNull(woff2.encoding)
 
+        val ttf = DashboardAssetInterceptor.mimeSpecFor("font.ttf")
+        assertEquals("font/ttf", ttf.mediaType)
+        assertNull(ttf.encoding)
+
+        val txt = DashboardAssetInterceptor.mimeSpecFor("robots.txt")
+        assertEquals("text/plain", txt.mediaType)
+        assertEquals("UTF-8", txt.encoding)
+
         val webp = DashboardAssetInterceptor.mimeSpecFor("pic.WEBP")
         assertEquals("image/webp", webp.mediaType)
         assertNull(webp.encoding)

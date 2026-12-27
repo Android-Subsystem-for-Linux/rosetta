@@ -25,7 +25,13 @@ def main() -> None:
         dep_policy.check_module_lock(pathlib.Path(sys.argv[2]), errors)
 
     if len(sys.argv) > 3:
-        dep_policy.check_uv_lock(pathlib.Path(sys.argv[3]), errors)
+        pure_members, pure_dev_groups = dep_policy.extract_uv_lock_policy(module_files)
+        dep_policy.check_uv_lock(
+            pathlib.Path(sys.argv[3]),
+            errors,
+            pure_python_members=pure_members,
+            pure_python_dev_groups=pure_dev_groups,
+        )
 
     if len(sys.argv) > 4:
         dep_policy.check_cargo_lock(pathlib.Path(sys.argv[4]), errors)
@@ -34,6 +40,16 @@ def main() -> None:
         android_versions_sync.check_android_versions_sync(
             module_path, pathlib.Path(sys.argv[5]), errors, module_files
         )
+
+    if len(sys.argv) > 7:
+        dep_policy.check_maven_overlap(
+            pathlib.Path(sys.argv[6]),
+            pathlib.Path(sys.argv[7]),
+            errors,
+        )
+
+    if len(sys.argv) > 8:
+        dep_policy.check_pnpm_esbuild_sync(module_files, pathlib.Path(sys.argv[8]), errors)
 
     if errors:
         for err in errors:

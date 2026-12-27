@@ -2,12 +2,18 @@
 
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":srcjar.bzl", "dir_to_srcjar")
+load(":transitions.bzl", "android_arm64_artifact")
 
 def uniffi_android_library(name, src_dir, custom_package, visibility = ["//visibility:private"]):
     """Compile generated bindings separately from the consumer's handwritten sources."""
+    android_arm64_artifact(
+        name = name + "_dir",
+        src = src_dir,
+        visibility = ["//visibility:private"],
+    )
     dir_to_srcjar(
         name = name + "_srcjar",
-        src_dir = src_dir,
+        src_dir = ":" + name + "_dir",
         visibility = ["//visibility:private"],
     )
     kt_android_library(

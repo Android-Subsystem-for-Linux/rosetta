@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -32,12 +33,41 @@ const (
 	erofsMagic         = uint32(0xe0f5e1e2)
 	erofsBlkSizeBits16 = byte(14)
 
-	aslErofsNoteName    = "ASL_EROFS\x00"
-	aslErofsNoteType    = uint32(0x41534c01)
-	aslErofsNoteVersion = uint32(1)
-	aslErofsNoteDescLen = 24
-	aslErofsNoteAlign   = 4
+	erofsNoteDescLen = 24
+	erofsNoteAlign   = 4
 )
+
+type elfNoteSpec struct {
+	Name            string
+	Type            uint32
+	Version         uint32
+	NoteSectionName string
+	DataSectionName string
+}
+
+func (n elfNoteSpec) nameWithNul() string {
+	if strings.HasSuffix(n.Name, "\x00") {
+		return n.Name
+	}
+	return n.Name + "\x00"
+}
+
+func (n elfNoteSpec) validate() error {
+	trimmed := strings.TrimSuffix(n.Name, "\x00")
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return fmt.Errorf("invalid ELF note name %q", n.Name)
+	}
+	if n.Type == 0 {
+		return errors.New("ELF note type must be non-zero")
+	}
+	if n.Version == 0 {
+		return errors.New("ELF note version must be non-zero")
+	}
+	if n.NoteSectionName == "" || n.DataSectionName == "" {
+		return errors.New("ELF note and data section names must be non-empty")
+	}
+	return nil
+}
 
 type imageSpec struct {
 	BlockSize int         `json:"block_size"`
@@ -72,14 +102,14 @@ type imagePlan struct {
 func main() {
 	var err error
 	switch {
-	case len(os.Args) == 3:
+	case len(os.Args) == 3 && !strings.HasPrefix(os.Args[1], "-"):
 		err = packFromSpec(os.Args[1], os.Args[2])
-	case len(os.Args) == 5 && os.Args[1] == "--wrap-elf":
-		err = wrapELF(os.Args[2], os.Args[3], os.Args[4])
+	case len(os.Args) >= 2 && os.Args[1] == "--wrap-elf":
+		err = runWrapELF(os.Args[2:])
 	default:
 		fmt.Fprintf(
 			os.Stderr,
-			"usage: %s <spec.json> <out.erofs>\n       %s --wrap-elf <soname> <in.erofs> <out.so>\n",
+			"usage: %s <spec.json> <out.erofs>\n       %s --wrap-elf --note-name <name> --note-type <uint32> [--note-version <n>] [--note-section <sec>] [--data-section <sec>] <soname> <in.erofs> <out.so>\n",
 			os.Args[0],
 			os.Args[0],
 		)
@@ -89,6 +119,65 @@ func main() {
 		fmt.Fprintf(os.Stderr, "erofs-packer: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func runWrapELF(rawArgs []string) error {
+	fs := flag.NewFlagSet("wrap-elf", flag.ContinueOnError)
+	noteName := fs.String("note-name", "", "PT_NOTE owner name without trailing NUL")
+	noteTypeStr := fs.String("note-type", "", "PT_NOTE type (decimal or 0x hex)")
+	noteVersion := fs.Uint("note-version", 1, "PT_NOTE descriptor format version")
+	noteSection := fs.String("note-section", "", "ELF note section name")
+	dataSection := fs.String("data-section", ".erofs", "ELF payload section name")
+	if err := fs.Parse(rawArgs); err != nil {
+		return err
+	}
+	if fs.NArg() != 3 {
+		return fmt.Errorf("--wrap-elf expects <soname> <in.erofs> <out.so>, got %d arg(s)", fs.NArg())
+	}
+	if *noteName == "" || *noteTypeStr == "" {
+		return errors.New("--wrap-elf requires --note-name and --note-type")
+	}
+	noteTypeVal, err := strconvParseUint32(*noteTypeStr)
+	if err != nil {
+		return fmt.Errorf("invalid --note-type %q: %w", *noteTypeStr, err)
+	}
+	noteSec := *noteSection
+	if noteSec == "" {
+		noteSec = ".note." + strings.ToLower(strings.ReplaceAll(*noteName, "_", "."))
+	}
+	if *noteVersion == 0 || uint64(*noteVersion) > math.MaxUint32 {
+		return fmt.Errorf("invalid --note-version %d", *noteVersion)
+	}
+	note := elfNoteSpec{
+		Name:            *noteName,
+		Type:            noteTypeVal,
+		Version:         uint32(*noteVersion),
+		NoteSectionName: noteSec,
+		DataSectionName: *dataSection,
+	}
+	return wrapELF(fs.Arg(0), fs.Arg(1), fs.Arg(2), note)
+}
+
+func strconvParseUint32(raw string) (uint32, error) {
+	var val uint64
+	if strings.HasPrefix(raw, "0x") || strings.HasPrefix(raw, "0X") {
+		_, err := fmt.Sscanf(raw, "0x%x", &val)
+		if err != nil {
+			_, err = fmt.Sscanf(raw, "0X%x", &val)
+		}
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		_, err := fmt.Sscanf(raw, "%d", &val)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if val > math.MaxUint32 {
+		return 0, fmt.Errorf("value %d exceeds uint32", val)
+	}
+	return uint32(val), nil
 }
 
 func packFromSpec(specPath, outPath string) error {
@@ -537,7 +626,10 @@ func encodeAt(dst []byte, offset uint64, val any) error {
 	return nil
 }
 
-func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
+func buildErofsELFHeader(soname string, payloadSize uint64, note elfNoteSpec) ([]byte, error) {
+	if err := note.validate(); err != nil {
+		return nil, err
+	}
 	if soname == "" || strings.ContainsAny(soname, "/\\\x00") {
 		return nil, fmt.Errorf("invalid ELF soname %q", soname)
 	}
@@ -547,17 +639,18 @@ func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
 	if payloadSize > math.MaxUint64-defaultBlockSize {
 		return nil, fmt.Errorf("EROFS payload size overflow: %d", payloadSize)
 	}
+	noteName := note.nameWithNul()
 	totalSize := uint64(defaultBlockSize) + payloadSize
 
 	dynstr := "\x00" + soname + "\x00"
 	shNames := []string{
 		"",
-		".note.asl.erofs",
+		note.NoteSectionName,
 		".hash",
 		".dynsym",
 		".dynstr",
 		".dynamic",
-		".asl.erofs",
+		note.DataSectionName,
 		".shstrtab",
 	}
 	var shstrBuf bytes.Buffer
@@ -579,8 +672,8 @@ func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
 	shnum := uint16(len(shNames))
 
 	phdrOff := ehdrSize
-	notePaddedNameLen := alignUp(uint64(len(aslErofsNoteName)), aslErofsNoteAlign)
-	noteSize := uint64(12) + notePaddedNameLen + aslErofsNoteDescLen
+	notePaddedNameLen := alignUp(uint64(len(noteName)), erofsNoteAlign)
+	noteSize := uint64(12) + notePaddedNameLen + erofsNoteDescLen
 	noteOff := alignUp(phdrOff+uint64(phnum)*phdrSize, 8)
 	hashSize := uint64(4 * 4)
 	hashOff := alignUp(noteOff+noteSize, 4)
@@ -657,7 +750,7 @@ func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
 			Paddr:  noteOff,
 			Filesz: noteSize,
 			Memsz:  noteSize,
-			Align:  aslErofsNoteAlign,
+			Align:  erofsNoteAlign,
 		},
 		{
 			Type:   uint32(elf.PT_GNU_STACK),
@@ -693,7 +786,7 @@ func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
 			Addr:      noteOff,
 			Off:       noteOff,
 			Size:      noteSize,
-			Addralign: aslErofsNoteAlign,
+			Addralign: erofsNoteAlign,
 		},
 		{
 			Name:      shNameOff[2],
@@ -764,11 +857,11 @@ func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
 		return nil, err
 	}
 	descOff := noteOff + 12 + notePaddedNameLen
-	binary.LittleEndian.PutUint32(hdr[noteOff:noteOff+4], uint32(len(aslErofsNoteName)))
-	binary.LittleEndian.PutUint32(hdr[noteOff+4:noteOff+8], aslErofsNoteDescLen)
-	binary.LittleEndian.PutUint32(hdr[noteOff+8:noteOff+12], aslErofsNoteType)
-	copy(hdr[noteOff+12:], aslErofsNoteName)
-	binary.LittleEndian.PutUint32(hdr[descOff:descOff+4], aslErofsNoteVersion)
+	binary.LittleEndian.PutUint32(hdr[noteOff:noteOff+4], uint32(len(noteName)))
+	binary.LittleEndian.PutUint32(hdr[noteOff+4:noteOff+8], erofsNoteDescLen)
+	binary.LittleEndian.PutUint32(hdr[noteOff+8:noteOff+12], note.Type)
+	copy(hdr[noteOff+12:], noteName)
+	binary.LittleEndian.PutUint32(hdr[descOff:descOff+4], note.Version)
 	binary.LittleEndian.PutUint32(hdr[descOff+4:descOff+8], defaultBlockSize)
 	binary.LittleEndian.PutUint64(hdr[descOff+8:descOff+16], defaultBlockSize)
 	binary.LittleEndian.PutUint64(hdr[descOff+16:descOff+24], payloadSize)
@@ -790,7 +883,7 @@ func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
 	return hdr, nil
 }
 
-func wrapELF(soname, inPath, outPath string) (retErr error) {
+func wrapELF(soname, inPath, outPath string, note elfNoteSpec) (retErr error) {
 	inFile, err := os.Open(inPath)
 	if err != nil {
 		return fmt.Errorf("open %q: %w", inPath, err)
@@ -816,7 +909,7 @@ func wrapELF(soname, inPath, outPath string) (retErr error) {
 		return fmt.Errorf("validate %q: %w", inPath, err)
 	}
 
-	hdr, err := buildErofsELFHeader(soname, uint64(info.Size()))
+	hdr, err := buildErofsELFHeader(soname, uint64(info.Size()), note)
 	if err != nil {
 		return err
 	}

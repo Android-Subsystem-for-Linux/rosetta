@@ -348,6 +348,7 @@ filegroup(
 
 _starlark_repo = repository_rule(
     implementation = _starlark_repo_impl,
+    local = True,
     attrs = {
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
         "_walk_config": attr.label(default = Label("//bazel/lint:starlark_walk.json")),
@@ -357,7 +358,7 @@ _starlark_repo = repository_rule(
 
 def _starlark_ext_impl(mctx):
     _starlark_repo(name = "workspace_starlark")
-    return mctx.extension_metadata(reproducible = True)
+    return mctx.extension_metadata()
 
 starlark_sources = module_extension(
     implementation = _starlark_ext_impl,

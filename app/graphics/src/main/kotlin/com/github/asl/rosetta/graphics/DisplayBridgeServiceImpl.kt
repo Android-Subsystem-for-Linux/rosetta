@@ -25,7 +25,7 @@ class DisplayBridgeServiceImpl(private val supervisor: Supervisor) :
             throw StatusException(Status.INVALID_ARGUMENT.withDescription("Missing containerId"))
         }
         val builder = GetDisplayStateResponse.newBuilder()
-        GraphicsSockets.employeeNameCandidates(containerId)
+        GraphicsSockets.employeeNameCandidates(containerId, prefixes = listOf("moby:"))
             .firstNotNullOfOrNull { queryDisplayByEmployeeName(it) }
             ?.let { builder.setState(toProto(containerId, it)) }
         return builder.build()
@@ -44,7 +44,12 @@ class DisplayBridgeServiceImpl(private val supervisor: Supervisor) :
             if (info.type != GraphicsService.TYPE) continue
             val name = info.name ?: continue
             val state = queryDisplayByEmployeeName(name) ?: continue
-            builder.addDisplays(toProto(GraphicsSockets.containerIdFromEmployeeName(name), state))
+            builder.addDisplays(
+                toProto(
+                    GraphicsSockets.containerIdFromEmployeeName(name, prefixes = listOf("moby:")),
+                    state,
+                ),
+            )
         }
         return builder.build()
     }

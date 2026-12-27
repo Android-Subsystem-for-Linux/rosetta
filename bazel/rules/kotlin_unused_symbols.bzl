@@ -25,6 +25,7 @@ def _kotlin_unused_symbols_test_impl(ctx):
         args.add_all(info.compiled_jars, before_each = "--compiled-jar")
         args.add_all(info.resource_jars, before_each = "--resource-jar")
         args.add_all(info.friends, before_each = "--friend")
+        args.add_all(ctx.attr.extra_entry_annotations, before_each = "--entry-annotation")
 
         ctx.actions.run(
             mnemonic = "KotlinSymbolIndex",
@@ -73,6 +74,7 @@ kotlin_unused_symbols_test = rule(
         "analysis_targets": attr.label_list(mandatory = True, providers = [KotlinAnalysisInputsInfo]),
         "xml_files": attr.label_list(allow_files = [".xml"]),
         "service_files": attr.label_list(allow_files = True),
+        "extra_entry_annotations": attr.string_list(default = []),
         "_indexer": attr.label(
             default = Label("//tools/lint-bridge/unused-symbols:symbol_indexer"),
             executable = True,

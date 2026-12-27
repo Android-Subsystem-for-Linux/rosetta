@@ -335,11 +335,11 @@
 
     ["com.google.dagger:hilt-core:2.61","540b549ee9f8e9260b406e95384f486d4334d040150ce5b56776f6aa6b0fabce",291349790],
 
-    ["com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.14","cf70c1202981f60ea3ce395b22eb86e04df48582fe9facc6fb2b0446855c4015",846673415],
+    ["com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.16","a06c9852c4bff8ffcc43532d0e8f2e77f4dea3b2a038eab36411e1ab867dfb2e",-347967313,{"requests":[{}]}],
 
     ["com.google.devtools.ksp:symbol-processing-api:2.3.16","ea63d2eb7469451adc34369c8742ca79b91fc0f61395c39429ef914a6401dc41",1734298407,{"requests":[{}]}],
 
-    ["com.google.devtools.ksp:symbol-processing-common-deps:2.3.14","0f12165cc06d2cf7bce4012224933785875940712db2d7576efd3ff5eec2ff28",-589286727],
+    ["com.google.devtools.ksp:symbol-processing-common-deps:2.3.16","ed4cdfa6a9f0f4bbcc83e9c2e1156472118ad2caee095464fab3b2fbdf351f87",-289200147,{"requests":[{}]}],
 
     ["com.google.devtools.ksp:symbol-processing:2.3.14",null,151873776],
 

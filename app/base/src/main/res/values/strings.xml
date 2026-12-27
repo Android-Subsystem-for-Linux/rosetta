@@ -39,4 +39,8 @@
     <string name="feature_inference_neuropilot_title">MediaTek NeuroPilot AI Accelerator</string>
     <string name="feature_tpm_title">Virtual TPM</string>
     <string name="feature_devtools_title">Developer Tools</string>
+    <string name="rosetta_supervisor_notification_channel_name">Background operation</string>
+    <string name="rosetta_supervisor_notification_channel_description">Shows Rosetta’s background status and provides a shortcut back to the app.</string>
+    <string name="rosetta_supervisor_notification_title">Background operation enabled</string>
+    <string name="rosetta_supervisor_notification_text">Supports Linux containers and the dashboard</string>
 </resources>

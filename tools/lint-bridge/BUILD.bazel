@@ -31,8 +31,8 @@ kt_jvm_library(
     plugins = ["//bazel/toolchains/kotlin:serialization_plugin"],
     deps = [
         "//tools/bridge-common:bridge_common",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
+        "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -42,7 +42,7 @@ kt_jvm_library(
     srcs = ["src/test/kotlin/buildtools/lint/QodanaBridgeTest.kt"],
     associates = [":qodana_bridge_lib"],
     deps = [
-        "@android_maven//:junit_junit",
+        "@build_tools_maven//:junit_junit",
     ],
 )
 

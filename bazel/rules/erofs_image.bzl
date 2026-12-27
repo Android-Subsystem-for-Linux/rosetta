@@ -127,9 +127,25 @@ def _erofs_elf_so_impl(ctx):
     out_name = ctx.attr.out if ctx.attr.out else soname
     out_file = ctx.actions.declare_file(out_name)
 
+    args = [
+        "--wrap-elf",
+        "--note-name",
+        ctx.attr.note_name,
+        "--note-type",
+        ctx.attr.note_type,
+        "--note-version",
+        str(ctx.attr.note_version),
+        "--note-section",
+        ctx.attr.note_section,
+        "--data-section",
+        ctx.attr.data_section,
+        soname,
+        ctx.file.image.path,
+        out_file.path,
+    ]
     ctx.actions.run(
         executable = ctx.executable._packer,
-        arguments = ["--wrap-elf", soname, ctx.file.image.path, out_file.path],
+        arguments = args,
         inputs = [ctx.file.image],
         outputs = [out_file],
         mnemonic = "ErofsWrapElf",
@@ -147,6 +163,11 @@ erofs_elf_so = rule(
         "image": attr.label(allow_single_file = [".erofs"], mandatory = True),
         "soname": attr.string(mandatory = True),
         "out": attr.string(default = ""),
+        "note_name": attr.string(default = "ASL_EROFS"),
+        "note_type": attr.string(default = "0x41534c01"),
+        "note_version": attr.int(default = 1),
+        "note_section": attr.string(default = ".note.asl.erofs"),
+        "data_section": attr.string(default = ".asl.erofs"),
         "_packer": attr.label(
             default = Label("//tools/erofs-packer:erofs_packer_tool"),
             executable = True,

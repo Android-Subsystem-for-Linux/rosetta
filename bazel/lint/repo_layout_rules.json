@@ -64,7 +64,7 @@
     "runtime": ["guest", "devtools", "app"],
     "guest": ["bindings", "runtime", "devtools", "app"],
     "devtools": ["bindings", "runtime", "guest", "app"],
-    "tools": ["framework", "runtime", "devtools", "app"]
+    "tools": ["bindings", "framework", "runtime", "guest", "devtools", "app"]
   },
   "forbid_sibling_module_deps": [
     "runtime"

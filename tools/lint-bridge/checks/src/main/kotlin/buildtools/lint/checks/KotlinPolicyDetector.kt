@@ -312,19 +312,24 @@ class KotlinPolicyDetector :
         )
         private val FORBIDDEN_IMPORTS = mapOf(
             "android.os.HandlerThread" to
-                "Use framework QueuedWork instead of spawning an ad-hoc HandlerThread.",
+                "Use the repository's shared worker dispatcher instead of spawning an ad-hoc " +
+                "HandlerThread.",
             "java.util.concurrent.Executors" to
-                "Use Kotlin Dispatchers or QueuedWork instead of creating thread pools.",
+                "Use Kotlin Dispatchers or the shared worker dispatcher instead of creating " +
+                "thread pools.",
             "java.util.concurrent.ThreadPoolExecutor" to
-                "Use Kotlin Dispatchers or QueuedWork instead of ThreadPoolExecutor.",
+                "Use Kotlin Dispatchers or the shared worker dispatcher instead of " +
+                "ThreadPoolExecutor.",
             "java.util.concurrent.ScheduledThreadPoolExecutor" to
-                "Use Kotlin coroutines delay or QueuedWork instead of ScheduledThreadPoolExecutor.",
+                "Use Kotlin coroutines delay or the shared worker dispatcher instead of " +
+                "ScheduledThreadPoolExecutor.",
             "java.util.concurrent.ForkJoinPool" to
                 "Use Kotlin Dispatchers instead of ForkJoinPool.",
             "kotlin.concurrent.thread" to
-                "Use Kotlin coroutines or QueuedWork instead of spawning raw threads.",
+                "Use Kotlin coroutines or the shared worker dispatcher instead of spawning raw " +
+                "threads.",
             "kotlinx.coroutines.newSingleThreadContext" to
-                "Use Dispatchers.IO.limitedParallelism(1) or QueuedWork.dispatcher instead.",
+                "Use Dispatchers.IO.limitedParallelism(1) or the shared worker dispatcher instead.",
             "kotlinx.coroutines.newFixedThreadPoolContext" to
                 "Use Dispatchers.IO/Default.limitedParallelism(n) instead of fixed thread pools.",
         )
@@ -337,7 +342,8 @@ class KotlinPolicyDetector :
         val FORBIDDEN_IMPORT: Issue = Issue.create(
             id = "ForbiddenImport",
             briefDescription = "Forbidden thread or executor API usage",
-            explanation = "Production code must use structured Dispatchers or QueuedWork.",
+            explanation = "Production code must use structured Dispatchers or the shared " +
+                "worker dispatcher.",
             category = Category.CORRECTNESS,
             priority = 7,
             severity = Severity.ERROR,

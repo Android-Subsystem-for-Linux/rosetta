@@ -18,6 +18,11 @@ load(
 
 package(default_visibility = ["//visibility:private"])
 
+exports_files(
+    ["packaging.bzl"],
+    visibility = ["//tests/device:__pkg__"],
+)
+
 # Pure manifest-only permission aggregation from optional feature modules so base APK keeps
 # SupervisorService foreground-service & device permissions without pulling in any feature code/AARs.
 android_library(
@@ -238,7 +243,7 @@ _APK_VARIANTS = [
             feature_deps = v["r8_feature_deps"],
             feature_r_jars = v["r8_feature_r_jars"],
             minify = False,
-            startup_profile = "profiles/startup-prof.txt",
+            startup_profile = "profiles/baseline-prof.txt",
             thread_count = 8,
             deps = v["deps"],
         ),
@@ -452,6 +457,10 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
     apk_audit_test(
         name = "rosetta_%s_base_audit_test" % mode,
         apk = ":rosetta_%s_base" % mode,
+        erofs_lib_prefix = "libasl.erofs.",
+        erofs_note_name = "ASL_EROFS",
+        erofs_note_type = "0x41534c01",
+        erofs_note_version = 1,
         fgs_manifests = [":supervisor_fgs_manifest_info"],
         forbidden_asset_prefixes = [
             "features/",
@@ -476,6 +485,10 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
             s["name"],
         ),
         base_apk = ":rosetta_%s_base" % mode,
+        erofs_lib_prefix = "libasl.erofs.",
+        erofs_note_name = "ASL_EROFS",
+        erofs_note_type = "0x41534c01",
+        erofs_note_version = 1,
         forbidden_asset_prefixes = ["mnt/"],
         required_nonempty_entries = s["required_entries"],
     )
@@ -487,6 +500,10 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
     apk_audit_test(
         name = "rosetta_%s_audit_test" % mode,
         apk = ":rosetta_%s" % mode,
+        erofs_lib_prefix = "libasl.erofs.",
+        erofs_note_name = "ASL_EROFS",
+        erofs_note_type = "0x41534c01",
+        erofs_note_version = 1,
         fgs_manifests = [":supervisor_fgs_manifest_info"],
         forbidden_asset_prefixes = ["mnt/"],
         forbidden_entries = SPLIT_AGGREGATES.forbidden_monolithic_entries,
@@ -500,6 +517,10 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
     aab_audit_test(
         name = "rosetta_%s_aab_audit_test" % mode,
         aab = ":rosetta_%s_aab" % mode,
+        erofs_lib_prefix = "libasl.erofs.",
+        erofs_note_name = "ASL_EROFS",
+        erofs_note_type = "0x41534c01",
+        erofs_note_version = 1,
         forbidden_asset_prefixes = ["mnt/"],
         required_nonempty_entries = _BASE_REQUIRED_ENTRIES + SPLIT_AGGREGATES.aab_feature_required_entries,
     )

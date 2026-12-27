@@ -93,34 +93,50 @@ pe_dll = rule(
 
 def _pe_c_exe_impl(ctx):
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
-    obj = ctx.actions.declare_file(ctx.label.name + ".obj")
     out = ctx.actions.declare_file(ctx.attr.out or (ctx.label.name + ".exe"))
+    srcs = ctx.files.srcs
+    if not srcs:
+        fail("pe_c_exe {} requires at least one source file in srcs".format(ctx.label))
+    hdrs = ctx.files.hdrs
+    include_dirs = []
+    seen_dirs = {}
+    for hdr in hdrs:
+        if hdr.dirname not in seen_dirs:
+            seen_dirs[hdr.dirname] = True
+            include_dirs.append(hdr.dirname)
 
-    cc_args = ctx.actions.args()
-    cc_args.add_all([
-        "--target=" + ctx.attr.target_triple,
-        "-ffreestanding",
-        "-fno-stack-protector",
-        "-fno-builtin",
-        "-O2",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-    ])
-    cc_args.add("-c", ctx.file.src)
-    cc_args.add("-o", obj)
+    objs = []
+    for src in srcs:
+        obj_name = ctx.label.name + "_" + src.basename.removesuffix(".c") + ".obj"
+        obj = ctx.actions.declare_file(obj_name)
+        cc_args = ctx.actions.args()
+        cc_args.add_all([
+            "--target=" + ctx.attr.target_triple,
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-fno-builtin",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ])
+        for inc_dir in include_dirs:
+            cc_args.add("-I" + inc_dir)
+        cc_args.add("-c", src)
+        cc_args.add("-o", obj)
 
-    ctx.actions.run(
-        executable = ndk.clang,
-        arguments = [cc_args],
-        inputs = depset(
-            direct = [ndk.clang, ctx.file.src],
-            transitive = [ndk.llvm_runtime_libs, ndk.clang_builtin_headers],
-        ),
-        outputs = [obj],
-        mnemonic = "PeCCompile",
-        progress_message = "Compiling PE C %s (%s)" % (ctx.file.src.basename, ctx.attr.target_triple),
-    )
+        ctx.actions.run(
+            executable = ndk.clang,
+            arguments = [cc_args],
+            inputs = depset(
+                direct = [ndk.clang, src] + hdrs,
+                transitive = [ndk.llvm_runtime_libs, ndk.clang_builtin_headers],
+            ),
+            outputs = [obj],
+            mnemonic = "PeCCompile",
+            progress_message = "Compiling PE C %s (%s)" % (src.basename, ctx.attr.target_triple),
+        )
+        objs.append(obj)
 
     import_libs = ctx.files.import_libs
     ld_args = ctx.actions.args()
@@ -130,14 +146,14 @@ def _pe_c_exe_impl(ctx):
     ld_args.add("/ENTRY:" + ctx.attr.entry)
     ld_args.add("/Brepro")
     ld_args.add("/OUT:" + out.path)
-    ld_args.add(obj)
+    ld_args.add_all(objs)
     ld_args.add_all(import_libs)
 
     ctx.actions.run(
         executable = ndk.lld_link,
         arguments = [ld_args],
         inputs = depset(
-            direct = [ndk.lld_link, ndk.lld, obj] + import_libs,
+            direct = [ndk.lld_link, ndk.lld] + objs + import_libs,
             transitive = [ndk.llvm_runtime_libs],
         ),
         outputs = [out],
@@ -150,10 +166,11 @@ pe_c_exe = rule(
     implementation = _pe_c_exe_impl,
     attrs = {
         "entry": attr.string(default = "mainCRTStartup"),
+        "hdrs": attr.label_list(allow_files = [".h"]),
         "import_libs": attr.label_list(allow_files = [".lib"]),
         "machine": attr.string(mandatory = True, values = ["X64", "X86"]),
         "out": attr.string(default = ""),
-        "src": attr.label(mandatory = True, allow_single_file = [".c"]),
+        "srcs": attr.label_list(allow_files = [".c"], mandatory = True),
         "target_triple": attr.string(mandatory = True),
     },
     toolchains = ["//bazel/toolchains/ndk:tools_toolchain_type"],

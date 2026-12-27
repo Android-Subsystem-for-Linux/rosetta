@@ -243,13 +243,29 @@ def check_elf_16k(
     entry: str,
     file_size: int,
     *,
+    erofs_lib_prefix: str = "",
+    erofs_note_name: str = "",
+    erofs_note_type: str = "",
+    erofs_note_version: int = 1,
     display_name: str = "",
 ) -> None:
     label = display_name or entry
     try:
         with zf.open(entry) as fh:
-            if os.path.basename(entry).startswith("libasl.erofs."):
-                parse_erofs_elf_header_stream(label, fh, file_size)
+            if erofs_lib_prefix and os.path.basename(entry).startswith(erofs_lib_prefix):
+                if not erofs_note_name or not erofs_note_type:
+                    raise ValueError(
+                        f"{label}: --erofs-note-name and --erofs-note-type are required "
+                        f"for EROFS library prefix {erofs_lib_prefix!r}"
+                    )
+                parse_erofs_elf_header_stream(
+                    label,
+                    fh,
+                    file_size,
+                    note_name=erofs_note_name.encode("ascii") + b"\x00",
+                    note_type=int(erofs_note_type, 0),
+                    note_version=erofs_note_version,
+                )
             else:
                 verify_16kb_alignment_stream(label, fh)
     except ValueError as exc:
@@ -257,14 +273,19 @@ def check_elf_16k(
 
 
 def check_no_raw_erofs_assets(
-    infos: dict[str, zipfile.ZipInfo], prefix: str, context: str = ""
+    infos: dict[str, zipfile.ZipInfo],
+    prefix: str,
+    *,
+    erofs_lib_prefix: str = "",
+    context: str = "",
 ) -> None:
     hits = sorted(k for k in infos if k.startswith(prefix) and k.endswith(".erofs"))
     if hits:
         tag = f"{context}: " if context else ""
+        wrap_hint = f"{erofs_lib_prefix}<name>.so" if erofs_lib_prefix else "<prefix><name>.so"
         sys.exit(
             f"{tag}forbidden raw .erofs asset(s) present under {prefix} "
-            f"(must be wrapped as lib/<abi>/libasl.erofs.<name>.so): {hits[:5]}"
+            f"(must be wrapped as lib/<abi>/{wrap_hint}): {hits[:5]}"
         )
 
 
@@ -402,7 +423,15 @@ def audit_apk(
             offset = zip_entry_data_offset(args.apk, info)
             if (offset % ELF_PAGE_SIZE) != 0:
                 sys.exit(f"{so}: ZIP data offset 0x{offset:x} is not 16 KB aligned")
-            check_elf_16k(zf, so, info.file_size)
+            check_elf_16k(
+                zf,
+                so,
+                info.file_size,
+                erofs_lib_prefix=args.erofs_lib_prefix,
+                erofs_note_name=args.erofs_note_name,
+                erofs_note_type=args.erofs_note_type,
+                erofs_note_version=args.erofs_note_version,
+            )
 
         for asset in expected_stored_assets:
             if asset not in infos:
@@ -410,7 +439,7 @@ def audit_apk(
             if infos[asset].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Asset is compressed (must be ZIP_STORED): {asset}")
 
-        check_no_raw_erofs_assets(infos, "assets/")
+        check_no_raw_erofs_assets(infos, "assets/", erofs_lib_prefix=args.erofs_lib_prefix)
 
         all_zst = sorted(k for k in infos if k.startswith("assets/") and k.endswith(".zst"))
         for zst in all_zst:
@@ -471,6 +500,10 @@ def add_common_audit_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--forbidden-asset-prefix", action="append", default=[])
     parser.add_argument("--required-nonempty-entry", action="append", default=[])
     parser.add_argument("--require-baseline-profile", action="store_true")
+    parser.add_argument("--erofs-lib-prefix", default="")
+    parser.add_argument("--erofs-note-name", default="")
+    parser.add_argument("--erofs-note-type", default="")
+    parser.add_argument("--erofs-note-version", type=int, default=1)
     parser.add_argument("--out-report", default="")
 
 

@@ -8,16 +8,12 @@ import android.content.MutableContextWrapper
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
-import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.view.accessibility.AccessibilityEvent
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -26,23 +22,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.WebViewRenderProcess
-import android.webkit.WebViewRenderProcessClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
-import androidx.core.graphics.createBitmap
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
-import com.github.asl.grpcjsb.GrpcJsbServer
-import com.github.asl.grpcjsb.webview.AndroidWebViewGrpcJsbBridge
-import com.github.asl.grpcjsb.webview.WebViewOriginPolicy
-import com.github.asl.rosetta.R
-import com.github.asl.rosetta.ui.theme.RosettaTheme
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
@@ -125,82 +110,39 @@ class DashboardBrowser(
         }
     }
 
-    private data class ConfigFingerprint(
-        val nightMode: Int,
-        val densityDpi: Int,
-        val fontScale: Float,
-        val orientation: Int,
-        val screenWidthDp: Int,
-        val screenHeightDp: Int,
-    ) {
-        companion object {
-            fun from(config: Configuration) = ConfigFingerprint(
-                nightMode = config.uiMode and Configuration.UI_MODE_NIGHT_MASK,
-                densityDpi = config.densityDpi,
-                fontScale = config.fontScale,
-                orientation = config.orientation,
-                screenWidthDp = config.screenWidthDp,
-                screenHeightDp = config.screenHeightDp,
-            )
-        }
-    }
-
     private val appContext = context.applicationContext
     val cookieManager: CookieManager = CookieManager.getInstance()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val assetInterceptor = DashboardAssetInterceptor()
+    private val originBridge = DashboardOriginBridge(cookieManager)
     private val pauseApplier = PauseApplier()
 
     private var host: ActivityHost? = null
     private var view: WebView? = null
     private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
-    private var grpcBridge: AndroidWebViewGrpcJsbBridge? = null
-    private var grpcBridgeOrigin: String? = null
-    private var activeOrigin: String? = null
-    private var activeOriginPolicy: WebViewOriginPolicy? = null
-    private var state: Bundle? = null
-    private var stateDirty = false
     private var lastUrl: String? = null
     private var stage = Stage.Blank
     private var restorePending = false
     private var loadGeneration = 0L
     private var visualStateRequest = 0L
     private var readyVisualStateRequest = 0L
-    private var unresponsiveWatchdog: Runnable? = null
-    private var lastConfig: ConfigFingerprint? = null
-    private val saveStateRunnable = Runnable { flushPendingStateSave() }
+    private var lastConfig: DashboardWebViewConfigurator.ConfigFingerprint? = null
 
-    private val renderProcessClient = object : WebViewRenderProcessClient() {
-        override fun onRenderProcessUnresponsive(
-            target: WebView,
-            renderer: WebViewRenderProcess?,
-        ) {
-            if (target !== view) return
-            Log.w(TAG, "Dashboard renderer unresponsive (stage=$stage)")
-            if (surfaceState.value.paused || stage != Stage.Showing || renderer == null ||
-                unresponsiveWatchdog != null
-            ) {
-                return
-            }
-            val terminate = Runnable {
-                unresponsiveWatchdog = null
-                if (target === view && stage == Stage.Showing && !surfaceState.value.paused) {
-                    Log.w(TAG, "Terminating unresponsive dashboard renderer for recovery")
-                    renderer.terminate()
-                }
-            }
-            unresponsiveWatchdog = terminate
-            mainHandler.postDelayed(terminate, UNRESPONSIVE_TERMINATE_MS)
-        }
+    private val stateSaver = DashboardStateSaver(
+        handler = mainHandler,
+        debounceMs = SAVE_STATE_DEBOUNCE_MS,
+        activeView = { view },
+        canSave = { stage == Stage.Showing },
+    )
 
-        override fun onRenderProcessResponsive(target: WebView, renderer: WebViewRenderProcess?) {
-            if (target !== view) return
-            cancelUnresponsiveWatchdog()
-            Log.i(TAG, "Dashboard renderer responsive again")
-        }
-    }
+    private val renderProcessClient = DashboardRendererWatchdog(
+        handler = mainHandler,
+        terminateMs = UNRESPONSIVE_TERMINATE_MS,
+        isCurrentView = { it === view },
+        shouldWatch = { !surfaceState.value.paused && stage == Stage.Showing },
+        describeStage = { stage.name },
+    )
 
     private val layoutListener = View.OnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
         if (right > left) bridge?.onViewportReady()
@@ -239,7 +181,11 @@ class DashboardBrowser(
             current.webChromeClient = next.prompts
             current.setDownloadListener(next.prompts)
             applyConfiguration(current, config)
-            applyBackgroundColor(current, surfaceState.value)
+            DashboardWebViewConfigurator.applyBackgroundColor(
+                current,
+                host?.activity ?: appContext,
+                surfaceState.value,
+            )
         }
         if (restorePending &&
             next.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -254,7 +200,7 @@ class DashboardBrowser(
     }
 
     private fun applyConfiguration(target: WebView, config: Configuration) {
-        val next = ConfigFingerprint.from(config)
+        val next = DashboardWebViewConfigurator.ConfigFingerprint.from(config)
         if (next == lastConfig) return
         val densityChanged = lastConfig != null && lastConfig?.densityDpi != next.densityDpi
         lastConfig = next
@@ -266,10 +212,10 @@ class DashboardBrowser(
     }
 
     private fun recreateForDensityChange(current: WebView) {
-        cancelPendingStateSave()
+        stateSaver.cancel()
         val currentUrl = current.url?.takeIf { it.isNotBlank() } ?: lastUrl
         val saved = Bundle().also(current::saveState)
-        state = saved
+        stateSaver.savedState = saved
         if (saved.isEmpty && currentUrl.isNullOrBlank()) {
             replaceView()
             return
@@ -350,42 +296,11 @@ class DashboardBrowser(
     }
 
     /**
-     * Captures the currently attached [WebView]'s rendered surface via [PixelCopy] into an
+     * Captures the currently attached [WebView]'s rendered surface via `PixelCopy` into an
      * `ARGB_8888` bitmap and invokes [onResult] on the main thread (or with `null` if unavailable).
      */
     fun capturePixels(window: Window, onResult: (Bitmap?) -> Unit) {
-        val current = view ?: return onResult(null)
-        val width = current.width
-        val height = current.height
-        if (!current.isAttachedToWindow || width <= 0 || height <= 0) {
-            onResult(null)
-            return
-        }
-        val location = IntArray(2)
-        current.getLocationInWindow(location)
-        val sourceRect = Rect(location[0], location[1], location[0] + width, location[1] + height)
-        val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        try {
-            PixelCopy.request(
-                window,
-                sourceRect,
-                bitmap,
-                { result ->
-                    if (result == PixelCopy.SUCCESS) {
-                        onResult(bitmap)
-                    } else {
-                        bitmap.recycle()
-                        Log.w(TAG, "PixelCopy failed with status $result")
-                        onResult(null)
-                    }
-                },
-                mainHandler,
-            )
-        } catch (error: IllegalArgumentException) {
-            bitmap.recycle()
-            Log.w(TAG, "PixelCopy could not read window surface", error)
-            onResult(null)
-        }
+        DashboardWebViewConfigurator.capturePixels(view, window, mainHandler, onResult)
     }
 
     fun focusForAccessibility() {
@@ -401,15 +316,14 @@ class DashboardBrowser(
     fun load(origin: String, url: String, page: DashboardBridge, freshSession: Boolean = false) {
         loadGeneration++
         restorePending = false
-        cancelPendingStateSave()
-        state = null
+        stateSaver.cancel()
+        stateSaver.savedState = null
         lastUrl = url
-        activeOrigin = origin
-        activeOriginPolicy = WebViewOriginPolicy.of(origin)
+        originBridge.setOrigin(origin)
         onBackStack(false)
         val current = if (freshSession) replaceView() else (view ?: replaceView())
         bridge = page
-        ensureBridgeForOrigin(current, origin, page.server)
+        originBridge.ensureForOrigin(current, origin, page.server)
         stage = Stage.Loading
         current.loadUrl(url)
     }
@@ -421,12 +335,12 @@ class DashboardBrowser(
     private fun replaceView(): WebView {
         discardView()
         val wrapper = MutableContextWrapper(host?.activity ?: appContext)
-        lastConfig = ConfigFingerprint.from(wrapper.resources.configuration)
+        lastConfig = DashboardWebViewConfigurator.ConfigFingerprint.from(
+            wrapper.resources.configuration,
+        )
         val next = WebView(wrapper)
         configureView(next)
-        activeOrigin?.let { origin ->
-            ensureBridgeForOrigin(next, origin, bridge?.server)
-        }
+        originBridge.attachIfOriginSet(next, bridge?.server)
         next.addOnLayoutChangeListener(layoutListener)
         viewContext = wrapper
         view = next
@@ -439,7 +353,11 @@ class DashboardBrowser(
     // SetJavaScriptEnabled: the dashboard is a local JavaScript SPA on 127.0.0.1.
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureView(target: WebView) {
-        applyBackgroundColor(target, surfaceState.value)
+        DashboardWebViewConfigurator.applyBackgroundColor(
+            target,
+            host?.activity ?: appContext,
+            surfaceState.value,
+        )
         target.settings.javaScriptEnabled = true
         target.settings.domStorageEnabled = true
         target.settings.allowFileAccess = false
@@ -448,7 +366,7 @@ class DashboardBrowser(
         // scales proportionally and predictably via CSS --rosetta-font-scale from DashboardViewport.
         target.settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
         target.settings.textZoom = 100
-        disableAutoDarkening(target.settings)
+        DashboardWebViewConfigurator.disableAutoDarkening(target.settings)
         target.webViewClient = this
         target.setWebViewRenderProcessClient(renderProcessClient)
         host?.prompts?.let { prompts ->
@@ -457,50 +375,9 @@ class DashboardBrowser(
         }
     }
 
-    // API 29-32 WebView (< 105) uses ForceDark APIs before ALGORITHMIC_DARKENING existed.
-    @Suppress("DEPRECATION")
-    private fun disableAutoDarkening(settings: WebSettings) {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
-        } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
-                // Propagate prefers-color-scheme: dark to the web UI without algorithmic inversion.
-                WebSettingsCompat.setForceDarkStrategy(
-                    settings,
-                    WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY,
-                )
-                WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_AUTO)
-            } else {
-                WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_OFF)
-            }
-        }
-    }
-
-    private fun ensureBridgeForOrigin(target: WebView, origin: String, server: GrpcJsbServer?) {
-        if (grpcBridge != null && grpcBridgeOrigin == origin) {
-            grpcBridge?.setServer(server)
-            return
-        }
-        grpcBridge?.close()
-        grpcBridge = null
-        grpcBridgeOrigin = null
-        val policy = activeOriginPolicy ?: WebViewOriginPolicy.of(origin).also {
-            activeOriginPolicy = it
-        }
-        grpcBridge = AndroidWebViewGrpcJsbBridge.builder(target)
-            .allowedOrigins(policy)
-            .server(server)
-            .cookieManager(cookieManager)
-            .documentFetcher(assetInterceptor.documentFetcher)
-            .attach()
-        grpcBridgeOrigin = origin
-    }
-
     private fun discardView() {
-        cancelPendingStateSave()
-        grpcBridge?.close()
-        grpcBridge = null
-        grpcBridgeOrigin = null
+        stateSaver.cancel()
+        originBridge.close()
         val old = view ?: return
         view = null
         viewContext?.baseContext = appContext
@@ -509,13 +386,8 @@ class DashboardBrowser(
         detachAndDestroy(old)
     }
 
-    private fun cancelUnresponsiveWatchdog() {
-        unresponsiveWatchdog?.let(mainHandler::removeCallbacks)
-        unresponsiveWatchdog = null
-    }
-
     private fun detachAndDestroy(target: WebView) {
-        cancelUnresponsiveWatchdog()
+        renderProcessClient.cancel()
         target.removeOnLayoutChangeListener(layoutListener)
         target.setWebViewRenderProcessClient(null)
         target.webChromeClient = null
@@ -525,53 +397,27 @@ class DashboardBrowser(
     }
 
     private fun applySurfaceState(target: WebView, state: DashboardHost.BrowserSurfaceState) {
-        applyBackgroundColor(target, state)
-        applyInteractive(target, state.interactive)
+        DashboardWebViewConfigurator.applyBackgroundColor(
+            target,
+            host?.activity ?: appContext,
+            state,
+        )
+        DashboardWebViewConfigurator.applyInteractive(target, state.interactive)
         if (state.paused) {
-            cancelUnresponsiveWatchdog()
-            flushPendingStateSave()
+            renderProcessClient.cancel()
+            stateSaver.flush()
         }
         pauseApplier.apply(state.paused, target)
     }
 
-    private fun applyBackgroundColor(target: WebView, state: DashboardHost.BrowserSurfaceState) {
-        val color = if (state.schemeKnown) {
-            RosettaTheme.tokensFor(state.dark, state.oled).page.toArgb()
-        } else {
-            (host?.activity ?: appContext).getColor(R.color.dashboard_page)
-        }
-        target.setBackgroundColor(color)
-    }
-
-    private fun applyInteractive(target: WebView, interactive: Boolean) {
-        val importance = if (interactive) {
-            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        } else {
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        }
-        val changed = target.isFocusable != interactive ||
-            target.importantForAccessibility != importance
-        if (!changed) return
-        target.importantForAccessibility = importance
-        target.isFocusable = interactive
-        target.isFocusableInTouchMode = interactive
-        if (interactive && target.isAttachedToWindow) {
-            target.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
-        }
-    }
-
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-        grpcBridge?.onPageStarted(view)
+        originBridge.onPageStarted(view)
     }
 
     override fun shouldInterceptRequest(
         view: WebView,
         request: WebResourceRequest,
-    ): WebResourceResponse? {
-        val origin = activeOrigin ?: return null
-        val policy = activeOriginPolicy ?: return null
-        return assetInterceptor.intercept(request, origin, policy, grpcBridge)
-    }
+    ): WebResourceResponse? = originBridge.intercept(request)
 
     /**
      * A dead WebView cannot be asked for its history; invalidate any stale bundle immediately so
@@ -582,39 +428,17 @@ class DashboardBrowser(
         if (view !== this.view || stage == Stage.Blank) return
         if (!url.isNullOrBlank()) lastUrl = url
         onBackStack(view.canGoBack())
-        state = null
-        stateDirty = true
-        scheduleStateSave()
-    }
-
-    private fun scheduleStateSave() {
-        mainHandler.removeCallbacks(saveStateRunnable)
-        if (stateDirty && stage == Stage.Showing && view != null) {
-            mainHandler.postDelayed(saveStateRunnable, SAVE_STATE_DEBOUNCE_MS)
-        }
-    }
-
-    private fun cancelPendingStateSave() {
-        mainHandler.removeCallbacks(saveStateRunnable)
-        stateDirty = false
-    }
-
-    private fun flushPendingStateSave() {
-        mainHandler.removeCallbacks(saveStateRunnable)
-        if (!stateDirty || stage != Stage.Showing) return
-        val current = view ?: return
-        stateDirty = false
-        state = Bundle().also(current::saveState)
+        stateSaver.markDirty()
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url
-        if (activeOriginPolicy?.matches(uri) == true) return false
+        if (originBridge.matchesOrigin(uri)) return false
         if (uri.scheme != "http" && uri.scheme != "https") return true
         try {
             host?.activity?.startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (error: ActivityNotFoundException) {
-            Log.w(TAG, "No application can open $uri", error)
+            android.util.Log.w(TAG, "No application can open $uri", error)
         }
         return true
     }
@@ -657,7 +481,7 @@ class DashboardBrowser(
                     }
                     stage = Stage.Showing
                     onPainted()
-                    scheduleStateSave()
+                    stateSaver.schedule()
                 }
             },
         )
@@ -701,7 +525,7 @@ class DashboardBrowser(
         if (expectedGeneration != loadGeneration) return
         restorePending = false
         if (bridge == null) return
-        val saved = state
+        val saved = stateSaver.savedState
         val fallbackUrl = lastUrl
         if (saved == null && fallbackUrl.isNullOrBlank()) {
             onFailed(IOException("The dashboard renderer exited before its page was recorded"))
@@ -732,7 +556,7 @@ class DashboardBrowser(
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        flushPendingStateSave()
+        stateSaver.flush()
     }
 
     private companion object {

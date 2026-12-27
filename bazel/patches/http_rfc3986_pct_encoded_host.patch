@@ -78,8 +78,8 @@
 -    fn rejects_percent_in_hostname() {
 -        let err = Authority::parse_non_empty(b"example%2f.com").unwrap_err();
 +    fn allows_percent_encoded_reg_name() {
-+        let authority: Authority = "mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock".parse().unwrap();
-+        assert_eq!(authority.host(), "mnt%2Fasl%2Frun%2Finference%2Fgrpc.sock");
++        let authority: Authority = "var%2Frun%2Fexample%2Fgrpc.sock".parse().unwrap();
++        assert_eq!(authority.host(), "var%2Frun%2Fexample%2Fgrpc.sock");
 +        assert!(authority.port().is_none());
 +
 +        let authority: Authority = "a%2f:b%2f@example%2f.com:80".parse().unwrap();

@@ -62,11 +62,17 @@ py_test(
         "$(rootpath //:uv.lock)",
         "$(rootpath //:Cargo.lock)",
         "$(rootpath //bazel/toolchains:android_versions.bzl)",
+        "$(rootpath //:android_maven_install.json)",
+        "$(rootpath //:build_tools_maven_install.json)",
+        "$(rootpath //:pnpm-lock.yaml)",
     ],
     data = [
         "//:Cargo.lock",
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
+        "//:android_maven_install.json",
+        "//:build_tools_maven_install.json",
+        "//:pnpm-lock.yaml",
         "//:uv.lock",
         "//bazel/overlays:gfxstream.MODULE.bazel",
         "//bazel/overlays:remote_deps.MODULE.bazel",
@@ -285,4 +291,9 @@ kotlin_unused_symbols_test(
     name = "kotlin_unused_symbols_test",
     size = "small",
     analysis_targets = KOTLIN_ANALYSIS_TARGETS,
+    extra_entry_annotations = [
+        "BinderService",
+        "SplitEntryPoint",
+        "StartupTask",
+    ],
 )

@@ -39,4 +39,8 @@
     <string name="feature_inference_neuropilot_title">联发科 NeuroPilot AI 加速</string>
     <string name="feature_tpm_title">虚拟 TPM</string>
     <string name="feature_devtools_title">开发者工具</string>
+    <string name="rosetta_supervisor_notification_channel_name">后台运行</string>
+    <string name="rosetta_supervisor_notification_channel_description">显示 Rosetta 的后台运行状态，并提供返回应用的入口。</string>
+    <string name="rosetta_supervisor_notification_title">后台运行已开启</string>
+    <string name="rosetta_supervisor_notification_text">支持 Linux 容器与管理界面运行</string>
 </resources>

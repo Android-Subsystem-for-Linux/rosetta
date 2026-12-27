@@ -25,9 +25,9 @@ kt_jvm_library(
     srcs = _TEST_SRCS,
     deps = [
         ":kotlin_policy_checks",
-        "@android_maven//:junit_junit",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@build_tools_maven//:com_android_tools_lint_lint",
+        "@build_tools_maven//:junit_junit",
+        "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
 )
 

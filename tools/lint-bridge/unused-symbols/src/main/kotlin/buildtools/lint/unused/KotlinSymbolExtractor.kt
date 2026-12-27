@@ -40,7 +40,13 @@ internal object KotlinSymbolExtractor {
         logicalPath: String,
         decls: MutableList<SymbolIndexFormat.Decl>,
         refs: MutableSet<SymbolIndexFormat.Ref>,
+        extraEntryAnnotations: Set<String> = emptySet(),
     ) {
+        val entryAnnotations = if (extraEntryAnnotations.isEmpty()) {
+            ENTRY_ANNOTATIONS
+        } else {
+            ENTRY_ANNOTATIONS + extraEntryAnnotations
+        }
         val doc = ktFile.viewProvider.document
         val lineOf: (PsiElement) -> Int = { el ->
             if (doc != null) doc.getLineNumber(el.textRange.startOffset) + 1 else 1
@@ -82,7 +88,11 @@ internal object KotlinSymbolExtractor {
                                 ),
                                 jvmOwner = classId?.toJvmInternalName().orEmpty(),
                                 jvmName = name,
-                                isEntryPoint = isClassEntryPoint(classOrObject, symbol),
+                                isEntryPoint = isClassEntryPoint(
+                                    classOrObject,
+                                    symbol,
+                                    entryAnnotations,
+                                ),
                                 isOverride = false,
                                 isWriteOnlyCandidate = false,
                                 isDataClassCtorProp = false,
@@ -113,7 +123,7 @@ internal object KotlinSymbolExtractor {
                             ownerClassId = ownerKey(owner, declIdByPsi, ownerClassId),
                             jvmOwner = ownerClassId?.toJvmInternalName().orEmpty(),
                             jvmName = name,
-                            isEntryPoint = isEntryPointDecl(enumEntry),
+                            isEntryPoint = isEntryPointDecl(enumEntry, entryAnnotations),
                             isOverride = false,
                             isWriteOnlyCandidate = false,
                             isDataClassCtorProp = false,
@@ -146,7 +156,7 @@ internal object KotlinSymbolExtractor {
                             ),
                             jvmOwner = "",
                             jvmName = name,
-                            isEntryPoint = isEntryPointDecl(typeAlias),
+                            isEntryPoint = isEntryPointDecl(typeAlias, entryAnnotations),
                             isOverride = false,
                             isWriteOnlyCandidate = false,
                             isDataClassCtorProp = false,
@@ -169,7 +179,7 @@ internal object KotlinSymbolExtractor {
                             val ownerClass = property.containingClassOrObject
                             val ownerClassId = symbol.callableId?.classId
                             val isOverride = property.hasModifier(KtTokens.OVERRIDE_KEYWORD)
-                            val isEntry = isEntryPointDecl(property) ||
+                            val isEntry = isEntryPointDecl(property, entryAnnotations) ||
                                 name in IGNORED_PROPERTY_NAMES ||
                                 hasAnyAnnotation(property, TEST_RULE_ANNOTATIONS) ||
                                 (ownerClass != null && isSpecialOwner(ownerClass))
@@ -226,7 +236,7 @@ internal object KotlinSymbolExtractor {
                             val id = scopeId(rawId, effPrivate)
                             val ownerClassId = propSym.callableId?.classId
                             val isOverride = param.hasModifier(KtTokens.OVERRIDE_KEYWORD)
-                            val isEntry = isEntryPointDecl(param) ||
+                            val isEntry = isEntryPointDecl(param, entryAnnotations) ||
                                 ownerSpecial ||
                                 isDataOrValue ||
                                 name in IGNORED_PROPERTY_NAMES
@@ -271,7 +281,7 @@ internal object KotlinSymbolExtractor {
                             val ownerClass = function.containingClassOrObject
                             val ownerClassId = symbol.callableId?.classId
                             val isOverride = function.hasModifier(KtTokens.OVERRIDE_KEYWORD)
-                            val isEntry = isEntryPointDecl(function) ||
+                            val isEntry = isEntryPointDecl(function, entryAnnotations) ||
                                 isMainFunction(function) ||
                                 name in IGNORED_FUNCTION_NAMES ||
                                 (ownerClass != null && isSpecialOwner(ownerClass))
@@ -307,7 +317,7 @@ internal object KotlinSymbolExtractor {
                         val effPrivate = isEffectivePrivate(constructor)
                         val id = scopeId(rawId, effPrivate)
                         val ownerClassId = symbol.containingClassId
-                        val isEntry = isEntryPointDecl(constructor) ||
+                        val isEntry = isEntryPointDecl(constructor, entryAnnotations) ||
                             isAndroidViewOrComponent(owner) ||
                             (
                                 constructor.valueParameters.isEmpty() &&
@@ -367,8 +377,12 @@ internal object KotlinSymbolExtractor {
     private fun KaSession.isClassEntryPoint(
         cls: KtClassOrObject,
         symbol: KaNamedClassSymbol,
+        entryAnnotations: Set<String>,
     ): Boolean {
-        if (isEntryPointDecl(cls) || isAndroidViewOrComponent(cls) || isSpecialOwner(cls)) {
+        if (isEntryPointDecl(cls, entryAnnotations) ||
+            isAndroidViewOrComponent(cls) ||
+            isSpecialOwner(cls)
+        ) {
             return true
         }
         if (cls.declarations.any { hasAnyAnnotation(it, TEST_ANNOTATIONS) }) return true
@@ -401,11 +415,13 @@ internal object KotlinSymbolExtractor {
     private fun isMainFunction(fn: KtNamedFunction): Boolean =
         fn.name == "main" && fn.valueParameters.size <= 1
 
-    private fun isEntryPointDecl(decl: KtModifierListOwner): Boolean =
-        decl.hasModifier(KtTokens.ACTUAL_KEYWORD) ||
-            decl.hasModifier(KtTokens.EXTERNAL_KEYWORD) ||
-            hasAnyAnnotation(decl, ENTRY_ANNOTATIONS) ||
-            isSuppressed(decl)
+    private fun isEntryPointDecl(
+        decl: KtModifierListOwner,
+        entryAnnotations: Set<String>,
+    ): Boolean = decl.hasModifier(KtTokens.ACTUAL_KEYWORD) ||
+        decl.hasModifier(KtTokens.EXTERNAL_KEYWORD) ||
+        hasAnyAnnotation(decl, entryAnnotations) ||
+        isSuppressed(decl)
 
     private fun hasAnyAnnotation(element: KtModifierListOwner, names: Set<String>): Boolean =
         element.annotationEntries.any { it.shortName?.asString() in names }
@@ -518,8 +534,7 @@ internal object KotlinSymbolExtractor {
         "Module", "InstallIn", "Provides", "Binds", "IntoSet", "IntoMap",
         "BindsOptionalOf", "Multibinds", "EntryPoint", "EarlyEntryPoint", "Inject",
         "Entity", "Dao", "Database", "TypeConverter", "Query", "Insert", "Update",
-        "Delete", "Upsert", "BinderService",
-        "StartupTask", "SplitEntryPoint",
+        "Delete", "Upsert",
     )
     private val ENTRY_SUPER_CLASSES = setOf(
         "com/google/devtools/ksp/processing/SymbolProcessorProvider",

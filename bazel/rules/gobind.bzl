@@ -341,7 +341,7 @@ def gobind_jvm_test_bindings(
         visibility = visibility,
         deps = [
             runtime_dep,
-            "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
             "@build_tools_maven//:net_java_dev_jna_jna",
+            "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         ] + list(extra_deps),
     )

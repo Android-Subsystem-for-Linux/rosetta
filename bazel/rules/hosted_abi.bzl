@@ -26,7 +26,8 @@ _android_arm64_go_transition = transition(
 def _hosted_abi_rs_impl(ctx):
     go = go_context(ctx)
     stdlib_pkg = go.stdlib.root_file
-    out = ctx.actions.declare_file(ctx.attr.out)
+    out_name = ctx.attr.out or (ctx.label.name + ".rs")
+    out = ctx.actions.declare_file(out_name)
 
     wire_arc = ctx.attr.wire[GoArchive]
     wire_srcs = [f for f in wire_arc.data.srcs if f.extension == "go"]
@@ -69,7 +70,7 @@ hosted_abi_rs = go_rule(
     cfg = _android_arm64_go_transition,
     attrs = {
         "wire": attr.label(mandatory = True, providers = [GoArchive]),
-        "out": attr.string(default = "hosted_arm64.rs"),
+        "out": attr.string(default = ""),
         "gotags": attr.string_list(default = []),
         "_go_context_data": attr.label(
             default = Label("@io_bazel_rules_go//:go_context_data"),

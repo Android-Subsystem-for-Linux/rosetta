@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import tempfile
@@ -87,7 +88,12 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             lock_path = Path(tmp) / "uv.lock"
             lock_path.write_text(uv_lock_text, encoding="utf-8")
             errors: list[str] = []
-            dep_policy.check_uv_lock(lock_path, errors)
+            dep_policy.check_uv_lock(
+                lock_path,
+                errors,
+                pure_python_members=frozenset({"devtools-cli"}),
+                pure_python_dev_groups=frozenset({"test"}),
+            )
         self.assertTrue(
             any("multiver==1.0.0" in e and "py3-none-any.whl" in e for e in errors),
             errors,
@@ -215,6 +221,64 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             self.assertIn(f'"{sfx}"', format_py)
             self.assertIn(f'"{sfx}"', golangci_bzl)
         self.assertFalse(re.search(r'"_autogen"\s+not\s+in', golangci_bzl))
+
+    def test_check_maven_overlap_allows_explicit_variants_and_rejects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            android_lock = root / "android.json"
+            tools_lock = root / "tools.json"
+            android_lock.write_text(
+                json.dumps(
+                    {
+                        "artifacts": [
+                            ["net.java.dev.jna:jna:5.19.1@aar", "h1", 0, {}],
+                            ["com.google.guava:guava:33.7.2-android", "h2", 0, {}],
+                            ["com.google.protobuf:protobuf-java:4.37.1", "h3", 0, {}],
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            tools_lock.write_text(
+                json.dumps(
+                    {
+                        "artifacts": [
+                            ["net.java.dev.jna:jna:5.19.1", "h4", 0, {}],
+                            ["com.google.guava:guava:33.7.2-jre", "h5", 0, {}],
+                            ["com.google.protobuf:protobuf-java:3.25.5", "h6", 0, {}],
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            dep_policy.check_maven_overlap(android_lock, tools_lock, errors)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("com.google.protobuf:protobuf-java", errors[0])
+
+    def test_check_pnpm_esbuild_sync_detects_version_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_path = root / "MODULE.bazel"
+            mod_src = (
+                'esbuild = use_extension("@aspect_rules_esbuild//esbuild:extensions.bzl", "esbuild")\n'
+                'esbuild.toolchain(name = "esbuild", esbuild_version = "0.28.2")\n'
+            )
+            mod_files = [(mod_path, mod_src, ast.parse(mod_src, filename=str(mod_path)))]
+            ok_lock = root / "ok.yaml"
+            ok_lock.write_text("  esbuild@0.28.2:\n    resolution: {}\n", encoding="utf-8")
+            bad_lock = root / "bad.yaml"
+            bad_lock.write_text(
+                "  'esbuild@0.27.9':\n    resolution: {}\n  esbuild@0.28.2:\n    resolution: {}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            bad_errors: list[str] = []
+            dep_policy.check_pnpm_esbuild_sync(mod_files, ok_lock, ok_errors)
+            dep_policy.check_pnpm_esbuild_sync(mod_files, bad_lock, bad_errors)
+        self.assertEqual(ok_errors, [])
+        self.assertEqual(len(bad_errors), 1, bad_errors)
+        self.assertIn("0.27.9", bad_errors[0])
 
 
 if __name__ == "__main__":

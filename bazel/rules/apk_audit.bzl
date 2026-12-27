@@ -71,6 +71,19 @@ def _audit_runner_providers(ctx, report):
     )
     return [DefaultInfo(executable = runner, runfiles = ctx.runfiles(files = [report]))]
 
+def _append_erofs_audit_args(args, ctx):
+    if ctx.attr.erofs_lib_prefix:
+        args.extend([
+            "--erofs-lib-prefix",
+            ctx.attr.erofs_lib_prefix,
+            "--erofs-note-name",
+            ctx.attr.erofs_note_name,
+            "--erofs-note-type",
+            ctx.attr.erofs_note_type,
+            "--erofs-note-version",
+            str(ctx.attr.erofs_note_version),
+        ])
+
 def _apk_audit_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     py3 = resolve_exec_py3(ctx)
@@ -89,6 +102,7 @@ def _apk_audit_test_impl(ctx):
         "--out-report",
         report.path,
     ]
+    _append_erofs_audit_args(args, ctx)
     extra_inputs = _append_pack_audit_args(
         args,
         ctx.attr.apk,
@@ -145,6 +159,10 @@ apk_audit_test = rule(
         min_process_prefix_counts = attr.string_dict(),
         require_feature_split = attr.bool(default = False),
         required_nonempty_entries = attr.string_list(),
+        erofs_lib_prefix = attr.string(default = "libasl.erofs."),
+        erofs_note_name = attr.string(default = "ASL_EROFS"),
+        erofs_note_type = attr.string(default = "0x41534c01"),
+        erofs_note_version = attr.int(default = 1),
         _audit_script = attr.label(
             default = Label("//bazel/rules:apk_audit.py"),
             allow_single_file = True,
@@ -177,6 +195,7 @@ def _aab_audit_test_impl(ctx):
         "--out-report",
         report.path,
     ]
+    _append_erofs_audit_args(args, ctx)
     if ctx.attr.require_signature:
         args.extend(["--jarsigner", jarsigner])
     if ctx.attr.verify_build_apks:
@@ -234,6 +253,10 @@ aab_audit_test = rule(
         require_signature = attr.bool(default = True),
         required_nonempty_entries = attr.string_list(),
         verify_build_apks = attr.bool(default = True),
+        erofs_lib_prefix = attr.string(default = "libasl.erofs."),
+        erofs_note_name = attr.string(default = "ASL_EROFS"),
+        erofs_note_type = attr.string(default = "0x41534c01"),
+        erofs_note_version = attr.int(default = 1),
         _aab_audit_script = attr.label(
             default = Label("//bazel/rules:aab_audit.py"),
             allow_single_file = True,

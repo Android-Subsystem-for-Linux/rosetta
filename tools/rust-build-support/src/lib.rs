@@ -102,6 +102,19 @@ pub fn android_ndk_bindgen(api_key: &str) -> bindgen::Builder {
     android_ndk_bindgen_api(&api)
 }
 
+/// Creates a `bindgen::Builder` for the active Cargo target: Android builds use the NDK sysroot
+/// and `api_key`; host Linux/macOS builds use the default system toolchain headers.
+#[cfg(feature = "bindgen")]
+pub fn target_bindgen(api_key: &str) -> bindgen::Builder {
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("android") => android_ndk_bindgen(api_key),
+        _ => bindgen::Builder::default()
+            .layout_tests(false)
+            .generate_comments(false),
+    }
+}
+
 /// Creates a `bindgen::Builder` targeting a Linux GNU sysroot with standard `-isystem` paths.
 #[cfg(feature = "bindgen")]
 pub fn linux_sysroot_bindgen(sysroot: &Path, target: &str, multiarch: &str) -> bindgen::Builder {
@@ -193,4 +206,92 @@ pub fn compile_tonic_protos(
         .build_client(true)
         .compile_with_config(cfg, &resolved_files, &resolved_roots)
         .unwrap_or_else(|err| panic!("compile tonic protos {resolved_files:?}: {err}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, PoisonError};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn resolve_path_keeps_absolute_and_joins_relative() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let abs = env::temp_dir().join("abs_file");
+        assert_eq!(resolve_path(abs.clone()), abs);
+        let rel = PathBuf::from("sub/file.rs");
+        assert_eq!(
+            resolve_path(rel.clone()),
+            env::current_dir().unwrap().join(rel)
+        );
+    }
+
+    #[test]
+    fn marker_dir_and_env_dir_resolve_parent_directories() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let base = env::temp_dir().join(format!("rbs_test_{}", std::process::id()));
+        let marker = base.join("include/marker.h");
+        let dir_key = "RBS_TEST_DIR_KEY";
+        let marker_key = "RBS_TEST_MARKER_KEY";
+        // SAFETY: ENV_LOCK serializes all tests in this crate that read or mutate process env.
+        unsafe {
+            env::remove_var(dir_key);
+            env::set_var(marker_key, &marker);
+        }
+        assert_eq!(marker_dir(marker_key), base.join("include"));
+        assert_eq!(opt_marker_dir(marker_key), Some(base.join("include")));
+        assert_eq!(env_dir(dir_key, marker_key), base.join("include"));
+
+        let explicit = base.join("explicit");
+        // SAFETY: ENV_LOCK is held for the duration of this test.
+        unsafe {
+            env::set_var(dir_key, &explicit);
+        }
+        assert_eq!(env_dir(dir_key, marker_key), explicit);
+        // SAFETY: ENV_LOCK is held for the duration of this test.
+        unsafe {
+            env::remove_var(dir_key);
+            env::remove_var(marker_key);
+        }
+    }
+
+    #[test]
+    fn android_ndk_sysroot_derives_from_clang_path() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let clang = PathBuf::from("/opt/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang");
+        // SAFETY: ENV_LOCK serializes all tests in this crate that read or mutate process env.
+        unsafe {
+            let prev = env::var_os("CLANG_PATH");
+            env::set_var("CLANG_PATH", &clang);
+            let got = android_ndk_sysroot();
+            match prev {
+                Some(v) => env::set_var("CLANG_PATH", v),
+                None => env::remove_var("CLANG_PATH"),
+            }
+            assert_eq!(
+                got,
+                PathBuf::from("/opt/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot")
+            );
+        }
+    }
+
+    #[test]
+    fn linux_multiarch_maps_supported_arches() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: ENV_LOCK serializes all tests in this crate that read or mutate process env.
+        unsafe {
+            let prev = env::var_os("CARGO_CFG_TARGET_ARCH");
+            env::set_var("CARGO_CFG_TARGET_ARCH", "aarch64");
+            let aarch64 = linux_multiarch();
+            env::set_var("CARGO_CFG_TARGET_ARCH", "x86_64");
+            let x86_64 = linux_multiarch();
+            match prev {
+                Some(v) => env::set_var("CARGO_CFG_TARGET_ARCH", v),
+                None => env::remove_var("CARGO_CFG_TARGET_ARCH"),
+            }
+            assert_eq!(aarch64, "aarch64-linux-gnu");
+            assert_eq!(x86_64, "x86_64-linux-gnu");
+        }
+    }
 }

@@ -1,7 +1,6 @@
 """Packs a TreeArtifact directory of generated .kt/.java sources into a deterministic .srcjar."""
 
 load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
-load(":transitions.bzl", "ensure_android_arm64_transition")
 
 def _dir_to_srcjar_impl(ctx):
     out_srcjar = ctx.actions.declare_file(ctx.attr.name + ".srcjar")
@@ -28,15 +27,11 @@ dir_to_srcjar = rule(
         EXEC_PYTHON_ATTR,
         src_dir = attr.label(
             allow_files = True,
-            cfg = ensure_android_arm64_transition,
             mandatory = True,
         ),
         _pack_zip = attr.label(
             default = Label("//bazel/rules:pack_zip.py"),
             allow_single_file = True,
-        ),
-        _allowlist_function_transition = attr.label(
-            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     ),
 )

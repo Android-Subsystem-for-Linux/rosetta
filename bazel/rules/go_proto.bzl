@@ -23,16 +23,27 @@ def _go_proto_gen_impl(ctx):
         args.add("-I" + root)
     args.add("--plugin=protoc-gen-go=" + ctx.executable._protoc_gen_go.path)
     args.add("--go_out=" + out_root)
-    args.add("--go_opt=paths=source_relative")
+    go_opts = ["paths=source_relative"]
+    if ctx.attr.api_level:
+        go_opts.append("default_api_level=" + ctx.attr.api_level)
+    args.add("--go_opt=" + ",".join(go_opts))
+
+    tools = [ctx.attr._protoc_gen_go[DefaultInfo].files_to_run]
+    if ctx.attr.grpc:
+        args.add("--plugin=protoc-gen-go-grpc=" + ctx.executable._protoc_gen_go_grpc.path)
+        args.add("--go-grpc_out=" + out_root)
+        grpc_opts = ["paths=source_relative"]
+        if not ctx.attr.require_unimplemented_servers:
+            grpc_opts.append("require_unimplemented_servers=false")
+        args.add("--go-grpc_opt=" + ",".join(grpc_opts))
+        tools.append(ctx.attr._protoc_gen_go_grpc[DefaultInfo].files_to_run)
     args.add_all([f.path for f in proto_files])
 
     ctx.actions.run(
         executable = ctx.executable._protoc,
         arguments = [args],
         inputs = depset(direct = proto_files + ctx.files._wkt_protos),
-        tools = [
-            ctx.attr._protoc_gen_go[DefaultInfo].files_to_run,
-        ],
+        tools = tools,
         outputs = outs,
         mnemonic = "ProtocGenGo",
         progress_message = "Generating Go protobuf sources via protoc",
@@ -46,8 +57,16 @@ go_proto_gen = rule(
         protos = attr.label_list(mandatory = True, allow_files = True),
         import_root = attr.string(mandatory = True),
         outs = attr.output_list(mandatory = True),
+        api_level = attr.string(default = ""),
+        grpc = attr.bool(default = False),
+        require_unimplemented_servers = attr.bool(default = True),
         _protoc_gen_go = attr.label(
             default = Label("//bazel/rules:protoc_gen_go_tool"),
+            executable = True,
+            cfg = "exec",
+        ),
+        _protoc_gen_go_grpc = attr.label(
+            default = Label("//bazel/rules:protoc_gen_go_grpc_tool"),
             executable = True,
             cfg = "exec",
         ),

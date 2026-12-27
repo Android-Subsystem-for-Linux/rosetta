@@ -1,7 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="dashboard_page">#FF241B2B</color>
-    <color name="dashboard_ink">#FFFBECEF</color>
-    <color name="dashboard_ink_muted">#FFD7B6C7</color>
-    <color name="dashboard_primary">#FFFB639B</color>
+    <color name="rosetta_notification_color">#FFFB639B</color>
 </resources>

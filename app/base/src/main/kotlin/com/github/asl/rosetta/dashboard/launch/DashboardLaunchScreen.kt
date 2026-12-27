@@ -2,7 +2,6 @@ package com.github.asl.rosetta.dashboard.launch
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
@@ -77,14 +76,6 @@ internal class DashboardLaunchScreen(
         data object Disposed : Phase
     }
 
-    private sealed interface SplashOverlay {
-        val provider: SplashScreenViewProvider
-
-        class Holding(override val provider: SplashScreenViewProvider) : SplashOverlay
-
-        class Fading(override val provider: SplashScreenViewProvider) : SplashOverlay
-    }
-
     private val density: Float
         get() = context.resources.displayMetrics.density
     private val skeletonTitle = context.getString(R.string.containers)
@@ -136,13 +127,17 @@ internal class DashboardLaunchScreen(
     private var morphTargetRadius by mutableFloatStateOf(0f)
     private var morphProgress by mutableFloatStateOf(0f)
 
-    private var iconOffsetX = 0f
-    private var iconOffsetY = 0f
     private var phase: Phase = if (fromSplash) Phase.SplashHold else Phase.Gathered
     private var phaseJob: Job? = null
-    private var splash: SplashOverlay? = null
-    private var splashJob: Job? = null
     private var dimJob: Job? = null
+    private val splashHandoff = SystemSplashHandoff(
+        scope = scope,
+        onPortraitShown = { portraitAlpha = 1f },
+        onReleased = {
+            val awaiting = phase as? Phase.AwaitingSplashExit
+            if (awaiting != null) gather(awaiting.afterGather)
+        },
+    )
 
     private val isBeforeGather: Boolean
         get() = phase is Phase.SplashHold ||
@@ -227,21 +222,15 @@ internal class DashboardLaunchScreen(
             provider.remove()
             return
         }
-        splash = SplashOverlay.Holding(provider)
-        computeIconOffset(provider)
-        portraitAlpha = 0f
-        provider.view.setBackgroundColor(Color.TRANSPARENT)
-        val end = provider.iconAnimationStartMillis + provider.iconAnimationDurationMillis
-        val waitMs = (end - System.currentTimeMillis()).coerceAtLeast(0L)
-        if (waitMs == 0L || !ValueAnimator.areAnimatorsEnabled()) {
-            fadeSystemSplash()
-        } else {
-            splashJob?.cancel()
-            splashJob = scope.launch(AndroidUiDispatcher.Main) {
-                delay(waitMs.milliseconds)
-                fadeSystemSplash()
-            }
-        }
+        splashHandoff.take(
+            provider = provider,
+            rootWidth = rootWidth,
+            rootHeight = rootHeight,
+            rootWindowX = rootWindowX,
+            rootWindowY = rootWindowY,
+            onHidePortrait = { portraitAlpha = 0f },
+        )
+        updateRestingPortraitOffset()
     }
 
     /**
@@ -268,7 +257,7 @@ internal class DashboardLaunchScreen(
         phaseJob?.cancel()
         phaseJob = null
         phase = Phase.Revealing
-        fadeSystemSplash()
+        splashHandoff.fade()
         shimmering = false
         if (!ValueAnimator.areAnimatorsEnabled()) {
             onBars()
@@ -328,12 +317,9 @@ internal class DashboardLaunchScreen(
         phase = Phase.Disposed
         phaseJob?.cancel()
         phaseJob = null
-        splashJob?.cancel()
-        splashJob = null
+        splashHandoff.dispose()
         dimJob?.cancel()
         dimJob = null
-        splash?.provider?.remove()
-        splash = null
     }
 
     @Composable
@@ -359,7 +345,12 @@ internal class DashboardLaunchScreen(
                     rootWidth = sz.width
                     rootHeight = sz.height
                     if (changed && isBeforeGather) {
-                        splash?.provider?.let(::computeIconOffset)
+                        splashHandoff.recomputeIfActive(
+                            rootWidth = rootWidth,
+                            rootHeight = rootHeight,
+                            rootWindowX = rootWindowX,
+                            rootWindowY = rootWindowY,
+                        )
                         updateRestingPortraitOffset()
                     }
                     val awaiting = phase as? Phase.AwaitingLayout
@@ -445,37 +436,13 @@ internal class DashboardLaunchScreen(
         }
     }
 
-    private fun computeIconOffset(provider: SplashScreenViewProvider) {
-        val icon = provider.iconView
-        if (icon.width <= 0 || icon.height <= 0) return
-        val w = if (rootWidth > 0) rootWidth else provider.view.width
-        val h = if (rootHeight > 0) rootHeight else provider.view.height
-        if (w <= 0 || h <= 0) return
-        val point = IntArray(2)
-        icon.getLocationInWindow(point)
-        val baseX: Float
-        val baseY: Float
-        if (rootWidth > 0) {
-            baseX = rootWindowX
-            baseY = rootWindowY
-        } else {
-            val host = IntArray(2)
-            provider.view.getLocationInWindow(host)
-            baseX = host[0].toFloat()
-            baseY = host[1].toFloat()
-        }
-        iconOffsetX = point[0] - baseX + (icon.width - w) / 2f
-        iconOffsetY = point[1] - baseY + (icon.height - h) / 2f
-        updateRestingPortraitOffset()
-    }
-
     private fun updateRestingPortraitOffset() {
         if (rootWidth <= 0 || rootHeight <= 0) return
         val fold = hinge
         val artRight = fold?.takeIf { it.height() > it.width() }?.left ?: rootWidth
         val artBottom = fold?.takeIf { it.width() >= it.height() }?.top ?: rootHeight
-        portraitTx = (artRight - rootWidth) / 2f + iconOffsetX
-        portraitTy = (artBottom - rootHeight) / 2f + iconOffsetY
+        portraitTx = (artRight - rootWidth) / 2f + splashHandoff.iconOffsetX
+        portraitTy = (artBottom - rootHeight) / 2f + splashHandoff.iconOffsetY
     }
 
     private fun dim(target: Float) {
@@ -505,35 +472,6 @@ internal class DashboardLaunchScreen(
         }
     }
 
-    /** Cross-fades the system icon to the same still portrait, then removes the system layer. */
-    private fun fadeSystemSplash() {
-        val active = splash ?: return
-        if (active is SplashOverlay.Fading) return
-        splashJob?.cancel()
-        splashJob = null
-        val provider = active.provider
-        val icon = provider.iconView
-        val released = {
-            provider.remove()
-            splash = null
-            splashJob = null
-            val awaiting = phase as? Phase.AwaitingSplashExit
-            if (awaiting != null) gather(awaiting.afterGather)
-        }
-        portraitAlpha = 1f
-        if (icon.width == 0 || !ValueAnimator.areAnimatorsEnabled()) {
-            released()
-            return
-        }
-        splash = SplashOverlay.Fading(provider)
-        splashJob = scope.launch(AndroidUiDispatcher.Main) {
-            animateDuration(100L) { ms ->
-                icon.alpha = (1f - ms / 100f).coerceIn(0f, 1f)
-            }
-            released()
-        }
-    }
-
     private fun expectedAvatarCenter(): PointF {
         avatarCenter?.let { return PointF(it.x, it.y) }
         val placement = DashboardStatusCapsule.computePlacement(rootWidth, density, insets)
@@ -551,9 +489,9 @@ internal class DashboardLaunchScreen(
         phaseJob?.cancel()
         phaseJob = null
         if (!isBeforeGather) return
-        if (splash != null) {
+        if (splashHandoff.isActive) {
             phase = Phase.AwaitingSplashExit(afterGather)
-            fadeSystemSplash()
+            splashHandoff.fade()
             return
         }
         if (rootWidth <= 0 || rootHeight <= 0) {

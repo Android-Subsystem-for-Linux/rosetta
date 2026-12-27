@@ -66,7 +66,7 @@ cc_library(
 
 cc_library(
     name = "libyuv_neon_objs",
-    srcs = glob(["source/*neon*.cc"]),
+    srcs = glob(["source/*neon64.cc"]),
     hdrs = _LIBYUV_HDRS,
     copts = _LIBYUV_COMMON_COPTS + [
         "-march=armv8-a+dotprod+i8mm",

@@ -356,4 +356,38 @@ extern "C" { fn rogue_c(); }
         assert!(violations[0].contains("rogue_cpp"), "{}", violations[0]);
         assert!(violations[1].contains("rogue_c"), "{}", violations[1]);
     }
+
+    #[test]
+    fn supports_argfile_allow_file_and_flags_empty_extern_block() {
+        let dir = env::temp_dir().join(format!("ffi_lint_extra_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let allowed_file = dir.join("allowed.rs");
+        let empty_file = dir.join("empty.rs");
+        let argfile = dir.join("args.txt");
+        fs::write(&allowed_file, "unsafe extern \"C\" { fn external_ok(); }\n").unwrap();
+        fs::write(&empty_file, "unsafe extern \"C\" {}\n").unwrap();
+        fs::write(
+            &argfile,
+            format!(
+                "--allow-file={}\n{}\n{}\n",
+                allowed_file.display(),
+                allowed_file.display(),
+                empty_file.display()
+            ),
+        )
+        .unwrap();
+
+        let (allowed, files) = parse_args([format!("@{}", argfile.display())]).unwrap();
+        let violations = check_files(&allowed, &files).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("<empty block>"), "{}", violations[0]);
+    }
+
+    #[test]
+    fn rejects_unknown_flag_and_missing_files() {
+        assert!(parse_args(["--bogus".to_owned(), "a.rs".to_owned()]).is_err());
+        assert!(parse_args(["--allow-file=a.rs".to_owned()]).is_err());
+    }
 }

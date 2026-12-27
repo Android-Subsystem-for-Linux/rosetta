@@ -72,7 +72,7 @@ kt_jvm_library(
     associates = [":feature_split_packer_lib"],
     deps = [
         ":apk_zip_support",
-        "@android_maven//:junit_junit",
+        "@build_tools_maven//:junit_junit",
     ],
 )
 
@@ -81,6 +81,24 @@ java_test(
     size = "small",
     test_class = "buildtools.apk.FeatureSplitPackerTest",
     runtime_deps = [":feature_split_packer_test_lib"],
+)
+
+kt_jvm_library(
+    name = "apk_zip_support_test_lib",
+    testonly = True,
+    srcs = ["src/test/kotlin/buildtools/apk/ApkZipSupportTest.kt"],
+    associates = [":apk_zip_support"],
+    deps = [
+        "//tools/bridge-common:bridge_common",
+        "@build_tools_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "apk_zip_support_test",
+    size = "small",
+    test_class = "buildtools.apk.ApkZipSupportTest",
+    runtime_deps = [":apk_zip_support_test_lib"],
 )
 
 kt_jvm_binary(
@@ -115,6 +133,7 @@ ktlint_test(
         "src/main/kotlin/buildtools/apk/FeatureSplitResources.kt",
         "src/main/kotlin/buildtools/apk/FeatureSplitResourcesMain.kt",
         "src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt",
+        "src/test/kotlin/buildtools/apk/ApkZipSupportTest.kt",
         "src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt",
     ],
 )
@@ -142,6 +161,11 @@ kotlin_analysis_target(
 kotlin_analysis_target(
     name = "feature_split_packer_test_kotlin_analysis",
     targets = [":feature_split_packer_test_lib"],
+)
+
+kotlin_analysis_target(
+    name = "apk_zip_support_test_kotlin_analysis",
+    targets = [":apk_zip_support_test_lib"],
 )
 
 kotlin_analysis_target(

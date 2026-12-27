@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -6,4 +6,10 @@ go_library(
     name = "goexport",
     srcs = ["goexport.go"],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tools/goexport",
+)
+
+go_test(
+    name = "goexport_test",
+    srcs = ["goexport_test.go"],
+    embed = [":goexport"],
 )

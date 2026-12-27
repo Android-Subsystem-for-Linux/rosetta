@@ -8,8 +8,9 @@ module(
 # Strict single-source policy:
 # - Zero standalone LLVM/Python/CMake/Ninja/Make/Vulkan-Headers/esbuild/bindgen
 #   downloads when already provided by Android NDK/SDK, submodules, or Cargo/npm.
-# - All remote archive/toolchain checksums are resolved via Bazel 9 module facts
-#   and persisted automatically in MODULE.bazel.lock (no hand-copied sha256s).
+# - Most remote archive/toolchain checksums are resolved via Bazel 9 module facts
+#   and persisted in MODULE.bazel.lock; esbuild, buildifier, and ruff still pin
+#   explicit SRI/SHA-256 maps in MODULE.bazel and bazel/toolchains/*/extensions.bzl.
 # ---------------------------------------------------------------------------
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")

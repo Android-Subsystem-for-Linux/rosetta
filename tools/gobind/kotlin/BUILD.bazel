@@ -18,7 +18,7 @@ kt_jvm_library(
     deps = [
         "//contracts/proto:gobind_ir_java",
         "//tools/bridge-common:bridge_common",
-        "@android_maven//:com_squareup_kotlinpoet_jvm",
+        "@build_tools_maven//:com_squareup_kotlinpoet_jvm",
     ],
 )
 
@@ -42,7 +42,7 @@ kt_jvm_library(
     deps = [
         "//contracts/proto:gobind_ir_java",
         "//tools/bridge-common:bridge_common",
-        "@android_maven//:junit_junit",
+        "@build_tools_maven//:junit_junit",
     ],
 )
 

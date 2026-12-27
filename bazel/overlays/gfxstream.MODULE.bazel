@@ -1,5 +1,5 @@
-# External dependencies required by @gfxstream and @mesa guest libraries (libdrm,
-# Mako/MarkupSafe/PyYAML, and Mesa's isolated magma-gpu Rust crates).
+# External dependencies required by @gfxstream and @mesa guest libraries (libdrm
+# and Mako/MarkupSafe/PyYAML). Magma GPU Rust crates come from the root @crates repo.
 # Reuses @protobuf, @rules_rust, @rules_python, and @ndk_tools from root.
 
 gfxstream_remote_deps = use_extension("//bazel/rules:remote_deps.bzl", "remote_deps", isolate = True)
@@ -34,25 +34,3 @@ use_repo(
     "markupsafe",
     "pyyaml",
 )
-
-mesa_crate_deps = use_extension(
-    "@rules_rust//crate_universe:extensions.bzl",
-    "crate",
-    isolate = True,
-)
-mesa_crate_deps.spec(
-    package = "libc",
-    version = "0.2.191",
-)
-mesa_crate_deps.spec(
-    package = "log",
-    version = "0.4",
-)
-mesa_crate_deps.spec(
-    package = "magma-gpu",
-    version = "0.1.91",
-)
-mesa_crate_deps.from_specs(
-    name = "mesa_crate_deps",
-)
-use_repo(mesa_crate_deps, "mesa_crate_deps")

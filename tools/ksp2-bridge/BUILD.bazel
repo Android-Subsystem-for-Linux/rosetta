@@ -10,10 +10,10 @@ kt_jvm_library(
     srcs = ["src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt"],
     deps = [
         "//tools/bridge-common:bridge_common",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_aa_embeddable",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_api",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_common_deps",
+        "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
 )
 
@@ -29,7 +29,7 @@ kt_jvm_library(
     srcs = ["src/test/kotlin/buildtools/ksp2/Ksp2BridgeMainTest.kt"],
     associates = [":ksp2_bridge_lib"],
     deps = [
-        "@android_maven//:junit_junit",
+        "@build_tools_maven//:junit_junit",
     ],
 )
 

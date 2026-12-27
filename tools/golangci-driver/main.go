@@ -162,8 +162,12 @@ func runLint(manifestPath string) error {
 	cmd.Dir = root
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	pathValue := goBinDir
+	if inherited := os.Getenv("PATH"); inherited != "" {
+		pathValue += string(os.PathListSeparator) + inherited
+	}
 	cmd.Env = []string{
-		"PATH=" + goBinDir + string(os.PathListSeparator) + "/usr/bin:/bin",
+		"PATH=" + pathValue,
 		"HOME=" + tmpDir,
 		"XDG_CACHE_HOME=" + filepath.Join(tmpDir, "cache"),
 		"GOLANGCI_LINT_CACHE=" + filepath.Join(tmpDir, "golangci-cache"),

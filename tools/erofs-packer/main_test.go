@@ -237,13 +237,20 @@ func TestWrapELFDeterministicAndReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const soname = "libasl.erofs.demo.so"
+	const soname = "libdemo.erofs.sample.so"
+	note := elfNoteSpec{
+		Name:            "DEMO_EROFS",
+		Type:            0x44454d01,
+		Version:         1,
+		NoteSectionName: ".note.demo.erofs",
+		DataSectionName: ".demo.erofs",
+	}
 	so1 := filepath.Join(tmp, "out1.so")
 	so2 := filepath.Join(tmp, "out2.so")
-	if err := wrapELF(soname, erofsPath, so1); err != nil {
+	if err := wrapELF(soname, erofsPath, so1, note); err != nil {
 		t.Fatal(err)
 	}
-	if err := wrapELF(soname, erofsPath, so2); err != nil {
+	if err := wrapELF(soname, erofsPath, so2, note); err != nil {
 		t.Fatal(err)
 	}
 	wrapped1, err := os.ReadFile(so1)
@@ -280,9 +287,9 @@ func TestWrapELFDeterministicAndReadable(t *testing.T) {
 		t.Fatalf("shnum=%d, want 8", len(ef.Sections))
 	}
 	for _, s := range ef.Sections {
-		if s.Name == ".asl.erofs" {
+		if s.Name == ".demo.erofs" {
 			if s.Type != elf.SHT_PROGBITS || s.Flags != elf.SHF_ALLOC || s.Offset != 0x4000 || s.Addr != 0x4000 || s.Addralign != 0x4000 || s.Size != uint64(len(rawErofs)) {
-				t.Fatalf("unexpected .asl.erofs section: %+v", s.SectionHeader)
+				t.Fatalf("unexpected .demo.erofs section: %+v", s.SectionHeader)
 			}
 		}
 	}
@@ -309,17 +316,17 @@ func TestWrapELFDeterministicAndReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := binary.LittleEndian.Uint32(noteBytes[0:4]); got != 10 {
-		t.Fatalf("n_namesz=%d, want 10", got)
+	if got := binary.LittleEndian.Uint32(noteBytes[0:4]); got != 11 {
+		t.Fatalf("n_namesz=%d, want 11", got)
 	}
 	if got := binary.LittleEndian.Uint32(noteBytes[4:8]); got != 24 {
 		t.Fatalf("n_descsz=%d, want 24", got)
 	}
-	if got := binary.LittleEndian.Uint32(noteBytes[8:12]); got != 0x41534c01 {
-		t.Fatalf("n_type=%#x, want 0x41534c01", got)
+	if got := binary.LittleEndian.Uint32(noteBytes[8:12]); got != 0x44454d01 {
+		t.Fatalf("n_type=%#x, want 0x44454d01", got)
 	}
-	if got := string(noteBytes[12:22]); got != "ASL_EROFS\x00" {
-		t.Fatalf("note name=%q, want ASL_EROFS\\x00", got)
+	if got := string(noteBytes[12:23]); got != "DEMO_EROFS\x00" {
+		t.Fatalf("note name=%q, want DEMO_EROFS\\x00", got)
 	}
 	if got := binary.LittleEndian.Uint32(noteBytes[24:28]); got != 1 {
 		t.Fatalf("note version=%d, want 1", got)
@@ -415,21 +422,28 @@ func TestWrapELFRejectsInvalidInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	note := elfNoteSpec{
+		Name:            "DEMO_EROFS",
+		Type:            0x44454d01,
+		Version:         1,
+		NoteSectionName: ".note.demo.erofs",
+		DataSectionName: ".demo.erofs",
+	}
 	for _, tc := range []struct {
 		name   string
 		soname string
 		inPath string
 	}{
-		{name: "bad-magic", soname: "libasl.erofs.bad.so", inPath: badMagicPath},
-		{name: "wrong-blocksize", soname: "libasl.erofs.bad.so", inPath: badBlkPath},
-		{name: "truncated", soname: "libasl.erofs.bad.so", inPath: truncPath},
+		{name: "bad-magic", soname: "libdemo.erofs.bad.so", inPath: badMagicPath},
+		{name: "wrong-blocksize", soname: "libdemo.erofs.bad.so", inPath: badBlkPath},
+		{name: "truncated", soname: "libdemo.erofs.bad.so", inPath: truncPath},
 		{name: "empty-soname", soname: "", inPath: validPath},
 		{name: "slash-soname", soname: "a/b.so", inPath: validPath},
 		{name: "oversized-soname", soname: strings.Repeat("a", 0x4000) + ".so", inPath: validPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			outPath := filepath.Join(tmp, tc.name+".so")
-			if err := wrapELF(tc.soname, tc.inPath, outPath); err == nil {
+			if err := wrapELF(tc.soname, tc.inPath, outPath, note); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 			if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {

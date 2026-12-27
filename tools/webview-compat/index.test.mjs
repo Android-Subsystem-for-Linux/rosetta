@@ -4,7 +4,29 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { legacyStylesheet } from './css.mjs';
 import { emitLegacyWebView } from './index.mjs';
+
+test('legacyStylesheet flattens layers, lowers color-mix, selectors, logical props, and flex gap', () => {
+	const css = [
+		'@property --tw-opacity { syntax: "<percentage>"; inherits: false; initial-value: 100%; }',
+		'@supports (-webkit-hyphens: none) and (not (margin-trim: inline)) { .fb { --tw-opacity: 50%; } }',
+		'@layer base, utilities;',
+		'@layer base { .btn { margin-inline-start: 4px; } }',
+		'@layer utilities { .row { display: flex; gap: 12px; color: color-mix(in srgb, var(--fg) 40%, transparent); } }',
+		':is(.dark *) .panel { background: oklch(0.5 0.1 20); }'
+	].join('\n');
+
+	const result = legacyStylesheet(css, 'test.css');
+	assert.doesNotMatch(result.legacy, /@layer\b/);
+	assert.doesNotMatch(result.legacy, /@property\b/);
+	assert.match(result.legacy, /margin-left:\s*4px/);
+	assert.match(result.legacy, /\.fb/);
+	assert.ok(result.flexGap && result.flexGap.includes('.row'));
+	assert.ok(result.colorNeeds.has('--fg'));
+	assert.doesNotMatch(result.legacy, /oklch\(/);
+	assert.match(result.legacy, /\.dark\s+\*\s+\.panel/);
+});
 
 test('emitLegacyWebView emits lowered CSS, polyfills, and rewritten index.html', async () => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webview compat '));

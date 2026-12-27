@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -39,11 +39,17 @@ rust_library(
     ],
 )
 
+rust_test(
+    name = "rust_build_support_test",
+    crate = ":rust_build_support_bindgen",
+)
+
 rust_clippy_test(
     name = "rust_build_support_clippy_test",
     targets = [
         ":rust_build_support_bindgen",
         ":rust_build_support_prost",
+        ":rust_build_support_test",
         ":rust_build_support_tonic",
     ],
 )

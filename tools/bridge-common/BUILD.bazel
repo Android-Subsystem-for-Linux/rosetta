@@ -21,7 +21,7 @@ kt_jvm_library(
     ],
     associates = [":bridge_common"],
     deps = [
-        "@android_maven//:junit_junit",
+        "@build_tools_maven//:junit_junit",
     ],
 )
 

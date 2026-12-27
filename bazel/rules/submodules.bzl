@@ -97,8 +97,16 @@ _MESA_BUILD_REPLACES = (
 )""",
         """alias(
     name = "magma_gpu_rs",
-    actual = "@mesa_crate_deps//:magma-gpu",
+    actual = "@crates//:magma-gpu",
 )""",
+    ),
+    (
+        '"@mesa_crate_deps//:libc",',
+        '"@crates//:libc",',
+    ),
+    (
+        '"@mesa_crate_deps//:log",',
+        '"@crates//:log",',
     ),
     (
         '        "src/gfxstream/aemu/ring_buffer.cpp",\n',

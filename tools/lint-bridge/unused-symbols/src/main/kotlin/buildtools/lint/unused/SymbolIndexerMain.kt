@@ -42,6 +42,7 @@ object SymbolIndexerMain {
             val compiledJars = parser.paths("--compiled-jar", absolute = true)
             val resourceJars = parser.paths("--resource-jar", absolute = true)
             val friends = parser.paths("--friend", absolute = true)
+            val entryAnnotations = parser.strings("--entry-annotation").toSet()
             parser.requireAllConsumed()
 
             require(srcs.size == logicalPaths.size) {
@@ -59,6 +60,7 @@ object SymbolIndexerMain {
                 apiVersion = apiVersion,
                 jvmTarget = jvmTarget,
                 friends = friends,
+                extraEntryAnnotations = entryAnnotations,
             )
             SymbolIndexFormat.write(outPath, index)
             0
@@ -80,6 +82,7 @@ object SymbolIndexerMain {
         apiVersion: String,
         jvmTarget: String,
         friends: List<Path>,
+        extraEntryAnnotations: Set<String> = emptySet(),
     ): SymbolIndexFormat.Index {
         val decls = ArrayList<SymbolIndexFormat.Decl>()
         val refs = LinkedHashSet<SymbolIndexFormat.Ref>()
@@ -156,7 +159,13 @@ object SymbolIndexerMain {
                 for (ktFile in ktFiles) {
                     val filePath = ktFile.virtualFilePath
                     val logical = pathMap[toPath(filePath).normalize()] ?: filePath
-                    KotlinSymbolExtractor.extract(ktFile, logical, decls, refs)
+                    KotlinSymbolExtractor.extract(
+                        ktFile,
+                        logical,
+                        decls,
+                        refs,
+                        extraEntryAnnotations,
+                    )
                 }
             } finally {
                 Disposer.dispose(disposable)

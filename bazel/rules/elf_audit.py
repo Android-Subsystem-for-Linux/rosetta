@@ -17,9 +17,6 @@ EROFS_HEADER_READ_SIZE = EROFS_SUPERBLOCK_OFFSET + 16
 EROFS_ELF_HEADER_READ_SIZE = ELF_PAGE_SIZE + EROFS_HEADER_READ_SIZE
 _EROFS_MAGIC = 0xE0F5E1E2
 _EROFS_BLKSIZE_BITS_16K = 14
-_ASL_EROFS_NOTE_NAME = b"ASL_EROFS\x00"
-_ASL_EROFS_NOTE_TYPE = 0x41534C01
-_ASL_EROFS_NOTE_VERSION = 1
 _MAX_PHDR_BYTES = 16 * 1024 * 1024
 _STREAM_SKIP_CHUNK = 64 * 1024
 
@@ -140,12 +137,22 @@ def _check_erofs_superblock_16k(name: str, hdr: bytes) -> None:
         raise ValueError(f"{name}: EROFS blkszbits={blkszbits}, want 14 (16 KiB)")
 
 
-def parse_erofs_elf_header_stream(name: str, fh: IO[bytes], file_size: int) -> tuple[int, int]:
+def parse_erofs_elf_header_stream(
+    name: str,
+    fh: IO[bytes],
+    file_size: int,
+    *,
+    note_name: bytes,
+    note_type: int,
+    note_version: int = 1,
+) -> tuple[int, int]:
     """Validates a 16 KiB-wrapped EROFS ELF64 .so from a forward-only stream.
 
     Reads at most EROFS_ELF_HEADER_READ_SIZE (17424) bytes and returns
     (payload_offset, payload_size).
     """
+    expected_note_name = note_name if note_name.endswith(b"\x00") else note_name + b"\x00"
+    note_label = expected_note_name[:-1].decode("ascii", errors="replace")
     if file_size < EROFS_ELF_HEADER_READ_SIZE:
         raise ValueError(f"{name}: truncated EROFS ELF64 wrapper ({file_size} bytes)")
     buf = _read_exact_stream(fh, EROFS_ELF_HEADER_READ_SIZE)
@@ -198,36 +205,38 @@ def parse_erofs_elf_header_stream(name: str, fh: IO[bytes], file_size: int) -> t
                 next_pos = desc_off + _align_up(n_descsz, note_align)
                 if desc_end > note_end:
                     raise ValueError(f"{name}: truncated PT_NOTE entry")
-                note_name = buf[name_off:name_end]
-                if note_name == _ASL_EROFS_NOTE_NAME and n_type == _ASL_EROFS_NOTE_TYPE:
+                note_name_raw = buf[name_off:name_end]
+                if note_name_raw == expected_note_name and n_type == note_type:
                     if matched_note is not None:
-                        raise ValueError(f"{name}: duplicate ASL_EROFS PT_NOTE entry")
+                        raise ValueError(f"{name}: duplicate {note_label} PT_NOTE entry")
                     if n_descsz != 24:
-                        raise ValueError(f"{name}: ASL_EROFS note n_descsz={n_descsz}, want 24")
+                        raise ValueError(f"{name}: {note_label} note n_descsz={n_descsz}, want 24")
                     version, block_size, payload_offset, payload_size = struct.unpack_from(
                         "<IIQQ", buf, desc_off
                     )
-                    if version != _ASL_EROFS_NOTE_VERSION:
-                        raise ValueError(f"{name}: unsupported ASL_EROFS version {version}")
+                    if version != note_version:
+                        raise ValueError(f"{name}: unsupported {note_label} version {version}")
                     if block_size != ELF_PAGE_SIZE:
-                        raise ValueError(f"{name}: ASL_EROFS block_size={block_size}, want 16384")
+                        raise ValueError(
+                            f"{name}: {note_label} block_size={block_size}, want 16384"
+                        )
                     if payload_offset != ELF_PAGE_SIZE:
                         raise ValueError(
-                            f"{name}: ASL_EROFS payload_offset=0x{payload_offset:x}, want 0x4000"
+                            f"{name}: {note_label} payload_offset=0x{payload_offset:x}, want 0x4000"
                         )
                     if (
                         payload_size < EROFS_HEADER_READ_SIZE
                         or payload_offset + payload_size != file_size
                     ):
                         raise ValueError(
-                            f"{name}: ASL_EROFS payload_offset(0x{payload_offset:x}) + "
+                            f"{name}: {note_label} payload_offset(0x{payload_offset:x}) + "
                             f"payload_size({payload_size}) != file_size({file_size})"
                         )
                     matched_note = (payload_offset, payload_size)
                 pos = next_pos
 
     if matched_note is None:
-        raise ValueError(f"{name}: missing ASL_EROFS PT_NOTE descriptor")
+        raise ValueError(f"{name}: missing {note_label} PT_NOTE descriptor")
 
     _check_erofs_superblock_16k(name, buf[ELF_PAGE_SIZE:EROFS_ELF_HEADER_READ_SIZE])
     return matched_note
