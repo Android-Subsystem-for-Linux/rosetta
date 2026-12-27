@@ -99,8 +99,8 @@ func ConnectFakeAgent(t *testing.T, tunnels *agent.TunnelRegistry, envID string,
 
 	tunnelConn := agent.NewWebSocketTunnelConn(conn)
 	require.NoError(t, tunnelConn.Send(&agent.TunnelMessage{
-		Type:         agent.MessageTypeRegister,
-		AgentToken:   "agent-" + envID,
+		Type:       agent.MessageTypeRegister,
+		AgentToken: "agent-" + envID,
 		Capabilities: []string{
 			"mux-v1",
 			agent.TunnelCapabilityForwardedPermissions,
