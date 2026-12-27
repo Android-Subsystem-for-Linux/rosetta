@@ -509,6 +509,14 @@ func (as *AddressSpace) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.Fil
 	if err != nil {
 		return err
 	}
+	offset := fr.Start
+	if bo, ok := f.(interface{ BaseOffset() uint64 }); ok {
+		baseOff := bo.BaseOffset()
+		if baseOff > math.MaxUint64-offset || offset+baseOff > math.MaxInt64 {
+			return unix.EINVAL
+		}
+		offset += baseOff
+	}
 	flags := unix.MAP_FIXED
 	if precommit {
 		flags |= unix.MAP_POPULATE
@@ -527,7 +535,7 @@ func (as *AddressSpace) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.Fil
 		{Value: uintptr(at.Prot())},
 		{Value: uintptr(flags | shareFlag)},
 		{Value: uintptr(fd)},
-		{Value: uintptr(fr.Start)},
+		{Value: uintptr(offset)},
 	}
 	if as.dead.Load() {
 		return errDeadSubprocess

@@ -1,11 +1,16 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
+use erofs_rs::types::{MAGIC_NUMBER, SUPER_BLOCK_OFFSET, SuperBlock};
 use tempfile::TempDir;
 
-use super::{ErofsEntryType, ErofsError, NativeErofsArchive};
+use super::{
+    ErofsEntryType, ErofsError, ErofsFileExtent, NativeErofsArchive, SliceBacking,
+    compute_flat_extent,
+};
 
 fn fixture_path(env_key: &str) -> PathBuf {
     let rel = std::env::var(env_key).unwrap_or_else(|e| panic!("missing env {env_key}: {e}"));
@@ -201,4 +206,239 @@ fn rejects_missing_wrong_type_symlink_loops_and_corrupt_archives() {
         NativeErofsArchive::open_fd_slice(corrupt_fd.as_raw_fd(), 0, 2048),
         Err(ErofsError::Corrupt { .. })
     ));
+}
+
+fn read_at_exact(file: &File, offset: u64, len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    file.read_exact_at(&mut buf, offset).expect("read_exact_at");
+    buf
+}
+
+fn make_superblock(blk_size_bits: u8, meta_blk_addr: u32) -> SuperBlock {
+    SuperBlock {
+        magic: MAGIC_NUMBER,
+        checksum: 0,
+        feature_compat: 0,
+        blk_size_bits,
+        ext_slots: 0,
+        root_nid: 0,
+        inos: 1,
+        epoch: 0,
+        fixed_nsec: 0,
+        blocks: 16,
+        meta_blk_addr,
+        xattr_blk_addr: 0,
+        uuid: [0; 16],
+        volume_name: [0; 16],
+        feature_incompat: 0,
+        compr_algs: 0,
+        extra_devices: 0,
+        devt_slot_off: 0,
+        dir_blk_bits: 0,
+        xattr_prefix_count: 0,
+        xattr_prefix_start: 0,
+        packed_nid: 0,
+        xattr_filter_res: 0,
+        ishare_xattr_prefix_id: 0,
+        reserved: [0; 2],
+        build_time: 0,
+        root_nid_wide: 0,
+        reserved2: 0,
+    }
+}
+
+fn write_compact_inode(buf: &mut [u8], format: u16, xattr_count: u16, size: u32, raw_blkaddr: u32) {
+    buf[0..2].copy_from_slice(&format.to_le_bytes());
+    buf[2..4].copy_from_slice(&xattr_count.to_le_bytes());
+    buf[4..6].copy_from_slice(&0o100644u16.to_le_bytes());
+    buf[8..12].copy_from_slice(&size.to_le_bytes());
+    buf[16..20].copy_from_slice(&raw_blkaddr.to_le_bytes());
+}
+
+fn write_extended_inode(
+    buf: &mut [u8],
+    format: u16,
+    xattr_count: u16,
+    size: u64,
+    raw_blkaddr: u32,
+    mtime_ns: u32,
+) {
+    buf[0..2].copy_from_slice(&format.to_le_bytes());
+    buf[2..4].copy_from_slice(&xattr_count.to_le_bytes());
+    buf[4..6].copy_from_slice(&0o100644u16.to_le_bytes());
+    buf[8..16].copy_from_slice(&size.to_le_bytes());
+    buf[16..20].copy_from_slice(&raw_blkaddr.to_le_bytes());
+    // Populate mtime_ns at offset 40..44 so any wrong offset regression fails loudly.
+    buf[40..44].copy_from_slice(&mtime_ns.to_le_bytes());
+}
+
+#[test]
+fn flat_extent_matches_fixture_plain_inline_and_empty_entries() {
+    let erofs_bytes = fs::read(fixture_path("ASL_TEST_EROFS_IMG")).expect("read fixture .erofs");
+    let small_expected = fs::read(fixture_path("ASL_TEST_EROFS_SMALL")).expect("read small");
+    let large_expected = fs::read(fixture_path("ASL_TEST_EROFS_LARGE")).expect("read large");
+    let dir = TempDir::new().expect("tempdir");
+    let apk_path = dir.path().join("synthetic.apk");
+    let prefix_len = 4096usize + 136;
+    let mut container = vec![0xA5u8; prefix_len + erofs_bytes.len() + 512];
+    container[prefix_len..prefix_len + erofs_bytes.len()].copy_from_slice(&erofs_bytes);
+    fs::write(&apk_path, &container).expect("write container");
+
+    let file = File::open(&apk_path).expect("open container");
+    let archive = NativeErofsArchive::open_fd_slice(
+        file.as_raw_fd(),
+        prefix_len as u64,
+        erofs_bytes.len() as u64,
+    )
+    .expect("open archive");
+
+    let large_extent = archive
+        .open_file("large.bin".into())
+        .expect("open large")
+        .flat_extent()
+        .expect("large.bin must have flat_extent");
+    assert_eq!(large_extent.length, large_expected.len() as u64);
+    assert!(large_extent.offset >= prefix_len as u64);
+    assert_eq!(
+        read_at_exact(&file, large_extent.offset, large_extent.length as usize),
+        large_expected
+    );
+
+    let small_extent = archive
+        .open_file("small.txt".into())
+        .expect("open small")
+        .flat_extent()
+        .expect("small.txt must have single-block FLAT_INLINE flat_extent");
+    assert_eq!(small_extent.length, small_expected.len() as u64);
+    assert_eq!(
+        read_at_exact(&file, small_extent.offset, small_extent.length as usize),
+        small_expected
+    );
+
+    assert!(
+        archive
+            .open_file("empty.bin".into())
+            .expect("open empty")
+            .flat_extent()
+            .is_none()
+    );
+}
+
+#[test]
+fn flat_extent_covers_compact_extended_inline_xattr_hole_and_rejections() {
+    let block_size = 16_384u64;
+    let meta_blk_addr = 1u32;
+    let base_offset = 4096u64 + 64;
+    let slice_len = 8 * block_size;
+    let mut img = vec![0u8; slice_len as usize];
+    let meta_off = (meta_blk_addr as u64 * block_size) as usize;
+
+    // nid 0: compact FLAT_PLAIN pointing to block 3.
+    write_compact_inode(&mut img[meta_off..meta_off + 32], 0, 0, 20_000, 3);
+    // nid 1: extended FLAT_PLAIN pointing to block 5 with distinct mtime_ns at offset 40.
+    let ext_off = meta_off + 32;
+    write_extended_inode(&mut img[ext_off..ext_off + 64], 1, 0, 18_000, 5, 99);
+    // nid 3: compact single-block FLAT_INLINE with xattr_count=3 (xattr_size = 12 + 2*4 = 20).
+    let inl_off = meta_off + 3 * 32;
+    write_compact_inode(&mut img[inl_off..inl_off + 32], 2 << 1, 3, 256, 0);
+    // nid 5: compact multi-block FLAT_INLINE (size >= block_size -> None).
+    let multi_off = meta_off + 5 * 32;
+    write_compact_inode(
+        &mut img[multi_off..multi_off + 32],
+        2 << 1,
+        0,
+        block_size as u32,
+        0,
+    );
+    // nid 6: compact FLAT_PLAIN hole (raw_blkaddr == u32::MAX -> None).
+    let hole_off = meta_off + 6 * 32;
+    write_compact_inode(&mut img[hole_off..hole_off + 32], 0, 0, 4096, u32::MAX);
+    // nid 7: compact chunked (layout == 4 -> None).
+    let chunk_off = meta_off + 7 * 32;
+    write_compact_inode(&mut img[chunk_off..chunk_off + 32], 4 << 1, 0, 4096, 0);
+    // nid 8: compact wide nlink=1 flag (format & 0x10 != 0 -> None).
+    let wide_compact_off = meta_off + 8 * 32;
+    write_compact_inode(
+        &mut img[wide_compact_off..wide_compact_off + 32],
+        0x10,
+        0,
+        4096,
+        2,
+    );
+    // nid 9: compact FLAT_PLAIN whose extent runs past slice_len -> None.
+    let oob_off = meta_off + 9 * 32;
+    write_compact_inode(&mut img[oob_off..oob_off + 32], 0, 0, 4096, 8);
+    // nid 10: extended single-block FLAT_INLINE with xattr_count=1 (xattr_size = 12) and
+    // raw_blkaddr = u32::MAX (unused for single-block inline tail).
+    let ext_inl_off = meta_off + 10 * 32;
+    write_extended_inode(
+        &mut img[ext_inl_off..ext_inl_off + 64],
+        1 | (2 << 1),
+        1,
+        100,
+        u32::MAX,
+        77,
+    );
+
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("synthetic.bin");
+    let mut container = vec![0u8; base_offset as usize + img.len()];
+    container[base_offset as usize..].copy_from_slice(&img);
+    // Place superblock bytes at SUPER_BLOCK_OFFSET for completeness.
+    let sb = make_superblock(14, meta_blk_addr);
+    container[base_offset as usize + SUPER_BLOCK_OFFSET as usize..][..4]
+        .copy_from_slice(&MAGIC_NUMBER.to_le_bytes());
+    fs::write(&path, &container).expect("write synthetic container");
+
+    let file = File::open(&path).expect("open synthetic");
+    let slice = SliceBacking {
+        fd: file.try_clone().expect("clone fd").into(),
+        base_offset,
+        length: slice_len,
+    };
+
+    assert_eq!(
+        compute_flat_extent(&slice, &sb, 0, 20_000),
+        Some(ErofsFileExtent {
+            offset: base_offset + 3 * block_size,
+            length: 20_000,
+        })
+    );
+    assert_eq!(
+        compute_flat_extent(&slice, &sb, 1, 18_000),
+        Some(ErofsFileExtent {
+            offset: base_offset + 5 * block_size,
+            length: 18_000,
+        })
+    );
+    assert_eq!(
+        compute_flat_extent(&slice, &sb, 3, 256),
+        Some(ErofsFileExtent {
+            offset: base_offset + inl_off as u64 + 32 + 20,
+            length: 256,
+        })
+    );
+    assert_eq!(
+        compute_flat_extent(&slice, &sb, 10, 100),
+        Some(ErofsFileExtent {
+            offset: base_offset + ext_inl_off as u64 + 64 + 12,
+            length: 100,
+        })
+    );
+    assert_eq!(compute_flat_extent(&slice, &sb, 5, block_size), None);
+    assert_eq!(compute_flat_extent(&slice, &sb, 6, 4096), None);
+    assert_eq!(compute_flat_extent(&slice, &sb, 7, 4096), None);
+    assert_eq!(compute_flat_extent(&slice, &sb, 8, 4096), None);
+    assert_eq!(compute_flat_extent(&slice, &sb, 9, 4096), None);
+    assert_eq!(compute_flat_extent(&slice, &sb, 0, 0), None);
+    assert_eq!(compute_flat_extent(&slice, &sb, 1u64 << 63, 4096), None);
+
+    let mut sb_48bit = sb;
+    sb_48bit.feature_incompat = 0x80;
+    assert_eq!(compute_flat_extent(&slice, &sb_48bit, 0, 20_000), None);
+
+    let mut sb_multidev = sb;
+    sb_multidev.feature_incompat = 0x08;
+    sb_multidev.extra_devices = 1;
+    assert_eq!(compute_flat_extent(&slice, &sb_multidev, 0, 20_000), None);
 }

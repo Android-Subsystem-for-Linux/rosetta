@@ -20,7 +20,6 @@ import (
 
 const (
 	webUIAssetPrefix = "assets/webui"
-	fontsAssetName   = "assets/fonts.erofs"
 	fontsURLPrefix   = "/__rosetta_fonts/"
 )
 
@@ -42,7 +41,7 @@ var staticMimeByExt = map[string]string{
 	".txt":         "text/plain; charset=utf-8",
 }
 
-// bundledFontFiles maps public /__rosetta_fonts/<name> paths to EROFS entries inside assets/fonts.erofs.
+// bundledFontFiles maps public /__rosetta_fonts/<name> paths to EROFS entries inside fonts.erofs.
 var bundledFontFiles = map[string]string{
 	"HarmonyOS_Sans_SC_Regular.ttf":     "harmonyos-sans/HarmonyOS_Sans_SC_Regular.ttf",
 	"HarmonyOS_Sans_SC_Medium.ttf":      "harmonyos-sans/HarmonyOS_Sans_SC_Medium.ttf",
@@ -53,21 +52,28 @@ var bundledFontFiles = map[string]string{
 	"JetBrainsMono-Variable.ttf":        "jetbrains-mono/JetBrainsMono-Variable.ttf",
 }
 
-// apkStaticFS lazily opens base.apk once to serve assets/webui/* and
-// /__rosetta_fonts/* from the ZIP_STORED assets/fonts.erofs entry.
+// apkStaticFS lazily opens base.apk for assets/webui/* and reads /__rosetta_fonts/*
+// on demand from the configured (fontsPath, fontsOffset, fontsLength) EROFS slice
+// without holding an idle font file descriptor.
 type apkStaticFS struct {
-	apkPath string
+	apkPath     string
+	fontsPath   string
+	fontsOffset int64
+	fontsLength int64
 
-	once        sync.Once
-	openErr     error
-	zipR        *zip.ReadCloser
-	fontsCloser io.Closer
-	webFS       fs.FS
-	fontsFS     fs.FS
+	once    sync.Once
+	openErr error
+	zipR    *zip.ReadCloser
+	webFS   fs.FS
 }
 
-func newAPKStaticFS(apkPath string) *apkStaticFS {
-	return &apkStaticFS{apkPath: apkPath}
+func newAPKStaticFS(apkPath, fontsPath string, fontsOffset, fontsLength int64) *apkStaticFS {
+	return &apkStaticFS{
+		apkPath:     apkPath,
+		fontsPath:   fontsPath,
+		fontsOffset: fontsOffset,
+		fontsLength: fontsLength,
+	}
 }
 
 func (a *apkStaticFS) init() error {
@@ -88,32 +94,17 @@ func (a *apkStaticFS) init() error {
 			return
 		}
 		a.webFS = webSub
-
-		fontsFS, fontsCloser, err := openFontsFS(a.apkPath, fontsAssetName, zr)
-		if err != nil {
-			// Fonts are optional only for unit tests using synthetic APKs without fonts.erofs.
-			a.fontsFS = nil
-		} else {
-			a.fontsFS = fontsFS
-			a.fontsCloser = fontsCloser
-		}
 	})
 	return a.openErr
 }
 
 func (a *apkStaticFS) Close() error {
-	var firstErr error
-	if a.fontsCloser != nil {
-		firstErr = a.fontsCloser.Close()
-		a.fontsCloser = nil
+	if a.zipR == nil {
+		return nil
 	}
-	if a.zipR != nil {
-		if err := a.zipR.Close(); firstErr == nil {
-			firstErr = err
-		}
-		a.zipR = nil
-	}
-	return firstErr
+	err := a.zipR.Close()
+	a.zipR = nil
+	return err
 }
 
 func (a *apkStaticFS) register(e *echo.Echo) {
@@ -124,12 +115,6 @@ func (a *apkStaticFS) register(e *echo.Echo) {
 }
 
 func (a *apkStaticFS) serveFont(c *echo.Context) error {
-	if err := a.init(); err != nil {
-		return c.NoContent(http.StatusNotFound)
-	}
-	if a.fontsFS == nil {
-		return c.NoContent(http.StatusNotFound)
-	}
 	rel := strings.TrimPrefix(c.Request().URL.Path, fontsURLPrefix)
 	clean := path.Clean("/" + rel)
 	clean = strings.TrimPrefix(clean, "/")
@@ -140,7 +125,7 @@ func (a *apkStaticFS) serveFont(c *echo.Context) error {
 	if !ok {
 		return c.NoContent(http.StatusNotFound)
 	}
-	data, err := fs.ReadFile(a.fontsFS, erofsPath)
+	data, err := readFontFromSlice(a.fontsPath, a.fontsOffset, a.fontsLength, erofsPath)
 	if err != nil {
 		return c.NoContent(http.StatusNotFound)
 	}
@@ -234,31 +219,30 @@ func staticMimeType(name string) string {
 	return "application/octet-stream"
 }
 
-// openFontsFS opens the ZIP_STORED EROFS image at entryName inside apkPath using a SectionReader.
-func openFontsFS(apkPath, entryName string, zr *zip.ReadCloser) (fs.FS, io.Closer, error) {
-	for _, f := range zr.File {
-		if f.Name != entryName {
-			continue
-		}
-		if f.Method != zip.Store {
-			return nil, nil, fmt.Errorf("font image %s is compressed (method %d), expected ZIP_STORED", entryName, f.Method)
-		}
-		offset, err := f.DataOffset()
-		if err != nil {
-			return nil, nil, fmt.Errorf("font image %s data offset: %w", entryName, err)
-		}
-		// Keep a dedicated *os.File open for random-access EROFS reads.
-		file, err := os.Open(apkPath)
-		if err != nil {
-			return nil, nil, err
-		}
-		sr := io.NewSectionReader(file, offset, int64(f.UncompressedSize64))
-		img, err := goerofs.Open(sr)
-		if err != nil {
-			_ = file.Close()
-			return nil, nil, fmt.Errorf("open erofs %s: %w", entryName, err)
-		}
-		return img, file, nil
+// readFontFromSlice lazily opens the configured EROFS byte range without holding an idle FD.
+func readFontFromSlice(fontsPath string, offset, length int64, erofsPath string) ([]byte, error) {
+	if fontsPath == "" {
+		return nil, fs.ErrNotExist
 	}
-	return nil, nil, fs.ErrNotExist
+	if offset < 0 || length <= 0 {
+		return nil, fmt.Errorf("invalid font slice range offset=%d length=%d", offset, length)
+	}
+	file, err := os.Open(fontsPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if offset > info.Size() || length > info.Size()-offset {
+		return nil, fmt.Errorf("font slice [%d, +%d) exceeds file size %d", offset, length, info.Size())
+	}
+	sr := io.NewSectionReader(file, offset, length)
+	img, err := goerofs.Open(sr)
+	if err != nil {
+		return nil, fmt.Errorf("open erofs %s: %w", fontsPath, err)
+	}
+	return fs.ReadFile(img, erofsPath)
 }

@@ -10,7 +10,7 @@ flowchart TB
     AppBase --> WebUiKt["app/webui/kotlin<br/>:webui · WebUiControl"]
     WebUiKt -->|"gobind"| WebUiGo["app/webui/go<br/>libasl.webui.so"]
     App -. "compressed_asset_dirs" .-> WebUiTs["app/webui/ts<br/>assets/webui/ · shell.ts"]
-    AppBase --> AppFonts["app/fonts · EROFS<br/>assets/fonts.erofs"]
+    AppBase --> AppFonts["app/fonts · ELF64 EROFS<br/>libasl.erofs.fonts.so"]
     AppBase --> Container["framework/container/{go,kotlin}<br/>mountspec · ContainerDriver · SentryControl"]
     AppBase --> EngineApi["runtime/engine/kotlin:api<br/>EngineControl 纯接口"]
     AppBase --> Startup["framework/startup<br/>并发启动 DAG"]
@@ -104,10 +104,10 @@ flowchart TB
 |---|---|---|
 | `app/` | Bazel | 顶层分发打包与审计中心：权限/厂商库/FGS 清单聚合、Profile 打包、11 模块 AAB、10 Split APK、单包 APK 与全矩阵审计，见[构建指南](../development/building.md) |
 | `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：唯一入口 `MainActivity`、`MainStage`、WebUI 仪表盘 WebView 与同源 gRPC 宿主、启动任务与统一权限弹窗，见[App 与启动架构](app-ui.md) |
-| `app/webui/` | Go、Kotlin、TypeScript | 宿主原生管理界面（含 `LICENSE.upstream` BSD-3-Clause）：`kotlin/` 声明非导出独立 `:webui` `LifecycleService`（非 `EmployeeService`，零依赖 `framework/process/` 与 `runtime/*`）；`go/` 经 `gobind` 编译 `libasl.webui.so`（SQLite、APK zip/`go-erofs` 静态与字体回退、Android 宿主指标）；`ts/` 为 SvelteKit 前端（并入原壳脚本 `shell.ts` 与单测），经 `compressed_asset_dirs` 打入 `assets/webui/`，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
+| `app/webui/` | Go、Kotlin、TypeScript | 宿主原生管理界面（含 `LICENSE.upstream` BSD-3-Clause）：`kotlin/` 声明非导出独立 `:webui` `LifecycleService`（非 `EmployeeService`，零依赖 `framework/process/` 与 `runtime/*`）；`go/` 经 `gobind` 编译 `libasl.webui.so`（SQLite、APK zip 静态与按区间 `go-erofs` 字体回退、Android 宿主指标）；`ts/` 为 SvelteKit 前端（并入原壳脚本 `shell.ts` 与单测），经 `compressed_asset_dirs` 打入 `assets/webui/`，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
 | `app/devtools/` | Kotlin | 归属 `split_devtools` 的轻量桥接模块，经 `MainStageContributor` SPI 与 `BinderDiscovery` 发布 `DisplayExtension` 端点 |
 | `app/graphics/` | Kotlin | 归属 `split_graphics` 的显示前端子包（资源 ID `0x81`）：`DisplayActivityOverride`、`DisplayDashboardActivity`、显示转场与悬浮 HUD，见[App 与启动架构](app-ui.md) |
-| `app/fonts/` | Bazel EROFS | 将 HarmonyOS Sans SC、JetBrains Mono Variable 与 fontconfig 配置打为无压缩 `assets/fonts.erofs`，宿客同源复用 |
+| `app/fonts/` | Bazel EROFS | 将 HarmonyOS Sans SC、JetBrains Mono Variable 与 fontconfig 配置经 `erofs_elf_so` 封装为 16 KiB 只读 `lib/arm64-v8a/libasl.erofs.fonts.so`（逻辑名 `fonts.erofs`），宿客同源复用 |
 | `app/artwork/` | PNG | 构建期消费的 App 启动页肖像源文件（`mascot-splash-still.png`），生成 API 29–30 多密度 Android 资源（非构建品牌/角色图归档于 `docs/assets/mascot/`） |
 | `app/benchmark/` | Kotlin | Macrobenchmark 冷启动基准，生成 `app/profiles/{baseline,startup}-prof.txt` 供 Release 构建打包 |
 | `devtools/python/{common,cli}/` | Python | `common` 提供跨平台检测、ADB 与 HTTP/2 底座；`cli` 基于 `cosmo-python` 打出双架构 Fat APE `assets/host/devtools`，见[devtools 总览](../subsystems/devtools/overview.md) |
@@ -147,7 +147,7 @@ flowchart TB
 | `runtime/bluetooth/` | Kotlin、Rust | 虚拟蓝牙域：基于公开 Android SDK 与 BlueZ 5.88 LGPL 产 `libasl.bluetooth.so`，注册按需单例 `BluetoothService`，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
 | `runtime/tpm/` | Kotlin、Rust | 虚拟 TPM 2.0 域：基于 `libtpms` 与 AndroidKeyStore 产 `libasl.tpm.so`，注册具名子服务 `TpmService` 与 `TpmDriver`，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | `runtime/inference/` | Kotlin、Rust | 宿主加速推理域：`kotlin/api` 厂商 SPI、`kotlin/core` `InferenceService`、`kotlin/{qnn,neuropilot}` 独立厂商分包与 Rust KServe v2 gRPC/`Shm1`，见[宿主加速推理](../subsystems/inference/overview.md) |
-| `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），打入 `core.erofs` 与 `features/*.erofs`，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），经 `erofs_elf_so` 打入 `lib/arm64-v8a/libasl.erofs.{core,features.*}.so`（逻辑名 `core.erofs` / `features/*.erofs`），见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `bazel/` | Starlark、Python | 项目无关命名的通用构建规则、工具链、第三方 overlay、补丁与静态门禁，见[构建指南](../development/building.md) |
 | `tools/` | Go、Kotlin、Rust、Python、JS | 19 个离线构建期工具，含 `gobind`、`erofs-packer`、`ffi-lint`、`hilt-bridge`、`ksp2-bridge`、`gradle-bridge`、`uniffi-bindgen`、`xta64-bindings` 等 |
 | `tests/` | Python、Kotlin、Go、Rust | 14 个独立测试与真机编排套件，含 `device`、`desktop`、`inference`、`hosted`、`gobind`、`graphics`、`ntsync`、`split-smoke`、`upstream` 等，见[测试索引](../testing/overview.md) |
@@ -195,7 +195,7 @@ Kotlin 代码按四层自底向上组织，角色专用逻辑收口在各自角�
 | `runtime/sentry/go/pkg/sentry/extensions/` | 树外虚拟设备扩展：`binfmt`、`bluetooth`、`ntsync`、`usb`、`v4l2`、`vinput`、`virtgpu`、`vtpm`、`xta64` 及公共 `internal/hostdev` |
 | `runtime/sentry/go/pkg/sentry/fsimpl/{decorfs,hostfonts}` | 薄 gVisor VFS 适配层：`decorfs`（`Exclusive`/`Shared` 缓存）与零常驻 FD 只读 `hostfonts` 系统字体挂载 |
 | `runtime/sentry/go/pkg/hosted/` | 共享字节流、映射 FD 关联、NDK Binder 控制与地址空间代理，见[Executor 通道](../subsystems/ipc/executor-channel.md) |
-| `runtime/sentry/go/assets` | 多 EROFS `Resources`/`ResourceManager` 与内存后端 `MemoryResources`，交付 `core.erofs`、`fonts.erofs` 与 `features/*.erofs` FD，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| `runtime/sentry/go/assets` | 多 EROFS `Resources`/`ResourceManager` 与内存后端 `MemoryResources`，交付 `core.erofs`、`fonts.erofs` 与 `features/*.erofs` 的 `(fd, offset, length)` 切片，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 
 ---
 

@@ -43,7 +43,7 @@ bazel run --config=local //tests/device -- ntsync --serial <设备>
 
 结果默认写至 `tests/build/reports/ntsync-<时间>/`（可用 `--report` 指定），保存原始日志、逐项结果、OCI 输入及 APK/ELF 摘要；`ntsync-results.json` 记录原测试覆盖、skip 与性能探针原始数据。
 
-Go 测试通过 `bazel run --config=local //tests/device -- go --serial <设备> --run <过滤>` 在设备上执行：`boot`/`decorfs` 集成测试需 userdebug 设备加 `--root`，扩展自身的状态测试不需要 root。Go 测试使用内存合成的微型 EROFS，不能替代安装 APK 后的进程内 `ProxyAssetFds` 与 guest ioctl 验证。
+Go 测试通过 `bazel run --config=local //tests/device -- go --serial <设备> --run <过滤>` 在设备上执行：`boot`/`decorfs` 集成测试需 userdebug 设备加 `--root`，扩展自身的状态测试不需要 root。Go 测试使用内存合成的微型 EROFS，不能替代安装 APK 后的进程内 `AssetSlices`（`lib/arm64-v8a/libasl.erofs.*.so` 直映）与 guest ioctl 验证。
 
 ## 性能读法
 

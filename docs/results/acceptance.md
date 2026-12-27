@@ -102,7 +102,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 |---|---|
 | 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
-| 尚未采录的较新测试集 | Box32 32 位 24 项官方测试集与宿主加速推理 `InferenceService`（`//tests/device -- inference`）的正式设备验收记录尚未补录到本页；`wine-probe` 已在 `YAL-AL10` 通过，但完整 Wine 11 容器 E2E（`//tests/device -- wine`：Mono/Gecko/DXVK/VKD3D-Proton）与 Vulkan 1.3+ GPU 验证尚未在真机完成（`YAL-AL10` 仅支持硬件 Vulkan 1.1.0，且本轮测试机受 API 29 `StorageManagerService` AppFuse 死锁与 BuildKit 容器 DNS 超时阻塞） |
+| 尚未采录的较新测试集 | Box32 32 位 24 项官方测试集与宿主加速推理 `InferenceService`（`//tests/device -- inference`）的正式设备验收记录尚未补录到本页；`wine-probe` 已在 `YAL-AL10` 通过，完整 Wine 11 容器 E2E（`//tests/device -- wine`：Mono/Gecko/DXVK/VKD3D-Proton）与 Vulkan 1.3+ GPU 验证尚未在真机完成（`YAL-AL10` 仅支持硬件 Vulkan 1.1.0；此前历史测试曾受 API 29 `StorageManagerService` AppFuse 死锁与 BuildKit 容器 DNS 超时阻塞，现行代码已通过 16 KiB ELF64 `.so` 封装彻底移除 AppFuse，待重新在真机复跑验收） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |

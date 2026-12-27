@@ -1,4 +1,4 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:gobind.bzl", "gobind_native_library")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
@@ -56,6 +56,18 @@ gobind_native_library(
     runtime_go_dep = "//framework/gobind/go",
     runtime_package = "com.github.asl.gobind",
     deps = [":webui"],
+)
+
+go_test(
+    name = "staticfs_test",
+    srcs = [
+        "staticfs.go",
+        "staticfs_test.go",
+    ],
+    deps = [
+        "@com_github_erofs_go_erofs//:go-erofs",
+        "@com_github_labstack_echo_v5//:echo",
+    ],
 )
 
 golangci_lint_test(

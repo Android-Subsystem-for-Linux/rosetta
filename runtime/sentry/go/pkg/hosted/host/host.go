@@ -101,11 +101,11 @@ func (h *Host) EnsureSingleton(ctx context.Context, roleKey string) error {
 	return h.sessionSnapshot().process.EnsureSingleton(ctx, roleKey)
 }
 
-func (h *Host) OpenAssetFD(ctx context.Context, name string) (int64, error) {
+func (h *Host) OpenAssetSlice(ctx context.Context, name string) (proxy.AssetSlice, error) {
 	if err := ctx.Err(); err != nil {
-		return -1, err
+		return proxy.AssetSlice{FD: -1}, err
 	}
-	return h.sessionSnapshot().apk.OpenAssetFD(ctx, name)
+	return h.sessionSnapshot().apk.OpenAssetSlice(ctx, name)
 }
 
 func (h *Host) OpenUSBDevice(ctx context.Context, deviceID int64, requestPermission bool) (proxy.USBOpenResult, error) {

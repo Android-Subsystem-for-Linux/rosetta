@@ -102,7 +102,9 @@ type engineStatusPayload struct {
 //gobind:export
 func Start(
 	ctx context.Context,
-	dataDir, projectsDir, dockerSocketPath, apkPath, adminUsername, adminPassword, encryptionKey, timezone string,
+	dataDir, projectsDir, dockerSocketPath, apkPath, fontsPath string,
+	fontsOffset, fontsLength int64,
+	adminUsername, adminPassword, encryptionKey, timezone string,
 	caCertsPEM []byte,
 	host Host,
 ) (*Server, error) {
@@ -215,7 +217,7 @@ func Start(
 	}
 	volumes.SetOwner(instanceID)
 
-	staticFS := newAPKStaticFS(apkPath)
+	staticFS := newAPKStaticFS(apkPath, fontsPath, fontsOffset, fontsLength)
 	var (
 		authSvc   *authInternal.AuthService
 		userSvc   *userInternal.UserService

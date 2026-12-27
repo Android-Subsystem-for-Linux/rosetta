@@ -449,9 +449,9 @@ _BASE_REQUIRED_ENTRIES = [
     "META-INF/services/com.github.asl.foundation.os.RuntimePermission",
     "META-INF/services/com.github.asl.foundation.split.ServiceOverride",
     "META-INF/services/com.github.asl.process.EmployeeFactory",
-    "assets/fonts.erofs",
     "assets/grpcjsb/bootstrap.js",
     "assets/webui/index.html",
+    "lib/arm64-v8a/libasl.erofs.fonts.so",
 ]
 
 _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [

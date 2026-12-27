@@ -61,7 +61,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | guest 内存 | MemoryFile 的已提交页写入镜像，跳过全零页；恢复时装入新的 memfd |
 | tmpfs、procfs、cgroup、devpts | 内容在 MemoryFile 或内核对象中，随内核保存 |
 | [系统与用户 CA 根证书投影](assets-and-rootfs.md#系统与用户-ca-根证书只读同步)（`/mnt/asl/run/ssl/ca-certificates.crt`） | 上游 `tmpfs` 随内核保存，镜像头记 `asl.ca-certs`。恢复时校验与当前 `dev.asl.ca-certs` 一致后原子替换为宿主最新 CA 束（旧 FD 保持原快照，未启用 CA 的镜像恢复后仍可建启用 CA 的子容器），机制见[运行期资产与 rootfs](assets-and-rootfs.md#系统与用户-ca-根证书只读同步) |
-| [多 EROFS 运行资源镜像](assets-and-rootfs.md#多-erofs-镜像与-mntasl-0555-动态只读骨架) | 按各自镜像名 `UniqueID` 随挂载保存，镜像头记排序清单 `asl.resource-images`。恢复时按清单经 `Resources.OpenImageFD` 重开镜像并还原 `r.coreSubmounts`/`r.erofsMounts`，私有 COW 页按原内存语义恢复 |
+| [多 EROFS 运行资源镜像](assets-and-rootfs.md#多-erofs-镜像与-mntasl-0555-动态只读骨架) | 按各自镜像名 `UniqueID` 随挂载保存，镜像头记排序清单 `asl.resource-images`。恢复时按清单经 `Resources.OpenImage` 重开切片并经 `erofs.WithRestoreImageRanges` 注入最新 `(offset, length)`（兼容跨版本偏移变化或回退缓存偏移 `0`），还原 `r.coreSubmounts`/`r.erofsMounts`，私有 COW 页按原内存语义恢复 |
 | decorfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
 | 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |

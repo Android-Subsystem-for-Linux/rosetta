@@ -1,6 +1,6 @@
 load("//bazel/rules:bundle_tree.bzl", "bundle_tree")
 load("//bazel/rules:elf_audit.bzl", "guest_elf_audit")
-load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image", "erofs_layer")
 load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
 
 package(default_visibility = ["//visibility:public"])
@@ -55,4 +55,10 @@ erofs_image(
     layers = {
         ":payload": "",
     },
+)
+
+erofs_elf_so(
+    name = "codec_erofs_so",
+    image = ":codec_erofs",
+    soname = "libasl.erofs.features.codec.so",
 )

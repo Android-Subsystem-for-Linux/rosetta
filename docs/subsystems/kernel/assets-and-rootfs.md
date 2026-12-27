@@ -7,7 +7,7 @@
 **容器内可见的文件系统由调用方提供的 rootfs、APK/Split 打包的只读运行期 EROFS 镜像，以及按需挂载的系统字体与 CA 根证书组成。运行时不为普通程序内置安装逻辑，所有静态只读镜像均在构建期打包为无压缩 16 KiB 块 EROFS（`ZIP_STORED` 直存 APK/Split），运行期由 `SentryService` 进程内交付偏移 0 共享 FD 并懒挂入 `/mnt/asl/`。**
 
 - **调用方提供的 rootfs**：由 App、容器引擎（OCI 镜像层）或测试工具显式准备；Sentry 不安装软件、不识别示例目录，也不为普通程序提供专用接口。
-- **只读运行期 EROFS 镜像（`/mnt/asl/opt/*`）**：包括核心镜像 `assets/core.erofs`、四张按能力懒挂的特征镜像 `assets/features/{graphics,codec,audio,inference}.erofs`，以及宿客同源消费的字体镜像 `assets/fonts.erofs`。
+- **只读运行期 EROFS 镜像（`/mnt/asl/opt/*`）**：逻辑名 `core.erofs`、`features/{graphics,codec,audio,inference}.erofs` 与宿客同源消费的 `fonts.erofs`，经 `erofs_elf_so` 套 16 KiB 只读 ELF64 头后存入 APK/Split `lib/arm64-v8a/libasl.erofs.<dotted>.so`（`android:extractNativeLibs="false"` + 16 KiB `zipalign -P 16 4`，绝不 `dlopen`）。
 - **只读系统字体投影（`/mnt/asl/opt/fonts/system`）**：按 `dev.asl.fonts` 或显示能力经 `fsimpl/hostfonts` 挂载 Android 系统与动态更新字体。
 - **只读 CA 根证书投影（`/mnt/asl/run/ssl/ca-certificates.crt`）**：按 `dev.asl.ca-certs=true` 经只读 `tmpfs` 同步 Android 系统与用户信任库。
 
@@ -51,23 +51,23 @@ flowchart TB
 
 ## 多 EROFS 镜像与 `/mnt/asl/` `0555` 动态只读骨架
 
-- **构建期打包**：通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于纯 Go `github.com/erofs/go-erofs`），产出确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页设备）的独立 EROFS 镜像。
-- **零解压直存**：镜像以 ZIP `STORED` 直接存入 APK/Split 的 `assets/*.erofs`。POSIX 权限位（目录与显式可执行文件 `0555`、其余普通文件 `0444`）和真实符号链接（`S_IFLNK | 0777`）直接编码在 EROFS inode 中，无需 `.metadata` 约定文件或宿主解包。
+- **构建期打包**：通用规则 `erofs_image`（`bazel/rules/erofs_image.bzl`）调用 `//tools/erofs-packer`（基于纯 Go `github.com/erofs/go-erofs`），产出确定性、无压缩、**16 KiB 块大小**（`blkszbits = 14`，兼容 4 KiB 与 16 KiB 页设备）的原始 EROFS 镜像；配套 `erofs_elf_so` 调用 `--wrap-elf` 套固定 16 KiB（`0x4000`）只读 AArch64 `ET_DYN` ELF64 头与 `PT_NOTE`（`ASL_EROFS`，`p_align = 4`），透传 `_validation` 输出组并严禁 `assets/**/*.erofs` 残留。
+- **零解压直存**：镜像以标准原生库形式打包至 APK/Split 的 `lib/arm64-v8a/libasl.erofs.<dotted>.so`（配合官方 `zipalign -P 16 4` 与 `bundletool` AAB `PAGE_ALIGNMENT_16K`，全渠道原生保证 16 KiB 对齐，绝不 `dlopen`）。POSIX 权限位（目录与显式可执行文件 `0555`、其余普通文件 `0444`）和真实符号链接（`S_IFLNK | 0777`）直接编码在 EROFS inode 中，无需 `.metadata` 约定文件或宿主解包。
 - **动态只读骨架**：运行期 `/mnt/asl/{opt,run}` 由 Sentry 内部 `0555` `tmpfs` 骨架创建，待子挂载装配完毕后封口为只读。
 
 ```mermaid
 flowchart TB
-    Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//guest:core_erofs<br/>assets/core.erofs（16 KiB EROFS · ZIP_STORED）"]
-    Gfx["guest/graphics:payload"] --> GfxImg["//guest/graphics:graphics_erofs<br/>assets/features/graphics.erofs"]
-    Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs<br/>assets/features/codec.erofs"]
-    Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs<br/>assets/features/audio.erofs"]
-    Inf["guest/inference:payload"] --> InfImg["//guest/inference:inference_erofs<br/>assets/features/inference.erofs"]
-    Fonts["app/fonts（HarmonyOS Sans + JetBrains Mono + conf.d）"] --> FontsImg["//app/fonts:fonts_erofs<br/>assets/fonts.erofs（HostFontImage SPI）"]
-    CoreImg & DispImg & CodecImg & AudioImg & InfImg & FontsImg --> R["Resources.OpenImageFD(name)<br/>SentryService 进程内 ProxyAssetFds.Pool 按名交付偏移 0 单一 FD"]
-    FontsImg -->|"宿主通用 EROFS 读取器"| HostUI["framework/foundation ErofsArchive（erofs-rs）<br/>Compose Font(fileDescriptor) + WebView /__rosetta_fonts/"]
+    Core["guest/{glibc,xta64,init}<br/>erofs_layer"] --> CoreImg["//guest:core_erofs + erofs_elf_so<br/>lib/arm64-v8a/libasl.erofs.core.so"]
+    Gfx["guest/graphics:payload"] --> GfxImg["//guest/graphics:graphics_erofs + erofs_elf_so<br/>lib/arm64-v8a/libasl.erofs.features.graphics.so"]
+    Codec["guest/codec:payload"] --> CodecImg["//guest/codec:codec_erofs + erofs_elf_so<br/>lib/arm64-v8a/libasl.erofs.features.codec.so"]
+    Audio["guest/audio:payload"] --> AudioImg["//guest/audio:audio_erofs + erofs_elf_so<br/>lib/arm64-v8a/libasl.erofs.features.audio.so"]
+    Inf["guest/inference:payload"] --> InfImg["//guest/inference:inference_erofs + erofs_elf_so<br/>lib/arm64-v8a/libasl.erofs.features.inference.so"]
+    Fonts["app/fonts（HarmonyOS Sans + JetBrains Mono + conf.d）"] --> FontsImg["//app/fonts:fonts_erofs + erofs_elf_so<br/>lib/arm64-v8a/libasl.erofs.fonts.so（HostFontImage SPI）"]
+    CoreImg & GfxImg & CodecImg & AudioImg & InfImg & FontsImg --> R["Resources.OpenImage(name)<br/>SentryService 进程内 AssetSlices.Pool 交付 (fd, offset, length)"]
+    FontsImg -->|"宿主通用 EROFS 读取器"| HostUI["framework/foundation ErofsArchive（erofs-rs）<br/>mapEntryByteBuffer（Compose AndroidFont）+ WebUiService staticfs /__rosetta_fonts/"]
     CoreImg --> Embed["standalone（tests/hosted/hosted-tests）<br/>自行 go:embed core.erofs -> assets.NewMemory"]
     Embed --> R
-    R --> EROFS["Sentry 未修改上游 fsimpl/erofs<br/>进程级 erofsMounts 缓存（按镜像独立 UniqueID）"]
+    R --> EROFS["Sentry gVisor fsimpl/erofs（ifd, ioff, isize）<br/>进程级 erofsMounts 缓存（按镜像独立 UniqueID）"]
     SysFonts["Android NDK ASystemFontIterator<br/>fsimpl/hostfonts（零常驻 FD · 零拷贝 mmap）"] -->|"按 dev.asl.fonts / graphics 懒挂"| OptFonts["/mnt/asl/opt/fonts/{system,host/bundled,fonts.conf}"]
     EROFS -->|"核心三层只读子挂载"| Skel["容器 /mnt/asl/（内部 0555 tmpfs 骨架）<br/>opt/{glibc,init,xta64}"]
     EROFS -->|"按当前容器/子容器能力懒挂"| OptFeat["/mnt/asl/opt/{graphics,codec,audio,inference}"]
@@ -81,58 +81,57 @@ flowchart TB
 
 `//guest:core_erofs` 同时供 APK 与 standalone 探针同源消费。4 张独立特征镜像以内容目录为根（不含 `opt/*` 外壳），按需直接挂至 `/mnt/asl/opt/<target>`；`//app/fonts:fonts_erofs` 经框架中立 `HostFontImage` SPI 注册，供宿主 UI 与客体容器同源消费。
 
-| 资产路径与构建目标 | 容器挂载点 | 开启条件与内容职责 |
+| 逻辑名 / `.so` 路径与构建目标 | 容器挂载点 | 开启条件与内容职责 |
 |---|---|---|
-| `assets/core.erofs`（`//guest:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：静态 ARM64 `tini`（`--init` 只读 bind 到 `/sbin/docker-init`）、私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`，以及 `xta64` 载荷（`boot`、Box64/Box32 配置与 Wine PE DLL `opt/xta64/wine/{asl.xtajit64.dll,asl.xtajit.dll}`） |
-| `assets/features/graphics.erofs`（`//guest/graphics:graphics_erofs`） | `/mnt/asl/opt/graphics` | `dev.asl.graphics=true` 或 `dev.asl.virtgpu.socket != ""` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../graphics/rendering.md) |
-| `assets/features/codec.erofs`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `isRoot && r.devices.codecActive`（仅根容器）时懒挂：客体 VA-API 硬编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及符号链接 `lib/dri/asl_drv_video.so`，见[硬件视频编解码](../media/codec.md) |
-| `assets/features/audio.erofs`（`//guest/audio:audio_erofs`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
-| `assets/features/inference.erofs`（`//guest/inference:inference_erofs`） | `/mnt/asl/opt/inference` | `dev.asl.inference=true` 或 `dev.asl.inference.socket != ""` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入指南 `README.md`，见[宿主加速推理子系统](../inference/overview.md) |
-| `assets/fonts.erofs`（`//app/fonts:fonts_erofs`） | `/mnt/asl/opt/fonts/host/bundled` | `dev.asl.fonts=true`（或开启显示且未设 `dev.asl.fonts=false`）时按 `HostFontImage` SPI 懒挂：`harmonyos-sans/`（6 字重）、`jetbrains-mono/JetBrainsMono-Variable.ttf` 与 `conf.d/60-asl-host-fonts.conf`；同源供宿主 Compose/WebView 经 `ErofsArchive` 读取 |
+| `core.erofs` → `lib/arm64-v8a/libasl.erofs.core.so`（`//guest:core_erofs`） | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂：静态 ARM64 `tini`（`--init` 只读 bind 到 `/sbin/docker-init`）、私有 AArch64 glibc/`ld-linux-aarch64.so.1`/`libgcc_s.so.1`，以及 `xta64` 载荷（`boot`、Box64/Box32 配置与 Wine PE DLL `opt/xta64/wine/{asl.xtajit64.dll,asl.xtajit.dll}`） |
+| `features/graphics.erofs` → `lib/arm64-v8a/libasl.erofs.features.graphics.so`（`//guest/graphics:graphics_erofs`） | `/mnt/asl/opt/graphics` | `dev.asl.graphics=true` 或 `dev.asl.virtgpu.socket != ""` 时懒挂：`bin/`（`asl-guest-agent`、`asl-desktop-session`）、`lib/`、`lib/private/`（`libasl.graphics.{egl,gbm,vulkan}.so`/gfxstream/MobileGlues）、`lib/zink/`、`lib/xta64/`、`share/` 与 Vulkan ICD JSON，见[客体渲染栈](../graphics/rendering.md) |
+| `features/codec.erofs` → `lib/arm64-v8a/libasl.erofs.features.codec.so`（`//guest/codec:codec_erofs`） | `/mnt/asl/opt/codec` | 当且仅当 `isRoot && r.devices.codecActive`（仅根容器）时懒挂：客体 VA-API 硬编解码驱动 `lib/dri/libasl.codec.vaapi.so` 及符号链接 `lib/dri/asl_drv_video.so`，见[硬件视频编解码](../media/codec.md) |
+| `features/audio.erofs` → `lib/arm64-v8a/libasl.erofs.features.audio.so`（`//guest/audio:audio_erofs`） | `/mnt/asl/opt/audio` | 容器或子容器声明 `dev.asl.audio=true` 时懒挂：ALSA 与 PipeWire 客户端只读配置模板 |
+| `features/inference.erofs` → `lib/arm64-v8a/libasl.erofs.features.inference.so`（`//guest/inference:inference_erofs`） | `/mnt/asl/opt/inference` | `dev.asl.inference=true` 或 `dev.asl.inference.socket != ""` 时懒挂：面向容器内 LLM 代理与开发者的 KServe v2 推理接入指南 `README.md`，见[宿主加速推理子系统](../inference/overview.md) |
+| `fonts.erofs` → `lib/arm64-v8a/libasl.erofs.fonts.so`（`//app/fonts:fonts_erofs`） | `/mnt/asl/opt/fonts/host/bundled` | `dev.asl.fonts=true`（或开启显示且未设 `dev.asl.fonts=false`）时按 `HostFontImage` SPI 懒挂：`harmonyos-sans/`（6 字重）、`jetbrains-mono/JetBrainsMono-Variable.ttf` 与 `conf.d/60-asl-host-fonts.conf`；同源供宿主 Compose/WebView/WebUI 经 `ErofsArchive` 与 `AssetSlices.locateErofsSlice` 读取 |
 
-### `Resources` 接口、AppFuse 切片代理单 FD 交付与回退
+### `Resources` 接口、16 KiB 对齐直映单切片交付与回退（零 AppFuse）
 
 容器挂载路径常量与镜像名（`CoreImageName`、`FeatureImageName`、`Fonts*`、`SSLRunMount`、`CACertsFilePath`、`SourcePath`）统一定义在零依赖、零 `embedsrcs` 的 `framework/container/go/mountspec`，供 `runtime/engine/go` 与 `runtime/sentry/go` 共用。
 
-`runtime/sentry/go/assets`（同样零 `guest/` 依赖与零 `embedsrcs`）实现多 EROFS `Resources`/`ResourceManager` 与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImageFD(name string) (int, error)`，向 Sentry 交付偏移 0、可读且可共享映射的 EROFS FD，由 `boot.mountResourceImage` 移交未修改上游 `fsimpl/erofs`。
+`runtime/sentry/go/assets`（同样零 `guest/` 依赖与零 `embedsrcs`）实现多 EROFS `Resources`/`ResourceManager` 与内存后端 `MemoryResources`（`NewMemory`），对外暴露 `OpenImage(name string) (ImageSlice, error)`，向 Sentry 交付 `(fd, offset, length)`，由 `boot.mountResourceImage` 经 `ifd=%d,ioff=%d,isize=%d` 移交 gVisor `fsimpl/erofs` `OpenImageRange`（补丁 #16）。
 
 ```mermaid
 sequenceDiagram
     participant S as Sentry / boot (Go)
-    participant H as SentryHostBinderAdapter / ProxyAssetFds.Pool (同进程)
-    participant K as Android 内核
+    participant H as SentryHostBinderAdapter / AssetSlices.Pool (同进程)
+    participant K as Android 内核 / APK Page Cache
     participant E as executor
     S->>H: 启动内核打开 core.erofs，容器按需懒打开 features/*.erofs / fonts.erofs
     opt 该镜像首次打开
-        H->>H: 经 ProcessContext.openAssetFd 打开切片（按指纹单槽缓存，未命中时刷新重试一次）
-        H->>K: 经 ProxyAssetFds.openAssetSliceFd 注册只读 AppFuse 代理（QueuedWork.handler + Os.pread）
-        K-->>H: 原始 proxy FD（偏移 0）
-        H->>K: PROT_READ + MAP_SHARED 试映射一页并解除
-        alt 映射成功
-            Note over H: 经 SentryService 持有的 ProxyAssetFds.Pool 缓存至 SentryService.onClose() 并回收 cache/asset-fd/<scope>/
-        else AppFuse 不可用或拒绝映射
-            H->>H: 按 FD 切片元数据指纹校验 cacheDir/asset-fd/<scope>/<sliceTag>/<scope>.asset，不一致则 FileChannel.transferTo 写入临时文件 + 原子 rename 并清旧
-            Note over H: 复用持久化缓存文件只读 FD
+        H->>H: AssetSlices.openErofsSlice 查 nativeLibraryDir 或指纹缓存的 APK 索引
+        H->>H: ApkErofsLocator 解析 ZIP/ZIP64 CD + LFH + ELF64 PT_NOTE（ASL_EROFS）
+        H->>K: 若 16 KiB 页对齐则在 sliceOffset 探测 PROT_READ + MAP_SHARED
+        alt 对齐且映射成功
+            Note over H: 经 SentryService 持有的 AssetSlices.Pool 缓存至 onClose() 并清理 cache/asset-fd/<scope>/ 与旧 cache/erofs-entry-fd/
+        else 条目重压缩、未页对齐或拒绝映射
+            H->>H: 按 (dev,ino,size,mtim,lfhOffset,compSize,uncompSize,crc32) 原子提取纯 EROFS 载荷至 cacheDir/asset-fd/<scope>/<fp>/
+            Note over H: 返回 (stagedPfd, 0, payloadSize)
         end
     end
-    H-->>S: dup 后 detachFd 移交 Go（零跨进程 ContentProvider IPC）
-    S->>S: VFS.MountDisconnected(erofs, ifd=fd, UniqueID=name)
-    S->>E: 映射容器内 /mnt/asl/* ELF/SO 时捐出对应 EROFS 镜像 FD
-    E->>K: 直接按镜像内偏移 mmap（命中内核 FUSE page cache 后零额外拷贝）
+    H-->>S: dup 后返回 AssetSlice(fd, offset, length, errno=0)
+    S->>S: VFS.MountDisconnected(erofs, ifd=fd,ioff=offset,isize=length, UniqueID=name)
+    S->>E: 映射容器内 /mnt/asl/* ELF/SO 时叠加 BaseOffset() 并捐出 FD
+    E->>K: 直接按 APK/SO 内偏移 mmap（直击内核 Page Cache，零 AppFuse 零落盘）
 ```
 
-#### `ProxyAssetFds` 共享底座与进程内资产池
+#### `AssetSlices` 与 `ApkErofsLocator` 共享底座
 
-- **统一入口**：`framework/foundation/kotlin` 的 `ProxyAssetFds` 为 `SentryService`、`ErofsArchive` 与 `ZstdBundles` 提供单飞共享 FD 池（`Pool`）、经 `ProcessContext.openAssetFd` 打开切片的 `openAssetSliceFd`（按指纹单槽缓存、未命中刷新重试，零热路径 PM IPC）以及 `openMappableProxyFd`。
-- **AppFuse 优先**：优先通过 `StorageManager.openProxyFileDescriptor`（复用进程共享 `QueuedWork.handler`）在偏移 0 暴露只读代理 FD，并按需试映射一页（`SentryService` 要求 `MAP_SHARED`，`ErofsArchive` 仅需 `MAP_PRIVATE`）。
-- **持久化缓存回退**：若 `StorageManager` 不可用或试映射返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`，则按作用域、切片元数据指纹及精确长度校验 `<cacheDir>/<cacheSubdir>/<scope>/<sliceTag>/<sha256(key)>.asset`。未命中时通过 `FileChannel.transferTo`（APK 切片）或 `extractToFd`（EROFS 条目）写入唯一临时文件，以 `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)` 原子落盘并清理同作用域旧目录。
-- **进程内生命周期**：`SentryService` 在进程内直接持有 `ProxyAssetFds.Pool`，跨 `onHostAttached` Supervisor 认养保持不变，在 `SentryService.onClose()` 完成 `runtime?.stop()` 与 `children.close()` 后释放。本容器的 Sentry 与全部 executor 共享同一内核 inode 与页缓存，`:supervisor` 崩溃重启不会导致存活容器的 AppFuse 映射报 `EIO`/`SIGBUS`。
+- **统一入口**：`framework/foundation/kotlin` 按每文件单一顶层类型拆分为 `AssetSlice`、`AssetSliceLocation`、`ApkErofsLocator` 与 `AssetSlices`，为 `SentryService`、`WebUiService`、`ErofsArchive` 与 `ZstdBundles` 提供单飞共享 `Pool`、双射逻辑名校验（禁止段内 `.`）、`openErofsSlice` / `locateErofsSlice` 及缓存段校验/清理辅助。
+- **解析与直映优先**：纯 JVM `FileChannel` 解析器 `ApkErofsLocator` 依次支持 ZIP EOCD 逆向扫描（校验 comment/CD 边界防伪签名）、ZIP64 `0x0001` 条件字段、GP bit 3 安全 CD 读取（拒绝加密）、真实 LFH `nameLen+extraLen` 与 ELF64 `PT_NOTE`（`ASL_EROFS`，兼容 `p_align = 4/8`）；优先命中 `nativeLibraryDir`（外部强启 `extractNativeLibs="true"`）或按指纹缓存的 APK/Split 索引（仅对 `ProcessContext.application` 读写进程级缓存，并在未命中/`ENOENT` 时重查一次 `liveApplicationInfo`），在 `sliceOffset` 处探测 `MAP_SHARED`。
+- **持久化缓存回退**：若条目被重压缩为 `DEFLATED`、偏移未页对齐或 `mmap` 返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`/`EINVAL`，则复用 `java.util.zip.ZipFile`（或 `FileChannel.transferTo`）原子提取**纯 EROFS 载荷**至 `<cacheDir>/<cacheSubdir>/<scope>/<fp>/<sha256(key)>.asset` 并返回 `offset = 0`；直映快路径同步清理 `<cacheDir>/asset-fd/<scope>/` 与历史残留 `<cacheDir>/erofs-entry-fd/`。
+- **进程内生命周期**：`SentryService` 在进程内直接持有 `AssetSlices.Pool`，跨 `onHostAttached` Supervisor 认养保持不变，在 `SentryService.onClose()` 完成 `runtime?.stop()` 与 `children.close()` 后释放；每次 `openAssetSlice` 均返回独立 `dup()`ed FD 供 Go `Close()` 关闭。
 
 #### 宿主读取、懒挂载与子系统覆盖
 
-- **通用宿主 EROFS 读取器（`ErofsArchive`）**：`framework/foundation/rust/jni` 基于纯 Rust `erofs-rs 0.3.0`（零 `unsafe`）在无锁 `pread` FD 切片（`FdSliceImage`）上提供 `NativeErofsArchive`，兼容非 16 KiB 页对齐的 APK `ZIP_STORED` 切片。Kotlin 侧 `ErofsArchive` 提供 WebView 流式读取 `openEntryStream(path)`，以及复用 `ProxyAssetFds` 的 `getSharedEntryFd(path)` / `dupEntryFd(path)`，供 Compose `Font(fileDescriptor = ...)` 等原生 FD 消费方使用。
-- **进程级 EROFS 缓存与懒挂载**：`boot.New` 以 `ifd=<fd>` 和唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 在 `r.mu` 下缓存进程级 `erofsMounts`，`Close()` 时逐一 `DecRef`。构建挂载命名空间时，在 `/mnt/asl` 挂内部 `0555` `tmpfs` 骨架、建 `opt`/`run` 目录并只读绑定 `core.erofs` 的 `opt/{glibc,init,xta64}`（`--init` 等指向 `<dataDir>/assets/...` 的只读 OCI bind 同样直接派生子挂载）。随后按容器/子容器的 `spec.Annotations` 懒挂特征镜像与共享字体，待 `spec.Mounts` 装配完 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（不影响可写子挂载如 `/mnt/asl/run/xdg`）。
-- **standalone / 测试模式**：调用方通过 `assets.NewMemory(images)` 将字节切片写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`）。`tests/hosted/hosted-tests` 经 `go:embed` 注入 `core.erofs`，`tests/guest-erofs` 校验真实 `core.erofs` 布局与 QEMU 挂载，`boot_test` 使用内存合成的微型 16 KiB EROFS。
+- **通用宿主 EROFS 读取器（`ErofsArchive`）**：`framework/foundation/rust/jni` 基于纯 Rust `erofs-rs 0.3.0`（零 `unsafe`）在无锁 `pread` FD 切片（`FdSliceImage`）上提供 `NativeErofsArchive` 与 `NativeErofsFile::flat_extent()`（导出 `ErofsFileExtent`，覆盖 `FLAT_PLAIN` 与单块 `FLAT_INLINE`）。Kotlin 侧 `ErofsArchive.openAsset` 改走 `AssetSlices.openErofsSlice`，提供流式 `openEntryStream(path)` 与只读 `mapEntryByteBuffer(path)`（对平面区间使用 `dup()` + `FileChannel.map(READ_ONLY, extent.offset, extent.length)` 零拷贝直映，其余回退 `ByteBuffer.allocateDirect` + `readAt`，恒满足 `isDirect == true`）。
+- **进程级 EROFS 缓存与懒挂载**：`boot.New` 以 `ifd=%d,ioff=%d,isize=%d` 和唯一 `checkpoint.ResourceID{ContainerName: "asl", Path: imageName}` 预挂 `core.erofs`；`Runtime` 在 `r.mu` 下缓存进程级 `erofsMounts`，`Close()` 时逐一 `DecRef`。构建挂载命名空间时，在 `/mnt/asl` 挂内部 `0555` `tmpfs` 骨架、建 `opt`/`run` 目录并只读绑定 `core.erofs` 的 `opt/{glibc,init,xta64}`（`--init` 等指向 `<dataDir>/assets/...` 的只读 OCI bind 同样直接派生子挂载）。随后按容器/子容器的 `spec.Annotations` 懒挂特征镜像与共享字体，待 `spec.Mounts` 装配完 `/mnt/asl/run/*` 后调用 `SetMountReadOnly(aslRootMnt, true)` 封口只读（不影响可写子挂载如 `/mnt/asl/run/xdg`）。
+- **standalone / 测试模式**：调用方通过 `assets.NewMemory(images)` 将字节切片写入匿名 memfd（同时实现 `Resources` 与 `proxy.AssetFiles`，返回偏移 `0`）。`tests/hosted/hosted-tests` 经 `go:embed` 注入 `core.erofs`，`tests/guest-erofs` 校验真实 `core.erofs` 布局与 QEMU 挂载，`boot_test` 使用内存合成的微型 16 KiB EROFS。
 - **子系统覆盖挂载**：引擎在骨架封口前挂载各子系统的运行期目录：
   - 音频（`dev.asl.audio=true`）：挂载 `/mnt/asl/run/pulse`，见[音频子系统](../media/audio.md)。
   - 图形（`dev.asl.graphics=true`）：挂载 `/mnt/asl/run/graphics` 与可写 `tmpfs` `/mnt/asl/run/xdg`，见[图形架构](../graphics/architecture.md)。
@@ -174,7 +173,7 @@ sequenceDiagram
 以下 APK/Split 资产服务于宿主机工具、App UI 与宿主侧硬件加速服务，均不进入容器 `/mnt/asl/`（按需解压与缓存目录布局见[应用数据目录与存储布局](../../architecture/storage-layout.md)）：
 
 - **`assets/host/devtools`**：单一双架构（`x86_64` + `aarch64`）Fat APE 可执行文件，由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 打包并以 ZIP `STORED` 存入可选 `split_devtools` 与全量单包（基础 `base.apk` 不含 `host/` 资产）。
-- **`assets/fonts.erofs`**：无压缩 16 KiB EROFS 镜像（`//app/fonts:fonts_erofs`，ZIP `STORED`），封装 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`。宿主由 `AppFonts` 经 `ErofsArchive` 驱动 Compose `Font(fileDescriptor = ...)` 与 WebView `/__rosetta_fonts/`，客体经 `RosettaFontImage` SPI 共享挂载，宿客零重复打包。
+- **`lib/arm64-v8a/libasl.erofs.fonts.so`**：无压缩 16 KiB EROFS 镜像套 16 KiB 只读 ELF64 头（`//app/fonts:fonts_erofs` + `erofs_elf_so`），封装 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`。宿主由 `AppFonts` 经 `ErofsArchive.mapEntryByteBuffer` 驱动 Compose `AndroidFont`，WebView 与外部浏览器 `/__rosetta_fonts/` 由 `WebUiService` 经 `AssetSlices.locateErofsSlice` 交给 Go `staticfs.go` 按需读取，客体经 `RosettaFontImage` SPI 共享挂载，宿客零重复打包。
 - **分包固实固件归档（`ZstdBundle` SPI）**：按需硬件加速分包（如 `split_inference_qnn` 的 `assets/inference/qnn/skel.tar.zst`）以固实 `.tar.zst`（ZIP `STORED`）存放 NPU/DSP 固件，首次激活时由 `ZstdBundles` 原子解压至 `<noBackupFilesDir>/zstd-bundles/<id>/<ver>/`，卸载后由 `:supervisor` 自动回收孤儿目录。
 - **其余 App 资产**：`assets/webui/*`（`ZIP_DEFLATED` 压缩资产目录，来自 `//app/webui/ts:dist`，含合入的 `shell.ts`；由 WebView 本地拦截与 Go `staticfs.go` 懒读 `base.apk` 同源服务）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接）与 `assets/licenses/`（含 `app/webui-upstream-BSD-3-Clause.txt` 等第三方开源许可证归档）。
 

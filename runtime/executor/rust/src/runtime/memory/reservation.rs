@@ -87,7 +87,8 @@ impl Reservation {
         if flags & libc::MAP_ANONYMOUS == 0
             && let Some(file) = file
             // hugetlbfs sets s_blocksize_bits to huge_page_shift. Ordinary
-            // page-sized files, including AppFuse, need no filesystem stat.
+            // page-sized files (including APK-backed EROFS slices) need no
+            // filesystem stat.
             && rustix::fs::fstat(file)
                 .map_err(|error| before_update(error.into()))?
                 .st_blksize as u64

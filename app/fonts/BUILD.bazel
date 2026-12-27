@@ -1,4 +1,4 @@
-load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image", "erofs_layer")
 
 package(default_visibility = ["//app:__pkg__"])
 
@@ -23,4 +23,10 @@ erofs_image(
     layers = {
         ":payload": "",
     },
+)
+
+erofs_elf_so(
+    name = "fonts_erofs_so",
+    image = ":fonts_erofs",
+    soname = "libasl.erofs.fonts.so",
 )

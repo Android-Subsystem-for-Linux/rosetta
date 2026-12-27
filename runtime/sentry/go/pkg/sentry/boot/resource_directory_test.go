@@ -3,38 +3,136 @@
 package boot
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
 	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
+type erofsFileSlice struct {
+	path   string
+	offset int64
+	length int64
+}
+
 type erofsFileResources struct {
 	images map[string]string
+	slices map[string]erofsFileSlice
 	opens  map[string]int
 }
 
-func (r *erofsFileResources) OpenImageFD(name string) (int, error) {
+func (r *erofsFileResources) OpenImage(name string) (assets.ImageSlice, error) {
 	if r.opens == nil {
 		r.opens = make(map[string]int)
 	}
 	r.opens[name]++
+	if s, ok := r.slices[name]; ok {
+		fd, err := unix.Open(s.path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return assets.ImageSlice{FD: -1}, err
+		}
+		return assets.ImageSlice{FD: fd, Offset: s.offset, Length: s.length}, nil
+	}
 	imagePath, ok := r.images[name]
 	if !ok {
-		return -1, &fs.PathError{Op: "openimagefd", Path: name, Err: fs.ErrNotExist}
+		return assets.ImageSlice{FD: -1}, &fs.PathError{Op: "openimage", Path: name, Err: fs.ErrNotExist}
 	}
-	return unix.Open(imagePath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	info, err := os.Stat(imagePath)
+	if err != nil {
+		return assets.ImageSlice{FD: -1}, err
+	}
+	fd, err := unix.Open(imagePath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return assets.ImageSlice{FD: -1}, err
+	}
+	return assets.ImageSlice{FD: fd, Offset: 0, Length: info.Size()}, nil
+}
+
+func writePaddedEROFSFile(t *testing.T, raw []byte, prefixPad, suffixPad int64) string {
+	t.Helper()
+	outPath := filepath.Join(t.TempDir(), "padded.so")
+	buf := make([]byte, 0, int(prefixPad)+len(raw)+int(suffixPad))
+	buf = append(buf, bytes.Repeat([]byte{0xa5}, int(prefixPad))...)
+	buf = append(buf, raw...)
+	buf = append(buf, bytes.Repeat([]byte{0x5a}, int(suffixPad))...)
+	if err := os.WriteFile(outPath, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return outPath
+}
+
+func assertGuestFileMappingBaseOffset(
+	t *testing.T,
+	ctx context.Context,
+	vfsObj *vfs.VirtualFilesystem,
+	creds *auth.Credentials,
+	root vfs.VirtualDentry,
+	guestPath string,
+	wantOffset uint64,
+	wantPrefix []byte,
+) {
+	t.Helper()
+	file, err := vfsObj.OpenAt(ctx, creds, decorFSProbePath(root, guestPath), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatalf("open %s: %v", guestPath, err)
+	}
+	defer file.DecRef(ctx)
+	opts := memmap.MMapOpts{
+		Length:   uint64(hostarch.PageSize),
+		Perms:    hostarch.Read,
+		MaxPerms: hostarch.Read,
+		Private:  true,
+	}
+	if err := file.ConfigureMMap(ctx, &opts); err != nil {
+		t.Fatalf("ConfigureMMap %s: %v", guestPath, err)
+	}
+	if opts.MappingIdentity != nil {
+		defer opts.MappingIdentity.DecRef(ctx)
+	}
+	ts, err := opts.Mappable.Translate(ctx,
+		memmap.MappableRange{Start: 0, End: uint64(hostarch.PageSize)},
+		memmap.MappableRange{Start: 0, End: uint64(hostarch.PageSize)},
+		hostarch.Read,
+	)
+	if err != nil || len(ts) == 0 {
+		t.Fatalf("Translate %s: ts=%v err=%v", guestPath, ts, err)
+	}
+	bo, ok := ts[0].File.(interface{ BaseOffset() uint64 })
+	if !ok {
+		t.Fatalf("%s backing file %T does not implement BaseOffset()", guestPath, ts[0].File)
+	}
+	if got := bo.BaseOffset(); got != wantOffset {
+		t.Fatalf("%s BaseOffset()=%#x, want %#x", guestPath, got, wantOffset)
+	}
+	blocks, err := ts[0].File.MapInternal(memmap.FileRange{Start: ts[0].Offset, End: ts[0].Offset + uint64(len(wantPrefix))}, hostarch.Read)
+	if err != nil {
+		t.Fatalf("MapInternal %s: %v", guestPath, err)
+	}
+	got := make([]byte, len(wantPrefix))
+	if _, err := safemem.CopySeq(safemem.BlockSeqOf(safemem.BlockFromSafeSlice(got)), blocks); err != nil {
+		t.Fatalf("CopySeq %s: %v", guestPath, err)
+	}
+	if !bytes.Equal(got, wantPrefix) {
+		t.Fatalf("%s MapInternal bytes mismatch", guestPath)
+	}
 }
 
 func buildTestEROFSResources(t *testing.T, populate func(t *testing.T, w *goerofs.Writer)) *erofsFileResources {
@@ -119,7 +217,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, r, dataDir)
 	defer runtime.Close()
 	if got := r.opens[mountspec.CoreImageName]; got != 1 {
-		t.Fatalf("OpenImageFD(%s) calls after New=%d, want 1", mountspec.CoreImageName, got)
+		t.Fatalf("OpenImage(%s) calls after New=%d, want 1", mountspec.CoreImageName, got)
 	}
 	if _, err := os.Stat(mountspec.SourcePath(dataDir)); !os.IsNotExist(err) {
 		t.Fatalf("host resource mountpoint exists: %v", err)
@@ -128,7 +226,7 @@ func TestArbitraryResourceImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := r.opens[mountspec.CoreImageName]; got != 1 {
-		t.Fatalf("OpenImageFD(%s) calls after Stage=%d, want 1", mountspec.CoreImageName, got)
+		t.Fatalf("OpenImage(%s) calls after Stage=%d, want 1", mountspec.CoreImageName, got)
 	}
 
 	ctx := runtime.Kernel.SupervisorContext()
@@ -331,6 +429,75 @@ func TestInvalidResourceImageFailsBoot(t *testing.T) {
 	if err == nil {
 		r.Close()
 		t.Fatal("expected boot error for corrupt EROFS image, got nil")
+	}
+}
+
+func TestNonZeroOffsetResourceImage(t *testing.T) {
+	if got := erofsMountData(assets.ImageSlice{FD: 7, Offset: 0x10000, Length: 32768}); got != "ifd=7,ioff=65536,isize=32768" {
+		t.Fatalf("erofsMountData()=%q, want ifd=7,ioff=65536,isize=32768", got)
+	}
+
+	largeBody := bytes.Repeat([]byte("rosetta-nonzero-erofs-"), 2000) // 44000 bytes
+	raw := buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
+		for _, dir := range []string{"/opt", "/opt/glibc", "/opt/glibc/bin", "/opt/init", "/opt/xta64"} {
+			if err := w.Mkdir(dir, 0o555); err != nil {
+				t.Fatalf("mkdir %s: %v", dir, err)
+			}
+		}
+		writeEROFSFile(t, w, "/opt/glibc/bin/tool", "inline-ok", 0o555)
+		writeEROFSFile(t, w, "/opt/glibc/bin/large", string(largeBody), 0o444)
+		writeEROFSFile(t, w, "/opt/init/tini", "\x7fELF", 0o555)
+		writeEROFSFile(t, w, "/opt/xta64/boot", "\x7fELF", 0o555)
+	})
+	const offset = int64(0x10000)
+	wrappedPath := writePaddedEROFSFile(t, raw, offset, 0x4000)
+	res := &erofsFileResources{
+		slices: map[string]erofsFileSlice{
+			mountspec.CoreImageName: {path: wrappedPath, offset: offset, length: int64(len(raw))},
+		},
+	}
+
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, res, t.TempDir())
+	defer runtime.Close()
+	if err := runtime.Stage("nonzero-offset-probe", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := runtime.Kernel.SupervisorContext()
+	vfsObj := runtime.Kernel.VFS()
+	guest := runtime.rootMount.Root(ctx)
+	defer guest.DecRef(ctx)
+
+	gotInline, err := readGuestTextFile(ctx, vfsObj, runtime.RootCreds, guest, mountspec.OptMountPath+"/glibc/bin/tool")
+	if err != nil || gotInline != "inline-ok" {
+		t.Fatalf("inline file = %q err=%v", gotInline, err)
+	}
+	gotLarge, err := readGuestAllString(ctx, vfsObj, runtime.RootCreds, guest, mountspec.OptMountPath+"/glibc/bin/large")
+	if err != nil || gotLarge != string(largeBody) {
+		t.Fatalf("large file len=%d err=%v, want len=%d", len(gotLarge), err, len(largeBody))
+	}
+	assertGuestFileMappingBaseOffset(t, ctx, vfsObj, runtime.RootCreds, guest,
+		mountspec.OptMountPath+"/glibc/bin/large", uint64(offset), largeBody[:1024])
+
+	// Invalid ioff/isize mount options must close ifd instead of leaking it.
+	for _, badOpt := range []string{"ioff=-1", "isize=bad"} {
+		fd, err := unix.Open(wrappedPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = vfsObj.MountDisconnected(ctx, runtime.RootCreds, "bad", "erofs", &vfs.MountOptions{
+			ReadOnly: true,
+			GetFilesystemOptions: vfs.GetFilesystemOptions{
+				InternalMount: true,
+				Data:          fmt.Sprintf("ifd=%d,%s", fd, badOpt),
+			},
+		})
+		if err == nil {
+			t.Fatalf("MountDisconnected(%s) unexpectedly succeeded", badOpt)
+		}
+		if _, ferr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(ferr, unix.EBADF) {
+			t.Fatalf("ifd %d leaked after %s (err=%v)", fd, badOpt, ferr)
+		}
 	}
 }
 

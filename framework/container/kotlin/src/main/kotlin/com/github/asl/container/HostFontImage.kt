@@ -9,6 +9,6 @@ interface HostFontImage {
     /** Stable single-segment directory name mounted under `/mnt/asl/opt/fonts/host/<id>`. */
     val id: String
 
-    /** APK asset path of the uncompressed `ZIP_STORED` EROFS image (e.g. `"fonts.erofs"`). */
+    /** Logical EROFS image name mapped to `lib/arm64-v8a/libasl.erofs.<dotted>.so` (e.g. `"fonts.erofs"`). */
     val imageName: String
 }

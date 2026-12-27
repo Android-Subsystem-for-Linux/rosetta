@@ -1,7 +1,7 @@
 load("@rules_android//android:rules.bzl", "android_binary")
 load("//bazel/rules:apk_audit.bzl", "aab_audit_test", "apk_audit_test")
 load("//bazel/rules:apk_pack.bzl", "pack_aab", "pack_apk", "pack_feature_split")
-load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image", "erofs_layer")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 
@@ -74,6 +74,12 @@ erofs_image(
     layers = {":base_erofs_layer": "opt/core"},
 )
 
+erofs_elf_so(
+    name = "base_erofs_so",
+    image = ":base_erofs",
+    soname = "libasl.erofs.core.so",
+)
+
 erofs_layer(
     name = "smoke_erofs_layer",
     files = {":smoke_payload_file": "marker.txt"},
@@ -84,6 +90,12 @@ erofs_image(
     out = "smoke.erofs",
     block_size = 16384,
     layers = {":smoke_erofs_layer": "opt/smoke"},
+)
+
+erofs_elf_so(
+    name = "smoke_erofs_so",
+    image = ":smoke_erofs",
+    soname = "libasl.erofs.features.smoke.so",
 )
 
 android_binary(
@@ -106,10 +118,11 @@ pack_apk(
     base_apk = ":smoke_base_bin.apk",
     build_mode = "debug",
     native_libs = {
+        ":base_erofs_so": "arm64-v8a/libasl.erofs.core.so",
         "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
     },
     stored_asset_files = {
-        ":base_erofs": "core.erofs",
+        ":base_payload_file": "smoke/base-marker.txt",
     },
     deps = [":base_lib"],
 )
@@ -124,12 +137,13 @@ pack_feature_split(
     feature_deps = [":smoke_feature_lib"],
     manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
     native_libs = {
+        ":smoke_erofs_so": "arm64-v8a/libasl.erofs.features.smoke.so",
         "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libsmoke_dummy.so",
     },
     spi_asset_prefix = "asl-services",
     split_name = "smoke",
     stored_asset_files = {
-        ":smoke_erofs": "features/smoke.erofs",
+        ":smoke_payload_file": "smoke/feature-marker.txt",
     },
     title_resource = "@string/feature_smoke_title",
 )
@@ -144,13 +158,14 @@ pack_feature_split(
     feature_deps = [":smoke_feature_lib"],
     manifest_components = '<activity android:name="com.example.splitsmoke.feature.SmokeFeatureActivity" android:exported="false" />',
     native_libs = {
+        ":smoke_erofs_so": "arm64-v8a/libasl.erofs.features.smoke.so",
         "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libsmoke_dummy.so",
     },
     release = True,
     spi_asset_prefix = "asl-services",
     split_name = "smoke",
     stored_asset_files = {
-        ":smoke_erofs": "features/smoke.erofs",
+        ":smoke_payload_file": "smoke/feature-marker.txt",
     },
     title_resource = "@string/feature_smoke_title",
 )
@@ -171,6 +186,7 @@ aab_audit_test(
     aab = ":smoke_base_only_aab",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "base/lib/arm64-v8a/libasl.erofs.core.so",
         "base/lib/arm64-v8a/libc++_shared.so",
     ],
 )
@@ -180,6 +196,7 @@ apk_audit_test(
     apk = ":smoke_base",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "lib/arm64-v8a/libasl.erofs.core.so",
     ],
 )
 
@@ -188,6 +205,7 @@ apk_audit_test(
     apk = ":smoke_split",
     required_nonempty_entries = [
         "assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+        "lib/arm64-v8a/libasl.erofs.features.smoke.so",
     ],
 )
 
@@ -196,6 +214,7 @@ apk_audit_test(
     apk = ":smoke_split_release",
     required_nonempty_entries = [
         "assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+        "lib/arm64-v8a/libasl.erofs.features.smoke.so",
     ],
 )
 
@@ -204,6 +223,8 @@ aab_audit_test(
     aab = ":smoke_aab",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "base/lib/arm64-v8a/libasl.erofs.core.so",
         "smoke/assets/asl-services/smoke/com.example.splitsmoke.SmokeContract",
+        "smoke/lib/arm64-v8a/libasl.erofs.features.smoke.so",
     ],
 )

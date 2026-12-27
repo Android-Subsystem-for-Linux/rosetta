@@ -1,113 +1,123 @@
 package com.github.asl.rosetta
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.os.ParcelFileDescriptor
+import android.graphics.Typeface
 import android.system.Os
-import android.system.OsConstants
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.asl.foundation.io.AssetSlices
 import com.github.asl.foundation.io.ErofsArchive
+import com.github.asl.rosetta.ui.theme.AppFonts
 import java.io.File
-import java.security.MessageDigest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Verifies [ErofsArchive] on-device reading, offset-0 mappable AppFuse FDs, and cache fallback. */
+/** Verifies [ErofsArchive] zero-copy direct buffers, [AppFonts] loading, and synthetic fallback. */
 class ErofsArchiveTest {
     @Test
-    fun fontsErofsExposesStreamAndMappableProxyFdWithFallback() {
+    fun fontsErofsMapsDirectBuffersAndLoadsAppFonts() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        ErofsArchive.openAsset("fonts.erofs", app).use { archive ->
+        ErofsArchive.openAsset(FONTS_IMAGE, app).use { archive ->
             assertTrue(archive.exists(MONO_PATH))
-            val expectedBytes = archive.openEntryStream(MONO_PATH).use { it.readBytes() }
-            assertTrue(expectedBytes.size > 100_000)
+            val expectedMono = archive.openEntryStream(MONO_PATH).use { it.readBytes() }
+            assertTrue(expectedMono.size > 100_000)
+            val monoBuffer = archive.mapEntryByteBuffer(MONO_PATH)
+            assertTrue("FLAT_PLAIN .ttf buffer must be direct", monoBuffer.isDirect)
+            assertTrue("Mapped .ttf buffer must be read-only", monoBuffer.isReadOnly)
+            assertArrayEquals(expectedMono, readBufferBytes(monoBuffer))
 
-            archive.dupEntryFd(MONO_PATH, app).use { pfd ->
-                verifyPrivateMappable(pfd)
-                assertEquals(expectedBytes.size.toLong(), Os.fstat(pfd.fileDescriptor).st_size)
-                assertArrayEquals(expectedBytes, readAllAtOffset0(pfd, expectedBytes.size))
-            }
+            assertTrue(archive.exists(CONF_PATH))
+            val expectedConf = archive.openEntryStream(CONF_PATH).use { it.readBytes() }
+            val confBuffer = archive.mapEntryByteBuffer(CONF_PATH)
+            assertTrue("FLAT_INLINE .conf buffer must be direct", confBuffer.isDirect)
+            assertTrue("Mapped .conf buffer must be read-only", confBuffer.isReadOnly)
+            val confBytes = readBufferBytes(confBuffer)
+            assertArrayEquals(expectedConf, confBytes)
+            assertTrue(confBytes.decodeToString().contains("HarmonyOS Sans"))
         }
 
-        // Verify AppFuse-unavailable fallback writes, reuses, and prunes stale cache entries.
-        val cacheDir = TestFixtures.tempDir(app.cacheDir, "erofs-entry-fallback")
-        val fallbackCtx = FallbackContext(app, cacheDir)
-        val archiveScope = MessageDigest.getInstance("SHA-256")
-            .digest("asset:fonts.erofs".toByteArray(Charsets.UTF_8))
-            .toHexString(0, 16)
-        val stagingRoot = File(File(cacheDir, "erofs-entry-fd"), archiveScope)
-        val siblingArchiveFile = File(File(cacheDir, "erofs-entry-fd"), "sibling-archive/keep")
-            .apply {
-                check(requireNotNull(parentFile).mkdirs())
-                writeText("keep")
-            }
+        val resolver = createFontFamilyResolver(app)
+        val sansNormal = resolver.resolve(AppFonts.sans, FontWeight.Normal).value as? Typeface
+        val sansBold = resolver.resolve(AppFonts.sans, FontWeight.Bold).value as? Typeface
+        assertNotNull("AppFonts.sans Normal must load", sansNormal)
+        assertNotNull("AppFonts.sans Bold must load", sansBold)
+        assertEquals(FontWeight.Normal.weight, requireNotNull(sansNormal).weight)
+        assertEquals(FontWeight.Bold.weight, requireNotNull(sansBold).weight)
+
+        for (weight in listOf(
+            FontWeight.Normal,
+            FontWeight.Medium,
+            FontWeight.SemiBold,
+            FontWeight.Bold,
+        )) {
+            val mono = resolver.resolve(AppFonts.mono, weight).value as? Typeface
+            assertNotNull("AppFonts.mono $weight must load", mono)
+            assertEquals(weight.weight, requireNotNull(mono).weight)
+        }
+    }
+
+    @Test
+    fun syntheticCompressedApkFallbackWorksForErofsArchive() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val cacheDir = TestFixtures.tempDir(app.cacheDir, "erofs-archive-fallback")
+        val syntheticApk = File(cacheDir, "synthetic-fonts-deflated.apk")
+        AssetSlices.openErofsSlice(app, FONTS_IMAGE).use { direct ->
+            AssetSlicesAndroidTest.buildSyntheticDeflatedApk(
+                syntheticApk,
+                FONTS_APK_ENTRY,
+                direct,
+            )
+        }
+        val fallbackCtx = AssetSlicesAndroidTest.SyntheticApkContext(app, cacheDir, syntheticApk)
+        val archiveScope = AssetSlicesAndroidTest.scopeHash(FONTS_IMAGE)
+        val stagingRoot = File(File(cacheDir, AssetSlicesAndroidTest.STAGING_SUBDIR), archiveScope)
+        val siblingArchiveFile = File(
+            File(cacheDir, AssetSlicesAndroidTest.STAGING_SUBDIR),
+            "sibling-archive/keep",
+        ).apply {
+            check(requireNotNull(parentFile).mkdirs())
+            writeText("keep")
+        }
         val staleDir = File(stagingRoot, "stale-old-apk").apply {
             check(mkdirs())
             File(this, "old.asset").writeText("obsolete")
         }
         try {
-            val (firstIno, expected) = ErofsArchive.openAsset("fonts.erofs", fallbackCtx)
-                .use { erofs ->
-                    val bytes = erofs.openEntryStream(CONF_PATH).use { it.readBytes() }
-                    val stat = erofs.dupEntryFd(CONF_PATH, fallbackCtx).use { pfd ->
-                        verifyPrivateMappable(pfd)
-                        assertArrayEquals(bytes, readAllAtOffset0(pfd, bytes.size))
-                        Os.fstat(pfd.fileDescriptor)
-                    }
-                    stat.st_ino to bytes
-                }
+            val expectedConf = ErofsArchive.openAsset(FONTS_IMAGE, fallbackCtx).use { erofs ->
+                val streamed = erofs.openEntryStream(CONF_PATH).use { it.readBytes() }
+                val mapped = readBufferBytes(erofs.mapEntryByteBuffer(CONF_PATH))
+                assertArrayEquals(streamed, mapped)
+                streamed
+            }
             assertFalse("Stale cache directory must be pruned", staleDir.exists())
             assertTrue("Sibling archive cache must remain intact", siblingArchiveFile.exists())
-            assertTrue(expected.decodeToString().contains("HarmonyOS Sans"))
+            assertTrue(expectedConf.decodeToString().contains("HarmonyOS Sans"))
 
-            ErofsArchive.openAsset("fonts.erofs", fallbackCtx).use { erofs ->
-                erofs.dupEntryFd(CONF_PATH, fallbackCtx).use { pfd ->
-                    assertEquals(firstIno, Os.fstat(pfd.fileDescriptor).st_ino)
-                }
+            val cachedFile = stagingRoot.walk().single { it.isFile && it.name.endsWith(".asset") }
+            val firstIno = Os.stat(cachedFile.path).st_ino
+            ErofsArchive.openAsset(FONTS_IMAGE, fallbackCtx).use { erofs ->
+                assertTrue(erofs.exists(MONO_PATH))
             }
+            assertEquals(firstIno, Os.stat(cachedFile.path).st_ino)
         } finally {
             cacheDir.deleteRecursively()
         }
     }
 
-    private fun verifyPrivateMappable(file: ParcelFileDescriptor) {
-        val page = Os.sysconf(OsConstants._SC_PAGESIZE)
-        val addr = Os.mmap(
-            0,
-            page,
-            OsConstants.PROT_READ,
-            OsConstants.MAP_PRIVATE,
-            file.fileDescriptor,
-            0,
-        )
-        Os.munmap(addr, page)
-    }
-
-    private fun readAllAtOffset0(file: ParcelFileDescriptor, length: Int): ByteArray {
-        val out = ByteArray(length)
-        var done = 0
-        while (done < length) {
-            val n = Os.pread(file.fileDescriptor, out, done, length - done, done.toLong())
-            assertTrue("Unexpected EOF at $done/$length", n > 0)
-            done += n
-        }
+    private fun readBufferBytes(buffer: java.nio.ByteBuffer): ByteArray {
+        val copy = buffer.duplicate()
+        val out = ByteArray(copy.remaining())
+        copy.get(out)
         return out
     }
 
-    private class FallbackContext(base: Context, private val isolatedCacheDir: File) :
-        ContextWrapper(base) {
-        override fun getApplicationContext(): Context = this
-
-        override fun getCacheDir(): File = isolatedCacheDir
-
-        override fun getSystemService(name: String): Any? =
-            if (name == Context.STORAGE_SERVICE) null else super.getSystemService(name)
-    }
-
     private companion object {
+        const val FONTS_IMAGE = "fonts.erofs"
+        const val FONTS_APK_ENTRY = "lib/arm64-v8a/libasl.erofs.fonts.so"
         const val MONO_PATH = "jetbrains-mono/JetBrainsMono-Variable.ttf"
         const val CONF_PATH = "conf.d/60-asl-host-fonts.conf"
     }

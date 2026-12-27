@@ -1,10 +1,13 @@
 package com.github.asl.foundation.io
 
 import android.os.ParcelFileDescriptor
+import com.github.asl.foundation.bindings.NativeErofsArchive
 import com.sun.jna.LastErrorException
 import com.sun.jna.Library
 import com.sun.jna.Native
 import java.io.FileNotFoundException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.assertArrayEquals
@@ -44,6 +47,13 @@ class ErofsArchiveJvmTest {
         }
     }
 
+    private fun readBufferBytes(buf: ByteBuffer): ByteArray {
+        val dup = buf.duplicate()
+        val out = ByteArray(dup.remaining())
+        dup.get(out)
+        return out
+    }
+
     private fun openPosixPfd(path: Path): RawFdPfd =
         RawFdPfd(posix.open(path.toString(), O_RDONLY, 0))
 
@@ -71,7 +81,6 @@ class ErofsArchiveJvmTest {
                     startOffset = prefixLen.toLong(),
                     length = erofsBytes.size.toLong(),
                     archiveId = "fixture.erofs",
-                    versionFingerprint = "test-v1",
                 )
             }
             archive.use { erofs ->
@@ -106,6 +115,18 @@ class ErofsArchiveJvmTest {
                     largeExpected,
                     erofs.openEntryStream("large.bin").use { it.readBytes() },
                 )
+
+                // Direct read-only ByteBuffer fallback when source.fileDescriptor is null.
+                val fallbackSmall = erofs.mapEntryByteBuffer("small.txt")
+                assertTrue(fallbackSmall.isDirect)
+                assertTrue(fallbackSmall.isReadOnly)
+                assertArrayEquals(smallExpected, readBufferBytes(fallbackSmall))
+                val fallbackLarge = erofs.mapEntryByteBuffer("large.bin")
+                assertTrue(fallbackLarge.isDirect)
+                assertArrayEquals(largeExpected, readBufferBytes(fallbackLarge))
+                val fallbackEmpty = erofs.mapEntryByteBuffer("empty.bin")
+                assertTrue(fallbackEmpty.isDirect)
+                assertEquals(0, fallbackEmpty.remaining())
 
                 // Partial read + skip + single-byte read.
                 erofs.openEntryStream("large.bin").use { stream ->
@@ -146,6 +167,40 @@ class ErofsArchiveJvmTest {
                 archive.stat("small.txt")
             }
             assertEquals(EBADF, closedErr.errno)
+
+            // Verify UniFFI NativeErofsFile.flatExtent() matches exact host-file offsets for
+            // FLAT_PLAIN and single-block FLAT_INLINE, and returns null for 0-byte files.
+            openPosixPfd(containerPath).use { src ->
+                NativeErofsArchive.openFdSlice(
+                    src.fd,
+                    prefixLen.toLong().toULong(),
+                    erofsBytes.size.toLong().toULong(),
+                ).use { native ->
+                    RandomAccessFile(containerPath.toFile(), "r").use { raf ->
+                        val smallExt = native.openFile("small.txt").use {
+                            requireNotNull(it.flatExtent())
+                        }
+                        assertEquals(smallExpected.size.toLong(), smallExt.length.toLong())
+                        val smallSlice = ByteArray(smallExt.length.toInt())
+                        raf.seek(smallExt.offset.toLong())
+                        raf.readFully(smallSlice)
+                        assertArrayEquals(smallExpected, smallSlice)
+
+                        val largeExt = native.openFile("large.bin").use {
+                            requireNotNull(it.flatExtent())
+                        }
+                        assertEquals(largeExpected.size.toLong(), largeExt.length.toLong())
+                        val largeSlice = ByteArray(largeExt.length.toInt())
+                        raf.seek(largeExt.offset.toLong())
+                        raf.readFully(largeSlice)
+                        assertArrayEquals(largeExpected, largeSlice)
+
+                        native.openFile("empty.bin").use {
+                            assertEquals(null, it.flatExtent())
+                        }
+                    }
+                }
+            }
         } finally {
             Files.walk(tempDir).sorted(Comparator.reverseOrder()).forEach {
                 Files.deleteIfExists(it)

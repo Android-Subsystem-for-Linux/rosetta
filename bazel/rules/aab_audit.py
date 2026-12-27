@@ -15,12 +15,13 @@ from bazel.rules.apk_audit import (
     add_common_audit_args,
     check_baseline_profile,
     check_elf_16k,
-    check_erofs_16k,
     check_forbidden_asset_prefixes,
+    check_no_raw_erofs_assets,
     check_zstd_asset,
     collect_expected_dir_assets,
     zip_entry_data_offset,
 )
+from bazel.rules.elf_audit import ELF_PAGE_SIZE
 
 
 def _split_module_spec(spec: str) -> tuple[str, str]:
@@ -150,22 +151,22 @@ def _verify_bundletool_build_apks(
                         f"{za.stdout}\n{za.stderr}"
                     )
             with zipfile.ZipFile(apk_path, "r") as apk_zf:
-                for info in apk_zf.infolist():
+                apk_infos = {i.filename: i for i in apk_zf.infolist()}
+                check_no_raw_erofs_assets(apk_infos, "assets/", context=apk_name)
+                for info in apk_infos.values():
                     name = info.filename
                     if name.startswith("lib/") and name.endswith(".so"):
                         seen_sos.add(name)
                         if info.compress_type != zipfile.ZIP_STORED:
                             sys.exit(f"{apk_name}:{name}: native lib must be ZIP_STORED")
                         offset = zip_entry_data_offset(apk_path, info)
-                        if (offset % 16384) != 0:
+                        if (offset % ELF_PAGE_SIZE) != 0:
                             sys.exit(
                                 f"{apk_name}:{name}: ZIP data offset 0x{offset:x} is not 16 KB aligned"
                             )
-                        check_elf_16k(f"{apk_name}:{name}", apk_zf.read(name))
-                    elif name.startswith("assets/") and name.endswith(".erofs"):
-                        if info.compress_type != zipfile.ZIP_STORED:
-                            sys.exit(f"{apk_name}:{name}: EROFS asset must be ZIP_STORED")
-                        check_erofs_16k(apk_zf, name)
+                        check_elf_16k(
+                            apk_zf, name, info.file_size, display_name=f"{apk_name}:{name}"
+                        )
                     elif name.startswith("assets/") and name.endswith(".zst"):
                         if info.compress_type != zipfile.ZIP_STORED:
                             sys.exit(f"{apk_name}:{name}: zstd asset must be ZIP_STORED")
@@ -254,7 +255,7 @@ def audit_aab(
                 if aab_so not in infos:
                     sys.exit(f"AAB missing build-declared native library: {aab_so}")
             for so in mod_all_sos:
-                check_elf_16k(so, zf.read(so))
+                check_elf_16k(zf, so, infos[so].file_size)
             total_sos += len(mod_all_sos)
 
             mod_declared_assets = mod_stored.get(mod, []) + mod_compressed.get(mod, [])
@@ -264,10 +265,7 @@ def audit_aab(
                     sys.exit(f"AAB missing build-declared asset: {aab_asset}")
             total_assets += len(mod_declared_assets)
 
-            for erofs in sorted(
-                k for k in infos if k.startswith(f"{mod}/assets/") and k.endswith(".erofs")
-            ):
-                check_erofs_16k(zf, erofs)
+            check_no_raw_erofs_assets(infos, f"{mod}/assets/", context="AAB")
             for zst in sorted(
                 k for k in infos if k.startswith(f"{mod}/assets/") and k.endswith(".zst")
             ):
@@ -285,7 +283,10 @@ def audit_aab(
                 aab_entry = f"base/root/{entry}"
             if aab_entry not in infos:
                 sys.exit(f"AAB missing required entry: {aab_entry}")
-            if not zf.read(aab_entry).strip():
+            if aab_entry.endswith(".so"):
+                if infos[aab_entry].file_size <= 0:
+                    sys.exit(f"AAB required entry is empty: {aab_entry}")
+            elif not zf.read(aab_entry).strip():
                 sys.exit(f"AAB required entry is empty: {aab_entry}")
 
         if args.require_baseline_profile:

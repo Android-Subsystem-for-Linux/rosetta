@@ -119,3 +119,38 @@ erofs_image = rule(
         ),
     },
 )
+
+def _erofs_elf_so_impl(ctx):
+    soname = ctx.attr.soname
+    if not soname or "/" in soname or "\\" in soname or not soname.endswith(".so"):
+        fail("erofs_elf_so %s invalid soname %r" % (ctx.label, soname))
+    out_name = ctx.attr.out if ctx.attr.out else soname
+    out_file = ctx.actions.declare_file(out_name)
+
+    ctx.actions.run(
+        executable = ctx.executable._packer,
+        arguments = ["--wrap-elf", soname, ctx.file.image.path, out_file.path],
+        inputs = [ctx.file.image],
+        outputs = [out_file],
+        mnemonic = "ErofsWrapElf",
+        progress_message = "Wrapping EROFS image %s as %s" % (ctx.label, soname),
+    )
+
+    providers = [DefaultInfo(files = depset([out_file]))]
+    if OutputGroupInfo in ctx.attr.image and hasattr(ctx.attr.image[OutputGroupInfo], "_validation"):
+        providers.append(OutputGroupInfo(_validation = ctx.attr.image[OutputGroupInfo]._validation))
+    return providers
+
+erofs_elf_so = rule(
+    implementation = _erofs_elf_so_impl,
+    attrs = {
+        "image": attr.label(allow_single_file = [".erofs"], mandatory = True),
+        "soname": attr.string(mandatory = True),
+        "out": attr.string(default = ""),
+        "_packer": attr.label(
+            default = Label("//tools/erofs-packer:erofs_packer_tool"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)

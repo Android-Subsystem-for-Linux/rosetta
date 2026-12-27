@@ -58,7 +58,7 @@
 | `net.java.dev.jna:jna{,-platform}` | `5.19.1` | 跨 `@android_maven` 与 `@build_tools_maven` 统一锁定，支撑 `framework/gobind/kotlin`、UniFFI 0.33、`framework/foundation/kotlin` `.os` NDK 调用与宿主集成测试。 |
 | `com.squareup:kotlinpoet{,-ksp}` | `2.5.0` | 供 `//tools/gobind/kotlin` 生成纯 Kotlin JNA 绑定，以及 KSP2 处理器生成源码。 |
 | `@protobuf-ts/{plugin,runtime,runtime-rpc}` | `2.11.1` | 经根 `pnpm-lock.yaml` 与 `aspect_rules_js` 锁定，配合 `@protobuf//:protoc` 与 `//tools/ts-proto` 生成 WebView gRPC TypeScript 桩。 |
-| `@harmonyos_sans` / `@jetbrains_mono` | 官方发布包 / `v2.304` | 裁剪后的 HarmonyOS Sans SC（6 字重）与 JetBrains Mono 可变字体，由 `//app/fonts:fonts_erofs` 打包为 `assets/fonts.erofs` 供宿主与容器共用。 |
+| `@harmonyos_sans` / `@jetbrains_mono` | 官方发布包 / `v2.304` | 裁剪后的 HarmonyOS Sans SC（6 字重）与 JetBrains Mono 可变字体，由 `//app/fonts:fonts_erofs` 与 `//app/fonts:fonts_erofs_so` 封装为 `lib/arm64-v8a/libasl.erofs.fonts.so`（逻辑名 `fonts.erofs`）供宿主与容器共用。 |
 | `@tini` | `v0.19.0` | 官方静态 ARM64 二进制（按 `.sha256sum` 校验），打入 `core.erofs` 的 `opt/init/tini`，`--init` 时只读 bind 至 `/sbin/docker-init`。 |
 | `github.com/mattn/go-sqlite3` / `gorm.io/driver/sqlite` | `v1.14.55` / `v1.6.0` | 供 `app/webui/go` 与 `francis` 访问 SQLite；`bazel/patches/go_sqlite3_shared_lib.patch` 注入确定性 `BUILD.bazel`（`-DUSE_LIBSQLITE3`，排除内置 amalgamation），经 `//bindings/sqlite:sqlite_cgo` 在 Android 动态链接 `libsqliteJni.so`、在非 Android 宿主 `go_test` 静态链接 `@bench_sqlite//:sqlite3_host`；`bazel/patches/francis_sqlite3.patch` 同步更新 `francis` 源码与生成的 `BUILD.bazel`，改为接收调用方注入的 `*sql.DB`（标准 `"sqlite3"` 驱动）并以 `errors.Is(err, sqlite3.ErrConstraint)` 判断约束错误。 |
 | `kit.getarcane.app/*`、`getarcane.dev/copacetic` | 见根 `go.mod` | 供 `app/webui/go` 使用的普通外部第三方 Go 工具依赖（已移除 `kit.getarcane.app/sys/cgroup`），不作为 fork 维护。 |

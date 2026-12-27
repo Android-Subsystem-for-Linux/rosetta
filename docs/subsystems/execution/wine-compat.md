@@ -96,7 +96,7 @@ flowchart TB
 
 ### 容器部署与 Wine 注册表接入
 
-两个通过审计的 DLL 随 `//guest/xta64:payload` 打包进 APK `assets/core.erofs` 的 `/mnt/asl/opt/xta64/wine/`（原生 ARM64 Wine、DXVK 与 VKD3D-Proton 归属上层容器镜像，不进 `framework/`、`runtime/` 或 `core.erofs`）。在原生 ARM64 Wine 10/11 前缀中启用：
+两个通过审计的 DLL 随 `//guest/xta64:payload` 经 `//guest:core_erofs` 与 `erofs_elf_so` 封装进 `lib/arm64-v8a/libasl.erofs.core.so`，并挂至 `/mnt/asl/opt/xta64/wine/`（原生 ARM64 Wine、DXVK 与 VKD3D-Proton 归属上层容器镜像，不进 `framework/`、`runtime/` 或 `core.erofs`）。在原生 ARM64 Wine 10/11 前缀中启用：
 
 1. 将 `/mnt/asl/opt/xta64/wine/asl.xtajit64.dll` 与 `asl.xtajit.dll` 软链至 `$WINEPREFIX/drive_c/windows/system32/`。
 2. 在 Wine 注册表中设置仿真器键：

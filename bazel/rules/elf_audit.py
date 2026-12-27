@@ -9,7 +9,19 @@ import struct
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import IO, Any
+
+ELF_PAGE_SIZE = 0x4000
+EROFS_SUPERBLOCK_OFFSET = 1024
+EROFS_HEADER_READ_SIZE = EROFS_SUPERBLOCK_OFFSET + 16
+EROFS_ELF_HEADER_READ_SIZE = ELF_PAGE_SIZE + EROFS_HEADER_READ_SIZE
+_EROFS_MAGIC = 0xE0F5E1E2
+_EROFS_BLKSIZE_BITS_16K = 14
+_ASL_EROFS_NOTE_NAME = b"ASL_EROFS\x00"
+_ASL_EROFS_NOTE_TYPE = 0x41534C01
+_ASL_EROFS_NOTE_VERSION = 1
+_MAX_PHDR_BYTES = 16 * 1024 * 1024
+_STREAM_SKIP_CHUNK = 64 * 1024
 
 
 def run_tool(args: Sequence[str]) -> str:
@@ -73,28 +85,158 @@ def _check_elf64_phdrs(name: str, phdr_bytes: bytes, e_phentsize: int, e_phnum: 
         raise ValueError(f"{name}: no PT_LOAD segments")
 
 
-def verify_16kb_alignment_bytes(name: str, data: bytes) -> None:
-    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
+def _align_up(value: int, align: int) -> int:
+    return (value + align - 1) & ~(align - 1)
+
+
+def _read_exact_stream(fh: IO[bytes], size: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = fh.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _skip_stream(fh: IO[bytes], count: int, name: str) -> None:
+    remaining = count
+    while remaining > 0:
+        step = min(remaining, _STREAM_SKIP_CHUNK)
+        chunk = fh.read(step)
+        if not chunk:
+            raise ValueError(f"{name}: unexpected EOF while skipping {count} bytes")
+        remaining -= len(chunk)
+
+
+def verify_16kb_alignment_stream(name: str, fh: IO[bytes]) -> None:
+    """Validates 16 KiB PT_LOAD alignment on a forward-only stream (ZipExtFile-safe)."""
+    hdr = _read_exact_stream(fh, 64)
+    if len(hdr) < 64 or hdr[:4] != b"\x7fELF" or hdr[4] != 2:
         raise ValueError(f"Not an ELF64 binary: {name}")
-    e_phoff: int = struct.unpack_from("<Q", data, 32)[0]
-    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    e_phoff: int = struct.unpack_from("<Q", hdr, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
+    phdr_len = e_phentsize * e_phnum
+    if e_phoff < 64 or phdr_len > _MAX_PHDR_BYTES:
+        raise ValueError(
+            f"{name}: invalid ELF64 program header table (e_phoff=0x{e_phoff:x}, size={phdr_len})"
+        )
+    if e_phoff > 64:
+        _skip_stream(fh, e_phoff - 64, name)
+    phdr_bytes = _read_exact_stream(fh, phdr_len)
+    _check_elf64_phdrs(name, phdr_bytes, e_phentsize, e_phnum)
+
+
+def _check_erofs_superblock_16k(name: str, hdr: bytes) -> None:
+    if len(hdr) < EROFS_HEADER_READ_SIZE:
+        raise ValueError(f"{name}: truncated EROFS header ({len(hdr)} bytes)")
+    magic: int = struct.unpack_from("<I", hdr, EROFS_SUPERBLOCK_OFFSET)[0]
+    if magic != _EROFS_MAGIC:
+        raise ValueError(f"{name}: invalid EROFS magic 0x{magic:x} (want 0xe0f5e1e2)")
+    blkszbits = hdr[EROFS_SUPERBLOCK_OFFSET + 12]
+    if blkszbits != _EROFS_BLKSIZE_BITS_16K:
+        raise ValueError(f"{name}: EROFS blkszbits={blkszbits}, want 14 (16 KiB)")
+
+
+def parse_erofs_elf_header_stream(name: str, fh: IO[bytes], file_size: int) -> tuple[int, int]:
+    """Validates a 16 KiB-wrapped EROFS ELF64 .so from a forward-only stream.
+
+    Reads at most EROFS_ELF_HEADER_READ_SIZE (17424) bytes and returns
+    (payload_offset, payload_size).
+    """
+    if file_size < EROFS_ELF_HEADER_READ_SIZE:
+        raise ValueError(f"{name}: truncated EROFS ELF64 wrapper ({file_size} bytes)")
+    buf = _read_exact_stream(fh, EROFS_ELF_HEADER_READ_SIZE)
+    if len(buf) < EROFS_ELF_HEADER_READ_SIZE:
+        raise ValueError(f"{name}: short read on EROFS ELF64 wrapper ({len(buf)} bytes)")
+    if buf[:4] != b"\x7fELF" or buf[4] != 2 or buf[5] != 1:
+        raise ValueError(f"{name}: not a little-endian ELF64 binary")
+
+    e_type, e_machine = struct.unpack_from("<HH", buf, 16)
+    if e_type != 3 or e_machine != 183:
+        raise ValueError(
+            f"{name}: expected ET_DYN/EM_AARCH64 (3/183), got e_type={e_type}, e_machine={e_machine}"
+        )
+    e_phoff, e_shoff = struct.unpack_from("<QQ", buf, 32)
+    e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", buf, 54)
     ph_end = e_phoff + e_phentsize * e_phnum
-    if ph_end > len(data):
-        raise ValueError(f"{name}: truncated ELF64 program header table")
-    _check_elf64_phdrs(name, data[e_phoff:ph_end], e_phentsize, e_phnum)
+    if e_phoff < 64 or e_phentsize < 56 or ph_end > ELF_PAGE_SIZE:
+        raise ValueError(f"{name}: ELF64 program headers must fit within [0..0x4000)")
+    if e_shnum > 0 and (
+        e_shoff < 64 or e_shentsize < 64 or e_shoff + e_shentsize * e_shnum > ELF_PAGE_SIZE
+    ):
+        raise ValueError(f"{name}: ELF64 section headers must fit within [0..0x4000)")
+
+    _check_elf64_phdrs(name, buf[e_phoff:ph_end], e_phentsize, e_phnum)
+
+    matched_note: tuple[int, int] | None = None
+    for i in range(e_phnum):
+        p_type, p_flags, p_offset, _, _, p_filesz, p_memsz, p_align = struct.unpack_from(
+            "<IIQQQQQQ", buf, e_phoff + i * e_phentsize
+        )
+        if p_type == 1:
+            if p_flags != 4:
+                raise ValueError(f"{name}: PT_LOAD must be read-only PF_R (4), got 0x{p_flags:x}")
+            if p_filesz != file_size or p_memsz != file_size:
+                raise ValueError(
+                    f"{name}: PT_LOAD size (filesz={p_filesz}, memsz={p_memsz}) != file_size ({file_size})"
+                )
+        elif p_type == 4:
+            note_end = p_offset + p_filesz
+            if note_end > ELF_PAGE_SIZE:
+                raise ValueError(f"{name}: PT_NOTE exceeds 16 KiB header")
+            note_align = 8 if p_align == 8 else 4
+            pos = p_offset
+            while pos + 12 <= note_end:
+                n_namesz, n_descsz, n_type = struct.unpack_from("<III", buf, pos)
+                name_off = pos + 12
+                name_end = name_off + n_namesz
+                desc_off = name_off + _align_up(n_namesz, note_align)
+                desc_end = desc_off + n_descsz
+                next_pos = desc_off + _align_up(n_descsz, note_align)
+                if desc_end > note_end:
+                    raise ValueError(f"{name}: truncated PT_NOTE entry")
+                note_name = buf[name_off:name_end]
+                if note_name == _ASL_EROFS_NOTE_NAME and n_type == _ASL_EROFS_NOTE_TYPE:
+                    if matched_note is not None:
+                        raise ValueError(f"{name}: duplicate ASL_EROFS PT_NOTE entry")
+                    if n_descsz != 24:
+                        raise ValueError(f"{name}: ASL_EROFS note n_descsz={n_descsz}, want 24")
+                    version, block_size, payload_offset, payload_size = struct.unpack_from(
+                        "<IIQQ", buf, desc_off
+                    )
+                    if version != _ASL_EROFS_NOTE_VERSION:
+                        raise ValueError(f"{name}: unsupported ASL_EROFS version {version}")
+                    if block_size != ELF_PAGE_SIZE:
+                        raise ValueError(f"{name}: ASL_EROFS block_size={block_size}, want 16384")
+                    if payload_offset != ELF_PAGE_SIZE:
+                        raise ValueError(
+                            f"{name}: ASL_EROFS payload_offset=0x{payload_offset:x}, want 0x4000"
+                        )
+                    if (
+                        payload_size < EROFS_HEADER_READ_SIZE
+                        or payload_offset + payload_size != file_size
+                    ):
+                        raise ValueError(
+                            f"{name}: ASL_EROFS payload_offset(0x{payload_offset:x}) + "
+                            f"payload_size({payload_size}) != file_size({file_size})"
+                        )
+                    matched_note = (payload_offset, payload_size)
+                pos = next_pos
+
+    if matched_note is None:
+        raise ValueError(f"{name}: missing ASL_EROFS PT_NOTE descriptor")
+
+    _check_erofs_superblock_16k(name, buf[ELF_PAGE_SIZE:EROFS_ELF_HEADER_READ_SIZE])
+    return matched_note
 
 
 def verify_16kb_alignment(elf: str) -> None:
-    with open(elf, "rb") as f:
-        hdr = f.read(64)
-        if len(hdr) < 64 or hdr[:4] != b"\x7fELF" or hdr[4] != 2:
-            raise RuntimeError(f"Not an ELF64 binary: {elf}")
-        e_phoff: int = struct.unpack_from("<Q", hdr, 32)[0]
-        e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
-        f.seek(e_phoff)
-        phdr_bytes = f.read(e_phentsize * e_phnum)
     try:
-        _check_elf64_phdrs(elf, phdr_bytes, e_phentsize, e_phnum)
+        with open(elf, "rb") as f:
+            verify_16kb_alignment_stream(elf, f)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
 

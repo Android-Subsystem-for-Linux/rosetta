@@ -25,6 +25,7 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/erofs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
@@ -452,6 +453,7 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 		count = 1
 	}
 	fdmap := make(map[checkpoint.ResourceID]int, count+len(resourceImages))
+	erofsRanges := make(map[checkpoint.ResourceID]erofs.ImageRange, len(resourceImages))
 	closeFDMap := func() {
 		for _, fd := range fdmap {
 			_ = unix.Close(fd)
@@ -467,12 +469,17 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 		fdmap[host.MakeResourceID(id, guest)] = owned
 	}
 	for _, imageName := range resourceImages {
-		imgFD, err := resources.OpenImageFD(imageName)
+		slice, err := resources.OpenImage(imageName)
 		if err != nil {
 			closeFDMap()
 			return fmt.Errorf("boot: 打开运行资源镜像 %q: %w", imageName, err)
 		}
-		fdmap[resourceImageCheckpointID(imageName)] = imgFD
+		resID := resourceImageCheckpointID(imageName)
+		fdmap[resID] = slice.FD
+		erofsRanges[resID] = erofs.ImageRange{
+			Offset: slice.Offset,
+			Size:   slice.Length,
+		}
 	}
 
 	var formats *binfmt.Registry
@@ -480,6 +487,7 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 		vfs.CtxRestoreFilesystemFDMap: fdmap,
 		pgalloc.CtxMemoryFileMap:      make(map[checkpoint.ResourceID]*pgalloc.MemoryFile),
 	})
+	ctx = erofs.WithRestoreImageRanges(ctx, erofsRanges)
 	ctx = decorfs.WithRestore(ctx, dataDir, decorfsType)
 	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
 	ctx = vtpm.WithRestore(ctx, tpmSocket, vtpmDev)

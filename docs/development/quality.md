@@ -38,7 +38,7 @@ flowchart TB
 
 APK / Split / AAB 打包审计覆盖以下不变量：
 
-- **对齐、签名与资产存储**：16 KB `zipalign`、v3 签名、无压缩 16 KiB EROFS（`core.erofs`、`fonts.erofs`、`features/*.erofs`）与 `assets/inference/qnn/skel.tar.zst`（`ZIP_STORED`），`assets/webui/index.html`（`ZIP_DEFLATED` 压缩资产目录 `compressed_asset_dirs`），以及 `assets/grpcjsb/bootstrap.js`、`assets/licenses/app/webui-upstream-BSD-3-Clause.txt`、`baseline.prof{,m}`。
+- **对齐、签名与资产存储**：16 KB `zipalign`、v3 签名、16 KiB 只读 ELF64 封装 EROFS 原生库（`lib/arm64-v8a/libasl.erofs.{core,fonts,features.*}.so`，由 `elf_audit.py` 流式校验 ELF64/`PT_NOTE` `ASL_EROFS`/16 KiB EROFS 魔数及 ZIP 数据偏移 16 KiB 对齐，并禁止原始 `assets/**/*.erofs` 残留）与 `assets/inference/qnn/skel.tar.zst`（`ZIP_STORED`），`assets/webui/index.html`（`ZIP_DEFLATED` 压缩资产目录 `compressed_asset_dirs`），以及 `assets/grpcjsb/bootstrap.js`、`assets/licenses/app/webui-upstream-BSD-3-Clause.txt`、`baseline.prof{,m}`。
 - **进程与清单契约**：512 个 `:employee` 组件槽位与聚合 `SupervisorService` FGS 清单。
 - **分包隔离与 SPI**：各 Split 与 `base` 零重复 DEX 类、分包 SPI 迁至 `assets/asl-services/<name>/`（含 `HostFontImage`、`ZstdBundle`、`InferenceBackendProvider`），以及 `forbidden_monolithic_entries`（禁止专有厂商包 `split_inference_{qnn,neuropilot}` 进入单体 APK）。
 
@@ -93,4 +93,4 @@ Android Lint 规则分为两类：
 - **内置 Android Lint 显式启用（3 条）**：`DefaultLocale`、`StopShip`、`UnusedIds`。
 
 - Go 侧无平台豁免规则；Rust 局部例外均在代码就地注明原因（如地址稳定的 `Box`、dynasm 寄存器转换）。
-- `ProxyAssetFds` 依赖 Android `StorageManager`/AppFuse，宿主仅测 `ResourceManager` 契约与打包审计，真实交付由设备仪器测试 `ProxyAssetFdsAndroidTest` 覆盖。
+- `AssetSlices` 的真实 APK / Split 与 `nativeLibraryDir` 16 KiB 直映及 `DEFLATED` 回退由设备仪器测试 `AssetSlicesAndroidTest` 覆盖；宿主机测纯 JVM `AssetSlicesTest`（ZIP64、LFH 填充、`PT_NOTE` `p_align=4/8`、回退落盘与并发 `Pool`）、`ResourceManager` 契约及打包审计。

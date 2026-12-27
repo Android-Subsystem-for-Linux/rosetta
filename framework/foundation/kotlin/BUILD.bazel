@@ -134,8 +134,8 @@ java_test(
 )
 
 java_test(
-    name = "proxy_asset_fds_test",
-    test_class = "com.github.asl.foundation.io.ProxyAssetFdsTest",
+    name = "asset_slices_test",
+    test_class = "com.github.asl.foundation.io.AssetSlicesTest",
     runtime_deps = [":unit_tests_lib"],
 )
 

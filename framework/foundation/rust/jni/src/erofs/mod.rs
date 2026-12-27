@@ -11,13 +11,26 @@ use std::task::{Context, Poll, Waker};
 
 use erofs_rs::r#async::EroFS as AsyncEroFS;
 use erofs_rs::backend::AsyncImage;
-use erofs_rs::types::Inode;
+use erofs_rs::types::{Inode, SuperBlock};
 use thiserror::Error;
 
 use crate::fd_slice::{self, FdReadError};
 
 const MAX_SYMLINK_DEPTH: usize = 40;
 const EXTRACT_CHUNK_BYTES: usize = 64 * 1024;
+const INODE_COMPACT_SIZE: u64 = 32;
+const INODE_EXTENDED_SIZE: u64 = 64;
+const INODE_RAW_BLKADDR_OFFSET: usize = 16;
+const INODE_FMT_EXTENDED: u16 = 0x0001;
+const INODE_FMT_LAYOUT_MASK: u16 = 0x000e;
+const INODE_FMT_NLINK_1_WIDE: u16 = 0x0010;
+const LAYOUT_FLAT_PLAIN: u16 = 0;
+const LAYOUT_FLAT_INLINE: u16 = 2;
+const FEATURE_INCOMPAT_DEVICE_TABLE: u32 = 0x0008;
+const FEATURE_INCOMPAT_48BIT: u32 = 0x0080;
+const NID_METABOX: u64 = 1u64 << 63;
+const XATTR_HEADER_SIZE: u64 = 12;
+const XATTR_ENTRY_SIZE: u64 = 4;
 
 #[derive(Debug, Error, uniffi::Error)]
 pub enum ErofsError {
@@ -58,10 +71,20 @@ pub struct ErofsDirEntry {
     pub mode: u32,
 }
 
-struct FdSliceImage {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ErofsFileExtent {
+    pub offset: u64,
+    pub length: u64,
+}
+
+struct SliceBacking {
     fd: OwnedFd,
     base_offset: u64,
     length: u64,
+}
+
+struct FdSliceImage {
+    slice: Arc<SliceBacking>,
 }
 
 impl AsyncImage for FdSliceImage {
@@ -72,17 +95,18 @@ impl AsyncImage for FdSliceImage {
         let end = offset
             .checked_add(buf.len() as u64)
             .ok_or(erofs_rs::Error::Overflow("erofs slice offset"))?;
-        if end > self.length {
+        if end > self.slice.length {
             return Err(erofs_rs::Error::OutOfBounds(format!(
                 "read [{offset}..{end}) exceeds EROFS slice length {}",
-                self.length
+                self.slice.length
             )));
         }
         let file_offset = self
+            .slice
             .base_offset
             .checked_add(offset)
             .ok_or(erofs_rs::Error::Overflow("erofs file offset"))?;
-        fd_slice::pread_exact(&self.fd, file_offset, buf).map_err(|err| match err {
+        fd_slice::pread_exact(&self.slice.fd, file_offset, buf).map_err(|err| match err {
             FdReadError::UnexpectedEof { offset, remaining } => erofs_rs::Error::OutOfBounds(
                 format!("unexpected EOF at file offset {offset} ({remaining} bytes remaining)"),
             ),
@@ -94,11 +118,13 @@ impl AsyncImage for FdSliceImage {
 #[derive(uniffi::Object)]
 pub struct NativeErofsArchive {
     fs: Arc<AsyncEroFS<FdSliceImage>>,
+    slice: Arc<SliceBacking>,
 }
 
 #[derive(uniffi::Object)]
 pub struct NativeErofsFile {
     fs: Arc<AsyncEroFS<FdSliceImage>>,
+    slice: Arc<SliceBacking>,
     inode: Inode,
 }
 
@@ -125,13 +151,19 @@ impl NativeErofsArchive {
         }
         let owned_fd = fd_slice::dup_borrowed_fd(fd)
             .map_err(|(errno, detail)| ErofsError::Io { errno, detail })?;
-        let image = FdSliceImage {
+        let slice = Arc::new(SliceBacking {
             fd: owned_fd,
             base_offset: offset,
             length,
+        });
+        let image = FdSliceImage {
+            slice: Arc::clone(&slice),
         };
         let fs = block_on_ready(AsyncEroFS::new(image)).map_err(map_erofs_error)?;
-        Ok(Arc::new(Self { fs: Arc::new(fs) }))
+        Ok(Arc::new(Self {
+            fs: Arc::new(fs),
+            slice,
+        }))
     }
 
     pub fn stat(&self, path: String) -> Result<ErofsEntryStat, ErofsError> {
@@ -172,6 +204,7 @@ impl NativeErofsArchive {
         }
         Ok(Arc::new(NativeErofsFile {
             fs: Arc::clone(&self.fs),
+            slice: Arc::clone(&self.slice),
             inode,
         }))
     }
@@ -181,6 +214,21 @@ impl NativeErofsArchive {
 impl NativeErofsFile {
     pub fn size(&self) -> u64 {
         self.inode.data_size()
+    }
+
+    /// Returns the contiguous host-descriptor byte range backing this file when it is stored as
+    /// `FLAT_PLAIN` or single-block `FLAT_INLINE` in the primary image. Returned `offset` is
+    /// relative to host FD offset 0.
+    pub fn flat_extent(&self) -> Option<ErofsFileExtent> {
+        if !self.inode.is_file() {
+            return None;
+        }
+        compute_flat_extent(
+            &self.slice,
+            self.fs.super_block(),
+            self.inode.id(),
+            self.inode.data_size(),
+        )
     }
 
     /// Reads up to `dst.len()` bytes starting at logical `offset` without mutating file state.
@@ -390,6 +438,94 @@ fn block_on_ready<F: Future>(fut: F) -> F::Output {
         Poll::Ready(out) => out,
         Poll::Pending => unreachable!("FdSliceImage::read_exact_at never yields Pending"),
     }
+}
+
+fn compute_flat_extent(
+    slice: &SliceBacking,
+    sb: &SuperBlock,
+    nid: u64,
+    size: u64,
+) -> Option<ErofsFileExtent> {
+    if size == 0 {
+        return None;
+    }
+    if nid & NID_METABOX != 0 {
+        return None;
+    }
+    if sb.feature_incompat & FEATURE_INCOMPAT_48BIT != 0 {
+        return None;
+    }
+    if sb.feature_incompat & FEATURE_INCOMPAT_DEVICE_TABLE != 0 && sb.extra_devices != 0 {
+        return None;
+    }
+    let blkszbits = u32::from(sb.blk_size_bits);
+    let block_size = 1u64.checked_shl(blkszbits)?;
+    let meta_base = u64::from(sb.meta_blk_addr).checked_shl(blkszbits)?;
+    let inode_off = meta_base.checked_add(nid.checked_mul(INODE_COMPACT_SIZE)?)?;
+    if inode_off.checked_add(INODE_COMPACT_SIZE)? > slice.length {
+        return None;
+    }
+
+    let mut raw = [0u8; INODE_COMPACT_SIZE as usize];
+    let inode_file_off = slice.base_offset.checked_add(inode_off)?;
+    fd_slice::pread_exact(&slice.fd, inode_file_off, &mut raw).ok()?;
+
+    let format = u16::from_le_bytes([raw[0], raw[1]]);
+    let xattr_count = u16::from_le_bytes([raw[2], raw[3]]);
+    let is_extended = format & INODE_FMT_EXTENDED != 0;
+    if !is_extended && format & INODE_FMT_NLINK_1_WIDE != 0 {
+        return None;
+    }
+    let inode_size = if is_extended {
+        INODE_EXTENDED_SIZE
+    } else {
+        INODE_COMPACT_SIZE
+    };
+    if inode_off.checked_add(inode_size)? > slice.length {
+        return None;
+    }
+    let raw_blkaddr = u32::from_le_bytes([
+        raw[INODE_RAW_BLKADDR_OFFSET],
+        raw[INODE_RAW_BLKADDR_OFFSET + 1],
+        raw[INODE_RAW_BLKADDR_OFFSET + 2],
+        raw[INODE_RAW_BLKADDR_OFFSET + 3],
+    ]);
+    let layout = (format & INODE_FMT_LAYOUT_MASK) >> 1;
+    let rel_offset = match layout {
+        LAYOUT_FLAT_PLAIN => {
+            if raw_blkaddr == u32::MAX {
+                return None;
+            }
+            u64::from(raw_blkaddr).checked_mul(block_size)?
+        }
+        LAYOUT_FLAT_INLINE => {
+            if size >= block_size {
+                return None;
+            }
+            let xattr_size = if xattr_count == 0 {
+                0
+            } else {
+                XATTR_HEADER_SIZE + u64::from(xattr_count - 1) * XATTR_ENTRY_SIZE
+            };
+            let inline_off = inode_off.checked_add(inode_size)?.checked_add(xattr_size)?;
+            if (inline_off % block_size).checked_add(size)? > block_size {
+                return None;
+            }
+            inline_off
+        }
+        _ => return None,
+    };
+    if rel_offset.checked_add(size)? > slice.length {
+        return None;
+    }
+    let offset = slice.base_offset.checked_add(rel_offset)?;
+    if offset.checked_add(size)? > i64::MAX as u64 {
+        return None;
+    }
+    Some(ErofsFileExtent {
+        offset,
+        length: size,
+    })
 }
 
 fn map_erofs_error(err: erofs_rs::Error) -> ErofsError {

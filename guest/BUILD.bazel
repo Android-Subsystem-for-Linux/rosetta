@@ -1,4 +1,4 @@
-load("//bazel/rules:erofs_image.bzl", "erofs_image")
+load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -11,4 +11,10 @@ erofs_image(
         "//guest/init:payload": "opt/init",
         "//guest/xta64:payload": "opt/xta64",
     },
+)
+
+erofs_elf_so(
+    name = "core_erofs_so",
+    image = ":core_erofs",
+    soname = "libasl.erofs.core.so",
 )

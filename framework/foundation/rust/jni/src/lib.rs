@@ -18,7 +18,8 @@ pub use bytestream::{
     send_shared_stream_finished,
 };
 pub use erofs::{
-    ErofsDirEntry, ErofsEntryStat, ErofsEntryType, ErofsError, NativeErofsArchive, NativeErofsFile,
+    ErofsDirEntry, ErofsEntryStat, ErofsEntryType, ErofsError, ErofsFileExtent, NativeErofsArchive,
+    NativeErofsFile,
 };
 pub use uds::{
     NativePeerCredentials, NativeUnixAddress, NativeUnixNamespace, NativeUnixServerSocket,

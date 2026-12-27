@@ -15,7 +15,7 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 主题概览（逐提交明细见下文各节） |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 15 | 宿主兼容、cpuid、binfmt、overlay、hostinet 扩展、进程名/优先级通知、UDS/tmpfs/eventfd 零拷贝、动态 sysfs（含 `DynamicDirProvider`）/uevent、`RawSockAddr`、内核 release 覆写与受限 ARM64 地址窗口 ASLR 钳位 |
+| `3rdparty/gvisor` | `release-20261214.0`（`go` 合并点 `6ef94a750`，master `f1cf95c5`） | 16 | 宿主兼容、cpuid、binfmt、overlay、hostinet 扩展、进程名/优先级通知、UDS/tmpfs/eventfd 零拷贝、动态 sysfs（含 `DynamicDirProvider`）/uevent、`RawSockAddr`、内核 release 覆写、受限 ARM64 地址窗口 ASLR 钳位与 EROFS 非零偏移区间挂载 |
 | `3rdparty/moby` | `docker-v29.10.2`（`d47b472`；containerd `2.4.x`） | 6 | App UID/GID、Linux 平台、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack/DNS、进程与单调统计、标签转发 |
 | `3rdparty/buildkit` | `v0.35.2`（`44bd848`） | 2 | 无宿主 mount 分层快照/导出（含 `SnapshotFS` 缓存与非 root `Chown`）、Android 平台探测与资源采样适配 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
@@ -47,6 +47,7 @@ flowchart TB
 | `abi/linux: add RawSockAddr for out-of-tree socket families` | 在 `pkg/abi/linux/socket.go` 新增 `RawSockAddr` / `NewRawSockAddr` 通用包装；蓝牙 UAPI 常量全部保留在树外 `extensions/bluetooth/`。 | `linux.SockAddr` 含未导出标记方法，树外协议族需该接缝序列化自定义 `sockaddr`。 |
 | `kernel/version: allow early-boot override of Linux release string` | 在 `pkg/sentry/kernel/version` 新增 `SetRelease`（校验非空、长度 `<= linux.UTSLen` 且不含控制符），允许启动早期覆写内核 `release` 字符串。 | `uname(2)` 与 procfs（`/proc/version`、`/proc/cmdline`、`/proc/sys/kernel/osrelease`）统一读取未导出包变量 `release`，树外 `boot` 需该接缝注入 `4.19.0-gvisor-standard-ASL`。 |
 | `arch/arm64: clamp mmap and PIE randomization on constrained address windows` | 在 `pkg/sentry/arch/arch_arm64.go` 消除受限地址窗口与 `RLIMIT_STACK=infinity` 下 `NewMmapLayout` 的无符号下溢与边界 panic，将受限窗口的 `maxRand` 连续钳位、并将 `PIELoadAddress` 回退随机范围钳位至上游 `minMmapRand64`（1 GiB）及可用区上界内，同时保护 `mmapRand(0)`；常规栈限下满窗 VA39/VA48/VA52 行为不变。 | `NewMmapLayout` 与 `PIELoadAddress` 依赖 `package arch` 私有全局参数且无树外 `Platform` 钩子。 |
+| `erofs: support non-zero image offset and size` | 在 `pkg/erofs` 新增 `state:"nosave"` 的 `baseOff`、`BaseOffset()` 与 `OpenImageRange(src, off, size)`（校验页对齐与区间边界，`OpenImage` 委托 `0, 0`，零 `*_state_autogen.go` 改动）；在 `fsimpl/erofs` 新增 `ioff`/`isize` 挂载选项（`ifd` 解析后立即由 cleanup 托管关闭）、修正 `useReadForIO` `hostfd.Preadv2` 偏移，并在包内新增 `ImageRange` / `WithRestoreImageRanges`（`afterLoad` 关闭异常 FD 并经 `fstatfs` 重算 `useReadForIO`，零 `vfs/context.go` 改动）；同步在 `ptrace`/`systrap` `subprocess.go` 的 `SYS_MMAP` 路径叠加 `BaseOffset()`。 | `Image` 与 `fsimpl/erofs` 为树内只读挂载实现，需直接映射 APK / Split 内 16 KiB 对齐的 `lib/arm64-v8a/libasl.erofs.*.so` 载荷区间并支持跨偏移 checkpoint/restore，彻底消除 Android AppFuse 死锁风险。 |
 
 ### 升级 gVisor
 

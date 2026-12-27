@@ -164,7 +164,7 @@ flowchart TB
 成立边界：
 - 当前 decorfs 装配未启用 `overlayfs_stale_read`，沿用上游默认文件一致性假设。
 - 活连接不跨 checkpoint/restore 存续，恢复后的地址空间由新 executor 经本协议重新取得映射 FD，见 [checkpoint 与 restore](../kernel/checkpoint.md)。
-- executor 固定映射前检查文件块大小：仅块大小超过宿主页时才调 `fstatfs` 拒绝 hugetlbfs，普通页大小的 AppFuse 文件即使未实现 `FUSE_STATFS` 也可直接映射。
+- executor 固定映射直接基于 APK/Split 或 `nativeLibraryDir` 中 16 KiB 页对齐的只读 `.so` 切片（零 AppFuse）；仅在文件块大小超过宿主页时才调 `fstatfs` 拒绝 hugetlbfs。
 
 ### `FilesUpdated` 参数与顺序
 

@@ -11,8 +11,7 @@
 │   ├── shim/<group>/                # executor 缓存线程（Rust）：SHC3 共享 mmap 哈希表与追加 Zstd 翻译缓存
 │   └── inference/                   # InferenceService：staging/<hex16>/ 外部权重暂存与 ep_context/ 编译缓存
 ├── cache/
-│   ├── asset-fd/                    # SentryService（ProxyAssetFds）：AppFuse 不可用时的 EROFS 副本缓存
-│   └── erofs-entry-fd/              # ErofsArchive：AppFuse 不可用时的 EROFS 单条目副本缓存
+│   └── asset-fd/                    # AssetSlices（SentryService / ErofsArchive / WebUiService）：重压缩/未页对齐/MAP_SHARED 受限时的纯 EROFS 载荷回退缓存（直映快路径保持为空并回收旧 erofs-entry-fd/）
 ├── decorfs/                         # Sentry / Engine（framework/decorfs）：state 页与 buckets/000..255/
 ├── engine/                          # EngineService（Go dockerd）：daemon.json、containerd.d/、docker/ 与 run/
 │   └── run/ca-certificates.crt      # EngineService 启动期 CA 束快照（0600，供 dockerd 拉取镜像验签）
@@ -45,8 +44,7 @@
 | `code_cache/inference/` | `staging/<hex16>/` 与 `ep_context/<vendor>/<ver>/<soc>/` | `InferenceService`（Rust） | `staging/` 加载完毕即删；`ep_context/` 原子重命名缓存编译图，按版本目录自动清理过期缓存 |
 | `no_backup/employee-slots/` | `<slotIndex>` 出生交接 JSON（`employeeId`、`type`、`argumentsJson`） | `framework/process/runtime`（`EmployeeSlotHandoff`） | 位于 `noBackupFilesDir` 不入云备份；`:supervisor` 持槽位期间原子 `rename` 写入，`:employeeN` 实例化单次读取，死亡先验 ID 删除，`recover()` 清扫孤儿 |
 | `no_backup/zstd-bundles/<id>/<ver>/` | 按需从 `.tar.zst` 解压的固件载荷、含 APK 指纹的 `.ready` 标记与父目录锁 | `framework/foundation`（`ZstdBundles`） | 位于 `noBackupFilesDir` 不入云备份；首次激活以进程内锁 + 文件锁原子解压并感知覆盖安装，`:supervisor` 后台回收已卸载分包孤儿 |
-| `cache/asset-fd/` | `<assetHash>/<sliceTag>/<assetHash>.asset` EROFS 副本 | `SentryService` / `ProxyAssetFds` | 仅在 AppFuse 不可用时按资产作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
-| `cache/erofs-entry-fd/` | `<archiveHash>/<sliceTag>/<sha256>.asset` 条目副本 | `framework/foundation`（`ErofsArchive`） | 仅在 AppFuse 不可用时按归档作用域原子落盘复用并清旧；AppFuse 可用时自动回收 |
+| `cache/asset-fd/` | `<scope>/<fp>/<hash>.asset` 纯 EROFS 载荷副本 | `framework/foundation`（`AssetSlices`） | 零 AppFuse；直映 `lib/arm64-v8a/libasl.erofs.*.so`（APK / Split 或 `nativeLibraryDir`）时保持为空并自动清理本目录及历史残留 `cache/erofs-entry-fd/`；仅在被重压缩、偏移未页对齐或 `MAP_SHARED` 受限时按指纹原子落盘复用 |
 | `decorfs/` | `state` 页与 `buckets/000..255/` 属性表及 `l2s` 对象 | `framework/decorfs`（Sentry / Engine 共用） | `AFS2`/`AFM2` 共享 `mmap` + `attrEpoch` + 256 桶 `flock` + 两级 Scrub，见 [decorfs 内部实现](../subsystems/decorfs/internals.md) |
 | `engine/` | `daemon.json`、`containerd.d/`、`docker/` 与 `run/`（含 `0600` `ca-certificates.crt`） | `EngineService`（`dockerd` + containerd） | 上游 boltdb + decorfs 解层清理；`engine/run/ca-certificates.crt` 在启动期原子写入一次 `AndroidCAStore` 快照，见[容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/audio/pulse/` | 全局 PulseAudio 端点 `native` | `AudioService` | 按需共享单例监听，保留目录 inode、重启仅重建 socket，见[音频子系统](../subsystems/media/audio.md) |

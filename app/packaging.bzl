@@ -1,6 +1,7 @@
 """Base and dynamic feature split native library, asset, and audit manifests for //app."""
 
 BASE_NATIVE_LIBS = {
+    "//app/fonts:fonts_erofs_so": "arm64-v8a/libasl.erofs.fonts.so",
     "//app/webui/go:libasl_webui_so": "arm64-v8a/libasl.webui.so",
     "//bazel/toolchains/ndk:libc++_shared_so": "arm64-v8a/libc++_shared.so",
     "//bindings/libyuv:libyuv_so": "arm64-v8a/libyuv.so",
@@ -8,15 +9,13 @@ BASE_NATIVE_LIBS = {
     "//bindings/sqlite:libsqliteJni_so": "arm64-v8a/libsqliteJni.so",
     "//bindings/zstd:libzstd_so": "arm64-v8a/libzstd.so",
     "//framework/foundation/rust/jni:libasl_foundation_jni_so": "arm64-v8a/libasl.foundation.jni.so",
+    "//guest:core_erofs_so": "arm64-v8a/libasl.erofs.core.so",
     "//runtime/engine/go:libasl_engine_so": "arm64-v8a/libasl.engine.so",
     "//runtime/executor/rust:libasl_executor_so": "arm64-v8a/libasl.executor.so",
     "//runtime/sentry/go:libasl_sentry_so": "arm64-v8a/libasl.sentry.so",
 }
 
-BASE_STORED_ASSET_FILES = {
-    "//app/fonts:fonts_erofs": "fonts.erofs",
-    "//guest:core_erofs": "core.erofs",
-}
+BASE_STORED_ASSET_FILES = {}
 
 BASE_COMPRESSED_ASSET_DIRS = {
     "//app/webui/ts:dist": "webui",
@@ -47,13 +46,12 @@ FEATURE_SPLITS = [
             "//bindings/adrenotools:libhook_impl_so": "arm64-v8a/libhook_impl.so",
             "//bindings/adrenotools:liblinkernsbypass_so": "arm64-v8a/liblinkernsbypass.so",
             "//bindings/adrenotools:libmain_hook_so": "arm64-v8a/libmain_hook.so",
+            "//guest/graphics:graphics_erofs_so": "arm64-v8a/libasl.erofs.features.graphics.so",
             "//runtime/graphics/rust/client:libasl_graphics_client_so": "arm64-v8a/libasl.graphics.client.so",
             "//runtime/graphics/rust/server:libasl_graphics_so": "arm64-v8a/libasl.graphics.so",
             "//runtime/graphics/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
         },
-        "stored_asset_files": {
-            "//guest/graphics:graphics_erofs": "features/graphics.erofs",
-        },
+        "stored_asset_files": {},
         "compressed_asset_files": {
             "@gfxstream//:LICENSE": "licenses/graphics/gfxstream-LICENSE.txt",
             "@libadrenotools//:LICENSE": "licenses/graphics/libadrenotools-LICENSE.txt",
@@ -80,11 +78,10 @@ FEATURE_SPLITS = [
             "//bindings/pulseaudio:libpulsecore_so": "arm64-v8a/libpulsecore-17.0.so",
             "//bindings/pulseaudio:libsndfile_so": "arm64-v8a/libsndfile.so",
             "//bindings/pulseaudio:libspeexdsp_so": "arm64-v8a/libspeexdsp.so",
+            "//guest/audio:audio_erofs_so": "arm64-v8a/libasl.erofs.features.audio.so",
             "//runtime/audio/rust:libasl_audio_so": "arm64-v8a/libasl.audio.so",
         },
-        "stored_asset_files": {
-            "//guest/audio:audio_erofs": "features/audio.erofs",
-        },
+        "stored_asset_files": {},
         "compressed_asset_files": {},
         "stored_asset_dirs": {
             "//runtime/audio/assets:licenses_tree": "",
@@ -100,11 +97,10 @@ FEATURE_SPLITS = [
         "title_resource": "@string/feature_codec_title",
         "feature_deps": ["//runtime/codec/kotlin"],
         "native_libs": {
+            "//guest/codec:codec_erofs_so": "arm64-v8a/libasl.erofs.features.codec.so",
             "//runtime/codec/rust:libasl_codec_so": "arm64-v8a/libasl.codec.so",
         },
-        "stored_asset_files": {
-            "//guest/codec:codec_erofs": "features/codec.erofs",
-        },
+        "stored_asset_files": {},
         "compressed_asset_files": {},
         "stored_asset_dirs": {},
         "required_entries": [
@@ -156,11 +152,10 @@ FEATURE_SPLITS = [
         "feature_deps": ["//runtime/inference/kotlin/core"],
         "native_libs": {
             "//bindings/onnxruntime:libonnxruntime_so": "arm64-v8a/libonnxruntime.so",
+            "//guest/inference:inference_erofs_so": "arm64-v8a/libasl.erofs.features.inference.so",
             "//runtime/inference/rust:libasl_inference_so": "arm64-v8a/libasl.inference.so",
         },
-        "stored_asset_files": {
-            "//guest/inference:inference_erofs": "features/inference.erofs",
-        },
+        "stored_asset_files": {},
         "compressed_asset_files": {
             "@onnxruntime_license//file": "licenses/inference/onnxruntime-LICENSE.txt",
             "@triton_common//:LICENSE": "licenses/inference/triton-common-LICENSE.txt",
@@ -169,7 +164,7 @@ FEATURE_SPLITS = [
         "required_entries": [
             "assets/asl-services/inference/com.github.asl.process.EmployeeFactory",
             "assets/asl-services/inference/com.github.asl.container.ContainerDriver",
-            "assets/features/inference.erofs",
+            "lib/arm64-v8a/libasl.erofs.features.inference.so",
         ],
     },
     {

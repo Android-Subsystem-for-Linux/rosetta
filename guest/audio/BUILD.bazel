@@ -1,4 +1,4 @@
-load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image", "erofs_layer")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -19,4 +19,10 @@ erofs_image(
     layers = {
         ":payload": "",
     },
+)
+
+erofs_elf_so(
+    name = "audio_erofs_so",
+    image = ":audio_erofs",
+    soname = "libasl.erofs.features.audio.so",
 )

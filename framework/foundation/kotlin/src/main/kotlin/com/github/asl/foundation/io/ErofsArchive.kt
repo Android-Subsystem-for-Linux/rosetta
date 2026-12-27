@@ -2,9 +2,7 @@ package com.github.asl.foundation.io
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
-import android.os.ProxyFileDescriptorCallback
 import android.system.ErrnoException
-import android.system.OsConstants
 import com.github.asl.foundation.bindings.ErofsEntryType
 import com.github.asl.foundation.bindings.ErofsException
 import com.github.asl.foundation.bindings.NativeErofsArchive
@@ -15,19 +13,19 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.Buffer
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Host-side read-only reader for uncompressed EROFS images stored in APK/Split `assets/`
- * (`ZIP_STORED`) or any sliced file descriptor, backed by `libasl.foundation.jni.so` (`erofs-rs`).
+ * Host-side read-only reader for uncompressed EROFS images resolved via [AssetSlices] or any
+ * sliced file descriptor, backed by `libasl.foundation.jni.so` (`erofs-rs`).
  *
- * Exposes streaming reads ([openEntryStream]) and cached offset-0 mappable FDs
- * ([getSharedEntryFd] / [dupEntryFd]) via [ProxyAssetFds].
+ * Exposes streaming reads ([openEntryStream]) and direct read-only [ByteBuffer] views
+ * ([mapEntryByteBuffer]) backed by zero-copy `FileChannel.map` for flat extents.
  */
 class ErofsArchive private constructor(
     private val native: NativeErofsArchive,
-    private val archiveId: String,
-    private val versionFingerprint: String,
+    private var sourceFd: ParcelFileDescriptor?,
 ) : AutoCloseable {
     enum class EntryType {
         FILE,
@@ -44,7 +42,7 @@ class ErofsArchive private constructor(
     class IoException(val errno: Int, message: String, cause: Throwable? = null) :
         IOException(message, cause)
 
-    private val fdPool = ProxyAssetFds.Pool()
+    private val fdLock = Any()
     private val closed = AtomicBoolean()
 
     @Throws(IOException::class)
@@ -81,7 +79,7 @@ class ErofsArchive private constructor(
         }
     }
 
-    /** Opens a sequential [InputStream] over a regular file entry without AppFuse overhead. */
+    /** Opens a sequential [InputStream] over a regular file entry. */
     @Throws(IOException::class)
     fun openEntryStream(path: String): InputStream {
         ensureOpen("openEntryStream($path)")
@@ -90,83 +88,46 @@ class ErofsArchive private constructor(
     }
 
     /**
-     * Returns a process-cached, offset-0 mappable read-only [ParcelFileDescriptor] for regular
-     * file [path]. Callers MUST NOT close the returned descriptor directly (use [dupEntryFd] when
-     * an owned closeable handle is needed).
+     * Returns a direct, read-only [ByteBuffer] containing the full contents of regular file [path].
+     *
+     * Maps the underlying host descriptor directly via `FileChannel.map(READ_ONLY, ...)` when
+     * `erofs-rs` reports a contiguous `FLAT_PLAIN` or single-block `FLAT_INLINE` extent; otherwise
+     * reads into a fresh direct buffer. The returned buffer always satisfies [ByteBuffer.isDirect].
      */
     @Throws(IOException::class)
-    fun getSharedEntryFd(
-        path: String,
-        context: Context = ProcessContext.application,
-    ): ParcelFileDescriptor {
-        ensureOpen("getSharedEntryFd($path)")
-        val normalized = normalizeEntryPath(path)
-        return fdPool.getOrOpen(normalized) { openEntryProxyFd(normalized, context) }
+    fun mapEntryByteBuffer(path: String): ByteBuffer {
+        ensureOpen("mapEntryByteBuffer($path)")
+        return callActive("mapEntryByteBuffer($path)") { native.openFile(path) }.use { file ->
+            val size = file.size().toLong()
+            val extent = file.flatExtent()
+            val dupForMap = if (extent != null) {
+                synchronized(fdLock) {
+                    ensureOpen("mapEntryByteBuffer($path)")
+                    sourceFd?.dup()
+                }
+            } else {
+                null
+            }
+            if (extent != null && dupForMap != null) {
+                return@use ParcelFileDescriptor.AutoCloseInputStream(dupForMap).use { input ->
+                    input.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        extent.offset.toLong(),
+                        extent.length.toLong(),
+                    )
+                }
+            }
+            readIntoDirectBuffer(file, path, size)
+        }
     }
-
-    /** Returns an independent `dup()` of [getSharedEntryFd] safe for callers to `.use {}` / close. */
-    @Throws(IOException::class)
-    fun dupEntryFd(
-        path: String,
-        context: Context = ProcessContext.application,
-    ): ParcelFileDescriptor = getSharedEntryFd(path, context).dup()
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        fdPool.close()
+        val toClose = synchronized(fdLock) {
+            sourceFd.also { sourceFd = null }
+        }
+        runQuietly { toClose?.close() }
         native.close()
-    }
-
-    private fun openEntryProxyFd(normalizedPath: String, context: Context): ParcelFileDescriptor {
-        check(versionFingerprint.isNotEmpty()) {
-            "versionFingerprint is required to open a cached proxy FD for $archiveId/$normalizedPath"
-        }
-        val appContext = context.applicationContext ?: context
-        val proxyFile = callActive("openFile($normalizedPath)") { native.openFile(normalizedPath) }
-        var handedOff = false
-        return try {
-            val size = proxyFile.size().toLong()
-            ProxyAssetFds.openMappableProxyFd(
-                context = appContext,
-                cacheSubdir = ENTRY_FD_CACHE_SUBDIR,
-                cacheScope = ProxyAssetFds.sha256Hex(archiveId),
-                versionFingerprint = versionFingerprint,
-                cacheKey = normalizedPath,
-                size = size,
-                requireSharedMapping = false,
-                openCallback = {
-                    handedOff = true
-                    ErofsEntryCallback(proxyFile, size, normalizedPath)
-                },
-                extractTo = { temp ->
-                    try {
-                        callActive("openFile($normalizedPath)") {
-                            native.openFile(normalizedPath)
-                        }.use { file ->
-                            ParcelFileDescriptor.open(
-                                temp,
-                                ParcelFileDescriptor.MODE_WRITE_ONLY or
-                                    ParcelFileDescriptor.MODE_TRUNCATE,
-                            ).use { dst ->
-                                callActive("extractTo($normalizedPath)") {
-                                    file.extractToFd(dst.fd).toLong()
-                                }
-                            }
-                        }
-                    } catch (error: IoException) {
-                        throw ErrnoException("extract $normalizedPath", error.errno, error)
-                    }
-                },
-            )
-        } catch (error: ErrnoException) {
-            throw IoException(
-                error.errno,
-                "openEntryProxyFd($archiveId/$normalizedPath) failed (errno=${error.errno})",
-                error,
-            )
-        } finally {
-            if (!handedOff) proxyFile.close()
-        }
     }
 
     private fun ensureOpen(op: String) {
@@ -180,59 +141,28 @@ class ErofsArchive private constructor(
         throw error
     }
 
-    private class ErofsEntryCallback(
-        private val file: NativeErofsFile,
-        private val entrySize: Long,
-        private val entryPath: String,
-    ) : ProxyFileDescriptorCallback() {
-        private val stagingLock = Any()
-        private var stagingBuffer: ByteBuffer? = null
-
-        override fun onGetSize(): Long = entrySize
-
-        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-            if (offset < 0L) throw ErrnoException("pread erofs $entryPath", OsConstants.EINVAL)
-            if (size <= 0 || offset >= entrySize) return 0
-            return synchronized(stagingLock) {
-                val staged = ensureBuffer(size)
-                val view: Buffer = staged
-                view.clear()
-                view.limit(size)
-                val read = try {
-                    file.readAt(offset.toULong(), staged).toInt()
-                } catch (error: ErofsException.Io) {
-                    throw ErrnoException(
-                        "pread erofs $entryPath offset=$offset size=$size",
-                        error.errno,
-                        error,
-                    )
-                } catch (error: ErofsException) {
-                    throw ErrnoException(
-                        "pread erofs $entryPath offset=$offset size=$size",
-                        OsConstants.EIO,
-                        error,
-                    )
-                }
-                if (read > 0) {
-                    view.position(0)
-                    view.limit(read)
-                    staged.get(data, 0, read)
-                }
-                read
+    private fun readIntoDirectBuffer(file: NativeErofsFile, path: String, size: Long): ByteBuffer {
+        if (size > Int.MAX_VALUE.toLong()) {
+            throw IOException("Entry $path exceeds ByteBuffer limit: $size bytes")
+        }
+        val targetLen = size.toInt()
+        val direct = ByteBuffer.allocateDirect(targetLen)
+        val view: Buffer = direct
+        var offset = 0L
+        while (offset < size) {
+            view.position(offset.toInt())
+            view.limit(targetLen)
+            val count = callNative("read($path, offset=$offset)") {
+                file.readAt(offset.toULong(), direct).toInt()
             }
+            if (count == 0) {
+                throw IOException("Unexpected EOF reading $path at $offset/$size")
+            }
+            offset += count.toLong()
         }
-
-        override fun onRelease() {
-            file.close()
-        }
-
-        private fun ensureBuffer(minCapacity: Int): ByteBuffer {
-            val current = stagingBuffer
-            if (current != null && current.capacity() >= minCapacity) return current
-            val allocated = ByteBuffer.allocateDirect(maxOf(minCapacity, INITIAL_STAGING_BYTES))
-            stagingBuffer = allocated
-            return allocated
-        }
+        view.position(0)
+        view.limit(targetLen)
+        return direct.asReadOnlyBuffer()
     }
 
     private class ErofsEntryInputStream(
@@ -294,8 +224,6 @@ class ErofsArchive private constructor(
     }
 
     companion object {
-        private const val ENTRY_FD_CACHE_SUBDIR = "erofs-entry-fd"
-        private const val INITIAL_STAGING_BYTES = 128 * 1024
         private const val STREAM_BUFFER_BYTES = 64 * 1024
 
         // Literal POSIX errno constants keep host JVM unit tests independent of mockable_android_jar.
@@ -304,17 +232,28 @@ class ErofsArchive private constructor(
         private const val ENOTDIR = 20
         private const val EISDIR = 21
 
-        /** Opens uncompressed `ZIP_STORED` [assetName] in APK or installed Split APK `assets/`. */
+        /** Opens logical EROFS image [imageName] resolved via [AssetSlices]. */
         @Throws(IOException::class)
         fun openAsset(
-            assetName: String,
+            imageName: String,
             context: Context = ProcessContext.application,
-        ): ErofsArchive = ProcessContext.openAssetFd(assetName, context).use { afd ->
-            open(
-                source = afd.parcelFileDescriptor,
-                startOffset = afd.startOffset,
-                length = afd.length,
-                archiveId = "asset:$assetName",
+        ): ErofsArchive = try {
+            AssetSlices.openErofsSlice(
+                context = context,
+                imageName = imageName,
+            ).use { slice ->
+                open(
+                    source = slice.fd,
+                    startOffset = slice.offset,
+                    length = slice.length,
+                    archiveId = "asset:$imageName",
+                )
+            }
+        } catch (error: ErrnoException) {
+            throw IoException(
+                error.errno,
+                "openAsset($imageName) failed (errno=${error.errno})",
+                error,
             )
         }
 
@@ -328,40 +267,26 @@ class ErofsArchive private constructor(
             startOffset: Long,
             length: Long,
             archiveId: String,
-            versionFingerprint: String? = null,
         ): ErofsArchive {
             require(archiveId.isNotEmpty() && '\u0000' !in archiveId) {
                 "Invalid archiveId: $archiveId"
             }
             require(startOffset >= 0L) { "Negative startOffset: $startOffset" }
             require(length >= 0L) { "Negative length: $length" }
-            val resolvedFingerprint = versionFingerprint ?: source.fileDescriptor?.let { fd ->
-                try {
-                    ProxyAssetFds.fdSliceFingerprint(fd, startOffset, length)
-                } catch (error: ErrnoException) {
-                    throw IoException(error.errno, "fstat failed for $archiveId", error)
+            val dupSource = source.fileDescriptor?.let { source.dup() }
+            return try {
+                val handle = callNative("open($archiveId, offset=$startOffset, length=$length)") {
+                    NativeErofsArchive.openFdSlice(
+                        source.fd,
+                        startOffset.toULong(),
+                        length.toULong(),
+                    )
                 }
-            }.orEmpty()
-            val handle = callNative("open($archiveId, offset=$startOffset, length=$length)") {
-                NativeErofsArchive.openFdSlice(
-                    source.fd,
-                    startOffset.toULong(),
-                    length.toULong(),
-                )
+                ErofsArchive(handle, dupSource)
+            } catch (error: Throwable) {
+                runQuietly { dupSource?.close() }
+                throw error
             }
-            return ErofsArchive(handle, archiveId, resolvedFingerprint)
-        }
-
-        private fun normalizeEntryPath(rawPath: String): String {
-            require(rawPath.isNotEmpty() && '\u0000' !in rawPath) {
-                "Invalid EROFS entry path: $rawPath"
-            }
-            if (rawPath.endsWith('/') || rawPath == "." || rawPath.endsWith("/.")) {
-                throw IoException(ENOTDIR, "getSharedEntryFd($rawPath) is not a regular file")
-            }
-            val segments = rawPath.split('/').filter { it.isNotEmpty() && it != "." }
-            require(segments.isNotEmpty()) { "EROFS entry path refers to root directory: $rawPath" }
-            return segments.joinToString("/")
         }
 
         private fun mapEntryType(type: ErofsEntryType): EntryType = when (type) {

@@ -10,13 +10,14 @@ import android.util.Log
 import com.github.asl.binder.BinderRpc
 import com.github.asl.binder.DeathHandle
 import com.github.asl.binder.DeathHandle.Companion.linkDeathHandle
-import com.github.asl.foundation.io.ProxyAssetFds
+import com.github.asl.foundation.io.AssetSlices
 import com.github.asl.foundation.os.LibBinderNdk
 import com.github.asl.parcel.hosted.ExecutorArguments
 import com.github.asl.parcel.process.EmployeeRef
 import com.github.asl.parcel.process.EmployeeRequest
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.process.EmployeeHost
+import com.github.asl.sys.sentry.gobind.proxy.AssetSlice as GobindAssetSlice
 import com.github.asl.sys.sentry.gobind.proxy.SentryHostProxy
 import com.github.asl.sys.sentry.gobind.proxy.SpawnedExecutor
 import com.github.asl.sys.sentry.gobind.proxy.USBOpenResult
@@ -31,7 +32,7 @@ import kotlinx.coroutines.withContext
 
 internal class SentryHostBinderAdapter(
     private val context: Context,
-    private val assetPool: ProxyAssetFds.Pool,
+    private val assetPool: AssetSlices.Pool,
     private val host: EmployeeHost,
     private val children: SentryChildBindings,
     private val executorType: EmployeeType,
@@ -48,24 +49,35 @@ internal class SentryHostBinderAdapter(
         hostDeath?.close()
     }
 
-    override suspend fun openAssetFD(name: String): Long = withContext(Dispatchers.IO) {
-        coroutineContext.ensureActive()
-        try {
-            assetPool.dup(name) {
-                ProxyAssetFds.openAssetSliceFd(
-                    context = context,
-                    assetName = name,
-                    cacheSubdir = ASSET_CACHE_SUBDIR,
-                    requireSharedMapping = true,
+    override suspend fun openAssetSlice(name: String): GobindAssetSlice =
+        withContext(Dispatchers.IO) {
+            coroutineContext.ensureActive()
+            try {
+                assetPool.dup(name) {
+                    AssetSlices.openErofsSlice(
+                        context = context,
+                        imageName = name,
+                        cacheSubdir = ASSET_CACHE_SUBDIR,
+                        requireSharedMapping = true,
+                    )
+                }.use { slice ->
+                    coroutineContext.ensureActive()
+                    GobindAssetSlice(
+                        fd = slice.fd.detachFd().toLong(),
+                        offset = slice.offset,
+                        length = slice.length,
+                        errno = 0L,
+                    )
+                }
+            } catch (_: FileNotFoundException) {
+                GobindAssetSlice(
+                    fd = -1L,
+                    offset = 0L,
+                    length = 0L,
+                    errno = OsConstants.ENOENT.toLong(),
                 )
-            }.use { pfd ->
-                coroutineContext.ensureActive()
-                pfd.detachFd().toLong()
             }
-        } catch (_: FileNotFoundException) {
-            -OsConstants.ENOENT.toLong()
         }
-    }
 
     override suspend fun spawnExecutor(nativeThreads: Long): SpawnedExecutor {
         val spawned = host.spawn(

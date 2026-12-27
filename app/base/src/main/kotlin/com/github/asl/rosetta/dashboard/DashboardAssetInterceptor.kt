@@ -56,7 +56,7 @@ internal class DashboardAssetInterceptor {
     ): WebResourceResponse? {
         if (request.method != "GET" || !originPolicy.matches(request.url)) return null
         val rawPath = request.url.path.orEmpty()
-        // 1. Bundled fonts served directly from fonts.erofs.
+        // 1. Bundled fonts served from libasl.erofs.fonts.so via ErofsArchive.
         interceptBundledFont(request.url.encodedPath, origin)?.let { return it }
         // 2. Backend API and WebSocket upgrades pass straight through to 127.0.0.1:<port>.
         if (isApiPath(rawPath)) return null

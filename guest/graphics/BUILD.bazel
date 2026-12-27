@@ -1,5 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_shared_library")
-load("//bazel/rules:erofs_image.bzl", "erofs_image", "erofs_layer")
+load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image", "erofs_layer")
 load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
 load(":rules.bzl", "graphics_assets_bundle")
 
@@ -241,6 +241,12 @@ erofs_image(
         ":payload": "",
         ":static_assets_layer": "",
     },
+)
+
+erofs_elf_so(
+    name = "graphics_erofs_so",
+    image = ":graphics_erofs",
+    soname = "libasl.erofs.features.graphics.so",
 )
 
 test_suite(

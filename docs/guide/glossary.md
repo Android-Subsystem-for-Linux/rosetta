@@ -41,8 +41,8 @@ flowchart TB
 | `EmployeeHost` | Supervisor 交给 Employee 的身份句柄，用于派生子进程、唤醒共享单例、报告退出码与租借 FGS 类型 | [角色与进程树](../subsystems/process/architecture.md) |
 | `ContainerDriver` | `framework/container` 的容器扩展装配 SPI，解耦 `SentryService`/`EngineService` 与各可选子系统 | [仓库布局](../architecture/modules.md) |
 | `ProcessContext` | 进程级宿主 `Application` 访问入口，并统一处理 Split APK 资产与资源热刷新，禁止静态缓存 `Context` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| `ProxyAssetFds` | 只读偏移 0 可映射 FD 底座（AppFuse 优先 + 指纹缓存回退），由 `SentryService` 进程内直接交付 EROFS 镜像 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| `ErofsArchive` | 基于纯 Rust `erofs-rs` 的宿主只读 EROFS 读取器，供 Compose 字体与 WebView 流式读取 `fonts.erofs` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| `AssetSlices` | `framework/foundation` 零 AppFuse EROFS 切片底座（配 `ApkErofsLocator` 纯 JVM 解析 `lib/arm64-v8a/libasl.erofs.*.so` 的 ZIP64/LFH/ELF64 `PT_NOTE`），直映 APK / Split 或 `nativeLibraryDir` 的 16 KiB 对齐载荷，极端回退 `cache/asset-fd/` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| `ErofsArchive` | 基于纯 Rust `erofs-rs` 的宿主只读 EROFS 读取器，经 `AssetSlices` 与 `mapEntryByteBuffer`（零拷贝 `MappedByteBuffer` / direct 回退）供 Compose 字体与 WebView 读取 `fonts.erofs` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `ZstdBundles` | Split APK 内固实 `.tar.zst` 载荷（如 QNN Skel）的按需原子解压、APK 指纹校验与卸载孤儿回收框架 | [存储布局](../architecture/storage-layout.md) |
 | `SystemCleaner` | `framework/foundation` 跨版本原生句柄回收器：API 33+ 委托系统 `SystemCleaner`，API 29–32 走 `ReferenceQueue` 无常驻线程清理 | [原生绑定边界](../subsystems/ipc/native-bindings.md) |
 | `StartupEngine` | 按进程路由的声明式并发启动 DAG 框架，支持单飞缓存与传递失效 | [App 与启动架构](../architecture/app-ui.md) |

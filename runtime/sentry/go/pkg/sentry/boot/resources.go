@@ -51,21 +51,25 @@ func resourceImageCheckpointID(imageName string) checkpoint.ResourceID {
 	}
 }
 
+func erofsMountData(slice assets.ImageSlice) string {
+	return fmt.Sprintf("ifd=%d,ioff=%d,isize=%d", slice.FD, slice.Offset, slice.Length)
+}
+
 func mountResourceImage(k *kernel.Kernel, creds *auth.Credentials, resources assets.Resources, imageName string) (*vfs.Mount, error) {
 	if resources == nil {
 		return nil, fmt.Errorf("缺少运行资源提供器 %q", imageName)
 	}
-	imgFD, err := resources.OpenImageFD(imageName)
+	slice, err := resources.OpenImage(imageName)
 	if err != nil {
 		return nil, fmt.Errorf("打开镜像 FD: %w", err)
 	}
-	// MountDisconnected transfers ownership of imgFD to fsimpl/erofs on both
+	// MountDisconnected transfers ownership of slice.FD to fsimpl/erofs on both
 	// success and error paths once GetFilesystem parses ifd.
 	opts := &vfs.MountOptions{
 		ReadOnly: true,
 		GetFilesystemOptions: vfs.GetFilesystemOptions{
 			InternalMount: true,
-			Data:          fmt.Sprintf("ifd=%d", imgFD),
+			Data:          erofsMountData(slice),
 			InternalData: erofs.InternalFilesystemOptions{
 				UniqueID: resourceImageCheckpointID(imageName),
 			},

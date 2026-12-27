@@ -11,7 +11,7 @@ import com.github.asl.container.DriverPlan
 import com.github.asl.container.HostFontImageRegistry
 import com.github.asl.container.SentryControlBinder
 import com.github.asl.container.SentryListener
-import com.github.asl.foundation.io.ProxyAssetFds
+import com.github.asl.foundation.io.AssetSlices
 import com.github.asl.foundation.io.SharedReadableChannel
 import com.github.asl.foundation.net.AndroidNetworkTracker
 import com.github.asl.foundation.net.NetworkBindSpec
@@ -61,7 +61,7 @@ class SentryService : EmployeeService<SentryArguments>() {
     private val closing = AtomicBoolean(false)
     private val ready = CompletableDeferred<Sentry>()
     private val children by lazy { SentryChildBindings(applicationContext, scope) }
-    private val assetPool = ProxyAssetFds.Pool()
+    private val assetPool = AssetSlices.Pool()
     private val drivers by lazy { ContainerDriverRegistry.discover() }
     private val fontImages by lazy { HostFontImageRegistry.discover() }
     private val executorType by lazy { factories.get(EXECUTOR_TYPE).type }

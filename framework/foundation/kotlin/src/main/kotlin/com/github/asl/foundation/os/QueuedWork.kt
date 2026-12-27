@@ -26,7 +26,7 @@ object QueuedWork {
     private const val TAG = "QueuedWork"
 
     /**
-     * 共享于全进程中需要绑定 `Handler`/`Looper` 的平台回调（如 AppFuse、异步 `MediaCodec`、
+     * 共享于全进程中需要绑定 `Handler`/`Looper` 的平台回调（如异步 `MediaCodec`、
      * 动态广播接收器、音频焦点、轻量定时器派发）以及只需单线程串行执行的短耗时工作。
      *
      * 契约：禁止在此线程执行无界阻塞 I/O 或长时同步等待（此类工作须切至 `Dispatchers.IO` /

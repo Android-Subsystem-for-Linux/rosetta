@@ -138,7 +138,7 @@ flowchart TB
 | `<dir>/s/`（只读 bind） | `/mnt/asl/run/graphics/{agent,host.env}` | 客体 `asl-guest-agent` 连接 `AgentBridge`（P2P D-Bus `dev.asl.GraphicsAgent1`），并读取宿主时区 `ASL_HOST_TZ` |
 | 容器可写 `tmpfs`（`0700`） | `/mnt/asl/run/xdg` | 默认 `XDG_RUNTIME_DIR`，供客体桌面合成器自主监听 `wayland-0` |
 | Sentry 内部只读 `tmpfs` | `/run/udev/{control,data/c*}` | 挂载在 `spec.Mounts` 之后，提供静态设备库与 `udev_available()` 标记，不被 `--tmpfs /run` 遮蔽 |
-| APK `assets/features/{graphics,codec}.erofs` | `/mnt/asl/opt/{graphics,codec}/` | 上游 `fsimpl/erofs` 按能力懒挂；承载客体图形库、ICD、`asl-guest-agent` 与独立 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so` 及 `asl_drv_video.so` 软链 |
+| `lib/arm64-v8a/libasl.erofs.features.{graphics,codec}.so` | `/mnt/asl/opt/{graphics,codec}/` | 上游 `fsimpl/erofs` 按能力懒挂（16 KiB 页对齐直映，零 AppFuse）；承载客体图形库、ICD、`asl-guest-agent` 与独立 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so` 及 `asl_drv_video.so` 软链 |
 
 引擎与 Sentry 按宿主 Kumquat `QUERY_HOST_CAPS` 与 `CodecService` 探测能力为初始进程与 `docker exec` 自动注入环境变量，显式 `-e` 优先：
 
@@ -149,7 +149,7 @@ flowchart TB
 ## 前台显示客户端层与服务端分工
 
 > [!NOTE]
-> 图形域前后端整体归属可选 **`split_graphics`** Split APK（含 `app/graphics`、`runtime/graphics/{kotlin,rust}/{client,server}`、`contracts/parcel/graphics`、`libasl.graphics.client.so` 与 `assets/features/graphics.erofs`）。
+> 图形域前后端整体归属可选 **`split_graphics`** Split APK（含 `app/graphics`、`runtime/graphics/{kotlin,rust}/{client,server}`、`contracts/parcel/graphics`、`libasl.graphics.client.so` 与 `lib/arm64-v8a/libasl.erofs.features.graphics.so`）。
 > 它经 `GraphicsDriver`、`DisplayActivityOverride` 与 `DisplayGrpcServiceContributor` 三个 SPI 接入 `base`；未安装时请求 `dev.asl.graphics=true` 或打开显示器抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`。各 `uniffi_android_library` 仅同域可见。
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |

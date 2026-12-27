@@ -17,7 +17,11 @@ import subprocess
 import sys
 import zipfile
 
-from bazel.rules.elf_audit import verify_16kb_alignment_bytes
+from bazel.rules.elf_audit import (
+    ELF_PAGE_SIZE,
+    parse_erofs_elf_header_stream,
+    verify_16kb_alignment_stream,
+)
 
 # Android ServiceInfo.FOREGROUND_SERVICE_TYPE_* bitmask values and required permissions.
 _FGS_TYPE_BITS: dict[str, int] = {
@@ -234,11 +238,34 @@ def zip_entry_data_offset(apk_path: str, info: zipfile.ZipInfo) -> int:
     return int(info.header_offset) + 30 + int(fname_len) + int(extra_len)
 
 
-def check_elf_16k(name: str, data: bytes) -> None:
+def check_elf_16k(
+    zf: zipfile.ZipFile,
+    entry: str,
+    file_size: int,
+    *,
+    display_name: str = "",
+) -> None:
+    label = display_name or entry
     try:
-        verify_16kb_alignment_bytes(name, data)
+        with zf.open(entry) as fh:
+            if os.path.basename(entry).startswith("libasl.erofs."):
+                parse_erofs_elf_header_stream(label, fh, file_size)
+            else:
+                verify_16kb_alignment_stream(label, fh)
     except ValueError as exc:
         sys.exit(str(exc))
+
+
+def check_no_raw_erofs_assets(
+    infos: dict[str, zipfile.ZipInfo], prefix: str, context: str = ""
+) -> None:
+    hits = sorted(k for k in infos if k.startswith(prefix) and k.endswith(".erofs"))
+    if hits:
+        tag = f"{context}: " if context else ""
+        sys.exit(
+            f"{tag}forbidden raw .erofs asset(s) present under {prefix} "
+            f"(must be wrapped as lib/<abi>/libasl.erofs.<name>.so): {hits[:5]}"
+        )
 
 
 def collect_expected_dir_assets(specs: list[str]) -> list[str]:
@@ -252,23 +279,6 @@ def collect_expected_dir_assets(specs: list[str]) -> list[str]:
                 apk_rel = f"assets/{norm_prefix}/{rel}" if norm_prefix else f"assets/{rel}"
                 expected.append(apk_rel)
     return expected
-
-
-def check_erofs_16k_header(entry: str, hdr: bytes) -> None:
-    if len(hdr) < 1040:
-        sys.exit(f"{entry}: truncated EROFS image ({len(hdr)} bytes)")
-    magic = struct.unpack_from("<I", hdr, 1024)[0]
-    if magic != 0xE0F5E1E2:
-        sys.exit(f"{entry}: invalid EROFS magic 0x{magic:x} (want 0xe0f5e1e2)")
-    blkszbits = hdr[1024 + 12]
-    if blkszbits != 14:
-        sys.exit(f"{entry}: EROFS blkszbits={blkszbits}, want 14 (16 KiB)")
-
-
-def check_erofs_16k(zf: zipfile.ZipFile, entry: str) -> None:
-    with zf.open(entry) as fh:
-        hdr = fh.read(1040)
-    check_erofs_16k_header(entry, hdr)
 
 
 def check_zstd_stream_magic(zf: zipfile.ZipFile, entry: str) -> None:
@@ -386,9 +396,13 @@ def audit_apk(
             if so not in infos:
                 sys.exit(f"Missing build-declared native library: {so}")
         for so in all_sos:
-            if infos[so].compress_type != zipfile.ZIP_STORED:
+            info = infos[so]
+            if info.compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Native library is compressed (must be ZIP_STORED): {so}")
-            check_elf_16k(so, zf.read(so))
+            offset = zip_entry_data_offset(args.apk, info)
+            if (offset % ELF_PAGE_SIZE) != 0:
+                sys.exit(f"{so}: ZIP data offset 0x{offset:x} is not 16 KB aligned")
+            check_elf_16k(zf, so, info.file_size)
 
         for asset in expected_stored_assets:
             if asset not in infos:
@@ -396,12 +410,7 @@ def audit_apk(
             if infos[asset].compress_type != zipfile.ZIP_STORED:
                 sys.exit(f"Asset is compressed (must be ZIP_STORED): {asset}")
 
-        # Audit EVERY .erofs and .zst asset anywhere in the APK.
-        all_erofs = sorted(k for k in infos if k.startswith("assets/") and k.endswith(".erofs"))
-        for erofs in all_erofs:
-            if infos[erofs].compress_type != zipfile.ZIP_STORED:
-                sys.exit(f"EROFS asset is compressed (must be ZIP_STORED): {erofs}")
-            check_erofs_16k(zf, erofs)
+        check_no_raw_erofs_assets(infos, "assets/")
 
         all_zst = sorted(k for k in infos if k.startswith("assets/") and k.endswith(".zst"))
         for zst in all_zst:
@@ -424,7 +433,10 @@ def audit_apk(
         for entry in args.required_nonempty_entry:
             if entry not in infos:
                 sys.exit(f"Missing required entry: {entry}")
-            if not zf.read(entry).strip():
+            if entry.endswith(".so"):
+                if infos[entry].file_size <= 0:
+                    sys.exit(f"Required entry is empty: {entry}")
+            elif not zf.read(entry).strip():
                 sys.exit(f"Required entry is empty: {entry}")
 
         if args.require_baseline_profile:

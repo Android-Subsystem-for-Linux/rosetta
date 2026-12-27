@@ -31,6 +31,7 @@ go_test(
     target_compatible_with = _LINUX_OR_ANDROID_ARM64,
     deps = [
         "//framework/container/go/mountspec",
+        "//runtime/sentry/go/pkg/hosted/proxy",
         "@com_github_erofs_go_erofs//:go-erofs",
         "@dev_gvisor_gvisor//pkg/erofs",
         "@org_golang_x_sys//unix",

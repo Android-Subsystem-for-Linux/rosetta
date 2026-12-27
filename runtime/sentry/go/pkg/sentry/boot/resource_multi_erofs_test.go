@@ -13,6 +13,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/dbusmock"
+	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -82,11 +83,11 @@ func newCountingResources(base assets.Resources) *countingResources {
 	}
 }
 
-func (c *countingResources) OpenImageFD(name string) (int, error) {
+func (c *countingResources) OpenImage(name string) (assets.ImageSlice, error) {
 	c.mu.Lock()
 	c.opens[name]++
 	c.mu.Unlock()
-	return c.base.OpenImageFD(name)
+	return c.base.OpenImage(name)
 }
 
 func (c *countingResources) count(name string) int {
@@ -527,6 +528,114 @@ func TestMultiErofsCheckpointAndRestore(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMultiErofsCrossOffsetCheckpointAndRestore(t *testing.T) {
+	largeAudioBody := bytes.Repeat([]byte("audio-cross-offset-"), 2200) // 41800 bytes
+	audioName := mountspec.FeatureImageName("audio")
+	rawImages := map[string][]byte{
+		mountspec.CoreImageName: testCoreImageBytes(t),
+		audioName: buildTestEROFSBytes(t, func(t *testing.T, w *goerofs.Writer) {
+			if err := w.Mkdir("/alsa", 0o555); err != nil {
+				t.Fatal(err)
+			}
+			writeEROFSFile(t, w, "/alsa/blob.bin", string(largeAudioBody), 0o444)
+		}),
+	}
+	makeOffsetResources := func(offset int64) *erofsFileResources {
+		slices := make(map[string]erofsFileSlice, len(rawImages))
+		for name, raw := range rawImages {
+			slices[name] = erofsFileSlice{
+				path:   writePaddedEROFSFile(t, raw, offset, 0x4000),
+				offset: offset,
+				length: int64(len(raw)),
+			}
+		}
+		return &erofsFileResources{slices: slices}
+	}
+
+	dataDir := t.TempDir()
+	spec := multiContainerSpec(t.TempDir(), "cross-offset")
+	spec.Process.Args = []string{mountspec.MountPath + "/" + mountspec.InitResourcePath}
+	spec.Annotations["dev.asl.audio"] = "true"
+	sources, err := SourcesForSpec(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stage 0: mount at 0x10000 and checkpoint.
+	r, err := New(checkpointProbePlatform{}, spec, 1, nil, makeOffsetResources(0x10000), dataDir, sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stage("cross-offset", bootProbeStdio(t)); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	createCheckpointTestInitProcess(t, r)
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
+	ckpt1Path := saveCheckpointToFile(t, r)
+	r.mu.Lock()
+	r.started = false
+	r.mu.Unlock()
+	r.Close()
+
+	verifyRestored := func(rt *Runtime, wantOffset uint64) {
+		t.Helper()
+		ctx := rt.Kernel.SupervisorContext()
+		vfsObj := rt.Kernel.VFS()
+		root := rt.rootMount.Root(ctx)
+		defer root.DecRef(ctx)
+		got, err := readGuestAllString(ctx, vfsObj, rt.RootCreds, root, "/mnt/asl/opt/audio/alsa/blob.bin")
+		if err != nil || got != string(largeAudioBody) {
+			t.Fatalf("offset %#x blob len=%d err=%v, want %d", wantOffset, len(got), err, len(largeAudioBody))
+		}
+		assertGuestFileMappingBaseOffset(t, ctx, vfsObj, rt.RootCreds, root,
+			"/mnt/asl/opt/audio/alsa/blob.bin", wantOffset, largeAudioBody[:1024])
+	}
+
+	// Stage 1: restore from 0x10000 into 0x20000 and checkpoint again.
+	img1, err := OpenImage(ckpt1Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = img1.Close() }()
+	mem1, err := newMemoryFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := Restore(checkpointProbePlatform{}, spec, mem1, makeOffsetResources(0x20000), dataDir, sources, img1, bootProbeStdio(t))
+	if err != nil {
+		t.Fatalf("Restore 0x10000 -> 0x20000: %v", err)
+	}
+	verifyRestored(r1, 0x20000)
+	r1.mu.Lock()
+	r1.started = true
+	r1.mu.Unlock()
+	ckpt2Path := saveCheckpointToFile(t, r1)
+	r1.mu.Lock()
+	r1.started = false
+	r1.mu.Unlock()
+	r1.Close()
+
+	// Stage 2: restore from 0x20000 into offset 0 (raw cache fallback).
+	img2, err := OpenImage(ckpt2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = img2.Close() }()
+	mem2, err := newMemoryFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := Restore(checkpointProbePlatform{}, spec, mem2, assets.NewMemory(rawImages), dataDir, sources, img2, bootProbeStdio(t))
+	if err != nil {
+		t.Fatalf("Restore 0x20000 -> 0: %v", err)
+	}
+	defer r2.Close()
+	verifyRestored(r2, 0)
 }
 
 func TestRestoreRejectsInvalidResourceImagesMetadata(t *testing.T) {

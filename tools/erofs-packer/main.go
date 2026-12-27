@@ -4,11 +4,14 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,6 +26,17 @@ const (
 	dirMode          = fs.FileMode(0o555)
 	fileMode         = fs.FileMode(0o444)
 	execMode         = fs.FileMode(0o555)
+
+	erofsSuperblockOff = 1024
+	erofsSuperblockEnd = erofsSuperblockOff + 16
+	erofsMagic         = uint32(0xe0f5e1e2)
+	erofsBlkSizeBits16 = byte(14)
+
+	aslErofsNoteName    = "ASL_EROFS\x00"
+	aslErofsNoteType    = uint32(0x41534c01)
+	aslErofsNoteVersion = uint32(1)
+	aslErofsNoteDescLen = 24
+	aslErofsNoteAlign   = 4
 )
 
 type imageSpec struct {
@@ -56,11 +70,22 @@ type imagePlan struct {
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintf(os.Stderr, "usage: %s <spec.json> <out.erofs>\n", os.Args[0])
+	var err error
+	switch {
+	case len(os.Args) == 3:
+		err = packFromSpec(os.Args[1], os.Args[2])
+	case len(os.Args) == 5 && os.Args[1] == "--wrap-elf":
+		err = wrapELF(os.Args[2], os.Args[3], os.Args[4])
+	default:
+		fmt.Fprintf(
+			os.Stderr,
+			"usage: %s <spec.json> <out.erofs>\n       %s --wrap-elf <soname> <in.erofs> <out.so>\n",
+			os.Args[0],
+			os.Args[0],
+		)
 		os.Exit(2)
 	}
-	if err := packFromSpec(os.Args[1], os.Args[2]); err != nil {
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "erofs-packer: %v\n", err)
 		os.Exit(1)
 	}
@@ -478,6 +503,358 @@ func writeRegularFile(w *erofs.Writer, rel, srcPath string, execs map[string]str
 	}
 	if err := w.Chmod("/"+rel, mode); err != nil {
 		return fmt.Errorf("chmod %q: %w", rel, err)
+	}
+	return nil
+}
+
+func alignUp(v, align uint64) uint64 {
+	return (v + align - 1) &^ (align - 1)
+}
+
+func validateErofsHeader16K(buf []byte) error {
+	if len(buf) < erofsSuperblockEnd {
+		return fmt.Errorf("truncated EROFS image (%d bytes < %d)", len(buf), erofsSuperblockEnd)
+	}
+	if magic := binary.LittleEndian.Uint32(buf[erofsSuperblockOff : erofsSuperblockOff+4]); magic != erofsMagic {
+		return fmt.Errorf("invalid EROFS magic %#x, want %#x", magic, erofsMagic)
+	}
+	if bits := buf[erofsSuperblockOff+12]; bits != erofsBlkSizeBits16 {
+		return fmt.Errorf("unsupported EROFS blkszbits %d, want %d (16 KiB)", bits, erofsBlkSizeBits16)
+	}
+	return nil
+}
+
+func encodeAt(dst []byte, offset uint64, val any) error {
+	var b bytes.Buffer
+	if err := binary.Write(&b, binary.LittleEndian, val); err != nil {
+		return err
+	}
+	end := int(offset) + b.Len()
+	if end > len(dst) {
+		return fmt.Errorf("ELF64 header field at %#x (%d bytes) exceeds %d-byte buffer", offset, b.Len(), len(dst))
+	}
+	copy(dst[offset:end], b.Bytes())
+	return nil
+}
+
+func buildErofsELFHeader(soname string, payloadSize uint64) ([]byte, error) {
+	if soname == "" || strings.ContainsAny(soname, "/\\\x00") {
+		return nil, fmt.Errorf("invalid ELF soname %q", soname)
+	}
+	if payloadSize < erofsSuperblockEnd {
+		return nil, fmt.Errorf("truncated EROFS payload (%d bytes < %d)", payloadSize, erofsSuperblockEnd)
+	}
+	if payloadSize > math.MaxUint64-defaultBlockSize {
+		return nil, fmt.Errorf("EROFS payload size overflow: %d", payloadSize)
+	}
+	totalSize := uint64(defaultBlockSize) + payloadSize
+
+	dynstr := "\x00" + soname + "\x00"
+	shNames := []string{
+		"",
+		".note.asl.erofs",
+		".hash",
+		".dynsym",
+		".dynstr",
+		".dynamic",
+		".asl.erofs",
+		".shstrtab",
+	}
+	var shstrBuf bytes.Buffer
+	shNameOff := make([]uint32, len(shNames))
+	for i, name := range shNames {
+		shNameOff[i] = uint32(shstrBuf.Len())
+		shstrBuf.WriteString(name)
+		shstrBuf.WriteByte(0)
+	}
+	shstrtab := shstrBuf.Bytes()
+
+	ehdrSize := uint64(binary.Size(elf.Header64{}))
+	phdrSize := uint64(binary.Size(elf.Prog64{}))
+	shdrSize := uint64(binary.Size(elf.Section64{}))
+	symSize := uint64(binary.Size(elf.Sym64{}))
+	dynEntSize := uint64(binary.Size(elf.Dyn64{}))
+
+	const phnum = uint16(5)
+	shnum := uint16(len(shNames))
+
+	phdrOff := ehdrSize
+	notePaddedNameLen := alignUp(uint64(len(aslErofsNoteName)), aslErofsNoteAlign)
+	noteSize := uint64(12) + notePaddedNameLen + aslErofsNoteDescLen
+	noteOff := alignUp(phdrOff+uint64(phnum)*phdrSize, 8)
+	hashSize := uint64(4 * 4)
+	hashOff := alignUp(noteOff+noteSize, 4)
+	dynsymOff := alignUp(hashOff+hashSize, 8)
+	const dynCount = uint64(7)
+	dynSize := dynCount * dynEntSize
+	dynOff := alignUp(dynsymOff+symSize, 8)
+	dynstrOff := dynOff + dynSize
+	shstrtabOff := dynstrOff + uint64(len(dynstr))
+	shdrOff := alignUp(shstrtabOff+uint64(len(shstrtab)), 8)
+	shdrEnd := shdrOff + uint64(shnum)*shdrSize
+	if shdrEnd > defaultBlockSize {
+		return nil, fmt.Errorf("ELF64 header (%d bytes) exceeds %d-byte page", shdrEnd, defaultBlockSize)
+	}
+
+	var ident [elf.EI_NIDENT]byte
+	copy(ident[:], elf.ELFMAG)
+	ident[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	ident[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	ident[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+	ident[elf.EI_OSABI] = byte(elf.ELFOSABI_NONE)
+
+	ehdr := elf.Header64{
+		Ident:     ident,
+		Type:      uint16(elf.ET_DYN),
+		Machine:   uint16(elf.EM_AARCH64),
+		Version:   uint32(elf.EV_CURRENT),
+		Phoff:     phdrOff,
+		Shoff:     shdrOff,
+		Ehsize:    uint16(ehdrSize),
+		Phentsize: uint16(phdrSize),
+		Phnum:     phnum,
+		Shentsize: uint16(shdrSize),
+		Shnum:     shnum,
+		Shstrndx:  shnum - 1,
+	}
+
+	phdrs := []elf.Prog64{
+		{
+			Type:   uint32(elf.PT_PHDR),
+			Flags:  uint32(elf.PF_R),
+			Off:    phdrOff,
+			Vaddr:  phdrOff,
+			Paddr:  phdrOff,
+			Filesz: uint64(phnum) * phdrSize,
+			Memsz:  uint64(phnum) * phdrSize,
+			Align:  8,
+		},
+		{
+			Type:   uint32(elf.PT_LOAD),
+			Flags:  uint32(elf.PF_R),
+			Off:    0,
+			Vaddr:  0,
+			Paddr:  0,
+			Filesz: totalSize,
+			Memsz:  totalSize,
+			Align:  defaultBlockSize,
+		},
+		{
+			Type:   uint32(elf.PT_DYNAMIC),
+			Flags:  uint32(elf.PF_R),
+			Off:    dynOff,
+			Vaddr:  dynOff,
+			Paddr:  dynOff,
+			Filesz: dynSize,
+			Memsz:  dynSize,
+			Align:  8,
+		},
+		{
+			Type:   uint32(elf.PT_NOTE),
+			Flags:  uint32(elf.PF_R),
+			Off:    noteOff,
+			Vaddr:  noteOff,
+			Paddr:  noteOff,
+			Filesz: noteSize,
+			Memsz:  noteSize,
+			Align:  aslErofsNoteAlign,
+		},
+		{
+			Type:   uint32(elf.PT_GNU_STACK),
+			Flags:  uint32(elf.PF_R | elf.PF_W),
+			Off:    0,
+			Vaddr:  0,
+			Paddr:  0,
+			Filesz: 0,
+			Memsz:  0,
+			Align:  16,
+		},
+	}
+
+	dyns := []elf.Dyn64{
+		{Tag: int64(elf.DT_SONAME), Val: 1},
+		{Tag: int64(elf.DT_HASH), Val: hashOff},
+		{Tag: int64(elf.DT_STRTAB), Val: dynstrOff},
+		{Tag: int64(elf.DT_SYMTAB), Val: dynsymOff},
+		{Tag: int64(elf.DT_STRSZ), Val: uint64(len(dynstr))},
+		{Tag: int64(elf.DT_SYMENT), Val: symSize},
+		{Tag: int64(elf.DT_NULL), Val: 0},
+	}
+
+	// Single empty bucket/chain satisfies Bionic soinfo::prelink_image without div-by-zero.
+	sysvHash := [4]uint32{1, 1, 0, 0}
+
+	shdrs := []elf.Section64{
+		{},
+		{
+			Name:      shNameOff[1],
+			Type:      uint32(elf.SHT_NOTE),
+			Flags:     uint64(elf.SHF_ALLOC),
+			Addr:      noteOff,
+			Off:       noteOff,
+			Size:      noteSize,
+			Addralign: aslErofsNoteAlign,
+		},
+		{
+			Name:      shNameOff[2],
+			Type:      uint32(elf.SHT_HASH),
+			Flags:     uint64(elf.SHF_ALLOC),
+			Addr:      hashOff,
+			Off:       hashOff,
+			Size:      hashSize,
+			Link:      3,
+			Addralign: 4,
+			Entsize:   4,
+		},
+		{
+			Name:      shNameOff[3],
+			Type:      uint32(elf.SHT_DYNSYM),
+			Flags:     uint64(elf.SHF_ALLOC),
+			Addr:      dynsymOff,
+			Off:       dynsymOff,
+			Size:      symSize,
+			Link:      4,
+			Info:      1,
+			Addralign: 8,
+			Entsize:   symSize,
+		},
+		{
+			Name:      shNameOff[4],
+			Type:      uint32(elf.SHT_STRTAB),
+			Flags:     uint64(elf.SHF_ALLOC),
+			Addr:      dynstrOff,
+			Off:       dynstrOff,
+			Size:      uint64(len(dynstr)),
+			Addralign: 1,
+		},
+		{
+			Name:      shNameOff[5],
+			Type:      uint32(elf.SHT_DYNAMIC),
+			Flags:     uint64(elf.SHF_ALLOC),
+			Addr:      dynOff,
+			Off:       dynOff,
+			Size:      dynSize,
+			Link:      4,
+			Addralign: 8,
+			Entsize:   dynEntSize,
+		},
+		{
+			Name:      shNameOff[6],
+			Type:      uint32(elf.SHT_PROGBITS),
+			Flags:     uint64(elf.SHF_ALLOC),
+			Addr:      defaultBlockSize,
+			Off:       defaultBlockSize,
+			Size:      payloadSize,
+			Addralign: defaultBlockSize,
+		},
+		{
+			Name:      shNameOff[7],
+			Type:      uint32(elf.SHT_STRTAB),
+			Off:       shstrtabOff,
+			Size:      uint64(len(shstrtab)),
+			Addralign: 1,
+		},
+	}
+
+	hdr := make([]byte, defaultBlockSize)
+	if err := encodeAt(hdr, 0, ehdr); err != nil {
+		return nil, err
+	}
+	if err := encodeAt(hdr, phdrOff, phdrs); err != nil {
+		return nil, err
+	}
+	descOff := noteOff + 12 + notePaddedNameLen
+	binary.LittleEndian.PutUint32(hdr[noteOff:noteOff+4], uint32(len(aslErofsNoteName)))
+	binary.LittleEndian.PutUint32(hdr[noteOff+4:noteOff+8], aslErofsNoteDescLen)
+	binary.LittleEndian.PutUint32(hdr[noteOff+8:noteOff+12], aslErofsNoteType)
+	copy(hdr[noteOff+12:], aslErofsNoteName)
+	binary.LittleEndian.PutUint32(hdr[descOff:descOff+4], aslErofsNoteVersion)
+	binary.LittleEndian.PutUint32(hdr[descOff+4:descOff+8], defaultBlockSize)
+	binary.LittleEndian.PutUint64(hdr[descOff+8:descOff+16], defaultBlockSize)
+	binary.LittleEndian.PutUint64(hdr[descOff+16:descOff+24], payloadSize)
+
+	if err := encodeAt(hdr, hashOff, sysvHash); err != nil {
+		return nil, err
+	}
+	if err := encodeAt(hdr, dynsymOff, elf.Sym64{}); err != nil {
+		return nil, err
+	}
+	if err := encodeAt(hdr, dynOff, dyns); err != nil {
+		return nil, err
+	}
+	copy(hdr[dynstrOff:], dynstr)
+	copy(hdr[shstrtabOff:], shstrtab)
+	if err := encodeAt(hdr, shdrOff, shdrs); err != nil {
+		return nil, err
+	}
+	return hdr, nil
+}
+
+func wrapELF(soname, inPath, outPath string) (retErr error) {
+	inFile, err := os.Open(inPath)
+	if err != nil {
+		return fmt.Errorf("open %q: %w", inPath, err)
+	}
+	defer func() { _ = inFile.Close() }()
+
+	info, err := inFile.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %q: %w", inPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("input %q must be a regular file", inPath)
+	}
+	if info.Size() < erofsSuperblockEnd {
+		return fmt.Errorf("input %q is truncated (%d bytes < %d)", inPath, info.Size(), erofsSuperblockEnd)
+	}
+
+	var prefix [erofsSuperblockEnd]byte
+	if _, err := io.ReadFull(inFile, prefix[:]); err != nil {
+		return fmt.Errorf("read header from %q: %w", inPath, err)
+	}
+	if err := validateErofsHeader16K(prefix[:]); err != nil {
+		return fmt.Errorf("validate %q: %w", inPath, err)
+	}
+
+	hdr, err := buildErofsELFHeader(soname, uint64(info.Size()))
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	fileClosed := false
+	defer func() {
+		if retErr != nil {
+			if !fileClosed {
+				_ = outFile.Close()
+			}
+			_ = os.Remove(outPath)
+		}
+	}()
+
+	if _, err := outFile.Write(hdr); err != nil {
+		return fmt.Errorf("write ELF header to %q: %w", outPath, err)
+	}
+	if _, err := outFile.Write(prefix[:]); err != nil {
+		return fmt.Errorf("write EROFS header to %q: %w", outPath, err)
+	}
+	copied, err := io.Copy(outFile, inFile)
+	if err != nil {
+		return fmt.Errorf("copy EROFS payload from %q to %q: %w", inPath, outPath, err)
+	}
+	if int64(len(prefix))+copied != info.Size() {
+		return fmt.Errorf("input %q size changed during wrap (copied %d, want %d)", inPath, int64(len(prefix))+copied, info.Size())
+	}
+
+	fileClosed = true
+	if err := outFile.Close(); err != nil {
+		return fmt.Errorf("close output %q: %w", outPath, err)
 	}
 	return nil
 }

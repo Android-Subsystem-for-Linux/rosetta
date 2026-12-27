@@ -3,16 +3,20 @@ package com.github.asl.rosetta.webui
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.github.asl.foundation.io.AssetSliceLocation
+import com.github.asl.foundation.io.AssetSlices
 import com.github.asl.foundation.os.AndroidCaCertStore
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.rosetta.webui.gobind.webui.Server
 import com.github.asl.rosetta.webui.gobind.webui.start
 import java.io.File
+import java.io.IOException
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -130,6 +134,25 @@ class WebUiService : LifecycleService() {
         val dataDir = ensureDir(File(app.filesDir, DATA_DIR_NAME))
         val projectsDir = ensureDir(File(app.filesDir, PROJECTS_DIR_NAME))
         val apkPath = app.applicationInfo.sourceDir
+        val fontsLocation = withContext(Dispatchers.IO) {
+            try {
+                AssetSlices.locateErofsSlice(app, FONTS_IMAGE_NAME)
+            } catch (error: IOException) {
+                Log.w(
+                    TAG,
+                    "Failed locating $FONTS_IMAGE_NAME; /__rosetta_fonts/ will return 404",
+                    error,
+                )
+                AssetSliceLocation(path = "", offset = 0L, length = 0L)
+            } catch (error: ErrnoException) {
+                Log.w(
+                    TAG,
+                    "Failed locating $FONTS_IMAGE_NAME; /__rosetta_fonts/ will return 404",
+                    error,
+                )
+                AssetSliceLocation(path = "", offset = 0L, length = 0L)
+            }
+        }
         val secrets = WebUiCredentials.loadOrCreate(app)
         val timezone = TimeZone.getDefault().id
         val caCertsPem = withContext(Dispatchers.IO) { loadCaCerts() }
@@ -139,6 +162,9 @@ class WebUiService : LifecycleService() {
             projectsDir = projectsDir,
             dockerSocketPath = dockerSocketPath,
             apkPath = apkPath,
+            fontsPath = fontsLocation.path,
+            fontsOffset = fontsLocation.offset,
+            fontsLength = fontsLocation.length,
             adminUsername = secrets.username,
             adminPassword = secrets.password,
             encryptionKey = secrets.encryptionKey,
@@ -189,6 +215,7 @@ class WebUiService : LifecycleService() {
         const val TAG = "WebUiService"
         const val DATA_DIR_NAME = "webui"
         const val PROJECTS_DIR_NAME = "projects"
+        const val FONTS_IMAGE_NAME = "fonts.erofs"
         const val STOP_TIMEOUT_MS = 5_000L
     }
 }

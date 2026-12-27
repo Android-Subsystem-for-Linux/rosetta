@@ -92,8 +92,8 @@ object ZstdBundles {
         readyToken: String,
         extractToDir: (File) -> Unit,
     ): File? {
-        ProxyAssetFds.validateSegment(bundle.id, "bundleId")
-        ProxyAssetFds.validateSegment(bundle.version, "version")
+        AssetSlices.validateSegment(bundle.id, "bundleId")
+        AssetSlices.validateSegment(bundle.version, "version")
         require(bundle.requiredFiles.isNotEmpty()) { "Bundle ${bundle.id} requiredFiles is empty" }
 
         return try {
@@ -110,12 +110,12 @@ object ZstdBundles {
                         val bundleRoot = File(rootDir, bundle.id)
                         val versionDir = File(bundleRoot, bundle.version)
                         if (isReadyAndIntact(versionDir, readyToken, bundle)) {
-                            ProxyAssetFds.pruneStaleChildren(bundleRoot, keepName = bundle.version)
+                            AssetSlices.pruneStaleChildren(bundleRoot, keepName = bundle.version)
                             return versionDir
                         }
                         // Invalidate readiness first so an interrupted extract never leaves stale state.
                         AtomicFile(File(versionDir, READY_MARKER)).delete()
-                        ProxyAssetFds.pruneStaleChildren(bundleRoot, keepName = bundle.version)
+                        AssetSlices.pruneStaleChildren(bundleRoot, keepName = bundle.version)
                         versionDir.listFiles()?.forEach { it.deleteRecursively() }
                         ensureDirectory(versionDir)
 

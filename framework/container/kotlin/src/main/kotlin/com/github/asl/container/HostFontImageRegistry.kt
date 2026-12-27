@@ -1,6 +1,6 @@
 package com.github.asl.container
 
-import com.github.asl.foundation.os.ProcessContext
+import com.github.asl.foundation.io.AssetSlices
 import com.github.asl.foundation.split.SplitServiceCache
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -61,7 +61,7 @@ class HostFontImageRegistry private constructor(
                 check(seen.add(image.id)) {
                     "Duplicate HostFontImage id: ${image.id}"
                 }
-                ProcessContext.validateAssetName(image.imageName)
+                AssetSlices.validateImageName(image.imageName)
             }
             return sorted
         }

@@ -38,7 +38,17 @@ class HostFontImageRegistryTest {
                 HostFontImageRegistry(listOf(StubFontImage(badId, "fonts.erofs")))
             }
         }
-        for (badAsset in listOf("", "/fonts.erofs", "../fonts.erofs", "a/../b.erofs")) {
+        for (badAsset in listOf(
+            "",
+            ".erofs",
+            "fonts.bin",
+            "/fonts.erofs",
+            "../fonts.erofs",
+            "a/../b.erofs",
+            "a.b/c.erofs",
+            "a/b.c.erofs",
+            "a//b.erofs",
+        )) {
             assertThrows(IllegalArgumentException::class.java) {
                 HostFontImageRegistry(listOf(StubFontImage("bundled", badAsset)))
             }
