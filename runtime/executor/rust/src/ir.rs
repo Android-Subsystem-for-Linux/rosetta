@@ -487,10 +487,25 @@ pub enum Operation {
         width: Width,
         acquire: bool,
     },
+    /// 原生独占 pair 区间的开始；仅 Word/Double 宽度，word 结果零扩展到 64 位。
+    ExclusiveLoadPair {
+        destinations: [Register; 2],
+        base: Register,
+        width: Width,
+        acquire: bool,
+    },
     /// status 是 W 寄存器，成功或失败均清零其高 32 位；同步异常不提交结果。
     ExclusiveStore {
         status: Register,
         source: Register,
+        base: Register,
+        width: Width,
+        release: bool,
+    },
+    /// status 是 W 寄存器，成功或失败均清零其高 32 位；同步异常不提交结果。
+    ExclusiveStorePair {
+        status: Register,
+        sources: [Register; 2],
         base: Register,
         width: Width,
         release: bool,

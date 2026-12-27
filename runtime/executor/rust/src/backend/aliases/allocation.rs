@@ -12,10 +12,12 @@ impl Aliases {
         if isa != Isa::A64 {
             return Ok(Self::default());
         }
-        if !instructions
-            .iter()
-            .any(|instruction| matches!(instruction.operation, Operation::ExclusiveLoad { .. }))
-        {
+        if !instructions.iter().any(|instruction| {
+            matches!(
+                instruction.operation,
+                Operation::ExclusiveLoad { .. } | Operation::ExclusiveLoadPair { .. }
+            )
+        }) {
             return Ok(Self::resident(instructions));
         }
         let (gprs, vectors, slots) = Self::usage(instructions)?;
@@ -54,6 +56,7 @@ impl Aliases {
                     instruction.operation,
                     Operation::LoadPair { .. }
                         | Operation::StorePair { .. }
+                        | Operation::ExclusiveStorePair { .. }
                         | Operation::Load { .. }
                 )
             });

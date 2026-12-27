@@ -158,21 +158,9 @@ fn clrex_preserves_all_legal_crm_options() {
 }
 
 #[test]
-fn exclusive_pairs_and_other_atomic_families_remain_explicitly_unsupported() {
-    // LDXP/LDAXP/STXP/STLXP W/X; CASP; LDLAR and STLLR.
-    for word in [
-        0x887f_0400,
-        0x887f_8400,
-        0x8822_0400,
-        0x8822_8400,
-        0xc87f_0400,
-        0xc87f_8400,
-        0xc822_0400,
-        0xc822_8400,
-        0x0820_7c82,
-        0x88df_7c41,
-        0x889f_7c41,
-    ] {
+fn other_atomic_families_remain_explicitly_unsupported() {
+    // CASP; LDLAR and STLLR.
+    for word in [0x0820_7c82, 0x88df_7c41, 0x889f_7c41] {
         assert!(
             matches!(
                 decode(word),
@@ -182,6 +170,45 @@ fn exclusive_pairs_and_other_atomic_families_remain_explicitly_unsupported() {
                     ..
                 })
             ),
+            "{word:08x}"
+        );
+    }
+}
+
+#[test]
+fn exclusive_pairs_decode_widths_orderings_and_overlap_rules() {
+    for (word, width, acquire) in [
+        (0x887f_0400u32, Width::Word, false),
+        (0x887f_8400, Width::Word, true),
+        (0xc87f_0400, Width::Double, false),
+        (0xc87f_8400, Width::Double, true),
+    ] {
+        assert_eq!(
+            decode(word).unwrap(),
+            Operation::ExclusiveLoadPair {
+                destinations: [Register::Gpr(0), Register::Gpr(1)],
+                base: Register::Gpr(0),
+                width,
+                acquire,
+            },
+            "{word:08x}"
+        );
+    }
+    for (word, width, release) in [
+        (0x8822_0400u32, Width::Word, false),
+        (0x8822_8400, Width::Word, true),
+        (0xc822_0400, Width::Double, false),
+        (0xc822_8400, Width::Double, true),
+    ] {
+        assert_eq!(
+            decode(word).unwrap(),
+            Operation::ExclusiveStorePair {
+                status: Register::Gpr(2),
+                sources: [Register::Gpr(0), Register::Gpr(1)],
+                base: Register::Gpr(0),
+                width,
+                release,
+            },
             "{word:08x}"
         );
     }

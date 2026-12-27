@@ -49,6 +49,46 @@ impl Compiler {
         );
     }
 
+    pub(in crate::backend) fn emit_ldxp(
+        &mut self,
+        width: Width,
+        acquire: bool,
+        base: u8,
+        first: u8,
+        second: u8,
+    ) {
+        let size = Self::atomic_size(width);
+        self.code.push_u32(
+            0x087f_0000
+                | (size << 30)
+                | (u32::from(acquire) << 15)
+                | (u32::from(second) << 10)
+                | (u32::from(base) << 5)
+                | u32::from(first),
+        );
+    }
+
+    pub(in crate::backend) fn emit_stxp(
+        &mut self,
+        width: Width,
+        release: bool,
+        status: u8,
+        base: u8,
+        first: u8,
+        second: u8,
+    ) {
+        let size = Self::atomic_size(width);
+        self.code.push_u32(
+            0x0820_0000
+                | (size << 30)
+                | (u32::from(status) << 16)
+                | (u32::from(release) << 15)
+                | (u32::from(second) << 10)
+                | (u32::from(base) << 5)
+                | u32::from(first),
+        );
+    }
+
     pub(in crate::backend) fn emit_cas(
         &mut self,
         width: Width,

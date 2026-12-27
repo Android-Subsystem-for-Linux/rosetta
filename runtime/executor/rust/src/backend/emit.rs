@@ -400,6 +400,12 @@ impl Compiler {
                 width,
                 acquire,
             } => self.exclusive_load(instruction, destination, base, width, acquire)?,
+            Operation::ExclusiveLoadPair {
+                destinations,
+                base,
+                width,
+                acquire,
+            } => self.exclusive_load_pair(instruction, destinations, base, width, acquire)?,
             Operation::ExclusiveStore {
                 status,
                 source,
@@ -407,6 +413,13 @@ impl Compiler {
                 width,
                 release,
             } => self.exclusive_store(instruction, status, source, base, width, release)?,
+            Operation::ExclusiveStorePair {
+                status,
+                sources,
+                base,
+                width,
+                release,
+            } => self.exclusive_store_pair(instruction, status, sources, base, width, release)?,
             Operation::ClearExclusive { option } => {
                 self.code.push_u32(0xd503_305f | (u32::from(option) << 8))
             }

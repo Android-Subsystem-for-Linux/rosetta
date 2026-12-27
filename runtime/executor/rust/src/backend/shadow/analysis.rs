@@ -301,6 +301,9 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
             address,
             ..
         } => reg(&destinations[0]) | reg(&destinations[1]) | addr_wb(address),
+        Operation::ExclusiveLoadPair { destinations, .. } => {
+            reg(&destinations[0]) | reg(&destinations[1])
+        }
         Operation::Store { address, .. }
         | Operation::StorePair { address, .. }
         | Operation::SimdMemory { address, .. } => addr_wb(address),
@@ -312,7 +315,9 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
             }
         }
         Operation::CompareSwap { expected, .. } => reg(expected),
-        Operation::ExclusiveStore { status, .. } => reg(status),
+        Operation::ExclusiveStore { status, .. } | Operation::ExclusiveStorePair { status, .. } => {
+            reg(status)
+        }
         Operation::AtomicRmw { destination, .. }
         | Operation::ExclusiveLoad { destination, .. }
         | Operation::TlsRead { destination, .. }

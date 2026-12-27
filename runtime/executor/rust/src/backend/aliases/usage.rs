@@ -98,6 +98,26 @@ impl Aliases {
                 Self::use_register(destination, gpr, slots)?;
                 Self::use_register(base, gpr, slots)?;
             }
+            Operation::ExclusiveLoadPair {
+                destinations, base, ..
+            } => {
+                for register in destinations {
+                    Self::use_register(register, gpr, slots)?;
+                }
+                Self::use_register(base, gpr, slots)?;
+            }
+            Operation::ExclusiveStorePair {
+                status,
+                sources,
+                base,
+                ..
+            } => {
+                Self::use_register(status, gpr, slots)?;
+                for register in sources {
+                    Self::use_register(register, gpr, slots)?;
+                }
+                Self::use_register(base, gpr, slots)?;
+            }
             Operation::ExclusiveStore {
                 status: first,
                 source: second,

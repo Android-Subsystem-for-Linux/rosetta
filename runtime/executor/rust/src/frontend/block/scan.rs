@@ -41,7 +41,10 @@ impl Scanner {
     }
 
     pub(super) fn opens(instruction: &Instruction) -> bool {
-        matches!(instruction.operation, Operation::ExclusiveLoad { .. })
+        matches!(
+            instruction.operation,
+            Operation::ExclusiveLoad { .. } | Operation::ExclusiveLoadPair { .. }
+        )
     }
 
     pub(super) fn terminal(instruction: &Instruction) -> bool {

@@ -24,10 +24,12 @@ impl Scanner {
     pub(super) fn edges(&mut self, instruction: &Instruction, active: bool) {
         let next = instruction.next_pc_for(self.source.isa());
         match instruction.operation {
-            Operation::ExclusiveLoad { .. } => self.pending.push((next, true)),
-            Operation::ExclusiveStore { .. } | Operation::ClearExclusive { .. } => {
-                self.pending.push((next, false))
+            Operation::ExclusiveLoad { .. } | Operation::ExclusiveLoadPair { .. } => {
+                self.pending.push((next, true))
             }
+            Operation::ExclusiveStore { .. }
+            | Operation::ExclusiveStorePair { .. }
+            | Operation::ClearExclusive { .. } => self.pending.push((next, false)),
             Operation::Exit {
                 kind,
                 target,

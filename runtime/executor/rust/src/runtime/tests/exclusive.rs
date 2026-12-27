@@ -3,6 +3,7 @@ mod failure;
 mod fixture;
 mod native;
 mod ordered;
+mod pair;
 mod pressure;
 mod recovery;
 mod update;

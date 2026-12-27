@@ -127,6 +127,51 @@ fn non_simd_system_words_do_not_require_another_decoder_feature_gate() {
 }
 
 #[test]
+fn exclusive_pair_tracks_all_operands_and_rejects_invalid_registers() {
+    let (gpr, q, slots) = Aliases::usage(&[
+        instruction(Operation::ExclusiveLoadPair {
+            destinations: [Register::Gpr(16), Register::Gpr(17)],
+            base: Register::Sp,
+            width: Width::Double,
+            acquire: true,
+        }),
+        instruction(Operation::ExclusiveStorePair {
+            status: Register::Gpr(27),
+            sources: [Register::Gpr(18), Register::Zero],
+            base: Register::Gpr(0),
+            width: Width::Word,
+            release: true,
+        }),
+    ])
+    .unwrap();
+    assert_eq!(
+        gpr,
+        [0, 16, 17, 18, 27]
+            .into_iter()
+            .fold(0, |mask, index| mask | (1 << index))
+    );
+    assert_eq!(q, 0);
+    assert_eq!(
+        slots,
+        [
+            Slot::Register(Register::Gpr(16)),
+            Slot::Register(Register::Gpr(17)),
+            Slot::Register(Register::Gpr(27)),
+            Slot::Register(Register::Gpr(18)),
+        ]
+    );
+    assert!(matches!(
+        Aliases::usage(&[instruction(Operation::ExclusiveLoadPair {
+            destinations: [Register::Gpr(31), Register::Gpr(1)],
+            base: Register::Gpr(0),
+            width: Width::Double,
+            acquire: false,
+        })]),
+        Err(CompileError::Register)
+    ));
+}
+
+#[test]
 fn invalid_ir_register_is_not_masked_into_a_different_slot() {
     assert!(matches!(
         Aliases::usage(&[instruction(Operation::ExclusiveLoad {

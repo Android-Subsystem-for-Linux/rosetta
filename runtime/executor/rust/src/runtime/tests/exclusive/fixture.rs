@@ -58,6 +58,11 @@ impl Fixture {
         );
     }
 
+    pub fn execute_raw(&mut self, code: &Executable, state: &mut Frame) -> Stop {
+        // SAFETY: `self.guest` stays mapped with guard pages around it for this run.
+        unsafe { self.thread.run(code, state, self.guest.base()) }.unwrap()
+    }
+
     pub fn completed(&self, before: &Frame, words: &[u32]) -> Frame {
         let mut expected = before.clone();
         expected.pc = PC + words.len() as u64 * 4;
