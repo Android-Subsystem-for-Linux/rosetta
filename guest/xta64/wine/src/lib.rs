@@ -2,6 +2,7 @@
 
 pub mod abi;
 pub mod convert;
+pub mod pe;
 pub mod xta64;
 
 pub mod ffi {
@@ -263,5 +264,119 @@ mod tests {
         assert_eq!(info32.processor_feature_bits & 0x0000_1000, 0); // no SEP on x86
         assert_eq!(info32.processor_feature_bits & 0x0010_0000, 0); // no CX128 on x86
         assert_eq!(info32.processor_feature_bits & 0x0080_0000, 0); // no XSAVE
+    }
+
+    #[test]
+    fn pe_resolves_arm64ec_export_and_chpe_redirection() {
+        use super::pe::resolve_arm64ec_export;
+
+        let image_base = 0x1_8000_0000u64;
+        let pe = 0x80usize;
+        let opt = pe + 24;
+        let exp_rva = 0x200usize;
+        let names_rva = 0x240usize;
+        let ords_rva = 0x250usize;
+        let funcs_rva = 0x260usize;
+        let sym1_rva = 0x280usize;
+        let sym2_rva = 0x2b0usize;
+        let lc_rva = 0x300usize;
+        let chpe_rva = 0x400usize;
+        let redir_rva = 0x480usize;
+        let export_fn_rva = 0x500u32;
+        let unredir_fn_rva = 0x540u32;
+        let native_target_rva = 0x600u32;
+
+        let mut img = [0u8; 0x800];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3c..0x40].copy_from_slice(&(pe as u32).to_le_bytes());
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        img[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        img[opt + 0x6c..opt + 0x70].copy_from_slice(&16u32.to_le_bytes());
+        img[opt + 0x70..opt + 0x74].copy_from_slice(&(exp_rva as u32).to_le_bytes());
+        img[opt + 0x74..opt + 0x78].copy_from_slice(&0x100u32.to_le_bytes());
+        img[opt + 0xc0..opt + 0xc4].copy_from_slice(&(lc_rva as u32).to_le_bytes());
+        img[opt + 0xc4..opt + 0xc8].copy_from_slice(&0xd0u32.to_le_bytes());
+
+        img[exp_rva + 20..exp_rva + 24].copy_from_slice(&2u32.to_le_bytes());
+        img[exp_rva + 24..exp_rva + 28].copy_from_slice(&2u32.to_le_bytes());
+        img[exp_rva + 28..exp_rva + 32].copy_from_slice(&(funcs_rva as u32).to_le_bytes());
+        img[exp_rva + 32..exp_rva + 36].copy_from_slice(&(names_rva as u32).to_le_bytes());
+        img[exp_rva + 36..exp_rva + 40].copy_from_slice(&(ords_rva as u32).to_le_bytes());
+
+        img[names_rva..names_rva + 4].copy_from_slice(&(sym1_rva as u32).to_le_bytes());
+        img[names_rva + 4..names_rva + 8].copy_from_slice(&(sym2_rva as u32).to_le_bytes());
+        img[ords_rva..ords_rva + 2].copy_from_slice(&0u16.to_le_bytes());
+        img[ords_rva + 2..ords_rva + 4].copy_from_slice(&1u16.to_le_bytes());
+        img[funcs_rva..funcs_rva + 4].copy_from_slice(&export_fn_rva.to_le_bytes());
+        img[funcs_rva + 4..funcs_rva + 8].copy_from_slice(&unredir_fn_rva.to_le_bytes());
+
+        let sym1 = b"KiUserExceptionDispatcher\0";
+        img[sym1_rva..sym1_rva + sym1.len()].copy_from_slice(sym1);
+        let sym2 = b"OtherExport\0";
+        img[sym2_rva..sym2_rva + sym2.len()].copy_from_slice(sym2);
+
+        img[lc_rva..lc_rva + 4].copy_from_slice(&0xd0u32.to_le_bytes());
+        img[lc_rva + 0xc8..lc_rva + 0xd0]
+            .copy_from_slice(&(image_base + chpe_rva as u64).to_le_bytes());
+        img[chpe_rva..chpe_rva + 4].copy_from_slice(&2u32.to_le_bytes());
+        img[chpe_rva + 0x10..chpe_rva + 0x14].copy_from_slice(&(redir_rva as u32).to_le_bytes());
+        img[chpe_rva + 0x34..chpe_rva + 0x38].copy_from_slice(&1u32.to_le_bytes());
+        img[redir_rva..redir_rva + 4].copy_from_slice(&export_fn_rva.to_le_bytes());
+        img[redir_rva + 4..redir_rva + 8].copy_from_slice(&native_target_rva.to_le_bytes());
+
+        // AuxiliaryIAT 指向模块外（模拟 lld-link icall thunk）时走导出表 + CHPE 重定向。
+        assert_eq!(
+            resolve_arm64ec_export(
+                &img,
+                image_base,
+                b"KiUserExceptionDispatcher",
+                0x1_0000_0000
+            ),
+            Some(image_base + u64::from(native_target_rva))
+        );
+        // AuxiliaryIAT 落在导出入口时仍按 CHPE 重定向解析到原生实现。
+        assert_eq!(
+            resolve_arm64ec_export(
+                &img,
+                image_base,
+                b"KiUserExceptionDispatcher",
+                image_base + u64::from(export_fn_rva)
+            ),
+            Some(image_base + u64::from(native_target_rva))
+        );
+        // AuxiliaryIAT 已指向未重定向的原生入口时直接保留。
+        assert_eq!(
+            resolve_arm64ec_export(
+                &img,
+                image_base,
+                b"KiUserExceptionDispatcher",
+                image_base + u64::from(native_target_rva)
+            ),
+            Some(image_base + u64::from(native_target_rva))
+        );
+        // 不在重定向表中的符号返回导出表原 RVA。
+        assert_eq!(
+            resolve_arm64ec_export(&img, image_base, b"OtherExport", 0),
+            Some(image_base + u64::from(unredir_fn_rva))
+        );
+    }
+
+    #[test]
+    fn wow64_entry_clears_reset_state_flag() {
+        let mut cpu = Wow64CpuReserved {
+            flags: WOW64_CPURESERVED_FLAG_RESET_STATE | 0x0004,
+            machine: 0x014c,
+        };
+        let mut ctx = Wow64Context::default();
+        ctx.eip = 0x7bc2_b3e0;
+        ctx.esp = 0x0348_fff0;
+        let mut state = Wow64ThreadState::default();
+        state.init(0);
+
+        consume_wow64_reset_state(&mut cpu, &ctx, &mut state);
+        assert_eq!(cpu.flags & WOW64_CPURESERVED_FLAG_RESET_STATE, 0);
+        assert_eq!(cpu.flags & 0x0004, 0x0004);
+        assert_eq!(state.registers.pc, 0x7bc2_b3e0);
+        assert_eq!(state.registers.gpr[4], 0x0348_fff0);
     }
 }

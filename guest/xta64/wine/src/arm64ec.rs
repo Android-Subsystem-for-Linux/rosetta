@@ -22,12 +22,13 @@ use xta64_wine::{
         linux_fpe_to_ntstatus, state_to_arm64_context, state_to_context_amd64,
         update_processor_information,
     },
-    ffi, xta64,
+    ffi, pe, xta64,
 };
 
 const MAX_USER_VA_CAP: u64 = 1u64 << 47;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
+static KI_USER_EXCEPTION_DISPATCHER: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
 static ARM64EC_ENTER_PACKED: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
@@ -206,8 +207,7 @@ unsafe fn dispatch_emulation_syscall(
         state_to_arm64_context(state, xta64::current_teb() as u64, &mut (*frame).context);
         (*frame).record.exception_code = STATUS_EMULATION_SYSCALL;
         (*frame).record.exception_address = state.registers.pc as usize as *mut c_void;
-        let dispatcher =
-            ptr::read_volatile(ptr::addr_of!(ffi::__imp_KiUserExceptionDispatcher)) as usize;
+        let dispatcher = KI_USER_EXCEPTION_DISPATCHER.load(Ordering::Acquire) as usize;
         if dispatcher == 0 {
             core::arch::asm!("brk #0xf006", options(noreturn, nostack));
         }
@@ -248,8 +248,18 @@ pub extern "system" fn ProcessInit() -> i32 {
     if IMAGE_BASE.load(Ordering::Acquire) != 0 {
         return STATUS_SUCCESS;
     }
-    // SAFETY: 查询用户态 VA 上界、读取 PEB->EcCodeBitMap，打开 `/dev/xta64` 并分配非 EC `RET` 桩。
+    // SAFETY: 查询用户态 VA 上界、解析 `ntdll!#KiUserExceptionDispatcher`、读取 PEB->EcCodeBitMap，
+    // 打开 `/dev/xta64` 并分配非 EC `RET` 桩。
     unsafe {
+        let teb = xta64::current_teb();
+        let peb = teb.add(TEB_PEB_OFFSET).cast::<*const u8>().read();
+        let aux = ptr::read_volatile(ptr::addr_of!(ffi::__imp_KiUserExceptionDispatcher)) as u64;
+        let resolved = pe::find_loaded_module(peb, b"ntdll.dll").and_then(|(nt_base, nt_size)| {
+            let slice = core::slice::from_raw_parts(nt_base as *const u8, nt_size);
+            pe::resolve_arm64ec_export(slice, nt_base as u64, b"KiUserExceptionDispatcher", aux)
+        });
+        KI_USER_EXCEPTION_DISPATCHER.store(resolved.unwrap_or(aux), Ordering::Release);
+
         ARM64EC_VA_LIMIT.store(query_user_va_limit(), Ordering::Release);
         let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, current_ec_bitmap()) else {
             return STATUS_UNSUCCESSFUL;

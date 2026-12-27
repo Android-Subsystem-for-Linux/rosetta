@@ -23,8 +23,9 @@ use xta64_wine::{
         WOW64_TLS_EMU, WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
     },
     convert::{
-        interrupt_vector_to_ntstatus, is_processor_feature_present, linux_fpe_to_ntstatus,
-        state_to_wow64_context, update_processor_information, wow64_context_to_state,
+        consume_wow64_reset_state, interrupt_vector_to_ntstatus, is_processor_feature_present,
+        linux_fpe_to_ntstatus, state_to_wow64_context, update_processor_information,
+        wow64_context_to_state,
     },
     ffi, xta64,
 };
@@ -132,8 +133,7 @@ unsafe fn handle_bop_or_unix_call(
         if ((*cpu).flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0 {
             // `NtContinue` 与 `NtSetContextThread(GetCurrentThread)` 均更新 `*ctx` 并置 RESET_STATE，
             // 全量重载（含 `ctx.eax`、全段选择子与 FPU/XMM）保证两者语义一致。
-            (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
-            wow64_context_to_state(&*ctx, state);
+            consume_wow64_reset_state(&mut *cpu, &*ctx, state);
             sync_fs_base(state, (*ctx).seg_fs);
             return;
         }
@@ -164,8 +164,7 @@ unsafe fn raise_wow64_exception(
         rec.exception_address = pc as usize as *mut c_void;
         let _ = ffi::Wow64RaiseException(code, ptr::addr_of!(rec).cast());
         tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
-        (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
-        wow64_context_to_state(&*ctx, state);
+        consume_wow64_reset_state(&mut *cpu, &*ctx, state);
         sync_fs_base(state, (*ctx).seg_fs);
     }
 }
@@ -271,7 +270,7 @@ pub extern "system" fn BTCpuSimulate() {
         let entry_ctx_ptr = ptr::addr_of_mut!(entry_ctx).cast::<c_void>();
         tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
 
-        wow64_context_to_state(&*ctx, state);
+        consume_wow64_reset_state(&mut *cpu, &*ctx, state);
         sync_fs_base(state, (*ctx).seg_fs);
         state.segments.gs = xta64::current_teb() as u64;
 
@@ -286,8 +285,7 @@ pub extern "system" fn BTCpuSimulate() {
                     // 挂起唤醒或信号打断返回时：若外部 SetThreadContext 置了 RESET_STATE 则重载，
                     // 否则将最新 x86 现场刷回 WOW64_CONTEXT 供后续 GetThreadContext 读取。
                     if ((*cpu).flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0 {
-                        (*cpu).flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
-                        wow64_context_to_state(&*ctx, state);
+                        consume_wow64_reset_state(&mut *cpu, &*ctx, state);
                         sync_fs_base(state, (*ctx).seg_fs);
                     } else {
                         state_to_wow64_context(state, &mut *ctx);

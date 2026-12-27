@@ -9,8 +9,9 @@ use crate::abi::{
     STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT, STATUS_FLOAT_DENORMAL_OPERAND,
     STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT, STATUS_FLOAT_INVALID_OPERATION,
     STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK, STATUS_FLOAT_UNDERFLOW,
-    STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_STACK_BUFFER_OVERRUN, SystemCpuInformation, Wow64Context,
-    Wow64ThreadState, XSTATE_MASK_AVX, XStateArea, XmmSaveArea32,
+    STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_STACK_BUFFER_OVERRUN, SystemCpuInformation,
+    WOW64_CPURESERVED_FLAG_RESET_STATE, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
+    XSTATE_MASK_AVX, XStateArea, XmmSaveArea32,
 };
 use asl_abi_shim::{
     EXECUTION_SEG_CS, EXECUTION_SEG_DS, EXECUTION_SEG_ES, EXECUTION_SEG_FS, EXECUTION_SEG_GS,
@@ -333,6 +334,19 @@ pub fn state_to_wow64_context(state: &Wow64ThreadState, ctx: &mut Wow64Context) 
             size_of::<XmmSaveArea32>(),
         );
     }
+}
+
+/// 消费 `WOW64_CPURESERVED_FLAG_RESET_STATE` 并将 `*ctx` 载入 `state`。
+///
+/// 供 `BTCpuSimulate` 入场与 `Retry`/系统调用重载路径共用，避免入场残留 `RESET_STATE`
+/// 导致后续信号中断 `ExecutionExit::Retry` 将线程回滚至初始上下文（如 `LdrInitializeThunk`）。
+pub fn consume_wow64_reset_state(
+    cpu: &mut Wow64CpuReserved,
+    ctx: &Wow64Context,
+    state: &mut Wow64ThreadState,
+) {
+    cpu.flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
+    wow64_context_to_state(ctx, state);
 }
 
 pub fn wow64_context_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) {
