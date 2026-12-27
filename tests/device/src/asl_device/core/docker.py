@@ -214,26 +214,30 @@ class DockerClient:
         digest_label: str,
         digest: str,
         log_prefix: str,
-        build_tar: Callable[[TarArchiveBuilder], None],
+        build_tar: Callable[[TarArchiveBuilder], None] | None = None,
+        tar_path: str | None = None,
         timeout: float = 600.0,
     ) -> None:
+        if (build_tar is None) == (tar_path is None):
+            raise ValueError("ensure_image requires exactly one of build_tar or tar_path")
         ref = f"{repo}:{tag}"
-        try:
-            if self.image_label(ref, digest_label) == digest:
-                print(
-                    f"{log_prefix}: reusing cached image {ref} (digest={digest})", file=sys.stderr
-                )
-                return
-        except Exception:
-            pass
+        if self.image_label(ref, digest_label) == digest:
+            print(f"{log_prefix}: reusing cached image {ref} (digest={digest})", file=sys.stderr)
+            return
+        print(
+            f"{log_prefix}: importing container image {ref} (digest={digest})...",
+            file=sys.stderr,
+        )
+        if tar_path is not None:
+            self.import_image_file(
+                repo, tag, tar_path, labels={digest_label: digest}, timeout=timeout
+            )
+            return
+        assert build_tar is not None
         fd, tmp_path = tempfile.mkstemp(prefix=f"rosetta-{log_prefix}-", suffix=".tar")
         os.close(fd)
         try:
             write_tar_file(tmp_path, 0, 0, build_tar)
-            print(
-                f"{log_prefix}: importing container image {ref} (digest={digest})...",
-                file=sys.stderr,
-            )
             self.import_image_file(
                 repo, tag, tmp_path, labels={digest_label: digest}, timeout=timeout
             )

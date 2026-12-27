@@ -407,6 +407,7 @@ class H2ConnectPool:
         self._dial_lock = asyncio.Lock()
 
     def _is_closed(self) -> bool:
+        # Method read prevents mypy from narrowing _closed across awaits.
         return self._closed
 
     def set_port(self, port: int) -> None:

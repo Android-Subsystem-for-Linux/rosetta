@@ -23,7 +23,7 @@ from ..core.stats import (
     parallel_map,
     write_json,
 )
-from .policy import PlannedShard, TargetPolicy, UpstreamPlan
+from .policy import PlannedShard, TargetPolicy, UpstreamPlan, plan_shards
 
 _GTEST_COMPLETED_RE = re.compile(
     r"(?m)\[\s*(OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where[^\n]*)? \(\d+ ms\)"
@@ -269,8 +269,6 @@ class ShardExecutor:
         return report, text
 
     def prepare(self, target: str, policy: TargetPolicy) -> UpstreamPlan:
-        from .policy import plan_shards
-
         if self._probe:
             return UpstreamPlan(
                 target=target,

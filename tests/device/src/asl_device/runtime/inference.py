@@ -72,21 +72,13 @@ def _ensure_inference_image(ctx: DeviceContext, docker: DockerClient) -> str:
     outputs, _ = bazel_build_outputs(ctx, "", _TARGET_ROOTFS_TAR)
     tar_path = first_target_output(outputs, _TARGET_ROOTFS_TAR)
     digest = file_digest(tar_path)[:24]
-    if docker.image_label(INFERENCE_IMAGE_REF, INFERENCE_DIGEST_LABEL) == digest:
-        print(
-            f"inference: reusing cached image {INFERENCE_IMAGE_REF} (digest={digest})",
-            file=sys.stderr,
-        )
-        return digest
-    print(
-        f"inference: importing container image {INFERENCE_IMAGE_REF} (digest={digest})...",
-        file=sys.stderr,
-    )
-    docker.import_image_file(
-        INFERENCE_IMAGE_REPO,
-        INFERENCE_IMAGE_TAG,
-        tar_path,
-        labels={INFERENCE_DIGEST_LABEL: digest},
+    docker.ensure_image(
+        repo=INFERENCE_IMAGE_REPO,
+        tag=INFERENCE_IMAGE_TAG,
+        digest_label=INFERENCE_DIGEST_LABEL,
+        digest=digest,
+        log_prefix="inference",
+        tar_path=tar_path,
         timeout=600.0,
     )
     return digest
@@ -245,7 +237,7 @@ def run_inference(
     """Run the Phase 1 KServe v2 inference E2E suite on a connected Android device."""
     with (
         DeviceWorkspace.open(ctx) as ws,
-        DockerClient.connect(ctx.serial, adb_bin=resolve_adb_bin()) as docker,
+        DockerClient.connect(ctx.serial, adb_bin=resolve_adb_bin(ctx.root)) as docker,
     ):
         ws.adb.ensure_screen_awake()
         ws.start_main_activity()

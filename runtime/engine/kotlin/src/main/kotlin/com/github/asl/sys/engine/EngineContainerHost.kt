@@ -151,7 +151,13 @@ internal class EngineContainerHost(
             if (!created) {
                 containers.remove(containerID, sandbox)
                 withContext(NonCancellable) {
-                    runCatching { stop(sandbox) }.onFailure {}
+                    runCatching { stop(sandbox) }.onFailure {
+                        Log.w(
+                            TAG,
+                            "Failed to stop sandbox ${sandbox.rootID} after create failure",
+                            it,
+                        )
+                    }
                 }
             }
         }
@@ -328,7 +334,6 @@ internal class EngineContainerHost(
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private fun releaseNetworkBinding(sandbox: Sandbox) {
         val (job, lease) = synchronized(sandbox.bindingLock) {
             sandbox.bindingReleased = true
@@ -336,15 +341,13 @@ internal class EngineContainerHost(
             sandbox.networkBindingJob = null
             val currentLease = sandbox.networkLease
             sandbox.networkLease = null
-            if (
-                currentLease != null &&
-                daemonReady.isCompleted &&
-                !daemonReady.isCancelled &&
-                daemonReady.getCompletionExceptionOrNull() == null
-            ) {
+            val daemon = if (currentLease != null) readyDaemonOrNull() else null
+            if (daemon != null) {
                 runCatching {
-                    daemonReady.getCompleted().setContainerNetworkBinding(sandbox.rootID, false, 0L)
-                }.onFailure {}
+                    daemon.setContainerNetworkBinding(sandbox.rootID, false, 0L)
+                }.onFailure {
+                    Log.w(TAG, "Failed to clear network binding for ${sandbox.rootID}", it)
+                }
             }
             currentJob to currentLease
         }
@@ -480,13 +483,21 @@ internal class EngineContainerHost(
         notifyExited(listOf(containerID), code)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun notifyExited(ids: List<String>, code: Int) {
+    private fun readyDaemonOrNull(): Daemon? = if (
+        daemonReady.isCompleted &&
+        !daemonReady.isCancelled &&
+        daemonReady.getCompletionExceptionOrNull() == null
+    ) {
+        daemonReady.getCompleted()
+    } else {
+        null
+    }
+
+    internal fun notifyExited(ids: List<String>, code: Int) {
         if (ids.isEmpty()) return
         if (daemonReady.isCompleted) {
-            if (!daemonReady.isCancelled) {
-                val daemon = daemonReady.getCompleted()
-                ids.forEach { daemon.containerExited(it, code) }
-            }
+            val daemon = readyDaemonOrNull() ?: return
+            ids.forEach { daemon.containerExited(it, code) }
             return
         }
         scope.launch {

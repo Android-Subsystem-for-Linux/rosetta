@@ -8,14 +8,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from devtools_common.adb_core import resolve_adb_bin
-
 from ..core.bazel import bazel_build_outputs, first_target_output
 from ..core.context import DeviceContext
 from ..core.docker import DockerClient
 from ..core.rootfs import TarArchiveBuilder, build_tar_bytes
 from ..core.stats import write_json
-from ..core.workspace import DeviceWorkspace
 
 WINE_IMAGE_DEFAULT = "rosetta-wine:latest"
 _TARGET_SMOKE_X64 = "//guest/xta64/wine:smoke_x64"
@@ -148,12 +145,10 @@ def run_wine(
     if skip_graphics:
         env.append("ASL_WINE_SKIP_GRAPHICS=1")
 
-    with (
-        DeviceWorkspace.open(ctx) as ws,
-        DockerClient.connect(ctx.serial, adb_bin=resolve_adb_bin(ctx.root)) as docker,
-    ):
-        ws.adb.ensure_screen_awake()
-        ws.start_main_activity()
+    adb = ctx.new_adb()
+    with DockerClient.connect(ctx.serial, adb_bin=adb.adb_bin) as docker:
+        adb.ensure_screen_awake()
+        adb.start_main_activity()
         _check_image_exists(docker, image)
 
         cid = docker.create_container(

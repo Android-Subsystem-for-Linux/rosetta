@@ -14,8 +14,9 @@ from http import HTTPStatus
 from asl.devtools import edge_pb2
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.platform import CancelToken
+from devtools_common.subprocess_util import trim_space
 
-from .io_util import UsageError, message_of, out_line, trim_space
+from .io_util import UsageError, message_of, out_line
 from .net_addr import (
     close_server,
     format_host_port,

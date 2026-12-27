@@ -94,3 +94,24 @@ func TestContainerNetworkBindingIsolationAndDialHost(t *testing.T) {
 		t.Fatalf("cleared ipB binding = %+v, want zero", got)
 	}
 }
+
+func TestParseProcNamespacePID(t *testing.T) {
+	if pid, ok := ParseProcNamespacePID("/proc/4242/ns/net", "net"); !ok || pid != 4242 {
+		t.Fatalf("valid path = (%d, %v), want (4242, true)", pid, ok)
+	}
+	for _, tc := range []struct {
+		path string
+		kind string
+	}{
+		{"/proc/0/ns/net", "net"},
+		{"/proc/-1/ns/net", "net"},
+		{"/proc/4294967296/ns/net", "net"},
+		{"/proc/abc/ns/net", "net"},
+		{"/proc/42/ns/pid", "net"},
+		{"/var/run/netns/custom", "net"},
+	} {
+		if pid, ok := ParseProcNamespacePID(tc.path, tc.kind); ok {
+			t.Fatalf("ParseProcNamespacePID(%q, %q) = (%d, true), want false", tc.path, tc.kind, pid)
+		}
+	}
+}

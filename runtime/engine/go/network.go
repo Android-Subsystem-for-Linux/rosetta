@@ -3,11 +3,10 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/engine/go/internal/network"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"google.golang.org/protobuf/proto"
@@ -79,15 +78,11 @@ type sharedNamespaces struct {
 }
 
 func parseProcNamespacePID(nsType specs.LinuxNamespaceType, nsPath, suffix string) (uint32, error) {
-	raw, ok := strings.CutPrefix(nsPath, "/proc/")
-	if ok {
-		raw, ok = strings.CutSuffix(raw, "/ns/"+suffix)
-	}
-	pid, err := strconv.ParseUint(raw, 10, 32)
-	if !ok || err != nil || pid == 0 {
+	pid, ok := network.ParseProcNamespacePID(nsPath, suffix)
+	if !ok {
 		return 0, fmt.Errorf("joining %s namespace %s: %w", nsType, nsPath, errdefs.ErrNotImplemented)
 	}
-	return uint32(pid), nil
+	return pid, nil
 }
 
 // parseSharedNamespaces extracts joined /proc/<pid>/ns/{net,pid,ipc} targets

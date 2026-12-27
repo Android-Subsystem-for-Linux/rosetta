@@ -93,7 +93,9 @@ class EngineService : EmployeeService<EmptyArgument>() {
             }
             if (!daemonReady.complete(daemon)) {
                 withContext(NonCancellable) {
-                    runCatching { daemon.stop() }.onFailure {}
+                    runCatching { daemon.stop() }.onFailure {
+                        Log.w(TAG, "Failed to stop unused dockerd instance", it)
+                    }
                 }
             }
         }

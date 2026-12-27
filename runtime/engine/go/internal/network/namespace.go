@@ -41,19 +41,32 @@ type Containers interface {
 	Stats(containerID string) (*hostedpb.ContainerStats, error)
 }
 
+// ParseProcNamespacePID parses the positive uint32 PID from /proc/<pid>/ns/<kind>.
+func ParseProcNamespacePID(path, kind string) (uint32, bool) {
+	raw, ok := strings.CutPrefix(path, "/proc/")
+	if !ok {
+		return 0, false
+	}
+	raw, ok = strings.CutSuffix(raw, "/ns/"+kind)
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || pid == 0 {
+		return 0, false
+	}
+	return uint32(pid), true
+}
+
 // Namespace implements osl.Network. libnetwork names the network namespace
 // of a task by /proc/<pid>/ns/net of its process, which for an ASL
 // container is its Sentry.
 func (h *Host) Namespace(path string) (osl.NetworkNamespace, error) {
-	raw, ok := strings.CutPrefix(path, "/proc/")
-	if ok {
-		raw, ok = strings.CutSuffix(raw, "/ns/net")
-	}
-	pid, err := strconv.Atoi(raw)
-	if !ok || err != nil {
+	pid, ok := ParseProcNamespacePID(path, "net")
+	if !ok {
 		return nil, fmt.Errorf("network: %q is not the network namespace of a process", path)
 	}
-	container, ok := h.containers.ContainerByPID(pid)
+	container, ok := h.containers.ContainerByPID(int(pid))
 	if !ok {
 		return nil, fmt.Errorf("network: no container has its Sentry at PID %d: %w", pid, unix.ESRCH)
 	}

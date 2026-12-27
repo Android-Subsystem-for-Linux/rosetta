@@ -234,9 +234,6 @@ class NamedPipeConn:
         self._active_ops = 0
         self._handles_closed = False
 
-    def _is_closed(self) -> bool:
-        return self._closed
-
     def _begin_io(self) -> tuple[int, int] | None:
         with self._io_lock:
             if self._closed or self._handle is None or not self._cancel_event:
@@ -327,7 +324,7 @@ class NamedPipeConn:
                 offset = 0
                 total = len(data)
                 while offset < total:
-                    if self._is_closed():
+                    if self._closed:
                         raise BrokenPipeError("named pipe is closed")
                     chunk = data[offset : offset + _PIPE_BUFFER_SIZE]
                     n = self._write_raw(handle, cancel_event, chunk)
@@ -473,6 +470,7 @@ class NamedPipeServer:
         return int(handle)
 
     def _is_closed(self) -> bool:
+        # Method read prevents mypy from narrowing _closed across concurrent close().
         return self._closed
 
     def _end_op(self) -> None:

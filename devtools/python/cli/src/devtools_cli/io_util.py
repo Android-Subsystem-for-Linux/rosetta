@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import sys
 
-from devtools_common.subprocess_util import trim_space as trim_space
-
 
 class UsageError(Exception):
     """CLI argument or input validation error (exit code 2)."""

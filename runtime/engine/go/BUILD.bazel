@@ -130,6 +130,7 @@ go_test(
         "buildkit_fileop_test.go",
         "config_probe_test.go",
         "containerfs_test.go",
+        "destroy_watcher_test.go",
         "differ_test.go",
         "inference_test.go",
         "media_test.go",

@@ -382,7 +382,7 @@ func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) e
 		if _, err := dir.SetStat(&decorfs.SetStatOptions{Mask: decorfs.SetStatUID | decorfs.SetStatGID, UID: uid, GID: gid}, false); err != nil {
 			return err
 		}
-		if err := copyXattrs(srcNode.file, dir); err != nil {
+		if err := copyDirectXattrs(srcNode.file, dir); err != nil {
 			return err
 		}
 		c.dirs = append(c.dirs, deferredDir{path: fullPath, perm: perm, atime: mtime, mtime: mtime})
@@ -399,7 +399,7 @@ func (c *viewCopier) ensureTargetDir(srcNode *resolvedNode, dstDirPath string) e
 		return err
 	}
 	defer dir.Close()
-	if err := copyXattrs(srcNode.file, dir); err != nil {
+	if err := copyDirectXattrs(srcNode.file, dir); err != nil {
 		return err
 	}
 	c.dirs = append(c.dirs, deferredDir{path: fullPath, perm: perm, atime: mtime, mtime: mtime})
@@ -445,7 +445,7 @@ func (c *viewCopier) copyNode(srcNode *resolvedNode, dstPath string) error {
 	if dstFile == nil {
 		return nil
 	}
-	if err := copyXattrs(srcNode.file, dstFile); err != nil {
+	if err := copyDirectXattrs(srcNode.file, dstFile); err != nil {
 		return err
 	}
 	return applyModeAndMtime(dstFile, perm, fileType == unix.S_IFLNK, &mtime)
@@ -540,10 +540,6 @@ func (c *viewCopier) entryMtime(srcNode *resolvedNode) time.Time {
 		return *c.opts.Timestamp
 	}
 	return statTime(srcNode.stat.Mtime)
-}
-
-func copyXattrs(src, dst *decorfs.HostFile) error {
-	return copyDirectXattrs(src, dst)
 }
 
 func preserveTrailingSep(p string) string {

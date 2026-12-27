@@ -86,11 +86,7 @@ go_test(
         "fabric.go",
         "fabric_test.go",
     ],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:android": ["@platforms//cpu:aarch64"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//contracts/abi/go/netring",
         "//framework/netstack/netring",

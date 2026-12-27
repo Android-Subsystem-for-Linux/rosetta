@@ -38,6 +38,7 @@ import (
 	"github.com/moby/moby/v2/daemon/libnetwork/resolvconf"
 	"github.com/moby/moby/v2/daemon/snapshotter"
 	"github.com/moby/moby/v2/daemon/volume/local"
+	"github.com/moby/sys/atomicwriter"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 )
@@ -293,14 +294,15 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 		"--init-path", filepath.Join(mountspec.SourcePath(dataDir), mountspec.InitResourcePath),
 	})
 
-	committed = true
-	runtime := registerTaskRuntime(host, dataDir, supported)
+	runtime := newTaskRuntime(host, dataDir)
 	net, err := network.New(containerNetworks{host: host, runtime: runtime})
 	if err != nil {
 		_ = tunnel.close()
 		_ = files.Close()
 		return nil, err
 	}
+	committed = true
+	runtime.register(supported)
 	daemon.SetAnnotationLabelFilter(func(key string) bool {
 		return strings.HasPrefix(key, "dev.asl.")
 	})
@@ -399,31 +401,9 @@ func configureEngineCACerts(run string, caCertsPEM []byte) error {
 		daemonLog.Write(logcat.Warn, "ignoring invalid host CA PEM bundle for dockerd")
 		return nil
 	}
-	tmp, err := os.CreateTemp(run, ".ca-certificates.crt-*")
-	if err != nil {
-		return fmt.Errorf("engine: creating temp CA bundle in %s: %w", run, err)
-	}
-	tmpPath := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("engine: chmod temp CA bundle: %w", err)
-	}
-	if _, err := tmp.Write(caCertsPEM); err != nil {
-		return fmt.Errorf("engine: writing temp CA bundle: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("engine: closing temp CA bundle: %w", err)
-	}
-	if err := os.Rename(tmpPath, caCertsPath); err != nil {
+	if err := atomicwriter.WriteFile(caCertsPath, caCertsPEM, 0o600); err != nil {
 		return fmt.Errorf("engine: replacing %s: %w", caCertsPath, err)
 	}
-	committed = true
 	if err := os.Setenv("SSL_CERT_FILE", caCertsPath); err != nil {
 		return fmt.Errorf("engine: setting SSL_CERT_FILE: %w", err)
 	}

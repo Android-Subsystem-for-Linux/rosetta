@@ -52,42 +52,7 @@ func TestBuildkitFSMountReader(t *testing.T) {
 	}
 	defer func() { _ = host.Close() }()
 
-	lowerDir := filepath.Join(dataDir, "lower")
-	upperDir := filepath.Join(dataDir, "upper")
-	for _, d := range []string{lowerDir, upperDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatalf("MkdirAll %s: %v", d, err)
-		}
-	}
-
-	lowerTar := buildTestLayerTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
-		{tar.Header{Name: "app/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
-		{tar.Header{Name: "app/a.txt", Typeflag: tar.TypeReg, Mode: 0o644, Uid: 10, Gid: 20}, "alpha-data"},
-		{tar.Header{Name: "app/ignored.log", Typeflag: tar.TypeReg, Mode: 0o644}, "log-v1"},
-		{tar.Header{Name: "app/link", Typeflag: tar.TypeSymlink, Linkname: "a.txt"}, ""},
-	})
-	if err := layer.Apply(host, lowerDir, bytes.NewReader(lowerTar)); err != nil {
-		t.Fatalf("Apply lower: %v", err)
-	}
-	upperTar := buildTestLayerTar(t, []struct {
-		hdr  tar.Header
-		body string
-	}{
-		{tar.Header{Name: "app/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
-		{tar.Header{Name: "app/b.txt", Typeflag: tar.TypeReg, Mode: 0o750, Uid: 30, Gid: 40}, "beta-data"},
-	})
-	if err := layer.Apply(host, upperDir, bytes.NewReader(upperTar)); err != nil {
-		t.Fatalf("Apply upper: %v", err)
-	}
-
-	mounts := []mount.Mount{{
-		Type:    "overlay",
-		Source:  "overlay",
-		Options: []string{"lowerdir=" + lowerDir, "upperdir=" + upperDir},
-	}}
+	mounts := makeLayeredTestMounts(t, host, dataDir)
 
 	bk := &buildkitFS{host: host}
 	ctx := context.Background()

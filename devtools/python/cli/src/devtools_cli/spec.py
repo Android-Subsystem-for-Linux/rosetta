@@ -9,7 +9,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from google.protobuf import text_format
+from google.protobuf import text_format, unknown_fields
 from google.protobuf.message import Message
 
 from sandboxexec.proto import sandbox_options_pb2
@@ -177,11 +177,7 @@ def write_spec_file(bundle_dir: str, spec: JsonDict) -> None:
 
 
 def _has_unknown_fields(msg: Message) -> bool:
-    before = msg.SerializeToString()
-    clone = type(msg)()
-    clone.ParseFromString(before)
-    clone.DiscardUnknownFields()
-    return len(clone.SerializeToString()) != len(before)
+    return bool(unknown_fields.UnknownFieldSet(msg))
 
 
 def parse_sandbox_options_textproto(text: str) -> sandbox_options_pb2.SandboxOptions:

@@ -371,8 +371,11 @@ func (t *task) Pause(ctx context.Context) error {
 	if err := t.runtime.host.Pause(ctx, t.container); err != nil {
 		return err
 	}
-	t.setStatus(runtime.PausedStatus)
-	t.runtime.publish(ctx, runtime.TaskPausedEventTopic, &eventstypes.TaskPaused{ContainerID: t.id})
+	t.eventMu.Lock()
+	defer t.eventMu.Unlock()
+	if t.setStatusIfAlive(runtime.PausedStatus) {
+		t.runtime.publish(ctx, runtime.TaskPausedEventTopic, &eventstypes.TaskPaused{ContainerID: t.id})
+	}
 	return nil
 }
 
@@ -380,17 +383,24 @@ func (t *task) Resume(ctx context.Context) error {
 	if err := t.runtime.host.Resume(ctx, t.container); err != nil {
 		return err
 	}
-	t.setStatus(runtime.RunningStatus)
-	t.runtime.publish(ctx, runtime.TaskResumedEventTopic, &eventstypes.TaskResumed{ContainerID: t.id})
+	t.eventMu.Lock()
+	defer t.eventMu.Unlock()
+	if t.setStatusIfAlive(runtime.RunningStatus) {
+		t.runtime.publish(ctx, runtime.TaskResumedEventTopic, &eventstypes.TaskResumed{ContainerID: t.id})
+	}
 	return nil
 }
 
-func (t *task) setStatus(status runtime.Status) {
+// setStatusIfAlive updates task status unless deleted or exited.
+// Caller must hold t.eventMu and not t.mu.
+func (t *task) setStatusIfAlive(status runtime.Status) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.exit == nil {
-		t.status = status
+	if t.deleted || t.exit != nil {
+		return false
 	}
+	t.status = status
+	return true
 }
 
 // CloseIO closes the stdin side of a terminal task. Non-terminal tasks hold
@@ -537,10 +547,7 @@ func (t *task) applyResources(ctx context.Context, res *specs.LinuxResources) er
 		}
 	}
 	if pids := res.Pids; pids != nil && pids.Limit != nil {
-		// gVisor's cgroupfs pidsMaxData.WriteBackground checks the full 4 KiB
-		// scratch buffer against "max" and rejects it with EINVAL; writing
-		// PID_MAX_LIMIT (4 Mi) removes the effective limit without modifying gVisor.
-		val := strconv.Itoa(4 * 1024 * 1024)
+		val := "max"
 		statsLimit := uint64(math.MaxUint64)
 		if *pids.Limit > 0 {
 			val = strconv.FormatInt(*pids.Limit, 10)

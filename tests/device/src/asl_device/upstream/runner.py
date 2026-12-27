@@ -132,13 +132,10 @@ class UpstreamRun:
         rootfs_target = f"//tests/upstream:rootfs_{self.arch}"
         bins_target = f"//tests/upstream:bins_{self.arch}"
         build_targets = [policy_target]
-        if self.bin_files:
-            pass
-        elif self.probe and not self.bin_dir:
-            build_targets.append("//tests/upstream:probes")
-        elif self.probe:
-            pass
-        else:
+        if not self.bin_files and self.probe:
+            if not self.bin_dir:
+                build_targets.append("//tests/upstream:probes")
+        elif not self.bin_files:
             build_targets.extend([aux_target, rootfs_target])
             if not self.bin_dir and not self.targets:
                 build_targets.append(bins_target)

@@ -42,8 +42,11 @@ type taskRuntime struct {
 	tasks map[string]*task
 }
 
-func registerTaskRuntime(host Host, dataDir string, supported []ocispec.Platform) *taskRuntime {
-	rt := &taskRuntime{host: host, dataDir: dataDir, tasks: make(map[string]*task)}
+func newTaskRuntime(host Host, dataDir string) *taskRuntime {
+	return &taskRuntime{host: host, dataDir: dataDir, tasks: make(map[string]*task)}
+}
+
+func (rt *taskRuntime) register(supported []ocispec.Platform) {
 	registry.Register(&plugin.Registration{
 		Type:     plugins.RuntimePluginV2,
 		ID:       "task",
@@ -58,7 +61,6 @@ func registerTaskRuntime(host Host, dataDir string, supported []ocispec.Platform
 			return rt, nil
 		},
 	})
-	return rt
 }
 
 // containerID returns the ASL container ID of a task. Task IDs are unique
@@ -83,10 +85,12 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	}
 	encoded, err := json.Marshal(spec)
 	if err != nil {
+		cleanupContainerSocketDirs(rt.dataDir, container, true)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	rootfs, err := encodeRootfs(opts.Rootfs)
 	if err != nil {
+		cleanupContainerSocketDirs(rt.dataDir, container, true)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	var consoleSize *specs.Box
@@ -117,10 +121,12 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	sandboxID, pidTargetID, ipcTargetID, err := rt.resolveSandboxLocked(shared)
 	if err != nil {
 		rt.mu.Unlock()
+		cleanupContainerSocketDirs(rt.dataDir, t.container, true)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	if sandboxID != "" && opts.Checkpoint != "" {
 		rt.mu.Unlock()
+		cleanupContainerSocketDirs(rt.dataDir, t.container, true)
 		return nil, fmt.Errorf("task %s: checkpoint restore into a shared-network sandbox: %w", taskID, errdefs.ErrNotImplemented)
 	}
 	t.sandbox, t.pidTarget, t.ipcTarget = sandboxID, pidTargetID, ipcTargetID
@@ -129,9 +135,7 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 	if err := t.create(ctx, encoded, rootfs, consoleSize); err != nil {
 		rt.remove(t)
 		t.cleanupCheckpoint()
-		if rt.dataDir != "" && spec.Annotations[inferenceAnnotation] == "true" {
-			_ = os.RemoveAll(containerSocketDir(rt.dataDir, "inference", t.container))
-		}
+		cleanupContainerSocketDirs(rt.dataDir, t.container, true)
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	t.finishCreate(ctx)
@@ -175,9 +179,10 @@ const (
 //     and sets PULSE_SERVER when not explicitly overridden;
 //   - dev.asl.graphics=true: bind-mounts the per-container GraphicsRole agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
-//     KMS/Kumquat and /dev/input/event0..3 bridges, auto-enables dev.asl.codec
-//     unless explicitly set to "false", and injects default display environment
-//     variables;
+//     KMS/Kumquat and /dev/input/event0..3 bridges, prepares
+//     dev.asl.codec.socket unless dev.asl.codec is explicitly set to "false"
+//     (leaving dev.asl.codec unset for AUTO linkage), and injects default
+//     display environment variables;
 //   - dev.asl.codec=true: prepares the shared CodecRole socket directory and
 //     configures Sentry's virtual /dev/video32 (decoder) and /dev/video33
 //     (encoder) nodes;
@@ -363,6 +368,22 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 func containerSocketDir(dataDir, kind, container string) string {
 	sum := sha256.Sum256([]byte(container))
 	return filepath.Join(dataDir, "run", kind, hex.EncodeToString(sum[:8]))
+}
+
+// cleanupContainerSocketDirs removes per-container socket directories created
+// by sentrySpec. Delete keeps inference models/<hex16> until docker rm triggers
+// InferenceDriver.onContainerRemoved; failed Create removes it immediately.
+func cleanupContainerSocketDirs(dataDir, container string, removeModels bool) {
+	if dataDir == "" {
+		return
+	}
+	_ = os.RemoveAll(containerSocketDir(dataDir, "graphics", container))
+	_ = os.RemoveAll(containerSocketDir(dataDir, "inference", container))
+	_ = os.RemoveAll(containerSocketDir(dataDir, "tpm", container))
+	if removeModels {
+		key := filepath.Base(containerSocketDir(dataDir, "inference", container))
+		_ = os.RemoveAll(filepath.Join(dataDir, "run", "inference", "models", key))
+	}
 }
 
 func configureGraphics(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
@@ -714,11 +735,7 @@ func (rt *taskRuntime) Delete(ctx context.Context, taskID string) (*runtime.Exit
 	t.cleanupExecs(exit.Timestamp)
 	t.closePTY()
 	t.cleanupCheckpoint()
-	if rt.dataDir != "" {
-		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "graphics", t.container))
-		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "inference", t.container))
-		_ = os.RemoveAll(containerSocketDir(rt.dataDir, "tpm", t.container))
-	}
+	cleanupContainerSocketDirs(rt.dataDir, t.container, false)
 	t.eventMu.Lock()
 	t.mu.Lock()
 	t.deleted = true

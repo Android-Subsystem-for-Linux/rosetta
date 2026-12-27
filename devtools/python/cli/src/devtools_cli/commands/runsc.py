@@ -138,6 +138,7 @@ class _AsyncStdinInput:
                 os.close(r_fd)
 
     def _is_closed(self) -> bool:
+        # Method read prevents mypy from narrowing _closed across concurrent close().
         return self._closed
 
     async def read(self, _size: int) -> bytes:
@@ -304,9 +305,7 @@ async def _run_session_to_file(
     cancel: CancelToken,
     retained_id: str | None,
 ) -> int:
-    from contextlib import ExitStack
-
-    with ExitStack() as stack:
+    with contextlib.ExitStack() as stack:
         try:
             fp = stack.enter_context(open(file_path, "wb"))
         except OSError as exc:

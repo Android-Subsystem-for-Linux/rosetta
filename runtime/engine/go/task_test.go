@@ -3,7 +3,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -25,6 +28,8 @@ type stubTaskHost struct {
 	writes   []cgroupWrite
 	onCreate func(containerID string) (int64, error)
 	onStart  func(containerID string) (int64, error)
+	onPause  func(containerID string) error
+	onResume func(containerID string) error
 	onExec   func(containerID string, listener ExecSessionListener) (ExecSession, error)
 	onDelete func(containerID string) error
 }
@@ -57,6 +62,20 @@ func (h *stubTaskHost) Exec(_ context.Context, containerID string, _ []byte, std
 	return stubExecSession{}, nil
 }
 
+func (h *stubTaskHost) Pause(_ context.Context, containerID string) error {
+	if h.onPause != nil {
+		return h.onPause(containerID)
+	}
+	return nil
+}
+
+func (h *stubTaskHost) Resume(_ context.Context, containerID string) error {
+	if h.onResume != nil {
+		return h.onResume(containerID)
+	}
+	return nil
+}
+
 func (h *stubTaskHost) Delete(_ context.Context, containerID string) error {
 	if h.onDelete != nil {
 		return h.onDelete(containerID)
@@ -70,11 +89,15 @@ func (stubExecSession) Signal(int32) error           { return nil }
 func (stubExecSession) SignalForeground(int32) error { return nil }
 
 type recordingPublisher struct {
-	mu     sync.Mutex
-	topics []string
+	mu        sync.Mutex
+	topics    []string
+	onPublish func(topic string)
 }
 
 func (p *recordingPublisher) Publish(_ context.Context, topic string, _ events.Event) error {
+	if p.onPublish != nil {
+		p.onPublish(topic)
+	}
 	p.mu.Lock()
 	p.topics = append(p.topics, topic)
 	p.mu.Unlock()
@@ -159,7 +182,7 @@ func TestTaskUpdateWritesCgroupControlsAndUpdatesLimits(t *testing.T) {
 	if err := tk.Update(context.Background(), clearAny, nil); err != nil {
 		t.Fatalf("Update clear: %v", err)
 	}
-	wantClear := []cgroupWrite{{"pids", "/moby:c1", "pids.max", "4194304"}}
+	wantClear := []cgroupWrite{{"pids", "/moby:c1", "pids.max", "max"}}
 	if !slices.Equal(host.writes, wantClear) {
 		t.Fatalf("clear writes = %v, want %v", host.writes, wantClear)
 	}
@@ -274,5 +297,142 @@ func TestTaskExitDuringCreateFlushesAfterTaskCreate(t *testing.T) {
 	}
 	if got := pub.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("crash-create event topics = %v, want %v", got, want)
+	}
+}
+
+func TestTaskPauseResumeHoldEventMuAndSkipAfterDelete(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "moby")
+	var (
+		rt *taskRuntime
+		tk *task
+	)
+	pub := &recordingPublisher{
+		onPublish: func(topic string) {
+			if topic == runtime.TaskPausedEventTopic || topic == runtime.TaskResumedEventTopic {
+				if tk.eventMu.TryLock() {
+					tk.eventMu.Unlock()
+					t.Errorf("%s published without holding eventMu", topic)
+				}
+			}
+		},
+	}
+	host := &stubTaskHost{}
+	rt = newTaskRuntime(host, "")
+	rt.publisher = pub
+
+	created, err := rt.Create(ctx, "pause-resume", testCreateOpts(t))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	tk = created.(*task)
+	if err := tk.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := tk.Pause(ctx); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if st, err := tk.State(ctx); err != nil || st.Status != runtime.PausedStatus {
+		t.Fatalf("State after Pause = (%+v, %v), want PausedStatus", st, err)
+	}
+	if err := tk.Resume(ctx); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if st, err := tk.State(ctx); err != nil || st.Status != runtime.RunningStatus {
+		t.Fatalf("State after Resume = (%+v, %v), want RunningStatus", st, err)
+	}
+
+	// Delete completing before Pause takes eventMu must suppress TaskPaused.
+	host.onPause = func(string) error {
+		_, delErr := rt.Delete(ctx, "pause-resume")
+		return delErr
+	}
+	if err := tk.Pause(ctx); err != nil {
+		t.Fatalf("Pause racing Delete: %v", err)
+	}
+	if st, err := tk.State(ctx); err != nil || st.Status != runtime.StoppedStatus {
+		t.Fatalf("State after Delete = (%+v, %v), want StoppedStatus", st, err)
+	}
+	want := []string{
+		runtime.TaskCreateEventTopic,
+		runtime.TaskStartEventTopic,
+		runtime.TaskPausedEventTopic,
+		runtime.TaskResumedEventTopic,
+		runtime.TaskDeleteEventTopic,
+	}
+	if got := pub.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("event topics = %v, want %v", got, want)
+	}
+}
+
+func TestCreateFailureCleansUpAllSocketAndModelDirs(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "moby")
+	dataDir := t.TempDir()
+	host := &stubTaskHost{
+		onCreate: func(string) (int64, error) {
+			return 0, errors.New("boom")
+		},
+	}
+	rt := newTaskRuntime(host, dataDir)
+	rt.publisher = &recordingPublisher{}
+
+	raw, err := json.Marshal(&specs.Spec{
+		Version: specs.Version,
+		Process: &specs.Process{Args: []string{"/bin/true"}},
+		Root:    &specs.Root{Path: "rootfs"},
+		Annotations: map[string]string{
+			graphicsAnnotation:  "true",
+			tpmAnnotation:       "true",
+			inferenceAnnotation: "true",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Marshal spec: %v", err)
+	}
+	opts := runtime.CreateOpts{
+		Spec: &types.Any{TypeUrl: "application/vnd.oci.runtime.spec.v1+json", Value: raw},
+	}
+	if _, err := rt.Create(ctx, "fail-dirs", opts); err == nil {
+		t.Fatal("expected Create error")
+	}
+
+	cid := containerID("moby", "fail-dirs")
+	key := filepath.Base(containerSocketDir(dataDir, "inference", cid))
+	for _, dir := range []string{
+		containerSocketDir(dataDir, "graphics", cid),
+		containerSocketDir(dataDir, "tpm", cid),
+		containerSocketDir(dataDir, "inference", cid),
+		filepath.Join(dataDir, "run", "inference", "models", key),
+	} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s removed on Create failure, stat err = %v", dir, err)
+		}
+	}
+
+	// Successful Create + Delete removes socket dirs while keeping models/<hex16> at 0o777.
+	host.onCreate = nil
+	if _, err := rt.Create(ctx, "ok-dirs", opts); err != nil {
+		t.Fatalf("Create ok-dirs: %v", err)
+	}
+	if _, err := rt.Delete(ctx, "ok-dirs"); err != nil {
+		t.Fatalf("Delete ok-dirs: %v", err)
+	}
+	okCid := containerID("moby", "ok-dirs")
+	okKey := filepath.Base(containerSocketDir(dataDir, "inference", okCid))
+	for _, dir := range []string{
+		containerSocketDir(dataDir, "graphics", okCid),
+		containerSocketDir(dataDir, "tpm", okCid),
+		containerSocketDir(dataDir, "inference", okCid),
+	} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s removed on Delete, stat err = %v", dir, err)
+		}
+	}
+	modelsDir := filepath.Join(dataDir, "run", "inference", "models", okKey)
+	info, err := os.Stat(modelsDir)
+	if err != nil {
+		t.Fatalf("expected %s preserved after Delete: %v", modelsDir, err)
+	}
+	if got := info.Mode().Perm(); got != 0o777 {
+		t.Fatalf("%s perm = %#o, want 0o777", modelsDir, got)
 	}
 }

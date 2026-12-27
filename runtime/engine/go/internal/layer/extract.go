@@ -285,7 +285,7 @@ func (e *viewExtractor) copyUpFile(node *resolvedNode) (*decorfs.HostFile, error
 	if dstFile == nil {
 		return nil, fmt.Errorf("copying up unsupported file mode %#o at %s: %w", node.stat.Mode, node.path, errdefs.ErrInvalidArgument)
 	}
-	if err := copyXattrs(node.file, dstFile); err != nil {
+	if err := copyDirectXattrs(node.file, dstFile); err != nil {
 		dstFile.Close()
 		_ = targetParent.RemoveAll(targetBase)
 		return nil, err

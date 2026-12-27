@@ -6,6 +6,7 @@ import http.server
 import json
 import struct
 import threading
+from pathlib import Path
 from typing import Any, override
 
 import pytest
@@ -47,7 +48,7 @@ def test_demux_docker_stream_rejects_corrupt_and_oversized_frames() -> None:
         demux_docker_stream([truncated])
 
 
-def test_docker_client_http_endpoints() -> None:
+def test_docker_client_http_endpoints(tmp_path: Path) -> None:
     requests_seen: list[tuple[str, str]] = []
 
     class _Handler(http.server.BaseHTTPRequestHandler):
@@ -67,6 +68,8 @@ def test_docker_client_http_endpoints() -> None:
             requests_seen.append(("GET", self.path))
             if self.path == "/images/test%3Alatest/json":
                 self._send_json(200, {"Config": {"Labels": {"dev.asl.digest": "abc123"}}})
+            elif self.path == "/images/error%3Alatest/json":
+                self._send_json(500, {"message": "inspect daemon boom"})
             elif self.path == "/images/missing%3Alatest/json":
                 self._send_json(404, {"message": "not found"})
             elif self.path == "/containers/cid1/json":
@@ -148,6 +151,69 @@ def test_docker_client_http_endpoints() -> None:
                 m == "POST" and p.startswith("/images/create?") and "dev.asl.digest%3Dnewdig" in p
                 for m, p in requests_seen
             )
+
+            # Non-404 inspect errors must propagate without rebuilding or importing.
+            requests_seen.clear()
+            with pytest.raises(RuntimeError, match=r"status=500.*inspect daemon boom"):
+                docker.ensure_image(
+                    repo="error",
+                    tag="latest",
+                    digest_label="dev.asl.digest",
+                    digest="abc123",
+                    log_prefix="inspect-err",
+                    build_tar=_build_hit,
+                )
+            assert built == ["miss"]
+            assert not any(
+                m == "POST" and p.startswith("/images/create?") for m, p in requests_seen
+            )
+
+            # tar_path mode reuses cached image on hit and imports prebuilt file on miss.
+            tar_file = tmp_path / "prebuilt.tar"
+            tar_file.write_bytes(b"tar-payload")
+            requests_seen.clear()
+            docker.ensure_image(
+                repo="test",
+                tag="latest",
+                digest_label="dev.asl.digest",
+                digest="abc123",
+                log_prefix="tar-hit",
+                tar_path=str(tar_file),
+            )
+            assert not any(
+                m == "POST" and p.startswith("/images/create?") for m, p in requests_seen
+            )
+            docker.ensure_image(
+                repo="missing",
+                tag="latest",
+                digest_label="dev.asl.digest",
+                digest="tardig",
+                log_prefix="tar-miss",
+                tar_path=str(tar_file),
+            )
+            assert any(
+                m == "POST" and p.startswith("/images/create?") and "dev.asl.digest%3Dtardig" in p
+                for m, p in requests_seen
+            )
+
+            with pytest.raises(ValueError, match="exactly one"):
+                docker.ensure_image(
+                    repo="test",
+                    tag="latest",
+                    digest_label="dev.asl.digest",
+                    digest="abc123",
+                    log_prefix="bad-none",
+                )
+            with pytest.raises(ValueError, match="exactly one"):
+                docker.ensure_image(
+                    repo="test",
+                    tag="latest",
+                    digest_label="dev.asl.digest",
+                    digest="abc123",
+                    log_prefix="bad-both",
+                    build_tar=_build_hit,
+                    tar_path=str(tar_file),
+                )
 
             cid = docker.create_container("test:latest", ["/bin/sh"])
             assert cid == "cid1"
