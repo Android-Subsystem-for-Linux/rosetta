@@ -124,7 +124,7 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 | Kotlin 包与应用标识 | `com.github.asl.*`（`framework/`、`runtime/`、`devtools/`） | `com.github.asl.rosetta`（App 包名、`applicationId`、Provider authority） |
 | 宿主原生库与 Rust crate | 点分 `.so`：`libasl.<domain>[.<part>].so`（共 13 个自研宿主库）；Cargo 包 `asl-*` / crate `asl_*`（执行端保留 `shim`） | 分发产物：`rosetta-{debug,release}.{apk,aab}`、`rosetta-{debug,release}-{base,split-*}.apk` |
 | Guest 表面与系统符号 | 路径与变量 `/mnt/asl/`、`ASL_*`；客体库 `libasl.graphics.{egl,gbm,vulkan}.so`、`libasl.codec.vaapi.so`（`asl_drv_video.so` 符号链接）；守护进程与线程前缀 `asl-*`/`AslLayer-*` | —（不向客体暴露 `rosetta`） |
-| 契约、标签与 CLI | Protobuf `contracts/proto/{asl,grpcjsb}/`、OCI 标签 `dev.asl.*`、头 `x-asl-token`、CLI 套接字与 context `asl` | 宿主 WebUI 进程名 `rosetta-webui`、字体路由 `/__rosetta_fonts/`、主题样式 ID `webui-app-theme` |
+| 契约、标签与 CLI | Protobuf `contracts/proto/{asl,gobind,grpcjsb}/`、OCI 标签 `dev.asl.*`、头 `x-asl-token`、CLI 套接字与 context `asl` | 宿主 WebUI 进程名 `rosetta-webui`、字体路由 `/__rosetta_fonts/`、主题样式 ID `webui-app-theme` |
 | 用户可见界面与 Git 坐标 | —（不向普通 App 用户暴露 `asl`） | App 名称/图标、Compose 与 WebUI 文案；仓库名、`go.mod` 模块路径、fork 分支名 `rosetta` |
 
 ---

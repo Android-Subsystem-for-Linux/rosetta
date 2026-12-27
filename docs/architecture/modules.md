@@ -130,7 +130,7 @@ flowchart TB
 | `framework/ndk/` | Rust | `asl_ndk_compat`：收口 NDK API 29 图形/窗口 `bindgen` 绑定及运行期 `dlsym` 封装的高版本与私有 NDK 符号 |
 | `framework/media/` | Rust | `asl_media`：跨进程媒体原语共享库（`MediaImageReader`、`AhbPool`、GLES3 `EglBlitter`、`RawMmap` 与同步围栏合并） |
 | `framework/dbus/` | Rust | `asl_dbus`：无 `dbus-daemon` 的点对点 D-Bus（`zbus 6.7.0`）通用服务端底座 `P2pDbusServer`，支持 `SCM_RIGHTS` FD 传递 |
-| `bindings/` | C/C++、Rust、Bazel | 12 个外部第三方原生库与 Prefab 独立共享库封装（`adrenotools`、`bluez`、`libtpms`、`oboe`、`onnxruntime`、`pulseaudio`、`qnn`、`neuropilot`、`zstd` 等），见 [bindings/AGENTS.md](../../bindings/AGENTS.md) |
+| `bindings/` | C/C++、Rust、Bazel | 13 个外部第三方原生库与 Prefab 独立共享库封装（`adrenotools`、`bluez`、`libtpms`、`oboe`、`onnxruntime`、`pulseaudio`、`qnn`、`neuropilot`、`sqlite`、`zstd` 等），见 [bindings/AGENTS.md](../../bindings/AGENTS.md) |
 | `contracts/` | Protobuf、AIDL、Kotlin、Rust、Go | 全仓单一契约源：`proto/{asl,gobind,grpcjsb}/`、`aidl/executor/`、`parcel/`、`dbus/`（**7 模块 / 8 接口**，自动生成 Go 客户端）与 `abi/{go,rust}/` |
 
 ### 3. 运行时、客体载荷与工程基础设施（`runtime/`、`guest/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`）
@@ -150,7 +150,7 @@ flowchart TB
 | `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），经 `erofs_elf_so` 打入 `lib/arm64-v8a/libasl.erofs.{core,features.*}.so`（逻辑名 `core.erofs` / `features/*.erofs`），见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `bazel/` | Starlark、Python | 项目无关命名的通用构建规则、工具链、第三方 overlay、补丁与静态门禁，见[构建指南](../development/building.md) |
 | `tools/` | Go、Kotlin、Rust、Python、JS | 19 个离线构建期工具，含 `gobind`、`erofs-packer`、`ffi-lint`、`hilt-bridge`、`ksp2-bridge`、`gradle-bridge`、`uniffi-bindgen`、`xta64-bindings` 等 |
-| `tests/` | Python、Kotlin、Go、Rust | 14 个独立测试与真机编排套件，含 `device`、`desktop`、`inference`、`hosted`、`gobind`、`graphics`、`ntsync`、`split-smoke`、`upstream` 等，见[测试索引](../testing/overview.md) |
+| `tests/` | Python、Kotlin、Go、Rust | 15 个独立测试与真机编排套件，含 `device`、`desktop`、`inference`、`hosted`、`gobind`、`graphics`、`ntsync`、`split-smoke`、`upstream`、`wine` 等，见[测试索引](../testing/overview.md) |
 | `3rdparty/` | — | 8 个只读组织 fork 子模块（工作分支 `rosetta`），见[第三方依赖](../development/third-party.md) |
 
 运行时加载与线程治理遵守三条约束：

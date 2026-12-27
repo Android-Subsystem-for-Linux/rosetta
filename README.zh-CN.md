@@ -14,7 +14,7 @@
 
 **在普通现代 Android 应用（`minSdk 29`、`targetSdk 37`）内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、完整硬件加速 Wayland 桌面与原生 ARM64 Wine 载荷 —— 零 Root、零 KVM、免 ADB、免开发者模式「解除子进程限制」，彻底不受 Android 幻影进程杀手（Phantom Process Killer）限制。**
 
-与 [Termux](https://github.com/termux/termux-app)、[Winlator](https://github.com/brunodev85/winlator)、[DroidDesk](https://github.com/orailnoor/DroidDesk) 及 [`proot`](https://github.com/proot-me/proot) 方案的本质区别在于：Rosetta 从不直接 `fork()`/`execve()` 无托管原生子进程，也无需为了绕过 Android 10+ W^X 限制而把 `targetSdk` 锁死在 28。所有容器内核与执行端均作为 Android AMS 正式托管的 `Service` 进程运行（`:employee0..511`），由自研单层 Rust 动态二进制翻译器（`shim`）在内存内直接翻译执行客体 ELF，并结合用户态 Linux 内核（gVisor `Sentry`）与嵌入式 Docker Engine（`dockerd` + `containerd` + BuildKit）。在 Snapdragon 695 真机上，实测达到 GFXBench 5.0 Aztec Ruins **原生 GPU 性能的 99.3%**、SciMark2 **原生 ARM64 的 96.2%**、x86\_64 CoreMark **原版 Box64 的 1.34×**，并以 **106.2 FPS** 流畅驱动未修改的 Phosh、Plasma Mobile 与 GNOME 48 桌面。
+与 [Termux](https://github.com/termux/termux-app)、[Winlator](https://github.com/brunodev85/winlator)、[DroidDesk](https://github.com/orailnoor/DroidDesk) 及 [`proot`](https://github.com/proot-me/proot) 方案的本质区别在于：Rosetta 从不直接 `fork()`/`execve()` 无托管原生子进程，也无需为了绕过 Android 10+ W^X 限制而把 `targetSdk` 锁死在 28。所有容器内核与执行端均作为 Android AMS 正式托管的 `Service` 进程运行（`:employee0..511`），由自研单层 Rust 动态二进制翻译器（`shim`）在内存内直接翻译执行客体 ELF，并结合用户态 Linux 内核（gVisor `Sentry`）与嵌入式 Docker Engine（`dockerd` + `containerd` + BuildKit）。在 Snapdragon 4 Gen 1 真机上，实测达到 GFXBench 5.0 Aztec Ruins **原生 GPU 性能的 99.3%**、SciMark2 **原生 ARM64 的 96.2%**、x86\_64 CoreMark **原版 Box64 的 1.34×**，并以 **106.2 FPS** 流畅驱动未修改的 Phosh、Plasma Mobile 与 GNOME 48 桌面。
 
 [快速上手](#快速上手) · [方案对比](#与其他-android-linux-方案对比) · [核心能力](#核心能力) · [真机基准](#真机基准) · [工作原理](#工作原理) · [能力标签](#能力标签) · [已知边界](#已知边界) · [看板娘](docs/guide/mascot.md) · [完整文档](docs/README.md)
 
@@ -154,7 +154,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 <details>
 <summary>测试硬件、产物模式与完整报告链接</summary>
 
-- **计算（`shim`）**：Redmi 22101317C（Snapdragon 695 / SM4375，Android 14，双核 Cortex-A78 @ 2.02 GHz），`release` 独立 Hosted 路径对照同机原生 A64 与原版 Box64（三轮中位数，自检哈希一致）。单线程 `getpid` **0.75 µs**（A64）/ **0.74 µs**（x64）；x64→A64 `sin` **28.3 ns**（快于原版 Box64 的 30.6 ns）。详报：[shim.md](docs/results/shim.md)。
+- **计算（`shim`）**：Redmi 22101317C（Snapdragon 4 Gen 1 / SM4375，Android 14，双核 Cortex-A78 @ 2.02 GHz），`release` 独立 Hosted 路径对照同机原生 A64 与原版 Box64（三轮中位数，自检哈希一致）。单线程 `getpid` **0.75 µs**（A64）/ **0.74 µs**（x64）；x64→A64 `sin` **28.3 ns**（快于原版 Box64 的 30.6 ns）。详报：[shim.md](docs/results/shim.md)。
 - **GPU 与桌面**：Redmi 22101317C（Adreno 619，1080×2400 @ 120 Hz），`rosetta-release.apk`（8 核）。GFXBench 4.0 1080p 离屏 5 场景几何均值 **85.5%**（4 项 GPU 受限场景 **97.7%–100.6%**，CPU draw-call 压测 `gl_driver2_off` **47.1%**）。视频硬解采自 Qualcomm Venus（`rosetta-debug.apk`）。详报：[graphics-and-desktop.md](docs/results/graphics-and-desktop.md)。
 - **网络、存储、音频与验收**：网络采自 `rosetta-release.apk`（[network.md](docs/results/network.md)）；`decorfs` v2 release 微基准（[filesystem.md](docs/results/filesystem.md)）；AAudio MMAP Exclusive 采自 Honor YAL-AL10 `rosetta-release.apk`、多流 A/B 采自 Redmi `rosetta-debug.apk`（[audio.md](docs/results/audio.md)）；gVisor ARM64 基线（255/259 目标、461/465 分片、14,231 测试体）与 Box64 v0.4.4（34/34）采自 API 36 模拟器，Linux `ntsync`（12/12 可跑 + 5/5 契约）采自 Redmi 真机（[acceptance.md](docs/results/acceptance.md)）。
 

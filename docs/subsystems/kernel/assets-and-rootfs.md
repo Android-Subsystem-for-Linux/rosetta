@@ -108,7 +108,7 @@ sequenceDiagram
         H->>H: ApkErofsLocator 解析 ZIP/ZIP64 CD + LFH + ELF64 PT_NOTE（ASL_EROFS）
         H->>K: 若 16 KiB 页对齐则在 sliceOffset 探测 PROT_READ + MAP_SHARED
         alt 对齐且映射成功
-            Note over H: 经 SentryService 持有的 AssetSlices.Pool 缓存至 onClose() 并清理 cache/asset-fd/<scope>/ 与旧 cache/erofs-entry-fd/
+            Note over H: 经 SentryService 持有的 AssetSlices.Pool 缓存至 onClose() 并清理 cache/asset-fd/<scope>/
         else 条目重压缩、未页对齐或拒绝映射
             H->>H: 按 (dev,ino,size,mtim,lfhOffset,compSize,uncompSize,crc32) 原子提取纯 EROFS 载荷至 cacheDir/asset-fd/<scope>/<fp>/
             Note over H: 返回 (stagedPfd, 0, payloadSize)
@@ -124,7 +124,7 @@ sequenceDiagram
 
 - **统一入口**：`framework/foundation/kotlin` 按每文件单一顶层类型拆分为 `AssetSlice`、`AssetSliceLocation`、`ApkErofsLocator` 与 `AssetSlices`，为 `SentryService`、`WebUiService`、`ErofsArchive` 与 `ZstdBundles` 提供单飞共享 `Pool`、双射逻辑名校验（禁止段内 `.`）、`openErofsSlice` / `locateErofsSlice` 及缓存段校验/清理辅助。
 - **解析与直映优先**：纯 JVM `FileChannel` 解析器 `ApkErofsLocator` 依次支持 ZIP EOCD 逆向扫描（校验 comment/CD 边界防伪签名）、ZIP64 `0x0001` 条件字段、GP bit 3 安全 CD 读取（拒绝加密）、真实 LFH `nameLen+extraLen` 与 ELF64 `PT_NOTE`（`ASL_EROFS`，兼容 `p_align = 4/8`）；优先命中 `nativeLibraryDir`（外部强启 `extractNativeLibs="true"`）或按指纹缓存的 APK/Split 索引（仅对 `ProcessContext.application` 读写进程级缓存，并在未命中/`ENOENT` 时重查一次 `liveApplicationInfo`），在 `sliceOffset` 处探测 `MAP_SHARED`。
-- **持久化缓存回退**：若条目被重压缩为 `DEFLATED`、偏移未页对齐或 `mmap` 返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`/`EINVAL`，则复用 `java.util.zip.ZipFile`（或 `FileChannel.transferTo`）原子提取**纯 EROFS 载荷**至 `<cacheDir>/<cacheSubdir>/<scope>/<fp>/<sha256(key)>.asset` 并返回 `offset = 0`；直映快路径同步清理 `<cacheDir>/asset-fd/<scope>/` 与历史残留 `<cacheDir>/erofs-entry-fd/`。
+- **持久化缓存回退**：若条目被重压缩为 `DEFLATED`、偏移未页对齐或 `mmap` 返回 `EACCES`/`EPERM`/`ENODEV`/`EOPNOTSUPP`/`ENOSYS`/`EINVAL`，则复用 `java.util.zip.ZipFile`（或 `FileChannel.transferTo`）原子提取**纯 EROFS 载荷**至 `<cacheDir>/<cacheSubdir>/<scope>/<fp>/<sha256(key)>.asset` 并返回 `offset = 0`；直映快路径同步清理 `<cacheDir>/asset-fd/<scope>/`。
 - **进程内生命周期**：`SentryService` 在进程内直接持有 `AssetSlices.Pool`，跨 `onHostAttached` Supervisor 认养保持不变，在 `SentryService.onClose()` 完成 `runtime?.stop()` 与 `children.close()` 后释放；每次 `openAssetSlice` 均返回独立 `dup()`ed FD 供 Go `Close()` 关闭。
 
 #### 宿主读取、懒挂载与子系统覆盖
@@ -173,9 +173,9 @@ sequenceDiagram
 以下 APK/Split 资产服务于宿主机工具、App UI 与宿主侧硬件加速服务，均不进入容器 `/mnt/asl/`（按需解压与缓存目录布局见[应用数据目录与存储布局](../../architecture/storage-layout.md)）：
 
 - **`assets/host/devtools`**：单一双架构（`x86_64` + `aarch64`）Fat APE 可执行文件，由 `//devtools/python/cli:devtools` 基于 `cosmo-python` 打包并以 ZIP `STORED` 存入可选 `split_devtools` 与全量单包（基础 `base.apk` 不含 `host/` 资产）。
-- **`lib/arm64-v8a/libasl.erofs.fonts.so`**：无压缩 16 KiB EROFS 镜像套 16 KiB 只读 ELF64 头（`//app/fonts:fonts_erofs` + `erofs_elf_so`），封装 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`。宿主由 `AppFonts` 经 `ErofsArchive.mapEntryByteBuffer` 驱动 Compose `AndroidFont`，WebView 与外部浏览器 `/__rosetta_fonts/` 由 `WebUiService` 经 `AssetSlices.locateErofsSlice` 交给 Go `staticfs.go` 按需读取，客体经 `RosettaFontImage` SPI 共享挂载，宿客零重复打包。
+- **`lib/arm64-v8a/libasl.erofs.fonts.so`**：无压缩 16 KiB EROFS 镜像套 16 KiB 只读 ELF64 头（`//app/fonts:fonts_erofs` + `erofs_elf_so`），封装 `HarmonyOS Sans SC`（6 字重）、`JetBrains Mono Variable` 与 `conf.d/60-asl-host-fonts.conf`。宿主由 `AppFonts` 经 `ErofsArchive.mapEntryByteBuffer` 驱动 Compose `AndroidFont`，WebView 与外部浏览器 `/__rosetta_fonts/` 由 `WebUiService` 经 `AssetSlices.locateErofsSlice` 交给 Go `staticfs.go` 按需读取，客体经 `HostFontImage` SPI（`RosettaFontImage` 实现）共享挂载，宿客零重复打包。
 - **分包固实固件归档（`ZstdBundle` SPI）**：按需硬件加速分包（如 `split_inference_qnn` 的 `assets/inference/qnn/skel.tar.zst`）以固实 `.tar.zst`（ZIP `STORED`）存放 NPU/DSP 固件，首次激活时由 `ZstdBundles` 原子解压至 `<noBackupFilesDir>/zstd-bundles/<id>/<ver>/`，卸载后由 `:supervisor` 自动回收孤儿目录。
-- **其余 App 资产**：`assets/webui/*`（`ZIP_DEFLATED` 压缩资产目录，来自 `//app/webui/ts:dist`，含合入的 `shell.ts`；由 WebView 本地拦截与 Go `staticfs.go` 懒读 `base.apk` 同源服务）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接）与 `assets/licenses/`（含 `app/webui-upstream-BSD-3-Clause.txt` 等第三方开源许可证归档）。
+- **其余 App 资产**：`assets/webui/*`（`ZIP_DEFLATED` 压缩资产目录，来自 `//app/webui/ts:dist`，含合入的 `shell.ts`；由 WebView 本地拦截与 Go `staticfs.go` 懒读 `base.apk` 同源服务）、`assets/grpcjsb/bootstrap.js`（WebView 同源 gRPC 桥接）与 `assets/licenses/`（含 `assets/licenses/app/webui-upstream-BSD-3-Clause.txt`，源自 `app/webui/LICENSE.upstream` 等第三方开源许可证归档）。
 
 `DevToolsProvider`（`:supervisor` 进程，归属可选 `split_devtools`）对外提供 `/host/devtools`（流式拉取宿主 CLI；Windows 另存为 `devtools.exe`）、`/attach/<port>/<token>`（runsc 接入握手）与 `/help`（按设备语言返回本地化帮助）三条路由，鉴权与流协议见[启动握手与流协议](../devtools/protocol.md)：
 

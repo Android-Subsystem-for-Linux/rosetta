@@ -14,7 +14,7 @@
 
 ## 1. 活跃播放通路、动态延迟与无锁 Rewind
 
-条件：Honor `YAL-AL10`（Kirin 980，Android 10 / API 29，`aaudio.mmap_policy=2`，`aaudio.mmap_exclusive_policy=2`），源码 `f647e1b7`，`rosetta-release.apk`（全量 `opt`），ARM64 8 核前台。独立 Oboe 探测由 `//tests/device -- audio-oboe` 运行（测量提交期路径为 `//tools/device`，现已迁至 `//tests/device`）；容器端到端在开启 `--label dev.asl.audio=true` 的 Alpine 3.21 容器内以 `pacat`（48 kHz 立体声 `float32le`）配合 `PULSE_LOG=4`、`pactl list sinks/sink-inputs`、`dumpsys media.audio_flinger` 与 `dumpsys meminfo` 采样。
+条件：Honor `YAL-AL10`（Kirin 980，Android 10 / API 29，`aaudio.mmap_policy=2`，`aaudio.mmap_exclusive_policy=2`），源码 `f647e1b7`，`rosetta-release.apk`（全量 `opt`），ARM64 8 核前台。独立 Oboe 探测由 `//tests/device -- audio-oboe` 运行；容器端到端在开启 `--label dev.asl.audio=true` 的 Alpine 3.21 容器内以 `pacat`（48 kHz 立体声 `float32le`）配合 `PULSE_LOG=4`、`pactl list sinks/sink-inputs`、`dumpsys media.audio_flinger` 与 `dumpsys meminfo` 采样。
 
 ### 硬件直通与空闲回收
 
@@ -41,7 +41,7 @@
 
 ## 2. 空闲 CPU 与 `memfd + srbchannel` 受控 A/B
 
-条件：Redmi `22101317C`（Snapdragon 695，Android 14 / API 34），源码 `867d03a8`，`rosetta-debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`（与 `PULSE_PROP='enable-shm=no'` 纯 `AF_UNIX` 套接字基线同会话 A/B，核实大小核频率一致：`1804.8 MHz` / `2016.0 MHz`，持续采样 6 s；CPU% 以 `100% = 1 物理核` 计）。
+条件：Redmi `22101317C`（Snapdragon 4 Gen 1，Android 14 / API 34），源码 `867d03a8`，`rosetta-debug.apk`（Rust `-Copt-level=2`、PulseAudio 17.0 `fastbuild`、Go `fastbuild`），ARM64 8 核，开启 `memfd` SHM + `srbchannel`（与 `PULSE_PROP='enable-shm=no'` 纯 `AF_UNIX` 套接字基线同会话 A/B，核实大小核频率一致：`1804.8 MHz` / `2016.0 MHz`，持续采样 6 s；CPU% 以 `100% = 1 物理核` 计）。
 
 ### 空闲态 CPU 与 memfd 断连回收
 

@@ -39,7 +39,7 @@ Sentry `virtgpu`（`runtime/sentry/go/pkg/sentry/extensions/virtgpu/`）与宿�
 | **初始模式** | `GraphicsService` 启动即读取 Android 默认显示的物理像素、刷新率（mHz）、毫米尺寸与缩放比作为初始 `KmsDisplayConfig`，保证合成器在打开显示界面前即按原生分辨率与 HiDPI 物理尺寸完成首帧模式设置 |
 | **wlroots 原地旋转** | 绑定 `zwlr_output_manager_v1` 的合成器（Phosh、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 上原地切换横竖屏模式与 1/120 量化缩放，Sentry 保持 `link-status = Good (0)` 不拆毁活跃输出 |
 | **KWin / Mutter 热插拔** | 未启用 `zwlr_output_manager_v1` 的合成器由 Sentry 更新 EDID 与 sysfs 模式、置位 `link-status = Bad (1)`（下次 `ALLOW_MODESET` 提交清零回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1 与组 2 广播 `HOTPLUG=1` |
-| **零拷贝与 2D Dumb** | 3D 与外部视频/摄像头 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `ImportedAhbStore` 零拷贝直交 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 3 槽 AHB 上传并响应 `DIRTYFB` |
+| **零拷贝与 2D Dumb** | 3D 与外部视频/摄像头 GEM `ADDFB2` 经 gfxstream AHB 解析器与 `ImportedAhbStore` 零拷贝直交 HWC Overlay；`CREATE_DUMB` 经 `Native2dStore` 惰性 4 槽环 AHB（按脏区追踪，稳态 2 槽）上传并响应 `DIRTYFB` |
 
 - **KMS 属性覆盖**：`Connector` 提供 `DPMS`、`link-status` 与 `panel orientation`；`CRTC` 提供 `ACTIVE`、`MODE_ID`、`OUT_FENCE_PTR` 以及 `FLIP_COMPLETE` / `VBLANK` / `CRTC_SEQUENCE` 事件；4 个 `Plane` 完整暴露 `IN_FENCE_FD`、`FB_DAMAGE_CLIPS`、`ALPHA`、`pixel blend mode`、`HOTSPOT_X` / `Y` 与硬件探测的 `IN_FORMATS` 表。
 - **双组 uevent 编码**：热插拔向 `NETLINK_KOBJECT_UEVENT` 组 1 投递内核 ASCII 事件，同时向组 2 投递兼容 `libudev` 的 40 B 二进制头（含 `0xfeedcafe` 魔数、MurmurHash2 与 Tag Bloom 滤镜）。
@@ -107,7 +107,7 @@ flowchart LR
 | `--desktop=plasma` + `--kwin-im` | 桌面代理负责剪贴板与 XIM；KWin 按 `asl-ime.desktop` 经私有 `WAYLAND_SOCKET` 拉起 `--kwin-im`，结合 `zwp_input_method_v1`、透明 `zwp_input_panel_v1` 与 `asl-cursor-tracker.js` 桥接输入法与光标位置 | Plasma Mobile / `kwin_wayland` 6 |
 | `--desktop=gnome` + `--ibus` | `ibus-daemon` 加载 `asl-ime.xml` 驱动 `--ibus` 引擎；GNOME Shell 扩展 `asl-bridge@asl.local` 经会话总线 `org.asl.DisplayBridge` 同步舞台尺寸、双向剪贴板与手动软键盘开关，同时抑制 GNOME 内置软键盘 | GNOME Shell / `mutter` |
 
-- `TakeDevice` 白名单严格限定为 `/dev/dri/card0` 与 `/dev/input/event0..3`；`zwp_input_method_manager_v2` 采用单在途提交队列、纯提交合并与 `wl_display.sync` 屏障，消除 `done` serial 竞态；`asl-ime.desktop` 通过 `X-KDE-Wayland-VirtualKeyboard=true` 注册，`asl-ime.xml` 位于 `/mnt/asl/opt/graphics/share/ibus/component/`。
+- `TakeDevice` 白名单严格限定为 `/dev/dri/card0`（`226:0`）、`/dev/dri/renderD128`（`226:128`）与 `/dev/input/event0..31`（`13:64..95`）；`zwp_input_method_manager_v2` 采用单在途提交队列、纯提交合并与 `wl_display.sync` 屏障，消除 `done` serial 竞态；`asl-ime.desktop` 通过 `X-KDE-Wayland-VirtualKeyboard=true` 注册，`asl-ime.xml` 位于 `/mnt/asl/opt/graphics/share/ibus/component/`。
 
 ## 桌面启动脚本
 

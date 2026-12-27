@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/executor/rust/`
 
-shim 用 `yaxpeax-x86` 统一译码 32 位 `i386`（`Isa::X86`）与 64 位 `x86_64`（`Isa::X64`）指令并直接生成 A64 机器码，与 A64 前端共用后端、运行时、三级独立跳转表与精确恢复机制。尚未支持的指令明确返回 `Unsupported`，无解释器回退。
+shim 用 `yaxpeax-x86` 统一译码 32 位 `i386`（`Isa::X86`）与 64 位 `x86_64`（`Isa::X64`）指令并直接生成 A64 机器码，与 A64 前端共用后端、运行时、三种 ISA 各自独立的两级跳转表与精确恢复机制。尚未支持的指令明确返回 `Unsupported`，无解释器回退。
 
 ```mermaid
 flowchart TB

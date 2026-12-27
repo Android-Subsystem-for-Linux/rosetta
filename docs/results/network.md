@@ -4,7 +4,7 @@
 
 **真机 Release（全量 `opt`）实测：`--network host` 单流 TCP RX 达 12.60 Gbps、4 流 TX 达 13.59 Gbps；默认 NAT 沙盒 4 流达 7.12 Gbps。** 桥接路径采用每方向 1 MiB（单容器 2 MiB）`netring` 共享内存环 + 64 KiB `HostGSO` + 扁平化 L2 交换织网 + 单一外部 `gateway` 栈，移除 `runtime.Gosched()` 忙等并启用 `drainBatch` 增量 `Flush()` 后，4 流 TX 达 3.85–3.95 Gbps 且 **0 重传**，`bridge_c2c` `TCP_RR` 降低 **33.1%**、`dockerd` CPU 降低 **37.8%**。
 
-核心指标（Redmi `22101317C`，Snapdragon 695 / SM4375，Android 14 / API 34，`rosetta-release.apk` 全量 `opt`，ARM64 8 核，3 轮中位数，完整口径见下节）：
+核心指标（Redmi `22101317C`，Snapdragon 4 Gen 1 / SM4375，Android 14 / API 34，`rosetta-release.apk` 全量 `opt`，ARM64 8 核，3 轮中位数，完整口径见下节）：
 
 - **宿主直通（`host_to_host`，`hostinet`）**：单流 TX/RX **5,173 / 12,602 Mbps**、4 流 **13,587 Mbps**，`TCP_RR` **5,577 TPS（178.2 µs）**，`UDP_RR` **5,460 TPS（182.2 µs）**；CPU 归因采样下 **4,337 Mbps** 耗 `runsc-sandbox` 73.1% + 执行端 33.4%（**40.7 Mbps / 1% CPU**）。
 - **默认 NAT 沙盒（`sandbox_to_host`，`memLinkPair` + UDP `mmsg`）**：单流 TX/RX **3,527 / 4,593 Mbps**、4 流 **7,117 Mbps**，UDP 1400B **389 Mbps / 34.8k PPS**、UDP 64B **42.9k PPS**，`TCP_RR` **2,814 TPS（352.2 µs）**、`UDP_RR` **2,867 TPS（346.7 µs）**；CPU 归因下 **4,599 Mbps** 耗 `runsc-sandbox` 191.1% + 执行端 32.3%（**20.6 Mbps / 1% CPU**）。
@@ -16,7 +16,7 @@
 
 ## 1. 全路径真机吞吐、包率与延迟对照（Release）
 
-条件：Redmi `22101317C`（Snapdragon 695 / SM4375，Android 14 / API 34，内核 `5.4.289`，8 核：2×Cortex-A78 + 6×Cortex-A55），`rosetta-release.apk`（全量 `opt`，`debuggable=false`，分支 `feat/bt-idle-isolation-netring-opt`，最终 APK SHA-256 `1dcb970d...`），工具为 `//tests/device -- netbench`（测量提交期路径为 `//tools/device`，现已迁至 `//tests/device`），预编译 ARM64 `iperf3 3.20` + `netperf 2.7.0`（`@bench_net_bins` + `@guest_glibc`），`duration=5s`、`crr_duration=3s`、3 轮中位数；`native_lo` 在 Android 宿主侧原生直接运行同一二进制作基准。`sandbox_to_host` 路径不经 `netring` / `virtualBridge`，表中采用同机同分支 Stage 0 基线 `rosetta-release.apk`（`e15be4a4`，SHA-256 `0ed3b1cd...`）的 3 轮中位数（在最终 APK 上抽检单流/4 流无回退）。
+条件：Redmi `22101317C`（Snapdragon 4 Gen 1 / SM4375，Android 14 / API 34，内核 `5.4.289`，8 核：2×Cortex-A78 + 6×Cortex-A55），`rosetta-release.apk`（全量 `opt`，`debuggable=false`，最终 APK SHA-256 `1dcb970d...`），工具为 `//tests/device -- netbench`，预编译 ARM64 `iperf3 3.20` + `netperf 2.7.0`（`@bench_net_bins` + `@guest_glibc`），`duration=5s`、`crr_duration=3s`、3 轮中位数；`native_lo` 在 Android 宿主侧原生直接运行同一二进制作基准。`sandbox_to_host` 路径不经 `netring` / `virtualBridge`，表中采用同机基线 `rosetta-release.apk`（`e15be4a4`，SHA-256 `0ed3b1cd...`）的 3 轮中位数（在最终 APK 上抽检单流/4 流无回退）。
 
 | 指标 | `native_lo`（原生基准） | `guest_lo`（netstack lo） | `host_to_host`（`hostinet`） | `sandbox_to_host`（`memLinkPair`） | `bridge_to_host`（`netring` + 扁平网关） | `bridge_c2c`（`netring` L2 直拷） | `host_to_bridge_pub`（`-p` 发布） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -57,7 +57,7 @@
    - **问题**：单方向 1 MiB 环仅容 15 个 65,014 B GSO 超级帧；旧实现等到整批（最多 32 帧或环空）才统一 `c.rx.Flush()`，导致 4 流 TX 隔离计数出现 `txPushFull=101,180`（`bridge_to_host`）与 `204,784`（`bridge_c2c`）并伴随丢帧重传。
    - **改动**：改为每消费累计 `48 KiB` 或 `8` 帧即刻 `c.rx.Flush()`。
    - **收益**：`txPushFull` 骤降 95%–99.5%（`txDrops` 归零）；3 轮交替 A/B 下 `bridge_to_host` 4 流 TX 提升 **+7.5%**（重传 45 → 1）、1 流 RX 提升 **+41.9%**（最终回归 4 流 TX **3,845 Mbps / 0 重传**），`bridge_c2c` 4 流 TX 提升 **+7.2%**（最终回归 **3,952 Mbps / 0 重传**）。
-   - **环容量权衡**：将 `DefaultRingSize` 翻倍（`1 MiB → 2 MiB`）的 3 轮交替 A/B 仅使 4 流 TX 增 +0.9%–+1.2%（未达 10% 门禁），反而因超出 Snapdragon 695 末级缓存致 `bridge_to_host` 1 流 RX 劣化 -25.8% 且每容器多占 2 MiB 共享内存，已回滚保留每方向 1 MiB（单容器 2 MiB）默认容量。
+   - **环容量权衡**：将 `DefaultRingSize` 翻倍（`1 MiB → 2 MiB`）的 3 轮交替 A/B 仅使 4 流 TX 增 +0.9%–+1.2%（未达 10% 门禁），反而因超出 Snapdragon 4 Gen 1 (SM4375) 末级缓存致 `bridge_to_host` 1 流 RX 劣化 -25.8% 且每容器多占 2 MiB 共享内存，已回滚保留每方向 1 MiB（单容器 2 MiB）默认容量。
 4. **`virtualBridge` 零分配 FDB 与 UDP 批处理**
    - **改动与微基准**：`virtualBridge.fdb` 键由 `tcpip.LinkAddress`（`string`）改为值类型 `[6]byte` 并在 `bridgeGateLink.deliverFrame` 合并单次 `RLock`；真机 ARM64 `opt` 微基准中 `BenchmarkVirtualBridgeFDBLookup`（138.6 → **79.0 ns/op**）与 `BenchmarkVirtualBridgeHandlePortFrameGateway`（398.8 → **306.2 ns/op**）均由 `1 allocs/op` 降至 **`0 allocs/op`**。
    - **UDP 收益**：4 MiB 宿主收发缓冲、32 包 `recvmmsg` 与自适应 `sendmmsg` 使 `bridge_to_host` UDP 64B 达 **51.2k PPS**（超过逐包 `sendto` 原生回环 44.6k PPS），`bridge_c2c` UDP 64B 提升至 **36.7k PPS**。
@@ -83,5 +83,5 @@
 | --- | --- |
 | 外部物理无线/以太网链路与多机互测 | `host_to_host` / `sandbox_to_host` / `bridge_to_host` 均以设备本地 `wlan0` IP 作同机对端以剥离无线信道波动，未覆盖外网 Wi-Fi/蜂窝吞吐与高 BDP 丢包场景 |
 | IPv6 端到端吞吐基准与高并发连接压测 | IPv6 已在 `netring_test` 验证 4 MiB `HostGSO` 流并在 `gateway_test` 验证 DNS/ICMPv6/NAT 语义（`gateway_test` 4 MiB `memLink` 流覆盖 IPv4），`netbench` 真机端到端仅测 IPv4；千级并发长连接与多容器同桥拥塞尚未压测 |
-| 非 root 设备 `simpleperf` 内核符号解析 | Redmi `22101317C` 非 root 环境下 `/proc/sys/kernel/kptr_restrict` 屏蔽 `[kernel.kallsyms]` 函数名，内核侧只能给出总占比与地址热点，无法逐符号拆分 `futex`/`epoll_pwait`/`eventfd`（测试期用户态 `libgojni.so` 已通过 `.gopclntab` 完成符号化，现已拆分为 `libasl.sentry.so` / `libasl.engine.so`） |
+| 非 root 设备 `simpleperf` 内核符号解析 | Redmi `22101317C` 非 root 环境下 `/proc/sys/kernel/kptr_restrict` 屏蔽 `[kernel.kallsyms]` 函数名，内核侧只能给出总占比与地址热点，无法逐符号拆分 `futex`/`epoll_pwait`/`eventfd`（用户态符号通过 `.gopclntab` 解析） |
 | MIUI / Android 14 Cached App Freezer 干扰 | 测试设备在长时间无前台触摸交互或卸载重装未加入电量白名单时，系统可能将无新 Binder 往来超 ~10 秒的容器 `runsc-sandbox` 降级至 `bg` 并触发冻结（`host_to_host`、`guest_lo`、`sandbox_to_host` 与 `bridge_to_host` 均会受影响，属宿主进程管理行为，不影响网络数据面本身）；实测需保持屏幕前台交互并配置 `deviceidle whitelist` |

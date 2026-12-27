@@ -24,7 +24,7 @@ flowchart TD
 | 多台设备时连错目标 | 用 `adb devices -l` 确认序列号，在二级命令前传 `--device <序列号>`；它优先于 `ANDROID_SERIAL` |
 | CLI 提示未知选项或多余参数 | 用 `devtools --help` 或 `devtools runsc help <命令>` 核对支持范围；`--device` 放在二级命令前，`--bundle` 等放在容器 ID 前 |
 | CLI 等待前台服务或提示启动被拒绝 | 正常打开一次 App 主界面，再按 CLI 错误定位；部分 ROM 对后台启动有额外限制 |
-| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`graphics`/`audio`/`codec`/`camera`/`bluetooth`/`usb`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
+| 报 `FeatureNotInstalledException` | 缺少请求的 Split（`graphics`/`audio`/`codec`/`camera`/`bluetooth`/`tpm`/`inference`/`inference_qnn`/`inference_neuropilot`/`devtools`）；用单包或 `--splits --features=...` 补装 |
 | 安装 APK 后容器消失 | 包管理器会重启应用；部署前先结束容器，不要在测试或运行期间安装 |
 | 命令中途断线 | 首次业务 Start 发送后不会自动重放；先用 `list`/`state` 核对状态再决定下一步，见[故障与提交边界](../subsystems/devtools/protocol.md#期限背压与故障处理) |
 

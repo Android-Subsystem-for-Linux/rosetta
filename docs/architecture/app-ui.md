@@ -55,7 +55,7 @@ flowchart LR
 | `app/webui/{go,kotlin,ts}` | `base` | 宿主原生管理界面：独立 `:webui` `LifecycleService`（`WebUiService`、`WebUiControl`、`WebUiClient`、`WebUiCredentials`、`WebUiHostBridge`）、`gobind` `libasl.webui.so` 与 SvelteKit 前端（合入 `src/lib/rosetta/{bridge,shell}.ts`，打包至 `assets/webui/`） |
 | `app/base` | `base` | `DashboardScreen`、常驻 WebView 与 `GrpcJsbServer`（暴露 `DashboardService`/`DashboardHostService`，按 SPI 挂载扩展服务） |
 | `app.preferences`、`app.ui` | `base` | `AppPreferences`、触控手势修饰符、动效规范、`WindowSystemBars` 与共享 `RosettaTheme` |
-| `app/graphics` | `split_graphics` | `DisplayActivityOverride`、`DisplayDashboardActivity`、`DisplayBridgeService` SPI、`DisplayPreferences`、转场状态机与悬浮 HUD |
+| `app/graphics` | `split_graphics` | `DisplayActivityOverride`、`DisplayDashboardActivity`、`DisplayGrpcServiceContributor`（实现 `DashboardServiceContributor` SPI，贡献 `DisplayBridgeService` gRPC 服务）、`DisplayPreferences`、转场状态机与悬浮 HUD |
 | `runtime/graphics/{kotlin,rust}/client` | `split_graphics` | 前台显示客户端：`DisplayActivity`、`DisplayClient`（含连接与剪贴板同步）及原生输入/IME 引擎 `libasl.graphics.client.so` |
 
 ---
@@ -67,7 +67,7 @@ flowchart LR
 - **主题与圆角**：`RosettaTheme`（Compose）与 `app/webui/ts` 前端保持 1:1 对应的暖色 Light / Dark / OLED 表面色、圆角阶梯及底部浮动净距；`WindowSystemBars` 配置透明边缘到边缘显示并关闭导航栏对比度遮罩。
 - **共享字体**：`HarmonyOS Sans SC`（6 字重）与 `JetBrains Mono Variable` 统一封装于 `lib/arm64-v8a/libasl.erofs.fonts.so`（逻辑名 `fonts.erofs`，16 KiB ELF64 只读 `.so`）。Compose 经 `ErofsArchive.mapEntryByteBuffer` 零拷贝 `MappedByteBuffer` 与 `AndroidFont`（`Font.Builder(buffer.duplicate())`）懒加载，WebView 经 `/__rosetta_fonts/` 同源流式直读，外部浏览器由 `WebUiService` 经 `AssetSlices.locateErofsSlice("fonts.erofs")` 传给 Go `staticfs.go` 按请求懒开区间（兼容 fat APK 与 AAB 分包、零空闲常驻 FD），容器经 `RosettaFontImage` SPI 共享，详见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 - **常驻 WebView**：进程级 `DashboardHost` 持有并预热空白 `DashboardBrowser`（锁定 `LayoutAlgorithm.NORMAL` 与 `textZoom = 100`）；拿到 `:webui` 动态监听端口后（默认 `http://127.0.0.1:3552`，冲突回落随机端口）绑定动态 `origin`、写入 `mintLocalSession()` 会话 Cookie 并直开首页。`densityDpi` 变化时以 `saveState`/`restoreState` 原地重建。
-- **同源 gRPC 服务**：经 `framework/grpcjsb` 向本机同源提供 `DashboardService` 与 `DashboardHostService`，装有 `split_graphics` 时经 SPI 挂载 `DisplayBridgeService`。WebUI 本地容器面板直接读写 `dev.asl.{graphics,audio,codec,camera}` 标签。
+- **同源 gRPC 服务**：经 `framework/grpcjsb` 向本机同源提供 `DashboardService` 与 `DashboardHostService`，装有 `split_graphics` 时经 `DashboardServiceContributor` SPI（`DisplayGrpcServiceContributor`）挂载 `DisplayBridgeService`。WebUI 本地容器面板直接读写 `dev.asl.{graphics,audio,codec,camera}` 标签。
 
 ### 显示进出转场状态机
 

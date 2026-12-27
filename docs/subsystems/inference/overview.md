@@ -93,7 +93,7 @@ flowchart LR
 通用厂商插件基础设施由 `runtime/inference/kotlin/api`（位于 `base.apk`，提供 `InferenceBackendProvider` / `PreparedBackend` SPI 与 `VendorBackendSupport`）、`framework/foundation` 的 `DeviceSocInfo` 以及 `ZstdTarExtractor` / `ZstdBundle` SPI 共同提供，使各厂商 NPU 分包保持纯 Kotlin 且零额外自研 `.so`。Rust 侧由 `runtime/inference/rust/src/ep_cache.rs` 统一管理插件 EP 生命周期：
 
 - **注册与前缀**：统一处理插件 EP 完整注册名（如 `"QNNExecutionProvider"`、`"NeuroPilotExecutionProvider"`）、`SessionBuilder::with_devices` 选项前缀（`"<ep_name>."`）与单设备选择；优先匹配 `DeviceType::NPU`，对以 CPU 内存接口呈现的 NeuroPilot 自动回退选取首个匹配设备。
-- **EPContext 缓存**：基于 128 位 `xxh3` 的内容寻址二进制缓存落盘于 `<codeCacheDir>/inference/ep_context/<vendor>/<sdkVersion>/<socModel>/<key>.ctx.onnx`，采用原子写入并在失效时自动重编译。
+- **EPContext 缓存**：基于 128 位 `xxh3` 的内容寻址二进制缓存落盘于 `<codeCacheDir>/inference/ep_context/<vendor>/<sdkVersion>/<socModel>/<key>.ctx.onnx`，采用原子写入并在失效时自动重编译；仅 `InMemory` 单文件载荷写入该缓存，含外部权重文件的 `StagedDir` 模型走 `commit_from_file` 并跳过 EPContext 缓存。
 - **启动硬件探针**：进程启动时执行一次性探针——以含常量权重的 4 节点量化 QDQ `UINT8` `MatMul` ONNX 配合 `session.disable_cpu_ep_fallback = "1"` 验证硬件后端能真实初始化，同时覆盖高通 HTP v68–v85 与联发科 NeuroPilot 默认选项及 `compute_light_min_nodes = 16` 门槛，避免 ORT 在 `GetCapability()` 失败时吞错退回未加速 CPU。
 - **`OrtEnv` 与 30 s `M_PURGE`**：`ort 2.0.0-rc.15` 进程全局 `CURRENT_ENV` 使用 `OnceLock<Weak<EnvironmentInner>>`，单进程生命周期仅允许构建一次。`OrtEngine` 在互斥锁保护下以进程级 `OnceLock<Environment>` 惰性创建并常驻轻量 `OrtEnv`，模型卸载或容器解绑时立即释放 `ort::session::Session`；连续 30 秒无已加载模型且无在途请求（或收到 `onTrimMemory`）时通过 `dlsym(RTLD_DEFAULT, "mallopt")(M_PURGE, 0)` 归还堆页。
 
@@ -133,7 +133,4 @@ bazel run --config=rbe_run //tests/device -- inference --serial <SERIAL>
 - **生命周期与稳定性**：`stop` / `start` / `rm` 模型仓持久化与清理、反复加载卸载的 FD 与 PSS 稳定性；附加 `--expect-missing-split` 可验证缺包时的 `FeatureNotInstalledException`。
 
 > [!NOTE]
-> **已测硬件状态（高通 SM4375，骁龙 4 Gen 1 / Hexagon v66 cDSP，Android 14）**：
-> - 已验证 `split_inference`、`split_inference_qnn` 与 `split_inference_neuropilot` 联合安装，全量 E2E、压测与隔离用例通过。
-> - 验证路径覆盖双厂商 SPI 发现、`NeuroPilotBackendProvider` 检出缺少 `libneuronusdk_adapter.mtk.so` 后平稳跳过，以及 `QnnBackendProvider` 按需解包 7 个 Skel 至 `no_backup/zstd-bundles/qnn/2.53.0/` 并在探针检出无 HTP v68+ 后干净回退至 `BACKEND_NNAPI` / `BACKEND_CPU`。
-> - 真实 `BACKEND_QNN` HTP 加速、`BACKEND_NEUROPILOT` 加速及 EPContext 缓存基准待在骁龙 8 Gen 1+（HTP v68+）与联发科天玑真机上补测。
+> 设备实测验收记录与硬件覆盖边界统一归档于[验收结果](../../results/acceptance.md)（真实 `BACKEND_QNN` HTP 加速与 `BACKEND_NEUROPILOT` 加速须分别运行于具备 HTP v68+ 的骁龙 8 Gen 1+ 设备与搭载 `libneuronusdk_adapter.mtk.so` 的联发科天玑设备）。

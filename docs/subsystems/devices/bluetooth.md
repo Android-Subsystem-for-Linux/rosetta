@@ -70,6 +70,7 @@ docker --context asl run -it --rm \
 | **不支持能力** | `HCI_CHANNEL_RAW` / `USER`、A2DP/HFP、经典 HID/PAN、固定 Classic L2CAP PSM | — | 返回 `EOPNOTSUPP` 或 MGMT `NOT_SUPPORTED`；音频走 `AudioService`，外接键鼠/手柄经 Android 与 `GraphicsService` 虚拟 `evdev` 透传 |
 
 - **ATT 流水线与串行化**：GATT Client 侧由 Nordic `BleManager` 串行队列执行全部宿主 GATT 操作，`WriteCommand` 支持有界流水线并在读写前插入 FIFO 栅栏保证顺序一致。
+- **MGMT no-op 兼容边界**：因公开 Android SDK 不开放底层控制器开关或密钥表写入，MGMT `SET_DISCOVERABLE`..`SET_ADVERTISING` 仅回传当前 `settings` 位图，`LOAD_LINK_KEYS`..`SET_BLOCKED_KEYS`（含 `SET_IO_CAPABILITY`/`SET_DEVICE_ID`/`SET_SCAN_PARAMS`）返回空成功。
 - **GATT Peripheral 单属主隔离**：客体监听 `CID=4` 后，Rust 向客体派发 `Incoming` D-Bus 信号并在 `Accept` 返回的 `SOCK_SEQPACKET` FD 上通过 BlueZ `bt_gatt_client` 探测本地服务表同步给宿主。`GattPeripheralManager` 强制单容器属主隔离，第二个容器尝试注册时明确报错，不覆盖既有服务。
 
 ## 许可边界、权限模型与生命周期

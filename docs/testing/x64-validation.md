@@ -49,7 +49,7 @@ bazel run --config=local //tests/device -- box64 --arch all --serial <设备序�
 
 Wine 侧 PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystems/execution/wine-compat.md)，验证分为四层：
 
-1. **构建期 `pe_audit` 门禁**：`bazel build //guest/xta64/wine:asl.xtajit64.dll //guest/xta64/wine:asl.xtajit.dll`（随 `//app:rosetta_*` 与质量门自动执行），经 NDK `llvm-readobj` 审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2 `LoadConfig` 与 `RedirectionMetadata`、20 项 `.def` 导出、仅导入 `ntdll.dll`）与 `asl.xtajit.dll`（ARM64、22 项 `.def` 导出、仅导入 `ntdll.dll`/`wow64.dll`）。
+1. **构建期 `pe_audit` 门禁**：`bazel build //guest/xta64/wine:asl.xtajit64.dll //guest/xta64/wine:asl.xtajit.dll`（随 `//app:rosetta_*` 与质量门自动执行），经 NDK `llvm-readobj` 审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2 `LoadConfig` 与 `RedirectionMetadata`、20 项 `.def` 导出、仅导入 `ntdll.dll`）与 `asl.xtajit.dll`（ARM64、23 项 `.def` 导出、仅导入 `ntdll.dll`/`wow64.dll`）。
 2. **设备端 `/dev/xta64` 快速路径探针**：在真机运行 `//guest/xta64/wine:wine_probe`，经静态 A64 guest 直连 `xta64_wine` 与 `/dev/xta64` 验证 ARM64EC/WoW64 上下文转换与执行入口：
    ```sh
    bazel run --config=local //tests/device -- wine-probe --serial <设备序列号>

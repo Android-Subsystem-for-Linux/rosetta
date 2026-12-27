@@ -16,7 +16,7 @@
 
 [.bazelrc](../../.bazelrc) 提供四种执行模式：
 
-- **本地构建（默认）**：无需配置，克隆后即可直接运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`。使用 `//bazel/platforms:local` 与本机 SDK/NDK，不下载 Linux RBE 工具链或远端镜像。
+- **本地构建（仓库 `.bazelrc` 零配置默认值）**：未配置 `.bazelrc.user` 时克隆后即可直接运行 `bazel test //...` 与 `bazel build //app:rosetta_debug`。使用 `//bazel/platforms:local` 与本机 SDK/NDK，不下载 Linux RBE 工具链或远端镜像。团队已配置 `.bazelrc.user` 的协作环境与自动化代理默认走 BuildBuddy RBE（见下），RBE 不可用时禁止未经授权退回本地执行。
 - **BuildBuddy RBE（`--config=rbe`）**：支持 macOS、Linux 与 Windows 任意宿主，以 `--jobs=80` 在 `rbe_linux_x86_64`（`gcr.io/flame-public/rbe-ubuntu24-04@sha256:...`）远端执行全部语言编译、检查与 APK/AAB 打包。
   - RBE 宿主 C/C++ 使用 [bazel/toolchains/rbe/BUILD.bazel](../../bazel/toolchains/rbe/BUILD.bazel) 的 GCC 13 工具链；宿主 Python 统一由 `rules_python` 封闭 CPython 3.14 提供。
   - 本机无需安装 Android SDK/NDK：`@ndk_tools` 与 `@android_sdk_tools` 均为惰性，RBE 仅拉取瘦身后的 Linux x86_64 工具包，不同宿主 OS 与 CI 共享同一份远端缓存；同时启用 BuildBuddy Remote Downloader（`--experimental_remote_downloader` + 本地回退），外部依赖由 RBE 服务端直拉进 CAS 以免本机重复上传。
@@ -154,7 +154,7 @@ flowchart TB
 |---|---|---|
 | 契约 | `contracts/{proto,aidl,parcel,dbus,abi}/` | 跨语言 Protobuf（含独立 `gobind` IR 与 TS/Python/Rust/Go/JVM 绑定）、NDK Binder AIDL、3 套 Parcel、7 模块 / 8 接口 P2P D-Bus（`GraphicsAgent1`、`Bluetooth1`、`Camera1`、`Codec1`、`Inference1`、`Shm1`、`ShmSink1`、`Tpm1`）与 5 套二进制/线协议 ABI。 |
 | 应用与基准 | `app/{base,devtools,graphics,webui,artwork,benchmark,fonts,profiles}/` | Rosetta 产品壳、可选 UI Split（`devtools`/`graphics`）、[宿主原生 WebUI](../../app/webui/AGENTS.md)、`fonts.erofs`、Baseline/Startup Profile 与单包/`base` + 10 Split APK/11 模块 AAB 打包审计。 |
-| 框架与绑定 | `framework/*`（含 `framework/container/`）、`bindings/*` | 跨语言基础底座、容器契约、协程 Binder/Hilt/Startup/512 槽多进程、GoBind/GrpcJSB、decorfs/netstack、D-Bus/Media/NDK，以及 12 个外部原生库绑定（含 `onnxruntime`/`qnn`/`neuropilot`）。 |
+| 框架与绑定 | `framework/*`（含 `framework/container/`）、`bindings/*` | 跨语言基础底座、容器契约、协程 Binder/Hilt/Startup/512 槽多进程、GoBind/GrpcJSB、decorfs/netstack、D-Bus/Media/NDK，以及 13 个外部原生库绑定（含 `onnxruntime`/`qnn`/`neuropilot`/`sqlite`）。 |
 | 核心运行时 | `runtime/{sentry,executor,engine}/{go,kotlin,rust}/` | 容器内核（含内置 USB 原始设备直通）`libasl.sentry.so`、Rust DBT 执行端 `libasl.executor.so`、可选容器引擎 `libasl.engine.so` 及对应 Kotlin Role。 |
 | 扩展运行时 | `runtime/{graphics,audio,codec,camera,bluetooth,inference,tpm}/` | 图形服务端与前台显示客户端、音频、硬编解码、摄像头、虚拟蓝牙、宿主加速推理（ORT + QNN/NeuroPilot SPI）与虚拟 TPM 2.0 角色及原生库。 |
 | 客体载荷 | `guest/{audio,codec,glibc,graphics,inference,init,xta64}/` | 组装 `core.erofs` 与 4 张 16 KiB `features/*.erofs`；`guest/xta64` 同步经 `windows_arm64_pe` / `windows_arm64ec_pe` 工具链构建 [Wine PE 仿真 DLL](../subsystems/execution/wine-compat.md)（`opt/xta64/wine/asl.xtajit{64,}.dll`）。 |
@@ -171,20 +171,20 @@ flowchart TB
 | `libgfxstream_backend.so` | `opt`（经 `android_gfxstream_so` 切优化）+ `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so`（PulseAudio / Oboe / BlueZ LGPL / mimalloc / zstd / libyuv / adrenotools / libtpms / OpenSSL） | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 38 个 / 含可选高通与联发科厂商分包共 51 个）
+### APK / Split `lib/arm64-v8a/` 原生库清单（单体包 45 个 / 含可选高通与联发科厂商分包共 58 个）
 
 全部 `.so` 按 Android arm64 API 29 构建，16 KB 页对齐、API 29 符号、PE DLL 与 APK/Split/AAB 打包不变量均由质量门自动审计，规则明细见[质量检查 — 二进制、APK/AAB 与依赖审计](quality.md#二进制apkaab-与依赖审计)：
 
 | 归属模块（Split） | 数量 | 包含的 `.so` 产物 |
 |---|---:|---|
-| **`base`**（核心、引擎、WebUI 与共用基础库） | 9 + 3 | 仓库/NDK：`libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.webui.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`；AAR JNI：`libjnidispatch.so`、`libandroidx.graphics.path.so`、`libdatastore_shared_counter.so` |
-| **`split_graphics`**（图形服务端与显示客户端） | 7 | `libasl.graphics.so`、`libasl.graphics.client.so`、`libgfxstream_backend.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`（另含独立分包 `res/`，包 ID `0x81`） |
-| **`split_audio`**（音频） | 8 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so` |
-| **`split_codec`**（硬件视频编解码） | 1 | `libasl.codec.so` |
+| **`base`**（核心、引擎、WebUI 与共用基础库） | 12 + 3 | 仓库/NDK：`libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.webui.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`、`libsqliteJni.so`、`libasl.erofs.core.so`、`libasl.erofs.fonts.so`；AAR JNI：`libjnidispatch.so`、`libandroidx.graphics.path.so`、`libdatastore_shared_counter.so` |
+| **`split_graphics`**（图形服务端与显示客户端） | 8 | `libasl.graphics.so`、`libasl.graphics.client.so`、`libgfxstream_backend.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`、`libasl.erofs.features.graphics.so`（另含独立分包 `res/`，包 ID `0x81`） |
+| **`split_audio`**（音频） | 9 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so`、`libasl.erofs.features.audio.so` |
+| **`split_codec`**（硬件视频编解码） | 2 | `libasl.codec.so`、`libasl.erofs.features.codec.so` |
 | **`split_camera`**（摄像头） | 1 + 2 | 仓库构建：`libasl.camera.so`；CameraX 1.7.0 AAR：`libimage_processing_util_jni.so`、`libsurface_util_jni.so` |
 | **`split_bluetooth`**（虚拟蓝牙） | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | **`split_tpm`**（虚拟 TPM 2.0） | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
-| **`split_inference`**（宿主加速推理基础包） | 1 + 1 | 仓库构建：`libasl.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
+| **`split_inference`**（宿主加速推理基础包） | 2 + 1 | 仓库构建：`libasl.inference.so`、`libasl.erofs.features.inference.so`；Maven `onnxruntime-android:1.32.0`：`libonnxruntime.so` |
 | **`split_inference_qnn`**（高通 QNN HTP，仅 Split/AAB） | 11 | `libonnxruntime_providers_qnn.so`（2.9.0）、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so`（2.53.0）；另附 `assets/inference/qnn/skel.tar.zst`（16.91 MiB，`ZstdBundle` SPI 按需解包） |
 | **`split_inference_neuropilot`**（联发科 NeuroPilot，仅 Split/AAB） | 2 | `libonnxruntime_providers_neuropilot.so` 与 `libneuron_op_capability.so`（官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so`） |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |

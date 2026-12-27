@@ -21,7 +21,7 @@ flowchart TB
 
 ## 当前真机实测：宿主存储层（v1 vs v2）
 
-条件：Redmi 22101317C（`951bc1ce0622`），Android API 34，双 Cortex-A78（`taskset c0`），基点 `ec5adbc7` 与 v2 提交 `b88cfc4e`，`--config=android_release` 交叉编译 `decorfs_test`，`-test.benchtime=500ms -test.count=3` 取三轮中位数。
+条件：Redmi 22101317C，Android API 34，双 Cortex-A78（`taskset c0`），基点 `ec5adbc7` 与 v2 提交 `b88cfc4e`，`--config=android_release` 交叉编译 `decorfs_test`，`-test.benchtime=500ms -test.count=3` 取三轮中位数。
 
 | 基准项 | v1（强一致事务） | v2（最终一致 + Scrub） | 变化 |
 |---|---:|---:|---:|
@@ -37,7 +37,7 @@ v1 的 `CreateUnlink` 高达 4.90 ms，主因是每次创建都在父桶写入�
 
 ## 当前真机实测：Sentry VFS 层（`Shared` vs `Exclusive`）
 
-条件：同机 `951bc1ce0622`、`taskset c0`、提交 `b88cfc4e`、`--config=android_release` 交叉编译 `boot_test`，`BenchmarkDecorFSExclusiveVsShared`（3 级路径 `/a/b/file-00`、50 项目录 `/a/b`），`-test.benchtime=500ms -test.count=3` 取三轮中位数。
+条件：同机、`taskset c0`、提交 `b88cfc4e`、`--config=android_release` 交叉编译 `boot_test`，`BenchmarkDecorFSExclusiveVsShared`（3 级路径 `/a/b/file-00`、50 项目录 `/a/b`），`-test.benchtime=500ms -test.count=3` 取三轮中位数。
 
 | VFS 操作 | `Shared`（bind 挂载） | `Exclusive`（rootfs / overlay） | 提速倍数 |
 |---|---:|---:|---:|
@@ -49,7 +49,7 @@ v1 的 `CreateUnlink` 高达 4.90 ms，主因是每次创建都在父桶写入�
 
 ## 历史参考：早期 SQLite 时期完整程序成本
 
-下表仅用于定位早期基线，取自 `3c79312`（属性存在 SQLite 中、无 Exclusive 缓存、无 v2 桶表）的独立 Hosted release 产物，在同机 `951bc1ce0622`（`c0`）上运行静态 A64 BusyBox `find tree -type f -exec ./bin/busybox stat -c %s {} +`（32 目录、2048 文件，五次中位数）：
+下表仅用于定位早期基线，取自 `3c79312`（属性存在 SQLite 中、无 Exclusive 缓存、无 v2 桶表）的独立 Hosted release 产物，在同机（`c0`）上运行静态 A64 BusyBox `find tree -type f -exec ./bin/busybox stat -c %s {} +`（32 目录、2048 文件，五次中位数）：
 
 | 程序 | 原生完整墙钟 | 早期 SQLite Hosted | 倍数 |
 |---|---:|---:|---:|

@@ -9,12 +9,12 @@
 | 轮次 | 源码提交 | 产品 APK SHA-256 | 测试 APK / CLI SHA-256 | 设备与条件 |
 |---|---|---|---|---|
 | ARM64 验收轮 | `9c7e988c10bb6dbca0103a53ad397633e919b9c1` | debug `dd5d1d563226a45ba5445cad1c7baeceb551982857166747fee2a3a2c6cbbe80` | 测试 APK 同真机参考轮（`647ec72f…7b38`）；CLI 见下表注 | API 36 ARM64 模拟器，8 个 vCPU，4 KiB 页，Jobs2，dexopt 为 `verify` |
-| 真机参考轮 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` | debug `4c3baf26eec753f9907ba040d2ce3aba84c5848fc795e1b8777b86d14f2c0687` | 测试 APK `647ec72f0f960c56fbc3cd85f19d66f9defea8a264b4dbc257d11ac1773a7b38` | Redmi 22101317C（`951bc1ce0622`），API 34，8 核，4 KiB 页，dexopt `verify`；ARM64 基线与 ntsync 同一安装产物 |
+| 真机参考轮 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` | debug `4c3baf26eec753f9907ba040d2ce3aba84c5848fc795e1b8777b86d14f2c0687` | 测试 APK `647ec72f0f960c56fbc3cd85f19d66f9defea8a264b4dbc257d11ac1773a7b38` | Redmi 22101317C，API 34，8 核，4 KiB 页，dexopt `verify`；ARM64 基线与 ntsync 同一安装产物 |
 | Box64 模拟器轮 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` | debug `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` | 测试 APK `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` | API 36 ARM64 模拟器，8 个 vCPU，4 KiB 页，dexopt 为 `verify` |
 | decorfs 专项 | `a6b5b823fff674656c68393ce89e8e4aff358888` | `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` | — | 空数据安装与挂载专项 |
 | 较早专项 | 基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` + 工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`） | `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` | — | A64 checkpoint/restore、跨容器属主与 decorfs VFS 定点 |
 
-- **历史宿主机 `runsc`（各轮共用 Mac 二进制）**：SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5`（历史验收使用的宿主机 CLI，现已迁至 Fat APE `devtools`）。
+- **历史验收 CLI（macOS `runsc`）**：SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5`（现已统一由 Fat APE `devtools` 承接）。
 - 模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
 
 ## 验证一览
@@ -31,8 +31,9 @@
 | decorfs Go 包 | API 26、36 通过 | 跨实例换表与 fsync、已换代映射释放、创建与恢复并发、更换所有者清除文件能力，以及原有桶、名字和 FD 用例 |
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | 持久翻译缓存 | 7/7 | 设备上的 shim 库测试 `runtime::cache::`（YAL-AL10，Android 10）：跨实例可见、半个索引项截断、两代轮换、坏包、不可用目录、目录清空后重建、重定位 |
-| Wine `/dev/xta64` 探针（`wine-probe`） | 通过（YAL-AL10，`c5edb743`） | `ERLDU19614006718`（Kirin 980 / Mali-G76 Vulkan 1.1.0，API 29）：`packed=10000 rounds (314 ns/roundtrip), doorbell, smc, wow64 ok` |
-| 质量与构建 | 通过（已迁至统一 Bazel 质量门） | 历史该轮以旧 Gradle 门禁验证；现行唯一质量门见[质量检查](../development/quality.md) |
+| Wine `/dev/xta64` 探针（`wine-probe`） | 通过（YAL-AL10，`c5edb743`） | `<设备序列号>`（Kirin 980 / Mali-G76 Vulkan 1.1.0，API 29）：`packed=10000 rounds (314 ns/roundtrip), doorbell, smc, wow64 ok` |
+| 质量与构建 | 通过（统一 Bazel 质量门） | 该历史轮次构建门禁通过；现行唯一质量门见[质量检查](../development/quality.md) |
+| 宿主加速推理（`InferenceService`） | 通过（Redmi 22101317C，待补录提交 SHA 与 APK 指纹） | 高通 SM4375（骁龙 4 Gen 1 / Hexagon v66 cDSP，Android 14）：`split_inference` + `split_inference_qnn` + `split_inference_neuropilot` 联合安装，全量 E2E、压测与隔离用例通过（`NeuroPilotBackendProvider` 缺库跳过、`QnnBackendProvider` 解包 7 个 Skel 并检出无 HTP v68+ 后干净回退 `BACKEND_NNAPI`/`BACKEND_CPU`） |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。API 36 普通 shell 创建宿主 UDS/FIFO 时返回 EACCES。API 26、29 的 userdebug 镜像以 root 通过宿主 UDS/FIFO 与挂载测试，API 36 的完整基线另经测试 APK 运行真实 App 域夹具。
 
@@ -80,7 +81,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 | ELF、文件与信号 | `arch_prctl`、`sigqueue` 的 libc 符号未解析。Box64 将零对齐的 ELF 段映射到地址 0，还会给空环境的 exec 子进程加入变量。旧式 `getdents` 转换丢目录项。部分信号用例继承旧浮点状态或以 SIGABRT 终止 |
 | 执行端与信号 | 并发 fork 暂时撤销页映射，引发执行状态读写缺页。修复后经 Sentry 补页重试。`HLT`、`IN`、`FWAIT` 的异常已交给 Box64，默认信号处理仍转为 SIGABRT。默认 `FASTNAN` 跳过未屏蔽的 SSE 异常 |
 | 产品共有边界 | 宿主 PTY ioctl 返回 EACCES，`io_uring_setup` 返回 ENOSYS，NETLINK_NETFILTER 返回 EPROTONOSUPPORT，48 TiB 固定映射超出地址窗口 |
-| 容器收尾 | 设备日志记录 14 次 Sentry panic。回收时绑定表已无对应 executor，原 Binder 仍存活。整轮结束后容器列表为空，绑定释放的具体时序仍待确认 |
+| 容器收尾 | 设备日志记录 14 次 Sentry panic：回收时绑定表已无对应 executor，原 Binder 仍存活；整轮结束后容器列表为空（未记录进一步释放时序） |
 
 ## 文件系统与恢复的可观察行为
 
@@ -100,9 +101,9 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 
 | 范围 | 限制 |
 |---|---|
-| 上游基线版本 | `3rdparty/gvisor` 与 `MODULE.bazel`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
+| 上游基线版本 | `3rdparty/gvisor` 与 `bazel/overlays/remote_deps.MODULE.bazel:500-509`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
-| 尚未采录的较新测试集 | Box32 32 位 24 项官方测试集与宿主加速推理 `InferenceService`（`//tests/device -- inference`）的正式设备验收记录尚未补录到本页；`wine-probe` 已在 `YAL-AL10` 通过，完整 Wine 11 容器 E2E（`//tests/device -- wine`：Mono/Gecko/DXVK/VKD3D-Proton）与 Vulkan 1.3+ GPU 验证尚未在真机完成（`YAL-AL10` 仅支持硬件 Vulkan 1.1.0；此前历史测试曾受 API 29 `StorageManagerService` AppFuse 死锁与 BuildKit 容器 DNS 超时阻塞，现行代码已通过 16 KiB ELF64 `.so` 封装彻底移除 AppFuse，待重新在真机复跑验收） |
+| 尚未采录的较新测试集与 NPU 硬件 | Box32 32 位 24 项官方测试集尚未补录到本页；`InferenceService` 真实 `BACKEND_QNN` HTP 加速、`BACKEND_NEUROPILOT` 加速及 EPContext 缓存基准尚待骁龙 8 Gen 1+（HTP v68+）与联发科天玑真机补测；`wine-probe` 已在 `YAL-AL10` 通过，完整 Wine 11 容器 E2E（`//tests/device -- wine`：Mono/Gecko/DXVK/VKD3D-Proton）与 Vulkan 1.3+ GPU 验证尚未在真机完成（`YAL-AL10` 仅支持硬件 Vulkan 1.1.0；此前历史测试曾受 API 29 `StorageManagerService` AppFuse 死锁与 BuildKit 容器 DNS 超时阻塞，现行代码已通过 16 KiB ELF64 `.so` 封装彻底移除 AppFuse，待重新在真机复跑验收） |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |

@@ -29,7 +29,7 @@ flowchart TB
 | 审计目标 | 强制校验的不变量 |
 |---|---|
 | `android_elf_audit` | 审计全部仓库构建、NDK 与预编译 ORT/QNN/NeuroPilot `.so`：16 KB `PT_LOAD` 对齐、零 `DF_STATIC_TLS`、`DT_SONAME`（豁免 `dlopen`-only 插件如 `libonnxruntime_providers_qnn.so`）与零超 API 29 符号（含 `vendor_native_stub` 厂商符号闭包）。 |
-| `pe_audit` | `//bazel/rules:pe_audit.bzl`（NDK `llvm-readobj`）审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2 `LoadConfig` 与 `RedirectionMetadata`、20 项 `.def` 导出、仅 `ntdll.dll` 导入）与 `asl.xtajit.dll`（ARM64、22 项 `.def` 导出、仅 `ntdll.dll`/`wow64.dll` 导入）。 |
+| `pe_audit` | `//bazel/rules:pe_audit.bzl`（NDK `llvm-readobj`）审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2 `LoadConfig` 与 `RedirectionMetadata`、20 项 `.def` 导出、仅 `ntdll.dll` 导入）与 `asl.xtajit.dll`（ARM64、23 项 `.def` 导出、仅 `ntdll.dll`/`wow64.dll` 导入）。 |
 | `bluez_license_audit_test` | `//bindings/bluez:bluez_license_audit_test` 校验 `libbluez_shared.so` 仅编译上游 BlueZ `LGPL-2.1-or-later` 源码，禁止任何 GPL-2.0+ 路径或头文件。 |
 | `guest_elf_audit` | 覆盖 `guest/{graphics,codec,xta64}` 客体二进制：校验 GLIBC ≤ 2.38、无 `DF_STATIC_TLS` / `DT_RUNPATH`、合规 `DT_RPATH`、符号隔离、Zink `NT_GNU_BUILD_ID` 与零 `libc++.so.1`。 |
 | `//app:rosetta_*_audit_test` 与 `//tests/split-smoke:*` | 审计 Debug/Release `base` + 10 个可选 Split APK、单体 APK 与 11 模块 AAB（`bundletool validate` + `build-apks`），核心不变量见下节清单。 |

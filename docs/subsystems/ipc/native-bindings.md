@@ -226,7 +226,7 @@ flowchart TB
 - **Go（`//contracts/proto:hosted_go`）**：`//bazel/rules:go_proto.bzl` 调用固定版本 `protoc` 与 `protoc-gen-go`，供 `runtime/engine/go` 与 `runtime/sentry/go` 共用。
 - **JVM / Kotlin**：`//bazel/rules:jvm_proto.bzl` 生成纯 Protobuf 的 `hosted_jvm`、`grpcjsb_jvm`（零 gRPC 传递依赖）与含 gRPC Stub 的 `devtools_jvm`、`dashboard_jvm`、`dashboard_display_jvm`。
 - **TypeScript**：`//bazel/rules:ts.bzl`（`ts_proto_library`）生成 `grpcjsb_ts`、`dashboard_ts` 与 `dashboard_display_ts`，供 WebView 桥与仪表盘前端消费。
-- **Python（`devtools/python/cli`）**：Bazel 从只读 `3rdparty/gvisor` 提取 `sandbox_options.binpb`，与 `//contracts/proto:all_protos` 一次调用 `protoc` 和 `grpclib` 插件，产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`。
+- **Python（`devtools/python/cli`）**：Bazel 经 `@gvisor_sandbox_options//:sandbox_options.pb.go` 提取 `sandbox_options.binpb`，与 `//contracts/proto:all_protos` 一次调用 `protoc` 和 `grpclib` 插件，产出全部 `*_pb2.py`、`*_pb2.pyi` 与 `*_grpc.py`。
 - **Rust**：`framework/foundation/rust/jni`、`runtime/executor/rust` 与 `runtime/inference/rust` 在构建期调用 `prost-build`/`tonic` 并使用 Bazel 唯一预编译 `protoc`（运行时仅含 `prost`）。
 
 工具版本由 [MODULE.bazel](../../../MODULE.bazel)、[bazel/toolchains/android_versions.bzl](../../../bazel/toolchains/android_versions.bzl)、[Cargo.lock](../../../Cargo.lock) 与 [uv.lock](../../../uv.lock) 锁定。
@@ -241,4 +241,4 @@ flowchart TB
 | `contracts/proto/asl/dashboard/{dashboard,display}.proto` | JVM / TypeScript；仪表盘状态查询、引擎配置/探测、视口控制与显示状态服务（`DisplayBridgeService`） |
 | `contracts/proto/gobind/ir.proto` | Go / JVM；双 Action `gobind` 中间表示契约，独立于 `asl/**` 与 `:all_protos` |
 | `contracts/proto/grpcjsb/frame.proto` | JVM / TypeScript；通用 WebView gRPC 二进制多路复用帧协议（`ClientFrame`/`ServerFrame`） |
-| `sandboxexec/proto/sandbox_options.proto`（`3rdparty/gvisor` 只读描述符） | Python（`devtools/python/cli`）；`devtools runsc sandboxexec --options` 解析 |
+| `sandboxexec/proto/sandbox_options.proto`（`@gvisor_sandbox_options` 只读描述符） | Python（`devtools/python/cli`）；`devtools runsc sandboxexec --options` 解析 |

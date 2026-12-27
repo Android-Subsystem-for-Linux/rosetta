@@ -94,7 +94,7 @@
 
 ## Android 音频发布材料
 
-宿主 APK 在 `assets/licenses/audio/` 提供 16 份音频授权文本、作者声明与补丁说明，由 `runtime/audio/rust` 的 Bazel 目标从源码与归档自动收集：
+宿主 APK 在 `assets/licenses/audio/` 提供 16 份音频授权文本、作者声明与补丁说明，由 `runtime/audio/assets`（`//runtime/audio/assets:licenses_tree`）的 Bazel 目标从源码与归档自动收集：
 
 | 链接组件 | 宿主授权文件来源 |
 |---|---|

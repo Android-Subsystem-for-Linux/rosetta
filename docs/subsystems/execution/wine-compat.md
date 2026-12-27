@@ -116,7 +116,7 @@ flowchart TB
 |---|---|
 | `//guest/xta64/wine:xta64_wine_test` | 宿主单元测试：RFLAGS/NZCV、x87/FXSAVE、`ContextAmd64`/AVX `XSTATE`、`Wow64Context` 与 CPU 特性表换算 |
 | `//guest/xta64/wine:wine_probe` · `bazel run --config=local //tests/device -- wine-probe` | 真机轻量 Linux A64 探针：验证 `svc #0` 挂载 `/dev/xta64`、`x18` TEB 保留、`EXECUTION_ENTER_PACKED` + `native_code_bitmap` 零拷贝 `NativeTarget`、`doorbell` 协作打断、`DC CVAU + IC IVAU` SMC 失效以及 WoW64 `FS:[0x18]`/`INT 0x2E`/`SegmentLoad` |
-| `//guest/xta64/wine:smoke_x64` · `//guest/xta64/wine:smoke_x86` | 无 CRT 交叉编译的 Win32 64/32 位冒烟 PE（`tests/smoke_win.c`）：在原生 ARM64 Wine 容器内端到端验证 5 参 Win32 调用、VEH/SEH 故障恢复、`VirtualProtect` + `FlushInstructionCache` SMC 与 `SuspendThread`/`GetThreadContext` |
+| `//guest/xta64/wine:smoke_x64` · `//guest/xta64/wine:smoke_x86` | 无 CRT 交叉编译的 Win32 64/32 位冒烟 PE（`guest/xta64/wine/tests/smoke_win.c`）：在原生 ARM64 Wine 容器内端到端验证 5 参 Win32 调用、VEH/SEH 故障恢复、`VirtualProtect` + `FlushInstructionCache` SMC 与 `SuspendThread`/`GetThreadContext` |
 | `//tests/wine:wine_stack_probe_{x64,x86}` · `bazel run --config=local //tests/device -- wine` | 参考 Wine 11 容器端到端自检：校验 `asl.xtajit64.dll` / `asl.xtajit.dll` 加载、`/dev/ntsync` FD、`smoke_{x64,x86}.exe`、`mono_smoke_{x64,x86}.exe`、`gecko_mshtml`、`winevulkan`、DXVK（D3D9/D3D11 离屏像素回读）与 VKD3D-Proton（D3D12） |
 
 Linux Box64/Box32 官方验收流程与设备命令见 [Box64 官方测试](../../testing/x64-validation.md)。

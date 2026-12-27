@@ -13,7 +13,7 @@
 | 层面 | 当前状态 | 关键锚点 |
 | --- | --- | --- |
 | 宿主 `.so` 与 APK/AAB 打包 | 全仓原生库已加 `-Wl,-z,max-page-size=16384`，强制门禁 `zipalign -c -P 16 4`、ZIP 16 KB 数据偏移与 `PT_LOAD p_align >= 0x4000` | `bazel/toolchains/ndk/ndk_llvm_cc_toolchain_config.bzl:111`、`bazel/rules/{apk_audit.py,aab_audit.py,elf_audit.py}` |
-| 只读 EROFS 资产镜像 | 全部 6 张镜像（`core.erofs`、`features/{graphics,codec,audio,inference}.erofs`、`fonts.erofs`）均按 `block_size = 16384` 构建，满足 `BlockSizeBits = 14 >= PageShift` | `guest/BUILD.bazel:8`、`3rdparty/gvisor/pkg/erofs/erofs.go:347` |
+| 只读 EROFS 资产镜像 | 全部 6 张镜像（`core.erofs`、`features/{graphics,codec,audio,inference}.erofs`、`fonts.erofs`）均按 `block_size = 16384` 构建，满足 `BlockSizeBits = 14 >= PageShift` | `guest/BUILD.bazel:8`、`3rdparty/gvisor/pkg/erofs/erofs.go:387-388` |
 | 客体桥接缓存与动态页组件 | `ExecutionBridgeCache` 已 `align(16384)`（总长 128 KiB）；`Arena`、`Reservation`、`signal/stack`、`inference/shm`、`hostfonts`、`decorfs` VFS 适配层与 `netring`（2 MiB 单次映射）已兼容 16 KiB 宿主 | `guest/xta64/linux/src/bridges.rs:29`、`runtime/inference/rust/src/shm.rs:135` |
 | 上游 gVisor ARM64 底座 | `PageSize`/`PageShift`/`HugePageShift` 已为运行期变量，`vdso_arm64.so` 仅 1 个 `PT_LOAD` 段且 `ParamsFileRange` 已兼容 `PageSize > 4096` | `3rdparty/gvisor/pkg/hostarch/hostarch_arm64.go:59-86`、`3rdparty/gvisor/pkg/sentry/loader/vdso.go:228-240` |
 
@@ -31,7 +31,7 @@
   1. `android:pageSizeCompat="enabled"`：仅让 Bionic 链接器兼容加载 4 KB `p_align` 的宿主 `.so`，`getpagesize()` 仍为 `16384`，不解决容器内核与 `shim` 窗口问题。
   2. 在 `platform/asl` / `shim` 中把 4 KB `mmap`/`mprotect`/`munmap` 直接向上取整到 16 KB：会导致 `munmap` 误删相邻 12 KB 活内存、`mprotect` 破坏相邻 VMA 权限、非 16 KB 文件偏移 `EINVAL`，语义不成立。
 - **测试设备口径**：
-  - 现持 Redmi Note 12 5G（`951bc1ce0622` / `SM4375` `holi`，Linux `5.4.289-qgki`，API 30 闭源 Vendor，BL 已锁）硬件 `TGran16=1`，但无 16 KB Vendor 驱动与 6.1+ 内核，无法刷成 16 KB Android（EDL 9008 也受 Firehose 鉴权与 AVB 验签限制，且无 16 KB Vendor 闭源库）。保留该机作 **4 KB 回归真机**。
+  - 现持 Redmi Note 12 5G（`SM4375` `holi`，Linux `5.4.289-qgki`，API 30 闭源 Vendor，BL 已锁）硬件 `TGran16=1`，但无 16 KB Vendor 驱动与 6.1+ 内核，无法刷成 16 KB Android（EDL 9008 也受 Firehose 鉴权与 AVB 验签限制，且无 16 KB Vendor 闭源库）。保留该机作 **4 KB 回归真机**。
   - 16 KB 开发与验证使用 Android SDK 官方 **API 35 / API 36 ARM64 `16 KB Page Size` 模拟器**（`adb shell getconf PAGE_SIZE` 返回 `16384`），或支持官方 4 KB / 16 KB 一键切换的真机（如解锁 BL 的 Pixel 8 / 8a / 9 系列）。
 
 ---
@@ -86,7 +86,7 @@
 
 #### 1. `hostarch` 双轨页大小
 - 锚点：`3rdparty/gvisor/pkg/hostarch/{hostarch.go:32-42,hostarch_arm64.go:62-128,sizes_util.go}`
-- 因 `arch/arch_arm64.go:46-49,88`、`loader/elf.go:46`、`mm/vma.go:408`、`mm/aio_context.go:298`、`kernel/pipe/pipe.go:35,39`、`syscalls/linux/sys_thread.go:44`、`fsimpl/tmpfs/regular_file.go:1088` 都在**包级 `var` 初始化期**读取 `hostarch.PageSize`/`PageShift`（早于 `asl.New()`），必须在托管构建下于 `hostarch` 初始化期锁定：
+- 因 `arch/arch_arm64.go:46-49,88`、`loader/elf.go:46`、`mm/vma.go:408`、`mm/aio_context.go:290`、`kernel/pipe/pipe.go:35,39`、`syscalls/linux/sys_thread.go:44`、`fsimpl/tmpfs/regular_file.go:1088` 都在**包级 `var` 初始化期**读取 `hostarch.PageSize`/`PageShift`（早于 `asl.New()`），必须在托管构建下于 `hostarch` 初始化期锁定：
   - 客体轨：`PageShift = 12`、`PageSize = 4096`、`HugePageShift = 21`（2 MiB）；`AT_PAGESZ`（`loader/loader.go:518`）与 `fscheckpoint.Manifest.PageSize` 恒为 4K，跨 4K/16K 宿主 Checkpoint 天然互通。
   - 宿主轨：新增运行时读取 `unix.Getpagesize()` 的 `HostPageShift`/`HostPageSize`/`HostPageMask` 及 `HostPageRound{Down,Up}`/`IsHostPageAligned`；`IsSupportedPageSize` 放行 `4096 | 16384 | 65536`；`CheckHostPageSize` 校验 `HostPageSize >= PageSize && HostPageSize % PageSize == 0`。
 
@@ -112,14 +112,14 @@
     3. 不可变只读文件（**EROFS + `F_SEAL_WRITE` memfd**，覆盖全部系统库/Wine/Mesa `.rodata`/`.rdata`）建 **Sentry 全局共享相位重对齐缓存**（key `(mappable_id, host_page_16k, phase)`，注册为 `pgalloc.EvictableMemoryUser`，设 32–64 MiB LRU 上限），1× RAM 跨进程共享、0% 语义违背、100% Uniform 直读。
 - **权限变更双轨（禁止单一 `ProtectObserver`）**：
   - 仅降权且新权限 `Any()`：新增可选单 PMA 接口 **`ProtectIfMapped(ar, pma.effectivePerms)`**（锚点 `mm/syscalls.go:785-798`、`mm/lifecycle.go:340-360`），严格携带 `pma.effectivePerms`（遵守 `pma.needCOW`、保留 `RWX` 页的 `PROT_EXEC`），执行端遇 `Ledger` 空洞静默跳过（永不报 `ENOMEM`）且禁止提权。降为 `PROT_NONE` 仍走 `Unmap`。
-  - 提权（`PROT_NONE -> R/RW`、`RO -> RW` 且 `!pma.needCOW`）：**严禁走 `SYS_mprotect`**（`asl/address_space.go:536` 对只读映射发 `MAP_PRIVATE` + `O_RDONLY` FD，`SYS_mprotect(RW)` 会产生脱离 Sentry `MemoryFile` 的孤儿宿主 CoW 页或报 `EACCES` 杀进程），直接调用现有 **`mm.mapASLocked(ctx, pseg, pseg.Range().Intersect(ar), PlatformEffectDefault)`** 走 `MapFile` 导入 `O_RDWR` FD + `MAP_SHARED` 并立即合并回 Uniform。
+  - 提权（`PROT_NONE -> R/RW`、`RO -> RW` 且 `!pma.needCOW`）：**严禁走 `SYS_mprotect`**（`asl/address_space.go:529` 对只读映射赋值 `MAP_PRIVATE` + `O_RDONLY` FD，`SYS_mprotect(RW)` 会产生脱离 Sentry `MemoryFile` 的孤儿宿主 CoW 页或报 `EACCES` 杀进程），直接调用现有 **`mm.mapASLocked(ctx, pseg, pseg.Range().Intersect(ar), PlatformEffectDefault)`** 走 `MapFile` 导入 `O_RDWR` FD + `MAP_SHARED` 并立即合并回 Uniform。
 - **其它 gVisor 与树外必改项**：
   - `3rdparty/gvisor/pkg/erofs/erofs.go:294`：偏移校验改 `HostPageSize`；
   - `3rdparty/gvisor/pkg/sentry/hostmm/hostmm.go:142,155`：`IMAWorkAroundForMemFile` 长度改 `HostPageSize`；
   - `3rdparty/gvisor/pkg/sentry/loader/vdso.go:181-374`：将 `[vvar(4K RO) + vdso(8K RX)]` 合并为单次 16K 对齐连续分配 `[vvar(4K RO), vdso(12K RX 尾零填充)]`（`shim` 窗口 `RX` 仅需宿主 `PROT_READ`），使整个 `[vvar+vdso]` 变为 100% Uniform，消除 `clock_gettime()` 混页；
   - `runtime/sentry/go/pkg/sentry/fsimpl/decorfs/regular_mmap.go:37`：`Translate` 显式按 4K `PageRoundUp(i.size)` 截断返回 `BusError{io.EOF}`（防止 16K 宿主越过 4K EOF 不抛 `SIGBUS`）；
   - `runtime/sentry/go/pkg/sentry/extensions/v4l2/{encoder_queue.go:82,device.go,mmap.go}`：NV12M 多平面 `yAligned` 与槽长度按 `HostPageSize` 取整（如 640×480 / 1280×720 的 `uvMmapOffset` 当前非 16K 对齐）；同步对齐 `extensions/virtgpu/gem.go` dumb buffer 与 `extensions/usb/urb_pool.go:14` 记账小桶；
-  - `guest/xta64/wine/src/xta64.rs:206-272`：`alloc_rw_page` / `alloc_rx_stub_page` 从 `4096` 改为 `16384` 提交，直接根除 Wine DLL 自造的 100% Mixed 热页（`Arm64EcThreadState`/`Wow64ThreadState`/`RET` 桩/`bopcode`/`unxcode`）。
+  - `guest/xta64/wine/src/xta64.rs:206-288`：`alloc_rw_page` / `alloc_rx_stub_page` 从 `4096` 改为 `16384` 提交，直接根除 Wine DLL 自造的 100% Mixed 热页（`Arm64EcThreadState`/`Wow64ThreadState`/`RET` 桩/`bopcode`/`unxcode`）。
 
 ---
 
@@ -134,7 +134,7 @@
   - `ContextSlotsOffset = 0x14000`（`0x800000` B，已 16K 对齐）
   - `ProtocolBytes = 0x814000`（仅比现 `0x80B000` 多 36 KiB 虚拟跨度，4K 宿主未触页零 RSS）
 - `memoryFile.Allocate(hosted.ProtocolBytes, ...)` 传 `AlignHostPage: true`；`platform.go` 与 `bootstrap.rs` 放行宿主页 `4096 | 16384` 并校验 `protocol_file_offset % 16384 == 0`、`minimum_capacity % host_page_size == 0`、`GuestPageSize == 4096`。
-- `MappingChannel` 与 `IExecutor` AIDL **无需新增 RPC 或修改字段**。`host.go:332` `F_SETPIPE_SZ` 建议改 `os.Getpagesize()`。
+- `MappingChannel` 与 `IExecutor` AIDL **无需新增 RPC 或修改字段**。`runtime/sentry/go/pkg/hosted/host/host.go:330` `F_SETPIPE_SZ` 建议改 `os.Getpagesize()`。
 
 #### 2. 1 级平坦稀疏 4K PTE 阵列（红队裁决否决 2 级表）
 - 39-bit 宿主 VA 占用现状：`DEFAULT_CAPACITY = 312 GiB`、`JumpTables` Root 12 MiB + 按需 Leaf、`Arena` 48 MiB、`ProtocolRegion` ~8 MiB，剩余可用 VA **~180–195 GiB**。
@@ -174,11 +174,11 @@
 - **TLB 射杀不变量**：任何降权/卸载编辑若无法在硬件层撤销曾授权该子页的全部宿主 VA（如 `active_subpages > 1` 的共享别名槽），返回 Sentry 前**必须**执行 `RunControl::suspend()` 排空所有 `ExecutionPermit`。
 - **`watch.rs` 统一融合**：移除 `watch.rs:169-174` 直接调用 4K `guest.protect` 的路径，所有 `watch_code`/`watch_data`/`unwatch_code`/`rewatch_code`/`unwatch_all` 仅修改 4K `watched` 集合并调 `reconcile_host_page(H)`。热数据写命中 M1 中 `WATCHED=0 && EFF_W=1` 时不解除 `watch_code`、不消耗 `FOLD_FAULTS=64`。
 - **必须同步改造的 5 个旁路点**：
-  1. `memory/address_space/source.rs`：以逐 4K `for_each_host_chunk` 取代单一 `source_range`；遇 `ALIAS_RESIDENT=0` 的只读/共享 `FileResource`（因持 `&self` 不可原地 `mmap`）直接回退 `pread(resource.file(), off)`；同步覆盖 `process_vm_readv` 与 `fetch_fault`；
+  1. `runtime/executor/rust/src/runtime/memory/address_space/source.rs`：以逐 4K `for_each_host_chunk` 取代单一 `source_range`；遇 `ALIAS_RESIDENT=0` 的只读/共享 `FileResource`（因持 `&self` 不可原地 `mmap`）直接回退 `pread(resource.file(), off)`；同步覆盖 `process_vm_readv` 与 `fetch_fault`；
   2. `runtime/gate.rs`：`Gate::{read,write,check_doorbell,resident}` 失败后按 4K 查平坦 PTE 经别名槽分段读写；
-  3. `runtime/asm/fixup.rs:68-71`（`shim_native_check_guarded`）：`PEB->EcCodeBitMap` 落 M2 `PROT_NONE` 时严禁直接跳 `shim_interwork_native_check_miss`（会把原生 ARM64EC 代码当 x64 错译崩溃），必须内联查平坦 PTE 或转 Rust 慢路径查 `is_native_code`；
+  3. `runtime/executor/rust/src/runtime/asm/fixup.rs:33-34,77-78`（`shim_native_check_guarded`）：`PEB->EcCodeBitMap` 落 M2 `PROT_NONE` 时严禁直接跳 `shim_interwork_native_check_miss`（会把原生 ARM64EC 代码当 x64 错译崩溃），必须内联查平坦 PTE 或转 Rust 慢路径查 `is_native_code`；
   4. `runtime/hosted/state/synchronization.rs:43-47`：`code_write()` 必补 `&& (esr & (1 << 8) == 0)`（ARM64 缓存维护指令故障同时置 `ESR.WnR=1` 和 `ESR.CM=1`，不检查会把 Wine `DC CVAU` 误判为 SMC 写而解除监视）；
-  5. `memory/address_space/projection.rs:76`：`unmap` 须按 `Ledger`/`mixed_host_pages` 重叠项做 `O(mapped)`（应对 `mm.invalidateLocked` 外推数百 GiB 空洞），首尾 16K 走 `reconcile_host_page`，中段整块 `owner.reset`。
+  5. `runtime/executor/rust/src/runtime/memory/address_space/projection.rs:76`：`unmap` 须按 `Ledger`/`mixed_host_pages` 重叠项做 `O(mapped)`（应对 `mm.invalidateLocked` 外推数百 GiB 空洞），首尾 16K 走 `reconcile_host_page`，中段整块 `owner.reset`。
 - **`FixedError::NativeUpdate` 恢复**：`Mixed -> Uniform` 主窗 `replace` 失败时 `reacquire` 并回落保持 `Mixed`，绝不抹掉同 16K 内其余存活子页的 `Ledger`。
 - **归池收尾（`full_guest_unmap`）**：`dontneed(0, 624 MiB)`（守卫跳过纯 Uniform）+ 单次 `alias_reservation.reset(0, pool_cap)` 清空 `quarantine`/索引/`Arc<FileResource>` + 清空 `mixed_host_pages`/`watched`/`folded_readonly`/`faults`/`execution`。
 
@@ -188,7 +188,7 @@
 
 #### 1. 统一 Soft-MMU 后端发射（冷单步 + 热去优化共用一套代码）
 - **否决**在 Rust 中手写 15k–25k LOC 客体 ISA 全访存解释器（违背单源与无解释器原则）。
-- 先收口 `runtime/executor/rust/src/backend/` 中分布于 43 个文件的 **104 处** `checkpoint(..., true)` 访存点为统一 Soft-MMU 发射抽象；冷单步扩展 `State::single_step` 为 `single_step_soft_mmu` 并使用**每线程 1 页 16 KiB 可复用 scratch 可执行页**（不塞进 24 MiB `Arena::publish_transient`）。
+- 先收口 `runtime/executor/rust/src/backend/` 中分布于 50 个文件的 **106 处** `checkpoint(..., true)` 访存点为统一 Soft-MMU 发射抽象；冷单步扩展 `State::single_step` 为 `single_step_soft_mmu` 并使用**每线程 1 页 16 KiB 可复用 scratch 可执行页**（不塞进 24 MiB `Arena::publish_transient`）。
 - **零额外 GPR、零 `NZCV` 破坏的最小内联序列（仅用 `x16`/`x17`）**：
 
 ```asm
@@ -225,7 +225,7 @@ ldr/str ..., [x16]             ; [17] 真实访存（保留寄存器源在 x16 �
 
 #### 3. 原子指令、缓存维护与 `futex`
 - **A64 `LDXR`/`STXR`/`LDXP`/`STXP` 活锁根治**：含独占区的产物一遇任何 Mixed 故障（含区间内热栈 spill），立即**整区去优化**——在 `LDXR`/`LDXP` **之前**预查 4K PTE 并将 `alias_va` 缓存于空闲 GPR/Q-lane，保证 **`LDXR..STXR` 之间零额外内存访问**（规避 ARMv8 B2.9.5 清除本地独占监视器）；罕见区间内含其他 Mixed 访存或变基址 `STXR` 的手写汇编兜底退回进程内 `atomic_sync::exclusive()`。
-- **LSE / `LOCK` / `CMPXCHG16B` / `futex`**：对齐及 16B 内未对齐原子指令在 `alias_va` 上执行真实原生原子（保跨进程与 Sentry `futex` 硬件一致，对齐 4B `futex` 绝不退回进程内 `atomic_sync`）；跨 16B 且跨 4K 改造 `x64/atomic.rs:50-76` 在 `atomic_sync::exclusive()` 下走双页拆分读写。
+- **LSE / `LOCK` / `CMPXCHG16B` / `futex`**：对齐及 16B 内未对齐原子指令在 `alias_va` 上执行真实原生原子（保跨进程与 Sentry `futex` 硬件一致，对齐 4B `futex` 绝不退回进程内 `atomic_sync`）；跨 16B 且跨 4K 改造 `runtime/executor/rust/src/backend/control/x64/atomic.rs:51-78` 在 `atomic_sync::exclusive()` 下走双页拆分读写。
 - **`IC IVAU` / `DC CVAU/CVAC/CIVAC/ZVA`**：纳入 Soft-MMU 在 `alias_va` 上执行真实维护指令；`backend/cache.rs:51` 的 `record_invalidation` **必须记录 `guest_ea`**（不可用 `alias_va - window_base`）。
 
 #### 4. 防 `memcpy` 全局污染、热栈与 L2 缓存
@@ -249,7 +249,7 @@ ldr/str ..., [x16]             ; [17] 真实访存（保留寄存器源在 x16 �
 | 7 | `MAP_PRIVATE` 每进程私有 Phase-Repair 破可见性且引发 N× 内存放大 | `mm/pma.go:367-420` | 仅对 EROFS/`F_SEAL_WRITE` 建 Sentry 全局共享相位缓存（`EvictableMemoryUser`）；可变文件仅写 CoW 对齐；永不修 `.text` |
 | 8 | `pgalloc` 4K 释放触发 16K `PUNCH_HOLE` 存在并发 `Allocate` 误清零竞态 | `pgalloc/pgalloc.go:1522-1600` | 复刻 `unfreeHuge` 实现 `subreleased16k`，凑齐 4×4K 后单次 16K `PUNCH_HOLE` 再出 `unfreeSmall` |
 | 9 | 单一 `ProtectObserver` 破 CoW、触发只读 `MAP_PRIVATE` 孤儿分叉、`ENOMEM` 与剥 `PROT_EXEC` | `mm/{syscalls.go:785,lifecycle.go:340}` | 拆为单 PMA `ProtectIfMapped`（仅降权、跳空洞、保 `EXEC`）+ 提权走现有 `mm.mapASLocked` (`MapFile`) |
-| 10 | `shim_native_check_guarded` 遇 M2 位图静默错译原生 ARM64EC 代码 | `runtime/asm/fixup.rs:68-71` | 内联查平坦 PTE 或转 Rust 慢路径查 `is_native_code` |
+| 10 | `shim_native_check_guarded` 遇 M2 位图静默错译原生 ARM64EC 代码 | `runtime/executor/rust/src/runtime/asm/fixup.rs:33-34,77-78` | 内联查平坦 PTE 或转 Rust 慢路径查 `is_native_code` |
 | 11 | `memcpy` 多态去优化污染全进程 3–5× 退化 + SELinux 拒读 `max_map_count` | DBT 去优化 / `AliasPool` | `DEOPT_THRESHOLD=16..32` + 块首 `PTE==0` 快慢双路径 + `xta64.rs` 16K 提交 + `max_map_count` 失败回退 `8192` |
 
 ---
@@ -272,7 +272,7 @@ ldr/str ..., [x16]             ; [17] 真实访存（保留寄存器源在 x16 �
 | --- | --- | --- | --- | --- |
 | **gVisor + Sentry + 外设 + Guest** | `hostarch` 双轨、`pgalloc`（`subreleased16k` + 相位对齐 + `mincore`/`madvise`）、`mm`（对齐/`MRemap` 保相位/`ProtectIfMapped` + `mapASLocked`）、共享相位重对齐缓存、`decorfs` 4K EOF、`v4l2`/`virtgpu`/`usb` 16K、`vdso` 16K、`xta64.rs` 16K | ~1,360–1,960 | 2.5–3.5 | 中 / 低（`3rdparty/gvisor/` 改动约 10 文件，rebase 0.5–1 天/版） |
 | **Executor 内存与协议** | `wire.go`/`bootstrap`/`ProtocolRegion`/`shared.rs` 16K、1 级平坦 624 MiB PTE + `AliasPool`（extent/quarantine/8192 VMA cap）、4 态 `reconcile_host_page` + `watch.rs` 融合 + `O(mapped)` `unmap` + `source.rs`/`gate.rs`/`fixup.rs`/`ESR.CM` | ~3,180–3,980 | 2.5–3.5 | 中高 / 中（核心在并发 TLB 射杀与锁序） |
-| **`shim` DBT 后端与去优化** | 104 访存点统一抽象 + Soft-MMU 发射（精确 `capacity` 检查/跨 4K 拆分/`IC`/`DC`）+ 块首快慢双路径防污染 + 块级 `SP` 缓存 + 独占区整区去优化 + `atomic_sync` 跨 4K + 每线程 16K scratch 单步页 | ~4,950–6,650 | 4.5–6.5 | 高 / 中高（永久税：后续新增访存指令均须走统一抽象） |
+| **`shim` DBT 后端与去优化** | 106 访存点统一抽象 + Soft-MMU 发射（精确 `capacity` 检查/跨 4K 拆分/`IC`/`DC`）+ 块首快慢双路径防污染 + 块级 `SP` 缓存 + 独占区整区去优化 + `atomic_sync` 跨 4K + 每线程 16K scratch 单步页 | ~4,950–6,650 | 4.5–6.5 | 高 / 中高（永久税：后续新增访存指令均须走统一抽象） |
 | **专项与 16K 压力测试** | 4K 零回归、16K 跨页/并发 `LDXR`/`STXR`/SMC/CoW/`mremap`/`fork`/VMA 耗尽/Wine 全链路 | ~2,000–2,800 | 2.0–3.0 | 中 |
 | **全栈合计** | — | **~11,500–15,400** | **11.5–16.5 人周（3–4 人月）** | **高复杂度，边界清晰** |
 
@@ -299,5 +299,5 @@ ldr/str ..., [x16]             ; [17] 真实访存（保留寄存器源在 x16 �
    - 落地 624 MiB 平坦 PTE + `AliasPool`（extent/quarantine/8192 VMA cap + SELinux 回退）+ 4 态 `reconcile_host_page` + `watch.rs` 融合 + `O(mapped)` `unmap` + `source.rs`/`gate.rs`/`fixup.rs`/`ESR.CM` 修复 + 冷路径统一 Soft-MMU 单步存根 + 独占区整区去优化 + `signal/recovery.rs` 弃反表。
    - **验收**：ARM64 Linux / Box64 官方 58 项测试 / Wine 探针与并发压力测试（`LDXR`/`STXR`、SMC、CoW、`mremap`/`fork`）**100% 功能正确通过**。
 4. **Phase 3（3–4 周，性能闭环与防污染）**：
-   - 重构 `backend/` 104 处访存点为统一 Soft-MMU 发射 + 块首 `PTE==0` 快慢双路径分流（根治 `memcpy` 污染）+ 块级 `SP` 缓存 + `DEOPT_THRESHOLD` + Sentry 全局 EROFS 共享相位重对齐缓存。
+   - 重构 `backend/` 106 处访存点为统一 Soft-MMU 发射 + 块首 `PTE==0` 快慢双路径分流（根治 `memcpy` 污染）+ 块级 `SP` 缓存 + `DEOPT_THRESHOLD` + Sentry 全局 EROFS 共享相位重对齐缓存。
    - **验收**：16K 模拟器/真机端到端性能与内存压测（Uniform ~0%、Wine 稳态压至 ~5%–15% 损耗），完成后回填正式文档并删除本 `docs/todo/` 文件。

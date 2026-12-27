@@ -12,8 +12,8 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **多显示器 / 外接屏（USB-C DP / HDMI）** | 既有 `display`（`KmsServer` + 前台客户端） | SDK `DisplayManager`（`DISPLAY_CATEGORY_PRESENTATION`）、`Presentation` / `setLaunchDisplayId`、API 36+ `DisplayTopology`；复用现有 `ASurfaceControl` Tier 1 管线 | 现有 `/dev/dri/card0` 新增第 2 组 DRM `Connector`（`DP-1`）+ `CRTC` + `Plane`，经既有 `HOTPLUG=1` uevent 通知合成器 | 插上 USB-C 扩展坞后，KWin / Mutter / Sway 直接多屏扩展或外接 4K 独占桌面，手机屏可充当触控板/副屏 | 零额外权限；需处理主副屏 DPI/刷新率异构与窗口生命周期 |
-| **P1** | **API 36+ 图层缓冲释放回调加速** | 既有 `framework/ndk` + `display`（[`surface_control.rs`](../../framework/ndk/src/surface_control.rs)） | `libandroid.so` 公开 NDK API 36 符号 `ASurfaceTransaction_setBufferWithRelease` + `ASurfaceTransaction_OnBufferRelease`（沿用 `bindgen(API 36)` + `dlsym` 懒解析；*同属 API 36+ 的 `APerformanceHint_notifyWorkloadIncrease` 已在 [`adpf.rs`](../../framework/ndk/src/adpf.rs) 落地*） | 无新增 Guest 接口（宿主内部呈现管线优化） | Android 16+ 上为每个提交图层直接绑定 `OnBufferRelease(context, release_fence_fd)` 回调，替代经 `OnComplete` 间接查询 `getPreviousReleaseFenceFd` 的 `replaced_by_sc` / `fallback_release` 路径，更早归还 `ExternalLeasePin` 与离屏回退缓冲 | 极低风险（公开 NDK API 36 稳定契约，零静态导入，API 29–35 自动回退现有路径） |
+| **P0** | **多显示器 / 外接屏（USB-C DP / HDMI）** | 既有 `graphics`（`KmsServer` + 前台客户端） | SDK `DisplayManager`（`DISPLAY_CATEGORY_PRESENTATION`）、`Presentation` / `setLaunchDisplayId`、API 36+ `DisplayTopology`；复用现有 `ASurfaceControl` Tier 1 管线 | 现有 `/dev/dri/card0` 新增第 2 组 DRM `Connector`（`DP-1`）+ `CRTC` + `Plane`，经既有 `HOTPLUG=1` uevent 通知合成器 | 插上 USB-C 扩展坞后，KWin / Mutter / Sway 直接多屏扩展或外接 4K 独占桌面，手机屏可充当触控板/副屏 | 零额外权限；需处理主副屏 DPI/刷新率异构与窗口生命周期 |
+| **P1** | **API 36+ 图层缓冲释放回调加速** | 既有 `framework/ndk` + `graphics`（[`surface_control.rs`](../../framework/ndk/src/surface_control.rs)） | `libandroid.so` 公开 NDK API 36 符号 `ASurfaceTransaction_setBufferWithRelease` + `ASurfaceTransaction_OnBufferRelease`（沿用 `bindgen(API 36)` + `dlsym` 懒解析；*同属 API 36+ 的 `APerformanceHint_notifyWorkloadIncrease` 已在 [`adpf.rs`](../../framework/ndk/src/adpf.rs) 落地*） | 无新增 Guest 接口（宿主内部呈现管线优化） | Android 16+ 上为每个提交图层直接绑定 `OnBufferRelease(context, release_fence_fd)` 回调，替代经 `OnComplete` 间接查询 `getPreviousReleaseFenceFd` 的 `replaced_by_sc` / `fallback_release` 路径，更早归还 `ExternalLeasePin` 与离屏回退缓冲 | 极低风险（公开 NDK API 36 稳定契约，零静态导入，API 29–35 自动回退现有路径） |
 
 ---
 
@@ -23,10 +23,10 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **动态 `vinput` 热插拔与游戏手柄** | 既有 `display`（`vinput`）+ `sentry`（`/dev/input`） | SDK `InputManager` / `InputDevice`（`SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`、输入设备热插拔监听） | 将现有 4 个静态 `evdev` 节点扩展为支持热插拔的动态 `/dev/input/event4..N` + `/dev/input/js*` + uevent | 与 Box64 + Wine/Proton + `/dev/ntsync` + Vulkan 形成手柄游戏闭环，支持多手柄即插即用 | 零额外权限；需将 `vinput` 从固定节点升级为动态设备注册/注销 |
-| **P0** | **力反馈与触觉震动（Force Feedback）** | 既有 `display`（`vinput` 写回通道） | SDK `InputDevice.getVibratorManager()`（31+ 外设震动）、`VibratorManager`（31+ / API 36 触觉包络） | `evdev` `EV_FF` 写回（Rumble / 波形力反馈效果） | 游戏手柄与机身触觉震动反馈，补齐 Wine / SDL / Steam Input 力反馈闭环 | `VIBRATE`（普通权限）；需在 `vinput` 增加 Guest→Host 反向写回路径 |
-| **P0** | **压感与倾斜手写笔（Stylus）** | 既有 `display`（前台客户端 + `vinput`） | SDK `InputDevice`（`SOURCE_STYLUS`）、`MotionEvent`（压感、倾斜 X·Y、悬停、橡皮擦、笔身按键） | 专用 `asl-stylus` `evdev` 节点（`BTN_TOOL_PEN` / `BTN_TOOL_RUBBER` / `ABS_PRESSURE` / `ABS_TILT_{X,Y}`） | Krita / GIMP / Xournal++ 获得原生级压感、倾斜与悬停手写体验 | 零额外权限；需区分触控与手写笔事件源避免误触 |
-| **P0** | **FPS 相对鼠标锁定（Pointer Capture）** | 既有 `display`（前台客户端 + `vinput`） | SDK `View.requestPointerCapture()`（26+） | 相对指针事件直通 + Wayland `zwp_pointer_constraints_v1` 锁定语义 | 第一人称游戏与 3D 视口旋转时鼠标不撞屏边 | 零额外权限；需前台窗口持有焦点并处理退出锁定手势/热键 |
+| **P0** | **动态 `vinput` 热插拔与游戏手柄** | 既有 `graphics`（`vinput`）+ `sentry`（`/dev/input`） | SDK `InputManager` / `InputDevice`（`SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`、输入设备热插拔监听） | 将现有 4 个静态 `evdev` 节点扩展为支持热插拔的动态 `/dev/input/event4..N` + `/dev/input/js*` + uevent | 与 Box64 + Wine/Proton + `/dev/ntsync` + Vulkan 形成手柄游戏闭环，支持多手柄即插即用 | 零额外权限；需将 `vinput` 从固定节点升级为动态设备注册/注销 |
+| **P0** | **力反馈与触觉震动（Force Feedback）** | 既有 `graphics`（`vinput` 写回通道） | SDK `InputDevice.getVibratorManager()`（31+ 外设震动）、`VibratorManager`（31+ / API 36 触觉包络） | `evdev` `EV_FF` 写回（Rumble / 波形力反馈效果） | 游戏手柄与机身触觉震动反馈，补齐 Wine / SDL / Steam Input 力反馈闭环 | `VIBRATE`（普通权限）；需在 `vinput` 增加 Guest→Host 反向写回路径 |
+| **P0** | **压感与倾斜手写笔（Stylus）** | 既有 `graphics`（前台客户端 + `vinput`） | SDK `InputDevice`（`SOURCE_STYLUS`）、`MotionEvent`（压感、倾斜 X·Y、悬停、橡皮擦、笔身按键） | 专用 `asl-stylus` `evdev` 节点（`BTN_TOOL_PEN` / `BTN_TOOL_RUBBER` / `ABS_PRESSURE` / `ABS_TILT_{X,Y}`） | Krita / GIMP / Xournal++ 获得原生级压感、倾斜与悬停手写体验 | 零额外权限；需区分触控与手写笔事件源避免误触 |
+| **P0** | **FPS 相对鼠标锁定（Pointer Capture）** | 既有 `graphics`（前台客户端 + `vinput`） | SDK `View.requestPointerCapture()`（26+） | 相对指针事件直通 + Wayland `zwp_pointer_constraints_v1` 锁定语义 | 第一人称游戏与 3D 视口旋转时鼠标不撞屏边 | 零额外权限；需前台窗口持有焦点并处理退出锁定手势/热键 |
 
 ---
 
@@ -35,7 +35,7 @@
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **P1** | **机身传感器总线（IMU / 光感 / 距离 / 气压 / 铰链角）** | `base` + `sentry`（无新 Role，原生多进程共享） | NDK `<android/sensor.h>`（`ASensorManager`、`ASENSOR_TYPE_HINGE_ANGLE` 30+、`HEAD_TRACKER` 33+）；SDK `SensorDirectChannel`（26+，基于 AHB/SHM 零拷贝高频环） | Linux IIO（`/sys/bus/iio/devices/iio:device*` + `/dev/iio:device*`）及/或 `net.hadess.SensorProxy`（`iio-sensor-proxy` D-Bus） | Phosh / Plasma / GNOME 原生自动旋屏、自动亮度、折叠屏展开角感知；ROS/SLAM 高频 IMU 采集；机身游戏体感 | 高于 200 Hz 需 `HIGH_SAMPLING_RATE_SENSORS`（31+ 普通权限）；心率等体征需 `BODY_SENSORS` |
-| **P1** | **外设内置传感器（手柄陀螺仪 / 加速度计）** | 既有 `display`（`vinput`） | SDK `InputDevice.getSensorManager()`（31+，读取 DualSense / Switch Pro 等外设 IMU） | 随对应手柄动态暴露关联 `evdev` Motion Sensor 节点（`INPUT_PROP_ACCELEROMETER`，对齐 Linux `hid-playstation`/`hid-nintendo` 惯例） | Steam Input / SDL3 / Wine 原生识别手柄陀螺仪瞄准与体感输入 | 依赖 API 31+ 且外设驱动向 Android 暴露传感器；生命周期随对应外设热插拔联动 |
+| **P1** | **外设内置传感器（手柄陀螺仪 / 加速度计）** | 既有 `graphics`（`vinput`） | SDK `InputDevice.getSensorManager()`（31+，读取 DualSense / Switch Pro 等外设 IMU） | 随对应手柄动态暴露关联 `evdev` Motion Sensor 节点（`INPUT_PROP_ACCELEROMETER`，对齐 Linux `hid-playstation`/`hid-nintendo` 惯例） | Steam Input / SDL3 / Wine 原生识别手柄陀螺仪瞄准与体感输入 | 依赖 API 31+ 且外设驱动向 Android 暴露传感器；生命周期随对应外设热插拔联动 |
 | **P1** | **GNSS 定位与原始卫星观测** | `base` + `sentry`（无新 Role，`SentryRole` 按需租借 `location` FGS） | SDK `LocationManager`（位置、`addNmeaListener` NMEA-0183、`registerGnssMeasurementsCallback` 原始伪距/多普勒/载波、`GnssStatus`） | 虚拟串口 `/dev/ttyGPS0`（NMEA 流）+ `gpsd` socket + `org.freedesktop.GeoClue2` D-Bus | 地图/导航（GNOME Maps / OpenCPN / QGIS）、浏览器定位、ROS NavSat、RTKLIB 专业原始伪距解算 | `ACCESS_FINE_LOCATION` + `FOREGROUND_SERVICE_LOCATION` |
 
 ---
@@ -44,7 +44,7 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **电池与供电状态（机身 + 外设）** | `base` + `sentry`（`/sys/class/power_supply`）+ `display`（外设电量上报） | SDK `BatteryManager`（21+，循环次数 34+）、`InputDevice.getBatteryState()`（31+ 手柄/外设电量） | `/sys/class/power_supply/{BAT0,AC,<hid-bat>}/*` + uevent | `UPower` / Phosh / Plasma 状态栏立刻显示真实机身与手柄电量及充放电（可直接移除 [`asl-desktop-session`](../../guest/graphics/assets/bin/asl-desktop-session#L279-L291) 隐藏电池图标的 CSS hack）；开发成本极低 | 零危险权限；电量变化靠广播 + 限频轮询 |
+| **P0** | **电池与供电状态（机身 + 外设）** | `base` + `sentry`（`/sys/class/power_supply`）+ `graphics`（外设电量上报） | SDK `BatteryManager`（21+，循环次数 34+）、`InputDevice.getBatteryState()`（31+ 手柄/外设电量） | `/sys/class/power_supply/{BAT0,AC,<hid-bat>}/*` + uevent | `UPower` / Phosh / Plasma 状态栏立刻显示真实机身与手柄电量及充放电（可直接移除 [`asl-desktop-session`](../../guest/graphics/assets/bin/asl-desktop-session#L279-L291) 隐藏电池图标的 CSS hack）；开发成本极低 | 零危险权限；电量变化靠广播 + 限频轮询 |
 | **P0** | **功耗、热控与算力余量遥测** | `base` + `sentry`（`/sys/class/thermal` + `/sys/class/hwmon`） | NDK `<android/thermal.h>`（30+，阈值 35+）、`<android/system_health.h>`（CPU/GPU Headroom 36+）；SDK `SystemHealthManager`（`PowerMonitor` 硬件 ODPM 电源轨 35+）、`ActivityManager.getMemoryInfo` | `/sys/class/thermal/thermal_zone*`、`/sys/class/hwmon/*` | `btop` / `MangoHud` 查看真实功耗、热节流与算力余量，辅助调优桌面与游戏负载 | 零危险权限；ODPM 电源轨与 Headroom 按 API 35+/36+ 及设备支持度渐进暴露 |
 
 ---
@@ -53,7 +53,7 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P2** | **外设灯光（手柄 RGB / 玩家指示灯）** | 既有 `display`（外设控制桥）+ `sentry`（`/sys/class/leds`） | SDK `InputDevice.getLightsManager()`（31+，`Light` / `LightsRequest`，单色、玩家编号灯与 RGB） | `/sys/class/leds/<device>:{rgb,player-*}/*`（Linux LED / multicolor ABI） | Steam / SDL3 / 游戏控制手柄灯条颜色与玩家序号灯 | 依赖 API 31+ 及外设支持；节点生命周期随手柄热插拔创建与销毁 |
+| **P2** | **外设灯光（手柄 RGB / 玩家指示灯）** | 既有 `graphics`（外设控制桥）+ `sentry`（`/sys/class/leds`） | SDK `InputDevice.getLightsManager()`（31+，`Light` / `LightsRequest`，单色、玩家编号灯与 RGB） | `/sys/class/leds/<device>:{rgb,player-*}/*`（Linux LED / multicolor ABI） | Steam / SDL3 / 游戏控制手柄灯条颜色与玩家序号灯 | 依赖 API 31+ 及外设支持；节点生命周期随手柄热插拔创建与销毁 |
 | **P2** | **机身闪光灯 LED（手电筒）** | `base` + `sentry`（`/sys/class/leds`，无新 Role） | SDK `CameraManager.setTorchMode`（33+ 多级亮度 `turnOnTorchWithStrengthLevel`） | `/sys/class/leds/flashlight/{brightness,max_brightness}` | Phosh 顶栏手电筒开关与亮度调节 | 零额外权限；无须开启相机预览，但占用相机时可能受系统互斥约束 |
 | **P2** | **红外发射（IR Blaster）** | `base` + `sentry`（无新 Role） | SDK `ConsumerIrManager`（`transmit`、`getCarrierFrequencies`） | `/dev/lirc0`（Linux LIRC 发射接口） | 容器内万能遥控器与红外调试工具 | `TRANSMIT_IR`；仅限带红外发射器的设备 |
 
@@ -119,5 +119,5 @@
 ## 十一、推荐落地优先级
 
 1. **低成本基础补齐**：先落 `base` + `sentry` 内的「电源与热控遥测」两个 Unit（`/sys/class/power_supply` + `/sys/class/thermal` & `hwmon`，顺带清理 Phosh 隐藏电池 hack）。
-2. **游戏与创意桌面补完**：在既有 `display` 内依次落地「输入与力反馈」4 项（动态 `vinput` 与手柄 → `EV_FF` 力反馈 → `requestPointerCapture()` 锁鼠标 → 压感手写笔）与外接多屏第二 DRM `Connector`；外设陀螺仪随后挂入「传感器与定位」。
+2. **游戏与创意桌面补完**：在既有 `graphics` 内依次落地「输入与力反馈」4 项（动态 `vinput` 与手柄 → `EV_FF` 力反馈 → `requestPointerCapture()` 锁鼠标 → 压感手写笔）与外接多屏第二 DRM `Connector`；外设陀螺仪随后挂入「传感器与定位」。
 3. **桌面与宿主深度融合**：在 `base`（`asl-guest-agent` + `sentry`）落地「桌面门户与会话集成」核心 P1 套件（SAF `FileChooser`、`OpenURI`/`xdg-open`、通知、深浅色同步），并行推进 `NsdManager` mDNS 桥、NFC/OMAPI `pcscd` 智能卡桥与生物识别/StrongBox 私钥代理；P2 项（外设/闪光灯 LED、打印、MPRIS、录屏内录、Perfetto 联合追踪等）按需补充。

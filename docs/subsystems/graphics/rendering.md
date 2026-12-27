@@ -123,8 +123,8 @@ flowchart LR
 
 - **惰性 6 槽 Wayland 交换链与 `EGL_EXT_buffer_age`**：`libasl.graphics.egl.so` 按需分配最多 6 槽交换链（`MAX_SWAPCHAIN_SLOTS = 6`）。低帧率与 Tier 2 仅分配 2–4 槽，Tier 1 120 Hz 不限帧模式按需扩展至 6 槽以覆盖 SurfaceFlinger 约 2 个 VSYNC 的异步 `OnComplete` 管线；配合 `wp_linux_drm_syncobj_v1` 硬件 release fence 与按帧序号维护的 `EGL_EXT_buffer_age`（`frame_seq - last_submitted + 1`），支撑 GTK4 与 KWin 增量重绘和精确 `damage_buffer` 裁剪。
 - **4 槽 GBM 交换链与 `ABGR8888` 协商**：`libasl.graphics.gbm.so` 保持 4 槽 `gbm_surface` 并维护 `EGL_EXT_buffer_age`。GBM 8-bit 配置默认返回 `ABGR8888` / `XBGR8888` `EGL_NATIVE_VISUAL_ID`，使 KWin 6 直接输出原生 NDK `R8G8B8A8_UNORM` / `R8G8B8X8_UNORM` AHB 直达 Tier 1 `AslLayer-0`。
-- **`$ORIGIN` 自发现与标准配置评分**：`libasl.graphics.egl.so` 经 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 按 EGL 1.5 规范排序并兼容 Adreno 默认 `depth=24, stencil=8` 配置，使未修改的 `glmark2` 与 `glmark2-es2-wayland` 零额外参数运行。
-- **全格式 DMA-BUF 协商**：`eglQueryDmaBufFormatsEXT` 与 `eglQueryDmaBufModifiersEXT` 暴露 9 种 AHB 支持格式（含 `NV12` 与 `P010`），供 `labwc`、`mpv` 与 `Xwayland` glamor 零拷贝导入 3D 及硬件视频解码纹理。3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU 硬件压缩，决策依据见[显示与图形架构](architecture.md#为什么全屏-3d-不强行切换-drm_format_mod_linear-走合成器-kms-direct-scanout)。
+- **`$ORIGIN` 自发现与配置过滤**：`libasl.graphics.egl.so` 经 `dladdr` + `$ORIGIN` 相对路径定位私有依赖，不硬编码绝对路径；`eglChooseConfig` 透传宿主排序结果并按 GBM visual 与窗口支持过滤（兼容 Adreno 默认 `depth=24, stencil=8` 配置），使未修改的 `glmark2` 与 `glmark2-es2-wayland` 零额外参数运行。
+- **全格式 DMA-BUF 协商**：`eglQueryDmaBufFormatsEXT` 暴露 9 种 AHB 支持格式（含 `NV12` 与 `P010`），`eglQueryDmaBufModifiersEXT` 仅返回 `[DRM_FORMAT_MOD_LINEAR]`（YUV 标记 `external_only`）；而 3D Wayland swapchain 导出保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU 硬件压缩，决策依据见[显示与图形架构](architecture.md#为什么全屏-3d-不强行切换-drm_format_mod_linear-走合成器-kms-direct-scanout)。
 
 ## Box64 x86_64 图形栈隔离
 
@@ -145,7 +145,6 @@ bazel test //guest/graphics/... //guest/codec/... //runtime/graphics/...        
 
 - **客体包校核（`guest/graphics/pack_bundle.py` 与 `//guest/codec:asl_vaapi_so_audited`）**：基于固定 Debian ARM64 sysroot（`@linux_arm64_gnu_sysroot`）构建，强制校验四类不变量：
   - **二进制与装载兼容**：AArch64 ELF64、GLIBC 符号上限 ≤ `2.38`、无 `DF_STATIC_TLS`（保证 `dlopen` 与 Box64 动态装载）、只用 `DT_RPATH` 禁用 `DT_RUNPATH`；核验 `DT_SONAME` 与约定一致（`libasl.graphics.egl.so`、`libasl.graphics.vulkan.so` 与 `libasl.codec.vaapi.so` 同文件名，`libasl.graphics.gbm.so` 保持 `libgbm.so.1`）。
-  - **符号隔离**：`libmobileglues.so` 零 `egl*` 符号，`libasl.graphics.egl.so` 零 `gl*` 符号，`libasl.graphics.vulkan.so` 仅导出 `vk_icd*`，`libasl.codec.vaapi.so` 导出 `__vaDriverInit_1_*`。
-  - **Zink 专项**：零动态 C11 线程符号（`mtx_*` / `cnd_*` / `thrd_*` / `tss_*`，避免与 glibc `<threads.h>` 返回码冲突）；`libgbm` / `libGL` / `dri_gbm` 按上游符号表裁剪只导出公开 ABI；`libgallium_zink.so` 必带 `NT_GNU_BUILD_ID` 供着色器磁盘缓存作键。
-  - **零重复静态嵌入**：`libdrm.so.2` 与 `libz.so.1` 为全包唯一提供方。
+  - **符号隔离与必需导出**：校验 `libmobileglues.so`（零 `egl*`、含 `mg_egl_dispatch`/`glX*`）、`libasl.graphics.egl.so`（零 `gl*`、含 `eglCreateImageKHR`/`eglQueryDmaBufFormatsEXT`/`eglQueryDevicesEXT`）、`libasl.graphics.gbm.so`（含 `gbm_create_device`/`gbm_bo_create_with_modifiers`/`gbm_bo_get_fd`）、`libGLESv2_emulation.so`（含 ES 3.2 与扩展必需导出）、`libasl.graphics.vulkan.so`（仅导出 `vk_icd*`）、`libGL_zink.so` / `libEGL_zink.so`（各 3 个必需入口）与 `libasl.codec.vaapi.so`（`__vaDriverInit_1_*`）。
+  - **Zink 专项**：`role == "zink"` 的库零动态 C11 线程符号（`mtx_*` / `cnd_*` / `thrd_*` / `tss_*`，避免与 glibc `<threads.h>` 返回码冲突）；`libgallium_zink.so` 必带 `NT_GNU_BUILD_ID` 供着色器磁盘缓存作键。
 - **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：图形域共审计 8 个宿主原生库，其中 7 个随 `split_graphics` 分发（`libgfxstream_backend.so`、`libasl.graphics.so`、`libasl.graphics.client.so`、`liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`），另 1 个 `libyuv.so` 留在 `base` 与 `codec` / `camera` 共享。全部 8 个库的 `PT_LOAD` 段均满足 16 KB 页对齐（`p_align >= 0x4000`），动态导入符号落在 Android API 29 stub 或同包声明库内，且整包 APK 内无重复符号定义。

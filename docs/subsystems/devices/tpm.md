@@ -84,7 +84,7 @@ vTPM 完整接入 Sentry 的 `Checkpoint` / `Restore` 流程，支持 `--leave-r
 1. **保存（`PrepareCheckpoint`）**：
    - 在 `Kernel.Pause()` 与 `ReceiveTaskStates()` 之后、所有客体任务静止的窗口内，Sentry 调用 `dev.asl.Tpm1.Snapshot`。
    - `TpmService` 通过 `TPMLIB_GetState` 捕获运行期全部状态（`PERMANENT`、`VOLATILE` 与 `SAVE_STATE`）；该操作纯只读、不中断活跃 TPM，保证 `--leave-running` 零扰动。
-   - 状态经版本与 CRC 打包后，以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文，直接作为 D-Bus 字节数组（`ay`）回传 Sentry。
+   - 状态经魔数 `"TSNP"`、版本号（`1`）与分段长度（`permanent` / `volatile` / `save_state`）打包后，以设备级密钥 `asl.tpm.checkpoint.v1`（AAD `"asl.tpm.checkpoint.v1"`）封装成 `ASLK` 密文（由 AES-256-GCM 认证标签保障完整性），直接作为 D-Bus 字节数组（`ay`）回传 Sentry。
 2. **单文件原子提交**：密文暂存于 `vtpm.Device.savedSnapshot`（`+stateify savable`），随 `Kernel.SaveTo` 一并写入 `checkpoint.img`（含已打开 `/dev/tpm0`、`/dev/tpmrm0` FD 的未读响应尾与 RM 句柄表），提交后立即清空内存副本。
 3. **恢复（`afterLoad`）**：
    - 恢复目标容器须声明 `dev.asl.tpm=true`，允许匿名或具名目标槽位。

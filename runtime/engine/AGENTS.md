@@ -13,4 +13,4 @@
 
 - 受 Go `c-shared` 单进程单运行时及 dockerd/containerd 进程级全局状态约束，`EngineService` 独占一个常驻 Employee 进程，每个 containerd task 经 `EmployeeHost.spawn` 派生独立的子 `SentryService` Employee，由 Supervisor 进程树保证 engine 死亡时子容器级联停止。
 - `EngineContainerHost` 的 Go ↔ Kotlin `suspend` 回调在挂起前必须同步 `adoptFd` 并以 `try/finally` 关闭本端副本，确保取消或异常时 FD 零泄漏；与 Sentry 间共享的 Protobuf 载荷在 Kotlin 层以原始 `ByteArray` 零解包直通。
-- `runtime/engine/go` 与 `runtime/graphics/kotlin/server`（`GraphicsSockets.socketDirectory`）、`runtime/tpm/kotlin`（`TpmPaths.socketDirectory`）共用 `SHA-256(containerId)` 前 16 位十六进制短目录规则（`<dataDir>/run/{graphics,tpm}/<hex16>`），修改哈希或路径前缀时必须同步更新对应模块与文档。
+- `runtime/engine/go` 与 `runtime/graphics/kotlin/server`（`GraphicsSockets.socketDirectory`）、`runtime/tpm/kotlin`（`TpmPaths.socketDirectory`）、`runtime/inference/kotlin/core`（`InferencePaths.kt`）共用 `SHA-256(containerId)` 前 16 位十六进制短目录规则（`<dataDir>/run/{graphics,tpm,inference}/<hex16>`），修改哈希或路径前缀时必须同步更新对应模块与文档。
