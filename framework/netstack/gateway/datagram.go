@@ -518,6 +518,10 @@ func receivedTTL(oob []byte) uint8 {
 func (g *Gateway) handleUDP(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
 	switch g.classifyPacket(pkt.NICID, id.Remote.Addr(), id.Local.Addr()) {
 	case DestLocal:
+		if id.Local.Port() == 53 && id.Local.Addr() == familyOf(id.Local.Addr()).dns {
+			g.handleDNSUDP(pkt.NICID, id, pkt)
+			return true
+		}
 		return false // 没有监听者的端口，网关栈回 ICMP 端口不可达。
 	case DestUnroutable:
 		return true

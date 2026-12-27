@@ -167,6 +167,38 @@ func TestBridgesAreIsolated(t *testing.T) {
 	if !reaches(t, a, h.stack, netip.MustParseAddr("172.21.0.1")) {
 		t.Fatal("a container did not reach the host's address on another bridge")
 	}
+	// A non-internal bridge container reaches gateway DNS over UDP and receives replies
+	// routed back via its ingress bridge NIC rather than the loopback DNS NIC.
+	allowDNS, err := gonet.DialUDP(a.stack, nil, &tcpip.FullAddress{Addr: gatewayDNSv4, Port: 53}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = allowDNS.Close() }()
+	query := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		9, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', 0,
+		0x00, 0x01, 0x00, 0x01,
+	}
+	replyBuf := make([]byte, 128)
+	gotDNSReply := false
+	for range 5 {
+		if _, err := allowDNS.Write(query); err != nil {
+			t.Fatal(err)
+		}
+		_ = allowDNS.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		n, err := allowDNS.Read(replyBuf)
+		if err == nil && n >= 12 && replyBuf[0] == 0x12 && replyBuf[1] == 0x34 && replyBuf[2]&0x80 != 0 && replyBuf[3]&0x0f == 0 {
+			gotDNSReply = true
+			break
+		}
+		var timeout net.Error
+		if err != nil && (!errors.As(err, &timeout) || !timeout.Timeout()) {
+			t.Fatal(err)
+		}
+	}
+	if !gotDNSReply {
+		t.Fatal("non-internal bridge container did not receive UDP reply from gateway DNS 10.0.2.3:53")
+	}
 	// An internal bridge container must not bypass bridgePolicy to reach gateway DNS.
 	dnsConn, err := gonet.DialUDP(c.stack, nil, &tcpip.FullAddress{Addr: gatewayDNSv4, Port: 53}, ipv4.ProtocolNumber)
 	if err != nil {

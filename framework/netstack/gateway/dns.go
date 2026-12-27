@@ -20,6 +20,8 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 const (
@@ -90,23 +92,50 @@ func (g *Gateway) serveDNS() error {
 	srv := g.dnsServer()
 	for _, f := range families {
 		// 不绑定固定 NICID，使多网桥模式下经任意网桥 NIC 抵达的 DNS 查询都能命中。
+		// UDP 查询直接由 handleUDP 按入口 pkt.NICID 回包，避免 bound UDP socket
+		// 将回复固定在持有 DNS 地址的 loopback NIC（dns0）上而找不到容器网桥路由。
 		address := tcpip.FullAddress{Addr: f.dns, Port: 53}
-		conn, err := gonet.DialUDP(g.stack, &address, nil, f.protocol)
-		if err != nil {
-			return fmt.Errorf("gateway: DNS UDP 端点 %v: %w", f.dns, err)
-		}
 		listener, err := gonet.ListenTCP(g.stack, address, f.protocol)
 		if err != nil {
-			_ = conn.Close() // 尚未使用的端点。
 			return fmt.Errorf("gateway: DNS TCP 端点 %v: %w", f.dns, err)
 		}
-		if !g.spawn(func() { srv.serveUDP(conn) }) || !g.spawn(func() { srv.serveTCP(listener) }) {
-			_ = conn.Close()
-			_ = listener.Close()
+		if !g.spawn(func() { srv.serveTCP(listener) }) {
+			_ = listener.Close() // 网关关闭，连接未读写。
 			return errClosing
 		}
 	}
 	return nil
+}
+
+func (g *Gateway) handleDNSUDP(nic tcpip.NICID, id stack.TransportEndpointID, pkt *stack.PacketBuffer) {
+	data := pkt.Data()
+	payload, ok := data.PullUp(data.Size())
+	if !ok {
+		return
+	}
+	select {
+	case g.dnsSlots <- struct{}{}:
+	default:
+		limitedLog.Warningf("gateway: 在途 DNS 查询已达 %d，丢弃 %v 的查询", dnsConcurrency, id.Remote)
+		return
+	}
+	query := bytes.Clone(payload)
+	srv := g.dnsServer()
+	if !g.spawn(func() {
+		defer func() { <-g.dnsSlots }()
+		reply := srv.answer(query, true, id.Remote.Addr())
+		if reply == nil {
+			return
+		}
+		var hdr [header.UDPMinimumSize]byte
+		header.UDP(hdr[:]).Encode(&header.UDPFields{
+			SrcPort: id.Local.Port(), DstPort: id.Remote.Port(),
+			Length: uint16(header.UDPMinimumSize + len(reply)),
+		})
+		g.writeToGuest(nic, id.Local.Addr(), id.Remote.Addr(), header.UDPProtocolNumber, defaultTTL, hdr[:], reply)
+	}) {
+		<-g.dnsSlots
+	}
 }
 
 func (d dnsServer) lookupBinding(src netip.Addr) NetworkBinding {
