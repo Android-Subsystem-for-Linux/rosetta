@@ -22,7 +22,7 @@ flowchart TB
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 | 隐藏 EGL/GLX 桩、GLSL/SPIRV-Cross 兼容、32 MiB GLSL 缓存、FBO/RBO 补全、热路径/`no_error`/`buffer_storage` 与原生 Bzlmod 构建 |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 11 | Android Vulkan/驱动注入、EGL 共享组隔离、AHB/Mesa `glcpp`、2 MiB ASG 合批与 `eventfd`、真 `sync_file` Out-Fence、GLES 3.2 与热路径优化 |
-| `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 3 | 测试开关、Linux virtgpu Vulkan/WSI/DRM syncobj 与真 `sync_file` Out-Fence、ASG Dekker 同步与 `eventfd` 唤醒 |
+| `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 4 | 测试开关、Linux virtgpu Vulkan/WSI/DRM syncobj 与真 `sync_file` Out-Fence、ASG Dekker 同步与 `eventfd` 唤醒、客体 `VK_EXT_map_memory_placed` |
 
 ---
 
@@ -114,11 +114,12 @@ Android App 无 root、不能 `chown`/`mount` 或拉起 shim 进程，且 Androi
 
 ### `3rdparty/mesa`
 
-| 提交 | 内容与原因（共 3 项） |
+| 提交 | 内容与原因（共 4 项） |
 |---|---|
 | `gfxstream/guest: disable VK_DRIVER_FILES modification for testing` | 沿用上游 `PATCH.0001`，避免客体加载器改写 `VK_DRIVER_FILES`。 |
 | `gfxstream/vulkan,wsi,loader: enable Linux virtgpu Vulkan, DRM syncobj, dmabuf sync, and real sync_file out-fences` | 补齐 `CAPSET_GFXSTREAM_VULKAN` 硬校验、Wayland/X11 WSI 原生 `dmabuf` 与 `drm-syncobj`、`DMA_BUF_IOCTL_SYNC`、外部 `SYNC_FD` 重置门控与真内核 `sync_file` Out-Fence 导出。 |
 | `gfxstream/asg: harden AddressSpaceStream Dekker sync, bounded userspace spin, Type-1 batching, and eventfd wakeup` | Dekker `SEQ_CST` 握手、500 µs 有界自旋、小包写合批与 1 MiB 大包分块、`SEQ_CST` CAS 去重 ping 及 `VIRTGPU_WAIT_ASG_EVENT` 持久 `eventfd` 等待。 |
+| `gfxstream/guest: implement VK_EXT_map_memory_placed for deferred mappings` | 在 `deferredMapping && !kParamCreateGuestHandle` 模式下通告并实现 `VK_EXT_map_memory_placed`（含 `memoryMapPlaced`、`memoryUnmapReserve` 与 `minPlacedMemoryMapAlignment`），复用 `MAP_FIXED` virtgpu blob 映射与 `PROT_NONE` 占位解除映射，支撑 Wine 11 WoW64 32 位地址空间映射。 |
 
 ### 升级 Docker Engine 系列
 
