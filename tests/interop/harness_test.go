@@ -13,15 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
+	"github.com/bazelbuild/rules_go/go/runfiles"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/fspath"
-	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/metric"
 	"gvisor.dev/gvisor/pkg/rand"
-	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
@@ -33,11 +32,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/limits"
 	"gvisor.dev/gvisor/pkg/sentry/loader"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
-	"gvisor.dev/gvisor/pkg/sentry/platform"
 	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
@@ -62,30 +59,6 @@ func ensureGlobalsInit(t *testing.T) {
 		t.Fatalf("init gVisor globals: %v", initErr)
 	}
 }
-
-type interopPlatform struct {
-	platform.Platform
-}
-
-func (interopPlatform) SupportsAddressSpaceIO() bool  { return false }
-func (interopPlatform) DetectsCPUPreemption() bool    { return false }
-func (interopPlatform) HaveGlobalMemoryBarrier() bool { return false }
-func (interopPlatform) HasCPUNumbers() bool           { return false }
-func (interopPlatform) MinUserAddress() hostarch.Addr { return 0x10000 }
-func (interopPlatform) MaxUserAddress() hostarch.Addr { return 1 << 47 }
-func (interopPlatform) NewContext(context.Context) platform.Context {
-	return interopContext{}
-}
-func (interopPlatform) SeccompInfo() platform.SeccompInfo {
-	return platform.StaticSeccompInfo{PlatformName: "interop-test"}
-}
-func (interopPlatform) ConcurrencyCount() int { return 1 }
-
-type interopContext struct {
-	platform.Context
-}
-
-func (interopContext) Release() {}
 
 func newTestMemoryFile(t *testing.T) *pgalloc.MemoryFile {
 	t.Helper()
@@ -116,7 +89,7 @@ func newInteropEnv(t *testing.T, register func(k *kernel.Kernel) error) *interop
 	ensureGlobalsInit(t)
 
 	memory := newTestMemoryFile(t)
-	k := &kernel.Kernel{Platform: interopPlatform{}}
+	k := &kernel.Kernel{Platform: boottest.StubPlatform{Name: "interop-test", MaxUserEnd: 1 << 47}}
 	k.SetMemoryFile(memory)
 
 	vdso, err := loader.PrepareVDSO(memory)
@@ -243,15 +216,6 @@ func (e *interopEnv) openDev(t *testing.T, devPath string) *vfs.FileDescription 
 	return fd
 }
 
-func invokeIoctl(t *testing.T, ctx context.Context, fd *vfs.FileDescription, io usermem.IO, cmd uint32, addr hostarch.Addr) error {
-	t.Helper()
-	var args arch.SyscallArguments
-	args[1].Value = uintptr(cmd)
-	args[2].Value = uintptr(addr)
-	_, err := fd.Ioctl(ctx, io, 0, args)
-	return err
-}
-
 func waitEvent(t *testing.T, fd *vfs.FileDescription, events waiter.EventMask, label string, trigger func()) {
 	t.Helper()
 	w, ch := waiter.NewChannelEntry(events)
@@ -267,28 +231,16 @@ func waitEvent(t *testing.T, fd *vfs.FileDescription, events waiter.EventMask, l
 	}
 }
 
-func shortSockDir(t *testing.T, prefix string) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", prefix)
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 func findRunfile(t *testing.T, rel string) string {
 	t.Helper()
-	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
-		if base := os.Getenv(env); base != "" {
-			cand := filepath.Join(base, rel)
-			if _, err := os.Stat(cand); err == nil {
-				return cand
-			}
-		}
+	path, err := runfiles.Rlocation(rel)
+	if err != nil {
+		t.Fatalf("runfiles.Rlocation(%q): %v", rel, err)
 	}
-	t.Fatalf("interop runfile %q not found in TEST_SRCDIR/RUNFILES_DIR", rel)
-	return ""
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("interop runfile %q (%s): %v", rel, path, err)
+	}
+	return path
 }
 
 type rustInteropServer struct {

@@ -31,6 +31,7 @@ _LINT_TARGETS = [
     "//runtime/sentry/go/pkg/hosted/proxy",
     "//runtime/sentry/go/pkg/roles/sentry",
     "//runtime/sentry/go/pkg/sentry/boot",
+    "//runtime/sentry/go/pkg/sentry/boot/boottest",
     "//runtime/sentry/go/pkg/sentry/extensions/binfmt",
     "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
     "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",

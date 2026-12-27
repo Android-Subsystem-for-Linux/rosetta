@@ -50,8 +50,16 @@ type buildkitExecutor struct {
 }
 
 type buildkitContainer struct {
+	ready      chan struct{}
+	readyOnce  sync.Once
 	done       chan error
 	rootLayers []string
+}
+
+func (c *buildkitContainer) markReady() {
+	c.readyOnce.Do(func() {
+		close(c.ready)
+	})
 }
 
 func newBuildkitExecutor(files *decorfs.Host) builder.BuildkitExecutorFactory {
@@ -103,7 +111,10 @@ func (e *buildkitExecutor) Run(ctx context.Context, id string, root executor.Mou
 			}
 		})
 	}
-	state := &buildkitContainer{done: make(chan error, 1)}
+	state := &buildkitContainer{
+		ready: make(chan struct{}),
+		done:  make(chan error, 1),
+	}
 	e.mu.Lock()
 	e.running[id] = state
 	e.mu.Unlock()
@@ -115,10 +126,14 @@ func (e *buildkitExecutor) Run(ctx context.Context, id string, root executor.Mou
 		e.mu.Unlock()
 		state.done <- runErr
 		close(state.done)
+		state.markReady()
 		signalStarted()
 	}()
 
-	runErr = e.runStep(ctx, id, state, root, mounts, process, signalStarted)
+	runErr = e.runStep(ctx, id, state, root, mounts, process, func() {
+		state.markReady()
+		signalStarted()
+	})
 	return nil, runErr
 }
 
@@ -286,31 +301,40 @@ func (e *buildkitExecutor) Exec(ctx context.Context, id string, process executor
 }
 
 func (e *buildkitExecutor) waitForRunningTask(ctx context.Context, id string, state *buildkitContainer) (ctd.Container, ctd.Task, error) {
-	var container ctd.Container
-	var task ctd.Task
-	for {
-		if container == nil {
-			container, _ = e.client.LoadContainer(ctx, id)
+	select {
+	case <-state.ready:
+	case <-ctx.Done():
+		return nil, nil, context.Cause(ctx)
+	case err, ok := <-state.done:
+		if !ok || err == nil {
+			return nil, nil, fmt.Errorf("buildkit container %s has stopped", id)
 		}
-		if container != nil && task == nil {
-			task, _ = container.Task(ctx, nil)
-		}
-		if task != nil {
-			if status, err := task.Status(ctx); err == nil && status.Status == ctd.Running {
-				return container, task, nil
-			}
-		}
+		return nil, nil, fmt.Errorf("buildkit container %s exited: %w", id, err)
+	}
+	container, err := e.client.LoadContainer(ctx, id)
+	if err != nil {
 		select {
-		case <-ctx.Done():
-			return nil, nil, context.Cause(ctx)
-		case err, ok := <-state.done:
-			if !ok || err == nil {
+		case runErr, ok := <-state.done:
+			if !ok || runErr == nil {
 				return nil, nil, fmt.Errorf("buildkit container %s has stopped", id)
 			}
-			return nil, nil, fmt.Errorf("buildkit container %s exited: %w", id, err)
-		case <-time.After(100 * time.Millisecond):
+			return nil, nil, fmt.Errorf("buildkit container %s exited: %w", id, runErr)
+		default:
+			return nil, nil, fmt.Errorf("loading running buildkit container %s: %w", id, err)
 		}
 	}
+	task, err := container.Task(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading running buildkit task %s: %w", id, err)
+	}
+	status, err := task.Status(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading buildkit task %s status: %w", id, err)
+	}
+	if status.Status != ctd.Running {
+		return nil, nil, fmt.Errorf("buildkit container %s is %s, not running", id, status.Status)
+	}
+	return container, task, nil
 }
 
 func (e *buildkitExecutor) buildkitIO(process executor.ProcessInfo) cio.Creator {

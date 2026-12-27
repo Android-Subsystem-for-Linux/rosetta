@@ -27,8 +27,8 @@ def test_staged_box64_cleans_up_private_dir_on_exception(tmp_path: Path) -> None
         def output(self, *_args: str) -> str:
             return ""
 
-        def start_main_activity(self) -> None:
-            return None
+        def start_main_activity(self, component: str) -> None:
+            assert component.endswith("/com.github.asl.rosetta.MainActivity")
 
     ctx = mock.MagicMock(spec=DeviceContext)
     ctx.report = str(tmp_path)

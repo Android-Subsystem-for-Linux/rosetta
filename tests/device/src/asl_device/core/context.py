@@ -12,10 +12,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from devtools_common.adb_core import resolve_adb_bin
+from devtools_common.adb_core import AppTarget, resolve_adb_bin
 from devtools_common.adb_sync import AdbClient
 
 from .stats import file_digest
+
+APP_PACKAGE = "com.github.asl.rosetta"
+APP_TARGET = AppTarget(APP_PACKAGE)
 
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 

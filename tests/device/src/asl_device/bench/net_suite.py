@@ -9,9 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from devtools_common.adb_core import APP_PACKAGE
-
-from ..core.context import DeviceContext
+from ..core.context import APP_PACKAGE, DeviceContext
 from ..core.docker import DockerClient
 from ..core.workspace import DeviceWorkspace
 from .net_parse import (

@@ -18,15 +18,15 @@ func TestAndroidPS(t *testing.T) {
 	client := startCLI(t, b.runCmd(t))
 	id := b.id
 	pids := f.waitForProcesses(t, id, 2)
-	table := f.processOutput(t, "ps", id)
+	table := f.controlOutput(t, "ps", id)
 	for _, operation := range []string{"pause", "resume"} {
-		f.processOutput(t, operation, id)
+		f.controlOutput(t, operation, id)
 		var observed []int
-		if err := json.Unmarshal([]byte(f.processOutput(t, "ps", "--format=json", id)), &observed); err != nil || !reflect.DeepEqual(observed, pids) {
+		if err := json.Unmarshal([]byte(f.controlOutput(t, "ps", "--format=json", id)), &observed); err != nil || !reflect.DeepEqual(observed, pids) {
 			t.Fatalf("%s changed process list: %v %v want %v", operation, observed, err, pids)
 		}
 	}
-	f.processOutput(t, "kill", "--all", id, "KILL")
+	f.controlOutput(t, "kill", "--all", id, "KILL")
 	client.finished(t)
 	var exit *exec.ExitError
 	if !errors.As(client.err, &exit) || exit.ExitCode() != 137 || client.stderr.Len() != 0 {
@@ -53,16 +53,6 @@ func TestAndroidPS(t *testing.T) {
 	if output, err := missing.CombinedOutput(); err == nil || !strings.Contains(string(output), id) {
 		t.Fatalf("deleted container ps: %v %s", err, output)
 	}
-}
-
-func (f *androidFixture) processOutput(t *testing.T, args ...string) string {
-	t.Helper()
-	command := f.runsc(t.Context(), args...)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v: %v %s", args, err, output)
-	}
-	return string(output)
 }
 
 func (f *androidFixture) waitForProcesses(t *testing.T, id string, count int) []int {

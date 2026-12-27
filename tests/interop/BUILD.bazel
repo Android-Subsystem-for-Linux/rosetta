@@ -18,6 +18,7 @@ go_test(
     ],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//runtime/sentry/go/pkg/sentry/boot/boottest",
         "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
         "//runtime/sentry/go/pkg/sentry/extensions/v4l2",
         "//runtime/sentry/go/pkg/sentry/extensions/vtpm",
@@ -31,7 +32,6 @@ go_test(
         "@dev_gvisor_gvisor//pkg/memutil",
         "@dev_gvisor_gvisor//pkg/metric",
         "@dev_gvisor_gvisor//pkg/rand",
-        "@dev_gvisor_gvisor//pkg/sentry/arch",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/cgroup2fs",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/dev",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/host",
@@ -45,7 +45,6 @@ go_test(
         "@dev_gvisor_gvisor//pkg/sentry/limits",
         "@dev_gvisor_gvisor//pkg/sentry/loader",
         "@dev_gvisor_gvisor//pkg/sentry/pgalloc",
-        "@dev_gvisor_gvisor//pkg/sentry/platform",
         "@dev_gvisor_gvisor//pkg/sentry/socket",
         "@dev_gvisor_gvisor//pkg/sentry/time",
         "@dev_gvisor_gvisor//pkg/sentry/usage",
@@ -54,6 +53,7 @@ go_test(
         "@dev_gvisor_gvisor//pkg/syserr",
         "@dev_gvisor_gvisor//pkg/usermem",
         "@dev_gvisor_gvisor//pkg/waiter",
+        "@io_bazel_rules_go//go/runfiles",
         "@org_golang_x_sys//unix",
     ],
 )

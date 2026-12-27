@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import BinaryIO
 
-from .adb_core import MAIN_ACTIVITY_COMPONENT, AdbError, build_adb_args, resolve_adb_bin
+from .adb_core import AdbError, build_adb_args, resolve_adb_bin
 from .platform import ape_argv
 from .subprocess_util import run_process_logged, shell_quote, trim_space
 
@@ -161,8 +161,8 @@ class AdbClient:
         args.extend(os.fspath(apk) for apk in apks)
         self.output(*args)
 
-    def start_main_activity(self) -> None:
-        self.shell("am", "start", "-W", "-n", MAIN_ACTIVITY_COMPONENT)
+    def start_main_activity(self, component: str) -> None:
+        self.shell("am", "start", "-W", "-n", component)
 
     def ensure_screen_awake(self) -> None:
         try:

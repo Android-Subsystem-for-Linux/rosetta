@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/vtpm"
 	"github.com/google/go-tpm/tpm2"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -46,8 +47,8 @@ func buildGetRandomCmd(n uint16) []byte {
 
 func TestVTPMInteropCheckpointRestore(t *testing.T) {
 	ensureGlobalsInit(t)
-	sockA := filepath.Join(shortSockDir(t, "rust-tpm-a"), "tpm-a.sock")
-	sockB := filepath.Join(shortSockDir(t, "rust-tpm-b"), "tpm-b.sock")
+	sockA := filepath.Join(boottest.ShortTempDir(t), "tpm-a.sock")
+	sockB := filepath.Join(boottest.ShortTempDir(t), "tpm-b.sock")
 	startRustServer(t, tpmInteropRunfile, sockA, "QUIT\n")
 	startRustServer(t, tpmInteropRunfile, sockB, "QUIT\n")
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/v4l2"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -38,7 +39,7 @@ const (
 )
 
 func TestCameraInteropEndToEnd(t *testing.T) {
-	sock := filepath.Join(shortSockDir(t, "rust-cam"), "rust-cam.sock")
+	sock := filepath.Join(boottest.ShortTempDir(t), "rust-cam.sock")
 	srv := startRustServer(t, cameraInteropRunfile, sock, "QUIT\n")
 
 	infos, err := v4l2.ProbeCameras(stdctx.Background(), sock, nil)
@@ -63,7 +64,7 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 	binary.LittleEndian.PutUint32(buf[argOff+v4l2OffFormatFmt:argOff+v4l2OffFormatFmt+4], 640)
 	binary.LittleEndian.PutUint32(buf[argOff+v4l2OffFormatFmt+4:argOff+v4l2OffFormatFmt+8], 480)
 	binary.LittleEndian.PutUint32(buf[argOff+v4l2OffFormatFmt+8:argOff+v4l2OffFormatFmt+12], v4l2PixFmtNV12)
-	if err := invokeIoctl(t, env.task, camFD, mem, v4l2SFmt, hostarch.Addr(argOff)); err != nil {
+	if err := boottest.InvokeIoctl(env.task, camFD, mem, v4l2SFmt, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("VIDIOC_S_FMT: %v", err)
 	}
 
@@ -71,19 +72,19 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], 1)
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], v4l2BufTypeCapture)
 	binary.LittleEndian.PutUint32(buf[argOff+8:argOff+12], v4l2MemoryMmap)
-	if err := invokeIoctl(t, env.task, camFD, mem, v4l2ReqBufs, hostarch.Addr(argOff)); err != nil {
+	if err := boottest.InvokeIoctl(env.task, camFD, mem, v4l2ReqBufs, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("VIDIOC_REQBUFS: %v", err)
 	}
 
 	binary.LittleEndian.PutUint32(buf[argOff:argOff+4], v4l2BufTypeCapture)
-	if err := invokeIoctl(t, env.task, camFD, mem, v4l2StreamOn, hostarch.Addr(argOff)); err != nil {
+	if err := boottest.InvokeIoctl(env.task, camFD, mem, v4l2StreamOn, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("VIDIOC_STREAMON: %v", err)
 	}
 
 	clear(buf[argOff : argOff+v4l2SizeBuffer])
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], v4l2BufTypeCapture)
 	binary.LittleEndian.PutUint32(buf[argOff+v4l2OffBufMemory:argOff+v4l2OffBufMemory+4], v4l2MemoryMmap)
-	if err := invokeIoctl(t, env.task, camFD, mem, v4l2QBuf, hostarch.Addr(argOff)); err != nil {
+	if err := boottest.InvokeIoctl(env.task, camFD, mem, v4l2QBuf, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("VIDIOC_QBUF: %v", err)
 	}
 
@@ -93,7 +94,7 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 
 	clear(buf[argOff : argOff+v4l2SizeBuffer])
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], v4l2BufTypeCapture)
-	if err := invokeIoctl(t, env.task, camFD, mem, v4l2DQBuf, hostarch.Addr(argOff)); err != nil {
+	if err := boottest.InvokeIoctl(env.task, camFD, mem, v4l2DQBuf, hostarch.Addr(argOff)); err != nil {
 		t.Fatalf("VIDIOC_DQBUF: %v", err)
 	}
 	bytesUsed := binary.LittleEndian.Uint32(buf[argOff+v4l2OffBufBytes : argOff+v4l2OffBufBytes+4])
@@ -109,7 +110,7 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 
 	clear(buf[argOff : argOff+v4l2SizeBuffer])
 	binary.LittleEndian.PutUint32(buf[argOff+4:argOff+8], v4l2BufTypeCapture)
-	if err := invokeIoctl(t, env.task, camFD, mem, v4l2DQBuf, hostarch.Addr(argOff)); !linuxerr.Equals(linuxerr.EACCES, err) {
+	if err := boottest.InvokeIoctl(env.task, camFD, mem, v4l2DQBuf, hostarch.Addr(argOff)); !linuxerr.Equals(linuxerr.EACCES, err) {
 		t.Fatalf("VIDIOC_DQBUF after Rust StreamError = %v, want EACCES", err)
 	}
 }

@@ -72,7 +72,7 @@ done < /proc/self/status`},
 					t.Fatalf("exec overrides changed saved defaults: got %q, want %q", got, test.want)
 				}
 			}
-			f.processOutput(t, "kill", "--all", id, "KILL")
+			f.controlOutput(t, "kill", "--all", id, "KILL")
 			parent.finished(t)
 			var exit *exec.ExitError
 			if !errors.As(parent.err, &exit) || exit.ExitCode() != 137 || parent.stdout.Len() != 0 || parent.stderr.Len() != 0 {

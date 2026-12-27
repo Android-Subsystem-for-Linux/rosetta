@@ -245,7 +245,7 @@ pe_import_lib(
 
 pe_c_exe(
     name = "smoke_x64",
-    src = "tests/smoke_win.c",
+    srcs = ["tests/smoke_win.c"],
     out = "smoke_x64.exe",
     import_libs = [":kernel32_x64_lib"],
     machine = "X64",
@@ -262,7 +262,7 @@ pe_import_lib(
 
 pe_c_exe(
     name = "smoke_x86",
-    src = "tests/smoke_win.c",
+    srcs = ["tests/smoke_win.c"],
     out = "smoke_x86.exe",
     import_libs = [":kernel32_x86_lib"],
     machine = "X86",

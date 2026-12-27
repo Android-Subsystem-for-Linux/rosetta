@@ -388,3 +388,78 @@ func TestViewReadDirEntriesAndResolveEdgeCases(t *testing.T) {
 		t.Fatalf("StatRaw symlink loop = %v, want ELOOP", err)
 	}
 }
+
+func TestOpenOrCopyUpDirPreservesLowerXattrsAndTimes(t *testing.T) {
+	host, dataDir := openTestHost(t)
+	dirs := makeLayerDirs(t, dataDir, "upper", "lower")
+	upperDir, lowerDir := dirs[0], dirs[1]
+	wantTime := time.Date(2024, 3, 4, 5, 6, 7, 0, time.UTC)
+
+	lowerTar := buildTar(t, []tarEntry{
+		{tar.Header{
+			Name:       "cfg/",
+			Typeflag:   tar.TypeDir,
+			Mode:       0o750,
+			Uid:        12,
+			Gid:        34,
+			ModTime:    wantTime,
+			AccessTime: wantTime,
+			PAXRecords: map[string]string{xattrRecord + "user.meta": "kept"},
+		}, ""},
+	})
+	if err := Apply(host, lowerDir, bytes.NewReader(lowerTar)); err != nil {
+		t.Fatalf("Apply lower: %v", err)
+	}
+
+	view, err := OpenView(host, []string{upperDir, lowerDir}, true, nil)
+	if err != nil {
+		t.Fatalf("OpenView: %v", err)
+	}
+	defer view.Close()
+
+	// Copy-up /cfg directly so subsequent child creation does not overwrite /cfg's mtime.
+	copied, _, err := view.openOrCopyUpDir("/cfg", false)
+	if err != nil {
+		t.Fatalf("openOrCopyUpDir /cfg: %v", err)
+	}
+	defer copied.Close()
+	if got, err := copied.GetXattr("user.meta", 0); err != nil || got != "kept" {
+		t.Fatalf("copied dir user.meta = (%q, %v), want (kept, nil)", got, err)
+	}
+	var st unix.Statx_t
+	if err := copied.Stat(copied.FD(), &st); err != nil {
+		t.Fatalf("Stat upper cfg: %v", err)
+	}
+	if st.Uid != 12 || st.Gid != 34 || st.Mode&0o7777 != 0o750 {
+		t.Fatalf("copied dir owner/mode = (%d:%d %#o), want (12:34 0750)", st.Uid, st.Gid, st.Mode&0o7777)
+	}
+	if got := statTime(st.Mtime); !got.Equal(wantTime) {
+		t.Fatalf("copied dir mtime = %v, want %v", got, wantTime)
+	}
+}
+
+func TestDirCouldMatchInclude(t *testing.T) {
+	patterns := []string{"app/*.go", "docs/guide/intro.md"}
+	for _, tc := range []struct {
+		rel  string
+		want bool
+	}{
+		{"app", true},
+		{"app/sub", true},
+		{"docs", true},
+		{"docs/guide", true},
+		{"node_modules", false},
+		{"node_modules/pkg", false},
+		{"docs/other", false},
+	} {
+		if got := dirCouldMatchInclude(tc.rel, patterns); got != tc.want {
+			t.Fatalf("dirCouldMatchInclude(%q, %v) = %v, want %v", tc.rel, patterns, got, tc.want)
+		}
+	}
+	if !dirCouldMatchInclude("anything", []string{"**/*.go"}) {
+		t.Fatal("expected **/*.go to recurse into arbitrary dirs")
+	}
+	if !dirCouldMatchInclude("pkg", []string{"*/main.go"}) {
+		t.Fatal("expected */main.go to recurse into top-level dirs")
+	}
+}

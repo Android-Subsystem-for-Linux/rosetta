@@ -21,13 +21,13 @@ struct LockPackage<'a> {
     dependencies: Vec<&'a str>,
 }
 
-fn parse_quoted(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim().strip_suffix(',')?;
-    trimmed.trim().strip_prefix('"')?.strip_suffix('"')
-}
-
 fn parse_quoted_value(raw: &str) -> Option<&str> {
-    raw.trim().strip_prefix('"')?.strip_suffix('"')
+    raw.trim()
+        .strip_suffix(',')
+        .unwrap_or_else(|| raw.trim())
+        .trim()
+        .strip_prefix('"')?
+        .strip_suffix('"')
 }
 
 fn parse_cargo_lock(text: &str) -> Vec<LockPackage<'_>> {
@@ -63,7 +63,7 @@ fn parse_cargo_lock(text: &str) -> Vec<LockPackage<'_>> {
                 in_deps = false;
                 continue;
             }
-            if let Some(dep) = parse_quoted(trimmed).or_else(|| parse_quoted_value(trimmed)) {
+            if let Some(dep) = parse_quoted_value(trimmed) {
                 pkg.dependencies.push(dep);
             }
             continue;
@@ -103,7 +103,7 @@ fn parse_cargo_lock(text: &str) -> Vec<LockPackage<'_>> {
                             }
                         }
                     } else {
-                        if let Some(dep) = parse_quoted(inner) {
+                        if let Some(dep) = parse_quoted_value(inner) {
                             pkg.dependencies.push(dep);
                         }
                         in_deps = true;
@@ -260,8 +260,7 @@ name = "shim"
 version = "0.1.0"
 dependencies = [
  "dep_a",
- "dup 1.0.0",
-]
+ "dup 1.0.0",]
 
 [[package]]
 name = "dep_a"

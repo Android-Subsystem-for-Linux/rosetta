@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -24,7 +25,6 @@ import (
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostos"
-	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -39,45 +39,12 @@ import (
 )
 
 type bootProbePlatform struct {
-	platform.NoCPUPreemptionDetection
-	platform.NoCPUNumbers
+	boottest.StubPlatform
 }
 
-func (bootProbePlatform) SupportsAddressSpaceIO() bool  { return false }
-func (bootProbePlatform) HaveGlobalMemoryBarrier() bool { return false }
-func (bootProbePlatform) GlobalMemoryBarrier() error {
-	return fmt.Errorf("探针平台无全局屏障")
-}
-func (bootProbePlatform) MapUnit() uint64               { return 0 }
-func (bootProbePlatform) MinUserAddress() hostarch.Addr { return 0x10000 }
-func (bootProbePlatform) MaxUserAddress() hostarch.Addr { return 0x4000000000 }
-func (bootProbePlatform) NewAddressSpace(platform.AddressSpaceOptions) (platform.AddressSpace, error) {
-	return nil, fmt.Errorf("探针不执行客体代码")
-}
-
-type bootProbeContext struct {
-	platform.NoCPUNumbers
-}
-
-func (bootProbeContext) Switch(context.Context, platform.MemoryManager, *arch.Context64, int32) (*linux.SignalInfo, hostarch.AccessType, error) {
-	return nil, hostarch.NoAccess, platform.ErrContextInterrupt
-}
-func (bootProbeContext) PullFullState(platform.AddressSpace, *arch.Context64) error { return nil }
-func (bootProbeContext) FullStateChanged()                                          {}
-func (bootProbeContext) Interrupt()                                                 {}
-func (bootProbeContext) Preempt()                                                   {}
-func (bootProbeContext) Release()                                                   {}
-func (bootProbeContext) PrepareSleep()                                              {}
-func (bootProbeContext) PrepareUninterruptibleSleep()                               {}
-func (bootProbeContext) PrepareStop()                                               {}
-func (bootProbeContext) PrepareExecve()                                             {}
-func (bootProbeContext) PrepareExit()                                               {}
-
-func (bootProbePlatform) NewContext(context.Context) platform.Context { return bootProbeContext{} }
 func (bootProbePlatform) SeccompInfo() platform.SeccompInfo {
 	return platform.StaticSeccompInfo{PlatformName: "boot-probe"}
 }
-func (bootProbePlatform) ConcurrencyCount() int { return 1 }
 
 func TestInitialNetworkInterfaces(t *testing.T) {
 	net, err := (&networkConfig{loopbackUp: true, extraNICs: 4}).newStack(false)

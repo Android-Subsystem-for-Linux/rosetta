@@ -12,10 +12,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from devtools_common.adb_core import APP_PACKAGE
-
 from ..core.bazel import bazel_build_outputs, first_target_output, target_outputs
-from ..core.context import DeviceContext, check_exit_code, git_head
+from ..core.context import APP_PACKAGE, DeviceContext, check_exit_code, git_head
 from ..core.stats import file_digest, parallel_map, write_json
 from ..core.workspace import DeviceWorkspace
 from ..ops.instrument import TEST_PACKAGE

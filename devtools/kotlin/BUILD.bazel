@@ -1,3 +1,7 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -10,6 +14,7 @@ kt_android_module(
     ksp_plugins = [
         "//framework/binder/ksp",
     ],
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     resource_files = glob(["src/main/res/**"]),
     exports = [
@@ -29,6 +34,72 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
     ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":devtools"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/parcel/hosted",
+        "//contracts/parcel/process",
+        "//contracts/proto:devtools_jvm",
+        "//contracts/proto:hosted_jvm",
+        "//framework/process/api",
+        "@android_maven//:com_google_protobuf_protobuf_java",
+        "@android_maven//:io_grpc_grpc_api",
+        "@android_maven//:io_grpc_grpc_kotlin_stub",
+        "@android_maven//:io_grpc_grpc_okhttp",
+        "@android_maven//:io_grpc_grpc_stub",
+        "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+java_test(
+    name = "runsc_formatter_test",
+    test_class = "com.github.asl.devtools.RunscFormatterTest",
+    # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
+    # do not sort
+    runtime_deps = [
+        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        ":unit_tests_lib",
+    ],
+)
+
+java_test(
+    name = "devtools_session_test",
+    test_class = "com.github.asl.devtools.DevToolsSessionTest",
+    # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
+    # do not sort
+    runtime_deps = [
+        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        ":unit_tests_lib",
+    ],
+)
+
+java_test(
+    name = "devtools_command_test",
+    test_class = "com.github.asl.devtools.DevToolsCommandTest",
+    # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
+    # do not sort
+    runtime_deps = [
+        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        ":unit_tests_lib",
+    ],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
 )
 
 filegroup(

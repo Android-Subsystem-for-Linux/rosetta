@@ -16,6 +16,7 @@ from h2.errors import ErrorCodes
 from h2.events import DataReceived, RequestReceived, StreamEnded, StreamReset, WindowUpdated
 
 from asl.devtools import edge_grpc, edge_pb2
+from devtools_cli.adb import ROSETTA_APP_TARGET
 from devtools_cli.net_addr import listen_tcp_socket
 from devtools_cli.session import EdgeSession, EdgeSessionOptions
 from devtools_common.adb_async import AsyncAdbDevice
@@ -404,7 +405,7 @@ class H2DockerTest(unittest.TestCase):
             server = _ProgrammableH2Server()
             port = await server.start()
             pool = H2ConnectPool("127.0.0.1", port)
-            forward = TunnelForward(AsyncAdbDevice("test"), port, pool)
+            forward = TunnelForward(AsyncAdbDevice("test", target=ROSETTA_APP_TARGET), port, pool)
             cancel = CancelToken()
             try:
                 # 1. Remote RST_STREAM must close local and unblock blocked local.read().

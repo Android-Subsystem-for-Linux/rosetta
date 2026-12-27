@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.bazel import bazel_build_outputs, first_target_output
-from ..core.context import DeviceContext
+from ..core.context import APP_TARGET, DeviceContext
 from ..core.docker import DockerClient
 from ..core.rootfs import TarArchiveBuilder, build_tar_bytes
 from ..core.stats import write_json
@@ -148,7 +148,7 @@ def run_wine(
     adb = ctx.new_adb()
     with DockerClient.connect(ctx.serial, adb_bin=adb.adb_bin) as docker:
         adb.ensure_screen_awake()
-        adb.start_main_activity()
+        adb.start_main_activity(APP_TARGET.main_activity_component)
         _check_image_exists(docker, image)
 
         cid = docker.create_container(

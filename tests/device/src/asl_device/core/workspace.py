@@ -7,11 +7,10 @@ import os
 from pathlib import Path
 from types import TracebackType
 
-from devtools_common.adb_core import APP_PACKAGE
 from devtools_common.adb_sync import AdbClient
 
 from .bazel import bazel_build
-from .context import DeviceContext
+from .context import APP_PACKAGE, APP_TARGET, DeviceContext
 
 
 class DeviceWorkspace:
@@ -80,7 +79,7 @@ class DeviceWorkspace:
         return self.adb.run_as(APP_PACKAGE, *argv, timeout=timeout)
 
     def start_main_activity(self) -> None:
-        self.adb.start_main_activity()
+        self.adb.start_main_activity(APP_TARGET.main_activity_component)
 
     def push_android_libs(self, ctx: DeviceContext, config: str, *targets: str) -> None:
         paths = bazel_build(ctx, config, *targets)

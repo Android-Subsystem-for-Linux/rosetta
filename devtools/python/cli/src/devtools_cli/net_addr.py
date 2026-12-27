@@ -11,7 +11,7 @@ import socket
 import stat
 from typing import Protocol
 
-from devtools_common.adb_core import parse_port as parse_port
+from devtools_common.net import parse_port as parse_port
 
 
 def _parse_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:

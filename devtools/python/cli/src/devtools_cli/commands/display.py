@@ -11,6 +11,7 @@ from asl.devtools import edge_pb2
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.platform import CancelToken
 
+from ..adb import ROSETTA_APP_TARGET
 from ..click_go import GoFlagCommand, GoFlagGroup
 from ..io_util import UsageError, err_bytes, out_bytes
 from ..session import EdgeSession, EdgeSessionOptions
@@ -75,7 +76,7 @@ async def run_display_spec(spec: DisplayCommandSpec, serial: str, cancel: Cancel
     if spec.close:
         display = edge_pb2.Display(close=empty_pb2.Empty())
     else:
-        device = AsyncAdbDevice(serial)
+        device = AsyncAdbDevice(serial, target=ROSETTA_APP_TARGET)
         await device.start_main_activity(cancel)
         display = edge_pb2.Display(
             open=edge_pb2.DisplayOpen(

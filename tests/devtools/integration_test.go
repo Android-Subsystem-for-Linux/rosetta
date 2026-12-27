@@ -46,13 +46,17 @@ type cliClient struct {
 	err            error
 }
 
-func startCLI(t *testing.T, command *exec.Cmd) *cliClient {
+func startProcess(t *testing.T, command *exec.Cmd, interrupt, capture bool) *cliClient {
 	t.Helper()
 	client := &cliClient{command: command, done: make(chan struct{})}
-	command.Stdout, command.Stderr = &client.stdout, &client.stderr
-	// Give the CLI a chance to remove its adb reverse mapping on test cancellation.
-	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
-	command.WaitDelay = 5 * time.Second
+	if capture {
+		command.Stdout, command.Stderr = &client.stdout, &client.stderr
+	}
+	if interrupt {
+		// Give the CLI a chance to remove its adb reverse mapping on test cancellation.
+		command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+		command.WaitDelay = 5 * time.Second
+	}
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +65,32 @@ func startCLI(t *testing.T, command *exec.Cmd) *cliClient {
 		select {
 		case <-client.done:
 		default:
-			_ = command.Cancel()
+			if interrupt {
+				_ = command.Cancel()
+			} else {
+				_ = command.Process.Kill()
+			}
 			<-client.done
 		}
 	})
 	return client
+}
+
+func startCLI(t *testing.T, command *exec.Cmd) *cliClient {
+	t.Helper()
+	return startProcess(t, command, true, true)
+}
+
+func (f *androidFixture) controlOutput(t *testing.T, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	command := f.runsc(ctx, args...)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %v %s", args, err, output)
+	}
+	return string(output)
 }
 
 func (c *cliClient) finished(t *testing.T) {
@@ -292,38 +317,11 @@ func (f *androidFixture) crashSupervisor(t *testing.T) {
 	f.adb(t, "shell", "am", "crash", pid)
 }
 
-type startedCmd struct {
-	command *exec.Cmd
-	done    chan struct{}
-	err     error
-}
-
-func startCmd(t *testing.T, command *exec.Cmd) *startedCmd {
-	t.Helper()
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	started := &startedCmd{command: command, done: make(chan struct{})}
-	go func() {
-		started.err = command.Wait()
-		close(started.done)
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-started.done:
-		default:
-			_ = command.Process.Kill()
-			<-started.done
-		}
-	})
-	return started
-}
-
-func (s *startedCmd) waitFailure(t *testing.T, timeout time.Duration, errMsg, timeoutMsg string) {
+func (c *cliClient) waitFailure(t *testing.T, timeout time.Duration, errMsg, timeoutMsg string) {
 	t.Helper()
 	select {
-	case <-s.done:
-		if s.err == nil {
+	case <-c.done:
+		if c.err == nil {
 			t.Fatal(errMsg)
 		}
 	case <-time.After(timeout):
@@ -341,7 +339,7 @@ func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
 	}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
-	started := startCmd(t, command)
+	started := startProcess(t, command, false, false)
 	f.waitRunning(t, id, stderr.String)
 	if cancelInput {
 		if err := command.Process.Signal(os.Interrupt); err != nil {
@@ -391,7 +389,7 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 	bundle := f.newBundle(t, []string{"sleep", "60"})
 	command := bundle.runCmd(t)
 	id := bundle.id
-	started := startCmd(t, command)
+	started := startProcess(t, command, false, false)
 	f.waitRunning(t, id, nil)
 	wait := f.startWait(t, id, true)
 	f.crashSupervisor(t)

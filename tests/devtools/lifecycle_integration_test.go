@@ -238,18 +238,6 @@ func (f *androidFixture) cleanupContainer(t *testing.T, id string) {
 	})
 }
 
-func (f *androidFixture) controlOutput(t *testing.T, args ...string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	command := f.runsc(ctx, args...)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v: %v %s", args, err, output)
-	}
-	return string(output)
-}
-
 func (c *cliClient) success(t *testing.T) {
 	t.Helper()
 	c.finished(t)

@@ -167,10 +167,26 @@ func (f *PathFilter) Classify(rel string, isDir bool) (direct, recurse bool) {
 }
 
 func dirCouldMatchInclude(rel string, patterns []string) bool {
-	prefix := rel + "/"
+	relParts := strings.Split(rel, "/")
 	for _, pat := range patterns {
 		cleanPat := strings.TrimPrefix(path.Clean("/"+pat), "/")
-		if strings.HasPrefix(cleanPat, prefix) || strings.ContainsAny(cleanPat, "*?[") {
+		patParts := strings.Split(cleanPat, "/")
+		possible := true
+		for i, seg := range relParts {
+			if i >= len(patParts) {
+				possible = false
+				break
+			}
+			p := patParts[i]
+			if strings.ContainsAny(p, "*?[") {
+				break
+			}
+			if seg != p {
+				possible = false
+				break
+			}
+		}
+		if possible {
 			return true
 		}
 	}

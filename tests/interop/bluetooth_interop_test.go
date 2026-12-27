@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/bluetooth"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -123,14 +124,14 @@ func queryHCIDevInfo(t *testing.T, task *kernel.Task, hciFD *vfs.FileDescription
 	t.Helper()
 	mem := &usermem.BytesIO{Bytes: make([]byte, 256)}
 	const off = 16
-	if err := invokeIoctl(t, task, hciFD, mem, hciIoctlGetDevInfo, hostarch.Addr(off)); err != nil {
+	if err := boottest.InvokeIoctl(task, hciFD, mem, hciIoctlGetDevInfo, hostarch.Addr(off)); err != nil {
 		t.Fatalf("HCIGETDEVINFO: %v", err)
 	}
 	return formatBDAddr(mem.Bytes[off+10 : off+16]), binary.LittleEndian.Uint32(mem.Bytes[off+16 : off+20])
 }
 
 func TestBluetoothInteropAdapterSignalDevCtlAndSysfs(t *testing.T) {
-	sockPath := filepath.Join(shortSockDir(t, "bt-sig"), "bt.sock")
+	sockPath := filepath.Join(boottest.ShortTempDir(t), "bt.sock")
 	srv := startRustServer(t, btInteropRunfile, sockPath, "")
 
 	var stack *bluetooth.Stack
@@ -156,10 +157,10 @@ func TestBluetoothInteropAdapterSignalDevCtlAndSysfs(t *testing.T) {
 	}
 
 	mem := &usermem.BytesIO{Bytes: make([]byte, 64)}
-	if err := invokeIoctl(t, env.task, hciFD, mem, hciIoctlDevUp, 0); err != nil {
+	if err := boottest.InvokeIoctl(env.task, hciFD, mem, hciIoctlDevUp, 0); err != nil {
 		t.Fatalf("HCIDEVUP while powered = %v", err)
 	}
-	if err := invokeIoctl(t, env.task, hciFD, mem, hciIoctlDevDown, 0); !errors.Is(err, linuxerr.ERFKILL) {
+	if err := boottest.InvokeIoctl(env.task, hciFD, mem, hciIoctlDevDown, 0); !errors.Is(err, linuxerr.ERFKILL) {
 		t.Fatalf("HCIDEVDOWN = %v, want ERFKILL", err)
 	}
 
@@ -185,13 +186,13 @@ func TestBluetoothInteropAdapterSignalDevCtlAndSysfs(t *testing.T) {
 	if target := custom.Class["bluetooth"].Symlinks["hci0"]; target != "../../devices/virtual/bluetooth/hci0" {
 		t.Fatalf("sysfs class symlink = %q", target)
 	}
-	if err := invokeIoctl(t, env.task, hciFD, mem, hciIoctlDevUp, 0); !errors.Is(err, linuxerr.ERFKILL) {
+	if err := boottest.InvokeIoctl(env.task, hciFD, mem, hciIoctlDevUp, 0); !errors.Is(err, linuxerr.ERFKILL) {
 		t.Fatalf("HCIDEVUP while unpowered = %v, want ERFKILL", err)
 	}
 }
 
 func TestBluetoothInteropMgmtGattStreamAndListen(t *testing.T) {
-	sockPath := filepath.Join(shortSockDir(t, "bt-io"), "bt.sock")
+	sockPath := filepath.Join(boottest.ShortTempDir(t), "bt.sock")
 	srv := startRustServer(t, btInteropRunfile, sockPath, "")
 
 	var stack *bluetooth.Stack
@@ -253,7 +254,7 @@ func TestBluetoothInteropMgmtGattStreamAndListen(t *testing.T) {
 	connMem := &usermem.BytesIO{Bytes: make([]byte, 128)}
 	binary.LittleEndian.PutUint16(connMem.Bytes[16:18], 0)
 	binary.LittleEndian.PutUint16(connMem.Bytes[18:20], 4)
-	if err := invokeIoctl(t, env.task, hciFD, connMem, hciIoctlGetConnList, hostarch.Addr(16)); err != nil {
+	if err := boottest.InvokeIoctl(env.task, hciFD, connMem, hciIoctlGetConnList, hostarch.Addr(16)); err != nil {
 		t.Fatalf("HCIGETCONNLIST: %v", err)
 	}
 	if num := binary.LittleEndian.Uint16(connMem.Bytes[18:20]); num != 1 || !bytes.Equal(connMem.Bytes[22:28], peer[:]) || connMem.Bytes[28] != hciLinkLE {
@@ -382,7 +383,7 @@ func TestBluetoothInteropSelfHealOnMissingAndStaleSocket(t *testing.T) {
 		{name: "StaleECONNREFUSED", sockName: "s.sock", bindStale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sockPath := filepath.Join(shortSockDir(t, "b"), tc.sockName)
+			sockPath := filepath.Join(boottest.ShortTempDir(t), tc.sockName)
 			if tc.bindStale {
 				fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 				if err != nil {

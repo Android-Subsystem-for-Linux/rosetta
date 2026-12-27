@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"time"
@@ -38,19 +39,33 @@ func watchContainerDestroys(ctx context.Context, socketPath string, onDestroy fu
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 
+	const (
+		minBackoff = 200 * time.Millisecond
+		maxBackoff = 5 * time.Second
+	)
+	backoff := minBackoff
 	for ctx.Err() == nil {
-		if err := streamDestroyEvents(ctx, client, onDestroy); err != nil && ctx.Err() == nil {
-			log.G(ctx).WithError(err).Debug("engine: container destroy watcher reconnecting")
-		}
+		attemptStart := time.Now()
+		err := streamDestroyEvents(ctx, client, onDestroy)
 		if ctx.Err() != nil {
 			return
 		}
-		timer := time.NewTimer(200 * time.Millisecond)
+		if err == nil || time.Since(attemptStart) >= time.Second {
+			backoff = minBackoff
+		}
+		if err != nil {
+			log.G(ctx).WithError(err).WithField("backoff", backoff).Debug("engine: container destroy watcher reconnecting")
+		}
+		jitter := time.Duration(rand.Int64N(int64(backoff/4) + 1))
+		timer := time.NewTimer(backoff + jitter)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
+		}
+		if err != nil {
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}
 }

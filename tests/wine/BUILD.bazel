@@ -2,9 +2,21 @@ load("//bazel/rules:pe.bzl", "pe_c_exe", "pe_import_lib")
 
 package(default_visibility = ["//visibility:public"])
 
+_PROBE_SRCS = [
+    "probe_common.c",
+    "probe_graphics.c",
+    "probe_mshtml.c",
+    "probe_sync.c",
+    "wine_stack_probe.c",
+]
+
+_PROBE_HDRS = [
+    "probe_common.h",
+]
+
 filegroup(
     name = "cpp_srcs",
-    srcs = ["wine_stack_probe.c"],
+    srcs = _PROBE_SRCS + _PROBE_HDRS,
 )
 
 pe_import_lib(
@@ -16,8 +28,9 @@ pe_import_lib(
 
 pe_c_exe(
     name = "wine_stack_probe_x64",
-    src = "wine_stack_probe.c",
+    srcs = _PROBE_SRCS,
     out = "wine_stack_probe_x64.exe",
+    hdrs = _PROBE_HDRS,
     import_libs = [":kernel32_probe_x64_lib"],
     machine = "X64",
     target_triple = "x86_64-pc-windows-msvc",
@@ -33,8 +46,9 @@ pe_import_lib(
 
 pe_c_exe(
     name = "wine_stack_probe_x86",
-    src = "wine_stack_probe.c",
+    srcs = _PROBE_SRCS,
     out = "wine_stack_probe_x86.exe",
+    hdrs = _PROBE_HDRS,
     import_libs = [":kernel32_probe_x86_lib"],
     machine = "X86",
     target_triple = "i386-pc-windows-msvc",

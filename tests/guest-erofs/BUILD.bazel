@@ -14,6 +14,7 @@ go_test(
     deps = [
         "//framework/container/go/mountspec",
         "@com_github_erofs_go_erofs//:go-erofs",
+        "@io_bazel_rules_go//go/runfiles",
     ],
 )
 
@@ -36,17 +37,15 @@ go_test(
         "//framework/container/go/mountspec",
         "//runtime/sentry/go/assets",
         "//runtime/sentry/go/pkg/sentry/boot",
+        "//runtime/sentry/go/pkg/sentry/boot/boottest",
         "@com_github_erofs_go_erofs//:go-erofs",
         "@com_github_opencontainers_runtime_spec//specs-go",
         "@dev_gvisor_gvisor//pkg/abi/linux",
-        "@dev_gvisor_gvisor//pkg/context",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/fspath",
-        "@dev_gvisor_gvisor//pkg/hostarch",
-        "@dev_gvisor_gvisor//pkg/sentry/arch",
-        "@dev_gvisor_gvisor//pkg/sentry/platform",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/usermem",
+        "@io_bazel_rules_go//go/runfiles",
         "@org_golang_x_sys//unix",
     ],
 )

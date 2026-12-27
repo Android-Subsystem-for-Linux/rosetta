@@ -94,7 +94,7 @@ func (h *Host) dialWithBinding(network, address string, binding gateway.NetworkB
 		return nil, fmt.Errorf("network: dialing %s: %w", address, err)
 	}
 	ip := remote.Addr().Unmap()
-	if (ip == gatewayDNSv4 || ip == gatewayDNSv6) && remote.Port() == 53 {
+	if (ip == gateway.DNSv4 || ip == gateway.DNSv6) && remote.Port() == 53 {
 		if network != "tcp" && network != "udp" {
 			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, unix.EPROTONOSUPPORT)
 		}

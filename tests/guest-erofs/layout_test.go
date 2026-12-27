@@ -8,11 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
+	"github.com/bazelbuild/rules_go/go/runfiles"
 	goerofs "github.com/erofs/go-erofs"
 )
 
@@ -23,20 +23,15 @@ const (
 
 func readEROFSRunfile(t *testing.T, runfile string) []byte {
 	t.Helper()
-	for _, env := range []string{"TEST_SRCDIR", "RUNFILES_DIR"} {
-		if base := os.Getenv(env); base != "" {
-			cand := filepath.Join(base, runfile)
-			data, err := os.ReadFile(cand)
-			if err == nil {
-				return data
-			}
-			if !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("read %s: %v", cand, err)
-			}
-		}
+	path, err := runfiles.Rlocation(runfile)
+	if err != nil {
+		t.Fatalf("runfiles.Rlocation(%q): %v", runfile, err)
 	}
-	t.Fatalf("erofs runfile %q not found in TEST_SRCDIR/RUNFILES_DIR", runfile)
-	return nil
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
 }
 
 func readCoreEROFS(t *testing.T) []byte {

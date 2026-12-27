@@ -435,12 +435,30 @@ func (v *View) openOrCopyUpDir(cleanPath string, readonlyRootfs bool) (*decorfs.
 		if errors.Is(err, unix.ENOENT) {
 			mode := uint32(0o755)
 			var uid, gid uint32
-			if lower, lerr := lookupInOverlay(walkPath, v.layers[1:]); lerr == nil {
+			lower, lerr := lookupInOverlay(walkPath, v.layers[1:])
+			if lerr == nil {
 				mode = uint32(lower.stat.Mode & 0o7777)
 				uid, gid = lower.stat.Uid, lower.stat.Gid
-				lower.close()
 			}
 			next, err = mkdirInUpper(cur, nil, seg, mode, uid, gid, false)
+			if err == nil && lower != nil {
+				if xerr := copyDirectXattrs(lower.file, next); xerr != nil {
+					next.Close()
+					next = nil
+					err = xerr
+				} else if _, serr := next.SetStat(&decorfs.SetStatOptions{
+					Mask:  decorfs.SetStatAtime | decorfs.SetStatMtime,
+					Atime: timestamp(statTime(lower.stat.Atime)),
+					Mtime: timestamp(statTime(lower.stat.Mtime)),
+				}, false); serr != nil {
+					next.Close()
+					next = nil
+					err = serr
+				}
+			}
+			if lower != nil {
+				lower.close()
+			}
 		}
 		cur.Close()
 		if err != nil {

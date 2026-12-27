@@ -1,39 +1,62 @@
-"""Shared ADB binary discovery, argument assembly, port parsing, and Android component constants."""
+"""Shared ADB binary discovery, argument assembly, and AppTarget configuration."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 
+from .net import parse_port
 from .platform import is_windows
 from .subprocess_util import trim_space
 
-APP_PACKAGE = "com.github.asl.rosetta"
-DEVTOOLS_AUTHORITY = f"{APP_PACKAGE}.devtools"
-SUPERVISOR_COMPONENT = f"{APP_PACKAGE}/com.github.asl.process.SupervisorService"
-MAIN_ACTIVITY_COMPONENT = f"{APP_PACKAGE}/{APP_PACKAGE}.MainActivity"
-DOCKER_TUNNEL_REMOTE = f"localabstract:{APP_PACKAGE}.docker"
 ADB_TIMEOUT_MS = 30_000
+
+
+@dataclass(frozen=True)
+class AppTarget:
+    """Android application package coordinates injected by callers into ADB/tunnel tooling."""
+
+    package: str
+    devtools_authority: str = ""
+    supervisor_component: str = ""
+    main_activity_component: str = ""
+    docker_tunnel_remote: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.package:
+            raise ValueError("AppTarget.package must be non-empty")
+        if not self.devtools_authority:
+            object.__setattr__(self, "devtools_authority", f"{self.package}.devtools")
+        if not self.supervisor_component:
+            object.__setattr__(
+                self,
+                "supervisor_component",
+                f"{self.package}/com.github.asl.process.SupervisorService",
+            )
+        if not self.main_activity_component:
+            object.__setattr__(
+                self,
+                "main_activity_component",
+                f"{self.package}/{self.package}.MainActivity",
+            )
+        if not self.docker_tunnel_remote:
+            object.__setattr__(
+                self,
+                "docker_tunnel_remote",
+                f"localabstract:{self.package}.docker",
+            )
 
 
 class AdbError(Exception):
     """Raised when an ADB command or device protocol operation fails."""
 
 
-def parse_port(text: str, *, allow_zero: bool = False) -> int | None:
-    """Parse an ASCII base-10 TCP port in [1, 65535] (or [0, 65535] when allow_zero=True)."""
-    if not text.isascii() or not text.isdigit():
-        return None
-    port = int(text, 10)
-    min_port = 0 if allow_zero else 1
-    return port if min_port <= port <= 65535 else None
-
-
 def parse_port_line(text: str, kind: str) -> int:
     trimmed = trim_space(text)
     port = parse_port(trimmed)
     if port is None:
-        raise AdbError(f'adb {kind} 返回非法端口 "{trimmed}"')
+        raise AdbError(f'adb {kind} returned invalid port "{trimmed}"')
     return port
 
 

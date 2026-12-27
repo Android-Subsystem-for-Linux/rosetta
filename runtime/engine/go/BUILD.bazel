@@ -15,6 +15,7 @@ _ENGINE_TAGS = [
 go_library(
     name = "engine",
     srcs = [
+        "annotations.go",
         "buildkit_executor.go",
         "buildkit_fileop.go",
         "buildkit_spec.go",
@@ -141,6 +142,7 @@ go_test(
         "usb_test.go",
     ],
     embed = [":engine"],
+    gotags = _ENGINE_TAGS,
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
@@ -195,6 +197,7 @@ gobind_native_library(
 golangci_lint_test(
     name = "golangci_lint_test",
     config = "//:.golangci.yml",
+    gotags = _ENGINE_TAGS,
     targets = [
         ":engine",
         "//runtime/engine/go/internal/layer",

@@ -10,11 +10,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from devtools_common.adb_core import APP_PACKAGE, resolve_adb_bin
+from devtools_common.adb_core import resolve_adb_bin
 from devtools_common.subprocess_util import shell_quote
 
 from ..core.bazel import bazel_build_outputs, first_target_output
-from ..core.context import DeviceContext
+from ..core.context import APP_PACKAGE, DeviceContext
 from ..core.docker import DockerClient
 from ..core.rootfs import TarArchiveBuilder, resolve_glibc_and_busybox
 from ..core.stats import file_stamp, run_benchmark_rounds, write_json

@@ -266,7 +266,6 @@ guest_elf_audit(
 rust_library(
     name = "xta64_lib",
     srcs = _XTA64_SRCS,
-    crate_features = _XTA64_FEATURES,
     crate_name = "xta64",
     edition = "2024",
     tags = ["manual"],
@@ -294,7 +293,10 @@ linux_guest_opt_artifact(
 rust_clippy_test(
     name = "xta64_clippy_linux_test",
     platform = "//bazel/platforms:linux_arm64_gnu",
-    targets = [":xta64_lib"],
+    targets = [
+        ":xta64_lib",
+        ":xta64_rust",
+    ],
 )
 
 py_test(

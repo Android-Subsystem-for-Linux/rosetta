@@ -90,14 +90,14 @@ rust_binary(
     srcs = ["build_tools/proto_gen.rs"],
     edition = "2024",
     visibility = ["//visibility:private"],
-    deps = ["@crates//:prost-build"],
+    deps = ["//tools/rust-build-support:rust_build_support_prost"],
 )
 
 genrule(
     name = "asl_hosted_proto_rs",
     srcs = ["//contracts/proto:asl/hosted/executor.proto"],
     outs = ["asl.hosted.rs"],
-    cmd = "$(execpath :shim_proto_gen) $(execpath //bazel/rules:protoc) contracts/proto $(execpath //contracts/proto:asl/hosted/executor.proto) $@",
+    cmd = "env OUT_DIR=\"$$PWD/$(@D)\" CARGO_MANIFEST_DIR=\"$$PWD\" PROTOC=\"$(execpath //bazel/rules:protoc)\" ASL_PROTO_ROOT=\"contracts/proto\" ASL_EXECUTOR_PROTO=\"$(execpath //contracts/proto:asl/hosted/executor.proto)\" $(execpath :shim_proto_gen) > /dev/null",
     tools = [
         ":shim_proto_gen",
         "//bazel/rules:protoc",

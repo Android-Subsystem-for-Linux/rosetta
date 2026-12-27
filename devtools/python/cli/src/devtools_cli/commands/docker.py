@@ -13,7 +13,6 @@ import click
 from click.core import ParameterSource
 
 from devtools_common.adb_async import AsyncAdbDevice
-from devtools_common.adb_core import DOCKER_TUNNEL_REMOTE
 from devtools_common.docker_tunnel import (
     RELAY_CHUNK_BYTES,
     ActiveConns,
@@ -27,6 +26,7 @@ from devtools_common.h2_connect import H2ConnectPool
 from devtools_common.platform import CancelToken, is_windows
 from devtools_common.subprocess_util import exec_file
 
+from ..adb import ROSETTA_APP_TARGET
 from ..click_go import GoFlagCommand
 from ..io_util import DevToolsError, UsageError, err_line, message_of, out_line
 from ..net_addr import close_server, listen_unix_socket, remove_unix_socket
@@ -191,10 +191,10 @@ async def run_docker_spec(spec: DockerCommandSpec, serial: str, cancel: CancelTo
     def _log_err(msg: str) -> None:
         err_line(f"devtools docker: {msg}")
 
-    device = AsyncAdbDevice(serial)
+    device = AsyncAdbDevice(serial, target=ROSETTA_APP_TARGET)
     await device.resolve(cancel)
     await device.start_supervisor(cancel)
-    forward_port = await device.forward(DOCKER_TUNNEL_REMOTE, cancel)
+    forward_port = await device.forward(ROSETTA_APP_TARGET.docker_tunnel_remote, cancel)
 
     pool = H2ConnectPool("127.0.0.1", forward_port)
     forward = TunnelForward(device, forward_port, pool, on_error=_log_err)

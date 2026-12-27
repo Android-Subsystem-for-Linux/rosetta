@@ -6,11 +6,13 @@ import secrets
 
 from asl.devtools import edge_pb2
 from devtools_common.adb_async import AsyncAdbDevice
-from devtools_common.adb_core import ADB_TIMEOUT_MS, DEVTOOLS_AUTHORITY, AdbError, build_adb_args
+from devtools_common.adb_core import ADB_TIMEOUT_MS, AdbError, AppTarget, build_adb_args
 from devtools_common.platform import CancelToken
 from devtools_common.subprocess_util import exec_file
 
 from .io_util import DevToolsError
+
+ROSETTA_APP_TARGET = AppTarget("com.github.asl.rosetta")
 
 
 def token_hex() -> str:
@@ -70,7 +72,7 @@ class ReverseBridge:
     async def attach(self, token: str, cancel: CancelToken | None = None) -> None:
         if self.remote_port <= 0:
             raise DevToolsError("adb reverse 尚未建立")
-        uri = f"content://{DEVTOOLS_AUTHORITY}/attach/{self.remote_port}/{token}"
+        uri = f"content://{self.device.require_target().devtools_authority}/attach/{self.remote_port}/{token}"
         full_args = build_adb_args(
             self.device.serial,
             ["shell", "-T", "content", "read", "--uri", uri],

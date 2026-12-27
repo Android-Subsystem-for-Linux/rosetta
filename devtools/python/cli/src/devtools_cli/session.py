@@ -21,7 +21,7 @@ from asl.devtools import edge_grpc, edge_pb2
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.platform import CancelError, CancelToken
 
-from .adb import ReverseBridge, token_hex
+from .adb import ROSETTA_APP_TARGET, ReverseBridge, token_hex
 from .io_util import err_line, message_of
 from .net_addr import close_server, listen_tcp_socket
 
@@ -78,7 +78,7 @@ class EdgeSession:
     def __init__(self, options: EdgeSessionOptions) -> None:
         self._options = options
         self.token: str = options.token if options.token is not None else token_hex()
-        self._bridge = ReverseBridge(AsyncAdbDevice(options.serial))
+        self._bridge = ReverseBridge(AsyncAdbDevice(options.serial, target=ROSETTA_APP_TARGET))
         self._service = _DevToolsEdgeService(self)
         self._server: Server | None = None
         self._listen_sock: socket.socket | None = None

@@ -5,7 +5,6 @@ package guesterofs_test
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"testing"
@@ -13,60 +12,16 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
 	goerofs "github.com/erofs/go-erofs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
-	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
-
-type probePlatform struct {
-	platform.NoCPUPreemptionDetection
-	platform.NoCPUNumbers
-}
-
-func (probePlatform) SupportsAddressSpaceIO() bool  { return false }
-func (probePlatform) HaveGlobalMemoryBarrier() bool { return false }
-func (probePlatform) GlobalMemoryBarrier() error {
-	return fmt.Errorf("探针平台无全局屏障")
-}
-func (probePlatform) MapUnit() uint64               { return 0 }
-func (probePlatform) MinUserAddress() hostarch.Addr { return 0x10000 }
-func (probePlatform) MaxUserAddress() hostarch.Addr { return 0x4000000000 }
-func (probePlatform) NewAddressSpace(platform.AddressSpaceOptions) (platform.AddressSpace, error) {
-	return nil, fmt.Errorf("探针不执行客体代码")
-}
-
-type probeContext struct {
-	platform.NoCPUNumbers
-}
-
-func (probeContext) Switch(context.Context, platform.MemoryManager, *arch.Context64, int32) (*linux.SignalInfo, hostarch.AccessType, error) {
-	return nil, hostarch.NoAccess, platform.ErrContextInterrupt
-}
-func (probeContext) PullFullState(platform.AddressSpace, *arch.Context64) error { return nil }
-func (probeContext) FullStateChanged()                                          {}
-func (probeContext) Interrupt()                                                 {}
-func (probeContext) Preempt()                                                   {}
-func (probeContext) Release()                                                   {}
-func (probeContext) PrepareSleep()                                              {}
-func (probeContext) PrepareUninterruptibleSleep()                               {}
-func (probeContext) PrepareStop()                                               {}
-func (probeContext) PrepareExecve()                                             {}
-func (probeContext) PrepareExit()                                               {}
-
-func (probePlatform) NewContext(context.Context) platform.Context { return probeContext{} }
-func (probePlatform) SeccompInfo() platform.SeccompInfo {
-	return platform.StaticSeccompInfo{PlatformName: "guest-erofs-probe"}
-}
-func (probePlatform) ConcurrencyCount() int { return 1 }
 
 func stageRuntimeWithCoreEROFS(t *testing.T, coreBytes []byte) *boot.Runtime {
 	t.Helper()
@@ -96,7 +51,7 @@ func stageRuntimeWithCoreEROFS(t *testing.T, coreBytes []byte) *boot.Runtime {
 	resources := assets.NewMemory(map[string][]byte{
 		mountspec.CoreImageName: coreBytes,
 	})
-	runtime, err := boot.New(probePlatform{}, spec, 1, nil, resources, t.TempDir(), sources)
+	runtime, err := boot.New(boottest.StubPlatform{Name: "guest-erofs-probe"}, spec, 1, nil, resources, t.TempDir(), sources)
 	if err != nil {
 		t.Fatal(err)
 	}

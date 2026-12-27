@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -108,3 +110,49 @@ def test_run_install_splits_uses_install_multiple(tmp_path: Path) -> None:
         allow_test=True,
     )
     fake_adb.install_apk.assert_called_once_with("/out/test.apk", allow_test=True)
+
+
+def _find_packaging_bzl() -> Path:
+    for env_key in ("RUNFILES_DIR", "TEST_SRCDIR"):
+        base = os.environ.get(env_key, "")
+        if base:
+            cand = Path(base) / "_main" / "app" / "packaging.bzl"
+            if cand.is_file():
+                return cand
+    for parent in Path(__file__).resolve().parents:
+        cand = parent / "app" / "packaging.bzl"
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("unable to locate app/packaging.bzl")
+
+
+def test_split_features_matches_app_packaging_bzl() -> None:
+    packaging_path = _find_packaging_bzl()
+    tree = ast.parse(packaging_path.read_text(encoding="utf-8"), filename=str(packaging_path))
+    names: list[str] | None = None
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "FEATURE_SPLITS"
+            and isinstance(node.value, ast.List)
+        ):
+            names = []
+            for elt in node.value.elts:
+                assert isinstance(elt, ast.Dict)
+                entry = {
+                    k.value: v.value
+                    for k, v in zip(elt.keys, elt.values, strict=True)
+                    if isinstance(k, ast.Constant)
+                    and isinstance(k.value, str)
+                    and isinstance(v, ast.Constant)
+                    and isinstance(v.value, str)
+                }
+                names.append(entry["name"])
+            break
+    assert names is not None, f"FEATURE_SPLITS not found in {packaging_path}"
+    assert len(names) == len(set(names)), f"duplicate names in FEATURE_SPLITS: {names}"
+    assert set(SPLIT_FEATURES) == set(names), (
+        f"SPLIT_FEATURES={sorted(SPLIT_FEATURES)} != FEATURE_SPLITS={sorted(names)}"
+    )

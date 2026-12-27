@@ -9,15 +9,11 @@ import (
 	"sync/atomic"
 
 	abi "github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/netring"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
-)
-
-var (
-	gatewayDNSv4 = netip.AddrFrom4([4]byte{10, 0, 2, 3})
-	gatewayDNSv6 = netip.MustParseAddr("fd00::3")
 )
 
 // bridgeRules configures isolation and external egress for a bridge network.
@@ -72,8 +68,8 @@ func (b *virtualBridge) setGatewayConfig(prefixes []netip.Prefix, internal bool)
 	b.internal.Store(internal)
 	ips := make(map[netip.Addr]struct{}, len(prefixes)+2)
 	if !internal {
-		ips[gatewayDNSv4] = struct{}{}
-		ips[gatewayDNSv6] = struct{}{}
+		ips[gateway.DNSv4] = struct{}{}
+		ips[gateway.DNSv6] = struct{}{}
 	}
 	for _, p := range prefixes {
 		ips[p.Addr().Unmap()] = struct{}{}
@@ -203,9 +199,9 @@ func isGatewayDNSFrame(frame []byte) bool {
 	payload := frame[header.EthernetMinimumSize:]
 	switch eth.Type() {
 	case header.IPv4ProtocolNumber:
-		return len(payload) >= header.IPv4MinimumSize && header.IPv4(payload).DestinationAddress() == gatewayDNSv4
+		return len(payload) >= header.IPv4MinimumSize && header.IPv4(payload).DestinationAddress() == gateway.DNSv4
 	case header.IPv6ProtocolNumber:
-		return len(payload) >= header.IPv6MinimumSize && header.IPv6(payload).DestinationAddress() == gatewayDNSv6
+		return len(payload) >= header.IPv6MinimumSize && header.IPv6(payload).DestinationAddress() == gateway.DNSv6
 	}
 	return false
 }

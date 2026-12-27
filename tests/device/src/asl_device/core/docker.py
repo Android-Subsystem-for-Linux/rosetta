@@ -17,6 +17,7 @@ import httpx
 
 from devtools_common.docker_tunnel import LoopbackDockerBridge
 
+from .context import APP_TARGET
 from .rootfs import TarArchiveBuilder, write_tar_file
 
 MAX_DOCKER_FRAME_BYTES = 16 * 1024 * 1024
@@ -95,7 +96,7 @@ class DockerClient:
 
     @classmethod
     def connect(cls, serial: str, *, adb_bin: str = "adb") -> DockerClient:
-        bridge = LoopbackDockerBridge(serial, adb_bin)
+        bridge = LoopbackDockerBridge(serial, adb_bin, target=APP_TARGET)
         port = bridge.start()
         docker = cls(f"http://127.0.0.1:{port}", bridge)
         deadline = time.monotonic() + 20.0

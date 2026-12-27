@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from .adb_async import AsyncAdbDevice
-from .adb_core import DOCKER_TUNNEL_REMOTE
+from .adb_core import AppTarget
 from .h2_connect import H2ConnectPool, H2ConnectStream, H2StreamError
 from .platform import CancelError, CancelToken, new_poll_event_loop
 
@@ -108,9 +108,11 @@ class TunnelForward:
                 _report_error(self._on_error, str(start_exc))
             old_port = self.port
             try:
-                new_port = await self._device.forward(DOCKER_TUNNEL_REMOTE, cancel)
+                new_port = await self._device.forward(
+                    self._device.require_target().docker_tunnel_remote, cancel
+                )
             except Exception as fwd_exc:
-                _report_error(self._on_error, f"重建 adb forward 失败: {fwd_exc}")
+                _report_error(self._on_error, f"failed to rebuild adb forward: {fwd_exc}")
                 return False
             self.port = new_port
             self._pool.set_port(new_port)
@@ -283,9 +285,10 @@ async def relay_docker_conn(
 class LoopbackDockerBridge:
     """Runs an asyncio PollSelector thread relaying 127.0.0.1 sockets through H2ConnectPool."""
 
-    def __init__(self, serial: str, adb_bin: str = "adb") -> None:
+    def __init__(self, serial: str, adb_bin: str = "adb", *, target: AppTarget) -> None:
         self._serial = serial
         self._adb_bin = adb_bin or "adb"
+        self._target = target
         self._ready = threading.Event()
         self._state_lock = threading.Lock()
         self._stopped = False
@@ -340,10 +343,10 @@ class LoopbackDockerBridge:
                 self._loop = None
 
     async def _serve(self) -> None:
-        device = AsyncAdbDevice(self._serial, self._adb_bin)
+        device = AsyncAdbDevice(self._serial, self._adb_bin, target=self._target)
         await device.resolve(self._cancel)
         await device.start_supervisor(self._cancel)
-        fwd_port = await device.forward(DOCKER_TUNNEL_REMOTE, self._cancel)
+        fwd_port = await device.forward(self._target.docker_tunnel_remote, self._cancel)
         pool = H2ConnectPool("127.0.0.1", fwd_port)
         forward = TunnelForward(device, fwd_port, pool)
         active = ActiveConns(

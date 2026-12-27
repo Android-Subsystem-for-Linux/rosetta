@@ -10,10 +10,8 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from devtools_common.adb_core import APP_PACKAGE
-
 from ..core.bazel import bazel_build_outputs, first_target_output, target_outputs
-from ..core.context import DeviceContext, check_exit_code
+from ..core.context import APP_PACKAGE, APP_TARGET, DeviceContext, check_exit_code
 from ..core.native_runner import run_runsc_bundle
 from ..core.rootfs import write_tar_file
 from ..core.stats import OMIT_EMPTY, JsonModel, copy_file, read_json, write_json
@@ -219,7 +217,7 @@ def _staged_box64(
         finally:
             if os.path.exists(archive):
                 os.remove(archive)
-        adb.start_main_activity()
+        adb.start_main_activity(APP_TARGET.main_activity_component)
         yield root, run_id
     finally:
         if staging_created:

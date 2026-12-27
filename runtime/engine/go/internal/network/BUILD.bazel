@@ -89,6 +89,7 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//contracts/abi/go/netring",
+        "//framework/netstack/gateway",
         "//framework/netstack/netring",
         "@dev_gvisor_gvisor//pkg/tcpip",
         "@dev_gvisor_gvisor//pkg/tcpip/header",

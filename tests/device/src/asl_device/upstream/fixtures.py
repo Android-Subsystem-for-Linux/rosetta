@@ -11,11 +11,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from devtools_common.adb_core import APP_PACKAGE
 from devtools_common.duration import format_go_duration
 from devtools_common.subprocess_util import shell_quote
 
-from ..core.context import DeviceContext
+from ..core.context import APP_PACKAGE, DeviceContext
 from ..core.native_runner import run_with_deadline
 from ..core.stats import read_json, write_json
 from ..core.workspace import DeviceWorkspace

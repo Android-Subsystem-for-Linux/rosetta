@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot/boottest"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -297,10 +298,7 @@ func (s *mockKumquatServer) signalLatestFence(t *testing.T) {
 
 func invokeIoctl(t *testing.T, ctx context.Context, fd *vfs.FileDescription, io usermem.IO, cmd uint32, addr hostarch.Addr) {
 	t.Helper()
-	var args arch.SyscallArguments
-	args[1].Value = uintptr(cmd)
-	args[2].Value = uintptr(addr)
-	if _, err := fd.Ioctl(ctx, io, 0, args); err != nil {
+	if err := boottest.InvokeIoctl(ctx, fd, io, cmd, addr); err != nil {
 		t.Fatalf("ioctl(%#x): %v", cmd, err)
 	}
 }

@@ -102,52 +102,100 @@ fn main() {
 
     let signals_interop = manifest.join("interop/signals.h");
     let signals_tu = box64_src.join("src/libtools/signals.c");
-    let signals_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
-        .clang_arg("-include")
-        .clang_arg(signals_interop.to_str().expect("signals.h UTF-8"))
-        .header_contents(
-            "xta64_renamed_signals.h",
-            &format!("#include \"{}\"", signals_tu.display()),
-        )
-        .allowlist_function("xta64_box64_signal_handler")
-        .allowlist_function("xta64_x64_signal_handler");
-    rust_build_support::write_bindings(signals_builder, "signals_bindings.rs", "signals.c");
-
     let signal32_tu = box64_src.join("src/libtools/signal32.c");
-    let signal32_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
-        .clang_arg("-include")
-        .clang_arg(signals_interop.to_str().expect("signals.h UTF-8"))
-        .header_contents(
-            "xta64_renamed_signal32.h",
-            &format!("#include \"{}\"", signal32_tu.display()),
-        )
-        .allowlist_function("xta64_x86_signal_handler");
-    rust_build_support::write_bindings(signal32_builder, "signal32_bindings.rs", "signal32.c");
-
     let bridge_interop = manifest.join("interop/bridge.h");
     let bridge_tu = box64_src.join("src/tools/bridge.c");
-    let bridge_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
-        .clang_arg("-include")
-        .clang_arg(bridge_interop.to_str().expect("bridge.h UTF-8"))
-        .header_contents(
-            "xta64_renamed_bridge.h",
-            &format!("#include \"{}\"", bridge_tu.display()),
-        )
-        .allowlist_type("bridge_t")
-        .allowlist_function("xta64_free_bridge");
-    rust_build_support::write_bindings(bridge_builder, "bridge_bindings.rs", "bridge.c");
-
     let dynarec_interop = manifest.join("interop/dynarec.h");
     let dynarec_tu = box64_src.join("src/dynarec/dynarec.c");
-    let dynarec_builder = base_builder(&target, &sysroot, multiarch, &box64_src, &box64_gen)
-        .clang_arg("-include")
-        .clang_arg(dynarec_interop.to_str().expect("dynarec.h UTF-8"))
-        .header_contents(
-            "xta64_renamed_dynarec.h",
-            &format!("#include \"{}\"", dynarec_tu.display()),
-        )
-        .allowlist_function("xta64_dyna_call");
-    rust_build_support::write_bindings(dynarec_builder, "dynarec_bindings.rs", "dynarec.c");
+
+    // `api_builder` runs first so libclang one-time global initialization finishes single-threaded.
+    std::thread::scope(|scope| {
+        let signals_interop_ref = signals_interop.as_path();
+        let signals_tu_ref = signals_tu.as_path();
+        let signal32_tu_ref = signal32_tu.as_path();
+        let bridge_interop_ref = bridge_interop.as_path();
+        let bridge_tu_ref = bridge_tu.as_path();
+        let dynarec_interop_ref = dynarec_interop.as_path();
+        let dynarec_tu_ref = dynarec_tu.as_path();
+        let target_ref = target.as_str();
+        let sysroot_ref = sysroot.as_path();
+        let box64_src_ref = box64_src.as_path();
+        let box64_gen_ref = box64_gen.as_path();
+
+        let h_signals = scope.spawn(move || {
+            let builder = base_builder(
+                target_ref,
+                sysroot_ref,
+                multiarch,
+                box64_src_ref,
+                box64_gen_ref,
+            )
+            .clang_arg("-include")
+            .clang_arg(signals_interop_ref.to_str().expect("signals.h UTF-8"))
+            .header_contents(
+                "xta64_renamed_signals.h",
+                &format!("#include \"{}\"", signals_tu_ref.display()),
+            )
+            .allowlist_function("xta64_box64_signal_handler")
+            .allowlist_function("xta64_x64_signal_handler");
+            rust_build_support::write_bindings(builder, "signals_bindings.rs", "signals.c");
+        });
+        let h_signal32 = scope.spawn(move || {
+            let builder = base_builder(
+                target_ref,
+                sysroot_ref,
+                multiarch,
+                box64_src_ref,
+                box64_gen_ref,
+            )
+            .clang_arg("-include")
+            .clang_arg(signals_interop_ref.to_str().expect("signals.h UTF-8"))
+            .header_contents(
+                "xta64_renamed_signal32.h",
+                &format!("#include \"{}\"", signal32_tu_ref.display()),
+            )
+            .allowlist_function("xta64_x86_signal_handler");
+            rust_build_support::write_bindings(builder, "signal32_bindings.rs", "signal32.c");
+        });
+        let h_bridge = scope.spawn(move || {
+            let builder = base_builder(
+                target_ref,
+                sysroot_ref,
+                multiarch,
+                box64_src_ref,
+                box64_gen_ref,
+            )
+            .clang_arg("-include")
+            .clang_arg(bridge_interop_ref.to_str().expect("bridge.h UTF-8"))
+            .header_contents(
+                "xta64_renamed_bridge.h",
+                &format!("#include \"{}\"", bridge_tu_ref.display()),
+            )
+            .allowlist_type("bridge_t")
+            .allowlist_function("xta64_free_bridge");
+            rust_build_support::write_bindings(builder, "bridge_bindings.rs", "bridge.c");
+        });
+        let h_dynarec = scope.spawn(move || {
+            let builder = base_builder(
+                target_ref,
+                sysroot_ref,
+                multiarch,
+                box64_src_ref,
+                box64_gen_ref,
+            )
+            .clang_arg("-include")
+            .clang_arg(dynarec_interop_ref.to_str().expect("dynarec.h UTF-8"))
+            .header_contents(
+                "xta64_renamed_dynarec.h",
+                &format!("#include \"{}\"", dynarec_tu_ref.display()),
+            )
+            .allowlist_function("xta64_dyna_call");
+            rust_build_support::write_bindings(builder, "dynarec_bindings.rs", "dynarec.c");
+        });
+        for handle in [h_signals, h_signal32, h_bridge, h_dynarec] {
+            handle.join().expect("bindgen worker thread panicked");
+        }
+    });
 
     if env::var_os("CARGO_FEATURE_LOADER").is_some() {
         let wrappers_src = rust_build_support::env_path("XTA64_SIMPLE_WRAPPERS_RS");

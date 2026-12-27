@@ -6,9 +6,8 @@ from collections.abc import Sequence
 
 from .adb_core import (
     ADB_TIMEOUT_MS,
-    MAIN_ACTIVITY_COMPONENT,
-    SUPERVISOR_COMPONENT,
     AdbError,
+    AppTarget,
     build_adb_args,
     parse_port_line,
 )
@@ -19,9 +18,21 @@ from .subprocess_util import exec_file, trim_space
 class AsyncAdbDevice:
     """Fixed-serial async ADB device handle."""
 
-    def __init__(self, serial: str = "", adb_bin: str = "adb") -> None:
+    def __init__(
+        self,
+        serial: str = "",
+        adb_bin: str = "adb",
+        *,
+        target: AppTarget | None = None,
+    ) -> None:
         self.serial = serial
         self.adb_bin = adb_bin or "adb"
+        self.target = target
+
+    def require_target(self) -> AppTarget:
+        if self.target is None:
+            raise ValueError("AsyncAdbDevice requires an explicit AppTarget for app operations")
+        return self.target
 
     async def resolve(self, cancel: CancelToken | None = None) -> None:
         if self.serial:
@@ -29,7 +40,7 @@ class AsyncAdbDevice:
         output = await self.run(["get-serialno"], cancel)
         serial = trim_space(output.decode("utf-8", errors="replace"))
         if not serial or serial == "unknown":
-            raise AdbError("未能解析 adb 设备序列号")
+            raise AdbError("failed to resolve adb device serial")
         self.serial = serial
 
     async def run(self, args: Sequence[str], cancel: CancelToken | None = None) -> bytes:
@@ -46,16 +57,18 @@ class AsyncAdbDevice:
         return result.stdout
 
     async def start_supervisor(self, cancel: CancelToken | None = None) -> None:
+        target = self.require_target()
         await self.resolve(cancel)
         await self.run(
-            ["shell", "-T", "am", "start-foreground-service", "-n", SUPERVISOR_COMPONENT],
+            ["shell", "-T", "am", "start-foreground-service", "-n", target.supervisor_component],
             cancel,
         )
 
     async def start_main_activity(self, cancel: CancelToken | None = None) -> None:
+        target = self.require_target()
         await self.resolve(cancel)
         await self.run(
-            ["shell", "-T", "am", "start", "-W", "-n", MAIN_ACTIVITY_COMPONENT],
+            ["shell", "-T", "am", "start", "-W", "-n", target.main_activity_component],
             cancel,
         )
 

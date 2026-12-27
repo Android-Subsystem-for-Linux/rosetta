@@ -11,10 +11,9 @@ import pytest
 
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.adb_core import (
-    MAIN_ACTIVITY_COMPONENT,
     AdbError,
+    AppTarget,
     build_adb_args,
-    parse_port,
     parse_port_line,
     resolve_adb_bin,
 )
@@ -25,6 +24,7 @@ from devtools_common.duration import (
     parse_go_duration_nanos,
     parse_go_duration_seconds,
 )
+from devtools_common.net import parse_port
 from devtools_common.platform import (
     CancelError,
     CancelToken,
@@ -50,6 +50,19 @@ from devtools_common.subprocess_util import ExecResult, exec_file, run_process_l
 )
 def test_parse_port(raw: str, allow_zero: bool, expected: int | None) -> None:
     assert parse_port(raw, allow_zero=allow_zero) == expected
+
+
+_TEST_TARGET = AppTarget("com.example.test")
+
+
+def test_app_target_defaults() -> None:
+    target = AppTarget("com.example.app")
+    assert target.devtools_authority == "com.example.app.devtools"
+    assert target.supervisor_component == "com.example.app/com.github.asl.process.SupervisorService"
+    assert target.main_activity_component == "com.example.app/com.example.app.MainActivity"
+    assert target.docker_tunnel_remote == "localabstract:com.example.app.docker"
+    with pytest.raises(ValueError, match="non-empty"):
+        AppTarget("")
 
 
 def test_parse_port_line_valid_and_invalid() -> None:
@@ -108,8 +121,10 @@ def test_adb_client_helpers(tmp_path: Path) -> None:
     assert no_serial.devtools_argv("/bin/devtools", "display", "close")[-2:] == ["display", "close"]
 
     with mock.patch.object(client, "shell", return_value="") as shell_mock:
-        client.start_main_activity()
-        shell_mock.assert_called_once_with("am", "start", "-W", "-n", MAIN_ACTIVITY_COMPONENT)
+        client.start_main_activity(_TEST_TARGET.main_activity_component)
+        shell_mock.assert_called_once_with(
+            "am", "start", "-W", "-n", _TEST_TARGET.main_activity_component
+        )
 
     with mock.patch.object(client, "shell", return_value="package:/data/app/base.apk"):
         assert client.apk_path("com.example.app") == "/data/app/base.apk"
@@ -303,7 +318,7 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
         removed_ports.append(port)
 
     # 1. Server bind failure must still remove the created adb forward and stop the thread.
-    bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb")
+    bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb", target=_TEST_TARGET)
     with (
         mock.patch.object(AsyncAdbDevice, "resolve", _fake_resolve),
         mock.patch.object(AsyncAdbDevice, "start_supervisor", _fake_start_supervisor),
@@ -321,7 +336,7 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
         await CancelToken.race(asyncio.sleep(10.0), cancel)
         return "DEV1"
 
-    slow_bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb")
+    slow_bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb", target=_TEST_TARGET)
     with (
         mock.patch.object(AsyncAdbDevice, "resolve", _slow_resolve),
         pytest.raises(RuntimeError, match="timed out"),

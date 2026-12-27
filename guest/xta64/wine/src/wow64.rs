@@ -528,13 +528,9 @@ pub extern "system" fn BTCpuSuspendLocalThread(thread: *mut c_void, count: *mut 
                 count.write(prev);
             }
             if prev == 0 && !xta64::is_current_thread(thread) {
-                match sync_suspended_wow64_context(thread) {
-                    st if st >= 0 || st == STATUS_ACCESS_DENIED => {}
-                    _ => {
-                        // 目标句柄可能缺少上下文权限或并发退出；外层 `NtSuspendThread` 已生效，
-                        // 必须原样返回 `status` 以便调用方配对恢复挂起计数。
-                    }
-                }
+                // 目标句柄可能缺少上下文权限或并发退出；外层 `NtSuspendThread` 已生效，
+                // 必须原样返回 `status` 以便调用方配对恢复挂起计数。
+                let _ = sync_suspended_wow64_context(thread);
             }
         }
         status

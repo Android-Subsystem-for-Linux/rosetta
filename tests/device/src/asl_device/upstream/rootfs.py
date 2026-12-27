@@ -5,9 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping, Sequence
 
-from devtools_common.adb_core import APP_PACKAGE
-
-from ..core.context import DeviceContext
+from ..core.context import APP_PACKAGE, DeviceContext
 from ..core.rootfs import TarArchiveBuilder, write_tar_file
 from ..core.stats import file_digest, write_json
 from ..core.workspace import DeviceWorkspace

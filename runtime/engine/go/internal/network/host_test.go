@@ -169,7 +169,7 @@ func TestBridgesAreIsolated(t *testing.T) {
 	}
 	// A non-internal bridge container reaches gateway DNS over UDP and receives replies
 	// routed back via its ingress bridge NIC rather than the loopback DNS NIC.
-	allowDNS, err := gonet.DialUDP(a.stack, nil, &tcpip.FullAddress{Addr: gatewayDNSv4, Port: 53}, ipv4.ProtocolNumber)
+	allowDNS, err := gonet.DialUDP(a.stack, nil, &tcpip.FullAddress{Addr: gateway.DNSv4, Port: 53}, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestBridgesAreIsolated(t *testing.T) {
 		t.Fatal("non-internal bridge container did not receive UDP reply from gateway DNS 10.0.2.3:53")
 	}
 	// An internal bridge container must not bypass bridgePolicy to reach gateway DNS.
-	dnsConn, err := gonet.DialUDP(c.stack, nil, &tcpip.FullAddress{Addr: gatewayDNSv4, Port: 53}, ipv4.ProtocolNumber)
+	dnsConn, err := gonet.DialUDP(c.stack, nil, &tcpip.FullAddress{Addr: gateway.DNSv4, Port: 53}, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}

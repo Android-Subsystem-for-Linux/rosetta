@@ -48,7 +48,7 @@ func (p *bridgePolicy) bindingFor(guest netip.Addr) gateway.NetworkBinding {
 func (p *bridgePolicy) classify(nic tcpip.NICID, _ netip.Addr, dst netip.Addr) gateway.Destination {
 	dst = dst.Unmap()
 	state, hasBridge := p.byNIC[nic]
-	if dst == gatewayDNSv4 || dst == gatewayDNSv6 {
+	if dst == gateway.DNSv4 || dst == gateway.DNSv6 {
 		if hasBridge && state.internal {
 			return gateway.DestUnroutable
 		}
@@ -77,7 +77,7 @@ func (p *bridgePolicy) classify(nic tcpip.NICID, _ netip.Addr, dst netip.Addr) g
 
 func (p *bridgePolicy) isStackTarget(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	if ip == gatewayDNSv4 || ip == gatewayDNSv6 {
+	if ip == gateway.DNSv4 || ip == gateway.DNSv6 {
 		return true
 	}
 	if _, isGW := p.gatewayIPs[ip]; isGW {

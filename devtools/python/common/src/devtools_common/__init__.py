@@ -9,6 +9,7 @@ __all__ = [
     "docker_tunnel",
     "duration",
     "h2_connect",
+    "net",
     "platform",
     "subprocess_util",
 ]
