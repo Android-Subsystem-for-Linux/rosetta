@@ -109,10 +109,10 @@ WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x64.exe" >"${mono_x64_out}" 2>/tmp/m
 WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x86.exe" >"${mono_x86_out}" 2>/tmp/mono_x86.err || add_fail "mono_x86"
 
 extract_json_array() {
-    awk '/^\{.*\}$/' "$1" 2>/dev/null | jq -sc '.' 2>/dev/null || echo '[]'
+    tr -d '\r' <"$1" | awk '/^\{.*\}$/' | jq -sc '.'
 }
 extract_last_json() {
-    awk '/^\{.*\}$/' "$1" 2>/dev/null | tail -n 1 | jq -c '.' 2>/dev/null || echo 'null'
+    tr -d '\r' <"$1" | awk '/^\{.*\}$/' | tail -n 1 | jq -sc 'if length > 0 then .[-1] else null end'
 }
 
 probes_x64="$(extract_json_array "${probe_x64_out}")"

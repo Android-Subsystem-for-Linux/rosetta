@@ -171,13 +171,15 @@ static void write_u32(DWORD v) {
 
 static void write_hex32(DWORD v) {
   static const char hex[] = "0123456789abcdef";
-  char out[10];
-  out[0] = '0';
-  out[1] = 'x';
+  char out[12];
+  out[0] = '"';
+  out[1] = '0';
+  out[2] = 'x';
   for (int i = 0; i < 8; ++i) {
-    out[2 + i] = hex[(v >> ((7 - i) * 4)) & 0xfu];
+    out[3 + i] = hex[(v >> ((7 - i) * 4)) & 0xfu];
   }
-  write_raw(out, 10);
+  out[11] = '"';
+  write_raw(out, 12);
 }
 
 static void write_json_str(const char* s) {
