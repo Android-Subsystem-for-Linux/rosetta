@@ -50,7 +50,7 @@ flowchart LR
 | **裁剪、混合与查询** | `GL_EXT_clip_control`、`GL_EXT_blend_func_extended`、`GL_EXT_disjoint_timer_query`、`GL_NV_polygon_mode`、`GL_EXT_depth_clamp`、`GL_EXT_sRGB_write_control`、`GL_EXT_multisample_compatibility`、`GL_EXT_clip_cull_distance` |
 | **缓冲映射与上下文模式** | `GL_OES_mapbuffer`（含 `glGetBufferPointervOES`）、`GL_KHR_no_error` |
 
-**跨进程零拷贝 `GL_EXT_buffer_storage`**：启动时经独立原生 EGL 硬件一致性探针校验通过后，在 ES 3.1+ 上按单缓冲页对齐 `AHardwareBuffer(BLOB)` + `glBufferStorageExternalEXT` 暴露。配额上限为 64 个缓冲、总计 256 MiB，可通过 `ASL_DISABLE_EXTERNAL_BUFFER_STORAGE=1` 关闭；不支持该特性的设备静默不暴露。MobileGlues 据此自动启用 `GL_ARB_buffer_storage`。
+**跨进程零拷贝 `GL_EXT_buffer_storage`**：启动时经独立原生 EGL 硬件一致性探针校验通过后，在 ES 3.1+ 上按单缓冲页对齐 `AHardwareBuffer(BLOB)` + `glBufferStorageExternalEXT` 暴露。配额上限为 64 个缓冲、总计 256 MiB，可通过 `GFXSTREAM_DISABLE_EXTERNAL_BUFFER_STORAGE=1` 关闭；不支持该特性的设备静默不暴露。MobileGlues 据此自动启用 `GL_ARB_buffer_storage`。
 
 ## 硬件 Vulkan 与 WSI
 

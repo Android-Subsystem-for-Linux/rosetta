@@ -238,6 +238,7 @@ cc_library(
         "MAJOR_IN_SYSMACROS",
         "MESA_DEBUG=0",
         "MESA_LLVM_VERSION_STRING=\\\"15.0.0\\\"",
+        "MESA_NO_INITIAL_EXEC_TLS",
         "MESA_SYSTEM_HAS_KMS_DRM=1",
         "PACKAGE_VERSION=\\\"27.0.0-devel\\\"",
         "THREAD_SANITIZER=0",

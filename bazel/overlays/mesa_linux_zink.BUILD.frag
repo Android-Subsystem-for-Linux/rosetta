@@ -97,6 +97,7 @@ _ZINK_DEFINES = [
     "LLVM_IS_SHARED=0",
     "MAJOR_IN_SYSMACROS",
     "MESA_DEBUG=0",
+    "MESA_NO_INITIAL_EXEC_TLS",
     "MESA_SYSTEM_HAS_KMS_DRM=1",
     "PACKAGE_BUGREPORT=\\\"https://gitlab.freedesktop.org/mesa/mesa/-/issues\\\"",
     "PACKAGE_VERSION=\\\"27.0.0-devel\\\"",
