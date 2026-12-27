@@ -56,16 +56,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && fc-cache -f
 
-# Install only hangover-wine (native ARM64 Wine 11.16 with ARM64EC/WoW64 and ntsync support);
-# omit FEX/Box64 emulator .debs so Rosetta supplies asl.xtajit64.dll and asl.xtajit.dll.
+# Install only hangover-wine (native ARM64 Wine 11.16 with ARM64EC/WoW64; Trixie build lacks linux/ntsync.h);
+# strip its FEX/Box64 emulator dependencies so Rosetta supplies asl.xtajit64.dll and asl.xtajit.dll.
 RUN set -eu; \
     apt-get update; \
-    mkdir -p /tmp/hangover; \
+    mkdir -p /tmp/hangover /tmp/hangover-pkg; \
     curl -fsSL --retry 3 -o /tmp/hangover.tar "${HANGOVER_TAR_URL}"; \
     printf '%s  /tmp/hangover.tar\n' "${HANGOVER_TAR_SHA256}" | sha256sum -c -; \
     tar -xf /tmp/hangover.tar -C /tmp/hangover; \
     rm -f /tmp/hangover.tar; \
-    apt-get install -y --no-install-recommends /tmp/hangover/hangover-wine_*.deb; \
+    dpkg-deb -R /tmp/hangover/hangover-wine_*.deb /tmp/hangover-pkg; \
+    rm -f /tmp/hangover/hangover-wine_*.deb; \
+    sed -i -E '/^Depends:/{s/\b(hangover-libarm64ecfex|fex-emu-wine|hangover-wowbox64)\b[^,|]*(\|[[:space:]]*(hangover-libarm64ecfex|fex-emu-wine|hangover-wowbox64)\b[^,|]*)*,?[[:space:]]*//g; s/,[[:space:]]*$//}' /tmp/hangover-pkg/DEBIAN/control; \
+    grep '^Depends:' /tmp/hangover-pkg/DEBIAN/control; \
+    dpkg-deb -Znone -b /tmp/hangover-pkg /tmp/hangover/hangover-wine.deb; \
+    rm -rf /tmp/hangover-pkg; \
+    apt-get install -y --no-install-recommends /tmp/hangover/hangover-wine.deb; \
     rm -rf /tmp/hangover /var/lib/apt/lists/*
 
 # Pre-stage Wine Mono 11.3.0 (arm64 + x64 + x86 runtime DLLs) and Wine Gecko 2.47.4 (x86_64 + x86).

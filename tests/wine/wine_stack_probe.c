@@ -324,7 +324,7 @@ static int check_ntsync_sync(void) {
     if (th) {
       SetEvent(sctx.ev_manual);
       SetEvent(sctx.ev_auto);
-      HANDLE any[2] = {sctx.sem, sctx.ev_auto};
+      HANDLE any[2] = {sctx.sem, th};
       DWORD wait_any = WaitForMultipleObjects(2, any, 0, INFINITE_MS);
       DWORD wait_th = WaitForSingleObject(th, INFINITE_MS);
       ResetEvent(sctx.ev_manual);
