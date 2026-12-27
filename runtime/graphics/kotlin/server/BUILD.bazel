@@ -64,6 +64,7 @@ kt_jvm_library(
     )
     for test_name, cls in [
         ("graphics_arguments_test", "GraphicsArgumentsTest"),
+        ("graphics_sockets_test", "GraphicsSocketsTest"),
     ]
 ]
 
@@ -81,6 +82,7 @@ kt_jvm_library(
     srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
     associates = [":graphics"],
     deps = [
+        ":graphics_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//framework/foundation/kotlin",
         "@android_maven//:androidx_test_ext_junit",

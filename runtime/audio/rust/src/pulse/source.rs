@@ -1,7 +1,7 @@
 use super::{
     ffi::*,
+    handles::{Pinned, RtPoll, ThreadMq, WakePollItem},
     sink::raise_audio_priority,
-    sink_handles::{Pinned, RtPoll, ThreadMq, WakePollItem},
     source_handles::{PaSourceHandle, SourceOutputHooks},
 };
 use crate::{
@@ -26,7 +26,6 @@ const FRAME_BYTES: usize = size_of::<f32>();
 const INITIAL_MIN_LATENCY_US: u64 = 8_000;
 const INITIAL_MAX_LATENCY_US: u64 = 64_000;
 const MAX_POST_FRAMES: usize = 4096;
-const UNALIGNED_FALLBACK_FRAMES: usize = 256;
 const INPUT_FAILED: i32 = pa_source_message_PA_SOURCE_MESSAGE_MAX as i32;
 const KILL_OUTPUTS: i32 = INPUT_FAILED + 1;
 
@@ -511,10 +510,7 @@ impl SourceIo {
                 return;
             };
             let fit_frames = want_frames.min((post_buf.capacity - post_buf.index) / FRAME_BYTES);
-            if fit_frames == 0 {
-                post_buf.reset();
-                return;
-            }
+            debug_assert!(fit_frames > 0, "ensure_space guarantees at least one frame");
             let offset = post_buf.index;
             let read_frames = Self::fill_memblock_slice(block, offset, fit_frames, consumer);
             if read_frames == 0 {
@@ -551,27 +547,15 @@ impl SourceIo {
         let read = if base.is_null() {
             0
         } else {
-            // SAFETY: `offset + fit_frames * FRAME_BYTES <= block_capacity`.
+            // SAFETY: `offset + fit_frames * FRAME_BYTES <= block_capacity`. PulseAudio allocates
+            // memblocks aligned to `PA_ALIGN` (pointer width >= 4 on LP64/ILP32, `memblock.c`), and
+            // `offset` advances in multiples of `FRAME_BYTES = 4`, so `dst_bytes` is `f32`-aligned.
             let dst_bytes = unsafe { base.cast::<u8>().add(offset) };
-            if (dst_bytes as usize).is_multiple_of(align_of::<f32>()) {
-                // SAFETY: `dst_bytes` is properly aligned for `f32` and exclusively writable here.
-                let dst =
-                    unsafe { std::slice::from_raw_parts_mut(dst_bytes.cast::<f32>(), fit_frames) };
-                consumer.read_into(dst)
-            } else {
-                let mut scratch = [0.0f32; UNALIGNED_FALLBACK_FRAMES];
-                let to_read = fit_frames.min(scratch.len());
-                let count = consumer.read_into(&mut scratch[..to_read]);
-                // SAFETY: Copies `count * FRAME_BYTES` initialized bytes into `[offset..]`.
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        scratch.as_ptr().cast::<u8>(),
-                        dst_bytes,
-                        count * FRAME_BYTES,
-                    );
-                }
-                count
-            }
+            debug_assert!((dst_bytes as usize).is_multiple_of(align_of::<f32>()));
+            // SAFETY: `dst_bytes` is `f32`-aligned and exclusively writable until release below.
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(dst_bytes.cast::<f32>(), fit_frames) };
+            consumer.read_into(dst)
         };
         // SAFETY: Pairs with `pa_memblock_acquire` above.
         unsafe {

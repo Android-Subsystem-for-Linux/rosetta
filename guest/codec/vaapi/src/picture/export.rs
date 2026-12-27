@@ -3,10 +3,10 @@
 use super::{DEFAULT_SYNC_TIMEOUT, sync_surface};
 use crate::{
     driver::{CapturePinGuard, CpuSurface, Driver, ExternalSurface, SurfState, get_driver},
+    os::RawMmap,
     sys,
     v4l2::V4l2Frame,
 };
-use asl_drm_uapi::RawMmap;
 use rustix::{
     fd::{AsFd, IntoRawFd, OwnedFd},
     fs::{MemfdFlags, ftruncate, memfd_create},

@@ -1,6 +1,7 @@
 package com.github.asl.sys.tpm
 
 import android.content.Context
+import com.github.asl.foundation.io.HexIds
 import java.io.File
 import java.security.MessageDigest
 
@@ -19,12 +20,11 @@ object TpmPaths {
 
     private const val BUCKET_CONTAINER = "c"
     private const val BUCKET_NAMED = "n"
-    private const val SOCKET_HASH_BYTES = 8
     private const val STATE_HASH_BYTES = 16
 
     fun socketDirectory(dataDir: File, containerId: String): File {
         require(containerId.isNotEmpty()) { "containerId must not be empty" }
-        val shortHash = sha256Hex(containerId, SOCKET_HASH_BYTES)
+        val shortHash = HexIds.sha256Hex16(containerId)
         return File(dataDir, "run/tpm/$shortHash")
     }
 

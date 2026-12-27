@@ -7,6 +7,9 @@ import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.foundation.os.LibAndroid
+import com.github.asl.sys.graphics.bindings.NativeDisplayConfig
+import com.github.asl.sys.graphics.bindings.NativeGraphicsEvent
+import com.github.asl.sys.graphics.bindings.NativeGraphicsSession
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

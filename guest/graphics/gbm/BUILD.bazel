@@ -28,6 +28,7 @@ rust_shared_library(
     tags = ["manual"],
     deps = [
         ":build_script",
+        "//framework/foundation/rust/core:asl_foundation",
         "//guest/graphics/drm-uapi:asl_drm_uapi",
         "@crates//:libc",
         "@crates//:rustix",
@@ -40,6 +41,7 @@ rust_test(
     crate_name = "asl_gbm",
     edition = "2024",
     deps = [
+        "//framework/foundation/rust/core:asl_foundation",
         "//guest/graphics/drm-uapi:asl_drm_uapi_host",
         "@crates//:libc",
     ],

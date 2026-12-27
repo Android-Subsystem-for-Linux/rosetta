@@ -439,7 +439,9 @@ fn sync_discovered_db(inner: &GattClientInner) {
     let host = Arc::clone(&inner.host);
     let session_id = inner.session_id.clone();
     inner.rt.spawn(async move {
-        let _ = host.sync_gatt_server(session_id, database).await;
+        if let Err(err) = host.sync_gatt_server(session_id.clone(), database).await {
+            log::warn!("bluetooth: sync_gatt_server failed for session {session_id}: {err}");
+        }
     });
 }
 

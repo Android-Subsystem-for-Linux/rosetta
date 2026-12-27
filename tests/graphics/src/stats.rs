@@ -1,6 +1,8 @@
 //! Deterministic checksum, latency percentiles, and JSONL serialization for `gfxbench`.
 
-#[derive(Clone, Debug, Default)]
+use serde::Serialize;
+
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct TimingStats {
     pub fps: f64,
     pub p50_ms: f64,
@@ -105,53 +107,39 @@ impl BenchRecord {
     }
 
     pub fn to_jsonl(&self) -> String {
-        let mut out = format!(
-            concat!(
-                r#"{{"suite":"gfx","case":"{}","ok":{},"checksum":{},"#,
-                r#""fps":{:.3},"p50_ms":{:.3},"p95_ms":{:.3},"p99_ms":{:.3},"max_ms":{:.3},"#,
-                r#""gl_errors":{}"#,
-            ),
-            escape_json(&self.case),
-            self.ok,
-            self.checksum,
-            self.timing.fps,
-            self.timing.p50_ms,
-            self.timing.p95_ms,
-            self.timing.p99_ms,
-            self.timing.max_ms,
-            self.gl_errors,
-        );
-        if let Some(live) = self.live_contexts {
-            out.push_str(&format!(r#","live_contexts":{live}"#));
+        #[derive(Serialize)]
+        struct JsonlRecord<'a> {
+            suite: &'static str,
+            case: &'a str,
+            ok: bool,
+            checksum: u64,
+            #[serde(flatten)]
+            timing: &'a TimingStats,
+            gl_errors: u32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            live_contexts: Option<u32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            target_contexts: Option<u32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            gbm_checksum: Option<u64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            error: Option<&'a str>,
         }
-        if let Some(target) = self.target_contexts {
-            out.push_str(&format!(r#","target_contexts":{target}"#));
-        }
-        if let Some(gbm) = self.gbm_checksum {
-            out.push_str(&format!(r#","gbm_checksum":{gbm}"#));
-        }
-        if let Some(ref err) = self.error {
-            out.push_str(&format!(r#","error":"{}""#, escape_json(err)));
-        }
-        out.push('}');
-        out
-    }
-}
 
-pub fn escape_json(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
+        serde_json::to_string(&JsonlRecord {
+            suite: "gfx",
+            case: &self.case,
+            ok: self.ok,
+            checksum: self.checksum,
+            timing: &self.timing,
+            gl_errors: self.gl_errors,
+            live_contexts: self.live_contexts,
+            target_contexts: self.target_contexts,
+            gbm_checksum: self.gbm_checksum,
+            error: self.error.as_deref(),
+        })
+        .expect("BenchRecord JSON serialization cannot fail")
     }
-    out
 }
 
 #[cfg(test)]
@@ -181,5 +169,14 @@ mod tests {
         assert!(line.starts_with(r#"{"suite":"gfx","case":"context_capacity","ok":false"#));
         assert!(line.contains(r#""live_contexts":31,"target_contexts":48"#));
         assert!(line.contains(r#""error":"line1\n\"quoted\"""#));
+    }
+
+    #[test]
+    fn jsonl_serializes_non_finite_floats_as_valid_json() {
+        let mut rec = BenchRecord::completed("nan_probe", 0, TimingStats::default(), 0, None);
+        rec.timing.fps = f64::NAN;
+        let line = rec.to_jsonl();
+        assert!(line.contains(r#""fps":null"#));
+        assert!(!line.contains("NaN"));
     }
 }

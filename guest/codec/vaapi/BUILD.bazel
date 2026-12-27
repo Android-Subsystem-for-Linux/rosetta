@@ -54,7 +54,6 @@ rust_shared_library(
     deps = [
         ":build_script",
         "//framework/foundation/rust/core:asl_foundation",
-        "//guest/graphics/drm-uapi:asl_drm_uapi_host",
         "@crates//:libc",
         "@crates//:rustix",
     ],

@@ -2,9 +2,9 @@
 
 use crate::{
     caps::{Codec, DecCaps, DriverCaps, EncCaps},
+    os::{RawMmap, ioctl_retry},
     sys,
 };
-use asl_drm_uapi::{RawMmap, ioctl_retry};
 use asl_foundation::sync::MutexUnpoisonExt;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},

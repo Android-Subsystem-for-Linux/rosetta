@@ -13,37 +13,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
-use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
-use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
-    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+    zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
 };
 
 use super::WlState;
 use super::cursor_probe::CursorProbe;
+use super::layer_zone::LayerZone;
 use crate::proto::{GuestMessage, make_manual_ime_toggle};
-use crate::wl_shm_buf::set_empty_input_region;
 
 const MIN_USABLE_LOGICAL_H: i32 = 260;
 const MIN_ZONE_LOGICAL_H: i32 = 16;
 const ZONE_CHANGE_HYSTERESIS_PX: i32 = 4;
-
-struct ActiveZone {
-    surface: wl_surface::WlSurface,
-    viewport: WpViewport,
-    layer_surface: ZwlrLayerSurfaceV1,
-    requested_h: u32,
-}
-
-impl ActiveZone {
-    fn destroy(self) {
-        self.layer_surface.destroy();
-        self.viewport.destroy();
-        self.surface.destroy();
-    }
-}
 
 pub(crate) fn compute_target_height(
     logical_h: i32,
@@ -63,7 +46,7 @@ pub(crate) fn compute_target_height(
 pub(crate) struct ImeZone {
     layer_shell: Option<ZwlrLayerShellV1>,
     occluded_frac: f32,
-    active: Option<ActiveZone>,
+    active: Option<LayerZone>,
     reported_reserved: Option<bool>,
     debug: bool,
 }
@@ -132,49 +115,31 @@ impl ImeZone {
                 zone.destroy();
             }
         } else if let Some(zone) = self.active.as_mut() {
-            if (zone.requested_h as i32 - target_h as i32).abs() >= ZONE_CHANGE_HYSTERESIS_PX {
-                zone.layer_surface.set_size(0, target_h);
-                zone.layer_surface.set_exclusive_zone(target_h as i32);
-                zone.surface.commit();
-                zone.requested_h = target_h;
+            if (zone.extent() as i32 - target_h as i32).abs() >= ZONE_CHANGE_HYSTERESIS_PX {
+                zone.resize((0, target_h), target_h);
                 if self.debug {
                     eprintln!(
                         "asl-guest-agent: wl_ime resized layer-shell IME zone to {target_h}px (logical_h={logical_h})"
                     );
                 }
             }
-        } else if let (Some(shell), Some(comp), Some(vp_mgr)) = (
+        } else if let Some(zone) = LayerZone::map(
             self.layer_shell.as_ref(),
-            cursor_probe.compositor(),
-            cursor_probe.viewporter(),
+            cursor_probe,
+            Layer::Top,
+            "asl-ime-zone",
+            Anchor::Bottom | Anchor::Left | Anchor::Right,
+            (0, target_h),
+            target_h,
+            (),
+            qh,
         ) {
-            let surface = comp.create_surface(qh, ());
-            set_empty_input_region(comp, &surface, qh);
-            let viewport = vp_mgr.get_viewport(&surface, qh, ());
-            let layer_surface = shell.get_layer_surface(
-                &surface,
-                None,
-                Layer::Top,
-                "asl-ime-zone".to_owned(),
-                qh,
-                (),
-            );
-            layer_surface.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
-            layer_surface.set_size(0, target_h);
-            layer_surface.set_exclusive_zone(target_h as i32);
-            layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-            surface.commit();
             if self.debug {
                 eprintln!(
                     "asl-guest-agent: wl_ime mapped layer-shell IME zone {target_h}px (logical_h={logical_h})"
                 );
             }
-            self.active = Some(ActiveZone {
-                surface,
-                viewport,
-                layer_surface,
-                requested_h: target_h,
-            });
+            self.active = Some(zone);
         }
 
         let reserved = self.active.is_some();
@@ -198,23 +163,13 @@ impl ImeZone {
         let Some(zone) = self.active.as_ref() else {
             return;
         };
-        let Some(comp) = cursor_probe.compositor().cloned() else {
-            return;
-        };
-        let Some(buf) = cursor_probe.ensure_transparent_buf(qh) else {
-            return;
-        };
-        let w = if width > 0 { width as i32 } else { 1 };
-        let h = if height > 0 {
-            height as i32
-        } else {
-            zone.requested_h.max(1) as i32
-        };
-        zone.viewport.set_destination(w, h);
-        set_empty_input_region(&comp, &zone.surface, qh);
-        zone.surface.attach(Some(&buf), 0, 0);
-        zone.surface.damage_buffer(0, 0, 1, 1);
-        zone.surface.commit();
+        zone.configure(
+            width,
+            height,
+            (1, zone.extent().max(1) as i32),
+            cursor_probe,
+            qh,
+        );
     }
 
     fn handle_closed(&mut self) -> Option<bool> {

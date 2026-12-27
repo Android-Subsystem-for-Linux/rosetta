@@ -2,7 +2,7 @@
 
 use super::{
     ffi::*,
-    sink_handles::{HookSlot, Pinned},
+    handles::{HookSlot, Pinned},
 };
 use crate::{AudioCallbacks, wake::WakeEvent};
 use std::{ffi::c_void, mem::MaybeUninit, ptr::NonNull, sync::Arc};

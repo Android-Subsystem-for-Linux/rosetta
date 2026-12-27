@@ -4,6 +4,7 @@ use super::{ImageLayout, compute_image_layout};
 use crate::{
     driver::{CapturePinGuard, CpuSurface, Driver, DriverState, SurfState, Surface, get_driver},
     encode_params::align_even,
+    os::RawMmap,
     picture::{DEFAULT_SYNC_TIMEOUT, sync_surface},
     pixel::{
         CodedReadbackLayout, PlaneRegion, copy_coded_semiplanar_readback, copy_nv12_region,
@@ -13,7 +14,6 @@ use crate::{
     sys,
     v4l2::{V4l2Frame, dmabuf_sync},
 };
-use asl_drm_uapi::RawMmap;
 use rustix::{
     fd::{AsFd, OwnedFd},
     io::Errno,

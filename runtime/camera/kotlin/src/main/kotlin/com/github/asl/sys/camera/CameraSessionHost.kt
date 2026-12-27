@@ -7,8 +7,6 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.Log
-import android.util.Range
-import android.util.Size
 import android.view.Display
 import android.view.OrientationEventListener
 import android.view.Surface
@@ -16,19 +14,14 @@ import androidx.camera.camera2.Camera2Config
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.CameraUnavailableException
 import androidx.camera.core.CameraXConfig
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
 import androidx.camera.core.SessionConfig
 import androidx.camera.core.UseCase
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ExperimentalCameraProviderConfiguration
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
-import com.github.asl.foundation.os.LibAndroid
 import com.github.asl.foundation.os.QueuedWork
 import com.github.asl.process.ForegroundLease
 import com.github.asl.process.ManagedSessionService
@@ -82,12 +75,6 @@ internal class CameraSessionHost private constructor(
         val useCase: UseCase,
         val requestedFps: UInt,
         val active: AtomicBoolean = AtomicBoolean(true),
-    )
-
-    internal data class StreamStopPlan(
-        val unbindAll: Boolean,
-        val unbindCameraId: String?,
-        val rebindCameraId: String?,
     )
 
     private class ActiveFgsLease(val token: Any, val lease: ForegroundLease)
@@ -222,11 +209,11 @@ internal class CameraSessionHost private constructor(
             val selector = Camera2Interop.getCameraSelectorFromCameraId(camera.cameraId)
             val activeFlag = AtomicBoolean(true)
             val useCase = when (mode) {
-                MODE_CPU_MEMFD -> buildImageAnalysis(
-                    camera = camera,
+                MODE_CPU_MEMFD -> CameraUseCaseFactory.buildImageAnalysis(
                     width = width.toInt(),
                     height = height.toInt(),
-                )
+                    analyzerExecutor = analyzerExecutor,
+                ) { imageProxy -> deliverCpuImage(camera, imageProxy) }
 
                 MODE_HW_AHB -> {
                     val rotDeg = CameraRotation.computeFrameRotationDegrees(
@@ -239,7 +226,8 @@ internal class CameraSessionHost private constructor(
                         rotDeg,
                         CameraRotation.shouldMirrorHorizontal(camera.info.facing),
                     )
-                    buildPreview(
+                    CameraUseCaseFactory.buildPreview(
+                        appContext = appContext,
                         width = width.toInt(),
                         height = height.toInt(),
                         surfaceWindow = surfaceWindow,
@@ -253,7 +241,7 @@ internal class CameraSessionHost private constructor(
                 .filter { it.camera.cameraId == camera.cameraId }
             val allUseCases = siblingBindings.map { it.useCase } + useCase
             val targetFps = maxOf(fps, siblingBindings.maxOfOrNull { it.requestedFps } ?: 0u)
-            val sessionConfig = buildCameraSessionConfig(
+            val sessionConfig = CameraUseCaseFactory.buildSessionConfig(
                 provider = provider,
                 selector = selector,
                 camera = camera,
@@ -275,7 +263,7 @@ internal class CameraSessionHost private constructor(
     private suspend fun preemptOtherCameraBindingsLocked(
         targetCamera: CameraDeviceDiscovery.DiscoveredCamera,
     ) {
-        val displacedIds = findDisplacedCameraIds(
+        val displacedIds = CameraStreamPlanner.findDisplacedCameraIds(
             activeCameraIds = activeBindings.values.map { it.camera.cameraId },
             targetCameraId = targetCamera.cameraId,
         )
@@ -309,57 +297,6 @@ internal class CameraSessionHost private constructor(
                 ),
             )
         }
-    }
-
-    private fun buildCameraSessionConfig(
-        provider: ProcessCameraProvider,
-        selector: androidx.camera.core.CameraSelector,
-        camera: CameraDeviceDiscovery.DiscoveredCamera,
-        useCases: List<UseCase>,
-        requestedFps: UInt,
-    ): SessionConfig {
-        // CameraInfo.getSupportedFrameRateRanges(SessionConfig) defaults to emptySet() in
-        // CameraX 1.7.0's CameraInfoAdapter; query the 0-arg overload backed by camera metadata.
-        val supportedRanges = provider
-            .getCameraInfo(selector)
-            .getSupportedFrameRateRanges()
-            .map { range -> range.lower to range.upper }
-        val targetFpsRange = CameraDeviceDiscovery.selectTargetFpsRange(
-            requestedFps = requestedFps,
-            availableRanges = supportedRanges.ifEmpty { camera.fpsRanges },
-        )
-        return if (targetFpsRange != null) {
-            SessionConfig.Builder(useCases)
-                .setFrameRateRange(Range(targetFpsRange.first, targetFpsRange.second))
-                .build()
-        } else {
-            SessionConfig(useCases = useCases)
-        }
-    }
-
-    private fun buildImageAnalysis(
-        camera: CameraDeviceDiscovery.DiscoveredCamera,
-        width: Int,
-        height: Int,
-    ): ImageAnalysis {
-        val selector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(width, height),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .build()
-        val analysis = ImageAnalysis.Builder()
-            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setOutputImageRotationEnabled(false)
-            .setResolutionSelector(selector)
-            .build()
-        analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
-            deliverCpuImage(camera, imageProxy)
-        }
-        return analysis
     }
 
     private fun deliverCpuImage(
@@ -404,47 +341,10 @@ internal class CameraSessionHost private constructor(
         }
     }
 
-    private fun buildPreview(
-        width: Int,
-        height: Int,
-        surfaceWindow: ULong,
-        activeFlag: AtomicBoolean,
-    ): Preview {
-        val selector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(width, height),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .build()
-        val preview = Preview.Builder()
-            .setResolutionSelector(selector)
-            .build()
-        // Run SurfaceProvider on Main so nativeWindowToSurface is strictly serialized with
-        // CameraX unbind() and activeFlag clearing, preventing ANativeWindow* use-after-free.
-        val mainExecutor = ContextCompat.getMainExecutor(appContext)
-        preview.setSurfaceProvider(mainExecutor) { request ->
-            if (!activeFlag.get() || surfaceWindow == 0uL) {
-                request.willNotProvideSurface()
-                return@setSurfaceProvider
-            }
-            val surface = try {
-                LibAndroid.nativeWindowToSurface(surfaceWindow)
-            } catch (error: Throwable) {
-                Log.w(CameraService.TAG, "nativeWindowToSurface failed", error)
-                request.willNotProvideSurface()
-                return@setSurfaceProvider
-            }
-            request.provideSurface(surface, mainExecutor) { surface.release() }
-        }
-        return preview
-    }
-
     private suspend fun handleStopStreamLocked(cameraIndex: UInt, mode: UInt) {
         val removed = activeBindings.remove(BindingKey(cameraIndex, mode)) ?: return
         val remaining = activeBindings.values.toList()
-        val plan = planStopStream(
+        val plan = CameraStreamPlanner.planStopStream(
             removedCameraId = removed.camera.cameraId,
             remainingCameraIds = remaining.map { it.camera.cameraId },
         )
@@ -473,7 +373,7 @@ internal class CameraSessionHost private constructor(
                         it.camera.cameraId == plan.rebindCameraId
                     }
                     val selector = Camera2Interop.getCameraSelectorFromCameraId(plan.rebindCameraId)
-                    val rebuilt = buildCameraSessionConfig(
+                    val rebuilt = CameraUseCaseFactory.buildSessionConfig(
                         provider = provider,
                         selector = selector,
                         camera = removed.camera,
@@ -651,34 +551,6 @@ internal class CameraSessionHost private constructor(
         private const val MODE_HW_AHB: UInt = 1u
 
         private val cameraXConfigured = AtomicBoolean(false)
-
-        internal fun findDisplacedCameraIds(
-            activeCameraIds: Collection<String>,
-            targetCameraId: String,
-        ): Set<String> = activeCameraIds.filterTo(LinkedHashSet()) { it != targetCameraId }
-
-        internal fun planStopStream(
-            removedCameraId: String,
-            remainingCameraIds: Collection<String>,
-        ): StreamStopPlan = when {
-            remainingCameraIds.isEmpty() -> StreamStopPlan(
-                unbindAll = true,
-                unbindCameraId = null,
-                rebindCameraId = null,
-            )
-
-            removedCameraId !in remainingCameraIds -> StreamStopPlan(
-                unbindAll = false,
-                unbindCameraId = removedCameraId,
-                rebindCameraId = null,
-            )
-
-            else -> StreamStopPlan(
-                unbindAll = false,
-                unbindCameraId = null,
-                rebindCameraId = removedCameraId,
-            )
-        }
 
         suspend fun open(
             appContext: Context,

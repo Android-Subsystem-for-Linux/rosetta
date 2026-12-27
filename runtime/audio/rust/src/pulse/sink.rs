@@ -1,6 +1,7 @@
 use super::{
     ffi::*,
-    sink_handles::{PaSinkHandle, Pinned, RtPoll, SinkInputHooks, ThreadMq, WakePollItem},
+    handles::{Pinned, RtPoll, ThreadMq, WakePollItem},
+    sink_handles::{PaSinkHandle, SinkInputHooks},
 };
 use crate::{
     activity::{ActivitySender, FocusMode, FocusState, PlaybackActivity},

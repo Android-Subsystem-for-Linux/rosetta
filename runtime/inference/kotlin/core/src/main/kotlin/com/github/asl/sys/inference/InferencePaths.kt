@@ -1,7 +1,7 @@
 package com.github.asl.sys.inference
 
+import com.github.asl.foundation.io.HexIds
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * Shared path derivations for per-container inference runtime directories, matching
@@ -10,10 +10,7 @@ import java.security.MessageDigest
 object InferencePaths {
     private val HEX_KEY_REGEX = Regex("^[0-9a-f]{16}$")
 
-    fun containerKey(containerId: String): String = MessageDigest
-        .getInstance("SHA-256")
-        .digest(containerId.toByteArray(Charsets.UTF_8))
-        .toHexString(0, 8)
+    fun containerKey(containerId: String): String = HexIds.sha256Hex16(containerId)
 
     fun runRoot(dataDir: File): File = File(dataDir, "run/inference")
 

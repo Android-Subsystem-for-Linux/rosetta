@@ -3,6 +3,7 @@ package com.github.asl.sys.tpm
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.process.EmployeeFactory
 import com.github.asl.process.EmployeeService
+import com.github.asl.sys.tpm.bindings.NativeTpmSession
 import com.google.auto.service.AutoService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.currentCoroutineContext

@@ -1,6 +1,7 @@
 mod edge_guard;
+mod evdev_queue;
 mod gestures;
-mod ime_and_evdev;
+mod ime_input;
 mod ime_viewport;
 
 use crate::engine::InputEngine;

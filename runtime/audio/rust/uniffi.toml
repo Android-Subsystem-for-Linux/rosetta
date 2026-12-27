@@ -1,4 +1,5 @@
 [bindings.kotlin]
-package_name = "com.github.asl.sys.audio"
+package_name = "com.github.asl.sys.audio.bindings"
+cdylib_name = "asl.audio"
 android = true
 android_cleaner = true

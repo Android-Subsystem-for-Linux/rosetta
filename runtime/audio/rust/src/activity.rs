@@ -15,8 +15,49 @@ pub enum FocusMode {
     Play,
 }
 
-const FOCUS_MODE_MASK: u8 = 0b0011;
-const FOCUS_CLOSED_BIT: u8 = 0b0100;
+const STATE_MODE_MASK: u8 = 0b0011;
+const STATE_CLOSED_BIT: u8 = 0b0100;
+
+/// Lock-free 2-bit state machine with an independent terminal `CLOSED` bit.
+struct AtomicClosedState<M> {
+    raw: AtomicU8,
+    encode: fn(M) -> u8,
+    decode: fn(u8) -> M,
+}
+
+impl<M: Copy> AtomicClosedState<M> {
+    const fn new(initial_raw: u8, encode: fn(M) -> u8, decode: fn(u8) -> M) -> Self {
+        Self {
+            raw: AtomicU8::new(initial_raw),
+            encode,
+            decode,
+        }
+    }
+
+    fn mode(&self) -> M {
+        (self.decode)(self.raw.load(Ordering::Acquire) & STATE_MODE_MASK)
+    }
+
+    /// Transitions to `next` unless the terminal closed bit is latched.
+    /// Returns `true` when the state actually changed.
+    fn transition(&self, next: M) -> bool {
+        let encoded = (self.encode)(next);
+        self.raw
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                ((cur & STATE_CLOSED_BIT) == 0).then_some(encoded)
+            })
+            .is_ok_and(|prev| prev != encoded)
+    }
+
+    fn close_preserving_mode(&self) {
+        self.raw.fetch_or(STATE_CLOSED_BIT, Ordering::AcqRel);
+    }
+
+    fn close_resetting_to(&self, mode: M) {
+        self.raw
+            .store(STATE_CLOSED_BIT | (self.encode)(mode), Ordering::Release);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureAuthMode {
@@ -25,27 +66,20 @@ pub(crate) enum CaptureAuthMode {
     Denied,
 }
 
-const CAPTURE_AUTH_MASK: u8 = 0b0011;
-const CAPTURE_CLOSED_BIT: u8 = 0b0100;
-
 /// Lock-free, shutdown-safe capture authorization state shared between `AudioServer`,
 /// `SourceOutputHooks`, and `asl-source`.
 ///
 /// Tracks `Unauthorized`, `Authorized`, and `Denied` independently of the terminal `CLOSED` bit so
 /// `close()` blocks late authorization calls while allowing clean teardown.
-pub(crate) struct CaptureAuth {
-    raw: AtomicU8,
-}
+pub(crate) struct CaptureAuth(AtomicClosedState<CaptureAuthMode>);
 
 impl CaptureAuth {
     pub(crate) const fn new() -> Self {
-        Self {
-            raw: AtomicU8::new(Self::encode(CaptureAuthMode::Unauthorized)),
-        }
+        Self(AtomicClosedState::new(0, Self::encode, Self::decode))
     }
 
     pub(crate) fn mode(&self) -> CaptureAuthMode {
-        Self::decode(self.raw.load(Ordering::Acquire) & CAPTURE_AUTH_MASK)
+        self.0.mode()
     }
 
     /// Applies Kotlin's authorization decision (`true` -> `Authorized`, `false` -> `Denied`)
@@ -56,33 +90,21 @@ impl CaptureAuth {
         } else {
             CaptureAuthMode::Denied
         };
-        self.transition(mode)
+        self.0.transition(mode)
     }
 
     /// Resets `Authorized` or `Denied` back to `Unauthorized` once `asl_input` returns to idle,
     /// preserving the terminal closed bit.
     pub(crate) fn reset_for_idle(&self) {
-        let _ = self.transition(CaptureAuthMode::Unauthorized);
+        let _ = self.0.transition(CaptureAuthMode::Unauthorized);
     }
 
     /// Latches the terminal closed state and revokes authorization immediately.
     pub(crate) fn close(&self) {
-        self.raw.store(
-            CAPTURE_CLOSED_BIT | Self::encode(CaptureAuthMode::Unauthorized),
-            Ordering::Release,
-        );
+        self.0.close_resetting_to(CaptureAuthMode::Unauthorized);
     }
 
-    fn transition(&self, next: CaptureAuthMode) -> bool {
-        let encoded = Self::encode(next);
-        self.raw
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                ((cur & CAPTURE_CLOSED_BIT) == 0).then_some(encoded)
-            })
-            .is_ok_and(|prev| prev != encoded)
-    }
-
-    const fn encode(mode: CaptureAuthMode) -> u8 {
+    fn encode(mode: CaptureAuthMode) -> u8 {
         match mode {
             CaptureAuthMode::Unauthorized => 0,
             CaptureAuthMode::Authorized => 1,
@@ -90,7 +112,7 @@ impl CaptureAuth {
         }
     }
 
-    const fn decode(raw: u8) -> CaptureAuthMode {
+    fn decode(raw: u8) -> CaptureAuthMode {
         match raw {
             1 => CaptureAuthMode::Authorized,
             2 => CaptureAuthMode::Denied,
@@ -103,37 +125,28 @@ impl CaptureAuth {
 ///
 /// The closed bit is tracked independently from the mode bits so `close()` blocks concurrent
 /// `set()` calls while preserving the last active focus mode for shutdown tail draining.
-pub(crate) struct FocusState {
-    raw: AtomicU8,
-}
+pub(crate) struct FocusState(AtomicClosedState<FocusMode>);
 
 impl FocusState {
     pub(crate) const fn new() -> Self {
-        Self {
-            raw: AtomicU8::new(Self::encode(FocusMode::Suspend)),
-        }
+        Self(AtomicClosedState::new(0, Self::encode, Self::decode))
     }
 
     pub(crate) fn mode(&self) -> FocusMode {
-        Self::decode(self.raw.load(Ordering::Acquire) & FOCUS_MODE_MASK)
+        self.0.mode()
     }
 
     /// Updates the focus mode unless closed. Returns `true` when the mode actually changed.
     pub(crate) fn set(&self, mode: FocusMode) -> bool {
-        let encoded = Self::encode(mode);
-        self.raw
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                ((cur & FOCUS_CLOSED_BIT) == 0).then_some(encoded)
-            })
-            .is_ok_and(|prev| prev != encoded)
+        self.0.transition(mode)
     }
 
     /// Latches the terminal closed state while preserving the last active focus mode.
     pub(crate) fn close(&self) {
-        self.raw.fetch_or(FOCUS_CLOSED_BIT, Ordering::AcqRel);
+        self.0.close_preserving_mode();
     }
 
-    const fn encode(mode: FocusMode) -> u8 {
+    fn encode(mode: FocusMode) -> u8 {
         match mode {
             FocusMode::Suspend => 0,
             FocusMode::Duck => 1,
@@ -141,7 +154,7 @@ impl FocusState {
         }
     }
 
-    const fn decode(raw: u8) -> FocusMode {
+    fn decode(raw: u8) -> FocusMode {
         match raw {
             1 => FocusMode::Duck,
             2 => FocusMode::Play,

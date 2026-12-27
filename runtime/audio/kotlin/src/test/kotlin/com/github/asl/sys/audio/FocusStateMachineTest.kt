@@ -1,5 +1,6 @@
 package com.github.asl.sys.audio
 
+import com.github.asl.sys.audio.bindings.FocusMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

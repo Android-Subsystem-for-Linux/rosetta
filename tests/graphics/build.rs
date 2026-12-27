@@ -56,24 +56,19 @@ fn generate_linux_drm_and_gbm(sysroot: &Path, mesa: &Path) {
     let gbm_hdr = mesa.join("src/gbm/main/gbm.h");
     let mesa_inc = format!("-I{}", mesa.join("include").display());
 
-    let drm_builder = rust_build_support::linux_sysroot_bindgen(
-        sysroot,
-        "aarch64-unknown-linux-gnu",
-        "aarch64-linux-gnu",
-    )
-    .header(drm_wrapper.to_str().expect("UTF-8 drm_wrapper.h"))
-    .clang_arg(&mesa_inc)
-    .allowlist_type("drm_mode_modeinfo|drm_mode_card_res|drm_mode_get_connector|drm_mode_fb_cmd2|drm_mode_crtc|drm_mode_crtc_page_flip|drm_event_vblank")
-    .allowlist_var("GFXBENCH_DRM_.*|DRM_MODE_PAGE_FLIP_EVENT|DRM_EVENT_FLIP_COMPLETE")
-    .derive_default(true);
+    let target = std::env::var("TARGET").expect("TARGET");
+    let multiarch = rust_build_support::linux_multiarch();
+
+    let drm_builder = rust_build_support::linux_sysroot_bindgen(sysroot, &target, multiarch)
+        .header(drm_wrapper.to_str().expect("UTF-8 drm_wrapper.h"))
+        .clang_arg(&mesa_inc)
+        .allowlist_type("drm_mode_modeinfo|drm_mode_card_res|drm_mode_get_connector|drm_mode_fb_cmd2|drm_mode_crtc|drm_mode_crtc_page_flip|drm_event_vblank")
+        .allowlist_var("GFXBENCH_DRM_.*|DRM_MODE_PAGE_FLIP_EVENT|DRM_EVENT_FLIP_COMPLETE")
+        .derive_default(true);
     rust_build_support::write_bindings(drm_builder, "drm_sys.rs", "gfxbench DRM");
 
-    let gbm_builder = rust_build_support::linux_sysroot_bindgen(
-        sysroot,
-        "aarch64-unknown-linux-gnu",
-        "aarch64-linux-gnu",
-    )
-    .header(gbm_hdr.to_str().expect("UTF-8 gbm.h"))
+    let gbm_builder = rust_build_support::linux_sysroot_bindgen(sysroot, &target, multiarch)
+        .header(gbm_hdr.to_str().expect("UTF-8 gbm.h"))
     .clang_arg(&mesa_inc)
     .dynamic_library_name("GbmLib")
     .dynamic_link_require_all(true)

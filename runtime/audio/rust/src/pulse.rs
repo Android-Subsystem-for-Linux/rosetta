@@ -1,3 +1,4 @@
+mod handles;
 mod limits;
 mod sink;
 mod sink_handles;
@@ -11,8 +12,8 @@ use crate::{
 };
 use asl_pulseaudio::sys as ffi;
 use ffi::*;
+use handles::{HookSlot, Pinned};
 use sink::Sink;
-use sink_handles::{HookSlot, Pinned};
 use source::Source;
 use std::{
     ffi::{CStr, c_void},
@@ -88,7 +89,6 @@ impl Core {
             (*raw).set_disallow_module_loading(true);
             (*raw).set_disallow_exit(true);
             (*raw).set_flat_volumes(false);
-            limits::install(core);
         }
         Ok(Self(core))
     }
@@ -314,9 +314,10 @@ impl ClientHooks {
 
 pub(crate) struct Server {
     // Field drop order after `Server::drop` joins the PA mainloop thread:
-    // listener -> client_hooks -> protocol -> source -> sink -> core -> mainloop.
+    // listener -> client_hooks -> limit_hooks -> protocol -> source -> sink -> core -> mainloop.
     _listener: SocketServer,
     _client_hooks: ClientHooks,
+    _limit_hooks: [HookSlot; 4],
     _protocol: Pinned<Protocol>,
     _source: Source,
     _sink: Sink,
@@ -345,6 +346,9 @@ impl Server {
         // SAFETY: `mainloop` is stored after `core` in `Server` and outlives all local handles on
         // early return.
         let core = unsafe { Core::new(api)? };
+        // SAFETY: Startup holds exclusive access to `core` before the mainloop starts;
+        // `_limit_hooks` is stored before `_core` so hooks disconnect before `pa_object_unref`.
+        let limit_hooks = unsafe { limits::install(core.ptr())? };
         // SAFETY: Startup holds exclusive access to `core` before the mainloop starts, and `core`
         // outlives `sink`.
         let sink = unsafe { Sink::new(core.ptr(), activity, focus, playback_wake)? };
@@ -376,6 +380,7 @@ impl Server {
         Ok(Self {
             _listener: listener,
             _client_hooks: client_hooks,
+            _limit_hooks: limit_hooks,
             _protocol: protocol,
             _source: source,
             _sink: sink,

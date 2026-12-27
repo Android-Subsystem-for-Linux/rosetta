@@ -1,8 +1,8 @@
 package com.github.asl.sys.graphics
 
 import android.content.Context
+import com.github.asl.foundation.io.HexIds
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * Deterministic short host socket directory for a container's graphics session.
@@ -10,23 +10,32 @@ import java.security.MessageDigest
  * so `<dir>/gpu` and `<dir>/s/agent` stay well below Linux's 108-byte `sun_path` limit.
  */
 object GraphicsSockets {
+    private const val EMPLOYEE_PREFIX = "graphics:"
+
     @JvmStatic
     fun socketDirectory(context: Context, containerId: String): File {
         require(containerId.isNotEmpty()) { "containerId must not be empty" }
-        val shortHash = MessageDigest.getInstance("SHA-256")
-            .digest(containerId.toByteArray(Charsets.UTF_8))
-            .toHexString(0, 8)
+        val shortHash = HexIds.sha256Hex16(containerId)
         return File(context.dataDir, "run/graphics/$shortHash")
     }
 
     @JvmStatic
-    fun employeeName(containerId: String): String = "graphics:$containerId"
+    fun employeeName(containerId: String): String = "$EMPLOYEE_PREFIX$containerId"
 
     @JvmStatic
-    fun employeeNameCandidates(containerId: String): List<String> =
-        listOf(employeeName("moby:$containerId"), employeeName(containerId))
+    fun employeeNameCandidates(
+        containerId: String,
+        prefixes: List<String> = emptyList(),
+    ): List<String> = prefixes.map { employeeName("$it$containerId") } + employeeName(containerId)
 
     @JvmStatic
-    fun containerIdFromEmployeeName(name: String): String =
-        name.removePrefix("graphics:moby:").removePrefix("graphics:")
+    fun containerIdFromEmployeeName(name: String, prefixes: List<String> = emptyList()): String {
+        val raw = name.removePrefix(EMPLOYEE_PREFIX)
+        for (prefix in prefixes) {
+            if (raw.startsWith(prefix)) {
+                return raw.removePrefix(prefix)
+            }
+        }
+        return raw
+    }
 }

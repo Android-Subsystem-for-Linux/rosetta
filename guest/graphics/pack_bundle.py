@@ -1,8 +1,8 @@
-"""Per-ELF strip/audit actions, sysroot runtime staging, and bundle assembly for guest graphics.
+"""Per-ELF strip/audit actions, parallel sysroot staging, and bundle assembly for guest graphics.
 
 Subcommands:
 - `strip-audit <spec.json>`: strips and audits one built ELF binary or shared library.
-- `sysroot <spec.json>`: strips and audits immutable Debian sysroot runtime libraries.
+- `sysroot-one <spec.json>`: strips and audits one immutable Debian sysroot runtime library.
 - `pack <spec.json>`: assembles stripped ELFs, config, Vulkan ICD manifest, licenses,
   SHA256SUMS, and the EROFS execute-bit/symlink manifest.
 """
@@ -94,60 +94,6 @@ _FORBIDDEN_EXPORT_PREFIXES = {
     "libasl.graphics.egl.so": ("gl", "must not export public GL symbols"),
 }
 
-_SYSROOT_RTS = (
-    ("libc++.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++.so.1.0")),
-    ("libc++abi.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libc++abi.so.1.0")),
-    ("libunwind.so.1", os.path.join("usr", "lib", "llvm-18", "lib", "libunwind.so.1.0")),
-    (
-        "libwayland-client.so.0",
-        os.path.join("usr", "lib", "aarch64-linux-gnu", "libwayland-client.so.0.22.0"),
-    ),
-    (
-        "libffi.so.8",
-        os.path.join("usr", "lib", "aarch64-linux-gnu", "libffi.so.8.1.4"),
-    ),
-    ("libz.so.1", os.path.join("usr", "lib", "aarch64-linux-gnu", "libz.so.1")),
-)
-
-# Isolated ARM64 Vulkan/Wayland/X11/XCB runtime closure for Box64 (BOX64_LD_LIBRARY_PATH)
-# and fallback RPATH of Zink/Vulkan WSI in minimal Wayland-only containers.
-_XTA64_SYSROOT_RTS = (
-    "libvulkan.so.1",
-    "libwayland-cursor.so.0",
-    "libwayland-egl.so.1",
-    "libwayland-server.so.0",
-    "libX11.so.6",
-    "libX11-xcb.so.1",
-    "libXext.so.6",
-    "libXfixes.so.3",
-    "libXrender.so.1",
-    "libXxf86vm.so.1",
-    "libXau.so.6",
-    "libXdmcp.so.6",
-    "libxcb.so.1",
-    "libxcb-glx.so.0",
-    "libxcb-dri3.so.0",
-    "libxcb-present.so.0",
-    "libxcb-sync.so.1",
-    "libxcb-xfixes.so.0",
-    "libxcb-shm.so.0",
-    "libxcb-randr.so.0",
-    "libxcb-render.so.0",
-    "libxcb-shape.so.0",
-    "libxcb-composite.so.0",
-    "libxcb-res.so.0",
-    "libxcb-cursor.so.0",
-    "libxcb-render-util.so.0",
-    "libxcb-image.so.0",
-    "libxcb-util.so.1",
-    "libxshmfence.so.1",
-    "libbsd.so.0",
-    "libmd.so.0",
-    "libva.so.2",
-    "libva-drm.so.2",
-    "libva-wayland.so.2",
-)
-
 _C11_THREAD_SYM = re.compile(r"^(mtx|cnd|thrd|tss)_|^call_once$")
 
 _SYMLINKS = {
@@ -190,10 +136,10 @@ _SYMLINKS = {
 }
 
 
-def copy_and_strip(strip_bin: str, src: str, dst: str) -> None:
+def copy_and_strip(strip_bin: str, src: str, dst: str, *, executable: bool) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)
-    os.chmod(dst, 0o755)
+    os.chmod(dst, 0o755 if executable else 0o644)
     elf_audit.run_tool([strip_bin, "--strip-unneeded", dst])
 
 
@@ -277,51 +223,26 @@ def _cmd_strip_audit(spec: dict[str, Any]) -> None:
     name: str = spec["name"]
     role: str = spec["role"]
 
-    copy_and_strip(strip_bin, src, dst)
+    copy_and_strip(strip_bin, src, dst, executable=(role == "bin"))
     rpath_pat = _BIN_RPATH_PATTERN if role == "bin" else _PRIVATE_RPATH_PATTERN
     soname = _EXPECTED_PRIVATE_SONAMES.get(name, "") if role == "private" else ""
     verify_elf_common(readelf_bin, dst, rpath_pat, expected_soname=soname)
     _verify_single_elf_symbols(readelf_bin, name, dst, role)
 
 
-def _cmd_sysroot(spec: dict[str, Any]) -> None:
+def _cmd_sysroot_one(spec: dict[str, Any]) -> None:
     strip_bin: str = spec["strip"]
     readelf_bin: str = spec["readelf"]
     sysroot: str = spec["sysroot_dir"]
-    out_dir: str = spec["out_dir"]
+    rel_src: str = spec["rel_src"]
+    dst: str = spec["dst"]
+    name: str = spec["name"]
 
-    if os.path.exists(out_dir):
-        shutil.rmtree(out_dir)
-    private_dir = os.path.join(out_dir, "lib", "private")
-    xta64_dir = os.path.join(out_dir, "lib", "xta64")
-    os.makedirs(private_dir, exist_ok=True)
-    os.makedirs(xta64_dir, exist_ok=True)
-
-    for rt, rel_src in _SYSROOT_RTS:
-        dst = os.path.join(private_dir, rt)
-        copy_and_strip(strip_bin, os.path.join(sysroot, rel_src), dst)
-        verify_elf_common(readelf_bin, dst, "")
-
-    sysroot_lib_dir = os.path.join(sysroot, "usr", "lib", "aarch64-linux-gnu")
-    for soname in _XTA64_SYSROOT_RTS:
-        src_path = os.path.realpath(os.path.join(sysroot_lib_dir, soname))
-        if not os.path.isfile(src_path):
-            raise RuntimeError(f"missing sysroot library for {soname}: {src_path}")
-        dst = os.path.join(xta64_dir, soname)
-        copy_and_strip(strip_bin, src_path, dst)
-        verify_elf_common(readelf_bin, dst, "")
-
-
-def _copy_tree(src_root: str, dst_root: str) -> None:
-    for dirpath, _, filenames in os.walk(src_root):
-        rel_dir = os.path.relpath(dirpath, src_root)
-        target_dir = dst_root if rel_dir == "." else os.path.join(dst_root, rel_dir)
-        os.makedirs(target_dir, exist_ok=True)
-        for name in sorted(filenames):
-            src = os.path.join(dirpath, name)
-            dst = os.path.join(target_dir, name)
-            shutil.copyfile(src, dst)
-            os.chmod(dst, 0o755)
+    src_path = os.path.realpath(os.path.join(sysroot, rel_src))
+    if not os.path.isfile(src_path):
+        raise RuntimeError(f"missing sysroot library for {name}: {src_path}")
+    copy_and_strip(strip_bin, src_path, dst, executable=False)
+    verify_elf_common(readelf_bin, dst, "", expected_soname=name)
 
 
 def _cmd_pack(spec: dict[str, Any]) -> None:
@@ -330,32 +251,28 @@ def _cmd_pack(spec: dict[str, Any]) -> None:
 
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
-    bin_dir = os.path.join(out_dir, "bin")
-    private_dir = os.path.join(out_dir, "lib", "private")
-    zink_private_dir = os.path.join(out_dir, "lib", "zink", "private")
-    xta64_dir = os.path.join(out_dir, "lib", "xta64")
-    mg_share_dir = os.path.join(out_dir, "share", "mobileglues")
-    icd_dir = os.path.join(out_dir, "share", "vulkan", "icd.d")
-    licenses_dir = os.path.join(out_dir, "licenses")
-    for d in (
-        bin_dir,
-        private_dir,
-        zink_private_dir,
-        xta64_dir,
-        mg_share_dir,
-        icd_dir,
-        licenses_dir,
+    for rel_sub in (
+        "bin",
+        "lib/private",
+        "lib/zink/private",
+        "lib/xta64",
+        "share/mobileglues",
+        "share/vulkan/icd.d",
+        "licenses",
     ):
-        os.makedirs(d, exist_ok=True)
+        os.makedirs(os.path.join(out_dir, rel_sub), exist_ok=True)
 
-    _copy_tree(spec["sysroot_libs_dir"], out_dir)
-
+    executables: list[str] = []
     for rel_dst, src in sorted(spec["staged_files"].items()):
         dst = os.path.join(out_dir, rel_dst)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copyfile(src, dst)
-        os.chmod(dst, 0o755)
+        is_exec = rel_dst.startswith("bin/")
+        os.chmod(dst, 0o755 if is_exec else 0o644)
+        if is_exec:
+            executables.append(rel_dst)
 
+    mg_share_dir = os.path.join(out_dir, "share", "mobileglues")
     shutil.copyfile(spec["config_json"], os.path.join(mg_share_dir, "config.json"))
     icd_manifest = {
         "file_format_version": "1.0.0",
@@ -364,25 +281,21 @@ def _cmd_pack(spec: dict[str, Any]) -> None:
             "api_version": "1.4.0",
         },
     }
-    icd_path = os.path.join(icd_dir, "asl_icd.aarch64.json")
+    icd_path = os.path.join(out_dir, "share", "vulkan", "icd.d", "asl_icd.aarch64.json")
     with open(icd_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(icd_manifest, f, indent=2)
         f.write("\n")
     os.chmod(icd_path, 0o644)
+    licenses_dir = os.path.join(out_dir, "licenses")
     for dst_name, src_path in sorted(spec["licenses"].items()):
         shutil.copyfile(src_path, os.path.join(licenses_dir, dst_name))
 
     write_sha256sums(out_dir)
 
-    executables = sorted(
-        list(spec["staged_files"].keys())
-        + [f"lib/private/{rt}" for rt, _ in _SYSROOT_RTS]
-        + [f"lib/xta64/{soname}" for soname in _XTA64_SYSROOT_RTS]
-    )
     os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
     with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(
-            {"executables": executables, "symlinks": dict(sorted(_SYMLINKS.items()))},
+            {"executables": sorted(executables), "symlinks": dict(sorted(_SYMLINKS.items()))},
             f,
             indent=2,
             sort_keys=True,
@@ -396,8 +309,8 @@ def main() -> None:
         spec = json.load(f)
     if mode == "strip-audit":
         _cmd_strip_audit(spec)
-    elif mode == "sysroot":
-        _cmd_sysroot(spec)
+    elif mode == "sysroot-one":
+        _cmd_sysroot_one(spec)
     elif mode == "pack":
         _cmd_pack(spec)
     else:

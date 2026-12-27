@@ -9,7 +9,7 @@ import org.junit.Test
 class CameraSessionHostTest {
     @Test
     fun planStopStreamUnbindsAllWhenNoStreamsRemain() {
-        val plan = CameraSessionHost.planStopStream(
+        val plan = CameraStreamPlanner.planStopStream(
             removedCameraId = "0",
             remainingCameraIds = emptyList(),
         )
@@ -20,7 +20,7 @@ class CameraSessionHostTest {
 
     @Test
     fun planStopStreamRebindsRemainingSiblingStreamsOnSameCamera() {
-        val plan = CameraSessionHost.planStopStream(
+        val plan = CameraStreamPlanner.planStopStream(
             removedCameraId = "0",
             remainingCameraIds = listOf("0"),
         )
@@ -31,7 +31,7 @@ class CameraSessionHostTest {
 
     @Test
     fun planStopStreamUnbindsCameraWhenOnlyOtherCameraRemains() {
-        val plan = CameraSessionHost.planStopStream(
+        val plan = CameraStreamPlanner.planStopStream(
             removedCameraId = "0",
             remainingCameraIds = listOf("1"),
         )
@@ -44,11 +44,11 @@ class CameraSessionHostTest {
     fun findDisplacedCameraIdsReturnsOnlyOtherActiveCameras() {
         assertEquals(
             emptySet<String>(),
-            CameraSessionHost.findDisplacedCameraIds(listOf("0", "0"), targetCameraId = "0"),
+            CameraStreamPlanner.findDisplacedCameraIds(listOf("0", "0"), targetCameraId = "0"),
         )
         assertEquals(
             setOf("0", "2"),
-            CameraSessionHost.findDisplacedCameraIds(
+            CameraStreamPlanner.findDisplacedCameraIds(
                 listOf("0", "1", "2", "0"),
                 targetCameraId = "1",
             ),

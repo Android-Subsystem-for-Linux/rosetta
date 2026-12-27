@@ -14,6 +14,7 @@ linux-uapi = ["asl-drm-uapi/linux-uapi"]
 
 [dependencies]
 asl-drm-uapi = { workspace = true }
+asl-foundation = { workspace = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1,4 +1,5 @@
 [bindings.kotlin]
-package_name = "com.github.asl.sys.graphics"
+package_name = "com.github.asl.sys.graphics.bindings"
+cdylib_name = "asl.graphics"
 android = true
 android_cleaner = true

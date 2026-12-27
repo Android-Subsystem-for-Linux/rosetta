@@ -2,24 +2,13 @@ use super::*;
 use crate::{
     bridge::{ffi, sys},
     display::ImportedImage,
+    formats::{self, SUPPORTED_DMABUF_FORMATS},
 };
 use asl_drm_uapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, fd_inode_id};
 use cxx::UniquePtr;
 use rustix::io::fcntl_dupfd_cloexec;
 use std::os::fd::{BorrowedFd, IntoRawFd};
 use std::sync::{LazyLock, Mutex};
-
-const SUPPORTED_DMABUF_FORMATS: [u32; 9] = [
-    sys::ASL_DRM_RGBA,
-    sys::ASL_DRM_XBGR,
-    sys::ASL_DRM_BGRA,
-    sys::ASL_DRM_XRGB,
-    sys::ASL_DRM_ABGR2101010,
-    sys::ASL_DRM_XBGR2101010,
-    sys::ASL_DRM_ABGR16161616F,
-    sys::ASL_DRM_NV12,
-    sys::ASL_DRM_P010,
-];
 
 struct ImportDevice(UniquePtr<ffi::VirtGpuDevice>);
 
@@ -30,31 +19,15 @@ unsafe impl Send for ImportDevice {}
 static IMPORT_DEVICE: LazyLock<Mutex<Option<ImportDevice>>> = LazyLock::new(|| Mutex::new(None));
 
 fn map_fourcc_to_ahb_drm(fourcc: u32) -> Option<u32> {
-    // Mesa's EmulatedAHardwareBuffer::getAndroidFormat maps canonical fourccs in
-    // GetDrmFormatInfoMap(); XBGR/XRGB variants share the same memory layout.
-    match fourcc {
-        sys::ASL_DRM_RGBA | sys::ASL_DRM_XBGR => Some(sys::ASL_DRM_RGBA),
-        sys::ASL_DRM_BGRA | sys::ASL_DRM_XRGB => Some(sys::ASL_DRM_BGRA),
-        sys::ASL_DRM_ABGR2101010 | sys::ASL_DRM_XBGR2101010 => Some(sys::ASL_DRM_ABGR2101010),
-        sys::ASL_DRM_ABGR16161616F => Some(sys::ASL_DRM_ABGR16161616F),
-        // EmulatedAHardwareBuffer maps NV12 to HAL_PIXEL_FORMAT_YCBCR_420_888; for external v4l2
-        // frames (both NV12 and 10-bit P010), the host resolver binds the real MediaCodec AHB.
-        sys::ASL_DRM_NV12 | sys::ASL_DRM_P010 => Some(sys::ASL_DRM_NV12),
-        _ => None,
-    }
+    formats::find_format(fourcc).map(|spec| spec.canonical_ahb_drm)
 }
 
 fn plane0_bytes_per_pixel(fourcc: u32) -> i32 {
-    match fourcc {
-        sys::ASL_DRM_ABGR16161616F => 8,
-        sys::ASL_DRM_P010 => 2,
-        sys::ASL_DRM_NV12 => 1,
-        _ => 4,
-    }
+    formats::find_format(fourcc).map_or(4, |spec| spec.plane0_bpp)
 }
 
 fn is_yuv_fourcc(fourcc: u32) -> bool {
-    matches!(fourcc, sys::ASL_DRM_NV12 | sys::ASL_DRM_P010)
+    formats::find_format(fourcc).is_some_and(|spec| spec.is_yuv)
 }
 
 fn max_planes_for_fourcc(fourcc: u32) -> usize {

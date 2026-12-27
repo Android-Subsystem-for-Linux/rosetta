@@ -4,7 +4,9 @@
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_uint};
 use std::ptr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
+
+use asl_foundation::sync::MutexUnpoisonExt;
 
 use crate::{GBM_BO_USE_PROTECTED, bo, drm, gbm_bo, gbm_bo_destroy, gbm_bo_get_fd, gbm_device};
 
@@ -48,7 +50,7 @@ unsafe impl Sync for gbm_surface {}
 
 impl gbm_surface {
     fn lock_inner(&self) -> MutexGuard<'_, SurfaceInner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.lock_unpoison()
     }
 }
 
@@ -193,11 +195,8 @@ pub unsafe extern "C" fn gbm_surface_destroy(surface: *mut gbm_surface) {
     }
     // SAFETY: `surface` was allocated by `gbm_surface_create*`.
     let boxed = unsafe { Box::from_raw(surface) };
-    let mut inner = boxed
-        .inner
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
-    for slot in inner.slots.drain(..) {
+    let slots = std::mem::take(&mut boxed.inner.lock_unpoison().slots);
+    for slot in slots {
         // SAFETY: each slot BO is exclusively owned by this `gbm_surface`.
         unsafe { gbm_bo_destroy(slot.bo) };
     }

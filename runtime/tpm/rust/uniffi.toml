@@ -1,4 +1,5 @@
 [bindings.kotlin]
-package_name = "com.github.asl.sys.tpm"
+package_name = "com.github.asl.sys.tpm.bindings"
+cdylib_name = "asl.tpm"
 android = true
 android_cleaner = true

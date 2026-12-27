@@ -105,15 +105,8 @@ impl CursorProbe {
     }
 
     pub(crate) fn set_fallback_display_config(&mut self, width: u32, height: u32, scale: f32) {
-        let s = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
-        let lw = (width as f32 / s).round() as i32;
-        let lh = (height as f32 / s).round() as i32;
-        if lw > 0 && lh > 0 {
-            self.fallback_logical_size = Some((lw, lh));
+        if let Some(size) = crate::proto::logical_display_size(width, height, scale) {
+            self.fallback_logical_size = Some(size);
         }
     }
 

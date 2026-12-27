@@ -1,6 +1,7 @@
 package com.github.asl.sys.tpm
 
 import com.github.asl.foundation.os.KeyStoreEnvelope
+import com.github.asl.sys.tpm.bindings.TpmException
 import java.io.File
 import java.nio.file.Files
 import java.security.SecureRandom

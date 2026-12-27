@@ -7,18 +7,16 @@
 //! placed inside the remaining area instead of under the camera hole. Fullscreen windows ignore
 //! exclusive zones and still cover the whole output.
 
-use wayland_client::protocol::wl_surface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
-use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
-    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+    zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
 };
 
 use super::WlState;
 use super::cursor_probe::CursorProbe;
+use super::layer_zone::LayerZone;
 use crate::proto::SafeArea;
-use crate::wl_shm_buf::set_empty_input_region;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SafeEdge {
@@ -78,26 +76,11 @@ pub(crate) fn logical_extents(area: SafeArea, mode: (u32, u32), logical: (i32, i
     ]
 }
 
-struct EdgeZone {
-    surface: wl_surface::WlSurface,
-    viewport: WpViewport,
-    layer_surface: ZwlrLayerSurfaceV1,
-    extent: u32,
-}
-
-impl EdgeZone {
-    fn destroy(self) {
-        self.layer_surface.destroy();
-        self.viewport.destroy();
-        self.surface.destroy();
-    }
-}
-
 pub(crate) struct SafeZones {
     layer_shell: Option<ZwlrLayerShellV1>,
     area: SafeArea,
     mode: (u32, u32),
-    zones: [Option<EdgeZone>; 4],
+    zones: [Option<LayerZone>; 4],
 }
 
 impl SafeZones {
@@ -126,7 +109,7 @@ impl SafeZones {
     pub(crate) fn bottom_extent(&self) -> u32 {
         self.zones[SafeEdge::Bottom.index()]
             .as_ref()
-            .map_or(0, |zone| zone.extent)
+            .map_or(0, LayerZone::extent)
     }
 
     /// Maps, resizes, or unmaps one zone per edge to match the safe area in the current output
@@ -150,54 +133,23 @@ impl SafeZones {
                     zone.destroy();
                 }
             } else if let Some(zone) = slot.as_mut() {
-                if zone.extent != extent {
-                    let (w, h) = edge.size(extent);
-                    zone.layer_surface.set_size(w, h);
-                    zone.layer_surface.set_exclusive_zone(extent as i32);
-                    zone.surface.commit();
-                    zone.extent = extent;
+                if zone.extent() != extent {
+                    zone.resize(edge.size(extent), extent);
                 }
             } else {
-                *slot = Self::map_zone(self.layer_shell.as_ref(), cursor_probe, edge, extent, qh);
+                *slot = LayerZone::map(
+                    self.layer_shell.as_ref(),
+                    cursor_probe,
+                    Layer::Overlay,
+                    "asl-safe-area",
+                    edge.anchor(),
+                    edge.size(extent),
+                    extent,
+                    edge,
+                    qh,
+                );
             }
         }
-    }
-
-    fn map_zone(
-        shell: Option<&ZwlrLayerShellV1>,
-        cursor_probe: &CursorProbe,
-        edge: SafeEdge,
-        extent: u32,
-        qh: &QueueHandle<WlState>,
-    ) -> Option<EdgeZone> {
-        let (shell, comp, vp_mgr) = (
-            shell?,
-            cursor_probe.compositor()?,
-            cursor_probe.viewporter()?,
-        );
-        let surface = comp.create_surface(qh, ());
-        set_empty_input_region(comp, &surface, qh);
-        let viewport = vp_mgr.get_viewport(&surface, qh, ());
-        let layer_surface = shell.get_layer_surface(
-            &surface,
-            None,
-            Layer::Overlay,
-            "asl-safe-area".to_owned(),
-            qh,
-            edge,
-        );
-        let (w, h) = edge.size(extent);
-        layer_surface.set_anchor(edge.anchor());
-        layer_surface.set_size(w, h);
-        layer_surface.set_exclusive_zone(extent as i32);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-        surface.commit();
-        Some(EdgeZone {
-            surface,
-            viewport,
-            layer_surface,
-            extent,
-        })
     }
 
     #[expect(
@@ -218,19 +170,7 @@ impl SafeZones {
         let Some(zone) = self.zones[edge.index()].as_ref() else {
             return;
         };
-        let (Some(comp), Some(buf)) = (
-            cursor_probe.compositor().cloned(),
-            cursor_probe.ensure_transparent_buf(qh),
-        ) else {
-            return;
-        };
-        let w = width.max(1) as i32;
-        let h = height.max(1) as i32;
-        zone.viewport.set_destination(w, h);
-        set_empty_input_region(&comp, &zone.surface, qh);
-        zone.surface.attach(Some(&buf), 0, 0);
-        zone.surface.damage_buffer(0, 0, 1, 1);
-        zone.surface.commit();
+        zone.configure(width, height, (1, 1), cursor_probe, qh);
     }
 
     fn handle_closed(&mut self, edge: SafeEdge) {

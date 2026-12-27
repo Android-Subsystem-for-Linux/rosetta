@@ -47,22 +47,25 @@ const FAMILY_WILD: u16 = 65535;
 const MIT_MAGIC_COOKIE_1: &[u8] = b"MIT-MAGIC-COOKIE-1";
 
 /// Parses a local X11 display string (`":0"`, `":1.0"`, `"unix:0"`, `"unix/:0"`) into
-/// `(display_num, screen)`. Rejects remote TCP displays such as `"host:0"`.
+/// `(display_num, screen)` via `x11rb_protocol::parse_display`. Rejects remote TCP displays.
+#[cfg(target_os = "linux")]
 pub(crate) fn parse_local_display(display: &str) -> Option<(u16, usize)> {
-    let (host, tail) = display.split_once(':')?;
-    if !matches!(host, "" | "unix" | "unix/") {
+    // `x11rb_protocol` treats `unix:<path>` as a launchd direct socket path rather than a display
+    // number; rewrite `unix:<n>` to `:<n>` while leaving `unix/<path>` and `unix/:<n>` intact.
+    let candidate = match display.strip_prefix("unix:") {
+        Some(rest) if !rest.starts_with('/') => format!(":{rest}"),
+        _ => display.to_owned(),
+    };
+    let parsed =
+        x11rb::reexports::x11rb_protocol::parse_display::parse_display_with_file_exists_callback(
+            &candidate,
+            |_| false,
+        )
+        .ok()?;
+    if !parsed.host.is_empty() || !matches!(parsed.protocol.as_deref(), None | Some("unix")) {
         return None;
     }
-    let (disp_str, screen_str) = match tail.split_once('.') {
-        Some((d, s)) => (d, Some(s)),
-        None => (tail, None),
-    };
-    let disp: u16 = disp_str.parse().ok()?;
-    let screen: usize = match screen_str {
-        Some(s) => s.parse().ok()?,
-        None => 0,
-    };
-    Some((disp, screen))
+    Some((parsed.display, usize::from(parsed.screen)))
 }
 
 fn read_be_u16(bytes: &[u8], off: &mut usize) -> Option<u16> {

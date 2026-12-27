@@ -1,6 +1,6 @@
 //! `EGL_PLATFORM_GBM_KHR` window surface backed by `libasl.graphics.gbm.so` `gbm_surface` ring slots.
 
-use crate::{bridge::sys, native};
+use crate::{bridge::sys, formats, native};
 use libloading::{Library, os::unix::Library as UnixLibrary};
 use std::{
     collections::HashMap,
@@ -97,12 +97,9 @@ impl GbmBridge {
 }
 
 fn ahb_format_for_drm(fourcc: u32) -> u32 {
-    match fourcc {
-        sys::ASL_DRM_BGRA | sys::ASL_DRM_XRGB => sys::ASL_AHB_BGRA,
-        sys::ASL_DRM_ABGR2101010 | sys::ASL_DRM_XBGR2101010 => sys::ASL_AHB_RGBA1010102,
-        sys::ASL_DRM_ABGR16161616F => sys::ASL_AHB_RGBA16F,
-        _ => sys::ASL_AHB_RGBA,
-    }
+    formats::find_format(fourcc)
+        .and_then(|spec| spec.ahb_format)
+        .unwrap_or(sys::ASL_AHB_RGBA)
 }
 
 pub(crate) struct GbmWindow {

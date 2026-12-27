@@ -79,6 +79,8 @@ rust_binary(
         "@crates//:libc",
         "@crates//:libloading",
         "@crates//:rustix",
+        "@crates//:serde",
+        "@crates//:serde_json",
     ],
 )
 
@@ -98,6 +100,8 @@ rust_binary(
         ":build_script_android",
         "@crates//:libc",
         "@crates//:libloading",
+        "@crates//:serde",
+        "@crates//:serde_json",
     ],
 )
 
@@ -115,28 +119,43 @@ platform_binary(
     platform = "//bazel/platforms:android_arm64_api29",
 )
 
+# Pure host unit test for JSONL/stats without bindgen or Linux ARM64 sysroot inputs.
+rust_test(
+    name = "stats_test",
+    srcs = ["src/stats.rs"],
+    crate_name = "gfxbench_stats",
+    edition = "2024",
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
 rust_test(
     name = "host_test",
     srcs = _SRCS,
     crate_name = "gfxbench",
     crate_root = "src/main.rs",
     edition = "2024",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:gnu",
+    ],
     deps = [
+        ":build_script_linux",
+        "//guest/graphics/drm-uapi:asl_drm_uapi_host",
         "@crates//:libc",
         "@crates//:libloading",
-    ] + select({
-        "@platforms//os:linux": [
-            ":build_script_linux",
-            "//guest/graphics/drm-uapi:asl_drm_uapi_host",
-            "@crates//:rustix",
-        ],
-        "//conditions:default": [":build_script_android"],
-    }),
+        "@crates//:rustix",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
 )
 
 rust_clippy_test(
     name = "gfxbench_clippy_host_test",
-    targets = [":host_test"],
+    targets = [":stats_test"],
 )
 
 rust_clippy_test(

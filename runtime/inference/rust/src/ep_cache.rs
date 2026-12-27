@@ -281,7 +281,8 @@ pub(crate) fn minimal_probe_onnx() -> Vec<u8> {
 }
 
 /// Builds a session targeting an external plugin EP, transparently reusing or populating a
-/// content-addressed EPContext binary cache when `ep_spec.ep_context_cache_dir` is configured.
+/// content-addressed EPContext binary cache when `ep_spec.ep_context_cache_dir` is configured
+/// (models using `StagedDir` external weights bypass this cache).
 pub(crate) fn commit_with_external_ep(
     env: &Environment,
     payload: &StagedModelPayload,
@@ -321,28 +322,43 @@ pub(crate) fn commit_with_external_ep(
                 }
             }
         }
-        if fs::create_dir_all(cache_dir).is_ok() {
-            let compile_res =
-                build_external_ep_session_builder(env, ep_spec, &opt_pairs, Some(&tmp_ctx))
-                    .and_then(|mut b| commit_payload(&mut b, payload));
-            match compile_res {
-                Ok(session) => {
-                    if tmp_ctx.is_file() && fs::rename(&tmp_ctx, &final_ctx).is_err() {
-                        let _ = fs::remove_file(&tmp_ctx);
+        match fs::create_dir_all(cache_dir) {
+            Ok(()) => {
+                let compile_res =
+                    build_external_ep_session_builder(env, ep_spec, &opt_pairs, Some(&tmp_ctx))
+                        .and_then(|mut b| commit_payload(&mut b, payload));
+                match compile_res {
+                    Ok(session) => {
+                        if tmp_ctx.is_file()
+                            && let Err(err) = fs::rename(&tmp_ctx, &final_ctx)
+                        {
+                            log::warn!(
+                                "EPContext rename {} -> {} failed ({err})",
+                                tmp_ctx.display(),
+                                final_ctx.display()
+                            );
+                            let _ = fs::remove_file(&tmp_ctx);
+                        }
+                        return Ok(session);
                     }
-                    return Ok(session);
+                    Err(err @ EngineError::Unavailable(_)) => {
+                        let _ = fs::remove_file(&tmp_ctx);
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        let _ = fs::remove_file(&tmp_ctx);
+                        log::warn!(
+                            "EPContext compilation failed for {} ({err}); retrying without cache",
+                            ep_spec.id
+                        );
+                    }
                 }
-                Err(err @ EngineError::Unavailable(_)) => {
-                    let _ = fs::remove_file(&tmp_ctx);
-                    return Err(err);
-                }
-                Err(err) => {
-                    let _ = fs::remove_file(&tmp_ctx);
-                    log::warn!(
-                        "EPContext compilation failed for {} ({err}); retrying without cache",
-                        ep_spec.id
-                    );
-                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "EPContext cache dir {} unavailable ({err}); compiling without cache",
+                    cache_dir.display()
+                );
             }
         }
     }

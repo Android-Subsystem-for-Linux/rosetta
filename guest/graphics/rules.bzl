@@ -4,6 +4,54 @@ load("//bazel/rules:erofs_image.bzl", "ErofsLayerInfo")
 load("//bazel/rules:py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 load("//bazel/rules:staging.bzl", "expect_single_file")
 
+_SYSROOT_RTS = [
+    ("libc++.so.1", "usr/lib/llvm-18/lib/libc++.so.1.0"),
+    ("libc++abi.so.1", "usr/lib/llvm-18/lib/libc++abi.so.1.0"),
+    ("libunwind.so.1", "usr/lib/llvm-18/lib/libunwind.so.1.0"),
+    ("libwayland-client.so.0", "usr/lib/aarch64-linux-gnu/libwayland-client.so.0.22.0"),
+    ("libffi.so.8", "usr/lib/aarch64-linux-gnu/libffi.so.8.1.4"),
+    ("libz.so.1", "usr/lib/aarch64-linux-gnu/libz.so.1"),
+]
+
+# Isolated ARM64 Vulkan/Wayland/X11/XCB runtime closure for Box64 (BOX64_LD_LIBRARY_PATH)
+# and fallback RPATH of Zink/Vulkan WSI in minimal Wayland-only containers.
+_XTA64_SYSROOT_RTS = [
+    "libvulkan.so.1",
+    "libwayland-cursor.so.0",
+    "libwayland-egl.so.1",
+    "libwayland-server.so.0",
+    "libX11.so.6",
+    "libX11-xcb.so.1",
+    "libXext.so.6",
+    "libXfixes.so.3",
+    "libXrender.so.1",
+    "libXxf86vm.so.1",
+    "libXau.so.6",
+    "libXdmcp.so.6",
+    "libxcb.so.1",
+    "libxcb-glx.so.0",
+    "libxcb-dri3.so.0",
+    "libxcb-present.so.0",
+    "libxcb-sync.so.1",
+    "libxcb-xfixes.so.0",
+    "libxcb-shm.so.0",
+    "libxcb-randr.so.0",
+    "libxcb-render.so.0",
+    "libxcb-shape.so.0",
+    "libxcb-composite.so.0",
+    "libxcb-res.so.0",
+    "libxcb-cursor.so.0",
+    "libxcb-render-util.so.0",
+    "libxcb-image.so.0",
+    "libxcb-util.so.1",
+    "libxshmfence.so.1",
+    "libbsd.so.0",
+    "libmd.so.0",
+    "libva.so.2",
+    "libva-drm.so.2",
+    "libva-wayland.so.2",
+]
+
 def _strip_audit_one(ctx, py3, ndk, src, dst_name, rel_dir, role):
     rel_dst = rel_dir + "/" + dst_name
     out_elf = ctx.actions.declare_file(ctx.label.name + "_elfs/" + rel_dst)
@@ -46,21 +94,24 @@ def _strip_audit_one(ctx, py3, ndk, src, dst_name, rel_dir, role):
     )
     return rel_dst, out_elf
 
-def _stage_sysroot_libs(ctx, py3, ndk):
-    sysroot_dir = ctx.actions.declare_directory(ctx.label.name + "_sysroot_libs")
-    spec_file = ctx.actions.declare_file(ctx.label.name + ".sysroot.spec.json")
+def _strip_audit_sysroot_one(ctx, py3, ndk, name, rel_src, rel_dir):
+    rel_dst = rel_dir + "/" + name
+    out_elf = ctx.actions.declare_file(ctx.label.name + "_sysroot/" + rel_dst)
+    spec_file = ctx.actions.declare_file(ctx.label.name + "_sysroot/" + rel_dst + ".spec.json")
     ctx.actions.write(
         output = spec_file,
         content = json.encode({
             "strip": ndk.llvm_strip.path,
             "readelf": ndk.llvm_readelf.path,
             "sysroot_dir": ctx.file._sysroot_marker.dirname,
-            "out_dir": sysroot_dir.path,
+            "rel_src": rel_src,
+            "dst": out_elf.path,
+            "name": name,
         }),
     )
     args = ctx.actions.args()
     args.add(ctx.file._packer)
-    args.add("sysroot")
+    args.add("sysroot-one")
     args.add(spec_file)
     ctx.actions.run(
         executable = py3.executable,
@@ -78,12 +129,12 @@ def _stage_sysroot_libs(ctx, py3, ndk):
             transitive = [ndk.llvm_runtime_libs],
         ),
         tools = [py3.files],
-        outputs = [sysroot_dir],
+        outputs = [out_elf],
         env = {"PYTHONPATH": "."},
-        mnemonic = "StageGraphicsSysrootLibs",
-        progress_message = "Stripping and auditing guest graphics sysroot libraries",
+        mnemonic = "StripAuditGraphicsSysrootElf",
+        progress_message = "Stripping and auditing guest sysroot ELF %s" % name,
     )
-    return sysroot_dir
+    return rel_dst, out_elf
 
 def _graphics_assets_bundle_impl(ctx):
     py3 = resolve_exec_py3(ctx)
@@ -115,7 +166,16 @@ def _graphics_assets_bundle_impl(ctx):
             staged_files[rel_dst] = out_elf.path
             staged_inputs.append(out_elf)
 
-    sysroot_libs_dir = _stage_sysroot_libs(ctx, py3, ndk)
+    for name, rel_src in _SYSROOT_RTS:
+        rel_dst, out_elf = _strip_audit_sysroot_one(ctx, py3, ndk, name, rel_src, "lib/private")
+        staged_files[rel_dst] = out_elf.path
+        staged_inputs.append(out_elf)
+
+    for soname in _XTA64_SYSROOT_RTS:
+        rel_src = "usr/lib/aarch64-linux-gnu/" + soname
+        rel_dst, out_elf = _strip_audit_sysroot_one(ctx, py3, ndk, soname, rel_src, "lib/xta64")
+        staged_files[rel_dst] = out_elf.path
+        staged_inputs.append(out_elf)
 
     license_map = {}
     license_inputs = []
@@ -130,7 +190,6 @@ def _graphics_assets_bundle_impl(ctx):
 
     # buildifier: disable=attr-licenses - JSON payload key, not a Bazel rule attribute.
     pack_spec = {
-        "sysroot_libs_dir": sysroot_libs_dir.path,
         "staged_files": staged_files,
         "config_json": ctx.file.config_json.path,
         "licenses": license_map,
@@ -156,7 +215,6 @@ def _graphics_assets_bundle_impl(ctx):
                 ctx.file._elf_audit,
                 ctx.file._stage_bundle,
                 spec_file,
-                sysroot_libs_dir,
                 ctx.file.config_json,
             ] + staged_inputs + license_inputs,
         ),

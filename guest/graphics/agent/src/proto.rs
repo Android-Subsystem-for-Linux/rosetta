@@ -128,6 +128,50 @@ pub fn make_output_manager_state(active: bool) -> GuestMessage {
     GuestMessage::OutputManagerState(active)
 }
 
+/// Converts physical display dimensions and HiDPI scale into positive logical dimensions.
+pub fn logical_display_size(width: u32, height: u32, scale: f32) -> Option<(i32, i32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let lw = (width as f32 / s).round() as i32;
+    let lh = (height as f32 / s).round() as i32;
+    (lw > 0 && lh > 0).then_some((lw, lh))
+}
+
+fn utf16_delete_span(
+    text: &str,
+    del_u16: u32,
+    reverse: bool,
+    weight: impl Fn(char) -> usize,
+) -> u32 {
+    if del_u16 == 0 {
+        return 0;
+    }
+    if text.is_empty() {
+        return del_u16;
+    }
+    let mut rem = del_u16 as usize;
+    let mut total = 0usize;
+    let iter: Box<dyn Iterator<Item = char>> = if reverse {
+        Box::new(text.chars().rev())
+    } else {
+        Box::new(text.chars())
+    };
+    for ch in iter {
+        if rem == 0 {
+            break;
+        }
+        total += weight(ch);
+        rem = rem.saturating_sub(ch.len_utf16());
+    }
+    total as u32
+}
+
 /// Converts Android `InputConnection.deleteSurroundingText(before_utf16, after_utf16)` lengths
 /// relative to `cursor_byte` inside a UTF-8 `surrounding` string into UTF-8 byte counts
 /// `(before_bytes, after_bytes)` for Wayland `delete_surrounding_text`.
@@ -138,45 +182,10 @@ pub fn utf16_delete_to_utf8_bytes(
     del_after_u16: u32,
 ) -> (u32, u32) {
     let cursor = clamp_char_boundary(surrounding, cursor_byte);
-    let before_str = &surrounding[..cursor];
-    let after_str = &surrounding[cursor..];
-
-    let before_bytes = if del_before_u16 == 0 {
-        0
-    } else if before_str.is_empty() {
-        del_before_u16
-    } else {
-        let mut rem = del_before_u16 as usize;
-        let mut bytes = 0usize;
-        for ch in before_str.chars().rev() {
-            let u16_len = ch.len_utf16();
-            if rem == 0 {
-                break;
-            }
-            bytes += ch.len_utf8();
-            rem = rem.saturating_sub(u16_len);
-        }
-        bytes as u32
-    };
-
-    let after_bytes = if del_after_u16 == 0 {
-        0
-    } else if after_str.is_empty() {
-        del_after_u16
-    } else {
-        let mut rem = del_after_u16 as usize;
-        let mut bytes = 0usize;
-        for ch in after_str.chars() {
-            let u16_len = ch.len_utf16();
-            if rem == 0 {
-                break;
-            }
-            bytes += ch.len_utf8();
-            rem = rem.saturating_sub(u16_len);
-        }
-        bytes as u32
-    };
-
+    let before_bytes =
+        utf16_delete_span(&surrounding[..cursor], del_before_u16, true, char::len_utf8);
+    let after_bytes =
+        utf16_delete_span(&surrounding[cursor..], del_after_u16, false, char::len_utf8);
     (before_bytes, after_bytes)
 }
 
@@ -189,43 +198,8 @@ pub fn utf16_delete_to_chars(
     del_after_u16: u32,
 ) -> (i32, u32) {
     let cursor = clamp_char_boundary(surrounding, cursor_byte);
-    let before_str = &surrounding[..cursor];
-    let after_str = &surrounding[cursor..];
-
-    let before_chars = if del_before_u16 == 0 {
-        0u32
-    } else if before_str.is_empty() {
-        del_before_u16
-    } else {
-        let mut rem = del_before_u16 as usize;
-        let mut count = 0u32;
-        for ch in before_str.chars().rev() {
-            if rem == 0 {
-                break;
-            }
-            count += 1;
-            rem = rem.saturating_sub(ch.len_utf16());
-        }
-        count
-    };
-
-    let after_chars = if del_after_u16 == 0 {
-        0u32
-    } else if after_str.is_empty() {
-        del_after_u16
-    } else {
-        let mut rem = del_after_u16 as usize;
-        let mut count = 0u32;
-        for ch in after_str.chars() {
-            if rem == 0 {
-                break;
-            }
-            count += 1;
-            rem = rem.saturating_sub(ch.len_utf16());
-        }
-        count
-    };
-
+    let before_chars = utf16_delete_span(&surrounding[..cursor], del_before_u16, true, |_| 1);
+    let after_chars = utf16_delete_span(&surrounding[cursor..], del_after_u16, false, |_| 1);
     let offset = -(before_chars as i32);
     let total = before_chars.saturating_add(after_chars);
     (offset, total)

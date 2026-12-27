@@ -4,7 +4,7 @@ use asl_libtpms::TpmSnapshot;
 use tpm2_protocol::{
     TpmWriter,
     data::{TpmSt, TpmSu},
-    frame::{TpmShutdownCommand, TpmStartupCommand, tpm_marshal_command},
+    frame::{TpmResponse, TpmShutdownCommand, TpmStartupCommand, tpm_marshal_command},
 };
 
 const SNAPSHOT_MAGIC: &[u8; 4] = b"TSNP";
@@ -138,12 +138,10 @@ pub fn build_shutdown_clear_command() -> Vec<u8> {
     buf[..len].to_vec()
 }
 
-/// Extracts the big-endian `TPM_RC` from a raw TPM 2.0 response frame.
+/// Extracts the big-endian `TPM_RC` from a raw TPM 2.0 response frame via `tpm2-protocol`.
 pub fn response_code(resp: &[u8]) -> Option<u32> {
-    if resp.len() < 10 {
-        return None;
-    }
-    Some(u32::from_be_bytes(resp[6..10].try_into().ok()?))
+    let (view, _) = TpmResponse::cast_prefix(resp).ok()?;
+    view.rc().ok().map(tpm2_protocol::data::TpmRc::value)
 }
 
 #[cfg(test)]

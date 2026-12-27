@@ -17,6 +17,7 @@ fn encode_xauth_entry(
     out
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn parse_local_display_handles_standard_forms_and_rejects_remote_tcp() {
     assert_eq!(parse_local_display(":0"), Some((0, 0)));

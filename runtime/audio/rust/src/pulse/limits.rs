@@ -1,4 +1,4 @@
-use super::ffi::*;
+use super::{ffi::*, handles::HookSlot};
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
@@ -10,41 +10,56 @@ const MAX_SAMPLES: u32 = 32;
 const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 
 /// # Safety
-/// The caller owns the Core's mainloop lock and `core` remains valid until it destroys its hooks.
-pub(super) unsafe fn install(core: NonNull<pa_core>) {
+/// The caller owns the Core's mainloop lock, and the returned [`HookSlot`]s must be dropped before
+/// `core` is unreferenced.
+pub(super) unsafe fn install(core: NonNull<pa_core>) -> Result<[HookSlot; 4], i32> {
     let core = core.as_ptr();
-    // SAFETY: PA created these sets with the core. Both hooks run on its mainloop and are
-    // disconnected when the core destroys the hooks. The idxsets outlive all stream creations.
-    unsafe {
-        for (hook, streams) in [
-            (
-                pa_core_hook_PA_CORE_HOOK_SINK_INPUT_NEW,
-                (*core).sink_inputs,
-            ),
-            (
-                pa_core_hook_PA_CORE_HOOK_SOURCE_OUTPUT_NEW,
-                (*core).source_outputs,
-            ),
-        ] {
-            pa_hook_connect(
+    let connect = |hook: pa_core_hook_t,
+                   prio: pa_hook_priority_t,
+                   cb: pa_hook_cb_t,
+                   userdata: *mut c_void|
+     -> Result<HookSlot, i32> {
+        // SAFETY: PA created these hook lists with `core`. Callbacks run on the mainloop and
+        // the returned `HookSlot` disconnects them before `core` is destroyed.
+        unsafe {
+            NonNull::new(pa_hook_connect(
                 &raw mut (*core).hooks[hook as usize],
-                pa_hook_priority_PA_HOOK_EARLY,
-                Some(limit_streams),
-                streams.cast(),
-            );
+                prio,
+                cb,
+                userdata,
+            ))
         }
-        for hook in [
+        .map(HookSlot)
+        .ok_or(libc::ENOMEM)
+    };
+    // SAFETY: `core->sink_inputs` and `core->source_outputs` outlive all stream creations.
+    let (sink_inputs, source_outputs) = unsafe { ((*core).sink_inputs, (*core).source_outputs) };
+    Ok([
+        connect(
+            pa_core_hook_PA_CORE_HOOK_SINK_INPUT_NEW,
+            pa_hook_priority_PA_HOOK_EARLY,
+            Some(limit_streams),
+            sink_inputs.cast(),
+        )?,
+        connect(
+            pa_core_hook_PA_CORE_HOOK_SOURCE_OUTPUT_NEW,
+            pa_hook_priority_PA_HOOK_EARLY,
+            Some(limit_streams),
+            source_outputs.cast(),
+        )?,
+        connect(
             pa_core_hook_PA_CORE_HOOK_SAMPLE_CACHE_NEW,
+            pa_hook_priority_PA_HOOK_LATE,
+            Some(trim_samples),
+            ptr::null_mut(),
+        )?,
+        connect(
             pa_core_hook_PA_CORE_HOOK_SAMPLE_CACHE_CHANGED,
-        ] {
-            pa_hook_connect(
-                &raw mut (*core).hooks[hook as usize],
-                pa_hook_priority_PA_HOOK_LATE,
-                Some(trim_samples),
-                ptr::null_mut(),
-            );
-        }
-    }
+            pa_hook_priority_PA_HOOK_LATE,
+            Some(trim_samples),
+            ptr::null_mut(),
+        )?,
+    ])
 }
 
 unsafe extern "C" fn limit_streams(

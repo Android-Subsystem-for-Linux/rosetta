@@ -1,4 +1,7 @@
-use crate::bridge::{ffi, sys};
+use crate::{
+    bridge::{ffi, sys},
+    formats,
+};
 use asl_drm_uapi::{ioctl_retry, sys as drm_sys};
 use cxx::{SharedPtr, UniquePtr};
 use rustix::io::fcntl_dupfd_cloexec;
@@ -93,15 +96,10 @@ impl Window {
         drm_format: u32,
         fd: OwnedFd,
     ) -> Result<Buffer, String> {
-        let ahb_drm = match drm_format {
-            sys::ASL_DRM_RGBA | sys::ASL_DRM_XBGR => sys::ASL_DRM_RGBA,
-            sys::ASL_DRM_BGRA | sys::ASL_DRM_XRGB => sys::ASL_DRM_BGRA,
-            sys::ASL_DRM_ABGR2101010 | sys::ASL_DRM_XBGR2101010 => sys::ASL_DRM_ABGR2101010,
-            sys::ASL_DRM_ABGR16161616F => sys::ASL_DRM_ABGR16161616F,
-            other => {
-                return Err(format!("unsupported GBM surface DRM fourcc 0x{other:08x}"));
-            }
-        };
+        let ahb_drm = formats::find_format(drm_format)
+            .filter(|spec| spec.ahb_format.is_some())
+            .map(|spec| spec.canonical_ahb_drm)
+            .ok_or_else(|| format!("unsupported GBM surface DRM fourcc 0x{drm_format:08x}"))?;
         // DrmVirtGpuDevice::importBlob closes handle.osHandle; duplicate first so Buffer retains its FD.
         let dup_fd = fcntl_dupfd_cloexec(&fd, 0)
             .map_err(|_| "fcntl(F_DUPFD_CLOEXEC) failed for GBM buffer".to_string())?;

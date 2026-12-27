@@ -40,7 +40,7 @@ pub use types::{
 mod android_api {
     use std::{
         path::PathBuf,
-        sync::{Arc, Once, OnceLock, RwLock},
+        sync::{Arc, Mutex, Once, RwLock},
     };
 
     use tokio::runtime::{Builder, Runtime};
@@ -49,12 +49,11 @@ mod android_api {
         server::BluetoothServer,
         types::{
             BluetoothError, BluetoothHost, NativeAdapterInfo, NativeDeviceFound,
-            NativeGattServerRequest, read_unpoison, write_unpoison,
+            NativeGattServerRequest, lock_unpoison, read_unpoison, write_unpoison,
         },
     };
 
     static LOGGER_INIT: Once = Once::new();
-    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 
     fn init_logger() {
         LOGGER_INIT.call_once(|| {
@@ -66,23 +65,27 @@ mod android_api {
         });
     }
 
-    fn runtime() -> Result<&'static Runtime, BluetoothError> {
-        RUNTIME
-            .get_or_init(|| {
-                Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .thread_name("asl-bt-tokio")
-                    .enable_all()
-                    .build()
-                    .map_err(|e| format!("tokio runtime: {e}"))
-            })
-            .as_ref()
-            .map_err(|e| BluetoothError::failed(e.as_str()))
+    fn build_runtime() -> Result<Runtime, BluetoothError> {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("asl-bt-tokio")
+            .enable_all()
+            .build()
+            .map_err(|e| BluetoothError::failed(format!("tokio runtime: {e}")))
     }
 
     #[derive(uniffi::Object)]
     pub struct NativeBluetoothSession {
         server: RwLock<Option<Arc<BluetoothServer>>>,
+        runtime: Mutex<Option<Runtime>>,
+    }
+
+    impl Drop for NativeBluetoothSession {
+        fn drop(&mut self) {
+            if let Some(rt) = lock_unpoison(&self.runtime).take() {
+                rt.shutdown_background();
+            }
+        }
     }
 
     impl NativeBluetoothSession {
@@ -100,7 +103,7 @@ mod android_api {
             host: Arc<dyn BluetoothHost>,
         ) -> Result<Arc<Self>, BluetoothError> {
             init_logger();
-            let rt = runtime()?;
+            let rt = build_runtime()?;
             let srv = BluetoothServer::start(
                 PathBuf::from(socket_path),
                 initial_adapter,
@@ -110,6 +113,7 @@ mod android_api {
             .map_err(BluetoothError::failed)?;
             Ok(Arc::new(Self {
                 server: RwLock::new(Some(srv)),
+                runtime: Mutex::new(Some(rt)),
             }))
         }
 
@@ -198,12 +202,17 @@ mod android_api {
             }
         }
 
-        /// Stops the P2P D-Bus server, reactor, and explicitly drops `Arc<dyn BluetoothHost>`
-        /// so Kotlin <-> Rust references do not leak across Role lifecycles.
+        /// Stops the P2P D-Bus server, reactor, owned Tokio runtime, and explicitly drops
+        /// `Arc<dyn BluetoothHost>` so Kotlin <-> Rust references do not leak across Role lifecycles.
         pub async fn shutdown(&self) {
             let srv = write_unpoison(&self.server).take();
             if let Some(srv) = srv {
                 srv.shutdown().await;
+                drop(srv);
+            }
+            let rt = lock_unpoison(&self.runtime).take();
+            if let Some(rt) = rt {
+                let _ = tokio::task::spawn_blocking(move || drop(rt)).await;
             }
         }
     }

@@ -13,6 +13,10 @@ import com.github.asl.parcel.graphics.DisplayState
 import com.github.asl.parcel.process.EmployeeType
 import com.github.asl.process.EmployeeFactory
 import com.github.asl.process.EmployeeService
+import com.github.asl.sys.graphics.bindings.NativeDisplayConfig
+import com.github.asl.sys.graphics.bindings.NativeGraphicsEvent
+import com.github.asl.sys.graphics.bindings.NativeGraphicsSession
+import com.github.asl.sys.graphics.bindings.NativeVulkanDriver
 import com.google.auto.service.AutoService
 import java.io.File
 import java.io.IOException

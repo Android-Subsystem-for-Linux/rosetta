@@ -18,6 +18,7 @@ use asl_dbus::{AuthMode, ClientHandler, Errno, P2pDbusServer, errno_with_msg};
 use asl_dbus_contracts::tpm::{
     TPM_FRAME_HEADER_SIZE, TPM_MAX_PAYLOAD_SIZE, TPM_OBJECT_PATH, TpmInterface, TpmService,
 };
+use asl_foundation::sync::MutexUnpoisonExt;
 use asl_libtpms::{NvramStore, TpmInstance};
 use tokio::sync::watch;
 
@@ -133,11 +134,7 @@ impl TpmServer {
         if self.in_flight_cmd.load(Ordering::SeqCst) {
             TpmInstance::cancel_current_command();
         }
-        let handle = self
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let handle = self.worker.lock_unpoison().take();
         if let Some(join) = handle {
             let _ = join.join();
         }
@@ -188,6 +185,9 @@ impl WorkerState {
     }
 
     fn transmit(&mut self, payload: &[u8]) -> asl_dbus::Result<Vec<u8>> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(errno_with_msg(Errno::ECANCELED, "TPM server shutting down"));
+        }
         if payload.len() < TPM_FRAME_HEADER_SIZE || payload.len() > TPM_MAX_PAYLOAD_SIZE {
             return Err(errno_with_msg(
                 Errno::EINVAL,
@@ -196,10 +196,6 @@ impl WorkerState {
         }
         let in_flight_flag = Arc::clone(&self.in_flight_cmd);
         let closed = Arc::clone(&self.closed);
-        let tpm = self.ensure_started().map_err(|err| {
-            log::error!("vtpm start error: {err}");
-            errno_with_msg(Errno::EIO, err)
-        })?;
         struct InFlightGuard(Arc<AtomicBool>);
         impl Drop for InFlightGuard {
             fn drop(&mut self) {
@@ -208,6 +204,10 @@ impl WorkerState {
         }
         in_flight_flag.store(true, Ordering::SeqCst);
         let _guard = InFlightGuard(in_flight_flag);
+        let tpm = self.ensure_started().map_err(|err| {
+            log::error!("vtpm start error: {err}");
+            errno_with_msg(Errno::EIO, err)
+        })?;
         if closed.load(Ordering::SeqCst) {
             return Err(errno_with_msg(Errno::ECANCELED, "TPM server shutting down"));
         }
@@ -230,6 +230,9 @@ impl WorkerState {
     }
 
     fn snapshot(&mut self) -> asl_dbus::Result<Vec<u8>> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(errno_with_msg(Errno::ECANCELED, "TPM server shutting down"));
+        }
         let tpm = self.ensure_started().map_err(|err| {
             log::error!("vtpm snapshot start error: {err}");
             errno_with_msg(Errno::EIO, err)
@@ -260,6 +263,9 @@ impl WorkerState {
     }
 
     fn restore(&mut self, sealed: &[u8]) -> asl_dbus::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(errno_with_msg(Errno::ECANCELED, "TPM server shutting down"));
+        }
         if sealed.is_empty() || sealed.len() > MAX_SNAPSHOT_BYTES {
             let msg = format!("invalid TPM snapshot size {}", sealed.len());
             log::error!("TPM restore: {msg}");
@@ -306,24 +312,15 @@ struct TpmDbusService {
 #[async_trait::async_trait]
 impl TpmService for TpmDbusService {
     async fn transmit(&self, cmd: Vec<u8>) -> asl_dbus::Result<Vec<u8>> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .transmit(&cmd)
+        self.state.lock_unpoison().transmit(&cmd)
     }
 
     async fn snapshot(&self) -> asl_dbus::Result<Vec<u8>> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .snapshot()
+        self.state.lock_unpoison().snapshot()
     }
 
     async fn restore(&self, blob: Vec<u8>) -> asl_dbus::Result<()> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .restore(&blob)
+        self.state.lock_unpoison().restore(&blob)
     }
 }
 
@@ -399,10 +396,7 @@ fn run_worker(
         server.shutdown().await;
     });
 
-    state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .shutdown_tpm();
+    state.lock_unpoison().shutdown_tpm();
 }
 
 #[cfg(test)]

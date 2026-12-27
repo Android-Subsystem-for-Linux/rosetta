@@ -365,17 +365,10 @@ pub async fn run_ibus_engine(socket_path: &str) -> Result<()> {
     while let Some(msg) = host.rx.recv().await {
         match msg {
             HostEvent::DisplayConfig(cfg) => {
-                if cfg.width > 0 && cfg.height > 0 {
-                    let scale = if cfg.scale.is_finite() && cfg.scale > 0.0 {
-                        cfg.scale
-                    } else {
-                        1.0
-                    };
-                    let lw = (cfg.width as f32 / scale).round() as i32;
-                    let lh = (cfg.height as f32 / scale).round() as i32;
-                    if lw > 0 && lh > 0 {
-                        lock_unpoison(&state).fallback_display_size = Some((lw, lh));
-                    }
+                if let Some(size) =
+                    crate::proto::logical_display_size(cfg.width, cfg.height, cfg.scale)
+                {
+                    lock_unpoison(&state).fallback_display_size = Some(size);
                 }
             }
             HostEvent::ClipboardSet(_) | HostEvent::ImeOcclusion(_) | HostEvent::SafeArea(_) => {}

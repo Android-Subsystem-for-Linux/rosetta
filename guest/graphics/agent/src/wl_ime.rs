@@ -9,6 +9,7 @@
 mod clipboard;
 mod cursor_probe;
 mod ime_zone;
+mod layer_zone;
 mod safe_zones;
 #[cfg(test)]
 mod tests;

@@ -16,6 +16,7 @@ kt_android_module(
     deps = [
         "//contracts/parcel/graphics",
         "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
         "@android_maven//:androidx_annotation_annotation",
     ],
 )

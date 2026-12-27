@@ -2,6 +2,8 @@ package com.github.asl.sys.tpm
 
 import androidx.core.util.AtomicFile
 import com.github.asl.foundation.os.KeyStoreEnvelope
+import com.github.asl.sys.tpm.bindings.TpmException
+import com.github.asl.sys.tpm.bindings.TpmStateStore
 import java.io.File
 import java.io.FileNotFoundException
 

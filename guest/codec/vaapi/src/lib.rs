@@ -20,6 +20,8 @@ mod encode;
 #[cfg(all(target_os = "linux", not(test)))]
 mod image;
 #[cfg(all(target_os = "linux", not(test)))]
+mod os;
+#[cfg(all(target_os = "linux", not(test)))]
 mod picture;
 #[cfg(all(target_os = "linux", not(test)))]
 mod surface;

@@ -1,12 +1,14 @@
 //! Per-container model repository scanner and symlink-safe loader.
 //!
 //! Every traversal under `<modelsDir>/<hex16>/` opens directory hops with `O_DIRECTORY | O_NOFOLLOW`
-//! and target files with `O_NOFOLLOW`, verifying canonical containment inside the container's
-//! isolated repository root. Model bytes and any sibling external weight files are copied into
-//! host-private storage and container-writable file descriptors are closed immediately so a
-//! concurrent guest `ftruncate(0)` cannot trigger `SIGBUS` in the host process.
+//! and target files with `O_NOFOLLOW` relative to the parent `dirfd`, enumerating entries through
+//! `rustix::fs::RawDir` and checking entry kinds via `statat(AT_SYMLINK_NOFOLLOW)`. Model bytes and
+//! any sibling external weight files are copied into host-private storage and container-writable
+//! file descriptors are closed immediately so a concurrent guest `ftruncate(0)` cannot trigger
+//! `SIGBUS` in the host process.
 
 use std::{
+    ffi::CStr,
     fs::{self, File},
     io::{self, Read, Write},
     os::fd::{AsFd, OwnedFd},
@@ -14,13 +16,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use rustix::fs::{Mode, OFlags, openat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, openat, statat};
 use thiserror::Error;
 
 use crate::proto::{inference::ModelConfig, parse_model_config_pbtxt};
 
 const MAX_CONFIG_PBTXT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MODEL_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const GETDENTS_BUF_BYTES: usize = 8192;
 
 static STAGING_NONCE: AtomicU64 = AtomicU64::new(1);
 
@@ -96,25 +99,20 @@ pub fn validate_model_name(name: &str) -> Result<(), RepoError> {
 
 /// Lists models present in `<models_root>` together with each model's highest numeric version.
 pub fn scan_repository(models_root: &Path) -> Result<Vec<RepoModelEntry>, RepoError> {
-    if !models_root.exists() {
-        return Ok(Vec::new());
-    }
-    let root_fd = open_dir_nofollow(None, models_root, "<repo>")?;
+    let root_fd = match open_dir_nofollow(None, models_root, "<repo>") {
+        Ok(fd) => fd,
+        Err(RepoError::NotFound { .. }) => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
     let mut entries = Vec::new();
-    for entry in fs::read_dir(models_root)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
+    for name in read_dir_utf8_names(&root_fd, "<repo>")? {
         if validate_model_name(&name).is_err() {
             continue;
         }
         let Ok(model_fd) = open_dir_nofollow(Some(&root_fd), Path::new(&name), &name) else {
             continue;
         };
-        drop(model_fd);
-        let model_dir = models_root.join(&name);
-        let latest_version = find_latest_version(&model_dir, &name)?.map(|(_, raw_name)| raw_name);
+        let latest_version = find_latest_version(&model_fd, &name)?.map(|(_, raw_name)| raw_name);
         entries.push(RepoModelEntry {
             name,
             latest_version,
@@ -134,27 +132,18 @@ pub fn stage_model_from_repo(
 ) -> Result<StagedModel, RepoError> {
     validate_model_name(model_name)?;
 
-    let canonical_root = fs::canonicalize(models_root).map_err(|err| RepoError::NotFound {
-        model: model_name.to_owned(),
-        detail: format!("repository root unavailable: {err}"),
-    })?;
-
-    let root_fd = open_dir_nofollow(None, &canonical_root, model_name)?;
+    let root_fd = open_dir_nofollow(None, models_root, model_name)?;
     let model_fd = open_dir_nofollow(Some(&root_fd), Path::new(model_name), model_name)?;
-    let model_dir = canonical_root.join(model_name);
-    verify_contained(&canonical_root, &model_dir, model_name)?;
 
-    let config = read_optional_config(&model_fd, &canonical_root, &model_dir, model_name)?;
+    let config = read_optional_config(&model_fd, model_name)?;
 
     let (_, version) =
-        find_latest_version(&model_dir, model_name)?.ok_or_else(|| RepoError::NotFound {
+        find_latest_version(&model_fd, model_name)?.ok_or_else(|| RepoError::NotFound {
             model: model_name.to_owned(),
             detail: "no numeric version subdirectory found".to_owned(),
         })?;
 
     let version_fd = open_dir_nofollow(Some(&model_fd), Path::new(&version), model_name)?;
-    let version_dir = model_dir.join(&version);
-    verify_contained(&canonical_root, &version_dir, model_name)?;
 
     let model_filename = config
         .as_ref()
@@ -163,10 +152,8 @@ pub fn stage_model_from_repo(
         .unwrap_or("model.onnx");
     validate_model_name(model_filename)?;
 
-    let sibling_files = collect_sibling_files(&version_dir, model_filename, model_name)?;
-    let model_path = version_dir.join(model_filename);
+    let sibling_files = collect_sibling_files(&version_fd, model_filename, model_name)?;
     let mut model_file = open_regular_nofollow(&version_fd, Path::new(model_filename), model_name)?;
-    verify_contained(&canonical_root, &model_path, model_name)?;
 
     let payload = if sibling_files.is_empty() {
         let bytes = read_bounded_file(&mut model_file, MAX_MODEL_FILE_BYTES, model_name)?;
@@ -174,9 +161,7 @@ pub fn stage_model_from_repo(
         StagedModelPayload::InMemory(bytes)
     } else {
         stage_into_dir(
-            &canonical_root,
             &version_fd,
-            &version_dir,
             staging_root,
             container_key,
             model_name,
@@ -195,31 +180,49 @@ pub fn stage_model_from_repo(
     })
 }
 
+fn read_dir_utf8_names(dir_fd: &OwnedFd, model_name: &str) -> Result<Vec<String>, RepoError> {
+    let mut buf = Vec::with_capacity(GETDENTS_BUF_BYTES);
+    let mut iter = RawDir::new(dir_fd.as_fd(), buf.spare_capacity_mut());
+    let mut names = Vec::new();
+    while let Some(entry) = iter.next() {
+        let entry = entry.map_err(|err| RepoError::Io(io::Error::from(err)))?;
+        let raw_name: &CStr = entry.file_name();
+        if matches!(raw_name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let name = raw_name.to_str().map_err(|_| RepoError::UnsafePath {
+            model: model_name.to_owned(),
+            detail: "non-UTF-8 entry in repository directory".to_owned(),
+        })?;
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+fn stat_entry_nofollow(dir_fd: &OwnedFd, name: &str) -> Result<FileType, RepoError> {
+    let st = statat(dir_fd.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|err| RepoError::Io(io::Error::from(err)))?;
+    Ok(FileType::from_raw_mode(st.st_mode))
+}
+
 fn collect_sibling_files(
-    version_dir: &Path,
+    version_fd: &OwnedFd,
     model_filename: &str,
     model_name: &str,
 ) -> Result<Vec<String>, RepoError> {
     let mut sibling_files = Vec::new();
-    for entry in fs::read_dir(version_dir)? {
-        let entry = entry?;
-        let Ok(file_name) = entry.file_name().into_string() else {
-            return Err(RepoError::UnsafePath {
-                model: model_name.to_owned(),
-                detail: "non-UTF-8 entry in version directory".to_owned(),
-            });
-        };
+    for file_name in read_dir_utf8_names(version_fd, model_name)? {
         if file_name == model_filename {
             continue;
         }
-        let meta = fs::symlink_metadata(entry.path())?;
-        if meta.file_type().is_symlink() {
+        let file_type = stat_entry_nofollow(version_fd, &file_name)?;
+        if file_type.is_symlink() {
             return Err(RepoError::UnsafePath {
                 model: model_name.to_owned(),
                 detail: format!("symlink {file_name:?} rejected inside model version directory"),
             });
         }
-        if meta.file_type().is_file() {
+        if file_type.is_file() {
             sibling_files.push(file_name);
         }
     }
@@ -231,9 +234,7 @@ fn collect_sibling_files(
     reason = "internal staging helper passes already-validated dirfds and names without extra wrapper struct"
 )]
 fn stage_into_dir(
-    canonical_root: &Path,
     version_fd: &OwnedFd,
-    version_dir: &Path,
     staging_root: &Path,
     container_key: &str,
     model_name: &str,
@@ -259,9 +260,7 @@ fn stage_into_dir(
         drop(model_file);
         for sibling in sibling_files {
             validate_model_name(sibling)?;
-            let sib_path = version_dir.join(sibling);
             let mut sib_file = open_regular_nofollow(version_fd, Path::new(sibling), model_name)?;
-            verify_contained(canonical_root, &sib_path, model_name)?;
             copy_bounded_file(
                 &mut sib_file,
                 &stage_dir.join(sibling),
@@ -284,14 +283,10 @@ fn stage_into_dir(
 
 fn read_optional_config(
     model_fd: &OwnedFd,
-    canonical_root: &Path,
-    model_dir: &Path,
     model_name: &str,
 ) -> Result<Option<ModelConfig>, RepoError> {
-    let config_name = Path::new("config.pbtxt");
-    match open_regular_nofollow(model_fd, config_name, model_name) {
+    match open_regular_nofollow(model_fd, Path::new("config.pbtxt"), model_name) {
         Ok(mut file) => {
-            verify_contained(canonical_root, &model_dir.join(config_name), model_name)?;
             let bytes = read_bounded_file(&mut file, MAX_CONFIG_PBTXT_BYTES, model_name)?;
             let text = String::from_utf8(bytes).map_err(|err| RepoError::InvalidConfig {
                 model: model_name.to_owned(),
@@ -310,29 +305,25 @@ fn read_optional_config(
 }
 
 fn find_latest_version(
-    model_dir: &Path,
+    model_fd: &OwnedFd,
     model_name: &str,
 ) -> Result<Option<(u64, String)>, RepoError> {
     let mut best: Option<(u64, String)> = None;
-    for entry in fs::read_dir(model_dir)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
+    for name in read_dir_utf8_names(model_fd, model_name)? {
         let Ok(num) = name.parse::<u64>() else {
             continue;
         };
         if num == 0 {
             continue;
         }
-        let meta = fs::symlink_metadata(entry.path())?;
-        if meta.file_type().is_symlink() {
+        let file_type = stat_entry_nofollow(model_fd, &name)?;
+        if file_type.is_symlink() {
             return Err(RepoError::UnsafePath {
                 model: model_name.to_owned(),
                 detail: format!("version {name:?} must not be a symlink"),
             });
         }
-        if meta.file_type().is_dir() && best.as_ref().is_none_or(|(prev, _)| num > *prev) {
+        if file_type.is_dir() && best.as_ref().is_none_or(|(prev, _)| num > *prev) {
             best = Some((num, name));
         }
     }
@@ -385,24 +376,6 @@ fn map_open_errno(err: rustix::io::Errno, path: &Path, model_name: &str) -> Repo
     } else {
         RepoError::Io(io::Error::from(err))
     }
-}
-
-fn verify_contained(
-    canonical_root: &Path,
-    target: &Path,
-    model_name: &str,
-) -> Result<(), RepoError> {
-    let canonical = fs::canonicalize(target).map_err(|err| RepoError::UnsafePath {
-        model: model_name.to_owned(),
-        detail: format!("canonicalize {} failed: {err}", target.display()),
-    })?;
-    if !canonical.starts_with(canonical_root) {
-        return Err(RepoError::UnsafePath {
-            model: model_name.to_owned(),
-            detail: format!("{} escapes repository root", canonical.display()),
-        });
-    }
-    Ok(())
 }
 
 fn read_bounded_file(file: &mut File, limit: u64, model_name: &str) -> Result<Vec<u8>, RepoError> {
