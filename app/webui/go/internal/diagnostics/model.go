@@ -43,7 +43,7 @@ type (
 		Attempts  int       `gorm:"column:attempts"`
 	}
 
-	// actorTime scans Francis timestamps: SQLite stores epoch milliseconds, Postgres a timestamp.
+	// actorTime scans Francis timestamps (SQLite stores epoch milliseconds).
 	actorTime time.Time
 )
 

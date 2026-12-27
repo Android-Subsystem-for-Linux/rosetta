@@ -21,7 +21,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (

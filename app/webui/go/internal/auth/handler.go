@@ -397,9 +397,6 @@ func (h *AuthHandler) UpdateMyProfile(ctx context.Context, input *UpdateMyProfil
 		if errors.Is(err, userInternal.ErrEmailChangeBlocked) {
 			return nil, huma.Error403Forbidden(userInternal.ErrEmailChangeBlocked.Error())
 		}
-		if errors.Is(err, userInternal.ErrLdapManaged) {
-			return nil, handlerutil.APIError(err)
-		}
 		if errors.Is(err, common.ErrValidation) {
 			return nil, handlerutil.APIError(err)
 		}
@@ -719,7 +716,7 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 			return
 		}
 
-		if reqs.apiKeyAuth && ctx.Header(middleware.HeaderApiKey) != "" {
+		if reqs.apiKeyAuth && ctx.Header(middleware.HeaderAPIKey) != "" {
 			handleApiKeyAuth(p.API, ctx, p.AuthService, p.APIKeyService, p.PermResolver, p.EnvTokenResolver, reqs.bearerAuth, next)
 			return
 		}
@@ -761,7 +758,7 @@ func handleApiKeyAuth(
 		huma.Context,
 	),
 ) {
-	if authenticatedUser, key, err := apiKeyService.ValidateApiKeyWithID(ctx.Context(), ctx.Header(middleware.HeaderApiKey)); err == nil && authenticatedUser != nil {
+	if authenticatedUser, key, err := apiKeyService.ValidateApiKeyWithID(ctx.Context(), ctx.Header(middleware.HeaderAPIKey)); err == nil && authenticatedUser != nil {
 		// Personal keys inherit the owner's role permissions (same resolution
 		// as session auth); scoped keys are limited to their own grants.
 		var ps *authz.PermissionSet
@@ -774,11 +771,11 @@ func handleApiKeyAuth(
 			}
 		}
 		newCtx := setUserInContext(ctx.Context(), authenticatedUser, ps)
-		newCtx = context.WithValue(newCtx, middleware.ContextKeyApiKeyID, key.ID)
+		newCtx = context.WithValue(newCtx, middleware.ContextKeyAPIKeyID, key.ID)
 		next(huma.WithContext(ctx, newCtx))
 		return
 	}
-	if authenticatedUser, env, ok := tryEnvironmentAccessTokenAuth(ctx, envTokenResolver, ctx.Header(middleware.HeaderApiKey)); ok {
+	if authenticatedUser, env, ok := tryEnvironmentAccessTokenAuth(ctx, envTokenResolver, ctx.Header(middleware.HeaderAPIKey)); ok {
 		if token, _ := extractBearerToken(ctx); allowBearerFallback && token != "" {
 			nextCtx, handled := handleBearerAuth(api, ctx, authService, permResolver)
 			if handled {
@@ -923,7 +920,7 @@ func (m *AuthMiddleware) managerAuth(ctx context.Context, c *echo.Context, next 
 		}
 	}
 
-	if apiKey := req.Header.Get(middleware.HeaderApiKey); apiKey != "" {
+	if apiKey := req.Header.Get(middleware.HeaderAPIKey); apiKey != "" {
 		return m.apiKeyHeaderAuth(ctx, c, next, apiKey)
 	}
 

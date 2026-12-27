@@ -28,7 +28,6 @@ import (
 	"kit.getarcane.app/acfs"
 	"kit.getarcane.app/concurrency"
 	"kit.getarcane.app/docker"
-	"kit.getarcane.app/normalization"
 	"kit.getarcane.app/sys/crypto"
 	"kit.getarcane.app/updater/labels"
 
@@ -462,85 +461,8 @@ func (s *SettingsService) UpdateSettings(ctx context.Context, updates types.Sett
 		return normalized
 	}
 
-	for _, target := range []struct {
-		key    string
-		name   string
-		secret string
-	}{
-		{
-			key:    "oidcIssuerUrl",
-			name:   "OIDC issuer URL",
-			secret: "oidcClientSecret",
-		},
-		{
-			key:    "oidcAuthorizationEndpoint",
-			name:   "OIDC authorization endpoint",
-			secret: "oidcClientSecret",
-		},
-		{
-			key:    "oidcTokenEndpoint",
-			name:   "OIDC token endpoint",
-			secret: "oidcClientSecret",
-		},
-		{
-			key:    "oidcUserinfoEndpoint",
-			name:   "OIDC userinfo endpoint",
-			secret: "oidcClientSecret",
-		},
-		{
-			key:    "oidcJwksEndpoint",
-			name:   "OIDC JWKS endpoint",
-			secret: "oidcClientSecret",
-		},
-		{
-			key:    "oidcDeviceAuthorizationEndpoint",
-			name:   "OIDC device authorization endpoint",
-			secret: "oidcClientSecret",
-		},
-		{
-			key:    "ldapUrl",
-			name:   "LDAP URL",
-			secret: "ldapBindPassword",
-		},
-	} {
-		current, _, _, _ := cfg.FieldByKey(target.key)
-		storedSecret, _, _, _ := cfg.FieldByKey(target.secret)
-		if err := validation.ValidateCredentialTargetChange(
-			target.name,
-			current,
-			submittedValue(target.key),
-			normalizeTargetURL,
-			map[string]bool{target.secret: storedSecret != ""},
-			map[string]bool{target.secret: submittedValue(target.secret) != nil},
-		); err != nil {
-			return err
-		}
-	}
-
-	for _, key := range []string{"authLocalEnabled", "oidcEnabled", "ldapEnabled"} {
-		if submittedValue(key) != nil &&
-			effectiveValue("authLocalEnabled") != "true" && effectiveValue("oidcEnabled") != "true" && effectiveValue("ldapEnabled") != "true" {
-			return fieldErr(key, errors.New("local authentication, OIDC, and LDAP cannot all be disabled"))
-		}
-	}
-
-	for _, required := range []struct {
-		toggle string
-		key    string
-	}{
-		{toggle: "oidcEnabled", key: "oidcClientId"},
-		{toggle: "oidcEnabled", key: "oidcClientSecret"},
-		{toggle: "oidcEnabled", key: "oidcIssuerUrl"},
-		{toggle: "ldapEnabled", key: "ldapUrl"},
-		{toggle: "ldapEnabled", key: "ldapBindDn"},
-		{toggle: "ldapEnabled", key: "ldapBindPassword"},
-		{toggle: "ldapEnabled", key: "ldapBase"},
-		{toggle: "ldapEnabled", key: "ldapAttributeUserUniqueIdentifier"},
-		{toggle: "ldapEnabled", key: "ldapAttributeUserUsername"},
-	} {
-		if effectiveValue(required.toggle) == "true" && strings.TrimSpace(effectiveValue(required.key)) == "" {
-			return fieldErr(required.key, fmt.Errorf("%s is required when %s is on", required.key, required.toggle))
-		}
+	if submittedValue("authLocalEnabled") != nil && effectiveValue("authLocalEnabled") != "true" {
+		return fieldErr("authLocalEnabled", errors.New("local authentication cannot be disabled"))
 	}
 
 	if err := validation.ValidateCredentialTargetChange(
@@ -641,9 +563,6 @@ func (s *SettingsService) persistSettings(ctx context.Context, values []SettingV
 	_, byKey := settingsFields()
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, setting := range values {
-			if setting.Key == "oidcProviderName" {
-				setting.Value = normalization.Text(setting.Value, normalization.TextOptions{Trim: true, NFC: true})
-			}
 			if byKey[setting.Key].isEncrypted && setting.Value != "" {
 				encrypted, encryptErr := crypto.Encrypt(setting.Value)
 				if encryptErr != nil {

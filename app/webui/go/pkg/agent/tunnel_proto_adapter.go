@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 var errUnknownTunnelPayload = errors.New("unknown tunnel payload type")

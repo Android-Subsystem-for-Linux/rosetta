@@ -22,7 +22,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/ws"
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (
@@ -56,6 +56,9 @@ type (
 )
 
 const (
+	DefaultHeartbeatInterval = 10 * time.Second
+	DefaultWriteTimeout      = 10 * time.Second
+
 	maxGRPCTunnelMessageSize                          = 16 * 1024 * 1024
 	maxWebSocketTunnelMessageSize                     = 2 * maxGRPCTunnelMessageSize
 	maxWebSocketRegisterMessageSize                   = 64 << 10

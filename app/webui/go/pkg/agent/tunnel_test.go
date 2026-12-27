@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (

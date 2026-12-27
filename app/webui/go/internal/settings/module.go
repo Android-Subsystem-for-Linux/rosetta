@@ -99,7 +99,7 @@ func RegisterSettings(api huma.API, h *SettingsHandler) {
 		Method:      http.MethodGet,
 		Path:        "/settings",
 		Summary:     "Get app-wide settings",
-		Description: "Get the app-wide settings owned by the manager, excluding authentication and OIDC",
+		Description: "Get the app-wide settings owned by the manager, excluding authentication",
 		Tags:        []string{"Settings"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}, authz.PermSettingsRead, h.GetManagerSettings)
@@ -119,7 +119,7 @@ func RegisterSettings(api huma.API, h *SettingsHandler) {
 		Method:      http.MethodGet,
 		Path:        "/settings/authentication",
 		Summary:     "Get authentication settings",
-		Description: "Get the local authentication, session, and OIDC settings. Requires a global admin",
+		Description: "Get the local authentication and session settings. Requires a global admin",
 		Tags:        []string{"Settings"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}), h.GetAuthenticationSettings)
@@ -129,7 +129,7 @@ func RegisterSettings(api huma.API, h *SettingsHandler) {
 		Method:      http.MethodPatch,
 		Path:        "/settings/authentication",
 		Summary:     "Update authentication settings",
-		Description: "Update the local authentication, session, and OIDC settings. Requires a global admin",
+		Description: "Update the local authentication and session settings. Requires a global admin",
 		Tags:        []string{"Settings"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}), h.UpdateAuthenticationSettings)

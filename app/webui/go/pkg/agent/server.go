@@ -27,7 +27,7 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/ws"
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (
@@ -41,6 +41,7 @@ type (
 )
 
 const (
+	tunnelConnectPath        = "/api/tunnel/connect"
 	TunnelStaleTimeout       = 2 * time.Minute
 	tunnelStaleSweepInterval = time.Minute
 	errAgentTokenRequired    = "agent token required"
@@ -435,4 +436,12 @@ func (s *TunnelServer) presentsCurrentCA(state *tls.ConnectionState) bool {
 	legacy := s.MTLS.legacyCA.Load()
 	chain := state.VerifiedChains[0]
 	return legacy != nil && !chain[len(chain)-1].Equal(legacy)
+}
+
+func agentAuthCredentials(token string) map[string]string {
+	return map[string]string{
+		HeaderAgentToken:    token,
+		HeaderAPIKey:        token,
+		HeaderAuthorization: bearerScheme + token,
+	}
 }

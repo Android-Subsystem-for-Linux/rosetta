@@ -111,7 +111,7 @@ func TestRecoveryEnvironmentIncludesRuntimeSecrets(t *testing.T) {
 
 func TestRecoveryEnvironmentIncludesEnvSourcedSettings(t *testing.T) {
 	settingsEnv := settingsInternal.Env{
-		"oidcClientSecret":  "oidc-secret",
+		"githubToken":       "gh-secret",
 		"dockerHost":        "tcp://docker:2375",
 		"projectsDirectory": "/srv/projects",
 	}
@@ -131,7 +131,7 @@ func TestRecoveryEnvironmentIncludesEnvSourcedSettings(t *testing.T) {
 		Settings:    settingsService,
 		SettingsEnv: settingsEnv,
 	}).recoveryEnvironment(t.Context())
-	require.Equal(t, "oidc-secret", recovered["WEBUI_OIDC_CLIENT_SECRET"])
+	require.Equal(t, "gh-secret", recovered["WEBUI_GITHUB_TOKEN"])
 	require.Equal(t, "tcp://docker:2375", recovered["DOCKER_HOST"])
 	require.Equal(t, "/srv/projects", recovered["WEBUI_PROJECTS_DIRECTORY"])
 	require.NotContains(t, recovered, "PROJECTS_DIRECTORY")

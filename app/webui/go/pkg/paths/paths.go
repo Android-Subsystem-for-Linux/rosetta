@@ -1,3 +1,4 @@
+// Package paths centralizes writable host directories and safe path helpers.
 package paths
 
 import (

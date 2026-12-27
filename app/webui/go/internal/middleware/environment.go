@@ -27,7 +27,7 @@ import (
 type (
 	EnvResolver func(ctx context.Context, id string) (*string, bool, error)
 
-	// Sudo permission sets (internal agent proxies) bypass authorization.
+	// AuthValidator authenticates a proxy request; sudo permission sets (internal agent proxies) bypass authorization.
 	AuthValidator func(ctx context.Context, c *echo.Context) (perms *authz.PermissionSet, user *types.Actor, boundEnvID *string, authenticated bool)
 
 	// SessionCheck fails once a session may no longer keep a proxied WebSocket open.
@@ -129,8 +129,6 @@ func (m *EnvironmentMiddleware) Handle(c *echo.Context, next echo.HandlerFunc) e
 	// Environment keys are bound to one target even on public routes.
 	if boundEnvID != nil && *boundEnvID != envID {
 		return writeProxyError(c, http.StatusForbidden, proxyForbiddenMessage)
-	}
-	if user != nil {
 	}
 
 	// SECURITY: forwarded identity headers are always cleared first; only server-resolved values are sent.

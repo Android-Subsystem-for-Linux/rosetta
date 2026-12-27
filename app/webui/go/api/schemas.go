@@ -7,6 +7,7 @@ import (
 	mobyMount "github.com/moby/moby/api/types/mount"
 	mobyNetwork "github.com/moby/moby/api/types/network"
 	mobyRegistry "github.com/moby/moby/api/types/registry"
+	// Retained only because moby SystemInfo.GenericResources embeds swarm.GenericResource, which collides with types.GenericResource in Huma.
 	mobySwarm "github.com/moby/moby/api/types/swarm"
 )
 
@@ -14,14 +15,8 @@ type (
 	dockerMountDriver                  mobyMount.Driver
 	dockerNetworkConfigReference       mobyNetwork.ConfigReference
 	dockerRegistryServiceConfig        mobyRegistry.ServiceConfig
-	dockerSwarmConfigReference         mobySwarm.ConfigReference
 	dockerSwarmDiscreteGenericResource mobySwarm.DiscreteGenericResource
-	dockerSwarmDriver                  mobySwarm.Driver
 	dockerSwarmGenericResource         mobySwarm.GenericResource
-	dockerSwarmPlacement               mobySwarm.Placement
-	dockerSwarmResources               mobySwarm.Resources
-	dockerSwarmRestartPolicy           mobySwarm.RestartPolicy
-	dockerSwarmUpdateConfig            mobySwarm.UpdateConfig
 )
 
 var schemaTypeAliases = map[reflect.Type]reflect.Type{
@@ -29,12 +24,6 @@ var schemaTypeAliases = map[reflect.Type]reflect.Type{
 	reflect.TypeFor[mobyMount.Driver]():                  reflect.TypeFor[dockerMountDriver](),
 	reflect.TypeFor[mobyNetwork.ConfigReference]():       reflect.TypeFor[dockerNetworkConfigReference](),
 	reflect.TypeFor[mobyRegistry.ServiceConfig]():        reflect.TypeFor[dockerRegistryServiceConfig](),
-	reflect.TypeFor[mobySwarm.ConfigReference]():         reflect.TypeFor[dockerSwarmConfigReference](),
 	reflect.TypeFor[mobySwarm.DiscreteGenericResource](): reflect.TypeFor[dockerSwarmDiscreteGenericResource](),
-	reflect.TypeFor[mobySwarm.Driver]():                  reflect.TypeFor[dockerSwarmDriver](),
 	reflect.TypeFor[mobySwarm.GenericResource]():         reflect.TypeFor[dockerSwarmGenericResource](),
-	reflect.TypeFor[mobySwarm.Placement]():               reflect.TypeFor[dockerSwarmPlacement](),
-	reflect.TypeFor[mobySwarm.Resources]():               reflect.TypeFor[dockerSwarmResources](),
-	reflect.TypeFor[mobySwarm.RestartPolicy]():           reflect.TypeFor[dockerSwarmRestartPolicy](),
-	reflect.TypeFor[mobySwarm.UpdateConfig]():            reflect.TypeFor[dockerSwarmUpdateConfig](),
 }

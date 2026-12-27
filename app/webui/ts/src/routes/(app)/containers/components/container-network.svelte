@@ -129,7 +129,6 @@
 
 <div class="space-y-6">
 	<Card.Root id="container-port-mappings">
-		<!-- fallow-ignore-next-line code-duplication -- container vs swarm-service network; typed props diverge across the boundary -->
 		<Card.Header icon={NetworksIcon}>
 			<div class="flex flex-col space-y-1.5">
 				<Card.Title>
@@ -141,7 +140,6 @@
 		</Card.Header>
 		<Card.Content>
 			{#if container.ports && container.ports.length > 0}
-				<!-- fallow-ignore-next-line code-duplication -- container vs swarm-service network; typed props diverge across the boundary -->
 				<PortBadge ports={container.ports} environmentId={envId} />
 			{:else}
 				<div class="rounded-lg border border-dashed py-12 text-center text-muted-foreground">
@@ -165,7 +163,6 @@
 		<Card.Content>
 			{#if container.networkSettings?.networks && Object.keys(container.networkSettings.networks).length > 0}
 				<div class="divide-y divide-border/60">
-					<!-- fallow-ignore-next-line code-duplication -- container vs swarm-service network; typed props diverge across the boundary -->
 					{#each Object.entries(container.networkSettings.networks) as [networkName, rawNetworkConfig] (networkName)}
 						<section class="py-5 first:pt-0 last:pb-0">
 							<div class="flex items-center gap-3 pb-1">
@@ -229,7 +226,6 @@
 											<div class="cursor-pointer font-mono break-all select-all" title={m.common_click_to_select()}>
 												{alias.value}
 											</div>
-											<!-- fallow-ignore-next-line code-duplication -- container vs swarm-service network; typed props diverge across the boundary -->
 										{/each}
 									</KeyValueCard>
 								{/if}

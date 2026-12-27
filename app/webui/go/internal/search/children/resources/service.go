@@ -18,7 +18,6 @@ import (
 	kit "kit.getarcane.app"
 	"kit.getarcane.app/concurrency"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -173,61 +172,6 @@ var kinds = []kind{
 	})},
 	{name: "gitops-sync", path: "/gitops/syncs", permission: authz.PermGitOpsList, sort: "name", parse: rows(namedOnly)},
 	{name: "webhook", path: "/webhooks", permission: authz.PermWebhooksList, parse: rows(namedOnly)},
-	{name: "swarm-service", path: "/swarm/services", permission: authz.PermSwarmServicesList, sort: "name", runtime: true, clustered: true, parse: rows(namedOnly)},
-	// The stacks endpoint already deduplicates per cluster ID and stack name, keeping separate clusters distinct.
-	{name: "swarm-stack", path: "/swarm/stacks", permission: authz.PermSwarmStacksList, sort: "name", runtime: true, parse: rows(namedOnly)},
-	{name: "swarm-node", path: "/swarm/nodes", permission: authz.PermSwarmNodesList, sort: "hostname", runtime: true, clustered: true, parse: rows(func(row struct {
-		ID            string `json:"id"`
-		Hostname      string `json:"hostname"`
-		Role          string `json:"role"`
-		EnvironmentID string `json:"environmentId"`
-	},
-	) types.ResourceSearchResult {
-		return types.ResourceSearchResult{ //exhaustruct:enforce
-			Type:          "",
-			ID:            row.ID,
-			Name:          row.Hostname,
-			Detail:        row.Role,
-			EnvironmentID: row.EnvironmentID,
-			TargetType:    "",
-			TargetID:      "",
-			CreatedAt:     "",
-		}
-	})},
-	{name: "swarm-config", path: "/swarm/configs", permission: authz.PermSwarmConfigsList, sort: "name", runtime: true, clustered: true, parse: rows(swarmKv)},
-	{name: "swarm-secret", path: "/swarm/secrets", permission: authz.PermSwarmSecretsList, sort: "name", runtime: true, clustered: true, parse: rows(swarmKv)},
-	{name: "podman-pod", path: "/podman/pods", permission: authz.PermPodmanPodsList, sort: "name", runtime: true, parse: rows(namedStatus)},
-	{name: "podman-quadlet", path: "/podman/quadlets", permission: authz.PermPodmanQuadletsList, sort: "name", runtime: true, parse: rows(func(row namedWithStatus) types.ResourceSearchResult {
-		return types.ResourceSearchResult{ //exhaustruct:enforce
-			Type:          "",
-			ID:            row.Name,
-			Name:          row.Name,
-			Detail:        row.Status,
-			EnvironmentID: row.EnvironmentID,
-			TargetType:    "",
-			TargetID:      "",
-			CreatedAt:     "",
-		}
-	})},
-	{name: "podman-secret", path: "/podman/secrets", permission: authz.PermPodmanSecretsList, sort: "name", runtime: true, parse: rows(func(row struct {
-		ID   string `json:"id"`
-		Spec struct {
-			Name string `json:"name"`
-		} `json:"spec"`
-		EnvironmentID string `json:"environmentId"`
-	},
-	) types.ResourceSearchResult {
-		return types.ResourceSearchResult{ //exhaustruct:enforce
-			Type:          "",
-			ID:            row.ID,
-			Name:          row.Spec.Name,
-			Detail:        "",
-			EnvironmentID: row.EnvironmentID,
-			TargetType:    "",
-			TargetID:      "",
-			CreatedAt:     "",
-		}
-	})},
 	{name: "template", path: "/templates", permission: authz.PermTemplatesList, global: true, parse: rows(namedOnly)},
 	{name: "registry", path: "/registries", permission: authz.PermRegistriesList, global: true, parse: rows(func(row struct {
 		ID  string `json:"id"`
@@ -325,26 +269,6 @@ func namedDriver(row namedWithDriver) types.ResourceSearchResult {
 	}
 }
 
-func swarmKv(row struct {
-	ID   string `json:"id"`
-	Spec struct {
-		Name string `json:"Name"`
-	} `json:"spec"`
-	EnvironmentID string `json:"environmentId"`
-},
-) types.ResourceSearchResult {
-	return types.ResourceSearchResult{ //exhaustruct:enforce
-		Type:          "",
-		ID:            row.ID,
-		Name:          row.Spec.Name,
-		Detail:        "",
-		EnvironmentID: row.EnvironmentID,
-		TargetType:    "",
-		TargetID:      "",
-		CreatedAt:     "",
-	}
-}
-
 func rows[T any](toResult func(T) types.ResourceSearchResult) func(jsontext.Value) (page, error) {
 	return func(body jsontext.Value) (page, error) {
 		var list struct {
@@ -397,13 +321,6 @@ func Search(ctx context.Context, req Request) ([]types.ResourceSearchResult, []t
 	return results, failures
 }
 
-func isUnsupportedRuntimeError(message string) bool {
-	return strings.Contains(message, common.ErrSwarmNotEnabled.Error()) ||
-		strings.Contains(message, common.ErrSwarmManagerRequired.Error()) ||
-		strings.Contains(message, common.ErrPodmanNotDetected.Error()) ||
-		strings.Contains(message, "quadlet management requires Podman")
-}
-
 func searchKind(ctx context.Context, req Request, k kind) page {
 	var environments []string
 	if k.global {
@@ -426,8 +343,6 @@ func searchKind(ctx context.Context, req Request, k kind) page {
 
 	found, err := listKind(ctx, req, k, environments)
 	switch {
-	case err != nil && k.runtime && isUnsupportedRuntimeError(err.Error()):
-		return page{}
 	case err != nil && k.global:
 		slog.WarnContext(ctx, "resource search could not list a resource type", "type", k.name, "error", err)
 		return page{}
@@ -440,10 +355,6 @@ func searchKind(ctx context.Context, req Request, k kind) page {
 			})
 		}
 		return page{failures: failures}
-	case k.runtime:
-		found.failures = slices.DeleteFunc(found.failures, func(failure types.EnvironmentFailure) bool {
-			return isUnsupportedRuntimeError(failure.Message)
-		})
 	}
 	return found
 }

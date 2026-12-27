@@ -78,7 +78,6 @@ var (
 		"agentTunnelStreamWindowMb",
 		"allEnvironmentsLimit",
 		"analyticsEnabled",
-		"apnsEnabled",
 		"authLocalEnabled",
 		"authPasswordMinLength",
 		"authPasswordRequireLowercase",
@@ -127,7 +126,6 @@ var (
 		"eventCleanupInterval",
 		"experimentalFeaturesEnabled",
 		"expiredSessionsCleanupInterval",
-		"featureSwarmEnabled",
 		"featureVulnerabilityManagementEnabled",
 		"followProjectSymlinks",
 		"frontendCacheMinutes",
@@ -155,24 +153,6 @@ var (
 		"imagePatchSuffix",
 		"imagePatchTimeoutSec",
 		"jobRunTimeout",
-		"ldapAttributeGroupMember",
-		"ldapAttributeGroupName",
-		"ldapAttributeUserDisplayName",
-		"ldapAttributeUserEmail",
-		"ldapAttributeUserProfilePicture",
-		"ldapAttributeUserUniqueIdentifier",
-		"ldapAttributeUserUsername",
-		"ldapBase",
-		"ldapBindDn",
-		"ldapBindPassword",
-		"ldapEnabled",
-		"ldapSkipCertVerify",
-		"ldapSoftDeleteUsers",
-		"ldapStartTls",
-		"ldapSyncInterval",
-		"ldapUrl",
-		"ldapUserGroupSearchFilter",
-		"ldapUserSearchFilter",
 		"lifecycleDefaultRunnerImage",
 		"lifecycleEnabled",
 		"lifecycleMaxTimeoutSec",
@@ -189,23 +169,6 @@ var (
 		"metricsSampleInterval",
 		"networkOperationTimeout",
 		"notificationsIncludeReleaseLinks",
-		"oidcAuthorizationEndpoint",
-		"oidcAutoRedirectToProvider",
-		"oidcClientId",
-		"oidcClientSecret",
-		"oidcDeviceAuthorizationEndpoint",
-		"oidcEnabled",
-		"oidcGroupsClaim",
-		"oidcIssuerUrl",
-		"oidcJwksEndpoint",
-		"oidcMergeAccounts",
-		"oidcMobileRedirectUris",
-		"oidcProviderLogoUrl",
-		"oidcProviderName",
-		"oidcScopes",
-		"oidcSkipTlsVerify",
-		"oidcTokenEndpoint",
-		"oidcUserinfoEndpoint",
 		"pollingEnabled",
 		"pollingInterval",
 		"projectOperationTimeout",
@@ -340,12 +303,6 @@ func TestGenerate_SettingsMatchModelMetadata(t *testing.T) {
 	dockerHost, ok := entries["dockerHost"]
 	require.True(t, ok)
 	assert.Equal(t, "DOCKER_HOST", dockerHost.Env)
-
-	oidcSecret, ok := entries["oidcClientSecret"]
-	require.True(t, ok)
-	assert.True(t, oidcSecret.Sensitive)
-	assert.Equal(t, "WEBUI_OIDC_CLIENT_SECRET", oidcSecret.Env)
-	assert.Empty(t, oidcSecret.Default)
 
 	_, hasRuntimeDerived := entries["uiConfigDisabled"]
 	assert.False(t, hasRuntimeDerived)

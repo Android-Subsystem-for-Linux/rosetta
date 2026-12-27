@@ -1,3 +1,4 @@
+// Package middleware provides HTTP and Huma middleware for auth, CORS, CSRF, rate limiting, and environment proxying.
 package middleware
 
 import (
@@ -16,14 +17,14 @@ type (
 
 const (
 	HeaderAgentToken                            = "X-Asl-Agent-Token" // #nosec G101: header name, not a credential
-	HeaderApiKey                                = "X-Api-Key"         // #nosec G101: header name, not a credential
+	HeaderAPIKey                                = "X-Api-Key"         // #nosec G101: header name, not a credential
 	HeaderActivityBatchID                       = "X-Asl-Batch-Id"
 	HeaderUpdateInitiatorID                     = "X-Asl-Update-Initiator-Id"
 	HeaderUpdateInitiatorName                   = "X-Asl-Update-Initiator-Name"
 	HeaderUpdateInitiatorDisplayName            = "X-Asl-Update-Initiator-Display-Name"
 	HeaderForwardedPermissions                  = "X-Asl-Forwarded-Permissions"
 	HeaderIconCatalog                           = "X-Asl-Icon-Catalog"
-	ContextKeyApiKeyID               ContextKey = "apiKeyID"
+	ContextKeyAPIKeyID               ContextKey = "apiKeyID"
 	ContextKeyUserID                 ContextKey = "userID"
 	ContextKeyCurrentSessionID       ContextKey = "currentSessionID"
 	ContextKeyCurrentSessionSource   ContextKey = "currentSessionSource"
@@ -55,7 +56,7 @@ func IsServiceAccountFromContext(ctx context.Context) bool {
 	return isServiceAccount
 }
 
-// Returns nil, false on unauthenticated paths.
+// PermissionsFromContext returns the caller's permission set, or nil, false on unauthenticated paths.
 func PermissionsFromContext(ctx context.Context) (*authz.PermissionSet, bool) {
 	ps, ok := ctx.Value(ContextKeyUserPermissions).(*authz.PermissionSet)
 	return ps, ok

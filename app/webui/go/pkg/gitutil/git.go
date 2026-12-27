@@ -103,8 +103,6 @@ const (
 	SSHHostKeyVerificationStrict    = "strict"
 	SSHHostKeyVerificationAcceptNew = "accept_new"
 	SSHHostKeyVerificationSkip      = "skip" // Skip host key verification (insecure)
-	defaultKnownHostsDataDir        = ""
-	defaultKnownHostsPath           = "/app/data/.ssh/known_hosts"
 )
 
 var scpLikeURLPattern = regexp.MustCompile(`^[^@/]+@[^:/]+:`)
@@ -348,11 +346,6 @@ func getKnownHostsPaths(
 ) ([]string, error) {
 	if localPath := getenv("SSH_KNOWN_HOSTS"); localPath != "" {
 		return []string{localPath}, nil
-	}
-
-	// Prefer Arcane's writable data directory, present in published images and PUID/PGID setups.
-	if info, err := stat(defaultKnownHostsDataDir); err == nil && info.IsDir() {
-		return []string{defaultKnownHostsPath}, nil
 	}
 
 	var homePath string

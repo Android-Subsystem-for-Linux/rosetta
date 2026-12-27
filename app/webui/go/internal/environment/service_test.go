@@ -15,7 +15,6 @@ import (
 
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/labstack/echo/v5"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
@@ -40,6 +39,7 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent/agenttest"
 	francistest "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis/testing"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
@@ -198,44 +198,7 @@ func createNamedTestEnvironment(t *testing.T, db *database.DB, id, name, apiURL 
 
 func startTestAgent(t *testing.T, tunnels *agent.TunnelRegistry, envID string, handler http.Handler) string {
 	t.Helper()
-
-	manager := echo.New()
-	manager.GET("/api/tunnel/connect", agent.NewTunnelServer(agent.TunnelServerOptions{
-		StreamWindowMiB: func() int {
-			return 16
-		},
-		Registry: tunnels,
-		Resolver: func(context.Context, string) (string, error) {
-			return envID, nil
-		},
-		MTLS: agent.NewMTLS(agent.MTLSConfig{}),
-	}).HandleConnect)
-	server := httptest.NewServer(manager)
-	t.Cleanup(server.Close)
-
-	agentCtx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	t.Cleanup(func() {
-		cancel()
-		tunnels.Unregister(envID)
-	})
-	_, startErr := agent.NewTunnelClient(agent.TunnelClientConfig{
-		StreamWindowMiB: func() int {
-			return 16
-		},
-		ReadinessProbe: func(context.Context) error {
-			return nil
-		},
-		Config: &agent.Config{
-			MTLS:           agent.NewMTLS(agent.MTLSConfig{ManagerURL: server.URL}),
-			AgentEnabled:   true,
-			AgentTransport: agent.TransportWebSocket,
-			AgentToken:     "agent-" + envID,
-		},
-		Handler: handler,
-	}).Start(agentCtx)
-	require.NoError(t, startErr)
-	require.True(t, tunnels.WaitForActive(t.Context(), envID, agent.WaitForActiveOptions{Timeout: 5 * time.Second}).IsPresent())
-
+	agenttest.ConnectFakeAgent(t, tunnels, envID, handler)
 	return "agent://" + envID
 }
 

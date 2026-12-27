@@ -16,7 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (
@@ -339,16 +339,16 @@ func TestAgentTunnelDisconnectReason(t *testing.T) {
 
 	t.Run("records connection lost when mux session drops", func(t *testing.T) {
 		agentConnCh := make(chan *websocket.Conn, 1)
-		agent := &TunnelClient{streamWindowMiB: testStreamWindowMiB, handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
-		})}
+		})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				return
 			}
 			agentConnCh <- conn
-			_ = agent.serveMuxSession(r.Context(), NewWebSocketTunnelConn(conn).muxConn(r.Context()), testStreamWindowMiB(), false)
+			_ = serveFakeMuxSession(r.Context(), NewWebSocketTunnelConn(conn).muxConn(r.Context()), testStreamWindowMiB(), handler)
 		}))
 		defer server.Close()
 

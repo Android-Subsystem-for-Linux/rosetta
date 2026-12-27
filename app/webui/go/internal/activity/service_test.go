@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/labstack/echo/v5"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
@@ -27,6 +26,7 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent/agenttest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
@@ -922,39 +922,7 @@ func TestSyncResourcesToEnvironmentOutcomes(t *testing.T) {
 				}
 			})
 			tunnels := agent.NewTunnelRegistry()
-			manager := echo.New()
-			manager.GET("/api/tunnel/connect", agent.NewTunnelServer(agent.TunnelServerOptions{
-				StreamWindowMiB: func() int {
-					return 16
-				},
-				Registry: tunnels,
-				Resolver: func(context.Context, string) (string, error) {
-					return "remote", nil
-				},
-				MTLS: agent.NewMTLS(agent.MTLSConfig{}),
-			}).HandleConnect)
-			managerServer := httptest.NewServer(manager)
-			defer managerServer.Close()
-			agentCtx, cancelAgent := context.WithCancel(t.Context())
-			defer cancelAgent()
-			defer tunnels.Unregister("remote")
-			_, startErr := agent.NewTunnelClient(agent.TunnelClientConfig{
-				StreamWindowMiB: func() int {
-					return 16
-				},
-				ReadinessProbe: func(context.Context) error {
-					return nil
-				},
-				Config: &agent.Config{
-					MTLS:           agent.NewMTLS(agent.MTLSConfig{ManagerURL: managerServer.URL}),
-					AgentEnabled:   true,
-					AgentTransport: agent.TransportWebSocket,
-					AgentToken:     "agent-token",
-				},
-				Handler: agentHandler,
-			}).Start(agentCtx)
-			require.NoError(t, startErr)
-			require.True(t, tunnels.WaitForActive(t.Context(), "remote", agent.WaitForActiveOptions{Timeout: 5 * time.Second}).IsPresent())
+			agenttest.ConnectFakeAgent(t, tunnels, "remote", agentHandler)
 			require.NoError(t, db.Create(&environmentInternal.Environment{ID: "remote", Name: "Remote", ApiUrl: "agent://remote", AccessToken: new("agent-token"), Enabled: true}).Error)
 			service := environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
 				DB:              db,

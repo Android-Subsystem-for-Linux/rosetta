@@ -16,7 +16,6 @@
 		typescript: 'none',
 		markdown: 'none',
 		html: 'none',
-		systemd: 'none',
 		plaintext: 'none'
 	};
 
@@ -31,7 +30,6 @@
 		typescript: async () => [(await import('@codemirror/lang-javascript')).javascript({ typescript: true, jsx: true })],
 		markdown: async () => [(await import('@codemirror/lang-markdown')).markdown()],
 		html: async () => [StreamLanguage.define((await import('@codemirror/legacy-modes/mode/xml')).html)],
-		systemd: async () => [StreamLanguage.define((await import('@codemirror/legacy-modes/mode/properties')).properties)],
 		plaintext: () => Promise.resolve([])
 	};
 
@@ -749,7 +747,6 @@
 		typescript: createEnterIndentKeymap('typescript'),
 		markdown: createEnterIndentKeymap('markdown'),
 		html: createEnterIndentKeymap('html'),
-		systemd: createEnterIndentKeymap('systemd'),
 		plaintext: createEnterIndentKeymap('plaintext')
 	};
 

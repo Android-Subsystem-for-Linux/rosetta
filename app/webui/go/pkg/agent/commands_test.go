@@ -19,13 +19,6 @@ func TestResolveCommandName(t *testing.T) {
 		shouldHit bool
 	}{
 		{name: "container list", method: "GET", path: "/api/agents/0/containers", command: "container.list", shouldHit: true},
-		{
-			name:      "Swarm task hostname lookup",
-			method:    http.MethodPost,
-			path:      "/api/agents/0/containers/swarm-tasks/hostnames",
-			command:   "container.swarm_task_hostnames",
-			shouldHit: true,
-		},
 		{name: "container edit config", method: "GET", path: "/api/agents/0/containers/abc/config", command: "container.edit_config", shouldHit: true},
 		{name: "container edit", method: "PUT", path: "/api/agents/0/containers/abc/config", command: "container.edit", shouldHit: true},
 		{name: "container edit config wrong method", method: "POST", path: "/api/agents/0/containers/abc/config", command: "container.edit_config", shouldHit: false},
@@ -107,12 +100,10 @@ func TestResolveCommandName(t *testing.T) {
 		{name: "activity cancel", method: "POST", path: "/api/agents/0/activities/activity-1?action=cancel", command: "activity.action", shouldHit: true},
 		{name: "activity history clear", method: "DELETE", path: "/api/agents/0/activities/history", command: "activity.history.clear", shouldHit: true},
 		{name: "health", method: "HEAD", path: "/api/agents/0/system/health", command: "system.health", shouldHit: true},
-		{name: "swarm node identity", method: "GET", path: "/api/swarm/identity", command: "swarm.node_identity", shouldHit: true},
 		{name: "ports list", method: "GET", path: "/api/agents/0/ports?limit=20", command: "port.list", shouldHit: true},
 		{name: "network topology", method: "GET", path: "/api/agents/0/networks/topology", command: "network.topology", shouldHit: true},
 		{name: "container auto-update", method: "PUT", path: "/api/agents/0/containers/abc/autoupdate", command: "container.auto_update.set", shouldHit: true},
 		{name: "project update services", method: "POST", path: "/api/agents/0/projects/p1?action=updateservices&services=web", command: "project.action", shouldHit: true},
-		{name: "swarm services list", method: "GET", path: "/api/agents/0/swarm/services", command: "swarm.service.list", shouldHit: true},
 		{name: "global project backup options", method: "GET", path: "/api/backups/projects/options", command: "project.backup.global.options", shouldHit: true},
 		{name: "global project backup config update", method: "PUT", path: "/api/backups/projects/config", command: "project.backup.global.config.update", shouldHit: true},
 		{name: "global project backup run", method: "POST", path: "/api/backups/projects/run", command: "project.backup.global.run", shouldHit: true},

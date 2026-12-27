@@ -81,11 +81,12 @@ func deriveAllowedOrigins(cfg *config.Config, custom []string) []string {
 						if strings.EqualFold(alt, host) {
 							continue
 						}
-						if port != "" {
+						switch {
+						case port != "":
 							origins = append(origins, u.Scheme+"://"+net.JoinHostPort(alt, port))
-						} else if strings.Contains(alt, ":") {
+						case strings.Contains(alt, ":"):
 							origins = append(origins, u.Scheme+"://["+alt+"]")
-						} else {
+						default:
 							origins = append(origins, u.Scheme+"://"+alt)
 						}
 					}

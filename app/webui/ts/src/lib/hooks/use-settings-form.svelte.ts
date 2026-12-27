@@ -84,12 +84,10 @@ export class UseSettingsForm<
 		return this.#hasSaved;
 	}
 
-	// fallow-ignore-next-line unused-class-member
 	get saveFunction() {
 		return this.#saveFunction ?? undefined;
 	}
 
-	// fallow-ignore-next-line unused-class-member
 	get resetFunction() {
 		return this.#resetFunction ?? undefined;
 	}

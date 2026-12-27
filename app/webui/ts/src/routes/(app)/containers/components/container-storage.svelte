@@ -76,7 +76,6 @@
 									<KeyValueCard label={m.common_driver()} valueFormat="text">{mount.driver}</KeyValueCard>
 								{/if}
 								{#if mount.propagation}
-									<!-- fallow-ignore-next-line code-duplication -- container vs swarm-service storage; typed Mount vs ServiceMount props diverge across the boundary -->
 									<KeyValueCard label={m.container_propagation()} valueFormat="text">{mount.propagation}</KeyValueCard>
 								{/if}
 							</KeyValueGrid>

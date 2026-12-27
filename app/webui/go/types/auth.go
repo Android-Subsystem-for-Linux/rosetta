@@ -19,7 +19,7 @@ type (
 	}
 
 	PasswordChange struct {
-		CurrentPassword string `json:"currentPassword,omitempty" writeOnly:"true" doc:"Current password of the user (required for non-OIDC users)"`
+		CurrentPassword string `json:"currentPassword,omitempty" writeOnly:"true" doc:"Current password of the user"`
 		NewPassword     string `json:"newPassword" writeOnly:"true" minLength:"8" doc:"New password for the user"`
 	}
 
@@ -50,11 +50,6 @@ type (
 		Success      bool                 `json:"success" doc:"Whether the authentication request was accepted"`
 	}
 
-	MobilePasskeyCompletion struct {
-		ExpiresAt     time.Time `json:"expiresAt" doc:"Mobile passkey transaction expiration time"`
-		TransactionID string    `json:"transactionId" doc:"Opaque mobile passkey transaction identifier"`
-	}
-
 	TokenRefreshResponse struct {
 		ExpiresAt    time.Time `json:"expiresAt" doc:"Expiration time of the new access token"`
 		Token        string    `json:"token" doc:"New JWT access token"`
@@ -65,86 +60,6 @@ type (
 	AutoLoginConfig struct {
 		Username string `json:"username" doc:"Username for auto-login (only returned if enabled)"`
 		Enabled  bool   `json:"enabled" doc:"Whether auto-login is enabled"`
-	}
-
-	PasskeyLoginAvailability struct {
-		Available bool `json:"available" doc:"Whether a passkey is registered for the current WebAuthn domain"`
-	}
-
-	OidcUserInfo struct {
-		Extra             map[string]any `json:"-"`
-		Subject           string         `json:"sub"`
-		Name              string         `json:"name,omitempty" unorm:"nfc" trim:"true"`
-		Email             string         `json:"email,omitempty"`
-		PreferredUsername string         `json:"preferred_username,omitempty"`
-		GivenName         string         `json:"given_name,omitempty" unorm:"nfc" trim:"true"`
-		FamilyName        string         `json:"family_name,omitempty" unorm:"nfc" trim:"true"`
-		Roles             []string       `json:"roles,omitempty"`
-		Groups            []string       `json:"groups,omitempty"`
-		EmailVerified     bool           `json:"email_verified,omitempty"`
-		Admin             bool           `json:"admin,omitempty"`
-	}
-
-	OidcTokenResponse struct {
-		AccessToken  string `json:"access_token"`
-		TokenType    string `json:"token_type"`
-		RefreshToken string `json:"refresh_token,omitempty"`
-		IDToken      string `json:"id_token,omitempty"`
-
-		ExpiresIn int `json:"expires_in,omitempty"`
-	}
-
-	OidcStatusInfo struct {
-		ProviderName    string `json:"providerName,omitempty"`
-		ProviderLogoUrl string `json:"providerLogoUrl,omitempty"`
-		MergeAccounts   bool   `json:"mergeAccounts"`
-	}
-
-	OidcAuthUrlRequest struct {
-		RedirectUri string `json:"redirectUri"`
-
-		MobileRedirectUri string `json:"mobileRedirectUri,omitempty"`
-	}
-
-	OidcAuthUrlResponse struct {
-		AuthUrl string `json:"authUrl"`
-	}
-
-	OidcConfigResponse struct {
-		ClientID                    string `json:"clientId"`
-		RedirectUri                 string `json:"redirectUri"`
-		IssuerUrl                   string `json:"issuerUrl"`
-		AuthorizationEndpoint       string `json:"authorizationEndpoint"`
-		TokenEndpoint               string `json:"tokenEndpoint"`
-		UserinfoEndpoint            string `json:"userinfoEndpoint"`
-		DeviceAuthorizationEndpoint string `json:"deviceAuthorizationEndpoint,omitempty"`
-		Scopes                      string `json:"scopes"`
-	}
-
-	OidcCallbackRequest struct {
-		Code  string `json:"code"`
-		State string `json:"state"`
-
-		MobileRedirectUri string `json:"mobileRedirectUri,omitempty"`
-	}
-
-	OidcDeviceAuthRequest struct {
-		RedirectUri string `json:"redirectUri,omitempty"`
-	}
-
-	OidcDeviceAuthResponse struct {
-		DeviceCode              string `json:"deviceCode"`
-		UserCode                string `json:"userCode"`
-		VerificationUri         string `json:"verificationUri"`
-		VerificationUriComplete string `json:"verificationUriComplete,omitempty"`
-
-		ExpiresIn int `json:"expiresIn"`
-
-		Interval int `json:"interval,omitempty"`
-	}
-
-	OidcDeviceTokenRequest struct {
-		DeviceCode string `json:"deviceCode"`
 	}
 
 	SessionBootstrap struct {

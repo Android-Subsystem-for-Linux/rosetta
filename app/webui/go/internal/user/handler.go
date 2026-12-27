@@ -209,9 +209,6 @@ func (h *UserHandler) UpdateUser(ctx context.Context, input *UpdateUserInput) (*
 		if errors.Is(err, ErrEmailChangeBlocked) {
 			return nil, huma.Error403Forbidden(ErrEmailChangeBlocked.Error())
 		}
-		if errors.Is(err, ErrLdapManaged) {
-			return nil, handlerutil.APIError(err)
-		}
 		if errors.Is(err, common.ErrUserNotFound) {
 			return nil, huma.Error404NotFound("User not found")
 		}
@@ -223,7 +220,7 @@ func (h *UserHandler) UpdateUser(ctx context.Context, input *UpdateUserInput) (*
 
 	if input.Body.Password != "" {
 		if _, setPasswordErr := h.userService.SetPasswordAndRevokeSessionsExcept(ctx, updatedUser, input.Body.Password, "", callerPerms); setPasswordErr != nil {
-			if errors.Is(setPasswordErr, ErrLdapManaged) || errors.Is(setPasswordErr, ErrServiceAccountPassword) {
+			if errors.Is(setPasswordErr, ErrServiceAccountPassword) {
 				return nil, handlerutil.APIError(setPasswordErr)
 			}
 			return nil, huma.Error500InternalServerError("Failed to update password")
@@ -264,9 +261,6 @@ func (h *UserHandler) DeleteUser(ctx context.Context, input *DeleteUserInput) (*
 		}
 		if errors.Is(err, ErrCannotRemoveLastAdmin) {
 			return nil, huma.Error409Conflict(ErrCannotRemoveLastAdmin.Error())
-		}
-		if errors.Is(err, ErrLdapUserNotDisabled) {
-			return nil, handlerutil.APIError(err)
 		}
 		if errors.Is(err, common.ErrUserNotFound) {
 			return nil, huma.Error404NotFound("User not found")

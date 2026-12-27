@@ -9,13 +9,13 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
 	"github.com/labstack/echo/v5"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent/agenttest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -319,44 +319,13 @@ func TestEnvironmentMiddleware_ForwardsResolvedHeadersOnly(t *testing.T) {
 			var forwardedName string
 			var forwardedPermissions string
 			registry := agent.NewTunnelRegistry()
-			manager := echo.New()
-			manager.GET("/api/tunnel/connect", agent.NewTunnelServer(agent.TunnelServerOptions{
-				StreamWindowMiB: func() int {
-					return 16
-				},
-				Registry: registry,
-				Resolver: func(context.Context, string) (string, error) {
-					return "env-remote", nil
-				},
-				MTLS: agent.NewMTLS(agent.MTLSConfig{}),
-			}).HandleConnect)
-			managerServer := httptest.NewServer(manager)
-			defer managerServer.Close()
-			agentCtx, cancelAgent := context.WithCancel(t.Context())
-			defer cancelAgent()
-			_, startErr := agent.NewTunnelClient(agent.TunnelClientConfig{
-				StreamWindowMiB: func() int {
-					return 16
-				},
-				ReadinessProbe: func(context.Context) error {
-					return nil
-				},
-				Config: &agent.Config{
-					MTLS:           agent.NewMTLS(agent.MTLSConfig{ManagerURL: managerServer.URL}),
-					AgentEnabled:   true,
-					AgentTransport: agent.TransportWebSocket,
-					AgentToken:     "agent-token",
-				},
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					forwarded = r.Header.Get(HeaderIconCatalog)
-					forwardedInitiator = r.Header.Get(HeaderUpdateInitiatorID)
-					forwardedName = r.Header.Get(HeaderUpdateInitiatorName)
-					forwardedPermissions = r.Header.Get(HeaderForwardedPermissions)
-					w.WriteHeader(http.StatusOK)
-				}),
-			}).Start(agentCtx)
-			require.NoError(t, startErr)
-			require.True(t, registry.WaitForActive(t.Context(), "env-remote", agent.WaitForActiveOptions{Timeout: 5 * time.Second}).IsPresent())
+			agenttest.ConnectFakeAgent(t, registry, "env-remote", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				forwarded = r.Header.Get(HeaderIconCatalog)
+				forwardedInitiator = r.Header.Get(HeaderUpdateInitiatorID)
+				forwardedName = r.Header.Get(HeaderUpdateInitiatorName)
+				forwardedPermissions = r.Header.Get(HeaderForwardedPermissions)
+				w.WriteHeader(http.StatusOK)
+			}))
 
 			mw := &EnvironmentMiddleware{
 				localID:   "0",

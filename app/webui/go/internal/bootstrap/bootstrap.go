@@ -1,3 +1,4 @@
+// Package bootstrap wires dependency injection, HTTP/gRPC servers, logging, and background jobs for WebUI.
 package bootstrap
 
 import (

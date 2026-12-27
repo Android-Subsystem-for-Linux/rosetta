@@ -111,7 +111,7 @@ func TestSchemaRegistry_PointerMatchesValue(t *testing.T) {
 func TestSchemaRegistry_AliasesCollidingDockerTypes(t *testing.T) {
 	registry := SetupAPIForSpec().OpenAPI().Components.Schemas
 
-	require.Equal(t, "#/components/schemas/DockerSwarmPlacement", registry.Schema(reflect.TypeFor[mobySwarm.Placement](), true, "").Ref)
+	require.Equal(t, "#/components/schemas/DockerSwarmGenericResource", registry.Schema(reflect.TypeFor[mobySwarm.GenericResource](), true, "").Ref)
 	require.Equal(t, "#/components/schemas/DockerNetworkConfigReference", registry.Schema(reflect.TypeFor[*mobyNetwork.ConfigReference](), true, "").Ref)
 	require.Equal(t, "#/components/schemas/Placement", registry.Schema(reflect.TypeFor[composeTypes.Placement](), true, "").Ref)
 }

@@ -56,7 +56,6 @@ export interface DockerInfo {
 	ServerVersion: string;
 	Runtimes: Record<string, RuntimeWithStatus>;
 	DefaultRuntime: string;
-	Swarm: SwarmInfo;
 	LiveRestoreEnabled: boolean;
 	Isolation: string;
 	InitBinary: string;
@@ -107,16 +106,6 @@ export interface RegistryServiceConfig {
 export interface GenericResource {
 	NamedResourceSpec?: { Kind: string; Value: string };
 	DiscreteResourceSpec?: { Kind: string; Value: number };
-}
-
-export interface SwarmInfo {
-	NodeID?: string;
-	NodeAddr?: string;
-	LocalNodeState?: string;
-	ControlAvailable?: boolean;
-	Error?: string;
-	Nodes?: number;
-	Managers?: number;
 }
 
 export interface NetworkAddressPool {

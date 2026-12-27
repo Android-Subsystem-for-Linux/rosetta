@@ -107,9 +107,7 @@ var (
 	ErrEmailTaken             = common.Classify(common.ErrConflict, errors.New("email already in use"))
 	ErrEmailChangeBlocked     = common.Classify(common.ErrForbidden, errors.New("email cannot be changed while OIDC account merging is enabled"))
 	ErrInsufficientPrivilege  = errors.New("insufficient privilege to modify this user")
-	ErrLdapManaged            = common.Classify(common.ErrForbidden, errors.New("this account is managed by LDAP; change it in the directory"))
 	ErrServiceAccountPassword = common.Classify(common.ErrForbidden, errors.New("service accounts cannot have local passwords"))
-	ErrLdapUserNotDisabled    = common.Classify(common.ErrForbidden, errors.New("LDAP users must be disabled before they can be deleted"))
 	ErrBackdropTooLarge       = common.Classify(common.ErrValidation, fmt.Errorf("background image must be %d MB or smaller", BackdropMaxBytes>>20))
 	ErrBackdropUnsupported    = common.Classify(common.ErrValidation, errors.New("unsupported image format: only PNG, JPEG and WebP are accepted"))
 )
@@ -422,9 +420,6 @@ func (s *UserService) updateUserInTx(ctx context.Context, userID string, actorPe
 		if strings.EqualFold(kit.FromPtr(current.Email), trimmedEmail) {
 			localUser.Email = kit.Ternary(trimmedEmail == "", nil, &trimmedEmail)
 		} else {
-			if s.settingsService.GetBoolSetting(ctx, "oidcMergeAccounts") {
-				return ErrEmailChangeBlocked
-			}
 			email, normalizeErr := normalizeOptionalEmail(localUser.Email)
 			if normalizeErr != nil {
 				return normalizeErr
@@ -480,12 +475,6 @@ func normalizeOptionalEmail(email *string) (*string, error) {
 func ensureEmailAvailable(tx *gorm.DB, userID string, email *string) error {
 	if kit.FromPtr(email) == "" {
 		return nil
-	}
-	// The email index is not unique, so serialize concurrent claims of the same address until commit.
-	if tx.Name() == "postgres" {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(LOWER(?)))", *email).Error; err != nil {
-			return fmt.Errorf("failed to lock email: %w", err)
-		}
 	}
 	var ids []string
 	if err := tx.Model(&User{}).

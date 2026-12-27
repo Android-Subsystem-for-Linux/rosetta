@@ -1,3 +1,4 @@
+// Package database manages the WebUI SQLite database, read pool, and schema initialization.
 package database
 
 import (
@@ -171,12 +172,12 @@ func ParseSQLiteConnectionString(connString string) (string, error) {
 		connString = "file:" + connString
 	}
 
-	connStringUrl, err := url.Parse(connString)
+	connStringURL, err := url.Parse(connString)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse SQLite connection string: %w", err)
 	}
 
-	qs, err := sqliteutil.NormalizeQuery(connStringUrl.Query())
+	qs, err := sqliteutil.NormalizeQuery(connStringURL.Query())
 	if err != nil {
 		return "", fmt.Errorf("failed to parse SQLite connection string: %w", err)
 	}
@@ -184,7 +185,7 @@ func ParseSQLiteConnectionString(connString string) (string, error) {
 	if !sqliteutil.HasParam(qs, "_busy_timeout") {
 		qs.Set("_busy_timeout", "10000")
 	}
-	if !slices.Contains([]string{"ro", "memory"}, qs.Get("mode")) && !strings.HasPrefix(cmp.Or(connStringUrl.Opaque, connStringUrl.Path), ":memory:") {
+	if !slices.Contains([]string{"ro", "memory"}, qs.Get("mode")) && !strings.HasPrefix(cmp.Or(connStringURL.Opaque, connStringURL.Path), ":memory:") {
 		if !sqliteutil.HasParam(qs, "_journal_mode") {
 			qs.Set("_journal_mode", "WAL")
 		}
@@ -199,18 +200,18 @@ func ParseSQLiteConnectionString(connString string) (string, error) {
 		}
 	}
 	return (&url.URL{
-		Scheme:   connStringUrl.Scheme,
-		Opaque:   connStringUrl.Opaque,
-		User:     connStringUrl.User,
-		Host:     connStringUrl.Host,
-		Path:     connStringUrl.Path,
-		RawPath:  connStringUrl.RawPath,
+		Scheme:   connStringURL.Scheme,
+		Opaque:   connStringURL.Opaque,
+		User:     connStringURL.User,
+		Host:     connStringURL.Host,
+		Path:     connStringURL.Path,
+		RawPath:  connStringURL.RawPath,
 		RawQuery: qs.Encode(),
-		Fragment: connStringUrl.Fragment,
+		Fragment: connStringURL.Fragment,
 	}).String(), nil
 }
 
-func (db *DB) FindEnvironmentIDByApiKey(ctx context.Context, apiKey string) (string, error) {
+func (db *DB) FindEnvironmentIDByAPIKey(ctx context.Context, apiKey string) (string, error) {
 	var envID string
 	err := db.WithContext(ctx).Table("environments").
 		Select("environments.id").

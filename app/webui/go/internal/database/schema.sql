@@ -62,22 +62,6 @@ CREATE TABLE "api_keys" (
     FOREIGN KEY (environment_id) REFERENCES environments(id) ON DELETE CASCADE
 );
 
-CREATE TABLE auth_transactions (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    session_id TEXT,
-    source TEXT NOT NULL,
-    user_agent TEXT,
-    ip_address TEXT,
-    secret_hash TEXT,
-    status TEXT NOT NULL DEFAULT 'pending',
-    expires_at DATETIME NOT NULL,
-    completed_at DATETIME,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME
-);
-
 CREATE TABLE auto_update_records (
     id TEXT PRIMARY KEY,
     resource_id TEXT NOT NULL,
@@ -823,14 +807,6 @@ CREATE INDEX idx_api_keys_key_prefix ON api_keys(key_prefix);
 
 CREATE INDEX idx_api_keys_user_managed_by_created_at ON api_keys(user_id, managed_by, created_at, id);
 
-CREATE INDEX idx_auth_transactions_expires_at ON auth_transactions(expires_at);
-
-CREATE INDEX idx_auth_transactions_secret_hash ON auth_transactions(secret_hash);
-
-CREATE INDEX idx_auth_transactions_status ON auth_transactions(status);
-
-CREATE INDEX idx_auth_transactions_user_id ON auth_transactions(user_id);
-
 CREATE INDEX idx_auto_update_resource_id ON auto_update_records(resource_id);
 
 CREATE INDEX idx_auto_update_start_time ON auto_update_records(start_time);
@@ -1102,7 +1078,7 @@ INSERT INTO settings (key, value) VALUES
     ('vulnerabilityScanEnabled', 'false'),
     ('vulnerabilityScanInterval', '0 0 * * *');
 
--- Preserve 00128_seed_operation_timeouts.go semantics for installs carrying dockerApiTimeout.
+-- Copy dockerApiTimeout to per-resource operation timeouts when absent.
 INSERT INTO settings (key, value)
 SELECT added.key, api.value
 FROM settings api

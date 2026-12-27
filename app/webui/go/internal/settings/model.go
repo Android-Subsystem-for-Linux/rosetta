@@ -154,7 +154,6 @@ type (
 		AuthPasswordRequireSymbol             SettingVariable `key:"authPasswordRequireSymbol,authrequired,manager" default:"true" meta:"label=Require Symbol;type=boolean;keywords=password,policy,symbol,special,character,complexity,security;category=authentication;description=Require at least one symbol in passwords"`
 		HstsEnabled                           SettingVariable `key:"hstsEnabled,manager" default:"false" meta:"label=HTTP Strict Transport Security;type=boolean;keywords=hsts,strict,transport,security,https,tls,header;category=authentication;description=Send the Strict-Transport-Security header on HTTPS responses"`
 		FeatureVulnerabilityManagementEnabled SettingVariable `key:"featureVulnerabilityManagementEnabled,public" default:"true" meta:"label=Vulnerability management;type=boolean;keywords=features,vulnerability,security,scan,enable,disable;category=general;description=Enable vulnerability management for this environment. Disabling retains reports and configuration and leaves standalone image patching available"`
-		FeatureSwarmEnabled                   SettingVariable `key:"featureSwarmEnabled,public" default:"false" meta:"label=Docker Swarm;type=boolean;keywords=features,swarm,cluster,stacks,services,nodes,enable,disable;category=general;description=Show Docker Swarm for this environment. An active swarm cluster keeps it enabled"`
 		VulnerabilityScanEnabled              SettingVariable `key:"vulnerabilityScanEnabled" default:"false" meta:"label=Scheduled Vulnerability Scan;type=boolean;keywords=vulnerability,scan,security,trivy,schedule,automatic,cve;category=security;description=Enable scheduled vulnerability scanning of all Docker images" catmeta:"id=security;title=Security;icon=shield;url=/settings/security;description=Configure vulnerability scanning and runtime security settings"`
 		VulnerabilityScanInterval             SettingVariable `key:"vulnerabilityScanInterval" default:"0 0 * * *" meta:"label=Vulnerability Scan Interval;type=cron;keywords=vulnerability,scan,interval,schedule,frequency,trivy,cve;category=security;description=How often to run scheduled vulnerability scans (cron expression)"`
 		VulnerabilityThreatIntelEnabled       SettingVariable `key:"vulnerabilityThreatIntelEnabled" default:"true" meta:"label=Threat Intelligence;type=boolean;keywords=kev,cisa,epss,first,exploit,threat,intel,risk,airgap,offline,security;category=security;description=Fetch the CISA KEV catalog and FIRST EPSS scores to prioritize exploited vulnerabilities. Disable for air-gapped installs."`
@@ -190,46 +189,9 @@ type (
 		LifecycleEnabled                      SettingVariable `key:"lifecycleEnabled,authrequired" default:"false" meta:"label=Enable Lifecycle Hooks;type=boolean;keywords=lifecycle,hook,hooks,pre-deploy,script,gitops,sops,secrets;category=security;description=Allow GitOps syncs to configure pre-deploy lifecycle scripts. Disabled by default because scripts are repo-trusted code that runs on every deploy"`
 		LifecycleDefaultRunnerImage           SettingVariable `key:"lifecycleDefaultRunnerImage,authrequired" default:"alpine:latest" meta:"label=Lifecycle Hook Runner Image;type=text;keywords=lifecycle,hook,runner,image,container,pre-deploy,script,gitops;category=security;description=Default container image used to run GitOps pre-deploy lifecycle scripts when a sync does not override it"`
 		LifecycleMaxTimeoutSec                SettingVariable `key:"lifecycleMaxTimeoutSec" default:"300" meta:"label=Lifecycle Hook Max Timeout (seconds);type=integer;min=0;keywords=lifecycle,hook,timeout,seconds,limit,maximum,script,pre-deploy;category=security;description=Maximum allowed timeout for lifecycle scripts in seconds"`
-		OidcEnabled                           SettingVariable `key:"oidcEnabled,public,manager" default:"false" meta:"label=OIDC Authentication;type=boolean;keywords=oidc,openid,connect,sso,oauth,external,provider,federation;category=authentication;description=Enable OpenID Connect (OIDC) authentication"`
-		OidcClientId                          SettingVariable `key:"oidcClientId,authrequired,manager" default:"" meta:"label=OIDC Client ID;type=text;keywords=oidc,client,id,oauth,openid;category=authentication;description=OIDC provider client ID"`
-		OidcClientSecret                      SettingVariable `key:"oidcClientSecret,sensitive,manager" default:"" meta:"label=OIDC Client Secret;type=password;keywords=oidc,client,secret,oauth,openid;category=authentication;description=OIDC provider client secret"`
-		OidcIssuerUrl                         SettingVariable `key:"oidcIssuerUrl,authrequired,manager" default:"" meta:"label=OIDC Issuer URL;type=text;keywords=oidc,issuer,url,oauth,openid,provider;category=authentication;description=OIDC provider issuer URL"`
-		OidcAuthorizationEndpoint             SettingVariable `key:"oidcAuthorizationEndpoint,manager" default:"" meta:"label=OIDC Authorization Endpoint;type=text;keywords=oidc,authorization,endpoint,oauth,openid;category=authentication;description=Override OIDC authorization endpoint"`
-		OidcTokenEndpoint                     SettingVariable `key:"oidcTokenEndpoint,manager" default:"" meta:"label=OIDC Token Endpoint;type=text;keywords=oidc,token,endpoint,oauth,openid;category=authentication;description=Override OIDC token endpoint"`
-		OidcUserinfoEndpoint                  SettingVariable `key:"oidcUserinfoEndpoint,manager" default:"" meta:"label=OIDC Userinfo Endpoint;type=text;keywords=oidc,userinfo,endpoint,oauth,openid;category=authentication;description=Override OIDC userinfo endpoint"`
-		OidcJwksEndpoint                      SettingVariable `key:"oidcJwksEndpoint,manager" default:"" meta:"label=OIDC JWKS Endpoint;type=text;keywords=oidc,jwks,keys,endpoint,oauth,openid;category=authentication;description=Override OIDC JWKS endpoint"`
-		OidcDeviceAuthorizationEndpoint       SettingVariable `key:"oidcDeviceAuthorizationEndpoint,manager" default:"" meta:"label=OIDC Device Authorization Endpoint;type=text;keywords=oidc,device,authorization,endpoint,oauth,openid,cli;category=authentication;description=Override OIDC device authorization endpoint for CLI authentication"`
-		OidcScopes                            SettingVariable `key:"oidcScopes,authrequired,manager" default:"openid email profile" meta:"label=OIDC Scopes;type=text;keywords=oidc,scopes,oauth,openid,permissions;category=authentication;description=OIDC scopes to request"`
-		OidcGroupsClaim                       SettingVariable `key:"oidcGroupsClaim,authrequired,manager" default:"groups" meta:"label=OIDC Groups Claim;type=text;keywords=oidc,groups,claim,role,mapping,rbac;category=authentication;description=Claim name to read group memberships from for role mapping"`
-		OidcSkipTlsVerify                     SettingVariable `key:"oidcSkipTlsVerify,authrequired,manager" default:"false" meta:"label=OIDC Skip TLS Verify;type=boolean;keywords=oidc,tls,verify,skip,insecure;category=authentication;description=Skip TLS verification for OIDC provider"`
-		OidcAutoRedirectToProvider            SettingVariable `key:"oidcAutoRedirectToProvider,public,manager" default:"false" meta:"label=OIDC Auto Redirect;type=boolean;keywords=oidc,auto,redirect,automatic,login,provider,sso;category=authentication;description=Automatically redirect to OIDC provider on login page"`
-		OidcMergeAccounts                     SettingVariable `key:"oidcMergeAccounts,authrequired,manager" default:"false" meta:"label=OIDC Account Merging;type=boolean;keywords=oidc,merge,link,accounts,email,match,existing,users,combine;category=authentication;description=Allow OIDC logins to merge with existing accounts by email"`
-		OidcProviderName                      SettingVariable `key:"oidcProviderName,public,manager" default:"" meta:"label=OIDC Provider Name;type=text;keywords=oidc,provider,name,display,label,sso;category=authentication;description=Custom name for the OIDC provider (e.g., Authentik, Keycloak)"`
-		OidcProviderLogoUrl                   SettingVariable `key:"oidcProviderLogoUrl,public,manager" default:"" meta:"label=OIDC Provider Logo URL;type=text;keywords=oidc,provider,logo,url,image,icon,sso;category=authentication;description=Custom logo URL for the OIDC provider"`
-		LdapEnabled                           SettingVariable `key:"ldapEnabled,public,manager" default:"false" meta:"label=LDAP Authentication;type=boolean;keywords=ldap,active,directory,ad,sync,users,groups,directory;category=authentication;description=Enable LDAP user sync and sign-in"`
-		LdapUrl                               SettingVariable `key:"ldapUrl,manager" default:"" meta:"label=LDAP URL;type=text;keywords=ldap,url,server,host,ldaps;category=authentication;description=LDAP server URL, for example ldaps://ldap.example.com:636"`
-		LdapBindDn                            SettingVariable `key:"ldapBindDn,manager" default:"" meta:"label=LDAP Bind DN;type=text;keywords=ldap,bind,dn,service,account;category=authentication;description=Distinguished name of the service account used to read the directory"`
-		LdapBindPassword                      SettingVariable `key:"ldapBindPassword,sensitive,manager" default:"" meta:"label=LDAP Bind Password;type=password;keywords=ldap,bind,password,service,account,secret;category=authentication;description=Password of the LDAP service account"`
-		LdapBase                              SettingVariable `key:"ldapBase,manager" default:"" meta:"label=LDAP Base DN;type=text;keywords=ldap,base,dn,search,root;category=authentication;description=Base DN to search for users and groups"`
-		LdapUserSearchFilter                  SettingVariable `key:"ldapUserSearchFilter,manager" default:"(objectClass=person)" meta:"label=LDAP User Search Filter;type=text;keywords=ldap,user,search,filter;category=authentication;description=Filter that selects the users to sync"`
-		LdapUserGroupSearchFilter             SettingVariable `key:"ldapUserGroupSearchFilter,manager" default:"(objectClass=groupOfNames)" meta:"label=LDAP Group Search Filter;type=text;keywords=ldap,group,search,filter;category=authentication;description=Filter that selects the groups to sync"`
-		LdapSkipCertVerify                    SettingVariable `key:"ldapSkipCertVerify,manager" default:"false" meta:"label=LDAP Skip Certificate Verification;type=boolean;keywords=ldap,tls,certificate,verify,skip,insecure;category=authentication;description=Skip TLS certificate verification for the LDAP server"`
-		LdapStartTls                          SettingVariable `key:"ldapStartTls,manager" default:"true" meta:"label=LDAP StartTLS;type=boolean;keywords=ldap,tls,starttls,encryption,plaintext;category=authentication;description=Upgrade ldap:// connections to TLS before sending credentials"`
-		LdapAttributeUserUniqueIdentifier     SettingVariable `key:"ldapAttributeUserUniqueIdentifier,manager" default:"" meta:"label=LDAP User Unique Identifier Attribute;type=text;keywords=ldap,attribute,user,unique,identifier,uuid,objectguid,entryuuid;category=authentication;description=User attribute that uniquely and permanently identifies a user"`
-		LdapAttributeUserUsername             SettingVariable `key:"ldapAttributeUserUsername,manager" default:"" meta:"label=LDAP Username Attribute;type=text;keywords=ldap,attribute,user,username,uid,samaccountname;category=authentication;description=User attribute that holds the username"`
-		LdapAttributeUserEmail                SettingVariable `key:"ldapAttributeUserEmail,manager" default:"" meta:"label=LDAP Email Attribute;type=text;keywords=ldap,attribute,user,email,mail;category=authentication;description=User attribute that holds the email address"`
-		LdapAttributeUserDisplayName          SettingVariable `key:"ldapAttributeUserDisplayName,manager" default:"cn" meta:"label=LDAP Display Name Attribute;type=text;keywords=ldap,attribute,user,display,name,cn;category=authentication;description=User attribute that holds the display name"`
-		LdapAttributeUserProfilePicture       SettingVariable `key:"ldapAttributeUserProfilePicture,manager" default:"" meta:"label=LDAP Profile Picture Attribute;type=text;keywords=ldap,attribute,user,profile,picture,avatar,jpegphoto,thumbnailphoto;category=authentication;description=User attribute that holds a profile picture URL or image data"`
-		LdapAttributeGroupMember              SettingVariable `key:"ldapAttributeGroupMember,manager" default:"member" meta:"label=LDAP Group Member Attribute;type=text;keywords=ldap,attribute,group,member,memberuid;category=authentication;description=Group attribute that lists its members"`
-		LdapAttributeGroupName                SettingVariable `key:"ldapAttributeGroupName,manager" default:"" meta:"label=LDAP Group Name Attribute;type=text;keywords=ldap,attribute,group,name,cn;category=authentication;description=Group attribute matched against role mappings"`
-		LdapSoftDeleteUsers                   SettingVariable `key:"ldapSoftDeleteUsers,manager" default:"true" meta:"label=LDAP Soft Delete Users;type=boolean;keywords=ldap,soft,delete,disable,users,removed;category=authentication;description=Disable users removed from the directory instead of deleting them"`
-		LdapSyncInterval                      SettingVariable `key:"ldapSyncInterval,manager" default:"0 * * * *" meta:"label=LDAP Sync Interval;type=cron;keywords=ldap,sync,interval,schedule,cron;category=authentication;description=How often to sync users from LDAP (cron expression)"`
 		NotificationsCategoryPlaceholder      SettingVariable `key:"notificationsCategory,internal" default:"" meta:"label=Notifications;type=internal;keywords=notifications,alerts,email,discord,webhooks,events,messages;category=notifications;description=Configure notification providers and alerts" catmeta:"id=notifications;title=Notifications;icon=bell;url=/system/notifications;description=Configure email and Discord notifications for container and image updates"`
 
-		ApnsEnabled                      SettingVariable `key:"apnsEnabled,authrequired,manager" default:"false" meta:"label=Mobile Push Notifications;type=boolean;keywords=apns,push,mobile,ios,notifications,relay;category=notifications;description=Let users receive native push notifications in the Arcane mobile app"`
 		NotificationsIncludeReleaseLinks SettingVariable `key:"notificationsIncludeReleaseLinks,authrequired,manager" default:"true" meta:"label=Include Release Notes Links;type=boolean;keywords=release,notes,changelog,github,source,notifications,image,update;category=notifications;description=Add a link to the image's release notes in image update notifications"`
-		ApnsChannelID                    SettingVariable `key:"apnsChannelId,internal" default:""`
-		ApnsSigningKey                   SettingVariable `key:"apnsSigningKey,internal,sensitive" default:""`
 
 		BrowserSessionSigningKey   SettingVariable `key:"browserSessionSigningKey,internal,sensitive" default:""`
 		JwtSigningKeySeed          SettingVariable `key:"jwtSigningKeySeed,internal,sensitive" default:""`
@@ -277,23 +239,6 @@ type (
 
 	SettingSensitiveForbiddenError struct {
 		field string
-	}
-
-	OidcConfig struct {
-		ClientID     string `json:"clientId"`
-		ClientSecret string `json:"clientSecret"`
-		IssuerURL    string `json:"issuerUrl"`
-		Scopes       string `json:"scopes"`
-
-		AuthorizationEndpoint       string `json:"authorizationEndpoint,omitempty"`
-		TokenEndpoint               string `json:"tokenEndpoint,omitempty"`
-		UserinfoEndpoint            string `json:"userinfoEndpoint,omitempty"`
-		JwksURI                     string `json:"jwksUri,omitempty"`
-		DeviceAuthorizationEndpoint string `json:"deviceAuthorizationEndpoint,omitempty"`
-
-		GroupsClaim string `json:"groupsClaim,omitempty"`
-
-		SkipTlsVerify bool `json:"skipTlsVerify"`
 	}
 )
 

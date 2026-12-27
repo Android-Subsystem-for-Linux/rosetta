@@ -787,5 +787,5 @@ func TestSafetySnapshotContainsPath(t *testing.T) {
 
 func TestArcaneOnlyBackupRefusesProjectFiles(t *testing.T) {
 	require.ErrorIs(t, errArcaneOnlyBackup, common.ErrValidation)
-	require.EqualError(t, errArcaneOnlyBackup, "this system backup covers Arcane only; restore project files from the project's backups")
+	require.EqualError(t, errArcaneOnlyBackup, "this system backup covers Rosetta only; restore project files from the project's backups")
 }

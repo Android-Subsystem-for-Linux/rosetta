@@ -37,8 +37,8 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/startup"
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (
@@ -77,7 +77,7 @@ type (
 		Environment *environmentInternal.EnvironmentService
 		Role        *roleInternal.RoleService
 		User        *userInternal.UserService
-		ApiKey      *apikeyInternal.ApiKeyService
+		APIKey      *apikeyInternal.ApiKeyService
 	}
 )
 
@@ -400,7 +400,7 @@ func createAuthValidator(deps api.HandlerDeps, mgrDeps api.ManagerHandlerDeps) m
 	}
 	return func(ctx context.Context, c *echo.Context) (*authz.PermissionSet, *types.Actor, *string, bool) {
 		req := c.Request()
-		if apiKey := req.Header.Get(middleware.HeaderApiKey); apiKey != "" {
+		if apiKey := req.Header.Get(middleware.HeaderAPIKey); apiKey != "" {
 			key, err := deps.ApiKeyService.ValidateRawApiKey(ctx, apiKey)
 			if err != nil {
 				return nil, nil, nil, false
@@ -483,10 +483,10 @@ func initializeManagerStartupState(p initializeManagerStartupStateParams) error 
 			})
 		},
 		func(ctx context.Context) error {
-			return p.ApiKey.ReconcileDefaultAdminAPIKey(ctx, p.Config.DefaultAdminUsername, p.Config.AdminStaticAPIKey)
+			return p.APIKey.ReconcileDefaultAdminAPIKey(ctx, p.Config.DefaultAdminUsername, p.Config.AdminStaticAPIKey)
 		},
 	)
-	if err := p.ApiKey.BackfillApiKeyPermissions(p.AppCtx); err != nil {
+	if err := p.APIKey.BackfillApiKeyPermissions(p.AppCtx); err != nil {
 		slog.WarnContext(p.AppCtx, "Failed to backfill API key permissions", "error", err)
 	}
 	if err := p.Role.AssertGlobalAdminExists(p.AppCtx, p.DB.WithContext(p.AppCtx)); err != nil {

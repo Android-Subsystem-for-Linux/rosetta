@@ -99,7 +99,7 @@ func (s *Service) Submit(ctx context.Context, containerID string, start activity
 		AgentPermissions: forwarded,
 		ContainerID:      containerID,
 		UserID:           kit.FromPtr(user).ID,
-		KeyID:            kit.As(ctx.Value(middleware.ContextKeyApiKeyID), ""),
+		KeyID:            kit.As(ctx.Value(middleware.ContextKeyAPIKeyID), ""),
 	}, start)
 }
 

@@ -19,7 +19,8 @@ func TestRenamedEnv(t *testing.T) {
 	assert.Equal(t, "WEBUI_AGENT_MTLS_MODE", renamed["EDGE_MTLS_MODE"])
 	assert.Equal(t, "WEBUI_AGENT_MTLS_MODE", renamed["EDGE_MTLS_MODE"])
 	assert.Equal(t, "WEBUI_PROJECTS_DIRECTORY", renamed["PROJECTS_DIRECTORY"])
-	assert.Equal(t, "WEBUI_OIDC_CLIENT_SECRET", renamed["OIDC_CLIENT_SECRET"])
+	assert.Equal(t, "WEBUI_GITHUB_TOKEN", renamed["GITHUB_TOKEN"])
+	assert.NotContains(t, renamed, "OIDC_CLIENT_SECRET")
 	for _, unchanged := range []string{"PUID", "DOCKER_CONFIG", "DOCKER_HOST", "TZ", "HTTP_PROXY", "BACKUP_VOLUME_NAME", "IN_CONTAINER", "ANALYTICS_ENABLED", "UPDATE_CHECK_ENABLED", "JWT_SECRET"} {
 		assert.NotContains(t, renamed, unchanged)
 	}

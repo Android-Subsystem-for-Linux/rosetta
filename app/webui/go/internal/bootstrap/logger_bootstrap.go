@@ -69,7 +69,7 @@ func (l gormLogger) LogMode(level logger.LogLevel) logger.Interface {
 	return l
 }
 
-func (l gormLogger) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+func (gormLogger) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
 	return sql, nil
 }
 

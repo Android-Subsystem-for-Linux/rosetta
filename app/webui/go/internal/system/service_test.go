@@ -92,8 +92,8 @@ func TestResolveSystemUpgraderRuntimeOptions_UnixDockerHost(t *testing.T) {
 	}, mounts)
 }
 
-func TestResolveSystemUpgraderRuntimeOptions_DefaultDockerHost(t *testing.T) {
-	containerEnv, mounts, _, err := resolveUpgraderRuntimeOptions(
+func TestResolveSystemUpgraderRuntimeOptions_EmptyDockerHostErrors(t *testing.T) {
+	_, _, _, err := resolveUpgraderRuntimeOptions(
 		t.Context(),
 		"",
 		nil,
@@ -103,15 +103,7 @@ func TestResolveSystemUpgraderRuntimeOptions_DefaultDockerHost(t *testing.T) {
 		func() bool { return true },
 		nil,
 	)
-	require.NoError(t, err)
-	require.Nil(t, containerEnv)
-	require.Equal(t, []mobyMount.Mount{
-		{
-			Type:   mobyMount.TypeBind,
-			Source: "/var/run/docker.sock",
-			Target: "/var/run/docker.sock",
-		},
-	}, mounts)
+	require.ErrorContains(t, err, "docker host is required")
 }
 
 func TestResolveSystemUpgraderRuntimeOptions_UnixDockerHostResolutionError(t *testing.T) {

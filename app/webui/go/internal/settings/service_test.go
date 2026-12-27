@@ -85,61 +85,7 @@ func TestSettingsService_GetSettings_UsesCachedSnapshotWithoutDatabase(t *testin
 	require.Equal(t, "http://cached", settingsCfg.BaseServerURL.Value)
 }
 
-func TestSettingsServiceUpdateSettingsRejectsOIDCIssuerChangeWithStoredSecret(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-	svc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcIssuerUrl", "https://issuer.example.com"))
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcClientSecret", "old-client-secret"))
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcIssuerUrl": "https://attacker.example.com",
-	})
-	require.ErrorIs(t, err, common.ErrValidation)
-
-	current := svc.GetSettingsConfig()
-	require.Equal(t, "https://issuer.example.com", current.OidcIssuerUrl.Value)
-	require.Equal(t, "old-client-secret", current.OidcClientSecret.Value)
-}
-
-func TestSettingsServiceUpdateSettingsAllowsOIDCIssuerChangeWhenClearingSecret(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-	svc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcIssuerUrl", "https://issuer.example.com"))
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcClientSecret", "old-client-secret"))
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcIssuerUrl":    "https://replacement.example.com",
-		"oidcClientSecret": "",
-	})
-	require.NoError(t, err)
-
-	current := svc.GetSettingsConfig()
-	require.Equal(t, "https://replacement.example.com", current.OidcIssuerUrl.Value)
-	require.Empty(t, current.OidcClientSecret.Value)
-}
-
-func TestSettingsServiceUpdateSettingsRejectsEnablingOIDCWithoutSecret(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-	svc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcEnabled":   "true",
-		"oidcClientId":  "arcane",
-		"oidcIssuerUrl": "https://issuer.example.com",
-	})
-	require.ErrorIs(t, err, common.ErrValidation)
-
-	current := svc.GetSettingsConfig()
-	require.Equal(t, "false", current.OidcEnabled.Value)
-}
-
-func TestSettingsServiceUpdateSettingsRejectsDisablingEveryLoginMethod(t *testing.T) {
+func TestSettingsServiceUpdateSettingsRejectsDisablingLocalAuth(t *testing.T) {
 	ctx := t.Context()
 	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
 	require.NoError(t, err)
@@ -150,96 +96,10 @@ func TestSettingsServiceUpdateSettingsRejectsDisablingEveryLoginMethod(t *testin
 	require.True(t, ok)
 	require.Equal(t, "authLocalEnabled", fieldErr.Field)
 	require.Equal(t, "true", svc.GetSettingsConfig().AuthLocalEnabled.Value)
-
-	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcEnabled":      "true",
-		"oidcClientId":     "arcane",
-		"oidcClientSecret": "secret",
-		"oidcIssuerUrl":    "https://issuer.example.com",
-		"authLocalEnabled": "false",
-	}))
-	require.Equal(t, "false", svc.GetSettingsConfig().AuthLocalEnabled.Value)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"oidcEnabled": "false"})
-	require.ErrorIs(t, err, common.ErrValidation)
-	fieldErr, ok = errors.AsType[*types.FieldError](err)
-	require.True(t, ok)
-	require.Equal(t, "oidcEnabled", fieldErr.Field)
-	require.Equal(t, "true", svc.GetSettingsConfig().OidcEnabled.Value)
-
-	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcEnabled":      "false",
-		"authLocalEnabled": "true",
-	}))
-	require.Equal(t, "true", svc.GetSettingsConfig().AuthLocalEnabled.Value)
-	require.Equal(t, "false", svc.GetSettingsConfig().OidcEnabled.Value)
 }
 
-func TestSettingsServiceUpdateSettingsLdapValidation(t *testing.T) {
-	ctx := t.Context()
-	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
-	require.NoError(t, err)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"ldapEnabled": "true",
-		"ldapUrl":     "ldaps://ldap.example.com",
-	})
-	require.ErrorIs(t, err, common.ErrValidation)
-	fieldErr, ok := errors.AsType[*types.FieldError](err)
-	require.True(t, ok)
-	require.Equal(t, "ldapBindDn", fieldErr.Field)
-	require.Equal(t, "false", svc.GetSettingsConfig().LdapEnabled.Value)
-
-	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"ldapEnabled":                       "true",
-		"ldapUrl":                           "ldaps://ldap.example.com",
-		"ldapBindDn":                        "cn=arcane,dc=example,dc=com",
-		"ldapBindPassword":                  "bind-secret",
-		"ldapBase":                          "dc=example,dc=com",
-		"ldapAttributeUserUniqueIdentifier": "entryUUID",
-		"ldapAttributeUserUsername":         "uid",
-		"authLocalEnabled":                  "false",
-	}))
-	require.Equal(t, "false", svc.GetSettingsConfig().AuthLocalEnabled.Value)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"ldapEnabled": "false"})
-	require.ErrorIs(t, err, common.ErrValidation)
-	fieldErr, ok = errors.AsType[*types.FieldError](err)
-	require.True(t, ok)
-	require.Equal(t, "ldapEnabled", fieldErr.Field)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"ldapUrl": "ldaps://attacker.example.com"})
-	require.ErrorIs(t, err, common.ErrValidation)
-	require.Equal(t, "ldaps://ldap.example.com", svc.GetSettingsConfig().LdapUrl.Value)
-
-	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"ldapUrl":          "ldaps://replacement.example.com",
-		"ldapBindPassword": "new-bind-secret",
-	}))
-	require.Equal(t, "ldaps://replacement.example.com", svc.GetSettingsConfig().LdapUrl.Value)
-}
-
-func TestSettingsServiceUpdateSettingsRejectsDisablingLocalAuthWhenEnvLocksOIDCOff(t *testing.T) {
-	t.Setenv("WEBUI_OIDC_ENABLED", "false")
-
-	ctx := t.Context()
-	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
-	require.NoError(t, err)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcEnabled":      "true",
-		"authLocalEnabled": "false",
-	})
-	require.ErrorIs(t, err, common.ErrValidation)
-	fieldErr, ok := errors.AsType[*types.FieldError](err)
-	require.True(t, ok)
-	require.Equal(t, "authLocalEnabled", fieldErr.Field)
-	require.Equal(t, "true", svc.GetSettingsConfig().AuthLocalEnabled.Value)
-}
-
-func TestSettingsServiceUpdateSettingsAllowsUnrelatedChangesWhenEnvDisablesEveryLoginMethod(t *testing.T) {
+func TestSettingsServiceUpdateSettingsAllowsUnrelatedChangesWhenEnvDisablesLocalAuth(t *testing.T) {
 	t.Setenv("WEBUI_AUTH_LOCAL_ENABLED", "false")
-	t.Setenv("WEBUI_OIDC_ENABLED", "false")
 
 	ctx := t.Context()
 	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
@@ -262,12 +122,12 @@ func TestSettingsServiceValidateScope(t *testing.T) {
 	}{
 		{name: "environment key in environment scope", scope: SettingScopeEnvironment, key: "dockerApiTimeout"},
 		{name: "manager key in environment scope", scope: SettingScopeEnvironment, key: "analyticsEnabled", wantErr: true},
-		{name: "oidc key in environment scope", scope: SettingScopeEnvironment, key: "oidcClientId", wantErr: true},
+		{name: "auth key in environment scope", scope: SettingScopeEnvironment, key: "authSessionTimeout", wantErr: true},
 		{name: "manager key in manager scope", scope: SettingScopeManager, key: "analyticsEnabled"},
-		{name: "auth key in manager scope", scope: SettingScopeManager, key: "oidcEnabled", wantErr: true},
+		{name: "auth key in manager scope", scope: SettingScopeManager, key: "authSessionTimeout", wantErr: true},
 		{name: "local auth key in manager scope", scope: SettingScopeManager, key: "authLocalEnabled", wantErr: true},
 		{name: "environment key in manager scope", scope: SettingScopeManager, key: "dockerApiTimeout", wantErr: true},
-		{name: "auth key in authentication scope", scope: SettingScopeAuthentication, key: "oidcMergeAccounts"},
+		{name: "auth key in authentication scope", scope: SettingScopeAuthentication, key: "authSessionTimeout"},
 		{name: "manager key in authentication scope", scope: SettingScopeAuthentication, key: "analyticsEnabled", wantErr: true},
 	}
 	for _, tt := range tests {
@@ -300,43 +160,18 @@ func TestSettingsServiceSettingsSnapshotFiltersByScope(t *testing.T) {
 	}
 
 	authentication := keys(SettingScopeAuthentication)
-	require.Subset(t, authentication, []string{"authLocalEnabled", "authSessionTimeout", "oidcEnabled", "oidcClientSecret", "oidcMergeAccounts"})
+	require.Subset(t, authentication, []string{"authLocalEnabled", "authSessionTimeout"})
 	require.NotContains(t, authentication, "analyticsEnabled")
 
 	manager := keys(SettingScopeManager)
-	require.Subset(t, manager, []string{"analyticsEnabled", "updateCheckEnabled", "apnsEnabled", "experimentalFeaturesEnabled"})
-	require.NotContains(t, manager, "oidcEnabled")
+	require.Subset(t, manager, []string{"analyticsEnabled", "updateCheckEnabled", "experimentalFeaturesEnabled"})
+	require.NotContains(t, manager, "authLocalEnabled")
 	require.NotContains(t, manager, "dockerHost")
 
 	environment := keys(SettingScopeEnvironment)
 	require.Subset(t, environment, []string{"dockerHost", "dockerApiTimeout", "depotToken", "projectsDirectory"})
 	require.NotContains(t, environment, "analyticsEnabled")
 	require.NotContains(t, environment, "authLocalEnabled")
-}
-
-func TestSettingsServiceUpdateSettingsAllowsOIDCIssuerChangeWithReplacementSecret(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-	svc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcIssuerUrl", "https://issuer.example.com"))
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcClientSecret", "old-client-secret"))
-
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcProviderName", "  Cafe\u0301 SSO  "))
-	before := svc.GetSettingsConfig()
-	require.Equal(t, "Café SSO", before.OidcProviderName.Value)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcProviderName": "  Cafe\u0301 Login  ",
-		"oidcIssuerUrl":    "https://replacement.example.com",
-		"oidcClientSecret": "new-client-secret",
-	})
-	require.NoError(t, err)
-
-	current := svc.GetSettingsConfig()
-	require.Equal(t, "https://replacement.example.com", current.OidcIssuerUrl.Value)
-	require.Equal(t, "new-client-secret", current.OidcClientSecret.Value)
-	require.Equal(t, "Café Login", current.OidcProviderName.Value)
 }
 
 func TestSettingsServiceUpdateSettingsRejectsTrivyServerChangeWithStoredToken(t *testing.T) {
@@ -452,18 +287,6 @@ func TestSettingsService_PruneUnknownSettings_RemovesStaleKeys(t *testing.T) {
 	var sv3 SettingVariable
 	err = svc.db.WithContext(ctx).Where("key = ?", "encryptionKey").First(&sv3).Error
 	require.NoError(t, err)
-}
-
-func TestSettingsService_GetSettings_EnvOverride_OidcMergeAccounts(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-	t.Setenv("WEBUI_OIDC_MERGE_ACCOUNTS", "true")
-
-	svc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-
-	settingsCfg := svc.GetSettingsConfig()
-	require.True(t, settingsCfg.OidcMergeAccounts.IsTrue())
 }
 
 func TestSettingsService_GetSettings_EnvOverride_TrivyScanTimeout(t *testing.T) {
@@ -585,12 +408,12 @@ func TestSettingsService_InvalidStoredValueFallsBackToDefault(t *testing.T) {
 func TestSettingsService_EnvLockRejectsChangesAndAllowsSameValue(t *testing.T) {
 	ctx := t.Context()
 	db := setupSettingsTestDB(t)
-	t.Setenv("WEBUI_OIDC_MERGE_ACCOUNTS", "false")
+	t.Setenv("WEBUI_ENABLE_GRAVATAR", "false")
 
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	locked, reason := svc.IsLocked("oidcMergeAccounts")
+	locked, reason := svc.IsLocked("enableGravatar")
 	require.True(t, locked)
 	require.Equal(t, LockReasonEnv, reason)
 	locked, _ = svc.IsLocked("authSessionTimeout")
@@ -598,19 +421,19 @@ func TestSettingsService_EnvLockRejectsChangesAndAllowsSameValue(t *testing.T) {
 	locked, _ = svc.IsLocked("instanceId")
 	require.False(t, locked)
 
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"oidcMergeAccounts": "true"})
+	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"enableGravatar": "true"})
 	require.ErrorIs(t, err, common.ErrValidation)
-	require.ErrorContains(t, err, "WEBUI_OIDC_MERGE_ACCOUNTS")
+	require.ErrorContains(t, err, "WEBUI_ENABLE_GRAVATAR")
 
 	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"oidcMergeAccounts":  "false",
+		"enableGravatar":     "false",
 		"authSessionTimeout": "120",
 	})
 	require.NoError(t, err)
 	require.Equal(t, 120, svc.GetIntSetting(ctx, "authSessionTimeout"))
 
 	var count int64
-	require.NoError(t, db.Model(&SettingVariable{}).Where("key = ?", "oidcMergeAccounts").Count(&count).Error)
+	require.NoError(t, db.Model(&SettingVariable{}).Where("key = ?", "enableGravatar").Count(&count).Error)
 	require.Zero(t, count)
 }
 
@@ -836,10 +659,10 @@ func TestSettingsServiceActorDoesNotPublishSensitiveValues(t *testing.T) {
 	require.NoError(t, err)
 
 	var calls atomic.Int32
-	svc.SubscribeSettingsChanges([]string{"oidcClientSecret"}, func([]types.SettingUpdate) {
+	svc.SubscribeSettingsChanges([]string{"githubToken"}, func([]types.SettingUpdate) {
 		calls.Add(1)
 	})
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"oidcClientSecret": "should-not-leave-settings-service"})
+	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"githubToken": "should-not-leave-settings-service"})
 	require.NoError(t, err)
 	waitForSettingsNotifications(t, svc)
 	require.Zero(t, calls.Load())
@@ -1015,8 +838,8 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
 	require.NoError(t, err)
 	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"baseServerUrl":    "https://arcane.example",
-		"oidcClientSecret": "client-secret",
+		"baseServerUrl": "https://webui.example",
+		"githubToken":   "gh-secret",
 	}))
 
 	snapshot := svc.SettingsSnapshot(SettingVisibilityAll)
@@ -1039,7 +862,7 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 	}, states["dockerHost"])
 	require.Equal(t, types.SettingState{
 		Key:     "baseServerUrl",
-		Value:   "https://arcane.example",
+		Value:   "https://webui.example",
 		Type:    "text",
 		Default: "http://localhost",
 		Source:  string(SourceDB),
@@ -1047,14 +870,14 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 		EnvName: "WEBUI_BASE_SERVER_URL",
 	}, states["baseServerUrl"])
 	require.Equal(t, types.SettingState{
-		Key:       "oidcClientSecret",
+		Key:       "githubToken",
 		Value:     redactionMask,
 		Type:      "password",
 		Source:    string(SourceDB),
 		Sensitive: true,
-		Scope:     "authentication",
-		EnvName:   "WEBUI_OIDC_CLIENT_SECRET",
-	}, states["oidcClientSecret"])
+		Scope:     "environment",
+		EnvName:   "WEBUI_GITHUB_TOKEN",
+	}, states["githubToken"])
 	require.Equal(t, string(SourceDefault), states["defaultShell"].Source)
 	require.NotContains(t, states, "agentToken")
 	require.NotContains(t, states, "notificationsCategory")
@@ -1066,7 +889,7 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 	require.Contains(t, nonAdminKeys, "dockerHost")
 	require.Subset(t, nonAdminKeys, []string{"authPasswordMinLength", "authPasswordRequireSymbol", "baseServerUrl", "buildProvider", "defaultShell", "lifecycleEnabled"})
 	require.NotContains(t, nonAdminKeys, "depotToken")
-	require.NotContains(t, nonAdminKeys, "oidcClientSecret")
+	require.NotContains(t, nonAdminKeys, "githubToken")
 }
 
 func TestSettingsService_UpdateSettings_MaskedAndInternalKeys(t *testing.T) {
@@ -1368,24 +1191,6 @@ func TestSettingsService_RejectInvalidFeatureBoolean(t *testing.T) {
 	}
 }
 
-func TestSettingsService_SwarmFeatureDefaultsOffAndPersists(t *testing.T) {
-	svc, err := newSettingsServiceForTest(t, t.Context(), setupSettingsTestDB(t))
-	require.NoError(t, err)
-	require.False(t, svc.IsFeatureEnabled(t.Context(), types.FeatureSwarm))
-	require.True(t, slices.ContainsFunc(svc.SettingsSnapshot(SettingVisibilityPublic).Settings, func(state types.SettingState) bool {
-		return state.Key == types.FeatureSwarmSettingKey && state.Value == "false"
-	}))
-
-	enabled := "true"
-	err = svc.UpdateSettings(t.Context(), types.SettingsUpdate{"featureSwarmEnabled": enabled})
-	require.NoError(t, err)
-	require.True(t, svc.IsFeatureEnabled(t.Context(), types.FeatureSwarm))
-
-	invalid := "yes"
-	err = svc.UpdateSettings(t.Context(), types.SettingsUpdate{"featureSwarmEnabled": invalid})
-	require.ErrorIs(t, err, common.ErrValidation)
-}
-
 func TestSettingsServiceEncryptsSensitiveSettingsAtRest(t *testing.T) {
 	t.Setenv("WEBUI_DEPOT_TOKEN", "")
 	ctx := t.Context()
@@ -1393,11 +1198,11 @@ func TestSettingsServiceEncryptsSensitiveSettingsAtRest(t *testing.T) {
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	require.NoError(t, svc.UpdateSetting(ctx, "oidcClientSecret", "client-secret"))
+	require.NoError(t, svc.UpdateSetting(ctx, "githubToken", "gh-secret"))
 	var stored SettingVariable
-	require.NoError(t, db.WithContext(ctx).Where("key = ?", "oidcClientSecret").First(&stored).Error)
-	require.NotEqual(t, "client-secret", stored.Value)
-	require.Equal(t, "client-secret", svc.GetSettingsConfig().OidcClientSecret.Value)
+	require.NoError(t, db.WithContext(ctx).Where("key = ?", "githubToken").First(&stored).Error)
+	require.NotEqual(t, "gh-secret", stored.Value)
+	require.Equal(t, "gh-secret", svc.GetSettingsConfig().GithubToken.Value)
 
 	hexToken := strings.Repeat("0123456789abcdef", 4)
 	require.NoError(t, db.WithContext(ctx).Save(&SettingVariable{Key: "trivyServerToken", Value: "legacy-token"}).Error)
@@ -1411,9 +1216,9 @@ func TestSettingsServiceEncryptsSensitiveSettingsAtRest(t *testing.T) {
 	require.Equal(t, "legacy-token", svc.GetSettingsConfig().TrivyServerToken.Value)
 	require.Equal(t, hexToken, svc.GetSettingsConfig().DepotToken.Value)
 
-	var rerunClientSecret SettingVariable
-	require.NoError(t, db.WithContext(ctx).Where("key = ?", "oidcClientSecret").First(&rerunClientSecret).Error)
-	require.Equal(t, stored.Value, rerunClientSecret.Value)
+	var rerunGithubToken SettingVariable
+	require.NoError(t, db.WithContext(ctx).Where("key = ?", "githubToken").First(&rerunGithubToken).Error)
+	require.Equal(t, stored.Value, rerunGithubToken.Value)
 }
 
 func TestSettingsServiceEncryptsStoredSensitiveSettingsOnlyOnce(t *testing.T) {

@@ -40,7 +40,7 @@ func (m *CSRFMiddleware) Add() echo.MiddlewareFunc {
 		return func(c *echo.Context) error {
 			req := c.Request()
 			if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") ||
-				req.Header.Get(HeaderApiKey) != "" ||
+				req.Header.Get(HeaderAPIKey) != "" ||
 				req.Header.Get(HeaderAgentToken) != "" {
 				return next(c)
 			}

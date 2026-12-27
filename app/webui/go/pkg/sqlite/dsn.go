@@ -1,3 +1,4 @@
+// Package sqlite normalizes SQLite DSNs and enforces WAL/foreign-key connection behavior.
 package sqlite
 
 import (

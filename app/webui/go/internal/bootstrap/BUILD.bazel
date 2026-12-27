@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "bootstrap",
@@ -46,8 +47,8 @@ go_library(
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/pkg/projects",
         "//app/webui/go/pkg/startup",
-        "//app/webui/go/proto/tunnel/v1:tunnel",
         "//app/webui/go/types",
+        "//contracts/proto:webui_tunnel_go_proto",
         "@app_getarcane_kit//concurrency",
         "@app_getarcane_kit_docker//streams/logs",
         "@com_github_labstack_echo_v5//:echo",
@@ -110,4 +111,10 @@ go_test(
         "@org_uber_go_fx//:fx",
         "@org_uber_go_fx//fxtest",
     ],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":bootstrap"],
 )

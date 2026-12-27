@@ -1,4 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "middleware",
@@ -55,6 +56,7 @@ go_test(
     deps = [
         "//app/webui/go/internal/config",
         "//app/webui/go/pkg/agent",
+        "//app/webui/go/pkg/agent/agenttest",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/types",
@@ -65,4 +67,10 @@ go_test(
         "@com_github_labstack_echo_v5//:echo",
         "@org_golang_x_time//rate",
     ],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":middleware"],
 )

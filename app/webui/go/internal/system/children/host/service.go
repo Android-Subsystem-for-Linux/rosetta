@@ -1,3 +1,4 @@
+// Package host collects Android-tolerant host metrics, disk stats, and sensor temperatures.
 package host
 
 import (

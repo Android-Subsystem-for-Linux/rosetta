@@ -17,7 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 func TestNormalizeTransport(t *testing.T) {
@@ -265,14 +265,14 @@ func setupGRPCBenchmarkTunnel(b *testing.B, payloadSize int) (*TunnelRegistry, s
 	}
 
 	responseBody := make([]byte, payloadSize)
-	agent := &TunnelClient{streamWindowMiB: testStreamWindowMiB, handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(responseBody)
-	})}
+	})
 	agentConn := NewGRPCAgentTunnelConn(stream, func() {})
 	agentDone := make(chan struct{})
 	go func() {
 		defer close(agentDone)
-		_ = agent.serveMuxSession(ctx, agentConn.muxConn(ctx), testStreamWindowMiB(), false)
+		_ = serveFakeMuxSession(ctx, agentConn.muxConn(ctx), testStreamWindowMiB(), handler)
 	}()
 
 	waitForBenchmarkTunnel(b, tunnels, envID)
@@ -291,15 +291,15 @@ func setupWebSocketBenchmarkTunnel(b *testing.B, payloadSize int) (*TunnelRegist
 	b.Helper()
 
 	responseBody := make([]byte, payloadSize)
-	agent := &TunnelClient{streamWindowMiB: testStreamWindowMiB, handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(responseBody)
-	})}
+	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		_ = agent.serveMuxSession(r.Context(), NewWebSocketTunnelConn(conn).muxConn(r.Context()), testStreamWindowMiB(), false)
+		_ = serveFakeMuxSession(r.Context(), NewWebSocketTunnelConn(conn).muxConn(r.Context()), testStreamWindowMiB(), handler)
 	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")

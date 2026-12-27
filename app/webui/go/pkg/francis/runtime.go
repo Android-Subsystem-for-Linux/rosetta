@@ -1,3 +1,4 @@
+// Package francis configures and runs the embedded Francis actor runtime backed by SQLite.
 package francis
 
 import (
@@ -28,7 +29,7 @@ import (
 )
 
 type (
-	// Services must wait for Ready before using Service, including during startup retries.
+	// Runtime hosts the embedded Francis actor service; services must wait for Ready before using Service, including during startup retries.
 	Runtime struct {
 		runError          error
 		service           *actor.Service

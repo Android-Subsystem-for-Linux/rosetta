@@ -648,12 +648,13 @@ func TestExpandPermissionsAddsTransitiveRequirementsInCatalogOrder(t *testing.T)
 	}, ExpandPermissions([]string{PermDiagnosticsProfile, PermSettingsRead}))
 
 	require.Equal(t, []string{
-		PermSwarmRead,
-		PermSwarmNodesList,
-		PermSwarmNodesRead,
-		PermSwarmNodesPromote,
+		PermVolumesList,
+		PermVolumesRead,
+		PermVolumesBackup,
+		PermActivitiesList,
+		PermActivitiesRead,
 		"unknown:permission",
-	}, ExpandPermissions([]string{"unknown:permission", PermSwarmNodesPromote}))
+	}, ExpandPermissions([]string{"unknown:permission", PermVolumesBackup}))
 
 	require.Empty(t, ExpandPermissions(nil))
 }

@@ -4,6 +4,7 @@ load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@npm//app/webui/ts:@inlang/paraglide-js/package_json.bzl", paraglide_bin = "bin")
 load("@npm//app/webui/ts:@sveltejs/kit/package_json.bzl", svelte_kit_bin = "bin")
+load("@npm//app/webui/ts:eslint/package_json.bzl", eslint_pkg_bin = "bin")
 load("@npm//app/webui/ts:svelte-check/package_json.bzl", svelte_check_pkg_bin = "bin")
 load("@npm//app/webui/ts:vite-plus/package_json.bzl", "bin")
 load("//bazel/rules:sveltekit.bzl", "sveltekit_check", "sveltekit_check_test", "sveltekit_dist")
@@ -163,4 +164,21 @@ js_test(
     ],
     entry_point = ":shell_test.mjs",
     node_options = ["--test"],
+)
+
+eslint_pkg_bin.eslint_test(
+    name = "rosetta_eslint_test",
+    args = [
+        "--config",
+        "eslint.config.js",
+        "src/lib/rosetta",
+    ],
+    chdir = package_name(),
+    data = [
+        "eslint.config.js",
+        "src/lib/rosetta/bridge.ts",
+        "src/lib/rosetta/shell.test.ts",
+        "src/lib/rosetta/shell.ts",
+        ":node_modules",
+    ],
 )

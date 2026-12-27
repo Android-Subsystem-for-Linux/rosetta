@@ -43,9 +43,8 @@ type (
 )
 
 const (
-	permissionCacheTTL                   = 60 * time.Second
-	legacyRoleBackfillCompletedKey       = "migration.legacy_user_roles.v1.completed"
-	globalAdminGuardLockKey        int64 = 0x617263616e65
+	permissionCacheTTL             = 60 * time.Second
+	legacyRoleBackfillCompletedKey = "migration.legacy_user_roles.v1.completed"
 )
 
 var PermissionsManifestETag = sync.OnceValue(func() string {
@@ -178,13 +177,7 @@ func (s *RoleService) AssertGlobalAdminExists(ctx context.Context, tx *gorm.DB) 
 	return nil
 }
 
-func (s *RoleService) LockGlobalAdminGuard(tx *gorm.DB) error {
-	if tx.Name() != "postgres" {
-		return nil
-	}
-	if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", globalAdminGuardLockKey).Error; err != nil {
-		return fmt.Errorf("failed to lock global admin guard: %w", err)
-	}
+func (s *RoleService) LockGlobalAdminGuard(*gorm.DB) error {
 	return nil
 }
 

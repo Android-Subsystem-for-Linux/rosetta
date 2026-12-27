@@ -828,10 +828,10 @@ func TestRecordDockerEventPublishesSuppressedChange(t *testing.T) {
 
 func TestPublishChangeNormalizesKinds(t *testing.T) {
 	svc := NewEventService(nil, &config.Config{}, nil)
-	for _, kind := range []string{"images", "podman.pod.start", " Container.Start ", "git.sync.run", "image_update", ""} {
+	for _, kind := range []string{"images", "volume.create", " Container.Start ", "git.sync.run", "image_update", ""} {
 		svc.PublishChange("", kind)
 	}
-	require.ElementsMatch(t, []string{"image", "podman", "container", "gitops", "image_update"}, slices.Collect(maps.Keys(svc.EnvironmentChanges("0").Kinds)))
+	require.ElementsMatch(t, []string{"image", "volume", "container", "gitops", "image_update"}, slices.Collect(maps.Keys(svc.EnvironmentChanges("0").Kinds)))
 }
 
 func TestEventStreamProducerFlushesOnceForAccessibleEnvironments(t *testing.T) {

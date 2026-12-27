@@ -51,21 +51,14 @@ func TestGetKnownHostsPath(t *testing.T) {
 		override   string
 		homeDir    string
 		want       []string
-		dataDir    bool
 		homeExists bool
 		workExists bool
 	}{
 		{
 			name:    "returns SSH_KNOWN_HOSTS env var when set",
 			workDir: "/opt/arcane/data/git", override: "/custom/path/known_hosts",
-			dataDir: true, homeDir: "/home/tester", homeExists: true,
-			want: []string{"/custom/path/known_hosts"},
-		},
-		{
-			name:    "returns Arcane data path when data directory exists",
-			workDir: "/opt/arcane/data/git", dataDir: true,
 			homeDir: "/home/tester", homeExists: true,
-			want: []string{defaultKnownHostsPath},
+			want: []string{"/custom/path/known_hosts"},
 		},
 		{
 			name:    "preserves existing home trust file before native storage",
@@ -128,9 +121,6 @@ func TestGetKnownHostsPath(t *testing.T) {
 					return tt.override
 				},
 				func(path string) (os.FileInfo, error) {
-					if path == defaultKnownHostsDataDir && tt.dataDir {
-						return stubFileInfo{dir: true}, nil
-					}
 					if path == filepath.Join(tt.workDir, ".ssh", "known_hosts") {
 						if tt.workErr != nil {
 							return nil, tt.workErr

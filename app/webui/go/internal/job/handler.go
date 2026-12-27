@@ -98,7 +98,7 @@ func (h *JobSchedulesHandler) runJob(ctx context.Context, input *JobActionInput)
 		return nil, huma.Error400BadRequest("Conflicting run IDs")
 	}
 	userID, _ := middleware.GetUserIDFromContext(ctx)
-	keyID, _ := ctx.Value(middleware.ContextKeyApiKeyID).(string)
+	keyID, _ := ctx.Value(middleware.ContextKeyAPIKeyID).(string)
 	run, err := h.jobService.Submit(ctx, types.SchedulerRequest{
 		RunID:            cmp.Or(kit.FromPtr(input.Body).RunID, input.RequestID),
 		JobID:            input.JobID,

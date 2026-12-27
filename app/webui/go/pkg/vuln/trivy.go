@@ -1,9 +1,9 @@
 package vuln
 
 import (
-	"cmp"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/url"
 	"runtime"
@@ -19,8 +19,6 @@ import (
 )
 
 const (
-	DefaultDockerHostURI = "unix:///var/run/docker.sock"
-
 	DBRepository           = "getarcaneapp/trivy-db:2"
 	JavaDBRepository       = "getarcaneapp/trivy-java-db:1"
 	ChecksBundleRepository = "getarcaneapp/trivy-checks:1"
@@ -55,7 +53,10 @@ func ParseSecurityOpts(value string) []string {
 }
 
 func ParseDockerHost(dockerHost string) (scheme, socketPath string, err error) {
-	dockerHost = cmp.Or(strings.TrimSpace(dockerHost), DefaultDockerHostURI)
+	dockerHost = strings.TrimSpace(dockerHost)
+	if dockerHost == "" {
+		return "", "", errors.New("docker host is required")
+	}
 
 	if strings.HasPrefix(dockerHost, "/") {
 		return "unix", dockerHost, nil

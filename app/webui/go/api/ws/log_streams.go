@@ -140,7 +140,7 @@ func broadcastLogStreamError(ctx context.Context, label, resourceID, format stri
 			Seq:       ls.seq.Add(1),
 			Level:     "error",
 			Message:   errorPrefix + err.Error(),
-			Service:   "arcane",
+			Service:   "webui",
 			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		}
 		if b, marshalErr := json.Marshal(msg); marshalErr == nil {

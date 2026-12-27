@@ -398,8 +398,8 @@ func (s *Service) recoveryKey(ctx context.Context, supplied string) (string, err
 }
 
 func (s *Service) prepareBackup(ctx context.Context, trigger string, request types.CreateSystemBackupRequest) (*preparedSystemBackup, error) {
-	if !strings.HasPrefix(s.config.DatabaseURL, "file:") && !strings.HasPrefix(s.config.DatabaseURL, "postgres") {
-		return nil, errors.New("arcane system recovery requires the SQLite or PostgreSQL database provider")
+	if !strings.HasPrefix(s.config.DatabaseURL, "file:") {
+		return nil, errors.New("system recovery requires the SQLite database provider")
 	}
 	recoveryKey, err := s.recoveryKey(ctx, request.RecoveryKey)
 	if err != nil {
@@ -1490,8 +1490,8 @@ func (s *Service) UpdatePolicies(ctx context.Context, updates []types.UpdateSyst
 			if normalized.Enabled && !configured {
 				return errors.New("configure a recovery key before enabling scheduled system backups")
 			}
-			if normalized.Enabled && !strings.HasPrefix(s.config.DatabaseURL, "file:") && !strings.HasPrefix(s.config.DatabaseURL, "postgres") {
-				return errors.New("scheduled system backups require the SQLite or PostgreSQL database provider")
+			if normalized.Enabled && !strings.HasPrefix(s.config.DatabaseURL, "file:") {
+				return errors.New("scheduled system backups require the SQLite database provider")
 			}
 			environmentIDs := kit.Unique(kit.TrimNonEmpty(update.EnvironmentIDs))
 			slices.Sort(environmentIDs)

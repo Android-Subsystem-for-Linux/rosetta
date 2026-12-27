@@ -11,7 +11,6 @@ export type CodeLanguage =
 	| 'typescript'
 	| 'markdown'
 	| 'html'
-	| 'systemd'
 	| 'plaintext';
 export type CodeValidationMode = 'compose' | 'env' | 'quadlet' | 'none';
 

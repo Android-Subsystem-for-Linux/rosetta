@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
-	"github.com/labstack/echo/v5"
 
 	kit "kit.getarcane.app"
 	"kit.getarcane.app/sys/crypto"
@@ -33,6 +31,7 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent/agenttest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -178,41 +177,7 @@ func (h enrollmentTestHarness) useCount(t *testing.T, id string) int {
 
 func startEnrollmentTestAgent(t *testing.T, tunnels *agent.TunnelRegistry, envID string, handler http.Handler) {
 	t.Helper()
-	manager := echo.New()
-	manager.GET("/api/tunnel/connect", agent.NewTunnelServer(agent.TunnelServerOptions{
-		StreamWindowMiB: func() int {
-			return 16
-		},
-		Registry: tunnels,
-		Resolver: func(context.Context, string) (string, error) {
-			return envID, nil
-		},
-		MTLS: agent.NewMTLS(agent.MTLSConfig{}),
-	}).HandleConnect)
-	managerServer := httptest.NewServer(manager)
-	t.Cleanup(managerServer.Close)
-	agentCtx, cancelAgent := context.WithCancel(t.Context())
-	t.Cleanup(func() {
-		cancelAgent()
-		tunnels.Unregister(envID)
-	})
-	_, startErr := agent.NewTunnelClient(agent.TunnelClientConfig{
-		StreamWindowMiB: func() int {
-			return 16
-		},
-		ReadinessProbe: func(context.Context) error {
-			return nil
-		},
-		Config: &agent.Config{
-			MTLS:           agent.NewMTLS(agent.MTLSConfig{ManagerURL: managerServer.URL}),
-			AgentEnabled:   true,
-			AgentTransport: agent.TransportWebSocket,
-			AgentToken:     "agent-token",
-		},
-		Handler: handler,
-	}).Start(agentCtx)
-	require.NoError(t, startErr)
-	require.True(t, tunnels.WaitForActive(t.Context(), envID, agent.WaitForActiveOptions{Timeout: 5 * time.Second}).IsPresent())
+	agenttest.ConnectFakeAgent(t, tunnels, envID, handler)
 }
 
 func TestEnrollmentService_EnrollPlainAgent(t *testing.T) {

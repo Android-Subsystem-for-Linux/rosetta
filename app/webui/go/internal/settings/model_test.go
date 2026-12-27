@@ -21,29 +21,20 @@ func TestFieldVisibleForSettingVisibility(t *testing.T) {
 
 	publicKeys := visibleKeys(SettingVisibilityPublic)
 	require.Contains(t, publicKeys, "authLocalEnabled")
-	require.Contains(t, publicKeys, "oidcEnabled")
-	require.Contains(t, publicKeys, "oidcAutoRedirectToProvider")
-	require.Contains(t, publicKeys, "oidcProviderName")
-	require.Contains(t, publicKeys, "oidcProviderLogoUrl")
+	require.Contains(t, publicKeys, "developmentBrandingEnabled")
+	require.Contains(t, publicKeys, "metricsEnabled")
 	require.NotContains(t, publicKeys, "dockerHost")
-	require.NotContains(t, publicKeys, "oidcClientId")
 	require.NotContains(t, publicKeys, "enableGravatar")
 
 	nonAdminKeys := visibleKeys(SettingVisibilityNonAdmin)
 	require.Contains(t, nonAdminKeys, "dockerHost")
-	require.Contains(t, nonAdminKeys, "oidcClientId")
-	require.Contains(t, nonAdminKeys, "oidcIssuerUrl")
-	require.Contains(t, nonAdminKeys, "oidcScopes")
-	require.Contains(t, nonAdminKeys, "oidcGroupsClaim")
-	require.Contains(t, nonAdminKeys, "oidcSkipTlsVerify")
-	require.Contains(t, nonAdminKeys, "oidcMergeAccounts")
 	require.Contains(t, nonAdminKeys, "enableGravatar")
 	require.Contains(t, nonAdminKeys, "avatarMaxUploadSizeMb")
 	require.Contains(t, nonAdminKeys, "baseServerUrl")
 	require.Contains(t, nonAdminKeys, "defaultShell")
-	require.NotContains(t, nonAdminKeys, "oidcClientSecret")
+	require.NotContains(t, nonAdminKeys, "githubToken")
 
-	require.Contains(t, visibleKeys(SettingVisibilityAll), "oidcClientSecret")
+	require.Contains(t, visibleKeys(SettingVisibilityAll), "githubToken")
 }
 
 func TestSettingsFieldDefaultsPassValidation(t *testing.T) {

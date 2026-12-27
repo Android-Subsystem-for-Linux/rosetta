@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -198,10 +197,10 @@ func LoadComposeProjectFromContent(ctx context.Context, opts types.ComposeConten
 
 	workingDir := strings.TrimSpace(opts.WorkingDir)
 	if workingDir == "" {
-		workingDir, err = os.Getwd()
-		if err != nil {
-			workingDir = os.TempDir()
-		}
+		workingDir = strings.TrimSpace(paths.DefaultProjectsDir())
+	}
+	if workingDir == "" {
+		return nil, errors.New("compose working directory is required")
 	}
 
 	envMap := allowedProcessEnv()

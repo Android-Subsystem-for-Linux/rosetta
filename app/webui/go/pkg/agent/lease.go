@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -29,8 +28,7 @@ const (
 	ConnectionStateUnresponsive ConnectionState = "unresponsive"
 	ConnectionStateOffline      ConnectionState = "offline"
 
-	leaseDuration     = 4 * DefaultHeartbeatInterval
-	leaseProbeTimeout = 3 * time.Second
+	leaseDuration = 4 * DefaultHeartbeatInterval
 )
 
 var ErrAgentNotResponding = errors.New("agent is not responding")
@@ -112,42 +110,4 @@ func (s *TunnelServer) checkLease(ctx context.Context, tunnel *AgentTunnel) {
 		slog.WarnContext(ctx, "Agent readiness lease expired", "environmentId", tunnel.EnvironmentID)
 		s.updateConnectionStatus(ctx, tunnel, ConnectionStateUnresponsive)
 	}
-}
-
-func (c *TunnelClient) renewLeases(ctx context.Context, events *http.Client) {
-	ticker := time.NewTicker(DefaultHeartbeatInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := c.renewLease(ctx, events); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "Agent readiness lease not renewed", "error", err)
-			}
-		}
-	}
-}
-
-func (c *TunnelClient) renewLease(ctx context.Context, events *http.Client) error {
-	probeCtx, cancelProbe := context.WithTimeout(ctx, leaseProbeTimeout)
-	defer cancelProbe()
-	if err := c.readinessProbe(probeCtx); err != nil {
-		return fmt.Errorf("readiness probe failed: %w", err)
-	}
-	renewCtx, cancelRenew := context.WithTimeout(ctx, DefaultHeartbeatInterval)
-	defer cancelRenew()
-	req, err := http.NewRequestWithContext(renewCtx, http.MethodPost, muxManagerBaseURL+muxLeasePath, http.NoBody)
-	if err != nil {
-		return fmt.Errorf("create lease renewal request: %w", err)
-	}
-	resp, err := events.Do(req)
-	if err != nil {
-		return fmt.Errorf("send lease renewal: %w", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("manager rejected lease renewal with status %d", resp.StatusCode)
-	}
-	return nil
 }

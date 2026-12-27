@@ -97,7 +97,6 @@ const (
 var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrLocalAuthDisabled  = errors.New("local authentication is disabled")
-	ErrOidcAuthDisabled   = errors.New("OIDC authentication is disabled")
 	ErrMFARequired        = errors.New("multi-factor authentication is required")
 
 	ErrPasswordChangeRequired = common.Classify(common.ErrForbidden, errors.New("password change required"))
@@ -185,40 +184,6 @@ func (s *AuthService) GetSessionBootstrap(ctx context.Context, userID string, ps
 		User:         currentUser,
 		Version:      *versionInfo,
 		Environments: environments,
-	}, nil
-}
-
-func (s *AuthService) GetOidcConfigurationStatus(_ context.Context) (*types.OidcStatusInfo, error) {
-	localSettings := s.settingsService.GetSettingsConfig()
-	return &types.OidcStatusInfo{
-		MergeAccounts:   localSettings.OidcMergeAccounts.IsTrue(),
-		ProviderName:    localSettings.OidcProviderName.Value,
-		ProviderLogoUrl: localSettings.OidcProviderLogoUrl.Value,
-	}, nil
-}
-
-func (s *AuthService) IsOidcEnabled() bool {
-	return s.settingsService.GetSettingsConfig().OidcEnabled.IsTrue()
-}
-
-func (s *AuthService) GetOidcConfig(ctx context.Context) (*settingsInternal.OidcConfig, error) {
-	appSettings := s.settingsService.GetSettingsConfig()
-	if !appSettings.OidcEnabled.IsTrue() || (appSettings.OidcClientId.Value == "" && appSettings.OidcIssuerUrl.Value == "") {
-		return nil, ErrOidcAuthDisabled
-	}
-
-	return &settingsInternal.OidcConfig{
-		ClientID:                    appSettings.OidcClientId.Value,
-		ClientSecret:                appSettings.OidcClientSecret.Value,
-		IssuerURL:                   appSettings.OidcIssuerUrl.Value,
-		AuthorizationEndpoint:       appSettings.OidcAuthorizationEndpoint.Value,
-		TokenEndpoint:               appSettings.OidcTokenEndpoint.Value,
-		UserinfoEndpoint:            appSettings.OidcUserinfoEndpoint.Value,
-		JwksURI:                     appSettings.OidcJwksEndpoint.Value,
-		DeviceAuthorizationEndpoint: appSettings.OidcDeviceAuthorizationEndpoint.Value,
-		Scopes:                      appSettings.OidcScopes.Value,
-		GroupsClaim:                 appSettings.OidcGroupsClaim.Value,
-		SkipTlsVerify:               appSettings.OidcSkipTlsVerify.IsTrue(),
 	}, nil
 }
 

@@ -15,39 +15,10 @@ import (
 
 	"kit.getarcane.app/concurrency"
 
-	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1"
+	tunnelpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui"
 )
 
 type (
-	TunnelClient struct {
-		handler                http.Handler
-		cfg                    *Config
-		readinessProbe         func(context.Context) error
-		streamWindowMiB        func() int
-		conn                   atomic.Pointer[connBox]
-		preference             atomic.Pointer[transportPreference]
-		managerGRPCAddr        string
-		agentInstanceID        string
-		reconnectInterval      time.Duration
-		registrationTimeout    time.Duration
-		websocketPreferenceTTL time.Duration
-		healthySessionDuration time.Duration
-	}
-
-	transportPreference struct {
-		webSocketUntil time.Time
-		grpcFailures   int
-	}
-
-	connBox struct {
-		conn TunnelConnection
-	}
-
-	tunnelTransports struct {
-		grpc      bool
-		websocket bool
-	}
-
 	CommandRoute struct {
 		Method      string
 		PathPattern string
@@ -183,13 +154,6 @@ type (
 		GRPC      http.Handler
 		Next      http.Handler
 		ExtractIP func(*http.Request) string
-	}
-
-	TunnelClientConfig struct {
-		Config          *Config
-		Handler         http.Handler
-		StreamWindowMiB func() int
-		ReadinessProbe  func(context.Context) error
 	}
 
 	MTLSConfig struct {

@@ -25,7 +25,7 @@ var (
 )
 
 // Temperatures reads host CPU, memory, and disk thermal sensors.
-func (s *Service) Temperatures(ctx context.Context) types.HostTemperatures {
+func (*Service) Temperatures(ctx context.Context) types.HostTemperatures {
 	if hostSys := strings.TrimSpace(os.Getenv("HOST_SYS")); hostSys != "" {
 		ctx = context.WithValue(ctx, common.EnvKey, common.EnvMap{common.HostSysEnvKey: hostSys})
 	}

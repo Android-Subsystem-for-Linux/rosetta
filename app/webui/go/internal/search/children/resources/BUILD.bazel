@@ -6,7 +6,6 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/search/children/resources",
     visibility = ["//app/webui/go:__subpackages__"],
     deps = [
-        "//app/webui/go/internal/common",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/types",
@@ -21,7 +20,6 @@ go_test(
     srcs = ["service_test.go"],
     embed = [":resources"],
     deps = [
-        "//app/webui/go/internal/common",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/types",

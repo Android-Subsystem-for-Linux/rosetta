@@ -72,7 +72,6 @@ type (
 		DataDirectory string
 		DatabaseName  string
 		DatabaseURL   string
-		IsPostgres    bool
 	}
 
 	RecoverySafetyBackup struct {
@@ -86,5 +85,4 @@ type (
 const (
 	RecoveryManifestFormatVersion         = 4
 	RecoveryManifestProjectsFormatVersion = 3
-	RecoveryPostgresDumpName              = ".arcane-postgres.dump"
 )

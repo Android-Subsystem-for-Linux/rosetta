@@ -16,13 +16,12 @@ import (
 )
 
 func setupMockAgentServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *AgentTunnel) {
-	agent := &TunnelClient{streamWindowMiB: testStreamWindowMiB, handler: handler}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		_ = agent.serveMuxSession(r.Context(), NewWebSocketTunnelConn(conn).muxConn(r.Context()), testStreamWindowMiB(), false)
+		_ = serveFakeMuxSession(r.Context(), NewWebSocketTunnelConn(conn).muxConn(r.Context()), testStreamWindowMiB(), handler)
 	}))
 
 	url := "ws" + strings.TrimPrefix(server.URL, "http")

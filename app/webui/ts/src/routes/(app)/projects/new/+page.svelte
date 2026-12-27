@@ -270,7 +270,6 @@
 						if (error) toast.error(m.containers_remove_failed(), { description: extractApiErrorMessage(error) });
 					}
 				}
-				// fallow-ignore-next-line code-duplication -- create-success handler; navigation target diverges per page
 				if (leaveGuard.allowLeave()) {
 					goto(resolve(`/(app)/projects/[projectId]?env=${encodeURIComponent(destination)}`, { projectId: project.id }), {
 						refreshAll: true
@@ -473,7 +472,6 @@
 					showUseTemplate={canUseTemplates}
 					useTemplateLabel={m.common_use_template()}
 					onUseTemplate={() => {
-						// fallow-ignore-next-line code-duplication -- shared ComposeCreateMenu wiring with swarm stack create; labels/handlers are page-specific
 						ui.showTemplateDialog = true;
 					}}
 					convertLabel={m.compose_convert_from_docker_run()}
@@ -605,7 +603,6 @@
 						{/snippet}
 					</ComposeEditorSplit>
 				{/if}
-				<!-- fallow-ignore-next-line code-duplication -- compose editor panel closing structure; ResizableSplit bindings/persistKey diverge per page -->
 			</div>
 		</div>
 	</div>

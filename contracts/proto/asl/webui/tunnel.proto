@@ -2,9 +2,9 @@ syntax = "proto3";
 
 package tunnel.v1;
 
-option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/proto/tunnel/v1;tunnelpb";
+option go_package = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui;tunnelpb";
 
-// TunnelService is the reverse tunnel between an Arcane agent and manager.
+// TunnelService is the reverse tunnel between a remote agent and manager.
 service TunnelService {
   // Agent opens a persistent bidi stream to manager.
   rpc Connect(stream AgentMessage) returns (stream ManagerMessage);

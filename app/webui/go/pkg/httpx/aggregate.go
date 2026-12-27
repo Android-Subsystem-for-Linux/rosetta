@@ -1,3 +1,4 @@
+// Package httpx provides shared HTTP clients, request helpers, and environment fan-out utilities.
 package httpx
 
 import (
@@ -246,4 +247,4 @@ func (w *boundedResponseWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
-func (w *boundedResponseWriter) Flush() {}
+func (*boundedResponseWriter) Flush() {}

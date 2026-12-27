@@ -1151,16 +1151,17 @@ func TestApiKeyGrantsExpandToRequiredPermissionsInTheirScope(t *testing.T) {
 
 	updated, err := service.UpdateApiKey(ctx, authz.SudoPermissionSet(), created.ID, ApiKeyUpdate{
 		Request: types.ApiKey{
-			Permissions: []types.ApiKeyPermissionGrant{{EnvironmentID: new("env-b"), Permission: authz.PermSwarmNodesPromote}},
+			Permissions: []types.ApiKeyPermissionGrant{{EnvironmentID: new("env-b"), Permission: authz.PermVolumesBackup}},
 		},
 		Submitted: map[string]bool{"permissions": true},
 	})
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		authz.PermSwarmRead + "@env-b",
-		authz.PermSwarmNodesList + "@env-b",
-		authz.PermSwarmNodesRead + "@env-b",
-		authz.PermSwarmNodesPromote + "@env-b",
+		authz.PermVolumesList + "@env-b",
+		authz.PermVolumesRead + "@env-b",
+		authz.PermVolumesBackup + "@env-b",
+		authz.PermActivitiesList + "@env-b",
+		authz.PermActivitiesRead + "@env-b",
 	}, grantStrings(updated.Permissions))
 }
 

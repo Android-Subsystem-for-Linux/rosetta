@@ -438,7 +438,7 @@ func (s *WebhookService) CreateWebhook(
 		return nil, "", err
 	}
 
-	keyID, _ := ctx.Value(middleware.ContextKeyApiKeyID).(string)
+	keyID, _ := ctx.Value(middleware.ContextKeyAPIKeyID).(string)
 	wh := &Webhook{
 		Targets:       targets,
 		UserID:        actor.ID,
@@ -692,7 +692,7 @@ func (s *WebhookService) UpdateWebhook(
 			return nil, err
 		}
 		wh.UserID = actor.ID
-		wh.APIKeyID, _ = ctx.Value(middleware.ContextKeyApiKeyID).(string)
+		wh.APIKeyID, _ = ctx.Value(middleware.ContextKeyAPIKeyID).(string)
 	}
 	if !changed && !enabled && wh.TargetType == WebhookTargetTypeGitOps {
 		err = authorizeWebhookAction(callerPerms, wh.TargetType, wh.ActionType, wh.EnvironmentID)

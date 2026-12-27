@@ -153,66 +153,9 @@ const (
 	PermNetworksConnect           = "networks:connect"
 	PermNetworksDisconnect        = "networks:disconnect"
 	PermSwarmRead                 = "swarm:read"
-	PermSwarmUpdate               = "swarm:update"
-	PermSwarmInit                 = "swarm:init"
-	PermSwarmJoin                 = "swarm:join"
-	PermSwarmLeave                = "swarm:leave"
-	PermSwarmUnlock               = "swarm:unlock"
-	PermSwarmServicesList         = "swarm-services:list"
-	PermSwarmServicesRead         = "swarm-services:read"
-	PermSwarmServicesCreate       = "swarm-services:create"
-	PermSwarmServicesUpdate       = "swarm-services:update"
-	PermSwarmServicesDelete       = "swarm-services:delete"
-	PermSwarmServicesLogs         = "swarm-services:logs"
 	PermSwarmStacksList           = "swarm-stacks:list"
 	PermSwarmStacksRead           = "swarm-stacks:read"
-	PermSwarmStacksCreate         = "swarm-stacks:create"
-	PermSwarmStacksUpdate         = "swarm-stacks:update"
 	PermSwarmStacksDelete         = "swarm-stacks:delete"
-	PermSwarmNodesList            = "swarm-nodes:list"
-	PermSwarmNodesRead            = "swarm-nodes:read"
-	PermSwarmNodesUpdate          = "swarm-nodes:update"
-	PermSwarmNodesDelete          = "swarm-nodes:delete"
-	PermSwarmNodesPromote         = "swarm-nodes:promote"
-	PermSwarmNodesDemote          = "swarm-nodes:demote"
-	PermSwarmConfigsList          = "swarm-configs:list"
-	PermSwarmConfigsRead          = "swarm-configs:read"
-	PermSwarmConfigsCreate        = "swarm-configs:create"
-	PermSwarmConfigsUpdate        = "swarm-configs:update"
-	PermSwarmConfigsDelete        = "swarm-configs:delete"
-	PermSwarmSecretsList          = "swarm-secrets:list"
-	PermSwarmSecretsRead          = "swarm-secrets:read"
-	PermSwarmSecretsCreate        = "swarm-secrets:create"
-	PermSwarmSecretsUpdate        = "swarm-secrets:update"
-	PermSwarmSecretsDelete        = "swarm-secrets:delete"
-	PermPodmanRead                = "podman:read"
-	PermPodmanAutoUpdate          = "podman:autoupdate"
-	PermPodmanPodsList            = "podman-pods:list"
-	PermPodmanPodsRead            = "podman-pods:read"
-	PermPodmanPodsCreate          = "podman-pods:create"
-	PermPodmanPodsDelete          = "podman-pods:delete"
-	PermPodmanPodsPrune           = "podman-pods:prune"
-	PermPodmanPodsStart           = "podman-pods:start"
-	PermPodmanPodsStop            = "podman-pods:stop"
-	PermPodmanPodsRestart         = "podman-pods:restart"
-	PermPodmanPodsPause           = "podman-pods:pause"
-	PermPodmanPodsKill            = "podman-pods:kill"
-	PermPodmanQuadletsList        = "podman-quadlets:list"
-	PermPodmanQuadletsRead        = "podman-quadlets:read"
-	PermPodmanQuadletsCreate      = "podman-quadlets:create"
-	PermPodmanQuadletsUpdate      = "podman-quadlets:update"
-	PermPodmanQuadletsDelete      = "podman-quadlets:delete"
-	PermPodmanQuadletsStart       = "podman-quadlets:start"
-	PermPodmanQuadletsStop        = "podman-quadlets:stop"
-	PermPodmanQuadletsRestart     = "podman-quadlets:restart"
-	PermPodmanSecretsList         = "podman-secrets:list"
-	PermPodmanSecretsRead         = "podman-secrets:read"
-	PermPodmanSecretsCreate       = "podman-secrets:create"
-	PermPodmanSecretsUpdate       = "podman-secrets:update"
-	PermPodmanSecretsDelete       = "podman-secrets:delete"
-	PermPodmanKubeRead            = "podman-kube:read"
-	PermPodmanKubeCreate          = "podman-kube:create"
-	PermPodmanKubeDelete          = "podman-kube:delete"
 	PermGitOpsList                = "gitops:list"
 	PermGitOpsRead                = "gitops:read"
 	PermGitOpsCreate              = "gitops:create"
@@ -389,19 +332,8 @@ func BuiltInEditorPermissions() []string {
 		PermImagesList, PermImagesRead, PermImagesPull, PermImagesPush, PermImagesBuild, PermImagesTag, PermImagesCommit, PermImagesPrune, PermImagesDelete, PermImagesUpload, PermImagesPatch,
 		PermVolumesList, PermVolumesRead, PermVolumesCreate, PermVolumesRename, PermVolumesDelete, PermVolumesPrune, PermVolumesUpload, PermVolumesBackup,
 		PermNetworksList, PermNetworksRead, PermNetworksCreate, PermNetworksDelete, PermNetworksPrune, PermNetworksConnect, PermNetworksDisconnect,
-		PermSwarmRead, PermSwarmUpdate,
-		PermSwarmServicesList, PermSwarmServicesRead, PermSwarmServicesCreate, PermSwarmServicesUpdate, PermSwarmServicesDelete, PermSwarmServicesLogs,
-		PermSwarmStacksList, PermSwarmStacksRead, PermSwarmStacksCreate, PermSwarmStacksUpdate, PermSwarmStacksDelete,
-		PermSwarmNodesList, PermSwarmNodesRead, PermSwarmNodesUpdate, PermSwarmNodesDelete, PermSwarmNodesPromote, PermSwarmNodesDemote,
-		PermSwarmConfigsList, PermSwarmConfigsRead, PermSwarmConfigsCreate, PermSwarmConfigsUpdate, PermSwarmConfigsDelete,
-		PermSwarmSecretsList, PermSwarmSecretsRead, PermSwarmSecretsCreate, PermSwarmSecretsUpdate, PermSwarmSecretsDelete,
-		PermPodmanRead, PermPodmanAutoUpdate,
-		PermPodmanPodsList, PermPodmanPodsRead, PermPodmanPodsCreate, PermPodmanPodsDelete, PermPodmanPodsPrune,
-		PermPodmanPodsStart, PermPodmanPodsStop, PermPodmanPodsRestart, PermPodmanPodsPause, PermPodmanPodsKill,
-		PermPodmanQuadletsList, PermPodmanQuadletsRead, PermPodmanQuadletsCreate, PermPodmanQuadletsUpdate, PermPodmanQuadletsDelete,
-		PermPodmanQuadletsStart, PermPodmanQuadletsStop, PermPodmanQuadletsRestart,
-		PermPodmanSecretsList, PermPodmanSecretsRead, PermPodmanSecretsCreate, PermPodmanSecretsUpdate, PermPodmanSecretsDelete,
-		PermPodmanKubeRead, PermPodmanKubeCreate, PermPodmanKubeDelete,
+		PermSwarmRead,
+		PermSwarmStacksList, PermSwarmStacksRead, PermSwarmStacksDelete,
 		PermGitOpsList, PermGitOpsRead, PermGitOpsCreate, PermGitOpsUpdate, PermGitOpsDelete, PermGitOpsSync, PermGitOpsBackup, PermGitOpsBidirectional,
 		PermWebhooksList, PermWebhooksCreate, PermWebhooksUpdate, PermWebhooksDelete,
 		PermJobsList, PermJobsRead, PermJobsUpdate, PermJobsRun, PermJobsRestart, PermJobsRetry, PermJobsCancel, PermJobsAck,
@@ -437,16 +369,6 @@ func BuiltInDeployerPermissions() []string {
 		PermImagesList, PermImagesRead, PermImagesPull, PermImagesTag, PermImagesCommit,
 		PermVolumesList, PermVolumesRead,
 		PermNetworksList, PermNetworksRead,
-		PermSwarmRead,
-		PermSwarmServicesList, PermSwarmServicesRead, PermSwarmServicesLogs,
-		PermSwarmStacksList, PermSwarmStacksRead,
-		PermSwarmNodesList, PermSwarmNodesRead,
-		PermSwarmConfigsList, PermSwarmConfigsRead,
-		PermSwarmSecretsList, PermSwarmSecretsRead,
-		PermPodmanRead, PermPodmanAutoUpdate,
-		PermPodmanPodsList, PermPodmanPodsRead,
-		PermPodmanQuadletsList, PermPodmanQuadletsRead, PermPodmanQuadletsStart, PermPodmanQuadletsStop, PermPodmanQuadletsRestart,
-		PermPodmanSecretsList, PermPodmanSecretsRead,
 		PermGitOpsList, PermGitOpsRead, PermGitOpsSync,
 		PermSystemRead,
 		PermImageUpdatesList, PermImageUpdatesRead, PermImageUpdatesCheck, PermImageUpdatesApply,
@@ -475,16 +397,6 @@ func BuiltInViewerPermissions() []string {
 		PermImagesList, PermImagesRead,
 		PermVolumesList, PermVolumesRead,
 		PermNetworksList, PermNetworksRead,
-		PermSwarmRead,
-		PermSwarmServicesList, PermSwarmServicesRead, PermSwarmServicesLogs,
-		PermSwarmStacksList, PermSwarmStacksRead,
-		PermSwarmNodesList, PermSwarmNodesRead,
-		PermSwarmConfigsList, PermSwarmConfigsRead,
-		PermSwarmSecretsList, PermSwarmSecretsRead,
-		PermPodmanRead,
-		PermPodmanPodsList, PermPodmanPodsRead,
-		PermPodmanQuadletsList, PermPodmanQuadletsRead,
-		PermPodmanSecretsList, PermPodmanSecretsRead,
 		PermGitOpsList, PermGitOpsRead,
 		PermWebhooksList,
 		PermSystemRead,
@@ -504,16 +416,6 @@ func BuiltInMonitorPermissions() []string {
 		PermImagesList, PermImagesRead,
 		PermVolumesList, PermVolumesRead,
 		PermNetworksList, PermNetworksRead,
-		PermSwarmRead,
-		PermSwarmServicesList, PermSwarmServicesRead, PermSwarmServicesLogs,
-		PermSwarmStacksList, PermSwarmStacksRead,
-		PermSwarmNodesList, PermSwarmNodesRead,
-		PermSwarmConfigsList, PermSwarmConfigsRead,
-		PermSwarmSecretsList, PermSwarmSecretsRead,
-		PermPodmanRead,
-		PermPodmanPodsList, PermPodmanPodsRead,
-		PermPodmanQuadletsList, PermPodmanQuadletsRead,
-		PermPodmanSecretsList, PermPodmanSecretsRead,
 		PermSystemRead,
 		PermImageUpdatesList, PermImageUpdatesRead,
 		PermVulnsList, PermVulnsRead,

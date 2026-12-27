@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,7 +12,6 @@ import (
 	"github.com/go-openapi/testify/v2/require"
 	"github.com/labstack/echo/v5"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -32,17 +30,6 @@ func TestSearchRegression(t *testing.T) {
 		Body map[string]any
 	}
 
-	huma.Register(api, huma.Operation{OperationID: "stacks", Method: http.MethodGet, Path: "/agents/{id}/swarm/stacks"}, func(_ context.Context, _ *envIn) (*pageOut, error) {
-		return &pageOut{Body: map[string]any{
-			"data": []map[string]any{
-				{"id": "web", "name": "web", "environmentId": "env-a"},
-				{"id": "web", "name": "web", "environmentId": "env-b"},
-			},
-			"failedEnvironments": []map[string]any{
-				{"environment": map[string]string{"id": "env-c", "name": "env-c"}, "message": common.ErrSwarmNotEnabled.Error()},
-			},
-		}}, nil
-	})
 	huma.Register(api, huma.Operation{OperationID: "builds", Method: http.MethodGet, Path: "/agents/{id}/images/builds"}, func(_ context.Context, _ *envIn) (*pageOut, error) {
 		return &pageOut{Body: map[string]any{
 			"data": []map[string]any{
@@ -64,45 +51,16 @@ func TestSearchRegression(t *testing.T) {
 			},
 		}}, nil
 	})
-	huma.Register(api, huma.Operation{OperationID: "podman-secrets", Method: http.MethodGet, Path: "/agents/{id}/podman/secrets"}, func(_ context.Context, i *envIn) (*pageOut, error) {
-		if strings.Contains(i.ID, ",") {
-			return &pageOut{Body: map[string]any{
-				"data": []map[string]any{},
-				"failedEnvironments": []map[string]any{
-					{"environment": map[string]string{"id": "env-a", "name": "env-a"}, "message": "Failed to list Podman secrets: " + common.ErrPodmanNotDetected.Error()},
-					{"environment": map[string]string{"id": "env-b", "name": "env-b"}, "message": "Failed to list Podman secrets: permission denied"},
-				},
-			}}, nil
-		}
-		return nil, huma.Error500InternalServerError("Failed to list Podman secrets: permission denied")
-	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/search?query=web", http.NoBody)
 	scope := &httpx.EnvironmentScope{Handler: e, Request: req}
 
 	ps := authz.NewPermissionSet()
-	ps.AddEnv("env-a", authz.PermSwarmStacksList, authz.PermProjectsList, authz.PermPodmanSecretsList)
-	ps.AddEnv("env-b", authz.PermSwarmStacksList, authz.PermImagesList, authz.PermContainersList, authz.PermPodmanSecretsList)
-	ps.AddEnv("env-c", authz.PermSwarmStacksList)
+	ps.AddEnv("env-a", authz.PermProjectsList)
+	ps.AddEnv("env-b", authz.PermImagesList, authz.PermContainersList)
 
-	// 1. Separate clusters with same stack name are both kept; unsupported-runtime failure is dropped while real Podman error is kept.
+	// 1. Single remote agent build overrides local "0" environmentId with the requested agent ID.
 	results, failures := Search(t.Context(), Request{
-		Scope:           scope,
-		Permissions:     ps,
-		Query:           "web",
-		Environments:    []string{"env-a", "env-b", "env-c"},
-		Types:           []string{"swarm-stack", "podman-secret"},
-		Limit:           8,
-		MaxEnvironments: 10,
-	})
-	require.Len(t, results, 2)
-	assert.Equal(t, []string{"env-a", "env-b"}, []string{results[0].EnvironmentID, results[1].EnvironmentID})
-	require.Len(t, failures, 1)
-	assert.Equal(t, "env-b", failures[0].Environment.ID)
-	assert.Contains(t, failures[0].Message, "permission denied")
-
-	// 2. Single remote agent build overrides local "0" environmentId with the requested agent ID.
-	results, failures = Search(t.Context(), Request{
 		Scope:           scope,
 		Permissions:     ps,
 		Query:           "app",

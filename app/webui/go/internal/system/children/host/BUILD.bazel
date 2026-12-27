@@ -1,11 +1,10 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "host",
     srcs = [
         "helpers.go",
-        "helpers_nonunix.go",
-        "helpers_unix.go",
         "service.go",
         "temperature.go",
     ],
@@ -33,4 +32,10 @@ go_test(
     srcs = ["helpers_test.go"],
     embed = [":host"],
     deps = ["@com_github_go_openapi_testify_v2//require"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":host"],
 )

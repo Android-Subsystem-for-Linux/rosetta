@@ -370,7 +370,6 @@ func TestRegisterEchoRoutesEnforcesDeclaredPermission(t *testing.T) {
 		"/api/agents/env-1/ws/containers/c/logs": http.StatusNoContent,
 		"/api/agents/env-2/ws/containers/c/logs": http.StatusForbidden,
 		"/api/diagnostics/stream":                http.StatusForbidden,
-		"/api/docs":                              http.StatusNoContent,
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))

@@ -187,3 +187,13 @@ func (e *DecodeError) Unwrap() error {
 	}
 	return e.Err
 }
+
+func flattenResponseHeaders(headers http.Header) map[string]string {
+	out := make(map[string]string, len(headers))
+	for k, vs := range headers {
+		if len(vs) > 0 {
+			out[k] = vs[0]
+		}
+	}
+	return out
+}

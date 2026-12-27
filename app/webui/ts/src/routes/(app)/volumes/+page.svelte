@@ -6,7 +6,6 @@
 
 	import ExpandedSplitPanel from '#lib/components/rosetta/expanded-split-panel.svelte';
 	import CreateVolumeSheet from '#lib/components/sheets/create-volume-sheet.svelte';
-	// fallow-ignore-file code-duplication -- volume and network pages share ResourceListPageState lifecycle wiring but retain domain-specific queries and mutations
 	import { VolumesIcon, VolumeUnusedIcon } from '#lib/icons/index.js';
 	import { ResourcePageLayout, type ActionButton, type StatCardConfig } from '#lib/layouts/index.js';
 	import { m } from '#lib/paraglide/messages.js';

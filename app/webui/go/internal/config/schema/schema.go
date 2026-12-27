@@ -12,7 +12,6 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -133,9 +132,6 @@ var overrideDocRules = map[string]overrideDocRule{
 	},
 	"featureVulnerabilityManagementEnabled": {
 		note: "Disabling retains existing reports and scanner settings, allows active work to finish, and leaves standalone image patching available.",
-	},
-	"featureSwarmEnabled": {
-		note: "An active swarm cluster keeps Swarm enabled regardless of this value.",
 	},
 	"vulnerabilityScanInterval": {
 		requires: "WEBUI_FEATURE_VULNERABILITY_MANAGEMENT_ENABLED=true and WEBUI_VULNERABILITY_SCAN_ENABLED=true to have effect at runtime.",
@@ -361,29 +357,15 @@ func exprString(expr ast.Expr) (string, error) {
 }
 
 func resolveSourceRoot(ctx context.Context, sourceRoot string) (string, error) {
-	candidates := make([]string, 0, 2)
-	if strings.TrimSpace(sourceRoot) != "" {
-		candidates = append(candidates, sourceRoot)
-	} else {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", fmt.Errorf("get working directory: %w", err)
-		}
-		candidates = append(candidates, wd)
+	trimmed := strings.TrimSpace(sourceRoot)
+	if trimmed == "" {
+		return "", errors.New("resolve source root: explicit sourceRoot is required")
 	}
-
-	for _, candidate := range candidates {
-		resolved, err := resolveSourceRootCandidate(ctx, candidate)
-		if err == nil {
-			return resolved, nil
-		}
+	resolved, err := resolveSourceRootCandidate(ctx, trimmed)
+	if err == nil {
+		return resolved, nil
 	}
-
-	if strings.TrimSpace(sourceRoot) != "" {
-		return "", fmt.Errorf("resolve source root from %q: expected backend/internal/config/config.go", sourceRoot)
-	}
-
-	return "", errors.New("resolve source root: run from the repository root/backend directory or pass --source-root")
+	return "", fmt.Errorf("resolve source root from %q: expected internal/config/config.go", trimmed)
 }
 
 func resolveSourceRootCandidate(ctx context.Context, candidate string) (string, error) {

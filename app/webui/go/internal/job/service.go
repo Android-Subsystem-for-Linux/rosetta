@@ -607,7 +607,7 @@ func classifyOutcome(jobID string, outcome types.SchedulerOutcome, err error) (t
 func safeJob(jobID string) bool {
 	switch jobID {
 	case "image-polling", "environment-health", "docker-client-refresh", "event-cleanup", "expired-sessions-cleanup", "activity-sweep", "upload-sessions-cleanup",
-		"git-clone-scratch-cleanup", "analytics-heartbeat", "apns-outbox", "vulnerability-scan":
+		"git-clone-scratch-cleanup", "analytics-heartbeat", "vulnerability-scan":
 		return true
 	}
 	return strings.HasPrefix(jobID, "environment-health:")

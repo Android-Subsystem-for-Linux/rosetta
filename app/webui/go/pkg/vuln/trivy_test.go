@@ -238,7 +238,7 @@ func TestParseDockerHost(t *testing.T) {
 		wantSocketPath string
 		wantErr        string
 	}{
-		{name: "default unix", dockerHost: "", wantScheme: "unix", wantSocketPath: "/var/run/docker.sock"},
+		{name: "empty host", dockerHost: "", wantErr: "docker host is required"},
 		{name: "explicit unix", dockerHost: "unix:///run/user/1000/podman/podman.sock", wantScheme: "unix", wantSocketPath: "/run/user/1000/podman/podman.sock"},
 		{name: "tcp host", dockerHost: "tcp://docker-socket-proxy:2375", wantScheme: "tcp"},
 		{name: "http host", dockerHost: "http://docker-socket-proxy:2375", wantScheme: "http"},
