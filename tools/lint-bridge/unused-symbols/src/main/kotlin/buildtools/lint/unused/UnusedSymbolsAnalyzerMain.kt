@@ -1,6 +1,7 @@
 package buildtools.lint.unused
 
 import buildtools.common.ArgParser
+import buildtools.common.BridgeSupport
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -243,7 +244,7 @@ object UnusedSymbolsAnalyzerMain {
         return false
     }
 
-    private fun collectXmlReferencedClasses(xmlPath: Path, out: MutableSet<String>) {
+    internal fun collectXmlReferencedClasses(xmlPath: Path, out: MutableSet<String>) {
         val text = Files.readString(xmlPath, StandardCharsets.UTF_8)
         val manifestPkg = MANIFEST_PACKAGE_RE.find(text)?.groupValues?.get(1).orEmpty()
         for (match in FQN_CLASS_RE.findAll(text)) {
@@ -259,9 +260,9 @@ object UnusedSymbolsAnalyzerMain {
     private fun collectServiceFileClasses(serviceFile: Path, out: MutableSet<String>) {
         val serviceName = serviceFile.fileName.toString()
         if ('.' in serviceName) out += serviceName.replace('.', '/')
-        for (raw in Files.readAllLines(serviceFile, StandardCharsets.UTF_8)) {
-            val cleaned = raw.substringBefore('#').trim()
-            if (cleaned.isNotEmpty()) out += cleaned.replace('.', '/')
+        val raw = Files.readString(serviceFile, StandardCharsets.UTF_8)
+        BridgeSupport.parseServiceEntries(raw).forEach { impl ->
+            out += impl.replace('.', '/')
         }
     }
 
@@ -269,5 +270,5 @@ object UnusedSymbolsAnalyzerMain {
     private val MANIFEST_PACKAGE_RE = Regex("""package\s*=\s*"([a-zA-Z0-9_.]+)"""")
     private val RELATIVE_ANDROID_NAME_RE = Regex("""android:name\s*=\s*"(\.[A-Za-z0-9_.$]+)"""")
     private val FQN_CLASS_RE =
-        Regex("""\b(?:com|org|buildtools)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\.[A-Z][A-Za-z0-9_$]*""")
+        Regex("""\b[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+\.[A-Z][A-Za-z0-9_$]*""")
 }

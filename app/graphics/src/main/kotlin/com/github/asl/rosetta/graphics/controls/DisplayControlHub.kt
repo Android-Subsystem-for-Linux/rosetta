@@ -45,21 +45,9 @@ import com.github.asl.sys.graphics.client.TouchMode
  */
 internal object DisplayControlHub {
     private val MODES = listOf(
-        Triple(
-            TouchMode.TOUCHPAD,
-            R.drawable.ic_display_trackpad,
-            R.string.display_mode_pad,
-        ),
-        Triple(
-            TouchMode.TOUCH_POINTER,
-            R.drawable.ic_display_touch_pointer,
-            R.string.display_mode_pointer,
-        ),
-        Triple(
-            TouchMode.MULTITOUCH,
-            R.drawable.ic_display_multitouch,
-            R.string.display_mode_multitouch,
-        ),
+        TouchMode.TOUCHPAD to R.drawable.ic_display_trackpad,
+        TouchMode.TOUCH_POINTER to R.drawable.ic_display_touch_pointer,
+        TouchMode.MULTITOUCH to R.drawable.ic_display_multitouch,
     )
 
     @Composable
@@ -189,8 +177,12 @@ internal object DisplayControlHub {
     @Composable
     private fun ModeSwitcher(current: TouchMode, onSelect: (TouchMode) -> Unit) {
         DisplayControlPrimitives.SegmentedRow(
-            options = MODES.map { (mode, iconRes, labelRes) ->
-                DisplayControlPrimitives.SegmentOption(mode, stringResource(labelRes), iconRes)
+            options = MODES.map { (mode, iconRes) ->
+                DisplayControlPrimitives.SegmentOption(
+                    mode,
+                    stringResource(DisplayUiState.touchModeLabelRes(mode)),
+                    iconRes,
+                )
             },
             selected = current,
             onSelect = onSelect,
@@ -211,15 +203,9 @@ internal object DisplayControlHub {
         zoomState: FloatState,
         actions: DisplayUiState.Actions,
     ) {
-        val orientLabel = when (state.prefs.orientation) {
-            DisplayPreferences.OrientationMode.AUTO -> stringResource(R.string.display_auto)
-
-            DisplayPreferences.OrientationMode.LANDSCAPE ->
-                stringResource(R.string.display_orient_land)
-
-            DisplayPreferences.OrientationMode.PORTRAIT ->
-                stringResource(R.string.display_orient_port)
-        }
+        val orientLabel = stringResource(
+            DisplayUiState.orientationLabelRes(state.prefs.orientation),
+        )
         val zoomed by remember(zoomState) { derivedStateOf { zoomState.floatValue > 1.02f } }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

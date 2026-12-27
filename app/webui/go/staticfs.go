@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -16,6 +15,8 @@ import (
 
 	goerofs "github.com/erofs/go-erofs"
 	"github.com/labstack/echo/v5"
+
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 )
 
 const (
@@ -133,23 +134,11 @@ func (a *apkStaticFS) serveFont(c *echo.Context) error {
 	hdr := c.Response().Header()
 	hdr.Set("Content-Type", contentType)
 	hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
-	if origin := c.Request().Header.Get("Origin"); isLoopbackOrigin(origin) {
+	if origin := c.Request().Header.Get("Origin"); httpx.IsLoopbackOrigin(origin) {
 		hdr.Set("Access-Control-Allow-Origin", origin)
 		hdr.Add("Vary", "Origin")
 	}
 	return c.Blob(http.StatusOK, contentType, data)
-}
-
-func isLoopbackOrigin(origin string) bool {
-	if origin == "" {
-		return false
-	}
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
-	}
-	host := u.Hostname()
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 func (a *apkStaticFS) serveSPA(c *echo.Context) error {

@@ -65,7 +65,7 @@ android_lint_test(
     name = "benchmark_lint_test",
     srcs = _SRCS,
     library = False,
-    manifest = "src/main/AndroidManifest.xml",
+    manifest = ":benchmark_manifest",
     min_sdk = ANDROID_MIN_SDK,
     deps = [":benchmark_lib"] + _DEPS,
 )

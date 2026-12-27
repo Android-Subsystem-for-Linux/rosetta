@@ -115,4 +115,18 @@ internal data class DisplayUiState(
             stringResource(R.string.display_status_hz, hz)
         }
     }
+
+    companion object {
+        fun touchModeLabelRes(mode: TouchMode): Int = when (mode) {
+            TouchMode.TOUCHPAD -> R.string.display_mode_pad
+            TouchMode.TOUCH_POINTER -> R.string.display_mode_pointer
+            TouchMode.MULTITOUCH -> R.string.display_mode_multitouch
+        }
+
+        fun orientationLabelRes(mode: DisplayPreferences.OrientationMode): Int = when (mode) {
+            DisplayPreferences.OrientationMode.AUTO -> R.string.display_auto
+            DisplayPreferences.OrientationMode.LANDSCAPE -> R.string.display_orient_land
+            DisplayPreferences.OrientationMode.PORTRAIT -> R.string.display_orient_port
+        }
+    }
 }

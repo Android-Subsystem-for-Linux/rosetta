@@ -30,7 +30,7 @@ import { getAuthRedirectPath } from '#lib/utils/auth.js';
 import { isEnvironmentOnline } from '#lib/utils/docker.js';
 import { getEffectiveLandingPage } from '#lib/utils/navigation.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
-import { migrateLegacyLocalStoragePreferences, registerUserCacheSync } from '#lib/utils/user-preferences.js';
+import { registerUserCacheSync } from '#lib/utils/user-preferences.js';
 
 import type { LayoutLoad } from './$types';
 
@@ -165,7 +165,6 @@ export const load: LayoutLoad = async ({ url, depends }) => {
 		userStore.clearUser();
 	} else if (user !== appliedUser || !userStore.current) {
 		await userStore.setUser(user);
-		migrateLegacyLocalStoragePreferences(user);
 	}
 	appliedUser = user ?? undefined;
 	if (bootstrap && bootstrap !== seededBootstrap) {

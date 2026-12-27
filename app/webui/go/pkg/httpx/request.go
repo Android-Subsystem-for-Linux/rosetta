@@ -3,7 +3,9 @@ package httpx
 import (
 	"cmp"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -59,7 +61,7 @@ func ValidateWebSocketOrigin(appURL string) func(r *http.Request) bool {
 			return r.TLS == nil || originScheme == "https"
 		}
 
-		return isLocalhost(originURL.Host) && isLocalhost(r.Host)
+		return IsLoopbackHost(originURL.Host) && IsLoopbackHost(r.Host)
 	}
 }
 
@@ -96,17 +98,40 @@ func IsWebSocketUpgradeRequest(r *http.Request) bool {
 	}
 }
 
-func isLocalhost(host string) bool {
-	hostOnly := host
-	if before, _, found := strings.CutLast(host, ":"); found {
-		hostOnly = before
+// IsLoopbackHost reports whether host (optionally with a port or bracketed IPv6 literal)
+// refers to localhost or a loopback IP address.
+func IsLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
 	}
+	hostOnly := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostOnly = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		hostOnly = host[1 : len(host)-1]
+	}
+	if strings.EqualFold(hostOnly, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(hostOnly)
+	return err == nil && addr.IsLoopback()
+}
 
-	return hostOnly == "localhost" ||
-		hostOnly == "127.0.0.1" ||
-		hostOnly == "::1" ||
-		strings.HasPrefix(hostOnly, "127.") ||
-		hostOnly == "[::1]"
+// IsLoopbackOrigin reports whether origin is an http(s) origin targeting a loopback host.
+func IsLoopbackOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	return IsLoopbackHost(u.Host)
 }
 
 func GetIntQueryParam(r *http.Request, name string, required bool) (int, error) {

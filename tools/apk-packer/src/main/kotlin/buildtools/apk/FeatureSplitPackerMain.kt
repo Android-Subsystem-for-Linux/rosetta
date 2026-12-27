@@ -2,6 +2,7 @@ package buildtools.apk
 
 import buildtools.apk.ApkZipSupport.EntryData
 import buildtools.common.ArgParser
+import buildtools.common.BridgeSupport.escapeXml
 import com.android.tools.r8.CompilationMode
 import com.android.tools.r8.D8
 import com.android.tools.r8.D8Command
@@ -22,7 +23,6 @@ import java.util.zip.ZipFile
  *  6. 16 KB ELF page alignment via `zipalign -P 16 -f 4` and apksig v2/v3 signing
  */
 object FeatureSplitPackerMain {
-    private val SPLIT_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*$")
     private val PKG_NAME_RE = Regex("""\bname='([^']+)'""")
     private val VERSION_CODE_RE = Regex("""\bversionCode='([^']*)'""")
     private val VERSION_NAME_RE = Regex("""\bversionName='([^']*)'""")
@@ -197,9 +197,7 @@ object FeatureSplitPackerMain {
     private fun parseArgs(rawArgs: Array<String>): CliConfig {
         val parser = ArgParser.parse(rawArgs, switches = setOf("--release"))
         val splitName = parser.string("--split-name", "")
-        require(splitName.isNotEmpty() && splitName != "base" && SPLIT_NAME_RE.matches(splitName)) {
-            "Invalid --split-name '$splitName': must match ${SPLIT_NAME_RE.pattern} and not be 'base'"
-        }
+        ApkZipSupport.requireValidSplitName(splitName, "--split-name")
         val titleResource = parser.string("--title-resource", "")
         require(titleResource.isNotEmpty()) { "Missing --title-resource" }
         val spiPrefix = parser.string("--spi-asset-prefix", "services").trim('/')
@@ -228,13 +226,7 @@ object FeatureSplitPackerMain {
             androidJar = parser.requirePath("--android-jar"),
             aapt2Bin = parser.requirePath("--aapt2"),
             zipalignBin = parser.requirePath("--zipalign"),
-            signing = ApkZipSupport.SigningConfig(
-                keystore = parser.requirePath("--keystore"),
-                storePass = parser.string("--store-pass", "android"),
-                keyAlias = parser.string("--key-alias", "androiddebugkey"),
-                keyPass = parser.string("--key-pass", "android"),
-                minSdk = parser.int("--min-sdk", 29),
-            ),
+            signing = ApkZipSupport.parseSigningConfig(parser),
             targetSdk = parser.int("--target-sdk", 37),
             titleResource = titleResource,
             spiAssetPrefix = spiPrefix,
@@ -290,10 +282,10 @@ object FeatureSplitPackerMain {
     ): String {
         val versionAttrs = buildString {
             if (meta.versionCode.isNotEmpty()) {
-                append("\n    android:versionCode=\"${escapeXmlAttr(meta.versionCode)}\"")
+                append("\n    android:versionCode=\"${escapeXml(meta.versionCode)}\"")
             }
             if (meta.versionName.isNotEmpty()) {
-                append("\n    android:versionName=\"${escapeXmlAttr(meta.versionName)}\"")
+                append("\n    android:versionName=\"${escapeXml(meta.versionName)}\"")
             }
         }
         val expandedComponents = componentsXml.replace("\${applicationId}", meta.packageName)
@@ -309,8 +301,8 @@ object FeatureSplitPackerMain {
             appendLine("""<?xml version="1.0" encoding="utf-8"?>""")
             appendLine("""<manifest xmlns:android="http://schemas.android.com/apk/res/android"""")
             appendLine("""    xmlns:dist="http://schemas.android.com/apk/distribution"""")
-            appendLine("""    package="${escapeXmlAttr(meta.packageName)}"""")
-            appendLine("""    split="${escapeXmlAttr(splitName)}"""")
+            appendLine("""    package="${escapeXml(meta.packageName)}"""")
+            appendLine("""    split="${escapeXml(splitName)}"""")
             append("""    android:isFeatureSplit="true"""")
             append(versionAttrs)
             appendLine(">")
@@ -318,7 +310,7 @@ object FeatureSplitPackerMain {
                 """    <uses-sdk android:minSdkVersion="$minSdk" android:targetSdkVersion="$targetSdk" />""",
             )
             appendLine(
-                """    <dist:module dist:instant="false" dist:title="${escapeXmlAttr(titleResource)}">""",
+                """    <dist:module dist:instant="false" dist:title="${escapeXml(titleResource)}">""",
             )
             appendLine("""        <dist:delivery>""")
             appendLine("""            <dist:on-demand />""")
@@ -514,10 +506,4 @@ object FeatureSplitPackerMain {
     private fun isDexClassEntry(name: String): Boolean = name.endsWith(".class") &&
         !name.startsWith("META-INF/") &&
         name != "module-info.class"
-
-    private fun escapeXmlAttr(value: String): String = value
-        .replace("&", "&amp;")
-        .replace("\"", "&quot;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
 }

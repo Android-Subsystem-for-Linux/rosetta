@@ -65,6 +65,7 @@ go_test(
         "staticfs_test.go",
     ],
     deps = [
+        "//app/webui/go/pkg/httpx",
         "@com_github_erofs_go_erofs//:go-erofs",
         "@com_github_labstack_echo_v5//:echo",
     ],

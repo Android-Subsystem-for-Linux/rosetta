@@ -1,6 +1,7 @@
 package buildtools.lint
 
 import buildtools.common.ArgParser
+import buildtools.common.BridgeSupport.escapeXml
 import com.android.tools.lint.Main as LintMain
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -202,7 +203,7 @@ object LintBridgeMain {
         buildString {
             appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
             appendLine("<project>")
-            cfg.moduleDir?.let { appendLine("  <root dir=\"${escape(it.toString())}\"/>") }
+            cfg.moduleDir?.let { appendLine("  <root dir=\"${escapeXml(it.toString())}\"/>") }
             cfg.androidJar?.let { jar ->
                 val apiVersions = jar.parent.resolve("data/api-versions.xml")
                 require(Files.isRegularFile(apiVersions)) {
@@ -210,31 +211,30 @@ object LintBridgeMain {
                         "(NewApi check would be silently skipped)"
                 }
                 val sdkDir = jar.parent.parent.parent
-                appendLine("  <sdk dir=\"${escape(sdkDir.toString())}\"/>")
+                appendLine("  <sdk dir=\"${escapeXml(sdkDir.toString())}\"/>")
             }
-            appendLine("  <cache dir=\"${escape(cacheDir.toString())}\"/>")
+            appendLine("  <cache dir=\"${escapeXml(cacheDir.toString())}\"/>")
             appendLine(
-                "  <module name=\"${escape(cfg.projectName)}\" android=\"true\" " +
+                "  <module name=\"${escapeXml(cfg.projectName)}\" android=\"true\" " +
                     "library=\"${cfg.library}\" " +
-                    "compile-sdk-version=\"${escape(cfg.compileSdk)}\" desugar=\"full\">",
+                    "compile-sdk-version=\"${escapeXml(cfg.compileSdk)}\" desugar=\"full\">",
             )
-            appendLine("    <manifest file=\"${escape(manifest.toString())}\"/>")
-            appendLine("    <merged-manifest file=\"${escape(manifest.toString())}\"/>")
-            cfg.srcs.forEach { appendLine("    <src file=\"${escape(it.toString())}\"/>") }
+            appendLine("    <manifest file=\"${escapeXml(manifest.toString())}\"/>")
+            appendLine("    <merged-manifest file=\"${escapeXml(manifest.toString())}\"/>")
+            cfg.srcs.forEach { appendLine("    <src file=\"${escapeXml(it.toString())}\"/>") }
             cfg.testSrcs.forEach {
-                appendLine("    <src file=\"${escape(it.toString())}\" test=\"true\"/>")
+                appendLine("    <src file=\"${escapeXml(it.toString())}\" test=\"true\"/>")
             }
-            cfg.resDirs.forEach { appendLine("    <resource dir=\"${escape(it.toString())}\"/>") }
+            cfg.resDirs.forEach {
+                appendLine("    <resource dir=\"${escapeXml(it.toString())}\"/>")
+            }
             cfg.classpath.forEach {
-                appendLine("    <classpath jar=\"${escape(it.toString())}\"/>")
+                appendLine("    <classpath jar=\"${escapeXml(it.toString())}\"/>")
             }
             cfg.lintChecks.forEach {
-                appendLine("    <lint-checks jar=\"${escape(it.toString())}\"/>")
+                appendLine("    <lint-checks jar=\"${escapeXml(it.toString())}\"/>")
             }
             appendLine("  </module>")
             appendLine("</project>")
         }
-
-    private fun escape(s: String): String =
-        s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 }

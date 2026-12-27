@@ -215,6 +215,15 @@ object Ksp2BridgeMain {
         return SuppressRule(suffix, diagnostic)
     }
 
+    internal fun resolveZipEntryTarget(root: Path, entryName: String): Path {
+        val normalizedRoot = root.toAbsolutePath().normalize()
+        val candidate = normalizedRoot.resolve(entryName).normalize()
+        require(candidate.startsWith(normalizedRoot) && candidate != normalizedRoot) {
+            "Refusing to extract zip entry outside target root: $entryName"
+        }
+        return candidate
+    }
+
     private fun stageSources(
         srcFiles: List<File>,
         srcJars: List<File>,
@@ -233,8 +242,12 @@ object Ksp2BridgeMain {
                     val e = zis.nextEntry ?: break
                     if (e.isDirectory) continue
                     val target = when {
-                        e.name.endsWith(".kt") -> ktSrcRoot.resolve("sj$idx/${e.name}")
-                        e.name.endsWith(".java") -> javaSrcRoot.resolve("sj$idx/${e.name}")
+                        e.name.endsWith(".kt") ->
+                            resolveZipEntryTarget(ktSrcRoot.resolve("sj$idx"), e.name)
+
+                        e.name.endsWith(".java") ->
+                            resolveZipEntryTarget(javaSrcRoot.resolve("sj$idx"), e.name)
+
                         else -> null
                     }
                     if (target != null) {

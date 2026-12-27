@@ -221,6 +221,11 @@ py_test(
     name = "lint_scripts_test",
     size = "small",
     srcs = ["lint_scripts_test.py"],
+    data = [
+        ":format.py",
+        "//:.golangci.yml",
+        "//bazel/rules:golangci.bzl",
+    ],
     deps = [":lint_scripts_lib"],
 )
 

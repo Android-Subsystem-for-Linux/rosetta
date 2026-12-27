@@ -250,8 +250,8 @@ filegroup(
         ":llvm_runtime_libs",
     ],
 )
-filegroup(name = "android_api29_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/*.so"]))
-filegroup(name = "android_api29_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/libc.so"])
+filegroup(name = "android_min_sdk_stubs", srcs = glob(["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/*.so"]))
+filegroup(name = "android_min_sdk_libc_stub", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/{min_sdk}/libc.so"])
 filegroup(name = "android_arm64_libcxx_shared", srcs = ["prebuilt/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"])
 filegroup(
     name = "llvm_tool_files",
@@ -275,8 +275,8 @@ cc_import(
 ndk_tools_toolchain(
     name = "ndk_tools_info",
     all_llvm_files = ":all_llvm_files",
-    android_api29_libc_stub = ":android_api29_libc_stub",
-    android_api29_stubs = ":android_api29_stubs",
+    android_min_sdk_libc_stub = ":android_min_sdk_libc_stub",
+    android_min_sdk_stubs = ":android_min_sdk_stubs",
     android_arm64_libcxx_shared = ":android_arm64_libcxx_shared",
     clang = ":clang",
     clang_format = ":clang_format",

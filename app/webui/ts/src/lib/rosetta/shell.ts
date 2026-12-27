@@ -17,101 +17,10 @@ const OVERLAY_SELECTOR =
 	'[data-bits-dropdown-menu-content][data-state="open"],[data-bits-popover-content][data-state="open"],' +
 	'[data-bits-select-content][data-state="open"]';
 
-type SchemeListener = (this: MediaQueryList, ev: MediaQueryListEvent) => unknown;
-
 export function installColorSchemeShim(): (nextDark: boolean) => void {
+	// color-scheme-shim.js runs in <head> before SvelteKit boots; return a no-op if absent (e.g. unit tests without head injection).
 	const win = window as ShellWindow;
-	if (win.__rosettaSetSystemDark) {
-		return win.__rosettaSetSystemDark;
-	}
-	if (typeof window.matchMedia !== 'function') {
-		return () => {};
-	}
-	const nativeMatchMedia = window.matchMedia.bind(window);
-	let currentDark = Boolean(nativeMatchMedia('(prefers-color-scheme: dark)').matches);
-	const queries: Array<{ mql: MediaQueryList; listeners: SchemeListener[] }> = [];
-
-	const parseScheme = (query: string): 'dark' | 'light' | null => {
-		const m = /^\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)\s*$/i.exec(String(query || ''));
-		if (!m || !m[1]) return null;
-		return m[1].toLowerCase() === 'dark' ? 'dark' : 'light';
-	};
-
-	const createChangeEvent = (mql: MediaQueryList): MediaQueryListEvent => {
-		const evt = {
-			type: 'change',
-			media: mql.media,
-			matches: mql.matches,
-			target: mql,
-			currentTarget: mql,
-			bubbles: false,
-			cancelable: false,
-			cancelBubble: false,
-			defaultPrevented: false,
-			timeStamp: Date.now(),
-			composedPath: () => [mql],
-			preventDefault: () => {},
-			stopPropagation() {
-				this.cancelBubble = true;
-			},
-			stopImmediatePropagation() {
-				this.cancelBubble = true;
-			}
-		};
-		return evt as unknown as MediaQueryListEvent;
-	};
-
-	window.matchMedia = ((query: string): MediaQueryList => {
-		const target = parseScheme(query);
-		if (!target) return nativeMatchMedia(query);
-		const listeners: SchemeListener[] = [];
-		const mql = {
-			media: String(query),
-			get matches(): boolean {
-				return target === 'dark' ? currentDark : !currentDark;
-			},
-			onchange: null as SchemeListener | null,
-			addEventListener(type: string, fn: EventListenerOrEventListenerObject | null): void {
-				if (type === 'change' && typeof fn === 'function') {
-					const cb = fn as SchemeListener;
-					if (listeners.indexOf(cb) === -1) listeners.push(cb);
-				}
-			},
-			removeEventListener(type: string, fn: EventListenerOrEventListenerObject | null): void {
-				if (type !== 'change' || typeof fn !== 'function') return;
-				const idx = listeners.indexOf(fn as SchemeListener);
-				if (idx !== -1) listeners.splice(idx, 1);
-			},
-			addListener(fn: SchemeListener | null): void {
-				if (fn) mql.addEventListener('change', fn as EventListener);
-			},
-			removeListener(fn: SchemeListener | null): void {
-				if (fn) mql.removeEventListener('change', fn as EventListener);
-			},
-			dispatchEvent(): boolean {
-				return false;
-			}
-		} as unknown as MediaQueryList;
-		queries.push({ mql, listeners });
-		return mql;
-	}) as typeof window.matchMedia;
-
-	const setSystemDark = (nextDark: boolean): void => {
-		const darkVal = Boolean(nextDark);
-		if (darkVal === currentDark) return;
-		currentDark = darkVal;
-		for (const entry of queries) {
-			const evt = createChangeEvent(entry.mql);
-			if (typeof entry.mql.onchange === 'function') {
-				entry.mql.onchange.call(entry.mql, evt);
-			}
-			for (const fn of entry.listeners.slice()) {
-				fn.call(entry.mql, evt);
-			}
-		}
-	};
-	win.__rosettaSetSystemDark = setSystemDark;
-	return setSystemDark;
+	return win.__rosettaSetSystemDark ?? (() => {});
 }
 
 export function syncSystemDarkToTheme(root: HTMLElement, systemDark: boolean, setSystemDark: (nextDark: boolean) => void): void {

@@ -17,7 +17,6 @@ def _ksp2_generate_impl(ctx):
     for dep in ctx.attr.deps:
         if JavaInfo in dep:
             cp_sets.append(dep[JavaInfo].transitive_compile_time_jars)
-            cp_sets.append(dep[JavaInfo].compile_jars)
     if ctx.attr.android:
         android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
         cp_sets.append(depset([android_sdk.android_jar]))

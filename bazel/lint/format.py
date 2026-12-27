@@ -252,7 +252,6 @@ def main() -> int:
     rust_2024 = collect_files(
         ws,
         [
-            "bazel/overlays",
             "bazel/toolchains/smoke",
             "bindings",
             "contracts",

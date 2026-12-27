@@ -98,6 +98,17 @@ object BridgeSupport {
                 )
             )
 
+    fun escapeXml(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+
+    fun parseServiceEntries(text: String): List<String> = text.lineSequence()
+        .map { it.substringBefore('#').trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+
     fun loadSigningKey(
         keystore: Path,
         storePass: String,

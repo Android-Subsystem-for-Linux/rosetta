@@ -29,7 +29,7 @@
 
 	function apply(environmentIds: string[]) {
 		environmentStore.setFilter(environmentIds);
-		// The root load reads Swarm and Podman status for the shown environments only.
+		// The root load refreshes environment feature status for the shown environments only.
 		void invalidateAll();
 	}
 

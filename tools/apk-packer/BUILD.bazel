@@ -30,6 +30,7 @@ kt_jvm_binary(
     srcs = ["src/main/kotlin/buildtools/apk/AabPackerMain.kt"],
     main_class = "buildtools.apk.AabPackerMain",
     deps = [
+        ":apk_zip_support",
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_build_builder",
         "@build_tools_maven//:com_android_tools_build_bundletool",

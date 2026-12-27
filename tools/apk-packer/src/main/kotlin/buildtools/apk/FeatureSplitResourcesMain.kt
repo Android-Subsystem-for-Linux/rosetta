@@ -12,8 +12,6 @@ import java.nio.file.StandardCopyOption
  * so closed-world R8 `--feature` optimization and split APK packing consume identical resource IDs.
  */
 object FeatureSplitResourcesMain {
-    private val SPLIT_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*$")
-
     private data class CliConfig(
         val splitName: String,
         val baseApk: Path,
@@ -96,9 +94,7 @@ object FeatureSplitResourcesMain {
     private fun parseArgs(rawArgs: Array<String>): CliConfig {
         val parser = ArgParser.parse(rawArgs)
         val splitName = parser.string("--split-name", "")
-        require(splitName.isNotEmpty() && splitName != "base" && SPLIT_NAME_RE.matches(splitName)) {
-            "Invalid --split-name '$splitName': must match ${SPLIT_NAME_RE.pattern} and not be 'base'"
-        }
+        ApkZipSupport.requireValidSplitName(splitName, "--split-name")
         val titleResource = parser.string("--title-resource", "")
         require(titleResource.isNotEmpty()) { "Missing --title-resource" }
         val resourcePackage = parser.string("--resource-package", "")

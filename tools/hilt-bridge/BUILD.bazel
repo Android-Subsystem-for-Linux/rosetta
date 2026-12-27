@@ -62,7 +62,6 @@ kt_jvm_binary(
     main_class = "buildtools.hilt.HiltTransformMain",
     deps = [
         ":hilt_bridge_lib",
-        # Required only at compile time for overloaded constructor resolution; unused at runtime.
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_build_gradle_api",
         "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",

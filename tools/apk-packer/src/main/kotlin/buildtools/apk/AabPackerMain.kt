@@ -33,7 +33,6 @@ object AabPackerMain {
     private const val PROFILE_META_DIR = "com.android.tools.build.profiles"
     private const val BASELINE_PROF_ASSET = "assets/dexopt/baseline.prof"
     private const val BASELINE_PROFM_ASSET = "assets/dexopt/baseline.profm"
-    private val SPLIT_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*$")
 
     private data class CliConfig(
         val inputApk: Path,
@@ -117,13 +116,7 @@ object AabPackerMain {
         val rawFeaturePairs = parser.keyPathPairs("--feature-apk")
         val featureApks = LinkedHashMap<String, Path>()
         for ((splitName, apkPath) in rawFeaturePairs) {
-            require(
-                splitName.isNotEmpty() &&
-                    splitName != "base" &&
-                    SPLIT_NAME_RE.matches(splitName),
-            ) {
-                "Invalid feature split name '$splitName' in --feature-apk"
-            }
+            ApkZipSupport.requireValidSplitName(splitName, "feature split name in --feature-apk")
             require(featureApks.put(splitName, apkPath) == null) {
                 "Duplicate --feature-apk for split '$splitName'"
             }
@@ -135,9 +128,9 @@ object AabPackerMain {
             outAab = parser.requirePath("--out-aab"),
             minSdk = parser.int("--min-sdk", 29),
             keystore = parser.path("--keystore"),
-            storePass = parser.string("--store-pass", "android"),
-            keyAlias = parser.string("--key-alias", "androiddebugkey"),
-            keyPass = parser.string("--key-pass", "android"),
+            storePass = parser.string("--store-pass", ApkZipSupport.DEFAULT_STORE_PASS),
+            keyAlias = parser.string("--key-alias", ApkZipSupport.DEFAULT_KEY_ALIAS),
+            keyPass = parser.string("--key-pass", ApkZipSupport.DEFAULT_KEY_PASS),
         )
         parser.requireAllConsumed()
         return cfg

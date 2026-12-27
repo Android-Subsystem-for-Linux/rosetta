@@ -182,6 +182,37 @@ class UnusedSymbolsTest {
         assertTrue("Unexpected findings: $findings", findings.isEmpty())
     }
 
+    @Test
+    fun collectXmlReferencedClassesMatchesArbitraryPackagePrefixes() {
+        val xml = Files.createTempFile("manifest-", ".xml")
+        try {
+            Files.writeString(
+                xml,
+                """
+                <manifest package="dev.example.app"
+                    xmlns:android="http://schemas.android.com/apk/res/android">
+                    <application android:name=".MainApp">
+                        <provider android:name="androidx.startup.InitializationProvider" />
+                        <service android:name="io.example.WorkerService" />
+                        <receiver android:name="net.example.BootReceiver" />
+                        <activity android:name="com.example.MainActivity" />
+                    </application>
+                </manifest>
+                """.trimIndent(),
+                StandardCharsets.UTF_8,
+            )
+            val refs = HashSet<String>()
+            UnusedSymbolsAnalyzerMain.collectXmlReferencedClasses(xml, refs)
+            assertTrue("dev/example/app/MainApp" in refs)
+            assertTrue("androidx/startup/InitializationProvider" in refs)
+            assertTrue("io/example/WorkerService" in refs)
+            assertTrue("net/example/BootReceiver" in refs)
+            assertTrue("com/example/MainActivity" in refs)
+        } finally {
+            Files.deleteIfExists(xml)
+        }
+    }
+
     private fun analyzeFiles(vararg files: Pair<String, String>): List<String> {
         val workDir = Files.createTempDirectory("unused-symbols-test-")
         try {

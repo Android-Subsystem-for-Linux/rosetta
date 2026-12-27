@@ -1,5 +1,6 @@
 package buildtools.lint.unused
 
+import buildtools.common.BridgeSupport
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -79,13 +80,11 @@ internal object GeneratedBytecodeScanner {
                 if (serviceInterface.isNotEmpty()) {
                     serviceProviders += serviceInterface.replace('.', '/')
                 }
-                jar.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
-                    lines.forEach { raw ->
-                        val cleaned = raw.substringBefore('#').trim()
-                        if (cleaned.isNotEmpty()) {
-                            serviceProviders += cleaned.replace('.', '/')
-                        }
-                    }
+                val raw = jar.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use {
+                    it.readText()
+                }
+                BridgeSupport.parseServiceEntries(raw).forEach { impl ->
+                    serviceProviders += impl.replace('.', '/')
                 }
             }
         }

@@ -187,14 +187,9 @@ internal object DisplaySettingsSheet {
             Spacer(Modifier.height(12.dp))
             FieldLabel(stringResource(R.string.display_orientation_label))
             SegmentedChoiceRow(
-                options = listOf(
-                    DisplayPreferences.OrientationMode.AUTO to
-                        stringResource(R.string.display_auto),
-                    DisplayPreferences.OrientationMode.LANDSCAPE to
-                        stringResource(R.string.display_orient_land),
-                    DisplayPreferences.OrientationMode.PORTRAIT to
-                        stringResource(R.string.display_orient_port),
-                ),
+                options = DisplayPreferences.OrientationMode.entries.map { mode ->
+                    mode to stringResource(DisplayUiState.orientationLabelRes(mode))
+                },
                 selected = state.prefs.orientation,
                 onSelect = actions::onSelectOrientation,
             )
@@ -258,10 +253,12 @@ internal object DisplaySettingsSheet {
             FieldLabel(stringResource(R.string.display_input_label))
             SegmentedChoiceRow(
                 options = listOf(
-                    TouchMode.TOUCHPAD to stringResource(R.string.display_mode_pad),
-                    TouchMode.TOUCH_POINTER to stringResource(R.string.display_mode_pointer),
-                    TouchMode.MULTITOUCH to stringResource(R.string.display_mode_multitouch),
-                ),
+                    TouchMode.TOUCHPAD,
+                    TouchMode.TOUCH_POINTER,
+                    TouchMode.MULTITOUCH,
+                ).map { mode ->
+                    mode to stringResource(DisplayUiState.touchModeLabelRes(mode))
+                },
                 selected = state.prefs.touchMode,
                 onSelect = actions::onSelectTouchMode,
             )

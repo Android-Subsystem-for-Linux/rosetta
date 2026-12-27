@@ -57,7 +57,7 @@ cc_library(
 )
 
 cc_library(
-    name = "zstd_objs",
+    name = "zstd_core_objs",
     srcs = glob([
         "lib/common/*.c",
         "lib/compress/*.c",
@@ -85,7 +85,7 @@ cc_binary(
         "//conditions:default": [],
     }) + _ZSTD_THREAD_LINKOPTS,
     linkshared = True,
-    deps = [":zstd_objs"],
+    deps = [":zstd_core_objs"],
 )
 
 cc_import(
@@ -100,7 +100,7 @@ cc_binary(
     ],
     linkshared = True,
     target_compatible_with = ["@platforms//os:macos"],
-    deps = [":zstd_objs"],
+    deps = [":zstd_core_objs"],
 )
 
 cc_import(
@@ -123,9 +123,6 @@ cc_library(
 cc_library(
     name = "zstd_dictbuilder",
     srcs = glob([
-        "lib/common/*.c",
-        "lib/compress/*.c",
-        "lib/decompress/*.c",
         "lib/dictBuilder/*.c",
     ]),
     hdrs = _ZSTD_PUBLIC_HDRS + _ZSTD_DICT_HDRS + _ZSTD_INTERNAL_HDRS + glob(["lib/dictBuilder/*.h"]),
@@ -136,6 +133,7 @@ cc_library(
         "lib/dictBuilder",
     ],
     linkopts = _ZSTD_THREAD_LINKOPTS,
+    deps = [":zstd_core_objs"],
 )
 
 # Host-only minimal zstd CLI (compress/decompress only, no bench/dict/legacy/foreign formats).
@@ -161,5 +159,5 @@ cc_binary(
         "programs",
     ],
     linkopts = _ZSTD_THREAD_LINKOPTS,
-    deps = [":zstd_objs"],
+    deps = [":zstd_core_objs"],
 )

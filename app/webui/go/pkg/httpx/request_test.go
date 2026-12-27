@@ -115,6 +115,56 @@ func TestValidateWebSocketOrigin(t *testing.T) {
 	}
 }
 
+func TestIsLoopbackHost(t *testing.T) {
+	tests := []struct {
+		host string
+		want bool
+	}{
+		{"localhost", true},
+		{"LOCALHOST:3552", true},
+		{"127.0.0.1", true},
+		{"127.0.0.1:3552", true},
+		{"127.0.0.2:3000", true},
+		{"::1", true},
+		{"[::1]", true},
+		{"[::1]:3552", true},
+		{"", false},
+		{"127.evil.com", false},
+		{"::1:3552", false},
+		{"192.168.1.10:3552", false},
+		{"evil.example.com", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsLoopbackHost(tt.host))
+		})
+	}
+}
+
+func TestIsLoopbackOrigin(t *testing.T) {
+	tests := []struct {
+		origin string
+		want   bool
+	}{
+		{"http://127.0.0.1:3552", true},
+		{"https://localhost:3000", true},
+		{"http://[::1]:3552", true},
+		{"HTTP://LOCALHOST", true},
+		{"", false},
+		{"ftp://localhost:21", false},
+		{"http://127.evil.com", false},
+		{"https://evil.example.com", false},
+		{"null", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.origin, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsLoopbackOrigin(tt.origin))
+		})
+	}
+}
+
 func TestIsWebSocketUpgradeRequest(t *testing.T) {
 	tests := []struct {
 		name       string

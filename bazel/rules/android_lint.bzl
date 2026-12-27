@@ -3,6 +3,7 @@
 load("@rules_android//providers:providers.bzl", "AndroidLintRulesInfo")
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_COMPILE_SDK", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
+load(":starlark_utils.bzl", "extract_res_root")
 
 _DEFAULT_DISABLED_ISSUES = [
     # Nested Kotlin callbacks intentionally access private members. Widening their
@@ -38,53 +39,62 @@ def _android_lint_test_impl(ctx):
     res_dirs = []
     seen_res = {}
     for rf in ctx.files.resource_files:
-        # Locate standard .../res/<qualifier>/<file> root directory
-        parts = rf.short_path.split("/")
-        for idx in range(len(parts) - 2, -1, -1):
-            if parts[idx] == "res":
-                rdir = "/".join(parts[:idx + 1])
-                if rdir not in seen_res:
-                    seen_res[rdir] = True
-                    res_dirs.append(rdir)
-                break
+        rdir = extract_res_root(rf.short_path)
+        if rdir != None and rdir not in seen_res:
+            seen_res[rdir] = True
+            res_dirs.append(rdir)
+
+    params = [
+        "--name",
+        ctx.attr.name,
+        "--module-dir",
+        ctx.label.package or ".",
+        "--compile-sdk",
+        str(ctx.attr.compile_sdk),
+        "--min-sdk",
+        str(ctx.attr.min_sdk),
+        "--target-sdk",
+        str(ctx.attr.target_sdk),
+        "--library",
+        "true" if ctx.attr.library else "false",
+        "--werror",
+        "true" if ctx.attr.werror else "false",
+        "--android-jar",
+        android_sdk.android_jar.short_path,
+    ]
+    for issue in _DEFAULT_DISABLED_ISSUES + ctx.attr.disabled_issues:
+        params.extend(["--disable", issue])
+    for issue in _DEFAULT_ENABLED_ISSUES + ctx.attr.enabled_issues:
+        params.extend(["--enable", issue])
+    if ctx.file.manifest:
+        params.extend(["--manifest", ctx.file.manifest.short_path])
+    if ctx.file.lint_config:
+        params.extend(["--lint-config", ctx.file.lint_config.short_path])
+    for s in ctx.files.srcs:
+        params.extend(["--src", s.short_path])
+    for ts in ctx.files.test_srcs:
+        params.extend(["--test-src", ts.short_path])
+    for rdir in res_dirs:
+        params.extend(["--res-dir", rdir])
+    for cp in cp_files.to_list():
+        params.extend(["--cp", cp.short_path])
+    for lj in lint_jars.to_list():
+        params.extend(["--lint-check", lj.short_path])
+
+    paramfile = ctx.actions.declare_file(ctx.attr.name + ".params")
+    ctx.actions.write(paramfile, "\n".join(params) + "\n")
 
     runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
-    lines = [
+    runner_content = "\n".join([
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         'exec "%s" \\' % ctx.executable._lint_bridge.short_path,
-        '  --name "%s" \\' % ctx.attr.name,
-        '  --module-dir "%s" \\' % (ctx.label.package or "."),
-        '  --compile-sdk "%s" \\' % str(ctx.attr.compile_sdk),
-        '  --min-sdk "%s" \\' % str(ctx.attr.min_sdk),
-        '  --target-sdk "%s" \\' % str(ctx.attr.target_sdk),
-        '  --library "%s" \\' % ("true" if ctx.attr.library else "false"),
-        '  --werror "%s" \\' % ("true" if ctx.attr.werror else "false"),
-        '  --android-jar "%s" \\' % android_sdk.android_jar.short_path,
-    ]
-    for issue in _DEFAULT_DISABLED_ISSUES + ctx.attr.disabled_issues:
-        lines.append('  --disable "%s" \\' % issue)
-    for issue in _DEFAULT_ENABLED_ISSUES + ctx.attr.enabled_issues:
-        lines.append('  --enable "%s" \\' % issue)
-    if ctx.file.manifest:
-        lines.append('  --manifest "%s" \\' % ctx.file.manifest.short_path)
-    if ctx.file.lint_config:
-        lines.append('  --lint-config "%s" \\' % ctx.file.lint_config.short_path)
-    for s in ctx.files.srcs:
-        lines.append('  --src "%s" \\' % s.short_path)
-    for ts in ctx.files.test_srcs:
-        lines.append('  --test-src "%s" \\' % ts.short_path)
-    for rdir in res_dirs:
-        lines.append('  --res-dir "%s" \\' % rdir)
-    for cp in cp_files.to_list():
-        lines.append('  --cp "%s" \\' % cp.short_path)
-    for lj in lint_jars.to_list():
-        lines.append('  --lint-check "%s" \\' % lj.short_path)
-    lines.append('  --out-report "${TEST_UNDECLARED_OUTPUTS_DIR:-/tmp}/lint-report.txt"')
+        '  "@%s" \\' % paramfile.short_path,
+        '  --out-report "${TEST_UNDECLARED_OUTPUTS_DIR:-/tmp}/lint-report.txt"',
+    ]) + "\n"
+    ctx.actions.write(runner, runner_content, is_executable = True)
 
-    ctx.actions.write(runner, "\n".join(lines) + "\n", is_executable = True)
-
-    direct_files = ctx.files.srcs + ctx.files.test_srcs + ctx.files.resource_files
+    direct_files = ctx.files.srcs + ctx.files.test_srcs + ctx.files.resource_files + [paramfile]
     if ctx.file.manifest:
         direct_files = direct_files + [ctx.file.manifest]
     if ctx.file.lint_config:

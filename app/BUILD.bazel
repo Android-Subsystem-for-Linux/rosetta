@@ -373,37 +373,21 @@ genrule(
 EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
 )
 
-genrule(
-    name = "app_android_test_jar_file",
-    testonly = True,
-    srcs = ["//app/base:app_android_test_lib"],
-    outs = ["app_android_test_classes.jar"],
-    cmd = "for f in $(execpaths //app/base:app_android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
-)
-
-genrule(
-    name = "binder_discovery_android_test_jar_file",
-    testonly = True,
-    srcs = ["//framework/binder/discovery:android_test_lib"],
-    outs = ["binder_discovery_android_test_classes.jar"],
-    cmd = "for f in $(execpaths //framework/binder/discovery:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
-)
-
-genrule(
-    name = "foundation_android_test_jar_file",
-    testonly = True,
-    srcs = ["//framework/foundation/kotlin:android_test_lib"],
-    outs = ["foundation_android_test_classes.jar"],
-    cmd = "for f in $(execpaths //framework/foundation/kotlin:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
-)
-
-genrule(
-    name = "graphics_android_test_jar_file",
-    testonly = True,
-    srcs = ["//runtime/graphics/kotlin/server:android_test_lib"],
-    outs = ["graphics_android_test_classes.jar"],
-    cmd = "for f in $(execpaths //runtime/graphics/kotlin/server:android_test_lib); do case \"$$f\" in *.jar) cp \"$$f\" $@ ;; esac; done",
-)
+[
+    genrule(
+        name = name,
+        testonly = True,
+        srcs = [target],
+        outs = [out],
+        cmd = 'for f in $(execpaths %s); do case "$$f" in *.jar) cp "$$f" $@ ;; esac; done' % target,
+    )
+    for name, target, out in [
+        ("app_android_test_jar_file", "//app/base:app_android_test_lib", "app_android_test_classes.jar"),
+        ("binder_discovery_android_test_jar_file", "//framework/binder/discovery:android_test_lib", "binder_discovery_android_test_classes.jar"),
+        ("foundation_android_test_jar_file", "//framework/foundation/kotlin:android_test_lib", "foundation_android_test_classes.jar"),
+        ("graphics_android_test_jar_file", "//runtime/graphics/kotlin/server:android_test_lib", "graphics_android_test_classes.jar"),
+    ]
+]
 
 java_import(
     name = "app_android_test_jar",

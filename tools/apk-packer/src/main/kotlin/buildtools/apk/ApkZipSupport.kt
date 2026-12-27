@@ -1,5 +1,6 @@
 package buildtools.apk
 
+import buildtools.common.ArgParser
 import buildtools.common.BridgeSupport
 import com.android.apksig.ApkSigner
 import com.android.apksig.KeyConfig
@@ -15,6 +16,11 @@ import java.util.zip.ZipOutputStream
 
 /** Shared ZIP assembly, asset ingestion, 16 KB alignment, and apksig v2/v3 helpers. */
 object ApkZipSupport {
+    const val DEFAULT_STORE_PASS = "android"
+    const val DEFAULT_KEY_ALIAS = "androiddebugkey"
+    const val DEFAULT_KEY_PASS = "android"
+    private val SPLIT_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*$")
+
     class EntryData(val bytes: ByteArray, val stored: Boolean)
 
     data class SigningConfig(
@@ -23,6 +29,20 @@ object ApkZipSupport {
         val keyAlias: String,
         val keyPass: String,
         val minSdk: Int,
+    )
+
+    fun requireValidSplitName(splitName: String, context: String) {
+        require(splitName.isNotEmpty() && splitName != "base" && SPLIT_NAME_RE.matches(splitName)) {
+            "Invalid $context '$splitName': must match ${SPLIT_NAME_RE.pattern} and not be 'base'"
+        }
+    }
+
+    fun parseSigningConfig(parser: ArgParser): SigningConfig = SigningConfig(
+        keystore = parser.requirePath("--keystore"),
+        storePass = parser.string("--store-pass", DEFAULT_STORE_PASS),
+        keyAlias = parser.string("--key-alias", DEFAULT_KEY_ALIAS),
+        keyPass = parser.string("--key-pass", DEFAULT_KEY_PASS),
+        minSdk = parser.int("--min-sdk", 29),
     )
 
     fun ingestAssets(
@@ -82,10 +102,7 @@ object ApkZipSupport {
         data: ByteArray,
     ) {
         val target = services.computeIfAbsent(key) { LinkedHashSet() }
-        String(data, StandardCharsets.UTF_8)
-            .lineSequence()
-            .map { it.substringBefore('#').trim() }
-            .filter { it.isNotEmpty() }
+        BridgeSupport.parseServiceEntries(String(data, StandardCharsets.UTF_8))
             .forEach(target::add)
     }
 

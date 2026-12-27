@@ -15,6 +15,9 @@ BANNED_MODULES = (
     "rules_android_ndk",
     "rules_rust_bindgen",
     "vulkan_headers",
+    "cmake",
+    "ninja",
+    "make",
     "meson",
     "pkgconf",
 )

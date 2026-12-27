@@ -47,7 +47,7 @@ linters:
     generated: strict
     presets: []
     paths:
-      - '.*_autogen.*\.go$'
+      - '.*(_state_autogen|abi_generated|dbus_generated|\.pb)\.go$'
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
@@ -56,4 +56,4 @@ formatters:
     - gofmt
   exclusions:
     paths:
-      - '.*_autogen_.*\.go$'
+      - '.*(_state_autogen|abi_generated|dbus_generated|\.pb)\.go$'

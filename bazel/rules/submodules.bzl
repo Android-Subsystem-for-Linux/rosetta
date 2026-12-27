@@ -3,6 +3,7 @@
 def _gvisor_sandbox_options_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
     pb_go = ws_root.get_child("3rdparty/gvisor/sandboxexec/proto/sandbox_options_go_proto/sandbox_options.pb.go")
+    rctx.watch(pb_go)
     rctx.symlink(pb_go, "sandbox_options.pb.go")
     rctx.file(
         "BUILD.bazel",
@@ -12,6 +13,7 @@ def _gvisor_sandbox_options_impl(rctx):
 
 _gvisor_sandbox_options_repo = repository_rule(
     implementation = _gvisor_sandbox_options_impl,
+    local = True,
     attrs = {
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
     },
@@ -21,6 +23,8 @@ def _rewrite_gfxstream_build(rctx, src_path, dst_rel, extra_replaces = (), appen
     rctx.watch(src_path)
     content = rctx.read(src_path).replace("@//", "@gfxstream//")
     for old, new in extra_replaces:
+        if old not in content:
+            fail("submodules rewrite in {} did not match expected snippet:\n{}".format(src_path, old))
         content = content.replace(old, new)
     if append_text:
         content = content + "\n" + append_text

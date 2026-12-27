@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,6 +195,26 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             ),
             errors,
         )
+
+    def test_go_generated_filters_and_banned_modules(self) -> None:
+        for mod in ("cmake", "ninja", "make"):
+            self.assertIn(mod, dep_policy.BANNED_MODULES)
+
+        runfiles = os.environ.get("RUNFILES_DIR") or os.environ.get("TEST_SRCDIR")
+        if runfiles:
+            root = Path(runfiles) / os.environ.get("TEST_WORKSPACE", "_main")
+        else:
+            root = Path(__file__).resolve().parents[2]
+        expected = ".*(_state_autogen|abi_generated|dbus_generated|\\.pb)\\.go$"
+        golangci_yml = (root / ".golangci.yml").read_text(encoding="utf-8")
+        self.assertEqual(golangci_yml.count(f"'{expected}'"), 2)
+
+        format_py = (root / "bazel/lint/format.py").read_text(encoding="utf-8")
+        golangci_bzl = (root / "bazel/rules/golangci.bzl").read_text(encoding="utf-8")
+        for sfx in ("_state_autogen.go", "abi_generated.go", "dbus_generated.go", ".pb.go"):
+            self.assertIn(f'"{sfx}"', format_py)
+            self.assertIn(f'"{sfx}"', golangci_bzl)
+        self.assertFalse(re.search(r'"_autogen"\s+not\s+in', golangci_bzl))
 
 
 if __name__ == "__main__":

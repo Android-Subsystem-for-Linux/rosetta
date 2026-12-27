@@ -1,3 +1,4 @@
+load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
@@ -12,15 +13,40 @@ kt_jvm_library(
     ],
 )
 
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = [
+        "src/test/kotlin/buildtools/common/BridgeSupportTest.kt",
+    ],
+    associates = [":bridge_common"],
+    deps = [
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "bridge_support_test",
+    size = "small",
+    test_class = "buildtools.common.BridgeSupportTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
 ktlint_test(
     name = "ktlint_test",
     srcs = [
         "src/main/kotlin/buildtools/common/ArgParser.kt",
         "src/main/kotlin/buildtools/common/BridgeSupport.kt",
+        "src/test/kotlin/buildtools/common/BridgeSupportTest.kt",
     ],
 )
 
 kotlin_analysis_target(
     name = "bridge_common_kotlin_analysis",
     targets = [":bridge_common"],
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
 )

@@ -1,13 +1,13 @@
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary")
+load("@rules_java//java:defs.bzl", "java_binary", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
-kt_jvm_binary(
-    name = "ksp2_bridge",
+kt_jvm_library(
+    name = "ksp2_bridge_lib",
     srcs = ["src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt"],
-    main_class = "buildtools.ksp2.Ksp2BridgeMain",
     deps = [
         "//tools/bridge-common:bridge_common",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
@@ -17,12 +17,43 @@ kt_jvm_binary(
     ],
 )
 
+java_binary(
+    name = "ksp2_bridge",
+    main_class = "buildtools.ksp2.Ksp2BridgeMain",
+    runtime_deps = [":ksp2_bridge_lib"],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = ["src/test/kotlin/buildtools/ksp2/Ksp2BridgeMainTest.kt"],
+    associates = [":ksp2_bridge_lib"],
+    deps = [
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "ksp2_bridge_test",
+    size = "small",
+    test_class = "buildtools.ksp2.Ksp2BridgeMainTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
 ktlint_test(
     name = "ktlint_test",
-    srcs = ["src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt"],
+    srcs = [
+        "src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt",
+        "src/test/kotlin/buildtools/ksp2/Ksp2BridgeMainTest.kt",
+    ],
 )
 
 kotlin_analysis_target(
     name = "ksp2_bridge_kotlin_analysis",
-    targets = [":ksp2_bridge"],
+    targets = [":ksp2_bridge_lib"],
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
 )

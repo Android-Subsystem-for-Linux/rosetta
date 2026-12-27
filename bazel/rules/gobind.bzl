@@ -1,6 +1,10 @@
 """Starlark rules and macros driving //tools/gobind/{go,kotlin} for Go-Kotlin JNA bindings."""
 
 load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_binary", "go_context", "go_rule")
+
+# rules_go does not re-export go_transition from //go:def.bzl, and its original_* settings are private.
+# buildifier: disable=bzl-visibility
+load("@io_bazel_rules_go//go/private/rules:transition.bzl", "go_transition")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load(":elf_audit.bzl", "android_elf_audit")
@@ -10,38 +14,6 @@ _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",
 ]
-
-def _gobind_transition_impl(_settings, attr):
-    return {
-        "//command_line_option:platforms": "//bazel/platforms:android_arm64_api29",
-        "@io_bazel_rules_go//go/config:linkmode": "c-shared",
-        "@io_bazel_rules_go//go/config:tags": list(attr.gotags),
-    }
-
-_gobind_transition = transition(
-    implementation = _gobind_transition_impl,
-    inputs = [],
-    outputs = [
-        "//command_line_option:platforms",
-        "@io_bazel_rules_go//go/config:linkmode",
-        "@io_bazel_rules_go//go/config:tags",
-    ],
-)
-
-def _gobind_host_transition_impl(_settings, attr):
-    return {
-        "@io_bazel_rules_go//go/config:linkmode": "c-shared",
-        "@io_bazel_rules_go//go/config:tags": list(attr.gotags),
-    }
-
-_gobind_host_transition = transition(
-    implementation = _gobind_host_transition_impl,
-    inputs = [],
-    outputs = [
-        "@io_bazel_rules_go//go/config:linkmode",
-        "@io_bazel_rules_go//go/config:tags",
-    ],
-)
 
 def _gobind_extract_impl(ctx):
     go = go_context(ctx)
@@ -116,6 +88,7 @@ _GOBIND_EXTRACT_ATTRS = {
     "runtime_go_dep": attr.label(mandatory = True, providers = [GoArchive]),
     "runtime_package": attr.string(mandatory = True),
     "lib_name": attr.string(mandatory = True),
+    "linkmode": attr.string(default = "c-shared"),
     "gotags": attr.string_list(default = []),
     "go_dir": attr.string(default = ""),
     "_allowlist_function_transition": attr.label(
@@ -131,15 +104,11 @@ _GOBIND_EXTRACT_ATTRS = {
     ),
 }
 
+# Reuse rules_go's own transition so gobind_extract records identical original_* keys
+# and shares the exact configuration hash with go_binary(linkmode = "c-shared").
 gobind_extract = go_rule(
     implementation = _gobind_extract_impl,
-    cfg = _gobind_transition,
-    attrs = _GOBIND_EXTRACT_ATTRS,
-)
-
-gobind_extract_host = go_rule(
-    implementation = _gobind_extract_impl,
-    cfg = _gobind_host_transition,
+    cfg = go_transition,
     attrs = _GOBIND_EXTRACT_ATTRS,
 )
 
@@ -209,9 +178,15 @@ def gobind_native_library(
         deps = deps,
     )
     native.filegroup(
-        name = name + "_ir",
+        name = name + "_ir_raw",
         srcs = [":" + name + "_extract"],
         output_group = "ir",
+        target_compatible_with = _ANDROID_ARM64,
+        visibility = ["//visibility:private"],
+    )
+    android_arm64_artifact(
+        name = name + "_ir",
+        src = ":" + name + "_ir_raw",
         target_compatible_with = _ANDROID_ARM64,
         visibility = visibility,
     )
@@ -304,7 +279,7 @@ def gobind_jvm_test_bindings(
         init_deps = [],
         visibility = None):
     """Builds host shared library (.so/.dylib) and JVM Kotlin bindings for end-to-end JNA tests."""
-    gobind_extract_host(
+    gobind_extract(
         name = name + "_extract",
         go_dir = name + "_cgo",
         gotags = gotags,

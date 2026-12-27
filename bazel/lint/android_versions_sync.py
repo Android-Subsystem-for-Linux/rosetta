@@ -160,17 +160,7 @@ def _check_maven_call(
     if not isinstance(call.func, ast.Attribute):
         return
     attr = call.func.attr
-    if attr == "kotlinc_version":
-        _require_eq(
-            versions,
-            versions_path,
-            src_path,
-            "kt_ext.kotlinc_version",
-            dep_policy.str_arg(call, -1, "version"),
-            "KOTLIN_VERSION",
-            errors,
-        )
-    elif attr == "artifact":
+    if attr == "artifact":
         group = dep_policy.str_arg(call, -1, "group")
         artifact = dep_policy.str_arg(call, -1, "artifact")
         if group == "io.grpc" and artifact == "protoc-gen-grpc-kotlin":

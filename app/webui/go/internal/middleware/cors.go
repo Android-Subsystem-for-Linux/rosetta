@@ -13,6 +13,7 @@ import (
 	kit "kit.getarcane.app"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 )
 
 type CORSMiddleware struct {
@@ -70,23 +71,23 @@ func deriveAllowedOrigins(cfg *config.Config, custom []string) []string {
 			}
 			if u, err := url.Parse(appURL); err == nil {
 				origins = append(origins, u.Scheme+"://"+u.Host)
-				// Allow both 127.0.0.1:<port> and localhost:<port> (for adb forward and WebView parity).
-				host, port, splitErr := net.SplitHostPort(u.Host)
-				if splitErr != nil {
-					host = u.Host
-				}
-				switch host {
-				case "127.0.0.1":
-					if port != "" {
-						origins = append(origins, u.Scheme+"://localhost:"+port)
-					} else {
-						origins = append(origins, u.Scheme+"://localhost")
+				// Allow 127.0.0.1, localhost, and ::1 equivalents for adb forward and WebView parity.
+				if httpx.IsLoopbackHost(u.Host) {
+					host, port, splitErr := net.SplitHostPort(u.Host)
+					if splitErr != nil {
+						host = strings.Trim(u.Host, "[]")
 					}
-				case "localhost":
-					if port != "" {
-						origins = append(origins, u.Scheme+"://127.0.0.1:"+port)
-					} else {
-						origins = append(origins, u.Scheme+"://127.0.0.1")
+					for _, alt := range []string{"127.0.0.1", "localhost", "::1"} {
+						if strings.EqualFold(alt, host) {
+							continue
+						}
+						if port != "" {
+							origins = append(origins, u.Scheme+"://"+net.JoinHostPort(alt, port))
+						} else if strings.Contains(alt, ":") {
+							origins = append(origins, u.Scheme+"://["+alt+"]")
+						} else {
+							origins = append(origins, u.Scheme+"://"+alt)
+						}
 					}
 				}
 			} else {

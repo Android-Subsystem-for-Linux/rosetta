@@ -25,6 +25,7 @@
             android:launchMode="singleTop"
             android:theme="@style/Theme.Rosetta.Starting"
             android:windowSoftInputMode="adjustResize">
+            <!-- DisplayActivityOverride replaces MainActivity with DisplayDashboardActivity : DisplayActivity() without its own manifest entry. -->
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="asl.graphics.client" />

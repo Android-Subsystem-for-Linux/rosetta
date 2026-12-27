@@ -41,8 +41,6 @@ import com.github.asl.sys.graphics.client.DisplayClient
  * card over the dark Wayland canvas backdrop so entering a desktop never flashes a light surface.
  */
 internal object DisplayConnectionOverlay {
-    private val DangerBadgeBg = Color(0xFF472130)
-    private val DangerBadgeInk = Color(0xFFFF93B0)
     private val SubtleActionBg = Color(0x1FFAD2E8)
 
     @Composable
@@ -55,6 +53,7 @@ internal object DisplayConnectionOverlay {
     ) {
         val unavailable = unavailableReason != null
         val tokens = RosettaTheme.tokens
+        val darkTokens = RosettaTheme.darkTokens
         val cardShape = RosettaTheme.Shapes.xxl
         val buttonShape = RosettaTheme.Shapes.lg
 
@@ -83,10 +82,10 @@ internal object DisplayConnectionOverlay {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .background(DangerBadgeBg, RosettaTheme.Shapes.lg)
+                            .background(darkTokens.dangerBg, RosettaTheme.Shapes.lg)
                             .border(
                                 1.dp,
-                                DangerBadgeInk.copy(alpha = 0.28f),
+                                darkTokens.dangerInk.copy(alpha = 0.28f),
                                 RosettaTheme.Shapes.lg,
                             ),
                         contentAlignment = Alignment.Center,
@@ -94,14 +93,14 @@ internal object DisplayConnectionOverlay {
                         Icon(
                             painter = painterResource(R.drawable.ic_display_close),
                             contentDescription = null,
-                            tint = DangerBadgeInk,
+                            tint = darkTokens.dangerInk,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 } else {
                     CircularProgressIndicator(
-                        color = Color(0xFFFB639B),
-                        trackColor = Color(0x24FAD2E8),
+                        color = darkTokens.primary,
+                        trackColor = darkTokens.border,
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(36.dp),
                     )
@@ -168,7 +167,7 @@ internal object DisplayConnectionOverlay {
                         Row(
                             modifier = RosettaTheme.pressableSurface(
                                 shape = buttonShape,
-                                backgroundColor = Color(0xFFFB639B),
+                                backgroundColor = darkTokens.primary,
                                 modifier = Modifier.defaultMinSize(minHeight = 40.dp),
                                 onClick = onRetry,
                             )
@@ -178,13 +177,13 @@ internal object DisplayConnectionOverlay {
                             Icon(
                                 painter = painterResource(R.drawable.ic_display_refresh),
                                 contentDescription = null,
-                                tint = Color(0xFF241B2B),
+                                tint = darkTokens.onPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = stringResource(BaseR.string.action_retry),
-                                color = Color(0xFF241B2B),
+                                color = darkTokens.onPrimary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )

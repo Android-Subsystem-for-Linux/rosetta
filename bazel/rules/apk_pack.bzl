@@ -5,6 +5,7 @@ load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 load(":dex_r8.bzl", "collect_runtime_jars")
 load(":staging.bzl", "expect_single_file")
+load(":starlark_utils.bzl", "extract_res_root")
 load(":transitions.bzl", "android_arm64_build_transition")
 
 ApkPackInfo = provider(
@@ -263,14 +264,7 @@ def _pack_feature_split_impl(ctx):
             fail("pack_feature_split %s with resource_files must set resource_package" % ctx.label)
         args.add("--resource-package", ctx.attr.resource_package)
         args.add("--resource-package-id", ctx.attr.resource_package_id)
-        for rf in ctx.files.resource_files:
-            marker = "/res/"
-            idx = rf.path.find(marker)
-            if idx < 0:
-                fail("pack_feature_split %s resource_file %s is not under a res/ directory" % (ctx.label, rf.path))
-            rel = rf.path[idx + len(marker):]
-            args.add("--resource-file", "%s=%s" % (rel, rf.path))
-            extra_inputs.append(rf)
+        _append_resource_file_args(ctx, args, extra_inputs, "pack_feature_split")
 
     packed = _append_asset_and_lib_args(ctx, args, extra_inputs)
     expected_native_libs = list(packed.native_libs)
@@ -383,14 +377,7 @@ def _link_feature_resources_impl(ctx):
         args.add("--manifest-components-file", components_file.path)
         extra_inputs.append(components_file)
 
-    for rf in ctx.files.resource_files:
-        marker = "/res/"
-        idx = rf.path.find(marker)
-        if idx < 0:
-            fail("link_feature_resources %s resource_file %s is not under a res/ directory" % (ctx.label, rf.path))
-        rel = rf.path[idx + len(marker):]
-        args.add("--resource-file", "%s=%s" % (rel, rf.path))
-        extra_inputs.append(rf)
+    _append_resource_file_args(ctx, args, extra_inputs, "link_feature_resources")
 
     args.add("--out-linked-apk", out_linked_apk.path)
     args.add("--out-r-jar", out_r_jar.path)
@@ -433,6 +420,15 @@ _link_feature_resources_rule = rule(
     },
     toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
 )
+
+def _append_resource_file_args(ctx, args, extra_inputs, rule_name):
+    for rf in ctx.files.resource_files:
+        rroot = extract_res_root(rf.path)
+        if rroot == None:
+            fail("%s %s resource_file %s is not under a res/ directory" % (rule_name, ctx.label, rf.path))
+        rel = rf.path[len(rroot) + 1:]
+        args.add("--resource-file", "%s=%s" % (rel, rf.path))
+        extra_inputs.append(rf)
 
 def link_feature_resources(name, manifest_components = None, **kwargs):
     """Links a feature split's resources once into `linked_apk` and `r_jar` output groups."""
@@ -492,7 +488,6 @@ def pack_feature_split(
         manifest_components = None,
         native_libs = None,
         out = None,
-        output_path = None,
         visibility = None,
         tags = None,
         testonly = None,
@@ -523,11 +518,10 @@ def pack_feature_split(
         visibility = ["//visibility:private"],
         **raw_kwargs,
     )
-    resolved_out = output_path if output_path else (out if out else name + ".apk")
     _expose_apk(
         name = name,
         src = ":" + raw_name,
-        out = resolved_out,
+        out = out if out else name + ".apk",
         tags = tags,
         testonly = testonly,
         visibility = visibility,

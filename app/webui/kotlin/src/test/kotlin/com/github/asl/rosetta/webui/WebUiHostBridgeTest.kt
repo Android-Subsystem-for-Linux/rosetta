@@ -2,16 +2,21 @@ package com.github.asl.rosetta.webui
 
 import com.github.asl.rosetta.webui.gobind.webui.MemoryInfo
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class WebUiHostBridgeTest {
     @Test
-    fun forwardsMemoryInfoFromProvider() {
-        val expected = MemoryInfo(
-            totalBytes = 8L * 1024 * 1024 * 1024,
-            availBytes = 3L * 1024 * 1024 * 1024,
+    fun returnsZeroMemoryInfoWhenActivityManagerUnavailable() {
+        var readerCalled = false
+        val bridge = WebUiHostBridge(
+            activityManagerProvider = { null },
+            memoryInfoReader = {
+                readerCalled = true
+                MemoryInfo(totalBytes = 1L, availBytes = 1L)
+            },
         )
-        val bridge = WebUiHostBridge { expected }
-        assertEquals(expected, bridge.memoryInfo())
+        assertEquals(MemoryInfo(totalBytes = 0L, availBytes = 0L), bridge.memoryInfo())
+        assertFalse(readerCalled)
     }
 }

@@ -3,6 +3,19 @@
 load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule")
 load("@io_bazel_rules_go//go/tools/gopackagesdriver:aspect.bzl", "GoPkgInfo", "go_pkg_info_aspect")
 
+_GO_GENERATED_SUFFIXES = (
+    "_state_autogen.go",
+    "abi_generated.go",
+    "dbus_generated.go",
+    ".pb.go",
+)
+
+def _is_generated_go(basename):
+    for suffix in _GO_GENERATED_SUFFIXES:
+        if basename.endswith(suffix):
+            return True
+    return False
+
 def _golangci_transition_impl(settings, attr):
     platform = settings["//command_line_option:platforms"] if attr.host else "//bazel/platforms:android_arm64_api29"
     return {
@@ -37,7 +50,7 @@ def _golangci_lint_test_impl(ctx):
             arc = target[GoArchive]
             root_ids.append(str(arc.data.label))
             for f in arc.data.srcs:
-                if f.is_source and f.extension == "go" and "_autogen" not in f.basename:
+                if f.is_source and f.extension == "go" and not _is_generated_go(f.basename):
                     auto_format_srcs.append(f)
         if GoPkgInfo in target:
             info = target[GoPkgInfo]

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import { type GrpcJsbChannel, GrpcJsbTransport } from '@asl/grpcjsb';
 
@@ -95,6 +99,11 @@ test('installColorSchemeShim and syncSystemDarkToTheme notify listeners and hono
 			length: 0
 		};
 
+		const shimPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'static/color-scheme-shim.js');
+		const noopSetSystemDark = installColorSchemeShim();
+		assert.doesNotThrow(() => noopSetSystemDark(true));
+
+		vm.runInNewContext(fs.readFileSync(shimPath, 'utf8'), { window: fakeWindow });
 		const setSystemDark = installColorSchemeShim();
 		const mql = fakeWindow.matchMedia('(prefers-color-scheme: dark)');
 		const events: boolean[] = [];

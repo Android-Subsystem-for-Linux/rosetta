@@ -21,7 +21,7 @@ def _android_elf_audit_impl(ctx):
         content = json.encode({
             "api_level": ANDROID_MIN_SDK,
             "elf": ctx.file.elf.path,
-            "stubs_dir": ndk.android_api29_libc_stub.dirname,
+            "stubs_dir": ndk.android_min_sdk_libc_stub.dirname,
             "extra_providers": {
                 f.basename: f.path
                 for f in ctx.files.extra_providers
@@ -48,12 +48,12 @@ def _android_elf_audit_impl(ctx):
                 ctx.file._script,
                 ndk.llvm_readelf,
                 ndk.llvm_nm,
-                ndk.android_api29_libc_stub,
+                ndk.android_min_sdk_libc_stub,
                 ctx.file.elf,
                 spec,
             ] + ctx.files.extra_providers,
             transitive = [
-                ndk.android_api29_stubs,
+                ndk.android_min_sdk_stubs,
                 ndk.llvm_runtime_libs,
             ],
         ),

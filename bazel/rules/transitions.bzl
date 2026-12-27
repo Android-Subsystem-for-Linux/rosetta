@@ -142,11 +142,13 @@ def _ensure_android_arm64_transition_impl(settings, _attr):
         return {
             "//command_line_option:platforms": current,
             "//command_line_option:compilation_mode": settings["//command_line_option:compilation_mode"],
+            "//command_line_option:stamp": settings["//command_line_option:stamp"],
             "@rules_rust//rust/settings:extra_rustc_flags": settings["@rules_rust//rust/settings:extra_rustc_flags"],
         }
     return {
         "//command_line_option:platforms": [Label("//bazel/platforms:android_arm64_api29")],
         "//command_line_option:compilation_mode": "fastbuild",
+        "//command_line_option:stamp": False,
         "@rules_rust//rust/settings:extra_rustc_flags": ["-Copt-level=2"],
     }
 
@@ -155,11 +157,13 @@ ensure_android_arm64_transition = transition(
     inputs = [
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
         "@rules_rust//rust/settings:extra_rustc_flags",
     ],
     outputs = [
         "//command_line_option:platforms",
         "//command_line_option:compilation_mode",
+        "//command_line_option:stamp",
         "@rules_rust//rust/settings:extra_rustc_flags",
     ],
 )

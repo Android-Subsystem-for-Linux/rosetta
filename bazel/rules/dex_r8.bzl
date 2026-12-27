@@ -18,8 +18,32 @@ def _collect_resource_class_jars(deps):
         ],
     )
 
-def _r8_resource_set(_os, _inputs):
+def _r8_resource_set_1(_os, _inputs):
+    return {"cpu": 1.0, "memory": 4096.0}
+
+def _r8_resource_set_2(_os, _inputs):
+    return {"cpu": 2.0, "memory": 4096.0}
+
+def _r8_resource_set_4(_os, _inputs):
+    return {"cpu": 4.0, "memory": 4096.0}
+
+def _r8_resource_set_8(_os, _inputs):
     return {"cpu": 8.0, "memory": 4096.0}
+
+def _r8_resource_set_16(_os, _inputs):
+    return {"cpu": 16.0, "memory": 4096.0}
+
+# Bazel requires resource_set callbacks to be top-level defs (no closures).
+def _r8_resource_set_for(thread_count):
+    if thread_count <= 1:
+        return _r8_resource_set_1
+    if thread_count <= 2:
+        return _r8_resource_set_2
+    if thread_count <= 4:
+        return _r8_resource_set_4
+    if thread_count <= 8:
+        return _r8_resource_set_8
+    return _r8_resource_set_16
 
 def _r8_release_dex_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
@@ -133,7 +157,7 @@ def _r8_release_dex_impl(ctx):
         arguments = [args],
         inputs = depset(extra_inputs + program_jars),
         outputs = outputs,
-        resource_set = _r8_resource_set,
+        resource_set = _r8_resource_set_for(ctx.attr.thread_count),
     )
 
     return [

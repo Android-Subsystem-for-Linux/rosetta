@@ -9,13 +9,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import * as esbuild from 'esbuild';
 
 import { legacyStylesheet } from './css.mjs';
 import { rewriteIndexHtml } from './html.mjs';
 
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 async function walk(dir) {
 	const entries = (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) =>

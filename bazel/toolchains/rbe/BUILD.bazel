@@ -8,7 +8,7 @@ filegroup(
     srcs = [],
 )
 
-# GCC 13 host/exec C/C++ toolchain inside gcr.io/flame-public/rbe-ubuntu24-04:latest
+# GCC 13 host/exec C/C++ toolchain inside the pinned rbe-ubuntu24-04 image in bazel/platforms/BUILD.bazel.
 rbe_gcc_cc_toolchain_config(
     name = "rbe_linux_x86_64_gcc_config",
 )

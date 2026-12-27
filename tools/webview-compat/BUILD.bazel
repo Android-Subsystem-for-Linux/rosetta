@@ -1,4 +1,4 @@
-load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_test")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 
 package(default_visibility = ["//visibility:public"])
@@ -31,4 +31,14 @@ js_binary(
         ":srcs",
     ],
     entry_point = "cli.mjs",
+)
+
+js_test(
+    name = "webview_compat_test",
+    data = [
+        ":node_modules",
+        ":srcs",
+    ],
+    entry_point = "index.test.mjs",
+    node_options = ["--test"],
 )

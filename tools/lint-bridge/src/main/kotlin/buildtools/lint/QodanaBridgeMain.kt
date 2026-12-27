@@ -1,6 +1,7 @@
 package buildtools.lint
 
 import buildtools.common.ArgParser
+import buildtools.common.BridgeSupport.escapeXml
 import java.io.IOException
 import java.lang.module.ModuleFinder
 import java.nio.charset.StandardCharsets
@@ -533,7 +534,4 @@ object QodanaBridgeMain {
         Files.createDirectories(dst.parent)
         Files.copy(sarifPath, dst, StandardCopyOption.REPLACE_EXISTING)
     }
-
-    private fun escapeXml(s: String): String =
-        s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 }

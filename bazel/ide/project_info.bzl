@@ -1,6 +1,7 @@
 """Generic Bazel Aspect exporting Kotlin/Android module metadata, srcjars, and compile JARs for IDE sync."""
 
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
+load("//bazel/rules:starlark_utils.bzl", "extract_res_root")
 
 _IdeProjectInfo = provider(
     doc = "Transitive IDE projection descriptors, artifacts, and Maven coordinates.",
@@ -24,20 +25,18 @@ def _extract_res_dirs(files):
     seen_gen = {}
     for f in files:
         path = f.short_path if f.is_source else f.path
-        parts = path.split("/")
-        for idx in range(len(parts) - 2, -1, -1):
-            if parts[idx] == "res":
-                rel = "/".join(parts[:idx + 1])
-                if f.is_source:
-                    if rel not in seen:
-                        seen[rel] = True
-                        res_dirs.append(rel)
-                else:
-                    gen_res_files.append(f)
-                    if rel not in seen_gen:
-                        seen_gen[rel] = True
-                        gen_res_dirs.append(rel)
-                break
+        rel = extract_res_root(path)
+        if rel == None:
+            continue
+        if f.is_source:
+            if rel not in seen:
+                seen[rel] = True
+                res_dirs.append(rel)
+        else:
+            gen_res_files.append(f)
+            if rel not in seen_gen:
+                seen_gen[rel] = True
+                gen_res_dirs.append(rel)
     return sorted(res_dirs), sorted(gen_res_dirs), gen_res_files
 
 def _has_maven_coordinates_tag(ctx):

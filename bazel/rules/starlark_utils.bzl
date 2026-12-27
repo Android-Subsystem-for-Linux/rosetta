@@ -15,3 +15,11 @@ def dedupe(items):
             seen[item] = True
             out.append(item)
     return out
+
+def extract_res_root(path):
+    """Returns the `<prefix>/res` root directory for a `.../res/<qualifier>/<file>` path, or None."""
+    parts = path.split("/")
+    for idx in range(len(parts) - 2, -1, -1):
+        if parts[idx] == "res":
+            return "/".join(parts[:idx + 1])
+    return None

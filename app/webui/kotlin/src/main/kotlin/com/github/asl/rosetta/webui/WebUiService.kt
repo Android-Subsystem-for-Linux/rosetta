@@ -137,14 +137,8 @@ class WebUiService : LifecycleService() {
         val fontsLocation = withContext(Dispatchers.IO) {
             try {
                 AssetSlices.locateErofsSlice(app, FONTS_IMAGE_NAME)
-            } catch (error: IOException) {
-                Log.w(
-                    TAG,
-                    "Failed locating $FONTS_IMAGE_NAME; /__rosetta_fonts/ will return 404",
-                    error,
-                )
-                AssetSliceLocation(path = "", offset = 0L, length = 0L)
-            } catch (error: ErrnoException) {
+            } catch (error: Exception) {
+                if (error !is IOException && error !is ErrnoException) throw error
                 Log.w(
                     TAG,
                     "Failed locating $FONTS_IMAGE_NAME; /__rosetta_fonts/ will return 404",
