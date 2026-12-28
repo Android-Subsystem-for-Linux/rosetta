@@ -127,7 +127,7 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需切换或指定容器的宿主 Vulkan 驱动（默认 `system`、内置开源驱动 `builtin:{turnip-a7xx,turnip-a8xx,panvk}`、导入驱动 `custom:<hex16>` 或宿主 `.so` 绝对路径），可附加 `--label dev.asl.graphics.vulkan-driver=<取值>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
+容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需切换或指定容器的宿主 Vulkan 驱动（默认 `system`、内置开源驱动 `builtin:{turnip-a7xx,turnip-a8xx,panvk,panvk-bifrost}`、导入驱动 `custom:<hex16>` 或宿主 `.so` 绝对路径），可附加 `--label dev.asl.graphics.vulkan-driver=<取值>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |

@@ -30,10 +30,10 @@ docker --context asl build -t rosetta-wine:latest tests/wine
 bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号>
 ```
 
-在原厂驱动低于 Vulkan 1.3 的 Adreno 设备上，可通过 `--vulkan-driver <宿主路径>` 注入自定义宿主 Vulkan 驱动（如 Mesa Turnip，透传为 `dev.asl.graphics.vulkan-driver`）：
+在原厂驱动低于 Vulkan 1.3 或需要覆盖宿主驱动的设备上，可通过 `--vulkan-driver <规格>` 透传 `dev.asl.graphics.vulkan-driver`，支持 `system`、`builtin:<id>`（如 `builtin:turnip-a7xx`、`builtin:turnip-a8xx`、`builtin:panvk`、`builtin:panvk-bifrost`）、`custom:<hex16>` 或宿主 `.so` 绝对路径：
 
 ```sh
-bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号> --vulkan-driver /data/user/0/com.github.asl.rosetta/files/drivers/vulkan.ad07xx.so
+bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号> --vulkan-driver builtin:panvk-bifrost
 ```
 
 ## 环境变量覆盖
@@ -41,3 +41,4 @@ bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号> --v
 - `ASL_WINE_DXVK`：`auto`（默认，按 `vulkaninfo` 版本与特征位选择 `3` / `2` / `1` / `off`）、`3`、`2`、`1`、`off`。
 - `ASL_WINE_VKD3D`：`auto`（默认，Vulkan ≥ 1.3 开启）、`on`、`off`。
 - `ASL_WINE_OVERLAY_DIR`：可选目录，包含 `x64/*.dll`、`x32/*.dll` 与 `overrides.txt`（每行 `dllname=native,builtin`），用于老游戏按需挂载 D7VK 或 `cnc-ddraw`。
+- `VKD3D_DISABLE_EXTENSIONS=VK_KHR_maintenance7`：`Dockerfile` 针对固定版本 Hangover `11.16` 的 `winevulkan` 已知缺陷（WineHQ Bug 61083，上游 Wine MR `!13059` 已修复：嵌套 `VkPhysicalDeviceLayeredApiVulkanPropertiesKHR::properties` 未清零导致 `vkd3d-proton` 崩溃）设置该环境变量；升级至包含 MR `!13059` 的 Hangover 后移除。

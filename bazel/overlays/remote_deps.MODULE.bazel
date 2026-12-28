@@ -399,6 +399,11 @@ remote_deps.archive(
     build_file_content = _PANVK_KBASE_BUILD_FILE,
     url = "https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v27.0.0/Mesa-PanVK-Android-v27.0.0-521d5e60aa-adrenotools.zip",
 )
+remote_deps.archive(
+    name = "panvk_bifrost_driver",
+    build_file_content = _PANVK_KBASE_BUILD_FILE,
+    url = "https://github.com/soulexit/panvk-bifrost-soulexit/releases/download/v1.0.004/soulexit-panvk-1.0.004.zip",
+)
 
 _ONNX_MODELS_BASE = "https://media.githubusercontent.com/media/onnx/models/c5cae0f1942c8d7727372c7b1f6b485aa39e4421/validated/vision/classification/mobilenet/model"
 
@@ -460,6 +465,7 @@ use_repo(
     "onnxruntime_ep_neuropilot",
     "onnxruntime_ep_neuropilot_license",
     "onnxruntime_license",
+    "panvk_bifrost_driver",
     "panvk_kbase_driver",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",

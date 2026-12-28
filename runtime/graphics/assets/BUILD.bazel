@@ -28,6 +28,7 @@ _LIBNATIVEWINDOW_SYMBOLS = [
 ]
 
 _LIBSYNC_SYMBOLS = [
+    "sync_merge",
     "sync_wait",
 ]
 
@@ -133,6 +134,19 @@ android_elf_audit(
     target_compatible_with = _ANDROID_ARM64,
 )
 
+# Stored as `libvulkan_panfrost_bifrost.so` inside `panvk.tar.zst` while its DT_SONAME stays
+# `libvulkan_panfrost.so`; omit `out` so `android_elf_audit` validates the upstream filename.
+android_elf_audit(
+    name = "panvk_bifrost_so",
+    elf = "@panvk_bifrost_driver//:libvulkan_panfrost.so",
+    extra_providers = [
+        ":libnativewindow_stub_so",
+        ":libsync_stub_so",
+    ],
+    required_exports = ["vk_icdGetInstanceProcAddr"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
 zstd_tar(
     name = "turnip_tar_zst",
     out = "turnip.tar.zst",
@@ -149,6 +163,7 @@ zstd_tar(
     out = "panvk.tar.zst",
     files = {
         ":panvk_so": "libvulkan_panfrost.so",
+        ":panvk_bifrost_so": "libvulkan_panfrost_bifrost.so",
     },
     level = 19,
     long_log = 25,

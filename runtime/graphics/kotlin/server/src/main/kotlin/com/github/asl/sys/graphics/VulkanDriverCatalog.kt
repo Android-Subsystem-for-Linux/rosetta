@@ -78,6 +78,19 @@ object VulkanDriverCatalog {
             sizeBytes = 31_221_680L,
             pageAligned16K = true,
         ),
+        BuiltinSpec(
+            id = "${BUILTIN_PREFIX}panvk-bifrost",
+            bundle = PanvkZstdBundle.Spec,
+            libraryName = "libvulkan_panfrost_bifrost.so",
+            name = "Mesa PanVK Bifrost (Arm Mali G76 / G72 / G52)",
+            version = "1.0.004",
+            vendor = "Arm Mali (Mesa PanVK / soulexit)",
+            license = "MIT",
+            description = "Open-source PanVK driver for Arm Mali Bifrost (mali_kbase JM) GPUs",
+            minApi = 29,
+            sizeBytes = 27_937_304L,
+            pageAligned16K = true,
+        ),
     )
 
     private val BUILTINS_BY_ID: Map<String, BuiltinSpec> = BUILTINS.associateBy { it.id }
@@ -85,6 +98,10 @@ object VulkanDriverCatalog {
     private val CUSTOM_ID_HEX_REGEX = Regex("^[0-9a-f]{16}$")
     private val ADRENO_8XX_REGEX = Regex("""\b(?:SM|QCM|QCS)8[7-9]\d{2}""")
     private val QUALCOMM_REGEX = Regex("""\b(?:(?:SM|QCM|QCS|SDM)\d|QCOM|QUALCOMM)""")
+    private val MALI_BIFROST_REGEX = Regex(
+        """\b(?:KIRIN\s?(?:970|980|990|810|820)|""" +
+            """EXYNOS\s?(?:9810|9820|9825|9610|9611)|MT67(?:69|81|85|89))\b""",
+    )
     private val MALI_REGEX = Regex("""\b(?:MT\d|EXYNOS|TENSOR|KIRIN)""")
 
     fun findBuiltin(driverId: String): BuiltinSpec? = BUILTINS_BY_ID[driverId]
@@ -129,6 +146,7 @@ object VulkanDriverCatalog {
         return when {
             ADRENO_8XX_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip-a8xx"
             QUALCOMM_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip-a7xx"
+            MALI_BIFROST_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk-bifrost"
             MALI_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk"
             else -> null
         }

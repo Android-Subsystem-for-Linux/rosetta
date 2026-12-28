@@ -181,12 +181,32 @@ pub fn validate_zink_capable(
     }
 }
 
-pub const REQUIRED_HOST_VULKAN_EXTENSIONS: [&str; 5] = [
-    "VK_ANDROID_external_memory_android_hardware_buffer",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VulkanExternalMemoryMode {
+    AndroidAhb,
+    DmaBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VulkanExternalMemoryCapabilities {
+    pub supports_ahb: bool,
+    pub supports_dmabuf: bool,
+}
+
+pub const REQUIRED_HOST_VULKAN_COMMON_EXTENSIONS: [&str; 3] = [
     "VK_KHR_dedicated_allocation",
     "VK_KHR_get_memory_requirements2",
     "VK_KHR_external_memory",
+];
+
+pub const REQUIRED_HOST_VULKAN_AHB_EXTENSIONS: [&str; 2] = [
+    "VK_ANDROID_external_memory_android_hardware_buffer",
     "VK_EXT_queue_family_foreign",
+];
+
+pub const REQUIRED_HOST_VULKAN_DMABUF_EXTENSIONS: [&str; 2] = [
+    "VK_KHR_external_memory_fd",
+    "VK_EXT_external_memory_dma_buf",
 ];
 
 pub fn format_vk_api_version(version: u32) -> String {
@@ -197,14 +217,15 @@ pub fn format_vk_api_version(version: u32) -> String {
 }
 
 /// Validates whether an enumerated Vulkan physical device qualifies as a real hardware GPU
-/// suitable for gfxstream Vulkan acceleration (zero software fallback).
+/// suitable for gfxstream Vulkan acceleration (zero software fallback), returning its
+/// advertised external-memory extension capabilities.
 pub fn validate_hardware_vulkan_device(
     device_type: u32,
     device_name: &str,
     api_version: u32,
     has_graphics_queue: bool,
     extensions: &[&str],
-) -> Result<(), String> {
+) -> Result<VulkanExternalMemoryCapabilities, String> {
     if device_type == VK_PHYSICAL_DEVICE_TYPE_CPU || is_software_renderer(device_name) {
         return Err(format!(
             "software Vulkan device rejected: '{device_name}' (type={device_type})"
@@ -226,14 +247,48 @@ pub fn validate_hardware_vulkan_device(
     if !has_graphics_queue {
         return Err(format!("no VK_QUEUE_GRAPHICS_BIT queue on '{device_name}'"));
     }
-    for req in REQUIRED_HOST_VULKAN_EXTENSIONS {
+    for req in REQUIRED_HOST_VULKAN_COMMON_EXTENSIONS {
         if !extensions.contains(&req) {
             return Err(format!(
                 "missing required Vulkan extension '{req}' on '{device_name}'"
             ));
         }
     }
-    Ok(())
+    let supports_ahb = REQUIRED_HOST_VULKAN_AHB_EXTENSIONS
+        .iter()
+        .all(|ext| extensions.contains(ext));
+    let supports_dmabuf = REQUIRED_HOST_VULKAN_DMABUF_EXTENSIONS
+        .iter()
+        .all(|ext| extensions.contains(ext));
+    if !supports_ahb && !supports_dmabuf {
+        return Err(format!(
+            "missing external memory extensions on '{device_name}': need ({}) or ({})",
+            REQUIRED_HOST_VULKAN_AHB_EXTENSIONS.join(", "),
+            REQUIRED_HOST_VULKAN_DMABUF_EXTENSIONS.join(", ")
+        ));
+    }
+    Ok(VulkanExternalMemoryCapabilities {
+        supports_ahb,
+        supports_dmabuf,
+    })
+}
+
+/// Picks the host Vulkan external-memory transport based on extension and runtime probe results.
+pub fn select_external_memory_mode(
+    caps: VulkanExternalMemoryCapabilities,
+    ahb_import_ok: bool,
+    dmabuf_export_ok: bool,
+) -> Result<VulkanExternalMemoryMode, String> {
+    if caps.supports_ahb && ahb_import_ok {
+        return Ok(VulkanExternalMemoryMode::AndroidAhb);
+    }
+    if caps.supports_dmabuf && dmabuf_export_ok {
+        return Ok(VulkanExternalMemoryMode::DmaBuf);
+    }
+    Err(format!(
+        "no usable external memory transport (ahb_ext={}, ahb_probe_ok={ahb_import_ok}, dmabuf_ext={}, dmabuf_probe_ok={dmabuf_export_ok})",
+        caps.supports_ahb, caps.supports_dmabuf
+    ))
 }
 
 #[cfg(test)]
@@ -275,28 +330,94 @@ mod tests {
 
     #[test]
     fn hardware_vulkan_validation_rejects_software_and_missing_extensions() {
-        let full_exts = REQUIRED_HOST_VULKAN_EXTENSIONS;
+        let ahb_exts = [
+            "VK_KHR_dedicated_allocation",
+            "VK_KHR_get_memory_requirements2",
+            "VK_KHR_external_memory",
+            "VK_ANDROID_external_memory_android_hardware_buffer",
+            "VK_EXT_queue_family_foreign",
+        ];
+        let dmabuf_exts = [
+            "VK_KHR_dedicated_allocation",
+            "VK_KHR_get_memory_requirements2",
+            "VK_KHR_external_memory",
+            "VK_KHR_external_memory_fd",
+            "VK_EXT_external_memory_dma_buf",
+        ];
+        let both_exts = [
+            "VK_KHR_dedicated_allocation",
+            "VK_KHR_get_memory_requirements2",
+            "VK_KHR_external_memory",
+            "VK_ANDROID_external_memory_android_hardware_buffer",
+            "VK_EXT_queue_family_foreign",
+            "VK_KHR_external_memory_fd",
+            "VK_EXT_external_memory_dma_buf",
+        ];
         assert_eq!(
             format_vk_api_version((1 << 22) | (1 << 12) | 128),
             "1.1.128"
         );
-        assert!(
+        assert_eq!(
             validate_hardware_vulkan_device(
                 VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
                 "Adreno (TM) 619",
                 (1 << 22) | (1 << 12) | 128,
                 true,
-                &full_exts,
-            )
-            .is_ok()
+                &ahb_exts,
+            ),
+            Ok(VulkanExternalMemoryCapabilities {
+                supports_ahb: true,
+                supports_dmabuf: false,
+            })
         );
+        assert_eq!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                "Generic GPU",
+                (1 << 22) | (3 << 12),
+                true,
+                &dmabuf_exts,
+            ),
+            Ok(VulkanExternalMemoryCapabilities {
+                supports_ahb: false,
+                supports_dmabuf: true,
+            })
+        );
+        let both_caps = validate_hardware_vulkan_device(
+            VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+            "Generic GPU",
+            (1 << 22) | (3 << 12),
+            true,
+            &both_exts,
+        )
+        .expect("both AHB and DmaBuf supported");
+        assert_eq!(
+            select_external_memory_mode(both_caps, true, true),
+            Ok(VulkanExternalMemoryMode::AndroidAhb)
+        );
+        assert_eq!(
+            select_external_memory_mode(both_caps, false, true),
+            Ok(VulkanExternalMemoryMode::DmaBuf)
+        );
+        assert_eq!(
+            select_external_memory_mode(
+                VulkanExternalMemoryCapabilities {
+                    supports_ahb: false,
+                    supports_dmabuf: true,
+                },
+                false,
+                true,
+            ),
+            Ok(VulkanExternalMemoryMode::DmaBuf)
+        );
+        assert!(select_external_memory_mode(both_caps, false, false).is_err());
         assert!(
             validate_hardware_vulkan_device(
                 VK_PHYSICAL_DEVICE_TYPE_CPU,
                 "SwiftShader Device (Subzero)",
                 (1 << 22) | (3 << 12),
                 true,
-                &full_exts,
+                &ahb_exts,
             )
             .is_err()
         );
@@ -306,7 +427,7 @@ mod tests {
                 "lavapipe",
                 (1 << 22) | (3 << 12),
                 true,
-                &full_exts,
+                &ahb_exts,
             )
             .is_err()
         );
@@ -316,17 +437,27 @@ mod tests {
                 "Adreno (TM) 512",
                 1 << 22,
                 true,
-                &full_exts,
+                &ahb_exts,
             )
             .is_err()
         );
         assert!(
             validate_hardware_vulkan_device(
                 VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
-                "Adreno (TM) 619",
+                "Generic GPU",
                 VK_API_VERSION_1_1,
                 true,
-                &full_exts[..4],
+                &ahb_exts[..2],
+            )
+            .is_err()
+        );
+        assert!(
+            validate_hardware_vulkan_device(
+                VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                "Generic GPU",
+                VK_API_VERSION_1_1,
+                true,
+                &ahb_exts[..3],
             )
             .is_err()
         );

@@ -17,6 +17,7 @@ use rustix::net::{Shutdown, shutdown};
 
 use crate::bridge::{self, GpuDeviceInfo};
 use crate::kumquat_client::ClientConnection;
+use crate::pixel::VulkanExternalMemoryMode;
 use crate::probe::VulkanDeviceInfo;
 use crate::stream_renderer::{GfxstreamRenderer, StreamFence};
 use crate::syncobj_registry::SyncobjRegistry;
@@ -235,11 +236,11 @@ fn init_kumquat(
     }
 
     let _ = std::fs::remove_file(socket_path);
-    let enable_vulkan = vulkan.is_some();
+    let vulkan_external_memory_mode = vulkan.map(|v| v.external_memory_mode);
     let zink_capable = vulkan.is_some_and(|v| v.zink_capable);
     let gpu = Arc::new(GpuState::new(
         syncobjs,
-        enable_vulkan,
+        vulkan_external_memory_mode,
         zink_capable,
         on_render_threads_changed,
         on_resource_unref,
@@ -384,7 +385,7 @@ fn drop_fence_cookie(ptr: *mut c_void) {
 impl GpuState {
     fn new(
         syncobjs: Arc<SyncobjRegistry>,
-        enable_vulkan: bool,
+        vulkan_external_memory_mode: Option<VulkanExternalMemoryMode>,
         zink_capable: bool,
         on_render_threads_changed: Option<RenderThreadsChangedFn>,
         on_resource_unref: Option<ResourceUnrefFn>,
@@ -393,10 +394,14 @@ impl GpuState {
             pending: Mutex::new(BTreeMap::new()),
         });
         let cookie = Arc::into_raw(Arc::clone(&fences)) as *mut c_void;
-        let renderer =
-            GfxstreamRenderer::init(cookie, on_gfxstream_fence, drop_fence_cookie, enable_vulkan)?;
+        let renderer = GfxstreamRenderer::init(
+            cookie,
+            on_gfxstream_fence,
+            drop_fence_cookie,
+            vulkan_external_memory_mode,
+        )?;
         let mut host_caps = crate::kumquat_sync::HOST_CAP_GLES;
-        if enable_vulkan {
+        if vulkan_external_memory_mode.is_some() {
             host_caps |= crate::kumquat_sync::HOST_CAP_VULKAN;
         }
         if zink_capable {

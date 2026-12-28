@@ -20,6 +20,7 @@ class GraphicsArgumentsTest {
             "builtin:turnip-a7xx",
             "builtin:turnip-a8xx",
             "builtin:panvk",
+            "builtin:panvk-bifrost",
             "builtin:a",
             "custom:0123456789abcdef",
             "/data/user/0/com.github.asl.rosetta/files/drivers/vulkan.ad07xx.so",

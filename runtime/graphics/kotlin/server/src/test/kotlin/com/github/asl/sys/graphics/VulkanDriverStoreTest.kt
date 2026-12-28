@@ -59,6 +59,22 @@ class VulkanDriverStoreTest {
             "builtin:panvk",
             VulkanDriverCatalog.recommendedBuiltinId("Kirin 9010", "", ""),
         )
+        assertEquals(
+            "builtin:panvk-bifrost",
+            VulkanDriverCatalog.recommendedBuiltinId("Kirin 980", "", ""),
+        )
+        assertEquals(
+            "builtin:panvk-bifrost",
+            VulkanDriverCatalog.recommendedBuiltinId("unknown", "kirin980", ""),
+        )
+        assertEquals(
+            "builtin:panvk-bifrost",
+            VulkanDriverCatalog.recommendedBuiltinId("Kirin 990", "", ""),
+        )
+        assertEquals(
+            "builtin:panvk-bifrost",
+            VulkanDriverCatalog.recommendedBuiltinId("Exynos 9611", "", ""),
+        )
         assertNull(VulkanDriverCatalog.recommendedBuiltinId("unknown", "ranchu", "goldfish"))
     }
 
@@ -77,13 +93,15 @@ class VulkanDriverStoreTest {
         val before = store.listState()
         assertEquals("system", before.defaultDriverId)
         assertEquals(35, before.deviceApiLevel)
-        assertEquals(5, before.drivers.size)
+        assertEquals(6, before.drivers.size)
         assertEquals("system", before.drivers[0].id)
         assertTrue(before.drivers.first { it.id == "builtin:turnip-a7xx" }.extracted)
         assertTrue(before.drivers.first { it.id == "builtin:turnip-a7xx" }.recommended)
         assertEquals(30, before.drivers.first { it.id == "builtin:turnip-a7xx" }.minApi)
         assertFalse(before.drivers.first { it.id == "builtin:panvk" }.extracted)
         assertEquals(29, before.drivers.first { it.id == "builtin:panvk" }.minApi)
+        assertFalse(before.drivers.first { it.id == "builtin:panvk-bifrost" }.extracted)
+        assertEquals(29, before.drivers.first { it.id == "builtin:panvk-bifrost" }.minApi)
         assertEquals(imported.id, before.drivers.last().id)
 
         store.setDefaultDriver(imported.id)
@@ -92,7 +110,7 @@ class VulkanDriverStoreTest {
 
         val after = store.listState()
         assertEquals("system", after.defaultDriverId)
-        assertEquals(4, after.drivers.size)
+        assertEquals(5, after.drivers.size)
     }
 
     @Test
@@ -100,6 +118,10 @@ class VulkanDriverStoreTest {
         val root = tempFolder.newFolder("store-api")
         val api29Store = createStore(root = root, apiLevel = 29)
         assertEquals("builtin:panvk", api29Store.setDefaultDriver("builtin:panvk").defaultDriverId)
+        assertEquals(
+            "builtin:panvk-bifrost",
+            api29Store.setDefaultDriver("builtin:panvk-bifrost").defaultDriverId,
+        )
         assertThrows<IllegalArgumentException> {
             api29Store.setDefaultDriver("builtin:turnip-a7xx")
         }
@@ -220,7 +242,7 @@ class VulkanDriverStoreTest {
         assertEquals("Turnip Custom R2", second.name)
         assertEquals("Mesa", second.vendor)
         assertEquals(31, second.minApi)
-        assertEquals(5, store.listState().drivers.size)
+        assertEquals(6, store.listState().drivers.size)
     }
 
     @Test
@@ -254,6 +276,8 @@ class VulkanDriverStoreTest {
         val root = tempFolder.newFolder("store-resolve")
         val bundleDir = tempFolder.newFolder("bundle-dir")
         val panvkFile = File(bundleDir, "libvulkan_panfrost.so").apply { writeBytes(elfBytes("p")) }
+        val panvkBifrostFile = File(bundleDir, "libvulkan_panfrost_bifrost.so")
+            .apply { writeBytes(elfBytes("b")) }
         var extractCalls = 0
         val store = createStore(
             root = root,
@@ -269,6 +293,11 @@ class VulkanDriverStoreTest {
 
         assertEquals(panvkFile.absolutePath, store.resolveForLaunch("builtin:panvk"))
         assertEquals(1, extractCalls)
+        assertEquals(
+            panvkBifrostFile.absolutePath,
+            store.resolveForLaunch("builtin:panvk-bifrost"),
+        )
+        assertEquals(2, extractCalls)
         assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:turnip-a7xx") }
         assertThrows<IllegalArgumentException> { store.resolveForLaunch("builtin:missing") }
 
@@ -286,6 +315,9 @@ class VulkanDriverStoreTest {
             store.resolveForLaunch(File(root, "does-not-exist.so").absolutePath)
         }
         assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:panvk") }
+        assertThrows<IllegalArgumentException> {
+            store.deleteCustomDriver("builtin:panvk-bifrost")
+        }
 
         val afterDelete = store.deleteCustomDriver(imported.id)
         assertEquals("system", afterDelete.defaultDriverId)

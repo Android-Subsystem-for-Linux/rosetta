@@ -153,16 +153,49 @@ def test_run_wine_rejects_invalid_vulkan_driver_options(tmp_path: Path) -> None:
             vulkan_driver="/data/drivers/vulkan.so",
             timeout_sec=60.0,
         )
-    with pytest.raises(ValueError, match="absolute host path"):
-        wine.run_wine(
-            ctx,
-            image=wine.WINE_IMAGE_DEFAULT,
-            dxvk="auto",
-            vkd3d="auto",
-            skip_graphics=False,
-            vulkan_driver="relative/vulkan.so",
-            timeout_sec=60.0,
-        )
+    for bad in ("relative/vulkan.so", "builtin:Bad", "custom:1234", "/dir/", "/a/../b.so"):
+        with pytest.raises(ValueError, match="builtin:<id>"):
+            wine.run_wine(
+                ctx,
+                image=wine.WINE_IMAGE_DEFAULT,
+                dxvk="auto",
+                vkd3d="auto",
+                skip_graphics=False,
+                vulkan_driver=bad,
+                timeout_sec=60.0,
+            )
+
+
+@pytest.mark.parametrize(
+    "driver_spec",
+    ("builtin:panvk", "builtin:panvk-bifrost", "system", "custom:0123456789abcdef"),
+)
+def test_run_wine_accepts_vulkan_driver_specs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    driver_spec: str,
+) -> None:
+    ctx = _make_ctx(tmp_path)
+    exes = _stage_exes(tmp_path)
+    fake_adb = _FakeAdb()
+    fake_docker = _FakeDocker(stdout=_sample_summary(dxvk_profile="1"))
+    monkeypatch.setattr(wine, "_build_guest_exes", lambda _ctx: exes)
+    monkeypatch.setattr(DeviceContext, "new_adb", lambda _self: fake_adb)
+    monkeypatch.setattr(DockerClient, "connect", lambda *_a, **_kw: fake_docker)
+
+    wine.run_wine(
+        ctx,
+        image=wine.WINE_IMAGE_DEFAULT,
+        dxvk="auto",
+        vkd3d="auto",
+        skip_graphics=False,
+        vulkan_driver=driver_spec,
+        timeout_sec=60.0,
+    )
+
+    assert fake_docker.created_labels["dev.asl.graphics.vulkan-driver"] == driver_spec
+    summary = json.loads(Path(ctx.report, "summary.json").read_text(encoding="utf-8"))
+    assert summary["vulkan_driver"] == driver_spec
 
 
 def test_run_wine_dxvk3_and_vulkan_driver_uses_adb_without_workspace(
@@ -215,6 +248,7 @@ def test_run_wine_dxvk3_and_vulkan_driver_uses_adb_without_workspace(
     summary = json.loads(Path(ctx.report, "summary.json").read_text(encoding="utf-8"))
     assert summary["dxvk_profile"] == "3"
     assert summary["image"] == "rosetta-wine:custom"
+    assert summary["vulkan_driver"] == driver_path
     assert summary["container_exit_code"] == 0
     assert Path(ctx.report, "stdout.log").is_file()
     assert Path(ctx.report, "stderr.log").is_file()

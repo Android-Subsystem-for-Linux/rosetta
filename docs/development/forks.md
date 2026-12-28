@@ -21,7 +21,7 @@ flowchart TB
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 | 隐藏 EGL/GLX 桩、GLSL/SPIRV-Cross 兼容、32 MiB GLSL 缓存、FBO/RBO 补全、热路径/`no_error`/`buffer_storage` 与原生 Bzlmod 构建 |
-| `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 11 | Android Vulkan/驱动注入、EGL 共享组隔离、AHB/Mesa `glcpp`、2 MiB ASG 合批与 `eventfd`、真 `sync_file` Out-Fence、GLES 3.2 与热路径优化 |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 12 | Android Vulkan/驱动注入与 API 版本保真、Android `DmaBuf` 零拷贝、EGL 共享组隔离、AHB/Mesa `glcpp`、2 MiB ASG 合批与 `eventfd`、真 `sync_file` Out-Fence、GLES 3.2 与热路径优化 |
 | `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 4 | 测试开关、Linux virtgpu Vulkan/WSI/DRM syncobj 与真 `sync_file` Out-Fence、ASG Dekker 同步与 `eventfd` 唤醒、客体 `VK_EXT_map_memory_placed` |
 
 ---
@@ -98,7 +98,7 @@ Android App 无 root、不能 `chown`/`mount` 或拉起 shim 进程，且 Androi
 
 ### `3rdparty/gfxstream`
 
-| 提交 | 内容与原因（共 11 项） |
+| 提交 | 内容与原因（共 12 项） |
 |---|---|
 | `build,common: scope Linux xcb dependency and add thread-safe Android env overrides` | 限定 Linux xcb 依赖，Android 改用互斥保护的进程内环境变量覆盖表。 |
 | `host/vulkan: support injected drivers, Vulkan 1.1 fallback, deferred AHB layouts, and Qualcomm struct I/O lowering` | 支持注入外部 `libvulkan.so`、Vulkan 1.1 `vkQueueSubmit2` 降级、延迟 AHB 布局补全与 Qualcomm（`0x5143`）结构体接口展开。 |
@@ -111,6 +111,7 @@ Android App 无 root、不能 `chown`/`mount` 或拉起 shim 进程，且 Androi
 | `host/gl: pool RGBA8 AHBs and use async native fences for external YUV AHB import` | `NativeGlBlitter` 6 槽 RGBA8 AHB 复用池与外部 YUV 导入异步 `EGL_ANDROID_native_fence_sync` 释放围栏（活跃视频槽复用单次 fence + `glFlush()`）。 |
 | `gles: upgrade GLES channel to 3.2, pass through native extensions, and bind GLESv2 locally` | 端到端升级至 ES 3.2（33 核心 + 23 扩展入口），透传 17 项原生扩展（`GL2Encoder.h` 新增 18 个布尔标志，含 `drawElementsBaseVertex` `OES`/`EXT` 双标志与 11 项 `GL_EXT_disjoint_timer_query` `*EXT` 入口修复 `wlroots`/`phoc`），通告 `EXT_unpack_subimage`/`OES_mapbuffer` 并以 `-Wl,-Bsymbolic-functions` 本地绑定。 |
 | `gles,egl: optimize draw/state hot paths, support GL_KHR_no_error, and add zero-copy AHB GL_EXT_buffer_storage` | VAO 位图、`HybridComponentManager`、单锁与去冗余查询、透传 `GL_KHR_no_error` 及硬件一致性探针门控的零拷贝 AHB `GL_EXT_buffer_storage`（64 缓冲 / 256 MiB，附 2 项单测）。 |
+| `host/vulkan: preserve injected ICD apiVersion on older loaders, fix null pApplicationInfo, and allow Android DmaBuf zero-copy` | Android 10–12 系统 1.1 `libvulkan.so` 加载 1.3+ 注入 ICD 时保留物理设备 `apiVersion`；`on_vkCreateInstance` 在 `pApplicationInfo == nullptr` 时合成 1.1+ 信息并为其余 `on_vkGetPhysicalDevice*2` 补齐 core/`KHR` 空指针回退；Android 外部内存支持 `{AndroidAHB, DmaBuf}` 零拷贝。 |
 
 ### `3rdparty/mesa`
 

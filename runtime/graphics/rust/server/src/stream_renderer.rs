@@ -1,7 +1,7 @@
 //! Direct C FFI wrapper over unmodified libgfxstream_backend.so's `stream_renderer_*` API
 //! (`3rdparty/gfxstream/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h`).
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 
 use log::warn;
@@ -14,6 +14,7 @@ use ndk::hardware_buffer_format::HardwareBufferFormat;
 use rustix::fs::{SeekFrom, seek};
 use rustix::io::fcntl_dupfd_cloexec;
 
+use crate::pixel::VulkanExternalMemoryMode;
 use crate::presenter::ahb_2d::HAL_PIXEL_FORMAT_BGRA_8888;
 
 #[allow(
@@ -49,6 +50,7 @@ const PARAM_RENDERER_FLAGS: u64 = sys::STREAM_RENDERER_PARAM_RENDERER_FLAGS as u
 const PARAM_FENCE_CALLBACK: u64 = sys::STREAM_RENDERER_PARAM_FENCE_CALLBACK as u64;
 const PARAM_WIN0_WIDTH: u64 = sys::STREAM_RENDERER_PARAM_WIN0_WIDTH as u64;
 const PARAM_WIN0_HEIGHT: u64 = sys::STREAM_RENDERER_PARAM_WIN0_HEIGHT as u64;
+const PARAM_RENDERER_FEATURES: u64 = sys::STREAM_RENDERER_PARAM_RENDERER_FEATURES as u64;
 
 const RENDERER_FLAG_USE_EGL: u64 = sys::STREAM_RENDERER_FLAGS_USE_EGL_BIT as u64;
 const RENDERER_FLAG_USE_SURFACELESS: u64 = sys::STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT as u64;
@@ -100,8 +102,9 @@ impl GfxstreamRenderer {
         fence_cookie: *mut c_void,
         fence_cb: FenceCallback,
         drop_cookie: fn(*mut c_void),
-        enable_vulkan: bool,
+        vulkan_external_memory_mode: Option<VulkanExternalMemoryMode>,
     ) -> Result<Self, String> {
+        let enable_vulkan = vulkan_external_memory_mode.is_some();
         let mut flags = RENDERER_FLAG_USE_EGL
             | RENDERER_FLAG_USE_SURFACELESS
             | RENDERER_FLAG_USE_GLES
@@ -109,7 +112,13 @@ impl GfxstreamRenderer {
         if enable_vulkan {
             flags |= RENDERER_FLAG_USE_VK;
         }
-        let mut params = [
+        let features_c = match vulkan_external_memory_mode {
+            Some(VulkanExternalMemoryMode::DmaBuf) => {
+                Some(CString::new("VulkanExternalMemoryMode:DmaBuf").expect("static string"))
+            }
+            Some(VulkanExternalMemoryMode::AndroidAhb) | None => None,
+        };
+        let mut params = vec![
             StreamParam {
                 key: PARAM_USER_DATA,
                 value: fence_cookie as usize as u64,
@@ -131,8 +140,14 @@ impl GfxstreamRenderer {
                 value: 720,
             },
         ];
+        if let Some(ref features) = features_c {
+            params.push(StreamParam {
+                key: PARAM_RENDERER_FEATURES,
+                value: features.as_ptr() as usize as u64,
+            });
+        }
 
-        // SAFETY: `params` stays live across `stream_renderer_init`.
+        // SAFETY: `params` and `features_c` stay live across `stream_renderer_init`.
         let rc = unsafe { stream_renderer_init(params.as_mut_ptr(), params.len() as u64) };
         if rc != 0 {
             drop_cookie(fence_cookie);

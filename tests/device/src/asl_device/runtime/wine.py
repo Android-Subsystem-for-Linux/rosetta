@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ _TARGET_SMOKE_X86 = "//guest/xta64/wine:smoke_x86"
 _TARGET_PROBE_X64 = "//tests/wine:wine_stack_probe_x64"
 _TARGET_PROBE_X86 = "//tests/wine:wine_stack_probe_x86"
 _GUEST_TEST_DIR = "/opt/asl-wine/tests"
+_BUILTIN_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_CUSTOM_ID_HEX_RE = re.compile(r"[0-9a-f]{16}")
 _REQUIRED_SUMMARY_KEYS = (
     "wine_version",
     "vulkan_version",
@@ -37,6 +40,24 @@ _REQUIRED_SUMMARY_KEYS = (
     "probes_x86",
     "failed_checks",
 )
+
+
+def _is_valid_vulkan_driver_spec(spec: str) -> bool:
+    if not spec or "\x00" in spec:
+        return False
+    if spec == "system":
+        return True
+    if spec.startswith("builtin:"):
+        return _BUILTIN_ID_RE.fullmatch(spec.removeprefix("builtin:")) is not None
+    if spec.startswith("custom:"):
+        return _CUSTOM_ID_HEX_RE.fullmatch(spec.removeprefix("custom:")) is not None
+    if not spec.startswith("/") or spec.endswith("/"):
+        return False
+    parts = spec.split("/")
+    if any(part == ".." for part in parts):
+        return False
+    last = parts[-1]
+    return bool(last) and last != "."
 
 
 def parse_wine_selftest_json(stdout: str) -> dict[str, Any]:
@@ -130,8 +151,11 @@ def run_wine(
     """Build Win32 smoke/probe PEs via Bazel and run asl-wine-selftest inside the Wine image."""
     if vulkan_driver and skip_graphics:
         raise ValueError("--vulkan-driver cannot be combined with --skip-graphics")
-    if vulkan_driver and not vulkan_driver.startswith("/"):
-        raise ValueError("--vulkan-driver must be an absolute host path on the device")
+    if vulkan_driver and not _is_valid_vulkan_driver_spec(vulkan_driver):
+        raise ValueError(
+            "--vulkan-driver must be 'system', 'builtin:<id>', 'custom:<hex16>', "
+            "or an absolute host file path"
+        )
     exes = _build_guest_exes(ctx)
     labels: dict[str, str] = {"dev.asl.audio": "true"}
     if not skip_graphics:
@@ -179,6 +203,7 @@ def run_wine(
     summary = parse_wine_selftest_json(stdout)
     summary["container_exit_code"] = exit_code
     summary["image"] = image
+    summary["vulkan_driver"] = vulkan_driver or "system"
     write_json(os.path.join(ctx.report, "summary.json"), summary)
     print(_format_summary_table(summary))
 

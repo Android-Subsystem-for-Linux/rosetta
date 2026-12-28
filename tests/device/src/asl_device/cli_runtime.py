@@ -176,8 +176,8 @@ def register_runtime_commands(group: click.Group) -> None:
                 "--vulkan-driver",
                 default="",
                 help=(
-                    "Optional host absolute path to custom Vulkan driver .so "
-                    "(e.g. Mesa Turnip) passed via dev.asl.graphics.vulkan-driver."
+                    "Optional Vulkan driver spec passed via dev.asl.graphics.vulkan-driver: "
+                    "'system', 'builtin:<id>', 'custom:<hex16>', or absolute host .so path."
                 ),
             ),
             opt(

@@ -32,6 +32,7 @@
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | 持久翻译缓存 | 7/7 | 设备上的 shim 库测试 `runtime::cache::`（YAL-AL10，Android 10）：跨实例可见、半个索引项截断、两代轮换、坏包、不可用目录、目录清空后重建、重定位 |
 | Wine `/dev/xta64` 探针（`wine-probe`） | 通过（YAL-AL10，`c5edb743`） | `<设备序列号>`（Kirin 980 / Mali-G76 Vulkan 1.1.0，API 29）：`packed=10000 rounds (314 ns/roundtrip), doorbell, smc, wow64 ok` |
+| Wine 11 容器 E2E（`wine`，`Honor 20 Pro / YAL-AL10`） | 双驱动零拷贝全部通过（`exit=0`，`failed_checks=[]`） | debug APK `c3e4e172d992842ac68c2d961f6a5d21db2da8d54f46c780fe9528fa63edae8b`，Kirin 980 / Mali-G76，Android 10 / API 29，Hangover `11.16` + `/dev/ntsync`（`rosetta-wine:latest` 含 `VKD3D_DISABLE_EXTENSIONS=VK_KHR_maintenance7`）：`builtin:panvk-bifrost`（零拷贝 `AndroidAhb`，Vulkan `1.3.368`，106 扩展）双架构 `x64`/`x86` 全过 `wine_runtime`/`ntsync_sync`/`winevulkan`/`dxvk_d3d9`（DXVK `3.2.1` 3 档 `create_hr=0x00000000`）/`dxvk_d3d11`（`rgba=[51,102,153,255]`）/`vkd3d_d3d12`（VKD3D-Proton `3.2` `create_hr=0x00000000`）/`gecko_mshtml`/`mono`/`smoke`；`system`（Vulkan `1.1.97`，33 扩展）双架构全过基础项与 `gecko_mshtml`/`mono`/`smoke`，DXVK `1.10.3`/VKD3D 按低版本/缺特征干净跳过 |
 | 质量与构建 | 通过（统一 Bazel 质量门） | 该历史轮次构建门禁通过；现行唯一质量门见[质量检查](../development/quality.md) |
 | 宿主加速推理（`InferenceService`） | 通过（Redmi 22101317C，待补录提交 SHA 与 APK 指纹） | 高通 SM4375（骁龙 4 Gen 1 / Hexagon v66 cDSP，Android 14）：`split_inference` + `split_inference_qnn` + `split_inference_neuropilot` 联合安装，全量 E2E、压测与隔离用例通过（`NeuroPilotBackendProvider` 缺库跳过、`QnnBackendProvider` 解包 7 个 Skel 并检出无 HTP v68+ 后干净回退 `BACKEND_NNAPI`/`BACKEND_CPU`） |
 
@@ -103,7 +104,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 |---|---|
 | 上游基线版本 | `3rdparty/gvisor` 与 `bazel/overlays/remote_deps.MODULE.bazel:500-509`（`@gvisor_upstream_tests` / `//tests/upstream:policy_json`）已升级至 `release-20261214.0`；上表 ARM64 baseline 结果仍采自 `release-20261109.0`，尚未在新基线上重跑全量验收 |
 | 平台与构建 | 产品完整结果覆盖 API 36 模拟器的 debug APK，不能替代 API 29 真机或 release APK 的完整验收（最低支持版本已收敛至 API 29，见[构建](../development/building.md)） |
-| 尚未采录的较新测试集与 NPU 硬件 | Box32 32 位 24 项官方测试集尚未补录到本页；`InferenceService` 真实 `BACKEND_QNN` HTP 加速、`BACKEND_NEUROPILOT` 加速及 EPContext 缓存基准尚待骁龙 8 Gen 1+（HTP v68+）与联发科天玑真机补测；`wine-probe` 已在 `YAL-AL10` 通过，完整 Wine 11 容器 E2E（`//tests/device -- wine`：Mono/Gecko/DXVK/VKD3D-Proton）与 Vulkan 1.3+ GPU 验证尚未在真机完成（`YAL-AL10` 仅支持硬件 Vulkan 1.1.0；此前历史测试曾受 API 29 `StorageManagerService` AppFuse 死锁与 BuildKit 容器 DNS 超时阻塞，现行代码已通过 16 KiB ELF64 `.so` 封装彻底移除 AppFuse，待重新在真机复跑验收） |
+| 尚未采录的较新测试集与 NPU 硬件 | Box32 32 位 24 项官方测试集尚未补录到本页；`InferenceService` 真实 `BACKEND_QNN` HTP 加速、`BACKEND_NEUROPILOT` 加速及 EPContext 缓存基准尚待骁龙 8 Gen 1+（HTP v68+）与联发科天玑真机补测；Wine 11 容器 E2E 已在 `YAL-AL10`（Mali-G76，`builtin:panvk-bifrost` Vulkan `1.3.368` DXVK `3.2.1` + VKD3D-Proton `3.2` 与 `system` Vulkan `1.1.97`）通过，原厂 Vulkan 1.3+ 驱动实测仍待补测 |
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |

@@ -127,10 +127,14 @@ COPY --from=mono-builder /out/mono_smoke_x64.exe /out/mono_smoke_x86.exe /opt/as
 COPY --chmod=0755 asl-wine-prefix-init /usr/local/bin/asl-wine-prefix-init
 COPY --chmod=0755 asl-wine-selftest /usr/local/bin/asl-wine-selftest
 
+# Hangover 11.16's winevulkan leaves nested VkPhysicalDeviceLayeredApiVulkanPropertiesKHR::properties
+# uninitialized (WineHQ Bug 61083, fixed in Wine MR !13059), causing vkd3d-proton to crash on
+# VK_KHR_maintenance7 drivers (e.g. Mesa PanVK / Venus / gfxstream). Remove when upgrading Hangover.
 ENV HODLL64=asl.xtajit64.dll \
     HODLL=asl.xtajit.dll \
     WINENTSYNC=1 \
-    WINEPREFIX=/home/user/.wine
+    WINEPREFIX=/home/user/.wine \
+    VKD3D_DISABLE_EXTENSIONS=VK_KHR_maintenance7
 
 LABEL dev.asl.graphics="true" \
       dev.asl.audio="true" \

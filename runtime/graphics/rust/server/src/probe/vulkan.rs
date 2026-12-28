@@ -1,16 +1,21 @@
 //! Hardware Vulkan >= 1.1 and Mesa Zink capability probe powered by `ash`.
 
 use std::ffi::{CStr, CString};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use ash::{Entry, Instance, StaticFn, vk};
+use ash::{Device, Entry, Instance, StaticFn, vk};
+use asl_ndk_compat::ahb::OwnedAhb;
 use log::{info, warn};
+use ndk_sys::{AHardwareBuffer_Format, AHardwareBuffer_UsageFlags};
 
 use crate::bridge::set_vulkan_loader;
 use crate::pixel::{
-    VK_API_VERSION_1_2, VulkanZinkFeatures, format_vk_api_version, validate_hardware_vulkan_device,
-    validate_zink_capable,
+    REQUIRED_HOST_VULKAN_AHB_EXTENSIONS, REQUIRED_HOST_VULKAN_COMMON_EXTENSIONS,
+    REQUIRED_HOST_VULKAN_DMABUF_EXTENSIONS, VK_API_VERSION_1_2, VulkanExternalMemoryCapabilities,
+    VulkanExternalMemoryMode, VulkanZinkFeatures, format_vk_api_version,
+    select_external_memory_mode, validate_hardware_vulkan_device, validate_zink_capable,
 };
 use asl_adrenotools::{
     AdrenotoolsVulkanLoader, open_libvulkan as open_adrenotools_vulkan, proc_maps_contains_file,
@@ -29,6 +34,7 @@ pub struct VulkanDeviceInfo {
     pub device_name: String,
     pub api_version_string: String,
     pub zink_capable: bool,
+    pub external_memory_mode: VulkanExternalMemoryMode,
 }
 
 struct InstanceGuard(Instance);
@@ -36,6 +42,30 @@ impl Drop for InstanceGuard {
     fn drop(&mut self) {
         // SAFETY: `self.0` was created by `Entry::create_instance` and has no child objects left.
         unsafe { self.0.destroy_instance(None) };
+    }
+}
+
+struct DeviceGuard(Device);
+impl Drop for DeviceGuard {
+    fn drop(&mut self) {
+        // SAFETY: All child images and memory allocations drop before `DeviceGuard`.
+        unsafe { self.0.destroy_device(None) };
+    }
+}
+
+struct ProbeImageGuard<'a>(&'a Device, vk::Image);
+impl Drop for ProbeImageGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `self.1` was created on `self.0` and is no longer referenced after drop.
+        unsafe { self.0.destroy_image(self.1, None) };
+    }
+}
+
+struct ProbeMemoryGuard<'a>(&'a Device, vk::DeviceMemory);
+impl Drop for ProbeMemoryGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `self.1` was allocated on `self.0` and is freed before the image and device.
+        unsafe { self.0.free_memory(self.1, None) };
     }
 }
 
@@ -237,9 +267,10 @@ fn inspect_physical_device(
 
     // SAFETY: `phys` was enumerated from `instance`.
     let queues = unsafe { instance.get_physical_device_queue_family_properties(phys) };
-    let has_graphics = queues
+    let graphics_queue_family = queues
         .iter()
-        .any(|q| q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS));
+        .position(|q| q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .map(|i| i as u32);
 
     // SAFETY: `phys` was enumerated from `instance`.
     let ext_props =
@@ -262,10 +293,13 @@ fn inspect_physical_device(
         props.device_type.as_raw() as u32,
         &device_name,
         props.api_version,
-        has_graphics,
+        graphics_queue_family.is_some(),
         &ext_refs,
     ) {
-        Ok(()) => {
+        Ok(ext_caps) => {
+            let queue_family = graphics_queue_family.expect("validated graphics queue exists");
+            let external_memory_mode =
+                probe_external_memory_mode(instance, phys, queue_family, &device_name, ext_caps)?;
             let zink_feats = query_zink_features(instance, phys, props.api_version, &ext_refs);
             let zink_capable = match validate_zink_capable(props.api_version, &ext_refs, zink_feats)
             {
@@ -283,7 +317,7 @@ fn inspect_physical_device(
                 }
             };
             info!(
-                "host Vulkan probe: selected hardware dev[{idx}] '{device_name}' (API {api_version_string}, {} extensions, zink_capable={zink_capable})",
+                "host Vulkan probe: selected hardware dev[{idx}] '{device_name}' (API {api_version_string}, {} extensions, zink_capable={zink_capable}, external_memory_mode={external_memory_mode:?})",
                 ext_refs.len()
             );
             Ok(VulkanDeviceInfo {
@@ -291,6 +325,7 @@ fn inspect_physical_device(
                 device_name,
                 api_version_string,
                 zink_capable,
+                external_memory_mode,
             })
         }
         Err(reason) => {
@@ -298,4 +333,234 @@ fn inspect_physical_device(
             Err(reason)
         }
     }
+}
+
+fn probe_external_memory_mode(
+    instance: &Instance,
+    phys: vk::PhysicalDevice,
+    queue_family: u32,
+    device_name: &str,
+    caps: VulkanExternalMemoryCapabilities,
+) -> Result<VulkanExternalMemoryMode, String> {
+    let mut errors = Vec::new();
+    let mut ahb_ok = false;
+    if caps.supports_ahb {
+        match probe_ahb_image_import(instance, phys, queue_family) {
+            Ok(()) => ahb_ok = true,
+            Err(err) => {
+                warn!("host Vulkan probe: dev '{device_name}' AHB import probe failed ({err})");
+                errors.push(format!("AHB: {err}"));
+            }
+        }
+    }
+    if ahb_ok {
+        return select_external_memory_mode(caps, true, false);
+    }
+
+    let mut dmabuf_ok = false;
+    if caps.supports_dmabuf {
+        match probe_dmabuf_image_export(instance, phys, queue_family) {
+            Ok(()) => {
+                info!("host Vulkan probe: dev '{device_name}' using DmaBuf external memory mode");
+                dmabuf_ok = true;
+            }
+            Err(err) => {
+                warn!("host Vulkan probe: dev '{device_name}' DmaBuf export probe failed ({err})");
+                errors.push(format!("DmaBuf: {err}"));
+            }
+        }
+    }
+    select_external_memory_mode(caps, ahb_ok, dmabuf_ok).map_err(|base| {
+        if errors.is_empty() {
+            base
+        } else {
+            format!("{base} ({})", errors.join("; "))
+        }
+    })
+}
+
+fn create_probe_device(
+    instance: &Instance,
+    phys: vk::PhysicalDevice,
+    queue_family: u32,
+    extra_extensions: &[&str],
+) -> Result<DeviceGuard, String> {
+    let ext_cstrs: Vec<CString> = REQUIRED_HOST_VULKAN_COMMON_EXTENSIONS
+        .iter()
+        .chain(extra_extensions.iter())
+        .map(|ext| CString::new(*ext).expect("static Vulkan extension name"))
+        .collect();
+    let ext_ptrs: Vec<*const std::ffi::c_char> = ext_cstrs.iter().map(|s| s.as_ptr()).collect();
+    let priorities = [1.0f32];
+    let queue_ci = vk::DeviceQueueCreateInfo::default()
+        .queue_family_index(queue_family)
+        .queue_priorities(&priorities);
+    let queue_cis = [queue_ci];
+    let dev_ci = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queue_cis)
+        .enabled_extension_names(&ext_ptrs);
+    // SAFETY: `queue_cis`, `priorities`, and `ext_ptrs` stay alive during `create_device`.
+    let device = unsafe { instance.create_device(phys, &dev_ci, None) }
+        .map_err(|err| format!("vkCreateDevice failed ({err})"))?;
+    Ok(DeviceGuard(device))
+}
+
+fn create_probe_image(
+    device: &Device,
+    handle_type: vk::ExternalMemoryHandleTypeFlags,
+) -> Result<ProbeImageGuard<'_>, String> {
+    let mut ext_img = vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
+    let img_ci = vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(vk::Format::R8G8B8A8_UNORM)
+        .extent(vk::Extent3D {
+            width: 64,
+            height: 64,
+            depth: 1,
+        })
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+        .push_next(&mut ext_img);
+    // SAFETY: `img_ci` and chained `ext_img` stay alive during `create_image`.
+    let image = unsafe { device.create_image(&img_ci, None) }
+        .map_err(|err| format!("vkCreateImage failed ({err})"))?;
+    Ok(ProbeImageGuard(device, image))
+}
+
+fn probe_ahb_image_import(
+    instance: &Instance,
+    phys: vk::PhysicalDevice,
+    queue_family: u32,
+) -> Result<(), String> {
+    let base_usage = AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER.0
+        | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0;
+    let overlay_usage =
+        base_usage | AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY.0;
+    let format = AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM.0;
+    let ahb = OwnedAhb::allocate(64, 64, format, overlay_usage)
+        .or_else(|_| OwnedAhb::allocate(64, 64, format, base_usage))
+        .map_err(|err| format!("AHardwareBuffer_allocate failed ({err})"))?;
+
+    let device = create_probe_device(
+        instance,
+        phys,
+        queue_family,
+        &REQUIRED_HOST_VULKAN_AHB_EXTENSIONS,
+    )?;
+    let image = create_probe_image(
+        &device.0,
+        vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID,
+    )?;
+    // SAFETY: `image.1` is a valid image owned by `device.0`.
+    let img_reqs = unsafe { device.0.get_image_memory_requirements(image.1) };
+    let ahb_ext =
+        ash::android::external_memory_android_hardware_buffer::Device::new(instance, &device.0);
+    let mut ahb_props = vk::AndroidHardwareBufferPropertiesANDROID::default();
+    // SAFETY: `ahb` stays alive and `ahb_props` is valid stack storage.
+    unsafe { ahb_ext.get_android_hardware_buffer_properties(ahb.as_ptr().cast(), &mut ahb_props) }
+        .map_err(|err| format!("vkGetAndroidHardwareBufferPropertiesANDROID failed ({err})"))?;
+
+    let image_bits = if img_reqs.memory_type_bits != 0 {
+        img_reqs.memory_type_bits
+    } else {
+        ahb_props.memory_type_bits
+    };
+    let combined_bits = ahb_props.memory_type_bits & image_bits;
+    if combined_bits == 0 {
+        return Err(format!(
+            "no common memory type for AHB (0x{:x}) and image (0x{:x})",
+            ahb_props.memory_type_bits, img_reqs.memory_type_bits
+        ));
+    }
+
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image.1);
+    let mut import_ahb =
+        vk::ImportAndroidHardwareBufferInfoANDROID::default().buffer(ahb.as_ptr().cast());
+    let alloc_info = vk::MemoryAllocateInfo::default()
+        .allocation_size(ahb_props.allocation_size)
+        .memory_type_index(combined_bits.trailing_zeros())
+        .push_next(&mut dedicated)
+        .push_next(&mut import_ahb);
+    // SAFETY: `ahb`, `dedicated`, and `import_ahb` remain live during `allocate_memory`.
+    let memory = unsafe { device.0.allocate_memory(&alloc_info, None) }
+        .map_err(|err| format!("vkAllocateMemory(AHB import) failed ({err})"))?;
+    let memory = ProbeMemoryGuard(&device.0, memory);
+    // SAFETY: `image.1` and `memory.1` belong to `device.0` with dedicated binding at offset 0.
+    unsafe { device.0.bind_image_memory(image.1, memory.1, 0) }
+        .map_err(|err| format!("vkBindImageMemory(AHB import) failed ({err})"))?;
+    Ok(())
+}
+
+fn pick_memory_type(mem_props: &vk::PhysicalDeviceMemoryProperties, type_bits: u32) -> Option<u32> {
+    if type_bits == 0 {
+        return None;
+    }
+    let count = mem_props.memory_type_count.min(32);
+    for i in 0..count {
+        if (type_bits & (1u32 << i)) != 0
+            && mem_props.memory_types[i as usize]
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        {
+            return Some(i);
+        }
+    }
+    Some(type_bits.trailing_zeros())
+}
+
+fn probe_dmabuf_image_export(
+    instance: &Instance,
+    phys: vk::PhysicalDevice,
+    queue_family: u32,
+) -> Result<(), String> {
+    let device = create_probe_device(
+        instance,
+        phys,
+        queue_family,
+        &REQUIRED_HOST_VULKAN_DMABUF_EXTENSIONS,
+    )?;
+    let image = create_probe_image(&device.0, vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)?;
+    // SAFETY: `image.1` is a valid image owned by `device.0`.
+    let img_reqs = unsafe { device.0.get_image_memory_requirements(image.1) };
+    // SAFETY: `phys` was enumerated from `instance`.
+    let mem_props = unsafe { instance.get_physical_device_memory_properties(phys) };
+    let mem_type = pick_memory_type(&mem_props, img_reqs.memory_type_bits)
+        .ok_or_else(|| "no compatible memory type for DMA-BUF image".to_string())?;
+
+    let mut export_ai = vk::ExportMemoryAllocateInfo::default()
+        .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image.1);
+    let alloc_info = vk::MemoryAllocateInfo::default()
+        .allocation_size(img_reqs.size)
+        .memory_type_index(mem_type)
+        .push_next(&mut export_ai)
+        .push_next(&mut dedicated);
+    // SAFETY: `export_ai` and `dedicated` remain live during `allocate_memory`.
+    let memory = unsafe { device.0.allocate_memory(&alloc_info, None) }
+        .map_err(|err| format!("vkAllocateMemory(DMA_BUF export) failed ({err})"))?;
+    let memory = ProbeMemoryGuard(&device.0, memory);
+    // SAFETY: `image.1` and `memory.1` belong to `device.0` with dedicated binding at offset 0.
+    unsafe { device.0.bind_image_memory(image.1, memory.1, 0) }
+        .map_err(|err| format!("vkBindImageMemory(DMA_BUF export) failed ({err})"))?;
+
+    let fd_ext = ash::khr::external_memory_fd::Device::new(instance, &device.0);
+    let get_fd_info = vk::MemoryGetFdInfoKHR::default()
+        .memory(memory.1)
+        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    // SAFETY: `memory.1` was allocated with `DMA_BUF_EXT` export info.
+    let raw_fd = unsafe { fd_ext.get_memory_fd(&get_fd_info) }
+        .map_err(|err| format!("vkGetMemoryFdKHR(DMA_BUF) failed ({err})"))?;
+    if raw_fd < 0 {
+        return Err(format!(
+            "vkGetMemoryFdKHR(DMA_BUF) returned invalid fd {raw_fd}"
+        ));
+    }
+    // SAFETY: `vkGetMemoryFdKHR` transfers ownership of `raw_fd` to the caller.
+    let _fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    Ok(())
 }
