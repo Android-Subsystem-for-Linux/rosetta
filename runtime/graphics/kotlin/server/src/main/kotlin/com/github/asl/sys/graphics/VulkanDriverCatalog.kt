@@ -13,8 +13,8 @@ object VulkanDriverCatalog {
 
     /**
      * Candidate ICD entry symbols accepted when inspecting Vulkan driver shared libraries.
-     * Turnip AdrenoTools builds export only `HMI`, whereas PanVK exports only
-     * `vk_icdGetInstanceProcAddr`; at least one must be exported.
+     * Turnip exports `HMI`, whereas PanVK and RADV Xclipse export both
+     * `vk_icdGetInstanceProcAddr` and `HMI`; at least one must be exported.
      */
     val ICD_EXPORT_CANDIDATES: List<String> = listOf("vk_icdGetInstanceProcAddr", "HMI")
 
@@ -40,29 +40,16 @@ object VulkanDriverCatalog {
 
     val BUILTINS: List<BuiltinSpec> = listOf(
         BuiltinSpec(
-            id = "${BUILTIN_PREFIX}turnip-a7xx",
+            id = "${BUILTIN_PREFIX}turnip",
             bundle = TurnipZstdBundle.Spec,
-            libraryName = "vulkan.ad07xx.so",
-            name = "Mesa Turnip (Adreno 6xx / 7xx)",
-            version = "26.0.0-R8",
-            vendor = "Qualcomm (Mesa Turnip)",
+            libraryName = "libvulkan_freedreno.so",
+            name = "Mesa Turnip (Adreno 6xx / 7xx / 8xx)",
+            version = "26.3.0-faux123-1.3.1",
+            vendor = "Qualcomm (Mesa Turnip / faux123)",
             license = "MIT",
-            description = "Open-source Freedreno Turnip Vulkan driver for Adreno 6xx/7xx GPUs",
+            description = "Open-source Freedreno Turnip Vulkan driver for Adreno 6xx/7xx/8xx GPUs",
             minApi = 30,
-            sizeBytes = 17_159_433L,
-            pageAligned16K = true,
-        ),
-        BuiltinSpec(
-            id = "${BUILTIN_PREFIX}turnip-a8xx",
-            bundle = TurnipZstdBundle.Spec,
-            libraryName = "vulkan.ad08xx.so",
-            name = "Mesa Turnip (Adreno 8xx)",
-            version = "26.0.0-R8",
-            vendor = "Qualcomm (Mesa Turnip)",
-            license = "MIT",
-            description = "Open-source Freedreno Turnip Vulkan driver for Adreno 8xx GPUs",
-            minApi = 30,
-            sizeBytes = 13_046_256L,
+            sizeBytes = 14_312_904L,
             pageAligned16K = true,
         ),
         BuiltinSpec(
@@ -73,7 +60,7 @@ object VulkanDriverCatalog {
             version = "27.0.0",
             vendor = "Arm Mali (Mesa PanVK)",
             license = "MIT",
-            description = "Open-source PanVK Vulkan driver for Arm Mali v10+ (mali_kbase) GPUs",
+            description = "Open-source PanVK Vulkan driver for Arm Mali v6–v14 (mali_kbase) GPUs",
             minApi = 29,
             sizeBytes = 31_221_680L,
             pageAligned16K = true,
@@ -91,16 +78,32 @@ object VulkanDriverCatalog {
             sizeBytes = 27_937_304L,
             pageAligned16K = true,
         ),
+        BuiltinSpec(
+            id = "${BUILTIN_PREFIX}radv-xclipse",
+            bundle = RadvZstdBundle.Spec,
+            libraryName = "vulkan.radeon.so",
+            name = "Mesa RADV (Exynos Xclipse)",
+            version = "27.0.0-1.9.5",
+            vendor = "Samsung Exynos (Mesa RADV / JimVulkan)",
+            license = "MIT",
+            description = "Open-source RADV Vulkan driver for Samsung Exynos Xclipse (sgpu) GPUs",
+            minApi = 30,
+            sizeBytes = 19_600_008L,
+            pageAligned16K = true,
+        ),
     )
 
     private val BUILTINS_BY_ID: Map<String, BuiltinSpec> = BUILTINS.associateBy { it.id }
     private val BUILTIN_ID_REGEX = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
     private val CUSTOM_ID_HEX_REGEX = Regex("^[0-9a-f]{16}$")
-    private val ADRENO_8XX_REGEX = Regex("""\b(?:SM|QCM|QCS)8[7-9]\d{2}""")
     private val QUALCOMM_REGEX = Regex("""\b(?:(?:SM|QCM|QCS|SDM)\d|QCOM|QUALCOMM)""")
+    private val EXYNOS_XCLIPSE_REGEX = Regex(
+        """\b(?:(?:S5E|ERD)(?:99(?:25|45|55|65)|88(?:45|55|65))|""" +
+            """EXYNOS\s?(?:2(?:200|400E?|500|600)|1[4-6]80))\b""",
+    )
     private val MALI_BIFROST_REGEX = Regex(
-        """\b(?:KIRIN\s?(?:970|980|990|810|820)|""" +
-            """EXYNOS\s?(?:9810|9820|9825|9610|9611)|MT67(?:69|81|85|89))\b""",
+        """\b(?:KIRIN\s?(?:970|980|990|810)|""" +
+            """EXYNOS\s?(?:9810|9820|9825|9610|9611)|MT67(?:69|85))\b""",
     )
     private val MALI_REGEX = Regex("""\b(?:MT\d|EXYNOS|TENSOR|KIRIN)""")
 
@@ -144,8 +147,8 @@ object VulkanDriverCatalog {
             .joinToString(" ")
         if (combined.isEmpty()) return null
         return when {
-            ADRENO_8XX_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip-a8xx"
-            QUALCOMM_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip-a7xx"
+            QUALCOMM_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip"
+            EXYNOS_XCLIPSE_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}radv-xclipse"
             MALI_BIFROST_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk-bifrost"
             MALI_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk"
             else -> null

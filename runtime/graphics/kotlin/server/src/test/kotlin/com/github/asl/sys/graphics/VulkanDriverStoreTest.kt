@@ -26,56 +26,98 @@ class VulkanDriverStoreTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun recommendsExpectedBuiltinsFromSocHints() {
-        assertEquals(
-            "builtin:turnip-a8xx",
-            VulkanDriverCatalog.recommendedBuiltinId("SM8750", "qcom", "sun"),
+    fun recommendsTurnipAndRadvXclipseFromSocHints() {
+        val turnipCases = listOf(
+            Triple("SM8750", "qcom", "sun"),
+            Triple("SM8850P", "qcom", "canoe"),
+            Triple("SM8650", "qcom", "pineapple"),
+            Triple("unknown", "qcom", "lahaina"),
         )
-        assertEquals(
-            "builtin:turnip-a8xx",
-            VulkanDriverCatalog.recommendedBuiltinId("SM8850P", "qcom", "canoe"),
+        for ((soc, hw, board) in turnipCases) {
+            assertEquals(
+                "Expected builtin:turnip for ($soc, $hw, $board)",
+                "builtin:turnip",
+                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
+            )
+        }
+
+        val xclipseCases = listOf(
+            Triple("Exynos 2200", "s5e9925", ""),
+            Triple("", "s5e9925", "erd9925"),
+            Triple("Exynos 1480", "s5e8845", ""),
+            Triple("", "s5e8845", ""),
+            Triple("Exynos 2400", "s5e9945", ""),
+            Triple("Exynos 2400e", "erd9945", ""),
+            Triple("", "erd9945", ""),
+            Triple("Exynos 1580", "s5e8855", ""),
+            Triple("Exynos 2500", "s5e9955", ""),
+            Triple("Exynos 1680", "s5e8865", ""),
+            Triple("Exynos 2600", "s5e9965", ""),
         )
-        assertEquals(
-            "builtin:turnip-a7xx",
-            VulkanDriverCatalog.recommendedBuiltinId("SM8650", "qcom", "pineapple"),
+        for ((soc, hw, board) in xclipseCases) {
+            assertEquals(
+                "Expected builtin:radv-xclipse for ($soc, $hw, $board)",
+                "builtin:radv-xclipse",
+                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
+            )
+        }
+    }
+
+    @Test
+    fun recommendsPanvkAndIsolatesMaliExynosFromRadv() {
+        val panvkCases = listOf(
+            Triple("Exynos 990", "", ""),
+            Triple("Exynos 1080", "", ""),
+            Triple("Exynos 1280", "", ""),
+            Triple("Exynos 1380", "", ""),
+            Triple("Exynos 2100", "s5e9840", ""),
+            Triple("Kirin 820", "", ""),
+            Triple("Kirin 9000", "", ""),
+            Triple("Kirin 9010", "", ""),
+            Triple("MT6781", "", ""),
+            Triple("MT6789", "", ""),
+            Triple("MT6989", "mt6989", ""),
+            Triple("MT6991", "mt6991", ""),
+            Triple("Tensor G4", "tokay", ""),
         )
-        assertEquals(
-            "builtin:turnip-a7xx",
-            VulkanDriverCatalog.recommendedBuiltinId("unknown", "qcom", "lahaina"),
+        for ((soc, hw, board) in panvkCases) {
+            assertEquals(
+                "Expected builtin:panvk for ($soc, $hw, $board)",
+                "builtin:panvk",
+                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
+            )
+        }
+
+        val bifrostCases = listOf(
+            Triple("Exynos 9611", "", ""),
+            Triple("Exynos 9820", "", ""),
+            Triple("Exynos 9825", "", ""),
+            Triple("Kirin 980", "", ""),
+            Triple("unknown", "kirin980", ""),
+            Triple("Kirin 990", "", ""),
+            Triple("MT6769", "", ""),
+            Triple("MT6785", "", ""),
         )
-        assertEquals(
-            "builtin:panvk",
-            VulkanDriverCatalog.recommendedBuiltinId("MT6991", "mt6991", ""),
+        for ((soc, hw, board) in bifrostCases) {
+            assertEquals(
+                "Expected builtin:panvk-bifrost for ($soc, $hw, $board)",
+                "builtin:panvk-bifrost",
+                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
+            )
+        }
+
+        val unrecognizedCases = listOf(
+            Triple("", "s5e8895", ""),
+            Triple("", "s5e8835", ""),
+            Triple("", "s5e9840", ""),
+            Triple("unknown", "ranchu", "goldfish"),
         )
-        assertEquals(
-            "builtin:panvk",
-            VulkanDriverCatalog.recommendedBuiltinId("Exynos 2400", "s5e9945", ""),
-        )
-        assertEquals(
-            "builtin:panvk",
-            VulkanDriverCatalog.recommendedBuiltinId("Tensor G4", "tokay", ""),
-        )
-        assertEquals(
-            "builtin:panvk",
-            VulkanDriverCatalog.recommendedBuiltinId("Kirin 9010", "", ""),
-        )
-        assertEquals(
-            "builtin:panvk-bifrost",
-            VulkanDriverCatalog.recommendedBuiltinId("Kirin 980", "", ""),
-        )
-        assertEquals(
-            "builtin:panvk-bifrost",
-            VulkanDriverCatalog.recommendedBuiltinId("unknown", "kirin980", ""),
-        )
-        assertEquals(
-            "builtin:panvk-bifrost",
-            VulkanDriverCatalog.recommendedBuiltinId("Kirin 990", "", ""),
-        )
-        assertEquals(
-            "builtin:panvk-bifrost",
-            VulkanDriverCatalog.recommendedBuiltinId("Exynos 9611", "", ""),
-        )
-        assertNull(VulkanDriverCatalog.recommendedBuiltinId("unknown", "ranchu", "goldfish"))
+        for ((soc, hw, board) in unrecognizedCases) {
+            assertNull(
+                "Expected null for ($soc, $hw, $board)",
+                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
+            )
+        }
     }
 
     @Test
@@ -85,7 +127,7 @@ class VulkanDriverStoreTest {
             root = root,
             apiLevel = 35,
             extractedBundles = setOf(TurnipZstdBundle.Spec.id),
-            recommendedId = "builtin:turnip-a7xx",
+            recommendedId = "builtin:turnip",
         )
         val rawSo = writeFakeElf("vulkan.custom.so")
         val imported = store.importFromFile(rawSo, "vulkan.custom.so")
@@ -95,13 +137,21 @@ class VulkanDriverStoreTest {
         assertEquals(35, before.deviceApiLevel)
         assertEquals(6, before.drivers.size)
         assertEquals("system", before.drivers[0].id)
-        assertTrue(before.drivers.first { it.id == "builtin:turnip-a7xx" }.extracted)
-        assertTrue(before.drivers.first { it.id == "builtin:turnip-a7xx" }.recommended)
-        assertEquals(30, before.drivers.first { it.id == "builtin:turnip-a7xx" }.minApi)
-        assertFalse(before.drivers.first { it.id == "builtin:panvk" }.extracted)
-        assertEquals(29, before.drivers.first { it.id == "builtin:panvk" }.minApi)
-        assertFalse(before.drivers.first { it.id == "builtin:panvk-bifrost" }.extracted)
-        assertEquals(29, before.drivers.first { it.id == "builtin:panvk-bifrost" }.minApi)
+        val turnip = before.drivers.first { it.id == "builtin:turnip" }
+        assertTrue(turnip.extracted)
+        assertTrue(turnip.recommended)
+        assertEquals(30, turnip.minApi)
+        assertEquals("libvulkan_freedreno.so", turnip.libraryName)
+        val panvk = before.drivers.first { it.id == "builtin:panvk" }
+        assertFalse(panvk.extracted)
+        assertEquals(29, panvk.minApi)
+        val panvkBifrost = before.drivers.first { it.id == "builtin:panvk-bifrost" }
+        assertFalse(panvkBifrost.extracted)
+        assertEquals(29, panvkBifrost.minApi)
+        val radv = before.drivers.first { it.id == "builtin:radv-xclipse" }
+        assertFalse(radv.extracted)
+        assertEquals(30, radv.minApi)
+        assertEquals("vulkan.radeon.so", radv.libraryName)
         assertEquals(imported.id, before.drivers.last().id)
 
         store.setDefaultDriver(imported.id)
@@ -123,10 +173,10 @@ class VulkanDriverStoreTest {
             api29Store.setDefaultDriver("builtin:panvk-bifrost").defaultDriverId,
         )
         assertThrows<IllegalArgumentException> {
-            api29Store.setDefaultDriver("builtin:turnip-a7xx")
+            api29Store.setDefaultDriver("builtin:turnip")
         }
         assertThrows<IllegalArgumentException> {
-            api29Store.setDefaultDriver("builtin:turnip-a8xx")
+            api29Store.setDefaultDriver("builtin:radv-xclipse")
         }
         assertThrows<IllegalArgumentException> { api29Store.setDefaultDriver("builtin:unknown") }
         assertThrows<IllegalArgumentException> {
@@ -136,8 +186,12 @@ class VulkanDriverStoreTest {
 
         val api30Store = createStore(root = root, apiLevel = 30)
         assertEquals(
-            "builtin:turnip-a7xx",
-            api30Store.setDefaultDriver("builtin:turnip-a7xx").defaultDriverId,
+            "builtin:turnip",
+            api30Store.setDefaultDriver("builtin:turnip").defaultDriverId,
+        )
+        assertEquals(
+            "builtin:radv-xclipse",
+            api30Store.setDefaultDriver("builtin:radv-xclipse").defaultDriverId,
         )
     }
 
@@ -298,7 +352,8 @@ class VulkanDriverStoreTest {
             store.resolveForLaunch("builtin:panvk-bifrost"),
         )
         assertEquals(2, extractCalls)
-        assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:turnip-a7xx") }
+        assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:turnip") }
+        assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:radv-xclipse") }
         assertThrows<IllegalArgumentException> { store.resolveForLaunch("builtin:missing") }
 
         val imported = store.importFromFile(writeFakeElf("custom.so"), "custom.so")
@@ -314,15 +369,57 @@ class VulkanDriverStoreTest {
         assertThrows<IllegalStateException> {
             store.resolveForLaunch(File(root, "does-not-exist.so").absolutePath)
         }
+        assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:turnip") }
         assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:panvk") }
         assertThrows<IllegalArgumentException> {
             store.deleteCustomDriver("builtin:panvk-bifrost")
         }
+        assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:radv-xclipse") }
 
         val afterDelete = store.deleteCustomDriver(imported.id)
         assertEquals("system", afterDelete.defaultDriverId)
         assertFalse(File(customPath).exists())
         assertThrows<IllegalStateException> { store.resolveForLaunch(imported.id) }
+    }
+
+    @Test
+    fun resolveForLaunchResolvesAllBuiltinsOnApi30Plus() {
+        val root = tempFolder.newFolder("store-resolve-api30")
+        val turnipDir = tempFolder.newFolder("bundle-turnip")
+        val panvkDir = tempFolder.newFolder("bundle-panvk")
+        val radvDir = tempFolder.newFolder("bundle-radv")
+        val turnipFile = File(turnipDir, "libvulkan_freedreno.so")
+            .apply { writeBytes(elfBytes("t")) }
+        val panvkFile = File(panvkDir, "libvulkan_panfrost.so")
+            .apply { writeBytes(elfBytes("p")) }
+        val panvkBifrostFile = File(panvkDir, "libvulkan_panfrost_bifrost.so")
+            .apply { writeBytes(elfBytes("b")) }
+        val radvFile = File(radvDir, "vulkan.radeon.so")
+            .apply { writeBytes(elfBytes("r")) }
+
+        var extractCalls = 0
+        val store = createStore(
+            root = root,
+            apiLevel = 30,
+            bundleDirResolver = { bundle ->
+                extractCalls++
+                when (bundle.id) {
+                    TurnipZstdBundle.Spec.id -> turnipDir
+                    PanvkZstdBundle.Spec.id -> panvkDir
+                    RadvZstdBundle.Spec.id -> radvDir
+                    else -> null
+                }
+            },
+        )
+
+        assertEquals(turnipFile.absolutePath, store.resolveForLaunch("builtin:turnip"))
+        assertEquals(panvkFile.absolutePath, store.resolveForLaunch("builtin:panvk"))
+        assertEquals(
+            panvkBifrostFile.absolutePath,
+            store.resolveForLaunch("builtin:panvk-bifrost"),
+        )
+        assertEquals(radvFile.absolutePath, store.resolveForLaunch("builtin:radv-xclipse"))
+        assertEquals(4, extractCalls)
     }
 
     private fun createStore(

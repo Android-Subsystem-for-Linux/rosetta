@@ -6,9 +6,10 @@ import com.google.auto.service.AutoService
 /**
  * Mesa PanVK (Arm Mali `mali_kbase`) [ZstdBundle] SPI shipped in optional `split_graphics`.
  *
- * Declares `panvk.tar.zst` containing `libvulkan_panfrost.so` (Mali v10+ CSF) and
- * `libvulkan_panfrost_bifrost.so` (Mali Bifrost G76/G72/G52 JM) for on-demand atomic extraction
- * via [com.github.asl.foundation.io.ZstdBundles.ensureReady] and orphan cleanup via
+ * Declares `panvk.tar.zst` containing `libvulkan_panfrost.so` (Mali v6–v14: Bifrost / Valhall /
+ * 5th-Gen CSF) and `libvulkan_panfrost_bifrost.so` (Mali Bifrost JM: G76/G72/G52, Huawei Kirin
+ * quirks) for on-demand atomic extraction via
+ * [com.github.asl.foundation.io.ZstdBundles.ensureReady] and orphan cleanup via
  * [com.github.asl.foundation.io.ZstdBundles.pruneOrphans]. Supports Android API 29+.
  */
 @AutoService(ZstdBundle::class)

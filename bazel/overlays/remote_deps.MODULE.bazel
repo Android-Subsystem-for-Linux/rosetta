@@ -355,34 +355,19 @@ remote_deps.file(
     url = "https://raw.githubusercontent.com/onnxruntime/onnxruntime-ep-neuropilot/v0.4.0/LICENSE",
 )
 
-_TURNIP_A7XX_BUILD_FILE = """\
+_TURNIP_BUILD_FILE = """\
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "libvulkan_freedreno.so",
     "meta.json",
-    "vulkan.ad07xx.so",
 ])
 """
 
 remote_deps.archive(
-    name = "turnip_a7xx_driver",
-    build_file_content = _TURNIP_A7XX_BUILD_FILE,
-    url = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/Turnip_v26.0.0_R8.zip",
-)
-
-_TURNIP_A8XX_BUILD_FILE = """\
-package(default_visibility = ["//visibility:public"])
-
-exports_files([
-    "meta.json",
-    "vulkan.ad08xx.so",
-])
-"""
-
-remote_deps.archive(
-    name = "turnip_a8xx_driver",
-    build_file_content = _TURNIP_A8XX_BUILD_FILE,
-    url = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/turnip_a8xx.zip",
+    name = "turnip_driver",
+    build_file_content = _TURNIP_BUILD_FILE,
+    url = "https://github.com/faux123/turnip-faux123-driver/releases/download/v1.3.1/turnip_faux123_v1.3.1-turbo.adpkg.zip",
 )
 
 _PANVK_KBASE_BUILD_FILE = """\
@@ -403,6 +388,22 @@ remote_deps.archive(
     name = "panvk_bifrost_driver",
     build_file_content = _PANVK_KBASE_BUILD_FILE,
     url = "https://github.com/soulexit/panvk-bifrost-soulexit/releases/download/v1.0.004/soulexit-panvk-1.0.004.zip",
+)
+
+_RADV_XCLIPSE_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "NOTICE.txt",
+    "meta.json",
+    "vulkan.radeon.so",
+])
+"""
+
+remote_deps.archive(
+    name = "radv_xclipse_driver",
+    build_file_content = _RADV_XCLIPSE_BUILD_FILE,
+    url = "https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.5/radv-xclipse-27.0.0-devel-1fb017b.zip",
 )
 
 _ONNX_MODELS_BASE = "https://media.githubusercontent.com/media/onnx/models/c5cae0f1942c8d7727372c7b1f6b485aa39e4421/validated/vision/classification/mobilenet/model"
@@ -480,13 +481,13 @@ use_repo(
     "qodana_jvm_community_linux_arm64",
     "qodana_jvm_community_windows_amd64",
     "qodana_jvm_community_windows_arm64",
+    "radv_xclipse_driver",
     "speexdsp",
     "test_mobilenetv2_fp32",
     "test_mobilenetv2_int8",
     "tini",
     "triton_common",
-    "turnip_a7xx_driver",
-    "turnip_a8xx_driver",
+    "turnip_driver",
     "vkmark",
     "wayland",
     "wayland_protocols",

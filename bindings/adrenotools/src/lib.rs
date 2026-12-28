@@ -193,10 +193,10 @@ mod tests {
     #[test]
     fn splits_valid_custom_vulkan_driver_paths() {
         assert_eq!(
-            split_custom_vulkan_driver_path("/data/user/0/app/files/turnip/vulkan.ad07xx.so"),
+            split_custom_vulkan_driver_path("/data/user/0/app/files/turnip/libvulkan_freedreno.so"),
             Ok((
                 "/data/user/0/app/files/turnip/".to_string(),
-                "vulkan.ad07xx.so".to_string(),
+                "libvulkan_freedreno.so".to_string(),
             ))
         );
         assert_eq!(
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn detects_mapped_driver_by_dev_and_inode() {
         let maps = "\
-7b12000000-7b12010000 r--p 00000000 fe:28 987654   /data/user/0/app/files/turnip/vulkan.ad07xx.so
+7b12000000-7b12010000 r--p 00000000 fe:28 987654   /data/user/0/app/files/turnip/libvulkan_freedreno.so
 7b13000000-7b13010000 r-xp 00000000 00:00 0        [anon:dalvik]
 ";
         assert!(proc_maps_contains_file(maps, 0xfe, 0x28, 987_654));

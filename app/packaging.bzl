@@ -53,6 +53,7 @@ FEATURE_SPLITS = [
         },
         "stored_asset_files": {
             "//runtime/graphics/assets:panvk_tar_zst": "graphics/vulkan/panvk.tar.zst",
+            "//runtime/graphics/assets:radv_tar_zst": "graphics/vulkan/radv.tar.zst",
             "//runtime/graphics/assets:turnip_tar_zst": "graphics/vulkan/turnip.tar.zst",
         },
         "compressed_asset_files": {
@@ -60,6 +61,7 @@ FEATURE_SPLITS = [
             "@gfxstream//:LICENSE": "licenses/graphics/gfxstream-LICENSE.txt",
             "@libadrenotools//:LICENSE": "licenses/graphics/libadrenotools-LICENSE.txt",
             "@liblinkernsbypass//:LICENSE": "licenses/graphics/liblinkernsbypass-LICENSE.txt",
+            "@radv_xclipse_driver//:NOTICE.txt": "licenses/graphics/radv-xclipse-NOTICE.txt",
         },
         "stored_asset_dirs": {},
         "required_entries": [
@@ -71,7 +73,9 @@ FEATURE_SPLITS = [
             "assets/asl-services/graphics/com.github.asl.container.ContainerDriver",
             "assets/graphics/vulkan/turnip.tar.zst",
             "assets/graphics/vulkan/panvk.tar.zst",
+            "assets/graphics/vulkan/radv.tar.zst",
             "assets/licenses/graphics/mesa-MIT-LICENSE.txt",
+            "assets/licenses/graphics/radv-xclipse-NOTICE.txt",
         ],
     },
     {

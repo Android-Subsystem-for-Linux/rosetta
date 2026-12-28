@@ -168,7 +168,14 @@ def test_run_wine_rejects_invalid_vulkan_driver_options(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "driver_spec",
-    ("builtin:panvk", "builtin:panvk-bifrost", "system", "custom:0123456789abcdef"),
+    (
+        "builtin:turnip",
+        "builtin:panvk",
+        "builtin:panvk-bifrost",
+        "builtin:radv-xclipse",
+        "system",
+        "custom:0123456789abcdef",
+    ),
 )
 def test_run_wine_accepts_vulkan_driver_specs(
     tmp_path: Path,

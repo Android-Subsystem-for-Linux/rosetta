@@ -183,10 +183,10 @@ func TestSentrySpecGraphicsAnnotation(t *testing.T) {
 		Version: "1.0.2",
 		Annotations: map[string]string{
 			graphicsAnnotation:             "true",
-			graphicsVulkanDriverAnnotation: "/data/user/0/app/files/drivers/vulkan.ad07xx.so",
+			graphicsVulkanDriverAnnotation: "/data/user/0/app/files/drivers/libvulkan_freedreno.so",
 		},
 	}, dataDir, "moby:vk-driver")
-	if got := driverSpec.Annotations[graphicsVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/vulkan.ad07xx.so" {
+	if got := driverSpec.Annotations[graphicsVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/libvulkan_freedreno.so" {
 		t.Fatalf("driver annotation = %q", got)
 	}
 

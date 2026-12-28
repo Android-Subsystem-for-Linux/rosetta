@@ -6,18 +6,18 @@ import com.google.auto.service.AutoService
 /**
  * Mesa Turnip (Adreno 6xx/7xx/8xx) [ZstdBundle] SPI shipped in optional `split_graphics`.
  *
- * Declares `turnip.tar.zst` containing `vulkan.ad07xx.so` and `vulkan.ad08xx.so` for on-demand
- * atomic extraction via [com.github.asl.foundation.io.ZstdBundles.ensureReady] and orphan cleanup
- * via [com.github.asl.foundation.io.ZstdBundles.pruneOrphans]. Both libraries require Android API
- * 30+ (`@LIBC_R`).
+ * Declares `turnip.tar.zst` containing unified `libvulkan_freedreno.so` (Mesa 26.3.0-devel /
+ * `faux123 v1.3.1`, Adreno 6xx/7xx/8xx) for on-demand atomic extraction via
+ * [com.github.asl.foundation.io.ZstdBundles.ensureReady] and orphan cleanup via
+ * [com.github.asl.foundation.io.ZstdBundles.pruneOrphans]. Requires Android API 30+ (`@LIBC_R`).
  */
 @AutoService(ZstdBundle::class)
 class TurnipZstdBundle : ZstdBundle by Spec {
     internal object Spec : ZstdBundle {
         override val id: String = "vulkan-turnip"
-        override val version: String = "26.0.0-rc08"
+        override val version: String = "faux123-1.3.1-32dfa03f0d"
         override val assetPath: String = "graphics/vulkan/turnip.tar.zst"
         override val maxWindowLog: Int = 25
-        override val requiredFiles: List<String> = listOf("vulkan.ad07xx.so", "vulkan.ad08xx.so")
+        override val requiredFiles: List<String> = listOf("libvulkan_freedreno.so")
     }
 }

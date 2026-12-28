@@ -17,13 +17,13 @@ class GraphicsArgumentsTest {
     fun acceptsValidVulkanDriverSpecs() {
         val validSpecs = listOf(
             "system",
-            "builtin:turnip-a7xx",
-            "builtin:turnip-a8xx",
+            "builtin:turnip",
             "builtin:panvk",
             "builtin:panvk-bifrost",
+            "builtin:radv-xclipse",
             "builtin:a",
             "custom:0123456789abcdef",
-            "/data/user/0/com.github.asl.rosetta/files/drivers/vulkan.ad07xx.so",
+            "/data/user/0/com.github.asl.rosetta/files/drivers/libvulkan_freedreno.so",
         )
         for (spec in validSpecs) {
             val config = GraphicsArguments("moby:abc123", spec)

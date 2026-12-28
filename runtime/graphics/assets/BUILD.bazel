@@ -11,14 +11,6 @@ _ANDROID_ARM64 = [
 
 # Audit-only private stubs for device-provided vendor/LL-NDK/API-30 symbols absent from
 # Android API 29 NDK stubs (never packaged into any APK).
-_LIBCUTILS_SYMBOLS = [
-    "atrace_begin_body",
-    "atrace_end_body",
-    "atrace_get_enabled_tags",
-    "atrace_init",
-    "property_get",
-]
-
 _LIBHARDWARE_SYMBOLS = [
     "hw_get_module",
 ]
@@ -28,12 +20,11 @@ _LIBNATIVEWINDOW_SYMBOLS = [
 ]
 
 _LIBSYNC_SYMBOLS = [
-    "sync_merge",
     "sync_wait",
 ]
 
-# Turnip v26.0.0 R8 and A8xx Draft link against bionic C11 threads (`@LIBC_R`, API 30+)
-# despite meta.json advertising `minApi: 27`. PanVK stays strictly on API 29.
+# Turnip (faux123 v1.3.1) and RADV Xclipse (v1.9.5) link against bionic C11 threads
+# (`@LIBC_R`, API 30+). Both PanVK drivers stay strictly on API 29.
 _LIBC_API30_SYMBOLS = [
     "call_once",
     "cnd_broadcast",
@@ -48,15 +39,9 @@ _LIBC_API30_SYMBOLS = [
     "thrd_create",
     "thrd_current",
     "thrd_join",
+    "thrd_sleep",
     "thrd_yield",
 ]
-
-vendor_native_stub(
-    name = "libcutils_stub_so",
-    soname = "libcutils.so",
-    symbols = _LIBCUTILS_SYMBOLS,
-    visibility = ["//visibility:private"],
-)
 
 vendor_native_stub(
     name = "libhardware_stub_so",
@@ -93,28 +78,11 @@ filegroup(
 )
 
 android_elf_audit(
-    name = "turnip_a7xx_so",
-    out = "vulkan.ad07xx.so",
-    elf = "@turnip_a7xx_driver//:vulkan.ad07xx.so",
+    name = "turnip_so",
+    out = "libvulkan_freedreno.so",
+    elf = "@turnip_driver//:libvulkan_freedreno.so",
     extra_providers = [
         ":libc_api30_stub_so",
-        ":libcutils_stub_so",
-        ":libhardware_stub_so",
-        ":libnativewindow_stub_so",
-        ":libsync_stub_so",
-    ],
-    required_exports = ["HMI"],
-    target_compatible_with = _ANDROID_ARM64,
-)
-
-# Upstream `vulkan.ad08xx.so` carries `DT_SONAME = libvulkan_freedreno.so`; omit `out` so
-# `android_elf_audit` keeps the extracted filename and skips only the SONAME check.
-android_elf_audit(
-    name = "turnip_a8xx_so",
-    elf = "@turnip_a8xx_driver//:vulkan.ad08xx.so",
-    extra_providers = [
-        ":libc_api30_stub_so",
-        ":libcutils_stub_so",
         ":libhardware_stub_so",
         ":libnativewindow_stub_so",
         ":libsync_stub_so",
@@ -141,9 +109,26 @@ android_elf_audit(
     elf = "@panvk_bifrost_driver//:libvulkan_panfrost.so",
     extra_providers = [
         ":libnativewindow_stub_so",
-        ":libsync_stub_so",
     ],
     required_exports = ["vk_icdGetInstanceProcAddr"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+# Upstream `vulkan.radeon.so` carries `DT_SONAME = libvulkan_radeon.so`; omit `out` so
+# `android_elf_audit` validates the upstream filename and skips only the SONAME check.
+android_elf_audit(
+    name = "radv_xclipse_so",
+    elf = "@radv_xclipse_driver//:vulkan.radeon.so",
+    extra_providers = [
+        ":libc_api30_stub_so",
+        ":libhardware_stub_so",
+        ":libnativewindow_stub_so",
+        ":libsync_stub_so",
+    ],
+    required_exports = [
+        "vk_icdGetInstanceProcAddr",
+        "HMI",
+    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -151,8 +136,7 @@ zstd_tar(
     name = "turnip_tar_zst",
     out = "turnip.tar.zst",
     files = {
-        ":turnip_a7xx_so": "vulkan.ad07xx.so",
-        ":turnip_a8xx_so": "vulkan.ad08xx.so",
+        ":turnip_so": "libvulkan_freedreno.so",
     },
     level = 19,
     long_log = 25,
@@ -164,6 +148,16 @@ zstd_tar(
     files = {
         ":panvk_so": "libvulkan_panfrost.so",
         ":panvk_bifrost_so": "libvulkan_panfrost_bifrost.so",
+    },
+    level = 19,
+    long_log = 25,
+)
+
+zstd_tar(
+    name = "radv_tar_zst",
+    out = "radv.tar.zst",
+    files = {
+        ":radv_xclipse_so": "vulkan.radeon.so",
     },
     level = 19,
     long_log = 25,

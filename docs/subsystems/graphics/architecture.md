@@ -127,7 +127,7 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需切换或指定容器的宿主 Vulkan 驱动（默认 `system`、内置开源驱动 `builtin:{turnip-a7xx,turnip-a8xx,panvk,panvk-bifrost}`、导入驱动 `custom:<hex16>` 或宿主 `.so` 绝对路径），可附加 `--label dev.asl.graphics.vulkan-driver=<取值>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
+容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需切换或指定容器的宿主 Vulkan 驱动（默认 `system`、内置开源驱动 `builtin:{turnip,panvk,panvk-bifrost,radv-xclipse}`、导入驱动 `custom:<hex16>` 或宿主 `.so` 绝对路径），可附加 `--label dev.asl.graphics.vulkan-driver=<取值>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |
@@ -149,8 +149,8 @@ flowchart TB
 ## 前台显示客户端层与服务端分工
 
 > [!NOTE]
-> 图形域前后端整体归属可选 **`split_graphics`** Split APK（含 `app/graphics`、`runtime/graphics/{kotlin,rust}/{client,server}`、`runtime/graphics/assets`、`contracts/parcel/graphics`、`libasl.graphics.client.so`、`lib/arm64-v8a/libasl.erofs.features.graphics.so` 以及按需解压的 `assets/graphics/vulkan/{turnip,panvk}.tar.zst`）。
-> 它经 `GraphicsDriver`、`DisplayActivityOverride`、`DisplayGrpcServiceContributor` 与 `ZstdBundle`（`TurnipZstdBundle`、`PanvkZstdBundle`）接入 `base`；未安装时请求 `dev.asl.graphics=true` 或打开显示器抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`。各 `uniffi_android_library` 仅同域可见。
+> 图形域前后端整体归属可选 **`split_graphics`** Split APK（含 `app/graphics`、`runtime/graphics/{kotlin,rust}/{client,server}`、`runtime/graphics/assets`、`contracts/parcel/graphics`、`libasl.graphics.client.so`、`lib/arm64-v8a/libasl.erofs.features.graphics.so` 以及按需解压的 `assets/graphics/vulkan/{turnip,panvk,radv}.tar.zst`）。
+> 它经 `GraphicsDriver`、`DisplayActivityOverride`、`DisplayGrpcServiceContributor` 与 `ZstdBundle`（`TurnipZstdBundle`、`PanvkZstdBundle`、`RadvZstdBundle`）接入 `base`；未安装时请求 `dev.asl.graphics=true` 或打开显示器抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`。各 `uniffi_android_library` 仅同域可见。
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 | --- | --- | --- |

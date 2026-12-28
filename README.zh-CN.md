@@ -71,7 +71,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 | **执行引擎与进程模型** | 用户态 Linux 内核（gVisor `Sentry`）+ 内存内单层 Rust DBT（`shim`），运行于 AMS 托管 `Service` 进程池（`:employee0..511`，零宿主 `execve`，**天生免疫幻影进程杀手**） | 进程内 `janux`（`seccomp-bpf` + `SIGSYS` + 用户态 `exec`）；热路径 syscall 直通宿主内核（较 `proot` 快 6–30×） | 原生宿主内核容器（PID/Mount/Net/IPC/UTS/User 命名空间 + cgroup v1/v2）；独立于 App 生命周期运行 | 原生 Bionic（`Termux`）或基于 `ptrace` 的 `proot` 拦截；直接 `fork()`/`execve()` 无托管子进程 | 硬件级 **pKVM** 虚拟机内运行完整独立 Linux 客体内核 |
 | **容器引擎、Init 与生态** | 内嵌 **`dockerd` + `containerd` + BuildKit** + `runsc` OCI、命名空间、cgroup、`/dev/ntsync`、热快照与宿主原生 WebUI | 共享 `/nix` 多实例生态 + Nix Store 与预设；无内核容器、不支持 `systemd`、Docker 或 `/dev/fuse` | 完整发行版（Ubuntu/Debian/Arch/Alpine/NixOS/OpenWrt），原生 **`systemd`/OpenRC（PID 1）** 与嵌套 Docker/Podman | `pkg`/`apt`、`proot` 发行版 rootfs 或 Wine 容器；无法运行真实 Docker Engine 与内核命名空间 | 完整 Debian 虚拟机，原生支持真内核、`systemd`、Docker 与 FUSE |
 | **跨架构与 Windows 兼容** | 内置**单层 `shim`（A64/x86/x64）** 经 `/dev/xta64` 统一驱动 Linux Box64/Box32 与原生 ARM64 Wine 10/11（ARM64EC/WoW64）；`containerd` 原生多架构 | ARM64 原生；通过 Nix 预设可选叠加 Box64 + Wine + DXVK | 同二进制编译适配宿主架构（无内置 ISA 翻译）；ARM 跑 x86 需容器内自装 Box64/QEMU | ARM64 原生；Winlator 集成 Box64/FEX + Wine 运行 Windows 应用与游戏 | ARM64 客体内核；x86 需在客体内借助 `binfmt`/Box64/QEMU |
-| **图形显示与 GPU 加速** | **独占虚拟 DRM/KMS（`/dev/dri/card0`）** + Tier 1 HWC 直扫运行未修改 Phosh/Plasma/GNOME；原厂 GLES 3.2 & Vulkan 1.1–1.4 + MobileGlues GL 4.0 / Zink GL 4.6 + 可选 Turnip | **宿主内置 Wayland 与 Rootless X11**（单应用原生安卓窗口、分屏、拖放、压感笔、外接 4K、VR 串流）；Turnip（Adreno）与实验性 Mali PanVK + Zink（其余回退 CPU） | 核心无头；桌面依赖外部 [Zygone](https://github.com/ravindu644/zygone)（Root 模块）、Anland 或 `Termux:X11`，配合原生 `/dev` GPU / VirGL / Turnip | 外接 [`Termux:X11`](https://github.com/termux/termux-x11) / VNC / 内置 X11 服务；依工具使用 VirGL / Turnip / Vortek | 早期图形显示 / `virgl` 虚拟化 |
+| **图形显示与 GPU 加速** | **独占虚拟 DRM/KMS（`/dev/dri/card0`）** + Tier 1 HWC 直扫运行未修改 Phosh/Plasma/GNOME；原厂 GLES 3.2 & Vulkan 1.1–1.4 + MobileGlues GL 4.0 / Zink GL 4.6 + 内置 Turnip/PanVK/RADV | **宿主内置 Wayland 与 Rootless X11**（单应用原生安卓窗口、分屏、拖放、压感笔、外接 4K、VR 串流）；Turnip（Adreno）与实验性 Mali PanVK + Zink（其余回退 CPU） | 核心无头；桌面依赖外部 [Zygone](https://github.com/ravindu644/zygone)（Root 模块）、Anland 或 `Termux:X11`，配合原生 `/dev` GPU / VirGL / Turnip | 外接 [`Termux:X11`](https://github.com/termux/termux-x11) / VNC / 内置 X11 服务；依工具使用 VirGL / Turnip / Vortek | 早期图形显示 / `virgl` 虚拟化 |
 | **网络与外设虚拟化** | 扁平 L2 网桥、NAT、端口发布、多网络路由绑定 + **全公开 SDK** 的 USB（`usbdevfs`）、蓝牙（BlueZ）、vTPM 2.0、V4L2/VA-API 硬编解码、CameraX、Oboe 音频与 KServe v2 NPU | 共享宿主网络；PulseAudio↔AAudio（含麦）、震动手柄、数位笔压感、KeyBridge 与原生文件选择器 | 真内核网络命名空间（NAT / OpenWrt 网关 / Macvlan）+ 一键直通宿主真实 `/dev`（USB、块设备、GPU） | 共享宿主网络；经 `Termux:API` / PulseAudio / 配套工具接入，缺乏内核级外设虚拟化 | 虚拟机虚拟化网络与存储；宿主外设直通能力有限 |
 | **性能特征与取舍** | **99.3% 原生 GPU**、**96.2% 原生 SciMark2**、**1.34× 原版 Box64 CoreMark**；syscall/`fork` 开销高于原生（Sentry IPC 与 AMS 进程池），当前限 4 KiB 宿主页 | **~1.4 MB APK** 带来近原生 CPU/I/O 热路径；因共享 `seccomp` 过滤器，浏览器/Electron 默认 `--no-sandbox`，GPU 加速依赖 Turnip/PanVK | **100% 原生速度**（~450 KB 静态二进制，150–750 ms 启动，杀 App 不掉线）；默认特权容器（可选 `userns`），Root + 刷内核门槛高 | 原生 Bionic 零开销（`Termux`），`proot` 下 `ptrace` I/O 开销大；CLI 与 Windows 游戏生态成熟 | 最强硬件级 VM 隔离与真内核；存在 VM 内存/启动开销且支持机型较窄 |
 
@@ -96,7 +96,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 <td valign="top">
 <a href="docs/assets/showcase/desktop-gpu.webp"><img src="docs/assets/showcase/desktop-gpu.webp" alt="独占虚拟 DRM/KMS 与 Tier 1 HWC 直扫运行三大原生桌面及 99% 原生 GPU 基准"></a>
 <h3>原生 Linux 桌面与 99% 原生 GPU</h3>
-独占虚拟 DRM/KMS（<code>/dev/dri/card0</code>）、<code>evdev</code> 与 Tier 1 HWC 直扫运行未修改 Phosh、Plasma Mobile 与 GNOME 48.7；提供 Vulkan 1.1–1.4、GLES 3.2、MobileGlues GL 4.0、Mesa Zink GL 4.6 及 Turnip 驱动注入。
+独占虚拟 DRM/KMS（<code>/dev/dri/card0</code>）、<code>evdev</code> 与 Tier 1 HWC 直扫运行未修改 Phosh、Plasma Mobile 与 GNOME 48.7；提供 Vulkan 1.1–1.4、GLES 3.2、MobileGlues GL 4.0、Mesa Zink GL 4.6 及内置/自定义 Vulkan 驱动注入（Turnip / PanVK / RADV）。
 <p><a href="docs/subsystems/graphics/architecture.md">图形架构</a> · <a href="docs/subsystems/graphics/desktop.md">原生桌面</a> · <a href="docs/subsystems/graphics/rendering.md">渲染栈</a></p>
 </td>
 <td valign="top">
@@ -195,7 +195,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 | 标签（`dev.asl.*`） | 允许值 | 容器内暴露能力 |
 | :--- | :--- | :--- |
 | `dev.asl.graphics` | `true` / `false` | 虚拟 DRM/KMS（`/dev/dri/card0`）、`/dev/input/event0..3`、Vulkan 1.1–1.4、GLES 3.2、GL 4.0/4.6 与全屏 HWC 显示（默认联动 `codec` 与 `fonts`） |
-| `dev.asl.graphics.vulkan-driver` | `system` \| `builtin:<id>` \| `custom:<hex16>` \| 宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 选择内置 MIT Vulkan 驱动（`turnip-a7xx` / `turnip-a8xx` 需 API 30+、`panvk` 需 API 29+）、已导入驱动或宿主 `.so` |
+| `dev.asl.graphics.vulkan-driver` | `system` \| `builtin:<id>` \| `custom:<hex16>` \| 宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 选择内置 MIT Vulkan 驱动（`turnip` / `radv-xclipse` 需 API 30+、`panvk` / `panvk-bifrost` 需 API 29+）、已导入驱动或宿主 `.so` |
 | `dev.asl.audio` | `true` / `false` | PulseAudio `/mnt/asl/run/pulse/native`（`PULSE_SERVER`）、`asl_output` 与 `asl_input` 麦克风 |
 | `dev.asl.codec` | `true` / `false` | 硬件 V4L2 M2M / VA-API 解码（`/dev/video32`）与编码（`/dev/video33`），支持无头单独开启 |
 | `dev.asl.camera` | `true` / `false` | V4L2 Capture `/dev/video0..N`（CameraX 1.7.0，零开镜列举，CPU/AHB 零拷贝） |

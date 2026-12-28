@@ -30,7 +30,7 @@ docker --context asl build -t rosetta-wine:latest tests/wine
 bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号>
 ```
 
-在原厂驱动低于 Vulkan 1.3 或需要覆盖宿主驱动的设备上，可通过 `--vulkan-driver <规格>` 透传 `dev.asl.graphics.vulkan-driver`，支持 `system`、`builtin:<id>`（如 `builtin:turnip-a7xx`、`builtin:turnip-a8xx`、`builtin:panvk`、`builtin:panvk-bifrost`）、`custom:<hex16>` 或宿主 `.so` 绝对路径：
+在原厂驱动低于 Vulkan 1.3 或需要覆盖宿主驱动的设备上，可通过 `--vulkan-driver <规格>` 透传 `dev.asl.graphics.vulkan-driver`，支持 `system`、`builtin:<id>`（如 `builtin:turnip`、`builtin:panvk`、`builtin:panvk-bifrost`、`builtin:radv-xclipse`）、`custom:<hex16>` 或宿主 `.so` 绝对路径：
 
 ```sh
 bazel run --config=rbe_run //tests/device -- wine --serial <设备序列号> --vulkan-driver builtin:panvk-bifrost
