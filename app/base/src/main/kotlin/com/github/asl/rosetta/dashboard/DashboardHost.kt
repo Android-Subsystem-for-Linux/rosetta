@@ -291,6 +291,7 @@ class DashboardHost @Inject constructor(
             onScheme = ::onPageScheme,
             onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,
+            onPickDocument = ::pickDocument,
             onOpenDisplay = ::onOpenDisplay,
             onOpenPermissions = ::onOpenPermissions,
         )
@@ -512,6 +513,11 @@ class DashboardHost @Inject constructor(
     private fun onDownload(name: String, data: ByteArray) {
         ui?.prompts?.save(name, data)
     }
+
+    private suspend fun pickDocument(mimeTypes: Array<String>): Uri? =
+        withContext(Dispatchers.Main) {
+            ui?.prompts?.pickDocument(mimeTypes)
+        }
 
     private fun onOpenDisplay(
         containerId: String,

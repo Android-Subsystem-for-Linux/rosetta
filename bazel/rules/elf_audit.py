@@ -283,12 +283,18 @@ def audit_android_api(readelf_bin: str, nm_bin: str, spec: Mapping[str, Any]) ->
 
     available: set[str] = set()
     for lib in needed:
-        provider = extra_providers[lib] if lib in extra_providers else os.path.join(stubs_dir, lib)
-        if not os.path.isfile(provider):
+        providers: list[str] = []
+        if lib in extra_providers and os.path.isfile(extra_providers[lib]):
+            providers.append(extra_providers[lib])
+        stub_path = os.path.join(stubs_dir, lib)
+        if os.path.isfile(stub_path):
+            providers.append(stub_path)
+        if not providers:
             raise RuntimeError(
                 f"{elf} needs {lib}, absent from Android API {api_level} stubs ({stubs_dir}) and extra providers"
             )
-        available |= collect_defined_symbols(nm_bin, provider)
+        for provider in providers:
+            available |= collect_defined_symbols(nm_bin, provider)
 
     imports_out = run_tool([nm_bin, "-D", "--undefined-only", "--format=posix", elf])
     allow_weak = spec.get("allow_weak_undefined", True)

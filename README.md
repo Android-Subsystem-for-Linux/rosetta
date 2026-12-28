@@ -195,7 +195,7 @@ All host virtualization extensions are **disabled by default** and enabled decla
 | Label (`dev.asl.*`) | Values | Exposed Inside Container |
 | :--- | :--- | :--- |
 | `dev.asl.graphics` | `true` / `false` | Virtual DRM/KMS (`/dev/dri/card0`), `/dev/input/event0..3`, Vulkan 1.1–1.4, GLES 3.2, GL 4.0/4.6, HWC display (auto-enables `codec` & `fonts`) |
-| `dev.asl.graphics.vulkan-driver` | Host `.so` path | Custom host Vulkan driver (e.g., Mesa Turnip) alongside `dev.asl.graphics=true` |
+| `dev.asl.graphics.vulkan-driver` | `system` \| `builtin:<id>` \| `custom:<hex16>` \| host `.so` path | Select built-in MIT Vulkan drivers (`turnip-a7xx` / `turnip-a8xx` API 30+, `panvk` API 29+), imported driver, or host `.so` alongside `dev.asl.graphics=true` |
 | `dev.asl.audio` | `true` / `false` | PulseAudio `/mnt/asl/run/pulse/native` (`PULSE_SERVER`), `asl_output` & `asl_input` mic |
 | `dev.asl.codec` | `true` / `false` | Hardware V4L2 M2M / VA-API decode (`/dev/video32`) & encode (`/dev/video33`); usable headless |
 | `dev.asl.camera` | `true` / `false` | V4L2 Capture `/dev/video0..N` (CameraX 1.7.0, zero-open enumeration, CPU/AHB zero-copy) |

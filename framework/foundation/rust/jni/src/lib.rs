@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod bytestream;
+pub mod elf_inspect;
 pub mod erofs;
 mod fd_slice;
 pub mod uds;
@@ -16,6 +17,9 @@ pub use bytestream::{
     NativeSharedReader, NativeSharedWriter, SharedPairFds, SharedReaderParcel, SharedReaderState,
     SharedWriterParcel, SharedWriterState, StreamError, open_shared_byte_stream_pair,
     send_shared_stream_finished,
+};
+pub use elf_inspect::{
+    ElfInspectError, NativeElf64SharedLibraryInfo, inspect_elf64_shared_library,
 };
 pub use erofs::{
     ErofsDirEntry, ErofsEntryStat, ErofsEntryType, ErofsError, ErofsFileExtent, NativeErofsArchive,

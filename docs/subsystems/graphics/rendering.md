@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [硬件视频编解码](../media/codec.md) · [真机性能与开销](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `bindings/adrenotools/`
+> 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `runtime/graphics/assets/` · `bindings/adrenotools/`
 
 **客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux SONAME 提供完整的硬件加速渲染栈，覆盖硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5 与 GBM。** 桌面 OpenGL 默认使用 MobileGlues（GL 4.0）并支持按需切换 Mesa 27.0-devel Zink（GL 4.6），同时为 Box64 x86_64 客体提供独立的符号与库路径隔离；宿主分层呈现与同步契约见[显示与图形架构](architecture.md)。
 
@@ -57,10 +57,24 @@ flowchart LR
 宿主 `probe::probe_hardware_vulkan()`（`runtime/graphics/rust/server/src/probe/vulkan.rs`）在 `GraphicsService` 启动时基于 `ash` 动态装载并探测硬件 GPU，拒绝一切 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动：
 
 1. **默认路径**：调用 `ash::Entry::load()` 加载系统 `libvulkan.so`，不加载 `libadrenotools.so`。
-2. **自定义宿主 Vulkan 驱动（`dev.asl.graphics.vulkan-driver`）**：容器声明 `dev.asl.graphics.vulkan-driver=<宿主 .so 绝对路径>`（如 Mesa Turnip `vulkan.ad07xx.so`）时，按三步加载并核验，文件缺失、损坏或探测失败均直接报错：
+2. **自定义与内置宿主 Vulkan 驱动（`dev.asl.graphics.vulkan-driver`）**：`GraphicsArguments.vulkanDriverSpec`（默认取全局配置 `system`）支持四类取值：`system`、`builtin:<id>`（`turnip-a7xx` / `turnip-a8xx` / `panvk`）、`custom:<hex16>` 或宿主 `.so` 绝对路径。`GraphicsService` 启动前由 `VulkanDriverStore.default().resolveForLaunch(...)` 解析为真实路径（内置驱动按需经 `ZstdBundles.ensureReady(...)` 解包并校验 `deviceApiLevel >= minApi`）；解析失败、文件缺失、损坏或探测失败均直接报错，零静默回退：
    - 定位 `libmain_hook.so` 目录（兼容 `nativeLibraryDir` 与 `extractNativeLibs="false"` 下的 `<apkPath>!/lib/arm64-v8a`），经 `//bindings/adrenotools`（`asl_adrenotools::open_libvulkan()`）按需 `dlopen("libadrenotools.so")` 打开隔离 `libvulkan.so` 句柄并绑定至 `ash::Entry::from_static_fn`。
    - 枚举设备后核对 `/proc/self/maps` 确已映射目标文件的 `(dev_major, dev_minor, ino)`，杜绝静默回退到系统驱动。
    - 经 `asl_gfxstream_set_vulkan_loader()` 将同一句柄注入 `libgfxstream_backend.so` 复用。
+
+#### 内置开源 Vulkan 驱动与自定义导入校验
+
+`split_graphics` 在 `runtime/graphics/assets/` 以 `zstd_tar`（`level = 19`、`long_log = 25`）固实压缩两份 `ZIP_STORED` 资产（MIT 许可证随 `assets/licenses/graphics/mesa-MIT-LICENSE.txt` 分发），由 `TurnipZstdBundle` 与 `PanvkZstdBundle` 按需解压，未选中时零解压开销：
+
+| 内置 ID | 资产包（压缩 / 原始） | 主库与 `DT_SONAME` | 导出符号 | 最低 API | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `builtin:turnip-a7xx` | `turnip.tar.zst`（`3.71 MiB` / `3,886,739` B；`17,159,433` B） | `vulkan.ad07xx.so`（同文件名） | `HMI` | API 30+ | Mesa Turnip v26.0.0-R8（Adreno 6xx/7xx）；依赖 bionic `@LIBC_R` |
+| `builtin:turnip-a8xx` | `turnip.tar.zst`（与 A7xx 固实合包；`13,046,256` B） | `vulkan.ad08xx.so`（`libvulkan_freedreno.so`） | `HMI` | API 30+ | Mesa Turnip A8xx Draft（Adreno 8xx）；依赖 bionic `@LIBC_R` |
+| `builtin:panvk` | `panvk.tar.zst`（`3.14 MiB` / `3,288,752` B；`31,221,680` B） | `libvulkan_panfrost.so`（同文件名） | `vk_icdGetInstanceProcAddr` | API 29+ | Mesa PanVK 27.0.0-devel（`521d5e60aa`，Arm Mali `mali_kbase`）；最高 bionic `LIBC_P` |
+
+> 上游 Turnip 的 `meta.json` 声明 `"minApi": 27`，实际二进制导入了 Android 11（API 30）新增的 bionic C11 线程符号（`call_once`、`cnd_*`、`mtx_*`、`thrd_*` `@LIBC_R`）；`VulkanDriverCatalog` 与 UI 均按真实下限 `minApi = 30` 禁用与校验，避免在 API 29 设备上触发 `dlopen` 失败。
+
+自定义导入（`VulkanDriverStore.importFromFile`）接收 `.adpkg.zip` / `.zip`（最多 16 个扁平文件、流式解压上限 128 MiB）或裸 `.so`，调用 `//framework/foundation/kotlin` 的 `Elf64Inspector`（底层为 `libasl.foundation.jni.so` 中基于 Rust `goblin` 0.8 的 `#![deny(unsafe_code)]` 解析器）强制校验：AArch64 little-endian `ET_DYN` ELF64、16 KB `PT_LOAD` 段对齐（在 16 KB 页系统下强制拒绝未对齐库），以及至少导出 `vk_icdGetInstanceProcAddr` 或 `HMI` 之一（兼顾 ICD 与 Android Vulkan HAL 模块）。
 3. **硬件准入与能力导出**：
    - 物理设备须为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`、API ≥ **1.1** 且具备 `VK_QUEUE_GRAPHICS_BIT` 队列。
    - 须同时支持全部 5 项 Android AHB 零拷贝扩展：`VK_ANDROID_external_memory_android_hardware_buffer`、`VK_KHR_dedicated_allocation`、`VK_KHR_get_memory_requirements2`、`VK_KHR_external_memory`、`VK_EXT_queue_family_foreign`。
@@ -147,4 +161,4 @@ bazel test //guest/graphics/... //guest/codec/... //runtime/graphics/...        
   - **二进制与装载兼容**：AArch64 ELF64、GLIBC 符号上限 ≤ `2.38`、无 `DF_STATIC_TLS`（保证 `dlopen` 与 Box64 动态装载）、只用 `DT_RPATH` 禁用 `DT_RUNPATH`；核验 `DT_SONAME` 与约定一致（`libasl.graphics.egl.so`、`libasl.graphics.vulkan.so` 与 `libasl.codec.vaapi.so` 同文件名，`libasl.graphics.gbm.so` 保持 `libgbm.so.1`）。
   - **符号隔离与必需导出**：校验 `libmobileglues.so`（零 `egl*`、含 `mg_egl_dispatch`/`glX*`）、`libasl.graphics.egl.so`（零 `gl*`、含 `eglCreateImageKHR`/`eglQueryDmaBufFormatsEXT`/`eglQueryDevicesEXT`）、`libasl.graphics.gbm.so`（含 `gbm_create_device`/`gbm_bo_create_with_modifiers`/`gbm_bo_get_fd`）、`libGLESv2_emulation.so`（含 ES 3.2 与扩展必需导出）、`libasl.graphics.vulkan.so`（仅导出 `vk_icd*`）、`libGL_zink.so` / `libEGL_zink.so`（各 3 个必需入口）与 `libasl.codec.vaapi.so`（`__vaDriverInit_1_*`）。
   - **Zink 专项**：`role == "zink"` 的库零动态 C11 线程符号（`mtx_*` / `cnd_*` / `thrd_*` / `tss_*`，避免与 glibc `<threads.h>` 返回码冲突）；`libgallium_zink.so` 必带 `NT_GNU_BUILD_ID` 供着色器磁盘缓存作键。
-- **宿主库审计（`android_elf_audit` + `apk_audit_test`）**：图形域共审计 8 个宿主原生库，其中 7 个随 `split_graphics` 分发（`libgfxstream_backend.so`、`libasl.graphics.so`、`libasl.graphics.client.so`、`liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`），另 1 个 `libyuv.so` 留在 `base` 与 `codec` / `camera` 共享。全部 8 个库的 `PT_LOAD` 段均满足 16 KB 页对齐（`p_align >= 0x4000`），动态导入符号落在 Android API 29 stub 或同包声明库内，且整包 APK 内无重复符号定义。
+- **宿主库与内置驱动审计（`android_elf_audit` + `apk_audit_test`）**：图形域共审计 8 个自研/依赖宿主原生库，其中 7 个随 `split_graphics` 分发（`libgfxstream_backend.so`、`libasl.graphics.so`、`libasl.graphics.client.so`、`liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`），另 1 个 `libyuv.so` 留在 `base` 与 `codec` / `camera` 共享。全部 8 个库的 `PT_LOAD` 段均满足 16 KB 页对齐（`p_align >= 0x4000`），动态导入符号落在 Android API 29 stub 或同包声明库内，且整包 APK 内无重复符号定义。此外，`runtime/graphics/assets` 对打包进 `turnip.tar.zst` / `panvk.tar.zst` 的 3 份预编译开源 Vulkan 驱动同样执行 `android_elf_audit`（通过不进 APK 的私有 `vendor_native_stub` 补齐 `libcutils.so`、`libhardware.so`、LL-NDK `AHardwareBuffer_getNativeHandle`、`sync_wait` 与 Turnip 专用的 `@LIBC_R` 符号），逐一校验 16 KB 对齐、无 `DF_STATIC_TLS` / `R_AARCH64_TLS_TPREL64` 以及 `HMI` / `vk_icdGetInstanceProcAddr` 导出。

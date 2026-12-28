@@ -107,6 +107,45 @@ message DownloadRequest {
   bytes data = 2;
 }
 
+enum AppInstallMode {
+  APP_INSTALL_MODE_UNSPECIFIED = 0;
+  APP_INSTALL_MODE_MONOLITHIC = 1;
+  APP_INSTALL_MODE_SPLIT = 2;
+}
+
+enum SplitApkCategory {
+  SPLIT_APK_CATEGORY_UNSPECIFIED = 0;
+  SPLIT_APK_CATEGORY_FEATURE = 1;
+  SPLIT_APK_CATEGORY_ABI = 2;
+  SPLIT_APK_CATEGORY_DENSITY = 3;
+  SPLIT_APK_CATEGORY_LANGUAGE = 4;
+  SPLIT_APK_CATEGORY_OTHER = 5;
+}
+
+message InstalledSplitApk {
+  string name = 1;
+  SplitApkCategory category = 2;
+  int64 size_bytes = 3;
+}
+
+message FeatureModuleStatus {
+  string id = 1;
+  bool installed = 2;
+  bool bundled_in_base = 3;
+  int64 split_size_bytes = 4;
+}
+
+message AppPackageInfo {
+  string package_name = 1;
+  string version_name = 2;
+  int64 version_code = 3;
+  AppInstallMode install_mode = 4;
+  int64 base_apk_size_bytes = 5;
+  int64 total_apk_size_bytes = 6;
+  repeated InstalledSplitApk split_apks = 7;
+  repeated FeatureModuleStatus feature_modules = 8;
+}
+
 service DashboardService {
   rpc GetStatus(google.protobuf.Empty) returns (EngineStatus);
   rpc ReadConfig(google.protobuf.Empty) returns (ConfigPayload);
@@ -115,6 +154,7 @@ service DashboardService {
   rpc OpenDisplay(OpenDisplayRequest) returns (google.protobuf.Empty);
   rpc OpenPermissions(google.protobuf.Empty) returns (google.protobuf.Empty);
   rpc ReportFirstPage(FirstPageReport) returns (google.protobuf.Empty);
+  rpc GetAppPackageInfo(google.protobuf.Empty) returns (AppPackageInfo);
 }
 
 service DashboardHostService {

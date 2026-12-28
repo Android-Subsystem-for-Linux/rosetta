@@ -351,7 +351,7 @@ func configureGraphics(spec *specs.Spec, dataDir, container string, isSubcontain
 		return nil
 	}
 	if hasDriver {
-		if err := validateVulkanDriverPath(driverPath); err != nil {
+		if err := validateVulkanDriverSpec(driverPath); err != nil {
 			return fmt.Errorf("invalid %s annotation %q: %w", graphicsVulkanDriverAnnotation, driverPath, err)
 		}
 	}
@@ -383,14 +383,29 @@ func configureGraphics(spec *specs.Spec, dataDir, container string, isSubcontain
 	return nil
 }
 
-func validateVulkanDriverPath(path string) error {
-	if path == "" || strings.ContainsRune(path, 0) {
-		return fmt.Errorf("path must be non-empty without NUL bytes")
+func validateVulkanDriverSpec(spec string) error {
+	if spec == "" || strings.ContainsRune(spec, 0) {
+		return fmt.Errorf("driver spec must be non-empty without NUL bytes")
 	}
-	if !strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
-		return fmt.Errorf("path must be an absolute file path")
+	if spec == "system" {
+		return nil
 	}
-	parts := strings.Split(path, "/")
+	if id, ok := strings.CutPrefix(spec, "builtin:"); ok {
+		if !isValidBuiltinVulkanDriverID(id) {
+			return fmt.Errorf("invalid builtin driver ID %q", id)
+		}
+		return nil
+	}
+	if id, ok := strings.CutPrefix(spec, "custom:"); ok {
+		if !isLowerHex16(id) {
+			return fmt.Errorf("invalid custom driver ID %q", id)
+		}
+		return nil
+	}
+	if !strings.HasPrefix(spec, "/") || strings.HasSuffix(spec, "/") {
+		return fmt.Errorf("driver spec must be \"system\", \"builtin:<id>\", \"custom:<hex16>\", or an absolute file path")
+	}
+	parts := strings.Split(spec, "/")
 	for _, seg := range parts {
 		if seg == ".." {
 			return fmt.Errorf("path must not contain '..'")
@@ -401,6 +416,36 @@ func validateVulkanDriverPath(path string) error {
 		return fmt.Errorf("path must reference a driver file")
 	}
 	return nil
+}
+
+func isValidBuiltinVulkanDriverID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerHex16(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {

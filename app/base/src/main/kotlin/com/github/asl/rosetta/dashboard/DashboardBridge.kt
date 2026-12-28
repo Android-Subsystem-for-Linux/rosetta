@@ -1,9 +1,11 @@
 package com.github.asl.rosetta.dashboard
 
 import android.graphics.RectF
+import android.net.Uri
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.github.asl.dashboard.proto.AppPackageInfo
 import com.github.asl.dashboard.proto.ConfigPayload
 import com.github.asl.dashboard.proto.DashboardHostServiceGrpcKt
 import com.github.asl.dashboard.proto.DashboardServiceGrpcKt
@@ -55,6 +57,7 @@ class DashboardBridge(
     private val onScheme: (dark: Boolean, oled: Boolean) -> Unit,
     private val onOverlay: (open: Boolean) -> Unit,
     private val onDownload: (name: String, data: ByteArray) -> Unit,
+    private val onPickDocument: suspend (mimeTypes: Array<String>) -> Uri?,
     private val onOpenDisplay: (
         containerId: String,
         containerName: String,
@@ -101,7 +104,12 @@ class DashboardBridge(
             SplitHandlerRegistry.discover(
                 service = DashboardServiceContributor::class.java,
             ) { contributor ->
-                contributor.createServices(session.supervisor)
+                contributor.createServices(
+                    DashboardServiceContributor.HostContext(
+                        supervisor = session.supervisor,
+                        pickDocument = onPickDocument,
+                    ),
+                )
             },
         )
         .build()
@@ -284,6 +292,9 @@ class DashboardBridge(
             }
             return Empty.getDefaultInstance()
         }
+
+        override suspend fun getAppPackageInfo(request: Empty): AppPackageInfo =
+            InstalledSplitsInspector.inspect()
     }
 
     private inner class DashboardHostServiceImpl :

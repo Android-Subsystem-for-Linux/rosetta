@@ -22,6 +22,7 @@ import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,6 +47,7 @@ class DashboardPrompts @Inject constructor(
 
     private var files: ValueCallback<Array<Uri>>? = null
     private var download: Download? = null
+    private var pendingDocumentPick: CompletableDeferred<Uri?>? = null
 
     private val openDocument =
         activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -56,6 +58,12 @@ class DashboardPrompts @Inject constructor(
             ActivityResultContracts.OpenMultipleDocuments(),
         ) { uris ->
             answerFiles(uris)
+        }
+    private val pickDocumentLauncher =
+        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val pending = pendingDocumentPick ?: return@registerForActivityResult
+            pendingDocumentPick = null
+            pending.complete(uri)
         }
     private val createDocument =
         activity.registerForActivityResult(
@@ -128,9 +136,33 @@ class DashboardPrompts @Inject constructor(
     /** Saves a download whose bytes the page already holds, such as an exported report. */
     fun save(name: String, data: ByteArray) = save(name) { it.write(data) }
 
-    /** Cancels any open file chooser callback when the activity detaches from the WebView. */
+    /** Opens a standalone system document picker for dashboard gRPC services. */
+    suspend fun pickDocument(mimeTypes: Array<String>): Uri? =
+        withContext(Dispatchers.Main.immediate) {
+            pendingDocumentPick?.complete(null)
+            val deferred = CompletableDeferred<Uri?>()
+            pendingDocumentPick = deferred
+            try {
+                try {
+                    pickDocumentLauncher.launch(mimeTypes)
+                } catch (error: ActivityNotFoundException) {
+                    Log.w(TAG, "No activity can handle document picker", error)
+                    deferred.complete(null)
+                }
+                deferred.await()
+            } finally {
+                if (pendingDocumentPick === deferred) {
+                    pendingDocumentPick = null
+                }
+            }
+        }
+
+    /** Cancels any open file chooser callback and pending document picker when detaching. */
     fun cancelPending() {
         answerFiles(emptyList())
+        val pending = pendingDocumentPick ?: return
+        pendingDocumentPick = null
+        pending.complete(null)
     }
 
     private fun save(name: String, write: (OutputStream) -> Unit) {

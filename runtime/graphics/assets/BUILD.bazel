@@ -1,0 +1,155 @@
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:vendor_stub.bzl", "vendor_native_stub")
+load("//bazel/rules:zstd_tar.bzl", "zstd_tar")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+# Audit-only private stubs for device-provided vendor/LL-NDK/API-30 symbols absent from
+# Android API 29 NDK stubs (never packaged into any APK).
+_LIBCUTILS_SYMBOLS = [
+    "atrace_begin_body",
+    "atrace_end_body",
+    "atrace_get_enabled_tags",
+    "atrace_init",
+    "property_get",
+]
+
+_LIBHARDWARE_SYMBOLS = [
+    "hw_get_module",
+]
+
+_LIBNATIVEWINDOW_SYMBOLS = [
+    "AHardwareBuffer_getNativeHandle",
+]
+
+_LIBSYNC_SYMBOLS = [
+    "sync_wait",
+]
+
+# Turnip v26.0.0 R8 and A8xx Draft link against bionic C11 threads (`@LIBC_R`, API 30+)
+# despite meta.json advertising `minApi: 27`. PanVK stays strictly on API 29.
+_LIBC_API30_SYMBOLS = [
+    "call_once",
+    "cnd_broadcast",
+    "cnd_destroy",
+    "cnd_init",
+    "cnd_signal",
+    "cnd_wait",
+    "mtx_destroy",
+    "mtx_init",
+    "mtx_lock",
+    "mtx_unlock",
+    "thrd_create",
+    "thrd_current",
+    "thrd_join",
+    "thrd_yield",
+]
+
+vendor_native_stub(
+    name = "libcutils_stub_so",
+    soname = "libcutils.so",
+    symbols = _LIBCUTILS_SYMBOLS,
+    visibility = ["//visibility:private"],
+)
+
+vendor_native_stub(
+    name = "libhardware_stub_so",
+    soname = "libhardware.so",
+    symbols = _LIBHARDWARE_SYMBOLS,
+    visibility = ["//visibility:private"],
+)
+
+vendor_native_stub(
+    name = "libnativewindow_stub_so",
+    soname = "libnativewindow.so",
+    symbols = _LIBNATIVEWINDOW_SYMBOLS,
+    visibility = ["//visibility:private"],
+)
+
+vendor_native_stub(
+    name = "libsync_stub_so",
+    soname = "libsync.so",
+    symbols = _LIBSYNC_SYMBOLS,
+    visibility = ["//visibility:private"],
+)
+
+vendor_native_stub(
+    name = "libc_api30_stub_so",
+    soname = "libc.so",
+    symbol_version = "LIBC_R",
+    symbols = _LIBC_API30_SYMBOLS,
+    visibility = ["//visibility:private"],
+)
+
+filegroup(
+    name = "mesa_license_txt",
+    srcs = ["mesa-MIT-LICENSE.txt"],
+)
+
+android_elf_audit(
+    name = "turnip_a7xx_so",
+    out = "vulkan.ad07xx.so",
+    elf = "@turnip_a7xx_driver//:vulkan.ad07xx.so",
+    extra_providers = [
+        ":libc_api30_stub_so",
+        ":libcutils_stub_so",
+        ":libhardware_stub_so",
+        ":libnativewindow_stub_so",
+        ":libsync_stub_so",
+    ],
+    required_exports = ["HMI"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+# Upstream `vulkan.ad08xx.so` carries `DT_SONAME = libvulkan_freedreno.so`; omit `out` so
+# `android_elf_audit` keeps the extracted filename and skips only the SONAME check.
+android_elf_audit(
+    name = "turnip_a8xx_so",
+    elf = "@turnip_a8xx_driver//:vulkan.ad08xx.so",
+    extra_providers = [
+        ":libc_api30_stub_so",
+        ":libcutils_stub_so",
+        ":libhardware_stub_so",
+        ":libnativewindow_stub_so",
+        ":libsync_stub_so",
+    ],
+    required_exports = ["HMI"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "panvk_so",
+    out = "libvulkan_panfrost.so",
+    elf = "@panvk_kbase_driver//:libvulkan_panfrost.so",
+    extra_providers = [
+        ":libnativewindow_stub_so",
+    ],
+    required_exports = ["vk_icdGetInstanceProcAddr"],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+zstd_tar(
+    name = "turnip_tar_zst",
+    out = "turnip.tar.zst",
+    files = {
+        ":turnip_a7xx_so": "vulkan.ad07xx.so",
+        ":turnip_a8xx_so": "vulkan.ad08xx.so",
+    },
+    level = 19,
+    long_log = 25,
+)
+
+zstd_tar(
+    name = "panvk_tar_zst",
+    out = "panvk.tar.zst",
+    files = {
+        ":panvk_so": "libvulkan_panfrost.so",
+    },
+    level = 19,
+    long_log = 25,
+)

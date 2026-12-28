@@ -315,6 +315,7 @@ dependencies = [
  "asl-foundation",
  "asl-zstd",
  "erofs-rs",
+ "goblin",
  "libc",
  "prost",
  "rust-build-support",

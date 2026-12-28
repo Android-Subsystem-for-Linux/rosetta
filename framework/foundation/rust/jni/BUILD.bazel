@@ -33,6 +33,7 @@ _COMMON_DEPS = [
     "//bindings/zstd:asl_zstd",
     "//framework/foundation/rust/core:asl_foundation",
     "@crates//:erofs-rs",
+    "@crates//:goblin",
     "@crates//:libc",
     "@crates//:prost",
     "@crates//:rustix",

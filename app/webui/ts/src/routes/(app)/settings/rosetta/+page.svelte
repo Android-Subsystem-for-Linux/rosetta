@@ -5,6 +5,8 @@
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import MobileFloatingFormActions from '#lib/components/form/mobile-floating-form-actions.svelte';
+	import AppPackageCard from '#lib/components/rosetta/app-package-card.svelte';
+	import VulkanDriverCard from '#lib/components/rosetta/vulkan-driver-card.svelte';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -15,15 +17,19 @@
 	import { ResetIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import {
+		getRosettaAppPackageInfo,
 		getRosettaDaemonConfig,
 		getRosettaEngineStatus,
+		getRosettaVulkanDrivers,
 		isRosettaBridgeAvailable,
 		openRosettaPermissions,
 		probeRosettaRegistry,
 		updateRosettaDaemonConfig,
+		type RosettaAppPackageInfo,
 		type RosettaDaemonConfig,
 		type RosettaEngineStatus,
-		type RosettaRegistryProbeResult
+		type RosettaRegistryProbeResult,
+		type RosettaVulkanDriverCatalog
 	} from '#lib/rosetta/bridge.js';
 
 	const bridgeAvailable = isRosettaBridgeAvailable();
@@ -31,6 +37,13 @@
 	let loading = $state(bridgeAvailable);
 	let saving = $state(false);
 	let status = $state<RosettaEngineStatus | null>(null);
+	let packageInfo = $state.raw<RosettaAppPackageInfo | null>(null);
+	let vulkanCatalog = $state.raw<RosettaVulkanDriverCatalog | null>(null);
+	let vulkanLoading = $state(false);
+	let vulkanError = $state<string | null>(null);
+	const graphicsInstalled = $derived(
+		packageInfo ? packageInfo.featureModules.some((mod) => mod.id === 'graphics' && mod.installed) : null
+	);
 	let config = $state<RosettaDaemonConfig>({
 		raw: '{}',
 		registryMirrors: [],
@@ -57,14 +70,36 @@
 	async function loadAll() {
 		if (!bridgeAvailable) return;
 		loading = true;
+		vulkanError = null;
 		try {
-			const [st, cfg] = await Promise.all([getRosettaEngineStatus(), getRosettaDaemonConfig()]);
+			const [st, cfg, pkg] = await Promise.all([
+				getRosettaEngineStatus(),
+				getRosettaDaemonConfig(),
+				getRosettaAppPackageInfo()
+			]);
 			status = st;
 			config = cfg;
+			packageInfo = pkg;
 			saved = $state.snapshot(config);
 			justSaved = false;
 			if (cfg.registryMirrors.length > 0 && probeTarget === 'https://registry-1.docker.io') {
 				probeTarget = cfg.registryMirrors[0] ?? probeTarget;
+			}
+			const hasGraphics = pkg.featureModules.some((mod) => mod.id === 'graphics' && mod.installed);
+			if (hasGraphics) {
+				vulkanLoading = true;
+				try {
+					vulkanCatalog = await getRosettaVulkanDrivers();
+				} catch (err) {
+					const message = err instanceof Error ? err.message : m.rosetta_vulkan_load_failed();
+					vulkanError = message;
+					toast.error(message);
+				} finally {
+					vulkanLoading = false;
+				}
+			} else {
+				vulkanCatalog = null;
+				vulkanLoading = false;
 			}
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : m.rosetta_load_failed());
@@ -250,6 +285,18 @@
 			{/if}
 		</Card.Content>
 	</Card.Root>
+
+	<AppPackageCard {packageInfo} {loading} {bridgeAvailable} />
+
+	<VulkanDriverCard
+		{bridgeAvailable}
+		{graphicsInstalled}
+		loadingPackage={loading}
+		catalog={vulkanCatalog}
+		loading={vulkanLoading}
+		error={vulkanError}
+		onCatalogChange={(next) => (vulkanCatalog = next)}
+	/>
 
 	<Card.Root>
 		<Card.Header>

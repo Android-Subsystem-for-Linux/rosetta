@@ -355,6 +355,51 @@ remote_deps.file(
     url = "https://raw.githubusercontent.com/onnxruntime/onnxruntime-ep-neuropilot/v0.4.0/LICENSE",
 )
 
+_TURNIP_A7XX_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "meta.json",
+    "vulkan.ad07xx.so",
+])
+"""
+
+remote_deps.archive(
+    name = "turnip_a7xx_driver",
+    build_file_content = _TURNIP_A7XX_BUILD_FILE,
+    url = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/Turnip_v26.0.0_R8.zip",
+)
+
+_TURNIP_A8XX_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "meta.json",
+    "vulkan.ad08xx.so",
+])
+"""
+
+remote_deps.archive(
+    name = "turnip_a8xx_driver",
+    build_file_content = _TURNIP_A8XX_BUILD_FILE,
+    url = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/turnip_a8xx.zip",
+)
+
+_PANVK_KBASE_BUILD_FILE = """\
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "libvulkan_panfrost.so",
+    "meta.json",
+])
+"""
+
+remote_deps.archive(
+    name = "panvk_kbase_driver",
+    build_file_content = _PANVK_KBASE_BUILD_FILE,
+    url = "https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v27.0.0/Mesa-PanVK-Android-v27.0.0-521d5e60aa-adrenotools.zip",
+)
+
 _ONNX_MODELS_BASE = "https://media.githubusercontent.com/media/onnx/models/c5cae0f1942c8d7727372c7b1f6b485aa39e4421/validated/vision/classification/mobilenet/model"
 
 remote_deps.file(
@@ -415,6 +460,7 @@ use_repo(
     "onnxruntime_ep_neuropilot",
     "onnxruntime_ep_neuropilot_license",
     "onnxruntime_license",
+    "panvk_kbase_driver",
     "protoc_gen_grpc_java_linux_arm64",
     "protoc_gen_grpc_java_linux_x86_64",
     "protoc_gen_grpc_java_osx_arm64",
@@ -433,6 +479,8 @@ use_repo(
     "test_mobilenetv2_int8",
     "tini",
     "triton_common",
+    "turnip_a7xx_driver",
+    "turnip_a8xx_driver",
     "vkmark",
     "wayland",
     "wayland_protocols",

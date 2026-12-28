@@ -133,6 +133,7 @@ go_test(
         "containerfs_test.go",
         "destroy_watcher_test.go",
         "differ_test.go",
+        "graphics_test.go",
         "inference_test.go",
         "media_test.go",
         "network_test.go",

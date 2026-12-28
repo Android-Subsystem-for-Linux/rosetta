@@ -37,6 +37,9 @@
 | `@libyuv` | `1994`（`21e4fed9`） | Android ARM64 开启 NEON/SVE2 编为独立 `libyuv.so`（`licenses/core/libyuv-LICENSE.txt`），供显示、编解码与摄像头完成像素格式与旋转缩放转换。 |
 | `@liblinkernsbypass` | `aa397589` | 独立 `liblinkernsbypass.so`（仅导出 9 个公开符号），供 `libadrenotools.so` 与 `libhook_impl.so` 共用；默认路径零加载。 |
 | `@libadrenotools` | `8fae8ce2` | 编为 `libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`；经 `//bindings/adrenotools` 惰性 `dlopen`，仅在声明 `dev.asl.graphics.vulkan-driver` 时加载。 |
+| `@turnip_a7xx_driver` | `v26.0.0-rc08`（`Turnip_v26.0.0_R8.zip`，SHA-256 `e634db0f…813715`） | MIT 开源 Mesa Turnip（Adreno 6xx/7xx，`vulkan.ad07xx.so`，导出 `HMI`，需 API 30+ `@LIBC_R`）；与 A8xx 固实压缩为 `turnip.tar.zst`（`3.71 MiB`）随 `split_graphics` 按需解压。 |
+| `@turnip_a8xx_driver` | `v26.0.0-rc08`（`turnip_a8xx.zip`，SHA-256 `27e400a3…5eca3bd`） | MIT 开源 Mesa Turnip A8xx Draft（Adreno 8xx，`vulkan.ad08xx.so`，`DT_SONAME=libvulkan_freedreno.so`，导出 `HMI`，需 API 30+ `@LIBC_R`）；与 A7xx 同包 `turnip.tar.zst`。 |
+| `@panvk_kbase_driver` | `panvk-kbase-v27.0.0`（`521d5e60aa`，SHA-256 `6b0dc967…d73c67`） | MIT 开源 Mesa PanVK（Arm Mali `mali_kbase`，`libvulkan_panfrost.so`，导出 `vk_icdGetInstanceProcAddr`，API 29+）；压缩为 `panvk.tar.zst`（`3.14 MiB`）随 `split_graphics` 按需解压。 |
 | `@openssl` | `4.1.1.bcr.2` | BCR 官方模块（预生成 ARMv8 汇编，零 Perl 依赖），打包为独立 `libcrypto.so`（`licenses/tpm/openssl-LICENSE.txt`）专供 `libtpms.so`。 |
 | `@libtpms` | `v0.10.3` | 仅编译 TPM 2.0 与 OpenSSL 后端为独立 `libtpms.so`（`licenses/tpm/libtpms-LICENSE.txt`），经 `//bindings/libtpms` 生成 Rust 封装。 |
 | `@libdrm` | `2.4.134` | 经 `gfxstream.MODULE.bazel` 编译唯一客体共享库 `libdrm.so.2`，供 Mesa/Zink、gfxstream 客体库与 `libva-drm.so.2` 链接。 |

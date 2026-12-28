@@ -321,6 +321,7 @@ kt_jvm_library(
     associates = [":app_impl"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//contracts/proto:dashboard_jvm",
         "//framework/foundation/kotlin",
         "@android_maven//:junit_junit",
     ],
@@ -335,6 +336,12 @@ java_test(
 java_test(
     name = "dashboard_browser_pause_test",
     test_class = "com.github.asl.rosetta.dashboard.DashboardBrowserPauseTest",
+    runtime_deps = [":app_unit_tests_lib"],
+)
+
+java_test(
+    name = "installed_splits_inspector_test",
+    test_class = "com.github.asl.rosetta.dashboard.InstalledSplitsInspectorTest",
     runtime_deps = [":app_unit_tests_lib"],
 )
 

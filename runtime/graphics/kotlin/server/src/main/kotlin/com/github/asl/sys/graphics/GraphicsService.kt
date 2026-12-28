@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -230,9 +231,13 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
 
     override suspend fun onStartEmployee() {
         socketDir.mkdirs()
-        val vulkanDriver = arguments.vulkanDriverPath?.let { driverPath ->
+        val driverPath = withContext(Dispatchers.IO) {
+            VulkanDriverStore.default(applicationContext)
+                .resolveForLaunch(arguments.vulkanDriverSpec)
+        }
+        val vulkanDriver = driverPath?.let { path ->
             NativeVulkanDriver(
-                driverPath = driverPath,
+                driverPath = path,
                 hookLibDir = resolveVulkanHookLibDir(),
             )
         }

@@ -37,7 +37,55 @@ message ListDisplaysResponse {
   repeated DisplayStateSnapshot displays = 1;
 }
 
+enum VulkanDriverKind {
+  VULKAN_DRIVER_KIND_UNSPECIFIED = 0;
+  VULKAN_DRIVER_KIND_SYSTEM = 1;
+  VULKAN_DRIVER_KIND_BUILTIN = 2;
+  VULKAN_DRIVER_KIND_CUSTOM = 3;
+}
+
+message VulkanDriverOption {
+  string id = 1;
+  VulkanDriverKind kind = 2;
+  string name = 3;
+  string version = 4;
+  string vendor = 5;
+  string license = 6;
+  string description = 7;
+  string library_name = 8;
+  int64 size_bytes = 9;
+  bool extracted = 10;
+  bool recommended = 11;
+  bool page_aligned_16k = 12;
+  int32 min_api = 13;
+}
+
+message VulkanDriverCatalog {
+  string default_driver_id = 1;
+  string device_soc = 2;
+  repeated VulkanDriverOption drivers = 3;
+  int32 device_api_level = 4;
+}
+
+message SetDefaultVulkanDriverRequest {
+  string driver_id = 1;
+}
+
+message ImportCustomVulkanDriverResponse {
+  bool cancelled = 1;
+  VulkanDriverOption driver = 2;
+  VulkanDriverCatalog catalog = 3;
+}
+
+message DeleteCustomVulkanDriverRequest {
+  string driver_id = 1;
+}
+
 service DisplayBridgeService {
   rpc GetDisplayState(GetDisplayStateRequest) returns (GetDisplayStateResponse);
   rpc ListDisplays(google.protobuf.Empty) returns (ListDisplaysResponse);
+  rpc GetVulkanDrivers(google.protobuf.Empty) returns (VulkanDriverCatalog);
+  rpc SetDefaultVulkanDriver(SetDefaultVulkanDriverRequest) returns (VulkanDriverCatalog);
+  rpc ImportCustomVulkanDriver(google.protobuf.Empty) returns (ImportCustomVulkanDriverResponse);
+  rpc DeleteCustomVulkanDriver(DeleteCustomVulkanDriverRequest) returns (VulkanDriverCatalog);
 }

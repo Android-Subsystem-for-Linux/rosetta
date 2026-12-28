@@ -94,7 +94,7 @@ adb -s "$DEVICE_SERIAL" shell -T content read \
 | 标签 | 允许值 | 容器内暴露能力与前置条件 | 专题文档 |
 |---|---|---|---|
 | `dev.asl.graphics` | `true` / `false` | 暴露虚拟 DRM/KMS、`/dev/input/event0..3` 与全屏显示入口，需装 `split_graphics`；默认联动硬编解码与字体共享，除非显式设 `false` | [图形架构](../subsystems/graphics/architecture.md) · [原生桌面](../subsystems/graphics/desktop.md) |
-| `dev.asl.graphics.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 注入自定义宿主 Vulkan 驱动（如 Turnip）；无效时报错，不静默回落 | [渲染栈](../subsystems/graphics/rendering.md#硬件-vulkan-与-wsi) |
+| `dev.asl.graphics.vulkan-driver` | `system`、`builtin:<id>`、`custom:<hex16>` 或宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 选择宿主 Vulkan 驱动（内置 `builtin:{turnip-a7xx,turnip-a8xx,panvk}`，Turnip 需 Android 11 / API 30+）；无效或不满足 API 下限时报错，不静默回落 | [渲染栈](../subsystems/graphics/rendering.md#硬件-vulkan-与-wsi) |
 | `dev.asl.audio` | `true` / `false` | 挂载 `/mnt/asl/run/pulse/native` 并注入 `PULSE_SERVER`；输出 `asl_output` 开箱可用，麦克风 `asl_input` 需 `RECORD_AUDIO` | [音频子系统](../subsystems/media/audio.md) |
 | `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32` 硬解与 `/dev/video33` 硬编；可无头单独启用，配合显示时自动注入 VA-API 环境变量 | [硬件视频编解码](../subsystems/media/codec.md) |
 | `dev.asl.camera` | `true` / `false` | 暴露 `/dev/video0..N` V4L2 Capture 虚拟摄像头；零开镜列举，`STREAMON` 时校验 `CAMERA` 权限并点亮系统绿点 | [摄像头子系统](../subsystems/media/camera.md) |

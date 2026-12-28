@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [原生桌面与输入法接入](desktop.md) · [渲染栈](rendering.md) · [硬件视频编解码](../media/codec.md) · [摄像头](../media/camera.md) · [音频](../media/audio.md) · [真机性能](../../results/graphics-and-desktop.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`runtime/graphics/` · `app/graphics/` · `contracts/parcel/graphics/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/sentry/go/pkg/sentry/extensions/virtgpu/`
+> 对应代码：`runtime/graphics/` · `runtime/graphics/assets/` · `app/graphics/` · `contracts/parcel/graphics/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/sentry/go/pkg/sentry/extensions/virtgpu/`
 
 **宿主 `GraphicsService` 为每个启用图形的容器派生独立 Android Employee 进程，提供虚拟 DRM/KMS 显示、Linux `evdev` 输入与硬件 GPU 加速服务。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器以 DRM Master 身份独占 `/dev/dri/card0`，经零拷贝扫描输出至 Android 屏幕。
 
@@ -127,7 +127,7 @@ flowchart TB
 
 ## 容器接入与命名边界
 
-容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需在单个容器内替换宿主 Vulkan 驱动（如加载开源 Mesa Turnip），可附加 `--label dev.asl.graphics.vulkan-driver=<宿主 .so 绝对路径>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
+容器开启 `--label dev.asl.graphics=true` 启动后，引擎按 `SHA-256(containerId)` 前 16 位十六进制确定性派生宿主目录 `<dataDir>/run/graphics/<hex16>`，并拉起按 `graphics:<containerId>` 命名的独立 `GraphicsService` Employee。如需切换或指定容器的宿主 Vulkan 驱动（默认 `system`、内置开源驱动 `builtin:{turnip-a7xx,turnip-a8xx,panvk}`、导入驱动 `custom:<hex16>` 或宿主 `.so` 绝对路径），可附加 `--label dev.asl.graphics.vulkan-driver=<取值>`，详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi)。
 
 | 宿主机/Android 侧 | 容器内（统一 `asl` / `ASL` 命名） | 用途 |
 | --- | --- | --- |
@@ -149,8 +149,8 @@ flowchart TB
 ## 前台显示客户端层与服务端分工
 
 > [!NOTE]
-> 图形域前后端整体归属可选 **`split_graphics`** Split APK（含 `app/graphics`、`runtime/graphics/{kotlin,rust}/{client,server}`、`contracts/parcel/graphics`、`libasl.graphics.client.so` 与 `lib/arm64-v8a/libasl.erofs.features.graphics.so`）。
-> 它经 `GraphicsDriver`、`DisplayActivityOverride` 与 `DisplayGrpcServiceContributor` 三个 SPI 接入 `base`；未安装时请求 `dev.asl.graphics=true` 或打开显示器抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`。各 `uniffi_android_library` 仅同域可见。
+> 图形域前后端整体归属可选 **`split_graphics`** Split APK（含 `app/graphics`、`runtime/graphics/{kotlin,rust}/{client,server}`、`runtime/graphics/assets`、`contracts/parcel/graphics`、`libasl.graphics.client.so`、`lib/arm64-v8a/libasl.erofs.features.graphics.so` 以及按需解压的 `assets/graphics/vulkan/{turnip,panvk}.tar.zst`）。
+> 它经 `GraphicsDriver`、`DisplayActivityOverride`、`DisplayGrpcServiceContributor` 与 `ZstdBundle`（`TurnipZstdBundle`、`PanvkZstdBundle`）接入 `base`；未安装时请求 `dev.asl.graphics=true` 或打开显示器抛出 `FeatureNotInstalledException`，`DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED`。各 `uniffi_android_library` 仅同域可见。
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 | --- | --- | --- |

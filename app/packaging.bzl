@@ -51,19 +51,27 @@ FEATURE_SPLITS = [
             "//runtime/graphics/rust/server:libasl_graphics_so": "arm64-v8a/libasl.graphics.so",
             "//runtime/graphics/rust/server:libgfxstream_backend_so": "arm64-v8a/libgfxstream_backend.so",
         },
-        "stored_asset_files": {},
+        "stored_asset_files": {
+            "//runtime/graphics/assets:panvk_tar_zst": "graphics/vulkan/panvk.tar.zst",
+            "//runtime/graphics/assets:turnip_tar_zst": "graphics/vulkan/turnip.tar.zst",
+        },
         "compressed_asset_files": {
+            "//runtime/graphics/assets:mesa_license_txt": "licenses/graphics/mesa-MIT-LICENSE.txt",
             "@gfxstream//:LICENSE": "licenses/graphics/gfxstream-LICENSE.txt",
             "@libadrenotools//:LICENSE": "licenses/graphics/libadrenotools-LICENSE.txt",
             "@liblinkernsbypass//:LICENSE": "licenses/graphics/liblinkernsbypass-LICENSE.txt",
         },
         "stored_asset_dirs": {},
         "required_entries": [
+            "assets/asl-services/graphics/com.github.asl.foundation.io.ZstdBundle",
             "assets/asl-services/graphics/com.github.asl.foundation.split.ActivityOverride",
             "assets/asl-services/graphics/com.github.asl.hilt.FeatureHiltContributor",
             "assets/asl-services/graphics/com.github.asl.process.EmployeeFactory",
             "assets/asl-services/graphics/com.github.asl.rosetta.dashboard.DashboardServiceContributor",
             "assets/asl-services/graphics/com.github.asl.container.ContainerDriver",
+            "assets/graphics/vulkan/turnip.tar.zst",
+            "assets/graphics/vulkan/panvk.tar.zst",
+            "assets/licenses/graphics/mesa-MIT-LICENSE.txt",
         ],
     },
     {

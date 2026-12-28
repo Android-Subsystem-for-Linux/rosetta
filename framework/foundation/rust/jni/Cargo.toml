@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 asl-foundation = { workspace = true }
 asl-zstd = { workspace = true }
 erofs-rs = { version = "0.3.0", default-features = false, features = ["std"] }
+goblin = { version = "0.8", default-features = false, features = ["elf64", "std"] }
 libc = "0.2"
 prost = "=0.14.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }

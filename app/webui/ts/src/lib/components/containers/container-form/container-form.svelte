@@ -9,6 +9,7 @@
 	import SearchableSelect from '#lib/components/form/searchable-select.svelte';
 	import SelectWithLabel from '#lib/components/form/select-with-label.svelte';
 	import VolumeMountEditor from '#lib/components/form/volume-mount-editor.svelte';
+	import VulkanDriverSelect from '#lib/components/rosetta/vulkan-driver-select.svelte';
 	import { TabBar, type TabItem } from '#lib/components/tab-bar/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
@@ -24,6 +25,7 @@
 		ROSETTA_CAMERA_LABEL,
 		ROSETTA_CODEC_LABEL,
 		ROSETTA_GRAPHICS_LABEL,
+		ROSETTA_VULKAN_DRIVER_LABEL,
 		isLocalRosettaEnvironment
 	} from '#lib/rosetta/bridge.js';
 	import { imageService } from '#lib/services/image-service.js';
@@ -145,6 +147,7 @@
 
 	const isLocalRosetta = $derived(isLocalRosettaEnvironment(envId));
 	const rosettaDisplayEnabled = $derived(lastRosettaLabelValue(ROSETTA_GRAPHICS_LABEL) === 'true');
+	const rosettaVulkanDriver = $derived(lastRosettaLabelValue(ROSETTA_VULKAN_DRIVER_LABEL));
 	const rosettaAudioEnabled = $derived(lastRosettaLabelValue(ROSETTA_AUDIO_LABEL) === 'true');
 	const rosettaCodecLabelValue = $derived(lastRosettaLabelValue(ROSETTA_CODEC_LABEL));
 	const rosettaCodecEnabled = $derived(
@@ -161,9 +164,16 @@
 		const rest = rows.labels.filter(
 			(row) =>
 				row.key.trim() !== ROSETTA_GRAPHICS_LABEL &&
-				(enabled || !(row.key.trim() === ROSETTA_CODEC_LABEL && row.value.trim() === 'false'))
+				(enabled ||
+					(row.key.trim() !== ROSETTA_VULKAN_DRIVER_LABEL &&
+						!(row.key.trim() === ROSETTA_CODEC_LABEL && row.value.trim() === 'false')))
 		);
 		rows.labels = enabled ? [...rest, { key: ROSETTA_GRAPHICS_LABEL, value: 'true' }] : rest;
+	}
+
+	function setRosettaVulkanDriver(value: string | undefined) {
+		const rest = rows.labels.filter((row) => row.key.trim() !== ROSETTA_VULKAN_DRIVER_LABEL);
+		rows.labels = value ? [...rest, { key: ROSETTA_VULKAN_DRIVER_LABEL, value }] : rest;
 	}
 
 	function setRosettaCodec(enabled: boolean) {
@@ -363,6 +373,13 @@
 										<p class="text-xs text-muted-foreground">{m.rosetta_runtime_camera_description()}</p>
 									</div>
 								</div>
+								{#if rosettaDisplayEnabled}
+									<VulkanDriverSelect
+										value={rosettaVulkanDriver}
+										disabled={submitting}
+										onValueChange={setRosettaVulkanDriver}
+									/>
+								{/if}
 							</div>
 						</div>
 					{/if}

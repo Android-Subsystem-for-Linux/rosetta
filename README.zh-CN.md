@@ -195,7 +195,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 | 标签（`dev.asl.*`） | 允许值 | 容器内暴露能力 |
 | :--- | :--- | :--- |
 | `dev.asl.graphics` | `true` / `false` | 虚拟 DRM/KMS（`/dev/dri/card0`）、`/dev/input/event0..3`、Vulkan 1.1–1.4、GLES 3.2、GL 4.0/4.6 与全屏 HWC 显示（默认联动 `codec` 与 `fonts`） |
-| `dev.asl.graphics.vulkan-driver` | 宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 注入自定义宿主 Vulkan 驱动（如 Mesa Turnip） |
+| `dev.asl.graphics.vulkan-driver` | `system` \| `builtin:<id>` \| `custom:<hex16>` \| 宿主 `.so` 绝对路径 | 配合 `dev.asl.graphics=true` 选择内置 MIT Vulkan 驱动（`turnip-a7xx` / `turnip-a8xx` 需 API 30+、`panvk` 需 API 29+）、已导入驱动或宿主 `.so` |
 | `dev.asl.audio` | `true` / `false` | PulseAudio `/mnt/asl/run/pulse/native`（`PULSE_SERVER`）、`asl_output` 与 `asl_input` 麦克风 |
 | `dev.asl.codec` | `true` / `false` | 硬件 V4L2 M2M / VA-API 解码（`/dev/video32`）与编码（`/dev/video33`），支持无头单独开启 |
 | `dev.asl.camera` | `true` / `false` | V4L2 Capture `/dev/video0..N`（CameraX 1.7.0，零开镜列举，CPU/AHB 零拷贝） |
